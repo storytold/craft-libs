@@ -20,6 +20,7 @@ use craft_ui::patterns::presets::{
 };
 use craft_ui::primitives::{FacePaint, IconSpec};
 use craft_ui::runtime::env::{Env, Label, UnitKind};
+use craft_ui::runtime::keys;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::text::RangeAlert;
 use egui::{Pos2, Response, Ui};
@@ -370,11 +371,15 @@ pub struct BrushPresetPicker<'a, K: Value + Eq + Hash + MemoProps> {
     /// search row, the gear or the browser.
     #[prop]
     compact: bool,
+    /// Commit field edits and close on Enter when the field leaves the submit intent available.
+    #[prop]
+    close_on_enter: bool,
     /// Whether the picker takes input: off disables its field, its head and its popover. It is enabled by default.
     #[prop]
     enabled: bool,
-    /// App rows drawn under the head.
-    #[prop(name = "rows", boxed = "FnOnce(&mut Ui) + 'a")]
+    /// App rows drawn under the head. The head may draw them more than once in a pass (its measuring run, then the
+    /// visible one), so the callback keeps its captured values for each call.
+    #[prop(name = "rows", boxed = "FnMut(&mut Ui) + 'a")]
     app_rows: Option<AppRows<'a>>,
     /// Paints the brush's current tip on the chip, as the app's engine draws it (its falloff, angle and roundness, a
     /// sampled tip's shape); without it the chip shows the picked preset's tip.
@@ -386,8 +391,8 @@ pub struct BrushPresetPicker<'a, K: Value + Eq + Hash + MemoProps> {
     recent_source: Option<&'a PresetSource<'a, K>>,
 }
 
-/// The app's own rows of the picker's gear menu.
-type AppRows<'a> = Box<dyn FnOnce(&mut Ui) + 'a>;
+/// The app's rows under the picker's head.
+type AppRows<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 
 impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
     /// A picker named `label` over the presets of `source` (build each row with [`brush_row`](super::brush_row)),
@@ -411,6 +416,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             resizable: None,
             opened_at: None,
             compact: false,
+            close_on_enter: false,
             enabled: true,
             app_rows: None,
             tip: None,
@@ -439,6 +445,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             resizable,
             mut opened_at,
             compact,
+            close_on_enter,
             enabled,
             mut app_rows,
             tip: tip_paint,
@@ -474,7 +481,11 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 for edits in sent {
                     (diameter, hardness, tip, out_of_range) = (edits.diameter, edits.hardness, edits.tip, edits.out_of_range);
                 }
-                if let Some(rows) = app_rows.take() {
+                if close_on_enter && out_of_range.is_some() {
+                    // The host opens the alert after this show. Keep its Submit from closing the picker first.
+                    let _ = keys::take_submit(ui.ctx());
+                }
+                if let Some(rows) = app_rows.as_mut() {
                     rows(ui);
                 }
             };
@@ -544,6 +555,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 .toolbar(true)
                 .search(before.search)
                 .keep_open()
+                .close_on_enter(close_on_enter)
                 .stays_under_modal()
                 .thumb_range(BRUSH_THUMBS)
                 .footer(PresetFooterOptions::new().new_group(false))

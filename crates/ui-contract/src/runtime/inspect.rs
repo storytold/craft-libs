@@ -174,6 +174,21 @@ pub struct HitArea {
     pub bounds: Rect,
     /// The area at its least size across, in the points of the region's layer.
     pub rect: Rect,
+    /// The clip under which this shape was registered, in the region's layer.
+    clip: crate::runtime::Clip,
+}
+
+impl HitArea {
+    /// The expanded hit rectangle inside its registered clip, in the
+    /// region's layer. Returns `None` when the intersection has no area.
+    ///
+    /// This is clipped bounding geometry, not a guarantee of
+    /// interactability: sensing shapes, disabled controls and overlapping
+    /// layers still decide whether a point takes input.
+    pub fn clipped_rect(&self) -> Option<Rect> {
+        let rect = self.rect.intersect(self.clip.rect());
+        rect.is_positive().then_some(rect)
+    }
 }
 
 /// What an inspected region showed in a pass.
@@ -193,7 +208,8 @@ impl crate::runtime::Shift for Arc<Recorded> {
     fn shifted(&self, by: &egui::RecordShift) -> Self {
         let elements =
             self.elements.iter().map(|element| Element { rect: by.rect(element.rect), content: by.rect(element.content), ..element.clone() });
-        let hits = self.hits.iter().map(|hit| HitArea { rect: by.rect(hit.rect), bounds: by.rect(hit.bounds), ..hit.clone() });
+        let hits =
+            self.hits.iter().map(|hit| HitArea { rect: by.rect(hit.rect), bounds: by.rect(hit.bounds), clip: hit.clip.shifted(by), ..hit.clone() });
         Arc::new(Recorded { layer: self.layer, elements: elements.collect(), hits: hits.collect() })
     }
 
@@ -209,6 +225,7 @@ impl crate::runtime::Shift for Arc<Recorded> {
         let hits = self.hits.iter().zip(&to.hits).map(|(hit, to)| HitArea {
             rect: hit.rect.snapped(&to.rect, within),
             bounds: hit.bounds.snapped(&to.bounds, within),
+            clip: hit.clip.snapped(&to.clip, within),
             ..hit.clone()
         });
         Arc::new(Recorded { layer: self.layer, elements: elements.collect(), hits: hits.collect() })
@@ -216,6 +233,29 @@ impl crate::runtime::Shift for Arc<Recorded> {
 }
 
 impl Recorded {
+    /// The clipped hit rectangles of the controls bound to `command`,
+    /// in screen points, using the region's current layer transform.
+    ///
+    /// Matches the complete command reference, including its parameters.
+    /// Multiple controls or sensing shapes remain separate, in tree order.
+    /// Fully clipped areas and commands not recorded in this region give
+    /// no rectangle. A holder of a command is not the command's own control.
+    ///
+    /// These are clipped hit bounds, not paint bounds or a guarantee of
+    /// interactability. Disabled controls, sensing shapes and overlapping
+    /// layers still determine whether a point takes input. Read the record
+    /// and its transform from the same UI state.
+    pub fn command_hit_rects(&self, ctx: &Context, command: &CommandRef) -> Vec<Rect> {
+        let to_screen = areas::layer_to_screen(ctx, self.layer);
+        self.elements
+            .iter()
+            .filter(|element| element.command.as_ref() == Some(command))
+            .flat_map(|element| self.hits.iter().filter(move |hit| hit.owner == element.id && hit.part == element.part))
+            .filter_map(|hit| hit.clipped_rect())
+            .map(|rect| to_screen * rect)
+            .collect()
+    }
+
     /// The rect of the element at `index` where Tab stops on it: its hit area when it has one, else its box.
     pub fn stop_rect(&self, index: usize) -> Option<Rect> {
         let element = self.elements.get(index)?;
@@ -384,7 +424,13 @@ fn finish(ctx: &Context, open: Open) -> Recorded {
     }
     let mut hits: Vec<HitArea> = pointer::hit_areas(ctx, |owner| ids.contains(&owner))
         .into_iter()
-        .map(|(owner, part, bounds, rect)| HitArea { owner, part, bounds: from_screen * bounds, rect: from_screen * rect })
+        .map(|(owner, part, bounds, rect, clip)| HitArea {
+            owner,
+            part,
+            bounds: from_screen * bounds,
+            rect: from_screen * rect,
+            clip: crate::runtime::Clip::new(from_screen * clip),
+        })
         .collect();
     // Keep the first occurrence, matching the tree-order lookup when an id appears more than once.
     let mut index = std::collections::HashMap::new();

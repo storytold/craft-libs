@@ -76,6 +76,7 @@ pub(in crate::text) fn cell_props(t: &FTable, ri: usize, g0: usize, c: &model::C
         craft_wordmodel::props::TextDirection::Horizontal => "",
         craft_wordmodel::props::TextDirection::Down => " style:writing-mode=\"tb-rl\"",
         craft_wordmodel::props::TextDirection::Up => " loext:writing-mode=\"bt-lr\"",
+        craft_wordmodel::props::TextDirection::DownLeftToRight => " style:writing-mode=\"tb-lr\"",
     });
     p
 }

@@ -57,8 +57,9 @@ craft-fonts-build = { workspace = true }
 craft-font-manager = { path = ".", features = ["suite"] }
 # The shared preview test vectors.
 serde_json = { workspace = true }
-# Test faces built for the script filter (a script no shipped test font covers).
-write-fonts = "0.54"
+# Test faces built in memory: the Appearance trials' faces, and faces for the script filter
+# (a script no shipped test font covers).
+write-fonts = { version = "0.54", features = ["read"] }
 
 [[test]]
 name = "it"

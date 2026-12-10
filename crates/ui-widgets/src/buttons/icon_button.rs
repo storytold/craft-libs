@@ -2,16 +2,16 @@
 
 use super::button::ButtonOutput;
 use super::face::{self, tinted};
-use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, PopupKind, Props, Role, Styled as _};
+use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Pointer as _, PopupKind, Props, Role, Styled as _};
 use crate::controls::disclosure::DisclosureGlyph;
 use crate::primitives::{Draw, IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, FocusLook, IconLook, StyleColor, StyleCx, SurfaceLook};
-use craft_behavior::{Metrics, Sense};
+use craft_behavior::{Metrics, PointerButton, PressPhase, Sense};
 use craft_i18n::Direction;
 use craft_theme::{
-    Stateful, Variant,
+    Stateful, States, Variant,
     variant::{Emphasis, Tone},
 };
 use egui::{Pos2, Vec2};
@@ -62,6 +62,7 @@ pub(crate) fn paint_marker(draw: &Draw<'_>, center: Pos2, style: &MarkerStyle) {
     Variant::look(Emphasis::Ghost, Tone::Warn),
     Variant::look(Emphasis::Ghost, Tone::Bad),
     OVER_PICTURE,
+    Variant::SECONDARY,
 ])]
 #[non_exhaustive]
 pub struct IconButtonStyle {
@@ -80,12 +81,17 @@ pub struct IconButtonStyle {
     marker_color: StyleColor,
     /// The ring around the marker dot.
     marker_edge: StyleColor,
-    /// The tool group's triangle at the end-bottom corner: its side, which is also its inset from the corner.
+    /// The side of the tool group's triangle at the end-bottom corner.
     mark: f32,
+    /// The triangle's inset from the corner.
+    mark_inset: f32,
     /// The side of the square the menu arrow is drawn in.
     arrow: f32,
-    /// The colour of the triangle and the menu arrow.
+    /// The color of the menu arrow.
     mark_color: StyleColor,
+    /// The tool group's triangle uses the selected face's ink while selected and tool rail ink otherwise.
+    /// Its ink stays enabled when the shown tool is disabled.
+    group_mark_color: Stateful<StyleColor>,
     /// The state layer over the scrim, below the glyph.
     overlay: Option<Stateful<StyleColor>>,
 }
@@ -103,6 +109,18 @@ pub enum PopupMark {
     Menu,
 }
 
+impl PopupMark {
+    /// The side of a tool group's corner triangle: about a third of a medium icon, and never under 4 points.
+    pub fn tool_group_side(cx: &StyleCx<'_>) -> f32 {
+        (cx.tokens.size.icon.md * 0.3).round().max(4.0)
+    }
+
+    /// The side of the glyph an icon button styled in `cx` draws, which a corner mark's press area stays clear of.
+    pub fn glyph_side(cx: &StyleCx<'_>) -> f32 {
+        face::icon_face(cx).glyph.side
+    }
+}
+
 /// How an icon button's pointer press affects the focused control.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -113,6 +131,8 @@ pub enum PressFocus {
     /// Leave focus with the current control on press.
     Keep,
 }
+
+type DragSource<'a> = Box<dyn Fn(&mut Cx<'_, IconButton<'a>>) + 'a>;
 
 /// A square button showing only an icon. Its label is its accessible name; a tooltip is the caller's. A selected
 /// button (`selected(true)`) shows the on look: the host owns the state and a click is reported in the response.
@@ -145,6 +165,7 @@ pub struct IconButton<'a> {
     /// The row the menu it opens has picked, for a button that picks one of its menu's rows.
     #[prop(into)]
     choice: Option<Label>,
+    drag_source: Option<DragSource<'a>>,
 }
 
 impl<'a> IconButton<'a> {
@@ -162,7 +183,16 @@ impl<'a> IconButton<'a> {
             popup_mark: PopupMark::None,
             expanded: None,
             choice: None,
+            drag_source: None,
         }
+    }
+
+    /// Makes the button a drag source: a primary drag past the slop starts one session carrying `payload`, shown as
+    /// `preview`, at most once per press. The button senses drags, not clicks, so a press never activates it.
+    #[must_use]
+    pub fn drag_source<P: Clone + Send + Sync + 'static>(mut self, payload: P, preview: crate::contract::DragPreview) -> Self {
+        self.drag_source = Some(Box::new(move |cx| cx.start_drag(payload.clone(), preview.clone())));
+        self
     }
 
     /// An icon button bound to `command`: its label, enabled state and activation follow the command.
@@ -206,6 +236,12 @@ impl Component for IconButton<'_> {
             glyph.color = ink;
             surface.fill = fill;
         }
+        let group_mark_ink = glyph.color.on.as_ref().map_or(glyph.color.off.rest, |ink| ink.rest);
+        let group_mark_on = States::new(group_mark_ink, group_mark_ink, group_mark_ink, group_mark_ink);
+        // The triangle keeps the glyph's resting ink, so it reads wherever the glyph does (on a picture's scrim too), and
+        // keeps it while the shown tool is unavailable, since the flyout still opens.
+        let group_mark_rest = glyph.color.off.rest;
+        let group_mark_off = States::new(group_mark_rest, group_mark_rest, group_mark_rest, group_mark_rest);
         IconButtonStyle {
             surface,
             metrics: face.metrics,
@@ -214,9 +250,11 @@ impl Component for IconButton<'_> {
             marker: marker.side,
             marker_color: marker.color,
             marker_edge: marker.edge,
-            mark: cx.tokens.space.gap.tight,
+            mark: PopupMark::tool_group_side(cx),
+            mark_inset: cx.tokens.space.gap.tight,
             arrow: cx.tokens.size.icon.glyph_sm,
             mark_color: cx.color(cx.tokens.color.text.faint),
+            group_mark_color: Stateful::new(group_mark_rest).off(group_mark_off).on(group_mark_on),
             overlay: over_picture.then(|| cx.state_layer()),
         }
     }
@@ -226,16 +264,27 @@ impl Component for IconButton<'_> {
     }
 
     fn sense(&self) -> Sense {
-        let sense = if self.focusable { Sense::CLICK | Sense::FOCUS } else { Sense::CLICK };
+        let sense = if self.drag_source.is_some() { Sense::DRAG } else { Sense::CLICK };
+        let sense = if self.focusable { sense | Sense::FOCUS } else { sense };
         if self.press_focus == PressFocus::Keep { sense | Sense::KEEP_FOCUS } else { sense }
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         cx.join_roving();
+        if matches!(cx.press().phase, PressPhase::DragStart { start, .. } if start.button == PointerButton::Primary)
+            && let Some(start) = &self.drag_source
+        {
+            start(cx);
+        }
+    }
+
+    fn activated(&self, cx: &Cx<'_, Self>) -> bool {
+        self.drag_source.is_none() && cx.activation().is_some()
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let glyph = egui::Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.glyph.side));
+        // A button drawn in a rect smaller than its glyph (a face a composite shrank to fit) draws the glyph inside it.
+        let glyph = egui::Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.glyph.side.min(cx.rect.width()).min(cx.rect.height())));
         let draw = ui.draw();
         if let Some(overlay) = &cx.style.overlay {
             draw.fill(&PaintShape::Rect(cx.rect, cx.style.surface.radius), cx.resolve(overlay));
@@ -244,15 +293,16 @@ impl Component for IconButton<'_> {
         let rtl = cx.flow.is_rtl();
         match self.popup.map(|_| self.popup_mark) {
             Some(PopupMark::ToolGroup) => {
-                let (end, bottom) = if rtl {
-                    (cx.rect.left() + cx.style.mark, cx.rect.bottom() - cx.style.mark)
-                } else {
-                    (cx.rect.right() - cx.style.mark, cx.rect.bottom() - cx.style.mark)
-                };
-                let reach = if rtl { cx.style.mark } else { -cx.style.mark };
+                // The corner square takes at most a third of the button's side. The inset shrinks before the triangle does.
+                let third = (cx.rect.width().min(cx.rect.height()) / 3.0).max(0.0);
+                let side = cx.style.mark.min(third);
+                let inset = cx.style.mark_inset.min((third - side) / 2.0);
+                let (end, bottom) =
+                    if rtl { (cx.rect.left() + inset, cx.rect.bottom() - inset) } else { (cx.rect.right() - inset, cx.rect.bottom() - inset) };
+                let reach = if rtl { side } else { -side };
                 let corner = Pos2::new(end, bottom);
-                let triangle = PaintShape::Polygon(vec![corner, Pos2::new(end, bottom - cx.style.mark), Pos2::new(end + reach, bottom)]);
-                draw.fill(&triangle, cx.style.mark_color);
+                let triangle = PaintShape::Polygon(vec![corner, Pos2::new(end, bottom - side), Pos2::new(end + reach, bottom)]);
+                draw.fill(&triangle, cx.resolve(&cx.style.group_mark_color));
             }
             Some(PopupMark::Menu) => {
                 // The arrow hangs from the glyph's bottom edge, centred on its end edge, so it never covers the glyph.

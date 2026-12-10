@@ -14,8 +14,12 @@ pub enum Initial {
     First,
     /// The scope's first editable text or number field (read-only text is passed over), else its default stop, else the
     /// first stop of its body, else nothing: a dialog's default. A footer's or a header's buttons are not taken by the
-    /// last rule.
+    /// last rule. A dialog's scope with this rule opens with nothing focused instead where the root says so
+    /// (`RootEnv::dialog_focus`, [`DialogFocus::Unfocused`]).
     FirstField,
+    /// The scope's first editable text or number field, by `FirstField`'s rules, whatever the root's
+    /// [`DialogFocus`]: a dialog that opens to be typed in (a rename) asks for it.
+    Field,
     /// The stop registered as the default.
     Default,
     /// The stop registered under this name.
@@ -75,6 +79,10 @@ pub struct FocusPolicy {
     /// draft as on leaving it, and the dialog then closes. Off (the default), one Escape cancels the typing with the
     /// dialog. A window that applies its rows as they change (a live Preferences window) keeps what was typed.
     pub escape_keeps_typing: bool,
+    /// The dialog holds its rows' values until OK (a form's draft, as a hosted form does): one Escape cancels the
+    /// typing with the dialog, modeless or modal. Off, only a modal dialog does, since a modeless window's edits are
+    /// the app's: its field takes the first Escape back and the next one closes the window.
+    pub holds_edits: bool,
 }
 
 impl FocusPolicy {
@@ -90,6 +98,7 @@ impl FocusPolicy {
         list_enter: true,
         list: None,
         escape_keeps_typing: false,
+        holds_edits: false,
     };
     /// A pane: an F6 stop.
     pub const PANE: FocusPolicy = FocusPolicy { kind: ScopeKind::Pane, ..FocusPolicy::NONE };
@@ -105,6 +114,7 @@ impl FocusPolicy {
         list_enter: true,
         list: None,
         escape_keeps_typing: false,
+        holds_edits: false,
     };
     /// A popup: focus moves in, Escape closes and focus returns to the opener.
     pub const POPUP: FocusPolicy = FocusPolicy {
@@ -118,6 +128,7 @@ impl FocusPolicy {
         list_enter: true,
         list: None,
         escape_keeps_typing: false,
+        holds_edits: false,
     };
     /// A menu: like a popup.
     pub const MENU: FocusPolicy = FocusPolicy { kind: ScopeKind::Menu, ..FocusPolicy::POPUP };
@@ -164,6 +175,13 @@ impl FocusPolicy {
     /// Whether Escape in this dialog keeps the focused field's typing ([`FocusPolicy::escape_keeps_typing`]).
     pub const fn escape_keeps_typing(mut self, on: bool) -> Self {
         self.escape_keeps_typing = on;
+        self
+    }
+
+    /// Whether this dialog holds its rows' values until OK, so one Escape cancels the typing with it even when it is
+    /// modeless ([`FocusPolicy::holds_edits`]).
+    pub const fn holds_edits(mut self, on: bool) -> Self {
+        self.holds_edits = on;
         self
     }
 
@@ -322,9 +340,12 @@ pub struct KeyUse {
     /// The arrows are nudges for the component's content (a canvas tool or control), not moves: they arrive as
     /// `Intents::take_nudge`.
     pub nudge: bool,
-    /// The modifiers a document canvas (`chrome_key`) acts on with the arrows: while nothing in the window has the
-    /// focus, an arrow pressed with one of them is the canvas's nudge alone, and an arrow with any other is no nudge and
-    /// stays the app's shortcut (Alt+Left of a view history). A canvas lists what its tool and body act on.
+    /// The modifiers the component acts on with the arrows. For a document canvas (`chrome_key`): while nothing in the
+    /// window has the focus, an arrow pressed with one of them is the canvas's nudge alone, and an arrow with any other
+    /// is no nudge and stays the app's shortcut (Alt+Left of a view history); a canvas lists what its tool and body act
+    /// on. For a focused component that keeps the arrows as moves (not nudges): it keeps only the arrows pressed with one
+    /// of them, and an arrow with any other goes to the shortcuts (`keeps_arrow_mods`). Every combination by default, so
+    /// a text field keeps Cmd and Alt with the arrows for its caret.
     pub nudge_mods: NudgeMods,
     /// The component acts on Delete and Backspace (`Intent::Delete`: text edits, deleting a selection or a canvas
     /// control's object). A component that does not leaves them to the commands around the focus; a canvas tool claims
@@ -353,6 +374,18 @@ pub struct KeyUse {
     /// The component keeps plain Tab (`KeepKeys::Tab`) but not Shift+Tab, which moves the focus out of it as from any
     /// stop: a canvas text editor whose host has no Tab keys of its own types Tab and leaves on Shift+Tab.
     pub shift_tab_leaves: bool,
+}
+
+/// Where a dialog with the default first focus (`Initial::FirstField`) puts the focus when it opens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DialogFocus {
+    /// Its first editable field, else its default button, else its body's first stop.
+    #[default]
+    FirstField,
+    /// Nothing: the dialog opens with no stop focused, and the first Tab enters it at its first stop. A dialog that asks
+    /// for its field (`Initial::Field`) still takes it.
+    Unfocused,
 }
 
 /// Which Tab stops a dialog's Tab order visits.
@@ -395,10 +428,12 @@ impl KeyUse {
     };
     /// A divider between panes: it takes the arrows as moves of its value, but it is no document and no canvas tool, so
     /// it marks no window as showing a document and takes no nudges.
-    pub const SPLITTER: KeyUse = KeyUse { chrome_key: false, nudge: false, ..KeyUse::CANVAS.with_moves() };
+    /// It keeps the plain and Shift arrows only (`NudgeMods::STEPS`), so a Cmd, Ctrl or Alt arrow stays a shortcut.
+    pub const SPLITTER: KeyUse = KeyUse { chrome_key: false, nudge: false, nudge_mods: NudgeMods::STEPS, ..KeyUse::CANVAS.with_moves() };
     /// A shortcut recorder: it takes the arrows of a canvas, but it is no document, so it marks no window and a Tab in
     /// it never toggles panels.
-    pub const RECORDER: KeyUse = KeyUse { owner: OwnerClass::Recorder, chrome_key: false, nudge: false, ..KeyUse::CANVAS };
+    pub const RECORDER: KeyUse =
+        KeyUse { owner: OwnerClass::Recorder, chrome_key: false, nudge: false, nudge_mods: NudgeMods::ALL, ..KeyUse::CANVAS };
 
     /// The default key use of a component that takes `input`. The only place egui key filters start from.
     pub const fn of(input: Input) -> KeyUse {
@@ -427,7 +462,7 @@ impl KeyUse {
             moves: false,
             chrome_key: false,
             nudge: false,
-            nudge_mods: NudgeMods::NONE,
+            nudge_mods: NudgeMods::ALL,
             deletes: owner_text,
             submits: false,
             end: EndKey::LastItem,
@@ -549,6 +584,13 @@ impl KeyUse {
         self.chrome_key && matches!(self.owner, OwnerClass::Text)
     }
 
+    /// Whether the focused component keeps an arrow pressed with `mods` (`nudge_mods`). A component that takes the
+    /// arrows as nudges (a canvas) keeps every one while it has the focus; its `nudge_mods` speak for the window with
+    /// nothing focused.
+    pub const fn keeps_arrow_mods(&self, mods: Mods) -> bool {
+        self.nudge || self.nudge_mods.contains(mods)
+    }
+
     /// Whether the component claims `chord`.
     pub fn claims_chord(&self, chord: &Chord) -> bool {
         self.claims.contains(chord)
@@ -565,6 +607,8 @@ impl NudgeMods {
     pub const NONE: NudgeMods = NudgeMods(0);
     /// The plain arrows and the arrows with Shift: the step and the large step every nudge reads.
     pub const STEPS: NudgeMods = NudgeMods::NONE.with(Mods::NONE).with(Mods::SHIFT);
+    /// Every combination of Cmd, Ctrl, Alt and Shift.
+    pub const ALL: NudgeMods = NudgeMods(u16::MAX);
 
     /// The same set with `mods` in it.
     #[must_use]
@@ -587,4 +631,20 @@ impl NudgeMods {
         let at = (mods.cmd as u16) | ((mods.ctrl as u16) << 1) | ((mods.alt as u16) << 2) | ((mods.shift as u16) << 3);
         1 << at
     }
+}
+
+/// Which focused parts of a component that acts on Delete and Backspace (`KeyUse::deletes`) receive them. An app sets it
+/// once at its root (`RootEnv::values`); the default keeps the routing apps were written against.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum DeleteRouting {
+    /// Every focused part of the component takes Delete, as the component does, and so does the component's own stop:
+    /// a component that reads `Intent::Delete` for its active part (a gradient line's selected stop) receives it
+    /// whichever part has the focus.
+    #[default]
+    Component,
+    /// Only a part that declares it (`PartBuilder::deletes`) takes Delete; another part, and the own stop of a component
+    /// whose focusable parts take it, leave Delete to the commands around the focus (Delete after a click on a
+    /// timeline clip stays the app's command).
+    Declared,
 }

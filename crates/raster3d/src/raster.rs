@@ -430,7 +430,14 @@ fn narrow_screen(c: &[f32; 4], w: f64, h: f64) -> ([f64; 2], f32) {
 
 /// The screen triangles of a projected polygon, fanned from its first corner and clamped to the
 /// viewport, appended to `out`. Returns [`RenderError::OutOfMemory`] when `out` cannot grow.
-fn fan(s: &Scene, scr: &[ScreenCorner], wide: bool, tri: u32, out: &mut Vec<STri>) -> Result<(), RenderError> {
+fn fan(
+    s: &Scene,
+    scr: &[ScreenCorner],
+    wide: bool,
+    tri: u32,
+    out: &mut Vec<STri>,
+    reserve: &mut impl FnMut(&mut Vec<STri>, usize) -> Result<(), RenderError>,
+) -> Result<(), RenderError> {
     // Facing from the polygon's screen-space winding (y down: negative = front).
     let mut area = 0.0;
     for i in 0..scr.len() {
@@ -464,7 +471,7 @@ fn fan(s: &Scene, scr: &[ScreenCorner], wide: bool, tri: u32, out: &mut Vec<STri
         if bbox[0] >= bbox[2] || bbox[1] >= bbox[3] {
             continue;
         }
-        out.try_reserve(1).map_err(|_| RenderError::OutOfMemory)?;
+        reserve(out, 1)?;
         out.push(STri {
             p: [c[0].0, c[1].0, c[2].0],
             z: [c[0].1, c[1].1, c[2].1],
@@ -483,6 +490,21 @@ fn fan(s: &Scene, scr: &[ScreenCorner], wide: bool, tri: u32, out: &mut Vec<STri
 /// bounding-box pixels, plus one) to `work`. Stops with [`RenderError::TooMuchWork`] as soon as
 /// `work` passes `limit`, before more triangles are kept.
 fn setup(s: &Scene, clip: &[[f32; 4]], range: std::ops::Range<usize>, work: &mut u64, limit: u64) -> Result<Vec<STri>, RenderError> {
+    setup_with_reserve(s, clip, range, work, limit, reserve_screen_triangles)
+}
+
+fn reserve_screen_triangles(out: &mut Vec<STri>, additional: usize) -> Result<(), RenderError> {
+    out.try_reserve(additional).map_err(|_| RenderError::OutOfMemory)
+}
+
+fn setup_with_reserve(
+    s: &Scene,
+    clip: &[[f32; 4]],
+    range: std::ops::Range<usize>,
+    work: &mut u64,
+    limit: u64,
+    mut reserve: impl FnMut(&mut Vec<STri>, usize) -> Result<(), RenderError>,
+) -> Result<Vec<STri>, RenderError> {
     let mut out = vec![];
     for t in range.step_by(3) {
         let mat = s.vertices[s.indices[t] as usize].material as usize;
@@ -491,7 +513,7 @@ fn setup(s: &Scene, clip: &[[f32; 4]], range: std::ops::Range<usize>, work: &mut
         }
         if let Some((scr, wide)) = project(s, clip, t) {
             let first = out.len();
-            fan(s, &scr, wide, (t / 3) as u32, &mut out)?;
+            fan(s, &scr, wide, (t / 3) as u32, &mut out, &mut reserve)?;
             for st in &out[first..] {
                 let area = (st.bbox[2] - st.bbox[0]) as u64 * (st.bbox[3] - st.bbox[1]) as u64;
                 *work = work.saturating_add(area + 1);
@@ -579,11 +601,25 @@ fn frag(s: &Scene, t: &STri, l: [f32; 3]) -> Frag {
 
 const BAND: i32 = 16;
 
-/// The clip coordinates of every vertex, or the first vertex whose clip position is not finite.
+/// The clip coordinates of every vertex a drawn triangle uses (zero for any other vertex), or the
+/// first such vertex whose clip position is not finite. A triangle is drawn when its first
+/// vertex's material is visible, as in [`setup`].
 fn clip_positions(s: &Scene) -> Result<Vec<[f32; 4]>, RenderError> {
+    let mut used = crate::filled(s.vertices.len(), false)?;
+    for t in s.indices.as_chunks::<3>().0 {
+        let visible = s.vertices.get(t[0] as usize).and_then(|v| s.materials.get(v.material as usize)).is_some_and(|m| m.visible);
+        if !visible {
+            continue;
+        }
+        for &i in t {
+            if let Some(u) = used.get_mut(i as usize) {
+                *u = true;
+            }
+        }
+    }
     let mut out = vec![];
     for (i, v) in s.vertices.iter().enumerate() {
-        let c = mat_mul(&s.clip, v.pos);
+        let c = if used[i] { mat_mul(&s.clip, v.pos) } else { [0.0; 4] };
         if !c.iter().all(|x| x.is_finite()) {
             return Err(RenderError::BadClipPosition(i));
         }
@@ -1036,6 +1072,7 @@ fn bad_pixel(t: &Target) -> Option<usize> {
 ///
 /// The scene is checked first (see [`Limits`]); an empty scene gives a transparent target with
 /// infinite depth. A triangle whose clipped polygon has zero area draws nothing.
+/// Screen-triangle reservation failures return [`RenderError::OutOfMemory`].
 pub fn try_render(s: &Scene, limits: &Limits) -> Result<Target, RenderError> {
     render(
         s,
@@ -1099,7 +1136,10 @@ pub fn try_render_with_aux(s: &Scene, limits: &Limits) -> Result<AuxTarget, Rend
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::{AuxRow, Band, FallbackFragment, Pass, STri, cover, crossing_f64, f32_crossing, fan, project, render, try_render};
+    use super::{
+        AuxRow, Band, FallbackFragment, Pass, STri, cover, crossing_f64, f32_crossing, fan, project, render, reserve_screen_triangles, setup,
+        setup_with_reserve, try_render,
+    };
     use crate::scene::{Material, Scene, Vertex};
     use crate::{Limits, RenderError};
 
@@ -1155,6 +1195,57 @@ mod tests {
     }
 
     #[test]
+    fn unused_vertices_with_overflowing_clip_positions_do_not_fail_rendering() {
+        let mut scene = Scene {
+            width: 4,
+            height: 4,
+            vertices: [[-0.5, -0.5, 0.5], [0.5, -0.5, 0.5], [0.0, 0.5, 0.5], [f32::MAX, 0.0, 0.5]]
+                .map(|pos| Vertex { pos, ..Vertex::default() })
+                .to_vec(),
+            materials: vec![Material { unlit: true, double_sided: true, ..Material::default() }],
+            indices: vec![0, 1, 2],
+            opaque_count: 3,
+            ..Scene::default()
+        };
+        scene.clip[0][0] = 2.0;
+        let target = super::try_render(&scene, &crate::Limits::default()).unwrap();
+        scene.vertices.pop();
+        assert_eq!(super::try_render(&scene, &crate::Limits::default()).unwrap(), target);
+        scene.vertices.push(Vertex { pos: [f32::MAX, 0.0, 0.5], ..Vertex::default() });
+        scene.indices[2] = 3;
+        assert_eq!(super::try_render(&scene, &crate::Limits::default()), Err(RenderError::BadClipPosition(3)));
+        scene.indices.clear();
+        scene.opaque_count = 0;
+        assert!(super::try_render(&scene, &crate::Limits::default()).is_ok());
+    }
+
+    #[test]
+    fn screen_triangle_reservation_failure_is_returned() {
+        let scene = Scene {
+            width: 1,
+            height: 1,
+            vertices: vec![Vertex::default(); 3],
+            materials: vec![Material { double_sided: true, ..Material::default() }],
+            indices: vec![0, 1, 2],
+            opaque_count: 3,
+            ..Scene::default()
+        };
+        let clip = [[-1.0, -1.0, 0.5, 1.0], [1.0, -1.0, 0.5, 1.0], [0.0, 1.0, 0.5, 1.0]];
+        let mut work = 0;
+        let failed = setup_with_reserve(&scene, &clip, 0..3, &mut work, u64::MAX, |out, _| reserve_screen_triangles(out, usize::MAX));
+        assert_eq!(failed.err(), Some(RenderError::OutOfMemory));
+        assert_eq!(work, 0);
+        let normal = setup(&scene, &clip, 0..3, &mut work, u64::MAX);
+        assert!(normal.is_ok_and(|triangles| !triangles.is_empty()));
+        assert!(work > 0);
+        // A triangle wholly right of the viewport is rejected before any reservation.
+        let right = [[2.0, -1.0, 0.5, 1.0], [3.0, -1.0, 0.5, 1.0], [2.5, 1.0, 0.5, 1.0]];
+        let mut work = 0;
+        let skipped = setup_with_reserve(&scene, &right, 0..3, &mut work, u64::MAX, |out, _| reserve_screen_triangles(out, usize::MAX));
+        assert!(skipped.is_ok_and(|triangles| triangles.is_empty()));
+    }
+
+    #[test]
     fn the_search_under_discarded_pixels_runs_no_batch_past_the_work_limit() {
         // One band of 32 × 16 pixels covered by a far quad and, nearer, a masked quad whose every
         // fragment is discarded. Setup charges 4 × (512 + 1); the search tests each pixel three
@@ -1195,7 +1286,7 @@ mod tests {
             ];
             let (scr, wide) = project(&s, &clip, 0).unwrap();
             let mut tris = Vec::new();
-            fan(&s, &scr, wide, 0, &mut tris).unwrap();
+            fan(&s, &scr, wide, 0, &mut tris, &mut reserve_screen_triangles).unwrap();
             assert_eq!(tris.len(), 1);
             let (_, weights) = cover(&tris[0], 1.5, 0.5).unwrap();
             assert_eq!(weights, [0.0, 0.75, 0.25]);
