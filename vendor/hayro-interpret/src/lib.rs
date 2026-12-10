@@ -39,6 +39,8 @@ mod convert;
 mod device;
 mod function;
 mod interpret;
+#[cfg(test)]
+mod jpx_opacity_tests;
 mod ocg;
 #[cfg(test)]
 mod path_tests;
