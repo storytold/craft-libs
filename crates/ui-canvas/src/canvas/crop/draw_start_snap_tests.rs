@@ -108,7 +108,9 @@ fn a_crop_whose_end_snaps_back_onto_its_snapped_start_cancels() {
     let (from, away, back) = (rig.at(147.0, 163.0), rig.at(253.0, 213.0), rig.at(146.0, 162.0));
     rig.press(from);
     rig.move_to(away);
-    rig.move_to(back);
+    // The frame with no size shows as nothing, as the release cancels it, not as the last sized frame (#5482).
+    let look = rig.move_look(back);
+    assert!(look.outline.is_none() && look.dashes == 0 && look.shield == 0, "a frame shows: {:?}", look.outline);
     rig.release(back);
     assert!(near(&rig.crop(), &original), "{:?}", rig.rect());
     assert_eq!(rig.events().last(), Some(&"cancel"));

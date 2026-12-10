@@ -876,11 +876,16 @@ impl Component for CropOverlay<'_> {
             space.view = view;
         }
         let live = cx.recall::<Live>();
-        let frame = self.shown(cx.value(), &space.view);
+        let drag = live.drag.as_ref();
+        // A drawn frame with no extent on screen is not proposed, so the value still holds the last sized one; it paints
+        // the frame the release would cancel instead, which is nothing.
+        let frame = match drag {
+            Some(drag @ Drag { kind: Kind::Draw { .. }, .. }) if degenerate(&screen_corners(&space.view, &drag.last)) => drag.last,
+            _ => self.shown(cx.value(), &space.view),
+        };
         let picked =
             cx.focus_visible().then(|| cx.active_part()).flatten().filter(|part| part.key == FRAME).and_then(|part| part.index).and_then(frame_part);
         let refused = matches!(cx.validity(), crate::contract::Validity::Refuse(_) | crate::contract::Validity::Error(_));
-        let drag = live.drag.as_ref();
         let started = self.started(drag);
         paint::paint(ui, cx, &paint::Scene { space: &space, frame, drag, picked, refused, started, overlay: self });
     }
