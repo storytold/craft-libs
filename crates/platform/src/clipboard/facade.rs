@@ -3,7 +3,7 @@
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
-use super::backend::{ClipboardBackend, LaterRead, TryLaterRead, Written};
+use super::backend::{ClipboardBackend, LaterRead, TryLaterRead, TryLaterReadWithText, Written};
 use super::types::{ClipboardError, ClipboardImage, ClipboardLimits, Flavor, SVG, TEXT};
 
 /// The app's clipboard: one per window, on the UI thread.
@@ -90,6 +90,10 @@ impl Clipboard {
 
     /// The first of `mimes` the clipboard holds, within [`ClipboardLimits::text_bytes`] for text
     /// types and [`ClipboardLimits::image_bytes`] for the rest.
+    ///
+    /// Runs synchronously on the calling thread; prefer [`try_read_later`](Self::try_read_later)
+    /// on the UI thread for large or encoded formats (on X11 an incremental transfer is capped at a
+    /// short synchronous wait and returns `Ok(None)` if it does not finish in time).
     pub fn read(&mut self, mimes: &[&str]) -> Result<Option<Flavor>, ClipboardError> {
         let Some(flavor) = self.backend.read(mimes, read_limit(&self.limits, mimes))? else { return Ok(None) };
         let cap = read_limit(&self.limits, &[&*flavor.mime]);
@@ -124,6 +128,22 @@ impl Clipboard {
         })))
     }
 
+    /// As [`try_read_later`](Self::try_read_later), with optional text observed alongside the requested flavor.
+    /// An observation larger than [`ClipboardLimits::text_bytes`] is unavailable.
+    pub fn try_read_later_with_text(&mut self, mimes: &[&str]) -> Result<Option<TryLaterReadWithText>, ClipboardError> {
+        let limits = self.limits;
+        let Some(make) = self.backend.try_read_later_with_text(mimes, read_limit(&limits, mimes), limits.text_bytes)? else { return Ok(None) };
+        Ok(Some(Box::new(move || {
+            let Some(mut read) = make()? else { return Ok(None) };
+            let cap = read_limit(&limits, &[&*read.flavor.mime]);
+            if read.flavor.data.len() as u64 > cap {
+                return Err(ClipboardError::TooLarge { limit: cap });
+            }
+            read.text = read.text.filter(|text| text.len() as u64 <= limits.text_bytes);
+            Ok(Some(read))
+        })))
+    }
+
     /// Whether the clipboard can be read at any time; `false` where it can be read only inside a paste event (the
     /// web).
     pub fn readable_any_time(&self) -> bool {
@@ -145,7 +165,7 @@ impl Clipboard {
         let limit = self.limits.files;
         let Some(files) = self.backend.read_files(limit)? else { return Ok(None) };
         if files.len() > limit {
-            return Err(ClipboardError::TooLarge { limit: limit as u64 });
+            return Err(ClipboardError::TooManyFiles { limit });
         }
         Ok(Some(files).filter(|files| !files.is_empty()))
     }
@@ -170,6 +190,9 @@ impl Clipboard {
     /// another app)? Reads the clipboard's flavour of the type the backend wrote last and compares
     /// it with what was written (an image by [`image_signature`]); for a pasted image the app
     /// already read, [`is_ours`](Self::is_ours) answers without another read.
+    ///
+    /// When ownership cannot be told from a marker, the fallback content read is synchronous (on
+    /// X11, capped at the same short wait for incremental transfers as [`read`](Self::read)).
     // vectorcraft: crates/ui-egui/src/sysclip.rs:25 SystemClipboard::holds_ours
     pub fn holds_ours(&mut self) -> bool {
         if self.ours.is_none() {

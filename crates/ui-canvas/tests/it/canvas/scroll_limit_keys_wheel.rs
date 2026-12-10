@@ -13,6 +13,10 @@ use std::rc::Rc;
 const DOCUMENT: Size = Size::new(3000.0, 2000.0);
 
 fn rig(zoom: f64, options: NavigationOptions) -> (Fixture, Rc<Cell<CanvasView>>) {
+    rig_on(zoom, options, None)
+}
+
+fn rig_on(zoom: f64, options: NavigationOptions, os: Option<craft_host::target::Os>) -> (Fixture, Rc<Cell<CanvasView>>) {
     let view = Rc::new(Cell::new(CanvasView::new(Rect::ZERO, Point::new(1500.0, 1000.0), zoom)));
     let shown = Rc::clone(&view);
     let mut hand = HandTool::new(options);
@@ -27,6 +31,9 @@ fn rig(zoom: f64, options: NavigationOptions) -> (Fixture, Rc<Cell<CanvasView>>)
         });
         shown.set(reply.and_then(|reply| reply.view).or(canvas.output.view).unwrap_or(given));
     });
+    if let Some(os) = os {
+        fixture.os(os);
+    }
     fixture.room(vec2(1456.0, 800.0)).settle();
     fixture.key(Key::Tab, Modifiers::NONE);
     (fixture, view)
@@ -49,49 +56,54 @@ fn image(view: CanvasView) -> Rect {
 
 #[trial]
 fn page_keys_and_their_shift_variants_stop_at_the_retained_strip_at_every_zoom() {
-    for zoom in [0.39, 1.0, 4.0] {
-        for (key, direction) in [(Key::PageUp, -1.0), (Key::PageDown, 1.0)] {
-            for sideways in [false, true] {
-                for shift in [false, true] {
-                    let (mut fixture, view) = rig(zoom, options());
-                    let focused = fixture.focused();
-                    assert!(focused.is_some(), "the document canvas takes keyboard focus");
-                    let canvas = fixture.by_label("Document").expect("the named canvas is in the accessibility tree");
-                    assert_eq!(fixture.tree().role_of(canvas.node), Some(Role::CANVAS));
-                    let mut near = view.get();
-                    let span = if sideways { near.rect.width() } else { near.rect.height() };
-                    let length = if sideways { DOCUMENT.width } else { DOCUMENT.height };
-                    let edge = if direction > 0.0 { length } else { 0.0 };
-                    let limit = edge + direction * f64::from(span / 2.0 - 100.0) / zoom;
-                    if sideways {
-                        near.center.x = limit - direction * 5.0 / zoom;
-                    } else {
-                        near.center.y = limit - direction * 5.0 / zoom;
+    for (os, command) in [
+        (craft_host::target::Os::Mac, Modifiers::MAC_CMD | Modifiers::COMMAND),
+        (craft_host::target::Os::Windows, Modifiers::CTRL | Modifiers::COMMAND),
+    ] {
+        for zoom in [0.39, 1.0, 4.0] {
+            for (key, direction) in [(Key::PageUp, -1.0), (Key::PageDown, 1.0)] {
+                for sideways in [false, true] {
+                    for shift in [false, true] {
+                        let (mut fixture, view) = rig_on(zoom, options(), Some(os));
+                        let focused = fixture.focused();
+                        assert!(focused.is_some(), "the document canvas takes keyboard focus");
+                        let canvas = fixture.by_label("Document").expect("the named canvas is in the accessibility tree");
+                        assert_eq!(fixture.tree().role_of(canvas.node), Some(Role::CANVAS));
+                        let mut near = view.get();
+                        let span = if sideways { near.rect.width() } else { near.rect.height() };
+                        let length = if sideways { DOCUMENT.width } else { DOCUMENT.height };
+                        let edge = if direction > 0.0 { length } else { 0.0 };
+                        let limit = edge + direction * f64::from(span / 2.0 - 100.0) / zoom;
+                        if sideways {
+                            near.center.x = limit - direction * 5.0 / zoom;
+                        } else {
+                            near.center.y = limit - direction * 5.0 / zoom;
+                        }
+                        view.set(near);
+                        let mut modifiers = Modifiers::NONE;
+                        if sideways {
+                            modifiers |= command;
+                        }
+                        if shift {
+                            modifiers |= Modifiers::SHIFT;
+                        }
+                        fixture.key(key, modifiers).key(key, modifiers).idle(2);
+                        let stopped = view.get();
+                        let picture = image(stopped);
+                        let kept_edge = match (sideways, direction > 0.0) {
+                            (true, true) => picture.right() - stopped.rect.left(),
+                            (true, false) => stopped.rect.right() - picture.left(),
+                            (false, true) => picture.bottom() - stopped.rect.top(),
+                            (false, false) => stopped.rect.bottom() - picture.top(),
+                        };
+                        assert!((kept_edge - 100.0).abs() < 0.1, "{key:?} sideways={sideways} shift={shift} zoom={zoom}: {stopped:?}");
+                        assert_eq!(stopped.zoom, zoom);
+                        assert_eq!(fixture.focused(), focused, "paging keeps focus on the canvas");
+                        assert_eq!(fixture.tree().focused_key(), canvas.node, "the accessibility tree keeps focus on the canvas");
+                        let reverse = if key == Key::PageUp { Key::PageDown } else { Key::PageUp };
+                        fixture.key(reverse, modifiers);
+                        assert_ne!(view.get().center, stopped.center, "the opposite direction can leave the limit");
                     }
-                    view.set(near);
-                    let mut modifiers = Modifiers::NONE;
-                    if sideways {
-                        modifiers |= Modifiers::CTRL | Modifiers::COMMAND;
-                    }
-                    if shift {
-                        modifiers |= Modifiers::SHIFT;
-                    }
-                    fixture.key(key, modifiers).key(key, modifiers).idle(2);
-                    let stopped = view.get();
-                    let picture = image(stopped);
-                    let kept_edge = match (sideways, direction > 0.0) {
-                        (true, true) => picture.right() - stopped.rect.left(),
-                        (true, false) => stopped.rect.right() - picture.left(),
-                        (false, true) => picture.bottom() - stopped.rect.top(),
-                        (false, false) => stopped.rect.bottom() - picture.top(),
-                    };
-                    assert!((kept_edge - 100.0).abs() < 0.1, "{key:?} sideways={sideways} shift={shift} zoom={zoom}: {stopped:?}");
-                    assert_eq!(stopped.zoom, zoom);
-                    assert_eq!(fixture.focused(), focused, "paging keeps focus on the canvas");
-                    assert_eq!(fixture.tree().focused_key(), canvas.node, "the accessibility tree keeps focus on the canvas");
-                    let reverse = if key == Key::PageUp { Key::PageDown } else { Key::PageUp };
-                    fixture.key(reverse, modifiers);
-                    assert_ne!(view.get().center, stopped.center, "the opposite direction can leave the limit");
                 }
             }
         }

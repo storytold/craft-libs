@@ -65,22 +65,30 @@ use std::sync::Arc;
 /// Its key is also its content's version: a container inside measures under it, so a run with a new key measures its
 /// bodies afresh, in the first pass, instead of taking what they measured under the last key. A run with the same key
 /// (input reached it) takes those measures. A key that holds an input it cannot follow (`changes_every_pass`) gives
-/// no version: the containers inside measure as outside any view.
+/// no version: the containers inside measure as outside any view. A view whose content changes its values every pass
+/// in a layout that stays (a bar's live number fields during a drag) gives its own content version instead
+/// ([`layout_version`](Self::layout_version)).
 ///
 /// Its content is a layout room of its own, as a pane's is: the flow of the body around it (a column's sweep, a grid's
 /// cursor) does not reach in, so the room it is given reaches it only through its place. Its direct children go on with
 /// the flow the view stands in: the first one starts that flow when the view does, and each one keeps the gap a `Stack`
-/// body leaves before the view, so a section shown in the view stands where it stands shown without it. To the body
-/// around it the view is one unit, sized by its content's measure. In a shrinking `Row` it is a unit the row narrows
+/// body leaves before the view, so a section shown in the view stands where it stands shown without it. In a `Grid`
+/// cell they take the cell's width, and the view sits at the middle of its cell under `CellAlign::Center`, by the whole
+/// pixel, as a line shown there without the view does. In a wrapping `Row` the view goes on the next line when it does
+/// not fit the rest of its line, and makes its line at least as tall as itself; while all its direct children stay on
+/// the content's first line, they take the height of that line, at its middle when they are one line, as they do shown
+/// in the row without the view. To the body around it the view is one unit, sized by its content's measure. In a
+/// shrinking `Row` it is a unit the row narrows
 /// as it narrows a body unit: from what its content takes in no room down to what it takes with every leaf at its
 /// least. When the row narrows it, the width the row gives it is the room of its place; otherwise it shows as in no
 /// room, in the row's flow region. Its leaves fit the view's room, as they fit the room of a `Stack` the view is shown
 /// in.
 ///
 /// In a `Stack` or `Row` body that shares its height or width among the children that fill it, a view whose content
-/// fills that axis (a direct child of the content given it to fill, as a fill-width bar in a shell slot) is one of
-/// those children, as that child shown without the view would be: the body counts it, and gives it its share as the
-/// room of its place, so a new share runs it. Which axis its content filled is kept with its measure. In a shrinking
+/// fills that axis (a direct child of the content given it to fill, as a fill-width bar in a shell slot) holds those
+/// children: each such child is one of them, as shown without the view, which the body counts with its weight and gives
+/// its share, so a new share runs the view. Which axis its content filled is kept with its measure, with the sum of
+/// those children's weights. In a shrinking
 /// `Row` that does not share its width, its content sizes from its content along x: a child that fills there takes its
 /// measured width.
 ///
@@ -115,6 +123,8 @@ pub struct MemoView<P, R> {
     lazy: Lazy,
     props: P,
     show: fn(&mut P, &mut Ui) -> R,
+    /// The content version the bodies inside measure under, in place of the key ([`layout_version`](Self::layout_version)).
+    layout: Option<u64>,
 }
 
 impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoView<P, R> {
@@ -123,7 +133,17 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
     /// outside every scroll area. A second view with its id in one pass is reported (a debug assertion, as for other
     /// duplicate ids).
     pub fn new(id: impl Hash, props: P, show: fn(&mut P, &mut Ui) -> R) -> MemoView<P, R> {
-        MemoView { lazy: Lazy::new(id, 0.0), props, show }
+        MemoView { lazy: Lazy::new(id, 0.0), props, show, layout: None }
+    }
+
+    /// The bodies inside measure under `version` instead of the view's key: a run with a new key and the same
+    /// `version` takes what they measured in the last run instead of measuring them again first. It is for content
+    /// whose values change while its layout stays, as a bar's live number fields during a drag: `version` holds what
+    /// decides the layout (which controls show, and how), not the values. When a run with the same `version` lays out
+    /// differently after all, its real run finds that and asks for the frame's discard pass, which measures it again.
+    pub fn layout_version(mut self, version: u64) -> Self {
+        self.layout = Some(version);
+        self
     }
 
     /// Shows the view in a scroll area as outside one: out of view it still runs or replays, its focus stops and
@@ -144,11 +164,14 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
     }
 
     fn show_in_tree(self, ui: &mut Ui) -> Option<R> {
-        let MemoView { lazy, mut props, show } = self;
+        let MemoView { lazy, mut props, show, layout } = self;
         let ctx = ui.ctx().clone();
-        // In the counting sweep of a shrinking row the view reports what it takes in no room, as a leaf there does.
+        // In the counting sweep of a shrinking row the view reports what it takes in no room, as a leaf there does. Once
+        // the row knows the share of its children that fill it, those in the view measure in the room their share
+        // leaves them, as shown without the view (`Scoped::start_view_room`).
         let env = Env::of(ui);
-        let (env, unbounded) = if matches!(env.shrink, Some(Shrink::Count(_))) {
+        let sharing = env.shares() == Some(craft_behavior::Axis::X) && env.fill_share.is_some();
+        let (env, unbounded) = if matches!(env.shrink, Some(Shrink::Count(_))) && !sharing {
             let env = env.derive_local(|scoped| scoped.unbounded.0 = true);
             let installed = Env::install_for(ui, env.clone());
             (env, Some(installed))
@@ -157,19 +180,28 @@ impl<P: MemoProps, R: Clone + PartialEq + Shift + Send + Sync + 'static> MemoVie
         };
         let id = lazy.id(ui, &env);
         let (key, follows) = Self::key(&ctx, &env, &props, show);
+        let on_line = super::lazy::children_on_line(&ctx, &env, id, ui.is_sizing_pass());
+        let wrap_line = crate::layout::view_line(ui, &env, id);
         let shown = lazy.run_keyed((ui, env.clone()), std::any::type_name::<P>(), crate::runtime::lazy::Key::Memo(key), |ui, run| {
             // The content is a layout room of its own: the flow of the body around it does not reach in. It keeps how
             // that body sizes from its content, whether its leaves fit their room and which axis it shares among the
             // children that fill it (`Scoped::start_view_room`), so the view takes what its content used there, as the
             // same content shown without the view would.
-            // Its direct children go on with the flow the view stands in (`layout::open_view_flow`).
-            // Its key is its content's version: a body inside measures under it (`Scoped::view_version`).
+            // Its direct children go on with the flow the view stands in (`layout::open_view_flow`), and take the width
+            // of the `Grid` cell it takes (`layout::view_cell_width`). While all stay on their first line they also take
+            // the height of the wrapping row's line it goes on (`layout::view_line`).
+            // Its key is its content's version, or the layout version it was given: a body inside measures under it
+            // (`Scoped::view_version`).
             let flow = crate::layout::open_view_flow(&ctx, &env, id);
+            let cell = crate::layout::view_cell_width(&ctx, &env, id);
             let installed = Env::install_for(
                 ui,
                 env.derive_local(|scoped| {
-                    scoped.start_view_room(id, flow, crate::layout::view_fill_axis(&ctx, &env));
-                    scoped.view_version = follows.then_some(key);
+                    scoped.start_view_room(id, (flow, cell, wrap_line), crate::layout::view_fill_axis(&ctx, &env), on_line);
+                    scoped.view_version = match layout {
+                        Some(layout) => Some(u128::from(layout)),
+                        None => follows.then_some(key),
+                    };
                 }),
             );
             let out = show(&mut props, ui);
