@@ -504,7 +504,7 @@ fn hostile_run_values_write_an_outline_without_a_panic() {
     }
     let mut long = hello("Arial", 0.0, "");
     if let Op::Text { run, .. } = &mut long {
-        run.chars = vec![('a', 0.0); 32_769];
+        run.chars = vec![('a', 0.0); crate::text::MAX_CHARS + 1];
     }
     runs.push(long);
     let n = runs.len();
@@ -532,6 +532,19 @@ fn the_header_bounds_reach_a_character_past_the_runs_end() {
     // The run starts 20 pt in, and the second character is a 12 pt em wide at most.
     let em_end = ((20.0 + 100.0 + 12.0) * emf::UNITS_PER_PT).round() as i32;
     assert_eq!(i32_at(&back, 16), em_end, "the bounds hold the second character's cell");
+}
+
+#[test]
+fn a_run_is_placed_along_the_baseline_its_font_draws() {
+    // The second character is back at the origin, a long way from the first.
+    for angle in [0.049, 45.06, 200.04] {
+        let p = parse(&write_emf(&[run_at([1.0e6, 0.0], 0.0, angle)], 200.0, 100.0)).unwrap();
+        let t = texts(&p)[0];
+        let [a, b, _, _, e, f] = t.transform;
+        let d = f64::from(t.dx[0]);
+        let at = (e + a * d, f + b * d);
+        assert!(close(at.0, 20.0, 1.0) && close(at.1, 50.0, 1.0), "{angle} degrees: {at:?}");
+    }
 }
 
 #[test]

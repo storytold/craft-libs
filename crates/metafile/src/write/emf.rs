@@ -468,7 +468,8 @@ impl Writer {
     /// rounded absolute positions, so rounding never accumulates along the line.
     fn text(&mut self, run: &TextRun) {
         let k = UNITS_PER_PT;
-        let (sin, cos) = run.angle.rem_euclid(360.0).to_radians().sin_cos();
+        let tenths = tenths_of_degree(run.angle);
+        let (sin, cos) = (f64::from(tenths) / 10.0).to_radians().sin_cos();
         // Along the baseline and down from it, in picture space (y down).
         let along = |d: f64| run.origin + kurbo::Vec2::new(cos, -sin) * d;
         let below = kurbo::Vec2::new(sin, cos);
@@ -487,7 +488,7 @@ impl Writer {
             [along(lo) - below * run.size, along(lo) + below * (run.size / 4.0), along(hi) - below * run.size, along(hi) + below * (run.size / 4.0)];
         let b = corners.iter().map(|p| self.dev(*p)).fold(None, |acc, p| Some(union(acc, [p[0], p[1], p[0], p[1]]))).unwrap_or([0, 0, -1, -1]);
         self.grow(b);
-        self.font(run);
+        self.font(run, tenths);
         if !self.text_align {
             self.record(SETTEXTALIGN, |o| o.u32(TA_BASELINE));
             self.text_align = true;
@@ -522,10 +523,10 @@ impl Writer {
         self.record(DELETEOBJECT, |o| o.u32(FONT));
     }
 
-    /// EMR_EXTCREATEFONTINDIRECTW for `run` (a LogFontExDv with no design axes), selected.
-    fn font(&mut self, run: &TextRun) {
+    /// EMR_EXTCREATEFONTINDIRECTW for `run` (a LogFontExDv with no design axes) with its baseline
+    /// at `tenths` of a degree, selected.
+    fn font(&mut self, run: &TextRun, tenths: i32) {
         let height = -((run.size * UNITS_PER_PT).round().clamp(1.0, MAX_COORD) as i32);
-        let tenths = ((run.angle.rem_euclid(360.0) * 10.0).round() as i64).rem_euclid(3600) as i32;
         let face: Vec<u16> = run.face.encode_utf16().collect();
         self.record(EXTCREATEFONTINDIRECTW, |o| {
             o.u32(FONT);
@@ -608,4 +609,9 @@ impl Writer {
             o.u32(1);
         });
     }
+}
+
+/// `angle` as a font escapement holds it: whole tenths of a degree, 0..3600.
+fn tenths_of_degree(angle: f64) -> i32 {
+    ((angle.rem_euclid(360.0) * 10.0).round() as i32).rem_euclid(3600)
 }

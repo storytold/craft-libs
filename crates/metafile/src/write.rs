@@ -41,8 +41,8 @@ const MAX_FLATTEN_PER_CURVE: f64 = 4096.0;
 /// A curve whose control polygon is longer than this, or has a point further out, is written as
 /// a line: kurbo squares and cubes coordinates when it sizes its work, which overflows there.
 const MAX_FLATTEN_LENGTH: f64 = 1e60;
-/// Most characters one [`TextRun`] writes as text.
-const MAX_TEXT_CHARS: usize = 32_768;
+/// Most characters one [`TextRun`] writes as text: what the EMF reader keeps of one record.
+const MAX_TEXT_CHARS: usize = crate::text::MAX_CHARS;
 /// Most UTF-16 units a LOGFONT face name holds before its NUL.
 const MAX_FACE_UNITS: usize = 31;
 /// Text positions and sizes are kept within this many points.
@@ -127,7 +127,7 @@ pub struct TextRun {
 }
 
 impl TextRun {
-    /// Whether the EMF writer writes this run as text: 1 to 32,768 characters, each a single
+    /// Whether the EMF writer writes this run as text: 1 to 16,384 characters, each a single
     /// UTF-16 unit and not a control character; a face name of 1 to 31 UTF-16 units with no NUL;
     /// a positive size; and every number finite and within 10 million points.
     pub fn emf_writable(&self) -> bool {
