@@ -80,7 +80,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     }
 
     /// The scroll range of a view `view` high as a scroll span from its start: the extent and the offset's place in it,
-    /// which the scroll bar, the fades and the wheel read.
+    /// which the wheel reads.
     pub(super) fn scroll_extent(&self, view: f32) -> (f64, f64) {
         let least = self.min_offset(view);
         (self.max_offset(view) - least + f64::from(view), self.offset - least)
