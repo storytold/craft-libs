@@ -434,6 +434,20 @@ pub(crate) fn hide_behind_modal(ctx: &Context, written: &IdSet) {
 /// already: only the node's own write clears its actions, and that ran.
 pub(crate) fn offer_context_menu(ctx: &Context, id: Id) {
     crate::runtime::pointer::takes_context_clicks(ctx, id);
+    declare_context_action(ctx, id);
+    crate::runtime::replay::journal(ctx, || id, |ctx, &id| offer_context_menu(ctx, id));
+}
+
+/// Records that the node of `id` offers the context menu action, whose request another component answers (a
+/// collection answers its rows'): `id`'s own hit shapes keep their sense, so a secondary press on them still reaches
+/// the component that opens the menu.
+pub(crate) fn offer_context_action(ctx: &Context, id: Id) {
+    declare_context_action(ctx, id);
+    crate::runtime::replay::journal(ctx, || id, |ctx, &id| offer_context_action(ctx, id));
+}
+
+/// The context menu action on the node of `id` and its parts' nodes, as [`offer_context_menu`] declares it.
+fn declare_context_action(ctx: &Context, id: Id) {
     let (written, parts) = with_emitted(ctx, |emitted| {
         emitted.context.insert(id);
         (emitted.written.contains(&id), emitted.context_parts.get(&id).cloned().unwrap_or_default())
@@ -444,7 +458,6 @@ pub(crate) fn offer_context_menu(ctx: &Context, id: Id) {
     for part in parts {
         ctx.accesskit_node_builder(part, |node| node.add_action(accesskit::Action::ShowContextMenu));
     }
-    crate::runtime::replay::journal(ctx, || id, |ctx, &id| offer_context_menu(ctx, id));
 }
 
 /// Records that the sub-node `node` of the component `owner` belongs to a part that takes context requests: a
