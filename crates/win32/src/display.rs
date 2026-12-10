@@ -11,8 +11,8 @@ use std::ffi::c_void;
 use std::path::PathBuf;
 
 use windows_sys::Win32::Devices::Display::{
-    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER,
-    DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME, DisplayConfigGetDeviceInfo,
+    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO,
+    DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME, DisplayConfigGetDeviceInfo,
     GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
 };
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
@@ -86,9 +86,8 @@ fn active_display_paths() -> Option<Vec<DISPLAYCONFIG_PATH_INFO>> {
         let mut path_info = vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize];
         let mut mode_info = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
         // SAFETY: both vectors hold the supplied number of initialized records and stay live for the call.
-        let status = unsafe {
-            QueryDisplayConfig(flags, &mut paths, path_info.as_mut_ptr(), &mut modes, mode_info.as_mut_ptr(), std::ptr::null_mut())
-        };
+        let status =
+            unsafe { QueryDisplayConfig(flags, &mut paths, path_info.as_mut_ptr(), &mut modes, mode_info.as_mut_ptr(), std::ptr::null_mut()) };
         match status {
             ERROR_SUCCESS => {
                 path_info.truncate(paths as usize);
