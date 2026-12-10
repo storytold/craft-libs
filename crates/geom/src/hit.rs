@@ -66,6 +66,8 @@ pub fn fill_contains(path: &BezPath, rule: FillRule, p: Point) -> bool {
 /// has. kurbo's winding leaves that edge out, so a point beside it counted as outside the fill:
 /// an open path lost its fill clicks on that side (a reflection moved the edge to the other one).
 fn closed(path: &BezPath) -> Cow<'_, BezPath> {
+    // A drawing command straight after a ClosePath starts a subpath of its own: write its move out.
+    let path = crate::bez::explicit_moves(path);
     let mut open = false;
     let mut needs = false;
     for el in path.elements() {
@@ -79,7 +81,7 @@ fn closed(path: &BezPath) -> Cow<'_, BezPath> {
         }
     }
     if !(needs || open) {
-        return Cow::Borrowed(path);
+        return path;
     }
     let mut out = BezPath::new();
     let mut open = false;
@@ -304,6 +306,25 @@ mod tests {
         let mut two = open.clone();
         two.extend(kurbo::Affine::translate((0.0, 100.0)) * open.clone());
         assert!(fill_contains(&two, FillRule::NonZero, Point::new(100.0, 100.0)) && fill_contains(&two, FillRule::NonZero, Point::new(100.0, 200.0)));
+    }
+
+    #[test]
+    fn subpath_continuing_after_close_path_fills_as_closed() {
+        // A square closed with Z, then lines straight on: they start a subpath at the square's start
+        // (0, 0), left open. Its fill is the triangle (0, 0), (-10, 0), (-10, 10).
+        let mut bp = BezPath::new();
+        bp.move_to((0.0, 0.0));
+        bp.line_to((10.0, 0.0));
+        bp.line_to((10.0, 10.0));
+        bp.line_to((0.0, 10.0));
+        bp.close_path();
+        bp.line_to((-10.0, 0.0));
+        bp.line_to((-10.0, 10.0));
+        for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+            assert!(fill_contains(&bp, rule, Point::new(5.0, 5.0)), "{rule:?}: the square");
+            assert!(fill_contains(&bp, rule, Point::new(-8.0, 2.0)), "{rule:?}: the continuation's fill");
+            assert!(!fill_contains(&bp, rule, Point::new(-2.0, 8.0)), "{rule:?}: beyond its closing edge");
+        }
     }
 
     #[test]
