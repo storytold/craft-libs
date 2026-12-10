@@ -207,6 +207,9 @@ pub enum DocumentTabsEvent<D> {
     },
     /// The strip's empty room after the tabs was double-clicked: the host opens a new document there.
     EmptyDoubleClick,
+    /// A drag started on the strip's empty room this pass: the host makes the room a handle of its own, such as the
+    /// title bar's move of its window.
+    EmptyDrag,
 }
 
 /// What `DocumentTabs::show` returns.
@@ -555,6 +558,9 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
         events.extend(shown.torn_off.map(|torn| DocumentTabsEvent::TornOff { documents: torn.keys, at: torn.pointer }));
         if shown.empty_double {
             events.push(DocumentTabsEvent::EmptyDoubleClick);
+        }
+        if shown.empty_drag {
+            events.push(DocumentTabsEvent::EmptyDrag);
         }
         DocumentTabsOutput { response, events, hovered: hovered.into_inner() }
     }

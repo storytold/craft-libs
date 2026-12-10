@@ -692,6 +692,29 @@ fn a_modified_tab_shows_its_mark_after_the_name_part() {
     assert!(apart < star.width() / 2.0, "the mark takes its room once: {named_tab:?} against {whole_tab:?}, the mark {star:?}");
 }
 
+/// A drag that starts on the empty room after the last document tab reaches the host, which makes the room a handle
+/// (a title bar moves its window by it); a drag that starts on a tab does not.
+#[trial]
+fn a_drag_on_the_empty_strip_reaches_the_host() {
+    use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [DocumentTab::new(0_usize, "One"), DocumentTab::new(1, "Two")];
+        let out = DocumentTabs::new("Documents", &tabs).selected(0).show(ui);
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.room(egui::Vec2::new(640.0, 120.0)).settle();
+    let last = fixture.by_label("Two").expect("the tab's node").rect;
+    let empty = egui::Pos2::new(last.right() + 60.0, last.center().y);
+    fixture.drag_at(empty, egui::Vec2::new(40.0, 20.0)).settle();
+    assert!(seen.borrow().contains(&DocumentTabsEvent::EmptyDrag), "{:?}", seen.borrow());
+    seen.borrow_mut().clear();
+    fixture.drag_at(last.center(), egui::Vec2::new(0.0, 4.0)).settle();
+    let seen = seen.borrow();
+    assert!(!seen.contains(&DocumentTabsEvent::EmptyDrag), "{seen:?}");
+}
+
 /// A middle click on a document tab asks to close it, unless the tab cannot close; it does not show the tab.
 #[trial]
 fn a_middle_click_closes_a_closable_document_tab() {
