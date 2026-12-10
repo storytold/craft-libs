@@ -634,30 +634,60 @@ fn without_the_corner_menu_a_right_click_on_the_corner_opens_nothing() {
     let left = egui::pos2(canvas.min.x + 4.0, canvas.center().y);
     assert_eq!(right_click_at(&mut fixture, &asked, left), ((Some(RulerPart::Vertical), false), true), "the left strip keeps its menu");
     for (key, mods) in [(egui::Key::F10, egui::Modifiers::SHIFT), (egui::Key::Menu, egui::Modifiers::NONE)] {
-        let keyed = menu_key_on_corner(&mut fixture, &asked, &watched, corner, key, mods);
+        let keyed = menu_key_at(&mut fixture, &asked, &watched, corner, key, mods);
         assert_eq!(keyed, ((None, false), false, false), "{key:?} on the corner opens nothing and leaves no request");
     }
 
     let (mut fixture, canvas, asked, watched) = rulers_over_a_tool(|rulers| rulers);
     let corner = canvas.min + Vec2::splat(4.0);
     assert_eq!(right_click_at(&mut fixture, &asked, corner), ((Some(RulerPart::Corner), false), true), "by default the corner opens the menu");
-    let keyed = menu_key_on_corner(&mut fixture, &asked, &watched, corner, egui::Key::F10, egui::Modifiers::SHIFT);
-    assert_eq!(keyed, ((Some(RulerPart::Corner), false), true, false), "by default Shift+F10 on the corner opens the menu");
+    let keyed = menu_key_at(&mut fixture, &asked, &watched, corner, egui::Key::F10, egui::Modifiers::SHIFT);
+    assert_eq!((keyed.0, keyed.1), ((Some(RulerPart::Corner), false), true), "by default Shift+F10 on the corner opens the menu");
+    // The strips are pointer-only, so the part to compare with is a guide: a focusable part that opens its own menu
+    // from the key in the same way.
+    let (mut guided, on_guide, asked, watched) = a_guide_on_a_canvas();
+    let guide = menu_key_at(&mut guided, &asked, &watched, on_guide, egui::Key::F10, egui::Modifiers::SHIFT);
+    assert_eq!(keyed.2, guide.2, "by default the corner leaves a context request just as a guide does when its menu opens from the key");
 }
 
-/// Focuses the rulers' corner at `corner` with a click, presses `key` with `mods`, and reports what it asked for,
+/// A canvas whose body shows one unlocked guide, a focusable part that opens its own menu, with what `menu_key_at`
+/// reads, and a point on the guide.
+fn a_guide_on_a_canvas() -> (Fixture, Pos2, Asked, Watched) {
+    use craft_ui::canvas::{Guide, GuideKey};
+    use craft_ui::canvas_controls::Guides;
+    use craft_ui::contract::Props as _;
+    use craft_ui::testing::tool_fixture;
+    let guides = RefCell::new(vec![Guide::new(GuideKey::new(1), craft_behavior::Axis::Y, 200.0)]);
+    let watched: Watched = Rc::new((Cell::new(None), Cell::new(false)));
+    let watch = Rc::clone(&watched);
+    let mut fixture = Fixture::new(move |ui| {
+        let at = ui.available_rect_before_wrap();
+        let view = CanvasView::new(at, Point::new(f64::from(at.center().x), f64::from(at.center().y)), 1.0);
+        let id = tool_fixture::canvas_id("Document");
+        let _ = Canvas::new("Document").id(id).document(tool_fixture::DOCUMENT).view(view).show(ui, |ui, body| {
+            let _ = Guides::new("Guides", id, Bind::bound(&mut *guides.borrow_mut())).interactive(true).show_at(ui, body.rect);
+        });
+        if let Some(id) = watch.0.get() {
+            watch.1.set(watch.1.get() || craft_ui::testing::focus::context_request(ui.ctx(), id).is_some());
+        }
+    });
+    fixture.room(Vec2::new(500.0, 400.0)).settle();
+    (fixture, egui::pos2(200.0, 300.0), Rc::new(RefCell::new((None, false))), watched)
+}
+
+/// Focuses the part of the rulers at `at` with a click, presses `key` with `mods`, and reports what it asked for,
 /// whether the units menu opened, and whether the rulers left a context request for the containers around them.
-fn menu_key_on_corner(
+fn menu_key_at(
     fixture: &mut Fixture,
     asked: &Asked,
     watched: &Watched,
-    corner: Pos2,
+    at: Pos2,
     key: egui::Key,
     mods: egui::Modifiers,
 ) -> ((Option<RulerPart>, bool), bool, bool) {
-    fixture.click_at(corner).settle();
-    let (rulers, part) = fixture.focused_stop().expect("the click focuses the corner");
-    assert!(part.is_some(), "the click focuses the corner, a part of the rulers");
+    fixture.click_at(at).settle();
+    let (rulers, part) = fixture.focused_stop().expect("the click focuses the rulers");
+    assert!(part.is_some(), "the click focuses a part of the rulers");
     *asked.borrow_mut() = (None, false);
     watched.0.set(Some(rulers));
     watched.1.set(false);
