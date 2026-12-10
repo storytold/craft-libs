@@ -1,0 +1,36 @@
+[package]
+name = "craft-publish"
+description = "Publishing media to video platforms: YouTube resumable uploads and Google sign-in for installed apps, over a transport trait with the HTTPS client behind the `net` feature"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# The HTTPS transport (pure-Rust TLS: rustls + RustCrypto, OS certificate verification). Off by
+# default (and in wasm builds).
+net = ["dep:ureq", "dep:rustls", "dep:rustls-rustcrypto"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+base64 = "0.23"
+sha2 = "0.10"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"], optional = true }
+rustls = { version = "0.23", default-features = false, optional = true }
+rustls-rustcrypto = { version = "0.0.2-alpha", optional = true }
+
+# Signing in (PKCE verifiers and sign-in state from the operating system's random source, and a
+# loopback listener) needs a desktop build.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+getrandom = "0.3"
+
+[dev-dependencies]
+# The integration tests drive the real HTTP transport against a local fake server.
+craft-publish = { path = ".", features = ["net"] }
