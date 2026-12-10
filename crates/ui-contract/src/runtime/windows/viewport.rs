@@ -342,7 +342,13 @@ pub(crate) struct PopupOpen<'a> {
 pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&mut Ui)) {
     let opener = crate::runtime::egui::pass::current_viewport(ctx);
     let viewport = viewports::viewport_id(open.id);
-    let opening = PerViewport::<Record>::with(ctx, viewport, |record| record.opener.replace(opener).is_none());
+    let opening = PerViewport::<Record>::with(ctx, viewport, |record| {
+        let opening = record.opener.replace(opener).is_none();
+        if opening {
+            record.opener_place = None;
+        }
+        opening
+    });
     if opening && open.spec.takes_focus {
         let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
         shared(ctx, |shared| {

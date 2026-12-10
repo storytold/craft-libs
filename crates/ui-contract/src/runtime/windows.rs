@@ -235,6 +235,9 @@ pub(crate) struct Record {
     min_size: Option<Vec2>,
     /// For a popup window ([`show_popup`]): the window its layer was opened from, while the layer shows.
     opener: Option<ViewportId>,
+    /// For a popup window: where its opener was when the opener's pass first saw the popup open
+    /// ([`opener_moved`]).
+    opener_place: Option<Rect>,
     /// The window an Escape nothing in this one takes goes to: the one it was opened from, where its spec says so
     /// (`WindowSpec::hands_on_cancel`).
     cancel_to: Option<ViewportId>,
@@ -827,6 +830,17 @@ pub(crate) fn pressed_outside_root(ctx: &Context, id: Id, any_button: bool) -> b
             && (any_button || button == egui::PointerButton::Primary)
             && !in_family(ctx, viewport, ViewportId::ROOT)
     })
+}
+
+/// Whether the user moved or resized the window whose pass is running, which opened the popup window `popup`, since the
+/// popup opened. The press that starts that often never reaches the app: the OS takes it at the window's edge or title
+/// bar. A window sized by its content changes size without the user, who can't resize it.
+pub(crate) fn opener_moved(ctx: &Context, popup: ViewportId) -> bool {
+    let facts = viewports::current(ctx);
+    let Some(place) = facts.outer.or(facts.inner) else { return false };
+    let resizable = PerViewport::<Record>::with(ctx, pass::current_viewport(ctx), |record| record.resizable != Some(false));
+    let opened = PerViewport::<Record>::with(ctx, popup, |record| *record.opener_place.get_or_insert(place));
+    opened.min != place.min || (resizable && opened.size() != place.size())
 }
 
 /// Whether `viewport`'s window is `window` or a popup window opened from it, at any depth.
