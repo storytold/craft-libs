@@ -210,9 +210,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the locally preserved, user-authored Timewarp AVB"]
-    fn saved_timewarp_position_tables() {
-        let path = std::env::var("FILMCRAFT_AVID_TIMEWARP_BIN").unwrap();
+    #[ignore = "set CRAFT_AVB_TIMEWARP_BIN to the locally preserved, user-authored Timewarp AVB"]
+    fn timewarp_corpus_saved_position_tables() {
+        let path = std::env::var("CRAFT_AVB_TIMEWARP_BIN").unwrap();
         let bytes = std::fs::read(path).unwrap();
         let bin = super::super::index(&bytes).unwrap();
         let mut positions = Vec::new();
