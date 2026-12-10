@@ -80,6 +80,7 @@ fn map(document: &Document, opts: &ImportOptions<'_>, report: &mut Report, limit
     for s in &document.sequences {
         imp.sequence(s);
     }
+    imp.label_sequences();
     imp.panel();
     imp.file_bins();
     imp.b.top = top.iter().filter_map(|s| imp.sequences.get(s.object_uid.as_str()).copied()).collect();
@@ -216,11 +217,6 @@ impl<'d> Imp<'d, '_, '_> {
                 if let Some(bin) = entry.bin {
                     self.filed.insert(id, bin);
                 }
-                if let Some(label) = label_of(entry.color_label)
-                    && let Some(item) = self.b.p.item_mut(id)
-                {
-                    item.label = label;
-                }
             }
             if s.work_out > Tick::ZERO
                 && let Some(item) = self.b.p.item_mut(id)
@@ -228,6 +224,27 @@ impl<'d> Imp<'d, '_, '_> {
                 item.ext = ext(serde_json::json!({ "work_out": s.work_out.0 }));
             }
             self.sequences.insert(&s.object_uid, id);
+        }
+    }
+
+    /// Give each sequence the colour label of its first panel listing. This runs after every
+    /// sequence is built: a clip without a label of its own copies the label its item has when
+    /// the clip is built, and a clip that plays a sequence keeps the importer's default, as one
+    /// that plays media does.
+    fn label_sequences(&mut self) {
+        let document: &'d Document = self.document;
+        let mut listed: HashSet<&str> = HashSet::new();
+        for entry in &document.items {
+            let Some(uid) = entry.nested_sequence.as_deref() else { continue };
+            if !listed.insert(uid) {
+                continue;
+            }
+            if let Some(label) = label_of(entry.color_label)
+                && let Some(&id) = self.sequences.get(uid)
+                && let Some(item) = self.b.p.item_mut(id)
+            {
+                item.label = label;
+            }
         }
     }
 

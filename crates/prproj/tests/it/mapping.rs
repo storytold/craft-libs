@@ -182,6 +182,30 @@ fn a_clip_keeps_its_own_colour_label_when_its_item_has_another() {
 }
 
 #[test]
+fn a_clip_playing_a_labelled_sequence_keeps_the_default_unless_it_has_its_own_label() {
+    let mut plain = clip("plain", 0, 2);
+    plain.media_path = None;
+    plain.nested_sequence = Some("in".into());
+    let mut own = clip("own", 2, 4);
+    own.media_path = None;
+    own.nested_sequence = Some("in".into());
+    own.color_label = Some(4);
+    let inner = sequence("in", vec![track("video", 0, vec![clip("a", 0, 4)])]);
+    let outer = sequence("out", vec![track("video", 0, vec![plain, own])]);
+    let mut doc = document(vec![inner, outer]);
+    let mut listed = entry("Sequence in");
+    listed.nested_sequence = Some("in".into());
+    listed.color_label = Some(7);
+    doc.items = vec![listed];
+    let (imported, _) = run(&doc);
+    let items = &timeline(&imported, "Sequence out").video_tracks[0].items;
+    let inner_item = imported.project.items.values().find(|i| i.name == "Sequence in").unwrap();
+    assert_eq!(inner_item.label, Label::Mango, "the sequence shows its panel label");
+    assert_eq!(items[0].label, Label::Forest, "an unlabelled clip keeps the default, not the sequence's panel label");
+    assert_eq!(items[1].label, Label::Cerulean, "a clip's own label wins");
+}
+
+#[test]
 fn a_shared_transition_joins_both_clips_and_one_sided_ones_fade() {
     let shared = |head: bool| SourceTransition {
         object_id: "x".into(),
