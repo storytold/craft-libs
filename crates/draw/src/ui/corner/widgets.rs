@@ -5,10 +5,11 @@ use super::style::CornerStyle;
 use super::words::CornerWords;
 use super::{CornerEdit, CornerRef, CornerTarget};
 use crate::geometry::fillet::fillet;
+use crate::ui::object_view::ObjectView;
 use crate::ui::transform::TransformReach;
-use craft_behavior::kurbo::{Point, Vec2 as DocVec};
+use craft_behavior::kurbo::{Affine, Point, Vec2 as DocVec};
 use craft_behavior::{HitLevel, HitPriority, HitShape, NavShape, PartKey, PointerButton, PressPhase, Roving, Sense};
-use craft_ui::canvas::{NUDGE, NUDGE_FAR, canvas_space, readout};
+use craft_ui::canvas::{CanvasSpace, NUDGE, NUDGE_FAR, canvas_space, readout};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, WordSetCx as _,
@@ -81,6 +82,10 @@ pub struct CornerWidgets<'a> {
     /// The widgets' outline and dot in the host's colour, else `overlay.line`.
     #[prop]
     color: Option<DataColor>,
+    /// The targets are in an object's own coordinates (a clip's), which `transform` maps to the document: the corners,
+    /// their radii and the drags are measured there, and the widgets are drawn and hit through it.
+    #[prop(name = "object_transform")]
+    object: Affine,
     report: Report,
 }
 
@@ -94,6 +99,7 @@ impl<'a> CornerWidgets<'a> {
             hide_above: Self::HIDE_ABOVE,
             reach: TransformReach::Box,
             color: None,
+            object: Affine::IDENTITY,
             report: Report::default(),
         }
         .label(label)
@@ -139,12 +145,18 @@ impl CornerWidgets<'_> {
     }
 
     /// The widgets of the targets now, on screen.
-    fn shown(&self, style: &CornerStyle, targets: Option<&Vec<CornerTarget>>, view: &craft_behavior::CanvasView) -> Vec<Widget> {
-        targets.map_or_else(Vec::new, |targets| geometry::widgets(targets, view, style.inset, style.min_side, self.hide_above))
+    fn shown(&self, style: &CornerStyle, targets: Option<&Vec<CornerTarget>>, space: &CanvasSpace) -> Vec<Widget> {
+        let view = self.view_of(space);
+        targets.map_or_else(Vec::new, |targets| geometry::widgets(targets, &view, style.inset, style.min_side, self.hide_above))
+    }
+
+    /// The canvas view the targets are seen through.
+    fn view_of(&self, space: &CanvasSpace) -> ObjectView {
+        ObjectView::new(space.view, self.object)
     }
 
     /// The pointer on the widgets: grab, drag and the click reports.
-    fn run_pointer(&mut self, cx: &mut Cx<'_, Self>, widgets: &[Widget], view: &craft_behavior::CanvasView) {
+    fn run_pointer(&mut self, cx: &mut Cx<'_, Self>, widgets: &[Widget], view: &ObjectView) {
         for (at, widget) in widgets.iter().enumerate() {
             let Some(result) = cx.part_if_declared(WIDGET.at(at as u64)) else { continue };
             let press = result.press;
@@ -157,7 +169,8 @@ impl CornerWidgets<'_> {
                         .and_then(|t| t.corners.get(widget.corner.corner))
                         .and_then(|c| fillet(c.prev, c.vertex, c.next, 1.0))
                         .map(|f| f.step());
-                    *cx.memory::<Grab>() = Grab { corner: Some(widget.corner), from: widget.radius, step, press: view.to_doc(start.origin), targets };
+                    *cx.memory::<Grab>() =
+                        Grab { corner: Some(widget.corner), from: widget.radius, step, press: view.to_object(start.origin), targets };
                 }
                 PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
                     let grab = cx.memory::<Grab>().clone();
@@ -168,7 +181,7 @@ impl CornerWidgets<'_> {
                     if matches!(press.phase, PressPhase::DragStart { .. }) {
                         cx.begin();
                     }
-                    let radius = geometry::dragged_radius(grab.from, step, grab.press, view.to_doc(pos));
+                    let radius = geometry::dragged_radius(grab.from, step, grab.press, view.to_object(pos));
                     let edit = geometry::drag_edit(&grab.targets, corner, radius, press.mods.alt);
                     cx.propose(geometry::apply(&grab.targets, &edit));
                     self.show_readout(cx, pos, radius);
@@ -189,7 +202,7 @@ impl CornerWidgets<'_> {
                         // The release point is the gesture's last move: propose it and report it before the commit, so a
                         // host that applies `change` to its own types gets the last move too.
                         if let Some(step) = grab.step {
-                            let radius = geometry::dragged_radius(grab.from, step, grab.press, view.to_doc(pos));
+                            let radius = geometry::dragged_radius(grab.from, step, grab.press, view.to_object(pos));
                             let edit = geometry::drag_edit(&grab.targets, widget.corner, radius, press.mods.alt);
                             cx.propose(geometry::apply(&grab.targets, &edit));
                             self.report.change = Some(edit);
@@ -258,7 +271,7 @@ impl Component for CornerWidgets<'_> {
         if !self.takes_input() {
             return;
         }
-        let widgets = self.shown(cx.style, cx.value(), &space.view);
+        let widgets = self.shown(cx.style, cx.value(), &space);
         let reach = cx.style.reach;
         for (at, widget) in widgets.iter().enumerate() {
             cx.part(WIDGET.at(at as u64), HitShape::circle(widget.at, reach))
@@ -276,32 +289,34 @@ impl Component for CornerWidgets<'_> {
         if !self.takes_input() {
             return;
         }
-        let widgets = self.shown(cx.style, cx.value(), &space.view);
-        self.run_pointer(cx, &widgets, &space.view);
+        let widgets = self.shown(cx.style, cx.value(), &space);
+        self.run_pointer(cx, &widgets, &self.view_of(&space));
         self.run_keys(cx, &widgets);
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(space) = canvas_space(&cx.env) else { return };
-        let widgets = self.shown(cx.style, cx.value(), &space.view);
+        let widgets = self.shown(cx.style, cx.value(), &space);
         let draw = ui.draw();
         for widget in &widgets {
             paint_widget(&draw, widget.at, cx.style, self.color);
         }
     }
 
-    /// One object per widget, named "Corner i of n" and valued with its radius.
+    /// One object per widget, named "Corner i of n" and valued with its radius; under the control's automation key the
+    /// widget at `i` (from 0, as the parts count them) is `<key>.widget.<i>`.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let Some(space) = canvas_space(&cx.env) else { return };
         if !self.takes_input() {
             return;
         }
-        let widgets = self.shown(cx.style, cx.value(), &space.view);
+        let widgets = self.shown(cx.style, cx.value(), &space);
         let (words, units) = (cx.words::<CornerWords>(), cx.env.units());
         let n = widgets.len().to_string();
         for (at, widget) in widgets.iter().enumerate() {
             let radius = space.rulers().x.format_value(&units, widget.radius, 0.0);
             let node = access.node(WIDGET.at(at as u64), Role::BUTTON);
+            node.automation_key(&format!("widget.{at}"));
             node.name = Name::Text(words.corner.fill(&[("i", &(at + 1).to_string()), ("n", &n)]));
             node.value(words.value.fill(&[("radius", &radius)]));
         }
