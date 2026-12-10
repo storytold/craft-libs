@@ -88,11 +88,7 @@ fn a_tool_picker_arrow_fits_its_narrow_button() {
     for (look, filled) in [(DropdownArrow::Chevron, false), (DropdownArrow::Triangle, true)] {
         let mut fixture = Fixture::new(|ui| {
             let rect = Rect::from_min_size(ui.cursor().min + Vec2::splat(8.0), Vec2::new(12.0, 24.0));
-            IconButton::new(IconId::new("crop"))
-                .label("Crop Tool")
-                .popup(PopupKind::Dialog)
-                .popup_mark(PopupMark::Beside)
-                .show_at(ui, rect);
+            IconButton::new(IconId::new("crop")).label("Crop Tool").popup(PopupKind::Dialog).popup_mark(PopupMark::Beside).show_at(ui, rect);
         });
         fixture.root_value(look).settle();
         let button = fixture.by_label("Crop Tool").expect("the narrow picker button");
