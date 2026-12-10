@@ -41,7 +41,8 @@ pub struct PadGridStyle {
 /// comes up. Both report as `CollectionEvent::Item(key, PadEvent::..)`. Each pad's node has automation key
 /// `<key>.pad<n>` ([`pad_key`]), `n` its index in the source.
 ///
-/// The pads take the grid's width, shared by the columns, and are square. Under `PadOrder::BottomUp` the first pad
+/// The pads take the grid's width, shared by the columns; their height holds their content, the number line and the
+/// name line, so a wide grid's pads are wider than tall. Under `PadOrder::BottomUp` the first pad
 /// stands at the bottom start and the numbers rise along a row, then upward; the arrows go in screen directions.
 #[must_use = "show the grid"]
 #[derive(Component, Props)]
@@ -183,16 +184,16 @@ fn pad_text(cx: &StyleCx<'_>) -> (f32, f32) {
     (cx.tokens.typography.get(TypeRole::Caption).line_height, cx.tokens.space.pad.chip)
 }
 
-/// The least side of a pad and the gap between pads: the one size rule of the grid's layout and of a pad's measure. The
-/// least side holds a pad's content: the number line and the name line inside the insets.
+/// A pad's height and the gap between pads: the one size rule of the grid's layout and of a pad's measure. The height
+/// holds a pad's content, the number line and the name line inside the insets; it is also a pad's least width.
 fn pad_sizes(cx: &StyleCx<'_>) -> (f32, f32) {
     let (line, inset) = pad_text(cx);
     (2.0 * (line + inset), cx.tokens.space.gap.tight)
 }
 
-/// The width of `columns` pads of side `side`, `gap` apart.
-fn row_width(columns: usize, side: f32, gap: f32) -> f32 {
-    columns as f32 * side + columns.saturating_sub(1) as f32 * gap
+/// The width of `columns` pads `pad` wide, `gap` apart.
+fn row_width(columns: usize, pad: f32, gap: f32) -> f32 {
+    columns as f32 * pad + columns.saturating_sub(1) as f32 * gap
 }
 
 /// The source position of the pad at display position `at`, the screen read row by row from the top. Under `TopDown`
@@ -321,14 +322,14 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for PadGrid<'_, K>
         self.selection.as_mut().map(Bind::reborrow)
     }
 
-    /// The pads share `width` in `in_columns` columns, square; a grid given no width takes pads of the least side. The
-    /// arrows stop at the row ends and at the first and last rows.
+    /// The pads share `width` in `in_columns` columns, as tall as their content; a grid given no width takes pads of
+    /// the least width. The arrows stop at the row ends and at the first and last rows.
     fn item_layout(&self, source: &dyn ItemSource<K>, width: f32, cx: &StyleCx<'_>) -> TileLayout {
         let columns = self.column_count();
-        let (least, gap) = pad_sizes(cx);
-        let width = if width.is_finite() && width > 0.0 { width } else { row_width(columns, least, gap) };
-        let side = ((width - columns.saturating_sub(1) as f32 * gap) / columns as f32).max(0.0);
-        TileLayout::new(source, width, Vec2::splat(side), gap).in_columns(columns).nav(TileNav::Bounded)
+        let (height, gap) = pad_sizes(cx);
+        let width = if width.is_finite() && width > 0.0 { width } else { row_width(columns, height, gap) };
+        let pad_width = ((width - columns.saturating_sub(1) as f32 * gap) / columns as f32).max(0.0);
+        TileLayout::new(source, width, vec2(pad_width, height), gap).in_columns(columns).nav(TileNav::Bounded)
     }
 
     fn ideal_width(&self, _item: Option<Vec2>, _line: f32, cx: &StyleCx<'_>) -> f32 {
@@ -360,7 +361,7 @@ impl Component for Pad {
         let (state, text) = (&colors.state, &colors.text);
         let c = |rgba: Rgba| cx.color(rgba);
         let clear = c(Rgba::TRANSPARENT);
-        let (side, _) = pad_sizes(cx);
+        let (height, _) = pad_sizes(cx);
         let (line, inset) = pad_text(cx);
         PadStyle {
             metrics: Metrics::new(),
@@ -375,14 +376,14 @@ impl Component for Pad {
                 .on(States::new(c(text.on_selected), c(text.on_selected), c(text.on_selected), c(text.disabled)))
                 .when(Flags::CHECKED, c(text.normal)),
             edge: c(colors.line.control_edge),
-            side,
+            height,
             line,
             inset,
         }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(cx.style.side)
+        Vec2::splat(cx.style.height)
     }
 
     fn sense(&self) -> Sense {
@@ -450,8 +451,8 @@ pub struct PadStyle {
     ink: Stateful<StyleColor>,
     /// The pad's edge: a control's boundary, so pads read apart.
     edge: StyleColor,
-    /// The least side of a pad.
-    side: f32,
+    /// A pad's height, which is also its least width.
+    height: f32,
     /// The height of a line of the pad's text.
     line: f32,
     /// The room between the pad's edge and its text.
