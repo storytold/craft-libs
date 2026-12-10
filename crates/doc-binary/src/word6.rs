@@ -7,8 +7,8 @@
 //!
 //! What is read: the main text, its paragraphs and fields, the code page of each run, the
 //! character and paragraph formatting listed below, table rows, and the paragraph styles (with
-//! their formatting). Character styles, sections, headers and footers, notes, pictures, borders,
-//! shading and tabs are not read yet.
+//! their formatting), paragraph borders and shading, and cell borders and shading. Character
+//! styles, sections, headers and footers, notes, pictures and tabs are not read yet.
 //!
 //! The layout as observed:
 //!
@@ -131,6 +131,15 @@ mod pap {
     pub(super) const LINE: u8 = 0x14;
     /// The paragraph is in a table.
     pub(super) const IN_TABLE: u8 = 0x18;
+    /// Paragraph borders top, left, bottom, right and between (each a 2-byte BRC: bits 0-2 the
+    /// width, 3-4 the type, 5 the shadow, 6-10 the `Ico` colour, 11-15 the space in points).
+    pub(super) const BRC_TOP: u8 = 0x26;
+    pub(super) const BRC_LEFT: u8 = 0x27;
+    pub(super) const BRC_BOTTOM: u8 = 0x28;
+    pub(super) const BRC_RIGHT: u8 = 0x29;
+    pub(super) const BRC_BETWEEN: u8 = 0x2A;
+    /// Paragraph shading: a 2-byte word laid out as Word 97's `Shd80`.
+    pub(super) const SHD: u8 = 0x2F;
     /// The mark ends a table row.
     pub(super) const TTP: u8 = 0x19;
     /// Row alignment (2 bytes): 1 centred.
@@ -141,6 +150,8 @@ mod pap {
     /// descriptor per cell whose first word's bit 0 starts a horizontal merge and bit 1 continues
     /// it.
     pub(super) const DEF_TABLE: u8 = 0xBE;
+    /// Cell shading: a count byte, then a `Shd80` per cell, as Word 97's `sprmTDefTableShd80`.
+    pub(super) const TABLE_SHD: u8 = 0xBF;
 }
 
 /// Word 97 opcodes the translations produce ([MS-DOC] §2.6).
@@ -160,6 +171,13 @@ mod w97 {
     pub(super) const P_DXA_LEFT1_80: u16 = 0x8411;
     pub(super) const P_DYA_LINE: u16 = 0x6412;
     pub(super) const P_IN_TABLE: u16 = 0x2416;
+    pub(super) const P_BRC_TOP80: u16 = 0x6424;
+    pub(super) const P_BRC_LEFT80: u16 = 0x6425;
+    pub(super) const P_BRC_BOTTOM80: u16 = 0x6426;
+    pub(super) const P_BRC_RIGHT80: u16 = 0x6427;
+    pub(super) const P_BRC_BETWEEN80: u16 = 0x6428;
+    pub(super) const P_SHD80: u16 = 0x442D;
+    pub(super) const T_DEF_TABLE_SHD_80: u16 = 0xD609;
     pub(super) const P_TTP: u16 = 0x2417;
     pub(super) const T_JC: u16 = 0x5400;
     pub(super) const T_ROW_HEIGHT: u16 = 0x9407;
@@ -529,8 +547,8 @@ fn sprms(grpprl: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
             0x05 | 0x08 | 0x0D | 0x0E | 0x18 | 0x19 | 0x1D | 0x25 | 0x2C | 0x33 | 0x55..=0x5C | 0x5E | 0x62 | 0x68 | 0x75 | 0xB7 | 0xB9 => 1,
             // 0x1A/0x1B: a frame's position; 0x6B: kerning in half-points (H1 has 0x0024; Word
             // shows kern=36).
-            0x10 | 0x11 | 0x13 | 0x15 | 0x16 | 0x1A | 0x1B | 0x26 | 0x27 | 0x28 | 0x29 | 0x2F | 0x50 | 0x5D | 0x60 | 0x61 | 0x63 | 0x6B | 0xB6
-            | 0xB8 | 0xBD | 0xC0 => 2,
+            0x10 | 0x11 | 0x13 | 0x15 | 0x16 | 0x1A | 0x1B | 0x26 | 0x27 | 0x28 | 0x29 | 0x2A | 0x2F | 0x50 | 0x5D | 0x60 | 0x61 | 0x63 | 0x6B
+            | 0xB6 | 0xB8 | 0xBD | 0xC0 => 2,
             0x14 => 4,
             // A count byte, then that many bytes (0x0C: a bulleted style's numbering, 52 bytes).
             0x0C | 0x0F | 0x44 | 0xBF => 1 + usize::from(*after.first()?),
@@ -597,6 +615,20 @@ fn translate_pap(grpprl: &[u8]) -> Vec<u8> {
                     prl(&mut out, w97::P_DYA_LINE, v);
                 }
             }
+            pap::BRC_TOP | pap::BRC_LEFT | pap::BRC_BOTTOM | pap::BRC_RIGHT | pap::BRC_BETWEEN => {
+                let op = match op {
+                    pap::BRC_TOP => w97::P_BRC_TOP80,
+                    pap::BRC_LEFT => w97::P_BRC_LEFT80,
+                    pap::BRC_BOTTOM => w97::P_BRC_BOTTOM80,
+                    pap::BRC_RIGHT => w97::P_BRC_RIGHT80,
+                    _ => w97::P_BRC_BETWEEN80,
+                };
+                if let [b0, b1] = v {
+                    prl(&mut out, op, &brc80(u16::from_le_bytes([*b0, *b1])));
+                }
+            }
+            pap::SHD => prl(&mut out, w97::P_SHD80, v),
+            pap::TABLE_SHD => prl(&mut out, w97::T_DEF_TABLE_SHD_80, v),
             pap::IN_TABLE => prl(&mut out, w97::P_IN_TABLE, v),
             pap::TTP => prl(&mut out, w97::P_TTP, v),
             pap::ROW_JC => prl(&mut out, w97::T_JC, v),
@@ -608,19 +640,59 @@ fn translate_pap(grpprl: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A Word 6.0/95 BRC as a Word 97 `Brc80` (width in eighths of a point, type, `Ico`, space and
+/// shadow). Word 95 shows type 0 as no border; single and double are the width in 3/4 point steps
+/// (width 0 counts as 1) and thick is a single at twice that; widths 6 and 7 are dotted (a quarter
+/// point single for thick) and dashed, 3/4 point, whatever the type.
+fn brc80(brc: u16) -> [u8; 4] {
+    let (width, ty) = ((brc & 7) as u8, ((brc >> 3) & 3) as u8);
+    let (ico, space, shadow) = (((brc >> 6) & 0x1F) as u8, ((brc >> 11) & 0x1F) as u8, ((brc >> 5) & 1) as u8);
+    if ty == 0 {
+        return [0xFF; 4];
+    }
+    let (kind, dpt) = match (width, ty) {
+        (6, 2) => (1, 2),
+        (6, _) => (6, 6),
+        (7, _) => (7, 6),
+        (w, 2) => (1, 12 * w.max(1)),
+        (w, 1) => (1, 6 * w.max(1)),
+        (w, _) => (3, 6 * w.max(1)),
+    };
+    [dpt, kind, ico, space | shadow << 5]
+}
+
 /// A Word 6.0/95 table definition as a Word 97 `sprmTDefTable` holding the cell edges (the only
-/// part the table reader uses) and one `sprmTMerge` per horizontal merge.
+/// part the table reader uses), a TC80 per cell carrying its four borders, and one `sprmTMerge` per
+/// horizontal merge.
 fn def_table(out: &mut Vec<u8>, v: &[u8]) {
     let Some(&itc) = v.get(2) else { return };
     let itc = usize::from(itc).min(MAX_CELLS);
     let Some(edges) = v.get(3..3 + 2 * (itc + 1)) else { return };
-    // Word 97 operand: cb (u16: the bytes after it, plus one), the cell count, the edges.
-    let cb = (1 + edges.len() + 1) as u16;
+    let cells = v.get(3 + edges.len()..).unwrap_or_default();
+    // Word 97 operand: cb (u16: the bytes after it, plus one), the cell count, the edges, then a
+    // 20-byte TC80 per cell: flags and width (left clear) and the four Brc80s. Word 6 holds each
+    // as a 2-byte BRC after the cell's flag word (top, left, bottom, right); zero is not set.
+    let tcs: Vec<u8> = (0..itc)
+        .flat_map(|i| {
+            let mut tc = [0u8; 20];
+            for side in 0..4 {
+                let at = 10 * i + 2 + 2 * side;
+                if let Some([b0, b1]) = cells.get(at..at + 2) {
+                    let brc = u16::from_le_bytes([*b0, *b1]);
+                    if brc != 0 {
+                        tc[4 + 4 * side..8 + 4 * side].copy_from_slice(&brc80(brc));
+                    }
+                }
+            }
+            tc
+        })
+        .collect();
+    let cb = (1 + edges.len() + tcs.len() + 1) as u16;
     out.extend_from_slice(&w97::T_DEF_TABLE.to_le_bytes());
     out.extend_from_slice(&cb.to_le_bytes());
     out.push(itc as u8);
     out.extend_from_slice(edges);
-    let cells = v.get(3 + edges.len()..).unwrap_or_default();
+    out.extend_from_slice(&tcs);
     let mut merges: Vec<(usize, usize)> = Vec::new();
     let mut start: Option<usize> = None;
     for i in 0..=itc {

@@ -58,6 +58,9 @@ const P_BRC_LEFT: u16 = 0xC64F;
 const P_BRC_BOTTOM: u16 = 0xC650;
 const P_BRC_RIGHT: u16 = 0xC651;
 const P_BRC_BETWEEN: u16 = 0xC652;
+/// `sprmPShd80`: a 2-byte `Shd80`. `sprmPShd`: cb (10) then a 10-byte `Shd`.
+const P_SHD80: u16 = 0x442D;
+const P_SHD: u16 = 0xC64D;
 
 /// Word's 16-colour `Ico` palette ([MS-DOC] §2.9.135), 0 = automatic.
 const ICO: [Rgb; 17] = [
@@ -431,6 +434,13 @@ pub(crate) fn apply_para(p: &mut ParaProps, prl: &Prl) {
         P_BRC_TOP | P_BRC_LEFT | P_BRC_BOTTOM | P_BRC_RIGHT | P_BRC_BETWEEN => {
             if let Some(b) = brc(prl.operand) {
                 set_border(p, prl.op, b);
+            }
+        }
+        // A fill that resolves to none (automatic colours, a nil pattern) clears one a style set.
+        P_SHD80 if prl.operand.len() >= 2 => p.shading = crate::table::shd80_rgb(prl.operand),
+        P_SHD if prl.operand.first() == Some(&10) => {
+            if let Some(shd) = prl.operand.get(1..11) {
+                p.shading = crate::table::shd_rgb(shd);
             }
         }
         _ => {}
