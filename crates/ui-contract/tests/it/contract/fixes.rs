@@ -168,6 +168,34 @@ impl Component for InertPointer {
 }
 
 #[trial]
+fn an_inert_control_shown_through_labelled_takes_no_row_and_paints_no_label() {
+    use craft_ui::contract::SideLabel;
+
+    let rows = |inert: bool| {
+        let mut frames = Frames::new();
+        let log = Log::default();
+        let mut taken = None;
+        frames.frame(vec![], |ui| {
+            let at = Rect::from_min_size(ui.cursor().min, Vec2::new(300.0, 200.0));
+            Hooked::new(&log).show_at(ui, at, |ui, cx| {
+                let before = ui.cursor().min.y;
+                cx.labelled(ui, "control", "Hidden name".into(), SideLabel::new(), InertPointer { common: Common::new(), inert });
+                if !is_measuring(ui.ctx()) && !ui.is_sizing_pass() {
+                    taken = Some(ui.cursor().min.y - before);
+                }
+            });
+        });
+        let painted = frames.texts().iter().any(|text| text.text == "Hidden name");
+        (taken, painted)
+    };
+    let (shown, shown_label) = rows(false);
+    assert!(shown.is_some_and(|taken| taken > 0.0) && shown_label, "a live control takes its row and shows its label");
+    let (inert, inert_label) = rows(true);
+    assert_eq!(inert, Some(0.0), "an inert control takes no row");
+    assert!(!inert_label, "an inert control's label is not painted");
+}
+
+#[trial]
 fn an_inert_bar_member_preserves_the_clip_and_the_next_siblings_visibility() {
     use craft_ui::contract::Scroll;
     use craft_ui::layout::BodyLayout;
