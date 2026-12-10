@@ -157,28 +157,8 @@ impl Reader {
             // Exact raises and lowers are half-point positions, not superscript/subscript:
             // the amount is the run's `w:position`, which superscript would lose (#7132).
             // An omitted parameter defaults to six half-points for both controls.
-            "up" => {
-                let x = self.st.fmt.extra.get_or_insert_with(Default::default);
-                let half = p.unwrap_or(6);
-                if on && half > 0 {
-                    x.position = Some((half as f32 / 2.0).clamp(-1584.0, 1584.0));
-                    self.st.fmt.sup = false;
-                    self.st.fmt.sub = false;
-                } else {
-                    x.position = None;
-                }
-            }
-            "dn" => {
-                let x = self.st.fmt.extra.get_or_insert_with(Default::default);
-                let half = p.unwrap_or(6);
-                if on && half > 0 {
-                    x.position = Some((-(half as f32) / 2.0).clamp(-1584.0, 1584.0));
-                    self.st.fmt.sup = false;
-                    self.st.fmt.sub = false;
-                } else {
-                    x.position = None;
-                }
-            }
+            "up" => self.baseline_shift(true, p),
+            "dn" => self.baseline_shift(false, p),
             "nosupersub" => {
                 self.st.fmt.sup = false;
                 self.st.fmt.sub = false;
@@ -331,6 +311,21 @@ impl Reader {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// `\up` and `\dn`: the parameter is a half-point amount of baseline shift, which the run
+    /// carries as `w:position`. A missing or non-positive amount is the reset.
+    fn baseline_shift(&mut self, up: bool, p: Option<i32>) {
+        let x = self.st.fmt.extra.get_or_insert_with(Default::default);
+        let half = p.unwrap_or(6);
+        if half > 0 {
+            let points = half as f32 / 2.0;
+            x.position = Some(if up { points } else { -points }.clamp(-1584.0, 1584.0));
+            self.st.fmt.sup = false;
+            self.st.fmt.sub = false;
+        } else {
+            x.position = None;
         }
     }
 
