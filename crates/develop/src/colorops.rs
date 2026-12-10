@@ -207,7 +207,8 @@ impl ColorOps {
             hue: bands.map(|b| (b.hue / 100.0) as f32 * 0.5),
             sat: bands.map(|b| (b.sat / 100.0) as f32),
             lum: bands.map(|b| (b.lum / 100.0) as f32 * 0.18),
-            mixer: !s.mixer.is_neutral(),
+            // a B&W photo's greys come from the B&W Mix; a mixer left over from colour mode is hidden and does nothing
+            mixer: !s.mixer.is_neutral() && !is_bw(s),
             points: if is_bw(s) {
                 Vec::new()
             } else {
