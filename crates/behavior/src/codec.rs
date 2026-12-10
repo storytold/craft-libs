@@ -525,15 +525,19 @@ impl NumberCodec {
     /// the last decimal inside it ("100" and "99.9" over 0 to 100 at one decimal), so a field over the range is sized
     /// for any value it shows in it.
     pub fn widest(&self, range: &RangeInclusive<f64>) -> String {
+        self.range_samples(range).max_by_key(|text| text.chars().count()).unwrap_or_default()
+    }
+
+    /// The formatted candidates for sizing a range. Callers can measure these in the field's own font.
+    pub fn range_samples(&self, range: &RangeInclusive<f64>) -> impl Iterator<Item = String> + '_ {
         let (low, high) = (*range.start(), *range.end());
-        let place = 10f64.powi(-i32::try_from(self.decimals).unwrap_or(i32::MAX));
-        let inside = |end: f64, other: f64| (self.decimals > 0 && (other - end).abs() >= place).then(|| end + place.copysign(other - end));
+        let decimals = if self.round_trip_f32 { self.decimals } else { self.truncate_display.unwrap_or(self.decimals) };
+        let place = 10f64.powi(-i32::try_from(decimals).unwrap_or(i32::MAX));
+        let inside = |end: f64, other: f64| (decimals > 0 && (other - end).abs() >= place).then(|| end + place.copysign(other - end));
         [Some(low), Some(high), inside(low, high), inside(high, low)]
             .into_iter()
             .flatten()
-            .map(|number| self.format(&Some(number)))
-            .max_by_key(|text| text.chars().count())
-            .unwrap_or_default()
+            .map(move |number| self.format(&Some(number)))
     }
 
     /// The codec's normal precision, before any display-only truncation.
@@ -675,8 +679,7 @@ mod tests {
         assert_eq!(NumberCodec::new(Reader::new(), 2).format(&Some(1.5)), "1.5", "without a floor the codec trims as before");
     }
 
-    /// A step kept as an `f32` (a model's 0.1 dB) carries its float noise into `f64`; it still needs only the places it
-    /// was written with, and a tiny step still needs all of its own.
+    /// Display truncation changes the formatted value and width samples while leaving the written input readable at full precision.
     #[test]
     fn truncating_the_display_keeps_decimal_boundaries_and_leaves_parsing_alone() {
         let whole = NumberCodec::new(Reader::new(), 3).truncate_display(0);
@@ -688,6 +691,18 @@ mod tests {
         assert_eq!(two.format(&Some(0.29)), "0.29");
         assert_eq!(two.clone().fixed().format(&Some(0.5)), "0.50");
         assert_eq!(two.parse("0.5296", &None), Ok(Some(0.5296)));
+
+        let one = NumberCodec::new(Reader::new(), 1);
+        let three = one.clone().truncate_display(3);
+        assert_eq!(three.decimals(), 1);
+        assert_eq!(three.format(&Some(0.123)), "0.123");
+        assert_eq!(three.widest(&(0.0..=10.0)), "9.999");
+        assert_eq!(one.widest(&(0.0..=10.0)), "9.9");
+
+        let signed = three.explicit_plus();
+        let samples: Vec<_> = signed.range_samples(&(-0.001..=0.001)).collect();
+        assert_eq!(samples, ["-0.001", "+0.001", "0", "0"]);
+        assert_eq!(signed.format(&Some(-0.0009)), "0");
     }
 
     #[test]
