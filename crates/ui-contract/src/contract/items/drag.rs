@@ -848,8 +848,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let ordinal = drag::next_ordinal(&cx.core.ctx, cx.core.id);
             if let Some(op) = cx.core.drop_target_of(kind.payload(), &KindDrop { mark }) {
                 self.events.push(CollectionEvent::Dropped { at, op, payload: DropPayload::new(payload) });
-            } else if drag::winning(&cx.core.ctx, cx.core.id, ordinal) {
-                self.drags.pending = Some(PendingDrop::Drop(at));
+            } else {
+                if drag::winning(&cx.core.ctx, cx.core.id, ordinal) {
+                    self.drags.pending = Some(PendingDrop::Drop(at));
+                }
+                // Saved for every registration, not only last pass's winner: the runtime paints this pass's winner's
+                // marker at the end of the pass, so a first hover's marker has a snapshot too. Reuse still needs the
+                // same session, pointer and geometry, and only the target the release resolves delivers.
                 if let Some((session, dropped)) = native {
                     self.drags.file_hover = if dropped {
                         previous
