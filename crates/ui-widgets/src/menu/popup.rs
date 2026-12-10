@@ -388,6 +388,19 @@ impl<'a> Menu<'a> {
         self.with_layer(|overlay| overlay.opener_anchor(anchor))
     }
 
+    /// The side of where it hangs that the menu opens on: [`Side::Below`] by default. [`Side::Above`] opens it upward: a
+    /// context menu the pointer opened has its bottom-left corner at the pointer (bottom-right right to left). A menu
+    /// with no room on that side still moves to fit, as on the default side.
+    #[must_use]
+    pub fn side(self, side: Side) -> Self {
+        self.with_layer(|mut overlay| {
+            if let Place::Anchored { side: hung, .. } = &mut overlay.place {
+                *hung = side;
+            }
+            overlay
+        })
+    }
+
     /// A row that opens a submenu showing the rows of `body`, for use inside a menu body. The menu level holds which
     /// submenu row is open, so resting on a second submenu row closes the first.
     pub fn submenu_row(ui: &mut Ui, label: impl Into<Label>, body: impl FnMut(&mut Ui, &mut BodyCx<'_>)) -> MenuItemOutput {
