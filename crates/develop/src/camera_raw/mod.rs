@@ -479,9 +479,15 @@ impl PointColors {
     /// The colour `c` (display-encoded) with every sample's change that reaches it.
     pub(crate) fn apply(&self, c: [f32; 3]) -> [f32; 3] {
         let oklab = oklab_srgb();
-        let mut lch = craft_color_transform::oklab::lab_to_lch(oklab.from_rgb(c.map(|v| self.enc.decode(v))));
+        let original = craft_color_transform::oklab::lab_to_lch(oklab.from_rgb(c.map(|v| self.enc.decode(v))));
+        let mut lch = original;
         for k in &self.points {
             lch = k.apply(lch);
+        }
+        // A colour no sample reaches stays exactly as it came: the round trip through linear light would clip a
+        // channel an earlier stage (Saturation) took below zero, where a power-law encoding's decode stops at zero.
+        if lch == original {
+            return c;
         }
         oklab.to_rgb(craft_color_transform::oklab::lch_to_lab(lch)).map(|v| self.enc.encode(v))
     }
@@ -1059,6 +1065,18 @@ mod tests {
 
     /// Point Color changes the colours near its sample through the shared PointK and leaves far ones; a sample that
     /// changes nothing leaves the stage off.
+    #[test]
+    fn point_color_leaves_a_colour_no_sample_reaches_exactly_as_it_came() {
+        // Gamma 1.8 decodes a negative channel to zero; Saturation can leave one below zero before Point Color.
+        let enc = Encoding::of(1.8);
+        let blue = craft_develop_model::PointColor { lum: 0.45, chroma: 0.3, hue: 265.0, hue_shift: 60.0, range: 0.0, ..Default::default() };
+        let p = CameraRaw { point_colors: vec![blue], ..CameraRaw::default() };
+        let points = PointColors::new(&p, enc);
+        assert!(!points.is_empty());
+        let green = [-0.2f32, 0.8, 0.2];
+        assert_eq!(points.apply(green), green, "a colour the sample doesn't reach keeps its negative channel");
+    }
+
     #[test]
     fn point_color_changes_the_colours_near_its_sample() {
         let enc = Encoding::of(0.0);
