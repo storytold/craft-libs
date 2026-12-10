@@ -513,6 +513,11 @@ pub fn detect(bytes: &[u8]) -> Option<Format> {
     if b.len() >= 14 && b.starts_with(b"BM") {
         return Some(Format::Bmp);
     }
+    // A TGA 2.0 footer is definitive, and a TGA header can start like an icon's (bytes 0-5),
+    // so recognise the footer before the icon heuristic can claim the file.
+    if b.len() >= 26 && &b[b.len() - 18..] == b"TRUEVISION-XFILE.\0" {
+        return Some(Format::Tga);
+    }
     if b.len() >= 6 && b[0] == 0 && b[1] == 0 && matches!(b[2], 1 | 2) && b[3] == 0 && u16::from_le_bytes([b[4], b[5]]) > 0 {
         return Some(if b[2] == 1 { Format::Ico } else { Format::Cur });
     }

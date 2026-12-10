@@ -313,8 +313,10 @@ pub fn decode_png_rows<E: From<CodecError>>(
 /// `avif-decode`) and the GIF/BMP/TGA/ICO/CUR/QOI/HDR family. It runs the same header reads and size
 /// checks as the decoder (default [`Limits`]) and swaps the size for an orientation of 5–8 (EXIF,
 /// the TIFF page's own tag, or AVIF's container `clap` and `irot`), so wherever [`decode`]
-/// succeeds the two agree. Other formats (and deep EXR) return [`CodecError::Unsupported`]:
-/// decode those to learn their size.
+/// succeeds the two agree — except for an icon or cursor, where the probe returns the size of the
+/// largest frame whose header parses: a frame whose pixels are truncated falls through in
+/// [`decode`], so the frame it returns can be smaller. Other formats (and deep EXR) return
+/// [`CodecError::Unsupported`]: decode those to learn their size.
 pub fn probe_size(bytes: &[u8]) -> Result<(u32, u32), CodecError> {
     let format = detect(bytes).ok_or(CodecError::UnknownFormat)?;
     if !caps(format).read {
@@ -510,7 +512,21 @@ pub fn has_unretained_source_data(bytes: &[u8]) -> Result<bool, CodecError> {
             // `detect` only names these formats from a header of six bytes or more with a
             // non-zero entry count, so the count is in bounds here.
             let count = u16::from_le_bytes([bytes[4], bytes[5]]);
-            Ok(count > 1)
+            if count > 1 {
+                return Ok(true);
+            }
+            // A one-entry icon can still hold an APNG whose extra frames a flat save drops; ask
+            // the PNG codec, which also leaves non-PNG (DIB) frames as a single image.
+            let payload = bytes.get(6..22).and_then(|entry| {
+                let size = u32::from_le_bytes(entry[8..12].try_into().ok()?) as usize;
+                let offset = u32::from_le_bytes(entry[12..16].try_into().ok()?) as usize;
+                let end = offset.checked_add(size)?;
+                bytes.get(offset..end)
+            });
+            match payload {
+                Some(payload) if payload.starts_with(b"\x89PNG\r\n\x1a\n") => png::has_additional_images(payload),
+                _ => Ok(false),
+            }
         }
         Some(Format::Dds) => gated!("dds", Format::Dds, dds::has_additional_images(bytes)),
         Some(Format::Dpx) => gated!("dpx", Format::Dpx, dpx::has_additional_images(bytes)),

@@ -260,7 +260,7 @@ impl Image {
         }
         // A cursor hotspot is a pixel position: turn it with the pixels. A point outside the
         // source image has no position in the turned one, so it is dropped rather than wrapped.
-        meta.cursor_hotspot = meta.cursor_hotspot.and_then(|(x, y)| {
+        let cursor_hotspot = self.cursor_hotspot().and_then(|(x, y)| {
             let (x, y) = (usize::from(x), usize::from(y));
             if x >= w || y >= h {
                 return None;
@@ -278,6 +278,7 @@ impl Image {
             Some((u16::try_from(x).ok()?, u16::try_from(y).ok()?))
         });
         let mut out = Image::from_raw(ow as u32, oh as u32, layout, sample, data)?.with_icc(self.icc).with_meta(meta);
+        out.set_cursor_hotspot(cursor_hotspot);
         out.warnings = self.warnings;
         Ok(out)
     }

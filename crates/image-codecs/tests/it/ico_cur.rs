@@ -109,8 +109,63 @@ fn dib_32(width: usize, height: usize, pixels: &[[u8; 4]]) -> Vec<u8> {
     dib
 }
 
+/// A 16-bit (XRGB1555) DIB frame with its doubled `biHeight` and AND mask, as an icon stores it.
+fn dib_16(width: usize, height: usize, pixels: &[u16]) -> Vec<u8> {
+    let mut dib = vec![0u8; 40];
+    dib[0..4].copy_from_slice(&le32(40));
+    dib[4..8].copy_from_slice(&le32(width as u32));
+    dib[8..12].copy_from_slice(&le32((height * 2) as u32)); // the frame height is doubled
+    dib[12..14].copy_from_slice(&le16(1)); // planes
+    dib[14..16].copy_from_slice(&le16(16)); // bits per pixel
+    dib[16..20].copy_from_slice(&le32(0)); // compression: BI_RGB
+    let xor_stride = (width * 16).div_ceil(32) * 4;
+    let and_stride = width.div_ceil(32) * 4;
+    let mut xor = vec![0u8; xor_stride * height];
+    for y in 0..height {
+        let source = height - 1 - y; // XOR rows are bottom-up
+        for x in 0..width {
+            let at = y * xor_stride + x * 2;
+            xor[at..at + 2].copy_from_slice(&pixels[source * width + x].to_le_bytes());
+        }
+    }
+    let and = vec![0u8; and_stride * height];
+    dib.extend_from_slice(&xor);
+    dib.extend_from_slice(&and);
+    dib
+}
+
 fn rgba_bytes(pixels: &[[u8; 4]]) -> Vec<u8> {
     pixels.iter().flat_map(|p| p.iter().copied()).collect()
+}
+
+/// A minimal little-endian EXIF block holding only an Orientation tag.
+fn orientation_exif(o: u16) -> Vec<u8> {
+    let mut v = b"II*\0".to_vec();
+    v.extend_from_slice(&8u32.to_le_bytes()); // IFD0 offset
+    v.extend_from_slice(&1u16.to_le_bytes()); // one entry
+    v.extend_from_slice(&0x0112u16.to_le_bytes()); // Orientation
+    v.extend_from_slice(&3u16.to_le_bytes()); // SHORT
+    v.extend_from_slice(&1u32.to_le_bytes()); // one value
+    v.extend_from_slice(&o.to_le_bytes());
+    v.extend_from_slice(&[0, 0]);
+    v.extend_from_slice(&0u32.to_le_bytes()); // no next IFD
+    v
+}
+
+/// Inserts a PNG `eXIf` chunk after the image data, before `IEND`.
+fn png_with_exif_after_idat(png: &[u8], exif: &[u8]) -> Vec<u8> {
+    let at = png.windows(4).position(|w| w == b"IEND").unwrap() - 4;
+    let mut chunk = (exif.len() as u32).to_be_bytes().to_vec();
+    let mut body = b"eXIf".to_vec();
+    body.extend_from_slice(exif);
+    let mut crc = flate2::Crc::new();
+    crc.update(&body);
+    chunk.extend_from_slice(&body);
+    chunk.extend_from_slice(&crc.sum().to_be_bytes());
+    let mut out = png[..at].to_vec();
+    out.extend_from_slice(&chunk);
+    out.extend_from_slice(&png[at..]);
+    out
 }
 
 /// A PNG carrying an iCCP chunk inflating to `profile` zero bytes.
@@ -200,12 +255,22 @@ fn an_rgb_png_frame_widens_to_rgba() {
 fn cur_roundtrips_a_png_frame_and_keeps_its_hotspot() {
     let pixels = rgba_pixels(8, 6, 5);
     let img = rgba_image(8, 6, &pixels);
-    let bytes = encode(&img.with_cursor_hotspot((9, 5)), Format::Cur, &EncodeOptions::default()).unwrap();
+    let bytes = encode(&img.with_cursor_hotspot((3, 2)), Format::Cur, &EncodeOptions::default()).unwrap();
     assert_eq!(detect(&bytes), Some(Format::Cur));
     let back = decode_as_with(Format::Cur, &bytes, &DecodeOptions::default()).unwrap();
     assert_eq!(back.dimensions(), (8, 6));
-    assert_eq!(back.cursor_hotspot(), Some((9, 5)));
+    assert_eq!(back.cursor_hotspot(), Some((3, 2)));
     assert_eq!(back.data(), rgba_bytes(&pixels).as_slice());
+}
+
+#[test]
+fn a_cursor_hotspot_outside_the_frame_is_refused() {
+    let img = rgba_image(8, 6, &rgba_pixels(8, 6, 5));
+    // A hotspot names a pixel of the frame; x == width or y == height has none.
+    for hotspot in [(8, 5), (7, 6)] {
+        let error = encode(&img.clone().with_cursor_hotspot(hotspot), Format::Cur, &EncodeOptions::default());
+        assert!(matches!(error, Err(CodecError::Encode { .. })), "hotspot {hotspot:?} is outside the frame");
+    }
 }
 
 #[test]
@@ -287,14 +352,14 @@ fn a_corrupt_largest_frame_falls_back_to_a_smaller_valid_one() {
 
 #[test]
 fn a_decodable_frame_ignores_a_later_oversized_one() {
-    let good = encode(&rgba_image(2, 2, &rgba_pixels(2, 2, 7)), Format::Png, &EncodeOptions::default()).unwrap();
-    let big = encode(&rgba_image(8, 8, &rgba_pixels(8, 8, 9)), Format::Png, &EncodeOptions::default()).unwrap();
-    // Both entries declare the same size, so the first decodes before the second (whose payload
-    // is over the caller's limits) is even checked.
-    let bytes = multi_container(1, &[(2, 2, (0, 0), &good), (2, 2, (0, 0), &big)]);
-    let opts = DecodeOptions { limits: Limits { max_width: 4, max_height: 4, ..Limits::default() }, ..DecodeOptions::default() };
+    let good = encode(&rgba_image(8, 8, &rgba_pixels(8, 8, 7)), Format::Png, &EncodeOptions::default()).unwrap();
+    let over_wide = encode(&rgba_image(16, 2, &rgba_pixels(16, 2, 9)), Format::Png, &EncodeOptions::default()).unwrap();
+    // The 8x8 frame is the largest by declared area and fits `max_width`; it decodes before the
+    // 16x2 frame, which only the width limit excludes, is even measured.
+    let bytes = multi_container(1, &[(8, 8, (0, 0), &good), (16, 2, (0, 0), &over_wide)]);
+    let opts = DecodeOptions { limits: Limits { max_width: 8, max_height: 8, ..Limits::default() }, ..DecodeOptions::default() };
     let back = decode_as_with(Format::Ico, &bytes, &opts).unwrap();
-    assert_eq!(back.dimensions(), (2, 2));
+    assert_eq!(back.dimensions(), (8, 8));
 }
 
 #[test]
@@ -419,17 +484,103 @@ fn an_index_past_the_palette_still_follows_the_and_mask() {
 }
 
 #[test]
+fn a_16bit_dib_frame_decodes_its_rgb555_samples() {
+    // XRGB1555: top row white then red; bottom row green then blue.
+    let pixels = [0x7FFF, 0x7C00, 0x03E0, 0x001F];
+    let dib = dib_16(2, 2, &pixels);
+    let bytes = container(1, 2, 2, &dib, (0, 0));
+    let back = decode_as_with(Format::Ico, &bytes, &DecodeOptions::default()).unwrap();
+    assert_eq!(back.dimensions(), (2, 2));
+    let want: Vec<u8> = [
+        [255u8, 255, 255, 255], // top-left: white 0x7FFF
+        [255, 0, 0, 255],       // top-right: red 0x7C00
+        [0, 255, 0, 255],       // bottom-left: green 0x03E0
+        [0, 0, 255, 255],       // bottom-right: blue 0x001F
+    ]
+    .concat();
+    assert_eq!(back.data(), &want[..]);
+}
+
+#[test]
+fn an_odd_stored_dib_height_is_malformed() {
+    // A frame's stored height is twice its image height, so 5 halves to a non-integer.
+    let mut dib = dib_32(2, 2, &[[1, 2, 3, 255]; 4]);
+    dib[8..12].copy_from_slice(&5u32.to_le_bytes());
+    let bytes = container(1, 2, 2, &dib, (0, 0));
+    assert!(decode_as_with(Format::Ico, &bytes, &DecodeOptions::default()).is_err());
+}
+
+#[test]
+fn an_impossible_png_colour_combination_falls_through_to_the_next_frame() {
+    // A 16x16 frame whose IHDR claims colour type 2 at bit depth 1: no such PNG exists, and the
+    // decoder would reject it. It must fall through before the caller's limits measure it, so
+    // the 2x2 frame decodes instead of the icon failing with LimitExceeded.
+    let rgb = Image::from_u8(16, 16, ChannelLayout::Rgb, [10u8, 20, 30].repeat(16 * 16)).unwrap();
+    let mut impossible = encode(&rgb, Format::Png, &EncodeOptions::default()).unwrap();
+    impossible[24] = 1; // bit depth 1
+    let mut crc = flate2::Crc::new();
+    crc.update(&impossible[12..29]);
+    impossible[29..33].copy_from_slice(&crc.sum().to_be_bytes());
+    let good = encode(&rgba_image(2, 2, &rgba_pixels(2, 2, 7)), Format::Png, &EncodeOptions::default()).unwrap();
+    let bytes = multi_container(1, &[(16, 16, (0, 0), &impossible), (2, 2, (0, 0), &good)]);
+    let opts = DecodeOptions { limits: Limits { max_width: 8, max_height: 8, ..Limits::default() }, ..DecodeOptions::default() };
+    let back = decode_as_with(Format::Ico, &bytes, &opts).unwrap();
+    assert_eq!(back.dimensions(), (2, 2));
+}
+
+#[test]
+fn a_valid_oversized_png_frame_still_refuses_the_icon() {
+    // The same 16x16 size in a supported variant (RGB, 8 bits) is over 8x8 limits: unlike the
+    // impossible combination above, it must refuse rather than quietly decode a smaller frame.
+    let rgb = Image::from_u8(16, 16, ChannelLayout::Rgb, [10u8, 20, 30].repeat(16 * 16)).unwrap();
+    let png = encode(&rgb, Format::Png, &EncodeOptions::default()).unwrap();
+    let bytes = container(1, 16, 16, &png, (0, 0));
+    let opts = DecodeOptions { limits: Limits { max_width: 8, max_height: 8, ..Limits::default() }, ..DecodeOptions::default() };
+    assert!(matches!(decode_as_with(Format::Ico, &bytes, &opts), Err(CodecError::LimitExceeded(_))));
+}
+
+#[test]
+fn a_directory_past_the_frame_work_cap_says_so() {
+    // More distinct frames than a fallback may decode, none of them complete: the error names the
+    // work cap (LimitExceeded) instead of claiming the directory has no valid image.
+    let big = encode(&rgba_image(4, 4, &rgba_pixels(4, 4, 9)), Format::Png, &EncodeOptions::default()).unwrap();
+    let broken = &big[..33];
+    let frames: Vec<Frame<'_>> = (0..33).map(|_| (4, 4, (0, 0), broken)).collect();
+    let bytes = multi_container(1, &frames);
+    assert!(matches!(decode_as_with(Format::Ico, &bytes, &DecodeOptions::default()), Err(CodecError::LimitExceeded(_))));
+}
+
+#[test]
+fn probe_size_reads_a_png_icons_trailing_exif_orientation() {
+    let png = encode(&rgba_image(8, 6, &rgba_pixels(8, 6, 3)), Format::Png, &EncodeOptions::default()).unwrap();
+    let png = png_with_exif_after_idat(&png, &orientation_exif(6)); // after IDAT, before IEND
+    let icon = container(1, 8, 6, &png, (0, 0));
+    let back = decode_as_with(Format::Ico, &icon, &DecodeOptions::default()).unwrap();
+    assert_eq!(back.dimensions(), (6, 8), "decode turns the frame upright");
+    assert_eq!(probe_size(&icon).unwrap(), (6, 8), "the probe finds the same trailing EXIF");
+}
+
+#[test]
 fn an_icon_frame_profile_is_bounded_by_max_alloc() {
     let icon = icon_with_profile(4096);
     let back = decode(&icon).unwrap();
     assert_eq!(back.dimensions(), (8, 6));
     assert_eq!(back.icc.as_deref().map(<[u8]>::len), Some(4096));
-    // The embedded PNG's iCCP profile inflates under the same allocation budget as its pixels: a
-    // compressed profile bomb is not retained past `max_alloc`.
+    // An embedded iCCP profile inflates under the same allocation budget as the frame's pixels:
+    // one past `max_alloc` refuses the icon instead of inflating it.
     let tight = DecodeOptions { limits: Limits { max_alloc: 2048, ..Limits::default() }, ..DecodeOptions::default() };
-    let back = decode_with(&icon, &tight).unwrap();
-    assert_eq!(back.dimensions(), (8, 6));
-    assert!(back.icc.is_none(), "a profile past max_alloc is dropped");
+    assert!(matches!(decode_with(&icon, &tight), Err(CodecError::LimitExceeded(_))));
+}
+
+#[test]
+fn an_icon_frame_profile_past_its_own_cap_is_refused_under_default_limits() {
+    // 255 JPEG APP2 segments are the largest profile any of our formats carries; under the
+    // default (8 GiB) max_alloc only the profile cap can refuse this one, so the test proves the
+    // cap, not `max_alloc`, is what bounds an icon's iCCP inflation.
+    let icon = icon_with_profile(255 * 65_519 + 1);
+    assert!(matches!(decode(&icon), Err(CodecError::LimitExceeded(_))));
+    // A probe reads no profile, so it still reports the frame's size.
+    assert_eq!(probe_size(&icon).unwrap(), (8, 6));
 }
 
 #[test]

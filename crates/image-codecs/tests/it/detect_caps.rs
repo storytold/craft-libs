@@ -590,6 +590,17 @@ fn detect_tga_heuristic() {
     bad[16] = 13; // invalid depth
     assert_eq!(detect(&bad), None);
 }
+
+#[test]
+fn detect_tga_footer_wins_over_an_icon_like_header() {
+    // A true-colour TGA's first six bytes (0, 0, 2, 0, 0, 0) can look like a cursor directory
+    // prefix; the 2.0 footer identifies the file. Here the count is non-zero, so the icon
+    // heuristic alone would claim it.
+    let mut b = vec![0u8, 0, 1, 0, 1, 0]; // reads as a one-entry icon
+    b.extend_from_slice(&[0; 8]);
+    b.extend_from_slice(b"TRUEVISION-XFILE.\0");
+    assert_eq!(detect(&b), Some(Format::Tga));
+}
 #[test]
 fn detect_negatives() {
     assert_eq!(detect(b""), None);

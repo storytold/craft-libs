@@ -152,9 +152,6 @@ pub struct Metadata {
     /// Photoshop layer data (TIFF tag 37724 `ImageSourceData`): a layered TIFF's layers. Kept
     /// opaque here; `photocraft-io` reads and writes it through `photocraft-psd`.
     pub photoshop_layers: Option<Vec<u8>>,
-    /// Hotspot of a cursor (`.cur`) entry: `hotspot_x` then `hotspot_y`, in pixels from the top
-    /// left of the image. `None` for an icon or an image built in memory.
-    pub cursor_hotspot: Option<(u16, u16)>,
     /// Samples per pixel beyond the colour channels and the one alpha sample. TIFF extra
     /// samples (spot colours, extra alpha channels) the pixel layout does not hold. Each entry
     /// is one sample per pixel, native endian, in the image's [`SampleType`], row-major.
@@ -185,7 +182,6 @@ impl Metadata {
             && self.photoshop_resources.is_none()
             && self.photoshop_layers.is_none()
             && self.extra_samples.is_empty()
-            && self.cursor_hotspot.is_none()
     }
 }
 
@@ -528,6 +524,9 @@ pub struct Image {
     /// What the decoder noticed about the file: empty for a complete, single image and for
     /// images built in memory. Encoders ignore it.
     pub warnings: Vec<DecodeWarning>,
+    /// Hotspot of a cursor (`.cur`) entry: `hotspot_x` then `hotspot_y`, in pixels from the top
+    /// left of the image. `None` for an icon or an image built in memory.
+    cursor_hotspot: Option<(u16, u16)>,
 }
 
 fn byte_len(width: u32, height: u32, layout: ChannelLayout, sample: SampleType) -> Option<usize> {
@@ -538,7 +537,18 @@ impl Image {
     /// A zero-filled image, or an error if the byte size overflows `usize`.
     pub fn new(width: u32, height: u32, layout: ChannelLayout, sample: SampleType) -> Result<Self, CodecError> {
         let len = byte_len(width, height, layout, sample).ok_or_else(|| CodecError::InvalidImage("image size overflows usize".into()))?;
-        Ok(Image { width, height, layout, sample, data: vec![0; len], icc: None, cicp: None, meta: Metadata::default(), warnings: Vec::new() })
+        Ok(Image {
+            width,
+            height,
+            layout,
+            sample,
+            data: vec![0; len],
+            icc: None,
+            cicp: None,
+            meta: Metadata::default(),
+            warnings: Vec::new(),
+            cursor_hotspot: None,
+        })
     }
 
     /// Wrap raw interleaved, native-endian bytes.
@@ -550,7 +560,18 @@ impl Image {
                 data.len()
             )));
         }
-        Ok(Image { width, height, layout, sample, data, icc: None, cicp: None, meta: Metadata::default(), warnings: Vec::new() })
+        Ok(Image {
+            width,
+            height,
+            layout,
+            sample,
+            data,
+            icc: None,
+            cicp: None,
+            meta: Metadata::default(),
+            warnings: Vec::new(),
+            cursor_hotspot: None,
+        })
     }
 
     pub fn from_u8(width: u32, height: u32, layout: ChannelLayout, data: Vec<u8>) -> Result<Self, CodecError> {
@@ -591,13 +612,18 @@ impl Image {
 
     /// The hotspot a cursor (`.cur`) was opened with, when the file had one.
     pub fn cursor_hotspot(&self) -> Option<(u16, u16)> {
-        self.meta.cursor_hotspot
+        self.cursor_hotspot
     }
 
     /// The hotspot a cursor (`.cur`) will carry when it is encoded.
     pub fn with_cursor_hotspot(mut self, hotspot: (u16, u16)) -> Self {
-        self.meta.cursor_hotspot = Some(hotspot);
+        self.cursor_hotspot = Some(hotspot);
         self
+    }
+
+    /// Replace the cursor hotspot (or clear it) after a transformation that moved it.
+    pub(crate) fn set_cursor_hotspot(&mut self, hotspot: Option<(u16, u16)>) {
+        self.cursor_hotspot = hotspot;
     }
 
     pub fn width(&self) -> u32 {
@@ -721,6 +747,7 @@ impl Image {
             cicp: if layout.same_model(self.layout) { self.cicp } else { None },
             meta,
             warnings: self.warnings.clone(),
+            cursor_hotspot: self.cursor_hotspot,
         }
     }
 

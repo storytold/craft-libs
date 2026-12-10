@@ -51,6 +51,53 @@ fn le_i32(bytes: &[u8], at: usize) -> Option<i32> {
 
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
+/// Most bytes one embedded iCCP profile of an icon may inflate to: 255 APP2 segments of a JPEG,
+/// the largest profile any of our formats carries, and far past any real one.
+const MAX_ICO_ICC_BYTES: u64 = 255 * 65_519;
+/// Most bytes all of an icon's embedded iCCP profiles may inflate to together while checked.
+const MAX_ICO_ICC_TOTAL: u64 = 64 << 20;
+
+/// Refuses a PNG icon frame whose embedded iCCP profile inflates past the profile cap (or
+/// `max_alloc`, whichever is lower): the `png` crate inflates a profile while the decoder is
+/// built, so a few kilobytes of zlib would otherwise ask for gigabytes. Each profile is inflated
+/// here into a bounded buffer; a chunk the decoder would reject anyway is left for it to report.
+/// `total` carries the bytes already spent on earlier frames of the same icon, so entries that
+/// point into overlapping chunk chains cannot make the check itself expensive.
+fn check_iccp(payload: &[u8], max: u64, total: &mut u64) -> Result<(), CodecError> {
+    use std::io::Read;
+    let per_profile = max.min(MAX_ICO_ICC_BYTES);
+    let mut at = PNG_SIGNATURE.len();
+    loop {
+        let Some(head) = payload.get(at..at.saturating_add(8)) else { return Ok(()) };
+        let length = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let kind = &head[4..8];
+        let data = at + 8;
+        let Some(end) = data.checked_add(length) else { return Ok(()) };
+        let Some(chunk) = payload.get(data..end) else { return Ok(()) };
+        if kind == b"iCCP"
+            && let Some(nul) = chunk.iter().position(|&b| b == 0)
+            && let Some(compressed) = chunk.get(nul + 2..)
+        {
+            let limit = max.saturating_sub(*total).min(per_profile);
+            let mut decoder = flate2::read::ZlibDecoder::new(compressed);
+            let mut sink = Vec::new();
+            // Read one byte past the budget: reaching it is enough to refuse the profile.
+            match decoder.by_ref().take(limit.saturating_add(1)).read_to_end(&mut sink) {
+                Ok(got) if got as u64 > limit => {
+                    return Err(CodecError::LimitExceeded(format!("an icon frame's embedded colour profile exceeds {limit} bytes")));
+                }
+                Ok(got) => *total += got as u64,
+                // A profile the decoder will reject as malformed needs no budget of its own.
+                Err(_) => {}
+            }
+        }
+        if kind == b"IEND" {
+            return Ok(());
+        }
+        at = end.saturating_add(4);
+    }
+}
+
 fn icon_format(format: Format) -> Option<u16> {
     match format {
         Format::Ico => Some(ICON_FORMAT),
@@ -132,7 +179,8 @@ fn try_frames<T>(
 ) -> Result<T, CodecError> {
     let mut seen = HashSet::new();
     let mut tried = 0;
-    for index in largest_first(entries) {
+    let order = largest_first(entries);
+    for (position, &index) in order.iter().enumerate() {
         let entry = entries[index];
         let payload = entry_payload(format, bytes, &entry)?;
         // frame_dimensions refuses a header that disagrees with the entry's declared size, so
@@ -154,6 +202,11 @@ fn try_frames<T>(
             return Ok(value);
         }
         if tried == MAX_FRAME_ATTEMPTS {
+            // Frames later in the directory were left unchecked: report the work cap, not the
+            // malformed-directory fallback, so the caller can tell the two apart.
+            if position + 1 < order.len() {
+                return Err(CodecError::LimitExceeded(format!("no valid icon image among the first {MAX_FRAME_ATTEMPTS} frames; the icon has more")));
+            }
             break;
         }
     }
@@ -207,6 +260,11 @@ fn dib_layout(format: Format, payload: &[u8]) -> Result<DibLayout, CodecError> {
     let top_down = le_i32(payload, 8).ok_or_else(bad)? < 0;
     let width = le_i32(payload, 4).ok_or_else(bad)?.unsigned_abs();
     let stored_height = le_i32(payload, 8).ok_or_else(bad)?.unsigned_abs();
+    // Windows stores an icon DIB's height as twice the image height, so an odd stored height
+    // is malformed: halving it would accept a frame whose rows the header miscounts.
+    if stored_height % 2 != 0 {
+        return Err(bad());
+    }
     let image_height = stored_height / 2;
     if width == 0 || width > MAX_ICON_DIMENSIONS || image_height == 0 || image_height > MAX_ICON_DIMENSIONS {
         return Err(bad());
@@ -216,7 +274,7 @@ fn dib_layout(format: Format, payload: &[u8]) -> Result<DibLayout, CodecError> {
     let planes = le_u16(payload, 12).ok_or_else(bad)?;
     let bits = le_u16(payload, 14).ok_or_else(bad)?;
     let compression = le_u32(payload, 16).ok_or_else(bad)?;
-    if planes != 1 || !matches!(bits, 1 | 2 | 4 | 8 | 24 | 32) || compression != 0 {
+    if planes != 1 || !matches!(bits, 1 | 2 | 4 | 8 | 16 | 24 | 32) || compression != 0 {
         return Err(CodecError::unsupported(format, "the icon frame uses an unsupported DIB variant"));
     }
     let xor_stride = usize::try_from((u64::from(width) * u64::from(bits)).div_ceil(32) * 4).unwrap_or(0);
@@ -225,7 +283,9 @@ fn dib_layout(format: Format, payload: &[u8]) -> Result<DibLayout, CodecError> {
         xor_stride.checked_mul(image_height as usize).ok_or_else(|| CodecError::InvalidImage("icon DIB row overflows usize".to_string()))?;
     let and_len =
         and_stride.checked_mul(image_height as usize).ok_or_else(|| CodecError::InvalidImage("icon DIB mask overflows usize".to_string()))?;
-    let palette_count = if bits < 24 {
+    // Only the paletted depths carry a colour table; a 16-bit frame's pixel data starts right
+    // after the header, with no palette to skip.
+    let palette_count = if bits <= 8 {
         let declared = le_u32(payload, 32).ok_or_else(bad)?;
         if declared == 0 { 1usize << bits.min(8) } else { (declared as usize).min(256) }
     } else {
@@ -266,7 +326,7 @@ fn decode_dib(format: Format, payload: &[u8], limits: &Limits) -> Result<Image, 
         let destination = y * (width as usize * 4);
         for x in 0..width as usize {
             let transparent = has_mask && payload[and_at + x / 8] & (1u8 << (7 - x % 8)) != 0;
-            if bits < 24 {
+            if bits <= 8 {
                 let bit_at = x * usize::from(bits);
                 let shift = 8 - usize::from(bits) - bit_at % 8;
                 let mask_value = (1usize << bits) - 1;
@@ -280,6 +340,15 @@ fn decode_dib(format: Format, payload: &[u8], limits: &Limits) -> Result<Image, 
                     (0, 0, 0, if transparent { 0 } else { 255 })
                 };
                 out[destination + x * 4..destination + x * 4 + 4].copy_from_slice(&[colour.0, colour.1, colour.2, colour.3]);
+            } else if bits == 16 {
+                // An uncompressed 16-bit DIB stores XRGB1555: five bits each of red, green and
+                // blue, the top bit unused. Like 24-bit frames it has no alpha; the AND mask
+                // decides transparency.
+                let at = xor_at + x * 2;
+                let value = u16::from_le_bytes([payload[at], payload[at + 1]]);
+                let scale = |v: u16| (((v & 0x1f) << 3) | ((v & 0x1f) >> 2)) as u8;
+                let alpha = if transparent { 0 } else { 255 };
+                out[destination + x * 4..destination + x * 4 + 4].copy_from_slice(&[scale(value >> 10), scale(value >> 5), scale(value), alpha]);
             } else {
                 let at = xor_at + x * usize::from(bits / 8);
                 // When the frame carries alpha, its stored value wins, including 0 and 128;
@@ -327,7 +396,17 @@ fn png_dimensions(format: Format, payload: &[u8]) -> Result<(u32, u32), CodecErr
     let compression = payload[26]; // must be deflate
     let filter = payload[27]; // must be the default filter method
     let interlace = payload[28]; // none or Adam7
-    if !matches!(depth, 1 | 2 | 4 | 8 | 16) || !matches!(colour_type, 0 | 2 | 3 | 4 | 6) || compression != 0 || filter != 0 || interlace > 1 {
+    // Each colour type allows only its own bit depths: a grey image may be 1 to 16 bits, but an
+    // RGB or RGBA one only 8 or 16, and a palette only 1, 2, 4 or 8. Checking the two fields
+    // together keeps an unsupported combination falling through instead of reaching a decoder
+    // that rejects it.
+    let depth_ok = match colour_type {
+        0 => matches!(depth, 1 | 2 | 4 | 8 | 16),
+        2 | 4 | 6 => matches!(depth, 8 | 16),
+        3 => matches!(depth, 1 | 2 | 4 | 8),
+        _ => false,
+    };
+    if !depth_ok || compression != 0 || filter != 0 || interlace > 1 {
         return Err(CodecError::malformed(format, "the icon frame uses an unsupported PNG variant"));
     }
     // The chunk CRC covers the type and the data, bytes 12..29.
@@ -372,7 +451,7 @@ fn decode_entry(format: Format, payload: &[u8], entry: &IconEntry, limits: &Limi
         return Err(CodecError::malformed(format, "an icon frame is neither PNG nor DIB"));
     };
     if format == Format::Cur {
-        image.meta.cursor_hotspot = Some(entry.hotspot);
+        image.set_cursor_hotspot(Some(entry.hotspot));
     }
     Ok(image)
 }
@@ -381,8 +460,13 @@ fn decode_entry(format: Format, payload: &[u8], entry: &IconEntry, limits: &Limi
 /// largest frame that decodes. A malformed or unsupported frame falls through to the next size.
 pub(crate) fn decode(format: Format, bytes: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     let entries = entries(format, bytes)?;
+    let icc_max = limits.max_alloc.min(MAX_ICO_ICC_TOTAL);
+    let mut icc_total = 0u64;
     try_frames(format, bytes, &entries, limits, |entry| {
         let payload = entry_payload(format, bytes, entry)?;
+        if payload.len() >= PNG_SIGNATURE.len() && payload.get(..PNG_SIGNATURE.len()) == Some(&PNG_SIGNATURE[..]) {
+            check_iccp(payload, icc_max, &mut icc_total)?;
+        }
         match decode_entry(format, payload, entry, limits) {
             Ok(image) => Ok(Some(image)),
             // A frame the caller's limits exclude is not a reason to decode a smaller one: the
@@ -430,12 +514,17 @@ pub(crate) fn encode(format: Format, image: &Image, plan: Plan, opts: &EncodeOpt
     if image.width() > max_width || image.height() > max_height {
         return Err(CodecError::encode(format, format!("dimensions exceed {max_width}x{max_height}")));
     }
-    let hotspot = if format == Format::Cur { image.meta.cursor_hotspot.unwrap_or((0, 0)) } else { (0, 0) };
+    let hotspot = if format == Format::Cur { image.cursor_hotspot().unwrap_or((0, 0)) } else { (0, 0) };
     let image = image.converted(plan.layout, plan.sample);
     if image.layout() != ChannelLayout::Rgba || image.sample_type() != SampleType::U8 {
         return Err(CodecError::InvalidImage("an icon frame holds RGBA8 pixels".into()));
     }
     let (width, height) = image.dimensions();
+    // A cursor hotspot names a pixel inside the frame: any other value cannot be written into
+    // the entry's u16 fields meaningfully, and the decoder would report a point outside the image.
+    if format == Format::Cur && (u32::from(hotspot.0) >= width || u32::from(hotspot.1) >= height) {
+        return Err(CodecError::encode(format, format!("the cursor hotspot ({}, {}) lies outside the {width}x{height} frame", hotspot.0, hotspot.1)));
+    }
     let pixels = image.to_rgba8();
     let png = png::encode_rgba8(width, height, &pixels, opts)?;
     let mut out = Vec::with_capacity(ICON_DATA_OFFSET + png.len());
