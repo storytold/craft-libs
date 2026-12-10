@@ -398,7 +398,6 @@ struct Reported {
 /// strip, and (while expanded) the sides and the middle of the body; in a floating window
 /// ([`in_window`](DockGroup::in_window)) the top, the bottom and the middle only. The group is an instance of the
 /// `dockGroup` command scope: it publishes the panel command states it is given and reports the commands that reach it.
-/// It is a pane of the app: F6 visits each group and lands on its shown tab, never in a hidden one.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container, overlay, probe(DockGroup<'static, usize>))]
 pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
@@ -501,7 +500,6 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
         let props = ContainerProps::new()
             .sizing(Sizing::Fill)
             .header(HeaderRegion::new().fill(strip_surface(PanelTabLook::Plain)))
-            .focus(focus::FocusPolicy::PANE)
             .command_scope(DockCommands::SCOPE);
         let title = panels.as_slice().iter().find(|panel| panel.key == active).map(|panel| panel.title.clone()).unwrap_or_default();
         DockGroup {
