@@ -108,6 +108,14 @@ pub struct TextOptions {
     /// Typing one of these characters commits the draft, as Enter does without submitting; the character is not
     /// inserted. Pasted and composed text is not typing.
     pub commit_on: &'static [char],
+    /// Apply a pending draft before a routed value step (an Arrow or Page key, a wheel notch, an AccessKit Increment or
+    /// Decrement, or a press on one of `step_parts`), without claiming Alt+Arrow for fine steps. A part that steps its
+    /// value (`steps_value`) applies it before a key step anyway; without this its wheel steps the applied value and
+    /// leaves the draft open.
+    pub commit_before_step: bool,
+    /// The parts of the component whose press steps the value (a number field's step halves): with
+    /// `commit_before_step`, a press that goes down on one applies a pending draft first, as a step key does.
+    pub step_parts: &'static [PartKey],
     /// A typed character the codec's `takes_key` refuses is taken out before it reaches the text, so it neither
     /// replaces the selection nor moves the caret; it goes silently, without refusing the pass, so the app plays no
     /// alert. Off, the character replaces the
@@ -121,6 +129,11 @@ pub struct TextOptions {
     pub steps_value: bool,
     /// The whole text is selected when the field takes focus, whatever the codec's caret rule says.
     pub select_on_focus: bool,
+    /// Pointer focus keeps the text adapter's click position instead of the codec's initial caret or selection.
+    pub pointer_caret_on_focus: bool,
+    /// A double-click anywhere on the part selects its whole text instead of the word under the pointer: a value that
+    /// is one token, such as a number, which a word selection splits at a decimal point and misses beside the text.
+    pub double_click_selects_all: bool,
     /// A layer that opens on the field (`FocusOrigin::Open`) leaves the caret where the codec's rule puts it instead
     /// of selecting the whole text: a field that opens to add to its text (an edited comment) rather than replace it.
     pub keep_caret_on_open: bool,
@@ -264,10 +277,14 @@ impl Default for TextOptions {
             complete_on_enter: false,
             replace_selection: None,
             commit_on: &[],
+            commit_before_step: false,
+            step_parts: &[],
             refuse_keys: false,
             enabled: true,
             steps_value: false,
             select_on_focus: false,
+            pointer_caret_on_focus: false,
+            double_click_selects_all: false,
             keep_caret_on_open: false,
             open_at_start: false,
             select_all: false,

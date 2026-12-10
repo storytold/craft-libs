@@ -161,7 +161,8 @@ mod native {
         let mut out = CappedWriter { buf: Vec::new(), limit: limits.max_dxf_bytes, exceeded: false };
         let written = std::panic::catch_unwind(AssertUnwindSafe(|| {
             acadrust::DxfWriter::new(&doc).write_to_writer(&mut out)?;
-            mtext_contents(&doc, &mut out)
+            mtext_contents(&doc, &mut out)?;
+            table_style_xdata_to_dxf(&doc, &mut out)
         }))
         .map_err(|_| "the DWG→DXF conversion failed on this file".to_string())?;
         if out.exceeded {
@@ -174,6 +175,293 @@ mod native {
         }
         written.map_err(|e| format!("DWG→DXF: {e}"))?;
         Ok((add_header_vars(out.buf, &doc.header), notes))
+    }
+
+    /// The xdata application CADCraft keeps its own data under (DXF APPID `CADCRAFT`).
+    const CADCRAFT_APP: &str = "CADCRAFT";
+
+    /// CADCraft's xdata strings on table styles (custom cell styles, #3132). acadrust 0.6.6's DXF
+    /// reader keeps a TABLESTYLE's xdata only in its raw groups, which its DWG writer ignores, so
+    /// before a DWG is written the strings after `1001 CADCRAFT` are made the style's object xdata.
+    ///
+    /// A DWG's EED string is at most 255 bytes in its code page before R2007, and acadrust writes
+    /// an application's block only when it is at most 32 767 bytes, silently leaving it out
+    /// otherwise. A DWG before AutoCAD 2004 has no table styles (its writer leaves them out), so
+    /// nothing is checked or stored for one. So each string is re-split by its encoded length (the strings are joined when
+    /// read, so the split points don't matter), and a block that would not be written is an error.
+    fn table_style_xdata_from_dxf(doc: &mut acadrust::CadDocument) -> Result<(), String> {
+        use acadrust::io::dxf::code_page::{dwg_code_page_index, encode_legacy_string, encoding_from_dwg_code_page};
+        use acadrust::objects::ObjectType;
+        use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+        if doc.version < MIN_DWG_VERSION {
+            return Ok(());
+        }
+        let wide = doc.version >= acadrust::DxfVersion::AC1021;
+        let encoding = encoding_from_dwg_code_page(dwg_code_page_index(&doc.header.code_page));
+        let mut records = Vec::new();
+        for o in doc.objects.values() {
+            let ObjectType::TableStyle(s) = o else { continue };
+            let Some(codes) = &s.raw_dxf_codes else { continue };
+            let mut ours = false;
+            let mut record = ExtendedDataRecord::new(CADCRAFT_APP);
+            let mut size = 0usize;
+            'codes: for (code, value) in codes {
+                match code {
+                    1001 => ours = value.trim() == CADCRAFT_APP,
+                    1000 if ours => {
+                        let mut rest = value.as_str();
+                        while !rest.is_empty() {
+                            let mut end = 0;
+                            let mut bytes = 0;
+                            for ch in rest.chars() {
+                                let n = if wide { 0 } else { encode_legacy_string(ch.encode_utf8(&mut [0u8; 4]), encoding).len() };
+                                if !wide && bytes + n > usize::from(u8::MAX) {
+                                    break;
+                                }
+                                bytes += n;
+                                end += ch.len_utf8();
+                            }
+                            // A character that alone is over the limit cannot happen (an escape is 7 bytes).
+                            let (chunk, tail) = rest.split_at(end.max(rest.chars().next().map_or(0, char::len_utf8)));
+                            size += if wide { 3 + 2 * chunk.encode_utf16().count() } else { 4 + bytes };
+                            // Past the limit the block is an error: stop building it.
+                            if size > usize::from(i16::MAX.unsigned_abs()) {
+                                break 'codes;
+                            }
+                            record.add_value(XDataValue::String(chunk.to_string()));
+                            rest = tail;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if size > usize::from(i16::MAX.unsigned_abs()) {
+                return Err(format!(
+                    "DWG: the custom cell styles of table style \"{}\" take more than the {} bytes a DWG can keep for one object; \
+                     remove some cell styles or shorten their names",
+                    s.name,
+                    i16::MAX
+                ));
+            }
+            if !record.is_empty() {
+                records.push((s.handle, record));
+            }
+        }
+        for (handle, record) in records {
+            doc.set_object_xdata_record(handle, record);
+        }
+        Ok(())
+    }
+
+    /// The other half of [`table_style_xdata_from_dxf`]: acadrust 0.6.6 reads a TABLESTYLE's
+    /// xdata from DWG into the object xdata, but its DXF writer writes a table style's xdata only
+    /// from raw groups, which a style read from DWG has none of. The CADCraft strings are added
+    /// after the style's groups in the DXF it wrote; every other group stays byte-for-byte.
+    fn table_style_xdata_to_dxf(doc: &acadrust::CadDocument, out: &mut CappedWriter) -> acadrust::Result<()> {
+        use acadrust::io::dxf::{DxfStreamWriter, DxfTextWriter};
+        use acadrust::objects::ObjectType;
+        use acadrust::xdata::XDataValue;
+        let strings: std::collections::HashMap<u64, Vec<&str>> = doc
+            .objects
+            .iter()
+            .filter(|(_, o)| matches!(o, ObjectType::TableStyle(_)))
+            .filter_map(|(h, _)| {
+                let record = doc.object_xdata.get(h)?.get_record(CADCRAFT_APP)?;
+                let values: Vec<&str> = record
+                    .values
+                    .iter()
+                    .filter_map(|v| match v {
+                        XDataValue::String(s) => Some(s.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                (!values.is_empty()).then_some((h.value(), values))
+            })
+            .collect();
+        if strings.is_empty() {
+            return Ok(());
+        }
+        let dxf = std::mem::take(&mut out.buf);
+        let mut lines = dxf.split_inclusive(|b| *b == b'\n');
+        let (mut style, mut pending) = (false, None);
+        while let Some(code) = lines.next() {
+            let value = lines.next().ok_or_else(|| std::io::Error::other("incomplete DWG bridge DXF pair"))?;
+            match code.trim_ascii() {
+                b"0" => {
+                    if let Some(values) = pending.take() {
+                        let mut writer = DxfTextWriter::new(&mut *out);
+                        if doc.version < acadrust::DxfVersion::AC1021
+                            && let Some(encoding) = acadrust::io::dxf::code_page::encoding_from_code_page(&doc.header.code_page)
+                        {
+                            writer.set_encoding(encoding);
+                        }
+                        writer.write_string(1001, CADCRAFT_APP)?;
+                        let encoding = (doc.version < acadrust::DxfVersion::AC1021)
+                            .then(|| acadrust::io::dxf::code_page::encoding_from_code_page(&doc.header.code_page))
+                            .flatten();
+                        for &v in values {
+                            // A group 1000 holds at most 255 bytes as written (escapes and the code
+                            // page included): a longer string is split, and the pieces join again.
+                            let mut rest: &str = v;
+                            while !rest.is_empty() {
+                                let (mut end, mut bytes) = (0, 0);
+                                for ch in rest.chars() {
+                                    let mut buf = [0u8; 4];
+                                    let escaped: &str = match ch {
+                                        '^' => "^ ",
+                                        '\r' => "^M",
+                                        '\n' => "^J",
+                                        '\t' => "^I",
+                                        _ => ch.encode_utf8(&mut buf),
+                                    };
+                                    let n = encoding.map_or(escaped.len(), |e| acadrust::io::dxf::code_page::encode_legacy_string(escaped, e).len());
+                                    if bytes + n > 255 && end > 0 {
+                                        break;
+                                    }
+                                    bytes += n;
+                                    end += ch.len_utf8();
+                                }
+                                let (chunk, tail) = rest.split_at(end);
+                                writer.write_xrecord_string(1000, chunk)?;
+                                rest = tail;
+                            }
+                        }
+                    }
+                    style = value.trim_ascii() == b"TABLESTYLE";
+                }
+                b"5" if style => {
+                    pending =
+                        std::str::from_utf8(value.trim_ascii()).ok().and_then(|s| u64::from_str_radix(s, 16).ok()).and_then(|h| strings.get(&h));
+                    style = false;
+                }
+                _ => {}
+            }
+            out.write_all(code)?;
+            out.write_all(value)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn table_style_xdata_goes_after_the_styles_groups_only() -> acadrust::Result<()> {
+        use acadrust::objects::{ObjectType, TableStyle};
+        use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+        let mut doc = acadrust::CadDocument::new();
+        let mut style = TableStyle::new("Costs");
+        style.handle = acadrust::Handle::new(0x2A);
+        doc.objects.insert(style.handle, ObjectType::TableStyle(style));
+        let mut record = ExtendedDataRecord::new(CADCRAFT_APP);
+        record.add_value(XDataValue::String("CELLSTYLES".into()));
+        record.add_value(XDataValue::String("{\"v\":1}".into()));
+        doc.set_object_xdata_record(acadrust::Handle::new(0x2A), record);
+        // Another style (5 2B) and the style's own groups are left as they are.
+        let style = b"  0\r\nTABLESTYLE\r\n  5\r\n2A\r\n100\r\nAcDbTableStyle\r\n";
+        let rest = b"  0\r\nTABLESTYLE\r\n  5\r\n2B\r\n  0\r\nENDSEC\r\n";
+        let mut out = CappedWriter { buf: [style.as_slice(), rest].concat(), limit: 4096, exceeded: false };
+        table_style_xdata_to_dxf(&doc, &mut out)?;
+        let xdata = b"1001\r\nCADCRAFT\r\n1000\r\nCELLSTYLES\r\n1000\r\n{\"v\":1}\r\n";
+        assert_eq!(out.buf, [style.as_slice(), xdata, rest].concat());
+        let mut limited = CappedWriter { buf: [style.as_slice(), rest].concat(), limit: 1, exceeded: false };
+        assert!(table_style_xdata_to_dxf(&doc, &mut limited).is_err());
+        assert!(limited.exceeded);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn doc_with_cadcraft_strings(version: acadrust::DxfVersion, strings: &[String]) -> acadrust::CadDocument {
+        use acadrust::objects::{ObjectType, TableStyle};
+        let mut doc = acadrust::CadDocument::new();
+        doc.version = version;
+        let mut style = TableStyle::new("Costs");
+        style.handle = acadrust::Handle::new(0x2A);
+        let mut codes = vec![(1001, CADCRAFT_APP.to_string())];
+        codes.extend(strings.iter().map(|s| (1000, s.clone())));
+        style.raw_dxf_codes = Some(codes);
+        doc.objects.insert(style.handle, ObjectType::TableStyle(style));
+        doc
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn table_style_xdata_strings_fit_the_legacy_string_limit() -> Result<(), String> {
+        use acadrust::io::dxf::code_page::{dwg_code_page_index, encode_legacy_string, encoding_from_dwg_code_page};
+        use acadrust::xdata::XDataValue;
+        // 80 characters the code page lacks: each is a 7-byte `\U+XXXX` escape, 560 bytes in all.
+        let long = "中".repeat(80);
+        let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1018, std::slice::from_ref(&long));
+        table_style_xdata_from_dxf(&mut doc)?;
+        let record = doc.object_xdata.get(&acadrust::Handle::new(0x2A)).and_then(|x| x.get_record(CADCRAFT_APP)).ok_or("no record")?;
+        let encoding = encoding_from_dwg_code_page(dwg_code_page_index(&doc.header.code_page));
+        let mut joined = String::new();
+        for v in &record.values {
+            let XDataValue::String(s) = v else { return Err("not a string".into()) };
+            assert!(encode_legacy_string(s, encoding).len() <= 255, "chunk of {} bytes", encode_legacy_string(s, encoding).len());
+            joined.push_str(s);
+        }
+        assert!(record.values.len() > 1);
+        assert_eq!(joined, long);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn table_style_xdata_too_big_for_a_dwg_is_an_error() {
+        let strings = vec!["x".repeat(255); 140];
+        for version in [acadrust::DxfVersion::AC1018, acadrust::DxfVersion::AC1032] {
+            let mut doc = doc_with_cadcraft_strings(version, &strings);
+            let err = table_style_xdata_from_dxf(&mut doc).err().unwrap_or_default();
+            assert!(err.contains("Costs"), "{version:?}: {err:?}");
+            assert!(doc.object_xdata.is_empty(), "{version:?}: nothing is stored for a style that cannot be written");
+        }
+    }
+
+    /// A block of exactly 32 767 bytes is kept; one more byte is an error; before AutoCAD 2004 (no
+    /// table styles in the DWG) nothing is checked (review on #4972).
+    #[cfg(test)]
+    #[test]
+    fn table_style_xdata_size_limit_is_inclusive_and_only_for_versions_with_table_styles() {
+        // 126 strings of 255 bytes at 4 bytes of overhead each, and one of 129 or 130 bytes.
+        let strings = |last: usize| {
+            let mut v = vec!["x".repeat(255); 126];
+            v.push("x".repeat(last));
+            v
+        };
+        let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1018, &strings(129));
+        assert!(table_style_xdata_from_dxf(&mut doc).is_ok(), "32 767 bytes fit");
+        assert!(!doc.object_xdata.is_empty());
+        let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1018, &strings(130));
+        assert!(table_style_xdata_from_dxf(&mut doc).is_err(), "32 768 bytes don't");
+        let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1015, &strings(130));
+        assert!(table_style_xdata_from_dxf(&mut doc).is_ok(), "R2000 writes no table styles");
+        assert!(doc.object_xdata.is_empty());
+    }
+
+    /// A string over 255 bytes (R2007 and later keep them whole) is written to the DXF as groups
+    /// of at most 255 bytes that join to the string, after one `1001 CADCRAFT` (review on #4972).
+    #[cfg(test)]
+    #[test]
+    fn long_table_style_strings_are_split_into_groups_of_255_bytes() -> acadrust::Result<()> {
+        use acadrust::objects::{ObjectType, TableStyle};
+        use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+        let long = format!("{}^{}", "a".repeat(300), "é".repeat(200));
+        let mut doc = acadrust::CadDocument::new();
+        doc.version = acadrust::DxfVersion::AC1032;
+        let mut style = TableStyle::new("Costs");
+        style.handle = acadrust::Handle::new(0x2A);
+        doc.objects.insert(style.handle, ObjectType::TableStyle(style));
+        let mut record = ExtendedDataRecord::new(CADCRAFT_APP);
+        record.add_value(XDataValue::String(long.clone()));
+        doc.set_object_xdata_record(acadrust::Handle::new(0x2A), record);
+        let mut out = CappedWriter { buf: b"  0\r\nTABLESTYLE\r\n  5\r\n2A\r\n  0\r\nENDSEC\r\n".to_vec(), limit: 1 << 20, exceeded: false };
+        table_style_xdata_to_dxf(&doc, &mut out)?;
+        let text = String::from_utf8(out.buf).map_err(|e| std::io::Error::other(e.to_string()))?;
+        assert_eq!(text.matches("1001\r\nCADCRAFT\r\n").count(), 1);
+        let groups: Vec<&str> = text.split("1000\r\n").skip(1).map(|g| g.split("\r\n").next().unwrap_or_default()).collect();
+        assert!(groups.len() > 1);
+        assert!(groups.iter().all(|g| g.len() <= 255), "{:?}", groups.iter().map(|g| g.len()).collect::<Vec<_>>());
+        assert_eq!(groups.concat().replace("^ ", "^"), long);
+        Ok(())
     }
 
     /// acadrust 0.6.6's ASCII writer treats a caret followed by a literal space as already
@@ -429,7 +717,22 @@ mod native {
         table_style_rows(doc, false);
         drop_built_rows(doc);
         keep_sort_handles(doc);
+        jog_angles(doc);
         drop_orphaned_dgn_components(doc)
+    }
+
+    /// Dimension styles' jog angles in a DWG older than 2007 (AC1021), whose DIMSTYLE objects
+    /// have no DIMJOGANG (ODA DWG specification, DIMSTYLE: R2007+). acadrust 0.6.6 leaves 0
+    /// there, and its DXF writer then gives every style a group 50 of 5° (0 clamped to the
+    /// shortest jog) that isn't in the file. Its default, 45°, is left out of the DXF instead, so
+    /// a style's jog angle comes from its xdata or the reader's default.
+    fn jog_angles(doc: &mut acadrust::CadDocument) {
+        if doc.version >= acadrust::DxfVersion::AC1021 {
+            return;
+        }
+        for s in doc.dim_styles.iter_mut() {
+            s.dimjogang = std::f64::consts::FRAC_PI_4;
+        }
     }
 
     /// Runs `f`, turning a panic into an error (the reader and writer are guarded the same way).
@@ -791,6 +1094,45 @@ mod native {
             if f.value.format.is_empty() && !f.format.is_empty() {
                 f.value.format = f.format.clone();
             }
+        }
+    }
+
+    /// Application name of the record version xdata on a pre-R2010 MLEADERSTYLE.
+    pub(super) const MLEADER_VERSION_APP: &str = "ACAD_MLEADERVER";
+
+    /// Every multileader style written before 2010 (AC1024) gets the `ACAD_MLEADERVER` xdata
+    /// (1070 = 2) that AutoCAD and ZWCAD write on it. A style read from DXF has none, and ZWCAD
+    /// 2025 AUDIT drops such a 2004 (AC1018) style as an invalid, doubly owned dictionary entry,
+    /// then clears `CMLEADERSTYLE` (#2875). acadrust adds it itself from hakanaktt/acadrust#351;
+    /// this fix-up can go when CADCraft moves to a release with it.
+    pub(super) fn mleader_style_versions(doc: &mut acadrust::CadDocument) {
+        use acadrust::objects::ObjectType;
+        use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+        if doc.version >= acadrust::DxfVersion::AC1024 {
+            return;
+        }
+        // The APPID goes in whenever there is a style: one read with the xdata but no APPID would
+        // otherwise lose the record in the DWG.
+        if !doc.objects.values().any(|o| matches!(o, ObjectType::MultiLeaderStyle(_))) {
+            return;
+        }
+        let styles: Vec<acadrust::Handle> = doc
+            .objects
+            .iter()
+            .filter(|(h, o)| {
+                matches!(o, ObjectType::MultiLeaderStyle(_)) && doc.object_xdata.get(h).and_then(|x| x.get_record(MLEADER_VERSION_APP)).is_none()
+            })
+            .map(|(h, _)| *h)
+            .collect();
+        if !doc.app_ids.contains(MLEADER_VERSION_APP) {
+            let mut app = acadrust::tables::AppId::new(MLEADER_VERSION_APP);
+            app.handle = doc.allocate_handle();
+            let _ = doc.app_ids.add(app);
+        }
+        for h in styles {
+            let mut record = ExtendedDataRecord::new(MLEADER_VERSION_APP);
+            record.add_value(XDataValue::Integer16(2));
+            doc.object_xdata.entry(h).or_default().add_record(record);
         }
     }
 
@@ -1621,6 +1963,27 @@ mod native {
         Ok(())
     }
 
+    /// Table style rows' text style handles from their names, else Standard. acadrust 0.6.6
+    /// writes a pre-R2010 row without a handle as null, which ZWCAD's AUDIT reports (#2871).
+    pub(super) fn table_style_text_styles(doc: &mut acadrust::CadDocument) {
+        // Names uppercased as acadrust's tables key them; the first style of a name wins.
+        let handles: std::collections::HashSet<_> = doc.text_styles.iter().map(|ts| ts.handle).collect();
+        let mut by_name = std::collections::HashMap::new();
+        for ts in doc.text_styles.iter() {
+            by_name.entry(ts.name.to_uppercase()).or_insert(ts.handle);
+        }
+        let standard = by_name.get("STANDARD").copied();
+        for o in doc.objects.values_mut() {
+            let acadrust::objects::ObjectType::TableStyle(s) = o else { continue };
+            for row in [&mut s.data_row_style, &mut s.header_row_style, &mut s.title_row_style] {
+                if row.text_style_handle.is_some_and(|h| handles.contains(&h)) {
+                    continue;
+                }
+                row.text_style_handle = by_name.get(&row.text_style_name.to_uppercase()).copied().or(standard);
+            }
+        }
+    }
+
     /// The DXF names of an ASCII DXF's CLASS records, in CLASSES order: a proxy's class number
     /// (group 91) is 500 plus its class's place here (DXF Reference, ACAD_PROXY_OBJECT). Empty for
     /// one without a CLASSES section. `None` for a binary DXF, whose classes this doesn't read:
@@ -1848,6 +2211,8 @@ mod native {
             table_style_rows(&mut doc, true);
             field_formats(&mut doc, &legacy);
             margin_error = table_style_row_margins(&mut doc).err();
+            mleader_style_versions(&mut doc);
+            table_style_xdata_from_dxf(&mut doc)?;
             dimension_flags(&mut doc);
             heavy_polylines(&mut doc);
             let mut unwritten = drop_unwritable(&mut doc, &fixed_styles);
@@ -1858,10 +2223,11 @@ mod native {
             current_dimstyle(&mut doc);
             add_variable_dictionary(&mut doc);
             current_text_style(&mut doc);
+            table_style_text_styles(&mut doc);
             current_layer(&mut doc);
-            unwritten
+            Ok::<_, String>(unwritten)
         }))
-        .map_err(|()| "the DXF to DWG conversion failed on this file".to_string())?;
+        .map_err(|()| "the DXF to DWG conversion failed on this file".to_string())??;
         if let Some(e) = margin_error {
             return Err(e);
         }
@@ -1929,15 +2295,12 @@ mod native {
     /// dictionary, with the variables it keeps there, when the drawing has none (#1813).
     /// Vectric Aspire 10.5 reads a 2004 (AC1018) DWG without it as empty ("No data was imported
     /// from the DXF / DWG file"), though it reads the same drawing as DXF — which has no such
-    /// dictionary either, as CADCraft's and ezdxf's writers don't make one. `AutoCAD`'s AC1032 DWGs
-    /// read there without it, so newer output is left as it was, and a dictionary the drawing
+    /// dictionary either, as CADCraft's and ezdxf's writers don't make one. ZWCAD 2025's AUDIT reports
+    /// an AC1032 DWG without it as an error, so every version gets it. A dictionary the drawing
     /// does have keeps its own entries and values. An empty one counts as none: acadrust (0.6.9)
     /// gives every document it starts, a DXF's included, an empty dictionary.
     fn add_variable_dictionary(doc: &mut acadrust::CadDocument) {
         use acadrust::objects::ObjectType;
-        if doc.version >= acadrust::DxfVersion::AC1032 {
-            return;
-        }
         let Some(ObjectType::Dictionary(root)) = doc.objects.get(&doc.header.named_objects_dict_handle) else { return };
         if let Some(handle) = root.get(VARIABLE_DICTIONARY)
             && !matches!(doc.objects.get(&handle), Some(ObjectType::Dictionary(d)) if d.entries.is_empty())
@@ -2946,6 +3309,104 @@ mod tests {
         let _panic = PanicIn::at("convert");
         let err = dxf_to_dwg(MINIMAL_DXF.as_bytes()).unwrap_err();
         assert!(err.contains("the DXF to DWG conversion failed on this file"), "{err}");
+    }
+
+    /// A 2018 (AC1032) DWG gets the drawing variables dictionary too: ZWCAD 2025's AUDIT reports
+    /// one without it as an error.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn an_ac1032_dwg_gets_the_variable_dictionary() {
+        let dwg = dxf_to_dwg_as(MINIMAL_DXF.as_bytes(), "AC1032").unwrap();
+        assert!(dwg.starts_with(b"AC1032"));
+        // acadrust's reader starts every document with an empty dictionary, so the dictionary being
+        // there proves nothing: its variables and their values do (review on #4971).
+        let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(&dwg)).read().unwrap();
+        for (name, value) in [
+            ("CMLEADERSTYLE", "Standard"),
+            ("CTABLESTYLE", "Standard"),
+            ("CANNOSCALE", "1:1"),
+            ("DIMASSOC", "2"),
+            ("HIDETEXT", "1"),
+            ("LAYEREVAL", "0"),
+            ("LAYERNOTIFY", "0"),
+        ] {
+            assert_eq!(back.drawing_variable(name), Some(value), "{name}");
+        }
+    }
+
+    /// A multileader style written to a 2004 (AC1018) DWG carries the `ACAD_MLEADERVER` xdata
+    /// that AutoCAD and ZWCAD write before 2010; without it ZWCAD's AUDIT drops the style and
+    /// clears `CMLEADERSTYLE` (#2875). A DXF style has none.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn mleader_styles_carry_their_record_version() {
+        let dwg = dxf_to_dwg_as(MINIMAL_DXF.as_bytes(), "AC1018").unwrap();
+        let doc = acadrust::DwgReader::from_stream(std::io::Cursor::new(&dwg)).read().unwrap();
+        let mut styles = 0;
+        for (h, o) in &doc.objects {
+            let acadrust::objects::ObjectType::MultiLeaderStyle(s) = o else { continue };
+            let record = doc.object_xdata.get(h).and_then(|x| x.get_record("ACAD_MLEADERVER"));
+            assert_eq!(record.map(|r| r.values.clone()), Some(vec![acadrust::xdata::XDataValue::Integer16(2)]), "{}", s.name);
+            styles += 1;
+        }
+        assert!(styles > 0);
+    }
+
+    /// Styles that already carry the xdata still get its APPID when the document lacks it.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn mleader_version_app_registered_for_styles_with_the_xdata() {
+        let mut doc = acadrust::CadDocument::new();
+        doc.version = acadrust::DxfVersion::AC1018;
+        native::mleader_style_versions(&mut doc);
+        doc.app_ids.remove(native::MLEADER_VERSION_APP);
+        native::mleader_style_versions(&mut doc);
+        assert!(doc.app_ids.contains(native::MLEADER_VERSION_APP));
+    }
+
+    /// Every table style row in the DWG points at a text style: the default AC1018 writer
+    /// writes a missing handle as null, which ZWCAD's AUDIT reports as invalid (#2871).
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn table_style_rows_get_a_text_style() {
+        // The DWG reader fills a null handle in again, so the check is on the document written.
+        // A DXF TABLESTYLE names its text style (group 7) without a handle, as CADCraft writes it.
+        let read = |dxf: Vec<u8>| acadrust::DxfReader::from_reader(std::io::Cursor::new(dxf)).unwrap().read().unwrap();
+        let mut doc = read(acadrust::DxfWriter::new(&read(MINIMAL_DXF.into())).write_to_vec().unwrap());
+        native::table_style_text_styles(&mut doc);
+        let styles: Vec<_> = doc.text_styles.iter().map(|ts| ts.handle).collect();
+        let mut rows = 0;
+        for o in doc.objects.values() {
+            let acadrust::objects::ObjectType::TableStyle(s) = o else { continue };
+            for row in [&s.data_row_style, &s.header_row_style, &s.title_row_style] {
+                assert!(row.text_style_handle.is_some_and(|h| styles.contains(&h)), "{}: {:?}", s.name, row.text_style_handle);
+                rows += 1;
+            }
+        }
+        assert!(rows > 0);
+    }
+
+    /// A row's text style name matches a style's whatever its case, non-ASCII letters included.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn table_style_rows_match_text_style_names_in_any_case() {
+        let mut doc = acadrust::CadDocument::new();
+        let mut style = acadrust::tables::TextStyle::new(char::from(0xc4u8).to_string());
+        style.handle = doc.allocate_handle();
+        let wanted = style.handle;
+        doc.text_styles.add(style).unwrap();
+        for o in doc.objects.values_mut() {
+            let acadrust::objects::ObjectType::TableStyle(s) = o else { continue };
+            s.data_row_style.text_style_name = char::from(0xe4u8).to_string();
+            s.data_row_style.text_style_handle = None;
+        }
+        native::table_style_text_styles(&mut doc);
+        let rows: Vec<_> = doc
+            .objects
+            .values()
+            .filter_map(|o| if let acadrust::objects::ObjectType::TableStyle(s) = o { Some(s.data_row_style.text_style_handle) } else { None })
+            .collect();
+        assert!(!rows.is_empty() && rows.iter().all(|h| *h == Some(wanted)), "{rows:?}");
     }
 
     #[test]

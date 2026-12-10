@@ -170,6 +170,7 @@ fn foreign_error(say: &Say, e: &ForeignError) -> String {
 fn read_note(say: &Say, n: ReadNote) -> String {
     match n {
         ReadNote::Numpad => say.words().numeric_keypad_key_read_as_main.as_str().to_owned(),
+        ReadNote::Azerty => say.words().character_read_as_french_key.as_str().to_owned(),
         _ => String::new(),
     }
 }

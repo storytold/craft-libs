@@ -29,6 +29,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let names = primary
             && press.clicks == 2
             && props.rename
+            && (!props.rename_on_name_only || self.on_name(&key, press.layer))
             && props.rename_column.is_some()
             && layout.column_at(press.origin, press.offset).and_then(|column| self.header.key_at(column)) == props.rename_column.as_ref()
             && comp.can_rename(&key);
@@ -50,6 +51,25 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         } else if on_release {
             self.drags.activate = Some(key);
         }
+    }
+
+    /// Keeps where the item `key` painted its name this pass, for a `rename_on_name_only` collection. A name with no
+    /// width (an empty label) counts as none.
+    pub(super) fn keep_name(&mut self, comp: &C, key: &C::Key, name: Option<Rect>) {
+        if let Some(name) = name.filter(|name| name.width() > 0.0 && comp.items().rename_on_name_only) {
+            self.drags.names.push((key.clone(), name, self.xf));
+        }
+    }
+
+    /// Whether the press point `at` (the rows' layer space this pass) lies on the name of `key` as the last pass painted
+    /// it, read through that pass's mapping; true when the item reported no name, so the whole rename column renames.
+    fn on_name(&self, key: &C::Key, at: Pos2) -> bool {
+        let screen = self.xf.map_or(at, |map| map.to_screen(at));
+        self.drags
+            .names
+            .iter()
+            .find(|(shown, ..)| shown == key)
+            .is_none_or(|(_, name, painted)| name.contains(painted.map_or(screen, |map| map.to_layer(screen))))
     }
 
     /// A press on a row selects it; a double press activates it; a right press asks for its menu.
