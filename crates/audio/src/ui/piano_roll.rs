@@ -25,7 +25,7 @@ use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, StyleColor, StyleCx};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2};
 
-use super::piano_keys::{PianoKeys, PitchRows, note_name};
+use super::piano_keys::{KeyEdge, PianoKeys, PitchRows, note_name};
 
 /// The most cells a Paint drag places in one pass, however far the pointer jumped.
 const PAINT_BURST: usize = 64;
@@ -441,7 +441,7 @@ pub struct PianoRoll<'a> {
     /// The gutter's range and names once `paint` has shown it.
     shown_keys: Option<ShownKeys>,
     /// The gutter's press this pass.
-    gutter_pressed: Option<Option<u8>>,
+    gutter_edges: Vec<KeyEdge>,
     /// The top key as `update` read and wrote it this pass.
     top: Option<f32>,
     /// The Select tool's box this pass: where it began and where the pointer is.
@@ -472,7 +472,7 @@ impl<'a> PianoRoll<'a> {
             out: Events::default(),
             gutter_width: 0.0,
             shown_keys: None,
-            gutter_pressed: None,
+            gutter_edges: Vec::new(),
             top: None,
             band: None,
         }
@@ -1372,7 +1372,7 @@ impl Component for PianoRoll<'_> {
             let names = wanted.into_iter().map(|key| (key, keys.name_of(key))).collect();
             self.shown_keys = Some(ShownKeys { range, names });
             if layout.gutter.is_positive() {
-                self.gutter_pressed = ui.child("keys", layout.gutter, keys).pressed;
+                self.gutter_edges = ui.child("keys", layout.gutter, keys).edges;
             }
         }
     }
@@ -1414,8 +1414,11 @@ impl Component for PianoRoll<'_> {
 
     fn finish(self, cx: Cx<'_, Self>) -> PianoRollOutput {
         let mut events = self.out;
-        if let Some(pressed) = self.gutter_pressed {
-            events.audition = Some(pressed.map(|key| (key, None)));
+        // The pass's last gutter edge decides what sounds: a strike auditions its key, a release stops it.
+        match self.gutter_edges.last() {
+            Some(KeyEdge::Strike { key, .. }) => events.audition = Some(Some((*key, None))),
+            Some(KeyEdge::Release { .. }) => events.audition = Some(None),
+            _ => {}
         }
         PianoRollOutput::of(cx.response.clone(), events)
     }

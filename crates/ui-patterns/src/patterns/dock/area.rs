@@ -294,7 +294,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
     /// How [`floating_front_to_back`](crate::runtime::egui::areas::floating_front_to_back) names the floating window
     /// whose top group shows `panel`: by the panel's key, so a host tells its windows apart by their panels.
     pub fn floating_window(panel: &P) -> crate::runtime::egui::areas::FloatingWindow {
-        crate::runtime::egui::areas::FloatingWindow::Group(Id::new(PanelKey::of(panel)))
+        crate::runtime::egui::areas::FloatingWindow::Group(Id::unique(PanelKey::of(panel)))
     }
 
     /// Keeps floating windows below the top `inset` points of the window: the height of the bars (notices) the
