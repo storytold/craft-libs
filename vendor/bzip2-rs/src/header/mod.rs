@@ -46,7 +46,10 @@ impl Header {
         }
 
         let max_blocksize = 100 * 1000 * u32::from(raw_blocksize);
-        Ok(Self { raw_blocksize, max_blocksize })
+        Ok(Self {
+            raw_blocksize,
+            max_blocksize,
+        })
     }
 
     /// The raw blocksize, as declared in the bzip2 header

@@ -36,7 +36,11 @@ pub struct DecoderReader<R> {
 impl<R> DecoderReader<R> {
     /// Construct a new decoder from something implementing [`Read`]
     pub fn new(reader: R) -> Self {
-        Self { decoder: Decoder::new(), reader }
+        Self {
+            decoder: Decoder::new(),
+
+            reader,
+        }
     }
 }
 
@@ -52,7 +56,10 @@ impl<R: Read> Read for DecoderReader<R> {
                     let read = self.reader.read(&mut tmp_buf[..space.min(1024)])?;
 
                     if read_zero && self.decoder.header_block.is_none() {
-                        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "The reader is empty?"));
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "The reader is empty?",
+                        ));
                     }
                     read_zero = read == 0;
 
