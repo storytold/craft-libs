@@ -2078,3 +2078,85 @@ fn the_toolbar_script_select_names_a_kept_script_the_host_does_not_offer() {
     open(&mut fx);
     assert!(present(&fx, "Thai"), "the closed select names the kept script");
 }
+
+#[trial]
+fn unloaded_picker_does_not_schedule_polling_repaints() {
+    let (entered, scan_entered) = std::sync::mpsc::channel();
+    let (release, scan_released) = std::sync::mpsc::channel::<()>();
+    let scan_released = std::sync::Mutex::new(scan_released);
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false).with_lister(Arc::new(move || {
+        let _ = entered.send(());
+        let _ = scan_released.lock().unwrap().recv();
+        Vec::new()
+    })));
+    let (mut fx, _seen) = rig(Arc::clone(&catalog), vec![]);
+    fx.frame(vec![]);
+    scan_entered.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    fx.frame(vec![]);
+    assert!(fx.repaint_delay().is_none(), "waiting font picker must rely on notify_when_ready instead of polling request_repaint_after");
+    let _ = release.send(());
+    drop(release);
+    for _ in 0..50 {
+        if catalog.is_ready() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(catalog.is_ready());
+}
+
+#[trial]
+fn memoized_picker_updates_when_catalog_scan_finishes() {
+    use craft_ui::contract::{MemoProps, MemoView, Tracked};
+
+    #[derive(MemoProps)]
+    struct MemoPicker<'a> {
+        family: &'a Tracked<String>,
+        #[memo_props(covered_by = "catalog_id", reason = "test keeps one catalog")]
+        catalog: &'a Arc<Catalog>,
+        catalog_id: u64,
+    }
+
+    fn show_picker(props: &mut MemoPicker<'_>, ui: &mut egui::Ui) {
+        let mut family = props.family.as_str().to_owned();
+        let _ = FontPicker::new("Font family", Bind::bound(&mut family), props.catalog).show(ui);
+    }
+
+    let (entered, scan_entered) = std::sync::mpsc::channel();
+    let (release, scan_released) = std::sync::mpsc::channel::<()>();
+    let scan_released = std::sync::Mutex::new(scan_released);
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false).with_lister(Arc::new(move || {
+        let _ = entered.send(());
+        let _ = scan_released.lock().unwrap().recv();
+        Vec::new()
+    })));
+    catalog.add_bytes(INTER_REGULAR.to_vec(), Source::Bundled, &Limits::default()).expect("a font file");
+    let catalog_id = catalog.id();
+    let ready_cat = Arc::clone(&catalog);
+    let family = Tracked::new(String::from("Inter"));
+    let loading = FontPickerWords::default().loading.as_str().to_owned();
+    let mut fx = Fixture::new(move |ui| {
+        let props = MemoPicker { family: &family, catalog: &catalog, catalog_id };
+        let _ = MemoView::new("memo_picker", props, show_picker).show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    scan_entered.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    fx.frame(vec![]);
+    assert!(present(&fx, &loading), "memoized picker shows Loading while catalog scans");
+    assert!(fx.repaint_delay().is_none(), "memoized picker schedules no polling repaints");
+
+    let _ = release.send(());
+    drop(release);
+    for _ in 0..100 {
+        if ready_cat.is_ready() && fx.repaint_requested() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(ready_cat.is_ready());
+    assert!(fx.repaint_requested(), "ready wakeup requests a repaint to wake an idle app");
+    fx.settle();
+    assert!(!present(&fx, &loading), "memoized picker leaves Loading once catalog scan finishes");
+    assert!(present(&fx, "Inter"), "memoized picker shows the family name once ready");
+}

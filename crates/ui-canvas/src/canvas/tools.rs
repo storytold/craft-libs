@@ -608,7 +608,9 @@ impl CanvasTool for HandTool {
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         self.flick.stop();
-        self.start = cx.space().map(|space| (space.view, pointer.pos));
+        // Use the retained center so a zero-distance pan cannot report display pixel alignment as movement.
+        // During a zoom ease, a real drag still takes over from the currently displayed view.
+        self.start = cx.space().map(|space| (if space.easing() { space.view } else { space.target() }, pointer.pos));
         self.last = pointer.pos;
         self.birds_eye = if pointer.button == PointerButton::Primary && pointer.kind == PointerKind::Mouse && cx.held(Key::H) {
             cx.space().zip(cx.fit_view()).and_then(|(space, fitted)| BirdsEyeView::new(space.target(), fitted, pointer.pos))

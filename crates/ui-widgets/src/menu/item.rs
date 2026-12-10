@@ -115,11 +115,28 @@ impl RowInput {
     }
 }
 
+/// The state of a check mark in the mark column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MarkState {
+    /// The tick.
+    On,
+    /// No mark, but the column is reserved.
+    Off,
+    /// The mixed dash: on for some of the targets and off for others.
+    Mixed,
+}
+
+impl From<bool> for MarkState {
+    fn from(on: bool) -> MarkState {
+        if on { MarkState::On } else { MarkState::Off }
+    }
+}
+
 /// The mark a row shows in its mark column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mark {
-    /// A check mark, shown while the value is true.
-    Check(bool),
+    /// A check mark: the tick, the mixed dash, or nothing.
+    Check(MarkState),
     /// A radio mark, shown while the value is true.
     Radio(bool),
 }
@@ -319,6 +336,9 @@ pub struct MenuItem<'a> {
     /// A check mark, shown while the value is true; the row reserves the mark column either way.
     #[prop]
     check: Option<bool>,
+    /// The row's check mark is the mixed dash: checked, but not one value across the targets.
+    #[prop(flag)]
+    mixed: bool,
     /// A radio mark, shown while the value is true; the row reserves the mark column either way.
     #[prop]
     radio_mark: Option<bool>,
@@ -359,6 +379,7 @@ pub struct MenuItem<'a> {
     opens: bool,
     open: bool,
     active: bool,
+    active_highlight: bool,
     submenu_engaged: bool,
 }
 
@@ -374,6 +395,7 @@ impl<'a> MenuItem<'a> {
             no_icon: false,
             compact: false,
             check: None,
+            mixed: false,
             radio_mark: None,
             mnemonic: None,
             detail: None,
@@ -390,6 +412,7 @@ impl<'a> MenuItem<'a> {
             opens: false,
             open: false,
             active: false,
+            active_highlight: false,
             submenu_engaged: false,
         }
         .label(label)
@@ -444,22 +467,26 @@ impl<'a> MenuItem<'a> {
         self.icon.clone().or_else(|| MenuItem::command_icon(command))
     }
 
-    /// The mark in the mark column: the caller's own, the bound command's, or the entry's.
+    /// The mark in the mark column: the caller's own, the bound command's, or the entry's. A `mixed` row shows the
+    /// dash whatever the bound command reports: the dash is the caller's statement about its targets.
     fn mark(&self, command: Option<&ResolvedCommand>, level: &MenuLevel) -> Option<Mark> {
         if let Some(on) = self.radio_mark {
             return Some(Mark::Radio(on));
         }
+        if self.mixed {
+            return Some(Mark::Check(MarkState::Mixed));
+        }
         if let Some(on) = self.check {
-            return Some(Mark::Check(on));
+            return Some(Mark::Check(MarkState::from(on)));
         }
         if let Some(on) = command.and_then(|command| command.checked) {
-            return Some(Mark::Check(on));
+            return Some(Mark::Check(MarkState::from(on)));
         }
         match self.entry {
             // A filled value menu marks its current row with the selection fill (`flags`), not a mark.
             Some(_) if level.values() && level.value_mark() == ValueMark::Fill => None,
             Some(on) if level.values() => Some(Mark::Radio(on)),
-            Some(true) => Some(Mark::Check(true)),
+            Some(true) => Some(Mark::Check(MarkState::On)),
             _ => None,
         }
     }
@@ -714,7 +741,9 @@ impl Component for MenuItem<'_> {
         // it or the keyboard starts driving the menu.
         input.activate(&ctx, cx.id, &level, enabled);
         // A disabled row is never active.
-        self.active = enabled && level.is_active(cx.id);
+        let (active, active_highlight) = level.row_activity(cx.id);
+        self.active = enabled && active;
+        self.active_highlight = enabled && active_highlight;
         // A crossed row waits for the rest to end: one pass when it does.
         if hovered && heading && rested < AIM_REST {
             frame::request_repaint_after(&ctx, AIM_REST - rested);
@@ -773,9 +802,13 @@ impl Component for MenuItem<'_> {
 
     fn flags(&self) -> Flags {
         let mut flags = Flags::empty();
-        flags.set(Flags::CHECKED, self.check == Some(true) || self.radio_mark == Some(true) || self.entry == Some(true));
+        // A mixed row reports Mixed, not Checked, as the list's and the tile grid's toggles do. Only the mark the row
+        // really shows counts: a radio mark wins the mark column, so such a row reports Checked.
+        let mixed = self.mixed && self.radio_mark.is_none();
+        flags.set(Flags::CHECKED, !mixed && (self.check == Some(true) || self.radio_mark == Some(true) || self.entry == Some(true)));
+        flags.set(Flags::MIXED, mixed);
         flags.set(Flags::SELECTED, self.chosen);
-        let highlighted = self.active || self.submenu_engaged;
+        let highlighted = self.active_highlight || self.submenu_engaged;
         flags.set(Flags::LEAD, highlighted);
         // If aim holds an open submenu while a sibling takes the highlight, keep the parent's quieter tint.
         flags.set(Flags::EMPHASIZED, self.open && !highlighted);
@@ -810,7 +843,8 @@ impl Component for MenuItem<'_> {
             // uses draws otherwise.
             match (mark, self.swatch) {
                 (Some(Mark::Radio(true)), _) => draw.fill(&glyph::dot(square.center(), side), ink),
-                (Some(Mark::Check(true)), _) => draw.stroke(&glyph::check(square), StrokeWidth::Medium, ink),
+                (Some(Mark::Check(MarkState::On)), _) => draw.stroke(&glyph::check(square), StrokeWidth::Medium, ink),
+                (Some(Mark::Check(MarkState::Mixed)), _) => draw.stroke(&glyph::dash(square), StrokeWidth::Medium, ink),
                 (_, Some(color)) => draw.icon(square, &IconSpec::swatch(color)),
                 (Some(Mark::Radio(false)), None) => draw.stroke(&glyph::ring(square.center(), side), StrokeWidth::Thin, ink),
                 _ => {}

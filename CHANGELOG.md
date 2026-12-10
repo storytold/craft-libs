@@ -4,6 +4,48 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-avid-media-composer: import a bin's clips
+
+- New `import` and `import_with_checkpoint` map a bin's listed master clips and subclips onto craft-timeline's shared
+  `interchange::Project`, ported from FilmCraft's Avid bin import (storytold/filmcraft#1056). Masters are offline media
+  found by identity, never by a guessed path. Their mob and source identities, and each subclip's track routing, are
+  kept under the `"avid"` key of the item's `ext`. A master only a subclip uses goes in a "Referenced Sources" sub-bin.
+  Sequences, effect templates, group clips and motion effects are reported, not imported. See the crate README.
+
+### craft-audio: waveform overviews saved to disk
+
+- `peak_file` (feature `peaks`): a versioned file of a source's waveform overview at several zoom levels (min, max
+  and mean square per bucket), tied to the source by its length, modification time, a fingerprint of both ends,
+  sample rate, channels and frames. `PeakFile::open` checks the header, layout, length and chunk table, and refuses a stale,
+  truncated, damaged or oversized file; `PeakFile::read` reads any run of buckets of a level and
+  checks the bucket data of only the chunks it touches, returning `Corrupt` for a damaged one
+  (storytold/soundcraft#2229).
+
+### craft-timeline: one reading of In and Out
+
+- In and Out each name a frame and both frames are in the marked span, which ends one frame after the Out mark at the
+  axis's frame rate. `TimelineModel::in_out` and the `in_out` props of `TimelineRuler` and `WaveformStrip` say so,
+  and every widget reads the marks this way, as the ruler's band always did: the Timeline panel's lanes wash the same
+  frames the ruler's band shades, In on Out washes one frame instead of none, and `WaveformStrip` shades through the
+  Out frame (storytold/craft-libs#7326).
+- Snapping lands on In and on the span's end, where the band ends: with the panel's snap targets, and with the Shift
+  snap of a `TimelineRuler` given no snap targets. That Shift snap used to land on the Out mark itself, so a Shift
+  scrub to Out on a monitor ruler, or on the panel's ruler with snapping off, now lands one frame later, at the band's
+  end.
+- Hosts must pass the Out mark itself, not the span's end. A host that passes the span's end gets the lanes' wash and
+  a waveform strip's shade one frame too long, as the ruler's band already was, and Out's snap one frame late.
+
+### craft-naming: file-name templates (new crate)
+
+- LightCraft's file-name template engine, moved here unchanged and no longer tied to its catalog: tokens
+  for the original name, its trailing number, a padded sequence number, the date in any format, the folder
+  name and photo metadata, expanded from a `NameInput` into a file name or into safe folder levels
+  (storytold/photocraft#21758).
+- Names from parts (`NamePart`): the document name in three cases, a 1- to 6-digit serial number, serial
+  letters, seven date orders and typed text, with one serial counter across a list of files, the begin
+  number padded to the serial's width, the next begin number after a save and the example name for a save
+  dialog (storytold/photocraft#21758).
+
 ### craft-ui: shared defaults restored after the FilmCraft UI port
 
 craft-libs#5715 changed some shared defaults for FilmCraft's look; they are back for every app, and FilmCraft's look is
@@ -94,9 +136,10 @@ Breaking (migrate as shown):
 ### craft-win32: displays and their colour profiles
 
 - `display::displays()` lists the displays attached to the desktop, the primary one first, with their device name,
-  name (the monitor's, or the display adapter's when Windows lists no monitor or names it blank), frame in physical
-  pixels and ICC profile file: the one Windows Color System associates with the monitor (in the current user's scope
-  first when the monitor uses per-user profiles, then system-wide), else the one GDI colour-manages the display with.
+  the active target's friendly name when it is unambiguous and nonblank, or the child monitor's label. The name is
+  empty when neither is available. The frame is in physical pixels. The ICC profile file is the one Windows Color
+  System associates with the monitor (in the current user's scope first when the monitor uses per-user profiles,
+  then system-wide), else the one GDI colour-manages the display with.
   A failed Windows Color System lookup is reported in `profile_error` instead of falling back to another profile. A
   display whose monitor Windows doesn't list gets the GDI profile without a lookup, even if the monitor has an
   association. A display that has no association and no profile from GDI has `profile: None` and no
@@ -137,6 +180,7 @@ Breaking (migrate as shown):
   sequences, tracks, clips with exact ticks, links, transitions, markers, captions, and Motion, intrinsic audio and
   Lumetri scalar controls as stored. Bounded against hostile input. Moved from FilmCraft (storytold/filmcraft#4504,
   building on storytold/filmcraft#2312) with its history; FilmCraft's own mapping stays in FilmCraft.
+  Projects saved in old XML formats (around CS6) keep their tracks, clips, Motion and project panel media.
 - `import` and `import_with_report_limit` read project bytes; `import_document` accepts a parsed `Document`.
   Both entry points map onto craft-timeline's shared
   `interchange::Project`, as its FCP7 XML, FCPXML and OTIO readers do: bins, media, generated media, subclips,

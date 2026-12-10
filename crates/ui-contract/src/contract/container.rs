@@ -482,6 +482,9 @@ pub struct HeaderRegion {
     /// Whether a rule separates the header from the body, in a band of its own between them. An inline header has no
     /// rule.
     pub rule: bool,
+    /// The space between a stacked header and its rule, none by default: with it the rule stands off the header's
+    /// content as the body does on its other side. Without a rule it takes no room.
+    pub rule_gap: Option<Gap>,
     /// Whether the header is a title that heads the body as a rule would where the app asks for it
     /// ([`QuietHeader::Heads`]), though it draws none.
     pub heads: bool,
@@ -511,6 +514,7 @@ impl HeaderRegion {
         HeaderRegion {
             band: DragBand::None,
             rule: false,
+            rule_gap: None,
             heads: false,
             rule_above: false,
             inline: false,
@@ -562,6 +566,12 @@ impl HeaderRegion {
     /// Whether a rule separates the header from the body.
     pub const fn rule(mut self, on: bool) -> Self {
         self.rule = on;
+        self
+    }
+
+    /// The space between a stacked header and its rule.
+    pub const fn rule_gap(mut self, gap: Gap) -> Self {
+        self.rule_gap = Some(gap);
         self
     }
 

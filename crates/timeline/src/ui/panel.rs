@@ -17,7 +17,7 @@ use super::stack::{
 use super::transition::{TransitionEdit, TransitionInfo};
 use super::value_line::ValueLineEdit;
 use super::view::{MOVE_CAPTURE, Overlay, TimeAxis, TimelineLook, TimelineView, TimelineWords, WheelScroll, time_axis};
-use super::{DragEvent, LabelPalette, TimecodeField, label_palette};
+use super::{DragEvent, LabelPalette, TimecodeField, label_palette, marked_edges, marked_range};
 use crate::clips::{ClipEdit, EdgeZones, SnapTargets};
 use crate::clock::FollowMode;
 use crate::markers::{MarkerColor, MarkerId};
@@ -293,7 +293,8 @@ pub struct Timeline<'a, M: TimelineModel> {
     /// The tool that decides what a press on a clip does.
     #[prop]
     tool: TimelineTool,
-    /// Snapping (Premiere's S); targets are clip edges, the playhead, markers, In and Out.
+    /// Snapping (Premiere's S); targets are clip edges, the playhead, markers, In, and the end of the span In and Out
+    /// mark ([`TimelineModel::in_out`]), one frame after Out.
     #[prop]
     snap: bool,
     /// Whether Linked Selection is on, for its toggle's look; the app owns the setting.
@@ -1142,10 +1143,8 @@ impl<M: TimelineModel> Timeline<'_, M> {
             let gap = model.selected_gap();
             let markers = model.markers();
             let (mark_in, mark_out) = model.in_out();
-            let in_out = match (mark_in, mark_out) {
-                (Some(start), Some(end)) if start < end => Some(TimeRange::from_bounds(start, end)),
-                _ => None,
-            };
+            // The lanes wash only a span both marks close; the ruler also shades a lone mark to the start or the end.
+            let in_out = marked_range((mark_in, mark_out), format.rate, duration).filter(|_| mark_in.is_some() && mark_out.is_some());
             let work_area = model.work_area();
             let master = model.master_volume();
             let visible = TimeRange::from_bounds(view.start, view.time_at(ui.available_width(), 0.0));
@@ -1163,7 +1162,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 }
                 targets.push(playhead);
                 targets.extend(markers.iter().map(|marker| marker.start));
-                targets.extend(mark_in.into_iter().chain(mark_out));
+                targets.extend(marked_edges((mark_in, mark_out), format.rate, duration));
                 targets.ranges(work_area);
                 targets
             });
