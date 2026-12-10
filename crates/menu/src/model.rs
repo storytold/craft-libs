@@ -223,6 +223,10 @@ pub struct Item {
     /// accessible description; the native macOS menu ignores it (muda has no handle on the
     /// `NSMenuItem`'s tool tip).
     pub tooltip: Option<String>,
+    /// Why the item can't be chosen. While the row is disabled, the in-window bar shows it as the row's tooltip (in
+    /// place of `tooltip`) and reports it as the row's accessible description, and the row stays a keyboard stop so
+    /// the reason can be read; an enabled row ignores it. The native macOS menu ignores it, as it ignores `tooltip`.
+    pub disabled_reason: Option<String>,
     /// The command the item runs instead while its modifiers are held as it is chosen.
     pub alternate: Option<Alternate>,
     /// A small painted sample shown in the row, its width `aspect` times the row's text height
@@ -404,6 +408,7 @@ impl Item {
             layout_shortcut: false,
             tint: None,
             tooltip: None,
+            disabled_reason: None,
             alternate: None,
             sample: None,
             swatch: None,
@@ -486,6 +491,13 @@ impl Item {
     /// Show `text` when the pointer rests on the row in the in-window bar.
     pub fn tooltip(mut self, text: impl Into<String>) -> Item {
         self.tooltip = Some(text.into());
+        self
+    }
+
+    /// Say why the item can't be chosen: the in-window bar shows `text` while the row is disabled
+    /// ([`Item::disabled_reason`](Item#structfield.disabled_reason)).
+    pub fn disabled_reason(mut self, text: impl Into<String>) -> Item {
+        self.disabled_reason = Some(text.into());
         self
     }
 
