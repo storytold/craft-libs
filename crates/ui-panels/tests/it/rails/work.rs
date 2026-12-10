@@ -1,15 +1,18 @@
 //! The work a rail does in a pass: its grid replays while the pointer is away, tips included, a grid that runs reads
-//! each tool's command once, and a press held on one slot runs only that slot's button.
+//! each tool's command once, a press held on one slot runs only that slot's button, and a tool switch or a changed
+//! remembered tool runs only the slots it changes.
 
 use super::{CUT, HELD, REDO, UNDO, tools};
+use craft_behavior::Mixed;
 use craft_ui::contract::tooltip::DELAY;
-use craft_ui::contract::{Role, Show as _, Tracked};
+use craft_ui::contract::{Props as _, Role, Show as _, Tracked};
 use craft_ui::display::Text;
 use craft_ui::rails::{LastUsed, ToolRail, ToolSlot, ToolTips};
 use craft_ui::testing::pointer::{moved, press};
-use craft_ui::testing::{Fixture, MemoRun, audit_replays, last_pass_command_reads, last_pass_memo_runs, last_pass_runs, trial};
+use craft_ui::testing::{Fixture, MemoRun, audit_replays, last_frame_memo_runs, last_pass_command_reads, last_pass_memo_runs, last_pass_runs, trial};
 use egui::Ui;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 /// Undo's tip, while `on`.
@@ -131,3 +134,107 @@ fn a_held_flyout_runs_only_its_own_slots_button() {
 /// The command reads of a pass in which the grid runs: each of the 3 tools once, and those of the two buttons' faces.
 /// A grid whose buttons resolve each tool again reads 18.
 const READS: u32 = 9;
+
+/// A rail of 8 slots whose host keeps the current tool and the remembered tools, as an app does: Undo and Redo, then
+/// Cut, then six slots of one tool each (ids 10 to 15). Each tool is keyed `tools.t<id>`.
+struct Host {
+    fixture: Fixture,
+    current: Rc<Cell<u8>>,
+    last: Rc<RefCell<Tracked<LastUsed<u8>>>>,
+}
+
+fn host(current: u8) -> Host {
+    let keyed = |ids: &[u8]| -> Vec<_> {
+        tools(ids)
+            .into_iter()
+            .map(|tool| {
+                let key = format!("t{}", tool.id);
+                tool.key(key)
+            })
+            .collect()
+    };
+    let mut all = vec![ToolSlot::new(0, keyed(&[UNDO, REDO])), ToolSlot::new(1, keyed(&[CUT]))];
+    all.extend((10..16).zip(2..).map(|(tool, slot)| ToolSlot::new(slot, keyed(&[tool]))));
+    let slots = Tracked::new(all);
+    let (current, last) = (Rc::new(Cell::new(current)), Rc::new(RefCell::new(Tracked::new(LastUsed::default()))));
+    let (tool, remembered) = (Rc::clone(&current), Rc::clone(&last));
+    let mut fixture = Fixture::new(move |ui| {
+        let at = tool.get();
+        let out = ToolRail::new("Tools", &slots, &at, &remembered.borrow()).automation_key("tools").show_rail(ui, |_, _| {});
+        if let Some(next) = out.last_used {
+            remembered.borrow_mut().edit(|last| *last = next);
+        }
+        if let Some(pick) = out.select {
+            tool.set(pick);
+        }
+    });
+    fixture.room(egui::Vec2::new(300.0, 900.0)).settle();
+    Host { fixture, current, last }
+}
+
+impl Host {
+    /// The distinct slot views that ran in the next 4 frames, measuring runs included.
+    fn slot_runs(&mut self) -> usize {
+        let mut ran = HashSet::new();
+        for _ in 0..4 {
+            self.fixture.frame(vec![]);
+            let runs = last_frame_memo_runs(self.fixture.ctx()).into_iter();
+            ran.extend(runs.filter(|(name, _, run)| name.contains("SlotProps") && matches!(run, MemoRun::Ran)).map(|(_, id, _)| id));
+        }
+        ran.len()
+    }
+
+    /// Whether the button of the slot showing tool `id` reports pressed; `None` while no slot shows it.
+    fn pressed(&self, id: u8) -> Option<bool> {
+        let node = *self.fixture.tree().find_key(&format!("tools.t{id}")).first()?;
+        Some(self.fixture.tree().toggled_of(node) == Some(Mixed::Same(true)))
+    }
+}
+
+/// A tool switch from one slot to another runs those two slots' views, which move the selected state; the other six
+/// replay.
+#[trial]
+fn a_tool_switch_between_slots_runs_only_the_two_slots() {
+    let mut host = host(CUT);
+    assert_eq!(host.pressed(CUT), Some(true), "the current tool's button is pressed");
+    host.current.set(12);
+    let runs = host.slot_runs();
+    assert_eq!(host.pressed(12), Some(true), "the new tool's button is pressed");
+    assert_eq!(host.pressed(CUT), Some(false), "the old tool's button is no longer pressed");
+    assert!((1..=2).contains(&runs), "{runs} of 8 slot views ran for a switch that moves two slots");
+}
+
+/// A switch within a group runs only the group's slot, which then shows the new tool; a pick in its flyout does the
+/// same.
+#[trial]
+fn a_tool_switch_within_a_group_shows_the_new_tool_on_its_slot() {
+    let mut host = host(UNDO);
+    assert_eq!(host.pressed(UNDO), Some(true), "the slot shows Undo, pressed");
+    host.current.set(REDO);
+    let runs = host.slot_runs();
+    assert_eq!(host.pressed(REDO), Some(true), "the slot shows Redo, pressed");
+    assert_eq!(host.pressed(UNDO), None, "no slot shows Undo");
+
+    let button = host.fixture.by_label("Redo").expect("the slot's button shows Redo");
+    host.fixture.press(&button);
+    host.fixture.advance(HELD);
+    host.fixture.idle(3);
+    let row = host.fixture.by_label("Undo").expect("the held press opens the flyout, which lists Undo");
+    host.fixture.frame(vec![moved(row.center())]);
+    host.fixture.release_at(row.center()).idle(3);
+    assert_eq!(host.current.get(), UNDO, "releasing over Undo picks it");
+    assert_eq!(host.pressed(UNDO), Some(true), "the slot shows Undo again, pressed");
+    assert_eq!(runs, 1, "only the group's slot view ran for the switch to Redo");
+}
+
+/// A changed remembered tool reaches its slot, which shows it, and runs no other slot.
+#[trial]
+fn a_changed_remembered_tool_reaches_its_slot_alone() {
+    let mut host = host(CUT);
+    assert!(host.pressed(UNDO).is_some(), "the group's slot shows Undo, its first tool");
+    host.last.borrow_mut().edit(|last| last.set(0, REDO));
+    let runs = host.slot_runs();
+    assert_eq!(host.pressed(REDO), Some(false), "the slot shows the remembered Redo, not pressed");
+    assert_eq!(host.pressed(UNDO), None, "no slot shows Undo");
+    assert_eq!(runs, 1, "only the slot whose remembered tool changed runs");
+}

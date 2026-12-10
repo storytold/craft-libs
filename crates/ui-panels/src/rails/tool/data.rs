@@ -178,9 +178,20 @@ pub fn shown_tool<'a, T: PartialEq>(
     last_used: &LastUsed<T>,
     enabled: impl Fn(&RailTool<T>) -> bool,
 ) -> Option<&'a RailTool<T>> {
+    shown_of(Some(current), last_used.get(slot), tools, enabled)
+}
+
+/// [`shown_tool`] from the current tool and the slot's remembered tool alone, either `None` when the caller knows the
+/// slot does not hold it: a slot's view keys on just these, not on the whole current tool and `LastUsed`.
+pub(crate) fn shown_of<'a, T: PartialEq>(
+    current: Option<&T>,
+    stored: Option<&T>,
+    tools: &[&'a RailTool<T>],
+    enabled: impl Fn(&RailTool<T>) -> bool,
+) -> Option<&'a RailTool<T>> {
     let find = |id: &T| tools.iter().copied().find(|tool| tool.id == *id);
-    let stored = last_used.get(slot).and_then(find).filter(|tool| enabled(tool));
-    find(current).or(stored).or_else(|| tools.iter().copied().find(|tool| enabled(tool))).or_else(|| tools.first().copied())
+    let stored = stored.and_then(find).filter(|tool| enabled(tool));
+    current.and_then(find).or(stored).or_else(|| tools.iter().copied().find(|tool| enabled(tool))).or_else(|| tools.first().copied())
 }
 
 /// `last_used` with the slot that holds `current` remembering it; `None` when nothing changes.
