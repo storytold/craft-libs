@@ -446,7 +446,8 @@ pub struct DisplayPart {
 /// all-channel block; it is not a cap on total memory. On top of the planes, each block being
 /// decoded holds its compressed input, its decompressed bytes and the codec's own work buffers.
 /// Blocks of a flat part decode one at a time, or, when anything in the build turns on `exr/rayon`
-/// (as the `parallel` feature does), up to the thread pool's size plus two at once. A host sizing a
+/// (as the `parallel` feature does), up to the thread pool's size plus two at once; in a file that
+/// also holds deep parts they always decode one at a time on the calling thread. A host sizing a
 /// cache for a sequence of frames should leave room for that.
 pub fn decode_display_part(
     bytes: &[u8],

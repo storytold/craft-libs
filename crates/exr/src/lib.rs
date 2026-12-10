@@ -26,7 +26,8 @@
 //! pool (its `rayon` feature), which `decode`'s whole-part reads use; where a pool cannot start
 //! (wasm32) the `exr` crate falls back to the calling thread. Without the feature those reads
 //! decompress on the calling thread, unless another crate in the build turns on `exr/rayon`.
-//! `seek` runs its own worker threads either way (`Request::workers`).
+//! `seek` runs its own worker threads either way (`Request::workers`). A file that also holds deep
+//! parts reads its flat parts block by block on the calling thread, with or without the feature.
 
 /// Bounded RLE expansion and inverse byte prediction for EXR blocks.
 pub mod scanline;
