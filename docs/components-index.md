@@ -23,6 +23,7 @@ Grouped by gallery level, then shape, then name.
 | `Icon` | Leaf | `craft_ui_widgets::display::icon` | An icon |
 | `InspectOverlay` | Leaf | `craft_ui_widgets::display::inspect_overlay` | The inspector's drawing over an inspected region, shown at the region's rect with `show_at` |
 | `LabelLeaf` | Leaf | `craft_ui_contract::contract::label::leaf` | The side label as a leaf: its own node, press state and reset dot |
+| `Lamp` | Leaf | `craft_ui_widgets::display::lamp` | A passive indicator: a small rounded face in a rim, lighter at the top, between the unlit tone and `tone` by `level` (0 to 1) |
 | `Marquee` | Leaf | `craft_ui_canvas::canvas_controls::marquee` | An outline over the document, shown at the canvas's rect with `show_at` and mapped through the canvas's view |
 | `Navigator` | Leaf | `craft_ui_canvas::canvas::navigator::preview` | The preview box of the Navigator panel with the proxy rectangle of the view |
 | `Pasteboard` | Leaf | `craft_ui_canvas::canvas::pasteboard` | The pasteboard and page frames under a document |
