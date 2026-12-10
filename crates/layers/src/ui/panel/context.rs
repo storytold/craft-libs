@@ -8,7 +8,7 @@ use egui::Id;
 use craft_theme::LabelColor;
 
 use super::events::LayerPosition;
-use super::{EyeAlt, LayerRowLook, LayersPanelWords, TrailingFit};
+use super::{EyeAlt, LayerRowLook, LayersPanelWords, RenameOn, TrailingFit};
 use crate::ui::options::LayersOptions;
 use crate::ui::thumbs::LayerThumb;
 use crate::ui::tree::{LayerInfo, LayerRowKey, LayerSelection, LayerTree};
@@ -111,6 +111,8 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) trailing_fit: TrailingFit,
     /// What Alt and Alt+Shift on an eye do.
     pub(super) eye_alt: EyeAlt,
+    /// Where a double click renames a row.
+    pub(super) rename_on: RenameOn,
     /// The label colours the eye's menu and the row menu's Label Color submenu offer after "None".
     pub(super) label_colors: &'a [LabelColor],
     /// The modifiers held this pass: the thumbnails' load cursor follows them.

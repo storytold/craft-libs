@@ -193,6 +193,18 @@ pub enum EyeAlt {
     Host,
 }
 
+/// Where on a row a double click opens its name for editing ([`LayersPanel::rename_on`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RenameOn {
+    /// Only on the row's painted name; a double click on the rest of the name column activates the row
+    /// ([`LayersEvent::Activate`]), as Photoshop opens a layer's Blending Options there.
+    #[default]
+    Name,
+    /// Anywhere on the name column outside its parts (TextureCraft's): the row has no activation of its own there.
+    Column,
+}
+
 /// The Layers panel over the app's [`LayerTree`].
 ///
 /// ```ignore
@@ -247,6 +259,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     trailing: Option<Box<dyn TrailingCell<T::Id> + 'a>>,
     trailing_fit: TrailingFit,
     eye_alt: EyeAlt,
+    rename_on: RenameOn,
     label_colors: Option<&'a [LabelColor]>,
     reveal: Option<(T::Id, Groups)>,
     rename: Option<LayerRowKey<T::Id>>,
@@ -336,6 +349,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             trailing: None,
             trailing_fit: TrailingFit::default(),
             eye_alt: EyeAlt::default(),
+            rename_on: RenameOn::default(),
             label_colors: None,
             reveal: None,
             rename: None,
@@ -462,6 +476,12 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Where a double click renames a row: only on its painted name, the default, or anywhere on its name column.
+    pub fn rename_on(mut self, on: RenameOn) -> Self {
+        self.rename_on = on;
+        self
+    }
+
     /// The label colours the eye's menu and the row menu's Label Color submenu offer after "None", in this order;
     /// `LabelColor::ALL` without it.
     pub fn label_colors(mut self, colors: &'a [LabelColor]) -> Self {
@@ -548,6 +568,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             trailing,
             trailing_fit,
             eye_alt,
+            rename_on,
             label_colors,
             reveal,
             rename,
@@ -582,6 +603,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             trailing: trailing.as_deref(),
             trailing_fit,
             eye_alt,
+            rename_on,
             label_colors: label_colors.unwrap_or(&LabelColor::ALL),
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
             look,

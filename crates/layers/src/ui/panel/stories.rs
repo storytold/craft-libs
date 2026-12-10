@@ -1,6 +1,6 @@
 //! Stories of `LayersPanel`: a tree with groups, masks and effects; no active layer; a filtered
 //! tree; extra columns; effects and Smart Filters open; filtered by Artboard and by Group, which keep each group open or
-//! closed; header-less stacks, the empty mask slot, the solo marks and no footer.
+//! closed; header-less stacks, the empty mask slot, the solo marks, rename on the whole name column and no footer.
 
 use craft_ui::contract::{Entry, Show as _, Tracked};
 use craft_ui::menu::MenuRow;
@@ -8,7 +8,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
-use super::{EyeAlt, LayerRowLook, LayersFooter, LayersOutput, LayersPanel, TrailingFit};
+use super::{EyeAlt, LayerRowLook, LayersFooter, LayersOutput, LayersPanel, RenameOn, TrailingFit};
 use crate::ui::filter::{FilterBy, LayerFilter};
 use crate::ui::mock::FakeLayers;
 use crate::ui::tree::{LayerInfo, LayerPart, LayerRowKey, LayerSelection};
@@ -135,6 +135,15 @@ fn layers_panel_mask_slot(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn layers_panel_solo_marks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let tree = FakeLayers::stacks();
     let shown = LayersPanel::new(&Tracked::new(tree)).eye_alt(EyeAlt::Host).show(ui);
+    with_readout(data, shown)
+}
+
+/// A double click anywhere on a row's name column opens its name for editing (`RenameOn::Column`), not only on the
+/// painted name.
+#[story(LayersPanel<'static, FakeLayers>, covers = [], drive = Drive::Never)]
+fn layers_panel_rename_on_column(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let tree = FakeLayers::stacks();
+    let shown = LayersPanel::new(&Tracked::new(tree)).rename_on(RenameOn::Column).show(ui);
     with_readout(data, shown)
 }
 
