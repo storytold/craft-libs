@@ -82,6 +82,7 @@ impl Reader<'_> {
         /// Largest `w:latentStyles` kept (Word's has ~380 exceptions, ~40 KB).
         const MAX_LATENT_STYLES_XML: usize = 1 << 20;
         let Some(root) = self.xml(path)? else { return Ok(()) };
+        self.pc.styles_read = true;
         // The default paragraph style must be called `Normal` in our model.
         let has_normal = root.children("w:style").any(|s| s.attr("w:styleId") == Some("Normal"));
         if !has_normal
@@ -110,6 +111,8 @@ impl Reader<'_> {
         }
         let mut sheet = StyleSheet::empty();
         let mut normal_is_default = None;
+        // The sides each table style's `w:tblCellMar` sets, by its last definition.
+        let mut margin_sides: Vec<(String, [Option<f32>; 4])> = Vec::new();
         sheet.default_para_present = root.child("w:docDefaults").and_then(|dd| dd.child("w:pPrDefault")).is_some();
         if let Some(dd) = root.child("w:docDefaults") {
             if let Some(r) = dd.child("w:rPrDefault").and_then(|d| d.child("w:rPr")) {
@@ -201,10 +204,12 @@ impl Reader<'_> {
                     old_chr = Some((self.revision(RevisionKind::Format, ch), old));
                 }
             }
+            note_margin_sides(&mut margin_sides, s, &st);
             if kind == StyleKind::Table {
                 let parts = self.table_style_parts(s, &mut st);
                 st.table = (parts != TableStyleParts::default()).then_some(parts);
             }
+            self.note_table_style(s, &st);
             // CT_Style has no `stylePrChange`. Keep its two valid revision carriers separate: a
             // foreign document may attribute paragraph and run changes to different authors.
             if let Some((rev, old)) = old_para {
@@ -269,8 +274,30 @@ impl Reader<'_> {
         if !sheet.styles.iter().any(|s| s.quick) {
             sheet.add_default_gallery();
         }
+        base_table_grid_on_normal_table(&mut sheet);
+        fill_table_style_margins(&mut sheet, &margin_sides);
+        flag_only_the_default_table_style_in_effect(&mut sheet, self.pc.default_table_styles.last().map(String::as_str));
         self.doc.styles = Arc::new(sheet);
         Ok(())
+    }
+
+    /// What deciding where a table starts needs from a table style as the file wrote it. A style
+    /// defined again is its last definition, whole, so what an earlier one noted goes.
+    fn note_table_style(&mut self, s: &El, st: &Style) {
+        self.pc.default_table_styles.retain(|id| *id != st.id);
+        self.pc.table_style_indents.retain(|(id, _)| *id != st.id);
+        if st.kind != StyleKind::Table {
+            return;
+        }
+        if style_is_default(s) {
+            self.pc.default_table_styles.push(st.id.clone());
+        }
+        if st.is_normal_table() {
+            return;
+        }
+        if let Some(i) = s.child("w:tblPr").and_then(|p| p.child("w:tblInd")).and_then(props::table_indent) {
+            self.pc.table_style_indents.push((st.id.clone(), i));
+        }
     }
 
     /// A table style's table-level formatting and conditional formats. The `wholeTable` region
@@ -283,14 +310,11 @@ impl Reader<'_> {
             }
             t.fill = tp.child("w:shd").and_then(|e| self.pc.shd_fill(e));
             t.cell_margins = tp.child("w:tblCellMar").map(props::margins);
-            // Only a twips indent (`dxa`, the default) is a length: `nil` is no indent, and `pct`
-            // or `auto` have no meaning for an indent (ECMA-376 §17.4.50), so the style sets none.
-            // A `w:w` left out is 0 (`CT_TblWidth`), which still overrides a based-on style's.
-            t.indent = tp.child("w:tblInd").and_then(|e| match e.attr("w:type").unwrap_or("dxa") {
-                "dxa" if e.attr("w:w").is_none() => Some(0.0),
-                "dxa" => tw(e, "w:w").map(|i| i.clamp(-1584.0, 1584.0)),
-                "nil" => Some(0.0),
-                _ => None,
+            // A cleared indent (`nil`, `pct` or `auto`) overrides a based-on style's as 0, where
+            // Word 2013 layout puts the edge; before it the reader settles each table's start.
+            t.indent = tp.child("w:tblInd").and_then(props::table_indent).map(|i| match i {
+                props::TableIndent::Set(i) => i.clamp(-1584.0, 1584.0),
+                props::TableIndent::Clear => 0.0,
             });
             t.band_size = tp.child_val("w:tblStyleRowBandSize").and_then(u32_of).map(|n| n.min(1000));
             t.col_band_size = tp.child_val("w:tblStyleColBandSize").and_then(u32_of).map(|n| n.min(1000));
@@ -458,4 +482,63 @@ impl Reader<'_> {
 /// leaves the label at the paragraph's left edge, as Word shows it), no text.
 fn default_level(_i: usize) -> Level {
     Level { indent: 0.0, hanging: 0.0, text: String::new(), ..Level::default() }
+}
+
+/// WordCraft used to save Table Grid with no base, so Word gave those tables no cell margins though
+/// they were written with them in view: they keep what WordCraft showed, and Word shows the same
+/// after a save. Word itself always writes this base.
+fn base_table_grid_on_normal_table(sheet: &mut StyleSheet) {
+    let Some(normal) = sheet.styles.iter().find(|s| s.is_normal_table()).map(|s| s.id.clone()) else { return };
+    for st in sheet.styles.iter_mut().filter(|s| s.kind == StyleKind::Table && s.based_on.is_none() && s.name.eq_ignore_ascii_case("Table Grid")) {
+        st.based_on = Some(normal.clone());
+    }
+}
+
+/// Notes the sides a table style's `w:tblCellMar` sets, by the style's last definition.
+fn note_margin_sides(sides: &mut Vec<(String, [Option<f32>; 4])>, s: &El, st: &Style) {
+    sides.retain(|(id, _)| *id != st.id);
+    if st.kind == StyleKind::Table
+        && let Some(m) = s.child("w:tblPr").and_then(|p| p.child("w:tblCellMar"))
+    {
+        sides.push((st.id.clone(), props::margin_sides(m)));
+    }
+}
+
+/// A file may flag more than one default table style, or define one again: Word takes the last
+/// default definition (`in_effect`). Only that one keeps its flag, so a save names it again (the
+/// writer flags `TableNormal` by its id).
+fn flag_only_the_default_table_style_in_effect(sheet: &mut StyleSheet, in_effect: Option<&str>) {
+    for st in sheet.styles.iter_mut().filter(|s| s.kind == StyleKind::Table) {
+        st.default = in_effect == Some(st.id.as_str()) && st.id != "TableNormal";
+    }
+}
+
+/// The sides a table style's `w:tblCellMar` leaves out come from the style it is based on, side by
+/// side. Normal Table behind it gives Word's own 0.08" left and right, whatever the file writes in
+/// it, and a style with no base, or one the file lacks, gives none (measured in Word for Windows).
+/// The model keeps a style's margins whole, so each style gets all four here.
+fn fill_table_style_margins(sheet: &mut StyleSheet, sides: &[(String, [Option<f32>; 4])]) {
+    let filled: Vec<(String, [f32; 4])> = sides
+        .iter()
+        .filter(|(id, _)| sheet.get(id).is_some_and(|s| !s.is_normal_table()))
+        .map(|(id, _)| {
+            let chain: Vec<&Style> = sheet.chain(id).into_iter().filter(|s| s.kind == StyleKind::Table).collect();
+            let normal = chain.iter().rposition(|s| s.is_normal_table());
+            let mut m = if normal.is_some() { props::WORD_CELL_MARGINS } else { [0.0; 4] };
+            for s in chain.get(normal.map_or(0, |k| k + 1)..).unwrap_or_default() {
+                let Some((_, own)) = sides.iter().find(|(i, _)| *i == s.id) else { continue };
+                for (side, v) in m.iter_mut().zip(own) {
+                    if let Some(v) = v {
+                        *side = *v;
+                    }
+                }
+            }
+            (id.clone(), m)
+        })
+        .collect();
+    for (id, m) in filled {
+        if let Some(t) = sheet.styles.iter_mut().find(|s| s.id == id).and_then(|s| s.table.as_mut()) {
+            t.cell_margins = Some(m);
+        }
+    }
 }

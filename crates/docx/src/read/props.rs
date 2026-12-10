@@ -65,6 +65,36 @@ pub struct PropCtx {
     pub alias: HashMap<String, String>,
     /// The theme's colours (for WordArt effects in theme colours).
     pub theme: Vec<Rgb>,
+    /// The file's styles were read: without them its table styles are the built-in ones, which
+    /// are ours and not the file's.
+    pub styles_read: bool,
+    /// The table styles the file flags as default, by their last definitions (the last one is
+    /// taken as the default).
+    pub default_table_styles: Vec<String>,
+    /// The table styles that set or clear an indent of their own (`w:tblInd`), by their last
+    /// definitions.
+    pub table_style_indents: Vec<(String, TableIndent)>,
+}
+
+/// What a `w:tblInd` says, as Word reads it (measured in Word for Windows): a twips indent
+/// (`dxa`, the default) is set, even to 0 and with `w:w` left out (0, `CT_TblWidth`); `nil`,
+/// `pct` and `auto` clear it, whatever `w:w` says, so the table's edge is at the margin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TableIndent {
+    /// An indent in points.
+    Set(f32),
+    /// No indent: the edge is at the margin.
+    Clear,
+}
+
+/// A `w:tblInd`'s [`TableIndent`]; `None` for a type or length it doesn't have, as if left out.
+pub(crate) fn table_indent(e: &El) -> Option<TableIndent> {
+    match e.attr("w:type").unwrap_or("dxa") {
+        "dxa" if e.attr("w:w").is_none() => Some(TableIndent::Set(0.0)),
+        "dxa" => tw(e, "w:w").map(TableIndent::Set),
+        "nil" | "pct" | "auto" => Some(TableIndent::Clear),
+        _ => None,
+    }
 }
 
 /// A `w:numPr` that gives a level (`w:ilvl`) and no list (`w:numId`): the list is the one the
@@ -604,7 +634,8 @@ pub fn margins_over(e: &El, base: [f32; 4]) -> [f32; 4] {
     std::array::from_fn(|i| sides.get(i).copied().flatten().or_else(|| base.get(i).copied()).unwrap_or(0.0))
 }
 
-fn margin_sides(e: &El) -> [Option<f32>; 4] {
+/// The sides a margins element sets, [top, left, bottom, right].
+pub(crate) fn margin_sides(e: &El) -> [Option<f32>; 4] {
     let get = |names: &[&str]| names.iter().find_map(|n| e.child(n)).and_then(|c| tw(c, "w:w")).map(|v| v.clamp(0.0, 1584.0));
     [get(&["w:top"]), get(&["w:left", "w:start"]), get(&["w:bottom"]), get(&["w:right", "w:end"])]
 }
@@ -629,7 +660,13 @@ impl PropCtx {
                     }
                 }
                 "w:jc" => t.align = k.attr("w:val").map(align),
-                "w:tblInd" => t.indent = tw(k, "w:w"),
+                // A cleared indent is none here; for a table, the reader settles where it starts.
+                "w:tblInd" => {
+                    t.indent = match table_indent(k) {
+                        Some(TableIndent::Set(i)) => Some(i),
+                        _ => None,
+                    }
+                }
                 "w:tblBorders" => t.borders = Some(self.table_borders(k)),
                 "w:shd" => t.shading = self.shd_fill(k),
                 "w:tblLayout" => t.fixed = k.attr("w:type") == Some("fixed"),
