@@ -684,7 +684,7 @@ impl Component for ListRow<'_> {
             if let Some(Some(open)) = button {
                 node.expanded(open);
             }
-            if let Some(key) = self.thumb_key(*target) {
+            if let Some(key) = self.key_of_thumb(*target) {
                 node.full_key(key);
             }
         }
@@ -1063,7 +1063,7 @@ impl ListRow<'_> {
     }
 
     /// The whole key the host gave the thumbnail `target` (`thumb_key`).
-    fn thumb_key(&self, target: super::ThumbTarget) -> Option<std::sync::Arc<str>> {
+    fn key_of_thumb(&self, target: super::ThumbTarget) -> Option<std::sync::Arc<str>> {
         self.thumb_keys.iter().find(|(at, _)| target_at(*at) == target).map(|(_, key)| key.clone())
     }
 

@@ -995,6 +995,13 @@ impl MemoProps for craft_theme::variant::Tone {
     }
 }
 
+/// Derived `Hash` (`#[non_exhaustive]`).
+impl MemoProps for craft_theme::variant::Emphasis {
+    fn key(&self, key: &mut MemoKey) {
+        key.feed_hash(self);
+    }
+}
+
 /// Derived `Hash` over a unit enum.
 impl MemoProps for craft_theme::LabelColor {
     fn key(&self, key: &mut MemoKey) {

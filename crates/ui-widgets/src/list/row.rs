@@ -982,20 +982,6 @@ impl<'a> ListRow<'a> {
         self
     }
 
-    /// Whether the trailing part `part` is enabled: a disabled part is dimmed, takes no press and reads as disabled.
-    #[must_use]
-    pub fn part_enabled(mut self, part: TrailingPart, on: bool) -> Self {
-        let held = self.trailing.iter_mut().find_map(|trailing| match &mut trailing.item {
-            TrailingItem::Part { part: have, enabled, .. } if *have == part => Some(enabled),
-            _ => None,
-        });
-        debug_assert!(held.is_some(), "trailing part {part:?} is not in the row");
-        if let Some(enabled) = held {
-            *enabled = on;
-        }
-        self
-    }
-
     /// A tone badge at the first thumbnail's end-bottom corner with the tip `status.tip`; it does not change the row's
     /// height and does nothing for a row without a thumbnail.
     #[must_use]

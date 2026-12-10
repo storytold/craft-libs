@@ -352,7 +352,7 @@ impl Component for Picture<'_> {
 
 impl Picture<'_> {
     /// What the source paints into the picture's rect.
-    fn paint_content(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Picture<'_>>) {
+    fn paint_content(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         // A centred picture's rect is its room; it draws at its aspect in the room's middle.
         let aspect = Vec2::new(self.width(cx.style.height), cx.style.height);
         let rect = if self.extent == PictureSize::FitCentred { fit_rect(cx.content_rect, aspect) } else { cx.content_rect };
