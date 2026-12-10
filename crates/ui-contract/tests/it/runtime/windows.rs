@@ -322,6 +322,51 @@ fn a_window_with_a_saved_key_opens_no_smaller_than_its_minimum_at_any_interface_
     assert!(size.x >= min.x && size.y >= min.y, "under the minimum at zoom 2: no smaller than it, but {size:?}");
 }
 
+/// A window with a saved key that was closed maximized opens maximized, at its saved normal size, so restoring it
+/// brings that size back (storytold/wordcraft#10153). Shown maximized, at a larger size, until it closes, the store
+/// keeps the smaller normal size and the maximized state for the next start. Once open, its builder no longer asks
+/// for the state: the user's later restore stands.
+#[trial]
+fn a_window_with_a_saved_key_closed_maximized_opens_maximized_over_its_normal_size() {
+    use craft_ui::contract::SaveKey;
+    use craft_ui::contract::overlay::OverlayFit;
+    const KEY: &str = "craft_ui_tests.document";
+    let mut saved = Placement::new([900.0, 700.0], 1.0);
+    saved.position_px = Some([120, 80]);
+    saved.maximized = true;
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    store.lock().unwrap().set(KEY, &saved);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(FakeSystem::new())).placement(store.clone()));
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            let overlay = Overlay::floating().resizable(true).fit(OverlayFit::Resizable);
+            let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::document())).save(SaveKey::new(KEY));
+            Palette { common: Common::new(), props }.label("Document").id_salt("Document").show(ui, |_, _| {});
+        })
+    };
+    // From its first pass to its close the window reports itself maximized, larger than its normal size.
+    let screen = Rect::from_min_size(Pos2::new(-8.0, -8.0), Vec2::from(saved.normal.size) * 2.0);
+    windows.child_info(ViewportInfo {
+        inner_rect: Some(screen),
+        outer_rect: Some(screen),
+        native_pixels_per_point: Some(1.0),
+        maximized: Some(true),
+        ..ViewportInfo::default()
+    });
+    let first = frame();
+    let (_, builder) = builder_titled(&first, "Document");
+    assert_eq!(builder.maximized, Some(true), "the window opens maximized");
+    let normal = builder.inner_size.expect("the normal size it opens over");
+    assert_eq!(normal, Vec2::from(saved.normal.size), "over its saved normal size");
+    for pass in 1..4 {
+        let out = frame();
+        assert_ne!(builder_titled(&out, "Document").1.maximized, Some(true), "pass {pass}: the open window is not asked again");
+    }
+    let kept = store.lock().unwrap().get(KEY).expect("the recorded placement");
+    assert!(kept.maximized, "recorded maximized");
+    assert_eq!(kept.normal.size, saved.normal.size, "the normal size is kept, not the maximized one");
+}
+
 /// On native Wayland egui reports no window rect, as the platform tells no position: the window's size (its content
 /// rect, in points at zoom 1) and its state are still recorded, with no position, and a maximized window keeps the
 /// normal size. The first frame at the app's zoom records nothing: egui rescales its content rect from the one before,
@@ -700,6 +745,49 @@ fn an_app_modal_in_one_window_blocks_the_cursor_and_the_close_of_the_others() {
         );
         let other = if backend == Backend::Wayland { ViewportCommand::Focus } else { attention.clone() };
         assert_eq!(at(&other), None, "{backend:?}: one way of raising: {sent:?}");
+    }
+}
+
+/// An eyedropper in an app-modal window arms a window pick: the press the modal drops in another window reaches none
+/// of that window's controls, the pick reads where it landed, once, and the window shows the crosshair, not the
+/// blocked cursor. Unarmed, the dropped press is no pick.
+#[trial]
+fn a_window_pick_armed_in_an_app_modal_keeps_the_press_another_window_drops() {
+    use craft_ui::runtime::sampler::{arm_window_pick, take_window_pick};
+    use craft_ui::testing::Frames;
+    let dialog = ViewportId::from_hash_of("window_pick_dialog");
+    let at = Pos2::new(10.0, 10.0);
+    for armed in [false, true] {
+        let mut frames = Frames::new();
+        let clicked = Cell::new(false);
+        let frame = |frames: &mut Frames, events: Vec<Event>| {
+            frames.frame_in_viewport(dialog, Vec::new(), |ui| {
+                if armed {
+                    arm_window_pick(ui.ctx());
+                }
+            });
+            frames.frame(events, |ui| {
+                let button = ui.button("Under the press");
+                assert!(button.rect.contains(at), "the press lands on the button");
+                clicked.set(clicked.get() | button.clicked());
+            });
+        };
+        frame(&mut frames, Vec::new());
+        frames.app_modal(Some(dialog));
+        for events in [vec![], vec![moved(at)], vec![press(at)], vec![release(at)], vec![]] {
+            frame(&mut frames, events);
+        }
+        assert!(!clicked.get(), "armed {armed}: the press reaches nothing in the blocked window");
+        let cursor = if armed { CursorIcon::Crosshair } else { CursorIcon::NotAllowed };
+        assert_eq!(craft_ui::runtime::cursor::current(&frames.ctx), Some(Cursor::System(cursor)), "armed {armed}: the cursor");
+        let mut picked = None;
+        frames.frame_in_viewport(dialog, Vec::new(), |ui| {
+            let measured = craft_ui::runtime::measure::run(ui.ctx(), || take_window_pick(ui.ctx()));
+            assert_eq!(measured, None, "armed {armed}: a measuring pass does not take the pick");
+            picked = picked.or(take_window_pick(ui.ctx()));
+        });
+        assert_eq!(picked, armed.then_some((ViewportId::ROOT, at)), "armed {armed}: the pick is where the press landed");
+        assert_eq!(take_window_pick(&frames.ctx), None, "armed {armed}: a pick is taken once");
     }
 }
 

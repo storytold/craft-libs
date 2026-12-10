@@ -35,7 +35,9 @@ group.
 
 ## Tracks
 
-`Track@ObjectURef` in a track group → `VideoClipTrack`, `AudioClipTrack` or `CaptionTrack`. The
+`Track@ObjectURef` in a track group → `VideoClipTrack`, `AudioClipTrack` or `CaptionTrack`. Old
+projects (`Project` format versions 23 to 26 of those seen; 30 and later do not) key video and
+audio tracks by `ObjectID` instead, and the pointer is `Track@ObjectRef`. The
 track's own fields are in `ClipTrack/Track`; elements nested deeper (an inlined clip track item's
 `IsMuted` or `Index`) are not the track's.
 
@@ -110,7 +112,9 @@ sequences, or cyclic, is an error.
   item's. Its clips' sources give a nested sequence, media, generated media or an adjustment layer.
   A media source whose `Content` holds `StartBoundary`/`EndBoundary` (media ticks) and
   `BoundariesAreHard` makes it a subclip; unreadable or inverted boundaries, or only one of the
-  two, skip it with a warning.
+  two, skip it with a warning. Old projects (versions 23 to 30 of those seen) store
+  -101606400000000000 (-400,000 seconds) in both for media that is not a subclip, whatever
+  `BoundariesAreHard` says: that value is no boundary.
   Graphic canvases and caption sources are not panel items.
 
 A project with bins or panel items but no sequence is still a document; one with neither is
@@ -142,10 +146,13 @@ identifying as `AE.Impact_Blur_FX`).
 
 - **Motion** (`AE.ADBE Motion`, `ADBE Motion`): `ParameterID` 1 Position (`x:y`, normalised to the
   sequence frame), 2 Scale, 5 Rotation. Static values from `CurrentValue`, else the
-  `StartKeyframe` record. With `IsTimeVarying`, `Keyframes` (`time,value;…`, source ticks) with
-  linear interpolation, or hold with `DiscontinuousInterpolate`; temporal and spatial easing is
-  not read, and the report says so. At most 10,000 keyframes; duplicate times and non-finite or
-  out-of-range values are errors.
+  `StartKeyframe` record; old projects (versions 24 to 26 of those seen, `VideoComponentParam`
+  version 8) store a `CurrentValue` that is not the value, so theirs is the `StartKeyframe`'s, and
+  a point's `CurrentValue` of `0,0` is never read. With `IsTimeVarying`, `Keyframes`
+  (`time,value;…`, source ticks) with linear interpolation, or hold with
+  `DiscontinuousInterpolate`; temporal and spatial easing is not read, and the report says so. A
+  keyframe can precede the source's first frame (a negative time), here and in the controls below.
+  At most 10,000 keyframes; duplicate times and non-finite or out-of-range values are errors.
 - **Intrinsic audio** (`Internal Volume …`, `Internal Channel Volume …`), matched by `Param@Index`
   because `Name` is localised (`Nivel`, `Izquierda`, `Derecha`): Volume is Mute 0, Level 1; Channel
   Volume is Bypass 0, Left 1, Right 2. Levels are normalised 0..1: 0.17782794 is 0 dB and zero is
