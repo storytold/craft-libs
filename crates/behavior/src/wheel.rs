@@ -423,6 +423,9 @@ pub struct WheelTaker<O> {
     /// A modifier-gated taker: with `Some`, it takes only the wheel shares whose modifiers are exactly these; every
     /// other share goes on to the next taker as if this one were absent.
     pub mods: Option<Mods>,
+    /// The wheel shares `mods` gates (`Sense::WHEEL_Y`, `Sense::WHEEL_ZOOM`, ...); empty gates every share the taker
+    /// senses. A share outside it is taken as if no gate were set.
+    pub gated_shares: Sense,
 }
 
 /// The vertical wheel a sideways zone (`WheelTaker::sideways`) takes ahead of the scroll regions inside it.
@@ -502,6 +505,7 @@ impl<O> WheelTaker<O> {
             field: false,
             value: false,
             mods: None,
+            gated_shares: Sense::empty(),
         }
     }
 
@@ -556,6 +560,14 @@ impl<O> WheelTaker<O> {
     #[must_use]
     pub fn only_with(self, mods: Mods) -> Self {
         let _ = mods;
+        todo!("ed.E55")
+    }
+
+    /// Gates only the `shares` of the taker on modifiers: those shares are taken only with exactly `mods` held, every
+    /// other share it senses as before (L-95; the piano roll's zoom share with Alt beside its plain vertical scroll).
+    #[must_use]
+    pub fn only_with_on(self, mods: Mods, shares: Sense) -> Self {
+        let _ = (mods, shares);
         todo!("ed.E55")
     }
 

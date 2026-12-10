@@ -589,7 +589,7 @@ pub(crate) trait ErasedPass<'a> {
     fn wheel_notch(&self) -> craft_behavior::WheelNotch;
     /// `Component::wheel_gate`.
     #[allow(dead_code)] // P3(editors-w5): ed.E55
-    fn wheel_gate(&self) -> Option<craft_keymap::Mods>;
+    fn wheel_gate(&self) -> Option<(craft_keymap::Mods, craft_behavior::Sense)>;
     /// Whether the component is bound, and whether its binding has a reset value.
     fn bound(&mut self) -> (bool, bool);
     fn paint_outset(&self, tokens: &crate::style::UiTokens) -> f32;

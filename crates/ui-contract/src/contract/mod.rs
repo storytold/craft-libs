@@ -513,8 +513,9 @@ pub trait Component: Meta + Sized {
 
     /// The modifiers the component's own wheel taker is gated to (`WheelTaker::only_with`): it takes only the wheel
     /// turned with exactly these held, and every other turn goes on as if it were absent. `None`, the default, takes
-    /// every turn the sense asks for.
-    fn wheel_gate(&self) -> Option<craft_keymap::Mods> {
+    /// every turn the sense asks for. The `Sense` names the wheel shares the gate applies to (empty: every share the
+    /// taker senses), so a component can scroll plainly and zoom only with a modifier (L-95).
+    fn wheel_gate(&self) -> Option<(craft_keymap::Mods, craft_behavior::Sense)> {
         None
     }
 
