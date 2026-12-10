@@ -168,14 +168,21 @@ impl BlackWhiteEditor<'_> {
     pub fn preset_options(ui: &mut Ui, can_delete: bool) -> Option<crate::ui::adjust::BlackWhitePresetAction> {
         use craft_behavior::IconId;
         use craft_ui::buttons::IconButton;
-        use craft_ui::contract::{Entry, Trigger};
+        use craft_ui::contract::overlay::opened_from;
+        use craft_ui::contract::{Entry, PopupKind, Trigger};
         use craft_ui::menu::Menu;
         use craft_ui::runtime::env::Env;
 
         use crate::ui::adjust::BlackWhitePresetAction::{Delete, Load, Save};
 
         let words = Env::of(ui).words::<PresetWords>();
-        let gear = IconButton::new(IconId::new("settings")).label(words.options.clone()).show(ui);
+        let gear_id = ui.make_persistent_id("black-white-preset-options");
+        let gear = IconButton::new(IconId::new("settings"))
+            .id(gear_id)
+            .label(words.options.clone())
+            .popup(PopupKind::Menu)
+            .expanded(opened_from(ui.ctx(), gear_id))
+            .show(ui);
         let entries = [
             Entry::new(Save, words.save.clone()),
             Entry::new(Load, words.load.clone()),

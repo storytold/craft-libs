@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_imaging::ui::adjust::{BlackWhiteEditor, BlackWhitePresetAction};
-use craft_ui::contract::Role;
+use craft_ui::contract::{PopupKind, Role};
 use craft_ui::testing::{Fixture, trial};
 
 fn click(fixture: &mut Fixture, label: &str) {
@@ -25,7 +25,12 @@ fn black_white_preset_menu_reports_only_the_action_the_user_picks() {
         }
     });
     fixture.settle();
-    click(&mut fixture, "Preset Options");
+    let gear = fixture.by_label("Preset Options").expect("the preset options gear");
+    assert_eq!(fixture.tree().role_of(gear.node), Some(Role::BUTTON));
+    assert_eq!(fixture.tree().has_popup_of(gear.node), Some(PopupKind::Menu));
+    assert_eq!(fixture.tree().expanded_of(gear.node), Some(false));
+    fixture.click(&gear).settle();
+    assert_eq!(fixture.tree().expanded_of(gear.node), Some(true));
 
     let items = fixture.by_role(Role::MENU_ITEM);
     let labels: Vec<_> = items.iter().filter_map(|item| fixture.tree().name_of(item.node)).collect();
@@ -36,11 +41,13 @@ fn black_white_preset_menu_reports_only_the_action_the_user_picks() {
     assert!(actions.borrow().is_empty());
 
     fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert_eq!(fixture.tree().expanded_of(gear.node), Some(false));
     deletable.set(true);
     for (label, expected) in [("Save Preset", Save), ("Load Preset", Load), ("Delete Current Preset", Delete)] {
         click(&mut fixture, "Preset Options");
         click(&mut fixture, label);
         assert_eq!(actions.borrow().last(), Some(&expected));
+        assert_eq!(fixture.tree().expanded_of(gear.node), Some(false));
     }
     assert_eq!(*actions.borrow(), [Save, Load, Delete]);
 }
