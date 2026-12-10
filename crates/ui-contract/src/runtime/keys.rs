@@ -425,6 +425,8 @@ struct AltTrack {
     away: bool,
     /// The right Alt key is down: text typed with it (AltGr) teaches the layout nothing.
     right: bool,
+    /// The pointer buttons held, one bit per `egui::PointerButton`: an Alt pressed during a drag modifies the drag.
+    buttons: u8,
 }
 
 #[derive(Default)]

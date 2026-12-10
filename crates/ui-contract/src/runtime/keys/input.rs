@@ -363,8 +363,8 @@ impl Strip<'_> {
         batch.claimed.len() > claims || batch.menu.len() > menu_keys
     }
 
-    /// A lone Alt press, pressed and released with no other key, pointer press, wheel turn, touch or Shift, Ctrl or Cmd
-    /// between, goes to the tool that claims it on every OS, else focuses the menu bar off a Mac (9.7). In a field that
+    /// A lone Alt press, pressed with no pointer button held and released with no other key, pointer press or release,
+    /// wheel turn, touch or Shift, Ctrl or Cmd between, goes to the tool that claims it on every OS, else focuses the menu bar off a Mac (9.7). In a field that
     /// holds drafts it only alerts, so the draft keeps its focus (L-52). A release that ended an Alt+numpad code is no
     /// lone Alt: the code's digits were the keys between. Nor is one the window loses the focus with, before or after it
     /// in the frame: Alt+Tab switched windows, and its Tab never came. A bar registered without Alt
@@ -373,7 +373,7 @@ impl Strip<'_> {
         // An Alt reported held while the window is away, or in the frame the focus comes back, is a hold that began in
         // another window (Alt+Tab and back with Alt still down), not a press here: its release is no lone Alt.
         if held.alt && !alt.down {
-            alt.other_key = alt.right || alt.away || arrival.focus_gained;
+            alt.other_key = alt.right || alt.away || arrival.focus_gained || alt.buttons != 0;
         }
         // Alt with Shift, Ctrl or Cmd is a chord (Windows reads Alt+Shift as the input-language switch).
         if held.alt && (held.shift || held.ctrl || held.cmd) {
@@ -726,6 +726,23 @@ pub(super) fn chrome_toggle_of(ctx: &Context, input: &KeyInput) -> Option<Chrome
     commands::resolve(ctx, command).enabled.then_some(command.toggle())
 }
 
+/// Follows the pointer buttons held for `AltTrack::buttons`. A lost focus lets go of them all: their releases go to
+/// another window.
+fn note_buttons(alt: &mut AltTrack, event: &egui::Event) {
+    match *event {
+        egui::Event::PointerButton { button, pressed, .. } => {
+            let bit = 1u8 << button as u8;
+            if pressed {
+                alt.buttons |= bit;
+            } else {
+                alt.buttons &= !bit;
+            }
+        }
+        egui::Event::WindowFocused(false) => alt.buttons = 0,
+        _ => {}
+    }
+}
+
 /// The input hook's key steps (H3) on `events`, the input's events with their arrival times. Reads only `RawInput`
 /// and records keyed by `input.viewport_id`. Returns whether it removed an event, so the hook asks for a repaint, and
 /// the events that wait for the next frame (`Strip::ends_pass`), in order.
@@ -751,6 +768,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
                 if matches!(read, KeyEvent::Release { .. }) || matches!(arrived.event, egui::Event::WindowFocused(false)) {
                     note_pressed(&mut stage.pressed, &arrived.event, &read);
                 }
+                note_buttons(&mut stage.alt, &arrived.event);
                 // An Alt hold the modal cut into is no lone Alt. Alt goes up and down here as the platform says, and up
                 // with the focus, so the first modifier change after the modal closes reads no stale hold. The last
                 // modifiers stay the dispatched ones: the shortcut stage's boundary after the modal reads them.
@@ -933,6 +951,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
                 // The releases of the keys held now go to another window.
                 stage.fired_down.clear();
             }
+            note_buttons(&mut stage.alt, &arrived.event);
             if let egui::Event::WindowFocused(focused) = arrived.event {
                 // So does the release of an Alt held now, and an Alt held until the focus is back began elsewhere.
                 stage.alt.away = !focused;

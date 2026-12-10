@@ -335,6 +335,27 @@ fn an_alt_release_after_a_wheel_turn_or_a_touch_is_no_lone_alt() {
     }
 }
 
+/// Alt pressed during a drag modifies the drag (a marquee drawn from its centre): its release is no lone Alt, whether
+/// the button comes up before Alt, after it or in Alt's release frame, and the next lone Alt still is one.
+#[trial]
+fn an_alt_pressed_during_a_drag_is_no_lone_alt() {
+    let button = |pressed| Event::PointerButton { pos: AT.center(), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let moved = || Event::PointerMoved(AT.center());
+    for os in [Os::Windows, Os::Linux] {
+        let mut session = Session::new(os, AltCodePages::new(1252, 437));
+        for during in [
+            vec![vec![moved(), button(true)], vec![alt(true)], vec![button(false)], vec![alt(false)]],
+            vec![vec![moved(), button(true)], vec![alt(true)], vec![alt(false)], vec![button(false)]],
+            vec![vec![moved(), button(true)], vec![alt(true)], vec![button(false), alt(false)]],
+        ] {
+            let used = session.send(during.clone());
+            assert_eq!(used, typed(""), "{os:?}: Alt with {during:?} is no lone Alt and types nothing");
+            let lone = session.send(vec![vec![alt(true)], vec![alt(false)]]);
+            assert!(lone.lone_alt, "{os:?}: a lone Alt after {during:?} alerts");
+        }
+    }
+}
+
 /// Alt+Tab away and back with Alt still down: the platform reports Alt held again when the focus returns, before or
 /// after the focus event, or while the window is still away. That hold began in another window, so its release is no
 /// lone Alt, and the next lone Alt still is one.
