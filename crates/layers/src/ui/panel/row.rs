@@ -362,7 +362,7 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
         eye = eye.fill(DataColor::new(paint_color(color.fill())));
     }
     if info.soloed {
-        eye = eye.tone(Tone::Warn);
+        eye = eye.on_tone(Tone::Warn);
     }
     let mut row = row.toggle(eye);
     if cx.lock_column {
