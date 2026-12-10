@@ -252,7 +252,7 @@ fn device_n_process_components_paint_a_cmyk_mask_through_the_tint_transform() {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn a_process_space_that_repeats_the_alternate_is_not_read_twice() {
     // Each level names the next as both its alternate and its process space: 2^LEVELS spaces if
-    // both were read in full, which would not finish.
+    // both were read in full.
     const LEVELS: usize = 25;
     let mut objects = vec![stream("/FunctionType 4 /Domain [0 1] /Range [0 1]", b"{}")];
     for level in 0..LEVELS {
@@ -260,7 +260,12 @@ fn a_process_space_that_repeats_the_alternate_is_not_read_twice() {
         objects.push(format!("[/DeviceN [/P1] {next} 5 0 R << /Process << /ColorSpace {next} /Components [/P1] >> >>]").into_bytes());
     }
     let pdf = page_pdf("/N cs 1 scn 0 0 40 40 re f", "/ColorSpace << /N 6 0 R >>", &objects);
+    #[cfg(not(target_arch = "wasm32"))]
+    let start = std::time::Instant::now();
     assert_eq!(spots_seen(&pdf).len(), 1);
+    #[cfg(not(target_arch = "wasm32"))]
+    // time-bound: allow(the test is that the space is not read exponentially often)
+    assert!(start.elapsed() < std::time::Duration::from_secs(20), "{:?}", start.elapsed());
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), test)]
@@ -321,8 +326,7 @@ fn a_colorants_entry_is_found_by_the_name_bytes() {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn colorants_entries_nested_through_each_other_are_read_a_bounded_number_of_times() {
     // Level i is a DeviceN of six spots whose `/Colorants` entries all name level i + 1 as their
-    // alternate: 6^12 spaces if each entry were read in full,
-    // which would not finish.
+    // alternate: 6^12 spaces if each entry were read in full.
     const LEVELS: usize = 12;
     let names = "/S1 /S2 /S3 /S4 /S5 /S6";
     let mut objects = vec![cmyk_tint_transform(6, "{pop pop pop pop pop pop 0 0 0 0}")];
@@ -332,6 +336,11 @@ fn colorants_entries_nested_through_each_other_are_read_a_bounded_number_of_time
         objects.push(format!("[/DeviceN [{names}] /DeviceCMYK 5 0 R << /Colorants << {entries}>> >>]").into_bytes());
     }
     let pdf = page_pdf("/N cs 1 1 1 1 1 1 scn 0 0 40 40 re f", "/ColorSpace << /N 6 0 R >>", &objects);
+    #[cfg(not(target_arch = "wasm32"))]
+    let start = std::time::Instant::now();
     let seen = spots_seen(&pdf);
     assert_eq!(seen.len(), 6);
+    #[cfg(not(target_arch = "wasm32"))]
+    // time-bound: allow(the test is that the space is not read exponentially often)
+    assert!(start.elapsed() < std::time::Duration::from_secs(20), "{:?}", start.elapsed());
 }
