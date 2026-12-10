@@ -573,8 +573,8 @@ fn with_body_drag_on_a_drag_from_outside_the_fills_marquees_the_anchors_inside()
     assert!(st.changes.is_empty(), "the marquee moves nothing: {:?}", st.changes);
 }
 
-// `hit_test` answers what a press takes, without a pass: handles, then anchors, then segments, in a rotated and
-// flipped view, as the overlay's own press does.
+// `hit_test` answers what a press takes, without a pass: the nearer of a handle end and an anchor, then segments, in a
+// rotated and flipped view, as the overlay's own press does.
 #[trial]
 fn hit_test_matches_the_overlays_press_priority() {
     for (rotation, flip) in [(0.0, false), (40.0, true)] {
@@ -594,6 +594,97 @@ fn hit_test_matches_the_overlays_press_priority() {
         h.drag(handle, vec2(0.0, FAR));
         assert!(matches!(h.last_change(), Some(PathEdit::MoveHandle { side: HandleSide::Out, .. })), "{:?}", h.last_change());
     }
+}
+
+/// An open path whose second anchor has a short out handle, 4 points long, and whose third anchor has an out handle so
+/// short that its end lies on the anchor on the screen, and an in handle that ends at `third_in`. Those three handles
+/// are not retracted, so they show.
+fn path_with_short_handles(third_in: Point) -> EditPath {
+    let knots = vec![
+        Knot::corner(p(60.0, 60.0)),
+        Knot::new(p(160.0, 60.0), p(160.0, 60.0), p(164.0, 60.0), false),
+        Knot::new(p(260.0, 60.0), third_in, p(260.000_001, 60.0), false),
+        Knot::corner(p(340.0, 60.0)),
+    ];
+    EditPath::new(1, vec![EditSubpath::new(knots, false)])
+}
+
+/// What a press at `at` on [`path_with_short_handles`] with the third anchor's in handle ending at `third_in`, with only
+/// anchor `knot` selected, takes: the answer of `hit_test` and the edit a drag from there makes. The selected anchor
+/// shows its handles and the facing handles of its neighbors.
+fn short_handle_press(third_in: Point, at: Point, knot: usize) -> (Option<BezierHit>, Option<PathEdit>) {
+    let mut h = harness(vec![path_with_short_handles(third_in)]);
+    h.update(|st| st.selection = sel(1, &[(0, knot)]));
+    let view = h.state.borrow().view.expect("shown");
+    let screen = h.screen(at);
+    let hit = {
+        let st = h.state.borrow();
+        BezierOverlay::hit_test(&st.paths, &st.selection, HandlesShown::Selected, &view, screen, 6.0)
+    };
+    h.drag(screen, vec2(0.0, FAR));
+    (hit, h.last_change())
+}
+
+// Anchors are drawn over handle ends: a press takes the anchor when the anchor is no farther than a handle end within
+// reach, the anchor's own or another anchor's, and a press nearer the handle end still takes the handle. The overlay
+// and `hit_test` agree.
+#[trial]
+fn a_press_takes_the_anchor_over_a_handle_end_no_nearer() {
+    let moves = |edit: &Option<PathEdit>, knot: usize| matches!(edit, Some(PathEdit::MoveAnchors { path: 1, anchors, .. }) if anchors == &[kr(knot)]);
+    let anchor = |hit: &Option<BezierHit>, at: usize| matches!(hit, Some(BezierHit::Anchor { path: 1, knot, .. }) if *knot == kr(at));
+
+    // The third anchor's in handle ends far from the second anchor: only the second anchor's own out handle end, 4
+    // points away, competes with it.
+    let far = p(210.0, 20.0);
+    // Nearer the anchor than its out handle end.
+    let (hit, edit) = short_handle_press(far, p(161.0, 61.0), 1);
+    assert!(anchor(&hit, 1), "{hit:?}");
+    assert!(moves(&edit, 1), "a press nearer the anchor than its out handle end moves it: {edit:?}");
+    // Midway between the anchor and its out handle end, at the same distance from both.
+    let (hit, edit) = short_handle_press(far, p(162.0, 61.0), 1);
+    assert!(anchor(&hit, 1), "{hit:?}");
+    assert!(moves(&edit, 1), "a press as near the anchor as its out handle end moves it: {edit:?}");
+    // Nearer the handle end.
+    let (hit, edit) = short_handle_press(far, p(163.5, 60.0), 1);
+    assert!(matches!(hit, Some(BezierHit::Handle { path: 1, knot, side: HandleSide::Out, .. }) if knot == kr(1)), "{hit:?}");
+    assert!(
+        matches!(edit, Some(PathEdit::MoveHandle { path: 1, knot, side: HandleSide::Out, .. }) if knot == kr(1)),
+        "a press nearer the handle end drags it: {edit:?}"
+    );
+
+    // A handle end on an anchor is at the same distance from every point: the anchor takes the press, whether the handle
+    // is the anchor's own or the next anchor's.
+    for at in [p(260.0, 60.0), p(262.0, 61.0)] {
+        let (hit, edit) = short_handle_press(far, at, 2);
+        assert!(anchor(&hit, 2), "{hit:?}");
+        assert!(moves(&edit, 2), "the anchor over its own handle end moves: {edit:?}");
+    }
+    let (hit, edit) = short_handle_press(p(160.0, 60.0), p(160.0, 60.0), 1);
+    assert!(anchor(&hit, 1), "{hit:?}");
+    assert!(moves(&edit, 1), "the anchor under the next anchor's in handle end moves: {edit:?}");
+}
+
+// The overlay declares its anchors after the handle ends, and Tab still lands on the first anchor in keyboard order
+// when no anchor is selected, with handle ends shown, and selects it.
+#[trial]
+fn tab_with_nothing_selected_lands_on_the_first_anchor_with_handles_shown() {
+    let mut h = harness(vec![path_a()]);
+    h.update(|st| st.handles = HandlesShown::All);
+    h.fixture.key(egui::Key::Tab, egui::Modifiers::NONE).key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+    assert_eq!(h.state.borrow().selection, sel(1, &[(0, 0)]));
+}
+
+// A selected anchor in a hidden subpath takes no focus: Tab lands on the first anchor shown, not on the first handle
+// end, and selects it.
+#[trial]
+fn tab_lands_on_the_first_anchor_shown_when_the_selected_one_is_hidden() {
+    let hidden = [(60.0, 60.0), (160.0, 60.0)].map(|(x, y)| Knot::corner(p(x, y)));
+    let shown = vec![Knot::new(p(60.0, 200.0), p(60.0, 200.0), p(100.0, 240.0), false), Knot::corner(p(160.0, 200.0))];
+    let mut h = harness(vec![EditPath::new(1, vec![EditSubpath::new(hidden.to_vec(), false), EditSubpath::new(shown, false)])]);
+    h.update(|st| (st.handles, st.selection) = (HandlesShown::All, sel(1, &[(0, 0)]).shown(Some(vec![1]))));
+    h.fixture.key(egui::Key::Tab, egui::Modifiers::NONE).key(egui::Key::Tab, egui::Modifiers::NONE).settle();
+    let st = h.state.borrow();
+    assert_eq!((st.selection.path, st.selection.anchors.as_slice()), (Some(1), [KnotRef::new(1, 0)].as_slice()), "{:?}", st.selection);
 }
 
 /// The paint of `selection` over both paths, as text.
