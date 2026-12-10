@@ -971,7 +971,14 @@ impl BodyHooks<'_> {
         }
         // A move of the area's own ends a glide; a child reveal starts one. A running glide moves the offset toward
         // its aim.
-        self.glide = if self.moved { None } else { stage.session::<ScrollState>(sub(id, "scroll")).glide };
+        let kept = stage.session::<ScrollState>(sub(id, "scroll")).glide;
+        if kept.is_some() {
+            eprintln!(
+                "DIAG a_fixed_strip_stays_while_the_rest_scroll_and_a_revealed_strip_comes_into_view: step quiet={quiet} moved={} offset={:?} kept={kept:?}",
+                self.moved, self.offset
+            );
+        }
+        self.glide = if self.moved { None } else { kept };
         if let Some(child) = crate::contract::child_reveal(&ctx, id, quiet) {
             self.glide = Some(Glide { child, to: None, running: false });
         }

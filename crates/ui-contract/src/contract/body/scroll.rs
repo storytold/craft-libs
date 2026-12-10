@@ -390,6 +390,10 @@ impl<'b> BodyHooks<'b> {
 /// not reach the child ends the glide.
 pub(super) fn aim_glide(glide: &mut Option<Glide>, at: Option<Vec2>, shown: ScrollPos, (extent, view): (Vec2, Vec2), scroll: Scroll) {
     let Some(aim) = glide.as_mut() else { return };
+    eprintln!(
+        "DIAG a_fixed_strip_stays_while_the_rest_scroll_and_a_revealed_strip_comes_into_view: aim at={at:?} shown={shown:?} extent={extent:?} view={view:?} was_to={:?}",
+        aim.to
+    );
     let Some(at) = at else {
         *glide = None;
         return;
