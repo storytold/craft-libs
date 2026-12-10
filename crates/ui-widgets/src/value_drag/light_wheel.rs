@@ -130,6 +130,7 @@ impl Component for LightWheel<'_> {
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let radius = radius(rect, cx.style);
         cx.part(FACE, HitShape::circle(rect.center(), radius))
+            .exact_hit()
             .sense(Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS | Sense::SETS_ON_PRESS)
             .value_part()
             .pointer_only("the arrow keys step the angle");

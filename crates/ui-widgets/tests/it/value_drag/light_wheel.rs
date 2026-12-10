@@ -64,6 +64,24 @@ fn the_light_wheel_only_captures_a_drag_that_starts_inside() {
 }
 
 #[trial]
+fn a_small_light_wheel_accepts_only_presses_on_its_face() {
+    let value = Rc::new(RefCell::new([30.0, 50.0]));
+    let shown = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        let rect = Rect::from_min_size(ui.cursor().min + Vec2::splat(20.0), Vec2::splat(18.0));
+        LightWheel::new(Bind::bound(&mut *shown.borrow_mut())).label("Light direction").show_at(ui, rect);
+    });
+    fixture.settle();
+    let face = face(&fixture);
+    let outside = face.right_center() + Vec2::new(1.0, 0.0);
+    fixture.click_at(outside).settle();
+    fixture.drag_at(outside, face.center() - outside).settle();
+    assert_eq!(*value.borrow(), [30.0, 50.0], "a small wheel does not capture the surrounding padding");
+    fixture.click_at(face.center()).settle();
+    assert_eq!(*value.borrow(), [30.0, 90.0], "the drawn face still accepts a press");
+}
+
+#[trial]
 fn the_light_wheel_draws_the_altitude_marker_at_the_bound_value() {
     let (mut fixture, value) = wheel([0.0, 90.0]);
     let face = face(&fixture);
