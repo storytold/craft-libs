@@ -329,10 +329,16 @@ mod tests {
     fn a_stream_too_short_for_its_size_is_refused_before_allocating() {
         let (tb, _) = test_table();
         let h = table(&tb, ByteOrder::Big).unwrap();
-        let t = std::time::Instant::now();
         let r = decode_huffman(&[0x55; 4096], &h, 30_000, 30_000, 12);
-        assert!(matches!(r, Err(RawError::Corrupt(ref m)) if m.contains("need more")), "{r:?}");
-        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+        let refused = "PEF: 30000 x 30000 samples need more than the 4096 bytes of data there";
+        assert!(matches!(r, Err(RawError::Corrupt(ref m)) if m == refused), "{r:?}");
+        // 2^62 samples: a picture of that size can't be allocated (its byte size passes `isize::MAX`), so only a
+        // check made before the allocation returns this error
+        #[cfg(target_pointer_width = "64")]
+        {
+            let r = decode_huffman(&[0x55; 4096], &h, 1 << 31, 1 << 31, 12);
+            assert!(matches!(r, Err(RawError::Corrupt(ref m)) if m.contains("need more")), "{r:?}");
+        }
     }
 
     fn encode(px: &[u16], w: usize, codes: &[(u16, u8)]) -> Vec<u8> {

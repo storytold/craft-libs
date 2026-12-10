@@ -109,6 +109,47 @@ fn files_with_the_old_usage_code_still_import() {
     assert_eq!(got, read_clean(&bytes));
 }
 
+/// A vendor subclass of SourceClip (here two levels deep), defined in the file's meta dictionary,
+/// reads as a SourceClip; classes whose chain never reaches a built-in class, even in a loop,
+/// change nothing.
+#[test]
+fn extension_classes_read_as_the_built_in_class_they_derive_from() {
+    let bytes = written(&document(), false);
+    let mut root = store::read(&bytes).unwrap();
+    let (vendor, sub, a, b) = ([0xA1; 16], [0xA2; 16], [0xB1; 16], [0xB2; 16]);
+    let definition = |id: store::Auid, parent: store::Auid| {
+        Obj::new(ids::ul([0x06, 0x0E, 0x2B, 0x34, 0x02, 0x06, 0x01, 0x01, 0x0D, 0x01, 0x01, 0x01, 0x02, 0x01, 0x00, 0x00]))
+            .data_prop(pid::META_IDENTIFICATION, id.to_vec())
+            .with(
+                pid::CLASS_PARENT,
+                Value::Weak(vec![pid::ROOT_META_DICTIONARY, pid::META_CLASS_DEFINITIONS], pid::META_IDENTIFICATION, parent.to_vec()),
+            )
+    };
+    let meta = strong_mut(&mut root, pid::ROOT_META_DICTIONARY);
+    objs_mut(meta, pid::META_CLASS_DEFINITIONS).extend([
+        definition(vendor, cls::SOURCE_CLIP),
+        definition(sub, vendor),
+        definition(a, b),
+        definition(b, a),
+    ]);
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let comp = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    let mut renamed = 0;
+    for slot in objs_mut(comp, pid::SLOTS) {
+        let segment = strong_mut(slot, pid::SEGMENT);
+        if segment.class != cls::SEQUENCE {
+            continue;
+        }
+        for c in objs_mut(segment, pid::COMPONENTS).iter_mut().filter(|c| c.class == cls::SOURCE_CLIP) {
+            c.class = sub;
+            renamed += 1;
+        }
+    }
+    assert!(renamed > 0);
+    let extended = store::write(&root, craft_cfb::Version::V4).unwrap();
+    assert_eq!(read_clean(&extended), read_clean(&bytes));
+}
+
 /// A file that holds one edit tagged with each label (a tool merged a composition from an older
 /// file into a newer one) imports both edits.
 #[test]
@@ -1153,6 +1194,95 @@ fn a_turnover_composition_is_selected_by_its_urn_in_any_case() {
     let start = listed.find("urn:smpte:umid:").unwrap();
     let urn = &listed[start..start + listed[start..].find('"').unwrap()];
     assert!(turnover::read(&bytes, Some(&urn.to_uppercase())).is_ok());
+}
+
+/// Embedded audio stays embedded when a file derives its own classes from SourceClip and EssenceData.
+#[test]
+fn embedded_essence_of_an_extension_class_is_found() {
+    // Four seconds of audio, so the first clip lies inside it; the turnover reader takes that clip with its gain removed.
+    let mut doc = crate::testdoc::sound_only(Some(crate::testdoc::pcm_ramp(192_000, 2, 17)));
+    let items = &mut doc.compositions[0].tracks[0].items;
+    items.truncate(1);
+    if let Some(CItem::Clip(c)) = items.first_mut() {
+        c.gain = None;
+    }
+    let bytes = written(&doc, false);
+    let mut root = store::read(&bytes).unwrap();
+    let (clip, essence) = ([0xC1; 16], [0xE1; 16]);
+    let definition = |id: store::Auid, parent: store::Auid| {
+        Obj::new(ids::ul([0x06, 0x0E, 0x2B, 0x34, 0x02, 0x06, 0x01, 0x01, 0x0D, 0x01, 0x01, 0x01, 0x02, 0x01, 0x00, 0x00]))
+            .data_prop(pid::META_IDENTIFICATION, id.to_vec())
+            .with(
+                pid::CLASS_PARENT,
+                Value::Weak(vec![pid::ROOT_META_DICTIONARY, pid::META_CLASS_DEFINITIONS], pid::META_IDENTIFICATION, parent.to_vec()),
+            )
+    };
+    let meta = strong_mut(&mut root, pid::ROOT_META_DICTIONARY);
+    objs_mut(meta, pid::META_CLASS_DEFINITIONS).extend([definition(clip, cls::SOURCE_CLIP), definition(essence, cls::ESSENCE_DATA)]);
+    let (mut clips, mut essences) = (0, 0);
+    let mut stack: Vec<&mut Obj> = vec![&mut root];
+    while let Some(o) = stack.pop() {
+        if o.class == cls::SOURCE_CLIP {
+            o.class = clip;
+            clips += 1;
+        } else if o.class == cls::ESSENCE_DATA {
+            o.class = essence;
+            essences += 1;
+        }
+        for (_, v) in o.props.iter_mut() {
+            match v {
+                Value::Strong(c) => stack.push(c),
+                Value::StrongVec(v) | Value::StrongSet(v, _) => stack.extend(v.iter_mut()),
+                _ => {}
+            }
+        }
+    }
+    assert!(clips > 0 && essences > 0);
+    let extended = store::write(&root, craft_cfb::Version::V4).unwrap();
+    let preview = preview::Preview::open(std::io::Cursor::new(extended.clone()), &Default::default(), &mut Report::default()).unwrap();
+    assert_eq!(preview.document().compositions, read_clean(&bytes).compositions);
+    assert!(preview.is_embedded(0));
+    assert!(preview.pcm(0).is_some());
+    let error = turnover::read(&extended, None).err().unwrap().to_string();
+    assert!(error.contains("Embedded essence unsupported"), "{error}");
+}
+
+/// An object of a class unrelated to EssenceData that holds a stream under the essence stream's
+/// property id is not essence, whether or not it also names a file: the file still opens, and no
+/// source is taken for embedded.
+#[test]
+fn a_stream_on_an_unrelated_class_is_not_essence() {
+    for keep_mob_id in [false, true] {
+        let preview =
+            preview::Preview::open(std::io::Cursor::new(essence_as_unrelated_class(keep_mob_id)), &Default::default(), &mut Report::default());
+        let preview = preview.unwrap_or_else(|e| panic!("keep_mob_id {keep_mob_id}: {e:?}"));
+        assert!(!preview.is_embedded(0), "keep_mob_id {keep_mob_id}: an unrelated class was taken for essence");
+    }
+}
+
+fn essence_as_unrelated_class(keep_mob_id: bool) -> Vec<u8> {
+    let bytes = written(&crate::testdoc::sound_only(Some(crate::testdoc::pcm_ramp(4_800, 2, 5))), false);
+    let mut root = store::read(&bytes).unwrap();
+    let mut found = 0;
+    let mut stack: Vec<&mut Obj> = vec![&mut root];
+    while let Some(o) = stack.pop() {
+        if o.class == cls::ESSENCE_DATA {
+            o.class = [0xD1; 16];
+            if !keep_mob_id {
+                o.props.retain(|(p, _)| *p != pid::ESSENCE_MOB_ID);
+            }
+            found += 1;
+        }
+        for (_, v) in o.props.iter_mut() {
+            match v {
+                Value::Strong(c) => stack.push(c),
+                Value::StrongVec(v) | Value::StrongSet(v, _) => stack.extend(v.iter_mut()),
+                _ => {}
+            }
+        }
+    }
+    assert!(found > 0);
+    store::write(&root, craft_cfb::Version::V4).unwrap()
 }
 
 #[test]
