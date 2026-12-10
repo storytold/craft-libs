@@ -36,6 +36,7 @@ pub const MAX_SIDE: u32 = 10_000;
 pub const MAX_PIXELS: u32 = 64_000_000;
 
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum OcrError {
     #[error("the text recognition models are not installed (reinstall the app, or set PDFCRAFT_MODELS to the folder that holds them)")]
     NoModels,
@@ -111,8 +112,9 @@ impl OcrImage {
         self.width.min(self.height)
     }
 
-    /// One RGBA byte at integer pixel (`x`, `y`), edges clamped; 255 (white) outside. Only
-    /// whole-pixel positions and channel 0–3 make sense; anything else reads clamped.
+    /// One RGBA byte at integer pixel (`x`, `y`); positions outside the image clamp to the
+    /// nearest edge (returning `255` only if the image is empty or `ch > 3`). Only whole-pixel
+    /// positions and channel 0–3 make sense; anything else reads clamped.
     pub fn byte(&self, x: f64, y: f64, ch: usize) -> u8 {
         let stride = self.width as usize * 4;
         if stride == 0 || self.height == 0 || ch > 3 {
@@ -243,12 +245,15 @@ pub fn all_languages(recognizers: &[&dyn Recognizer]) -> Vec<(String, String)> {
 /// word's confidence as a sixth item when it has one: how the web build's OCR workers send what
 /// they found back to the page.
 pub fn lines_to_json(lines: &[Line]) -> String {
-    let word = |w: &Word| {
+    let word = |w: &Word| -> Option<serde_json::Value> {
+        if !w.rect.iter().all(|v| v.is_finite()) {
+            return None;
+        }
         let mut items = vec![serde_json::json!(w.text), w.rect[0].into(), w.rect[1].into(), w.rect[2].into(), w.rect[3].into()];
-        items.extend(w.confidence.map(serde_json::Value::from));
-        serde_json::Value::Array(items)
+        items.extend(w.confidence.filter(|c| c.is_finite()).map(serde_json::Value::from));
+        Some(serde_json::Value::Array(items))
     };
-    serde_json::Value::Array(lines.iter().map(|l| serde_json::Value::Array(l.words.iter().map(word).collect())).collect()).to_string()
+    serde_json::Value::Array(lines.iter().map(|l| serde_json::Value::Array(l.words.iter().filter_map(word).collect())).collect()).to_string()
 }
 
 /// At most this many words come back for one page (a dense page has a few thousand).

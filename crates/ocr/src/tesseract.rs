@@ -23,9 +23,9 @@ const MAX_OUTPUT: u64 = 64 * 1024 * 1024;
 /// How much of the program's stderr is read back (its end): enough for a `--list-langs` list
 /// printed there, small enough that error text stays a message, not a memory DoS.
 const MAX_STDERR: u64 = 256 * 1024;
-/// The most words one TSV reading may hold. Known limit: a reading with more words than this
-/// is truncated at the cap — corrupt or runaway output must not become unbounded memory in
-/// the word list, the text layer and the review UI.
+/// The most words one TSV reading may hold. `parse_tsv_bounded` stops at the cap,
+/// and [`TesseractCli::recognize`] rejects any reading that exceeds it — corrupt or runaway
+/// output must not become unbounded memory in the word list, the text layer and the review UI.
 pub const MAX_WORDS: usize = 50_000;
 /// Tesseract's code for each language PdfCraft offers (ISO 639-1 → tessdata name). Only these
 /// codes ever reach the process, whatever the settings say.
@@ -150,7 +150,7 @@ fn program_file_names() -> &'static [&'static str] {
     }
 }
 
-/// Whether `program` is a usable program location (see [`program_is_executable`]); callers
+/// Whether `program` is a usable program location (see `program_is_executable`); callers
 /// that run a validated program by path (the engine's `--version` query) check it first.
 pub fn program_is_usable(program: &Path) -> bool {
     program_is_executable(program)
@@ -413,7 +413,8 @@ impl TesseractCli {
                 // what an installed tesseract needs — its data prefix, the PATH (bare-name lookup
                 // and DLL loading), the Windows system root, and a temp dir it may write to.
                 .env_clear()
-                .envs(std::env::vars().filter(|(k, _)| {
+                .envs(std::env::vars_os().filter(|(k, _)| {
+                    let k = k.to_string_lossy();
                     k.eq_ignore_ascii_case("TESSDATA_PREFIX") || k.eq_ignore_ascii_case("PATH") || k.eq_ignore_ascii_case("SystemRoot")
                 }))
                 .env("TMP", &dir.path)
@@ -429,12 +430,15 @@ impl TesseractCli {
                     // soon as a file passes its cap, not after it has finished writing. The
                     // read-back below caps what this run KEEPS of stderr; this cap bounds what
                     // the child can write there in the first place.
-                    if std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0) > max_output
-                        || std::fs::metadata(&err_path).map(|m| m.len()).unwrap_or(0) > MAX_STDERR
-                    {
+                    if std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0) > max_output {
                         let _ = child.kill();
                         let _ = child.wait();
                         break Err(OcrError::OutputTooLarge(max_output));
+                    }
+                    if std::fs::metadata(&err_path).map(|m| m.len()).unwrap_or(0) > MAX_STDERR {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break Err(OcrError::Process(format!("tesseract stderr exceeded {MAX_STDERR} bytes")));
                     }
                     if started.elapsed() >= timeout {
                         let _ = child.kill();
@@ -483,12 +487,19 @@ impl TesseractCli {
         Ok((String::from_utf8_lossy(&bytes).into_owned(), stderr))
     }
 
-    /// Retry `--list-langs` once (an install may have appeared since the last try).
+    /// Probe `--list-langs` once and remember whether it succeeded (`1`) or failed (`2`).
     fn refresh(&self) -> Result<(), OcrError> {
-        let langs = self.list_langs()?;
-        *self.langs.lock().unwrap_or_else(|e| e.into_inner()) = langs;
-        self.probed.store(1, Ordering::Relaxed);
-        Ok(())
+        match self.list_langs() {
+            Ok(langs) => {
+                *self.langs.lock().unwrap_or_else(|e| e.into_inner()) = langs;
+                self.probed.store(1, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(e) => {
+                self.probed.store(2, Ordering::Relaxed);
+                Err(e)
+            }
+        }
     }
 }
 

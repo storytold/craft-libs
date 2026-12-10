@@ -15,13 +15,13 @@ impl ConfidenceBand {
     pub fn legend(self) -> &'static str {
         match self {
             ConfidenceBand::High => "HIGH (>= 90%)",
-            ConfidenceBand::Medium => "MEDIUM (70-89%)",
+            ConfidenceBand::Medium => "MEDIUM (70 to <90%)",
             ConfidenceBand::Low => "LOW (< 70%)",
         }
     }
 }
 
-/// The one classifier: `>= 90` is High, `70..=89` Medium, `< 70` Low. Out-of-range values
+/// The one classifier: `>= 90` is High, `70..90` Medium, `< 70` Low. Out-of-range values
 /// clamp (negative → Low, above 100 → High); NaN is Low.
 pub fn band_for(confidence: f32) -> ConfidenceBand {
     if confidence >= 90.0 {
@@ -34,15 +34,15 @@ pub fn band_for(confidence: f32) -> ConfidenceBand {
 }
 
 /// The batch rule, separate from [`band_for`]: a word is flagged when `0 <= conf <= threshold`
-/// (default 60). Negative or above-threshold values are not flagged; NaN is not.
+/// (for example, `threshold = 60`). Negative or above-threshold values are not flagged; NaN is not.
 pub fn low_confidence(confidence: f32, threshold: f32) -> bool {
     (0.0..=threshold).contains(&confidence)
 }
 
 /// A word whose confidence lands in the Low band — a suspect for review. A word without a
-/// reported confidence has no signal and is never a suspect.
+/// reported confidence (or with `NaN`) has no signal and is never a suspect.
 pub fn is_suspect(confidence: Option<f32>) -> bool {
-    confidence.is_some_and(|c| band_for(c) == ConfidenceBand::Low)
+    confidence.is_some_and(|c| c.is_finite() && band_for(c) == ConfidenceBand::Low)
 }
 
 #[cfg(test)]
@@ -90,6 +90,7 @@ mod tests {
     #[test]
     fn suspects_need_a_low_band_confidence() {
         assert!(!is_suspect(None));
+        assert!(!is_suspect(Some(f32::NAN)));
         assert!(!is_suspect(Some(95.0)));
         assert!(!is_suspect(Some(70.0)));
         assert!(is_suspect(Some(69.9)));
@@ -100,7 +101,7 @@ mod tests {
     #[test]
     fn legend_text_matches_the_classifier() {
         assert_eq!(ConfidenceBand::High.legend(), "HIGH (>= 90%)");
-        assert_eq!(ConfidenceBand::Medium.legend(), "MEDIUM (70-89%)");
+        assert_eq!(ConfidenceBand::Medium.legend(), "MEDIUM (70 to <90%)");
         assert_eq!(ConfidenceBand::Low.legend(), "LOW (< 70%)");
     }
 }

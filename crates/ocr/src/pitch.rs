@@ -65,19 +65,22 @@ pub(crate) fn lines(pixels: &[u8], width: u32, height: u32, channels: usize, inp
         return Lines::Blank;
     }
     let Some(grey) = Grey::shrink(pixels, width, height, channels) else { return Lines::Blank };
-    // The longest pitch looked for, in pixels of the grey copy, along each axis.
-    let reach = |len: u32, input: u32| ((MAX_PITCH * f64::from(len) / f64::from(input)) as usize).max(4);
-    let down = grey.curve(Axis::Down, reach(grey.height, input.1));
-    let across = grey.curve(Axis::Across, reach(grey.width, input.0));
+    // ocrs scales uniformly to fit inside `input` (padding the shorter axis), so both axes share
+    // the same scale factor.
+    let scale = (f64::from(input.0) / f64::from(width)).min(f64::from(input.1) / f64::from(height));
+    let reach = ((MAX_PITCH / scale) / f64::from(grey.step)).ceil() as usize;
+    let reach = reach.max(4);
+    let down = grey.curve(Axis::Down, reach);
+    let across = grey.curve(Axis::Across, reach);
     if !down.inked && !across.inked {
         return Lines::Blank;
     }
-    let to_input = |lag: usize, len: u32, input: u32| lag as f64 * f64::from(grey.step) * f64::from(input) / f64::from(len);
+    let to_input = |lag: usize| lag as f64 * f64::from(grey.step) * scale;
     match (peak(&down.correlation), peak(&across.correlation)) {
         (None, None) => Lines::Unclear,
-        (Some((lag, d)), Some((_, a))) if d >= a => Lines::Pitch(to_input(lag, height, input.1)),
-        (Some((lag, _)), None) => Lines::Pitch(to_input(lag, height, input.1)),
-        (_, Some((lag, _))) => Lines::Pitch(to_input(lag, width, input.0)),
+        (Some((lag, d)), Some((_, a))) if d >= a => Lines::Pitch(to_input(lag)),
+        (Some((lag, _)), None) => Lines::Pitch(to_input(lag)),
+        (_, Some((lag, _))) => Lines::Pitch(to_input(lag)),
     }
 }
 

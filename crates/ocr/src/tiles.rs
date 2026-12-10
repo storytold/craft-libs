@@ -111,8 +111,8 @@ mod tests {
 
     #[test]
     fn small_pages_are_read_whole() {
-        // US Letter at 72 and 150 dpi, a screenshot, a page twice as wide as the input but not
-        // twice as tall: no axis is cut, and the one tile is the page.
+        // US Letter at 72 and 150 dpi and a 1×1 image have no axis cut; a tall narrow page
+        // (1199×3000) is cut only along height.
         for (w, h) in [(612, 792), (1275, 1599), (1199, 3000), (1, 1)] {
             let t = tiles(w, h, INPUT);
             let expect_cols = if w >= 1200 { 2 } else { 1 };

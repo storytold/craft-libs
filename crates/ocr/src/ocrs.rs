@@ -31,10 +31,11 @@ fn checked_len(width: u32, height: u32) -> Result<usize, OcrError> {
 /// The languages the models read (ISO 639-1); all use the Latin alphabet without accents.
 pub const LANGUAGES: &[(&str, &str)] = &[("en", "English")];
 
-/// The model files, as named in ATTRIBUTION.toml.
+/// The bundled ocrs ONNX model files.
 pub const DETECTION_MODEL: &str = "text-detection.onnx";
 pub const RECOGNITION_MODEL: &str = "text-recognition.onnx";
-/// Their SHA-256s, as in ATTRIBUTION.toml. [`Ocr::from_bytes`] loads nothing else: rten's ONNX
+/// Expected SHA-256 digests for [`DETECTION_MODEL`] and [`RECOGNITION_MODEL`].
+/// [`Ocr::load`] and [`Ocr::from_bytes`] verify them before parsing because rten's ONNX
 /// parser can spin forever on bytes that aren't a model (64 × 0xff does).
 pub const DETECTION_MODEL_SHA256: &str = "a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe";
 pub const RECOGNITION_MODEL_SHA256: &str = "86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5";
@@ -68,7 +69,8 @@ impl Models {
     }
 
     /// Look for the models: `$PDFCRAFT_MODELS`, then `models/` beside the executable (and
-    /// `Resources/models` in a macOS bundle), then the source tree's `assets/models/`.
+    /// `Resources/models` in a macOS bundle). Callers with a source-tree model directory can pass
+    /// it to [`Models::find_with_extra`].
     pub fn find() -> Option<Models> {
         Self::find_with_extra(&[])
     }
@@ -94,7 +96,6 @@ impl Models {
             dirs.extend(Self::dirs_beside_exe(&exe));
         }
         dirs.extend(extra.iter().cloned());
-        dirs.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/models"));
         dirs
     }
 }
@@ -150,12 +151,22 @@ pub struct Ocr {
 
 impl Ocr {
     pub fn load(models: &Models) -> Result<Ocr, OcrError> {
-        let load = |p: &Path| rten::Model::load_file(p).map_err(|e| OcrError::Load(p.display().to_string(), e.to_string()));
-        Self::with_models(load(&models.detection)?, load(&models.recognition)?)
+        let load = |p: &Path, expected_sha256: Option<&str>| -> Result<rten::Model, OcrError> {
+            let data = std::fs::read(p).map_err(|e| OcrError::Load(p.display().to_string(), e.to_string()))?;
+            if let Some(sha256) = expected_sha256
+                && sha256_hex(&data) != sha256
+            {
+                return Err(OcrError::Load(p.display().to_string(), "not the expected model file (SHA-256 differs)".into()));
+            }
+            rten::Model::load(data).map_err(|e| OcrError::Load(p.display().to_string(), e.to_string()))
+        };
+        let det_sha = (models.detection.file_name().and_then(|n| n.to_str()) == Some(DETECTION_MODEL)).then_some(DETECTION_MODEL_SHA256);
+        let rec_sha = (models.recognition.file_name().and_then(|n| n.to_str()) == Some(RECOGNITION_MODEL)).then_some(RECOGNITION_MODEL_SHA256);
+        Self::with_models(load(&models.detection, det_sha)?, load(&models.recognition, rec_sha)?)
     }
 
     /// Load the models from the contents of their files, where there is no file system (the web
-    /// build downloads them). Bytes that aren't the files ATTRIBUTION.toml names are an error.
+    /// build downloads them). Bytes that do not match the expected SHA-256 digests are an error.
     pub fn from_bytes(detection: Vec<u8>, recognition: Vec<u8>) -> Result<Ocr, OcrError> {
         let load = |name: &str, sha256: &str, data: Vec<u8>| {
             if sha256_hex(&data) != sha256 {

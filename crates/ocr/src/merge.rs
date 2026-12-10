@@ -50,6 +50,9 @@ pub fn mean_confidence(lines: &[Line]) -> Option<f32> {
 /// Intersection over union of two `[left, top, right, bottom]` boxes. An empty intersection is
 /// 0; degenerate or NaN boxes give 0 rather than panicking or poisoning the comparison.
 pub fn iou(a: &[f32; 4], b: &[f32; 4]) -> f64 {
+    if !a.iter().chain(b.iter()).all(|v| v.is_finite()) {
+        return 0.0;
+    }
     let l = a[0].max(b[0]);
     let t = a[1].max(b[1]);
     let r = a[2].min(b[2]);
@@ -67,9 +70,10 @@ pub fn iou(a: &[f32; 4], b: &[f32; 4]) -> f64 {
 }
 
 /// The most primary×secondary word comparisons one ROVER merge will attempt. Known limit: a
-/// merge over this cap is skipped — the primary reading stands alone, and the skip is noted,
-/// never silent — so two enormous readings cannot turn the merge into quadratic work without
-/// end. A real page is a few hundred words on each side, orders of magnitude under the cap.
+/// merge over this cap is skipped — the primary reading stands alone. When called via
+/// [`recognize_with_strategy`], the skip is noted in [`StrategyOutcome::notes`]; [`rover_merge`]
+/// itself returns `primary` unchanged. A real page is a few hundred words on each side, orders
+/// of magnitude under the cap.
 pub const ROVER_MAX_COMPARISONS: usize = 100_000_000;
 
 /// Whether the two readings are too large to merge: their word counts multiply past
@@ -369,7 +373,7 @@ mod tests {
     #[test]
     fn rover_below_half_iou_does_not_merge() {
         let primary = vec![Line { words: vec![Word::new("kept", [0.0, 0.0, 10.0, 10.0], "ocrs").with_confidence(50.0)] }];
-        // IoU 10·10 / (100 + 169 - 25) = 100/244 ≈ 0.41 < 0.5.
+        // IoU 5·10 / (100 + 360 - 50) = 50/410 ≈ 0.12 < 0.5.
         let secondary = vec![Line { words: vec![Word::new("other", [5.0, 0.0, 23.0, 20.0], "tesseract").with_confidence(99.0)] }];
         let merged = rover_merge(primary, secondary, "tesseract");
         let w = words(&merged);

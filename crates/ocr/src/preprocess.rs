@@ -39,13 +39,14 @@ impl PreprocessOptions {
 /// A preprocessed raster: the image to recognize, the exact way back to the input raster, and
 /// the resolution the image now stands for.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Preprocessed {
     pub image: OcrImage,
     /// Maps pixel coordinates in [`Preprocessed::image`] back to the input raster's.
     pub inverse_transform: InverseTransform,
-    /// The image's resolution in dots per inch: 300 after normalization (only when a step is
-    /// on), or the source's own
-    /// when it already rendered at 300 or more.
+    /// The image's effective resolution in dots per inch: `source_dpi` when finite and `>= 1.0`
+    /// (defaulting to `300.0` otherwise), updated to `300.0` (or the capped scale) when DPI
+    /// normalization enlarges a low-DPI image for preprocessing.
     pub dpi: f32,
 }
 
@@ -55,15 +56,21 @@ pub struct Preprocessed {
 pub fn preprocess(image: OcrImage, source_dpi: f32, options: &PreprocessOptions) -> Result<Preprocessed, OcrError> {
     let mut current = image;
     let mut inverse = InverseTransform::identity();
-    // (a) DPI normalization: for the steps below, a scan under 300 dpi is enlarged by 300/src so
-    // they see letter-sized strokes. With every step off nothing is resampled. A broken dpi
-    // (zero, negative, NaN) is left alone.
+    // (a) DPI normalization: for the steps below, a scan under 300 dpi is enlarged toward 300 dpi
+    // (capped so valid OcrImage inputs stay within MAX_SIDE and MAX_PIXELS). With every step
+    // off nothing is resampled. Non-finite or sub-1.0 dpi values default to 300.0.
     let mut dpi = if source_dpi.is_finite() && source_dpi >= 1.0 { source_dpi } else { 300.0 };
     if options.any() && dpi < 300.0 {
-        let scale = f64::from(300.0 / dpi);
-        current = resize_bilinear(&current, scale)?;
-        inverse = compose(&inverse, &InverseTransform::scale(1.0 / scale));
-        dpi = 300.0;
+        let desired = f64::from(300.0 / dpi);
+        let max_side_scale = f64::from(MAX_SIDE) / f64::from(current.width.max(current.height));
+        let max_area_scale = (f64::from(MAX_PIXELS) / (f64::from(current.width) * f64::from(current.height))).sqrt();
+        // Slightly below exact cap to avoid ceil() pushing a dimension over MAX_SIDE/MAX_PIXELS.
+        let scale = desired.min(max_side_scale * 0.999).min(max_area_scale * 0.999);
+        if scale > 1.0 && scaled_size(current.width, current.height, scale).is_ok() {
+            current = resize_bilinear(&current, scale)?;
+            inverse = compose(&inverse, &InverseTransform::scale(1.0 / scale));
+            dpi = (dpi * scale as f32).min(300.0);
+        }
     }
     // (b) Orientation: turn 90/180/270 scans upright (opt-in, skipped for small images).
     if options.auto_rotate {
@@ -195,9 +202,9 @@ fn resize_bilinear(image: &OcrImage, scale: f64) -> Result<OcrImage, OcrError> {
         for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             // The source position of the destination pixel's centre, and the four
             // neighbours bilinear interpolation blends (positions clamp at the edges).
-            let sx = (x as f64 + 0.5) / scale - 0.5;
-            let sy = (y as f64 + 0.5) / scale - 0.5;
-            let (x0, y0) = (sx.floor().max(0.0), sy.floor().max(0.0));
+            let sx = ((x as f64 + 0.5) / scale - 0.5).clamp(0.0, (image.width - 1) as f64);
+            let sy = ((y as f64 + 0.5) / scale - 0.5).clamp(0.0, (image.height - 1) as f64);
+            let (x0, y0) = (sx.floor(), sy.floor());
             let (fx, fy) = (sx - x0, sy - y0);
             for (ch, o) in px.iter_mut().enumerate() {
                 let blend = |dx: f64, dy: f64| f64::from(image.byte(x0 + dx, y0 + dy, ch));
@@ -227,7 +234,7 @@ type QuarterTurns = u32;
 /// upright text lines band sharply, turned text does not). The best-banding axis wins when it
 /// beats the other axis by a factor of 1.3; within the winning axis the line bands'
 /// bottom-heaviness (real text carries more ink below each line's middle — baselines and
-/// descenders) picks the quarter turn, with a 4%-of-ink margin. Anything less clear is a
+/// descenders) picks the quarter turn, with a 15%-of-ink margin. Anything less clear is a
 /// no-op (`0`), and images under 32 px are never judged.
 fn detect_orientation(image: &OcrImage) -> QuarterTurns {
     if image.min_side() < 32 {
@@ -315,9 +322,9 @@ fn band_bottom_heaviness(profile: &[u64]) -> f64 {
         match (start, p > 0) {
             (None, true) => start = Some(i),
             (Some(s), false) => {
-                let mid = (s + i) / 2;
-                let lower: u64 = profile.get(s..i).map_or(0, |b| b[mid.saturating_sub(s)..].iter().sum());
-                let upper: u64 = profile.get(s..i).map_or(0, |b| b[..mid.saturating_sub(s)].iter().sum());
+                let len = i - s;
+                let upper: u64 = profile.get(s..i).map_or(0, |b| b[..len / 2].iter().sum());
+                let lower: u64 = profile.get(s..i).map_or(0, |b| b[len.div_ceil(2)..].iter().sum());
                 asym += lower as f64 - upper as f64; // signed: a top-heavy band scores below zero
                 start = None;
             }
@@ -397,17 +404,20 @@ fn estimate_skew(image: &OcrImage) -> Option<f64> {
         }
         profile.iter().map(|p| (*p as f64).powi(2)).sum()
     };
-    let mut best = (0.0f64, score(0.0));
-    let mut phi = -5.0;
+    let zero_score = score(0.0);
+    let mut best = (0.0f64, zero_score);
+    let mut phi: f64 = -5.0;
     while phi <= 5.0 + 1e-9 {
-        let s = score(phi);
-        if s > best.1 {
-            best = (phi, s);
+        if phi.abs() >= 1e-9 {
+            let s = score(phi);
+            if s > best.1 {
+                best = (phi, s);
+            }
         }
         phi += 0.25;
     }
     let (angle, best_score) = best;
-    if angle.abs() < 0.1 || best_score < 1.02 * score(0.0) {
+    if angle.abs() < 0.1 || best_score < 1.02 * zero_score {
         return None; // straight enough, or no clear winner: no-op
     }
     Some(angle)
@@ -703,12 +713,12 @@ mod tests {
         assert_eq!(p.inverse_transform, InverseTransform::identity());
     }
 
-    /// The upscale refuses to break the side cap.
+    /// The upscale caps at [`MAX_SIDE`] instead of refusing a valid [`OcrImage`].
     #[test]
     fn upscaling_respects_the_side_cap() {
         let src = white(9999, 10);
-        let r = preprocess(src, 72.0, &PreprocessOptions { denoise: true, ..Default::default() });
-        assert!(matches!(r, Err(OcrError::ImageTooLarge)), "upscale past the cap: {r:?}");
+        let r = preprocess(src, 72.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+        assert!(r.image.width() <= MAX_SIDE && r.image.height() <= MAX_SIDE, "exceeded cap: {}x{}", r.image.width(), r.image.height());
     }
 
     /// An upright page is left alone by the orientation detector.

@@ -21,8 +21,9 @@ impl WindowsOcr {
         Self
     }
 
-    /// Normalize a BCP-47 tag (e.g. `"de-DE"`, `"ar-SA"`, `"zh-Hans-CN"`, `"zh-Hant-TW"`)
-    /// to the crate's language code, preserving Chinese script distinctions (`"zh"` vs `"zh-hant"`).
+    /// Normalize a BCP-47 tag (e.g. `"de-DE"`, `"ar-SA"`, `"nb-NO"`, `"zh-Hans-CN"`, `"zh-Hant-TW"`)
+    /// to the crate's language code, preserving Chinese script distinctions (`"zh"` vs `"zh-hant"`)
+    /// and mapping Norwegian Bokmål/Nynorsk (`"nb"`/`"nn"`) to `"no"`.
     fn canonical_code(tag: &str) -> String {
         let lower = tag.trim().to_ascii_lowercase();
         let mut parts = lower.split('-');
@@ -37,12 +38,15 @@ impl WindowsOcr {
                 }
             }
         }
+        if matches!(primary, "nb" | "nn") {
+            return "no".to_string();
+        }
         primary.to_string()
     }
 
     /// Find an installed Windows OCR `Language` matching `requested` (exact BCP-47 tag first,
-    /// then canonical code such as `"zh-hant"` / `"de"` / `"ar"`, then primary subtag), or fall
-    /// back to English.
+    /// then canonical code such as `"zh-hant"` / `"de"` / `"ar"` / `"no"`, then non-Chinese
+    /// primary subtag), falling back to an installed English pack or `Language::CreateLanguage`.
     fn resolve_language(requested: &str) -> Result<Language, OcrError> {
         let req = requested.trim().to_ascii_lowercase();
         let req_canon = Self::canonical_code(&req);
@@ -63,7 +67,8 @@ impl WindowsOcr {
                 canon_match = Some(lang.clone());
             }
             let tag_primary = tag_str.split('-').next().unwrap_or(&tag_str);
-            if primary_match.is_none() && tag_primary == req_primary {
+            // Never cross-match Chinese scripts (Simplified vs Traditional) by primary subtag.
+            if primary_match.is_none() && req_primary != "zh" && tag_primary == req_primary {
                 primary_match = Some(lang.clone());
             }
             if fallback.is_none() && tag_primary == "en" {
@@ -124,7 +129,7 @@ impl Recognizer for WindowsOcr {
 
         let result = engine
             .RecognizeAsync(&bitmap)
-            .and_then(|op| op.get())
+            .and_then(|op| op.join())
             .map_err(|e| OcrError::Recognize(format!("Windows OCR failed: {e}")))?;
 
         let win_lines = result
@@ -132,13 +137,18 @@ impl Recognizer for WindowsOcr {
             .map_err(|e| OcrError::Recognize(format!("reading Windows OCR lines failed: {e}")))?;
         let mut lines = Vec::new();
         for win_line in &win_lines {
-            let Ok(win_words) = win_line.Words() else { continue };
+            let win_words = win_line
+                .Words()
+                .map_err(|e| OcrError::Recognize(format!("reading Windows OCR words failed: {e}")))?;
             let mut words = Vec::new();
             for win_word in &win_words {
-                let (Ok(text), Ok(rect)) = (win_word.Text(), win_word.BoundingRect()) else {
-                    continue;
-                };
-                let text = text.to_string();
+                let text = win_word
+                    .Text()
+                    .map_err(|e| OcrError::Recognize(format!("reading Windows OCR word text failed: {e}")))?
+                    .to_string();
+                let rect = win_word
+                    .BoundingRect()
+                    .map_err(|e| OcrError::Recognize(format!("reading Windows OCR word bounds failed: {e}")))?;
                 if text.is_empty() {
                     continue;
                 }
@@ -165,6 +175,8 @@ mod tests {
         assert_eq!(WindowsOcr::canonical_code("zh-Hans-CN"), "zh");
         assert_eq!(WindowsOcr::canonical_code("zh-Hant-TW"), "zh-hant");
         assert_eq!(WindowsOcr::canonical_code("zh-HK"), "zh-hant");
+        assert_eq!(WindowsOcr::canonical_code("nb-NO"), "no");
+        assert_eq!(WindowsOcr::canonical_code("nn-NO"), "no");
         assert_eq!(WindowsOcr::canonical_code("de-DE"), "de");
         assert_eq!(WindowsOcr::canonical_code("ar-SA"), "ar");
     }
@@ -178,6 +190,10 @@ mod tests {
             return;
         }
         assert!(engine.available());
+        if !langs.iter().any(|(c, _)| c == "en") {
+            eprintln!("skipped: English Windows OCR language pack not installed (langs={langs:?})");
+            return;
+        }
         // Draw "HELLO WORLD" on a white canvas using the same helper pattern.
         let (w, h) = (320u32, 120u32);
         let mut rgba = vec![255u8; (w * h * 4) as usize];
