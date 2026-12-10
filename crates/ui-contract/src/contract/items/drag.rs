@@ -281,6 +281,8 @@ struct FileHover {
     rect: Rect,
     rtl: bool,
     rows: usize,
+    /// The first and last rows' rects at the start of the content: a relayout that moves or resizes rows changes them.
+    geometry: Option<(Rect, Rect)>,
     offset: ScrollPos,
     scrolled_y: f64,
 }
@@ -459,6 +461,18 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let dt = crate::runtime::frame::facts(&cx.core.ctx).elapsed.clamp(0.0, 0.1) as f32;
         self.follows_end = false;
         self.offset = (self.offset + f64::from(rate * dt)).clamp(self.min_offset(view), self.max_offset(view));
+    }
+
+    /// Takes the edge step without moving when `y` is in an edge band: a native release keeps the gap it painted, and
+    /// the body around must not step in its place while the session ends.
+    fn edge_hold(&self, cx: &Cx<'_, C>, layout: &C::ItemLayout, view: f32, y: f32) {
+        if !self.scrolls || self.source.is_empty() {
+            return;
+        }
+        let row = layout.rect(0, ScrollPos::default()).height();
+        if reorder::edge_step(view, row, y, 1.0) != 0.0 {
+            reorder::mark_edge_step(&cx.core.ctx);
+        }
     }
 
     /// `at` in the layout's logical coordinates, relative to the rows' rect.
@@ -792,6 +806,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let native = if own { None } else { drag::os_drop_phase(&cx.core.ctx) };
         let previous = self.drags.file_hover.take();
         let rows = self.source.len();
+        let geometry = rows.checked_sub(1).map(|last| (layout.rect(0, ScrollPos::default()), layout.rect(last, ScrollPos::default())));
         for kind in drops {
             if own && !matches!(kind.place(), DropPlace::Onto) {
                 continue;
@@ -805,6 +820,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         && shown.rect == rect
                         && shown.rtl == rtl
                         && shown.rows == rows
+                        && shown.geometry == geometry
                         && shown.offset.x == place.1.x
                         && shown.scrolled_y == place.1.y =>
                 {
@@ -821,8 +837,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             else {
                 continue;
             };
-            if !own && !native.is_some_and(|(_, dropped)| dropped) {
-                self.edge_scroll(cx, layout, rect.height(), Self::logical(layout, rect, rtl, point).y);
+            if !own {
+                let y = Self::logical(layout, rect, rtl, point).y;
+                if native.is_some_and(|(_, dropped)| dropped) {
+                    self.edge_hold(cx, layout, rect.height(), y);
+                } else {
+                    self.edge_scroll(cx, layout, rect.height(), y);
+                }
             }
             let ordinal = drag::next_ordinal(&cx.core.ctx, cx.core.id);
             if let Some(op) = cx.core.drop_target_of(kind.payload(), &KindDrop { mark }) {
@@ -833,7 +854,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     self.drags.file_hover = if dropped {
                         previous
                     } else {
-                        Some(FileHover { session, point, rect, rtl, rows, offset: place.1, scrolled_y: self.offset })
+                        Some(FileHover { session, point, rect, rtl, rows, geometry, offset: place.1, scrolled_y: self.offset })
                     };
                 }
             }
