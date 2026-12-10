@@ -2148,7 +2148,7 @@ impl SizedDialog {
             ViewportCommand::InnerSize(size) if id != ViewportId::ROOT => Some(size),
             _ => None,
         });
-        sizes.last()
+        sizes.next_back()
     }
 }
 
