@@ -5,15 +5,18 @@
 //!
 //! [`CLASSES`] holds every class the writer uses and its ancestors, each with the properties the
 //! writer sets on it, and the meta-model class a TypeDefinitionWeakReference refers to; [`TYPES`]
-//! holds every type those properties use and the types those are made of. Labels, local tags, parents, optionality and type structure are copied from the SMPTE
-//! registers (Groups ST 395, Elements ST 335, Types ST 2003 and Labels ST 400, as published at
-//! registry.smpte-ra.org on 2026-11-02); names are the AAF names the registers give. One
-//! Two exceptions, where the files other writers produce differ from the registers and readers
-//! follow the files. The Types register starts a weak reference's target path with the Header or
-//! MetaDictionary class label, but the path is made of properties from the root object (§27.19),
-//! so it starts with the root's Header or MetaDictionary property ([`ROOT_HEADER_PROPERTY`],
-//! [`ROOT_META_DICTIONARY_PROPERTY`]). DateStruct, TimeStruct and TimeStamp name their members in
-//! lowercase (see the table).
+//! holds every type those properties use and the types those are made of. Labels, local tags,
+//! parents, optionality and type structure are copied from the SMPTE registers (Groups ST 395,
+//! Elements ST 335, Types ST 2003 and Labels ST 400, as published at registry.smpte-ra.org on
+//! 2026-11-02); names are the AAF names the registers give.
+//!
+//! There are two exceptions, where the files other writers produce differ from the registers and
+//! readers follow the files. The Types register starts a weak reference's target path with the
+//! Header or MetaDictionary class label, but the path is made of properties from the root object
+//! (§27.19), so it starts with the root's Header or MetaDictionary property
+//! ([`ROOT_HEADER_PROPERTY`], [`ROOT_META_DICTIONARY_PROPERTY`]). And DateStruct, TimeStruct and
+//! TimeStamp name their members in lowercase (see the table).
+//!
 //! `tests::the_meta_dictionary_holds_the_class_model_of_the_file` checks that every property
 //! written is defined and that every reference in the model resolves;
 //! `tests::every_weak_reference_target_path_resolves_from_the_root` walks the target paths.
