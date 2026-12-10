@@ -31,24 +31,74 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
 
     /// Whether the scroll bar shows over the rows' rect `view`: the rows scroll and run past its height.
     pub(super) fn shows_bar(&self, view: Rect) -> bool {
-        self.scrolls && self.content.y > view.height()
+        self.scrolls && !self.in_view && self.max_offset(view.height()) > self.min_offset(view.height())
     }
 
     /// The rows' rect `view` less the scroll bar's track while the bar shows.
     pub(super) fn clear_of_bar(&self, view: Rect, thickness: f32, rtl: bool) -> Rect {
-        if !self.shows_bar(view) {
-            return view;
+        clear_of_bar(view, self.shows_bar(view), thickness, rtl)
+    }
+
+    /// The rows' offset is in the layout's coordinates: 0 puts the first row at the view's top. The scroll range runs
+    /// from `min_offset` to `max_offset`. The lead room lies before the first row, so the range starts at minus its
+    /// height; aligned to the end, rows shorter than the view sit against its end, at a lesser offset still. In a
+    /// view's body the rows scroll nowhere: the view pans them instead.
+    pub(super) fn min_offset(&self, view: f32) -> f64 {
+        if self.in_view {
+            return 0.0;
         }
-        let track = bar_track(view, thickness, rtl);
-        if rtl {
-            Rect::from_min_max(Pos2::new(track.max.x, view.min.y), view.max)
-        } else {
-            Rect::from_min_max(view.min, Pos2::new(track.min.x, view.max.y))
-        }
+        let lead = -f64::from(self.lead_room);
+        if self.end_align { lead.min(self.end_offset(view)) } else { lead }
     }
 
     pub(super) fn max_offset(&self, view: f32) -> f64 {
-        f64::from((self.content.y - view).max(0.0))
+        if self.in_view {
+            return 0.0;
+        }
+        let end = self.end_offset(view);
+        if self.end_align { end } else { end.max(-f64::from(self.lead_room)) }
+    }
+
+    /// The offset that puts the last row's end at the view's end.
+    fn end_offset(&self, view: f32) -> f64 {
+        f64::from(self.content.y - view)
+    }
+
+    /// Places a bound distance from the end (`from_end`) as the offset that far from the end of a view `view` high, once
+    /// the pass knows its view; the offset the read step found becomes the one the binding held.
+    pub(super) fn place_from_end(&mut self, view: f32) {
+        if let (Some(distance), Some(read)) = (self.from_end.take(), self.from_end_at_read) {
+            let end = self.max_offset(view);
+            (self.offset, self.offset_at_read) = (end - distance, end - read);
+        }
+    }
+
+    /// `offset` within the scroll range of a view `view` high; the end while the offset follows it.
+    pub(super) fn in_range(&self, offset: f64, view: f32) -> f64 {
+        let (least, most) = (self.min_offset(view), self.max_offset(view));
+        if self.follows_end { most } else { offset.clamp(least, most) }
+    }
+
+    /// The scroll range of a view `view` high as a scroll span from its start: the extent and the offset's place in it,
+    /// which the wheel reads.
+    pub(super) fn scroll_extent(&self, view: f32) -> (f64, f64) {
+        let least = self.min_offset(view);
+        (self.max_offset(view) - least + f64::from(view), self.offset - least)
+    }
+
+    /// The content extent and the lead room of `layout`: the room is the first row's height when the props ask for it
+    /// and the rows scroll.
+    pub(super) fn take_extent(&mut self, layout: &C::ItemLayout, lead_room: bool) {
+        let size = layout.content_size();
+        self.content = egui::Vec2::new(size.x as f32, size.y as f32);
+        let first = (lead_room && self.scrolls && !self.in_view && !self.source.is_empty() && layout.shown(0))
+            .then(|| layout.rect(0, ScrollPos::default()).height());
+        self.lead_room = first.unwrap_or(0.0).max(0.0);
+    }
+
+    /// How far the rows scroll sideways in a view `view` wide: nowhere in a view's body, as `max_offset`.
+    pub(super) fn max_offset_x(&self, view: f32) -> f64 {
+        if self.in_view { 0.0 } else { f64::from((self.content.x - view).max(0.0)) }
     }
 
     pub(super) fn page_rows(&self, layout: &C::ItemLayout, view: f32) -> usize {
@@ -66,9 +116,26 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// The rows in view and the positions the pass builds: the rows in view (out-of-view content runs nowhere,
     /// `runtime::lazy`), then the rows kept alive while scrolled out (the lead, the anchor, the renaming row and the
     /// grabbed row).
-    pub(super) fn built(&self, layout: &C::ItemLayout, view: Rect, offset: ScrollPos) -> (Vec<usize>, Vec<usize>) {
+    ///
+    /// `xf` is the body transform the rows are shown through: the layout culls in item space, so the screen viewport
+    /// is mapped into it and its moved min folded into the scroll offset.
+    pub(super) fn built(
+        &self,
+        layout: &C::ItemLayout,
+        view: Rect,
+        offset: ScrollPos,
+        xf: Option<crate::runtime::egui::areas::LayerMap>,
+    ) -> (Vec<usize>, Vec<usize>) {
+        let (offset, size) = match xf {
+            Some(map) => {
+                let seen = Rect::from_two_pos(map.to_layer(view.min), map.to_layer(view.max));
+                let moved = seen.min - view.min;
+                (ScrollPos { x: offset.x + f64::from(moved.x), y: offset.y + f64::from(moved.y) }, seen.size())
+            }
+            None => (offset, view.size()),
+        };
         let mut shown = Vec::new();
-        layout.visible(offset, view.size(), &mut shown);
+        layout.visible(offset, size, &mut shown);
         let mut order = shown.clone();
         let keep = [self.lead.key.as_ref(), self.selection.anchor(), self.renaming.key.as_ref(), self.drags.grabbed.as_ref()];
         // An item of a closed group has no rect: it is never built.
@@ -108,6 +175,19 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let edges = section.edges.iter().map(|&x| edge(x)).collect();
             craft_behavior::GridSection::new(self.to_screen(layout, view, section.rect, rtl), section.columns.clone(), edges)
         }))
+    }
+}
+
+/// The rows' rect `view` less the scroll bar's track of `thickness` while the bar `shows`.
+pub(super) fn clear_of_bar(view: Rect, shows: bool, thickness: f32, rtl: bool) -> Rect {
+    if !shows {
+        return view;
+    }
+    let track = bar_track(view, thickness, rtl);
+    if rtl {
+        Rect::from_min_max(Pos2::new(track.max.x, view.min.y), view.max)
+    } else {
+        Rect::from_min_max(view.min, Pos2::new(track.min.x, view.max.y))
     }
 }
 
