@@ -1,7 +1,8 @@
-//! Waveform reduction and the direction of a drag.
+//! Waveform reduction, the direction of a drag and the In/Out shade.
 
+use super::panel::{FRAME_POINTS_PER_SECOND, MARK_IN_FRAME, MARK_OUT_FRAME, SLACK, fills_from};
 use craft_behavior::EditEvent;
-use craft_timeline::ui::{TimelineView, WaveData, WaveformStrip};
+use craft_timeline::ui::{RulerLook, TimelineRuler, TimelineView, WaveData, WaveformStrip};
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeView};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::runtime::drag::{self, DragPreview};
@@ -126,4 +127,32 @@ fn a_silent_strips_centre_line_leaves_its_label_clear() {
     for (from, to, y) in lines {
         assert!(to <= label.left() || from >= label.right(), "the line {from}..{to} at {y} crosses the label {label:?}");
     }
+}
+
+/// A waveform strip and a monitor's ruler given the same marks shade the same span: the strip's shade starts and ends
+/// where the ruler's band does, the Out frame in.
+#[trial]
+fn a_strip_shades_the_span_a_monitor_ruler_marks() {
+    let rate = FrameRate::FPS_30;
+    let marks = (Some(rate.tick_of(MARK_IN_FRAME)), Some(rate.tick_of(MARK_OUT_FRAME)));
+    let view = TimeView::new(Tick::ZERO, FRAME_POINTS_PER_SECOND);
+    let mut fixture = Fixture::new(move |ui| {
+        let (mut view, mut playhead) = (view, Tick::ZERO);
+        TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(rate), Tick::from_seconds_f64(60.0)).strip().show(ui, |ui, _| {
+            let _ = WaveformStrip::new("Waveform", WaveData::Silent).in_out(marks).show(ui);
+            let _ = TimelineRuler::new("Time ruler", Bind::bound(&mut playhead)).look(RulerLook::Monitor).in_out(marks).show(ui);
+        });
+    });
+    fixture.room(vec2(600.0, 120.0)).settle();
+    let strip = fixture.by_label("Waveform").expect("the strip").rect;
+    let ruler = fixture.by_label("Time ruler").expect("the ruler").rect;
+    let x = |frame: i64| view.x_of(rate.tick_of(frame), strip.left());
+    let fills = fills_from(&fixture.frame_shapes(), x(MARK_IN_FRAME), (x(MARK_IN_FRAME + 1) - x(MARK_IN_FRAME)) / 2.0);
+    let within = |rect: Rect| fills.iter().copied().find(|fill| rect.expand(SLACK).contains_rect(*fill));
+    let shade = within(strip).expect("the strip shades the marked span");
+    let band = within(ruler).expect("the ruler shades the marked span");
+    assert!(
+        (shade.left() - band.left()).abs() < SLACK && (shade.right() - band.right()).abs() < SLACK,
+        "the strip's shade {shade:?} and the ruler's band {band:?} share both edges"
+    );
 }
