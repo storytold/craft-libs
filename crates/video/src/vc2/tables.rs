@@ -345,8 +345,8 @@ pub fn preset_color_spec(index: u32, full_range: bool) -> Option<ColorSpec> {
         1 => Some(ColorSpec { primaries: 6, transfer: 1, matrix: 5, full_range }),
         // 2 = SDTV 625 (BT.470BG primaries, BT.601 matrix, BT.709 transfer)
         2 => Some(ColorSpec { primaries: 5, transfer: 1, matrix: 5, full_range }),
-        // 4 = Cinema (BT.709 primaries/matrix, unspecified/linear transfer)
-        4 => Some(ColorSpec { primaries: 1, transfer: 2, matrix: 1, full_range }),
+        // 4 = D-Cinema (RGB/XYZ matrix, SMPTE ST 428-1 transfer)
+        4 => Some(ColorSpec { primaries: 1, transfer: 17, matrix: 0, full_range }),
         _ => None,
     }
 }
@@ -401,10 +401,10 @@ pub fn matrix_from_h273(code: u8) -> Option<u32> {
 /// Map VC-2 `transfer_function_index` (Table 11.9) to ITU-T H.273 `TransferCharacteristics`.
 pub fn transfer_to_h273(index: u32) -> Option<u8> {
     match index {
-        0 => Some(1),  // TV gamma (ITU-R BT.709)
-        1 => Some(14), // Extended gamut
+        0 => Some(1),  // TV gamma (ITU-R BT.709 / BT.601 / BT.2020)
+        1 => Some(12), // Extended gamut (ITU-R BT.1361)
         2 => Some(8),  // Linear
-        3 => Some(2),  // D-Cinema
+        3 => Some(17), // D-Cinema (SMPTE ST 428-1)
         4 => Some(16), // PQ (SMPTE ST 2084)
         5 => Some(18), // HLG (ITU-R BT.2100)
         _ => None,
@@ -414,10 +414,10 @@ pub fn transfer_to_h273(index: u32) -> Option<u8> {
 /// Map ITU-T H.273 `TransferCharacteristics` to a VC-2 `transfer_function_index`.
 pub fn transfer_from_h273(code: u8) -> Option<u32> {
     match code {
-        1 => Some(0),
-        14 => Some(1),
+        1 | 6 | 14 | 15 => Some(0),
+        12 => Some(1),
         8 => Some(2),
-        2 => Some(3),
+        17 => Some(3),
         16 => Some(4),
         18 => Some(5),
         _ => None,
@@ -603,12 +603,24 @@ pub(super) fn dc_predict(grid: &[i32], stride: usize, x: usize, y: usize) -> i32
 
 #[cfg(test)]
 mod tests {
-    use super::{dequantize, matrix_from_h273, matrix_to_h273};
+    use super::{dequantize, matrix_from_h273, matrix_to_h273, transfer_from_h273, transfer_to_h273};
 
     #[test]
     fn reversible_matrix_uses_ycgco_code() {
         assert_eq!(matrix_to_h273(2), Some(8));
         assert_eq!(matrix_from_h273(8), Some(2));
+    }
+
+    #[test]
+    fn transfer_mappings_use_standard_h273_codes() {
+        assert_eq!(transfer_to_h273(0), Some(1));
+        assert_eq!(transfer_to_h273(1), Some(12));
+        assert_eq!(transfer_to_h273(3), Some(17));
+        assert_eq!(transfer_from_h273(1), Some(0));
+        assert_eq!(transfer_from_h273(14), Some(0));
+        assert_eq!(transfer_from_h273(12), Some(1));
+        assert_eq!(transfer_from_h273(17), Some(3));
+        assert_eq!(transfer_from_h273(2), None);
     }
 
     #[test]

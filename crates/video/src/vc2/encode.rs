@@ -3,7 +3,9 @@
 
 use craft_media::bitstream::BitWriter;
 
-use super::header::{PARSE_INFO_LEN, ParseCode, SequenceHeader, align_writer, write_parse_info, write_sint, write_uint};
+use super::header::{
+    PARSE_INFO_LEN, ParseCode, SequenceHeader, align_writer, required_major_version_for_color, write_parse_info, write_sint, write_uint,
+};
 use super::tables::{
     MAX_QUANT_INDEX, color_quant_matrix, dc_predict, default_quant_matrix, dequantize, ld_length_bits, midpoint_offset, padded_dims, quantize,
     slice_subband_bounds,
@@ -179,8 +181,9 @@ impl Encoder {
 
         let signal_range = SignalRange::for_bit_depth(cfg.bit_depth, cfg.color.full_range)
             .ok_or_else(|| Error::Input("invalid bit depth for signal range".into()))?;
+        let version_major = required_major_version_for_color(cfg.color, signal_range.full_range)?;
         let seq = SequenceHeader {
-            version_major: 2,
+            version_major,
             version_minor: 0,
             profile: cfg.profile,
             level: cfg.level,
@@ -320,6 +323,10 @@ impl Encoder {
         w.write_bits(self.picture_number, 32);
         write_uint(&mut w, self.cfg.wavelet.index());
         write_uint(&mut w, self.cfg.depth as u32);
+        if self.seq.version_major >= 3 {
+            w.write_bit(false); // asym_transform_index_flag (§12.4.4)
+            w.write_bit(false); // asym_transform_flag (§12.4.4)
+        }
         write_uint(&mut w, self.cfg.slices_x as u32);
         write_uint(&mut w, self.cfg.slices_y as u32);
         write_uint(&mut w, 0); // slice_prefix_bytes = 0
@@ -471,6 +478,10 @@ impl Encoder {
         w.write_bits(self.picture_number, 32);
         write_uint(&mut w, self.cfg.wavelet.index());
         write_uint(&mut w, depth as u32);
+        if self.seq.version_major >= 3 {
+            w.write_bit(false); // asym_transform_index_flag (§12.4.4)
+            w.write_bit(false); // asym_transform_flag (§12.4.4)
+        }
         write_uint(&mut w, self.cfg.slices_x as u32);
         write_uint(&mut w, self.cfg.slices_y as u32);
         write_uint(&mut w, slice_bytes as u32);

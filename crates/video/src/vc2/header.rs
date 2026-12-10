@@ -482,23 +482,21 @@ impl SequenceHeader {
         }
 
         // 8. custom_color_spec_flag
-        let base_color =
-            preset_color_spec(0, self.signal_range.full_range).ok_or(Error::Input("VC-2 base colour specification is unavailable".into()))?;
-        if self.color == base_color {
-            w.write_bit(false);
-        } else {
-            w.write_bit(true);
-            let preset = (1..=4).find(|&idx| preset_color_spec(idx, self.signal_range.full_range) == Some(self.color));
-            if let Some(idx) = preset {
+        match resolve_color_spec(self.color, self.signal_range.full_range)? {
+            ColorSpecEncoding::Base => {
+                w.write_bit(false);
+            }
+            ColorSpecEncoding::Preset(idx) => {
+                w.write_bit(true);
                 write_uint(&mut w, idx);
-            } else {
+            }
+            ColorSpecEncoding::Custom { primaries, matrix, transfer } => {
+                let custom = ColorSpecEncoding::Custom { primaries, matrix, transfer };
+                if custom.requires_v3() && self.version_major < 3 {
+                    return Err(Error::Input("VC-2 colour indices above 3 require sequence header major version 3".into()));
+                }
+                w.write_bit(true);
                 write_uint(&mut w, 0);
-                let primaries = primaries_from_h273(self.color.primaries)
-                    .ok_or_else(|| Error::Input(format!("unsupported VC-2 colour primaries {}", self.color.primaries)))?;
-                let matrix = matrix_from_h273(self.color.matrix)
-                    .ok_or_else(|| Error::Input(format!("unsupported VC-2 colour matrix {}", self.color.matrix)))?;
-                let transfer = transfer_from_h273(self.color.transfer)
-                    .ok_or_else(|| Error::Input(format!("unsupported VC-2 transfer function {}", self.color.transfer)))?;
                 w.write_bit(true);
                 write_uint(&mut w, primaries);
                 w.write_bit(true);
@@ -513,6 +511,39 @@ impl SequenceHeader {
         align_writer(&mut w, false);
         Ok(w.finish())
     }
+}
+
+pub(super) enum ColorSpecEncoding {
+    Base,
+    Preset(u32),
+    Custom { primaries: u32, matrix: u32, transfer: u32 },
+}
+
+impl ColorSpecEncoding {
+    pub(super) fn requires_v3(&self) -> bool {
+        matches!(self, Self::Custom { primaries, matrix, transfer } if *primaries > 3 || *matrix > 3 || *transfer > 3)
+    }
+}
+
+pub(super) fn resolve_color_spec(color: ColorSpec, full_range: bool) -> Result<ColorSpecEncoding> {
+    let base_color = preset_color_spec(0, full_range).ok_or(Error::Input("VC-2 base colour specification is unavailable".into()))?;
+    if color == base_color {
+        return Ok(ColorSpecEncoding::Base);
+    }
+    if let Some(idx) = (1..=4).find(|&idx| preset_color_spec(idx, full_range) == Some(color)) {
+        return Ok(ColorSpecEncoding::Preset(idx));
+    }
+    let primaries =
+        primaries_from_h273(color.primaries).ok_or_else(|| Error::Input(format!("unsupported VC-2 colour primaries {}", color.primaries)))?;
+    let matrix = matrix_from_h273(color.matrix).ok_or_else(|| Error::Input(format!("unsupported VC-2 colour matrix {}", color.matrix)))?;
+    let transfer =
+        transfer_from_h273(color.transfer).ok_or_else(|| Error::Input(format!("unsupported VC-2 transfer function {}", color.transfer)))?;
+    Ok(ColorSpecEncoding::Custom { primaries, matrix, transfer })
+}
+
+#[cfg(feature = "vc2-encode")]
+pub(super) fn required_major_version_for_color(color: ColorSpec, full_range: bool) -> Result<u8> {
+    Ok(if resolve_color_spec(color, full_range)?.requires_v3() { 3 } else { 2 })
 }
 
 /// Picture-level wavelet transform and slice parameters (`transform_parameters()`, §12.4).

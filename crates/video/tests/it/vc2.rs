@@ -119,11 +119,29 @@ fn lossless_roundtrip_all_reversible_wavelets_and_profiles() {
 
 #[test]
 fn encoder_preserves_custom_colour_specification() {
-    let mut cfg = EncoderConfig::new(64, 32, ChromaFormat::Yuv422, 10);
-    cfg.color = ColorSpec { primaries: 9, transfer: 16, matrix: 8, full_range: false };
-    let mut enc = Encoder::new(cfg).expect("encoder");
-    let packet = enc.encode(&synth_frame(64, 32, ChromaFormat::Yuv422, 10, 0)).expect("encode");
-    assert_eq!(probe(&packet).expect("probe").color, cfg.color);
+    let custom_color = ColorSpec { primaries: 9, transfer: 16, matrix: 8, full_range: false };
+    for profile in [Profile::HighQuality, Profile::LowDelay] {
+        let mut cfg = EncoderConfig::new(64, 32, ChromaFormat::Yuv422, 10);
+        cfg.profile = profile;
+        cfg.color = custom_color;
+        let mut enc = Encoder::new(cfg).expect("encoder");
+        let src = synth_frame(64, 32, ChromaFormat::Yuv422, 10, 0);
+        let packet = enc.encode(&src).expect("encode");
+        let seq = probe(&packet).expect("probe");
+        assert_eq!(seq.version_major, 3);
+        assert_eq!(seq.color, custom_color);
+        let dec = decode_frame(&packet).expect("decode v3 stream");
+        assert_eq!((dec.width, dec.height), (64, 32));
+    }
+
+    let default_cfg = EncoderConfig::new(64, 32, ChromaFormat::Yuv422, 10);
+    let mut default_enc = Encoder::new(default_cfg).expect("default encoder");
+    let default_pkt = default_enc.encode(&synth_frame(64, 32, ChromaFormat::Yuv422, 10, 0)).expect("encode");
+    assert_eq!(probe(&default_pkt).expect("probe default").version_major, 2);
+
+    let mut invalid_cfg = EncoderConfig::new(64, 32, ChromaFormat::Yuv422, 10);
+    invalid_cfg.color = ColorSpec { primaries: 6, transfer: 2, matrix: 5, full_range: false };
+    assert!(Encoder::new(invalid_cfg).is_err());
 }
 
 #[test]
