@@ -77,6 +77,7 @@ pub(super) fn show_body<T: LayerTree>(
         .reorder(ReorderRule::new().into_groups().copy_with(CopyKeys::Alt))
         .allow_empty(true)
         .deletable(cx.deletable)
+        .focus_on_press(cx.focus_rows_on_press)
         .rename(true)
         .rename_column(NAME)
         .rename_on_name_only(true)

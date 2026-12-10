@@ -174,6 +174,10 @@ struct Registry {
     space: bool,
     /// The pointer stands where the canvas answers.
     over: bool,
+    /// The root frame a window pick was last armed in (`arm_window_pick`).
+    window_pick: Option<u64>,
+    /// The press a window a modal blocks took for the armed pick: its window and where it landed.
+    picked: Option<(ViewportId, Pos2)>,
 }
 
 /// Registers `canvas` with `reach` for the modal layer whose body is running. Made outside every modal body it is
@@ -238,6 +242,57 @@ pub fn pass_tool_gesture(ctx: &Context, canvas: Id, gesture: CanvasGesture) {
             _ => reach,
         };
         registry.tool = Some((now, canvas, reach));
+    });
+}
+
+/// Arms a pick from another window for this root frame and the next: while a modal in one window blocks the app's
+/// other windows (`FrameInput::app_modal`, or a modal layer), the next primary press one of them drops is kept for
+/// [`take_window_pick`]. The press still reaches nothing in that window, and it still raises the modal's window. An
+/// eyedropper in a modal window calls it in every pass while it waits for its click, so it can sample the window
+/// under the press.
+pub fn arm_window_pick(ctx: &Context) {
+    if !crate::runtime::measure::effect(ctx, "sampler::arm_window_pick") {
+        return;
+    }
+    let now = pass::root_frame_nr(ctx);
+    Service::<Registry>::run(ctx, |registry| registry.window_pick = Some(now));
+}
+
+/// Whether a window pick is armed (`arm_window_pick`), in this root frame or the last: a window the modal blocks shows
+/// the crosshair, not the blocked cursor.
+pub(crate) fn window_pick_armed(ctx: &Context) -> bool {
+    let now = pass::root_frame_nr(ctx);
+    Service::<Registry>::run(ctx, |registry| registry.window_pick.is_some_and(|made| made + 1 >= now))
+}
+
+/// The press an armed window pick took (`arm_window_pick`): the blocked window it landed in and where, in that
+/// window's points. Taken once.
+pub fn take_window_pick(ctx: &Context) -> Option<(ViewportId, Pos2)> {
+    if !crate::runtime::measure::effect(ctx, "sampler::take_window_pick") {
+        return None;
+    }
+    Service::<Registry>::run(ctx, |registry| registry.picked.take())
+}
+
+/// Keeps the first primary press of `events`, which the modal blocking `viewport` drops, for an armed window pick; the
+/// pick is used up.
+pub(crate) fn note_window_pick(ctx: &Context, viewport: ViewportId, events: &[Arrived], hole: Option<&Hole>) {
+    // A press the modal admits through a kept canvas (`Hole`) is that canvas's, not a pick.
+    let Some(at) = events.iter().find_map(|arrived| match arrived.event {
+        Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. }
+            if !hole.is_some_and(|hole| hole.admits(&arrived.event, None)) =>
+        {
+            Some(pos)
+        }
+        _ => None,
+    }) else {
+        return;
+    };
+    let now = pass::root_frame_nr(ctx);
+    Service::<Registry>::run(ctx, |registry| {
+        if registry.window_pick.take().is_some_and(|made| made + 1 >= now) {
+            registry.picked = Some((viewport, at));
+        }
     });
 }
 
