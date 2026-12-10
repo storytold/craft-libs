@@ -14,6 +14,8 @@ use craft_behavior::{HitShape, Metrics, MoveMods, NavMove, PartKey, Sense, wheel
 use craft_theme::{Stateful, States};
 use egui::{Rect, Vec2};
 
+pub(crate) mod stories;
+
 const FACE: PartKey = PartKey::new("face");
 const MIN_ANGLE: f64 = -360.0;
 const MAX_ANGLE: f64 = 360.0;
