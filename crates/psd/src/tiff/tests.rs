@@ -902,6 +902,23 @@ fn unknown_blocks_from_a_little_endian_file_are_kept_with_their_byte_order() {
 }
 
 #[test]
+fn dropping_a_foreign_layer_block_does_not_fuse_the_padding_before_it_with_the_next_signature() {
+    let mut d = sample_layers();
+    let blocks = vec![
+        TaggedBlock { signature: *b"8BIM", key: *b"nvrt", data: vec![], padding: Some(b"MIB".to_vec()), stored: None },
+        TaggedBlock { signature: *b"MIB8", key: *b"Zzzz", data: vec![1, 2, 3, 4], padding: None, stored: None },
+        TaggedBlock { signature: *b"8BIM", key: *b"lyid", data: 7u32.to_be_bytes().to_vec(), padding: None, stored: None },
+    ];
+    let info = d.layer_info.as_mut().expect("the sample has layers");
+    info.layers[0].blocks = blocks;
+    let (big, w) = d.to_bytes(ByteOrder::Big).unwrap();
+    assert_eq!(w.iter().filter(|w| w.starts_with("Zzzz block")).count(), 1, "{w:?}");
+    let (back, _) = ImageSourceData::from_bytes(&big).unwrap();
+    let layer = &back.layer_info.as_ref().expect("the layers survive").layers[0];
+    assert!(layer.blocks.iter().any(|b| &b.key == b"lyid" && b.data == 7u32.to_be_bytes()), "the layer id stays a block: {:?}", layer.blocks);
+}
+
+#[test]
 fn written_image_source_data_always_reparses_in_both_orders() {
     // 1. Little-endian input with only an unknown block: big-endian output drops it cleanly.
     let mut le_only_unknown = SIGNATURE.to_vec();

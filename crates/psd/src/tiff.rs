@@ -223,6 +223,13 @@ impl ImageSourceData {
                         }
                         keep
                     });
+                    // Padding that holds text (`MIB`) would fuse with the next `8BIM` signature once the
+                    // block before it is gone, so the retained blocks are padded with zeros.
+                    for b in &mut l.blocks {
+                        if let Some(p) = b.padding.as_mut() {
+                            p.fill(0);
+                        }
+                    }
                 }
                 Cow::Owned(filtered)
             } else {
