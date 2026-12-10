@@ -700,3 +700,23 @@ fn a_starred_line_break_shows_no_star() {
     assert_eq!(t.rows.len(), 2, "{t:?}");
     assert_eq!(t.rows[1].iter().map(|c| c.text().trim().to_string()).collect::<Vec<_>>(), ["c", "d"]);
 }
+
+#[test]
+fn newtheorem_environments_get_their_heading_and_title() {
+    let src = "\\newtheorem{thm}{Theorem}[section]\n\\newtheorem{lem}[thm]{Lemma}\n\\newtheorem*{rmk}{Remark}\n\\begin{document}\n\\begin{thm}\\label{t1} Every $x$ is $x$.\\end{thm}\n\\begin{lem}[Small] A lemma.\\end{lem}\n\\begin{rmk} Note.\\end{rmk}\n\\begin{proof} Trivial. \\end{proof}\n\\end{document}";
+    let ps = texts(src);
+    assert_eq!(ps.len(), 4, "{ps:?}");
+    assert!(ps[0].starts_with("Theorem. ") && ps[0].contains("Every"), "{ps:?}");
+    assert!(ps[1].starts_with("Lemma (Small). ") && ps[1].ends_with("A lemma."), "{ps:?}");
+    assert!(ps[2].starts_with("Remark. "), "{ps:?}");
+    assert!(ps[3].starts_with("Proof. "), "{ps:?}");
+    // The heading is bold, as the built-in ones are.
+    let first = &paras(src)[0];
+    assert!(first.inlines.iter().any(|i| matches!(i, Inline::Text(t, f) if t.starts_with("Theorem") && f.bold)), "heading not bold");
+}
+
+#[test]
+fn a_built_in_theorem_keeps_its_optional_title() {
+    let ps = texts("\\begin{document}\\begin{theorem}[Univalence] Equivalent types are equal.\\end{theorem}\\end{document}");
+    assert!(ps[0].starts_with("Theorem (Univalence). "), "{ps:?}");
+}

@@ -9,3 +9,6 @@ pub(super) const MAX_SPEC: usize = 4096;
 
 /// Most bookmarks kept in a row with no text between them.
 pub(super) const MAX_ANCHOR_RUN: usize = 64;
+
+/// `\newtheorem` commands read for display names; later ones are ignored.
+pub(super) const MAX_THEOREMS: usize = 256;
