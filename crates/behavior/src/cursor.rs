@@ -223,6 +223,8 @@ pub enum PaintedCursor {
     },
     /// An open hand, closed into a fist while the primary or middle button is down.
     Hand,
+    /// The Rotate View hand with a curved arrow above it, open both at rest and during a drag.
+    RotateView,
     /// A closed hand: the fist, whatever button is down.
     Grabbing,
     /// The move pointer: four arrowheads out from the hotspot, up, down, left and right.
@@ -319,7 +321,7 @@ pub enum PaintedCursor {
     },
     /// No cursor at all.
     Hidden,
-    /// A plain I-beam, visible on light and dark.
+    /// A plain I-beam with a tick across its stem at the baseline, visible on light and dark.
     IBeam,
 }
 

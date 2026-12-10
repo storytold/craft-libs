@@ -1,6 +1,7 @@
 //! The Win32 calls that need `unsafe`, behind a safe API: subclassing a window's procedure with a handler, making a
-//! window handle from its raw value, copying an enhanced metafile's records, and the displays with their colour
-//! profiles (the `display` module). Windows only; the crate is empty elsewhere.
+//! window handle from its raw value, copying an enhanced metafile's records, the displays with their colour profiles
+//! (the `display` module), and the pointer message hooks and pen flags for pen tablet input (`pointer_hooks`). Windows
+//! only; the crate is empty elsewhere.
 //!
 //! This is the only crate (besides the benchmark's allocator) that allows `unsafe`; the design-lint rule
 //! `contract/unsafe-allow` names it. Every block says why it is sound.
@@ -10,10 +11,12 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::mem::transmute;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use winsafe::{self as w, co, msg};
 
 pub mod display;
+pub mod pointer_hooks;
 
 /// Tells this crate's subclass from another one on the same window.
 const SUBCLASS_ID: usize = 0x4352_5733;
@@ -165,4 +168,110 @@ extern "system" fn procedure(window: w::HWND, message: co::WM, wparam: usize, lp
         subclasses(|subclasses| subclasses.remove(&key));
     }
     result
+}
+
+/// `GetDpiForWindow` (user32, Windows 10 1607 and later).
+type DpiForWindow = unsafe extern "system" fn(window: *mut c_void) -> u32;
+/// `GetDpiForMonitor` (shcore, Windows 8.1 and later).
+type DpiForMonitor = unsafe extern "system" fn(monitor: *mut c_void, kind: i32, x: *mut u32, y: *mut u32) -> i32;
+
+/// Looked up at run time: a static import of a function the system lacks stops the exe from loading at all.
+static DPI_FOR_WINDOW: LazyLock<Option<DpiForWindow>> = LazyLock::new(|| {
+    let user32 = w::HINSTANCE::GetModuleHandle(Some("user32.dll")).ok()?;
+    let found = user32.GetProcAddress("GetDpiForWindow").ok()?;
+    // SAFETY: the address is user32's `GetDpiForWindow`, whose signature is `DpiForWindow`; user32 is linked into
+    // the exe, so it stays loaded for the life of the process.
+    Some(unsafe { transmute::<*const c_void, DpiForWindow>(found) })
+});
+
+static DPI_FOR_MONITOR: LazyLock<Option<DpiForMonitor>> = LazyLock::new(|| {
+    // By full path: Windows 7 has no shcore, and a bare name would let the search load one planted in the current
+    // directory.
+    let shcore = w::HINSTANCE::LoadLibrary(system_library("shcore.dll")?.to_str()?).ok()?;
+    let found = shcore.GetProcAddress("GetDpiForMonitor").ok()?;
+    // The pointer must outlive this function, so shcore stays loaded for the life of the process.
+    std::mem::forget(shcore);
+    // SAFETY: the address is shcore's `GetDpiForMonitor`, whose signature is `DpiForMonitor`, and the library is
+    // never freed.
+    Some(unsafe { transmute::<*const c_void, DpiForMonitor>(found) })
+});
+
+/// The path of the system library `name` in the Windows system directory.
+fn system_library(name: &str) -> Option<std::path::PathBuf> {
+    Some(std::path::Path::new(&w::GetSystemDirectory().ok()?).join(name))
+}
+
+/// The DPI of the window under the physical point `at`, as [`window_dpi`] tells it. `None` when no window is under `at`
+/// or the window is invalid.
+pub fn dpi_at(at: w::POINT) -> Option<u32> {
+    let window = w::HWND::WindowFromPhysicalPoint(at)?;
+    let dpi = window_dpi(&window);
+    // 0 is an invalid window.
+    (dpi > 0).then_some(dpi)
+}
+
+/// The DPI of `window`: its own where the system tells it (Windows 10 1607 and later), else that of the monitor the
+/// window is mostly on (Windows 8.1), as the window itself uses, else the system DPI of its device context (Windows 7),
+/// else 96. 0 for an invalid window on Windows 10 1607 and later, as `GetDpiForWindow` gives it. Use this instead of
+/// winsafe's `HWND::GetDpiForWindow`, a static import that keeps the exe from loading before Windows 10 1607.
+pub fn window_dpi(window: &w::HWND) -> u32 {
+    match *DPI_FOR_WINDOW {
+        // SAFETY: the function only reads the handle, which the system validates (0 for an invalid window).
+        Some(dpi_for_window) => unsafe { dpi_for_window(window.ptr()) },
+        None => monitor_dpi(window).or_else(|| system_dpi(window)).unwrap_or(96),
+    }
+}
+
+/// The system DPI of `window`'s device context (`LOGPIXELSX`), all Windows 7 has. `None` when the window has no device
+/// context, as for a window that is gone.
+fn system_dpi(window: &w::HWND) -> Option<u32> {
+    use windows_sys::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, ReleaseDC};
+    /// `LOGPIXELSX`, as the `i32` index `GetDeviceCaps` takes.
+    const LOGPIXELSX: i32 = 88;
+    let handle = window.ptr();
+    // SAFETY: GetDC takes the window handle by value and the system validates it; it returns null on failure.
+    let dc = unsafe { GetDC(handle) };
+    if dc.is_null() {
+        return None;
+    }
+    // SAFETY: `dc` is the live device context GetDC just returned for `handle`, released right after the read and
+    // used nowhere else.
+    let dpi = unsafe {
+        let dpi = GetDeviceCaps(dc, LOGPIXELSX);
+        ReleaseDC(handle, dc);
+        dpi
+    };
+    u32::try_from(dpi).ok().filter(|&dpi| dpi > 0)
+}
+
+/// The effective DPI of the monitor `window` is mostly on, where the system tells it (Windows 8.1 and later).
+fn monitor_dpi(window: &w::HWND) -> Option<u32> {
+    let dpi_for_monitor = (*DPI_FOR_MONITOR)?;
+    let monitor = window.MonitorFromWindow(co::MONITOR::DEFAULTTONEAREST);
+    let (mut x, mut y) = (0, 0);
+    // SAFETY: `x` and `y` are live locals the function writes; 0 is `MDT_EFFECTIVE_DPI`; the system validates the
+    // monitor handle.
+    let result = unsafe { dpi_for_monitor(monitor.ptr(), 0, &mut x, &mut y) };
+    (result >= 0 && x > 0).then_some(x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Windows 8.1 fallback finds shcore's function and reads a real monitor, so a wrong name or signature shows.
+    /// Windows 7 has no shcore, so there is nothing to find.
+    #[test]
+    fn a_monitor_tells_its_dpi() {
+        if !system_library("shcore.dll").is_some_and(|path| path.is_file()) {
+            return;
+        }
+        assert!(monitor_dpi(&w::HWND::GetDesktopWindow()).is_some_and(|dpi| dpi > 0));
+    }
+
+    /// The Windows 7 fallback reads a real device context, so a wrong capability index shows.
+    #[test]
+    fn a_window_tells_its_system_dpi() {
+        assert!(system_dpi(&w::HWND::GetDesktopWindow()).is_some_and(|dpi| dpi > 0));
+    }
 }

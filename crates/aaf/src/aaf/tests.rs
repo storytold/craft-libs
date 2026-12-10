@@ -109,6 +109,47 @@ fn files_with_the_old_usage_code_still_import() {
     assert_eq!(got, read_clean(&bytes));
 }
 
+/// A vendor subclass of SourceClip (here two levels deep), defined in the file's meta dictionary,
+/// reads as a SourceClip; classes whose chain never reaches a built-in class, even in a loop,
+/// change nothing.
+#[test]
+fn extension_classes_read_as_the_built_in_class_they_derive_from() {
+    let bytes = written(&document(), false);
+    let mut root = store::read(&bytes).unwrap();
+    let (vendor, sub, a, b) = ([0xA1; 16], [0xA2; 16], [0xB1; 16], [0xB2; 16]);
+    let definition = |id: store::Auid, parent: store::Auid| {
+        Obj::new(ids::ul([0x06, 0x0E, 0x2B, 0x34, 0x02, 0x06, 0x01, 0x01, 0x0D, 0x01, 0x01, 0x01, 0x02, 0x01, 0x00, 0x00]))
+            .data_prop(pid::META_IDENTIFICATION, id.to_vec())
+            .with(
+                pid::CLASS_PARENT,
+                Value::Weak(vec![pid::ROOT_META_DICTIONARY, pid::META_CLASS_DEFINITIONS], pid::META_IDENTIFICATION, parent.to_vec()),
+            )
+    };
+    let meta = strong_mut(&mut root, pid::ROOT_META_DICTIONARY);
+    objs_mut(meta, pid::META_CLASS_DEFINITIONS).extend([
+        definition(vendor, cls::SOURCE_CLIP),
+        definition(sub, vendor),
+        definition(a, b),
+        definition(b, a),
+    ]);
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let comp = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    let mut renamed = 0;
+    for slot in objs_mut(comp, pid::SLOTS) {
+        let segment = strong_mut(slot, pid::SEGMENT);
+        if segment.class != cls::SEQUENCE {
+            continue;
+        }
+        for c in objs_mut(segment, pid::COMPONENTS).iter_mut().filter(|c| c.class == cls::SOURCE_CLIP) {
+            c.class = sub;
+            renamed += 1;
+        }
+    }
+    assert!(renamed > 0);
+    let extended = store::write(&root, craft_cfb::Version::V4).unwrap();
+    assert_eq!(read_clean(&extended), read_clean(&bytes));
+}
+
 /// A file that holds one edit tagged with each label (a tool merged a composition from an older
 /// file into a newer one) imports both edits.
 #[test]
@@ -543,6 +584,206 @@ fn sound_source_offsets_use_audio_sample_rate_on_disk() {
     assert_eq!(clip.start, craft_timeline::FrameRate::FPS_25.tick_of(10));
 }
 
+/// A sound-only edit of 44.1 kHz media whose sound slots are clocked at 25 fps and which carries
+/// no sample-rate tag, as editors other than FilmCraft write it.
+fn picture_clocked_sound(media_rate: u32) -> Obj {
+    let mut doc = crate::testdoc::sound_only(None);
+    doc.sources[0].sample_rate = media_rate;
+    doc.compositions[0].sample_rate = 25;
+    let mut root = store::read(&written(&doc, false)).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let comp = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    comp.props.retain(|(p, _)| *p != pid::MOB_USER_COMMENTS);
+    root
+}
+
+fn read_with_report(root: &Obj) -> (Document, Report) {
+    let mut report = Report::default();
+    let doc = read(&store::write(root, craft_cfb::Version::V4).unwrap(), &mut report).unwrap();
+    (doc, report)
+}
+
+#[test]
+fn sound_slots_at_the_picture_rate_take_the_sample_rate_of_their_media() {
+    let (doc, report) = read_with_report(&picture_clocked_sound(44_100));
+    assert!(!report.has_warnings(), "{report}");
+    assert_eq!(doc.compositions[0].sample_rate, 44_100);
+}
+
+/// A WAVE descriptor has no AudioSamplingRate: its summary, the media file's own header, says the
+/// rate, even when its SampleRate is the picture rate.
+#[test]
+fn a_wave_summary_gives_the_media_sample_rate() {
+    let mut root = picture_clocked_sound(44_100);
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let file = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some()).unwrap();
+    let d = strong_mut(file, pid::ESSENCE_DESCRIPTION);
+    d.class = cls::WAVE_DESCRIPTOR;
+    d.props.retain(|(p, _)| {
+        ![pid::AUDIO_SAMPLING_RATE, pid::CHANNELS, pid::QUANTIZATION_BITS, pid::BLOCK_ALIGN, pid::AVERAGE_BPS, pid::LOCKED].contains(p)
+    });
+    d.set(pid::SAMPLE_RATE, Value::Data(store::rational(25, 1)));
+    d.set(pid::FILE_LENGTH, Value::Data(2500i64.to_le_bytes().to_vec()));
+    d.set(pid::WAVE_SUMMARY, Value::Data(craft_audio::essence_pcm::wav_header(0, 2, 96_000, 24)));
+    let (doc, report) = read_with_report(&root);
+    assert!(!report.has_warnings(), "{report}");
+    assert_eq!(doc.sources[0].sample_rate, 96_000);
+    assert_eq!(doc.compositions[0].sample_rate, 96_000);
+}
+
+/// A WAVE summary that ends after its format chunk, with no data chunk, still gives the rate.
+#[test]
+fn a_wave_summary_without_sample_data_gives_the_media_sample_rate() {
+    let mut root = picture_clocked_sound(44_100);
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let file = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some()).unwrap();
+    let d = strong_mut(file, pid::ESSENCE_DESCRIPTION);
+    d.class = cls::WAVE_DESCRIPTOR;
+    d.props.retain(|(p, _)| {
+        ![pid::AUDIO_SAMPLING_RATE, pid::CHANNELS, pid::QUANTIZATION_BITS, pid::BLOCK_ALIGN, pid::AVERAGE_BPS, pid::LOCKED].contains(p)
+    });
+    d.set(pid::SAMPLE_RATE, Value::Data(store::rational(25, 1)));
+    d.set(pid::FILE_LENGTH, Value::Data(2500i64.to_le_bytes().to_vec()));
+    let mut summary = craft_audio::essence_pcm::wav_header(0, 2, 96_000, 24);
+    let data = summary.windows(4).position(|w| w == b"data").unwrap();
+    summary.truncate(data);
+    d.set(pid::WAVE_SUMMARY, Value::Data(summary));
+    let (doc, report) = read_with_report(&root);
+    assert!(!report.has_warnings(), "{report}");
+    assert_eq!(doc.compositions[0].sample_rate, 96_000);
+}
+
+/// A SampleRate at a picture rate such as 30000/1001 is not taken for the media's sample rate.
+#[test]
+fn a_picture_rate_sample_rate_is_not_an_audio_rate() {
+    let mut root = picture_clocked_sound(44_100);
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let file = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some()).unwrap();
+    let d = strong_mut(file, pid::ESSENCE_DESCRIPTION);
+    d.props.retain(|(p, _)| *p != pid::AUDIO_SAMPLING_RATE);
+    d.set(pid::SAMPLE_RATE, Value::Data(store::rational(30_000, 1001)));
+    let (doc, report) = read_with_report(&root);
+    assert_eq!(doc.compositions[0].sample_rate, 48_000);
+    assert!(report.to_string().contains("48 kHz assumed"), "{report}");
+}
+
+/// A whole SampleRate stored unreduced, such as 88200/2, is that many samples a second.
+#[test]
+fn an_unreduced_whole_sample_rate_is_an_audio_rate() {
+    let mut root = picture_clocked_sound(44_100);
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let file = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some()).unwrap();
+    let d = strong_mut(file, pid::ESSENCE_DESCRIPTION);
+    d.props.retain(|(p, _)| *p != pid::AUDIO_SAMPLING_RATE);
+    d.set(pid::SAMPLE_RATE, Value::Data(store::rational(88_200, 2)));
+    let (doc, report) = read_with_report(&root);
+    assert!(!report.has_warnings(), "{report}");
+    assert_eq!(doc.sources[0].sample_rate, 44_100);
+    assert_eq!(doc.compositions[0].sample_rate, 44_100);
+}
+
+/// An RF64 or BW64 WAVE summary gives the media's rate, as a RIFF one does.
+#[test]
+fn rf64_and_bw64_wave_summaries_give_the_media_sample_rate() {
+    for container in [b"RF64", b"BW64"] {
+        let mut root = picture_clocked_sound(44_100);
+        let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+        let file = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some()).unwrap();
+        let d = strong_mut(file, pid::ESSENCE_DESCRIPTION);
+        d.class = cls::WAVE_DESCRIPTOR;
+        d.props.retain(|(p, _)| {
+            ![pid::AUDIO_SAMPLING_RATE, pid::CHANNELS, pid::QUANTIZATION_BITS, pid::BLOCK_ALIGN, pid::AVERAGE_BPS, pid::LOCKED].contains(p)
+        });
+        d.set(pid::SAMPLE_RATE, Value::Data(store::rational(25, 1)));
+        d.set(pid::FILE_LENGTH, Value::Data(2500i64.to_le_bytes().to_vec()));
+        let mut summary = craft_audio::essence_pcm::wav_header(0, 2, 96_000, 24);
+        summary[..4].copy_from_slice(container);
+        d.set(pid::WAVE_SUMMARY, Value::Data(summary));
+        let (doc, _) = read_with_report(&root);
+        assert_eq!(doc.compositions[0].sample_rate, 96_000, "{}", String::from_utf8_lossy(container));
+    }
+}
+
+/// Embedded essence that is a whole 96 kHz WAVE file, behind a descriptor that only gives the
+/// picture rate, sets the edit's rate in the preview, which leaves the essence unread, as in a
+/// full read.
+#[test]
+fn the_preview_takes_the_rate_of_embedded_wave_essence() {
+    let pcm = crate::testdoc::pcm_ramp(9_600, 2, 3);
+    let mut doc = crate::testdoc::sound_only(Some(pcm.clone()));
+    doc.sources[0].sample_rate = 25;
+    doc.compositions[0].sample_rate = 25;
+    let mut root = store::read(&written(&doc, false)).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let comp = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    comp.props.retain(|(p, _)| *p != pid::MOB_USER_COMMENTS);
+    let file = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some()).unwrap();
+    let d = strong_mut(file, pid::ESSENCE_DESCRIPTION);
+    d.props.retain(|(p, _)| *p != pid::AUDIO_SAMPLING_RATE);
+    d.set(pid::SAMPLE_RATE, Value::Data(store::rational(25, 1)));
+    let mut wave = craft_audio::essence_pcm::wav_header(pcm.len() as u32, 2, 96_000, 16);
+    wave.extend_from_slice(&pcm);
+    let essence = objs_mut(content, pid::ESSENCE_DATA).first_mut().unwrap();
+    essence.set(pid::ESSENCE_STREAM, Value::Stream(wave));
+    let (full, _) = read_with_report(&root);
+    assert_eq!(full.compositions[0].sample_rate, 96_000, "a full read takes the essence's rate");
+    let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+    let preview = preview::Preview::open(std::io::Cursor::new(bytes), &Default::default(), &mut Report::default()).unwrap();
+    assert_eq!(preview.document().compositions[0].sample_rate, 96_000);
+}
+
+/// A sound slot clocked at a whole rate stored unreduced, such as 88200/2, gives the edit that
+/// rate, as the same value on a descriptor does.
+#[test]
+fn a_sound_slot_at_an_unreduced_whole_rate_sets_the_edit_rate() {
+    let mut root = picture_clocked_sound(25);
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let comp = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    for slot in objs_mut(comp, pid::SLOTS) {
+        slot.set(pid::EDIT_RATE, Value::Data(store::rational(88_200, 2)));
+    }
+    let (doc, _) = read_with_report(&root);
+    assert_eq!(doc.compositions[0].sample_rate, 44_100);
+}
+
+/// With no rate anywhere the edit still reads at 48 kHz, and the report says it was assumed.
+#[test]
+fn an_assumed_sample_rate_is_reported() {
+    let (doc, report) = read_with_report(&picture_clocked_sound(25));
+    assert_eq!(doc.compositions[0].sample_rate, 48_000);
+    assert!(report.to_string().contains("48 kHz assumed"), "{report}");
+}
+
+/// A nested sequence with no known sample rate is read at an assumed 48 kHz, but that guess doesn't
+/// outvote the 44.1 kHz media its parent's own sound clips play.
+#[test]
+fn a_nested_sequence_with_an_assumed_rate_does_not_set_its_parents_rate() {
+    let r = FrameRate::FPS_25;
+    let mut media = source("item:1", "/m/a.wav", CKind::Sound, r, 16, None);
+    media.sample_rate = 44_100;
+    // "S" plays media whose only rate is the picture rate, so its own rate is assumed
+    let mut unknown = source("item:2", "/m/b.wav", CKind::Sound, r, 16, None);
+    unknown.sample_rate = 25;
+    let mut inner = composition("S", r, vec![track(CKind::Sound, "A1", 1, vec![clip(r, 1, 0, 40, "b")])]);
+    inner.sample_rate = 25;
+    let mut nest = source("seq:2", "S", CKind::Sound, r, 16, None);
+    (nest.path, nest.nested, nest.length) = (None, Some(0), r.tick_of(40));
+    // "Outer" plays the 44.1 kHz media once and the nested sequence twice
+    let items = vec![clip(r, 0, 0, 20, "a"), clip(r, 2, 0, 20, "S"), clip(r, 2, 20, 20, "S")];
+    let mut outer = composition("Outer", r, vec![track(CKind::Sound, "A1", 1, items)]);
+    outer.sample_rate = 25;
+    let doc = Document { compositions: vec![outer], sources: vec![media, unknown, nest], nested: vec![inner] };
+    let mut root = store::read(&written(&doc, false)).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    for comp in objs_mut(content, pid::MOBS).iter_mut().filter(|m| m.class == cls::COMPOSITION_MOB) {
+        comp.props.retain(|(p, _)| *p != pid::MOB_USER_COMMENTS);
+    }
+    let (doc, report) = read_with_report(&root);
+    assert_eq!(doc.nested.len(), 1, "{report}");
+    assert!(report.to_string().contains("48 kHz assumed"), "the nested sequence's rate is assumed: {report}");
+    assert_eq!(doc.compositions[0].sample_rate, 44_100, "{report}");
+}
+
 #[test]
 fn flattened_selectors_and_nested_scopes_are_reported() {
     for (class, property, message) in
@@ -953,6 +1194,95 @@ fn a_turnover_composition_is_selected_by_its_urn_in_any_case() {
     let start = listed.find("urn:smpte:umid:").unwrap();
     let urn = &listed[start..start + listed[start..].find('"').unwrap()];
     assert!(turnover::read(&bytes, Some(&urn.to_uppercase())).is_ok());
+}
+
+/// Embedded audio stays embedded when a file derives its own classes from SourceClip and EssenceData.
+#[test]
+fn embedded_essence_of_an_extension_class_is_found() {
+    // Four seconds of audio, so the first clip lies inside it; the turnover reader takes that clip with its gain removed.
+    let mut doc = crate::testdoc::sound_only(Some(crate::testdoc::pcm_ramp(192_000, 2, 17)));
+    let items = &mut doc.compositions[0].tracks[0].items;
+    items.truncate(1);
+    if let Some(CItem::Clip(c)) = items.first_mut() {
+        c.gain = None;
+    }
+    let bytes = written(&doc, false);
+    let mut root = store::read(&bytes).unwrap();
+    let (clip, essence) = ([0xC1; 16], [0xE1; 16]);
+    let definition = |id: store::Auid, parent: store::Auid| {
+        Obj::new(ids::ul([0x06, 0x0E, 0x2B, 0x34, 0x02, 0x06, 0x01, 0x01, 0x0D, 0x01, 0x01, 0x01, 0x02, 0x01, 0x00, 0x00]))
+            .data_prop(pid::META_IDENTIFICATION, id.to_vec())
+            .with(
+                pid::CLASS_PARENT,
+                Value::Weak(vec![pid::ROOT_META_DICTIONARY, pid::META_CLASS_DEFINITIONS], pid::META_IDENTIFICATION, parent.to_vec()),
+            )
+    };
+    let meta = strong_mut(&mut root, pid::ROOT_META_DICTIONARY);
+    objs_mut(meta, pid::META_CLASS_DEFINITIONS).extend([definition(clip, cls::SOURCE_CLIP), definition(essence, cls::ESSENCE_DATA)]);
+    let (mut clips, mut essences) = (0, 0);
+    let mut stack: Vec<&mut Obj> = vec![&mut root];
+    while let Some(o) = stack.pop() {
+        if o.class == cls::SOURCE_CLIP {
+            o.class = clip;
+            clips += 1;
+        } else if o.class == cls::ESSENCE_DATA {
+            o.class = essence;
+            essences += 1;
+        }
+        for (_, v) in o.props.iter_mut() {
+            match v {
+                Value::Strong(c) => stack.push(c),
+                Value::StrongVec(v) | Value::StrongSet(v, _) => stack.extend(v.iter_mut()),
+                _ => {}
+            }
+        }
+    }
+    assert!(clips > 0 && essences > 0);
+    let extended = store::write(&root, craft_cfb::Version::V4).unwrap();
+    let preview = preview::Preview::open(std::io::Cursor::new(extended.clone()), &Default::default(), &mut Report::default()).unwrap();
+    assert_eq!(preview.document().compositions, read_clean(&bytes).compositions);
+    assert!(preview.is_embedded(0));
+    assert!(preview.pcm(0).is_some());
+    let error = turnover::read(&extended, None).err().unwrap().to_string();
+    assert!(error.contains("Embedded essence unsupported"), "{error}");
+}
+
+/// An object of a class unrelated to EssenceData that holds a stream under the essence stream's
+/// property id is not essence, whether or not it also names a file: the file still opens, and no
+/// source is taken for embedded.
+#[test]
+fn a_stream_on_an_unrelated_class_is_not_essence() {
+    for keep_mob_id in [false, true] {
+        let preview =
+            preview::Preview::open(std::io::Cursor::new(essence_as_unrelated_class(keep_mob_id)), &Default::default(), &mut Report::default());
+        let preview = preview.unwrap_or_else(|e| panic!("keep_mob_id {keep_mob_id}: {e:?}"));
+        assert!(!preview.is_embedded(0), "keep_mob_id {keep_mob_id}: an unrelated class was taken for essence");
+    }
+}
+
+fn essence_as_unrelated_class(keep_mob_id: bool) -> Vec<u8> {
+    let bytes = written(&crate::testdoc::sound_only(Some(crate::testdoc::pcm_ramp(4_800, 2, 5))), false);
+    let mut root = store::read(&bytes).unwrap();
+    let mut found = 0;
+    let mut stack: Vec<&mut Obj> = vec![&mut root];
+    while let Some(o) = stack.pop() {
+        if o.class == cls::ESSENCE_DATA {
+            o.class = [0xD1; 16];
+            if !keep_mob_id {
+                o.props.retain(|(p, _)| *p != pid::ESSENCE_MOB_ID);
+            }
+            found += 1;
+        }
+        for (_, v) in o.props.iter_mut() {
+            match v {
+                Value::Strong(c) => stack.push(c),
+                Value::StrongVec(v) | Value::StrongSet(v, _) => stack.extend(v.iter_mut()),
+                _ => {}
+            }
+        }
+    }
+    assert!(found > 0);
+    store::write(&root, craft_cfb::Version::V4).unwrap()
 }
 
 #[test]

@@ -10,7 +10,7 @@ use crate::list::RowStyleCx as _;
 use crate::primitives::{IconSpec, StrokeWidth, TextRun, glyph};
 use crate::runtime::access::PopupKind;
 use crate::runtime::commands::{CommandRef, FireSource, ResolvedCommand};
-use crate::runtime::env::Label;
+use crate::runtime::env::{EnvView, Label};
 use crate::runtime::frame;
 use crate::style::{ComponentStyle, Flags, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole};
 use craft_behavior::{ColumnKey, Flow, IconId, Insets, Metrics, NavMove, PartKey, Proposal, Sense};
@@ -115,11 +115,28 @@ impl RowInput {
     }
 }
 
+/// The state of a check mark in the mark column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MarkState {
+    /// The tick.
+    On,
+    /// No mark, but the column is reserved.
+    Off,
+    /// The mixed dash: on for some of the targets and off for others.
+    Mixed,
+}
+
+impl From<bool> for MarkState {
+    fn from(on: bool) -> MarkState {
+        if on { MarkState::On } else { MarkState::Off }
+    }
+}
+
 /// The mark a row shows in its mark column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mark {
-    /// A check mark, shown while the value is true.
-    Check(bool),
+    /// A check mark: the tick, the mixed dash, or nothing.
+    Check(MarkState),
     /// A radio mark, shown while the value is true.
     Radio(bool),
 }
@@ -319,6 +336,9 @@ pub struct MenuItem<'a> {
     /// A check mark, shown while the value is true; the row reserves the mark column either way.
     #[prop]
     check: Option<bool>,
+    /// The row's check mark is the mixed dash: checked, but not one value across the targets.
+    #[prop(flag)]
+    mixed: bool,
     /// A radio mark, shown while the value is true; the row reserves the mark column either way.
     #[prop]
     radio_mark: Option<bool>,
@@ -374,6 +394,7 @@ impl<'a> MenuItem<'a> {
             no_icon: false,
             compact: false,
             check: None,
+            mixed: false,
             radio_mark: None,
             mnemonic: None,
             detail: None,
@@ -444,22 +465,26 @@ impl<'a> MenuItem<'a> {
         self.icon.clone().or_else(|| MenuItem::command_icon(command))
     }
 
-    /// The mark in the mark column: the caller's own, the bound command's, or the entry's.
+    /// The mark in the mark column: the caller's own, the bound command's, or the entry's. A `mixed` row shows the
+    /// dash whatever the bound command reports: the dash is the caller's statement about its targets.
     fn mark(&self, command: Option<&ResolvedCommand>, level: &MenuLevel) -> Option<Mark> {
         if let Some(on) = self.radio_mark {
             return Some(Mark::Radio(on));
         }
+        if self.mixed {
+            return Some(Mark::Check(MarkState::Mixed));
+        }
         if let Some(on) = self.check {
-            return Some(Mark::Check(on));
+            return Some(Mark::Check(MarkState::from(on)));
         }
         if let Some(on) = command.and_then(|command| command.checked) {
-            return Some(Mark::Check(on));
+            return Some(Mark::Check(MarkState::from(on)));
         }
         match self.entry {
             // A filled value menu marks its current row with the selection fill (`flags`), not a mark.
             Some(_) if level.values() && level.value_mark() == ValueMark::Fill => None,
             Some(on) if level.values() => Some(Mark::Radio(on)),
-            Some(true) => Some(Mark::Check(true)),
+            Some(true) => Some(Mark::Check(MarkState::On)),
             _ => None,
         }
     }
@@ -467,14 +492,14 @@ impl<'a> MenuItem<'a> {
     /// The shortcut as the `Kbd` that shows it: the caller's text, even on a row whose command has a chord; nothing
     /// when hidden, or when the row's level is a context menu whose shortcuts the app hides
     /// ([`ContextMenuShortcuts::Hidden`]); else the bound command's chord, and nothing for a row with no command or
-    /// no chord.
-    fn keys(&self, command: Option<&ResolvedCommand>, level: &MenuLevel, style: &MenuItemStyle) -> Option<Kbd> {
+    /// no chord. The caller's text is resolved through `env`, so it draws in the language the access name reads.
+    fn keys(&self, command: Option<&ResolvedCommand>, level: &MenuLevel, style: &MenuItemStyle, env: &EnvView<'_>) -> Option<Kbd> {
         if level.shortcuts_hidden() {
             return None;
         }
         // Under `MenuShortcutType::Label` the shortcut reads at the label's size, as a native menu's does.
         let keys = match &self.shortcut {
-            MenuShortcut::Text(text) => Some(Kbd::new(text.clone())),
+            MenuShortcut::Text(text) => Some(Kbd::new(env.resolve(text))),
             MenuShortcut::Hidden => None,
             MenuShortcut::Command => match (&self.command_ref, command) {
                 (Some(reference), Some(resolved)) if resolved.chord.is_some() => Some(Kbd::command(reference.clone())),
@@ -551,7 +576,7 @@ impl<'a> MenuItem<'a> {
         let trail = if self.submenu {
             side
         } else {
-            self.keys(command, level, cx.style).map_or(0.0, |keys| {
+            self.keys(command, level, cx.style, &cx.env).map_or(0.0, |keys| {
                 let least = cx.proposal == Proposal::Min;
                 level.shortcut_width(cx.ui.ctx().cumulative_pass_nr(), cx.id, least, || cx.face(keys).x)
             })
@@ -773,7 +798,11 @@ impl Component for MenuItem<'_> {
 
     fn flags(&self) -> Flags {
         let mut flags = Flags::empty();
-        flags.set(Flags::CHECKED, self.check == Some(true) || self.radio_mark == Some(true) || self.entry == Some(true));
+        // A mixed row reports Mixed, not Checked, as the list's and the tile grid's toggles do. Only the mark the row
+        // really shows counts: a radio mark wins the mark column, so such a row reports Checked.
+        let mixed = self.mixed && self.radio_mark.is_none();
+        flags.set(Flags::CHECKED, !mixed && (self.check == Some(true) || self.radio_mark == Some(true) || self.entry == Some(true)));
+        flags.set(Flags::MIXED, mixed);
         flags.set(Flags::SELECTED, self.chosen);
         let highlighted = self.active || self.submenu_engaged;
         flags.set(Flags::LEAD, highlighted);
@@ -810,7 +839,8 @@ impl Component for MenuItem<'_> {
             // uses draws otherwise.
             match (mark, self.swatch) {
                 (Some(Mark::Radio(true)), _) => draw.fill(&glyph::dot(square.center(), side), ink),
-                (Some(Mark::Check(true)), _) => draw.stroke(&glyph::check(square), StrokeWidth::Medium, ink),
+                (Some(Mark::Check(MarkState::On)), _) => draw.stroke(&glyph::check(square), StrokeWidth::Medium, ink),
+                (Some(Mark::Check(MarkState::Mixed)), _) => draw.stroke(&glyph::dash(square), StrokeWidth::Medium, ink),
                 (_, Some(color)) => draw.icon(square, &IconSpec::swatch(color)),
                 (Some(Mark::Radio(false)), None) => draw.stroke(&glyph::ring(square.center(), side), StrokeWidth::Thin, ink),
                 _ => {}
@@ -856,7 +886,7 @@ impl Component for MenuItem<'_> {
             let slot = Flow::new(placed.trail, rtl).take_end(side).0;
             draw.icon(centred(slot), &crate::controls::disclosure::DisclosureGlyph::submenu().color(ink));
         } else if cx.part_if_declared(SHORTCUT).is_some()
-            && let Some(keys) = self.keys(command, &level, cx.style)
+            && let Some(keys) = self.keys(command, &level, cx.style, &cx.env)
         {
             ui.face(SHORTCUT, keys);
         }

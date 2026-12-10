@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use crate::{
     BarSizes, ColorToken, ControlSizes, DialogSizes, DockColumnSizes, DropSizes, Easing, Edge, Elevation, ElevationTokens, FaderSizes, FloatSizes,
     FontSlot, Gaps, HandleSizes, HitSizes, IconSizes, Insets, KnobShape, LengthSizes, Motion, MotionTokens, Pads, PageGaps, PageSizes, PaletteSizes,
-    PaneSizes, PlotSizes, RadiusSet, RailSizes, RampSizes, Rgba, RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StrokeTokens, TagSizes,
+    PaneSizes, PlotSizes, RadiusSet, RailSizes, RampSizes, Rgba, RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StrokeTokens, TagSizes, ThumbFits,
     ThumbSamples, ThumbSizes, Tokens, TypeStyle, TypeTokens, WellShape, WindowSizes,
 };
 
@@ -173,7 +173,7 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.panel_header", len(*panel_header));
     out.line("size.popup_min", len(*popup_min));
     out.line("size.popover_max", len(*popover_max));
-    let ThumbSizes { sm, md, lg, card, sample } = thumbs;
+    let ThumbSizes { sm, md, lg, card, sample, fit } = thumbs;
     out.line("size.thumb.sm", len(*sm));
     out.line("size.thumb.md", len(*md));
     out.line("size.thumb.lg", len(*lg));
@@ -182,6 +182,10 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.thumb.sample.sm", len(*sm));
     out.line("size.thumb.sample.md", len(*md));
     out.line("size.thumb.sample.lg", len(*lg));
+    let ThumbFits { sm, md, lg } = fit;
+    out.line("size.thumb.fit.sm", len(*sm));
+    out.line("size.thumb.fit.md", len(*md));
+    out.line("size.thumb.fit.lg", len(*lg));
     let HandleSizes { sm, md, ring } = handle;
     out.line("size.handle.sm", len(*sm));
     out.line("size.handle.md", len(*md));
