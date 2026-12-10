@@ -62,8 +62,13 @@ impl WindowLevel {
         // A modal in a window of its own stands above the app's other windows while the app is active, so a press on a
         // blocked window, or the app coming back to the front, leaves the modal in front (#6023). The main window is
         // left to the one-off raise: its level is set only by commands, and would stay on top once the modal closed.
+        // Away on Windows it goes to the bottom, as a palette does: `Normal` would put it in front of the activated app.
         let own_window = app.modal == Some(viewport) && viewport != ViewportId::ROOT;
-        let level = if own_window && !app.away { egui::WindowLevel::AlwaysOnTop } else { level };
+        let level = match (own_window, app.away) {
+            (true, false) => egui::WindowLevel::AlwaysOnTop,
+            (true, true) if os == Os::Windows => egui::WindowLevel::AlwaysOnBottom,
+            _ => level,
+        };
         Standing { level, shown: !(palette && app.minimized && os != Os::Mac), lowered }
     }
 }
@@ -288,6 +293,11 @@ mod tests {
             assert_eq!(level.standing(modal, active, Os::Mac).level, egui::WindowLevel::AlwaysOnTop);
             assert_ne!(level.standing(modal, away, Os::Mac).level, egui::WindowLevel::AlwaysOnTop);
             assert_ne!(level.standing(other, active, Os::Mac).level, egui::WindowLevel::AlwaysOnTop);
+        }
+        // On Windows an ordinary window would come back in front of the app the user switched to
+        for level in [WindowLevel::Normal, WindowLevel::Palette] {
+            assert_eq!(level.standing(modal, active, Os::Windows).level, egui::WindowLevel::AlwaysOnTop);
+            assert_eq!(level.standing(modal, away, Os::Windows).level, egui::WindowLevel::AlwaysOnBottom);
         }
         let in_main = AppState { modal: Some(ViewportId::ROOT), ..active };
         assert_eq!(WindowLevel::Normal.standing(ViewportId::ROOT, in_main, Os::Mac).level, egui::WindowLevel::Normal);
