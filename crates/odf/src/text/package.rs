@@ -1227,7 +1227,11 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:document-content {NS}>{scripts}{}<office:body><office:text{soft}>\n{}{tracked}{var_decls}{decls}{user_decls}{other_decls}{body}</office:text></office:body></office:document-content>\n",
         w.automatic_styles(),
         // The file's forms as read, with the document's controls.
-        super::kept::merge_forms(kept.and_then(|k| k.defs.get("forms")).map(|d| &**d), super::forms::forms_xml(&w.forms, &hidden_controls(doc)))
+        super::kept::merge_forms(
+            kept.and_then(|k| k.defs.get("forms")).map(|d| &**d),
+            super::forms::forms_xml(&w.forms, &hidden_controls(doc), &w.radio_forms),
+            &w.radio_forms,
+        )
     );
     let mut hw = Writer::with_prefix(if kept.is_some() { "wcM" } else { "M" });
     // Headers' and footers' new pictures and objects skip the kept files' names too.
@@ -1460,8 +1464,17 @@ fn variables(doc: &Document) -> std::collections::BTreeSet<String> {
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times [`fill_image_of`] has read a definition on this thread (tests: naming the
+    /// page background's fill image reads each definition a bounded number of times).
+    pub(super) static FILL_IMAGES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A `draw:fill-image` definition's name and picture path, when `xml` starts with one.
 fn fill_image_of(xml: &str) -> Option<(String, String)> {
+    #[cfg(test)]
+    FILL_IMAGES_READ.with(|n| n.set(n.get().saturating_add(1)));
     let tag = xml.split('>').next()?;
     if !tag.trim_start_matches('<').starts_with("draw:fill-image") {
         return None;

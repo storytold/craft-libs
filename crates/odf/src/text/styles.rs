@@ -480,6 +480,13 @@ pub(super) enum Parent {
     Named(String),
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many custom paragraph styles [`Styles::named_style`] has built on this thread (tests:
+    /// each style is built once, however many paragraphs name it).
+    pub(super) static BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A custom paragraph style as a document style: its name, parent and own formatting.
 #[derive(Clone, Debug)]
 pub(super) struct NamedStyle {
@@ -1295,6 +1302,23 @@ impl Styles {
         self.map.get("Standard").filter(|s| !s.auto).and_then(|s| s.fmt.extra.lang.clone()).or_else(|| self.default_lang.clone())
     }
 
+    /// The document's default East Asian and complex-script properties: the default style's, with
+    /// the Standard style's languages over them, as [`document_lang`](Self::document_lang) does for
+    /// the Western one (#1836: LibreOffice keeps its untouched default on the default style and
+    /// the user's choice on Standard).
+    pub(super) fn document_scripts(&self) -> craft_wordmodel::props::CharProps {
+        let mut scripts = self.default_scripts.clone();
+        if let Some(s) = self.map.get("Standard").filter(|s| !s.auto) {
+            if let Some(l) = &s.fmt.extra.lang_ea {
+                scripts.lang_ea = Some(l.clone());
+            }
+            if let Some(l) = &s.fmt.extra.lang_bidi {
+                scripts.lang_bidi = Some(l.clone());
+            }
+        }
+        scripts
+    }
+
     /// The document's default font: the Standard paragraph style's, else the default style's.
     pub(super) fn doc_font(&self) -> Option<String> {
         self.map.get("Standard").filter(|s| !s.auto).and_then(|s| s.fmt.font.as_deref().map(str::to_string)).or_else(|| self.default_font.clone())
@@ -1614,6 +1638,8 @@ impl Styles {
             return None;
         }
         let s = self.map.get(odt)?;
+        #[cfg(test)]
+        BUILT.with(|n| n.set(n.get().saturating_add(1)));
         let lower = |n: &str| n.to_ascii_lowercase().replace("_20_", " ");
         let parent = match s.parent.as_deref() {
             None | Some("Standard") => Parent::Normal,
@@ -1643,6 +1669,23 @@ impl Styles {
             && fmt.extra.as_ref().is_none_or(|x| x.lang.is_none())
         {
             fmt.extra.get_or_insert_with(Default::default).lang = Some(lang.clone());
+        }
+        // And its East Asian and complex-script languages, which the document's defaults take
+        // from Standard too (#1836).
+        if s.parent.is_none() {
+            let doc = self.document_scripts();
+            // The default style's language where the document's differs from it.
+            let differs = |default: &Option<String>, doc: &Option<String>| default.clone().filter(|l| doc.as_ref() != Some(l));
+            if let Some(l) = differs(&self.default_scripts.lang_ea, &doc.lang_ea)
+                && fmt.extra.as_ref().is_none_or(|x| x.lang_ea.is_none())
+            {
+                fmt.extra.get_or_insert_with(Default::default).lang_ea = Some(l);
+            }
+            if let Some(l) = differs(&self.default_scripts.lang_bidi, &doc.lang_bidi)
+                && fmt.extra.as_ref().is_none_or(|x| x.lang_bidi.is_none())
+            {
+                fmt.extra.get_or_insert_with(Default::default).lang_bidi = Some(l);
+            }
         }
         let look = ParaLook {
             align: s.align,
