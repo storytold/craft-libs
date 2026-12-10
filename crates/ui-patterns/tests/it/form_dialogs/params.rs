@@ -539,9 +539,11 @@ fn truncated_range_readouts_keep_seeded_values_and_typed_rounding() {
     }
 }
 
-/// A popup's shortened readout still takes the same fine step as the ordinary number field.
+/// A popup's shortened readout keeps the same fine wheel step as an ordinary readout.
 #[trial]
-fn a_truncated_popup_range_keeps_its_fine_key_step() {
+fn a_truncated_popup_range_keeps_its_fine_wheel_step() {
+    use craft_ui::testing::pointer::moved;
+
     for truncate in [false, true] {
         let param = Param::new("gain", "Gain", ParamKind::range(0.0, 4.0, 1.26, SliderScale::Linear)).decimals(2).step(0.1).popup_slider();
         let param = if truncate { param.truncated_range_display(0) } else { param };
@@ -549,8 +551,20 @@ fn a_truncated_popup_range_keeps_its_fine_key_step() {
         let mut fixture = rows(vec![param], &values);
         let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup number field");
         fixture.click(&field).settle();
-        fixture.key(Key::ArrowUp, Modifiers::ALT).settle();
-        assert_eq!(values.borrow().number("gain"), Some(1.27));
+        assert!(fixture.by_role(Role::SLIDER).is_empty(), "the popup stays closed while the field has focus");
+        assert_eq!(values.borrow().number("gain"), Some(1.26), "focusing the field keeps its starting value");
+
+        // Alt+arrows open or close the popup. A focused field takes its fine step from Alt+wheel.
+        fixture.frame(vec![moved(field.center())]);
+        fixture.frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, 1.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::ALT,
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+        fixture.advance(craft_behavior::GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(values.borrow().number("gain"), Some(1.27), "one fine notch with truncation {truncate}");
     }
 }
 
