@@ -268,14 +268,22 @@ pub(crate) fn window_pick_armed(ctx: &Context) -> bool {
 /// The press an armed window pick took (`arm_window_pick`): the blocked window it landed in and where, in that
 /// window's points. Taken once.
 pub fn take_window_pick(ctx: &Context) -> Option<(ViewportId, Pos2)> {
+    if !crate::runtime::measure::effect(ctx, "sampler::take_window_pick") {
+        return None;
+    }
     Service::<Registry>::run(ctx, |registry| registry.picked.take())
 }
 
 /// Keeps the first primary press of `events`, which the modal blocking `viewport` drops, for an armed window pick; the
 /// pick is used up.
-pub(crate) fn note_window_pick(ctx: &Context, viewport: ViewportId, events: &[Arrived]) {
+pub(crate) fn note_window_pick(ctx: &Context, viewport: ViewportId, events: &[Arrived], hole: Option<&Hole>) {
+    // A press the modal admits through a kept canvas (`Hole`) is that canvas's, not a pick.
     let Some(at) = events.iter().find_map(|arrived| match arrived.event {
-        Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => Some(pos),
+        Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. }
+            if !hole.is_some_and(|hole| hole.admits(&arrived.event, None)) =>
+        {
+            Some(pos)
+        }
         _ => None,
     }) else {
         return;

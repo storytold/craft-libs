@@ -735,7 +735,12 @@ fn a_window_pick_armed_in_an_app_modal_keeps_the_press_another_window_drops() {
         assert!(!clicked.get(), "armed {armed}: the press reaches nothing in the blocked window");
         let cursor = if armed { CursorIcon::Crosshair } else { CursorIcon::NotAllowed };
         assert_eq!(craft_ui::runtime::cursor::current(&frames.ctx), Some(Cursor::System(cursor)), "armed {armed}: the cursor");
-        let picked = take_window_pick(&frames.ctx);
+        let mut picked = None;
+        frames.frame_in_viewport(dialog, Vec::new(), |ui| {
+            let measured = craft_ui::runtime::measure::run(ui.ctx(), || take_window_pick(ui.ctx()));
+            assert_eq!(measured, None, "armed {armed}: a measuring pass does not take the pick");
+            picked = picked.or(take_window_pick(ui.ctx()));
+        });
         assert_eq!(picked, armed.then_some((ViewportId::ROOT, at)), "armed {armed}: the pick is where the press landed");
         assert_eq!(take_window_pick(&frames.ctx), None, "armed {armed}: a pick is taken once");
     }
