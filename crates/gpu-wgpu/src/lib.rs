@@ -39,7 +39,7 @@ fn probe_fallback(backend_name: &str, device_name: &str) -> DeviceCaps {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
 fn probe_caps_native() -> DeviceCaps {
-    native::probe_caps_on(&native::instances())
+    native::with_instances(native::selected_backends(), native::probe_caps_on)
 }
 
 /// Adapter-advertised limits, when an adapter is available; otherwise conservative defaults. This
@@ -98,12 +98,16 @@ mod native {
         })
     }
 
-    pub(super) fn instances() -> Vec<wgpu::Instance> {
-        let selected = selected_backends();
-        [selected - wgpu::Backends::GL, selected & wgpu::Backends::GL].into_iter().filter_map(instance_with_backends).collect()
+    pub(super) fn with_instances<T>(selected: wgpu::Backends, open: impl FnOnce(&[wgpu::Instance]) -> T) -> T {
+        // NVIDIA uses the same driver for EGL setup and Vulkan enumeration. Overlap can crash inside the driver.
+        static DISCOVERY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = DISCOVERY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let instances: Vec<_> =
+            [selected - wgpu::Backends::GL, selected & wgpu::Backends::GL].into_iter().filter_map(instance_with_backends).collect();
+        open(&instances)
     }
 
-    pub(crate) fn instance_with_backends(backends: wgpu::Backends) -> Option<wgpu::Instance> {
+    fn instance_with_backends(backends: wgpu::Backends) -> Option<wgpu::Instance> {
         if backends.is_empty() {
             return None;
         }
@@ -115,8 +119,8 @@ mod native {
         };
         if backends == wgpu::Backends::GL {
             // Keep EGL initialized while workers come and go. NVIDIA shares driver state with Vulkan.
-            static EGL_DRIVER: std::sync::OnceLock<wgpu::Instance> = std::sync::OnceLock::new();
-            EGL_DRIVER.get_or_init(create);
+            static GL_DRIVER: std::sync::OnceLock<wgpu::Instance> = std::sync::OnceLock::new();
+            GL_DRIVER.get_or_init(create);
             return Some(create());
         }
 
@@ -124,7 +128,7 @@ mod native {
         Some(PRIMARY.get_or_init(create).clone())
     }
 
-    /// Open a real device on `instance` with `craft-gpu-device`'s choice for
+    /// Open a real device across these instances with `craft-gpu-device`'s choice for
     /// `Preference::Auto`. `None` on the defined no-adapter path (no usable adapter): the caller
     /// degrades to the staging backing, identical in shape to `craft-gpu-null`.
     ///
@@ -139,7 +143,7 @@ mod native {
     }
 
     pub(crate) fn create_device() -> Option<(DeviceCaps, Backing)> {
-        create_device_on(&instances())
+        with_instances(selected_backends(), create_device_on)
     }
 
     pub(crate) fn backing_of(opened: &Opened) -> (DeviceCaps, Backing) {

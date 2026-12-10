@@ -339,21 +339,22 @@ fn device_status_surfaces_loss_even_with_nothing_pending() {
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
 #[test]
 fn native_workers_share_primary_drivers_and_own_separate_gl_contexts() {
+    let open = |backends| crate::native::with_instances(backends, |instances| instances.first().cloned());
     let enabled = wgpu::Instance::enabled_backend_features();
     let primary = crate::native::selected_backends() - wgpu::Backends::GL;
     let primary = if primary.is_empty() { enabled & wgpu::Backends::NOOP } else { primary };
     for backends in [primary, enabled & wgpu::Backends::GL].into_iter().filter(|mask| !mask.is_empty()) {
-        let first = crate::native::instance_with_backends(backends).unwrap();
-        let again = std::thread::spawn(move || crate::native::instance_with_backends(backends)).join().unwrap().unwrap();
+        let first = open(backends).unwrap();
+        let again = std::thread::spawn(move || open(backends)).join().unwrap().unwrap();
         assert_eq!(first == again, backends != wgpu::Backends::GL);
-        assert_eq!(Some(first) == crate::native::instance_with_backends(backends), backends != wgpu::Backends::GL);
+        assert_eq!(Some(first) == open(backends), backends != wgpu::Backends::GL);
     }
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
 #[test]
 fn no_compiled_backend_returns_no_instance() {
-    assert!(crate::native::instance_with_backends(wgpu::Backends::empty()).is_none());
+    assert!(crate::native::with_instances(wgpu::Backends::empty(), |instances| instances.is_empty()));
 }
 
 /// Same two guarantees on a real device: empty buffers round-trip (the readback resolves without
