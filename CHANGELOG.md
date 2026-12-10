@@ -13,6 +13,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   data over the new `matroska::ebml::MAX_INT_LEN` (8) bytes; 0 to 8 bytes read as before. No app used them at the time
   of writing. Migrate by treating `None` as an absent element, for example `uint(data).unwrap_or(default)`.
 
+### craft-naming: file-name templates (new crate)
+
+- LightCraft's file-name template engine, moved here unchanged and no longer tied to its catalog: tokens
+  for the original name, its trailing number, a padded sequence number, the date in any format, the folder
+  name and photo metadata, expanded from a `NameInput` into a file name or into safe folder levels
+  (storytold/photocraft#21758).
+- Names from parts (`NamePart`): the document name in three cases, a 1- to 6-digit serial number, serial
+  letters, seven date orders and typed text, with one serial counter across a list of files, the begin
+  number padded to the serial's width, the next begin number after a save and the example name for a save
+  dialog (storytold/photocraft#21758).
+
 ### craft-ui: shared defaults restored after the FilmCraft UI port
 
 craft-libs#5715 changed some shared defaults for FilmCraft's look; they are back for every app, and FilmCraft's look is
@@ -137,6 +148,11 @@ Breaking (migrate as shown):
   sequences, tracks, clips with exact ticks, links, transitions, markers, captions, and Motion, intrinsic audio and
   Lumetri scalar controls as stored. Bounded against hostile input. Moved from FilmCraft (storytold/filmcraft#4504,
   building on storytold/filmcraft#2312) with its history; FilmCraft's own mapping stays in FilmCraft.
+- `import` and `import_with_report_limit` read project bytes; `import_document` accepts a parsed `Document`.
+  Both entry points map onto craft-timeline's shared
+  `interchange::Project`, as its FCP7 XML, FCPXML and OTIO readers do: bins, media, generated media, subclips,
+  adjustment layers, every sequence with nested clips, links, markers, Motion, levels in dB, Lumetri through the
+  app's catalog and joined transitions. What the model has no place for is reported or kept in `ext` under `"prproj"`.
 
 ### craft-ui-panels: one unsaved-changes dialog
 

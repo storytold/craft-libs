@@ -1,8 +1,8 @@
 craft-tablet
 ============
 
-Pen input from a drawing tablet that the windowing library drops, on Linux (X11, Xwayland and native Wayland), macOS
-and Windows (Windows Ink and WinTab).
+Pen input from a drawing tablet that the windowing library drops, on Linux (X11, Xwayland and native Wayland), macOS,
+Windows (Windows Ink and WinTab) and the browser (WebAssembly).
 
 On X11 and Xwayland, winit reports the pen as a plain mouse. `spawn_pen` reads XInput2 raw events on a second, pure-Rust
 X connection (no libxcb) in a thread of its own and reports each pen event as a `Sample` (pressure 0..=1, tilt and
@@ -32,17 +32,27 @@ them with `WaylandPointer::drain` after `wake` runs, and chooses the pen's curso
 On macOS and Windows the windowing library drops some of the pen's fields, and the crate has readers of its own:
 
 - macOS: `macos::Monitor` installs an AppKit local event monitor, on the main thread, that reads the tablet fields of
-  each `NSEvent` before the windowing library handles it, and reports a `Sample` for pen events and `None` when a
-  mouse moves. A panic in the callback is caught.
-- Windows Ink: `windows_ink::Monitor` installs message hooks on the UI thread that read `GetPointerPenInfo`'s pen
-  flags. `windows_ink::is_barrel_button_down`, `pen_end` and `take_pen_end` then report the barrel button and whether
-  the tip or the eraser end is in use (`PEN_FLAG_INVERTED`; `PEN_FLAG_ERASER` alone is an eraser button). This reader
-  reports no pressure or angles. A thread has one live monitor: a second `install` there returns an error and leaves
-  the first one working.
+  each `NSEvent` before the windowing library handles it, and reports a `Sample` for pen events and `None` for a
+  mouse, a puck, or the pen leaving. A panic in the callback is caught.
+- Windows Ink: `windows_ink::Monitor` installs message hooks on the UI thread that read each pen message's
+  `POINTER_PEN_INFO`, with every frame the system coalesced into it. `Monitor::install_with` reports a `Sample` per
+  frame (pressure, tilt and rotation where the pen reports them), oldest first, and `None` when another pointer or a
+  real mouse takes over or the pen leaves. `windows_ink::is_barrel_button_down`, `take_barrel`, `pen_end` and
+  `take_pen_end` report the barrel button, its quick clicks, and whether the tip or the eraser end is in use
+  (`PEN_FLAG_INVERTED`; `PEN_FLAG_ERASER` alone is an eraser button). A thread has one live monitor: a second `install`
+  there returns an error and leaves the first one working.
 - WinTab, behind the `wintab` feature (`craft/tablet-wintab` in the facade): for tablets whose driver has Windows Ink
   turned off, `wintab::install` opens a WinTab context on the app's window and `wintab::poll`, called once per frame on
   the same thread, reports a `Sample` for each queued packet and `None` once the pen leaves. The WinTab proximity
   messages reach it through the Windows Ink hooks, so the UI thread runs `windows_ink::Monitor` as well.
+- Browser, behind the `web` feature (`craft/tablet-web` in the facade): eframe's egui events carry no pen pressure, so
+  on wasm32 `web::install` listens to a canvas's pointer events and `web::take`, called once per frame, gives the latest
+  pressure of a pen's press. `web::PenPressure` is the pure mapping from pointer events (`pointer_type`, `Phase` and
+  pressure) to that pressure; it builds and is tested on every platform.
+
+With the `egui` feature, `egui::Tablet` starts the reader that fits an egui app's main window and, from
+`raw_input_hook`, gives each frame the pen's pressure (`egui::pen_force`), on native Wayland (with the `wayland`
+feature as well) the pen's moves and presses as pointer input, and every sample to an optional callback.
 
 The macOS and WinTab readers report the same `Sample` type as the X11 reader, with tilt and rotation in radians
 (rotation −π..=π) and `wheel: None`.
