@@ -18,7 +18,7 @@ fn fills(shapes: &[Shape], out: &mut Vec<(Rect, Color32)>) {
     }
 }
 
-static CHANNELS: [ChannelLevel; 6] = [ChannelLevel { level: -12.0, peak: Some(-6.0) }; 6]; // P3(controls-w3): cw.C15
+static CHANNELS: [ChannelLevel; 6] = [ChannelLevel { level: -12.0, peak: Some(-6.0) }; 6];
 
 fn bridge(channels: usize) -> MeterBridge<'static> {
     MeterBridge::new("Meters", &CHANNELS[..channels])
@@ -141,8 +141,8 @@ fn a_surround_strips_bridge_keeps_its_scale_inside_the_strip() {
         let meter = |ui: &mut egui::Ui| {
             bridge(6).show(ui);
         };
-        let strip = ChannelStrip::new("Mix", "").fader_meter(fader_meter(fader, meter)).show(ui).response; // P3(controls-w3): rm.R31
-        out.set(strip.rect);
+        let strip = ChannelStrip::new("Mix", "").fader_meter(fader_meter(fader, meter)).show(ui);
+        out.set(strip.response.rect);
     });
     fixture.room(vec2(600.0, 500.0)).settle();
     let strip = seen.get();
@@ -381,7 +381,7 @@ fn no_part_of_a_video_bridge_overlaps_at_any_size() {
 /// reaches past them, and shades the good zone from a darker tone at the floor up to the good tone.
 #[trial]
 fn a_video_bridge_holds_bars_and_scale_in_one_well_and_shades_its_good_zone() {
-    static LOUD: [ChannelLevel; 2] = [ChannelLevel { level: -6.0, peak: Some(-6.0) }; 2]; // P3(controls-w3): cw.C15
+    static LOUD: [ChannelLevel; 2] = [ChannelLevel { level: -6.0, peak: Some(-6.0) }; 2];
     let room = Rect::from_min_size(pos2(20.0, 20.0), vec2(120.0, 400.0));
     let mut fixture = Fixture::new(move |ui| {
         MeterBridge::new("Meters", &LOUD)
@@ -442,4 +442,107 @@ fn a_short_video_bridge_keeps_a_denser_scale_than_the_standard_one() {
         denser |= video < standard;
     }
     assert!(denser, "some short bridge keeps a denser video scale");
+}
+
+/// The fill painted at `cell` (within rounding), the last one painted there.
+fn fill_at(fixture: &mut Fixture, cell: Rect) -> Option<Color32> {
+    let mut painted = Vec::new();
+    fills(&fixture.frame_shapes(), &mut painted);
+    painted.into_iter().filter(|(rect, _)| rect.min.distance(cell.min) < 0.5 && rect.max.distance(cell.max) < 0.5).map(|(_, color)| color).last()
+}
+
+/// A click on the clip cell of a meter with a bound latch clears the latch, once, in the pass that took the click: the
+/// frame's pass run again has no click of its own and leaves a latch set before it alone. The cell shows the latch. A
+/// meter with a clip light and no latch has no clip part, and a click on its cell leaves its light as its peak sets it.
+#[trial]
+fn a_click_on_the_clip_cell_clears_only_a_bound_latch() {
+    use craft_ui::contract::Bind;
+    let latch = Rc::new(Cell::new(true));
+    let cleared = Rc::new(Cell::new(0_u32));
+    let rerun = Rc::new(Cell::new(true));
+    let (held, count, again) = (latch.clone(), cleared.clone(), rerun.clone());
+    let latched_room = Rect::from_min_size(pos2(30.0, 30.0), vec2(20.0, 200.0));
+    let lamp_room = Rect::from_min_size(pos2(80.0, 30.0), vec2(20.0, 200.0));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = held.get();
+        LevelMeter::new("Latched", -9.0).peak(-5.0).clip_latch(Bind::bound(&mut value)).automation_key("latched").show_at(ui, latched_room);
+        LevelMeter::new("Lamp", -9.0).peak(0.0).clip_light(0.0).automation_key("lamp").show_at(ui, lamp_room);
+        if held.get() && !value {
+            count.set(count.get() + 1);
+            if again.replace(false) {
+                // A new clip latches before the frame runs this pass again, which has no click of its own to clear it.
+                value = true;
+                ui.ctx().request_discard("the trial runs this pass again");
+            }
+        }
+        held.set(value);
+    });
+    fixture.room(vec2(160.0, 260.0)).settle();
+    assert!(fixture.tree().find_key("lamp.clip").is_empty(), "a clip light alone is no clip part");
+    let cell = |fixture: &Fixture| fixture.tree().find_key("latched.clip").first().and_then(|node| fixture.target(*node)).expect("a bound latch is a clip part");
+    let target = cell(&fixture);
+    assert!(latched_room.contains_rect(target.rect), "the clip cell stands in its meter: {:?}", target.rect);
+    fixture.click(&target);
+    assert_eq!(cleared.get(), 1, "the click clears the latch in one pass");
+    assert!(latch.get(), "the pass run again takes no click: the latch set before it stays set");
+    let lit = fill_at(&mut fixture, target.rect).expect("the clip cell is painted");
+    let second = cell(&fixture);
+    fixture.click(&second);
+    assert_eq!(cleared.get(), 2, "a second click clears the latch again");
+    assert!(!latch.get(), "and it stays clear");
+    let clear = fill_at(&mut fixture, target.rect).expect("the clip cell is painted");
+    assert_ne!(lit, clear, "the cell shows the latch");
+    // The lamp's cell is the top square of its bar.
+    let lamp_cell = Rect::from_min_size(lamp_room.min, vec2(lamp_room.width(), lamp_room.width()));
+    let lamp_before = fill_at(&mut fixture, lamp_cell).expect("the clip light is painted");
+    fixture.click_at(lamp_cell.center());
+    assert_eq!(fill_at(&mut fixture, lamp_cell), Some(lamp_before), "a click leaves the clip light as its peak sets it");
+    assert_eq!((cleared.get(), latch.get()), (2, false), "and writes no latch");
+}
+
+/// The desk look holds every bar in one well, a hairline apart, with no scale and no names though the bridge is given
+/// both, and shades its warning zone in steps as it does its good zone.
+#[trial]
+fn a_desk_bridge_is_one_well_of_bars_with_no_scale_or_names() {
+    static LEVELS: [ChannelLevel; 2] = [ChannelLevel { level: -4.0, peak: None }; 2];
+    let room = Rect::from_min_size(pos2(20.0, 20.0), vec2(160.0, 400.0));
+    let shown = |look: MeterLook| {
+        let mut fixture = Fixture::new(move |ui| {
+            MeterBridge::new("Meters", &LEVELS)
+                .names(vec!["L".into(), "R".into()])
+                .scale(MeterScale { range: -57.0..=0.0, steps: &[3.0, 6.0, 12.0, 24.0], side: ScaleSide::End })
+                .automation_key("meters")
+                .show_at(ui, room);
+        });
+        fixture.root_value(look);
+        fixture.room(vec2(300.0, 450.0)).settle();
+        let shapes = fixture.frame_shapes();
+        let mut painted = Vec::new();
+        fills(&shapes, &mut painted);
+        let mut texts = Vec::new();
+        text_shapes(&shapes, &mut texts);
+        let tree = fixture.tree();
+        let bounds = |key: &str| tree.find_key(key).first().and_then(|node| tree.bounds_of(*node)).unwrap_or_else(|| panic!("{key} shows"));
+        let (left, right) = (bounds("meters.channel.L"), bounds("meters.channel.R"));
+        let scale = !tree.find_key("meters.scale").is_empty();
+        (left, right, scale, texts, painted)
+    };
+    let (standard_left, standard_right, standard_scale, standard_texts, _) = shown(MeterLook::Standard);
+    assert!(standard_scale && !standard_texts.is_empty(), "the standard bridge shows the scale and names it is given");
+    let (left, right, scale, texts, painted) = shown(MeterLook::Desk);
+    assert!(!scale, "the desk bridge has no scale node");
+    assert!(texts.is_empty(), "the desk bridge paints no scale, unit or names: {texts:?}");
+    let bars = left.union(right);
+    assert!(painted.iter().any(|(rect, _)| rect.contains_rect(bars) && room.contains_rect(*rect)), "one well in the room holds both bars");
+    let gap = right.left() - left.right();
+    assert!(gap > 0.0, "the bars stand apart: {gap}");
+    assert!(gap < standard_right.left() - standard_left.right(), "the desk bars stand closer than the standard ones: {gap}");
+    // −12 dB, where the warning zone starts, on a bar over −57…0.
+    let warn_y = left.max.y - left.height() * 45.0 / 57.0;
+    let warning: Vec<Color32> = painted
+        .iter()
+        .filter(|(rect, _)| left.contains_rect(*rect) && (rect.width() - left.width()).abs() < 0.5 && rect.max.y <= warn_y + 0.5)
+        .map(|(_, color)| *color)
+        .collect();
+    assert!(warning.len() > 1 && warning.windows(2).any(|pair| pair[0] != pair[1]), "the warning zone shades in steps: {warning:?}");
 }

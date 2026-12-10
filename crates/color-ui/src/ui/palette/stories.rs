@@ -3,7 +3,10 @@
 use super::SwatchPalette;
 use craft_behavior::Mixed;
 use craft_theme::Srgba;
+use craft_ui::buttons::Button;
 use craft_ui::choice::SwatchSpacing;
+use craft_ui::contract::{Show as _, ShowContainer as _, Trigger};
+use craft_ui::menu::Menu;
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
@@ -77,6 +80,29 @@ fn shown_palette(ui: &mut Ui, data: &mut StoryData, options: impl for<'a> FnOnce
 #[story(SwatchPalette<'static>, covers = [], drive = Drive::Never)]
 fn swatch_palette(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown_palette(ui, data, |palette| palette)
+}
+
+/// Palette in a submenu, six per row: a menu's Colour row opens a submenu that hosts the twelve colours in two rows of
+/// six; the readout shows the latest event.
+#[story(SwatchPalette<'static>, covers = [], drive = Drive::Never)]
+fn swatch_palette_in_submenu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let swatches = named(PALETTE.iter().map(|(name, color)| ((*name).to_owned(), *color)));
+    let opener = Button::new("Track").show(ui);
+    let mut picked = None;
+    let shown = Menu::new("Track").opened_by(&opener, Trigger::Press).show(ui, |ui, _| {
+        Menu::submenu_row(ui, "Colour…", |ui, _| {
+            let palette = SwatchPalette::new("Colours", data.bind("color", PALETTE[8].1), &swatches).per_row(6).show(ui);
+            if let Some(event) = &palette.edit {
+                picked = Some(format!("{event:?}"));
+            }
+        });
+    });
+    let last = data.note("last", String::new());
+    if let Some(event) = picked {
+        *last = event;
+    }
+    let readout = format!("Last event: {last}");
+    StoryOutput::from(shown.output).readout(readout)
 }
 
 #[story(SwatchPalette<'static>, covers = [], drive = Drive::Never)]

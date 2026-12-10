@@ -1,13 +1,16 @@
 //! Level meters: one bar over a dBFS range, and the bridge of several beside a dB scale.
 
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
-use craft_behavior::{Axis, Metrics, PartKey, Proposal, Sense};
+use craft_behavior::{Axis, EditEvent, Metrics, Mixed, PartKey, Proposal, Sense};
 use craft_theme::{
     Mix as _, Stateful, Variant,
     variant::{Emphasis, Tone},
 };
-use craft_ui::contract::{Access, Bind, Common, Component, Cx, MeasureCx, Name, Numeric, PaintUi, Props, Role, Styled as _};
+use craft_ui::contract::{
+    Access, Bind, Common, Component, Cx, MeasureCx, Name, Numeric, PaintUi, PartsCx, Props, Role, Styled as _, WordSetCx as _,
+};
 use craft_ui::primitives::{HAlign, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, Ink, StyleColor, StyleCx, TrackLook, TypeRole, UiTokens};
@@ -15,6 +18,17 @@ use egui::{CornerRadius, Rect, Response, Vec2, pos2};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+
+craft_ui::words! {
+    /// The words of the level meter.
+    pub struct MeterWords {
+        /// The access name of the clip cell of a meter with a clip latch: a click clears the latch.
+        clear_clip: "levelMeter.clearClip" = "Clear clip";
+    }
+}
+
+/// The clip cell of a meter with a clip latch, keyed `<key>.clip`.
+const CLIP: PartKey = PartKey::new("clip");
 
 /// The track and semantic colours of a level meter.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -81,10 +95,11 @@ pub struct LevelMeter<'a> {
     /// The clip latch: when bound, the clip cell shows whether or not `clip_light` is set, lit while the latch is
     /// true, and a click on it sets the latch false.
     #[prop]
-    #[allow(dead_code)] // P3(controls-w3): sp.S11
     clip_latch: Option<Bind<'a, bool>>,
     /// Whether the bar stands in a bridge's shared well, which draws the groove and edge behind every bar.
     in_well: bool,
+    /// The bound clip latch as `update` left it this pass, which the clip cell shows.
+    latched: bool,
 }
 
 impl Component for LevelMeter<'_> {
@@ -122,39 +137,60 @@ impl Component for LevelMeter<'_> {
         Sense::empty()
     }
 
-    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        // Only a bound latch makes the cell a target: a `clip_light` cell alone shows the peak and senses nothing.
+        if self.clip_latch.is_none() {
+            return;
+        }
+        let rtl = self.axis == Axis::X && cx.flow.is_rtl();
+        if let Some((cell, _)) = self.clip_cell(cx.content_rect, rtl) {
+            // The part takes focus as well as clicks: focus is its keyboard path (`check_parts`).
+            cx.part(CLIP, cell).sense(Sense::CLICK | Sense::FOCUS).focusable();
+        }
+    }
+
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let range = f64::from(*self.range.start())..=f64::from(*self.range.end());
         if self.level.is_finite() {
             access.numeric(Numeric::new(f64::from(self.level), range));
         } else {
             access.numeric(Numeric::empty(range));
         }
+        if self.clip_latch.is_some() {
+            let node = access.node(CLIP, Role::BUTTON);
+            node.name = Name::Text(cx.words::<MeterWords>().clear_clip.as_str().to_owned());
+            node.automation_key("clip");
+        }
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let Some(latch) = self.clip_latch.as_mut() else { return };
+        let held = latch.reborrow().read(cx).and_then(|held| held.same().copied()).unwrap_or(false);
+        // The activation is this pass's own: egui gives a frame's click to its first pass only, so a second pass in the
+        // same frame finds none and writes nothing; the first pass's write already shows in the latch it reads.
+        if held && cx.part_activated(CLIP).is_some() {
+            let name: Arc<str> = Arc::from(cx.words::<MeterWords>().clear_clip.as_str());
+            let _ = latch.reborrow().write(cx, &EditEvent::set(Mixed::Same(true), false, name, None));
+            self.latched = false;
+        } else {
+            self.latched = held;
+        }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let mut bar = cx.content_rect;
         let horizontal = self.axis == Axis::X;
         let rtl = horizontal && cx.flow.is_rtl();
         let draw = ui.draw();
-        if let Some(threshold) = self.clip_light {
-            let side = if horizontal { bar.height().min(bar.width()) } else { bar.width().min(bar.height()) };
-            let cell = if horizontal {
-                if rtl {
-                    let r = Rect::from_min_size(bar.min, Vec2::new(side, bar.height()));
-                    bar.min.x += side;
-                    r
-                } else {
-                    let r = Rect::from_min_size(pos2(bar.max.x - side, bar.min.y), Vec2::new(side, bar.height()));
-                    bar.max.x -= side;
-                    r
-                }
+        let mut bar = cx.content_rect;
+        if let Some((cell, rest)) = self.clip_cell(cx.content_rect, rtl) {
+            bar = rest;
+            // A bound latch decides the cell; `clip_light` alone lights it while the peak reaches the threshold.
+            let lit = if self.clip_latch.is_some() {
+                self.latched
             } else {
-                let r = Rect::from_min_size(bar.min, Vec2::new(bar.width(), side));
-                bar.min.y += side;
-                r
+                self.clip_light.is_some_and(|threshold| self.peak.is_some_and(|peak| peak >= threshold))
             };
-            let color =
-                if self.peak.is_some_and(|peak| peak >= threshold) { cx.resolve(&cx.style.bad) } else { cx.resolve(&cx.style.track.unfilled) };
+            let color = if lit { cx.resolve(&cx.style.bad) } else { cx.resolve(&cx.style.track.unfilled) };
             draw.fill(&PaintShape::Rect(cell, CornerRadius::ZERO), color);
         }
         if !self.in_well {
@@ -181,29 +217,38 @@ impl Component for LevelMeter<'_> {
                 Rect::from_min_max(pos2(bar.min.x, bar.max.y - b * bar.height()), pos2(bar.max.x, bar.max.y - a * bar.height()))
             }
         };
-        let video = cx.style.look == MeterLook::Video;
+        // Where each zone runs over the whole bar, filled or not: a shaded zone's tone follows its share of the zone.
+        let warn_top = share(self.zones.warn);
+        let bad_top = share(self.zones.bad).max(warn_top);
         for (zone, (a, b, color)) in [(0.0, warn, &cx.style.good), (warn, bad, &cx.style.warn), (bad, end, &cx.style.bad)].into_iter().enumerate() {
             if b <= a {
                 continue;
             }
-            if video && zone == 0 {
-                // The good zone shades in steps from a darker tone at the floor up to the good tone at the warning
-                // threshold, as production's meters did.
-                let top = cx.resolve(color);
-                let floor = top.mix(cx.style.shade, SHADE_AT_FLOOR);
-                let whole = share(self.zones.warn).max(f32::EPSILON);
-                let steps = (b / whole * SHADE_STEPS as f32).ceil().max(1.0) as usize;
-                for step in 0..steps {
-                    let from = whole * step as f32 / SHADE_STEPS as f32;
-                    let to = (whole * (step + 1) as f32 / SHADE_STEPS as f32).min(b);
-                    if to > from {
-                        let ink = floor.mix(top, (to / whole).clamp(0.0, 1.0));
-                        draw.fill(&PaintShape::Rect(span(from, to), CornerRadius::ZERO), ink);
-                    }
-                }
+            let top = cx.resolve(color);
+            // The zones that shade: the zone's extent and its floor tone. Video shades the good zone alone, from a darker
+            // good tone; Desk shades every zone, the warn zone from the good tone and the bad zone from the warn tone.
+            let shaded = match (cx.style.look, zone) {
+                (MeterLook::Video | MeterLook::Desk, 0) => Some((0.0, warn_top, top.mix(cx.style.shade, SHADE_AT_FLOOR))),
+                (MeterLook::Desk, 1) => Some((warn_top, bad_top, cx.resolve(&cx.style.good))),
+                (MeterLook::Desk, _) => Some((bad_top, 1.0, cx.resolve(&cx.style.warn))),
+                (MeterLook::Standard | MeterLook::Video, _) => None,
+            };
+            let Some((from_zone, to_zone, floor)) = shaded else {
+                draw.fill(&PaintShape::Rect(span(a, b), CornerRadius::ZERO), top);
                 continue;
+            };
+            // The zone shades in `SHADE_STEPS` strips over its whole extent, from its floor tone up to its own tone at
+            // its top, filled up to `b`, so a partly filled zone ends in the tone its level reaches.
+            let whole = (to_zone - from_zone).max(f32::EPSILON);
+            let steps = (((b - from_zone) / whole * SHADE_STEPS as f32).ceil().max(1.0) as usize).min(SHADE_STEPS);
+            for step in 0..steps {
+                let from = (from_zone + whole * step as f32 / SHADE_STEPS as f32).max(a);
+                let to = (from_zone + whole * (step + 1) as f32 / SHADE_STEPS as f32).min(b);
+                if to > from {
+                    let ink = floor.mix(top, ((to - from_zone) / whole).clamp(0.0, 1.0));
+                    draw.fill(&PaintShape::Rect(span(from, to), CornerRadius::ZERO), ink);
+                }
             }
-            draw.fill(&PaintShape::Rect(span(a, b), CornerRadius::ZERO), cx.resolve(color));
         }
         if let Some(peak) = self.peak.filter(|peak| peak.is_finite()) {
             let length = if horizontal { bar.width() } else { bar.height() };
@@ -237,6 +282,7 @@ impl LevelMeter<'_> {
             clip_light: None,
             clip_latch: None,
             in_well: false,
+            latched: false,
         }
     }
 
@@ -244,6 +290,32 @@ impl LevelMeter<'_> {
     pub fn peak(mut self, peak: f32) -> Self {
         self.peak = Some(peak);
         self
+    }
+
+    /// The clip cell at the bar's end and the bar beside it, when the meter shows a clip light or a clip latch: a
+    /// square of the bar's thickness, at the top of a vertical bar and the reading end of a horizontal one.
+    fn clip_cell(&self, content: Rect, rtl: bool) -> Option<(Rect, Rect)> {
+        if self.clip_light.is_none() && self.clip_latch.is_none() {
+            return None;
+        }
+        let mut bar = content;
+        let side = bar.width().min(bar.height());
+        let cell = if self.axis == Axis::X {
+            if rtl {
+                let r = Rect::from_min_size(bar.min, Vec2::new(side, bar.height()));
+                bar.min.x += side;
+                r
+            } else {
+                let r = Rect::from_min_size(pos2(bar.max.x - side, bar.min.y), Vec2::new(side, bar.height()));
+                bar.max.x -= side;
+                r
+            }
+        } else {
+            let r = Rect::from_min_size(bar.min, Vec2::new(bar.width(), side));
+            bar.min.y += side;
+            r
+        };
+        Some((cell, bar))
     }
 }
 
@@ -308,11 +380,9 @@ pub struct MeterBridge<'a> {
     clip_light: Option<f32>,
     /// The dBFS range the bars and the scale cover: the given range, else the scale's, else −60…0.
     #[prop]
-    #[allow(dead_code)] // P3(controls-w3): cw.C13
     range: Option<RangeInclusive<f32>>,
     /// The bars' warn and bad thresholds.
     #[prop]
-    #[allow(dead_code)] // P3(controls-w3): cw.C14
     zones: MeterZones,
 }
 
@@ -375,17 +445,39 @@ const SCALE: PartKey = PartKey::new("scale");
 const LOUDNESS: PartKey = PartKey::new("loudness");
 
 impl MeterBridge<'_> {
+    /// The one range the bars and the scale cover: the given range, else the scale's, else −60…0.
+    fn effective_range(&self) -> RangeInclusive<f32> {
+        self.range.clone().or_else(|| self.scale.as_ref().map(|scale| scale.range.clone())).unwrap_or(-60.0..=0.0)
+    }
+
+    /// Whether the look shows a scale and names: the desk look shows neither.
+    fn labelled(look: MeterLook) -> bool {
+        match look {
+            MeterLook::Standard | MeterLook::Video => true,
+            MeterLook::Desk => false,
+        }
+    }
+
     /// The room the scale's labels take: its widest label, the end of its range further from zero, as production sized
-    /// its scale column, so a narrow bridge keeps the scale while its labels fit.
+    /// its scale column, so a narrow bridge keeps the scale while its labels fit. None in the desk look.
     fn scale_width(&self, style: &MeterBridgeStyle) -> f32 {
+        if self.scale.is_none() || !Self::labelled(style.look) {
+            return 0.0;
+        }
         let label =
             |value: f32| format!("{value}").chars().map(|c| if c.is_ascii_digit() { style.scale_digit } else { style.scale_sign }).sum::<f32>();
-        self.scale.as_ref().map_or(0.0, |scale| label(*scale.range.start()).max(label(*scale.range.end())))
+        let range = self.effective_range();
+        label(*range.start()).max(label(*range.end()))
     }
 
     // Each scale label is one line high. The first candidate step with enough space between centres fits.
     fn arrange(&self, room: Rect, style: &MeterBridgeStyle, rtl: bool) -> Arrangement {
         let video = style.look == MeterLook::Video;
+        // The desk look keeps its bars a hairline apart in one edged well, with no scale and no names.
+        let desk = style.look == MeterLook::Desk;
+        let labelled = Self::labelled(style.look);
+        let range = self.effective_range();
+        let (lo, hi) = (*range.start(), *range.end());
         // The video look's well reaches `inset` past the bars and the scale; the standard look's is the bars' own.
         // A bridge too small for the inset gives it up, so its bars keep a share of the room.
         let inset = if video { style.inset.min(room.width().max(0.0) / 4.0) } else { 0.0 };
@@ -419,7 +511,7 @@ impl MeterBridge<'_> {
             None
         };
         let bottom = readout.map_or(room.max.y, |(r, _)| (r.min.y - gap).max(room.min.y));
-        let feet_height = if !self.names.is_empty() && bottom - room.min.y >= style.feet_height { line } else { 0.0 };
+        let feet_height = if labelled && !self.names.is_empty() && bottom - room.min.y >= style.feet_height { line } else { 0.0 };
         let well_bottom = (bottom - feet_height).max(room.min.y);
         // The bars and the scale stand inside the well's inset; in the video look the bars' ends stand at least half a
         // line in, so the numbers centred on their levels, 0 dB on the bars' top, stay in the well.
@@ -429,12 +521,10 @@ impl MeterBridge<'_> {
             pos2((room.max.x - inset).max(room.min.x + inset), (well_bottom - ends).max(room.min.y + ends)),
         );
         let bars_bottom = inner.max.y;
-        let scale = self.scale.as_ref().filter(|scale| {
-            scale.range.start().is_finite()
-                && scale.range.end().is_finite()
-                && scale.range.end() > scale.range.start()
-                && inner.width() >= min_bars + gap + label_width
-        });
+        let scale = self
+            .scale
+            .as_ref()
+            .filter(|_| labelled && lo.is_finite() && hi.is_finite() && hi > lo && inner.width() >= min_bars + gap + label_width);
         let available_height = (bars_bottom - inner.min.y).max(0.0);
         let step = scale.and_then(|scale| {
             scale.steps.iter().copied().find(|step| {
@@ -443,9 +533,9 @@ impl MeterBridge<'_> {
                     && if video {
                         // The video look's numbers stand centred on their levels, apart while their figures do not
                         // touch, as production's small scale thinned out.
-                        available_height * *step / (scale.range.end() - scale.range.start()) >= style.scale_glyph
+                        available_height * *step / (hi - lo) >= style.scale_glyph
                     } else {
-                        (available_height - scale_line).max(0.0) * *step / (scale.range.end() - scale.range.start()) >= scale_line
+                        (available_height - scale_line).max(0.0) * *step / (hi - lo) >= scale_line
                     }
                     && available_height >= style.scale_height
             })
@@ -457,7 +547,9 @@ impl MeterBridge<'_> {
         let span = (bars_right - bars_left).max(0.0);
         let bar_gap = if n > 1 {
             let between = (n - 1) as f32;
-            gap.min(((span - least_bars) / between).max(style.hairline)).min(span / (2 * n - 1) as f32)
+            // The desk look's bars stand a hairline apart at every width.
+            let widest = if desk { style.hairline } else { gap };
+            widest.min(((span - least_bars) / between).max(style.hairline)).min(span / (2 * n - 1) as f32)
         } else {
             0.0
         };
@@ -473,9 +565,7 @@ impl MeterBridge<'_> {
             }
         }
         let mut labels = Vec::new();
-        if let (Some(scale), Some(step)) = (scale, step) {
-            let lo = *scale.range.start();
-            let hi = *scale.range.end();
+        if let Some(step) = step {
             let x = if scale_start { inner.min.x } else { bars_right + gap };
             // The video look's numbers end against the well's end, wherever the bars leave the column's start.
             let column = if video && !scale_start { (inner.max.x - x).max(label_width) } else { label_width };
@@ -521,7 +611,10 @@ impl Component for MeterBridge<'_> {
         let control = cx.control();
         let look = cx.variant_look();
         // The video look's readout values are set in figures of one width.
-        let value_role = if cx.env::<MeterLook>() == MeterLook::Video { TypeRole::Mono } else { TypeRole::Caption };
+        let value_role = match cx.env::<MeterLook>() {
+            MeterLook::Video => TypeRole::Mono,
+            MeterLook::Standard | MeterLook::Desk => TypeRole::Caption,
+        };
         MeterBridgeStyle {
             metrics: Metrics::new(),
             track: craft_ui::display::bar_track(cx),
@@ -562,15 +655,20 @@ impl Component for MeterBridge<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let style = cx.style;
         let n = self.channels.len() as f32;
-        let scale = if self.scale.is_some() { self.scale_width(style) + style.gap } else { 0.0 };
+        let labelled = Self::labelled(style.look);
+        let scale = if self.scale.is_some() && labelled { self.scale_width(style) + style.gap } else { 0.0 };
         // At its least the bars stand a heavy stroke wide with hairline gaps, as `arrange` narrows them; offered less
         // room than its full bars take, the bridge takes the room, down to that least, so a row that holds it (a
         // surround strip's six bars beside a fader) keeps it, scale and all, inside the row.
         let least = n * style.thinnest.min(style.track.thickness) + (n - 1.0).max(0.0) * style.hairline;
-        let full = n * (style.track.thickness + style.gap);
-        let video = style.look == MeterLook::Video;
-        let inset = if video { 2.0 * style.inset } else { 0.0 };
-        let ends = if video { 2.0 * style.inset.max(style.line * style.scale_text / 2.0) } else { 0.0 };
+        let (full, inset, ends) = match style.look {
+            MeterLook::Standard => (n * (style.track.thickness + style.gap), 0.0, 0.0),
+            MeterLook::Video => {
+                (n * (style.track.thickness + style.gap), 2.0 * style.inset, 2.0 * style.inset.max(style.line * style.scale_text / 2.0))
+            }
+            // The desk look's bars stand a hairline apart.
+            MeterLook::Desk => (n * style.track.thickness + (n - 1.0).max(0.0) * style.hairline, 0.0, 0.0),
+        };
         let bars = match (cx.proposal, cx.room) {
             (Proposal::Min, _) => least,
             (_, Some(room)) => full.min(room - scale - inset).max(least),
@@ -578,7 +676,8 @@ impl Component for MeterBridge<'_> {
         };
         Vec2::new(
             bars + scale + inset,
-            ends + if self.readout.is_some() { style.readout_height + style.gap } else { 0.0 } + if self.names.is_empty() { 0.0 } else { style.line },
+            ends + if self.readout.is_some() { style.readout_height + style.gap } else { 0.0 }
+                + if self.names.is_empty() || !labelled { 0.0 } else { style.line },
         )
     }
     fn fills(&self) -> Option<Axis> {
@@ -604,13 +703,18 @@ impl Component for MeterBridge<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let parts = self.arrange(cx.content_rect, cx.style, cx.flow.is_rtl());
-        let range = self.scale.as_ref().map_or(-60.0..=0.0, |s| s.range.clone());
+        let range = self.effective_range();
         let video = cx.style.look == MeterLook::Video;
         // One sunken well holds every bar, as a mixer's meter bridge draws it; the bars stand in it without edges of
-        // their own. The video look's well is edgeless and holds the scale too.
+        // their own. The video look's well is edgeless and holds the scale too; the standard and desk looks' well is
+        // the bars' own, inside a hairline edge.
+        let edged = match cx.style.look {
+            MeterLook::Video => None,
+            MeterLook::Standard | MeterLook::Desk => parts.bars.iter().copied().reduce(|a, b| a.union(b)),
+        };
         if let Some(well) = parts.well {
             ui.draw().fill(&PaintShape::Rect(well, CornerRadius::ZERO), cx.resolve(&cx.style.track.unfilled));
-        } else if let Some(well) = parts.bars.iter().copied().reduce(|a, b| a.union(b)) {
+        } else if let Some(well) = edged {
             let well = PaintShape::Rect(well, CornerRadius::ZERO);
             let draw = ui.draw();
             draw.fill(&well, cx.resolve(&cx.style.track.unfilled));
@@ -618,8 +722,7 @@ impl Component for MeterBridge<'_> {
         }
         for (i, (channel, rect)) in self.channels.iter().zip(&parts.bars).enumerate() {
             let name = self.names.get(i).map(|n| cx.env.resolve(n).as_str().to_owned()).unwrap_or_else(|| i.to_string());
-            let mut meter = LevelMeter::new(name.clone(), channel.level).range(range.clone());
-            // P3(controls-w3): cw.C15
+            let mut meter = LevelMeter::new(name.clone(), channel.level).range(range.clone()).zones(self.zones);
             if let Some(peak) = channel.peak {
                 meter = meter.peak(peak);
             }

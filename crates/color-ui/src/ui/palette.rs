@@ -274,7 +274,6 @@ impl<'a> SwatchPalette<'a> {
             recent,
             per_row,
         } = self;
-        let _ = per_row; // P3(controls-w3): cw.C12
         let recent = recent.filter(|(_, colors)| !colors.is_empty());
         let recent_cells: Vec<(Label, Srgba)> =
             recent.iter().flat_map(|(_, colors)| colors.iter()).map(|color| (Label::from(color.to_hex()), *color)).collect();
@@ -297,6 +296,9 @@ impl<'a> SwatchPalette<'a> {
                     .activate(ActivateOn::Click)
                     .space(SpaceAction::ActivateLead)
                     .selection(Bind::bound(&mut current));
+                if let Some(columns) = per_row {
+                    table = table.per_row(columns);
+                }
                 if let Some(index) = preferred {
                     table = table.rows_stamp(index as u64).lead_on_open(LeadOnOpen::Selected);
                 }
