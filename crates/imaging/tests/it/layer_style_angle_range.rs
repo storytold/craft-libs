@@ -250,3 +250,46 @@ fn escape_during_a_multi_pass_drag_on_a_shown_wrapped_angle_puts_back_the_stored
     let cancelled = edits.iter().rev().find(|event| matches!(event, EditEvent::Cancel { .. })).and_then(EditEvent::landed).map(angles);
     assert_eq!(cancelled, Some((200.0, Some(200.0), Some(200.0))), "the cancel puts back the stored style");
 }
+
+/// A dial drag on an Angle field with a custom range of one turn from 0 (0..=360), from 270 (straight down) towards
+/// 4 o'clock: the dial proposes values in the field's range, so each preview the host applies comes back as the
+/// value it proposed, and the drag runs to its commit instead of cancelling itself after its first preview.
+#[trial]
+fn a_dial_drag_on_a_custom_zero_to_a_turn_range_commits_inside_that_range() {
+    let mut spec = EffectSpec::photoshop(EffectKind::Satin);
+    for field in spec.fields.iter_mut().filter(|field| field.key == "angle") {
+        field.kind = FieldKind::Angle { min: 0.0, max: 360.0, reset_alignment: None };
+    }
+    let mut params = spec.defaults.clone();
+    params.set("angle", craft_imaging::layer_style::StyleValue::Number(270.0));
+    let effects = vec![EffectInstance { id: EffectId(1), kind: EffectKind::Satin, on: true, params }];
+    let draft = Rc::new(RefCell::new(LayerStyleDraft::new(LayerStyle { effects, ..LayerStyle::default() })));
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let (shown, kept) = (draft.clone(), edits.clone());
+    let (specs, channels) = (vec![spec], ["R", "G", "B"].map(String::from).to_vec());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut draft = shown.borrow_mut();
+        let out = LayerStyleDialog::new("Layer Style", &draft, &channels).specs(&specs).show(ui);
+        out.apply_view(&mut draft);
+        for event in out.edit {
+            if let Some(style) = event.value() {
+                draft.style = style.clone();
+            }
+            kept.borrow_mut().push(event);
+        }
+    });
+    fixture.room(ROOM).settle();
+    let dial = fixture
+        .by_role(Role::SLIDER)
+        .into_iter()
+        .find(|target| name(fixture.tree(), target.node) == Some("Angle"))
+        .unwrap_or_else(|| panic!("an Angle dial"));
+    let (center, reach) = (dial.center(), dial.rect.width().min(dial.rect.height()) / 3.0);
+    // From 6 o'clock (270) round towards 4 o'clock: angles the default −180..=180 dial would propose as negatives.
+    fixture.drag_at_pausing(center + Vec2::new(0.0, reach), Vec2::new(reach, -reach / 2.0), |_| {});
+    let edits = edits.borrow();
+    assert!(!edits.iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "the drag does not cancel itself: {edits:?}");
+    assert!(edits.iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the drag commits: {edits:?}");
+    let angle = draft.borrow().style.effect(EffectId(1)).and_then(|effect| effect.params.number("angle"));
+    assert!(angle.is_some_and(|angle| (300.0..=360.0).contains(&angle)), "the committed angle is inside 0..=360: {angle:?}");
+}
