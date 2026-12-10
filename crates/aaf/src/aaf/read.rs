@@ -140,7 +140,8 @@ pub(crate) fn read(
     report: &mut Report,
     references: Option<&mut BTreeMap<usize, super::FileReference>>,
 ) -> Result<Document> {
-    let root = store::read(bytes).map_err(|e| Error::Parse { format: "AAF", message: e })?;
+    let mut root = store::read(bytes).map_err(|e| Error::Parse { format: "AAF", message: e })?;
+    super::classes::resolve(&mut root);
     document(&root, options, report, None, &|_| None, references, |_, _, _| {})
 }
 
