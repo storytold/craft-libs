@@ -86,7 +86,8 @@ pub enum SelectLook {
     Fitted,
     /// A label: the face's text in the caption type role with the select's [`mark`](Select::mark) after it in place
     /// of the chevron, on no box, as wide as the entry it shows. No edge shows while it is open or focused; keyboard
-    /// focus shows the one focus ring. An app header's workspace switcher that reads as the workspace's name.
+    /// focus shows the one focus ring. An app header's workspace switcher that reads as the workspace's name. Without a
+    /// mark the chevron follows the text: a row's choice read as its short value (an effect row's blend mode).
     Mark,
 }
 

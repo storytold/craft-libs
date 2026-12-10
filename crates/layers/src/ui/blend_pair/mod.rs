@@ -10,7 +10,7 @@ use craft_ui::contract::{
 use craft_ui::pickers::{Select, SelectLook};
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, StyleCx};
-use craft_ui::text::NumberField;
+use craft_ui::text::{FieldLook, NumberField};
 use egui::{Rect, Response, Vec2};
 
 use super::rows::{BlendRowsWords, LayerPropertyEdit, PERCENT, percent_events, percent_number};
@@ -34,8 +34,8 @@ pub enum BlendArrangement {
     /// The select above the opacity field.
     #[default]
     Stacked,
-    /// The select and the opacity field on one line, the field without its pop-up slider: a plain field a drag on it
-    /// scrubs, so the pair fits beside a row's name (an effect row's).
+    /// The select and the opacity field on one line, both as text on the row and each as wide as its text, the field
+    /// without its pop-up slider and scrubbed by a drag, so the pair fits beside a row's name (an effect row's).
     Inline,
 }
 
@@ -53,11 +53,12 @@ pub struct BlendPairStyle {
 /// row hosts ([`LayersPanel::trailing`](super::panel::LayersPanel::trailing)). Its edits reuse
 /// [`LayerPropertyEdit::Blend`] and [`LayerPropertyEdit::Opacity`].
 ///
-/// - **Select**: [`SelectLook::Quiet`], taking the width the field leaves. It proposes nothing on hover: a pick, an
-///   arrow key or a wheel notch is a `Set`.
+/// - **Select**: stacked, [`SelectLook::Quiet`] filling the cell; inline, [`SelectLook::Mark`] with no mark, the
+///   shown mode (its entry's closed label) and the chevron as text, as wide as they are. It proposes nothing on hover:
+///   a pick, an arrow key or a wheel notch is a `Set`.
 /// - **Opacity**: the 0 to 100 % field [`BlendRows`](super::rows::BlendRows) uses, without a visible caption; its name
-///   says what it belongs to. Stacked, it has its pop-up slider; inline, it is a plain field a drag on it scrubs, as
-///   wide as its widest percent.
+///   says what it belongs to. Stacked, it has its pop-up slider; inline, it is the percent as text on the row
+///   ([`FieldLook::Inline`]) that a drag on it scrubs, as wide as its widest percent.
 /// - **Modes**: the pair owns its entries, built each pass in the language shown (`tr(mode.label())`).
 /// - **Names**: with [`name`](Self::name), "Blend Mode of {owner}" and "Opacity of {owner}"; else "Blend Mode" and
 ///   "Opacity".
@@ -150,24 +151,27 @@ impl BlendPair {
         (blend, opacity, words.off.clone())
     }
 
-    /// The blend select; while off, `reason` is its disabled tooltip and its description.
+    /// The blend select: stacked, a quiet box filling the cell; inline, the shown mode and its chevron as text on the
+    /// row, as wide as they are, so the name beside the pair keeps the room. While off, `reason` is its disabled tooltip
+    /// and its description.
     fn select<'s>(&'s self, name: &Label, reason: &Label) -> Select<'s, String> {
         let tip = TooltipSpec::new(name.clone());
-        let select = Select::new(name.clone(), Bind::given(self.mode.clone()), &self.modes)
-            .look(SelectLook::Quiet)
-            .sizing(Sizing::FillWidth)
-            .enabled(!self.off);
+        let (look, sizing) = match self.arrangement {
+            BlendArrangement::Stacked => (SelectLook::Quiet, Sizing::FillWidth),
+            BlendArrangement::Inline => (SelectLook::Mark, Sizing::Content),
+        };
+        let select = Select::new(name.clone(), Bind::given(self.mode.clone()), &self.modes).look(look).sizing(sizing).enabled(!self.off);
         if self.off { select.tooltip(tip.disabled_text(reason.clone())).description(reason.as_str()) } else { select.tooltip(tip) }
     }
 
-    /// The opacity field: stacked with its pop-up slider, inline a plain field a drag on it scrubs, as wide as its
-    /// widest percent rather than a number cell, so the name beside the pair keeps the row's middle. While off,
-    /// `reason` is its disabled tooltip and its description.
+    /// The opacity field: stacked with its pop-up slider, inline the percent as text on the row (the inline field
+    /// look) that a drag on it scrubs, as wide as its widest percent rather than a number cell, so the name beside the
+    /// pair keeps the row's middle. While off, `reason` is its disabled tooltip and its description.
     fn field(&self, name: &Label, reason: &Label) -> NumberField<'static> {
         let field = percent_number(name, self.opacity, !self.off, self.off.then_some(reason));
         let field = match self.arrangement {
             BlendArrangement::Stacked => field.popup_slider(PERCENT),
-            BlendArrangement::Inline => field.sizing(Sizing::Content),
+            BlendArrangement::Inline => field.look(FieldLook::Inline).sizing(Sizing::Content),
         };
         if self.off { field.description(reason.as_str()) } else { field }
     }
@@ -188,8 +192,8 @@ impl Component for BlendPair {
         Sense::empty()
     }
 
-    /// Stacked, the select over the field, filling the width offered; inline, the select's width and the field's own
-    /// width after it, so the name beside it keeps the rest. At its least, each control is at its own least: a row with
+    /// Stacked, the select over the field, filling the width offered; inline, the select's own width and the field's
+    /// after it, so the name beside it keeps the rest. At its least, each control is at its own least: a row with
     /// little room keeps the pair narrowed rather than dropping it.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let (blend, opacity, reason) = self.names(&cx.words::<BlendPairWords>(), &cx.words::<BlendRowsWords>());
@@ -206,10 +210,10 @@ impl Component for BlendPair {
         let field = cx.child("opacity", &mut self.field(&opacity, &reason), Proposal::Ideal);
         let select = {
             let mut select = self.select(&blend, &reason);
+            // Inline, the select takes its own width, not what the field leaves of the room.
             let room = match (self.arrangement, cx.room.filter(|room| room.is_finite())) {
-                (BlendArrangement::Inline, Some(room)) => Proposal::Width((room - field.x - gap).max(0.0)),
                 (BlendArrangement::Stacked, Some(room)) => Proposal::Width(room),
-                (_, None) => Proposal::Ideal,
+                _ => Proposal::Ideal,
             };
             cx.child("mode", &mut select, room)
         };
@@ -241,10 +245,15 @@ impl Component for BlendPair {
             }
             BlendArrangement::Inline => {
                 // In a rect narrower than the two sizes, the select narrows to its least first, then the field to its.
+                // In a wider one the two keep their sizes at the end edge.
                 let [least_select, least_field] = self.least;
                 let field_width = field_width.min((rect.width() - gap - least_select).max(least_field)).min(rect.width());
-                let rest = (rect.width() - field_width - gap).max(0.0);
-                let (mode_x, field_x) = if rtl { (rect.max.x - rest, rect.min.x) } else { (rect.min.x, rect.max.x - field_width) };
+                let rest = (rect.width() - field_width - gap).max(0.0).min(select.x);
+                let (mode_x, field_x) = if rtl {
+                    ((rect.min.x + field_width + gap).min(rect.max.x - rest), rect.min.x)
+                } else {
+                    ((rect.max.x - field_width - gap - rest).max(rect.min.x), rect.max.x - field_width)
+                };
                 let centred =
                     |x: f32, width: f32, height: f32| Rect::from_min_size(egui::pos2(x, rect.center().y - height / 2.0), Vec2::new(width, height));
                 (centred(mode_x, rest, select.y), centred(field_x, field_width, field.y))

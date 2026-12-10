@@ -19,6 +19,9 @@ const OWNER: &str = "Layer 1";
 /// The opacity the layer starts at.
 const START: f64 = 80.0;
 
+/// A mode whose name is long enough to elide ("Linear Dodge (Add)").
+const LONG_MODE: &str = "linearDodge";
+
 #[trial]
 fn both_arrangements_keep_the_mode_and_the_opacity_apart_inside_the_cell() {
     for arrangement in [BlendArrangement::Stacked, BlendArrangement::Inline] {
@@ -75,7 +78,8 @@ fn both_arrangements_keep_the_mode_and_the_opacity_apart_inside_the_cell() {
 }
 
 /// An inline pair a panel's rows host as a cell that drops first narrows toward its least before it drops: across
-/// panel widths, some width shows the pair narrower than at a wide panel, inside its row, its two controls apart.
+/// panel widths, some width shows the pair narrower than at a wide panel, inside its row, its two controls apart. The
+/// pair shows a mode with a long name, which its select can elide; a short one is already at its least.
 #[trial]
 fn an_inline_pair_in_a_drops_first_cell_narrows_before_it_drops() {
     use craft_layers::ui::panel::{LayersPanel, TrailingFit};
@@ -88,11 +92,11 @@ fn an_inline_pair_in_a_drops_first_cell_narrows_before_it_drops() {
     let shown = |width: f32| {
         let mut tree = FakeLayers::default();
         tree.add(None, LayerInfo::new(OWNER, LayerKind::Pixel), false);
-        let modes = tree.blend_modes(false, "normal");
+        let modes = tree.blend_modes(false, LONG_MODE);
         let tree = Tracked::new(tree);
         let mut fixture = Fixture::new(move |ui| {
             let cell = |row: &craft_layers::ui::tree::LayerRowKey<u32>, _: &LayerInfo| {
-                row.is_layer().then(|| BlendPair::new(modes.clone(), "normal", START).arrangement(BlendArrangement::Inline).name(OWNER))
+                row.is_layer().then(|| BlendPair::new(modes.clone(), LONG_MODE, START).arrangement(BlendArrangement::Inline).name(OWNER))
             };
             let _ = LayersPanel::new(&tree).trailing(cell, |_, _| {}).trailing_fit(TrailingFit::DropsFirst).show(ui);
         });
@@ -156,7 +160,8 @@ fn effect_row_pair(panel: f32) -> (Option<(Rect, Rect)>, Option<Rect>, Option<Re
 }
 
 /// An effect row no wider than a 294 pt panel keeps its inline pair whole beside its name, as the panel drops the
-/// pair first for the name: the inline field is a plain drag field and the effect row lets its name narrow first.
+/// pair first for the name: the inline field is a plain drag field and the effect row lets its name narrow first. The
+/// pair is as wide as its text, so it stays in the row's end half and the row's middle is on the name.
 #[trial]
 fn an_effect_row_of_a_narrow_panel_keeps_its_inline_pair() {
     const PANEL: f32 = 294.0;
@@ -171,6 +176,8 @@ fn an_effect_row_of_a_narrow_panel_keeps_its_inline_pair() {
     assert!(span.min.x >= row.min.x - 0.5 && span.max.x <= row.max.x + 0.5, "the pair stays in its row: {span:?} in {row:?}");
     assert!(mode.max.x <= field.min.x + 0.5, "the select sits before the field, apart from it: {mode:?}, {field:?}");
     assert!(mode.min.x > row.min.x + 0.5, "the name keeps room before the pair: {mode:?} in {row:?}");
+    // A press on the row's middle selects the effect rather than opening its blend mode select.
+    assert!(span.min.x > row.center().x + 0.5, "the pair stays in the row's end half, clear of its middle: {span:?} in {row:?}");
     let name = name.expect("the effect row is named after the effect");
     assert!(name.intersects(row), "the effect's name shows in its row: {name:?} in {row:?}");
 }
