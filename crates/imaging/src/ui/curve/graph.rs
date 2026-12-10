@@ -570,9 +570,9 @@ fn follow(rules: &CurveRules, map: Map, reach: f32, curve: &Curve, drag: &mut Dr
     let target = [at[0] + drag.offset[0], at[1] + drag.offset[1]];
     let was = drag.index;
     let changed = match was {
-        Some(i) if outside && rules.can_delete(&points, i) => {
+        Some(i) if outside && rules.can_delete_point(&points, i) => {
             drag.corner = flags.get(i).copied().unwrap_or(false);
-            rules.delete(&mut points, i);
+            rules.delete_point(&mut points, i);
             drag.index = None;
             *selected = None;
             true

@@ -4,8 +4,8 @@
 //! lossless, P_Skip copies the selected reference with a zero motion vector, and deblocking cannot
 //! modify samples at these QPs).
 
-use crate::h264::decode::Decoder;
 use crate::h264::decode::cabac::{Cabac, NEXT_STATE, RANGE_TAB_LPS};
+use crate::h264::decode::{ChromaFormat, DecodedPicture, Decoder, Plane};
 use craft_media::bitstream::{BitWriter, escape_rbsp};
 
 const MB_W: usize = 4;
@@ -439,6 +439,13 @@ type Planes3 = (Vec<u8>, Vec<u8>, Vec<u8>);
 
 /// Validate the hand-built stream and its expected output with ffmpeg when available.
 fn cross_check_ffmpeg(stream: &[u8], expected: &[Planes3], name: &str) {
+    let want: Vec<u8> = expected.iter().flat_map(|(y, u, v)| y.iter().chain(u).chain(v).copied()).collect();
+    cross_check_ffmpeg_raw(stream, &want, name, "yuv420p");
+}
+
+/// [`cross_check_ffmpeg`] with the expected output as raw video `want` in ffmpeg pixel format
+/// `pix_fmt`.
+fn cross_check_ffmpeg_raw(stream: &[u8], want: &[u8], name: &str, pix_fmt: &str) {
     let Some(ff) = craft_media_testkit::ffmpeg_or_skip(name) else { return };
     let dir = craft_media_testkit::fixtures_dir("h264");
     let src = craft_media_testkit::temp_path(&dir.join(format!("{name}.h264")));
@@ -447,7 +454,7 @@ fn cross_check_ffmpeg(stream: &[u8], expected: &[Planes3], name: &str) {
     let ok = std::process::Command::new(&ff)
         .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
         .arg(&src)
-        .args(["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "yuv420p"])
+        .args(["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", pix_fmt])
         .arg(&dst)
         .status()
         .map(|s| s.success())
@@ -456,8 +463,8 @@ fn cross_check_ffmpeg(stream: &[u8], expected: &[Planes3], name: &str) {
     let got = std::fs::read(&dst).unwrap();
     let _ = std::fs::remove_file(&src);
     let _ = std::fs::remove_file(&dst);
-    let want: Vec<u8> = expected.iter().flat_map(|(y, u, v)| y.iter().chain(u).chain(v).copied()).collect();
-    assert!(got == want, "ffmpeg output differs from the expected output of {name} ({} vs {} bytes)", got.len(), want.len());
+    let first = got.iter().zip(want).position(|(a, b)| a != b);
+    assert!(got == want, "ffmpeg output differs from the expected output of {name} ({} vs {} bytes, first at byte {first:?})", got.len(), want.len());
 }
 
 #[test]
@@ -787,12 +794,16 @@ fn output_queue_counts_against_the_memory_budget() {
     assert!(err.to_string().contains("memory budget"), "{err}");
 }
 
-/// A held picture is charged at its own size (luma and both 4:2:0 chroma planes), the same
-/// count the budget uses for the incoming SPS's pictures.
+/// A held picture is charged at its own size (luma and both chroma planes, two bytes a sample
+/// above 8 bits), the same count the budget uses for the incoming SPS's pictures.
 #[test]
 fn a_held_frame_is_charged_at_its_own_size() {
-    let f = crate::h264::decode::picture::Frame::new(0, 0, 2, 3);
+    use crate::h264::decode::picture::Frame;
+    use crate::h264::decode::pixel::PicFormat;
+    let f = Frame::new(0, 0, 2, 3, PicFormat::default());
     assert_eq!(f.bytes(), (2 * 3 * 256 + 2 * 2 * 3 * 64) as u64);
+    let f = Frame::new(0, 0, 2, 3, PicFormat { c422: true, bit_depth_luma: 10, bit_depth_chroma: 10 });
+    assert_eq!(f.bytes(), 2 * (2 * 3 * 256 + 2 * 2 * 3 * 128) as u64);
 }
 
 /// A slice_qp_delta at the end of the Exp-Golomb range is an error, not an overflow of
@@ -816,5 +827,197 @@ fn slice_qp_addition_does_not_overflow() {
         stream.extend(nal(3, 5, &w.finish()));
         let r = Decoder::with_threads(1).decode(&stream, 0).map(|pics| pics.len());
         assert!(matches!(&r, Err(crate::h264::decode::Error::Invalid(m)) if m.contains("slice QP")), "slice_qp_delta {qp_delta}: {r:?}");
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// High 4:2:2 and High 10: I_PCM samples of 8 to 10 bits
+// ------------------------------------------------------------------------------------------------
+//
+// The same I_PCM / skip construction in the sample formats `Decoder::decode_pictures` adds:
+// I_PCM carries BitDepthY / BitDepthC bits a sample (7.3.5) and 16 chroma lines a macroblock in
+// 4:2:2, a skipped macroblock copies its reference, and deblocking cannot change these pictures.
+
+/// The sample format of a synthetic High 4:2:2 or High 10 stream.
+#[derive(Clone, Copy, Debug)]
+struct Wide {
+    c422: bool,
+    bits_y: u32,
+    bits_c: u32,
+}
+
+impl Wide {
+    /// Chroma lines a macroblock (MbHeightC).
+    fn mbhc(self) -> usize {
+        if self.c422 { 16 } else { 8 }
+    }
+    /// ffmpeg's raw pixel format of this layout, if it has one.
+    fn pix_fmt(self) -> Option<&'static str> {
+        match (self.c422, self.bits_y, self.bits_c) {
+            (true, 8, 8) => Some("yuv422p"),
+            (true, 9, 9) => Some("yuv422p9le"),
+            (true, 10, 10) => Some("yuv422p10le"),
+            (false, 8, 8) => Some("yuv420p"),
+            (false, 9, 9) => Some("yuv420p9le"),
+            (false, 10, 10) => Some("yuv420p10le"),
+            _ => None,
+        }
+    }
+    /// A plane as `decode_pictures` returns it: `U8` when luma and chroma are 8-bit, else `U16`.
+    fn plane(self, v: &[u16]) -> Plane {
+        if self.bits_y == 8 && self.bits_c == 8 { Plane::U8(v.iter().map(|&s| s as u8).collect()) } else { Plane::U16(v.to_vec()) }
+    }
+}
+
+/// Planes (Y, Cb, Cr) of a synthetic picture.
+type Wide3 = (Vec<u16>, Vec<u16>, Vec<u16>);
+
+/// SPS of High 4:2:2 (profile_idc 122) or High 10 (110) in format `fmt`: POC type 0 with a 4-bit
+/// lsb, 4 reference frames, MB_W x MB_H macroblocks.
+fn wide_sps(fmt: Wide) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.write_bits(if fmt.c422 { 122 } else { 110 }, 8);
+    w.write_bits(0, 8);
+    w.write_bits(30, 8);
+    w.write_ue(0); // sps id
+    w.write_ue(if fmt.c422 { 2 } else { 1 }); // chroma_format_idc
+    w.write_ue(fmt.bits_y - 8); // bit_depth_luma_minus8
+    w.write_ue(fmt.bits_c - 8); // bit_depth_chroma_minus8
+    w.write_bit(false); // qpprime_y_zero_transform_bypass_flag
+    w.write_bit(false); // seq_scaling_matrix_present_flag
+    w.write_ue(0); // log2_max_frame_num - 4
+    w.write_ue(0); // pic_order_cnt_type
+    w.write_ue(0); // log2_max_pic_order_cnt_lsb - 4
+    w.write_ue(4); // max_num_ref_frames
+    w.write_bit(false); // gaps
+    w.write_ue(MB_W as u32 - 1);
+    w.write_ue(MB_H as u32 - 1);
+    w.write_bit(true); // frame_mbs_only_flag
+    w.write_bit(true); // direct_8x8_inference
+    w.write_bit(false); // cropping
+    w.write_bit(false); // vui
+    w.rbsp_trailing();
+    nal(3, 7, &w.finish())
+}
+
+/// The pcm_sample_luma and pcm_sample_chroma of one I_PCM macroblock in format `fmt`, packed as
+/// coded (`bits_y` / `bits_c` bits each; a whole number of bytes for these formats).
+fn wide_pcm_mb(fmt: Wide, seed: &mut u32) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    for i in 0..256 + 2 * 8 * fmt.mbhc() {
+        *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let bits = if i < 256 { fmt.bits_y } else { fmt.bits_c };
+        w.write_bits(*seed >> (32 - bits), bits);
+    }
+    w.finish()
+}
+
+/// The samples of a packed I_PCM macroblock (see [`wide_pcm_mb`]): luma, Cb, Cr in raster order.
+fn wide_pcm_samples(fmt: Wide, packed: &[u8]) -> (Vec<u16>, Vec<u16>, Vec<u16>) {
+    let mut pos = 0usize;
+    let mut read = |bits: u32| {
+        let mut v = 0u16;
+        for _ in 0..bits {
+            v = (v << 1) | u16::from(packed[pos / 8] >> (7 - pos % 8) & 1);
+            pos += 1;
+        }
+        v
+    };
+    let y = (0..256).map(|_| read(fmt.bits_y)).collect();
+    let cb = (0..8 * fmt.mbhc()).map(|_| read(fmt.bits_c)).collect();
+    let cr = (0..8 * fmt.mbhc()).map(|_| read(fmt.bits_c)).collect();
+    (y, cb, cr)
+}
+
+/// Planes of a picture `mb_w` x `mb_h` macroblocks: its I_PCM macroblocks over `reference` (zero
+/// planes without one).
+fn render_wide(fmt: Wide, mbs: &[Option<Vec<u8>>], mb_w: usize, mb_h: usize, reference: Option<&Wide3>) -> Wide3 {
+    let (w, cw, ch) = (mb_w * 16, mb_w * 8, mb_h * fmt.mbhc());
+    let (mut y, mut u, mut v) = reference.cloned().unwrap_or_else(|| (vec![0; w * mb_h * 16], vec![0; cw * ch], vec![0; cw * ch]));
+    for (i, mb) in mbs.iter().enumerate() {
+        let Some(packed) = mb else { continue };
+        let (sy, su, sv) = wide_pcm_samples(fmt, packed);
+        let (x0, y0) = ((i % mb_w) * 16, (i / mb_w) * 16);
+        for r in 0..16 {
+            y[(y0 + r) * w + x0..][..16].copy_from_slice(&sy[r * 16..][..16]);
+        }
+        let cy0 = (i / mb_w) * fmt.mbhc();
+        for r in 0..fmt.mbhc() {
+            let o = (cy0 + r) * cw + x0 / 2;
+            u[o..o + 8].copy_from_slice(&su[r * 8..][..8]);
+            v[o..o + 8].copy_from_slice(&sv[r * 8..][..8]);
+        }
+    }
+    (y, u, v)
+}
+
+/// Decode `stream` through `decode_pictures` at 1 and 3 threads and compare with `expected`
+/// (`mb_h` macroblock rows a frame); with a name, check that ffmpeg agrees where it has the format.
+fn check_wide(fmt: Wide, stream: &[u8], expected: &[Wide3], mb_h: usize, name: Option<&str>) {
+    if let (Some(name), Some(pix_fmt)) = (name, fmt.pix_fmt()) {
+        let bytes = |v: &[u16], bits: u32| -> Vec<u8> {
+            if bits == 8 { v.iter().map(|&s| s as u8).collect() } else { v.iter().flat_map(|s| s.to_le_bytes()).collect() }
+        };
+        let want: Vec<u8> =
+            expected.iter().flat_map(|(y, u, v)| [bytes(y, fmt.bits_y), bytes(u, fmt.bits_c), bytes(v, fmt.bits_c)].concat()).collect();
+        cross_check_ffmpeg_raw(stream, &want, name, pix_fmt);
+    }
+    for threads in [1, 3] {
+        let mut dec = Decoder::with_threads(threads);
+        let mut out: Vec<DecodedPicture> = dec.decode_pictures(stream, 0).unwrap();
+        out.extend(dec.flush_pictures());
+        assert!(dec.take_error().is_none(), "{fmt:?} threads={threads}");
+        assert_eq!(out.len(), expected.len(), "{fmt:?} threads={threads}");
+        for (i, (p, e)) in out.iter().zip(expected).enumerate() {
+            let chroma = if fmt.c422 { ChromaFormat::C422 } else { ChromaFormat::C420 };
+            assert_eq!(
+                (p.width, p.height, p.chroma_width, p.chroma_height, p.chroma, p.bit_depth, p.bit_depth_chroma),
+                ((MB_W * 16) as u32, (mb_h * 16) as u32, (MB_W * 8) as u32, (mb_h * fmt.mbhc()) as u32, chroma, fmt.bits_y, fmt.bits_c),
+                "{fmt:?} picture {i}"
+            );
+            assert!(p.y == fmt.plane(&e.0), "{fmt:?} picture {i}: luma differs (threads={threads})");
+            assert!(p.u == fmt.plane(&e.1) && p.v == fmt.plane(&e.2), "{fmt:?} picture {i}: chroma differs (threads={threads})");
+        }
+        // `decode` returns 8-bit 4:2:0 only
+        let mut dec = Decoder::with_threads(threads);
+        assert!(matches!(dec.decode(stream, 0), Err(crate::h264::decode::Error::Unsupported(_))), "{fmt:?}");
+    }
+}
+
+const WIDE_FORMATS: [Wide; 6] = [
+    Wide { c422: true, bits_y: 8, bits_c: 8 },
+    Wide { c422: true, bits_y: 9, bits_c: 9 },
+    Wide { c422: true, bits_y: 10, bits_c: 10 },
+    Wide { c422: false, bits_y: 10, bits_c: 10 },
+    // luma and chroma of different bit depths (ffmpeg has no such raw format)
+    Wide { c422: true, bits_y: 10, bits_c: 9 },
+    Wide { c422: false, bits_y: 8, bits_c: 10 },
+];
+
+/// I_PCM macroblocks of 8, 9 and 10 bits in 4:2:2 and 4:2:0, in an I picture and between skipped
+/// macroblocks of P pictures, CAVLC and CABAC.
+#[test]
+fn pcm_of_4_2_2_and_high_bit_depths() {
+    for fmt in WIDE_FORMATS {
+        for cabac in [false, true] {
+            let mut seed = 21 + fmt.bits_y + 3 * fmt.bits_c;
+            let all: Vec<Option<Vec<u8>>> = (0..NMB).map(|_| Some(wide_pcm_mb(fmt, &mut seed))).collect();
+            let mixed: Vec<Option<Vec<u8>>> = (0..NMB).map(|i| (i % 3 == 1).then(|| wide_pcm_mb(fmt, &mut seed))).collect();
+            let pics = [
+                Pic { idr: true, ref_idc: 3, poc_lsb: Some(0), mbs: all.clone(), ..Default::default() },
+                Pic { frame_num: 1, ref_idc: 2, poc_lsb: Some(2), mbs: mixed.clone(), ..Default::default() },
+                Pic { frame_num: 2, ref_idc: 0, poc_lsb: Some(4), mbs: vec![None; NMB], ..Default::default() },
+            ];
+            let mut stream = wide_sps(fmt);
+            stream.extend(pps(cabac, false));
+            for p in &pics {
+                stream.extend(slice_nal(p, cabac));
+            }
+            let p0 = render_wide(fmt, &all, MB_W, MB_H, None);
+            let p1 = render_wide(fmt, &mixed, MB_W, MB_H, Some(&p0));
+            let name =
+                format!("synth_pcm_{}_{}_{}_{}", if fmt.c422 { 422 } else { 420 }, fmt.bits_y, fmt.bits_c, if cabac { "cabac" } else { "cavlc" });
+            check_wide(fmt, &stream, &[p0, p1.clone(), p1], MB_H, Some(&name));
+        }
     }
 }

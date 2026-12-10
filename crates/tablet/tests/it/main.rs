@@ -1,6 +1,7 @@
 //! The macOS reader end to end, on the main thread (`harness = false`): install it, dispatch
 //! real tablet `NSEvent`s through `-[NSApplication sendEvent:]` (where AppKit runs local
-//! monitors), and check the samples the callback gets; dropping the monitor removes it.
+//! monitors), and check the samples the callback gets; dropping the monitor removes it. Mouse coalescing is off while
+//! any monitor is installed and back to its earlier setting once the last one drops.
 
 #[cfg(target_os = "macos")]
 fn main() {
@@ -38,10 +39,12 @@ fn main() {
     };
 
     let seen: Rc<RefCell<Vec<Option<Sample>>>> = Rc::default();
+    let coalescing_before = NSEvent::isMouseCoalescingEnabled();
     let monitor = {
         let seen = seen.clone();
         Monitor::install(move |s| seen.borrow_mut().push(s)).expect("install on the main thread")
     };
+    assert!(!NSEvent::isMouseCoalescingEnabled(), "a fast stroke keeps every pen report");
     app.sendEvent(&event(CGEventType::LeftMouseDragged, 0.5, (0.5, 0.0), CGEventMouseSubtype::TabletPoint));
     app.sendEvent(&event(CGEventType::LeftMouseDragged, 1.0, (0.0, 0.0), CGEventMouseSubtype::Default));
     {
@@ -52,8 +55,29 @@ fn main() {
         assert_eq!(seen[1], None, "a mouse event resets to mouse");
     }
     drop(monitor);
+    assert_eq!(NSEvent::isMouseCoalescingEnabled(), coalescing_before, "dropping the monitor restores the setting");
     app.sendEvent(&event(CGEventType::LeftMouseDragged, 0.5, (0.0, 0.0), CGEventMouseSubtype::TabletPoint));
     assert_eq!(seen.borrow().len(), 2, "the monitor is gone after drop");
+
+    // Coalescing is the app's setting: overlapping monitors restore it only when the last drops, in either order.
+    for before in [true, false] {
+        for older_first in [true, false] {
+            NSEvent::setMouseCoalescingEnabled(before);
+            let older = Monitor::install(|_| {}).expect("older monitor");
+            let newer = Monitor::install(|_| {}).expect("newer monitor");
+            let last = if older_first {
+                drop(older);
+                newer
+            } else {
+                drop(newer);
+                older
+            };
+            assert!(!NSEvent::isMouseCoalescingEnabled(), "off until the last monitor drops");
+            drop(last);
+            assert_eq!(NSEvent::isMouseCoalescingEnabled(), before, "the last drop restores the setting");
+        }
+    }
+    NSEvent::setMouseCoalescingEnabled(coalescing_before);
     println!("monitor_macos: ok");
 }
 

@@ -41,7 +41,9 @@ const MAX_PEAK_NITS: f64 = 10_000.0;
 /// and reads as [`REFERENCE_PEAK_NITS`]. The gamma is always finite and above 0.
 pub fn hlg_system_gamma(display_peak_nits: f64) -> f64 {
     let peak = if display_peak_nits > 0.0 { display_peak_nits.min(MAX_PEAK_NITS) } else { REFERENCE_PEAK_NITS };
-    REFERENCE_GAMMA * 1.111f64.powf((peak / REFERENCE_PEAK_NITS).log2())
+    // A difference of logarithms, not the logarithm of peak / 1000: that quotient underflows to 0
+    // for a subnormal peak, and its logarithm, −∞, would make the gamma 0.
+    REFERENCE_GAMMA * 1.111f64.powf(peak.log2() - REFERENCE_PEAK_NITS.log2())
 }
 
 /// `v` with NaN read as 0 and ±∞ as the largest finite value of its sign.
@@ -108,8 +110,9 @@ impl Ootf {
 
     /// The exponent (1 − γ)/γ the luminance is raised to by
     /// [`apply_inverse`](Self::apply_inverse), so that (1 + [`exponent`](Self::exponent)) ·
-    /// (1 + this) = 1. It is finite: for a peak so far below 1 cd/m² that the gamma nears 0, it
-    /// is the largest finite value.
+    /// (1 + this) = 1 to f32 rounding, for a display peak of at least about 1 cd/m². It is finite:
+    /// for a peak so far below that the gamma nears 0, [`exponent`](Self::exponent) rounds to −1
+    /// (the product is then 0), and this is the largest finite value.
     pub fn inverse_exponent(&self) -> f32 {
         self.inverse_exponent
     }
@@ -128,8 +131,11 @@ impl Ootf {
 
     /// One pixel of display light on the primaries [`weights`](Self::weights) are for,
     /// 1.0 = the display's peak, back to scene light (HLG 100% = 1): E = Fd · Yd^((1−γ)/γ), with
-    /// Yd the luminance of Fd by the same weights. It undoes [`apply`](Self::apply) for light
-    /// whose luminance is above 0. Nothing is clamped, so light above the display's peak gives
+    /// Yd the luminance of Fd by the same weights. It undoes [`apply`](Self::apply) to within f32
+    /// rounding for light whose luminance is above 0, on a display with a peak of at least about
+    /// 1 cd/m² and light that neither overflows f32 nor is read as finite (see below): at an
+    /// extreme peak or at the end of f32's range the round trip can lose information, and only
+    /// the finite result is promised. Nothing is clamped, so light above the display's peak gives
     /// scene light above HLG 100%.
     ///
     /// Light whose luminance is at or below 0 is black: `apply` gives no light there but black,
@@ -230,7 +236,19 @@ mod tests {
     const HOSTILE_VALUES: [f32; 11] = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, -f32::MAX, f32::MIN_POSITIVE, -0.5, 0.0, 0.5, 1.5, 1e30];
 
     /// Display peaks that name no display, or one at the ends of what the gamma takes.
-    const HOSTILE_PEAKS: [f64; 9] = [f64::NAN, f64::NEG_INFINITY, -100.0, 0.0, 1e-300, SDR_PEAK_NITS, REFERENCE_PEAK_NITS, 1e300, f64::INFINITY];
+    const HOSTILE_PEAKS: [f64; 11] = [
+        f64::NAN,
+        f64::NEG_INFINITY,
+        -100.0,
+        0.0,
+        f64::from_bits(1),
+        f64::MIN_POSITIVE,
+        1e-300,
+        SDR_PEAK_NITS,
+        REFERENCE_PEAK_NITS,
+        1e300,
+        f64::INFINITY,
+    ];
 
     /// The SDR display, BT.2100's reference display, the ends of BT.2100's gamma formula and the
     /// top of the PQ range.
@@ -243,6 +261,17 @@ mod tests {
         for peak in (400..=2000).step_by(50).map(f64::from) {
             let bt2100 = 1.2 + 0.42 * (peak / 1000.0).log10();
             assert!((hlg_system_gamma(peak) - bt2100).abs() < 0.012, "{peak}: {} vs {bt2100}", hlg_system_gamma(peak));
+        }
+    }
+
+    /// Every peak above 0 names a display, a subnormal one too, so the gamma follows the formula
+    /// down to the smallest peak: it falls with the peak and stays above 0.
+    #[test]
+    fn the_system_gamma_falls_with_the_peak_and_stays_above_0_down_to_the_smallest_peak() {
+        let peaks = [MAX_PEAK_NITS, REFERENCE_PEAK_NITS, SDR_PEAK_NITS, f64::MIN_POSITIVE, f64::from_bits(1)];
+        for pair in peaks.windows(2) {
+            let (brighter, dimmer) = (hlg_system_gamma(pair[0]), hlg_system_gamma(pair[1]));
+            assert!(dimmer.is_finite() && 0.0 < dimmer && dimmer < brighter, "{:e}: {dimmer:e} after {:e}: {brighter:e}", pair[1], pair[0]);
         }
     }
 

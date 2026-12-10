@@ -80,6 +80,8 @@ const MIN_LETTERS: usize = 3;
 
 /// The modified mark of a tab whose look shows no marker dot for it.
 const MARK: &str = "*";
+/// [`MARK`] set off from the text before it by a space, for a tab with [`Tab::spaced_mark`].
+const SPACED_MARK: &str = " *";
 const CLOSE_REASON: &str = "The Close command closes the focused tab";
 
 /// The padding on each side of a ribbon tab's label: the strip insets its sliding underline by it, so the underline
@@ -293,6 +295,10 @@ pub struct Tab<'a> {
     /// [`DocumentTabLook::Shrinking`](super::DocumentTabLook::Shrinking).
     #[prop(flag)]
     modified: bool,
+    /// The `*` that follows the whole text is set off from it by a space (`Title *`, not `Title*`). The `*` after a
+    /// name part and the marker dot are unchanged.
+    #[prop(flag)]
+    spaced_mark: bool,
     /// The length in bytes of the label's name part (a document's name before its zoom and colour mode): a modified
     /// tab under the `*` look shows the mark right after the name, inside the label.
     #[prop]
@@ -334,6 +340,7 @@ impl<'a> Tab<'a> {
             detail: None,
             icon: None,
             modified: false,
+            spaced_mark: false,
             name_len: None,
             closable: None,
             progress: None,
@@ -392,7 +399,7 @@ impl<'a> Tab<'a> {
 
     /// The modified mark, in the label's type.
     fn mark_run(&self, style: &TabStyle) -> TextRun<'static> {
-        label_text(style, MARK).role(style.label.role)
+        label_text(style, if self.spaced_mark { SPACED_MARK } else { MARK }).role(style.label.role)
     }
 
     /// Where the parts lie in `content`, with `natural` the unbounded width of a run. `parts` registers its parts
