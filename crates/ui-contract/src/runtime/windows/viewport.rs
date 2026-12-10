@@ -342,8 +342,15 @@ pub(crate) struct PopupOpen<'a> {
 pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&mut Ui)) {
     let opener = crate::runtime::egui::pass::current_viewport(ctx);
     let viewport = viewports::viewport_id(open.id);
-    let opening = PerViewport::<Record>::with(ctx, viewport, |record| record.opener.replace(opener).is_none());
-    if opening && open.spec.takes_focus {
+    let (opening, gains_focus) = PerViewport::<Record>::with(ctx, viewport, |record| {
+        let took = std::mem::replace(&mut record.popup_takes_focus, open.spec.takes_focus);
+        (record.opener.replace(opener).is_none(), open.spec.takes_focus && !took)
+    });
+    // An open window is not activated by its builder: one that comes to take the focus (it faded in) is focused here.
+    if gains_focus && !opening {
+        act(ctx, viewport, WindowAction::Focus);
+    }
+    if gains_focus {
         let due = crate::runtime::egui::pass::now(ctx) + super::FOCUS_HANDOFF_WAIT;
         shared(ctx, |shared| {
             shared.focus_opening.retain(|(popup, _)| *popup != viewport);
@@ -386,6 +393,7 @@ pub(crate) fn close_popup(ctx: &Context, id: Id) {
     shared(ctx, |shared| shared.focus_opening.retain(|(popup, _)| *popup != viewport));
     let closed = PerViewport::<Record>::with_existing(ctx, viewport, |record| {
         let focused = record.facts.is_some_and(|facts| facts.focus_reported);
+        record.popup_takes_focus = false;
         record.opener.take().filter(|_| focused)
     });
     if let Some(opener) = closed.flatten() {

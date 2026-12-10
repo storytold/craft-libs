@@ -566,10 +566,15 @@ fn a_framework_modal_takes_the_keyboard_from_the_window_it_blocks() {
 
 /// A menu's layer hung from a place near its window's corner: opened in a palette it shows in a popup window.
 fn menu_layer() -> ContainerProps {
+    menu_layer_with(|overlay| overlay)
+}
+
+/// [`menu_layer`] with its overlay changed by `change`.
+fn menu_layer_with(change: impl FnOnce(Overlay) -> Overlay) -> ContainerProps {
     use craft_behavior::overlay::{Align, Side};
     use craft_ui::contract::overlay::{Anchor, Place};
     let anchor = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(10.0));
-    ContainerProps::new().mount(Mount::Layer(Overlay::menu().place(Place::anchored(Anchor::Rect(anchor), Side::Below, Align::Start))))
+    ContainerProps::new().mount(Mount::Layer(change(Overlay::menu().place(Place::anchored(Anchor::Rect(anchor), Side::Below, Align::Start)))))
 }
 
 /// The popup window `out` shows beside the main window and `palette`.
@@ -756,6 +761,36 @@ fn open_popup_with_no_window_focused(frames: usize) -> (bool, Vec<CloseReason>) 
     }
     let shown = popup_window(&out, palette).is_some();
     (shown, closed.take())
+}
+
+/// A popup window that opens with its layer faded out to nothing is not activated; once the layer shows, the window
+/// asks for the OS focus, so the keys reach the layer without a click.
+#[trial]
+fn a_popup_window_that_fades_in_takes_the_focus_once_it_shows() {
+    let windows = on_x11();
+    windows.root_info(focus(false));
+    windows.child_info(focus(true));
+    let (opacity, closed) = (Cell::new(None), RefCell::new(Vec::new()));
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                if let Some(opacity) = opacity.get() {
+                    let props = menu_layer_with(|overlay| overlay.opacity(opacity));
+                    Capture { common: Common::new(), props, closed: &closed }.id_salt("popup").show(ui, |_, _| {});
+                }
+            });
+        })
+    };
+    let palette = builder_titled(&frame(), "tool").0;
+    windows.focus(palette);
+    opacity.set(Some(0.0));
+    let out = frame();
+    let popup = popup_window(&out, palette).expect("the faded layer shows in a popup window");
+    let out = frame();
+    assert_eq!(focus_requests(&out, popup), 0, "the faded-out popup window does not ask for the focus");
+    opacity.set(Some(1.0));
+    let asked = (0..3).map(|_| focus_requests(&frame(), popup)).sum::<usize>();
+    assert_eq!(asked, 1, "the popup window asks for the focus once, as its layer shows");
 }
 
 /// A popup window that takes the focus as it opens stays open through the frames in which neither its opener nor
