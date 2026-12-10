@@ -64,6 +64,18 @@ craft_ui::words! {
         header_width: "timeline.headerWidth" = "Drag to change the width of the track headers";
         tracks: "timeline.tracks" = "Video and audio tracks";
         divider: "timeline.divider" = "Drag to change how the room is shared between video and audio tracks";
+        /// The name of a clip's gain handle.
+        gain: "timeline.gain" = "Gain";
+        /// The name of a clip's fade-in handle.
+        fade_in: "timeline.fadeIn" = "Fade In";
+        /// The name of a clip's fade-out handle.
+        fade_out: "timeline.fadeOut" = "Fade Out";
+        /// The name of the selected gap.
+        gap: "timeline.gap" = "Gap";
+        /// The name of a through edit's mark.
+        through_edit: "timeline.throughEdit" = "Through Edit";
+        /// The name of a clip's menu arrow; `{clip}` is the clip's name.
+        clip_menu: template "timeline.clipMenu" = "{clip} menu";
         label_violet: "timeline.labelViolet" = "Violet";
         label_iris: "timeline.labelIris" = "Iris";
         label_caribbean: "timeline.labelCaribbean" = "Caribbean";
@@ -601,6 +613,23 @@ impl EnvValue for InTimeKeys {
 /// What the time keys of the `TimelineView` around the component move: [`TimeKeys::Playhead`] outside one.
 pub fn time_keys(env: &EnvView<'_>) -> TimeKeys {
     env.get::<InTimeKeys>().0
+}
+
+/// The env value that carries what Alt+wheel does in the innermost [`TimelineView`], so a pane that reads the Alt wheel
+/// knows whether it is its own.
+#[derive(Clone, Copy, Debug, PartialEq, craft_ui::contract::MemoProps)]
+#[memo_props(every_pass = "the Alt+wheel mode the timeline rebuilds each pass from its props")]
+struct InAltWheel(AltWheel);
+
+impl EnvValue for InAltWheel {
+    fn root() -> Self {
+        InAltWheel(AltWheel::default())
+    }
+}
+
+/// What Alt+wheel does in the `TimelineView` around the component: [`AltWheel::Zoom`] outside one.
+pub fn alt_wheel(env: &EnvView<'_>) -> AltWheel {
+    env.get::<InAltWheel>().0
 }
 
 /// How the divisions of the `TimelineView` around the component are drawn.
@@ -1203,6 +1232,7 @@ impl Component for TimelineView<'_> {
         values.set(InTimeline(Some(self.axis(cx))));
         values.set(InDivisions(self.divisions.clone(), self.division_look));
         values.set(InTimeKeys(self.time_keys));
+        values.set(InAltWheel(self.alt_wheel));
     }
 
     /// The time area under the panes, from the end of the headers to the end edge, and the bar in its row under them.
