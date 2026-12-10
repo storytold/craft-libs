@@ -519,8 +519,8 @@ fn only_the_winning_shortcut_repeats_in_the_current_command_policy() {
     assert_eq!(fired(&frames), [(PANEL_COMMAND.to_owned(), FirePhase::Press)], "the next press still reaches the original winner");
 }
 
-/// A held key behind a pointer press reads the policy at delivery. The root's opt-in leaves the
-/// same chord press-only in a child viewport unless the child has its own permission.
+/// A held key behind a pointer press reads the policy at delivery. The root's list leaves the
+/// same chord press-only in a child viewport, which falls back to the global setting.
 #[trial]
 fn deferred_repeats_use_the_policy_of_the_viewport_that_receives_them() {
     let id = "chordTrial.repeat";
