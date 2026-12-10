@@ -1826,6 +1826,9 @@ fn a_paste_with_no_text_is_the_paste_chord_and_reads_as_textless() {
     assert!(read.get(), "a paste with no text");
     frames.frame(Vec::new(), &mut show);
     assert!(!read.get(), "the pass after it");
+    // Only copied files on the clipboard: egui sends an empty paste.
+    frames.frame(vec![Event::Paste(String::new())], &mut show);
+    assert!(read.get(), "an empty paste has no text");
 }
 
 /// A pasted image is the same Paste as pasted text: in a window whose canvas does not take it, the app's Paste runs,

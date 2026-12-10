@@ -14,6 +14,26 @@ fn semantic(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     StoryOutput::default()
 }
 
+// The colour roles of the suite default theme under a user's accent family (`RootEnv::accents`): copper, a deeper
+// shade on light panels and a brighter one on dark ones, each mode under its own heading.
+#[story(Colours<'static>, covers = [], drive = Drive::Never, title = "Accent family")]
+fn accent_family(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    use craft_theme::{AccentSeeds, Appearance, Contrast, Mode, Rgba, Size, TextSize, builtins, resolve};
+    use craft_ui::contract::Show as _;
+    let seeds = AccentSeeds { light: Rgba::rgb(0xae, 0x54, 0x19), dark: Rgba::rgb(0xe5, 0x8a, 0x4e) };
+    let Some(theme) = builtins().iter().find(|theme| theme.id.as_str() == craft_theme::SUITE_DEFAULT) else {
+        return StoryOutput::default();
+    };
+    let theme = theme.with_accents(seeds);
+    for (title, mode) in [("Light", Mode::Light), ("Dark", Mode::Dark)] {
+        let appearance =
+            Appearance { mode, contrast: Contrast::Standard, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
+        craft_ui::display::Text::new(title.to_owned()).role(craft_ui::style::TypeRole::Heading).show(ui);
+        Colours::new(&resolve(&theme, appearance, None).tokens).show(ui);
+    }
+    StoryOutput::default()
+}
+
 // Each surface kind in the story's own theme, with the ink that reads on it.
 #[story(Surfaces<'static>, covers = [], drive = Drive::Never, title = "Surface kinds")]
 fn surface_kinds(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
