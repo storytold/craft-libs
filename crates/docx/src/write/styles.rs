@@ -233,11 +233,13 @@ pub(super) fn numbering_xml(doc: &Document) -> Vec<u8> {
     let ns = xml::body_ns();
     let ns_refs: Vec<(&str, &str)> = ns.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     w.open("w:numbering", &ns_refs);
+    let is_list_style = |s: &&str| doc.styles.get(s).is_some_and(|st| st.kind == StyleKind::Numbering);
     let mut nsids: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for a in &doc.numbering.abstracts {
         w.open("w:abstractNum", &[("w:abstractNumId", &a.id.to_string())]);
-        // CT_AbstractNum order: nsid, multiLevelType, tmpl, name… A copied definition repeats
-        // its source's nsid; only the first keeps it, so Word doesn't take them for one list.
+        // CT_AbstractNum order: nsid, multiLevelType, tmpl, name, styleLink, numStyleLink, lvl…
+        // A copied definition repeats its source's nsid; only the first keeps it, so Word doesn't
+        // take them for one list.
         if let Some(n) = a.nsid.as_deref().filter(|n| nsids.insert(n)) {
             w.val("w:nsid", n);
         }
@@ -248,6 +250,14 @@ pub(super) fn numbering_xml(doc: &Document) -> Vec<u8> {
         }
         if let Some(n) = &a.name {
             w.val("w:name", n);
+        }
+        // An abstract list either defines a list style (w:styleLink) or uses one (w:numStyleLink).
+        // Only write links whose target is a numbering style in styles.xml, falling back to
+        // num_style_link when style_link does not name a valid numbering style.
+        if let Some(s) = a.style_link.as_deref().filter(is_list_style) {
+            w.val("w:styleLink", s);
+        } else if let Some(s) = a.num_style_link.as_deref().filter(is_list_style) {
+            w.val("w:numStyleLink", s);
         }
         for (i, l) in a.levels.iter().take(9).enumerate() {
             write_level(&mut w, i, l);

@@ -93,6 +93,12 @@ pub struct AbstractNum {
     /// `None`: derived from the levels.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub multi_level_type: Option<String>,
+    /// The numbering style this abstract list defines (`w:styleLink`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style_link: Option<String>,
+    /// The numbering style whose definition this abstract list uses (`w:numStyleLink`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub num_style_link: Option<String>,
 }
 
 // Explicit source-level presence is reader provenance used to distinguish an omitted Word level
@@ -106,6 +112,8 @@ impl PartialEq for AbstractNum {
             && self.nsid == other.nsid
             && self.tmpl == other.tmpl
             && self.multi_level_type == other.multi_level_type
+            && self.style_link == other.style_link
+            && self.num_style_link == other.num_style_link
     }
 }
 
@@ -269,6 +277,28 @@ impl Numbering {
         }
         let Some(a) = self.abstract_of(num) else { return false };
         a.explicit_levels.map_or_else(|| a.levels.get(level as usize).is_some(), |levels| levels.get(level as usize).copied().unwrap_or(false))
+    }
+    /// The definition of list style `style` (the abstract list linked to it by `w:styleLink`).
+    pub fn style_definition(&self, style: &str) -> Option<&AbstractNum> {
+        self.abstracts.iter().find(|a| a.style_link.as_deref() == Some(style))
+    }
+    /// Give every list using list style `style` (`w:numStyleLink`) the style's levels again,
+    /// after the style's definition changed. Returns the `num` ids whose levels changed.
+    pub fn sync_style(&mut self, style: &str) -> Vec<u32> {
+        let Some((levels, explicit_levels)) = self.style_definition(style).map(|a| (a.levels.clone(), a.explicit_levels)) else {
+            return Vec::new();
+        };
+        let mut changed = Vec::new();
+        for a in self.abstracts.iter_mut().filter(|a| a.num_style_link.as_deref() == Some(style) && a.style_link.is_none()) {
+            if a.levels != levels {
+                a.levels = levels.clone();
+                a.explicit_levels = explicit_levels;
+                changed.push(a.id);
+            } else {
+                a.explicit_levels = explicit_levels;
+            }
+        }
+        self.nums.iter().filter(|n| changed.contains(&n.abstract_id)).map(|n| n.id).collect()
     }
     /// Create a new list of `kind`; returns the `num` id. List ids run out only past `u32::MAX`
     /// lists, more than memory holds; then nothing is added and the id is 0, "no list".
@@ -842,5 +872,43 @@ mod tests {
         assert_eq!(n.level(r, 0), Some(&own));
         let mut c = Counters::default();
         assert_eq!(c.next_label(&n, r, 0).unwrap().0, "Part V");
+    }
+
+    #[test]
+    fn style_definition_and_sync_style_update_linked_lists() {
+        let mut n = Numbering::default();
+        let def_num = n.add_list(ListKind::Outline);
+        let def_aid = n.num(def_num).unwrap().abstract_id;
+        n.abstracts.iter_mut().find(|a| a.id == def_aid).unwrap().style_link = Some("MyList".into());
+
+        let follower_num = n.add_list(ListKind::Numbered);
+        let follower_aid = n.num(follower_num).unwrap().abstract_id;
+        n.abstracts.iter_mut().find(|a| a.id == follower_aid).unwrap().num_style_link = Some("MyList".into());
+
+        let unrelated_num = n.add_list(ListKind::Bullet);
+
+        assert_eq!(n.style_definition("MyList").map(|a| a.id), Some(def_aid));
+        assert_eq!(n.sync_style("MyList"), vec![follower_num]);
+        assert_eq!(n.level(follower_num, 0).unwrap().format, NumFormat::UpperRoman);
+        assert_eq!(n.level(unrelated_num, 0).unwrap().format, NumFormat::Bullet);
+        assert!(n.sync_style("MyList").is_empty(), "second sync with unchanged levels reports no changes");
+    }
+
+    #[test]
+    fn abstract_num_equality_and_serde_include_style_links() {
+        let base = AbstractNum::default();
+        let with_style_link = AbstractNum { style_link: Some("CustomList".into()), ..AbstractNum::default() };
+        let with_num_style_link = AbstractNum { num_style_link: Some("CustomList".into()), ..AbstractNum::default() };
+        assert_ne!(base, with_style_link);
+        assert_ne!(base, with_num_style_link);
+        assert_ne!(with_style_link, with_num_style_link);
+
+        let base_json = serde_json::to_string(&base).unwrap();
+        assert!(!base_json.contains("style_link"));
+        assert!(!base_json.contains("num_style_link"));
+
+        let link_json = serde_json::to_string(&with_style_link).unwrap();
+        assert!(link_json.contains("\"style_link\":\"CustomList\""));
+        assert_eq!(serde_json::from_str::<AbstractNum>(&link_json).unwrap(), with_style_link);
     }
 }
