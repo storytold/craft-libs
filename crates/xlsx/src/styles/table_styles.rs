@@ -1,11 +1,11 @@
 //! Qualified SpreadsheetML table styles and their referenced differential formats.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use craft_xml::{El, Node};
+use craft_xml::{El, Node, XML_NS};
 
 use super::{NumFmt, set};
-use crate::ns::{MAIN, MAIN_STRICT};
+use crate::ns::{MAIN, MAIN_STRICT, MC, PREFIX_LISTS};
 
 /// A named table or pivot style in the styles part.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +36,7 @@ pub struct TableStyles {
     pub styles: Vec<TableStyle>,
     dxfs: BTreeMap<u32, El>,
     dxf_namespaces: BTreeMap<String, String>,
+    dxf_compatibility: Vec<(String, String)>,
 }
 
 fn namespace<'a>(element: &'a El, prefix: &str) -> Option<&'a str> {
@@ -60,6 +61,96 @@ fn normalize_dxf_namespaces(element: &mut El) {
     for child in element.elements_mut() {
         normalize_dxf_namespaces(child);
     }
+}
+
+type Bindings<'a> = BTreeMap<&'a str, &'a str>;
+type Compatibility<'a> = BTreeMap<&'static str, BTreeSet<(&'a str, Option<&'a str>)>>;
+
+fn collect_directives<'a>(element: &'a El, bindings: &Bindings<'a>, rules: &mut Compatibility<'a>) {
+    for (attribute, value) in &element.attrs {
+        let Some((prefix, local)) = attribute.split_once(':') else { continue };
+        if bindings.get(prefix) != Some(&MC) {
+            continue;
+        }
+        let Some(&name) = PREFIX_LISTS.iter().find(|name| name.strip_prefix("mc:") == Some(local)) else { continue };
+        let prefix_list = matches!(name, "mc:Ignorable" | "mc:MustUnderstand");
+        for token in value.split_whitespace() {
+            let target = if prefix_list { Some((token, None)) } else { token.split_once(':').map(|(p, local)| (p, Some(local))) };
+            let Some((prefix, local)) = target else { continue };
+            let uri = if prefix == "xml" { Some(XML_NS) } else { bindings.get(prefix).copied() };
+            if let Some(uri) = uri.filter(|uri| !uri.is_empty() && *uri != MC) {
+                rules.entry(name).or_default().insert((uri, local));
+            }
+        }
+    }
+}
+
+fn dxf_list_context(root: &El, list: Option<&El>, has_dxfs: bool) -> (BTreeMap<String, String>, Vec<(String, String)>) {
+    let root_bindings: Bindings<'_> = root.ns_decls().collect();
+    let mut list_bindings = root_bindings.clone();
+    list_bindings.extend(list.into_iter().flat_map(El::ns_decls));
+    let mut output: BTreeMap<_, _> = list_bindings.iter().map(|(&prefix, &uri)| (prefix.to_owned(), uri.to_owned())).collect();
+
+    let mut rules = Compatibility::new();
+    if has_dxfs {
+        collect_directives(root, &root_bindings, &mut rules);
+        if let Some(list) = list {
+            collect_directives(list, &list_bindings, &mut rules);
+        }
+    }
+    if rules.is_empty() {
+        return (output, Vec::new());
+    }
+
+    // Each token was resolved where declared. Reuse compatible output bindings,
+    // and add aliases without rebinding any prefixes used by the retained XML.
+    let mut prefixes: BTreeMap<_, _> = output
+        .iter()
+        .filter(|(prefix, uri)| !prefix.is_empty() && !uri.is_empty())
+        .map(|(prefix, uri)| (transitional(uri).to_owned(), prefix.clone()))
+        .collect();
+    prefixes.insert(XML_NS.to_owned(), "xml".to_owned());
+    let mut next_alias = 1;
+    let mut prefix_for = |uri: &str| {
+        let uri = transitional(uri);
+        prefixes
+            .entry(uri.to_owned())
+            .or_insert_with(|| {
+                let alias = if uri == MC && !output.contains_key("mc") {
+                    "mc".to_owned()
+                } else {
+                    loop {
+                        let candidate = format!("dxmc{next_alias}");
+                        next_alias += 1;
+                        if !output.contains_key(&candidate) {
+                            break candidate;
+                        }
+                    }
+                };
+                output.insert(alias.clone(), uri.to_owned());
+                alias
+            })
+            .clone()
+    };
+    let mc = prefix_for(MC);
+    let attrs = rules
+        .into_iter()
+        .filter_map(|(name, tokens)| {
+            let value = tokens
+                .into_iter()
+                .map(|(uri, local)| {
+                    let prefix = prefix_for(uri);
+                    match local {
+                        Some(local) => format!("{prefix}:{local}"),
+                        None => prefix,
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            Some((format!("{mc}:{}", name.strip_prefix("mc:")?), value))
+        })
+        .collect();
+    (output, attrs)
 }
 
 impl TableStyles {
@@ -101,13 +192,14 @@ impl TableStyles {
         if styles.is_empty() {
             return None;
         }
-        let dxf_namespaces = root.ns_decls().chain(dxf_list.into_iter().flat_map(El::ns_decls)).map(|(p, u)| (p.to_owned(), u.to_owned())).collect();
+        let (dxf_namespaces, dxf_compatibility) = dxf_list_context(root, dxf_list, !dxfs.is_empty());
         Some(Self {
             default_table: collection.attr("defaultTableStyle").map(str::to_owned),
             default_pivot: collection.attr("defaultPivotStyle").map(str::to_owned),
             styles,
             dxfs,
             dxf_namespaces,
+            dxf_compatibility,
         })
     }
 
@@ -136,6 +228,7 @@ impl TableStyles {
                 list.set_attr(&format!("xmlns:{prefix}"), transitional(uri));
             }
         }
+        list.attrs.extend(self.dxf_compatibility.iter().cloned());
         list
     }
 
@@ -236,6 +329,7 @@ mod tests {
             assert_eq!(retained.child("x:extra").and_then(|e| e.attr("f:tag")), Some("kept"));
 
             let mut list = styles.dxf_list_element().with_attr("count", 2);
+            assert!(list.attrs.iter().all(|(name, _)| !name.contains("Ignorable") && !name.contains("ProcessContent")));
             assert_eq!(list.attr("xmlns:s"), Some(MAIN));
             assert_eq!(list.attr("xmlns:x"), Some("urn:list-extension"));
             list.push(styles.dxf_element(1, Some((177, "0.000"))).ok_or("resolved format")?);
@@ -256,6 +350,56 @@ mod tests {
             assert_eq!(reopened.dxf_number_format(1), Some(NumFmt { id: Some(164), code: None }));
             assert_eq!(reopened.dxf_number_format(0), Some(NumFmt { id: Some(177), code: Some("0.000".into()) }));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn fresh_dxf_list_keeps_compatibility_rules_under_shadowed_prefixes() -> Result<(), Box<dyn std::error::Error>> {
+        let xml = format!(
+            r#"<s:styleSheet xmlns:s="{MAIN}" xmlns:m="{MC}" xmlns:f="urn:root"
+                 m:Ignorable="f" m:ProcessContent="f:wrapper" m:PreserveAttributes="f:mark">
+               <s:dxfs xmlns:f="urn:list" xmlns:m="urn:shadowed-mc" xmlns:n="{MC}" xmlns:dxmc1="urn:retained"
+                  n:Ignorable="f" n:PreserveElements="f:extra" n:MustUnderstand="s" m:Ignorable="dxmc1">
+                 <s:dxf><s:numFmt numFmtId="164"/><f:extra dxmc1:mark="retained"/>
+                   <r:wrapper xmlns:r="urn:root" r:mark="yes"><s:font/></r:wrapper></s:dxf>
+               </s:dxfs>
+               <s:tableStyles><s:tableStyle name="Custom"><s:tableStyleElement type="wholeTable" dxfId="0"/></s:tableStyle></s:tableStyles>
+             </s:styleSheet>"#
+        );
+        let styles = TableStyles::read(&craft_xml::parse(xml.as_bytes())?).ok_or("custom styles")?;
+        let mut list = styles.dxf_list_element().with_attr("count", 1);
+        list.push(styles.dxf_element(0, None).ok_or("retained dxf")?);
+        let mut fresh = El::new("styleSheet").with_attr("xmlns", MAIN);
+        fresh.push(list);
+        fresh.push(styles.to_el(Some));
+        let output = craft_xml::parse(fresh.to_xml().as_bytes())?;
+        let list = output.child("dxfs").ok_or("fresh dxf list")?;
+        let values = |local: &str| -> BTreeSet<(&str, Option<&str>)> {
+            list.attrs
+                .iter()
+                .filter(|(name, _)| name.split_once(':').is_some_and(|(prefix, name)| name == local && namespace(list, prefix) == Some(MC)))
+                .flat_map(|(_, value)| value.split_whitespace())
+                .filter_map(|value| {
+                    let (prefix, local) = value.split_once(':').map_or((value, None), |(prefix, local)| (prefix, Some(local)));
+                    namespace(list, prefix).map(|uri| (uri, local))
+                })
+                .collect()
+        };
+        assert_eq!(values("Ignorable"), BTreeSet::from([("urn:root", None), ("urn:list", None)]));
+        assert_eq!(values("ProcessContent"), BTreeSet::from([("urn:root", Some("wrapper"))]));
+        assert_eq!(values("PreserveAttributes"), BTreeSet::from([("urn:root", Some("mark"))]));
+        assert_eq!(values("PreserveElements"), BTreeSet::from([("urn:list", Some("extra"))]));
+        assert_eq!(values("MustUnderstand"), BTreeSet::from([(MAIN, None)]));
+        assert_eq!(namespace(list, "f"), Some("urn:list"));
+        assert_eq!(namespace(list, "m"), Some("urn:shadowed-mc"));
+        assert_eq!(namespace(list, "dxmc1"), Some("urn:retained"));
+        let dxf = list.child("s:dxf").ok_or("qualified DXF")?;
+        assert_eq!(dxf.child("f:extra").and_then(|e| e.attr("dxmc1:mark")), Some("retained"));
+        let wrapper = dxf.child("r:wrapper").ok_or("preserved wrapper")?;
+        assert_eq!(namespace(wrapper, "r"), Some("urn:root"));
+        assert_eq!(wrapper.attr("r:mark"), Some("yes"));
+        let reopened = TableStyles::read(&output).ok_or("reopened styles")?;
+        assert_eq!(reopened.dxf_number_format(0), Some(NumFmt { id: Some(164), code: None }));
         Ok(())
     }
 
