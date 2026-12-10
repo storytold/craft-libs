@@ -105,9 +105,10 @@ Breaking (migrate as shown):
 ### craft-win32: displays and their colour profiles
 
 - `display::displays()` lists the displays attached to the desktop, the primary one first, with their device name,
-  name (the monitor's, or the display adapter's when Windows lists no monitor or names it blank), frame in physical
-  pixels and ICC profile file: the one Windows Color System associates with the monitor (in the current user's scope
-  first when the monitor uses per-user profiles, then system-wide), else the one GDI colour-manages the display with.
+  the active target's friendly name when it is unambiguous and nonblank, or the child monitor's label. The name is
+  empty when neither is available. The frame is in physical pixels. The ICC profile file is the one Windows Color
+  System associates with the monitor (in the current user's scope first when the monitor uses per-user profiles,
+  then system-wide), else the one GDI colour-manages the display with.
   A failed Windows Color System lookup is reported in `profile_error` instead of falling back to another profile. A
   display whose monitor Windows doesn't list gets the GDI profile without a lookup, even if the monitor has an
   association. A display that has no association and no profile from GDI has `profile: None` and no
@@ -148,6 +149,7 @@ Breaking (migrate as shown):
   sequences, tracks, clips with exact ticks, links, transitions, markers, captions, and Motion, intrinsic audio and
   Lumetri scalar controls as stored. Bounded against hostile input. Moved from FilmCraft (storytold/filmcraft#4504,
   building on storytold/filmcraft#2312) with its history; FilmCraft's own mapping stays in FilmCraft.
+  Projects saved in old XML formats (around CS6) keep their tracks, clips, Motion and project panel media.
 - `import` and `import_with_report_limit` read project bytes; `import_document` accepts a parsed `Document`.
   Both entry points map onto craft-timeline's shared
   `interchange::Project`, as its FCP7 XML, FCPXML and OTIO readers do: bins, media, generated media, subclips,
