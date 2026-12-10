@@ -8,6 +8,7 @@ pub(crate) mod brightness_contrast_clip_sdr;
 pub(crate) mod brightness_contrast_limits;
 pub(crate) mod channels_delete;
 pub(crate) mod channels_memo;
+pub(crate) mod channels_shortcut_labels;
 pub(crate) mod channels_spot_label_style;
 pub(crate) mod color_range;
 pub(crate) mod contour_field;
