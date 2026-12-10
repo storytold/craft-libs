@@ -276,7 +276,7 @@ fn root_placement(spec: &AppSpec) -> craft_behavior::placement::Placement {
 /// running system, then maximizes it again when it was saved maximized and gives it the saved size otherwise. macOS
 /// opens a new window on the primary display whatever position it is created at, so a window saved on another display
 /// moves there only now. Nothing moves where no position is saved (Wayland) or the window was saved full screen.
-/// The saved position and size are fitted against the displays connected when the window opens.
+/// The restore fits the saved position and size when the display coordinates can be compared.
 ///
 /// [`Placement::outer_position`]: craft_behavior::placement::Placement::outer_position
 #[cfg(not(target_arch = "wasm32"))]
