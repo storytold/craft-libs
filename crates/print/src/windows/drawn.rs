@@ -23,12 +23,12 @@ struct Validated {
 /// one and never collates.
 fn validate(device: &PrinterDevice, job: &Job, count: usize, first: (f64, f64), landscape: bool) -> Result<Validated, Error> {
     let single = Job { copies: 1, collate: false, ..job.clone() };
-    let (ticket, paper) = driver_ticket(device, &single, first, landscape)?;
+    let (ticket, paper, _) = driver_ticket(device, &single, None, first, landscape)?;
     let xml = std::str::from_utf8(ticket.get_xml()).map_err(spool_error)?;
     if ticket::verify_job_options(xml, &single, count, ticket::Offered::default()).is_err() {
         ticket::verify_job_options(xml, &single, count, driver_offers(device))?;
     }
-    let two_sided = match ticket::one_job_sides(xml) {
+    let two_sided = match ticket::one_job_sides(xml, false) {
         Some(two_sided) => two_sided,
         None if job.copies > 1 => {
             return Err(spool_error(
@@ -127,6 +127,7 @@ pub(crate) fn submit(
         send(&mut document, &order, painter, &sender)?;
         document.finish().map_err(gdi_error)?;
         Ok(order.len())
-    })?;
+    })
+    .map_err(|failure| Error::Spool(failure.to_string()))?;
     Ok(format!("drew and spooled {count} sheet(s) as {sent} page(s)"))
 }
