@@ -553,7 +553,7 @@ fn fills_at(fixture: &mut Fixture, at: Pos2) -> Vec<Color32> {
 #[trial]
 fn a_hover_tint_paints_the_pointer_hovered_row_and_leaves_the_rest_clear() {
     let tree = tree();
-    let (mut fixture, _app) = rig_with(tree, Some(DataColor::new(TINT), None));
+    let (mut fixture, _app) = rig_with(tree, Some(DataColor::new(TINT)), None);
     let background = node(&fixture, "Visibility Background").rect;
     let smart = node(&fixture, "Visibility Smart Object").rect;
     let rest = fills_at(&mut fixture, background.center());
