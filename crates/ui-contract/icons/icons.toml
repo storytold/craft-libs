@@ -2666,11 +2666,6 @@ directional = false
 phosphor = "atom"
 
 [[icon]]
-name = "camera"
-directional = false
-phosphor = "camera"
-
-[[icon]]
 name = "sphere"
 directional = false
 phosphor = "sphere"
