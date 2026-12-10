@@ -3096,6 +3096,7 @@ dependencies = [
  "craft-wordmodel",
  "encoding_rs",
  "proptest",
+ "url",
 ]
 
 [[package]]
