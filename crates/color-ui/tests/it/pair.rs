@@ -1,0 +1,378 @@
+//! `SwatchPair` wells take the theme's well shape (`shape.wells`): a round well is round to the pointer too. Focus
+//! arrives at the active well, so a panel opening with the pair first activates no other well, and only focus moving
+//! onto a well activates it.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use craft_behavior::Mixed;
+use craft_color_ui::ui::{PairWell, SwatchPair, SwatchPairOutput, Well};
+use craft_theme::{Srgba, ThemeId};
+use craft_ui::contract::tooltip::DELAY;
+use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
+use craft_ui::primitives::MixedMark;
+use craft_ui::testing::pointer::moved;
+use craft_ui::testing::{Fixture, trial};
+use egui::{Key, Modifiers, Rect, Ui, Vec2, vec2};
+
+/// Where a click lands on the primary well in theme `theme`: at the well's middle and just inside the corner of its
+/// square. Each is the well the click reached, if any.
+fn clicks(theme: &str) -> [Option<Well>; 2] {
+    let clicked = Rc::new(Cell::new(None));
+    let seen = clicked.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let wells = [PairWell::new("Foreground colour", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Background colour", Srgba::rgb(1.0, 1.0, 1.0))];
+        let shown = SwatchPair::<()>::new("Colours", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+        if shown.clicked.is_some() {
+            seen.set(shown.clicked);
+        }
+    });
+    fixture.theme_id(ThemeId::parse(theme).expect("a theme id")).room(vec2(200.0, 200.0));
+    fixture.settle();
+    let well = fixture.by_role(Role::RADIO_BUTTON).first().expect("the primary well").rect;
+    [well.center(), well.min + Vec2::splat(1.5)].map(|at| {
+        clicked.set(None);
+        fixture.click_at(at);
+        fixture.settle();
+        clicked.get()
+    })
+}
+
+/// What the two pairs of the drag trial reported.
+#[derive(Default)]
+struct Log {
+    first: Option<(Well, u8)>,
+    second: Option<(Well, u8)>,
+    over_second: Option<Well>,
+}
+
+/// A pair whose wells drag `first` and `first + 1`; it accepts every payload when `takes_all`, else only 2.
+fn draggable(ui: &mut Ui, name: &'static str, first: u8, back: Mixed<Srgba>, takes_all: bool) -> SwatchPairOutput<u8> {
+    let wells = [PairWell::new("Fore", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Back", back)];
+    SwatchPair::<()>::new(name, wells, Bind::given(Well::Primary))
+        .popover(false)
+        .drags([Some(first), Some(first + 1)])
+        .accepts(move |_, payload| takes_all || *payload == 2)
+        .show(ui)
+}
+
+/// A point on the primary well that the secondary one does not cover, and the reverse.
+fn in_primary(well: Rect) -> egui::Pos2 {
+    well.min + well.size() * vec2(0.15, 0.5)
+}
+
+fn in_secondary(well: Rect) -> egui::Pos2 {
+    well.min + well.size() * vec2(0.85, 0.5)
+}
+
+/// A well drags its payload past the slop and the well under the pointer takes it when `accepts` allows; a mixed well
+/// drags nothing and takes nothing.
+#[trial]
+fn a_pair_well_drags_its_payload_and_takes_a_drop_a_mixed_well_does_neither() {
+    let log = Rc::new(RefCell::new(Log::default()));
+    let seen = log.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let first = draggable(ui, "First", 1, Mixed::Same(Srgba::WHITE), false);
+        let second = draggable(ui, "Second", 3, Mixed::Mixed, true);
+        let mut log = seen.borrow_mut();
+        if first.dropped.is_some() {
+            log.first = first.dropped;
+        }
+        if second.dropped.is_some() {
+            log.second = second.dropped;
+        }
+        log.over_second = second.over;
+    });
+    fixture.room(vec2(240.0, 400.0));
+    fixture.settle();
+    let wells = fixture.by_role(Role::RADIO_BUTTON);
+    let [a_primary, a_secondary, b_primary, b_secondary] = [0, 1, 2, 3].map(|i| wells[i].rect);
+    let drag = |fixture: &mut Fixture, from: egui::Pos2, to: egui::Pos2| {
+        *log.borrow_mut() = Log::default();
+        fixture.drag_at(from, to - from);
+    };
+
+    drag(&mut fixture, in_primary(a_primary), in_secondary(a_secondary));
+    assert_eq!(log.borrow().first, None, "payload 1 is refused by the pair that accepts only 2");
+
+    drag(&mut fixture, in_secondary(a_secondary), in_primary(a_primary));
+    assert_eq!(log.borrow().first, Some((Well::Primary, 2)), "the secondary well's payload lands on the primary one");
+
+    drag(&mut fixture, in_primary(a_primary), in_primary(b_primary));
+    assert_eq!(log.borrow().second, Some((Well::Primary, 1)), "the primary well's payload lands on the other pair's well");
+
+    drag(&mut fixture, in_primary(a_primary), in_secondary(b_secondary));
+    assert_eq!(log.borrow().second, None, "a mixed well takes no drop");
+
+    *log.borrow_mut() = Log::default();
+    let over = Cell::new(None);
+    fixture.drag_at_pausing(in_primary(a_primary), in_primary(b_primary) - in_primary(a_primary), |_| over.set(log.borrow().over_second));
+    assert_eq!(over.get(), Some(Well::Primary), "the well a payload is over is reported while it is held");
+
+    drag(&mut fixture, in_secondary(b_secondary), in_primary(a_primary));
+    assert_eq!(log.borrow().first, None, "a mixed well drags nothing");
+    assert_eq!(log.borrow().over_second, None, "a mixed well starts no drag");
+}
+
+/// Adwaita's wells are round: a click in the corner of a well's square misses it. Pro's are square: it hits.
+#[trial]
+fn the_well_corner_follows_the_theme_well_shape() {
+    assert_eq!(clicks("craft.adwaita"), [Some(Well::Primary), None], "round wells");
+    assert_eq!(clicks("craft.pro"), [Some(Well::Primary), Some(Well::Primary)], "square wells");
+}
+
+/// A rest of the pointer on a well shows the well's label, and one on the Swap or Default button shows that button's
+/// label: a host that names a well "Fill (X)" shows its key there.
+#[trial]
+fn a_rest_on_a_well_or_a_button_shows_its_label() {
+    let mut fixture = Fixture::new(|ui| {
+        let wells = [PairWell::new("Fill (X)", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Stroke (X)", Srgba::rgb(1.0, 1.0, 1.0))];
+        SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary))
+            .swap_button("Swap (Shift+X)")
+            .default_button("Default (D)")
+            .popover(false)
+            .show(ui);
+    });
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let wells = fixture.by_role(Role::RADIO_BUTTON);
+    let swap = fixture.by_label("Swap (Shift+X)").expect("the Swap button").rect.center();
+    let default = fixture.by_label("Default (D)").expect("the Default button").rect.center();
+    let spots =
+        [(in_primary(wells[0].rect), "Fill (X)"), (in_secondary(wells[1].rect), "Stroke (X)"), (swap, "Swap (Shift+X)"), (default, "Default (D)")];
+    for (at, tip) in spots {
+        fixture.frame(vec![moved(egui::pos2(199.0, 199.0))]);
+        fixture.settle();
+        assert!(!fixture.texts().iter().any(|run| run.text == tip), "no {tip:?} before the rest");
+        fixture.frame(vec![moved(at)]);
+        fixture.advance(DELAY);
+        fixture.settle();
+        assert!(fixture.texts().iter().any(|run| run.text == tip), "a rest there shows {tip:?}");
+    }
+}
+
+/// A popover that opens with the pair as its first stop puts the focus on the active well, as Tab into the pair does:
+/// the arrival makes no other well active (a Color panel opened over the Stroke chip leaves Stroke active).
+#[trial]
+fn a_popover_opening_on_the_pair_focuses_the_active_well_and_activates_none() {
+    use craft_ui::buttons::Button;
+    use craft_ui::popover::Popover;
+    let activated = Rc::new(Cell::new(false));
+    let seen = activated.clone();
+    let mut open = false;
+    let mut fixture = Fixture::new(move |ui| {
+        let button = Button::new("Colours").show(ui).response;
+        if button.clicked() {
+            open = true;
+        }
+        let _ = Popover::new("Colours", Bind::bound(&mut open)).opened_by(&button).show(ui, |ui, _| {
+            let wells = [PairWell::new("Fill", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Stroke", Srgba::rgb(0.0, 0.0, 0.0))];
+            let shown = SwatchPair::<()>::new("Fill and stroke", wells, Bind::given(Well::Secondary)).show(ui);
+            seen.set(seen.get() || !shown.choice.events.is_empty());
+        });
+    });
+    fixture.room(vec2(400.0, 300.0)).settle();
+    let opener = fixture.by_label("Colours").expect("the opener");
+    fixture.click(&opener).settle();
+    let tree = fixture.tree();
+    let focused = craft_ui::testing::access::focused_key(tree);
+    assert_eq!(tree.role_of(focused), Some(Role::RADIO_BUTTON), "a well takes the focus");
+    assert_eq!(tree.toggled_of(focused), Some(Mixed::Same(true)), "the focus arrives at the active well");
+    assert!(!activated.get(), "the arrival activates no well");
+}
+
+/// A well that keeps the focus while the host makes the other one active (a Stroke chip clicked elsewhere) leaves the
+/// host's choice; an arrow that moves the focus onto a well makes that well active.
+#[trial]
+fn the_host_activates_the_other_well_while_one_keeps_the_focus_and_an_arrow_activates() {
+    let active = Rc::new(Cell::new(Well::Primary));
+    let held = active.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let wells = [PairWell::new("Fill", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Stroke", Srgba::rgb(0.0, 0.0, 0.0))];
+        let mut well = held.get();
+        let _ = SwatchPair::<()>::new("Fill and stroke", wells, Bind::bound(&mut well)).show(ui);
+        held.set(well);
+    });
+    fixture.room(vec2(400.0, 300.0)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let tree = fixture.tree();
+    assert_eq!(tree.toggled_of(craft_ui::testing::access::focused_key(tree)), Some(Mixed::Same(true)), "Tab arrives at the active Fill well");
+    active.set(Well::Secondary);
+    fixture.settle();
+    assert_eq!(active.get(), Well::Secondary, "the focused Fill well leaves the host's Stroke active");
+    fixture.key(Key::ArrowLeft, Modifiers::NONE).settle();
+    assert_eq!(active.get(), Well::Secondary, "an arrow that keeps the focus on Fill changes nothing");
+    fixture.key(Key::ArrowRight, Modifiers::NONE).key(Key::ArrowLeft, Modifiers::NONE).settle();
+    assert_eq!(active.get(), Well::Primary, "the arrow onto Fill makes it active");
+}
+
+/// The rects of the pair, its two wells and its Default and Swap buttons with the pair laid out in a column `width`
+/// wide at `pixels_per_point`.
+fn pair_in(width: f32, pixels_per_point: f32) -> (Rect, [Rect; 4], Vec<Rect>) {
+    let mut fixture = Fixture::new(move |ui| {
+        let wells = [PairWell::new("Fill", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Stroke", Srgba::rgb(1.0, 1.0, 1.0))];
+        ui.allocate_ui(vec2(width, 200.0), |ui| {
+            SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary))
+                .swap_button("Swap")
+                .default_button("Default")
+                .popover(false)
+                .show(ui);
+        });
+    });
+    fixture.pixels_per_point(pixels_per_point).room(vec2(200.0, 200.0)).settle();
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is drawn")).rect;
+    (rect("Fill and Stroke"), [rect("Fill"), rect("Stroke"), rect("Default"), rect("Swap")], fixture.shape_bounds().to_vec())
+}
+
+/// A pair in a column narrower than its wells (a one-column tool rail) draws smaller wells, still offset, and keeps
+/// them and its buttons inside the column; in a wide column it keeps its full size.
+#[trial]
+fn a_pair_in_a_narrow_column_fits_its_wells_and_buttons_inside_it() {
+    for pixels_per_point in [1.0, 2.0] {
+        let (wide, [wide_fill, ..], _) = pair_in(200.0, pixels_per_point);
+        let narrow_width = wide.width() * 0.6;
+        let (pair, parts, shapes) = pair_in(narrow_width, pixels_per_point);
+        assert!(pair.width() <= narrow_width + 0.01, "at {pixels_per_point}x the pair {pair:?} fits in {narrow_width}");
+        for part in parts {
+            assert!(pair.expand(0.01).contains_rect(part), "at {pixels_per_point}x the part {part:?} is inside the pair {pair:?}");
+        }
+        let [fill, stroke, default, swap] = parts;
+        assert!(fill.width() < wide_fill.width(), "the wells shrink: {fill:?} against {wide_fill:?}");
+        assert!(stroke.min.x > fill.min.x && stroke.min.y > fill.min.y, "the Stroke well stays offset from the Fill well");
+        assert!(!default.intersects(swap.shrink(0.01)), "the Default and Swap buttons do not overlap");
+        // The buttons' glyphs shrink with the buttons.
+        for button in [default, swap] {
+            for shape in shapes.iter().filter(|shape| button.contains(shape.center())) {
+                assert!(button.expand(0.5).contains_rect(*shape), "at {pixels_per_point}x a glyph {shape:?} stays inside its button {button:?}");
+            }
+        }
+    }
+}
+
+/// A pair in a column narrower than its wells' edges draws nothing outside the column.
+#[trial]
+fn a_pair_narrower_than_its_wells_edges_draws_nothing_outside_it() {
+    for pixels_per_point in [1.0, 2.0] {
+        let mut fixture = Fixture::new(move |ui| {
+            let wells = [PairWell::new("Fill", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Stroke", Srgba::rgb(1.0, 1.0, 1.0))];
+            ui.allocate_ui(vec2(0.5, 200.0), |ui| {
+                SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+            });
+        });
+        fixture.pixels_per_point(pixels_per_point).room(vec2(200.0, 200.0)).settle();
+        let pair = fixture.by_label("Fill and Stroke").unwrap_or_else(|| panic!("the pair is drawn")).rect;
+        for (shape, overshoot) in fixture.shape_bounds().iter().zip(fixture.shape_overshoot()) {
+            let drawn = shape.expand(*overshoot);
+            assert!(pair.expand(0.01).contains_rect(drawn), "at {pixels_per_point}x the shape {drawn:?} is inside the pair {pair:?}");
+        }
+    }
+}
+
+/// Each well is named by its own label, not the pair's: a screen reader, and a test, tells the two apart.
+#[trial]
+fn each_well_is_named_by_its_own_label() {
+    let mut fixture = Fixture::new(|ui| {
+        let wells = [PairWell::new("Fill", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Stroke", Srgba::rgb(1.0, 1.0, 1.0))];
+        SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+    });
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let wells = fixture.by_role(Role::RADIO_BUTTON);
+    let names: Vec<Option<&str>> = wells.iter().map(|well| fixture.tree().name_of(well.node)).collect();
+    assert_eq!(names, vec![Some("Fill"), Some("Stroke")], "the two wells are radio buttons named by their own labels, the primary first");
+    let fill = fixture.by_label("Fill").expect("a node is named Fill");
+    let stroke = fixture.by_label("Stroke").expect("a node is named Stroke");
+    assert_eq!(fill.node, wells[0].node, "Fill names the primary well's radio button");
+    assert_eq!(stroke.node, wells[1].node, "Stroke names the secondary well's radio button");
+}
+
+/// A ring well outlines its band whatever it shows: with No Color or a gradient in the Stroke ring, as with a color,
+/// an outline runs round the well and another round its open middle, so the well stands out from the panel.
+#[trial]
+fn a_ring_well_of_no_color_or_a_gradient_is_outlined() {
+    use craft_color_ui::ui::{GradientPreview, Paint};
+    let gradient = GradientPreview::new(vec![(0.0, Srgba::rgb(0.2, 0.4, 0.8)), (1.0, Srgba::WHITE)]);
+    for paint in [Paint::Solid(Srgba::rgb(0.2, 0.4, 0.8)), Paint::None, Paint::Gradient(gradient)] {
+        let shown = paint.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let wells = [PairWell::new("Fill", Srgba::BLACK), PairWell::paint("Stroke", Mixed::Same(shown.clone())).ring(true)];
+            SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+        });
+        fixture.theme_id(ThemeId::parse("craft.pro").expect("a theme id")).room(vec2(200.0, 200.0)).settle();
+        let stroke = fixture.by_label("Stroke").expect("the Stroke well").rect;
+        let outlines: Vec<Rect> = flat(fixture.frame_shapes())
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 => Some(rect.rect),
+                _ => None,
+            })
+            .filter(|rect| rect.center().distance(stroke.center()) < 0.5)
+            .collect();
+        let round_well = outlines.iter().any(|rect| rect.expand(0.01).contains_rect(stroke) && stroke.expand(4.0).contains_rect(*rect));
+        let round_hole = outlines.iter().any(|rect| rect.width() > 0.0 && rect.width() < stroke.width() * 0.75);
+        assert!(round_well, "{paint:?}: an outline runs round the Stroke well {stroke:?}: {outlines:?}");
+        assert!(round_hole, "{paint:?}: an outline runs round the Stroke well's open middle: {outlines:?}");
+    }
+}
+
+/// A round ring well's open middle is filled with corners concentric with the well's, so the fill follows the
+/// outlines round the hole: with No Color in the Stroke ring of Adwaita's round wells, the hole's fill is rounded by
+/// the well's radius less the band.
+#[trial]
+fn a_round_ring_well_fills_its_hole_with_concentric_corners() {
+    use craft_color_ui::ui::Paint;
+    use craft_ui::choice::ring_band;
+    use craft_ui::style::UiTokens;
+    let mut fixture = Fixture::new(move |ui| {
+        let wells = [PairWell::new("Fill", Srgba::BLACK), PairWell::paint("Stroke", Mixed::Same(Paint::None)).ring(true)];
+        SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+    });
+    fixture.theme_id(ThemeId::parse("craft.adwaita").expect("a theme id")).room(vec2(200.0, 200.0)).settle();
+    let stroke = fixture.by_label("Stroke").expect("the Stroke well").rect;
+    let band = ring_band(stroke);
+    let expected = UiTokens::corner((f32::from(UiTokens::corner(stroke.width() / 2.0).nw) - band).max(0.0));
+    let fills: Vec<egui::epaint::RectShape> = flat(fixture.frame_shapes())
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.fill.a() > 0 => Some(rect),
+            _ => None,
+        })
+        .filter(|rect| rect.rect.center().distance(stroke.center()) < 0.5 && (rect.rect.width() - stroke.shrink(band).width()).abs() < 0.5)
+        .collect();
+    assert!(!fills.is_empty(), "the Stroke well's open middle is filled");
+    for fill in &fills {
+        assert_eq!(fill.corner_radius, expected, "the hole's fill {:?} has corners concentric with the well {stroke:?}", fill.rect);
+    }
+}
+
+/// Every shape of the frame, groups opened.
+fn flat(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
+    shapes.into_iter().flat_map(|shape| if let egui::Shape::Vec(inner) = shape { flat(inner) } else { vec![shape] }).collect()
+}
+
+/// A mixed well shows the dash unless `mixed_mark` asks for the question mark, which the pair draws in that well's
+/// middle: with both wells mixed and only one asking for it, the frame has one question mark, in the middle of that
+/// well, for either well asking.
+#[trial]
+fn a_mixed_pair_well_shows_the_mark_it_is_given() {
+    for question in [Well::Primary, Well::Secondary] {
+        let mut fixture = Fixture::new(move |ui| {
+            let well = |label: &'static str, well: Well| {
+                let mark = if well == question { MixedMark::Question } else { MixedMark::Dash };
+                PairWell::new(label, Mixed::<Srgba>::Mixed).mixed_mark(mark)
+            };
+            let wells = [well("Fill", Well::Primary), well("Stroke", Well::Secondary)];
+            SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+        });
+        fixture.room(vec2(200.0, 200.0)).settle();
+        let wells = fixture.by_role(Role::RADIO_BUTTON);
+        let asked = wells[if question == Well::Primary { 0 } else { 1 }].rect;
+        let marks: Vec<egui::Pos2> = flat(fixture.frame_shapes())
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.text() == "?" => Some(Rect::from_min_size(text.pos, text.galley.size()).center()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(marks.len(), 1, "{question:?}: one question mark, for the one well that asks for it");
+        assert!(marks[0].distance(asked.center()) < 1.0, "{question:?}: the question mark is in the middle of its well");
+    }
+}

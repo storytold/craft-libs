@@ -10,6 +10,7 @@ use super::read;
 mod drawing;
 mod encrypted;
 mod metadata;
+mod section_page_numbers;
 mod word6;
 
 /// Offset in the WordDocument stream where test text pieces are placed (past the FIB).
@@ -347,7 +348,7 @@ fn a_doc_opens_in_word_97_2003_compatibility_mode() {
     let doc = read(&f).expect("opens");
     // Word 97-2003 files are mode 11 in Word 2013+; mode 15 would change justification and
     // line breaking.
-    assert_eq!(doc.settings.compat_mode, 11);
+    assert_eq!(doc.settings.compat_mode, Some(11));
 }
 
 #[test]
@@ -1975,18 +1976,24 @@ fn inverted_and_gapped_pieces_are_skipped() {
 #[test]
 fn many_pieces_walk_in_n_log_n() {
     // 200k one-character pieces: the old per-character scan over every piece was
-    // O(chars × pieces) = 4e10 steps; with binary search this opens instantly.
+    // O(chars × pieces) = 4e10 steps; with binary search each lookup compares about
+    // log2(pieces) boundaries.
     let n = 200_000usize;
     let mut text = vec![b'x'; n - 1];
     text.push(b'\r');
     let cps: Vec<u32> = (0..=n as u32).collect();
     let fcs: Vec<u32> = (0..n as u32).map(|i| (2 * (TEXT_FC + i)) | 0x4000_0000).collect();
-    let started = std::time::Instant::now();
+    crate::piece::PROBED.with(|p| p.set(0));
     let doc = read(&raw_piece_doc(&cps, &fcs, &text, n as u32)).expect("opens");
+    // The reader's work, not its wall time: about two piece-table lookups per character, each
+    // comparing at most log2(pieces) + 1 boundaries; the bound allows four lookups. A linear
+    // search per lookup compares about n² = 4e10.
+    let probed = crate::piece::PROBED.with(std::cell::Cell::get);
+    let per_lookup = (usize::BITS - n.leading_zeros()) as usize + 1;
+    assert!(probed <= 4 * per_lookup * n, "compared {probed} piece boundaries to read {n} one-character pieces");
     let body = body_texts(&doc);
     assert_eq!(body.len(), 1);
     assert_eq!(body[0].len(), n - 1);
-    assert!(started.elapsed() < std::time::Duration::from_secs(30), "took {:?}", started.elapsed());
 }
 
 #[test]
@@ -2893,10 +2900,12 @@ fn a_large_prc_is_interpreted_once_per_formatting_change() {
         papx_entries: vec![(0, 0, Vec::new())],
     };
     let bytes = rich_doc_with(&spec, &RichExtra { prcs: vec![prc], prm: 0x0001, ..Default::default() });
-    let t = std::time::Instant::now();
+    crate::sprm::DECODED.with(|n| n.set(0));
     let doc = read(&bytes).expect("opens");
-    // About 60 ms on a loaded machine; interpreting the Prc per character took 88 s.
-    assert!(t.elapsed().as_secs() < 10, "opened in {:?}", t.elapsed());
+    // The reader's work, not its wall time: interpreting the Prc per character (88 s) decoded its
+    // sprms 100,000 times over; once per formatting change, a few times.
+    let decoded = crate::sprm::DECODED.with(std::cell::Cell::get);
+    assert!(decoded < 10 * 21_000, "decoded {decoded} sprms for a Prc of 21,000");
     let p = para0(&doc);
     assert_eq!(p.runs.len(), 1);
     assert_eq!(p.runs.first().and_then(|r| r.props.bold), Some(true));
@@ -2910,11 +2919,10 @@ fn prm_grpprls_past_the_work_budget_are_skipped() {
     let g = grpprl(&[(0x0835, &[0x01])]);
     let work = super::Work::new(g.len() as u64 + 1);
     let base = CharProps::default();
-    let mut first = CharProps::default();
-    super::apply_prm(&mut first, crate::piece::PrmRef::Grpprl { index: 0, grpprl: Some(&g) }, &[], &base, &work);
+    let revs = crate::rmark::Revisions::none();
+    let first = super::char_props_with_revs(&[], crate::piece::PrmRef::Grpprl { index: 0, grpprl: Some(&g) }, &[], &base, &work, &revs);
     assert_eq!(first.bold, Some(true));
-    let mut second = CharProps::default();
-    super::apply_prm(&mut second, crate::piece::PrmRef::Grpprl { index: 0, grpprl: Some(&g) }, &[], &base, &work);
+    let second = super::char_props_with_revs(&[], crate::piece::PrmRef::Grpprl { index: 0, grpprl: Some(&g) }, &[], &base, &work, &revs);
     assert_eq!(second.bold, None);
     assert_eq!(work.left.get(), 1);
     assert_eq!(work.dropped(), [super::Cost::Formatting]);
@@ -2939,10 +2947,12 @@ fn a_large_prc_is_scanned_for_revision_marks_once() {
         papx_entries: vec![(0, 0, Vec::new())],
     };
     let bytes = rich_doc_with(&spec, &RichExtra { prcs: vec![prc], prm: 0x0001, ..Default::default() });
-    let t = std::time::Instant::now();
+    crate::rmark::SCANNED.with(|n| n.set(0));
     let doc = read(&bytes).expect("opens");
-    // Well under a second; scanning the Prc at every mark and anchor took 17 s.
-    assert!(t.elapsed().as_secs() < 10, "opened in {:?}", t.elapsed());
+    // The reader's work, not its wall time: scanning the Prc at every mark and anchor (17 s)
+    // scanned its sprms 300,000 times over; scanned once, about as many as it holds.
+    let scanned = crate::rmark::SCANNED.with(std::cell::Cell::get);
+    assert!(scanned < 2 * prls.len(), "scanned {scanned} sprms for revision marks in a Prc of {}", prls.len());
     assert_eq!(doc.body.len(), 100_000);
     assert_eq!(doc.revisions.len(), 1);
     for p in doc.body.iter().filter_map(|b| b.as_para()) {
@@ -3147,4 +3157,240 @@ fn formatting_runs_break_where_the_chpx_changes() {
     // "aaaa" bold, "bbbb" plain plus the field's anchor (3 bytes, default formatting), "ccd" bold
     // (the run from the field to CP 20), "d(ee" italic.
     assert_eq!(shape, [(4, Some(true), None), (7, None, None), (3, Some(true), None), (4, None, Some(true))], "{shape:?}");
+}
+
+#[test]
+fn tracked_formatting_changes_keep_prior_properties_for_all_six_scopes() {
+    use craft_wordmodel::RevisionKind;
+    use craft_wordmodel::props::{Align, VAlign};
+
+    let prop_rmark_op = |f: u8, ibst: u16, dttm: u32| -> Vec<u8> {
+        let mut v = vec![f];
+        v.extend_from_slice(&ibst.to_le_bytes());
+        v.extend_from_slice(&dttm.to_le_bytes());
+        v
+    };
+    let dttm = 0x07C3_2B21u32; // 2024-03-05T12:33:00Z
+    let rm_ada = prop_rmark_op(1, 0, dttm);
+    let rm_grace = prop_rmark_op(1, 1, dttm);
+
+    // Text:
+    // CP 0..4: "Text"
+    // CP 4:    '\r' (paragraph 0)
+    // CP 5..6: "A"
+    // CP 6:    '\u{7}' (cell 0)
+    // CP 7..8: "B"
+    // CP 8:    '\u{7}' (cell 1)
+    // CP 9:    '\u{7}' (row TTP)
+    // CP 10:   '\r' (trailing para / section end)
+    let text = "Text\rA\u{7}B\u{7}\u{7}\r";
+
+    // Run 0 (CP 0..4): was bold=true, then CWall(1), then bold=false + italic=true + CPropRMark.
+    let chpx0 = [grpprl(&[(0x0835, &[1]), (0x2A83, &[1]), (0x0835, &[0]), (0x0836, &[1])]), sprm_cb(0xCA57, &rm_ada)].concat();
+
+    // Para 0 (CP 4): was align=Left (0), then PWall(1), then align=Center (1) + PPropRMark.
+    let papx0 = [grpprl(&[(0x2461, &[0]), (0x2664, &[1]), (0x2461, &[1])]), sprm_cb(0xC63F, &rm_grace)].concat();
+
+    // Table row (TTP at CP 9):
+    // Before TWall: indent via dxaLeft=0, row height=240 (12pt), cell 0 width=1440 (72pt), cell 1 width=1440 (72pt).
+    // After TWall: dxaLeft=720 (36pt), row height=480 (24pt), cell 0 valign=Center (1), cell 1 unchanged.
+    let mut edges = vec![0x02u8]; // itcMac = 2
+    for x in [0i16, 1440, 2880] {
+        edges.extend_from_slice(&x.to_le_bytes());
+    }
+    edges.extend_from_slice(&[0u8; 40]); // 2 * TC80 (20 bytes each)
+    let mut tdef = vec![0xD608u16.to_le_bytes()[0], 0xD608u16.to_le_bytes()[1]];
+    let cb = (edges.len() + 1) as u16;
+    tdef.extend_from_slice(&cb.to_le_bytes());
+    tdef.extend_from_slice(&edges);
+
+    let cell_w = |idx: u8, twips: i16| -> Vec<u8> {
+        let mut op = vec![idx, idx + 1, 3]; // fts=3 (dxa)
+        op.extend_from_slice(&twips.to_le_bytes());
+        sprm_cb(0xD635, &op)
+    };
+    let cell_va = |idx: u8, va: u8| sprm_cb(0xD62C, &[idx, idx + 1, va]);
+
+    let papx_ttp = [
+        grpprl(&[(0x2416, &[1]), (0x2417, &[1]), (0x6649, &1i32.to_le_bytes())]),
+        tdef,
+        grpprl(&[(0x9601, &0i16.to_le_bytes()), (0x9407, &240i16.to_le_bytes())]),
+        cell_w(0, 1440),
+        cell_w(1, 1440),
+        grpprl(&[(0x3668, &[1])]), // sprmTWall = 1
+        grpprl(&[(0x9601, &720i16.to_le_bytes()), (0x9407, &480i16.to_le_bytes())]),
+        cell_va(0, 1), // Center on cell 0 only; cell 1 unchanged
+        sprm_cb(0xD667, &rm_ada),
+    ]
+    .concat();
+
+    // Section (CP 0..11): was margin_left=1440 (72pt), then SWall(1), then margin_left=2160 (108pt) + SPropRMark.
+    let sepx = [grpprl(&[(0xB021, &1440i16.to_le_bytes()), (0x3239, &[1]), (0xB021, &2160i16.to_le_bytes())]), sprm_cb(0xD227, &rm_grace)].concat();
+
+    let mut spec = one_section(
+        text,
+        sepx,
+        vec![
+            (4, 0, papx0),
+            (6, 0, grpprl(&[(0x2416, &[1]), (0x6649, &1i32.to_le_bytes())])),
+            (8, 0, grpprl(&[(0x2416, &[1]), (0x6649, &1i32.to_le_bytes())])),
+            (9, 0, papx_ttp),
+            (10, 0, Vec::new()),
+        ],
+    );
+    spec.chpx_runs = vec![(0, chpx0), (4, Vec::new())];
+    spec.extra_pairs.push((51, sttbf_bkmk(&["Ada", "Grace"])));
+
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    assert_eq!(doc.revisions.len(), 2);
+    // Section is parsed first (Grace = 0), then body runs/paras/tables (Ada = 1).
+    assert_eq!((doc.revisions[0].kind, doc.revisions[0].author.as_str()), (RevisionKind::Format, "Grace"));
+    assert_eq!((doc.revisions[1].kind, doc.revisions[1].author.as_str()), (RevisionKind::Format, "Ada"));
+
+    // 1. Run formatting change (CharProps)
+    let p0 = doc.body[0].as_para().expect("para 0");
+    assert_eq!((p0.runs[0].props.bold, p0.runs[0].props.italic), (Some(false), Some(true)));
+    let run_chg = p0.runs[0].props.fmt_change.as_deref().expect("rPrChange");
+    assert_eq!((run_chg.rev, run_chg.old.bold, run_chg.old.italic), (1, Some(true), None));
+
+    // 2. Paragraph formatting change (ParaProps)
+    assert_eq!(p0.props.align, Some(Align::Center));
+    let para_chg = p0.props.fmt_change.as_deref().expect("pPrChange");
+    assert_eq!((para_chg.rev, para_chg.old.align), (0, Some(Align::Left)));
+
+    // 3, 4, 5. Table, Row, and Cell formatting changes
+    let tbl = doc.body[1].as_table().expect("table");
+    assert_eq!(tbl.props.indent, Some(36.0));
+    let tbl_chg = tbl.props.fmt_change.as_deref().expect("tblPrChange");
+    assert_eq!((tbl_chg.rev, tbl_chg.old.indent), (1, Some(0.0)));
+
+    let row = &tbl.rows[0];
+    assert_eq!(row.props.height, Some(24.0));
+    let row_chg = row.props.fmt_change.as_deref().expect("trPrChange");
+    assert_eq!((row_chg.rev, row_chg.old.height), (1, Some(12.0)));
+
+    assert_eq!(row.cells[0].props.valign, Some(VAlign::Center));
+    let cell0_chg = row.cells[0].props.fmt_change.as_deref().expect("tcPrChange on cell 0");
+    assert_eq!((cell0_chg.rev, cell0_chg.old.valign), (1, None));
+    assert!(row.cells[1].props.fmt_change.is_none(), "unchanged cell 1 should not get tcPrChange");
+
+    // 6. Section formatting change (SectionProps)
+    assert_eq!(doc.last_section.margin_left, 108.0);
+    let sect_chg = doc.last_section.fmt_change.as_deref().expect("sectPrChange");
+    assert_eq!((sect_chg.rev, sect_chg.old.margin_left), (0, 72.0));
+}
+
+#[test]
+fn prop_rmark_variants_and_table_edge_and_adoption_rules() {
+    use craft_wordmodel::RevisionKind;
+
+    let prop_rmark_op = |f: u8, ibst: u16, dttm: u32| -> Vec<u8> {
+        let mut v = vec![f];
+        v.extend_from_slice(&ibst.to_le_bytes());
+        v.extend_from_slice(&dttm.to_le_bytes());
+        v
+    };
+    let dttm = 0x07C3_2B21u32;
+    let rm_ada = prop_rmark_op(1, 0, dttm);
+
+    // Run 0: sprmCPropRMark (0xCA89) with CWall(1).
+    let chpx0 = [grpprl(&[(0x0835, &[1]), (0x2A83, &[1]), (0x0835, &[0])]), sprm_cb(0xCA89, &rm_ada)].concat();
+    // Run 1: CWall(0) clears snapshot -> no fabricated fmt_change even with CPropRMark.
+    let chpx1 = [grpprl(&[(0x0835, &[1]), (0x2A83, &[1]), (0x0835, &[0]), (0x2A83, &[0])]), sprm_cb(0xCA89, &rm_ada)].concat();
+
+    let tdef_edges = |xs: [i16; 3]| -> Vec<u8> {
+        let mut edges = vec![0x02u8];
+        for x in xs {
+            edges.extend_from_slice(&x.to_le_bytes());
+        }
+        edges.extend_from_slice(&[0u8; 40]);
+        let mut tdef = vec![0xD608u16.to_le_bytes()[0], 0xD608u16.to_le_bytes()[1]];
+        let cb = (edges.len() + 1) as u16;
+        tdef.extend_from_slice(&cb.to_le_bytes());
+        tdef.extend_from_slice(&edges);
+        tdef
+    };
+
+    // Row 0: untracked indent=720 (36pt), edges [0, 1440, 2880] -> [0, 1800, 2880] across TWall(1).
+    let papx_row0 = [
+        grpprl(&[(0x2416, &[1]), (0x2417, &[1]), (0x6649, &1i32.to_le_bytes()), (0x9601, &720i16.to_le_bytes())]),
+        tdef_edges([0, 1440, 2880]),
+        grpprl(&[(0x3668, &[1])]),
+        tdef_edges([0, 1800, 2880]),
+        sprm_cb(0xD667, &rm_ada),
+    ]
+    .concat();
+    // Row 1: tracked indent change 0 -> 1440 (72pt), which table did NOT adopt (row 0 already set 36pt).
+    let papx_row1 = [
+        grpprl(&[(0x2416, &[1]), (0x2417, &[1]), (0x6649, &1i32.to_le_bytes()), (0x9601, &0i16.to_le_bytes())]),
+        tdef_edges([0, 1440, 2880]),
+        grpprl(&[(0x3668, &[1]), (0x9601, &1440i16.to_le_bytes())]),
+        tdef_edges([0, 1440, 2880]),
+        sprm_cb(0xD667, &rm_ada),
+    ]
+    .concat();
+
+    // Text: "ab\r" (para 0), "A\u{7}B\u{7}\u{7}" (row 0), "C\u{7}D\u{7}\u{7}" (row 1), "\r"
+    let text = "ab\rA\u{7}B\u{7}\u{7}C\u{7}D\u{7}\u{7}\r";
+    let in_tbl = grpprl(&[(0x2416, &[1]), (0x6649, &1i32.to_le_bytes())]);
+    let mut spec = one_section(
+        text,
+        Vec::new(),
+        vec![
+            (2, 0, Vec::new()),
+            (4, 0, in_tbl.clone()),
+            (6, 0, in_tbl.clone()),
+            (7, 0, papx_row0),
+            (9, 0, in_tbl.clone()),
+            (11, 0, in_tbl),
+            (12, 0, papx_row1),
+            (13, 0, Vec::new()),
+        ],
+    );
+    spec.chpx_runs = vec![(0, chpx0), (1, chpx1), (2, Vec::new())];
+    spec.extra_pairs.push((51, sttbf_bkmk(&["Ada"])));
+
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    assert_eq!(doc.revisions.len(), 1);
+    assert_eq!((doc.revisions[0].kind, doc.revisions[0].author.as_str()), (RevisionKind::Format, "Ada"));
+
+    let p0 = doc.body[0].as_para().expect("para 0");
+    assert_eq!(p0.runs[0].props.fmt_change.as_deref().map(|c| c.old.bold), Some(Some(true)));
+    assert!(p0.runs[1].props.fmt_change.is_none(), "CWall(0) must not emit fabricated fmt_change");
+
+    let tbl = doc.body[1].as_table().expect("table");
+    assert_eq!(tbl.rows[1].cells.len(), 2);
+    assert_eq!(tbl.props.indent, Some(36.0));
+    assert!(tbl.props.fmt_change.is_none(), "unadopted row 1 indent change must not attach to table");
+    assert_eq!(tbl.rows[0].cells[0].props.fmt_change.as_deref().and_then(|c| c.old.width), Some(72.0));
+    assert_eq!(tbl.rows[0].cells[1].props.fmt_change.as_deref().and_then(|c| c.old.width), Some(72.0));
+}
+
+#[test]
+fn invalid_prop_rmark_flag_is_ignored_and_cell_width_override_keeps_old_edge_width() {
+    let mut mark = crate::rmark::PropRMark::On { ibst: 0, dttm: 1 };
+    mark.apply(&[7, 2, 1, 0, 9, 0, 0, 0]);
+    assert!(matches!(mark, crate::rmark::PropRMark::On { ibst: 0, dttm: 1 }), "invalid fPropRMark=2 must leave active mark unchanged");
+
+    // Cell gains explicit TCellWidth (0xD635: idx 0..1, fts=3 twips, 1800 twips = 90pt) after TWall over prior TDefTable 72pt edges.
+    let mut tcw = vec![0u8, 1, 3];
+    tcw.extend_from_slice(&1800u16.to_le_bytes());
+    let mut rm = vec![1u8, 0, 0];
+    rm.extend_from_slice(&0x07C3_2B21u32.to_le_bytes());
+    let papx_row = [
+        grpprl(&[(0x2416, &[1]), (0x2417, &[1]), (0x6649, &1i32.to_le_bytes())]),
+        t_def_edges(&[0, 1440, 2880]),
+        grpprl(&[(0x3668, &[1])]),
+        sprm_cb(0xD635, &tcw),
+        sprm_cb(0xD667, &rm),
+    ]
+    .concat();
+    let in_tbl = grpprl(&[(0x2416, &[1]), (0x6649, &1i32.to_le_bytes())]);
+    let mut spec = one_section("A\u{7}B\u{7}\u{7}\r", Vec::new(), vec![(1, 0, in_tbl.clone()), (3, 0, in_tbl), (4, 0, papx_row), (5, 0, Vec::new())]);
+    spec.extra_pairs.push((51, sttbf_bkmk(&["Ada"])));
+
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let tbl = doc.body[0].as_table().expect("table");
+    assert_eq!(tbl.rows[0].cells[0].props.width, Some(90.0));
+    assert_eq!(tbl.rows[0].cells[0].props.fmt_change.as_deref().and_then(|c| c.old.width), Some(72.0));
 }
