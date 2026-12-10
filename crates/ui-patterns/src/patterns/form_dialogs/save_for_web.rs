@@ -98,6 +98,12 @@ const MAX_PERCENT: f64 = 1000.0;
 /// The zoom range of the panes, as fractions of the picture's size.
 const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.0001..=32.0;
 
+/// The size the dialog opens at until the user resizes it, in points; a view with fewer panes keeps it.
+const OPEN_SIZE: egui::Vec2 = egui::vec2(1080.0, 760.0);
+
+/// The least size the user can resize the dialog to, in points: two panes beside the settings column.
+const LEAST_SIZE: egui::Vec2 = egui::vec2(720.0, 520.0);
+
 craft_ui::words! {
     /// The words of Save for Web, beside the common OK and Cancel.
     pub struct SaveForWebWords {
@@ -698,7 +704,8 @@ impl<'a> SaveForWebDialog<'a> {
             .outer_gesture(true)
             .answers(answers)
             .on_reset(|cx| cx.memory::<Live>().reset())
-            .accept_stays_open(true);
+            .accept_stays_open(true)
+            .shaped(|dialog| dialog.resizable(true).overlay(|overlay| overlay.size(OPEN_SIZE).min_size(LEAST_SIZE)));
         if let Some(open) = open {
             form = form.opened(open);
         }
@@ -710,6 +717,8 @@ impl<'a> SaveForWebDialog<'a> {
         let mut reported = options::Asked::default();
         let mut browser_pressed = false;
         let shown = form.show(ui, |ui, cx, options| {
+            let measuring = crate::runtime::measure::active(ui.ctx());
+            let entered = measuring.then(|| options.clone());
             let mut live = cx.memory::<Live>().clone();
             let mut restored = false;
             let mut asked = options::Asked::default();
@@ -724,8 +733,8 @@ impl<'a> SaveForWebDialog<'a> {
             }
             let listed = options.format;
             options.keep_to(formats);
-            // A measuring run reads the view but never writes it, as `FormDialog` does for its own bind.
-            let measuring = crate::runtime::measure::active(ui.ctx());
+            // A measuring run reads the view but never writes it, and restores `options` at the end so `FormDialog`
+            // does not write back to the caller's bind before the real run sees a fallback.
             if let Some(held) = view_held.as_mut()
                 && let Some(bound) = held.read(&mut **cx)
             {
@@ -863,16 +872,20 @@ impl<'a> SaveForWebDialog<'a> {
                     *saved = Some(Last { view: live.view, options: kept });
                 }
             }
-            if let Some(request) = asked.color.take() {
-                cx.requests().request_color(request);
-            }
-            wanted = Self::wanted(&live, options, formats);
-            live.reported = live.revision;
-            *cx.memory::<Live>() = live.clone();
             let accepts = !live.optimize.open;
-            after = live;
+            after = live.clone();
             finished = options.clone();
-            reported = asked;
+            if let Some(entered) = entered {
+                *options = entered;
+            } else {
+                if let Some(request) = asked.color.take() {
+                    cx.requests().request_color(request);
+                }
+                wanted = Self::wanted(&live, options, formats);
+                live.reported = live.revision;
+                *cx.memory::<Live>() = live;
+                reported = asked;
+            }
             accepts
         });
 

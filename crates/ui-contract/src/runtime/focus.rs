@@ -28,7 +28,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use crate::runtime::keys::Intents;
 pub use craft_behavior::{Letters, Roving};
-pub use policy::{ActivateKeys, EditSet, EndKey, EnterRule, FocusPolicy, FocusRequest, FocusTarget, Initial, KeepKeys, KeyUse, NudgeMods, TabReach};
+pub use policy::{
+    ActivateKeys, DeleteRouting, DialogFocus, EditSet, EndKey, EnterRule, FocusPolicy, FocusRequest, FocusTarget, Initial, KeepKeys, KeyUse,
+    NudgeMods, TabReach,
+};
 
 /// Consumes one keyboard, request or opening arrival at the focused own stop.
 /// Measurement and held, pointer or removal focus do not consume an arrival.
@@ -116,6 +119,9 @@ pub(crate) struct FocusedRecord {
     pub(crate) menu_bar: Option<Id>,
     /// The registered menu bar takes only the Alt+letter chords it claims as mnemonics (`register_menu_bar_by_claim`).
     pub(crate) menu_bar_by_claim: bool,
+    /// Alt does not reach the registered menu bar (`register_menu_bar_without_alt`): a lone Alt does not focus it and
+    /// Alt with a letter is no mnemonic.
+    pub(crate) menu_bar_without_alt: bool,
     /// The window's document canvas (`KeyUse::chrome_key`) the last pass registered, while no stop has focus and no
     /// modal layer is open: its state-dependent claims hold, as its tool takes the arrows, Enter and Escape with nothing
     /// focused.
@@ -156,6 +162,8 @@ pub(crate) struct BeginIn {
     pub(crate) tab_all_controls: bool,
     /// Which stops Tab visits inside a dialog's trap (`RootEnv::dialog_tab`).
     pub(crate) dialog_tab: TabReach,
+    /// Where a dialog with the default first focus puts it on open (`RootEnv::dialog_focus`).
+    pub(crate) dialog_focus: DialogFocus,
     pub(crate) frame: u64,
 }
 
@@ -169,13 +177,39 @@ pub(crate) struct RowGroups {
     ids: Vec<Id>,
 }
 
+/// A place in the running pass's stops that a run reserved for stops a later run of the pass registers
+/// ([`reserve_slot`], [`fill_slot`]): where the stops stand, where the scopes stand, and the scope open there. A dock
+/// reserves one where a host view it shows apart from its docked tree would have run (`DockPanels::group_view_apart`),
+/// so the view's stops keep their place in Tab and F6 order. A slot nothing fills leaves no trace: it is no stop, no
+/// reader of the stops sees it, and the next pass starts with none (`State::rotate`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SlotRec {
+    id: Id,
+    /// The index in `State::stops` the filling run's stops go in at.
+    at: usize,
+    /// The index in `State::scope_order` the filling run's scopes go in at.
+    scopes: usize,
+    /// The innermost scope open at the reservation: the filling run's stops and outermost scopes go under it.
+    scope: Option<Id>,
+    /// The reservation's place in the order of the pass's reservations (`State::reserved`), so a run's transcript takes
+    /// only the slots reserved in the run, not one reserved before it at the place the run starts. 0 in a transcript.
+    serial: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct State {
+    passive_stops: usize,
     pub(crate) stops: Vec<StopRec>,
+    /// The places reserved in `stops` and `scope_order` for runs later in the pass (`reserve_slot`), until filled.
+    pub(super) slots: Vec<SlotRec>,
+    /// How many reservations were made so far (`reserve_slot`, and each slot a replay reserves again).
+    reserved: u64,
     /// The Tab settings of this pass (`BeginIn::tab_all_controls`, `BeginIn::dialog_tab`), kept for the moves the end
     /// hook makes: a Tab that lands on a stop this pass does not show goes on through this pass's Tab entries.
     pub(crate) tab_all_controls: bool,
     pub(crate) dialog_tab: TabReach,
+    /// This pass's `BeginIn::dialog_focus`, which the end hook's initial focus reads.
+    pub(crate) dialog_focus: DialogFocus,
     stop_ids: IdSet,
     /// The egui roots of `stops`.
     stop_roots: IdSet,
@@ -214,6 +248,8 @@ pub(crate) struct State {
     pub(super) menu_bar: Option<Id>,
     /// The registered menu bar takes only the Alt+letter chords it claims as mnemonics.
     pub(super) menu_bar_by_claim: bool,
+    /// Alt does not reach the registered menu bar.
+    pub(super) menu_bar_without_alt: bool,
     /// The menu bar that took focus and the stop it took focus from, for the bar or a menu pick to give back.
     pub(super) bar_return: Option<(Id, StopKey)>,
     pub(crate) press: press::PressState,
@@ -239,6 +275,16 @@ pub(crate) struct State {
     /// A text widget in a scope that gives focus back to its opener, held one more pass: the scope the Escape closes is
     /// closing by the next pass, and its restoration needs the widget to still hold the focus.
     surrender_deferred: Option<Id>,
+    /// A commit of the focused draft asked for outside a pass or before this pass's focus stage (`commit_focused`);
+    /// the next `begin` applies it once, after `PressState::rotate` cleared the last pass's.
+    commit_requested: bool,
+    /// The focused text parts that ended their run holding typed text not yet committed: in the running pass, or in the
+    /// last one between passes.
+    drafts: Vec<Id>,
+    /// `drafts` of the pass before the running one, which an ask inside a pass reads.
+    last_drafts: Vec<Id>,
+    /// This viewport's `begin` ran and its `end` has not: a commit asked for now applies to the running pass.
+    in_pass: bool,
 }
 
 fn viewport(ctx: &Context) -> ViewportId {
@@ -277,11 +323,28 @@ pub(crate) fn apply(ctx: &Context, acts: Vec<Act>) {
     }
 }
 
+/// Runs a passive layer without registering focus stops for its content.
+pub(crate) fn without_stops<R>(ctx: &Context, run: impl FnOnce() -> R) -> R {
+    let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+    with_viewport(ctx, viewport, |state| state.passive_stops += 1);
+    struct Restore<'a>(&'a Context, egui::ViewportId);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            with_viewport(self.0, self.1, |state| state.passive_stops -= 1);
+        }
+    }
+    let _restore = Restore(ctx, viewport);
+    run()
+}
+
 /// Registers a stop of the running pass in the innermost open scope, in registration order: after the app's own
 /// widgets drawn before it (`take_app_widgets`). The app's own widget `stop` names (`host_canvas`) takes the place of
 /// its stop as one of those widgets, if the pass took it already; focus the runtime gave that stop follows the canvas's
 /// keys from then on.
 pub(crate) fn register_stop(ctx: &Context, stop: Stop) {
+    if with(ctx, |state| state.passive_stops > 0) {
+        return;
+    }
     take_app_widgets(ctx, Some(stop.root));
     let held = stop.host && egui_focus::has_focus(ctx, stop.root);
     let acts = with(ctx, |state| {
@@ -314,6 +377,100 @@ impl State {
         };
         self.stops.push(rec);
         acts
+    }
+}
+
+/// Reserves the place `id` among the running pass's stops, where they stand now, in the innermost open scope, for the
+/// stops a later run of the pass registers inside [`fill_slot`] with the same id. A run around the reservation that is
+/// replayed later reserves it again, where its stops are ([`Transcript`]). A second reservation of `id` in a pass
+/// replaces the first; a slot nothing fills is dropped with the pass.
+#[doc(hidden)]
+pub fn reserve_slot(ctx: &Context, id: Id) {
+    take_app_widgets(ctx, None);
+    with(ctx, |state| {
+        state.slots.retain(|slot| slot.id != id);
+        let (at, scopes) = (state.stops.len(), state.scope_order.len());
+        let scope = state.open.last().map(|(id, _)| *id);
+        let serial = state.reserve();
+        state.slots.push(SlotRec { id, at, scopes, scope, serial });
+    });
+}
+
+/// Runs `run` and moves the stops and scopes it registered into the place reserved as `id` ([`reserve_slot`]), as if
+/// the run had happened there: its stops and outermost scopes go under the scope that was open at the reservation (as a
+/// replay puts a transcript's under the scope open around it), nested scopes keep their parents, roving groups and row
+/// groups hold no place. Without a reservation of `id` in this pass the registrations stay where they were made. The
+/// app's own widgets `run` drew count as its stops too.
+#[doc(hidden)]
+pub fn fill_slot<R>(ctx: &Context, id: Id, run: impl FnOnce() -> R) -> R {
+    take_app_widgets(ctx, None);
+    let from = with(ctx, |state| (state.stops.len(), state.scope_order.len()));
+    let out = run();
+    take_app_widgets(ctx, None);
+    with(ctx, |state| state.fill_slot(id, from));
+    out
+}
+
+impl State {
+    /// The serial of a new reservation.
+    fn reserve(&mut self) -> u64 {
+        self.reserved += 1;
+        self.reserved
+    }
+
+    /// Moves the stops registered since `from.0` and the scopes since `from.1` into the slot `id`, and takes the slot.
+    /// Every other slot past the place moves along, and so does one reserved later at the same place: two slots
+    /// reserved one after the other with nothing between them are filled in the order they were reserved.
+    fn fill_slot(&mut self, id: Id, from: (usize, usize)) {
+        let Some(found) = self.slots.iter().position(|slot| slot.id == id) else { return };
+        let slot = self.slots.remove(found);
+        let outer = self.open.last().map(|(id, _)| *id);
+        let under = |scope: Option<Id>| if scope == outer { slot.scope } else { scope };
+        let (from_stops, from_scopes) = (from.0.min(self.stops.len()), from.1.min(self.scope_order.len()));
+        let (at, at_scopes) = (slot.at.min(from_stops), slot.scopes.min(from_scopes));
+        let (count, scope_count) = (self.stops.len() - from_stops, self.scope_order.len() - from_scopes);
+        // The other slots behind the filled one move along: those past its place, and those reserved after it at its
+        // place (`found` is the filled slot's index in reservation order), which come after it in Tab and F6 order.
+        for (index, other) in self.slots.iter_mut().enumerate() {
+            let later = index >= found;
+            if other.at > at || (later && other.at == at) {
+                other.at += count;
+            }
+            if other.scopes > at_scopes || (later && other.scopes == at_scopes) {
+                other.scopes += scope_count;
+            }
+        }
+        if at < from_stops {
+            let moved: Vec<StopRec> = self.stops.drain(from_stops..).map(|rec| StopRec { scope: under(rec.scope), ..rec }).collect();
+            // Every index into the stops past the slot moves with them: the start of an open scope and its body marks.
+            for (_, first) in &mut self.open {
+                if *first > at {
+                    *first += count;
+                }
+            }
+            for (first, _) in self.body_from.values_mut() {
+                if *first > at {
+                    *first += count;
+                }
+            }
+            for end in self.body_end.values_mut() {
+                if *end > at {
+                    *end += count;
+                }
+            }
+            self.stops.splice(at..at, moved);
+        } else {
+            for rec in &mut self.stops[from_stops..] {
+                rec.scope = under(rec.scope);
+            }
+        }
+        let moved: Vec<Id> = self.scope_order.drain(from_scopes..).collect();
+        for id in &moved {
+            if let Some(scope) = self.scopes.get_mut(id) {
+                scope.parent = under(scope.parent);
+            }
+        }
+        self.scope_order.splice(at_scopes..at_scopes, moved);
     }
 }
 
@@ -429,6 +586,8 @@ pub(crate) struct Mark {
     stops: usize,
     scopes: usize,
     row_sets: usize,
+    /// The serial of the last reservation before the run: the run's reservations come after it.
+    reserved: u64,
     /// The innermost open scope.
     outer: Option<Id>,
 }
@@ -443,6 +602,9 @@ pub(crate) struct Transcript {
     scopes: Vec<(Id, ScopeRec)>,
     groups: Vec<Group>,
     row_sets: Vec<RowGroups>,
+    /// The places the run reserved and nothing in it filled (`reserve_slot`), each with `at` and `scopes` counted from
+    /// the run's first stop and scope: a replay reserves them again, where its stops and scopes are.
+    slots: Vec<SlotRec>,
     /// The scope that was open around the run: a record under it goes under the scope open around the replay.
     outer: Option<Id>,
 }
@@ -473,6 +635,7 @@ impl Transcript {
                 .collect(),
             groups: self.groups.clone(),
             row_sets: self.row_sets.clone(),
+            slots: self.slots.iter().map(|slot| SlotRec { scope: place(slot.scope), ..slot.clone() }).collect(),
             outer,
         }
     }
@@ -492,6 +655,7 @@ impl Transcript {
             .or_else(|| first("scope", &a.scopes, &b.scopes))
             .or_else(|| first("roving group", &a.groups, &b.groups))
             .or_else(|| first("row groups", &a.row_sets, &b.row_sets))
+            .or_else(|| first("slot", &a.slots, &b.slots))
     }
 }
 
@@ -510,6 +674,7 @@ pub(crate) fn mark(ctx: &Context) -> Mark {
         stops: state.stops.len(),
         scopes: state.scope_order.len(),
         row_sets: state.row_sets.len(),
+        reserved: state.reserved,
         outer: state.open.last().map(|(id, _)| *id),
     })
 }
@@ -528,7 +693,13 @@ pub(crate) fn transcript(ctx: &Context, mark: Mark) -> Transcript {
             }
         }
         let row_sets = state.row_sets.get(mark.row_sets..).unwrap_or_default().to_vec();
-        Transcript { stops, scopes, groups, row_sets, outer: mark.outer }
+        let slots = state
+            .slots
+            .iter()
+            .filter(|slot| slot.serial > mark.reserved && slot.at >= mark.stops && slot.scopes >= mark.scopes)
+            .map(|slot| SlotRec { at: slot.at - mark.stops, scopes: slot.scopes - mark.scopes, serial: 0, ..slot.clone() })
+            .collect();
+        Transcript { stops, scopes, groups, row_sets, slots, outer: mark.outer }
     })
 }
 
@@ -540,6 +711,12 @@ pub(crate) fn replay(ctx: &Context, transcript: &Transcript) {
     let focused = egui_focus::focused(ctx);
     with(ctx, |state| {
         let placed = transcript.placed(state.open.last().map(|(id, _)| *id));
+        let (stops, scopes) = (state.stops.len(), state.scope_order.len());
+        for slot in placed.slots {
+            state.slots.retain(|known| known.id != slot.id);
+            let serial = state.reserve();
+            state.slots.push(SlotRec { at: stops + slot.at, scopes: scopes + slot.scopes, serial, ..slot });
+        }
         for (id, mut scope) in placed.scopes {
             // A replayed scope keeps the opener the last pass held: an overlay's scope, the one kind that notes an opener,
             // took it in the pass that first showed the layer, which ran.
@@ -714,6 +891,16 @@ pub(crate) fn push_scope_from(
     });
 }
 
+/// Puts the scope `id`, open in the running pass, inside the scope `parent` instead of the scope open around it: a
+/// popup a host's dialog shows sits inside the scope of the layer the dialog was opened from (`overlay::adopted_parent`).
+pub(crate) fn nest_scope(ctx: &Context, id: Id, parent: Id) {
+    with(ctx, |state| {
+        if let Some(scope) = state.scopes.get_mut(&id) {
+            scope.parent = Some(parent);
+        }
+    });
+}
+
 /// The opener of the scope `id` registered in the running pass, by a run or a replay alike: taken once, when the scope
 /// first appears, as the stop `noted` or else the stop of the focused widget `focused`; then kept from the pass before,
 /// with what focus entering it noted there (`note_entry`). It is never taken again from the focus of a later pass,
@@ -761,11 +948,19 @@ pub(crate) fn pop_scope(ctx: &Context) {
 ///
 /// With `by_claim` the bar has no mnemonic letters of its own: an Alt+letter reaches it only as a chord it claims, and
 /// any other stays the app's shortcut. A menu bar's titles name their letters, so it registers without.
-pub(crate) fn register_menu_bar(ctx: &Context, id: Id, by_claim: bool) {
-    crate::runtime::replay::journal(ctx, || (id, by_claim), |ctx, &(id, by_claim)| register_menu_bar(ctx, id, by_claim));
+///
+/// With `without_alt` Alt does not reach the bar: a lone Alt does not focus it and an Alt+letter is no mnemonic. F10
+/// and the letters of the focused bar still do.
+pub(crate) fn register_menu_bar(ctx: &Context, id: Id, by_claim: bool, without_alt: bool) {
+    crate::runtime::replay::journal(
+        ctx,
+        || (id, by_claim, without_alt),
+        |ctx, &(id, by_claim, without_alt)| register_menu_bar(ctx, id, by_claim, without_alt),
+    );
     with(ctx, |state| {
         state.menu_bar = Some(id);
         state.menu_bar_by_claim = by_claim;
+        state.menu_bar_without_alt = without_alt;
     });
 }
 
@@ -912,6 +1107,27 @@ pub fn request(ctx: &Context, target: FocusTarget) -> bool {
     with(ctx, |state| state.pending = Some(target));
     crate::runtime::egui::repaint::request_of(ctx, crate::runtime::egui::pass::current_viewport(ctx));
     true
+}
+
+/// Runs `content` and moves key focus, as [`request`] does, to one of the stops `content` registers in the running
+/// pass that Tab and a request reach and that is not a text entry: the region's default stop (`Props::default_stop`,
+/// the stop a region names as where its keys go, such as a timeline's track area under its toolbar), else the first
+/// such stop. A host that focuses a region it shows (a dock's panel body) wraps the region's content in it, so the
+/// keys of the next pass route through the region. A region's text entry (a panel's search field) is passed over, so
+/// focusing the region puts no caret in it and the region's keys and Paste reach the region, not the field. Returns
+/// `content`'s result and whether a stop took the focus; with no such stop, or in a measuring run, focus stays where
+/// it is.
+pub fn request_first_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, bool) {
+    let from = stop_count(ctx);
+    let out = content();
+    let to = stop_count(ctx);
+    let first = with(ctx, |state| {
+        let mut reached = state.stops.get(from..to)?.iter().filter(|rec| !rec.stop.press_only && !rec.stop.text);
+        let first = reached.clone().next();
+        reached.find(|rec| rec.stop.default).or(first).map(target_of)
+    });
+    let took = first.is_some_and(|target| request(ctx, target));
+    (out, took)
 }
 
 /// Takes the one-shot request of the component `id` (`Props::request_focus`) right after its stops registered in the
@@ -1119,6 +1335,58 @@ pub(crate) fn commit_now(ctx: &Context) -> Option<Id> {
     with(ctx, |state| state.press.commit_now)
 }
 
+/// Marks the focused text part's draft for commit in this pass: a command fired by a chord, a root close request or a
+/// file drop ends it as `End::Blur` before the app reads the pass's output. Asked for before this pass's focus stage
+/// (the drop step) or between passes (the close hold), it applies in the next `begin`, so the first pass to run takes
+/// it once; asked for after it (the board's fire step), it applies at once.
+pub(crate) fn commit_focused(ctx: &Context) {
+    commit_focused_in(ctx, viewport(ctx));
+}
+
+/// [`commit_focused`] for the focus of `viewport`: a windowless root's close commits the draft of the document window
+/// that holds it, in that window's next pass.
+pub(crate) fn commit_focused_in(ctx: &Context, viewport: ViewportId) {
+    with_viewport(ctx, viewport, |state| {
+        if state.in_pass {
+            commit_focused_stop(state);
+        } else {
+            state.commit_requested = true;
+        }
+    });
+}
+
+/// Whether this pass's `commit_now` was asked for by a close, a chord or a drop rather than by the press.
+pub(crate) fn commit_asked(ctx: &Context) -> bool {
+    with(ctx, |state| state.press.commit_asked)
+}
+
+/// Whether a commit asked for outside a pass in the focus of `viewport` still waits for its next pass to apply it.
+pub(crate) fn commit_pending_in(ctx: &Context, viewport: ViewportId) -> bool {
+    with_viewport(ctx, viewport, |state| state.commit_requested)
+}
+
+/// Records that the text part of `id`, focused or under its open edit menu, holds typed text not yet committed, for
+/// `draft_held_in` until the next pass.
+pub(crate) fn note_draft(ctx: &Context, id: Id) {
+    with(ctx, |state| state.drafts.push(id));
+}
+
+/// Whether a text part in the focus of `viewport` held typed text not yet committed at the end of the last pass, with
+/// the focus or under its open edit menu.
+pub(crate) fn draft_held_in(ctx: &Context, viewport: ViewportId) -> bool {
+    with_viewport(ctx, viewport, |state| !(if state.in_pass { &state.last_drafts } else { &state.drafts }).is_empty())
+}
+
+/// Sets `commit_now` to the focused stop when it is a text stop, as a press that leaves it does (`classify_press`),
+/// against the running pass's focus; with the focus elsewhere (an edit menu), to a text part that holds a draft.
+fn commit_focused_stop(state: &mut State) {
+    let focused = state.stop_of_focus().filter(|rec| rec.stop.text).map(|rec| rec.stop.id);
+    if let Some(id) = focused.or_else(|| state.drafts.first().or(state.last_drafts.first()).copied()) {
+        state.press.commit_now = Some(id);
+        state.press.commit_asked = true;
+    }
+}
+
 /// Whether the component `owner` opened a layer that keeps the focus on it (a dropdown) and the layer is shown: its
 /// list takes Escape before the component does.
 pub(crate) fn holds_anchored_layer(ctx: &Context, owner: Id) -> bool {
@@ -1195,21 +1463,28 @@ pub(crate) fn take_reveal(ctx: &Context) -> Option<StopKey> {
 }
 
 /// The begin hook: applies a pending request and this pass's Tab and F6 moves, then classifies the press.
-pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach) {
+pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach, dialog_focus: DialogFocus) {
     let input = BeginIn {
         focused: egui_focus::focused(ctx),
         press: press::press_at(ctx),
         nav: crate::runtime::keys::take_nav(ctx),
         tab_all_controls,
         dialog_tab,
+        dialog_focus,
         frame: crate::runtime::egui::pass::frame_nr(ctx, viewport(ctx)),
     };
     let focused = input.focused;
     let (acts, announcements, host_focus) = with(ctx, |state| {
         state.own_arrival = None;
         state.awaited = None;
+        state.last_drafts = std::mem::take(&mut state.drafts);
         let host_focus = state.record.host_focus;
         let (acts, announcements) = nav::begin(state, input);
+        state.in_pass = true;
+        // After the press classification, which sets `commit_now` for a press only: a requested commit adds to it.
+        if std::mem::take(&mut state.commit_requested) {
+            commit_focused_stop(state);
+        }
         (acts, announcements, host_focus)
     });
     // egui's direction (its arrows, a Tab the key stage left to egui) moves focus from the widget it holds when that is
@@ -1290,6 +1565,7 @@ fn settle_given(ctx: &Context, app_widget: impl Fn(Id) -> bool) {
 /// moves it off a stop that was not registered, and records what the next input hook reads.
 pub(crate) fn end(ctx: &Context) {
     let viewport = viewport(ctx);
+    with(ctx, |state| state.in_pass = false);
     take_app_widgets(ctx, None);
     report_undrawn_canvases(ctx);
     // A field held a pass for the scope it sits in lets go now, unless that scope is going away with focus in the field:
@@ -1404,8 +1680,8 @@ pub fn focus_in_scope(ctx: &Context, scope: Id) -> Option<bool> {
 /// and which is the top layer, so the dialog's own Escape rule decides this pass's Escape. A text field holding a
 /// draft there passes Escape on: one Escape cancels the dialog and its typing goes with it, as Word's dialogs do. A
 /// field in a popup or menu inside the dialog, or in no dialog (a ribbon box), keeps the Escape to revert its draft.
-/// Only a modal dialog counts: a modeless window's edits belong to the app, so its field reverts its own draft first
-/// and the next Escape closes the window.
+/// Only a modal dialog counts, or a modeless one that holds its rows until OK (`FocusPolicy::holds_edits`): a modeless
+/// window's edits otherwise belong to the app, so its field reverts its own draft first and the next Escape closes it.
 pub(crate) fn escape_closes_dialog(ctx: &Context) -> bool {
     escaping_dialog(ctx, true).is_some()
 }
@@ -1441,9 +1717,20 @@ fn escaping_dialog(ctx: &Context, modal: bool) -> Option<FocusPolicy> {
         }
         None
     })?;
-    let on_top =
-        crate::runtime::overlay::top(ctx) == Some(id) && crate::runtime::overlay::entry(ctx, id).is_some_and(|entry| !modal || entry.rank.is_modal());
+    // A modeless dialog that holds its rows until OK (`FocusPolicy::holds_edits`) counts as a modal one: its typing is
+    // the dialog's draft, not the app's edit.
+    let on_top = crate::runtime::overlay::escape_reaches(ctx, id)
+        && crate::runtime::overlay::entry(ctx, id).is_some_and(|entry| !modal || entry.rank.is_modal() || policy.holds_edits);
     on_top.then_some(policy)
+}
+
+/// Whether the layer `layer` has a focus scope that leaves the focus where it was (`Initial::Keep`) and the focus is
+/// somewhere outside it: the layer holds no focus, so the keys are not its.
+pub(crate) fn keeps_focus_elsewhere(ctx: &Context, layer: Id) -> bool {
+    let keeps = with(ctx, |state| {
+        state.scopes.get(&layer).or_else(|| state.last_scopes.get(&layer)).is_some_and(|scope| scope.policy.initial == Initial::Keep)
+    });
+    keeps && focus_in_scope(ctx, layer) == Some(false)
 }
 
 /// Whether the focus is in the focus scope of the layer `layer`, or, for an `Initial::KeepAnchor` scope, on the stop

@@ -14,10 +14,10 @@ pub(crate) mod menus;
 mod options;
 pub(crate) mod perspective_bar;
 pub(crate) mod perspective_crop;
-mod perspective_tool;
+pub(crate) mod perspective_tool;
 pub(crate) mod preset_list;
 mod session;
-mod size_cells;
+pub(crate) mod size_cells;
 pub(crate) mod tool;
 mod words;
 
@@ -26,7 +26,7 @@ pub use bar_words::CropBarWords;
 pub use menus::{CropOptionsMenu, CropOptionsMenuOutput, CropOverlayMenu};
 pub use options::{
     CROP_RATIOS, CROP_SIZES, CropFill, CropLength, CropPresetChoice, CropRatio, CropSettings, CropSizeFields, CropSizePreset, CropTarget,
-    CropUserPreset, FIELD_MAX, LENGTH_MIN, RATIO_DECIMALS, RATIO_MAX, RATIO_STEP, ResolutionUnit,
+    CropUserPreset, FIELD_MAX, LENGTH_MIN, RATIO_DECIMALS, RATIO_MAX, RATIO_MIN, RATIO_STEP, ResolutionUnit,
 };
 pub use perspective_bar::{PerspectiveCropBar, PerspectiveCropBarOutput};
 pub use perspective_crop::{

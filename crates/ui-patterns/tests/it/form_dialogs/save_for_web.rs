@@ -842,3 +842,25 @@ fn a_path_named_for_another_format_is_asked_for_again() {
     let result = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("a JPEG name finishes the dialog");
     assert_eq!((result.options.format, result.path), (WebFormat::Jpeg, Some(PathBuf::from("/tmp/poster.JPEG"))));
 }
+
+/// The dialog's rect: the largest layer shown.
+fn dialog_rect(fixture: &Fixture) -> Rect {
+    craft_ui::testing::snapshot::layer_rects(fixture.ctx()).into_iter().max_by(|a, b| a.area().total_cmp(&b.area())).expect("the dialog is shown")
+}
+
+/// A view with fewer panes keeps the dialog's size, and the user can make it bigger by its edge (photocraft#21264).
+#[trial]
+fn the_dialog_keeps_its_size_across_views_and_resizes_by_its_edge() {
+    let (_, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    let tab = fixture.by_label("2-Up").expect("the 2-Up tab");
+    fixture.click(&tab).idle(4);
+    let two_up = dialog_rect(&fixture);
+    let tab = fixture.by_label("Original").expect("the Original tab");
+    fixture.click(&tab).idle(4);
+    let one_pane = dialog_rect(&fixture);
+    assert!((one_pane.width() - two_up.width()).abs() < 0.5, "one pane keeps the width: {one_pane:?} after {two_up:?}");
+
+    fixture.drag_at(pos2(one_pane.right() - 1.0, one_pane.center().y), vec2(120.0, 0.0)).idle(4);
+    let dragged = dialog_rect(&fixture);
+    assert!(dragged.width() > one_pane.width() + 60.0, "the right edge widens the dialog: {dragged:?} from {one_pane:?}");
+}
