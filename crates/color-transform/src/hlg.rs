@@ -100,8 +100,9 @@ impl Ootf {
 
     /// The exponent (1 − γ)/γ the luminance is raised to by
     /// [`apply_inverse`](Self::apply_inverse), so that (1 + [`exponent`](Self::exponent)) ·
-    /// (1 + this) = 1. It is finite: for a peak so far below 1 cd/m² that the gamma nears 0, it
-    /// is the largest finite value.
+    /// (1 + this) = 1 to f32 rounding, for a display peak of at least about 1 cd/m². It is finite:
+    /// for a peak so far below that the gamma nears 0, [`exponent`](Self::exponent) rounds to −1
+    /// (the product is then 0), and this is the largest finite value.
     pub fn inverse_exponent(&self) -> f32 {
         self.inverse_exponent
     }
@@ -119,7 +120,10 @@ impl Ootf {
 
     /// One pixel of display light on BT.2020 primaries, 1.0 = the display's peak, back to scene
     /// light (HLG 100% = 1): E = Fd · Yd^((1−γ)/γ), with Yd the luminance of Fd by the same
-    /// weights. It undoes [`apply`](Self::apply) for light whose luminance is above 0. Nothing
+    /// weights. It undoes [`apply`](Self::apply) to within f32 rounding for light whose luminance
+    /// is above 0, on a display with a peak of at least about 1 cd/m² and light that neither
+    /// overflows f32 nor is read as finite (see below): at an extreme peak or at the end of f32's
+    /// range the round trip can lose information, and only the finite result is promised. Nothing
     /// is clamped, so light above the display's peak gives scene light above HLG 100%.
     ///
     /// Light whose luminance is at or below 0 is black: `apply` gives no light there but black,
