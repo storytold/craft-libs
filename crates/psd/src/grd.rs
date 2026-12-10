@@ -234,8 +234,9 @@ pub fn write(gradients: &[GrdGradient]) -> Vec<u8> {
                     )
                 })
                 .collect();
-            let trns = g
-                .opacity
+            // An opaque gradient still needs two transparency stops on the wire.
+            let opacity: &[_] = if g.opacity.is_empty() { &[(0.0, 1.0, 0.5), (1.0, 1.0, 0.5)] } else { &g.opacity };
+            let trns = opacity
                 .iter()
                 .map(|&(l, o, m)| {
                     Value::Descriptor(
@@ -305,7 +306,7 @@ mod tests {
                 ],
                 opacity: vec![(0.0, 1.0, 0.5), (1.0, 0.25, 0.5)],
             },
-            GrdGradient { name: "Noise".into(), noise: true, ..Default::default() },
+            GrdGradient { name: "Noise".into(), noise: true, opacity: vec![(0.0, 1.0, 0.5), (1.0, 1.0, 0.5)], ..Default::default() },
         ]
     }
 
@@ -313,6 +314,32 @@ mod tests {
     fn round_trip() {
         let b = write(&sample());
         assert_eq!(parse(&b).unwrap(), sample());
+    }
+
+    #[test]
+    fn writer_adds_opaque_endpoints_only_when_no_opacity_stops_are_supplied() {
+        let mut implicit = sample().remove(0);
+        implicit.opacity.clear();
+        let explicit = GrdGradient { opacity: vec![(0.25, 0.875, 0.75)], ..implicit.clone() };
+        let mut source = [implicit, explicit];
+        let bytes = write(&source);
+        let (descriptor, _) = VersionedDescriptor::parse_prefix(&bytes[6..]).unwrap();
+        let [Value::Descriptor(implicit), Value::Descriptor(explicit)] = list(&descriptor.descriptor, "GrdL") else {
+            panic!("the writer emits both gradients");
+        };
+        let expected = [(implicit, &[(0, 100.0, 50), (4096, 100.0, 50)][..]), (explicit, &[(1024, 87.5, 75)][..])];
+        for (preset, expected) in expected {
+            let stops = list(preset.get_object("Grad").unwrap(), "Trns");
+            assert_eq!(stops.len(), expected.len());
+            for (stop, &(location, opacity, midpoint)) in stops.iter().zip(expected) {
+                let Value::Descriptor(stop) = stop else { panic!("a transparency stop is a descriptor") };
+                assert_eq!(stop.get("Opct"), Some(&Value::UnitFloat { unit: *b"#Prc", value: opacity }));
+                assert_eq!(stop.get("Lctn"), Some(&Value::Integer(location)));
+                assert_eq!(stop.get("Mdpn"), Some(&Value::Integer(midpoint)));
+            }
+        }
+        source[0].opacity = vec![(0.0, 1.0, 0.5), (1.0, 1.0, 0.5)];
+        assert_eq!(parse(&bytes).unwrap(), source);
     }
 
     #[test]
