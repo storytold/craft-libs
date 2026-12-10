@@ -10,7 +10,7 @@ use crate::contract::{NoValue, Outcome};
 use crate::primitives::IconSpec;
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
-use crate::sections::{DialogRole, FooterBar, FooterButton, HeaderAction, HeaderStrength, TitleAlign, TitleRow};
+use crate::sections::{DialogRole, FooterBar, FooterButton, HeaderAction, HeaderStrength, TitleActionLook, TitleAlign, TitleRow};
 use crate::style::Ink;
 use crate::style::{ComponentStyle, StyleCx, SurfaceKind};
 use craft_behavior::{Metrics, Sense};
@@ -151,6 +151,19 @@ pub enum DialogTitleAlign {
     Centre,
 }
 
+/// How every dialog's close x is drawn. An app sets it once at its root (`RootEnv::values`); the default is the bare
+/// glyph.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DialogCloseLook {
+    /// A bare x: a ghost icon button, filled only under the pointer.
+    #[default]
+    Plain,
+    /// An outlined square: the x in an icon button whose edge shows at rest.
+    Framed,
+}
+
 /// How every dialog's title stands over its body. An app sets it once at its root (`RootEnv::values`); the default
 /// is the ruled title row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
@@ -229,12 +242,17 @@ pub(crate) fn header_in(
     icon: Option<&craft_behavior::IconId>,
     band: Option<Pad>,
 ) {
-    let align = match crate::runtime::env::Env::of(ui).get::<DialogTitleAlign>() {
+    let env = crate::runtime::env::Env::of(ui);
+    let align = match env.get::<DialogTitleAlign>() {
         DialogTitleAlign::Start => TitleAlign::Start,
         DialogTitleAlign::Centre => TitleAlign::Centre,
     };
+    let look = match env.get::<DialogCloseLook>() {
+        DialogCloseLook::Plain => TitleActionLook::Plain,
+        DialogCloseLook::Framed => TitleActionLook::Framed,
+    };
     let bar = band.is_some_and(|pad| title_band(ui, pad));
-    let mut row = TitleRow::new(cx.label()).strength(HeaderStrength::Heading).level(TITLE_LEVEL).align(align).framed_actions(true).bar(bar);
+    let mut row = TitleRow::new(cx.label()).strength(HeaderStrength::Heading).level(TITLE_LEVEL).align(align).action_look(look).bar(bar);
     if let Some(icon) = icon {
         row = row.icon(IconSpec::svg(icon.clone())).icon_ink(Ink::Accent);
     }
@@ -376,9 +394,10 @@ pub fn close_action(closable: bool) -> &'static [HeaderAction] {
 /// The space between a dialog's regions: under the header's rule, above the footer and beside a column of buttons.
 pub(super) const REGION_GAP: Gap = Gap::Section;
 
-/// The header region of a dialog shell: the title row, a rule under it and the region gap before the body.
+/// The header region of a dialog shell: the title row centred between the dialog's top edge and the rule under it,
+/// and the region gap before the body.
 #[doc(hidden)]
-pub const HEADER: HeaderRegion = HeaderRegion::new().rule(true).gap(REGION_GAP);
+pub const HEADER: HeaderRegion = HeaderRegion::new().rule(true).centred(true).gap(REGION_GAP);
 
 /// The footer region of a shell that has footer content: the region gap above it, and no rule.
 #[doc(hidden)]

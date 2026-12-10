@@ -5,8 +5,8 @@ use super::open::open_now;
 use super::placement::{Placement, measure_layer, overlay_of, shown_placement};
 use super::regions::{
     LabelColumns, LabelsFound, PartSlots, RegionFrame, RegionSizes, Regions, RuleBands, end_full_height, footer_in_body, footer_in_end,
-    footer_rule_under, gap_of, header_gap_of, label_extra_of, least_of, most_of, pad_of, paint_bracket, paint_edge_rule, paint_rules, rect_of,
-    shared_labels, shared_line,
+    footer_rule_under, gap_of, header_gap_of, header_room_of, label_extra_of, least_of, most_of, pad_of, paint_bracket, paint_edge_rule, paint_rules,
+    rect_of, shared_labels, shared_line,
 };
 use super::reorder::REORDER_BAND;
 use super::scroll::{
@@ -861,6 +861,7 @@ impl BodyHooks<'_> {
         self.region_gap = gap_of(&env.tokens, Gap::Tight);
         self.end_gap = gap_of(&env.tokens, props.end.map_or(Gap::Tight, |end| end.gap));
         self.header_gap = header_gap_of(props, &env.tokens);
+        self.header_room = header_room_of(props, &env.tokens);
         let start = layout::flow_start(&ctx, env);
         self.after_rule = start == Some(true);
         self.rules = RuleBands::of(props, env, crate::runtime::egui::scale::pixels_per_point(&ctx), start);
@@ -2313,6 +2314,7 @@ impl BodyHooks<'_> {
         self.region_gap = gap_of(&at.env.tokens, Gap::Tight);
         self.end_gap = gap_of(&at.env.tokens, props.end.map_or(Gap::Tight, |end| end.gap));
         self.header_gap = header_gap_of(&props, &at.env.tokens);
+        self.header_room = header_room_of(&props, &at.env.tokens);
         let start = layout::flow_start(at.ui.ctx(), at.env);
         self.after_rule = start == Some(true);
         self.rules = RuleBands::of(&props, at.env, crate::runtime::egui::scale::pixels_per_point(at.ui.ctx()), start);

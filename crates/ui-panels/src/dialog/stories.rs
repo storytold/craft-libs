@@ -138,6 +138,24 @@ fn dialog_centred_title(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown
 }
 
+/// The dialog of an app that sets `DialogCloseLook::Framed` at its root: the close x stands in an outlined square.
+#[story(Dialog<'static>, covers = [], drive = Drive::Never, group = "Looks", title = "Framed close")]
+fn dialog_framed_close(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut checks = *data.value("checks", [true, false]);
+    let mut shown = StoryOutput::default();
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::DialogCloseLook::Framed);
+        },
+        |ui| {
+            shown = Dialog::new("Grid options").opened(Bind::bound(opener(ui, data, GRID_OPTIONS))).show(ui, |ui, _| body(ui, &mut checks)).into();
+        },
+    );
+    *data.value("checks", [true, false]) = checks;
+    shown
+}
+
 /// The dialog of an app that sets `ModalBackdrop::Clear` at its root: the window behind it is not dimmed, and still
 /// takes no presses while the dialog is open.
 #[story(Dialog<'static>, covers = [], drive = Drive::Never, group = "Looks", title = "Clear backdrop")]

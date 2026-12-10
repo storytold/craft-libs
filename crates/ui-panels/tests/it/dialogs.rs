@@ -1099,23 +1099,52 @@ fn an_app_can_take_the_close_x_off_every_dialog() {
     assert!(fixture.by_label("OK").is_some(), "the dialog still has its buttons");
 }
 
-/// A dialog's close x is a framed square: a standard-size outlined icon button, as wide as it is tall and centered on
-/// the title.
+/// The look of a dialog's close x: a standard-size icon button, bare by default and outlined under
+/// `DialogCloseLook::Framed`, a square either way.
 #[trial]
-fn a_dialogs_close_x_is_a_framed_square_centered_on_the_title() {
+fn a_dialogs_close_x_is_bare_unless_the_app_frames_it() {
+    use craft_theme::{ControlSize, Variant};
+    for (look, framed) in [(None, false), (Some(craft_ui::dialog::DialogCloseLook::Framed), true)] {
+        let mut fixture = Fixture::new(|ui| {
+            let _ = Dialog::new("Plain").buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |_, _| {});
+        });
+        if let Some(look) = look {
+            fixture.root_value(look);
+        }
+        fixture.idle(4);
+        let close = fixture.by_label("Close").expect("the close x").rect;
+        assert!((close.width() - close.height()).abs() < 0.5, "the close x is square: {close:?}");
+        let styles = fixture.styles_of(std::any::type_name::<craft_ui::buttons::IconButton<'static>>());
+        let close_style = styles.iter().find(|style| style.size == ControlSize::Md).expect("the close x is a standard-size icon button");
+        assert_eq!(close_style.variant == Variant::SECONDARY, framed, "{look:?}: the close x is outlined only when the app frames it");
+    }
+}
+
+/// A dialog's close x stands on the middle of the title's capitals, above the middle of its lowercase letters that the
+/// title row is centred on, and the title row stands centred between the dialog's top edge and its rule, so the x is as
+/// far from the top edge as from the end edge.
+#[trial]
+fn a_dialogs_close_x_sits_on_the_title_capitals_as_far_from_the_top_as_from_the_end() {
     let mut fixture = Fixture::new(|ui| {
-        let _ = Dialog::new("Plain").buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |_, _| {});
+        let mut open = true;
+        Dialog::new("Grid options").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+            Text::new("Snap to grid").show(ui);
+        });
     });
-    fixture.idle(4);
+    fixture.settle();
+    let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+    let row = fixture.by_role(craft_ui::contract::Role::HEADING).first().map(|d| d.rect).expect("the title row is shown");
     let close = fixture.by_label("Close").expect("the close x").rect;
-    let title = fixture.texts().iter().find(|run| run.text == "Plain").expect("the title text").rect;
-    assert!((close.width() - close.height()).abs() < 0.5, "the close x is square: {close:?}");
-    assert!((close.center().y - title.center().y).abs() < 1.5, "the close x is centered on the title: {close:?} {title:?}");
-    let styles = fixture.styles_of(std::any::type_name::<craft_ui::buttons::IconButton<'static>>());
-    assert!(
-        styles.iter().any(|style| style.variant == craft_theme::Variant::SECONDARY && style.size == craft_theme::ControlSize::Md),
-        "the close x is an outlined standard-size icon button"
-    );
+    let title = fixture.texts().iter().find(|run| run.text == "Grid options").expect("the title text").clone();
+    // The title's lowercase letters are centred on the row: their middle is the row's, their top twice as far above the
+    // baseline. The capitals' middle lies between the two.
+    let lowercase_middle = row.center().y;
+    let lowercase_top = title.baseline - 2.0 * (title.baseline - lowercase_middle);
+    assert!(close.center().y < lowercase_middle - 0.5, "the x stands above the lowercase middle: {close:?} {row:?}");
+    assert!(close.center().y > lowercase_top, "the x stands below the lowercase top: {close:?} {}", title.baseline);
+    let top_gap = close.top() - dialog.top();
+    let end_gap = dialog.right() - close.right();
+    assert!((top_gap - end_gap).abs() <= 1.0, "the x is as far from the top edge as from the end edge: {top_gap} {end_gap}");
 }
 
 /// The title of the hosted modal the nudge and popup trials open.

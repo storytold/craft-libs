@@ -499,6 +499,9 @@ pub struct HeaderRegion {
     pub inset: Pad,
     /// The space between a stacked header and the body, none by default.
     pub gap: Option<Gap>,
+    /// Whether a stacked header stands centred between the container's top edge and its lower edge (its rule, or the
+    /// end of its band): the room the container's padding leaves above the header repeats under it. A dialog's title.
+    pub centred: bool,
     /// Whether the OS title bar stands for the header: where the container is a viewport mount in an OS window of its
     /// own whose frame the OS draws (`WindowChrome::Native`), the title bar carries its title and close button, and
     /// the container has no header. As a layer, or in a window the app frames, it keeps the header.
@@ -518,6 +521,7 @@ impl HeaderRegion {
             fill: None,
             inset: Pad::None,
             gap: None,
+            centred: false,
             os_title: false,
         }
     }
@@ -544,6 +548,13 @@ impl HeaderRegion {
     /// The space between a stacked header and the body.
     pub const fn gap(mut self, gap: Gap) -> Self {
         self.gap = Some(gap);
+        self
+    }
+
+    /// Whether a stacked header stands centred between the container's top edge and its lower edge (see
+    /// [`HeaderRegion::centred`]).
+    pub const fn centred(mut self, on: bool) -> Self {
+        self.centred = on;
         self
     }
 

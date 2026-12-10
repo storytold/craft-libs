@@ -19,24 +19,28 @@ fn title_note_remains_accessible_when_the_row_is_narrow() {
     assert!(fixture.texts().iter().any(|run| run.text.contains('·')), "the note is painted even when it is cut");
 }
 
+/// In either action look an action part is a square, so its hover fill and edge read as one; a command part keeps the
+/// row's height.
 #[trial]
-fn framed_actions_leave_command_parts_as_tall_as_the_row() {
+fn action_parts_are_square_and_command_parts_as_tall_as_the_row() {
     use craft_ui::contract::Show as _;
     use craft_ui::runtime::commands::EditCommands;
-    use craft_ui::sections::{HeaderAction, HeaderCommand, HeaderStrength, TitleRow};
-    let mut fixture = Fixture::new(|ui| {
-        TitleRow::new("Plain")
-            .strength(HeaderStrength::Heading)
-            .framed_actions(true)
-            .actions([HeaderAction::Close])
-            .commands([HeaderCommand::new(craft_behavior::IconId::new("undo"), EditCommands::Undo)])
-            .show(ui);
-    });
-    fixture.settle();
-    let close = fixture.by_label("Close").expect("the close action").rect;
-    let command = fixture.by_role(Role::BUTTON).into_iter().map(|node| node.rect).find(|rect| *rect != close).expect("the command part");
-    assert!((close.width() - close.height()).abs() < 0.5, "the action part is square: {close:?}");
-    assert!(command.height() > command.width() + 0.5, "the command part keeps the row's height: {command:?}");
+    use craft_ui::sections::{HeaderAction, HeaderCommand, HeaderStrength, TitleActionLook, TitleRow};
+    for look in [TitleActionLook::Plain, TitleActionLook::Framed] {
+        let mut fixture = Fixture::new(move |ui| {
+            TitleRow::new("Plain")
+                .strength(HeaderStrength::Heading)
+                .action_look(look)
+                .actions([HeaderAction::Close])
+                .commands([HeaderCommand::new(craft_behavior::IconId::new("undo"), EditCommands::Undo)])
+                .show(ui);
+        });
+        fixture.settle();
+        let close = fixture.by_label("Close").expect("the close action").rect;
+        let command = fixture.by_role(Role::BUTTON).into_iter().map(|node| node.rect).find(|rect| *rect != close).expect("the command part");
+        assert!((close.width() - close.height()).abs() < 0.5, "{look:?}: the action part is square: {close:?}");
+        assert!(command.height() > command.width() + 0.5, "{look:?}: the command part keeps the row's height: {command:?}");
+    }
 }
 
 fn panel(titled: bool) -> Fixture {

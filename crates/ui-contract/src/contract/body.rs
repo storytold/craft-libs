@@ -75,6 +75,8 @@ pub(super) struct BodyHooks<'b> {
     end_gap: f32,
     /// The space between a stacked header and the body (`HeaderRegion::gap`), zero without one.
     header_gap: f32,
+    /// The room under a centred stacked header (`HeaderRegion::centred`), zero for any other.
+    header_room: f32,
     /// The bands the rules between the regions take.
     rules: regions::RuleBands,
     /// The least width of the content, from `ContainerProps::least_width`.
@@ -235,6 +237,7 @@ impl<'b> BodyHooks<'b> {
             region_gap: 0.0,
             end_gap: 0.0,
             header_gap: 0.0,
+            header_room: 0.0,
             rules: regions::RuleBands::default(),
             least_width: 0.0,
             most_width: f32::INFINITY,
