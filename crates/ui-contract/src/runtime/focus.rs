@@ -346,12 +346,6 @@ pub(crate) fn register_stop(ctx: &Context, stop: Stop) {
     // holds the focus, as a split number face does after a click): the text part's widget takes the focus, so the
     // keys reach the text from the next pass on.
     let handed = (stop.text && stop.part.is_none() && stop.root != stop.id && egui_focus::has_focus(ctx, stop.id)).then(|| nav::focus_act(&stop));
-    if handed.is_some() {
-        eprintln!(
-            "DIAG a_split_field_edits_after_a_click_and_paints_its_runs_again_when_focus_leaves_and_a_readout_steps_on_up: focus handed from {:?} to its text widget {:?}",
-            stop.id, stop.root
-        );
-    }
     let acts = with(ctx, |state| {
         if stop.host
             && let Some(rec) = state.stops.iter_mut().find(|rec| rec.stop.host && rec.stop.id == stop.id)
