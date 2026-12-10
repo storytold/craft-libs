@@ -249,6 +249,117 @@ fn a_flat_while_searching_picker_lists_its_matches_without_headings() {
     assert!(!shows(&flat, "Drawing"), "the matches show as one list without their group's heading");
 }
 
+/// A picker whose search is bound to the host's string: what the host sets filters the cells, what is typed writes
+/// back to the host, and one Escape still closes the popover the picker is in.
+#[trial]
+fn a_bound_query_filters_the_cells_and_the_hosts_string_follows_the_typing() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::Show as _;
+    use craft_ui::popover::Popover;
+    use craft_ui::testing::contract::clicked;
+    use egui::{Key, Modifiers};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    let open = Rc::new(Cell::new(false));
+    // The host sets its string before the picker first shows.
+    let host = Rc::new(RefCell::new("br".to_owned()));
+    let (shown, query) = (open.clone(), host.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let groups = groups();
+        let opener = Button::new("Choose an icon").show(ui);
+        let mut is_open = shown.get();
+        if clicked(&opener) {
+            is_open = !is_open;
+        }
+        let mut text = query.borrow_mut();
+        Popover::new("Icons", Bind::bound(&mut is_open)).opened_by(&opener).show(ui, |ui, _| {
+            IconPicker::new("Tool", Bind::given(None), &groups).search(IconPickerSearch::KeepsQuery).query(Bind::bound(&mut *text)).show(ui);
+        });
+        shown.set(is_open);
+    });
+    fixture.settle();
+    let button = fixture.by_label("Choose an icon").expect("the opener");
+    fixture.click(&button).idle(4);
+    assert!(shows(&fixture, "Brush") && !shows(&fixture, "Move"), "the string the host set filters the cells");
+
+    // Whether the click keeps the host's text or selects it, what is typed ends the host's string.
+    let field = fixture.by_label("Search icons").expect("the search field");
+    fixture.click(&field).type_text("ush").settle();
+    let typed = host.borrow().clone();
+    assert!(typed.ends_with("ush"), "the typing writes the host's string: {typed:?}");
+    assert!(shows(&fixture, "Brush") && !shows(&fixture, "Eraser") && !shows(&fixture, "Move"), "the typed string filters the cells");
+
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(6);
+    assert!(!open.get(), "one Escape closes the popover over the bound query");
+    assert_eq!(*host.borrow(), typed, "the Escape leaves the host's string as it was");
+}
+
+/// A collection's empty line is keyed `<collection key>.empty`, so a host finds it whatever the empty text says; an
+/// unkeyed picker still shows its empty line.
+#[trial]
+fn an_empty_keyed_picker_names_its_empty_line_by_its_key() {
+    let shown = |key: Option<&'static str>| {
+        let mut fixture = Fixture::new(move |ui| {
+            let groups = groups();
+            let picker = IconPicker::new("Tool", Bind::given(None), &groups)
+                .search(IconPickerSearch::None)
+                .query(Bind::given("zzz".to_owned()))
+                .empty("Nothing here");
+            let picker = match key {
+                Some(key) => picker.automation_key(key),
+                None => picker,
+            };
+            picker.show(ui);
+        });
+        fixture.in_room(Room::Dialog).settle();
+        fixture
+    };
+    let keyed = shown(Some("picker"));
+    assert!(!shows(&keyed, "Move") && !shows(&keyed, "Brush"), "the host's query matches nothing");
+    let lines = keyed.tree().find_key("picker.empty");
+    assert_eq!(lines.len(), 1, "the keyed picker's empty line is found by its part key");
+    assert_eq!(keyed.tree().name_of(lines[0]), Some("Nothing here"), "the keyed node is the empty line");
+
+    let unkeyed = shown(None);
+    assert!(unkeyed.by_label("Nothing here").is_some(), "an unkeyed picker keeps its empty line");
+    assert!(unkeyed.tree().find_key("picker.empty").is_empty(), "no key is made up for an unkeyed picker");
+}
+
+/// A lamp before a wide face takes room of its own at the reading start: the face's text starts after it, in either
+/// direction, and the cell holds both.
+#[trial]
+fn a_lamp_tile_keeps_its_lamp_clear_of_its_wide_text() {
+    use craft_theme::variant::Tone;
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::tile_grid::GlyphLayout;
+    use egui::Vec2;
+
+    const GLYPH: &str = "1. 2. 3.";
+    let check = |direction: Direction| {
+        let mut fixture = Fixture::new(move |ui| {
+            let groups = [IconPickerGroup::new(
+                "",
+                vec![IconPickerItem::new(1u8, "Sequence").glyph(GLYPH).glyph_layout(GlyphLayout::Wide).lamp(Tone::Good)],
+            )];
+            IconPicker::new("Sequences", Bind::given(None), &groups).search(IconPickerSearch::None).show(ui);
+        });
+        fixture.direction(direction).room(Vec2::new(600.0, 400.0)).settle();
+        let cell = fixture.by_label("Sequence").expect("the lamp tile is accessible").rect;
+        let text = fixture.texts().iter().find(|painted| painted.text == GLYPH).expect("the glyph is painted").clone();
+        assert!(!text.elided && cell.contains_rect(text.rect), "the whole face fits its cell beside the lamp");
+        let rtl = direction == Direction::Rtl;
+        // The lamp: a mark in the cell smaller than the text's line, wholly on the reading-start side of the text.
+        let lamp = fixture.shape_bounds().iter().copied().find(|bounds| {
+            let before = if rtl { bounds.left() >= text.rect.right() } else { bounds.right() <= text.rect.left() };
+            bounds.width() > 0.0 && bounds.height() > 0.0 && bounds.height() < text.rect.height() && cell.contains_rect(*bounds) && before
+        });
+        assert!(lamp.is_some(), "the lamp lies before the text at the reading start ({direction:?})");
+    };
+    check(Direction::Ltr);
+    check(Direction::Rtl);
+}
+
 /// A long picker with its rows capped keeps its own scroll in a body that scrolls (16.3): it is as tall as its first
 /// rows, so the search field above stays in view and the cells past the cap wait in the grid's scroll.
 #[trial]

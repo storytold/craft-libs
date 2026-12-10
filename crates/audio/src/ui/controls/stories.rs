@@ -1,8 +1,10 @@
 //! Stories of the mixer controls.
 
-use super::{Fader, PanKnob};
-use craft_behavior::PartKey;
-use craft_ui::runtime::env::Env;
+use super::{Fader, PanKnob, ParamCell, ParamControl};
+use craft_behavior::{ColumnWidth, PartKey};
+use craft_ui::contract::ShowContainer as _;
+use craft_ui::layout_components::Grid;
+use craft_ui::runtime::env::{Env, Label};
 use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
 use craft_ui::value_drag::Slider;
 use egui::Ui;
@@ -50,6 +52,52 @@ fn fader_unit(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(PanKnob<'static>, covers = [], drive = Drive::DragChild(Grip::new(PartKey::new("face"))))]
 fn pan_knob(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     PanKnob::new("Pan", data.bind("pan", 0.0)).show(ui).edit.into()
+}
+
+/// A dial cell: the parameter's name over a knob, dragged up or down from where it is pressed.
+#[story(ParamCell<'static>, covers = [], drive = Drive::DragChild(Grip::new(PartKey::new("face"))))]
+fn param_cell_dial(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    ParamCell::new("Mix", ParamControl::Dial(data.bind("mix", 0.5), 0.0..=1.0)).show(ui).into()
+}
+
+/// The lowest frequency of the log range story, in Hz.
+const LOG_LOW: f64 = 20.0;
+/// The highest frequency of the log range story, in Hz.
+const LOG_HIGH: f64 = 20_000.0;
+
+/// A dial over a wide range: the host turns the knob over 0 to 1 and reads it in Hz on a log taper, so the text under
+/// the knob is the frequency and not the knob's own value.
+#[story(ParamCell<'static>, covers = [], drive = Drive::DragChild(Grip::new(PartKey::new("face"))))]
+fn param_cell_log_range(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let turn = *data.value("cutoff", 0.5_f64);
+    let hertz = LOG_LOW * (turn.clamp(0.0, 1.0) * (LOG_HIGH / LOG_LOW).log2()).exp2();
+    let text = format!("{} Hz", Env::of(ui).format().number(hertz, 0));
+    ParamCell::new("Cutoff", ParamControl::Dial(data.bind("cutoff", 0.5), 0.0..=1.0)).value_text(text).show(ui).into()
+}
+
+/// A choice cell: a button showing the chosen filter type; a click steps to the next type and a secondary click back,
+/// both wrapping.
+#[story(ParamCell<'static>, covers = [], drive = Drive::Activate)]
+fn param_cell_steps(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let choices: [Label; 3] = ["Low pass".into(), "Band pass".into(), "High pass".into()];
+    ParamCell::new("Filter", ParamControl::Steps(data.bind("filter", 0usize), &choices)).show(ui).into()
+}
+
+/// A plugin's parameters as a six-column grid of cells, dials and choices mixed, as a device panel lays them out.
+#[story(ParamCell<'static>, covers = [], drive = Drive::Never)]
+fn param_cell_grid(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    const DIALS: [(&str, &str, f64); 5] =
+        [("Drive", "drive", 0.3), ("Tone", "tone", 0.6), ("Attack", "attack", 0.1), ("Release", "release", 0.4), ("Mix", "mix", 1.0)];
+    let shapes: [Label; 3] = ["Sine".into(), "Square".into(), "Saw".into()];
+    let modes: [Label; 2] = ["Stereo".into(), "Mono".into()];
+    let shown = Grid::new(&[ColumnWidth::Content; 6]).show(ui, |ui, _| {
+        ParamCell::new("Shape", ParamControl::Steps(data.bind("shape", 0usize), &shapes)).show(ui);
+        for (label, name, at) in DIALS {
+            ParamCell::new(label, ParamControl::Dial(data.bind(name, at), 0.0..=1.0)).show(ui);
+        }
+        ParamCell::new("Mode", ParamControl::Steps(data.bind("mode", 0usize), &modes)).show(ui);
+    });
+    shown.output.into()
 }
 
 #[story(PanKnob<'static>, covers = [], drive = Drive::Never)]

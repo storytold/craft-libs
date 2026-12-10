@@ -910,8 +910,8 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// The empty state at the rect the item step placed. The default shows `CollectionProps::empty`.
     fn empty(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         if let Some(text) = self.items().empty.clone() {
-            // P3(rack-mixer-w3): rm.R26
-            items::empty_text::show(ui, sub(cx.id, "empty_text"), text, cx.rect, None);
+            let key = cx.resolved.automation_key.map(std::sync::Arc::<str>::from);
+            items::empty_text::show(ui, sub(cx.id, "empty_text"), text, cx.rect, key);
         }
     }
 }

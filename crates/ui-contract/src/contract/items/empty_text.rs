@@ -5,6 +5,7 @@ use crate::contract::{Common, Component, Cx, MeasureCx, PaintUi, Props as _, Rol
 use crate::fonts::stack_facts;
 use crate::primitives::TextEnv;
 use crate::primitives::{TextRun, Wrap};
+use crate::runtime::access::part_key;
 use crate::runtime::env::{Env, Label};
 use crate::style::{ComponentStyle, Insets, StyleCx, TextLook, TypeRole, UiTokens, control_metrics, ink_color};
 use craft_behavior::{Metrics, Sense};
@@ -71,11 +72,15 @@ fn laid_out(ui: &Ui, tokens: &UiTokens, text: &Label, within: impl FnOnce(&Inset
 }
 
 /// Shows the empty text of `props.empty` at the top of the collection's body `rect`: it reads from the reading start
-/// as the first row would, however tall the body is.
+/// as the first row would, however tall the body is. A collection keyed `key` names it `<key>.empty`, the one key every
+/// collection's empty line has.
 pub(in crate::contract) fn show(ui: &mut Ui, id: Id, text: Label, rect: Rect, key: Option<std::sync::Arc<str>>) {
-    let _ = key; // P3(rack-mixer-w3): rm.R26
     let tall = height(ui, &Env::of(ui).tokens, &text, rect.width()).min(rect.height());
-    EmptyText::new(text).id(id).show_at(ui, Rect::from_min_size(rect.min, Vec2::new(rect.width(), tall)));
+    let mut empty = EmptyText::new(text).id(id);
+    if let Some(key) = key {
+        empty = empty.automation_key(part_key(&key, "empty"));
+    }
+    empty.show_at(ui, Rect::from_min_size(rect.min, Vec2::new(rect.width(), tall)));
 }
 
 impl Component for EmptyText {

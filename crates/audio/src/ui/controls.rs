@@ -1,9 +1,12 @@
-//! The fader and the pan knob.
+//! The fader, the pan knob and the parameter cell.
 
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
-use craft_behavior::Axis;
-use craft_theme::variant::Tone;
+use craft_behavior::{Axis, EditEvent, EditEvents, Mixed};
+use craft_theme::Variant;
+use craft_theme::variant::{Emphasis, Tone};
+use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, EditResponse, Gap, Pattern, Props, Show as _, ShowContainer as _, Sizing, Tooltip};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout::RowAlign;
@@ -122,28 +125,93 @@ impl<'a> Fader<'a> {
 #[must_use = "show the cell with `show`"]
 #[derive(Pattern, Props)]
 pub struct ParamCell<'a> {
-    #[allow(dead_code)] // P3(rack-mixer-w3): rm.R15
     label: Label,
-    #[allow(dead_code)] // P3(rack-mixer-w3): rm.R15
     control: ParamControl<'a>,
     /// The text under the control.
     #[prop(into)]
-    #[allow(dead_code)] // P3(rack-mixer-w3): rm.R15
     value_text: Option<Label>,
 }
 
 impl<'a> ParamCell<'a> {
     /// A cell captioned `label` around `control`.
     pub fn new(label: impl Into<Label>, control: ParamControl<'a>) -> Self {
-        let _ = (label.into(), control);
-        todo!("rm.R15")
+        Self { label: label.into(), control, value_text: None }
     }
 
     /// Draws the cell and reports the edit; a `Steps` edit is reported as its index.
     pub fn show(self, ui: &mut Ui) -> EditResponse<f64> {
-        let _ = ui;
-        todo!("rm.R15")
+        let ParamCell { label, mut control, value_text } = self;
+        let stack = Stack::new().gap(Gap::None).show(ui, |ui, _| {
+            centred(ui, |ui| {
+                Text::new(label.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            });
+            let edit = centred(ui, |ui| match &mut control {
+                ParamControl::Dial(value, range) => {
+                    // The reset is the binding's and the double click's reset is the dial's own, so none is set here.
+                    let mut dial =
+                        AngleDial::new(value.reborrowed()).label(label.clone()).range(range.clone()).drag(DialDrag::Relative).sweep(135.0);
+                    if let Some(text) = &value_text {
+                        dial = dial.value_text(text.clone());
+                    }
+                    dial.show(ui)
+                }
+                ParamControl::Steps(index, choices) => steps(ui, &label, index, *choices),
+            });
+            if let Some(text) = &value_text {
+                centred(ui, |ui| {
+                    Text::new(text.clone()).role(TypeRole::Caption).show(ui);
+                });
+            }
+            edit
+        });
+        stack.inner.flatten().unwrap_or_else(|| EditResponse::lifted(stack.output, Default::default(), None))
     }
+}
+
+/// Shows `content` centred across the cell's width.
+fn centred<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    let mut content = Some(content);
+    Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| content.take().map(|content| content(ui))).inner.flatten()
+}
+
+/// The choice after `at` among `count` (`forward`) or before it, wrapping at both ends; `None` with no choices.
+fn step_choice(at: usize, count: usize, forward: bool) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    let at = at.min(count - 1);
+    // `at + count - 1`, not `at - 1`, so the step back from the first choice does not underflow.
+    Some(if forward { (at + 1) % count } else { (at + count - 1) % count })
+}
+
+/// The `Steps` control: a button in the accent look that shows the chosen label and steps to the next choice on a click
+/// or an activation key, and to the one before on a request for its context menu. A pass reports only the activation
+/// its own input made, so a second pass of a frame steps nothing.
+fn steps(ui: &mut Ui, label: &Label, index: &mut Bind<'_, usize>, choices: &[Label]) -> EditResponse<f64> {
+    let at = match index.reborrow().get() {
+        Some(Mixed::Same(at)) => at.min(choices.len().saturating_sub(1)),
+        _ => 0,
+    };
+    let env = Env::of(ui);
+    let mut button = Button::new(label.clone()).variant(Variant::look(Emphasis::Outline, Tone::Accent));
+    if let Some(chosen) = choices.get(at) {
+        button = button.painted(chosen.clone()).description(env.view().resolve(chosen).as_str().to_owned());
+    }
+    let output = button.show(ui);
+    let picked = match (output.clicks > 0, output.context) {
+        (true, _) => step_choice(at, choices.len(), true),
+        (false, true) => step_choice(at, choices.len(), false),
+        (false, false) => None,
+    };
+    let mut events = EditEvents::default();
+    let mut shown = at;
+    if let Some(next) = picked.filter(|next| *next != at) {
+        let name: Arc<str> = Arc::from(env.view().resolve(label).as_str());
+        index.reborrow().apply(&EditEvent::set(Mixed::Same(at), next, name.clone(), None));
+        events.push(EditEvent::set(Mixed::Same(at as f64), next as f64, name, None));
+        shown = next;
+    }
+    EditResponse::lifted(output.response, events, Some(Mixed::Same(Arc::new(shown as f64))))
 }
 
 /// The control of a [`ParamCell`].

@@ -73,7 +73,7 @@ pub struct ResponsePlotStyle {
     /// The colours a curve paints with: `data.series`.
     series: [DataColor; 8],
     /// The room between the plot's edge and the area the axes span: half a node's hit square, so a node on an edge shows
-    /// whole.
+    /// whole; a trace's tight gap.
     inset: f32,
     /// The side of a node's hit square.
     hit: f32,
@@ -118,7 +118,9 @@ pub struct ResponsePlot<'a> {
     /// The captions of the two corners: the top start and the bottom end.
     #[prop]
     corner_labels: Option<(Label, Label)>,
-    /// Whether the plot is a preview beside its controls or the editor's main surface, which stands taller.
+    /// Whether the plot is a preview beside its controls, the editor's main surface, which stands taller, or a compact
+    /// trace with no axes.
+    #[style_key]
     #[prop]
     kind: PlotKind,
     nodes: Vec<PlotNode<'a>>,
@@ -422,15 +424,18 @@ impl Component for ResponsePlot<'_> {
     type Style = ResponsePlotStyle;
     type Output = ResponsePlotOutput;
 
-    fn style(cx: &StyleCx<'_>, _: ResponsePlotStyleKey) -> ResponsePlotStyle {
+    fn style(cx: &StyleCx<'_>, key: ResponsePlotStyleKey) -> ResponsePlotStyle {
         let colors = &cx.tokens.color;
         let hit = cx.tokens.size.control.sm;
+        // A trace is a control high and has no nodes: it keeps only a tight gap round its curve.
+        let trace = key.kind == PlotKind::Trace;
+        let least_height = if trace { cx.tokens.size.control.md } else { cx.tokens.size.plot.height };
         ResponsePlotStyle {
-            metrics: Metrics::new().min_size(Vec2::new(cx.tokens.size.plot.width, cx.tokens.size.plot.height)),
+            metrics: Metrics::new().min_size(Vec2::new(cx.tokens.size.plot.width, least_height)),
             focus: cx.focus_look(),
             caption: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(colors.text.faint))),
             series: colors.data.series.map(|color| DataColor::new(cx.color(color).egui())),
-            inset: hit / 2.0,
+            inset: if trace { cx.tokens.space.gap.tight } else { hit / 2.0 },
             hit,
             gap: cx.tokens.space.gap.inline,
             marker: cx.marker(),
@@ -462,7 +467,9 @@ impl Component for ResponsePlot<'_> {
         {
             let draw = ui.draw();
             draw.surface(cx.rect, SurfaceKind::Sunken, Corners::All);
-            self.paint_grid(&draw, cx, &map);
+            if self.kind != PlotKind::Trace {
+                self.paint_grid(&draw, cx, &map);
+            }
             let color = style.series[usize::from(self.series.min(7))];
             if let Some(curve) = &self.curve {
                 let pixel = draw.width(StrokeWidth::Hairline);
@@ -485,7 +492,9 @@ impl Component for ResponsePlot<'_> {
             }
         }
         let mut outputs = Vec::new();
-        for node in std::mem::take(&mut self.nodes) {
+        // A trace shows no nodes, so it reports none.
+        let shows_nodes = self.kind != PlotKind::Trace;
+        for node in std::mem::take(&mut self.nodes).into_iter().filter(|_| shows_nodes) {
             let PlotNode { key, automation_key, label: name, value, on, fixed_y, step } = node;
             let before = value.value().copied().unwrap_or(ALL_MIXED);
             let rect = Rect::from_center_size(map.point(map.placed(&before)), Vec2::splat(style.hit));
@@ -821,7 +830,9 @@ impl Component for PlotHandle<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> NodeOutput {
-        // P3(rack-mixer-w3): rm.R17
-        NodeOutput { edit: cx.edit_response(), wheel: self.wheel, toggled: self.toggled, held: None }
+        // The phase test a thumb row's `held` makes: a drag past slop whose gesture runs, so a click reports nothing.
+        let press = cx.part(NODE).press;
+        let dragging = matches!(press.phase, PressPhase::DragStart { .. } | PressPhase::Drag { .. }) && cx.gesture().is_some();
+        NodeOutput { edit: cx.edit_response(), wheel: self.wheel, toggled: self.toggled, held: dragging.then_some(press.mods) }
     }
 }

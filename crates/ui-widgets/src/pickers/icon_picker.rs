@@ -46,7 +46,8 @@ pub struct IconPickerItem<K> {
     /// The glyph cell's layout; square unless a wider text face is requested.
     #[prop]
     pub glyph_layout: GlyphLayout,
-    /// A lit lamp in this tone at the tile's start inset before its text; search keeps `keywords` as secondary terms.
+    /// A lit lamp in this tone at the cell's start before a wide glyph (`GlyphLayout::Wide`): the kind of thing the
+    /// cell adds, as an instrument or an effect. The cell widens for it, so the text stays clear.
     #[prop(into)]
     pub lamp: Option<Tone>,
     /// The automation key of the item's tile, so cells keep the host's keys; unset, the tile keeps its collection key.
@@ -162,6 +163,8 @@ pub struct IconPicker<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     picture_edge: PictureEdge,
     /// The search field's text, bound to the host's string so it can set and read the filter.
     query: Bind<'a, String>,
+    /// The grid's automation key, which names its cells and its empty line (`<key>.empty`).
+    key: Option<Arc<str>>,
 }
 
 /// Whether the icon picker draws its search field.
@@ -237,13 +240,23 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
             columns: 0,
             picture_edge: PictureEdge::default(),
             query: Bind::kept(),
+            key: None,
         }
     }
 
-    /// Binds the search field to the host's string, so the host can set and read the filter.
+    /// Binds the search field to the host's string, so the host can set and read the filter. Without a search field
+    /// the string still filters the cells.
     #[must_use]
     pub fn query(mut self, query: Bind<'a, String>) -> Self {
         self.query = query;
+        self
+    }
+
+    /// Names the picker's grid for automation: the cells' collection key, and `<key>.empty` for its empty line. A cell
+    /// keyed by its item (`IconPickerItem::automation_key`) keeps its own key.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.key = Some(key.into());
         self
     }
 
@@ -261,16 +274,18 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
             large_previews,
             columns,
             picture_edge,
-            ..
-        } = self; // P3(rack-mixer-w3): rm.R16 reads `query` here
+            mut query,
+            key,
+        } = self;
         let shown = Stack::new().show(ui, |ui, cx| {
             Self::body(
                 ui,
                 cx,
                 &label,
                 &mut value,
+                &mut query,
                 groups,
-                (group_display, empty.as_ref(), search, natural_height, max_rows, large_previews, columns, picture_edge),
+                (group_display, empty.as_ref(), search, natural_height, max_rows, large_previews, columns, picture_edge, key.as_ref()),
             )
         });
         shown.inner.unwrap_or_else(|| IconPickerOutput { response: shown.output.clone(), picked: None, search_changed: false })
@@ -283,8 +298,9 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
         cx: &mut BodyCx<'_>,
         label: &Label,
         value: &mut Bind<'a, Option<K>>,
+        query: &mut Bind<'a, String>,
         groups: &[IconPickerGroup<K>],
-        (group_display, empty, search, natural_height, max_rows, large_previews, columns, picture_edge): (
+        (group_display, empty, search, natural_height, max_rows, large_previews, columns, picture_edge, key): (
             IconPickerGroups,
             Option<&Label>,
             IconPickerSearch,
@@ -293,6 +309,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
             bool,
             usize,
             PictureEdge,
+            Option<&Arc<str>>,
         ),
     ) -> IconPickerOutput<K> {
         let env = Env::of(ui);
@@ -300,7 +317,8 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
         let grid_id = ui.scope_id().with("icons");
         let (query, search_changed) = match search {
             IconPickerSearch::Field | IconPickerSearch::KeepsQuery => {
-                let field = TextField::search(words.icon_search.clone(), Bind::kept()).placeholder(words.icon_search.clone()).drives(grid_id);
+                let field =
+                    TextField::search(words.icon_search.clone(), query.reborrowed()).placeholder(words.icon_search.clone()).drives(grid_id);
                 let field = if search == IconPickerSearch::KeepsQuery { field.keeps_on_escape() } else { field };
                 let field = field.show(ui);
                 let query = match &field.shown {
@@ -309,7 +327,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
                 };
                 (query, !field.events.is_empty())
             }
-            IconPickerSearch::None => (String::new(), false),
+            IconPickerSearch::None => (query.value().map(|text| text.trim().to_owned()).unwrap_or_default(), false),
         };
         let matcher = (!query.is_empty()).then(|| Matcher::new(&env.folder(), &query));
 
@@ -385,6 +403,9 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
         if let Some(rows) = max_rows {
             grid = grid.max_rows(rows);
         }
+        if let Some(key) = key {
+            grid = grid.automation_key(key.clone());
+        }
         let grid = grid
             .id(grid_id)
             .select(SelectMode::Single)
@@ -403,6 +424,14 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
                 let item = source.items[*at];
                 let tile = Tile::new(item.label.clone()).glyph_layout(item.glyph_layout);
                 let tile = if large_previews { tile.large_icon() } else { tile };
+                let tile = match item.lamp {
+                    Some(tone) => tile.lamp(tone),
+                    None => tile,
+                };
+                let tile = match &item.automation_key {
+                    Some(key) => tile.automation_key(key.clone()),
+                    None => tile,
+                };
                 match (&item.glyph, &item.icon) {
                     (Some(glyph), _) => tile.glyph(glyph.clone()),
                     (None, Some(icon)) => tile.icon(icon.clone()),

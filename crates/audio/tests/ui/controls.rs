@@ -301,6 +301,66 @@ fn enter_applies_a_typed_pan_that_replaced_the_selected_value() {
     }
 }
 
+/// A choice cell's button steps forward on a click and back on a secondary click, wrapping at both ends: every choice
+/// comes round once before the start does, a secondary click on the first choice reaches the last, and a keyboard
+/// activation steps forward as a click does. Each frame runs a second pass, which steps nothing of its own.
+#[trial]
+fn a_steps_cell_cycles_both_ways_and_wraps() {
+    use craft_audio::ui::controls::{ParamCell, ParamControl};
+    use craft_ui::contract::Bind;
+    use craft_ui::runtime::env::Label;
+    use craft_ui::testing::pointer;
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc};
+    // Four choices, so a pass that stepped again (two steps a click) would come back to the start after two clicks.
+    let choices: [Label; 4] = ["Sine".into(), "Square".into(), "Saw".into(), "Noise".into()];
+    let count = choices.len();
+    let start = 0usize;
+    let index = Rc::new(RefCell::new(start));
+    let bound = Rc::clone(&index);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut index = bound.borrow_mut();
+        ParamCell::new("Shape", ParamControl::Steps(Bind::bound(&mut *index), &choices)).show(ui);
+        drop(index);
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the trial runs every frame's pass again");
+        }
+    });
+    fixture.idle(2);
+    let button = fixture.by_label("Shape").expect("the cell's button");
+    // Clicks stand apart by more than the double-click time, so each is a click of its own.
+    let click = |fixture: &mut Fixture| {
+        fixture.click(&button).idle(30);
+        *index.borrow()
+    };
+
+    let at = button.center();
+    let secondary_click = |fixture: &mut Fixture| {
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]).idle(30);
+        *index.borrow()
+    };
+
+    // The keyboard goes first, while no click has moved focus: Tab reaches the cell's one stop.
+    fixture.key(Key::Tab, Modifiers::NONE).key(Key::Space, Modifiers::NONE).idle(2);
+    let by_key = *index.borrow();
+    assert_ne!(by_key, start, "a keyboard activation steps off the start");
+    assert_eq!(secondary_click(&mut fixture), start, "a secondary click steps back to where the activation left");
+
+    let last = secondary_click(&mut fixture);
+    assert_ne!(last, start, "a secondary click on the first choice moves off it");
+    assert_eq!(click(&mut fixture), start, "a click from the choice a secondary click reached comes back to the start");
+
+    let mut seen = vec![start];
+    for _ in 1..count {
+        let next = click(&mut fixture);
+        assert!(!seen.contains(&next), "each click reaches a choice not yet seen: {next} after {seen:?}");
+        seen.push(next);
+    }
+    assert_eq!(seen[1], by_key, "a keyboard activation steps forward as a click does");
+    assert_eq!(seen.last(), Some(&last), "the secondary click from the first choice reached the last one clicks come to");
+    assert_eq!(click(&mut fixture), start, "the click after the last choice wraps to the start");
+}
+
 #[trial]
 fn audio_controls_expose_their_own_automation_nodes() {
     use craft_audio::ui::{controls::PanKnob, panner::SurroundPanner};

@@ -3,11 +3,13 @@
 use super::{IconPicker, IconPickerGroup, IconPickerGroups, IconPickerItem, IconPickerSearch};
 use crate::buttons::Button;
 use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use crate::layout_components::Stack;
+use crate::display::Text;
+use crate::layout_components::{Row, Stack};
 use crate::popover::Popover;
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use crate::tile_grid::{GlyphLayout, PictureEdge};
 use craft_behavior::IconId;
+use craft_theme::variant::Tone;
 use egui::Ui;
 
 fn groups() -> Vec<IconPickerGroup<u8>> {
@@ -130,6 +132,33 @@ fn icon_picker_wide_glyphs(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         ],
     )];
     opened_picker(ui, data, &groups, IconPickerSearch::None)
+}
+
+/// Wide tiles with lamps and vendor keywords: each plugin's name is its wide face, after a lamp in the tone of its
+/// kind, and the search also finds it by its vendor ("harbour" leaves the effects).
+#[story(IconPicker<'static, u8>, covers = [], drive = Drive::Never)]
+fn icon_picker_wide_lamps(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let item = |key: u8, name: &str, vendor: &str, lamp: Tone| {
+        IconPickerItem::new(key, name).glyph(name).glyph_layout(GlyphLayout::Wide).lamp(lamp).keywords(vec![vendor.to_owned()])
+    };
+    let groups = vec![
+        IconPickerGroup::new("Instruments", vec![item(1, "Sampler", "Northfield Audio", Tone::Good), item(2, "Wavetable", "Northfield Audio", Tone::Good)]),
+        IconPickerGroup::new("Effects", vec![item(3, "Delay", "Harbour Labs", Tone::Accent), item(4, "Reverb", "Harbour Labs", Tone::Accent)]),
+    ];
+    IconPicker::new("Plugins", data.bind("plugin", None), &groups).automation_key("picker").show(ui).into()
+}
+
+/// Search bound to the host: the host's string starts the filter at "br", and what is typed writes back to it, shown
+/// beside the picker.
+#[story(IconPicker<'static, u8>, covers = [], drive = Drive::Never)]
+fn icon_picker_bound_search(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let groups = groups();
+    let shown = Row::new().show(ui, |ui, _| {
+        IconPicker::new("Tool", Bind::given(None), &groups).query(data.bind("query", "br".to_owned())).show(ui);
+        let query = data.value("query", "br".to_owned()).clone();
+        Text::new(format!("Host's search: {query}")).show(ui);
+    });
+    shown.output.into()
 }
 
 /// Bullet styles as a grid of cells without a search field, the chosen one under the selection fill

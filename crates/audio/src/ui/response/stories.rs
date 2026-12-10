@@ -72,3 +72,22 @@ fn response_transfer(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
         .show(ui)
         .into()
 }
+
+/// An output scope's trace (`PlotKind::Trace`): 256 samples of a decaying tone over their index, a control high with
+/// no grid, labels or nodes; the curve reads linearly between the samples.
+#[story(ResponsePlot<'static>, covers = [], drive = Drive::Never)]
+fn response_plot_trace(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
+    const SAMPLES: usize = 256;
+    let samples: Vec<f64> = (0..SAMPLES).map(|i| (i as f64 * 0.3).sin() * (-(i as f64) / 160.0).exp()).collect();
+    let at = move |index: f64| {
+        let low = index.floor().clamp(0.0, (SAMPLES - 1) as f64) as usize;
+        let high = (low + 1).min(SAMPLES - 1);
+        let along = index - low as f64;
+        Some(samples[low] + (samples[high] - samples[low]) * along)
+    };
+    ResponsePlot::new("Output scope", PlotAxis::Linear(0.0..=(SAMPLES - 1) as f64), -1.0..=1.0)
+        .kind(PlotKind::Trace)
+        .curve(PlotCurve::new(at, 0))
+        .show(ui)
+        .into()
+}
