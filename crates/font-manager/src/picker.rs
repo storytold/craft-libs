@@ -1475,7 +1475,7 @@ impl Component for FontPicker<'_> {
         // A selection of several families shows an empty field, as the reference applications do, unless
         // the field reads the mixed word.
         options.mixed = cx.value().is_none();
-        if options.mixed && self.mixed_word && self.catalog.is_ready() && self.host_name().is_none() {
+        if options.mixed && self.mixed_word && self.host_name().is_none() {
             options.placeholder = Some(cx.words::<FontPickerWords>().mixed.clone());
         }
         options.holds_drafts = cx.recall::<ListOpen>().0;
