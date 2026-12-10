@@ -234,14 +234,22 @@ fn collect(dir: &Path, depth: u32, files: &mut Vec<PathBuf>) {
     }
 }
 
-/// The installed profile `name` names: its description or its file name, ignoring case.
+/// The installed profile `name` names: its description or its file name, ignoring case. A name
+/// spelled exactly as given wins over one that only differs by case.
 pub fn find_installed<'a>(profiles: &'a [InstalledProfile], name: &str) -> Option<&'a InstalledProfile> {
     // Through upper case, so that ß and SS compare equal; the lower case before it turns ẞ into ß.
     let fold = |text: &str| text.to_lowercase().to_uppercase().to_lowercase();
-    let name = fold(name.trim());
-    let same = |text: &str| fold(text) == name;
-    let same_part = |part: Option<&std::ffi::OsStr>| part.is_some_and(|part| same(&part.to_string_lossy()));
-    profiles.iter().find(|p| same(&p.name)).or_else(|| profiles.iter().find(|p| same_part(p.path.file_name()) || same_part(p.path.file_stem())))
+    let name = name.trim();
+    let folded = fold(name);
+    let names = |p: &InstalledProfile, same: &dyn Fn(&str) -> bool| same(&p.name);
+    let files = |p: &InstalledProfile, same: &dyn Fn(&str) -> bool| {
+        [p.path.file_name(), p.path.file_stem()].into_iter().flatten().any(|part| same(&part.to_string_lossy()))
+    };
+    let find = |part: &dyn Fn(&InstalledProfile, &dyn Fn(&str) -> bool) -> bool| {
+        let exact = profiles.iter().find(|p| part(p, &|text| text == name));
+        exact.or_else(|| profiles.iter().find(|p| part(p, &|text| fold(text) == folded)))
+    };
+    find(&names).or_else(|| find(&files))
 }
 
 #[cfg(test)]

@@ -154,3 +154,14 @@ fn a_profile_is_found_ignoring_the_case_of_accented_letters() {
     assert_eq!(found("GRÖSSE Ä.ICC"), Some("Other"), "in upper case, which writes ß as SS");
     assert_eq!(found("GRÖẞE Ä.ICC"), Some("Other"), "with a capital ß");
 }
+
+/// Two names that fold alike, as dotless ı and i do, are each found by their own spelling.
+#[trial]
+fn a_profile_spelled_exactly_wins_over_one_that_folds_alike() {
+    let profile = |name: &str, file: &str| InstalledProfile { name: name.into(), path: file.into(), gray: false };
+    let profiles = [profile("ISI", "BASKI.icc"), profile("ısı", "baskı.icc")];
+    let found = |name: &str| find_installed(&profiles, name).map(|p| p.name.as_str());
+    for (name, want) in [("ısı", "ısı"), ("ISI", "ISI"), ("baskı", "ısı"), ("BASKI.icc", "ISI")] {
+        assert_eq!(found(name), Some(want), "{name}");
+    }
+}
