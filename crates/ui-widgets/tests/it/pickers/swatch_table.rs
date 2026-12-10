@@ -6,7 +6,10 @@ use std::rc::Rc;
 
 use craft_behavior::Preview;
 use craft_theme::Srgba;
+use craft_ui::buttons::Button;
 use craft_ui::choice::{SwatchArrangement, SwatchTable};
+use craft_ui::contract::{Show as _, ShowContainer as _};
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
@@ -122,4 +125,30 @@ fn the_cell_under_the_pointer_is_previewed_once_until_the_pointer_leaves() {
     fixture.frame(vec![moved(Pos2::new(cell.center().x, last.max.y + 40.0))]);
     fixture.settle();
     assert_eq!(reported(&log), vec![Preview::Ended], "leaving the cells ends the preview, once");
+}
+
+/// In a host sized by its content, a table that follows the width wraps its cells to the width a sibling sets, while
+/// one that does not lays every cell in one row past it.
+#[trial]
+fn a_table_that_follows_the_width_wraps_to_its_siblings_in_a_content_sized_host() {
+    let shown = |follow: bool| {
+        let entries: Vec<(Label, Srgba)> = (0..40).map(|i| (Label::from(format!("Cell {i}")), Srgba::rgb(i as f32 / 40.0, 0.4, 0.6))).collect();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = Row::new().show(ui, |ui, _| {
+                let _ = Stack::new().show(ui, |ui, _| {
+                    let _ = Button::new("A button that sets the width").show(ui);
+                    let _ = SwatchTable::new("Colors", &entries).follow_width(follow).show_all(ui);
+                });
+            });
+        });
+        fixture.room(vec2(1200.0, 400.0)).settle();
+        let button = fixture.by_label("A button that sets the width").expect("the button").rect;
+        let cells: Vec<Rect> = (0..40).map(|i| fixture.by_label(&format!("Cell {i}")).expect("every entry is a cell").rect).collect();
+        (button, cells)
+    };
+    let (button, cells) = shown(true);
+    assert!(cells.iter().all(|cell| cell.right() <= button.right() + 0.5), "the cells wrap inside {button:?}: {cells:?}");
+    assert!(cells[39].top() >= cells[0].bottom() - 0.5, "the last cell is on a later row: {cells:?}");
+    let (button, cells) = shown(false);
+    assert!(cells[39].right() > button.right() + 0.5, "without it the row runs past {button:?}: {:?}", cells[39]);
 }

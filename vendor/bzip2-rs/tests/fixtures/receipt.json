@@ -1,0 +1,36 @@
+{
+  "generator": "Python standard-library bz2.compress(compresslevel=1)",
+  "python": "3.14.4",
+  "files": [
+    {
+      "file": "text.ref",
+      "bytes": 1600,
+      "sha256": "ec8aafd157e27564e73d4f5ed23deb569825f2451199b05be81bc429c8ee930d"
+    },
+    {
+      "file": "text.bz2",
+      "bytes": 89,
+      "sha256": "6889ecc682ff248729b241264d10c888e0d9d62fe041761b2e0e910718ee2dbc"
+    },
+    {
+      "file": "two-blocks.ref",
+      "bytes": 153600,
+      "sha256": "41dae6b28c30ab57faaf5c4707cb4bcda0dcff3057a394447eaad9a67d06ad82"
+    },
+    {
+      "file": "two-blocks.bz2",
+      "bytes": 1804,
+      "sha256": "930c4483e288063702e55e78c952961c602c5328950680cf674d627bc1202ab2"
+    },
+    {
+      "file": "runs.ref",
+      "bytes": 19200,
+      "sha256": "6bda9a0aeed9530200e36db9adbcda5b46a3e988b7ef3754aca33f9a08a1e7da"
+    },
+    {
+      "file": "runs.bz2",
+      "bytes": 293,
+      "sha256": "d213b7f6d7b90aab81ea18e83e4a0a194d7af1d8a84d0ad42e52f704025b671a"
+    }
+  ]
+}

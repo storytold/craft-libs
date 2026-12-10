@@ -52,6 +52,10 @@ pub trait NavOutline {
     fn depth(&self, at: usize) -> usize;
     /// Whether the position has children.
     fn has_children(&self, at: usize) -> bool;
+    /// Whether a pointer drop in the middle of the position may land inside it.
+    fn allows_center_drop(&self, at: usize) -> bool {
+        self.has_children(at)
+    }
     /// Whether the position's children show.
     fn open(&self, at: usize) -> bool;
     /// Whether the position is a section header, which a move skips.
