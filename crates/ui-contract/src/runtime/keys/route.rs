@@ -312,8 +312,10 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 // (`KeyUse::claims`).
                 let held = |owner: Option<Id>| held_claims.iter().find(|(id, held)| Some(*id) == owner && held == chord).map(|(id, _)| *id);
                 let owner = captures.iter().find(|(_, held)| held == chord).map(|(owner, _)| *owner);
-                // An unfocused canvas's Delete claim, held or declared (`KeyUse::claims`), is its automatic
-                // fallback. A collection taking bare Delete under the pointer keeps it when no explicit owner has it.
+                // An unfocused canvas's Delete claim is its automatic fallback: one it holds, or one a framework
+                // canvas declares (`KeyUse::claims`). An app's own canvas (`Stop::host`) reads a declared chord from
+                // egui, so it keeps it. A collection taking bare Delete under the pointer keeps it when no explicit
+                // owner has it.
                 if chord.key == Key::Delete
                     && chord.mods.is_none()
                     && !press_captured
@@ -322,7 +324,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                     && menu.is_none()
                     && held(root).is_none()
                     && held(menu_bar).is_none()
-                    && (held(record.canvas).is_some() || canvas.as_ref().is_some_and(|canvas| canvas.stop.keys.claims.contains(chord)))
+                    && (held(record.canvas).is_some()
+                        || canvas.as_ref().is_some_and(|canvas| !canvas.stop.host && canvas.stop.keys.claims.contains(chord)))
                     && let Some((id, target)) = hover
                     && target.delete
                 {

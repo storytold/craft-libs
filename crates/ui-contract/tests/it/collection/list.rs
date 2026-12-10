@@ -906,3 +906,37 @@ fn a_hovered_list_takes_delete_before_a_declared_canvas_claim() {
     assert!(seen.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Delete(keys) if *keys == [1])));
     assert!(!canvas_took_delete.get(), "a canvas that only declares Delete does not also delete");
 }
+
+#[trial]
+fn a_host_canvas_declaring_delete_keeps_it_under_a_hovered_list() {
+    use craft_ui::contract::HoverKeys;
+    use craft_ui::runtime::focus::{KeyUse, host_canvas};
+    const DELETE: Chord = Chord::new(Mods::NONE, craft_keymap::Key::Delete);
+    const CLAIMS: &[Chord] = &[DELETE];
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let selection = RefCell::new(Selection::<usize>::single(1));
+    let canvas = Id::unique("host canvas");
+    let canvas_rect = Rect::from_min_size(ORIGIN + Vec2::new(VIEW.x + 20.0, 0.0), VIEW);
+    let host_saw_delete = Cell::new(false);
+    let mut show = |ui: &mut Ui| {
+        ui.interact(canvas_rect, canvas, Sense::click());
+        host_canvas(ui.ctx(), canvas, KeyUse::CANVAS.with_claims(CLAIMS));
+        if ui.input(|input| input.key_pressed(Key::Delete)) {
+            host_saw_delete.set(true);
+        }
+        let mut held = selection.borrow().clone();
+        let list = List::new(SelectMode::Single).hover_keys(HoverKeys::DELETE).selection(Bind::bound(&mut held));
+        show_words(ui, list, &words, &seen);
+        *selection.borrow_mut() = held;
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let row = seen.rect.get().left_top() + Vec2::new(20.0, ROW_H * 1.5);
+    frames.frame(vec![pointer::moved(row)], &mut show);
+    frames.idle(2, &mut show);
+    seen.events.borrow_mut().clear();
+    press(&mut frames, Key::Delete, Modifiers::NONE, &mut show);
+    assert!(!seen.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Delete(_))), "the list leaves the host's Delete");
+    assert!(host_saw_delete.get(), "the host canvas reads its declared Delete from egui");
+}
