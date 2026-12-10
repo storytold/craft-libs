@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops adds checked Boolean operations
+
+- `try_boolean_checked` returns an error when winding checks cannot verify the result or precision cleanup removes a contour.
+
 ### craft-scraft-format: recording identity on session sources (breaking)
 
 - `Source` gains three optional fields, absent in existing sessions and not written when empty: `media_identity`
