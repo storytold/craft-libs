@@ -140,7 +140,12 @@ impl State {
         match self.handle(e) {
             Update::Keep => crate::ReadingUpdate::Keep,
             Update::Set(sample) => crate::ReadingUpdate::Set(sample.map(|sample| {
-                let available = self.rotations.iter().flatten().find(|(id, _)| *id == e.device_id).map(|(_, available)| *available);
+                // An invalid point is unavailable now, but cannot erase confirmed ability for this visit.
+                let available = if e.rotation.is_finite() {
+                    self.rotations.iter().flatten().find(|(id, _)| *id == e.device_id).map(|(_, available)| *available)
+                } else {
+                    Some(false)
+                };
                 crate::Reading::new(sample, available)
             })),
         }
@@ -179,9 +184,11 @@ impl State {
             if matches!(e.kind, LEFT_MOUSE_UP | RIGHT_MOUSE_UP | OTHER_MOUSE_UP) {
                 return Update::Keep;
             }
-            if !e.rotation.is_finite() || e.rotation != 0.0 {
-                let available = e.rotation.is_finite();
+            if e.rotation.is_finite() && e.rotation != 0.0 {
+                let available = true;
                 if let Some(slot) = self.rotations.iter_mut().find(|slot| slot.is_some_and(|(id, _)| id == e.device_id)) {
+                    *slot = Some((e.device_id, available));
+                } else if let Some(slot) = self.rotations.iter_mut().find(|slot| slot.is_none()) {
                     *slot = Some((e.device_id, available));
                 } else {
                     self.rotations.rotate_left(1);
