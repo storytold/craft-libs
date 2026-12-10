@@ -218,7 +218,6 @@ const LAYOUT_444: [BlockPos; 12] =
     [(0, 0, 0), (0, 8, 0), (1, 0, 0), (1, 8, 0), (2, 0, 0), (2, 8, 0), (0, 0, 8), (0, 8, 8), (1, 0, 8), (1, 8, 8), (2, 0, 8), (2, 8, 8)];
 const LAYOUT_ALPHA: [BlockPos; 4] = [(3, 0, 0), (3, 8, 0), (3, 0, 8), (3, 8, 8)];
 
-/// The compression ID of DNxHR HQX.
 const HQX_CID: u32 = 1271;
 
 /// Per-coding-unit decoding context.

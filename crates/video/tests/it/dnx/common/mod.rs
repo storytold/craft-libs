@@ -97,7 +97,6 @@ pub fn reference(ff: &Path, mov: &Path, pix_fmt: &str) -> Vec<u16> {
     }
 }
 
-/// The compression ID of DNxHR HQX.
 pub const HQX_CID: u32 = 1271;
 
 /// Whether this ffmpeg reads DNxHR HQX with the Table D.4 weights, as ffmpeg did before 9.1, and

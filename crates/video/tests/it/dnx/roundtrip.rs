@@ -66,8 +66,6 @@ fn roundtrip_all_profiles() {
     }
 }
 
-/// filmcraft #4101: scan-line offsets that repeat or do not increase let one coded row stand in
-/// for every row, so a small payload could fill a whole raster.
 /// `hqx_table_d4` changes how HQX is read, and nothing else: an HQX frame, written with Table D.1,
 /// is nearer its source by default than with Table D.4, and an HQ frame reads the same either way.
 #[test]
@@ -90,6 +88,8 @@ fn the_table_d4_option_changes_hqx_only() {
     assert_eq!(decode_frame(&data).unwrap(), decode_frame_with(&data, &d4).unwrap());
 }
 
+/// filmcraft #4101: scan-line offsets that repeat or do not increase let one coded row stand in
+/// for every row, so a small payload could fill a whole raster.
 #[test]
 fn repeated_or_decreasing_scan_line_offsets_are_refused() {
     let mut enc = Encoder::new(Profile::Hq, 256, 128).unwrap();
