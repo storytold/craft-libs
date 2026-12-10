@@ -173,8 +173,8 @@ pub enum DialogHeaderLook {
     /// The title row on the dialog's surface, a rule under it inside the padding and the region gap before the body.
     #[default]
     Ruled,
-    /// A title bar: the title row a control high on a band of the hover fill across the dialog's top, a rule under the
-    /// band across the dialog's whole width and the row gap before the body: FilmCraft's.
+    /// A title bar: the title row on a band of the hover fill across the dialog's top, a rule under the band across the
+    /// dialog's whole width and the row gap before the body: FilmCraft's.
     Band,
 }
 
@@ -195,11 +195,11 @@ pub(crate) fn adapt_header(props: &mut ContainerProps, env: &crate::runtime::env
 
 /// Paints the band of a dialog's title bar under [`DialogHeaderLook::Band`] behind the header region `ui` fills: the
 /// hover fill from the dialog's inner edge at the top and the sides, `pad` out from the region, down to the region's
-/// bottom, with the divider rule along that bottom across the same width. Returns whether it painted one.
-fn title_band(ui: &Ui, pad: Pad) -> bool {
+/// bottom, with the divider rule along that bottom across the same width.
+fn title_band(ui: &Ui, pad: Pad) {
     let env = crate::runtime::env::Env::of(ui);
     if env.get::<DialogHeaderLook>() != DialogHeaderLook::Band || ui.is_sizing_pass() {
-        return env.get::<DialogHeaderLook>() == DialogHeaderLook::Band;
+        return;
     }
     let tokens = &env.tokens;
     let colors = &tokens.color;
@@ -212,7 +212,7 @@ fn title_band(ui: &Ui, pad: Pad) -> bool {
         egui::pos2(region.max.x + pad - edge, region.max.y),
     );
     if !band.is_positive() {
-        return true;
+        return;
     }
     let radius = tokens.shape.radius.surface;
     let corner = crate::style::UiTokens::corner(radius - edge);
@@ -222,7 +222,6 @@ fn title_band(ui: &Ui, pad: Pad) -> bool {
     painter.rect_filled(band, rounding, fill);
     let rule = crate::style::rgba_color(colors.line.divider);
     painter.hline(band.x_range(), band.max.y + edge / 2.0, egui::Stroke::new(edge, rule));
-    true
 }
 
 /// Fills the header region: the title, the muted `note` after it when there is one and, for a closable shell, the
@@ -233,7 +232,8 @@ pub fn header(ui: &mut Ui, cx: &mut BodyCx<'_>, actions: &[HeaderAction], note: 
 }
 
 /// [`header`], on the title band of [`DialogHeaderLook::Band`] when the app asks for it and the shell is padded by
-/// `band`'s tier.
+/// `band`'s tier. The title row is a title bar, as high as its close x's part, so the x stands no farther from the
+/// dialog's top edge than from its end edge.
 pub(crate) fn header_in(
     ui: &mut Ui,
     cx: &mut BodyCx<'_>,
@@ -251,8 +251,10 @@ pub(crate) fn header_in(
         DialogCloseLook::Plain => TitleActionLook::Plain,
         DialogCloseLook::Framed => TitleActionLook::Framed,
     };
-    let bar = band.is_some_and(|pad| title_band(ui, pad));
-    let mut row = TitleRow::new(cx.label()).strength(HeaderStrength::Heading).level(TITLE_LEVEL).align(align).action_look(look).bar(bar);
+    if let Some(pad) = band {
+        title_band(ui, pad);
+    }
+    let mut row = TitleRow::new(cx.label()).strength(HeaderStrength::Heading).level(TITLE_LEVEL).align(align).action_look(look).bar(true);
     if let Some(icon) = icon {
         row = row.icon(IconSpec::svg(icon.clone())).icon_ink(Ink::Accent);
     }

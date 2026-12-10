@@ -1120,31 +1120,47 @@ fn a_dialogs_close_x_is_bare_unless_the_app_frames_it() {
     }
 }
 
-/// A dialog's close x stands on the middle of the title's capitals, above the middle of its lowercase letters that the
-/// title row is centred on, and the title row stands centred between the dialog's top edge and its rule, so the x is as
-/// far from the top edge as from the end edge.
+/// A dialog's close x stands in the corner: no farther from the dialog's top edge than from its end edge, on the middle
+/// of the title's capitals (above the middle of its lowercase letters that the title row is centred on), in a dialog,
+/// a prompt and a dialog under the title band.
 #[trial]
-fn a_dialogs_close_x_sits_on_the_title_capitals_as_far_from_the_top_as_from_the_end() {
-    let mut fixture = Fixture::new(|ui| {
-        let mut open = true;
-        Dialog::new("Grid options").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
-            Text::new("Snap to grid").show(ui);
+fn a_dialogs_close_x_stands_in_the_corner_on_the_title_capitals() {
+    use craft_ui::dialog::{DialogHeaderLook, Prompt};
+    for (case, band) in [("dialog", false), ("prompt", false), ("band", true)] {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = true;
+            if case == "prompt" {
+                let _ = Prompt::new("Grid options", "Snap to grid?")
+                    .answers([FooterButton::new("OK", DialogRole::Accept)])
+                    .opened(Bind::bound(&mut open))
+                    .show(ui);
+            } else {
+                Dialog::new("Grid options").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(
+                    ui,
+                    |ui, _| {
+                        Text::new("Snap to grid").show(ui);
+                    },
+                );
+            }
         });
-    });
-    fixture.settle();
-    let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
-    let row = fixture.by_role(craft_ui::contract::Role::HEADING).first().map(|d| d.rect).expect("the title row is shown");
-    let close = fixture.by_label("Close").expect("the close x").rect;
-    let title = fixture.texts().iter().find(|run| run.text == "Grid options").expect("the title text").clone();
-    // The title's lowercase letters are centred on the row: their middle is the row's, their top twice as far above the
-    // baseline. The capitals' middle lies between the two.
-    let lowercase_middle = row.center().y;
-    let lowercase_top = title.baseline - 2.0 * (title.baseline - lowercase_middle);
-    assert!(close.center().y < lowercase_middle - 0.5, "the x stands above the lowercase middle: {close:?} {row:?}");
-    assert!(close.center().y > lowercase_top, "the x stands below the lowercase top: {close:?} {}", title.baseline);
-    let top_gap = close.top() - dialog.top();
-    let end_gap = dialog.right() - close.right();
-    assert!((top_gap - end_gap).abs() <= 1.0, "the x is as far from the top edge as from the end edge: {top_gap} {end_gap}");
+        if band {
+            fixture.root_value(DialogHeaderLook::Band);
+        }
+        fixture.settle();
+        let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+        let row = fixture.by_role(craft_ui::contract::Role::HEADING).first().map(|d| d.rect).expect("the title row is shown");
+        let close = fixture.by_label("Close").expect("the close x").rect;
+        let title = fixture.texts().iter().find(|run| run.text == "Grid options").expect("the title text").clone();
+        // The x's glyph is centred in its square part, so the part's gaps to the edges are the glyph's less one inset.
+        let (top_gap, end_gap) = (close.top() - dialog.top(), dialog.right() - close.right());
+        assert!(top_gap <= end_gap + 0.01, "{case}: the x stands no farther from the top edge than from the end edge: {top_gap} {end_gap}");
+        // The title's lowercase letters are centred on the row: their middle is the row's, their top twice as far above
+        // the baseline. The capitals' middle lies between the two.
+        let lowercase_middle = row.center().y;
+        let lowercase_top = title.baseline - 2.0 * (title.baseline - lowercase_middle);
+        assert!(close.center().y < lowercase_middle - 0.5, "{case}: the x stands above the lowercase middle: {close:?} {row:?}");
+        assert!(close.center().y > lowercase_top, "{case}: the x stands below the lowercase top: {close:?} {}", title.baseline);
+    }
 }
 
 /// The title of the hosted modal the nudge and popup trials open.
@@ -1922,16 +1938,16 @@ fn header_rects(look: Option<craft_ui::dialog::DialogHeaderLook>) -> (Rect, Rect
     (dialog, title, body)
 }
 
-/// FilmCraft's title bar (`DialogHeaderLook::Band`): the title row a control high, and the body nearer the dialog's top
-/// than under the default ruled title row.
+/// FilmCraft's title bar (`DialogHeaderLook::Band`): the title row as high as the ruled one's, and the body nearer the
+/// dialog's top than under the default ruled title row.
 #[trial]
-fn a_band_header_is_a_control_high_and_tighter_than_the_ruled_one() {
+fn a_band_header_is_tighter_than_the_ruled_one() {
     let (dialog, title, body) = header_rects(None);
     let (band_dialog, band_title, band_body) = header_rects(Some(craft_ui::dialog::DialogHeaderLook::Band));
     let ruled_gap = body.top() - dialog.top();
     let band_gap = band_body.top() - band_dialog.top();
-    assert!(band_title.height() < title.height(), "the band's title row is shorter: {band_title:?} against {title:?}");
-    assert!(band_gap + 8.0 <= ruled_gap, "the body stands nearer the top: {band_gap} against {ruled_gap}");
+    assert!((band_title.height() - title.height()).abs() < 0.5, "the title rows are as high: {band_title:?} against {title:?}");
+    assert!(band_gap < ruled_gap, "the body stands nearer the top: {band_gap} against {ruled_gap}");
     assert!(band_title.center().y < band_body.top(), "the title stands over the body: {band_title:?} {band_body:?}");
 }
 

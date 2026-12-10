@@ -2,7 +2,7 @@
 //! the faces of other components, so they have those components' look, content paint and AccessKit role.
 
 use super::words::SectionWords;
-use crate::buttons::IconButton;
+use crate::buttons::{IconButton, IconButtonShape};
 use crate::choice::Checkbox;
 use crate::contract::overlay::{Anchor, Trigger};
 use crate::contract::{
@@ -109,7 +109,7 @@ pub enum TitleAlign {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum TitleActionLook {
-    /// Bare glyphs: a ghost icon button, filled only under the pointer.
+    /// Bare glyphs: a ghost icon button, filled in a circle only under the pointer.
     #[default]
     Plain,
     /// Outlined squares: an icon button whose edge shows at rest.
@@ -235,9 +235,6 @@ pub struct TitleRowStyle {
     focus: FocusLook,
     /// The side of an action part: the control height, which is below a tall header's height.
     action: f32,
-    /// Whether the row is a quiet title's text row (`QuietTitleRow::Text`), as tall as it must be to hold its title
-    /// on its centre line.
-    text_row: bool,
     /// The tint of a disclosure row under the pointer (`SectionHeaderLook::Row`); none under `Panel`.
     hover: Option<StyleColor>,
     /// The line the row's content keeps inside its padding: the header's height where the row keeps room round its
@@ -305,8 +302,8 @@ pub struct TitleRow<'a> {
     /// stands apart from a panel's title by the room it keeps round its title.
     #[style_key]
     section: bool,
-    /// Whether the row stands as a title bar, a control high whatever its weight: a dialog's title on its band
-    /// (`DialogHeaderLook::Band`).
+    /// Whether the row stands as a title bar, a control high whatever its weight, as high as its action parts: a
+    /// dialog's title.
     #[style_key]
     #[prop]
     bar: bool,
@@ -498,7 +495,6 @@ impl Component for TitleRow<'_> {
             },
             focus: cx.focus_look(),
             action: cx.control().height,
-            text_row,
             hover: row_look.then(|| cx.color(cx.tokens.color.state.hover)),
             line: if room > 0.0 { height } else { 0.0 },
         }
@@ -519,13 +515,10 @@ impl Component for TitleRow<'_> {
         let natural = text + (side + cx.gap()) * parts as f32 + (cx.style.icon.side + cx.gap()) * glyphs as f32 + lead;
         // A row takes the room it is offered, a filling row all of it, and never more: the title elides to what is left.
         let width = cx.room.map_or(natural, |room| if self.fill { room } else { natural.min(room) });
-        if !cx.style.text_row {
-            return Vec2::new(width, title.y.max(cx.style.line));
-        }
-        // The title's x-height sits on the row's centre line (`text_on_centre_line`), so a text row no taller than its
-        // text holds it there.
+        // The title's x-height sits on the row's centre line (`text_on_centre_line`), so a row no taller than its text
+        // (a text row, or a title bar under a large text size) holds it there.
         let centre = cx.layout(&TextRun::new("x").role(role)).galley.mesh_bounds.center().y;
-        Vec2::new(width, title.y.max(2.0 * centre).max(2.0 * (title.y - centre)))
+        Vec2::new(width, title.y.max(2.0 * centre).max(2.0 * (title.y - centre)).max(cx.style.line))
     }
 
     fn sense(&self) -> Sense {
@@ -650,7 +643,7 @@ impl Component for TitleRow<'_> {
             let size = if self.strength == HeaderStrength::Heading { ControlSize::Md } else { ControlSize::Sm };
             let button = IconButton::new(IconId::new(icon)).label(label).size(size);
             let button = match self.action_look {
-                TitleActionLook::Plain => button,
+                TitleActionLook::Plain => button.shape(IconButtonShape::Round),
                 TitleActionLook::Framed => button.variant(Variant::SECONDARY),
             };
             ui.face(ACTION.at(at as u64), button);
