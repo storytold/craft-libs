@@ -1384,7 +1384,8 @@ impl TimelineView<'_> {
             let x = axis.x_of(mark.at, left);
             let top = top.min(panes.top());
             let right = if mark.look == TimeMarkLook::Flag { x + flag } else { x + half };
-            (x >= left && right <= panes.right()).then(|| (index, mark, x, Rect::from_min_max(Pos2::new(x - half, top), Pos2::new(right, panes.bottom()))))
+            (x >= left && right <= panes.right())
+                .then(|| (index, mark, x, Rect::from_min_max(Pos2::new(x - half, top), Pos2::new(right, panes.bottom()))))
         })
     }
 
