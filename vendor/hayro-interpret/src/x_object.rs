@@ -1492,12 +1492,17 @@ pub(crate) fn decode_inks(
     let identity = !cs.is_indexed()
         && space.len() == n
         && !matches!(space, InkSpace::Cmyk { converted: true });
+    // JPX opacity patch (pdfcraft #7292): with /SMaskInData 2 the samples are divided by the
+    // JPX opacity channel before `/Decode` and the ink conversion, as in `decode_raster`, and
+    // the ignored /SMask's /Matte is not applied.
+    let embedded_opacity = obj.stream.dict().get::<u8>(SMASK_IN_DATA) == Some(2)
+        && has_in_data_alpha(&ctx.decoded);
     let matte = obj
         .stream
         .dict()
         .get::<Stream<'_>>(SMASK)
         .and_then(|s| s.dict().get::<ColorComponents>(MATTE))
-        .filter(|m| m.len() == n && !cs.is_indexed());
+        .filter(|m| m.len() == n && !cs.is_indexed() && !embedded_opacity);
 
     let mut alpha_height = height;
     let alpha = resolve_alpha(
@@ -1516,10 +1521,17 @@ pub(crate) fn decode_inks(
     let matte_alpha = alpha
         .as_ref()
         .filter(|a| a.width == ctx.width && a.height == height && matte.is_some());
+    let in_data_alpha = alpha
+        .as_ref()
+        .filter(|_| embedded_opacity)
+        .map(|a| a.data.as_slice());
 
     let samples = if bpc == 8 && identity && (is_default || is_inverted) && matte_alpha.is_none() {
         let mut data = ctx.decoded.data.into_owned();
         fix_image_length(&mut data, ctx.width, &mut height, 0, &cs)?;
+        if let Some(a) = in_data_alpha.filter(|a| a.len() == ctx.width as usize * height as usize) {
+            unpremultiply_8_bit_samples(&mut data, a, n);
+        }
         if is_inverted {
             for b in &mut data {
                 *b = 255 - *b;
@@ -1529,6 +1541,9 @@ pub(crate) fn decode_inks(
     } else {
         let mut components = get_components(&ctx.decoded.data, ctx.width, height, &cs, bpc)?;
         fix_image_length(&mut components, ctx.width, &mut height, 0, &cs)?;
+        if let Some(a) = in_data_alpha.filter(|a| a.len() == ctx.width as usize * height as usize) {
+            unpremultiply_samples(&mut components, a, n, bpc);
+        }
         let width = space.len();
         let mut samples = Vec::with_capacity(components.len() / n * width);
         let mut colors = Vec::new();

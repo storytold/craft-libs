@@ -386,7 +386,7 @@
       "path": "src/jpx_opacity_tests.rs",
       "source_sha256": null,
       "source_git_blob": null,
-      "sha256": "ac2259754715c74134b8074fbe50b07684e3a05033b22cde60b99c7f342cc510"
+      "sha256": "0b531a14cdc740e2104dfb6b93b902d9bec5fe124c725ccc228100dfdf3fdfd1"
     },
     {
       "path": "src/lib.rs",
@@ -446,7 +446,7 @@
       "path": "src/x_object.rs",
       "source_sha256": "e1c51e96a335c32c122011b2d05c5020c36a33c2c73342ba173c28a3e2fe0219",
       "source_git_blob": "21b134ce8cd9604399cd0776febf923d69c02673",
-      "sha256": "4000d0480fc2faaaf31862c2e7204c44a23fe164e95eb83f5e33485084746f6a"
+      "sha256": "9626e7f5f6a8a6e5cdcb6c48be65ee0e731208b06d70a9b959b90cdf5a45266e"
     }
   ],
   "compatibility_reference": {

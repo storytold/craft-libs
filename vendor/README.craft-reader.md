@@ -85,7 +85,9 @@ hayro-syntax patch 48; here `PdfCraft patch (107)` already labels #7665, so its 
 labeled `JPX opacity patch (pdfcraft #7292)` instead. Its renderer tests are adapted at the
 interpreter in `jpx_opacity_tests.rs` in hayro-interpret, which checks the decoded colour and
 opacity instead of the composited page; the 16-bit opacity test is in hayro-syntax's
-`filter/jpx.rs`.
+`filter/jpx.rs`. The craft-only ink path (`decode_inks`, behind `RasterImage::with_inks`), which
+PdfCraft does not have, divides the samples by the same opacity before `/Decode` and the ink
+conversion and skips the ignored `/SMask`'s `/Matte`, so flattened inks match the drawn colour.
 
 #7665 was open in PdfCraft when it was ported. Its comments keep the label `PdfCraft patch (107)`.
 Its tests are adapted in `crates/pdf/tests/interpretation/vertical_forms.rs`, with the fonts-build

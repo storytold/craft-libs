@@ -122,14 +122,58 @@ impl<'a> Device<'a> for Decoded {
     fn pop_transparency_group(&mut self) {}
 }
 
+/// What the image's inks decode to through [`RasterImage::with_inks`](crate::RasterImage::with_inks):
+/// the first pixel's last ink (black for process inks), and its opacity, if any.
+#[derive(Default)]
+struct Inks(Option<(u8, Option<u8>)>);
+
+impl<'a> Device<'a> for Inks {
+    fn set_soft_mask(&mut self, _: Option<SoftMask<'a>>) {}
+
+    fn set_blend_mode(&mut self, _: BlendMode) {}
+
+    fn draw_path(&mut self, _: &BezPath, _: Affine, _: &Paint<'a>, _: &PathDrawMode) {}
+
+    fn push_clip_path(&mut self, _: &ClipPath) {}
+
+    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
+
+    fn draw_glyph(&mut self, _: &Glyph<'a>, _: Affine, _: Affine, _: &Paint<'a>, _: &GlyphDrawMode) {}
+
+    fn draw_image(&mut self, image: Image<'a, '_>, _: Affine) {
+        if let Image::Raster(raster) = image {
+            raster.with_inks(None, |inks| {
+                self.0 = Some((inks.samples[inks.space.len() - 1], inks.alpha.map(|a| a.data[0])));
+            });
+        }
+    }
+
+    fn pop_clip_path(&mut self) {}
+
+    fn pop_transparency_group(&mut self) {}
+}
+
+/// Draws the page's image into `device`.
+fn draw<'a>(pdf: &'a Pdf, device: &mut impl Device<'a>) {
+    let cache = InterpreterCache::new();
+    let mut ctx = Context::new(Affine::IDENTITY, Rect::new(0.0, 0.0, 40.0, 40.0), &cache, pdf.xref(), InterpreterSettings::default());
+    interpret_page(&pdf.pages()[0], &mut ctx, device);
+}
+
 /// The colour and opacity the page's image decodes to.
 fn decoded(components: u16, keys: &str, external_opacity: Option<u8>) -> (u8, Option<u8>) {
     let pdf = pdf(components, keys, external_opacity);
-    let cache = InterpreterCache::new();
-    let mut ctx = Context::new(Affine::IDENTITY, Rect::new(0.0, 0.0, 40.0, 40.0), &cache, pdf.xref(), InterpreterSettings::default());
     let mut device = Decoded::default();
-    interpret_page(&pdf.pages()[0], &mut ctx, &mut device);
+    draw(&pdf, &mut device);
     device.0.unwrap_or_else(|| panic!("{keys}: the image is drawn and decodes"))
+}
+
+/// The first pixel's last ink and the opacity the page's image decodes to.
+fn inks(components: u16, keys: &str, external_opacity: Option<u8>) -> (u8, Option<u8>) {
+    let pdf = pdf(components, keys, external_opacity);
+    let mut device = Inks::default();
+    draw(&pdf, &mut device);
+    device.0.unwrap_or_else(|| panic!("{keys}: the image's inks decode"))
 }
 
 fn close(actual: u8, expected: u8) -> bool {
@@ -173,4 +217,29 @@ fn a_premultiplied_colour_is_recovered_before_colour_conversion() {
     let keys = "/ColorSpace [/CalGray << /WhitePoint [1 1 1] /Gamma 1 >>] /Decode [0 0.25] /SMaskInData 2";
     let (colour, alpha) = decoded(2, keys, None);
     assert!(close(colour, 146) && alpha == Some(128), "{colour} at {alpha:?}");
+}
+
+/// The inks of `RasterImage::with_inks` are recovered from the premultiplied samples too, the
+/// same as the colours, so a flattened partly transparent pixel matches the drawn one.
+#[test]
+fn a_premultiplied_image_s_inks_are_recovered() {
+    // Premultiplied 128 at opacity 128 is white: gray 255 kept as its own ink (the 8-bit path),
+    // and no black once DeviceRGB is converted to process inks. Straight opacity leaves grey 128.
+    for (components, colour_space, white) in [(2, "/ColorSpace /DeviceGray", 255), (4, "/ColorSpace /DeviceRGB", 0)] {
+        let (ink, alpha) = inks(components, &format!("{colour_space} /SMaskInData 2"), None);
+        assert!(close(ink, white) && alpha == Some(128), "{colour_space}, /SMaskInData 2: {ink} at {alpha:?}");
+        let (ink, alpha) = inks(components, &format!("{colour_space} /SMaskInData 1"), None);
+        assert!(!close(ink, white) && alpha == Some(128), "{colour_space}, /SMaskInData 1: {ink} at {alpha:?}");
+    }
+
+    // Through `/Decode`: recovered to 255 before `/Decode [0 0.25]` maps it to 0.25, the same ink
+    // as straight 128 under `/Decode [0 0.5]`. Recovering after `/Decode`, or not at all, differs.
+    let calgray = "/ColorSpace [/CalGray << /WhitePoint [1 1 1] /Gamma 1 >>]";
+    let (premultiplied, alpha) = inks(2, &format!("{calgray} /Decode [0 0.25] /SMaskInData 2"), None);
+    let (straight, _) = inks(2, &format!("{calgray} /Decode [0 0.5] /SMaskInData 1"), None);
+    assert!(close(premultiplied, straight) && alpha == Some(128), "{premultiplied} at {alpha:?}, straight {straight}");
+
+    // The ignored external /SMask's /Matte is not applied to the recovered inks.
+    let (ink, alpha) = inks(2, "/ColorSpace /DeviceGray /SMaskInData 2", Some(64));
+    assert!(close(ink, 255) && alpha == Some(128), "with an external /SMask: {ink} at {alpha:?}");
 }
