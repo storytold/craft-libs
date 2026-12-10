@@ -126,6 +126,11 @@ pub struct TaskBar<'a> {
     /// How far from its anchor's bounds a bar hung from document points hangs: a section gap by default.
     #[prop]
     hang_gap: TaskBarHang,
+    /// Whether the task bar has its More menu (Hide, Pin, Reset and the host's rows): on by default. Off, the bar has
+    /// no More button, `TaskBarCx::more_menu` places nothing, and Hide is the host's to offer elsewhere (Photoshop's
+    /// Free Transform bar). The grip and the move stay. A selection or fixed bar never has the menu.
+    #[prop]
+    more_menu: bool,
     /// The edge around the bar: the floating surface's own line border by default; `BarEdge::Accent` outlines it in
     /// the accent (VectorCraft's).
     #[prop]
@@ -327,6 +332,7 @@ impl<'a> TaskBar<'a> {
             grip: TaskBarGrip::Icon,
             member_gap: None,
             hang_gap: TaskBarHang::Gap,
+            more_menu: true,
             edge: BarEdge::Surface,
         }
     }
@@ -358,6 +364,7 @@ impl<'a> TaskBar<'a> {
             grip: TaskBarGrip::Icon,
             member_gap: None,
             hang_gap: TaskBarHang::Gap,
+            more_menu: true,
             edge: BarEdge::Surface,
         }
     }
@@ -415,6 +422,7 @@ impl<'a> TaskBar<'a> {
             grip: grip_look,
             member_gap,
             hang_gap,
+            more_menu,
             edge,
         } = self;
         let side = side.unwrap_or(match kind {
@@ -462,7 +470,7 @@ impl<'a> TaskBar<'a> {
         let layer = TaskBarLayer::new(label, overlay, shows, kind);
         let mut menu = MoreMenu {
             words: Arc::clone(&words),
-            offered: movable,
+            offered: movable && more_menu,
             pinned: held.pinned,
             rows,
             leading_actions: leading_more_actions,
