@@ -953,7 +953,7 @@ impl Collection for TrackStack<'_> {
 
     /// Each row learns what the stack decides for it: whether it takes the Alt wheel, and where the cell cursor stands
     /// when it is the cursor's row.
-    fn dress<'r>(&self, row: TrackRow<'r>, _: &craft_ui::contract::RowState) -> TrackRow<'r> {
+    fn dress<'r>(&self, row: Self::Item<'r>, _: &craft_ui::contract::RowState) -> Self::Item<'r> {
         let cursor = self.shown.filter(|(_, track)| *track == row.track.id).map(|(at, _)| at);
         TrackRow { alt_pane: self.alt_wheel == AltWheel::Pane, cursor, ..row }
     }

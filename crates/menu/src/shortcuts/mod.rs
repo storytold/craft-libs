@@ -110,7 +110,7 @@ mod codec;
 mod hosted;
 mod import_offer;
 pub(crate) mod keyboard;
-mod page;
+pub(crate) mod page;
 mod pages;
 pub(crate) mod recorder;
 mod review;
