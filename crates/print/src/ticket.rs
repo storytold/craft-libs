@@ -473,6 +473,72 @@ fn integer(document: &roxmltree::Document<'_>, node: roxmltree::Node<'_, '_>, ta
         .and_then(|v| v.trim().parse::<u32>().ok())
 }
 
+/// The driver's accepted custom stock dimensions, in micrometres.
+#[cfg(any(windows, test))]
+pub(crate) struct CustomMedia {
+    min: (u32, u32),
+    max: (u32, u32),
+}
+
+#[cfg(any(windows, test))]
+impl CustomMedia {
+    pub(crate) fn fit(&self, width: u32, height: u32) -> Option<(u32, u32)> {
+        [(width, height), (height, width)]
+            .into_iter()
+            .find(|&(w, h)| (self.min.0..=self.max.0).contains(&w) && (self.min.1..=self.max.1).contains(&h))
+    }
+
+    pub(crate) fn bounds(&self) -> ((u32, u32), (u32, u32)) {
+        (self.min, self.max)
+    }
+}
+
+/// Read the bounds only for an advertised Print Schema custom-media option.
+#[cfg(any(windows, test))]
+pub(crate) fn custom_media(xml: &str) -> Option<CustomMedia> {
+    let document = crate::xml::parse(xml).ok()?;
+    let root = document.root_element();
+    let media = root.children().find(|n| n.has_tag_name((NS_PSF, "Feature")) && named(*n, "PageMediaSize"))?;
+    media.children().find(|n| n.has_tag_name((NS_PSF, "Option")) && named(*n, "CustomMediaSize"))?;
+    let range = |name| {
+        let def = root.children().find(|n| n.has_tag_name((NS_PSF, "ParameterDef")) && named(*n, name))?;
+        let value = |property| {
+            def.children()
+                .find(|n| n.has_tag_name((NS_PSF, "Property")) && named_in(*n, NS_PSF, property))?
+                .children()
+                .find(|n| n.has_tag_name((NS_PSF, "Value")))?
+                .text()?
+                .trim()
+                .parse::<u32>()
+                .ok()
+        };
+        let (min, max) = (value("MinValue")?, value("MaxValue")?);
+        (min > 0 && min <= max).then_some((min, max))
+    };
+    let (min_width, max_width) = range("PageMediaSizeMediaSizeWidth")?;
+    let (min_height, max_height) = range("PageMediaSizeMediaSizeHeight")?;
+    Some(CustomMedia { min: (min_width, min_height), max: (max_width, max_height) })
+}
+
+/// Custom sizes need both sides read back. The named-form fallback for drivers that keep a side
+/// in an opaque DEVMODE is insufficient evidence for a new custom size.
+#[cfg(any(windows, test))]
+pub(crate) fn verify_custom_ticket(xml: &str, size: (u32, u32), landscape: bool) -> Result<(u32, u32), Error> {
+    let document = crate::xml::parse(xml).map_err(spool_error)?;
+    let confirmed = document
+        .root_element()
+        .children()
+        .find(|n| n.has_tag_name((NS_PSF, "Feature")) && named(*n, "PageMediaSize"))
+        .and_then(|n| n.children().find(|o| o.has_tag_name((NS_PSF, "Option")) && named(*o, "CustomMediaSize")))
+        .is_some_and(|media| {
+            ["MediaSizeWidth", "MediaSizeHeight"].into_iter().all(|side| integer(&document, media, "ScoredProperty", side).is_some_and(|v| v > 0))
+        });
+    if !confirmed {
+        return Err(spool_error("the printer's driver did not confirm both sides of the custom paper; nothing was sent"));
+    }
+    verify_ticket(xml, Some(size), landscape)
+}
+
 /// Check the driver's validated ticket: it kept the orientation, added no scaling and has a
 /// paper (when `paper` is given, that one, to a quarter of a millimetre). Returns the paper's
 /// width and height in micrometres as the driver lists it. Only those schema fields are read:

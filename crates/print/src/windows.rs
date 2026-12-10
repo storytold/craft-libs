@@ -15,7 +15,9 @@ use std::io::Write as _;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use winprint::printer::{DxgiPrintContextError, JobStatus, PrinterDevice, WinPdfPrinter, WinPdfPrinterError};
-use winprint::ticket::document::{NS_PSK, OwnedName, PrintCapabilitiesDocument, PrintFeature, PrintTicketDocument, reader::ParsableXmlDocument as _};
+use winprint::ticket::document::{
+    NS_PSK, OwnedName, PrintCapabilitiesDocument, PrintFeature, PrintTicketDocument, PropertyValue, reader::ParsableXmlDocument as _,
+};
 use winprint::ticket::{
     FeatureOptionPack as _, FeatureOptionPackWithPredefined as _, PageMediaSize, PrintCapabilities, PrintTicket, PrintTicketBuilder,
 };
@@ -117,7 +119,7 @@ fn media_options_named(name: &str) -> Vec<PageMediaSize> {
         return Vec::new();
     };
     let capabilities = PrintCapabilities { document };
-    capabilities.page_media_sizes().collect()
+    capabilities.page_media_sizes().filter(|media| !is_custom_paper(media)).collect()
 }
 
 fn media_micrometres(media: &PageMediaSize) -> (u32, u32) {
@@ -133,6 +135,10 @@ fn media_offer(m: &PageMediaSize) -> ticket::MediaOffer<'_> {
 fn paper_identity(media: &PageMediaSize) -> Option<(&str, &str)> {
     let name = media.option().name.as_ref()?;
     Some((name.namespace_ref()?, &name.local_name))
+}
+
+fn is_custom_paper(media: &PageMediaSize) -> bool {
+    matches!(paper_identity(media), Some((NS_PSK, "CustomMediaSize" | "PSCustomMediaSize")))
 }
 
 fn resolve_paper_form<'a>(
@@ -236,7 +242,7 @@ pub(crate) fn paper_catalog(name: &str) -> Option<crate::WindowsPaperCatalog> {
         .page_media_sizes()
         .filter(|media| {
             let size = media.size();
-            !size.is_roll() && size.width_in_micron() != 0 && size.height_in_micron() != 0
+            !is_custom_paper(media) && !size.is_roll() && size.width_in_micron() != 0 && size.height_in_micron() != 0
         })
         .take(MAX_CATALOG_PAPERS)
         .enumerate()
@@ -440,7 +446,7 @@ fn driver_ticket(
     .map_err(spool_error)?;
     let capabilities = PrintCapabilities { document: PrintCapabilitiesDocument::parse_from_bytes(&capabilities_xml).map_err(spool_error)? };
     let capabilities_xml = std::str::from_utf8(&capabilities_xml).map_err(spool_error)?;
-    let medias: Vec<PageMediaSize> = capabilities.page_media_sizes().collect();
+    let medias: Vec<PageMediaSize> = capabilities.page_media_sizes().filter(|media| !is_custom_paper(media)).collect();
     let media = if let Some(form) = form {
         Some(resolve_paper_form(&medias, form, device.name(), sheet, job.scaling)?)
     } else {
@@ -453,6 +459,7 @@ fn driver_ticket(
             .collect();
         ticket::matching_paper(&papers, sheet.0, sheet.1).and_then(|i| medias.get(i))
     };
+    let mut custom = None;
     let wanted = match (media, job.scaling) {
         (Some(m), _) => {
             let size = media_micrometres(m);
@@ -478,18 +485,16 @@ fn driver_ticket(
         }
         (None, Scaling::ShrinkToFit) => None,
         (None, Scaling::Exact) => {
-            return Err(spool_error(format!(
-                "{} has no {:.2} × {:.2} inch paper; choose a paper size it has, or add this one in its driver",
-                device.name(),
-                sheet.0 / 72.0,
-                sheet.1 / 72.0
-            )));
+            let (option, size) = sized_custom_media(&capabilities, capabilities_xml, device.name(), sheet)?;
+            custom = Some(option);
+            Some(size)
         }
     };
+    let using_custom = custom.is_some();
     let requested = PrintTicket::from_xml(ticket::driver_xml(job, landscape, capabilities_xml)?);
     let mut document = PrintTicketDocument::parse_from_bytes(requested.get_xml()).map_err(spool_error)?;
-    if let Some(media) = media {
-        let media_ticket: PrintTicket = media.clone().into();
+    if let Some(media) = media.cloned().or(custom) {
+        let media_ticket: PrintTicket = media.into();
         let media_document = PrintTicketDocument::parse_from_bytes(media_ticket.get_xml()).map_err(spool_error)?;
         document.features.extend(media_document.features);
         document.parameter_inits.extend(media_document.parameter_inits);
@@ -499,6 +504,27 @@ fn driver_ticket(
     {
         document.features.retain(|f| !(f.name.local_name == "PageScaling" && f.name.namespace_ref() == Some(NS_PSK)));
         document.features.push(PrintFeature { name: scaling_name, properties: Vec::new(), options: vec![no_scaling.clone()], features: Vec::new() });
+    }
+    if using_custom
+        && let Some((feature, option)) = capabilities.document.features.iter().find_map(|feature| {
+            if feature.name.local_name != "PageAutorotate" {
+                return None;
+            }
+            let ns = feature.name.namespace_ref().filter(|ns| *ns != NS_PSK)?;
+            let option = feature
+                .options
+                .iter()
+                .find(|option| option.name.as_ref().is_some_and(|name| name.local_name == "Printer" && name.namespace_ref() == Some(ns)))?;
+            Some((feature, option))
+        })
+    {
+        document.features.retain(|f| !(f.name.local_name == feature.name.local_name && f.name.namespace_ref() == feature.name.namespace_ref()));
+        document.features.push(PrintFeature {
+            name: feature.name.clone(),
+            properties: Vec::new(),
+            options: vec![option.clone()],
+            features: Vec::new(),
+        });
     }
     let built = {
         let _provider = print_ticket_provider();
@@ -528,7 +554,11 @@ fn driver_ticket(
     if let Some(form) = form {
         ticket::verify_paper_form(xml, &form.namespace, &form.name)?;
     }
-    let paper = ticket::verify_ticket(xml, wanted, landscape)?;
+    let paper = if let (true, Some(size)) = (using_custom, wanted) {
+        ticket::verify_custom_ticket(xml, size, landscape)?
+    } else {
+        ticket::verify_ticket(xml, wanted, landscape)?
+    };
     // A media type, resolution or quality the driver replaced to resolve a conflict with the job's paper.
     let neutral_content_only = if let Some(chosen_xml) = &chosen_xml {
         ticket::verify_chosen_options(std::str::from_utf8(chosen_xml).map_err(spool_error)?, xml)?;
@@ -537,6 +567,54 @@ fn driver_ticket(
         false
     };
     Ok((validated, paper, neutral_content_only))
+}
+
+/// Give the advertised standard custom form the exact dimensions. The HP V4 driver expects
+/// direct scored dimensions on this option, so avoid writing the equivalent dead initializers.
+fn sized_custom_media(capabilities: &PrintCapabilities, xml: &str, printer: &str, sheet: (f64, f64)) -> Result<(PageMediaSize, (u32, u32)), Error> {
+    let unusable = || spool_error("the PDF sheet size is not usable");
+    let (width, height) = ticket::micrometres(sheet.0).zip(ticket::micrometres(sheet.1)).ok_or_else(unusable)?;
+    let available = ticket::custom_media(xml).ok_or_else(|| {
+        spool_error(format!(
+            "{printer} has no {:.2} × {:.2} inch paper; choose a paper size it has, or add this one in its driver",
+            sheet.0 / 72.0,
+            sheet.1 / 72.0
+        ))
+    })?;
+    let size = available.fit(width, height).ok_or_else(|| {
+        let ((min_width, min_height), (max_width, max_height)) = available.bounds();
+        let mm = |value| f64::from(value) / 1000.0;
+        spool_error(format!(
+            "{printer} takes custom paper from {:.2} × {:.2} mm to {:.2} × {:.2} mm; it does not take {:.2} × {:.2} mm",
+            mm(min_width),
+            mm(min_height),
+            mm(max_width),
+            mm(max_height),
+            mm(width),
+            mm(height)
+        ))
+    })?;
+    let mut custom = capabilities
+        .page_media_sizes()
+        .find(|media| paper_identity(media) == Some((NS_PSK, "CustomMediaSize")))
+        .ok_or_else(|| spool_error("the printer did not provide its custom paper option; nothing was sent"))?;
+    for (key, value) in [("MediaSizeWidth", size.0), ("MediaSizeHeight", size.1)] {
+        let selected = &mut custom.option_mut().scored_properties;
+        let mut matches = selected
+            .iter_mut()
+            .filter(|property| property.name.as_ref().is_some_and(|name| name.local_name == key && name.namespace_ref() == Some(NS_PSK)));
+        let property = matches
+            .next()
+            .filter(|_| matches.next().is_none())
+            .ok_or_else(|| spool_error("the printer did not provide unambiguous custom paper dimensions; nothing was sent"))?;
+        property.parameter_ref = None;
+        property.value = Some(PropertyValue::Integer(i32::try_from(value).map_err(|_| unusable())?));
+    }
+    custom.parameters_mut().retain(|p| {
+        !(p.name.namespace_ref() == Some(NS_PSK)
+            && matches!(p.name.local_name.as_str(), "PageMediaSizeMediaSizeWidth" | "PageMediaSizeMediaSizeHeight"))
+    });
+    Ok((custom, size))
 }
 
 /// The ticket with the driver's vendor namespaces under the prefixes the driver declares them with
@@ -819,6 +897,31 @@ fn native_status(error: &WinPdfPrinterError) -> Option<NativeStatus> {
 pub(crate) mod tests {
     use super::*;
     use craft_ui::testing::trial;
+
+    /// Validates the installed HP V4 driver's 1067 × 480 mm ticket without submitting a job.
+    #[trial]
+    #[ignore]
+    fn an_installed_driver_validates_a_custom_media_ticket() {
+        let name = std::env::var("CRAFT_PRINT_TEST_PRINTER").expect("name the HP DesignJet queue");
+        let device = select_device(PrinterDevice::all().unwrap(), Some(&name), None).unwrap();
+        let expected = (1_067_000, 480_000);
+        let sheet = (ticket::points(expected.0), ticket::points(expected.1));
+        let (validated, paper, _) = driver_ticket(&device, &Job::default(), None, sheet, true).unwrap();
+        let xml = std::str::from_utf8(validated.get_xml()).unwrap();
+        assert_eq!(ticket::verify_custom_ticket(xml, expected, true).unwrap(), paper);
+        let parsed = crate::xml::parse(xml).unwrap();
+        let autorotate = parsed
+            .root_element()
+            .children()
+            .find(|node| node.tag_name().name() == "Feature" && node.attribute("name").is_some_and(|v| v.ends_with(":PageAutorotate")))
+            .and_then(|feature| feature.children().find(|node| node.tag_name().name() == "Option"))
+            .and_then(|option| option.attribute("name"))
+            .expect("the installed HP driver confirms its autorotate option");
+        assert_eq!(autorotate.rsplit(':').next(), Some("Printer"), "driver kept {autorotate}");
+        if let Ok(path) = std::env::var("CRAFT_PRINT_TEST_TICKET_OUTPUT") {
+            std::fs::write(path, validated.get_xml()).unwrap();
+        }
+    }
 
     /// Reads the named test queue and validates its Letter ticket through the driver. This
     /// leaves the device settings and job list unchanged.
