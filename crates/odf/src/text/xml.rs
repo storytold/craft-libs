@@ -74,8 +74,16 @@ pub(super) fn events_at(xml: &[u8], mut f: impl FnMut(Ev, (usize, usize))) {
 
 /// Most events, and bytes, [`holds_words`] looks at: an element still open past them counts as
 /// holding words (an empty one LibreOffice writes is a handful of events).
-const LOOK_EVENTS: usize = 64;
-const LOOK_BYTES: usize = 4096;
+pub(super) const LOOK_EVENTS: usize = 64;
+pub(super) const LOOK_BYTES: usize = 4096;
+
+#[cfg(test)]
+thread_local! {
+    /// What [`holds_words`] has looked at on this thread: how many elements it looked into, and
+    /// the most bytes and the most events it looked at in one (tests: each element is looked into
+    /// only so far).
+    pub(super) static LOOKED: std::cell::Cell<[usize; 3]> = const { std::cell::Cell::new([0; 3]) };
+}
 
 /// Whether the element whose start tag ends at `from` in `xml` holds any words before its end,
 /// read as [`events`] reads them: text, CDATA or a reference that isn't only whitespace (comments
@@ -84,6 +92,11 @@ const LOOK_BYTES: usize = 4096;
 /// the markup is malformed, so nothing in it is taken for empty unread.
 pub(super) fn holds_words(xml: &[u8], from: usize) -> bool {
     let Some(rest) = xml.get(from..from.saturating_add(LOOK_BYTES).min(xml.len())) else { return true };
+    #[cfg(test)]
+    LOOKED.with(|l| {
+        let [n, bytes, events] = l.get();
+        l.set([n.saturating_add(1), bytes.max(rest.len()), events]);
+    });
     // The reader skips an end tag with nothing open, so the contents are read inside a stand-in
     // start tag, which the element's own end (any end at its depth) closes.
     const OPEN: &[u8] = b"<_>";
@@ -108,6 +121,11 @@ pub(super) fn holds_words(xml: &[u8], from: usize) -> bool {
         let span = r.span();
         if span != last {
             looked = looked.saturating_add(1);
+            #[cfg(test)]
+            LOOKED.with(|l| {
+                let [n, bytes, events] = l.get();
+                l.set([n, bytes, events.max(looked)]);
+            });
         }
         let markup = wrapped.get(span.clone()).unwrap_or_default();
         last = span;

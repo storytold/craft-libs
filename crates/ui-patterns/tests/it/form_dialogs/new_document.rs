@@ -208,6 +208,53 @@ fn the_orientation_turns_the_built_in_cards() {
 }
 
 #[trial]
+fn replacing_hosted_saved_presets_keeps_the_draft() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    let ctx = fixture.ctx().clone();
+    let mut saved = PresetLibrary::new();
+    saved.add(&GroupPath::root(), "Accepted", DocumentOptions::default()).unwrap();
+    let dialog =
+        HostedNewDocument::new(&ctx, DocumentOptions::default(), |options| NewDocumentDialog::new(Bind::bound(options))).saved(saved.clone());
+    host.borrow_mut().open(dialog);
+    fixture.idle(30);
+    save_preset(&mut fixture, "Rejected");
+    assert_eq!(card_selected(&fixture, "Rejected"), Some(true));
+
+    let draft = {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedNewDocument>().unwrap();
+        assert!(matches!(dialog.take_preset_events().as_slice(), [NamedPresetEvent::Create { name, .. }] if name == "Rejected"));
+        let draft = dialog.options().clone();
+        dialog.set_saved_presets(saved.clone());
+        draft
+    };
+    fixture.idle(10);
+    assert_eq!(card_selected(&fixture, "Accepted"), Some(true));
+    assert!(!shows(&fixture, "Rejected"));
+    {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedNewDocument>().unwrap();
+        assert_eq!(dialog.options(), &draft);
+        assert!(dialog.take_preset_events().is_empty());
+    }
+
+    save_preset(&mut fixture, "Superseded");
+    assert_eq!(card_selected(&fixture, "Superseded"), Some(true));
+    {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedNewDocument>().unwrap();
+        dialog.set_saved_presets(saved);
+        assert!(dialog.take_preset_events().is_empty(), "replacement drops edits to the previous library");
+    }
+    fixture.idle(10);
+    assert_eq!(card_selected(&fixture, "Accepted"), Some(true));
+    assert!(!shows(&fixture, "Superseded"));
+}
+
+#[trial]
 fn a_saved_rows_delete_button_removes_that_preset() {
     let mut options = DocumentOptions::default();
     let mut fixture = Fixture::new(move |ui| {
