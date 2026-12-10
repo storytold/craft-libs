@@ -115,6 +115,59 @@ fn a_fragmented_file_cut_short_lasts_as_long_as_the_samples_it_holds() {
     }
 }
 
+/// Video with B-frames and audio in three fragments. Each fragment's video is seven pictures in the
+/// decode order I P B B P B B, shown in the order I B B P B B P and two pictures late, as x264 and
+/// ffmpeg write them.
+fn b_frame_file() -> Vec<u8> {
+    let mut w = FragmentedWriter::new(Vec::new(), WriterOptions::new(Brand::Mp4));
+    let avc = AvcConfig::new(vec![vec![0x67, 0x64, 0, 0x1F]], vec![vec![0x68]], 4);
+    let v = w.add_track(TrackConfig::new(SampleEntry::avc(avc, 64, 64), 90_000)).unwrap();
+    let a = w.add_track(TrackConfig::new(SampleEntry::aac(vec![0x11, 0x90], 2, 48_000), 48_000)).unwrap();
+    // Where each picture, in decode order, is shown in its fragment.
+    let shown = [0i32, 3, 1, 2, 6, 4, 5];
+    for fragment in 0..3u8 {
+        for (i, &place) in (0u8..).zip(&shown) {
+            let data = vec![fragment * 16 + i; 20 + usize::from(i) * 7];
+            let composition_offset = (place - i32::from(i) + 2) * 3003;
+            w.write_sample(v, WriteSample { data: &data, duration: 3003, composition_offset, is_sync: i == 0 }).unwrap();
+            w.write_sample(a, WriteSample { data: &data[..9 + usize::from(i)], duration: 1024, composition_offset: 0, is_sync: true }).unwrap();
+        }
+        w.flush_fragment().unwrap();
+    }
+    w.finish().unwrap()
+}
+
+#[test]
+fn a_fragmented_file_cut_short_lasts_until_its_last_held_picture_stops_being_shown() {
+    let file = b_frame_file();
+    let whole = open(file.as_slice()).unwrap();
+    for t in &whole.tracks {
+        assert_eq!(t.duration, duration(&t.samples), "the whole file keeps the durations of its samples");
+    }
+    let rescaled = |d: u64, t: &Track| u64::try_from(u128::from(d) * u128::from(whole.timescale) / u128::from(t.timescale)).unwrap();
+    // A cut loses the B-frames after the last picture it holds in decode order, but that picture
+    // may be shown after them: the track lasts, from the decode time of its first sample, until
+    // the last picture it holds stops being shown.
+    let moofs = moofs(&file);
+    let moov_end = BoxIter::new(&file).map(Result::unwrap).find(|b| b.kind == b"moov").unwrap().end();
+    let box_ends: Vec<usize> = BoxIter::new(&file).map(Result::unwrap).filter(|b| b.kind != b"moof").map(|b| b.end()).collect();
+    let mut lost_b_frames = 0;
+    for len in (moov_end + 1..file.len()).filter(|len| !box_ends.contains(len)) {
+        let f = open(&file[..len]).unwrap();
+        let mut longest = 0;
+        for (t, w) in f.tracks.iter().zip(&whole.tracks) {
+            let held = held(w, &moofs, len);
+            let shown_until = held.iter().map(|s| s.pts + i64::from(s.duration)).max().map_or(0, |end| u64::try_from(end - held[0].dts).unwrap());
+            assert_eq!(t.duration, shown_until, "track {} cut at {len} of {}", t.id, file.len());
+            // (more than the two pictures' delay past the samples' durations)
+            lost_b_frames += usize::from(shown_until > duration(&held) + 2 * 3003);
+            longest = longest.max(rescaled(shown_until, t));
+        }
+        assert_eq!(f.duration, longest, "cut at {len} of {}", file.len());
+    }
+    assert!(lost_b_frames > 0);
+}
+
 /// A box of type `kind` around `body`.
 fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     let mut b = u32::try_from(8 + body.len()).unwrap().to_be_bytes().to_vec();

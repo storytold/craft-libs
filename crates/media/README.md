@@ -276,10 +276,13 @@ last `moof`, each track ends at the last of its samples in that `moof` whose byt
 A run there with no per-sample fields (all its samples of the default size) lists only the samples
 whose bytes are in the file, as a constant-size `stsz` count is clamped to what fits in the file; the
 samples it leaves out keep their place, so the runs after them start where they would.
-The track and movie durations of a fragmented file cut short are those of the samples it holds, even
-where `mdhd` and `mvhd` declare more, as they may for the fragments the cut lost. A file that ends
-exactly where a fragment's media data ends cannot be told from a whole file and keeps the durations
-they declare. Samples listed in `moov` (all of a progressive file's) are kept as listed: `read_sample` of
+Each track of a fragmented file cut short lasts from the decode time of its first sample until the
+last of the samples it holds stops being shown, and at least as long as their summed durations: with
+B-frames, the cut can lose pictures shown before one it holds. The movie lasts as long as its longest
+track. Both hold even where `mdhd` and `mvhd` declare more, as they may for the fragments the cut
+lost. A whole fragmented file lasts as long as the summed durations of its samples, or as long as
+`mdhd` and `mvhd` declare where that is longer; a file that ends exactly where a fragment's media data
+ends cannot be told from a whole one and is read the same way. Samples listed in `moov` (all of a progressive file's) are kept as listed: `read_sample` of
 one the cut lost fails with `Truncated`.
 
 ### Muxing
@@ -1193,8 +1196,9 @@ than the stream's previous packet.
   fragmented) and read them back.
 - `tests/fragment_cut.rs`: a fragmented file cut at every length after its `moov` opens and lists
   exactly the samples whose `moof` and bytes are in the file, also when its last `moof` gives them
-  one default size, and lasts as long as they do even where `mdhd` and `mvhd` declare more; damage
-  before the end of the file still fails to open, or stays listed.
+  one default size, and lasts until the last of them stops being shown, also after B-frames the cut
+  lost and even where `mdhd` and `mvhd` declare more; damage before the end of the file still fails
+  to open, or stays listed.
 - `tests/oracle_demux.rs` and `tests/oracle_mux.rs` compare the demuxer and muxer with ffprobe and
   ffmpeg on generated fixtures in `target/fixtures/isobmff/` (`$CRAFT_MEDIA_FIXTURES_DIR`
   overrides it). Fixtures are never committed. `chapters_are_listed_by_ffprobe` checks that

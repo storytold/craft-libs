@@ -124,7 +124,7 @@ pub struct Track {
     /// Media timescale (`mdhd`).
     pub timescale: u32,
     /// Media duration in the media timescale (`mdhd`; for fragmented files, at least that of the
-    /// samples, and for one cut short, that of the samples it holds).
+    /// samples, and for one cut short, up to where the samples it holds stop being shown).
     pub duration: u64,
     /// Track duration in the movie timescale (`tkhd`).
     pub tkhd_duration: u64,
@@ -553,7 +553,7 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
         t.samples.truncate(keep);
     }
     // The durations `moov` declares for a fragmented file may cover fragments a cut lost: a file
-    // cut short lasts as long as the samples it holds.
+    // cut short lasts as long as the samples it holds are shown.
     let held_only = file.fragmented && cut_short;
     if held_only {
         file.duration = 0;
@@ -561,7 +561,7 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
     for t in &mut file.tracks {
         if held_only || (file.fragmented && !moofs.is_empty()) {
             let d: u64 = t.samples.iter().map(|s| s.duration as u64).sum();
-            t.duration = if held_only { d } else { t.duration.max(d) };
+            t.duration = if held_only { d.max(shown_until(&t.samples)) } else { t.duration.max(d) };
             if t.timescale > 0 && file.timescale > 0 {
                 let md = (t.duration as u128 * file.timescale as u128 / t.timescale as u128) as u64;
                 file.duration = file.duration.max(md);
@@ -581,6 +581,15 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
         t.mpeg_audio = mpeg_audio_layers(t, &src);
     }
     Ok(file)
+}
+
+/// How long `samples`, in decode order, run: from the decode time of the first to where the last
+/// of them stops being shown. A cut that loses B-frames can hold a picture shown after them, past
+/// the sum of the durations.
+fn shown_until(samples: &[Sample]) -> u64 {
+    let Some(first) = samples.first() else { return 0 };
+    let end = samples.iter().map(|s| i128::from(s.pts) + i128::from(s.duration)).max().unwrap_or_default();
+    u64::try_from((end - i128::from(first.dts)).max(0)).unwrap_or(u64::MAX)
 }
 
 /// For each [`CodecConfig::Mp3`] entry, the layer its first sample's frame header names (these
