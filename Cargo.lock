@@ -1732,6 +1732,7 @@ dependencies = [
  "craft-cloud-ui",
  "craft-cms",
  "craft-codepage",
+ "craft-collab",
  "craft-color",
  "craft-color-transform",
  "craft-color-ui",

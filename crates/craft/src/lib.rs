@@ -55,6 +55,8 @@ pub use craft_cloud_ui as cloud_ui;
 pub use craft_cms as cms;
 #[cfg(feature = "codepage")]
 pub use craft_codepage as codepage;
+#[cfg(feature = "collab")]
+pub use craft_collab as collab;
 #[cfg(feature = "color")]
 pub use craft_color as color;
 #[cfg(feature = "color-transform")]
