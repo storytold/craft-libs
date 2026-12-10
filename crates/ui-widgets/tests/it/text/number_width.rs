@@ -75,6 +75,7 @@ fn split_fields(look: NumberLook) -> SplitSeen {
                 .id_salt(salt)
                 .show(ui)
                 .response
+                .clone()
         };
         let widest = field(ui, 999.999, "widest");
         let narrowest = field(ui, 20.0, "narrowest");

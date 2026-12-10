@@ -251,7 +251,7 @@ impl Component for FloatingBar {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> ShellRegionOutput {
-        ShellRegionOutput { response: cx.response.clone() }
+        ShellRegionOutput { response: cx.response.clone(), dropped_files: Vec::new() }
     }
 }
 
