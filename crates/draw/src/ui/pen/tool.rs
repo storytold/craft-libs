@@ -688,6 +688,7 @@ impl PenTool {
                                 start.in_ctrl += by;
                                 start.out_ctrl += by;
                                 *out += by;
+                                k.smooth = start.smooth && !mods.alt;
                             }
                         } else if let Some(first) = &mut drag.first {
                             close_pull(k, first, to, mods);
