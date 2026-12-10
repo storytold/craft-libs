@@ -95,6 +95,9 @@ pub(in crate::text) struct OpenNote {
     pub(in crate::text) lists_saved: usize,
     /// The index entries open in the paragraph put aside, which its own text doesn't end.
     pub(in crate::text) index_marks: Vec<(String, (Option<String>, Option<String>), (usize, usize))>,
+    /// The drawing ids of the shapes in the text put aside (see [`super::Body::story_shapes`]):
+    /// a connector in this note's text is glued only to shapes in it.
+    pub(in crate::text) story_shapes: std::collections::HashSet<u32>,
     /// The text box this one (a shape's text) is in, put aside while it is read.
     pub(in crate::text) outer: Option<Box<OpenNote>>,
 }
@@ -219,6 +222,7 @@ impl Body<'_> {
             text_box: None,
             para: self.para.take(),
             index_marks: std::mem::take(&mut self.index_marks),
+            story_shapes: std::mem::take(&mut self.story_shapes),
             fmt: std::mem::take(&mut self.fmt),
             xml_space_end: std::mem::take(&mut self.xml_space_end),
             para_cont: std::mem::take(&mut self.para_cont),
@@ -251,6 +255,7 @@ impl Body<'_> {
         let blocks = if self.containers.len() > n.containers { self.containers.pop().unwrap_or_default() } else { Vec::new() };
         self.para = n.para;
         self.index_marks = n.index_marks;
+        self.story_shapes = n.story_shapes;
         self.fmt = n.fmt;
         self.xml_space_end = n.xml_space_end;
         self.para_cont = n.para_cont;

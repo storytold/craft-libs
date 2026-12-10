@@ -131,6 +131,28 @@ fn a_connector_in_a_text_box_is_not_glued_to_the_paragraphs_shapes() {
 }
 
 #[test]
+fn a_connector_in_a_text_box_is_not_glued_to_another_boxs_shapes() {
+    let frame = |inner: &str| {
+        format!(
+            r#"<draw:frame svg:width="4in" svg:height="3in" text:anchor-type="paragraph"><draw:text-box><text:p>{inner}</text:p></draw:text-box></draw:frame>"#
+        )
+    };
+    let rect = |id: &str| format!(r#"<draw:rect text:anchor-type="paragraph" xml:id="{id}" draw:id="{id}" svg:width="1in" svg:height="1in"/>"#);
+    // Box B's connector runs from box A's rectangle to box B's own.
+    let a = frame(&rect("a"));
+    let b = frame(&format!(
+        r#"{}<draw:connector text:anchor-type="paragraph" svg:x1="2in" svg:y1="2in" svg:x2="3in" svg:y2="2.5in" draw:start-shape="a" draw:start-glue-point="2" draw:end-shape="b" draw:end-glue-point="0"/>"#,
+        rect("b")
+    ));
+    let content = format!(
+        r#"<office:document-content {NS_T} {NS_D}><office:body><office:text><text:p>{a}{b}Text.</text:p></office:text></office:body></office:document-content>"#
+    );
+    let c = connectors_in_boxes(&import(&package(&content, None)).unwrap());
+    assert_eq!(c.len(), 1);
+    assert!(c[0].1.is_none() && c[0].2.is_some(), "{c:?}");
+}
+
+#[test]
 fn an_index_entry_over_a_shape_in_a_text_box_is_kept() {
     let d = open(
         r#"text:anchor-type="paragraph""#,

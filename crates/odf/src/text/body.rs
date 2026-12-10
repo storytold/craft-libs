@@ -48,8 +48,8 @@ pub(super) struct Body<'a> {
     /// connectors glued to them.
     pub(super) conn_ids: HashMap<String, u32>,
     pub(super) shape_places: HashMap<u32, (craft_wordmodel::para::ShapeKind, [f32; 4], craft_wordmodel::para::Float, usize)>,
-    /// The drawing ids of those shapes in a text box's text, the only ones a connector there is
-    /// glued to.
+    /// The drawing ids of those shapes in the text box being read, the only ones a connector there
+    /// is glued to: each text box starts with none (see [`OpenNote::story_shapes`]).
     pub(super) story_shapes: std::collections::HashSet<u32>,
     /// Paragraphs started so far: which paragraph a shape is in.
     pub(super) para_seq: usize,
