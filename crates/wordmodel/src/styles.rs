@@ -39,7 +39,14 @@ pub struct Style {
     pub priority: Option<u32>,
     /// Shown in the Styles gallery on the Home tab.
     pub quick: bool,
+    /// Semi-hidden from the UI (`w:semiHidden`), independently of `permanently_hidden`.
     pub hidden: bool,
+    /// Unhide the style in Word's gallery once used (`w:unhideWhenUsed`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unhide_when_used: bool,
+    /// Permanently hidden from the UI (`w:hidden`, distinct from `w:semiHidden`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub permanently_hidden: bool,
     /// Built in (cannot be deleted).
     pub builtin: bool,
     /// Can't be applied while Restrict Editing limits formatting to a selection of styles
@@ -783,7 +790,7 @@ impl StyleSheet {
     }
     /// The Quick Styles gallery, in priority order.
     pub fn gallery(&self) -> Vec<&Style> {
-        let mut v: Vec<&Style> = self.styles.iter().filter(|s| s.quick && !s.hidden && s.kind != StyleKind::Table).collect();
+        let mut v: Vec<&Style> = self.styles.iter().filter(|s| s.quick && !s.hidden && !s.permanently_hidden && s.kind != StyleKind::Table).collect();
         v.sort_by_key(|s| (s.priority.unwrap_or(99), s.name.clone()));
         v
     }

@@ -260,7 +260,7 @@ fn std_bytes(st: &Style, name: &str, sti: u16, sheet: &StyleSheet, plan: &Plan, 
     para.numbering = para.numbering.filter(|n| n.num != 0);
     chr.style = None;
     let mut grfstd: u16 = 0;
-    if st.hidden {
+    if st.hidden || st.permanently_hidden {
         grfstd |= 0x0002 | 0x0100; // fHidden, fSemiHidden
     }
     if st.locked {

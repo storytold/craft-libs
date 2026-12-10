@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::color::{Rgb, TextColor};
+use super::color::{Rgb, TextColor, ThemeColorRef};
 use super::para_props::Border;
 use super::{Deserialize, Serialize};
 
@@ -341,6 +341,10 @@ pub struct CharProps {
     pub double_strike: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<TextColor>,
+    /// Theme colour metadata (`w:themeColor`, `w:themeTint`, `w:themeShade`) for `color`, kept so
+    /// saving writes it back while `color` still matches the resolved RGB.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_theme: Option<ThemeColorRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight: Option<Highlight>,
     /// Character shading (background fill).
@@ -451,6 +455,10 @@ pub struct CharProps {
     /// on, as Word does for a new link.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link_history: Option<LinkHistory>,
+    /// The Hyperlink character style id stripped from a TOC entry link on import (`unstyle_toc_links`)
+    /// so layout draws it plain while saving restores `<w:rStyle>` verbatim for Word Compare.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub toc_hyperlink_style: Option<String>,
     /// Tracked insertion: index into `Document::revisions`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ins: Option<u32>,
@@ -589,15 +597,28 @@ impl CharProps {
         }
         c.link_tooltip = None;
         c.link_history = None;
+        c.toc_hyperlink_style = None;
         c
+    }
+
+    /// Theme colour metadata that still describes the run's explicit RGB, if any.
+    pub fn matching_color_theme(&self) -> Option<ThemeColorRef> {
+        let TextColor::Rgb(rgb) = self.color? else { return None };
+        self.color_theme.filter(|tc| tc.rgb.is_none_or(|r| r == rgb))
     }
 
     /// The fields of `self` that differ from `base` (equal ones unset): what `self` adds when
     /// overlaid on `base`.
     pub fn minus(mut self, base: &CharProps) -> CharProps {
         let font = self.font.clone();
+        let color = self.color;
+        let color_theme = self.matching_color_theme();
         self.minus_text_style(base);
         self.minus_latin_theme(base, font);
+        if color.is_some() && color_theme != base.matching_color_theme() {
+            self.color = color;
+        }
+        self.color_theme = self.color.and(color_theme);
         self.minus_run_visibility(base);
         self.minus_script_style(base);
         self.minus_document_marks(base);
@@ -649,10 +670,15 @@ impl CharProps {
     }
 
     fn minus_document_marks(&mut self, base: &CharProps) {
-        if self.link == base.link && self.link_tooltip == base.link_tooltip && self.link_history == base.link_history {
+        if self.link == base.link
+            && self.link_tooltip == base.link_tooltip
+            && self.link_history == base.link_history
+            && self.toc_hyperlink_style == base.toc_hyperlink_style
+        {
             self.link = None;
             self.link_tooltip = None;
             self.link_history = None;
+            self.toc_hyperlink_style = None;
         }
         drop_same_fields!(self, base; ins, del, ligatures);
     }
@@ -664,6 +690,7 @@ impl CharProps {
     pub fn overlay(&mut self, patch: &CharProps) {
         self.overlay_text_style(patch);
         self.overlay_latin_theme(patch);
+        self.overlay_color_theme(patch);
         self.overlay_run_visibility(patch);
         self.overlay_script_style(patch);
         self.overlay_document_marks(patch);
@@ -679,6 +706,12 @@ impl CharProps {
             (self.font_ascii_theme, self.font_hansi_theme) = (patch.font_ascii_theme, patch.font_hansi_theme);
         } else {
             overlay_fields!(self, patch; font_ascii_theme, font_hansi_theme);
+        }
+    }
+
+    fn overlay_color_theme(&mut self, patch: &CharProps) {
+        if patch.color.is_some() {
+            self.color_theme = patch.matching_color_theme();
         }
     }
 
@@ -704,10 +737,16 @@ impl CharProps {
     }
 
     fn overlay_document_marks(&mut self, patch: &CharProps) {
+        if patch.style.is_some() {
+            self.toc_hyperlink_style = None;
+        }
         if let Some(link) = &patch.link {
             self.link = Some(link.clone());
             self.link_tooltip = patch.link_tooltip.clone();
             self.link_history = patch.link_history;
+            self.toc_hyperlink_style = patch.toc_hyperlink_style.clone();
+        } else if patch.toc_hyperlink_style.is_some() {
+            self.toc_hyperlink_style = patch.toc_hyperlink_style.clone();
         }
         overlay_fields!(self, patch; ins, del, fmt_change, ligatures);
     }
@@ -746,6 +785,16 @@ impl CharProps {
     }
     /// Just the formatting: without the link, revision marks and tracked formatting change.
     pub fn formatting(&self) -> CharProps {
-        CharProps { link: None, link_tooltip: None, link_history: None, ins: None, del: None, fmt_change: None, ..self.clone() }
+        CharProps {
+            link: None,
+            link_tooltip: None,
+            link_history: None,
+            color_theme: self.matching_color_theme(),
+            toc_hyperlink_style: None,
+            ins: None,
+            del: None,
+            fmt_change: None,
+            ..self.clone()
+        }
     }
 }

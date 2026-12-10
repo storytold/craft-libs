@@ -954,6 +954,29 @@ fn kept_styles_renamed_on_adoption_are_renamed_in_list_levels_too() {
 }
 
 #[test]
+fn adopted_toc_hyperlinks_follow_character_style_renames_and_removal() {
+    use crate::styles::{Style, StyleKind};
+    let mut ours = doc(&["ours"]);
+    let mut theirs = doc(&["theirs"]);
+    for (d, name, bold) in [(&mut ours, "Our Link", false), (&mut theirs, "Hyperlink", true)] {
+        let chr = CharProps { bold: Some(bold), ..Default::default() };
+        Arc::make_mut(&mut d.styles).upsert(Style { id: "Link".into(), name: name.into(), kind: StyleKind::Character, chr, ..Default::default() });
+    }
+    let p = theirs.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+    p.runs[0].props.link = Some("#contents".into());
+    p.runs[0].props.toc_hyperlink_style = Some("Link".into());
+
+    ours.body = ours.adopt_with(theirs, true).blocks.into_iter().map(Arc::new).collect();
+    let linked_style = |d: &Document| d.body[0].as_para().unwrap().runs[0].props.toc_hyperlink_style.clone();
+    let id = linked_style(&ours).unwrap();
+    assert_ne!(id, "Link");
+    assert_eq!(ours.styles.get(&id).unwrap().chr.bold, Some(true));
+    assert_eq!(ours.restyle(&id, None), 1);
+    assert_eq!(linked_style(&ours), None);
+    assert_eq!(ours.body[0].as_para().unwrap().runs[0].props.link.as_deref(), Some("#contents"));
+}
+
+#[test]
 fn an_adopted_section_breaks_tracked_change_names_its_revision() {
     use crate::{Revision, RevisionKind, SectionProps};
     let mut ours = doc(&["ours"]);

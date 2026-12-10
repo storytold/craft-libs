@@ -6,7 +6,7 @@ use craft_wordmodel::para::cap_alt;
 use craft_wordmodel::props::{
     Align, Border, BorderStyle, Borders, CellProps, CharProps, CombineBrackets, EastAsianLayout, HeightRule, Highlight, Kashida, LineSpacing, NumRef,
     ParaProps, ParagraphTextDirection, Rgb, RowProps, TabAlign, TabLeader, TabStop, TableFloat, TableLook, TableProps, TextAlignment, TextColor,
-    TextDirection, ThemeFont, Underline, VAlign, VMerge, VertAlign,
+    TextDirection, ThemeColorRef, ThemeColorSlot, ThemeFont, Underline, VAlign, VMerge, VertAlign,
 };
 use craft_wordmodel::section::{
     Columns, DocGrid, DocGridType, LineNumberRestart, LineNumbering, MAX_CHAR_SPACE, MAX_GRID_PITCH, NotePos, NoteProps, NoteRestart, NumFormat,
@@ -14,7 +14,7 @@ use craft_wordmodel::section::{
 };
 
 use super::MAX_FONT_NAME;
-use super::drawing_color::adjust_lum;
+use crate::theme_color::{self, ColorMap};
 use crate::units::{int, line_multiple, measure, on_off, tw, tw_i16, tw_u16, u32_of};
 
 /// A text frame (`w:framePr` without a drop cap, ECMA-376 §17.3.1.11), sizes and offsets in
@@ -58,9 +58,7 @@ pub struct PropCtx {
     /// The theme's colour scheme (dk1, lt1, dk2, lt2, accent1..6, hlink, folHlink); empty when the
     /// package has none, and then `w:themeColor` falls back to the fixed colour.
     pub theme_colors: Vec<Rgb>,
-    /// `w:clrSchemeMapping`: the scheme slot each of text1, background1, text2, background2,
-    /// accent1..6, hyperlink and followedHyperlink uses. `None` = the default (same order).
-    pub color_map: Option<[usize; 12]>,
+    pub color_map: Option<ColorMap>,
     /// Style id renames (e.g. a localized default paragraph style id → `Normal`).
     pub alias: HashMap<String, String>,
     /// The theme's colours (for WordArt effects in theme colours).
@@ -196,39 +194,18 @@ impl PropCtx {
         by_script.or_else(|| named(cs)).unwrap_or_else(|| BIDI_THEME_FALLBACK_FONT.to_string())
     }
 
-    /// The theme colour `e` names in `attr` (`w:themeColor`, `w:themeFill`), through the colour
-    /// scheme mapping, with its `tint` or else its `shade` (hex bytes) applied to the HSL
-    /// luminance as Word does: given both, Word applies the tint alone (MS-OI29500 17.3.2.6 b,
-    /// 17.4.32 a). When given it supersedes the fixed colour; `None` leaves the fixed one.
+    /// The theme colour `e` names, with any tint or shade, supersedes the fixed colour.
+    fn theme_color_ref(&self, e: &El, attr: &str, tint: &str, shade: &str) -> Option<(Rgb, ThemeColorRef)> {
+        let raw_byte = |a: &str| e.attr(a).and_then(|v| u8::from_str_radix(v.trim(), 16).ok());
+        let mut reference =
+            ThemeColorRef { slot: ThemeColorSlot::from_ooxml(e.attr(attr)?)?, tint: raw_byte(tint), shade: raw_byte(shade), rgb: None };
+        let rgb = theme_color::resolve(reference, &self.theme_colors, self.color_map.as_ref())?;
+        reference.rgb = Some(rgb);
+        Some((rgb, reference))
+    }
+
     fn theme_color(&self, e: &El, attr: &str, tint: &str, shade: &str) -> Option<Rgb> {
-        let logical = |i: usize| self.color_map.and_then(|m| m.get(i).copied()).unwrap_or(i);
-        let slot = match e.attr(attr)? {
-            "dark1" => 0,
-            "light1" => 1,
-            "dark2" => 2,
-            "light2" => 3,
-            "text1" => logical(0),
-            "background1" => logical(1),
-            "text2" => logical(2),
-            "background2" => logical(3),
-            "accent1" => logical(4),
-            "accent2" => logical(5),
-            "accent3" => logical(6),
-            "accent4" => logical(7),
-            "accent5" => logical(8),
-            "accent6" => logical(9),
-            "hyperlink" => logical(10),
-            "followedHyperlink" => logical(11),
-            _ => return None,
-        };
-        let mut c = *self.theme_colors.get(slot)?;
-        let byte = |a: &str| e.attr(a).and_then(|v| u8::from_str_radix(v.trim(), 16).ok()).map(|v| f64::from(v) / 255.0);
-        if let Some(t) = byte(tint) {
-            c = adjust_lum(c, |l| l * t + (1.0 - t));
-        } else if let Some(s) = byte(shade) {
-            c = adjust_lum(c, |l| l * s);
-        }
-        Some(c)
+        self.theme_color_ref(e, attr, tint, shade).map(|(c, _)| c)
     }
 
     /// `w:shd`: its fill colour (a theme fill first), or a solid pattern's colour.
@@ -309,14 +286,24 @@ impl PropCtx {
                 "w:webHidden" => c.web_hidden = Some(on_off(k)),
                 "w:snapToGrid" => c.snap_to_grid = Some(on_off(k)),
                 "w:rtl" => c.rtl = Some(on_off(k)),
-                "w:color" => {
-                    c.color = match (self.theme_color(k, "w:themeColor", "w:themeTint", "w:themeShade"), k.attr("w:val")) {
-                        (Some(t), _) => Some(TextColor::Rgb(t)),
-                        (None, Some(v)) if v.eq_ignore_ascii_case("auto") => Some(TextColor::Auto),
-                        (None, Some(v)) => Rgb::parse(v).map(TextColor::Rgb),
-                        (None, None) => None,
+                "w:color" => match (self.theme_color_ref(k, "w:themeColor", "w:themeTint", "w:themeShade"), k.attr("w:val")) {
+                    (Some((t, tref)), _) => {
+                        c.color = Some(TextColor::Rgb(t));
+                        c.color_theme = Some(tref);
                     }
-                }
+                    (None, Some(v)) if v.eq_ignore_ascii_case("auto") => {
+                        c.color = Some(TextColor::Auto);
+                        c.color_theme = None;
+                    }
+                    (None, Some(v)) => {
+                        c.color = Rgb::parse(v).map(TextColor::Rgb);
+                        c.color_theme = None;
+                    }
+                    (None, None) => {
+                        c.color = None;
+                        c.color_theme = None;
+                    }
+                },
                 "w:spacing" => c.spacing = tw(k, "w:val").map(|v| v.clamp(-1584.0, 1584.0)),
                 "w:w" => c.scale = k.attr("w:val").and_then(|v| measure(v.trim_end_matches('%'), 1.0)).map(|v| v.clamp(1.0, 600.0)),
                 "w:kern" => c.kern = k.attr("w:val").and_then(|v| measure(v, 2.0)).map(|v| v.clamp(0.0, 1638.0)),

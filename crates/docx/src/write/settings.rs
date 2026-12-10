@@ -2,6 +2,8 @@ use std::collections::HashSet;
 
 use super::parts::push_part;
 use super::{CT_WML, Document, PartRels, W, Writer, math, rt, story, xml};
+use crate::theme_color::ColorMap;
+use craft_wordmodel::props::Rgb;
 
 /// The file id of the first footnote or endnote: after the separators (-1, 0) and the
 /// continuation notice (1), when the document has one.
@@ -19,7 +21,14 @@ pub(super) fn notes_part(doc: &Document, wr: &Writer<'_>, foot: bool) -> bool {
 
 /// `w:settings`, its children in the schema's order (CT_Settings is a sequence). `template_rel`
 /// is the id of the attached template's relationship, when there is one.
-pub(super) fn settings_xml(doc: &Document, footnotes: bool, endnotes: bool, template_rel: Option<&str>, mail_merge: Option<&str>) -> Vec<u8> {
+pub(super) fn settings_xml(
+    doc: &Document,
+    footnotes: bool,
+    endnotes: bool,
+    template_rel: Option<&str>,
+    mail_merge: Option<&str>,
+    color_map: Option<ColorMap>,
+) -> Vec<u8> {
     let s = &doc.settings;
     let s_notes = (&doc.footnote_separators, &doc.endnote_separators);
     let mut w = W::new();
@@ -122,6 +131,9 @@ pub(super) fn settings_xml(doc: &Document, footnotes: bool, endnotes: bool, temp
     write_compatibility_settings(&mut w, doc);
     if let Some(m) = &s.math {
         math::math_pr(&mut w, m);
+    }
+    if let Some(map) = color_map {
+        map.write(&mut w);
     }
     w.close("w:settings");
     w.into_bytes()
@@ -296,7 +308,7 @@ fn comment_extensions(markup: &str, names: bool, dates: bool) -> Option<String> 
     Some(el.to_xml())
 }
 
-pub(super) fn theme_xml(doc: &Document) -> Vec<u8> {
+pub(super) fn theme_xml(doc: &Document, palette: &[Rgb; 12]) -> Vec<u8> {
     let s = &doc.settings;
     let names = ["dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"];
     let mut w = W::new();
@@ -304,8 +316,7 @@ pub(super) fn theme_xml(doc: &Document) -> Vec<u8> {
     w.open("a:theme", &[("xmlns:a", "http://schemas.openxmlformats.org/drawingml/2006/main"), ("name", name)]);
     w.open("a:themeElements", &[]);
     w.open("a:clrScheme", &[("name", name)]);
-    for (i, n) in names.iter().enumerate() {
-        let c = s.theme_colors.get(i).or_else(|| craft_wordmodel::THEME_COLORS.get(i)).copied().unwrap_or_default();
+    for (n, c) in names.into_iter().zip(palette) {
         w.open(&format!("a:{n}"), &[]);
         w.empty("a:srgbClr", &[("val", &c.hex())]);
         w.close(&format!("a:{n}"));

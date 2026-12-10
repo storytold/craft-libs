@@ -311,7 +311,7 @@ pub use crate::walk::{each_para, each_para_mut};
 fn uses_style(b: &Block, id: &str, depth: usize) -> bool {
     let is = |s: &Option<String>| s.as_deref() == Some(id);
     match b {
-        Block::Para(p) => is(&p.props.style) || is(&p.mark.style) || p.runs.iter().any(|r| is(&r.props.style)),
+        Block::Para(p) => is(&p.props.style) || is(&p.mark.style) || p.runs.iter().any(|r| is(&r.props.style) || is(&r.props.toc_hyperlink_style)),
         Block::Table(t) if depth < 16 => {
             t.rows.iter().flat_map(|r| r.cells.iter()).flat_map(|c| c.blocks.iter()).any(|cb| uses_style(cb, id, depth + 1))
         }
@@ -336,6 +336,7 @@ fn restyle_block(b: &mut Block, from: &str, to: &Option<String>, depth: usize) -
             changed |= fix(&mut p.mark.style);
             for r in &mut p.runs {
                 changed |= fix(&mut r.props.style);
+                changed |= fix(&mut r.props.toc_hyperlink_style);
             }
             if changed {
                 p.normalize();
@@ -439,17 +440,16 @@ impl Relink<'_> {
     fn para(&self, p: &mut Paragraph) {
         self.num(&mut p.props.numbering);
         self.para_style(&mut p.props.style);
-        for r in &mut p.runs {
-            self.style(&mut r.props.style);
-        }
-        self.style(&mut p.mark.style);
         for c in p.runs.iter_mut().map(|r| &mut r.props).chain([&mut p.mark]) {
+            self.style(&mut c.style);
+            self.style(&mut c.toc_hyperlink_style);
             c.ins = c.ins.and_then(|r| self.rev_id(r));
             c.del = c.del.and_then(|r| self.rev_id(r));
             self.shift_change(&mut c.fmt_change);
             // A tracked change's old formatting names styles and lists as the live one does.
             if let Some(f) = c.fmt_change.as_mut() {
                 self.style(&mut f.old.style);
+                self.style(&mut f.old.toc_hyperlink_style);
             }
         }
         self.shift_change(&mut p.props.fmt_change);
