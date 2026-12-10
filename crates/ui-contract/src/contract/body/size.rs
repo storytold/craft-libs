@@ -304,27 +304,25 @@ impl<'b> BodyHooks<'b> {
     /// serve a run offered its keyed room (`keyed_room`): on each axis the room equals the recorded one, or the
     /// container is not given that axis, took less than the recorded room (the room did not bound it) and fits in the
     /// room now. A `Stack` measured in an unbounded height and now given the height it took serves too when no child
-    /// fills its height (`layout::content_fills`): it lays its children out as measured. A record laid out the other
-    /// way (`Measured::wide`) never serves: a row measured at its content leaves no share for the children that fill
-    /// it, so a run across its room that took it would give them the whole room and push the members after them out.
+    /// fills its height (`layout::content_fills`): it lays its children out as measured. A record that holds no share
+    /// for a run that shares the width (`lacks_share`) never serves.
     pub(super) fn reusable(&self, props: &ContainerProps, ctx: &Context, id: Id, pad: Vec2, tolerance: f32) -> Option<Vec2> {
-        let found = layout_memory::measured(ctx, id);
-        if let Some(found) = found.filter(|found| found.wide != self.wide())
-            && ctx.input(|input| input.pointer.any_pressed())
-            && std::thread::current()
-                .name()
-                .is_some_and(|name| name.ends_with("an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour"))
-        {
-            eprintln!(
-                "DIAG an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour: record of {id:?} pass {} laid out wide {} serves no run wide {} (room {:?} now {:?})",
-                ctx.cumulative_pass_nr(),
-                found.wide,
-                self.wide(),
-                found.room,
-                self.keyed_room()
-            );
+        let body = layout_memory::measured(ctx, id)?;
+        if self.lacks_share(props, ctx, id, body) {
+            if ctx.input(|input| input.pointer.any_pressed())
+                && std::thread::current()
+                    .name()
+                    .is_some_and(|name| name.ends_with("an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour"))
+            {
+                eprintln!(
+                    "DIAG an_eyedropper_pick_from_the_popup_keeps_the_popup_open_for_its_colour: record of {id:?} pass {} laid out at its content serves no run that shares the width (room {:?} now {:?})",
+                    ctx.cumulative_pass_nr(),
+                    body.room,
+                    self.keyed_room()
+                );
+            }
+            return None;
         }
-        let body = found.filter(|body| body.wide == self.wide())?;
         let region =
             |key: &str, has: bool| if has { layout_memory::measured(ctx, sub(id, key)).map_or(Vec2::ZERO, |region| region.took) } else { Vec2::ZERO };
         let (header, footer, end) =
@@ -342,6 +340,23 @@ impl<'b> BodyHooks<'b> {
         }
         let body = if self.open { body.took } else { Vec2::ZERO };
         Some(self.regions_size(props, body, header, footer, end) + pad)
+    }
+
+    /// Whether the record `body` of container `id` cannot serve this run because it holds no share of the width: the
+    /// run lays the body out across its room (`wide`) as an unwrapped `Start` row, which shares the width among the
+    /// children that fill it (`layout::body::run_sharing`), while the record was measured at the row's content, where
+    /// they took their own width and no share was recorded (`sub(layout, "share")`), and the measure counted children
+    /// that fill the width. A run that took the record would give them the whole room and push the members after them
+    /// out. A record measured across the room, one whose row has nothing to share, a body that shares the height (a
+    /// `Stack`), and a row a measure this pass already gave its share all serve.
+    fn lacks_share(&self, props: &ContainerProps, ctx: &Context, id: Id, body: layout_memory::Measured) -> bool {
+        let layout_id = sub(id, "layout");
+        self.open
+            && self.wide()
+            && !body.wide
+            && matches!(props.layout, layout::BodyLayout::Row { wrap: false, align: layout::RowAlign::Start })
+            && layout_memory::measured(ctx, sub(layout_id, "share")).is_none()
+            && layout::content_fills(ctx, layout_id) != Some(0)
     }
 
     /// What a header, footer or end region took: what its content allocated.
