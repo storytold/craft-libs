@@ -72,8 +72,8 @@ pub struct CompoundFile<'a> {
     /// Header CLSID (normally zero).
     pub header_clsid: [u8; 16],
     sector_size: usize,
-    /// The header's Mini Stream Cutoff Size; only a fallback, see `read_capped`.
-    header_cutoff: u64,
+    /// Streams shorter than this lie in the mini stream: 4096, or 0 for a file without one.
+    mini_cutoff: u64,
     fat: Vec<u32>,
     minifat: Vec<u32>,
     mini_stream: Vec<u8>,
@@ -152,7 +152,7 @@ impl<'a> CompoundFile<'a> {
             version,
             header_clsid: clsid_at(data, 8),
             sector_size,
-            header_cutoff: u32_at(data, 56) as u64,
+            mini_cutoff: MINI_STREAM_CUTOFF as u64,
             fat: Vec::new(),
             minifat: Vec::new(),
             mini_stream: Vec::new(),
@@ -172,6 +172,13 @@ impl<'a> CompoundFile<'a> {
             Some(root) if root.kind != EntryKind::Root => return Err(invalid("first directory entry is not the root")),
             Some(root) => (root.start, root.size),
         };
+        // §2.2 fixes the cutoff at 4096, so another value in the header's copy is not trusted:
+        // it would read a regular-sector stream from the mini stream (or the reverse) and can
+        // return wrong bytes without an error. The one exception is a file that states 0 and has
+        // neither a mini FAT nor a mini stream: all its streams are in regular sectors.
+        if u32_at(data, 56) == 0 && first_minifat > MAXREGSECT && root_size == 0 {
+            cf.mini_cutoff = 0;
+        }
         // Mini FAT and mini stream.
         if first_minifat <= MAXREGSECT {
             let mf = cf.read_chain(first_minifat, None)?;
@@ -523,26 +530,14 @@ impl<'a> CompoundFile<'a> {
             .ok()
             .filter(|&s| s <= self.data.len())
             .ok_or_else(|| invalid(format!("stream {:?} is larger than the file", e.name)))?;
-        // §2.2 fixes the mini stream cutoff at 4096, so the header's copy of it does not decide
-        // where a stream lies: trusting a different value reads a regular-sector stream from the
-        // mini stream (or the reverse) and can return wrong bytes without an error. A writer that
-        // really laid its streams out by another value in that field is still read: when the
-        // 4096 placement fails and the field places the stream on the other side, that is tried.
-        let mini = e.size < MINI_STREAM_CUTOFF as u64;
-        let read = |mini: bool| {
-            if mini {
-                return self.read_mini_chain(e.start, size);
-            }
-            let out = self.read_chain(e.start, Some(size))?;
-            if out.len() < size {
-                return Err(invalid("stream is truncated"));
-            }
-            Ok(out)
-        };
-        match read(mini) {
-            Err(err) if (e.size < self.header_cutoff) != mini => read(!mini).map_err(|_| err),
-            r => r,
+        if e.size < self.mini_cutoff {
+            return self.read_mini_chain(e.start, size);
         }
+        let out = self.read_chain(e.start, Some(size))?;
+        if out.len() < size {
+            return Err(invalid("stream is truncated"));
+        }
+        Ok(out)
     }
 
     /// Contents of the stream at `path`.
@@ -617,11 +612,10 @@ mod tests {
         }
     }
 
-    /// A file laid out by the cutoff its header states still reads: here the field says 0 and a
-    /// 100-byte stream sits in regular sectors with no mini stream, so the 4096 placement fails
-    /// and the header's is used.
+    /// A file that states a cutoff of 0 and has no mini stream keeps its short streams in regular
+    /// sectors.
     #[test]
-    fn a_file_laid_out_by_its_own_header_cutoff_still_reads() {
+    fn a_zero_cutoff_without_a_mini_stream_reads_regular_sectors() {
         let data: Vec<u8> = (0..4096u32).map(|i| i as u8).collect();
         let mut file = write_streams(Version::V3, &[("x", &data)]).unwrap();
         let name: Vec<u8> = [b'x', 0].into_iter().chain([0u8; 62]).chain([4, 0, 2]).collect();
@@ -633,5 +627,18 @@ mod tests {
         // With the field left at 4096 the stream is placed in the mini stream, which is absent.
         file[56..60].copy_from_slice(&4096u32.to_le_bytes());
         assert!(CompoundFile::open(&file).unwrap().read_path("x").is_err());
+    }
+
+    /// A damaged mini stream is an error even when the cutoff field is 0: the stream's start is a
+    /// mini sector number, and reading it as a sector number returns another stream's bytes.
+    #[test]
+    fn a_zero_cutoff_does_not_turn_a_damaged_mini_stream_into_other_bytes() {
+        let mut file = write_streams(Version::V3, &[("m", &[7u8; 100]), ("x", &[9u8; 4096])]).unwrap();
+        file[56..60].copy_from_slice(&0u32.to_le_bytes());
+        // The root entry is the first of the directory; zero its size, so the mini stream is gone.
+        let dir = u32::from_le_bytes(file[48..52].try_into().unwrap()) as usize;
+        let root = (dir + 1) * 512;
+        file[root + 120..root + 128].fill(0);
+        assert!(CompoundFile::open(&file).unwrap().read_path("m").is_err());
     }
 }
