@@ -102,6 +102,8 @@ pub fn clip(id: &str, start: i64, end: i64) -> Item {
         effects: Vec::new(),
         motion: Default::default(),
         motion_keys: Default::default(),
+        opacity: None,
+        blend_mode: None,
         transitions: Vec::new(),
     }
 }

@@ -154,6 +154,9 @@ Breaking (migrate as shown):
   `interchange::Project`, as its FCP7 XML, FCPXML and OTIO readers do: bins, media, generated media, subclips,
   adjustment layers, every sequence with nested clips, links, markers, Motion, levels in dB, Lumetri through the
   app's catalog and joined transitions. What the model has no place for is reported or kept in `ext` under `"prproj"`.
+- `Item::opacity` and `Item::blend_mode` hold a video clip's static Opacity percent and stored blend mode number;
+  `blend_mode_name` names Screen (observed) and Normal and Overlay (inferred). Other numbers and animated values are
+  reported.
 
 ### craft-ui-panels: one unsaved-changes dialog
 

@@ -59,6 +59,60 @@ fn lumetri_uses_stable_ids_without_requiring_optional_control_type() {
     assert_eq!(e.params["exposure"].value, Value::Float(0.7));
 }
 
+fn opacity(percent: &str, blend: &str) -> String {
+    fixture(
+        r#"<VideoFilterComponent ObjectID="fx"><MatchName>AE.ADBE Opacity</MatchName><Component><DisplayName>Localized Opacity</DisplayName><Params><Param ObjectRef="percent"/><Param ObjectRef="other"/><Param ObjectRef="blend"/></Params></Component></VideoFilterComponent>"#,
+        &format!(
+            r#"<VideoComponentParam ObjectID="percent"><ParameterID>1</ParameterID><Name>Duplicated label</Name>{percent}</VideoComponentParam>
+<VideoComponentParam ObjectID="other"><ParameterID>2</ParameterID><Name>Duplicated label</Name><StartKeyframe>-100,22,0,0</StartKeyframe></VideoComponentParam>
+<VideoComponentParam ObjectID="blend"><ParameterID>3</ParameterID><Name>Duplicated label</Name>{blend}</VideoComponentParam>"#
+        ),
+    )
+}
+
+#[test]
+fn a_clip_keeps_its_opacity_and_blend_mode_number() {
+    let xml = opacity("<StartKeyframe>-100,62,0,0</StartKeyframe>", "<StartKeyframe>-100,10,0,0</StartKeyframe>");
+    let (tree, report) = read_test(xml.as_bytes()).unwrap();
+    let items = &tree.sequences[0].tracks[0].items;
+    assert_eq!((items[0].opacity, items[0].blend_mode), (Some(62.0), Some(10)));
+    assert_eq!(items[0].blend_mode.and_then(blend_mode_name), Some("Screen"));
+    assert!(!report.mentions("Opacity"), "a read component is not reported as unsupported: {report:?}");
+    assert_eq!((items[1].opacity, items[1].blend_mode), (None, None), "a clip without the component has neither");
+}
+
+#[test]
+fn an_unknown_blend_number_and_animated_or_out_of_range_opacity_are_reported_not_guessed() {
+    // The second numbering (ParameterID 2) is never the blend mode.
+    let unknown = opacity("<StartKeyframe>-100,100,0,0</StartKeyframe>", "<StartKeyframe>-100,27,0,0</StartKeyframe>");
+    let (tree, report) = read_test(unknown.as_bytes()).unwrap();
+    let item = &tree.sequences[0].tracks[0].items[0];
+    assert_eq!(item.blend_mode.and_then(blend_mode_name), None);
+    assert!(report.mentions("blend mode number 27"), "{report:?}");
+    let animated = opacity(
+        "<IsTimeVarying>true</IsTimeVarying><Keyframes>0,50;254016000000,10;</Keyframes><StartKeyframe>-100,50,0,0</StartKeyframe>",
+        "<StartKeyframe>-100,1.5,0,0</StartKeyframe>",
+    );
+    let (tree, report) = read_test(animated.as_bytes()).unwrap();
+    let item = &tree.sequences[0].tracks[0].items[0];
+    assert_eq!((item.opacity, item.blend_mode), (None, None));
+    assert!(report.mentions("animated Opacity") && report.mentions("blend mode could not be read"), "{report:?}");
+    let out_of_range = opacity("<StartKeyframe>-100,140,0,0</StartKeyframe>", "");
+    let (tree, report) = read_test(out_of_range.as_bytes()).unwrap();
+    assert_eq!(tree.sequences[0].tracks[0].items[0].opacity, None);
+    assert!(report.mentions("outside 0 to 100"), "{report:?}");
+}
+
+#[test]
+fn an_opacity_flagged_time_varying_without_keyframes_is_read_as_static() {
+    for flag in ["<IsTimeVarying>true</IsTimeVarying>", "<IsTimeVarying>true</IsTimeVarying><Keyframes></Keyframes>"] {
+        let xml = opacity(&format!("{flag}<StartKeyframe>-100,62,0,0</StartKeyframe>"), "<StartKeyframe>-100,10,0,0</StartKeyframe>");
+        let (tree, report) = read_test(xml.as_bytes()).unwrap();
+        assert_eq!(tree.sequences[0].tracks[0].items[0].opacity, Some(62.0), "{flag}");
+        assert!(!report.mentions("animated"), "{flag}: {report:?}");
+    }
+}
+
 #[test]
 fn shape_components_create_native_graphics_instead_of_missing_files() {
     let xml = fixture(
