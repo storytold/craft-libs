@@ -47,6 +47,47 @@ fn a_box_in_line_and_a_picture_inside_it() {
     assert_eq!(boxes(&d), [((144.0, 72.0), false, "Inline box".to_string())]);
 }
 
+/// The shapes in the text of each text box: (its kind, its text).
+fn shapes_in_boxes(d: &Document) -> Vec<(ShapeKind, String)> {
+    let story_text = |id: &u32| {
+        let part = d.parts.get(id).expect("a story");
+        part.blocks.iter().filter_map(|b| b.as_para()).map(|p| p.text.replace(OBJ, "")).collect::<Vec<_>>().join("|")
+    };
+    let mut out = Vec::new();
+    for b in d.body.iter() {
+        let Some(p) = b.as_para() else { continue };
+        for o in &p.objects {
+            let InlineObject::Shape { kind: ShapeKind::TextBox, story: Some(id), .. } = o else { continue };
+            for q in d.parts.get(id).expect("the box's story").blocks.iter().filter_map(|b| b.as_para()) {
+                for o in &q.objects {
+                    if let InlineObject::Shape { kind, story, .. } = o {
+                        out.push((*kind, story.as_ref().map(story_text).unwrap_or_default()));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn a_shape_in_a_text_box_keeps_its_text() {
+    let d = open(
+        r#"text:anchor-type="paragraph""#,
+        r#"<text:p>In the box<draw:rect text:anchor-type="paragraph" svg:width="3cm" svg:height="1cm"><text:p>In the rectangle</text:p></draw:rect></text:p>"#,
+    );
+    // The rectangle is in the box's text, and its text is its own, not the box's.
+    assert_eq!(shapes_in_boxes(&d), [(ShapeKind::Rectangle, "In the rectangle".to_string())]);
+    assert_eq!(boxes(&d).len(), 1);
+    assert_eq!(boxes(&d)[0].2, "In the box");
+    // A shape in that shape's text is still left out, with its text.
+    let d = open(
+        r#"text:anchor-type="paragraph""#,
+        r#"<text:p>Box<draw:rect svg:width="3cm" svg:height="1cm"><text:p>Outer<draw:ellipse svg:width="1cm" svg:height="1cm"><text:p>Inner</text:p></draw:ellipse></text:p></draw:rect></text:p>"#,
+    );
+    assert_eq!(shapes_in_boxes(&d), [(ShapeKind::Rectangle, "Outer".to_string())]);
+}
+
 #[test]
 fn text_boxes_round_trip() {
     let d = open(r#"text:anchor-type="paragraph""#, "<text:p>Inside</text:p><text:p>the box</text:p>");
@@ -58,7 +99,12 @@ fn text_boxes_round_trip() {
 #[test]
 fn hostile_text_boxes_do_not_panic() {
     let deep = r#"<draw:frame svg:width="1in" svg:height="1in"><draw:text-box><text:p>"#.repeat(100);
-    for inner in [deep.as_str(), "<text:p>unclosed", "<text:p>a<text:note><text:note-body><text:p>n</text:p></text:note-body></text:note></text:p>"] {
+    for inner in [
+        deep.as_str(),
+        "<text:p>unclosed",
+        r#"<text:p>a<draw:rect svg:width="1cm" svg:height="1cm"><text:p>unclosed"#,
+        "<text:p>a<text:note><text:note-body><text:p>n</text:p></text:note-body></text:note></text:p>",
+    ] {
         let d = open(r#"text:anchor-type="paragraph""#, inner);
         let _ = export(&d).unwrap();
     }

@@ -258,8 +258,8 @@ impl Body<'_> {
             return;
         }
         // A group's member (placed in the group, not on the paragraph) or a shape in line: known
-        // by its kind only, never in the paragraph's coordinates.
-        let seq = if self.member_at.is_some() { usize::MAX } else { self.para_seq };
+        // by its kind only, never in the paragraph's coordinates. So is a shape in a text box.
+        let seq = if self.member_at.is_some() || self.note.is_some() { usize::MAX } else { self.para_seq };
         let f = float.cloned().unwrap_or_default();
         self.shape_places.insert(c.id, (kind, [f.x, f.y, w, h], f, if float.is_some() { seq } else { usize::MAX }));
     }
@@ -359,6 +359,16 @@ impl Body<'_> {
         let float = (float.wrap != craft_wordmodel::para::Wrap::Inline || float.z != 0).then(|| Box::new(float));
         let fit = |v: f32| if v.is_finite() { v.clamp(1.0, MAX_LEN) } else { 1.0 };
         self.push_inline(Inline::Group { w: fit(x1 - x0), h: fit(y1 - y0), float, members, link: None });
+    }
+
+    /// Whether a drawing shape starting here is read: in the text, or in a frame's text box (not
+    /// a shape's text, a note or a comment), outside a group. A text box in it isn't read, nor a
+    /// shape in its text, so this nests no deeper.
+    pub(in crate::text) fn shape_room(&self) -> bool {
+        match &self.note {
+            None => true,
+            Some(n) => n.outer.is_none() && n.comment.is_none() && n.text_box.is_some() && self.shape_kind.is_none() && self.group_at.is_none(),
+        }
     }
 
     /// Begin a drawing shape (ODF 1.3 §10.3): its size, placement and look, and its text read

@@ -773,7 +773,7 @@ impl<'a> Body<'a> {
     pub(super) fn take_blocks(&mut self) -> Vec<FBlock> {
         // What truncated XML left open: a field, a note or comment (its paragraph goes on).
         self.end_field();
-        if self.note.is_some() {
+        while self.note.is_some() {
             self.end_note();
         }
         self.end_para();
@@ -1266,9 +1266,9 @@ impl Body<'_> {
             "note" | "annotation" | "text-box" | "sequence-decls" | "forms" | "variable-decls" | "user-field-decls" | "index-title-template" => {
                 self.skip = 1;
             }
-            // Drawing shapes (ODF 1.3 §10.3) anchored in the text, with their text.
+            // Drawing shapes (ODF 1.3 §10.3) anchored in the text or a text box's, with their text.
             "rect" | "ellipse" | "circle" | "line" | "custom-shape" | "polygon" | "polyline" | "path" | "regular-polygon" | "connector"
-                if q.starts_with("draw:") && self.frame.is_none() && self.note.is_none() && self.del.is_none() && !self.in_tc =>
+                if q.starts_with("draw:") && self.frame.is_none() && self.shape_room() && self.del.is_none() && !self.in_tc =>
             {
                 self.start_shape(q, a);
             }
@@ -1287,7 +1287,8 @@ impl Body<'_> {
                 }
             }
             // Connectors, captions and measures, and shapes where none is read (in a note, a
-            // comment, a shape's text or deleted text), are left out with their text.
+            // comment, a shape's text, a group in a text box or deleted text), are left out with
+            // their text.
             "rect" | "line" | "polyline" | "polygon" | "regular-polygon" | "path" | "circle" | "ellipse" | "connector" | "caption" | "measure"
             | "custom-shape"
                 if q.starts_with("draw:") =>
@@ -1844,7 +1845,7 @@ impl Body<'_> {
         }
         if q == "office:text" {
             self.end_field();
-            if self.note.is_some() {
+            while self.note.is_some() {
                 self.end_note();
             }
             if self.del.is_some() {

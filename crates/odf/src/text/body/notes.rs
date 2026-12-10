@@ -93,6 +93,8 @@ pub(in crate::text) struct OpenNote {
     pub(in crate::text) tables: usize,
     pub(in crate::text) cells: usize,
     pub(in crate::text) lists_saved: usize,
+    /// The text box this one (a shape's text) is in, put aside while it is read.
+    pub(in crate::text) outer: Option<Box<OpenNote>>,
 }
 
 /// A text field being read ([`super::fields`]).
@@ -224,6 +226,7 @@ impl Body<'_> {
             tables: self.tables.len(),
             cells: self.cells.len(),
             lists_saved: self.lists_saved.len(),
+            outer: self.note.take().map(Box::new),
         };
         self.containers.push(Vec::new());
         self.note = Some(note);
@@ -233,7 +236,9 @@ impl Body<'_> {
     /// aside, which goes on. Tables and cells the note left open (malformed) are dropped.
     pub(in crate::text) fn end_note(&mut self) {
         self.end_para();
-        let Some(n) = self.note.take() else { return };
+        let Some(mut n) = self.note.take() else { return };
+        // A shape's text in a text box ended: the text box's goes on.
+        self.note = n.outer.take().map(|o| *o);
         self.tables.truncate(n.tables);
         self.cells.truncate(n.cells);
         self.formulas.truncate(n.cells);
