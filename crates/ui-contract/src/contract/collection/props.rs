@@ -131,6 +131,11 @@ pub enum ItemKeys {
     /// the arrows are no moves of the collection and reach the owner's commands. Home, End and the Page keys stay
     /// with the collection.
     Owner,
+    /// A cursor of the collection's own (a timeline stack's cell cursor): the arrows, with every modifier, reach the
+    /// collection's `update` as moves (`Intent::Move`) and move no lead; the arrow moves it leaves stay untaken, so an
+    /// Alt+arrow the table gives no move stays the host's. Home, End and the Page keys stay with the collection, as
+    /// under [`Owner`](Self::Owner).
+    Cursor,
 }
 
 /// What Space does in a collection (Enter always activates the lead).

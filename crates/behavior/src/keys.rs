@@ -61,6 +61,9 @@ pub struct KeyRole {
     /// A collection that leaves its arrow keys to the component around it (`ItemKeys::Owner`): they are no moves
     /// of this role.
     pub owner_arrows: bool,
+    /// A collection whose arrow keys move a cursor of its own (`ItemKeys::Cursor`): they stay this role's moves, and
+    /// the collection moves no lead with them.
+    pub cursor_arrows: bool,
     /// The item that Ctrl or Cmd with Home goes to: the first one that is not frozen. Zero where nothing is frozen.
     pub home_row: usize,
 }
@@ -92,6 +95,7 @@ impl KeyRole {
             deletes: false,
             stacked: false,
             owner_arrows: false,
+            cursor_arrows: false,
             home_row: 0,
         }
     }
@@ -189,6 +193,12 @@ impl KeyRole {
     /// The arrow keys are the enclosing component's, not this role's moves.
     pub const fn owner_arrows(mut self, on: bool) -> Self {
         self.owner_arrows = on;
+        self
+    }
+
+    /// The arrow keys move the collection's own cursor, not its lead.
+    pub const fn cursor_arrows(mut self, on: bool) -> Self {
+        self.cursor_arrows = on;
         self
     }
 

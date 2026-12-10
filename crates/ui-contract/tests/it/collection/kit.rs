@@ -1,9 +1,9 @@
 //! Collections for the trials, written with the derives and nothing else of the library.
 
-use craft_behavior::{DisplayOrder, ItemSource, ScrollPos, Selection, SpanLayout};
+use craft_behavior::{DisplayOrder, ItemSource, NavMove, ScrollPos, Selection, SpanLayout};
 use craft_ui::contract::{
-    Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DropKind, ItemOutput, ListDrag, Outcome,
-    Role, SelectMode,
+    Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DropKind, Focus as _, ItemOutput,
+    ListDrag, Outcome, Role, SelectMode,
 };
 use craft_ui::style::StyleCx;
 use craft_ui_test_kit::contract::PlainStyle;
@@ -179,6 +179,7 @@ pub struct List<'a> {
     sized: bool,
     on_empty: Option<&'a Cell<Rect>>,
     drops: Vec<DropKind<'a, usize>>,
+    cursor: Option<&'a RefCell<Vec<NavMove>>>,
 }
 
 impl<'a> List<'a> {
@@ -193,7 +194,15 @@ impl<'a> List<'a> {
             sized: false,
             on_empty: None,
             drops: Vec::new(),
+            cursor: None,
         }
+    }
+
+    /// The arrows move a cursor of the list's own (`ItemKeys::Cursor`): its `update` takes each arrow move into `moves`.
+    pub fn cursor(mut self, moves: &'a RefCell<Vec<NavMove>>) -> Self {
+        self.items = self.items.item_keys(craft_ui::contract::ItemKeys::Cursor);
+        self.cursor = Some(moves);
+        self
     }
 
     /// A row drag also carries `map` of it.
@@ -318,6 +327,14 @@ impl Component for List<'_> {
 
     fn scroll(&mut self) -> Option<BindMut<'_, ScrollPos>> {
         self.scroll.as_mut().map(Bind::reborrow)
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let Some(moves) = self.cursor else { return };
+        let arrow = |mv: NavMove, _: craft_behavior::MoveMods| matches!(mv, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down);
+        while let Some((mv, _)) = cx.intents().take_move_where(arrow) {
+            moves.borrow_mut().push(mv);
+        }
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {

@@ -18,7 +18,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let mode = Self::select_mode(comp);
         let cells = layout.column_count() > 0 && Self::selects_cells(comp);
         let page = self.page_rows(layout, view);
-        while !header_held && let Some((mv, mods)) = cx.core.intents.take_move() {
+        // Under `ItemKeys::Cursor` the arrows are the collection's cursor's, which its `update` took before this step:
+        // the ones it left move no lead either.
+        let cursor = comp.items().item_keys == crate::contract::collection::ItemKeys::Cursor;
+        let leads = |mv: NavMove, _: MoveMods| !cursor || !matches!(mv, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down);
+        while !header_held && let Some((mv, mods)) = cx.core.intents.take_move_where(leads) {
             if len == 0 {
                 break;
             }

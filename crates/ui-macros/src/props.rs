@@ -208,7 +208,7 @@ const COLLECTION: &[Forwarded] = &[
     ("header", "bool", "The header row over the columns is shown."),
     ("digit_keys", "bool", "Digit keys arrive as digit intents instead of type-ahead."),
     ("menu_on_click", "bool", "A plain click on a row asks for its menu, as a secondary click does."),
-    ("item_keys", "$ui::contract::ItemKeys", "Who takes the arrow keys: the collection (moves the lead) or the component around it."),
+    ("item_keys", "$ui::contract::ItemKeys", "Who takes the arrow keys: the collection (moves the lead), the component around it, or a cursor of the collection's own."),
     ("marquee", "bool", "A drag on the background selects the rows it covers."),
     ("deletable", "bool", "Delete and Backspace at the lead report the items to delete."),
     ("hover_keys", "$ui::contract::HoverKeys", "The item keys the collection also takes while the pointer is over it."),
