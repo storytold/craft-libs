@@ -8,8 +8,11 @@
 //! OOTF alone takes HLG to SDR: HLG 100% lands on SDR white, so no second tone map follows.
 //!
 //! [`hlg_to_sdr`] runs the whole conversion on a signal. [`Ootf`] is the OOTF stage for a
-//! pipeline that decodes the signal itself, and hands its numbers to a shader. [`REFERENCES`]
-//! are values from a double-precision model for checking either.
+//! pipeline that decodes the signal itself, and hands its numbers to a shader. Its inverse,
+//! E = Fd · Yd^((1−γ)/γ) with Yd the BT.2020 luminance of Fd, takes display light back to scene
+//! light, for a pipeline that writes an HLG signal from display light or grades on one.
+//! [`REFERENCES`] are values from a double-precision model for checking the conversion or the
+//! OOTF.
 
 use std::sync::OnceLock;
 
@@ -51,12 +54,15 @@ fn finite(v: f32) -> f32 {
 
 /// The BT.2100 HLG OOTF of one display: scene light E (HLG 100% = 1) to display light relative
 /// to the display's peak, Fd = E · Ys^(γ−1), with Ys = 0.2627 R + 0.6780 G + 0.0593 B and γ the
-/// display's [`hlg_system_gamma`]. A shader runs the same OOTF with [`weights`](Self::weights)
-/// and [`exponent`](Self::exponent).
+/// display's [`hlg_system_gamma`]. [`apply_inverse`](Self::apply_inverse) takes display light
+/// back with the same weights and gamma. A shader runs the same OOTF with
+/// [`weights`](Self::weights) and [`exponent`](Self::exponent), and its inverse with
+/// [`inverse_exponent`](Self::inverse_exponent).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ootf {
     weights: [f32; 3],
     exponent: f32,
+    inverse_exponent: f32,
 }
 
 impl Ootf {
@@ -65,7 +71,15 @@ impl Ootf {
     pub fn new(display_peak_nits: f64) -> Ootf {
         // BT.2100 weighs the OOTF's luminance with BT.2020's luma coefficients.
         let (kr, kb) = Matrix::Bt2020Ncl.kr_kb();
-        Ootf { weights: [kr, 1.0 - kr - kb, kb], exponent: (hlg_system_gamma(display_peak_nits) - 1.0) as f32 }
+        let gamma = hlg_system_gamma(display_peak_nits);
+        Ootf {
+            weights: [kr, 1.0 - kr - kb, kb],
+            exponent: (gamma - 1.0) as f32,
+            // Both exponents come from the one gamma, so neither direction can drift from the
+            // other. A peak far below 1 cd/m² takes the gamma so near 0 that (1 − γ)/γ is
+            // beyond f32.
+            inverse_exponent: finite(((1.0 - gamma) / gamma) as f32),
+        }
     }
 
     /// The OOTF of an SDR display ([`SDR_PEAK_NITS`]), which takes HLG to SDR.
@@ -84,6 +98,15 @@ impl Ootf {
         self.exponent
     }
 
+    /// The exponent (1 − γ)/γ the luminance is raised to by
+    /// [`apply_inverse`](Self::apply_inverse), so that (1 + [`exponent`](Self::exponent)) ·
+    /// (1 + this) = 1 to f32 rounding, for a display peak of at least about 1 cd/m². It is finite:
+    /// for a peak so far below that the gamma nears 0, [`exponent`](Self::exponent) rounds to −1
+    /// (the product is then 0), and this is the largest finite value.
+    pub fn inverse_exponent(&self) -> f32 {
+        self.inverse_exponent
+    }
+
     /// One pixel of scene light on BT.2020 primaries to display light, 1.0 = the display's peak.
     /// Every channel is scaled by the same gain, so the light keeps its chromaticity.
     ///
@@ -92,13 +115,37 @@ impl Ootf {
     /// as 0 and one that is ±∞ as the largest finite value of its sign. The result is finite.
     #[inline]
     pub fn apply(&self, light: [f32; 3]) -> [f32; 3] {
+        self.scale_by_luminance(light, self.exponent)
+    }
+
+    /// One pixel of display light on BT.2020 primaries, 1.0 = the display's peak, back to scene
+    /// light (HLG 100% = 1): E = Fd · Yd^((1−γ)/γ), with Yd the luminance of Fd by the same
+    /// weights. It undoes [`apply`](Self::apply) to within f32 rounding for light whose luminance
+    /// is above 0, on a display with a peak of at least about 1 cd/m² and light that neither
+    /// overflows f32 nor is read as finite (see below): at an extreme peak or at the end of f32's
+    /// range the round trip can lose information, and only the finite result is promised. Nothing
+    /// is clamped, so light above the display's peak gives scene light above HLG 100%.
+    ///
+    /// Light whose luminance is at or below 0 is black: `apply` gives no light there but black,
+    /// and the gain there would be infinite or undefined. A channel that is NaN reads as 0
+    /// and one that is ±∞ as the largest finite value of its sign, as in `apply`. The result is
+    /// finite.
+    #[inline]
+    pub fn apply_inverse(&self, light: [f32; 3]) -> [f32; 3] {
+        self.scale_by_luminance(light, self.inverse_exponent)
+    }
+
+    /// Both directions of the OOTF: every channel of `light`, read as [`finite`], scaled by its
+    /// BT.2020 luminance to the power `exponent`, or black when that luminance is not above 0.
+    #[inline]
+    fn scale_by_luminance(&self, light: [f32; 3], exponent: f32) -> [f32; 3] {
         let e = light.map(finite);
         let [wr, wg, wb] = self.weights;
-        let ys = wr * e[0] + wg * e[1] + wb * e[2];
-        if ys > 0.0 {
-            let gain = ys.powf(self.exponent);
-            // A luminance near 0 with large channels of both signs, or a large luminance on a
-            // display above 1000 cd/m², overflows the product.
+        let y = wr * e[0] + wg * e[1] + wb * e[2];
+        if y > 0.0 {
+            let gain = y.powf(exponent);
+            // A gain far from 1 overflows the product: a luminance near 0 with large channels of
+            // both signs and a negative exponent, or a large luminance and a positive one.
             e.map(|v| finite(v * gain))
         } else {
             [0.0; 3]
@@ -172,6 +219,28 @@ mod tests {
         (0..3).all(|i| (f64::from(got[i]) - want[i]).abs() <= tolerance)
     }
 
+    /// Channel values a hostile pixel is built from.
+    const HOSTILE_VALUES: [f32; 11] = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, -f32::MAX, f32::MIN_POSITIVE, -0.5, 0.0, 0.5, 1.5, 1e30];
+
+    /// Display peaks that name no display, or one at the ends of what the gamma takes.
+    const HOSTILE_PEAKS: [f64; 11] = [
+        f64::NAN,
+        f64::NEG_INFINITY,
+        -100.0,
+        0.0,
+        f64::from_bits(1),
+        f64::MIN_POSITIVE,
+        1e-300,
+        SDR_PEAK_NITS,
+        REFERENCE_PEAK_NITS,
+        1e300,
+        f64::INFINITY,
+    ];
+
+    /// The SDR display, BT.2100's reference display, the ends of BT.2100's gamma formula and the
+    /// top of the PQ range.
+    const PEAKS: [f64; 5] = [SDR_PEAK_NITS, 400.0, REFERENCE_PEAK_NITS, 2000.0, MAX_PEAK_NITS];
+
     #[test]
     fn the_system_gamma_extends_bt2100s_formula() {
         assert!((hlg_system_gamma(REFERENCE_PEAK_NITS) - 1.2).abs() < 1e-12);
@@ -235,20 +304,7 @@ mod tests {
 
     #[test]
     fn hostile_values_give_finite_light() {
-        let values = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, -f32::MAX, f32::MIN_POSITIVE, -0.5, 0.0, 0.5, 1.5, 1e30];
-        let peaks = [
-            f64::NAN,
-            f64::NEG_INFINITY,
-            -100.0,
-            0.0,
-            f64::from_bits(1),
-            f64::MIN_POSITIVE,
-            1e-300,
-            SDR_PEAK_NITS,
-            REFERENCE_PEAK_NITS,
-            1e300,
-            f64::INFINITY,
-        ];
+        let (values, peaks) = (HOSTILE_VALUES, HOSTILE_PEAKS);
         let brightest = hlg_to_sdr([0.0, 0.0, 1.0])[2];
         for r in values {
             for g in values {
@@ -270,6 +326,82 @@ mod tests {
         assert!(Ootf::sdr().apply([f32::INFINITY; 3]).iter().all(|v| *v > 1.0), "{:?}", Ootf::sdr().apply([f32::INFINITY; 3]));
         for peak in peaks {
             assert!(hlg_system_gamma(peak).is_finite() && hlg_system_gamma(peak) > 0.0, "{peak}: {}", hlg_system_gamma(peak));
+        }
+    }
+
+    /// On every display the inverse takes the light the OOTF shows back to its scene light, and
+    /// the OOTF shows the scene light the inverse gives as the light it came from. The light is
+    /// the reference signals' scene light and SDR display light (the BT.2020 primaries among
+    /// them), light outside BT.2020 with a negative channel, and light above HLG 100% and the
+    /// display's peak, as a signal with headroom above the peak carries it.
+    #[test]
+    fn the_ootf_and_its_inverse_undo_each_other_on_any_display() {
+        let beyond = [[0.5, -0.05, 0.0], [12.0, 4.0, 1.5]];
+        let scene: Vec<[f32; 3]> = REFERENCES.iter().map(|r| r.signal.map(hlg_inverse_oetf)).chain(beyond).collect();
+        let display: Vec<[f32; 3]> = REFERENCES.iter().map(|r| r.sdr.map(|v| v as f32)).chain(beyond).collect();
+        // 1e-5 of the pixel's largest channel.
+        let tolerance = |light: [f32; 3]| 1e-5 * light.iter().fold(0.0, |m: f64, v| m.max(f64::from(v.abs())));
+        for peak in PEAKS {
+            let ootf = Ootf::new(peak);
+            for e in scene.iter().copied() {
+                let back = ootf.apply_inverse(ootf.apply(e));
+                assert!(close(back, e.map(f64::from), tolerance(e)), "{peak}, scene light {e:?}: {back:?}");
+            }
+            for fd in display.iter().copied() {
+                let back = ootf.apply(ootf.apply_inverse(fd));
+                assert!(close(back, fd.map(f64::from), tolerance(fd)), "{peak}, display light {fd:?}: {back:?}");
+            }
+        }
+    }
+
+    /// The shader's two exponents undo each other as γ and 1/γ do, to f32 rounding.
+    #[test]
+    fn the_inverse_exponent_undoes_the_exponent_on_any_display() {
+        for peak in PEAKS {
+            let ootf = Ootf::new(peak);
+            let product = (1.0 + f64::from(ootf.exponent())) * (1.0 + f64::from(ootf.inverse_exponent()));
+            assert!((product - 1.0).abs() <= f64::from(f32::EPSILON), "{peak}: {product}");
+        }
+    }
+
+    /// Display light without positive luminance goes back to black, also when its channels
+    /// cancel to exactly 0, on displays whose inverse exponent is positive and negative.
+    #[test]
+    fn the_inverse_gives_black_for_light_without_positive_luminance() {
+        for peak in [SDR_PEAK_NITS, 2000.0] {
+            let ootf = Ootf::new(peak);
+            let [wr, wg, _] = ootf.weights();
+            for light in [[0.0; 3], [0.5, -0.3, -0.2], [-1.0; 3], [-0.2, 0.05, 0.0], [wg, -wr, 0.0]] {
+                assert_eq!(ootf.apply_inverse(light), [0.0; 3], "{peak}, {light:?}");
+            }
+        }
+    }
+
+    /// The inverse reads a NaN channel as 0 and an infinite one as the largest finite value of
+    /// its sign, as `apply` does.
+    #[test]
+    fn the_inverse_reads_non_finite_channels_as_the_ootf_does() {
+        for peak in [SDR_PEAK_NITS, 2000.0] {
+            let ootf = Ootf::new(peak);
+            for (hostile, read) in [([f32::NAN, 0.5, 0.4], [0.0, 0.5, 0.4]), ([f32::INFINITY, 0.5, f32::NEG_INFINITY], [f32::MAX, 0.5, -f32::MAX])] {
+                assert_eq!(ootf.apply_inverse(hostile), ootf.apply_inverse(read), "{peak}, {hostile:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_inverse_gives_finite_light_for_hostile_values() {
+        for peak in HOSTILE_PEAKS {
+            let ootf = Ootf::new(peak);
+            assert!(ootf.inverse_exponent().is_finite(), "{peak}: {}", ootf.inverse_exponent());
+            for r in HOSTILE_VALUES {
+                for g in HOSTILE_VALUES {
+                    for b in HOSTILE_VALUES {
+                        let out = ootf.apply_inverse([r, g, b]);
+                        assert!(out.iter().all(|v| v.is_finite()), "{peak}, {:?}: {out:?}", [r, g, b]);
+                    }
+                }
+            }
         }
     }
 }
