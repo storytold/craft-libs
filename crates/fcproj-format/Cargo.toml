@@ -1,6 +1,6 @@
 [package]
 name = "craft-fcproj-format"
-description = "FilmCraft project envelope and schema migrations"
+description = "FilmCraft project envelope, schema migrations, and project thumbnails"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,6 +11,9 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+# Project thumbnails are stored as base64 JPEG (and JPEG or PNG on read).
+base64 = "0.23"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
