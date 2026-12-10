@@ -5,8 +5,8 @@ use super::limits::{
 use super::styles::Styles;
 use super::xml::{Attrs, Ev, events, get, length, local};
 use super::{
-    Borders, Cell, FBlock, FComment, FTable, Fmt, HashMap, Inline, Kind, ListInfo, Para, RevMark, RevisionKind, SectionProps, SectionStart, make_img,
-    model,
+    Align, Borders, Cell, FBlock, FComment, FTable, Fmt, HashMap, Inline, Kind, ListInfo, Para, RevMark, RevisionKind, SectionProps, SectionStart,
+    make_img, model,
 };
 
 /// Most drawings waiting outside a paragraph.
@@ -1417,21 +1417,41 @@ impl Body<'_> {
     /// one when aligned (a table filling the margins, LibreOffice's default, takes the text width).
     fn start_table(&mut self, a: &Attrs) {
         let (align, width, rel) = get(a, "table:style-name").map(|s| self.styles.table_look(s)).unwrap_or_default();
+        // One that reaches past the margins (a margin of its own on the left or the right, in the
+        // default alignment) is as wide as the text and what it reaches, standing where it says:
+        // written as aligned left, with its width.
+        let [margin_left, margin_right] = get(a, "table:style-name").map(|s| self.styles.table_margins(s)).unwrap_or_default();
+        let reaches = align.is_none() && rel.is_none() && (margin_left.is_some_and(|v| v != 0.0) || margin_right.is_some_and(|v| v != 0.0));
+        let reach = reaches.then(|| (self.sec.text_width() - margin_left.unwrap_or(0.0) - margin_right.unwrap_or(0.0)).clamp(1.0, 1584.0));
+        let align = if reaches { Some(Align::Left) } else { align };
         // Filling the margins (§20.300 `margins`, the default), its columns are fitted to the
         // text width whatever widths they state, as LibreOffice fits them.
         let width_pct = match align {
             None => Some(rel.unwrap_or(100.0)),
+            _ if reaches => None,
             Some(_) => rel.or_else(|| width.map(|w| (w / self.sec.text_width().max(1.0) * 100.0).min(100.0))),
         };
+        // How far a table aligned left stands from the margin.
+        let indent = (align == Some(Align::Left)).then_some(margin_left).flatten().filter(|v| *v != 0.0);
         // LibreOffice's tables keep their columns' widths, whatever their content (and however
         // far past the margins): Word's fixed layout.
         let space = get(a, "table:style-name").map(|s| self.styles.table_space(s)).unwrap_or_default();
         // What the shares divide: an aligned table's stated width, however wide, as LibreOffice
         // keeps it; else its part of the text width.
-        let room = width.filter(|_| align.is_some() && rel.is_none()).or_else(|| width_pct.map(|p| self.sec.text_width() * p / 100.0));
+        let room =
+            reach.or_else(|| width.filter(|_| align.is_some() && rel.is_none())).or_else(|| width_pct.map(|p| self.sec.text_width() * p / 100.0));
         let contained = !self.tables.is_empty() || self.containers.len() > 1 || self.sec.columns.count > 1;
-        let extra =
-            model::TableExtra { align, width: None, width_pct, heights: Vec::new(), keep_rows: Vec::new(), fixed: true, space, header_rows: 0 };
+        let extra = model::TableExtra {
+            align,
+            width: None,
+            width_pct,
+            heights: Vec::new(),
+            keep_rows: Vec::new(),
+            fixed: true,
+            space,
+            indent,
+            header_rows: 0,
+        };
         let background = get(a, "table:style-name").and_then(|s| self.styles.table_background(s));
         self.tables.push(TableB {
             rows: Vec::new(),
@@ -1440,6 +1460,7 @@ impl Body<'_> {
             widths: Vec::new(),
             shares: Vec::new(),
             room,
+            reach,
             contained,
             column_backgrounds: Vec::new(),
             extra,
