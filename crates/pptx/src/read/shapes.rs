@@ -94,23 +94,39 @@ pub fn sp_tree(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, tree: &El, depth: us
 /// for it, as a picture above the slide's shapes. Controls without one are left out.
 pub fn controls(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, controls: &El) -> Vec<Shape> {
     let mut out = vec![];
+    let mut preview_imported = false;
+    let mut unreadable = false;
     let mut omitted = false;
+    let mut capped = false;
     for c in controls.children(Local("control")) {
         if ctx.count >= MAX_SHAPES {
+            capped = true;
             break;
         }
         if let Some(p) = c.child(Local("pic")) {
             ctx.count += 1;
-            out.push(pic(imp, part, ctx, p));
+            let shape = pic(imp, part, ctx, p);
+            if matches!(shape.kind, ShapeKind::Picture { .. }) {
+                preview_imported = true;
+            } else {
+                unreadable = true;
+            }
+            out.push(shape);
         } else {
             omitted = true;
         }
     }
-    if !out.is_empty() {
+    if preview_imported {
         imp.warn(format!("embedded controls in {} were imported as preview pictures only", part.name));
+    }
+    if unreadable {
+        imp.warn(format!("embedded control previews in {} could not be imported as pictures", part.name));
     }
     if omitted {
         imp.warn(format!("embedded controls without a preview picture in {} were omitted", part.name));
+    }
+    if capped {
+        imp.warn(format!("remaining embedded controls in {} were omitted because the shape limit was reached", part.name));
     }
     out
 }
@@ -857,4 +873,41 @@ fn cell(imp: &mut Imp, part: &Part, tc: &El) -> Cell {
         c.fill = dml::fill_of(&mut Src(imp, part), pr);
     }
     c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn controls_report_unreadable_preview_and_shape_limit() {
+        const SLIDE: &str = "ppt/slides/slide1.xml";
+        // Hand-authored controls with no control relationships, classes or payloads.
+        let xml = br#"<p:controls xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:control><p:pic>
+                <p:nvPicPr><p:cNvPr id="20" name="Unreadable preview"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
+                <p:blipFill><a:blip r:embed="rIdMissing"/></p:blipFill>
+                <p:spPr><a:xfrm><a:off x="38100" y="50800"/><a:ext cx="635000" cy="254000"/></a:xfrm></p:spPr>
+            </p:pic></p:control>
+            <p:control name="Beyond the limit"><p:pic/></p:control>
+        </p:controls>"#;
+        let mut package = craft_opc::PackageOut::default();
+        package.xml_part(SLIDE, "application/vnd.openxmlformats-officedocument.presentationml.slide+xml", xml.to_vec());
+        let pkg = crate::package::Package::open(&package.finish().unwrap()).unwrap();
+        let doc = pkg.xml(SLIDE).unwrap();
+        let part = Part::new(&pkg, SLIDE, &doc);
+        let mut imp = Imp::new(&pkg, &crate::Plain, 0, 0);
+        let mut ctx = IdCtx { count: MAX_SHAPES - 1, ..Default::default() };
+
+        let shapes = controls(&mut imp, &part, &mut ctx, &doc.root);
+        let [fallback] = shapes.as_slice() else { panic!("expected only the fallback shape") };
+        assert!(matches!(fallback.kind, ShapeKind::Shape));
+        assert_eq!(fallback.xfrm.map(|x| (x.x, x.y, x.w, x.h)), Some((3.0, 4.0, 50.0, 20.0)));
+        assert_eq!(ctx.count, MAX_SHAPES);
+        let [unreadable, capped] = imp.warnings.as_slice() else { panic!("unexpected warnings: {:?}", imp.warnings) };
+        assert!(unreadable.contains("could not be imported as pictures"), "{unreadable}");
+        assert!(capped.contains("shape limit"), "{capped}");
+    }
 }
