@@ -692,7 +692,8 @@ impl<'a> PianoRoll<'a> {
 
     /// Begins the drag of `note`: its end zone resizes it, its body moves it with the selection it is in.
     fn grab(&mut self, cx: &mut Cx<'_, Self>, note: &PianoNote, origin: Pos2, seen: &Seen) {
-        let row: Vec<(ClipId, TimeRange)> = self.notes.iter().filter(|other| other.key == note.key).map(|other| (ClipId(other.id), other.span())).collect();
+        let row: Vec<(ClipId, TimeRange)> =
+            self.notes.iter().filter(|other| other.key == note.key).map(|other| (ClipId(other.id), other.span())).collect();
         let id = next_gesture_id(&cx.response.ctx);
         let label: Arc<str> = Arc::from(cx.resolved.label.to_owned());
         let hit = edge_at(&row, &seen.axis.view, seen.layout.grid.left(), origin.x, &seen.zones);
@@ -901,15 +902,13 @@ impl<'a> PianoRoll<'a> {
         }
         let Some(divisions) = time_divisions(&cx.env) else { return };
         let Some(start) = self.cursor.as_mut().and_then(|cursor| cursor.reborrow().read(cx)).and_then(|held| held.same().copied()) else { return };
-        let held_anchor =
-            self.cursor_anchor.as_mut().and_then(|anchor| anchor.reborrow().read(cx)).and_then(|held| held.same().copied()).flatten();
+        let held_anchor = self.cursor_anchor.as_mut().and_then(|anchor| anchor.reborrow().read(cx)).and_then(|held| held.same().copied()).flatten();
         let mut anchor = held_anchor;
         let mut at = start;
         // The whole key range, top key first: `Up` steps to the entry before, a higher key.
         let rows: Vec<u8> = self.key_range().rev().collect();
-        let step = |from: (Tick, u8), mv: CellMove, times: usize| {
-            (0..times).fold(from, |at, _| cell_cursor::step(at.0, at.1, mv, &*divisions, &rows))
-        };
+        let step =
+            |from: (Tick, u8), mv: CellMove, times: usize| (0..times).fold(from, |at, _| cell_cursor::step(at.0, at.1, mv, &*divisions, &rows));
         let label: Arc<str> = Arc::from(cx.resolved.label.to_owned());
 
         while let Some((mv, mods)) = cx.intents().take_move_where(|mv, mods| cell_step(mv, mods).is_some()) {
@@ -1003,7 +1002,10 @@ impl<'a> PianoRoll<'a> {
         }
         if let Some(range) = self.range {
             let (start, end) = (axis.x_of(range.start, grid.left()), axis.x_of(range.end(), grid.left()));
-            for outside in [Rect::from_min_max(grid.min, pos2(start.min(grid.right()), grid.bottom())), Rect::from_min_max(pos2(end.max(grid.left()), grid.top()), grid.max)] {
+            for outside in [
+                Rect::from_min_max(grid.min, pos2(start.min(grid.right()), grid.bottom())),
+                Rect::from_min_max(pos2(end.max(grid.left()), grid.top()), grid.max),
+            ] {
                 if outside.is_positive() {
                     draw.fill(&PaintShape::Rect(outside, square), style.scrim);
                 }
@@ -1292,7 +1294,6 @@ impl Component for PianoRoll<'_> {
                 .pointer_only("a note's level is set from the host's note commands");
         }
     }
-
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         self.top = self.top_key.reborrow().read(cx).and_then(|held| held.same().copied());

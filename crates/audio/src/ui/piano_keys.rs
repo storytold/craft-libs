@@ -431,7 +431,10 @@ impl Component for PianoKeys<'_> {
                         (false, true) => style.black_ink,
                         (false, false) => style.white_ink,
                     };
-                    let room = Rect::from_min_max(pos2(row.left(), (row.bottom() - style.line - style.gap).max(row.top())), pos2(row.right(), row.bottom() - style.gap));
+                    let room = Rect::from_min_max(
+                        pos2(row.left(), (row.bottom() - style.line - style.gap).max(row.top())),
+                        pos2(row.right(), row.bottom() - style.gap),
+                    );
                     (row, fill, ink, Some(room))
                 }
             };

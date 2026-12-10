@@ -105,7 +105,11 @@ fn a_drag_across_keys_changes_the_key_and_the_let_go_releases_once() {
         keys.fixture.frame(vec![pointer::press(black)]);
         assert!(keys.fixture.passes() > 1, "{axis:?}: the press frame ran again");
         keys.fixture.release_at(black);
-        assert_eq!(keys.take(), [(true, C_SHARP), (false, C_SHARP)], "{axis:?}: the press strikes the black key once and the let-go releases it once");
+        assert_eq!(
+            keys.take(),
+            [(true, C_SHARP), (false, C_SHARP)],
+            "{axis:?}: the press strikes the black key once and the let-go releases it once"
+        );
         keys.fixture.idle(60);
 
         // A drag from C to D.
