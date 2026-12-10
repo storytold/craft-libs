@@ -14,6 +14,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, FocusLook, Stateful, StyleColor, StyleCx, TextLook, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 
+use super::marked_range;
 use super::view::{TimelineLook, time_axis};
 
 // Production's waveform occupies 45% of the height on each side of the centre.
@@ -108,7 +109,9 @@ pub struct WaveformStrip<'a> {
     #[common]
     common: Common,
     data: WaveData<'a>,
-    /// The In and Out marks.
+    /// Mark In and Mark Out. Each names a frame, and both frames are in the marked span, so the span ends one frame
+    /// after the Out mark, at the axis's frame rate: pass the Out mark itself, not the span's end. The span is shaded;
+    /// with one mark set it runs from the start or to the end.
     #[prop]
     in_out: (Option<Tick>, Option<Tick>),
     /// The playhead the strip scrubs.
@@ -201,9 +204,8 @@ impl Component for WaveformStrip<'_> {
             return;
         }
         let draw = ui.draw();
-        if self.in_out.0.is_some() || self.in_out.1.is_some() {
-            let a = axis.x_of(self.in_out.0.unwrap_or(Tick::ZERO), rect.left());
-            let b = axis.x_of(self.in_out.1.unwrap_or(axis.end), rect.left());
+        if let Some(range) = marked_range(self.in_out, axis.format.rate, axis.end) {
+            let (a, b) = (axis.x_of(range.start, rect.left()), axis.x_of(range.end(), rect.left()));
             let span = Rect::from_min_max(Pos2::new(a, rect.top()), Pos2::new(b.max(a), rect.bottom())).intersect(rect);
             if span.is_positive() {
                 draw.fill(&PaintShape::Rect(span, CornerRadius::ZERO), cx.style.shade);

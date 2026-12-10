@@ -48,7 +48,7 @@ pub(super) fn read(p: Node<'_, '_>, key: &str, report: &mut Report) -> Result<Pa
         let mut fields = entry.split(',');
         let time: i64 =
             fields.next().ok_or_else(|| error("Motion keyframe missing time"))?.trim().parse().map_err(|_| error("invalid Motion keyframe time"))?;
-        if !(0..=Tick::MAX.0).contains(&time) {
+        if !(Tick::MIN.0..=Tick::MAX.0).contains(&time) {
             return Err(error("Motion keyframe outside tick bounds"));
         }
         let value = value(fields.next().ok_or_else(|| error("Motion keyframe missing value"))?, key)?;

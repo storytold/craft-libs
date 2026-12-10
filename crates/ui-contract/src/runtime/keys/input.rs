@@ -74,8 +74,6 @@ struct Strip<'a> {
     bound: &'a dyn Fn(&Chord) -> bool,
     /// Whether an enabled command the app runs itself binds a chord (`commands::app_runs_now`).
     app_bound: &'a dyn Fn(&Chord) -> bool,
-    /// A held key's repeats are shortcuts too (`RootEnv::shortcuts_repeat`).
-    repeats: bool,
 }
 
 /// How the strip reads one raw event beside its key reading: when it arrived, and what its neighbours say of it.
@@ -446,7 +444,10 @@ impl Strip<'_> {
             PressUse::Tab
         } else if ctrl_tab {
             PressUse::CtrlTab
-        } else if let Some(WindowShortcut::Pane { forward }) = window_shortcut {
+        } else if let Some(WindowShortcut::Pane { forward }) = window_shortcut
+            && !self.records
+        {
+            // A focused recorder takes the pane keys as chords to record, as it takes a modified Escape.
             PressUse::Pane(forward)
         } else if escape {
             PressUse::Escape
@@ -551,16 +552,15 @@ impl Strip<'_> {
                     held: Vec::new(),
                     ime: false,
                 });
-                if !repeat || self.repeats {
-                    batch.shortcuts.push(Shortcut {
-                        input: *input,
-                        phase: if repeat { FirePhase::Repeat } else { FirePhase::Press },
-                        press: Some(batch.presses.len() - 1),
-                        canvas: false,
-                        at,
-                        place: batch.place,
-                    });
-                }
+                // The command board checks repeat policy once it knows the receiving viewport and command.
+                batch.shortcuts.push(Shortcut {
+                    input: *input,
+                    phase: if repeat { FirePhase::Repeat } else { FirePhase::Press },
+                    press: Some(batch.presses.len() - 1),
+                    canvas: false,
+                    at,
+                    place: batch.place,
+                });
                 true
             }
         }
@@ -765,6 +765,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
                 }
             }
         });
+        sampler::note_window_pick(ctx, viewport, events, hole.as_ref());
         let (removed, press, wheel) = raw_input::drop_under_modal(events, hole.as_ref(), pointer);
         // The wheel turn the modal holds here stays marked once it closes.
         if wheel {
@@ -805,7 +806,6 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
     let bound = |chord: &Chord| commands::runs_now(ctx, viewport, chord);
     let app_bound = |chord: &Chord| commands::app_runs_now(ctx, viewport, chord);
     let press_captured = crate::runtime::pointer::press_captured_in(ctx, viewport) || crate::runtime::drag::running(ctx);
-    let repeats = Env::root_for(ctx, viewport).is_some_and(|env| env.shortcuts_repeat);
     let tab_in_egui = record.tab_in_egui || focus::tab_has_no_stop(ctx, viewport);
     let latest_pointer = ctx.input_for(viewport, |state| state.pointer.latest_pos());
     let (batch, visible, later, split) = with(ctx, viewport, |stage| {
@@ -844,7 +844,6 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             alt_code_ended,
             bound: &bound,
             app_bound: &app_bound,
-            repeats,
         };
         let mut batch = Batch::default();
         let mut visible = None;

@@ -360,6 +360,37 @@ fn a_toast_action_link_reads_on_the_card() {
     }
 }
 
+/// A toast's bullet lines and its "…and n more" line read at the 4.5:1 text minimum on the toast's card, in a light
+/// and a dark theme at both contrasts.
+#[trial]
+fn a_toast_lines_read_on_the_card() {
+    use craft_theme::{Contrast, Mode, Rgba, contrast_ratio};
+    for mode in [Mode::Dark, Mode::Light] {
+        for contrast in [Contrast::Standard, Contrast::High] {
+            let mut fixture = Fixture::new(|ui| {
+                let lines: Vec<String> = (1..=9).map(|n| format!("Warning {n}")).collect();
+                Notice::new(Tone::Warn, "").title("Exported with 9 warnings").layout(NoticeLayout::Toast).lines(lines).show(ui);
+            });
+            fixture.room(Vec2::new(600.0, 400.0));
+            fixture.theme(mode, contrast).settle();
+            let shapes = fixture.frame_shapes();
+            let mut fills = Vec::new();
+            rect_fills(&shapes, &mut fills);
+            for label in ["Warning 1", "\u{2026}and 1 more"] {
+                let text = fixture.texts().iter().find(|run| run.text == label).expect("the line is painted").rect;
+                let card = fills
+                    .iter()
+                    .filter(|(rect, _)| rect.contains_rect(text))
+                    .min_by(|a, b| a.0.area().total_cmp(&b.0.area()))
+                    .expect("a card under the line");
+                let ink = text_color(&shapes, label).expect("the line's text color");
+                let ratio = contrast_ratio(Rgba::from(ink), Rgba::from(card.1));
+                assert!(ratio >= 4.5, "{mode:?} {contrast:?}: {label:?} reads at {ratio:.2}:1 ({ink:?} on {:?})", card.1);
+            }
+        }
+    }
+}
+
 /// A centred notice (an empty state) draws its icon large, above the message: the message starts at least a large
 /// icon's height below the top of the notice.
 #[trial]
