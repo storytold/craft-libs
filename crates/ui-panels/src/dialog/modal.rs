@@ -257,7 +257,13 @@ impl<'a> Dialog<'a> {
     #[must_use]
     pub fn resizable(self, on: bool) -> Self {
         let fit = if on { OverlayFit::Resizable } else { Overlay::dialog().fit };
-        self.overlay(|overlay| overlay.resizable(on).fit(fit))
+        self.overlay(|mut overlay| {
+            // The default least size bounds a resize; on a dialog without one it would widen a small window.
+            if !on && overlay.size_limits.min == LEAST {
+                overlay.size_limits.min = Vec2::ZERO;
+            }
+            overlay.resizable(on).fit(fit)
+        })
     }
 
     /// What takes the keyboard focus when the dialog opens.

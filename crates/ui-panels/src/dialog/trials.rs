@@ -45,6 +45,21 @@ fn escape_closes_a_cancellable_overlay_with_nothing_to_focus() {
 }
 
 #[trial]
+fn a_dialog_that_cannot_be_resized_has_no_least_size_but_one_it_is_given() {
+    let least = |dialog: Dialog<'static>| {
+        let mut min = None;
+        let _ = dialog.overlay(|overlay| {
+            min = Some(overlay.size_limits.min);
+            overlay
+        });
+        min
+    };
+    assert_eq!(least(Dialog::new("Fixed").resizable(false)), Some(Vec2::ZERO));
+    let given = Vec2::new(300.0, 200.0);
+    assert_eq!(least(Dialog::new("Fixed").overlay(|o| o.min_size(given)).resizable(false)), Some(given));
+}
+
+#[trial]
 fn a_footer_button_closes_the_dialog_by_its_role() {
     let run = |label: &str| {
         let seen = std::rc::Rc::new(Cell::new((None, None)));
