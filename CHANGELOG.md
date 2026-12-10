@@ -4,6 +4,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### Opening Windows menus releases held keys
+
+- Opening a Windows menu sends release events for held keys ([winit#67](https://github.com/storytold/winit/pull/67)).
+
 ### craft-scraft-format: recording identity on session sources (breaking)
 
 - `Source` gains three optional fields, absent in existing sessions and not written when empty: `media_identity`
