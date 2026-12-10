@@ -72,6 +72,8 @@ struct Strip<'a> {
     alt_code_ended: bool,
     /// Whether the window's keymap binds a chord to a command that is enabled now (`commands::runs_now`).
     bound: &'a dyn Fn(&Chord) -> bool,
+    /// Whether an enabled command the app runs itself binds a chord (`commands::app_runs_now`).
+    app_bound: &'a dyn Fn(&Chord) -> bool,
     /// A held key's repeats are shortcuts too (`RootEnv::shortcuts_repeat`).
     repeats: bool,
 }
@@ -142,6 +144,12 @@ impl Strip<'_> {
     /// chords type nothing.
     fn shortcut_text(&self, input: &KeyInput) -> bool {
         input.mods.alt && self.layout.candidates(input).iter().any(|chord| (self.bound)(chord))
+    }
+
+    /// Whether the press `input` is the chord of an enabled command the app runs itself (`Dispatch::App`): the bar's access
+    /// keys yield to it as to the keymap's shortcuts, and the press stays in the raw input for the app's own key handling.
+    fn app_shortcut(&self, input: &KeyInput) -> bool {
+        self.layout.candidates(input).iter().any(|chord| (self.app_bound)(chord))
     }
 
     /// Records `event` in `batch` and returns whether egui keeps it.
@@ -401,7 +409,8 @@ impl Strip<'_> {
         // Alt with Escape that the keymap binds to an enabled command is that command's chord.
         let bound = || !mods.is_none() && self.layout.candidates(input).iter().any(|chord| (self.bound)(chord));
         let escape = key == Key::Escape && (self.press_captured || (!mods.cmd && !mods.ctrl && !(self.records && !mods.is_none()) && !bound()));
-        // A shortcut comes before a mnemonic: an Alt+letter the keymap binds to an enabled command runs it. On the
+        // A shortcut comes before a mnemonic: an Alt+letter the keymap binds to an enabled command runs it, and one an
+        // enabled command the app runs itself binds stays in the raw input for the app. On the
         // focused bar a letter without Alt, Ctrl or Cmd is a title's access key, and one no title holds goes nowhere
         // (the bar's access mode), so it runs no shortcut either.
         let on_bar = self.bar_focused && !mods.alt && !mods.ctrl && !mods.cmd;
@@ -411,7 +420,7 @@ impl Strip<'_> {
             && (!self.menu_bar_without_alt || on_bar)
             && self.os != Os::Mac
             && key.is_letter()
-            && ((mods == Mods::ALT && !self.shortcut_text(input)) || on_bar);
+            && ((mods == Mods::ALT && !self.shortcut_text(input) && !self.app_shortcut(input)) || on_bar);
         let edit = self.edit_chords.iter().find(|(command, chord)| (self.edits)(*command) && self.layout.matches(chord, input, self.os));
         let egui_edit =
             self.edit_chords.iter().any(|(command, chord)| self.egui_edits.contains(*command) && self.layout.matches(chord, input, self.os));
@@ -437,7 +446,10 @@ impl Strip<'_> {
             PressUse::Tab
         } else if ctrl_tab {
             PressUse::CtrlTab
-        } else if let Some(WindowShortcut::Pane { forward }) = window_shortcut {
+        } else if let Some(WindowShortcut::Pane { forward }) = window_shortcut
+            && !self.records
+        {
+            // A focused recorder takes the pane keys as chords to record, as it takes a modified Escape.
             PressUse::Pane(forward)
         } else if escape {
             PressUse::Escape
@@ -794,6 +806,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
     // S-L177: an Alt chord's text is withheld only when the press can run its command; a bound command that is
     // disabled (Word's Alt+Shift+- Collapse outside Outline) leaves the text typed (Option+Shift+- is an em dash).
     let bound = |chord: &Chord| commands::runs_now(ctx, viewport, chord);
+    let app_bound = |chord: &Chord| commands::app_runs_now(ctx, viewport, chord);
     let press_captured = crate::runtime::pointer::press_captured_in(ctx, viewport) || crate::runtime::drag::running(ctx);
     let repeats = Env::root_for(ctx, viewport).is_some_and(|env| env.shortcuts_repeat);
     let tab_in_egui = record.tab_in_egui || focus::tab_has_no_stop(ctx, viewport);
@@ -833,6 +846,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             in_menu: record.menu.is_some(),
             alt_code_ended,
             bound: &bound,
+            app_bound: &app_bound,
             repeats,
         };
         let mut batch = Batch::default();

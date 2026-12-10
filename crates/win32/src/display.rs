@@ -10,6 +10,12 @@
 use std::ffi::c_void;
 use std::path::PathBuf;
 
+use windows_sys::Win32::Devices::Display::{
+    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO,
+    DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME, DisplayConfigGetDeviceInfo,
+    GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+};
+use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
 use winsafe::{self as w, co};
 
 /// One display attached to the desktop.
@@ -17,7 +23,7 @@ use winsafe::{self as w, co};
 pub struct Display {
     /// The GDI device name, such as `\\.\DISPLAY1`.
     pub device: String,
-    /// The monitor's name, or the display adapter's when Windows names no monitor.
+    /// The monitor's friendly name or child device description. Empty when Windows supplies neither.
     pub name: String,
     /// Whether this is the primary display.
     pub primary: bool,
@@ -36,6 +42,7 @@ pub struct Display {
 /// The displays attached to the desktop, the primary one first. Mirroring pseudo-displays are left out. A display
 /// whose enumeration fails ends the list there.
 pub fn displays() -> Vec<Display> {
+    let target_names = active_target_names();
     let mut list = Vec::new();
     for adapter in w::EnumDisplayDevices(None, None) {
         let Ok(adapter) = adapter else { break };
@@ -44,9 +51,8 @@ pub fn displays() -> Vec<Display> {
             continue;
         }
         let device = adapter.DeviceName();
-        let adapter_name = adapter.DeviceString();
         let monitor = monitor_of(&device);
-        let name = monitor.as_ref().map(|m| m.0.clone()).filter(|n| !n.trim().is_empty()).unwrap_or(adapter_name);
+        let name = display_name(&target_names, &device, monitor.as_ref().map(|(name, _)| name.as_str())).to_owned();
         let (profile, profile_error) = match monitor.as_ref().map_or(Ok(None), |m| associated_profile(&m.1)) {
             Ok(Some(path)) => (Some(path), None),
             Ok(None) => (device_context_profile(&device), None),
@@ -66,6 +72,86 @@ fn monitor_of(device: &str) -> Option<(String, String)> {
     let mut monitors = w::EnumDisplayDevices(Some(device), Some(co::EDD::GET_DEVICE_INTERFACE_NAME));
     let monitor = monitors.next()?.ok()?;
     Some((monitor.DeviceString(), monitor.DeviceKey()))
+}
+
+/// Active display paths can change between the size and data requests. Retry only on a size change.
+fn active_display_paths() -> Option<Vec<DISPLAYCONFIG_PATH_INFO>> {
+    let flags = QDC_ONLY_ACTIVE_PATHS;
+    for _ in 0..3 {
+        let (mut paths, mut modes) = (0, 0);
+        // SAFETY: both counts are writable, and the active-path flag needs no topology pointer.
+        if unsafe { GetDisplayConfigBufferSizes(flags, &mut paths, &mut modes) } != ERROR_SUCCESS || paths == 0 {
+            return None;
+        }
+        let mut path_info = vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize];
+        let mut mode_info = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
+        // SAFETY: both vectors hold the supplied number of initialized records and stay live for the call.
+        let status =
+            unsafe { QueryDisplayConfig(flags, &mut paths, path_info.as_mut_ptr(), &mut modes, mode_info.as_mut_ptr(), std::ptr::null_mut()) };
+        match status {
+            ERROR_SUCCESS => {
+                path_info.truncate(paths as usize);
+                return Some(path_info);
+            }
+            ERROR_INSUFFICIENT_BUFFER => continue,
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn active_target_names() -> Vec<(String, String)> {
+    active_display_paths().into_iter().flatten().filter_map(path_names).collect()
+}
+
+/// Pair the GDI source name with the target's friendly name. Keep an unnamed target in the result
+/// so a mirrored source does not look like a single display merely because a target lookup failed.
+fn path_names(path: DISPLAYCONFIG_PATH_INFO) -> Option<(String, String)> {
+    let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+            size: std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+            adapterId: path.sourceInfo.adapterId,
+            id: path.sourceInfo.id,
+        },
+        ..Default::default()
+    };
+    // SAFETY: the header starts a writable source-name packet and gives its complete size.
+    if unsafe { DisplayConfigGetDeviceInfo((&raw mut source).cast()) } != ERROR_SUCCESS as i32 {
+        return None;
+    }
+    let device = from_wide(&source.viewGdiDeviceName);
+    if device.is_empty() {
+        return None;
+    }
+
+    let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+            size: std::mem::size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32,
+            adapterId: path.targetInfo.adapterId,
+            id: path.targetInfo.id,
+        },
+        ..Default::default()
+    };
+    // SAFETY: the header starts a writable target-name packet and gives its complete size.
+    let friendly = if unsafe { DisplayConfigGetDeviceInfo((&raw mut target).cast()) } == ERROR_SUCCESS as i32 {
+        from_wide(&target.monitorFriendlyDeviceName)
+    } else {
+        String::new()
+    };
+    Some((device, friendly))
+}
+
+fn display_name<'a>(targets: &'a [(String, String)], device: &str, child: Option<&'a str>) -> &'a str {
+    let mut matching = targets.iter().filter(|(source, _)| source.eq_ignore_ascii_case(device));
+    let friendly = matching.next().map(|(_, name)| name.trim());
+    // A mirrored GDI source may have several physical targets. Keep its child label rather than
+    // picking one target arbitrarily or repeating the adapter's name.
+    if let Some(name) = friendly.filter(|name| !name.is_empty() && matching.next().is_none()) {
+        return name;
+    }
+    child.map(str::trim).unwrap_or_default()
 }
 
 fn frame_of(device: &str) -> [i32; 4] {
@@ -205,6 +291,22 @@ fn device_context_profile(device: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_friendly_name_follows_the_gdi_source_with_child_and_unnamed_fallbacks() {
+        let targets = [
+            (r"\\.\DISPLAY2".into(), "Desk monitor".into()),
+            (r"\\.\DISPLAY1".into(), "Built-in panel".into()),
+            (r"\\.\DISPLAY3".into(), "Projector".into()),
+            (r"\\.\DISPLAY3".into(), " ".into()),
+            (r"\\.\DISPLAY4".into(), "".into()),
+        ];
+        assert_eq!(display_name(&targets, r"\\.\display1", Some("Generic PnP Monitor")), "Built-in panel");
+        assert_eq!(display_name(&targets, r"\\.\DISPLAY2", None), "Desk monitor");
+        assert_eq!(display_name(&targets, r"\\.\DISPLAY3", Some("Mirrored monitor")), "Mirrored monitor");
+        assert_eq!(display_name(&targets, r"\\.\DISPLAY4", Some(" Child display ")), "Child display");
+        assert_eq!(display_name(&targets, r"\\.\DISPLAY5", Some(" ")), "");
+    }
 
     #[test]
     fn a_desktop_lists_the_primary_display_first_with_an_absolute_profile_path() {
