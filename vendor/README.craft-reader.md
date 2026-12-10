@@ -109,7 +109,9 @@ DeviceN space's attributes dictionary (ISO 32000-2 §8.6.6.5, Tables 71 and 72) 
 When `/Process` names DeviceCMYK or a four-component ICCBased space, the colorants its
 `/Components` lists are the process inks in order, so they separate onto the cyan, magenta,
 yellow and black plates rather than onto spot plates of their own; a name that would repeat an
-ink already in the space keeps its own plate. A spot colorant whose `/Colorants` entry is a
+ink already in the space keeps its own plate. Where spot colorants paint through the
+alternate space (`Plate::spots_as_process`), a space whose authored names include a spot still
+does, whatever `/Process` maps. A spot colorant whose `/Colorants` entry is a
 Separation space for the same colorant takes that space's look in `ColorSpace::report_spots`
 and its alternate in `ColorSpace::spot_alternate`, instead of one computed through the
 DeviceN tint transform with the other colorants at 0. Names are matched by their bytes, not by

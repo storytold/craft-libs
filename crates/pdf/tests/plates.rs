@@ -226,6 +226,47 @@ fn device_n_process_components_separate_onto_the_process_plates() {
 
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn device_n_process_components_paint_a_cmyk_mask_through_the_tint_transform() {
+    // The tint transform moves every colorant to black, so the two readings differ.
+    let space = "[/DeviceN [/P1 /P2 /P3 /P4] /DeviceCMYK 5 0 R << /Process << /ColorSpace /DeviceCMYK /Components [/P1 /P2 /P3 /P4] >> >>]";
+    let pdf = page_pdf(
+        "/N cs 0.2 0.4 0.6 0.8 scn 0 0 40 40 re f",
+        &format!("/ColorSpace << /N {space} >>"),
+        &[cmyk_tint_transform(4, "{pop pop pop 0 0 0 4 -1 roll}")],
+    );
+    let film = |spots_as_process| -> Vec<u8> {
+        let plates: Vec<_> = Ink::PROCESS
+            .iter()
+            .map(|ink| InterpreterSettings {
+                plate: Some(Plate { ink: ink.clone(), overprint: false, simulation: None, spots_as_process }),
+                ..Default::default()
+            })
+            .collect();
+        render_each(&pdf, &plates).iter().map(|p| p[(20 * 40 + 20) * 4]).collect()
+    };
+    assert_eq!(film(false), [204, 153, 102, 51], "a separation keeps the process tints");
+    assert_eq!(film(true), [255, 255, 255, 204], "a mask plate takes the tint transform's");
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_process_space_that_repeats_the_alternate_is_not_read_twice() {
+    // Each level names the next as both its alternate and its process space: 2^LEVELS spaces if
+    // both were read in full.
+    const LEVELS: usize = 25;
+    let mut objects = vec![stream("/FunctionType 4 /Domain [0 1] /Range [0 1]", b"{}")];
+    for level in 0..LEVELS {
+        let next = if level + 1 < LEVELS { format!("{} 0 R", level + 7) } else { "/DeviceGray".to_owned() };
+        objects.push(format!("[/DeviceN [/P1] {next} 5 0 R << /Process << /ColorSpace {next} /Components [/P1] >> >>]").into_bytes());
+    }
+    let pdf = page_pdf("/N cs 1 scn 0 0 40 40 re f", "/ColorSpace << /N 6 0 R >>", &objects);
+    let start = std::time::Instant::now();
+    assert_eq!(spots_seen(&pdf).len(), 1);
+    assert!(start.elapsed() < std::time::Duration::from_secs(20), "{:?}", start.elapsed());
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn device_n_process_names_are_kept_for_a_process_space_that_is_not_cmyk_or_would_repeat_an_ink() {
     let tint = || cmyk_tint_transform(2, "{pop pop 0 0 0 0}");
     let rgb = "[/DeviceN [/P1 /P2] /DeviceCMYK 5 0 R << /Process << /ColorSpace /DeviceRGB /Components [/P1 /P2 /P3] >> >>]";

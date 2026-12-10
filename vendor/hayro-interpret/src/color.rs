@@ -1345,6 +1345,9 @@ pub(crate) struct DeviceN {
     /// `/Colorants` attribute gives for a spot colorant (ISO 32000-2 §8.6.6.5, Table 71). Empty
     /// when no component has one.
     separations: Vec<Option<ColorSpace>>,
+    /// Craft patch (DeviceN attributes): whether the names as authored, before `/Process` maps
+    /// any onto a process ink, include a spot.
+    names_spot: bool,
 }
 
 impl DeviceN {
@@ -1377,9 +1380,10 @@ impl DeviceN {
                 c => c,
             })
             .collect();
+        let names_spot = colorants.iter().any(Colorant::is_spot);
         let mut separations = Vec::new();
         if let Some(attributes) = iter.next::<Dict<'_>>() {
-            map_process_names(&attributes, cache, depth, &names, &mut colorants);
+            map_process_names(&attributes, &names, &mut colorants);
             separations = colorant_separations(&attributes, cache, depth, &names, &colorants);
         }
 
@@ -1390,6 +1394,7 @@ impl DeviceN {
             is_none: all_none,
             colorants,
             separations,
+            names_spot,
         })
     }
 }
@@ -1402,25 +1407,14 @@ impl DeviceN {
 /// space is left as authored. A rename that would give two components the same ink is skipped.
 /// Components are matched by their name's bytes (§7.3.5), not by the text shown for it, so two
 /// names that read alike keep their own plates.
-fn map_process_names(attributes: &Dict<'_>, cache: &Cache, depth: u32, names: &[Name<'_>], colorants: &mut [Colorant]) {
+fn map_process_names(attributes: &Dict<'_>, names: &[Name<'_>], colorants: &mut [Colorant]) {
     let Some(process) = attributes.get::<Dict<'_>>(PROCESS) else {
         return;
     };
     let Some(components) = process.get::<Array<'_>>(COMPONENTS) else {
         return;
     };
-    let Some(space) = process
-        .get::<Object<'_>>(COLORSPACE)
-        .and_then(|o| ColorSpace::within(o, cache, depth + 1))
-    else {
-        return;
-    };
-    let cmyk = match space.0.as_ref() {
-        ColorSpaceType::DeviceCmyk => true,
-        ColorSpaceType::ICCBased(icc) => icc.0.number_components == 4,
-        _ => false,
-    };
-    if !cmyk {
+    if !process.get::<Object<'_>>(COLORSPACE).is_some_and(|o| is_cmyk_process_space(&o)) {
         return;
     }
     for (authored, ink) in components.iter::<Name<'_>>().zip(Ink::PROCESS) {
@@ -1433,6 +1427,27 @@ fn map_process_names(attributes: &Dict<'_>, cache: &Cache, depth: u32, names: &[
                 *colorant = process.clone();
             }
         }
+    }
+}
+
+/// Craft patch (DeviceN attributes): whether a `/Process` `/ColorSpace` is `DeviceCMYK` or a
+/// four-component `ICCBased` space. Told from its family alone, without reading the space: one
+/// that nests others could name this space's alternate again at every level, doubling the reads.
+fn is_cmyk_process_space(space: &Object<'_>) -> bool {
+    let family = |name: &Name<'_>| matches!(name.deref(), DEVICE_CMYK | CMYK | CALCMYK);
+    match space {
+        Object::Name(name) => family(name),
+        Object::Array(array) => {
+            let mut parts = array.flex_iter();
+            match parts.next::<Name<'_>>() {
+                Some(name) if name.deref() == ICC_BASED => {
+                    parts.next::<Stream<'_>>().and_then(|icc| icc.dict().get::<usize>(N)) == Some(4)
+                }
+                Some(name) => family(&name),
+                None => false,
+            }
+        }
+        _ => false,
     }
 }
 
@@ -1933,6 +1948,10 @@ pub(crate) enum Colorant {
 }
 
 impl Colorant {
+    fn is_spot(&self) -> bool {
+        matches!(self, Self::Ink(Ink::Spot(_)))
+    }
+
     fn from_name(name: &[u8]) -> Self {
         match name {
             b"Cyan" => Self::Ink(Ink::Cyan),
@@ -2468,13 +2487,12 @@ impl ColorSpace {
     }
 
     /// Craft patch (CMYK masks): the alternate space of a `Separation` or `DeviceN` space that
-    /// names a spot ink; `None` for other spaces, and for colorants that are all process inks,
+    /// names a spot ink (as authored, whatever `/Process` maps it onto); `None` for other spaces, and for colorants that are all process inks,
     /// `All` or `None`.
     fn spot_alternate_space(&self) -> Option<&ColorSpace> {
-        let is_spot = |c: &Colorant| matches!(c, Colorant::Ink(Ink::Spot(_)));
         match self.0.as_ref() {
-            ColorSpaceType::Separation(s) if is_spot(&s.colorant) => Some(&s.alternate_space),
-            ColorSpaceType::DeviceN(d) if !d.is_none && d.colorants.iter().any(is_spot) => {
+            ColorSpaceType::Separation(s) if s.colorant.is_spot() => Some(&s.alternate_space),
+            ColorSpaceType::DeviceN(d) if !d.is_none && d.names_spot => {
                 Some(&d.alternate_space)
             }
             _ => None,
