@@ -346,7 +346,7 @@ assuan = ["dep:craft-assuan"]
 
 atomic = ["dep:craft-atomic"]
 
-audio = ["dep:craft-audio"]
+audio = ["dep:craft-audio", "keymap", "timeline"]
 audio-aac-decode = ["audio", "craft-audio/aac-decode"]
 audio-aac-encode = ["audio", "craft-audio/aac-encode"]
 audio-ac3-decode = ["audio", "craft-audio/ac3-decode"]

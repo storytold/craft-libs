@@ -42,6 +42,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("dialogs", "browse", "the file chooser lists browse's places"),
     ("pages", "text", "the page rulers are text's ruler over a page"),
     ("review", "pages", "comment balloons sit beside placed pages"),
+    ("audio", "timeline", "the piano roll is a timeline view's body, as the docs plan (LoopCraft port q42)"),
 ];
 
 /// Family crates `m`'s `ui` depends on: through its `ui` feature, and through dependencies that turn `ui` on.
