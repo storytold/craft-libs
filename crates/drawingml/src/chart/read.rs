@@ -84,7 +84,8 @@ fn strings_capped(e: &El, cap: usize) -> (Vec<String>, bool) {
     if let Some(c) = cache {
         let declared = c.child(Local("ptCount")).and_then(|p| p.attr_local("val").and_then(value::to_u32_lossy)).unwrap_or(0) as usize;
         let n = declared.min(cap);
-        let mut cut = declared > cap;
+        // Only a dropped `c:pt` is a cut; a declared count above the cap with every point kept loses nothing.
+        let mut cut = false;
         let mut out = vec![String::new(); n];
         let mut points = c.children(Local("pt"));
         for pt in points.by_ref().take(MAX_CACHE_POINTS) {
@@ -708,6 +709,19 @@ mod tests {
         chart.title = Some("Edited".into());
         let saved = crate::chart::write::chart_xml(&chart).0;
         assert!(String::from_utf8_lossy(&saved).contains("4242.5"));
+    }
+
+    #[test]
+    fn a_declared_count_past_the_cap_with_every_point_kept_is_not_verbatim() {
+        let xml = format!(
+            r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:ser><c:val><c:numRef><c:numCache><c:ptCount val="{}"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="5"><c:v>2</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#,
+            MAX_CACHE_POINTS * 10
+        );
+        let mut chart = read_chart_xml(xml.as_bytes()).unwrap();
+        assert!(!chart.verbatim, "no point was dropped, so the chart is modelled and edits apply");
+        chart.title = Some("Edited".into());
+        let saved = crate::chart::write::chart_xml(&chart).0;
+        assert!(String::from_utf8_lossy(&saved).contains("Edited"));
     }
 
     #[test]
