@@ -480,6 +480,13 @@ pub(super) enum Parent {
     Named(String),
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many custom paragraph styles [`Styles::named_style`] has built on this thread (tests:
+    /// each style is built once, however many paragraphs name it).
+    pub(super) static BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A custom paragraph style as a document style: its name, parent and own formatting.
 #[derive(Clone, Debug)]
 pub(super) struct NamedStyle {
@@ -1631,6 +1638,8 @@ impl Styles {
             return None;
         }
         let s = self.map.get(odt)?;
+        #[cfg(test)]
+        BUILT.with(|n| n.set(n.get().saturating_add(1)));
         let lower = |n: &str| n.to_ascii_lowercase().replace("_20_", " ");
         let parent = match s.parent.as_deref() {
             None | Some("Standard") => Parent::Normal,
