@@ -3,6 +3,7 @@ use super::{
     INK_REL, INK_URI, InlineObject, MAX_STORY_DEPTH, Node, PartKind, Reader, Rels, Rgb, Shadow, ShapeEffects, ShapeExtra, ShapeKind, StoryCtx,
     TextWarp, Wrap, WrapText, cap_alt, children_of_choice, int, measure, on_off_attr, own_fill, preset_kind, rt, shape_paint, u32_of,
 };
+use craft_wordmodel::para::{RelSize, SizeFrom};
 
 impl Reader<'_> {
     // ---- drawings ----
@@ -774,6 +775,17 @@ fn anchor_float(c: &El, orders: craft_wordmodel::para::FileOrders) -> Float {
                 f.wrap_polygon = k.child("wp:wrapPolygon").and_then(wrap_polygon).map(Arc::new);
             }
             "wp:wrapTopAndBottom" => f.wrap = Wrap::TopAndBottom,
+            "wp14:sizeRelH" | "wp14:sizeRelV" => {
+                let horiz = k.name == "wp14:sizeRelH";
+                let pct = k.child(if horiz { "wp14:pctWidth" } else { "wp14:pctHeight" }).and_then(|p| p.text().trim().parse::<u32>().ok());
+                let rel = k.attr("relativeFrom").and_then(|v| SizeFrom::from_ooxml(v, horiz)).zip(pct);
+                let rel = rel.map(|(from, pct)| RelSize { from, pct: pct.min(RelSize::MAX_PCT) });
+                if horiz {
+                    f.rel_w = rel;
+                } else {
+                    f.rel_h = rel;
+                }
+            }
             "wp:wrapNone" => f.wrap = if behind { Wrap::BehindText } else { Wrap::InFrontOfText },
             "wp:positionH" | "wp:positionV" => {
                 let horiz = k.name == "wp:positionH";
