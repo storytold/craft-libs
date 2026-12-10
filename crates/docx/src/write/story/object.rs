@@ -173,7 +173,8 @@ impl Writer<'_> {
                     self.rev_open(w, props);
                     w.open("w:r", &[]);
                     self.rpr(w, props);
-                    w.leaf("w:t", &[("xml:space", "preserve")], text);
+                    let t = if self.is_del(props) { "w:delText" } else { "w:t" };
+                    w.leaf(t, &[("xml:space", "preserve")], text);
                     w.close("w:r");
                     self.rev_close(w, props);
                 }
@@ -404,6 +405,7 @@ impl Writer<'_> {
         w.empty("wp:cNvGraphicFramePr", &[]);
         w.open("a:graphic", &[]);
         w.open("a:graphicData", &[("uri", "http://schemas.microsoft.com/office/word/2010/wordprocessingShape")]);
+        self.box_del = self.box_deletion(props);
         let content = self.wsp(w, o, MemberInfo { id: None, off: (0.0, 0.0), link: None }, rels, depth);
         w.close("a:graphicData");
         w.close("a:graphic");
@@ -606,7 +608,8 @@ impl Writer<'_> {
             }
         };
         let mut remaining = craft_wordmodel::para::MAX_GROUP_CHILDREN;
-        self.write_group_members(w, children, rels, depth, &mut remaining);
+        let del = self.box_deletion(props);
+        self.write_group_members(w, children, rels, depth, &mut remaining, del);
         if canvas.is_some() && float.spin() != craft_wordmodel::geom::Spin::default() {
             // The canvas schema has no transform of its own: keep its turn in our
             // extension (Word draws it unturned, as it can't turn a canvas).
@@ -632,6 +635,7 @@ impl Writer<'_> {
         rels: &mut PartRels,
         depth: usize,
         remaining: &mut usize,
+        del: Option<u32>,
     ) {
         if depth > MAX_DEPTH {
             return;
@@ -653,12 +657,13 @@ impl Writer<'_> {
                 InlineObject::Shape { extra, .. } => {
                     let id = self.shape_docpr(extra.id);
                     let link = member_link(c.link.as_deref(), rels);
+                    self.box_del = del;
                     self.wsp(w, &c.obj, MemberInfo { id: Some(&id), off: at, link: link.as_deref() }, rels, depth);
                 }
                 InlineObject::Group { .. } if depth < MAX_DEPTH => {
                     let id = self.next_docpr();
                     let link = member_link(c.link.as_deref(), rels);
-                    self.write_inner_group(w, &c.obj, MemberInfo { id: Some(&id), off: at, link: link.as_deref() }, rels, depth + 1, remaining);
+                    self.write_inner_group(w, &c.obj, MemberInfo { id: Some(&id), off: at, link: link.as_deref() }, rels, depth + 1, remaining, del);
                 }
                 // Native ink kept from the file, with its fallback, at the member's place.
                 InlineObject::Graphic { w: iw, h: ih, float, graphic, .. } if graphic.kind == craft_wordmodel::graphic::GraphicKind::Ink => {
@@ -675,7 +680,17 @@ impl Writer<'_> {
     }
 
     /// A nested group is an inner `wpg:grpSp`, never another run or drawing anchor.
-    fn write_inner_group(&mut self, w: &mut W, o: &InlineObject, member: MemberInfo<'_>, rels: &mut PartRels, depth: usize, remaining: &mut usize) {
+    #[allow(clippy::too_many_arguments)]
+    fn write_inner_group(
+        &mut self,
+        w: &mut W,
+        o: &InlineObject,
+        member: MemberInfo<'_>,
+        rels: &mut PartRels,
+        depth: usize,
+        remaining: &mut usize,
+        del: Option<u32>,
+    ) {
         if depth > MAX_DEPTH {
             return;
         }
@@ -693,7 +708,7 @@ impl Writer<'_> {
         w.empty("a:chExt", &[("cx", &emu(ch_w.max(0.0))), ("cy", &emu(ch_h.max(0.0)))]);
         w.close("a:xfrm");
         w.close("wpg:grpSpPr");
-        self.write_group_members(w, children, rels, depth, remaining);
+        self.write_group_members(w, children, rels, depth, remaining, del);
         w.close("wpg:grpSp");
     }
 }
