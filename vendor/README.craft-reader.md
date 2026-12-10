@@ -100,7 +100,9 @@ tinted and which units its components take, so a matted image there keeps both; 
 such as L\* `[0 .5]` maps 8-bit samples through the decode path, while a single colour in such
 a space is scaled from the unit encoding before the float conversion (`ColorSpace::convert_sample`),
 so it draws as the same image sample does. A matted spot-colour image's converted-once cache
-starts again when it holds 4096 colours, so a colour repeated after them is converted once. Tests: `x_object::tests::matte_source_space`. PdfCraft's
+keeps at most 4096 colours; past that, each new colour replaces one kept colour picked
+pseudo-randomly, so a colour repeated after them is converted about once and colours recurring
+in rows longer than the cache mostly stay kept. Tests: `x_object::tests::matte_source_space`. PdfCraft's
 renderer-level tests of #7291 (`raster::tests::matte_source_space`) stay in PdfCraft.
 
 A craft-libs patch, labeled `Craft patch (CMYK masks)` in code comments,
