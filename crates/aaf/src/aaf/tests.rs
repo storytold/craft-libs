@@ -543,6 +543,206 @@ fn sound_source_offsets_use_audio_sample_rate_on_disk() {
     assert_eq!(clip.start, craft_timeline::FrameRate::FPS_25.tick_of(10));
 }
 
+/// A sound-only edit of 44.1 kHz media whose sound slots are clocked at 25 fps and which carries
+/// no sample-rate tag, as editors other than FilmCraft write it.
+fn picture_clocked_sound(media_rate: u32) -> Obj {
+    let mut doc = crate::testdoc::sound_only(None);
+    doc.sources[0].sample_rate = media_rate;
+    doc.compositions[0].sample_rate = 25;
+    let mut root = store::read(&written(&doc, false)).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let comp = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    comp.props.retain(|(p, _)| *p != pid::MOB_USER_COMMENTS);
+    root
+}
+
+fn read_with_report(root: &Obj) -> (Document, Report) {
+    let mut report = Report::default();
+    let doc = read(&store::write(root, craft_cfb::Version::V4).unwrap(), &mut report).unwrap();
+    (doc, report)
+}
+
+#[test]
+fn sound_slots_at_the_picture_rate_take_the_sample_rate_of_their_media() {
+    let (doc, report) = read_with_report(&picture_clocked_sound(44_100));
+    assert!(!report.has_warnings(), "{report}");
+    assert_eq!(doc.compositions[0].sample_rate, 44_100);
+}
+
+/// A WAVE descriptor has no AudioSamplingRate: its summary, the media file's own header, says the
+/// rate, even when its SampleRate is the picture rate.
+#[test]
+fn a_wave_summary_gives_the_media_sample_rate() {
+    let mut root = picture_clocked_sound(44_100);
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let file = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some()).unwrap();
+    let d = strong_mut(file, pid::ESSENCE_DESCRIPTION);
+    d.class = cls::WAVE_DESCRIPTOR;
+    d.props.retain(|(p, _)| {
+        ![pid::AUDIO_SAMPLING_RATE, pid::CHANNELS, pid::QUANTIZATION_BITS, pid::BLOCK_ALIGN, pid::AVERAGE_BPS, pid::LOCKED].contains(p)
+    });
+    d.set(pid::SAMPLE_RATE, Value::Data(store::rational(25, 1)));
+    d.set(pid::FILE_LENGTH, Value::Data(2500i64.to_le_bytes().to_vec()));
+    d.set(pid::WAVE_SUMMARY, Value::Data(craft_audio::essence_pcm::wav_header(0, 2, 96_000, 24)));
+    let (doc, report) = read_with_report(&root);
+    assert!(!report.has_warnings(), "{report}");
+    assert_eq!(doc.sources[0].sample_rate, 96_000);
+    assert_eq!(doc.compositions[0].sample_rate, 96_000);
+}
+
+/// A WAVE summary that ends after its format chunk, with no data chunk, still gives the rate.
+#[test]
+fn a_wave_summary_without_sample_data_gives_the_media_sample_rate() {
+    let mut root = picture_clocked_sound(44_100);
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let file = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some()).unwrap();
+    let d = strong_mut(file, pid::ESSENCE_DESCRIPTION);
+    d.class = cls::WAVE_DESCRIPTOR;
+    d.props.retain(|(p, _)| {
+        ![pid::AUDIO_SAMPLING_RATE, pid::CHANNELS, pid::QUANTIZATION_BITS, pid::BLOCK_ALIGN, pid::AVERAGE_BPS, pid::LOCKED].contains(p)
+    });
+    d.set(pid::SAMPLE_RATE, Value::Data(store::rational(25, 1)));
+    d.set(pid::FILE_LENGTH, Value::Data(2500i64.to_le_bytes().to_vec()));
+    let mut summary = craft_audio::essence_pcm::wav_header(0, 2, 96_000, 24);
+    let data = summary.windows(4).position(|w| w == b"data").unwrap();
+    summary.truncate(data);
+    d.set(pid::WAVE_SUMMARY, Value::Data(summary));
+    let (doc, report) = read_with_report(&root);
+    assert!(!report.has_warnings(), "{report}");
+    assert_eq!(doc.compositions[0].sample_rate, 96_000);
+}
+
+/// A SampleRate at a picture rate such as 30000/1001 is not taken for the media's sample rate.
+#[test]
+fn a_picture_rate_sample_rate_is_not_an_audio_rate() {
+    let mut root = picture_clocked_sound(44_100);
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let file = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some()).unwrap();
+    let d = strong_mut(file, pid::ESSENCE_DESCRIPTION);
+    d.props.retain(|(p, _)| *p != pid::AUDIO_SAMPLING_RATE);
+    d.set(pid::SAMPLE_RATE, Value::Data(store::rational(30_000, 1001)));
+    let (doc, report) = read_with_report(&root);
+    assert_eq!(doc.compositions[0].sample_rate, 48_000);
+    assert!(report.to_string().contains("48 kHz assumed"), "{report}");
+}
+
+/// A whole SampleRate stored unreduced, such as 88200/2, is that many samples a second.
+#[test]
+fn an_unreduced_whole_sample_rate_is_an_audio_rate() {
+    let mut root = picture_clocked_sound(44_100);
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let file = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some()).unwrap();
+    let d = strong_mut(file, pid::ESSENCE_DESCRIPTION);
+    d.props.retain(|(p, _)| *p != pid::AUDIO_SAMPLING_RATE);
+    d.set(pid::SAMPLE_RATE, Value::Data(store::rational(88_200, 2)));
+    let (doc, report) = read_with_report(&root);
+    assert!(!report.has_warnings(), "{report}");
+    assert_eq!(doc.sources[0].sample_rate, 44_100);
+    assert_eq!(doc.compositions[0].sample_rate, 44_100);
+}
+
+/// An RF64 or BW64 WAVE summary gives the media's rate, as a RIFF one does.
+#[test]
+fn rf64_and_bw64_wave_summaries_give_the_media_sample_rate() {
+    for container in [b"RF64", b"BW64"] {
+        let mut root = picture_clocked_sound(44_100);
+        let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+        let file = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some()).unwrap();
+        let d = strong_mut(file, pid::ESSENCE_DESCRIPTION);
+        d.class = cls::WAVE_DESCRIPTOR;
+        d.props.retain(|(p, _)| {
+            ![pid::AUDIO_SAMPLING_RATE, pid::CHANNELS, pid::QUANTIZATION_BITS, pid::BLOCK_ALIGN, pid::AVERAGE_BPS, pid::LOCKED].contains(p)
+        });
+        d.set(pid::SAMPLE_RATE, Value::Data(store::rational(25, 1)));
+        d.set(pid::FILE_LENGTH, Value::Data(2500i64.to_le_bytes().to_vec()));
+        let mut summary = craft_audio::essence_pcm::wav_header(0, 2, 96_000, 24);
+        summary[..4].copy_from_slice(container);
+        d.set(pid::WAVE_SUMMARY, Value::Data(summary));
+        let (doc, _) = read_with_report(&root);
+        assert_eq!(doc.compositions[0].sample_rate, 96_000, "{}", String::from_utf8_lossy(container));
+    }
+}
+
+/// Embedded essence that is a whole 96 kHz WAVE file, behind a descriptor that only gives the
+/// picture rate, sets the edit's rate in the preview, which leaves the essence unread, as in a
+/// full read.
+#[test]
+fn the_preview_takes_the_rate_of_embedded_wave_essence() {
+    let pcm = crate::testdoc::pcm_ramp(9_600, 2, 3);
+    let mut doc = crate::testdoc::sound_only(Some(pcm.clone()));
+    doc.sources[0].sample_rate = 25;
+    doc.compositions[0].sample_rate = 25;
+    let mut root = store::read(&written(&doc, false)).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let comp = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    comp.props.retain(|(p, _)| *p != pid::MOB_USER_COMMENTS);
+    let file = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.strong(pid::ESSENCE_DESCRIPTION).is_some()).unwrap();
+    let d = strong_mut(file, pid::ESSENCE_DESCRIPTION);
+    d.props.retain(|(p, _)| *p != pid::AUDIO_SAMPLING_RATE);
+    d.set(pid::SAMPLE_RATE, Value::Data(store::rational(25, 1)));
+    let mut wave = craft_audio::essence_pcm::wav_header(pcm.len() as u32, 2, 96_000, 16);
+    wave.extend_from_slice(&pcm);
+    let essence = objs_mut(content, pid::ESSENCE_DATA).first_mut().unwrap();
+    essence.set(pid::ESSENCE_STREAM, Value::Stream(wave));
+    let (full, _) = read_with_report(&root);
+    assert_eq!(full.compositions[0].sample_rate, 96_000, "a full read takes the essence's rate");
+    let bytes = store::write(&root, craft_cfb::Version::V4).unwrap();
+    let preview = preview::Preview::open(std::io::Cursor::new(bytes), &Default::default(), &mut Report::default()).unwrap();
+    assert_eq!(preview.document().compositions[0].sample_rate, 96_000);
+}
+
+/// A sound slot clocked at a whole rate stored unreduced, such as 88200/2, gives the edit that
+/// rate, as the same value on a descriptor does.
+#[test]
+fn a_sound_slot_at_an_unreduced_whole_rate_sets_the_edit_rate() {
+    let mut root = picture_clocked_sound(25);
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let comp = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    for slot in objs_mut(comp, pid::SLOTS) {
+        slot.set(pid::EDIT_RATE, Value::Data(store::rational(88_200, 2)));
+    }
+    let (doc, _) = read_with_report(&root);
+    assert_eq!(doc.compositions[0].sample_rate, 44_100);
+}
+
+/// With no rate anywhere the edit still reads at 48 kHz, and the report says it was assumed.
+#[test]
+fn an_assumed_sample_rate_is_reported() {
+    let (doc, report) = read_with_report(&picture_clocked_sound(25));
+    assert_eq!(doc.compositions[0].sample_rate, 48_000);
+    assert!(report.to_string().contains("48 kHz assumed"), "{report}");
+}
+
+/// A nested sequence with no known sample rate is read at an assumed 48 kHz, but that guess doesn't
+/// outvote the 44.1 kHz media its parent's own sound clips play.
+#[test]
+fn a_nested_sequence_with_an_assumed_rate_does_not_set_its_parents_rate() {
+    let r = FrameRate::FPS_25;
+    let mut media = source("item:1", "/m/a.wav", CKind::Sound, r, 16, None);
+    media.sample_rate = 44_100;
+    // "S" plays media whose only rate is the picture rate, so its own rate is assumed
+    let mut unknown = source("item:2", "/m/b.wav", CKind::Sound, r, 16, None);
+    unknown.sample_rate = 25;
+    let mut inner = composition("S", r, vec![track(CKind::Sound, "A1", 1, vec![clip(r, 1, 0, 40, "b")])]);
+    inner.sample_rate = 25;
+    let mut nest = source("seq:2", "S", CKind::Sound, r, 16, None);
+    (nest.path, nest.nested, nest.length) = (None, Some(0), r.tick_of(40));
+    // "Outer" plays the 44.1 kHz media once and the nested sequence twice
+    let items = vec![clip(r, 0, 0, 20, "a"), clip(r, 2, 0, 20, "S"), clip(r, 2, 20, 20, "S")];
+    let mut outer = composition("Outer", r, vec![track(CKind::Sound, "A1", 1, items)]);
+    outer.sample_rate = 25;
+    let doc = Document { compositions: vec![outer], sources: vec![media, unknown, nest], nested: vec![inner] };
+    let mut root = store::read(&written(&doc, false)).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    for comp in objs_mut(content, pid::MOBS).iter_mut().filter(|m| m.class == cls::COMPOSITION_MOB) {
+        comp.props.retain(|(p, _)| *p != pid::MOB_USER_COMMENTS);
+    }
+    let (doc, report) = read_with_report(&root);
+    assert_eq!(doc.nested.len(), 1, "{report}");
+    assert!(report.to_string().contains("48 kHz assumed"), "the nested sequence's rate is assumed: {report}");
+    assert_eq!(doc.compositions[0].sample_rate, 44_100, "{report}");
+}
+
 #[test]
 fn flattened_selectors_and_nested_scopes_are_reported() {
     for (class, property, message) in
@@ -777,4 +977,335 @@ fn preview_retains_embedded_source_with_incomplete_descriptor() {
     assert_eq!(preview.document().compositions, eager.compositions);
     assert!(preview.is_embedded(0));
     assert!(preview.pcm(0).is_none());
+}
+
+/// Independently specified AAF MobID fields and MXF ST 330 bytes, including
+/// nonzero instance bytes. The two mono files belong to the same editorial master.
+fn turnover_audio_id(channel: u8) -> ([u8; 32], [u8; 32]) {
+    let label = [6, 10, 43, 52, 1, 1, 1, 5, 1, 1, 15, 32, 19, 0, 1, channel];
+    let mut aaf = [0; 32];
+    aaf[..16].copy_from_slice(&label);
+    aaf[16..].copy_from_slice(&[4, 3, 2, 1, 6, 5, 8, 7, 9, 10, 11, 12, 13, 14, 15, 16]);
+    let mut mxf = [0; 32];
+    mxf[..16].copy_from_slice(&label);
+    mxf[16..].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+    (aaf, mxf)
+}
+
+#[test]
+fn legacy_material_label_is_normalized_only_for_the_legacy_creation_method() {
+    let (mut aaf, mut canonical) = turnover_audio_id(1);
+    aaf[24..].copy_from_slice(&[6, 14, 43, 52, 0x7f, 0x7f, 42, 128]);
+    canonical[24..].copy_from_slice(&aaf[24..]);
+    assert_eq!(read::package_umid(aaf), canonical);
+    aaf[11] = 0;
+    canonical[11] = 0;
+    canonical[16..].rotate_left(8);
+    assert_eq!(read::package_umid(aaf), canonical);
+}
+
+fn audio_turnover() -> Vec<u8> {
+    audio_turnover_with(|i, name| vec![clip(FrameRate::FPS_24, i, 0, 1, name)], None)
+}
+
+/// Two mono OP-Atom references with the given track items. `file_samples` overrides the
+/// descriptors' declared file length (at 48 kHz), which may then be shorter than the master.
+fn audio_turnover_with(items: impl Fn(usize, &str) -> Vec<CItem>, file_samples: Option<i64>) -> Vec<u8> {
+    let rate = FrameRate::FPS_24;
+    let names = ["left.mxf", "right.mxf"];
+    let mut doc = Document::default();
+    let mut tracks = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        let mut mono = source("dialogue", name, CKind::Sound, rate, 24, None);
+        mono.channels = 1;
+        mono.file_channels = 1;
+        doc.sources.push(mono);
+        tracks.push(track(CKind::Sound, name, i as u32 + 1, items(i, name)));
+    }
+    doc.compositions.push(composition("Turnover", rate, tracks));
+    let mut root = store::read(&written(&doc, false)).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let mobs = objs_mut(content, pid::MOBS);
+    let mut replacements = std::collections::HashMap::new();
+    for mob in mobs.iter_mut().filter(|m| m.class == cls::SOURCE_MOB) {
+        let name = mob.string(pid::MOB_NAME).unwrap();
+        let i = names.iter().position(|n| *n == name).unwrap();
+        let (aaf, _) = turnover_audio_id(i as u8 + 1);
+        replacements.insert(mob.mob_id(pid::MOB_ID).unwrap(), aaf);
+        mob.set(pid::MOB_ID, Value::Data(aaf.to_vec()));
+        if let Some(samples) = file_samples {
+            strong_mut(mob, pid::ESSENCE_DESCRIPTION).set(pid::FILE_LENGTH, Value::Data(samples.to_le_bytes().to_vec()));
+        }
+    }
+    let master = mobs.iter_mut().find(|m| m.class == cls::MASTER_MOB).unwrap();
+    for slot in objs_mut(master, pid::SLOTS) {
+        let segment = strong_mut(slot, pid::SEGMENT);
+        let id = replacements[&segment.mob_id(pid::SOURCE_ID).unwrap()];
+        segment.set(pid::SOURCE_ID, Value::Data(id.to_vec()));
+    }
+    store::write(&root, craft_cfb::Version::V4).unwrap()
+}
+
+#[test]
+fn renamed_opatom_audio_matches_by_file_package_and_preserves_the_aaf_slot() {
+    use craft_media::mxf::{self, OpAtomPcm, OperationalPattern, PackageIds, TrackKind, Umid};
+
+    let dir = tempfile::tempdir().unwrap();
+    let aaf = audio_turnover();
+    let read = read_with_file_references(&aaf, &ReadOptions::default(), &mut Report::default()).unwrap();
+    assert_eq!(read.document, read_clean(&aaf));
+    assert_eq!(read.file_references.len(), 2);
+    let left = dir.path().join("left.mxf");
+    let right = dir.path().join("right.mxf");
+    let moved = dir.path().join("stage-rename.mxf");
+    let ids = PackageIds::from_seed("turnover", "dialogue");
+    for (i, path) in [&left, &right].into_iter().enumerate() {
+        let (_, uid) = turnover_audio_id(i as u8 + 1);
+        let opts = OpAtomPcm {
+            sample_rate: 48_000,
+            bits: 24,
+            channels: 1,
+            edit_rate: None,
+            ids: PackageIds { file: Umid(uid), ..ids.clone() },
+            timecode: None,
+        };
+        std::fs::write(path, mxf::write_opatom_pcm(&opts, &vec![i as i32; 2_000]).unwrap()).unwrap();
+    }
+    let matches = |path: &std::path::Path, reference: FileReference| {
+        let bytes = std::fs::read(path).unwrap();
+        let file = mxf::open(&bytes[..]).unwrap();
+        assert_eq!(file.operational_pattern, OperationalPattern::Atom);
+        assert_eq!(file.material_package_uid, Some(ids.material.0));
+        assert_eq!(reference.source_slot, 1);
+        assert_ne!(file.tracks[0].track_id, reference.source_slot);
+        assert!(file.op_atom_track_by_package(&ids.material.0, TrackKind::Sound).is_none());
+        assert!(file.op_atom_track_by_package(&reference.file_package_umid, TrackKind::Picture).is_none());
+        file.op_atom_track_by_package(&reference.file_package_umid, TrackKind::Sound).is_some()
+    };
+    let lookup = |suffix: &str| {
+        let i = read.document.sources.iter().position(|s| s.path.as_deref().is_some_and(|p| p.ends_with(suffix))).unwrap();
+        read.file_references[&i]
+    };
+    let first = lookup("left.mxf");
+    let second = lookup("right.mxf");
+    assert!(matches(&left, first) && matches(&right, second));
+    std::fs::rename(&left, &moved).unwrap();
+    std::fs::copy(&right, &left).unwrap();
+    assert!(matches(&moved, first));
+    assert!(!matches(&left, first));
+    assert!(matches(&left, second));
+}
+
+#[test]
+fn turnover_reader_retains_file_slots_and_accounts_for_aggregate_metadata() {
+    let bytes = audio_turnover();
+    let result = turnover::read(&bytes, None).unwrap();
+    let references = read_with_file_references(&bytes, &ReadOptions::default(), &mut Report::default()).unwrap();
+    assert_eq!(result.sources.len(), 2);
+    for (i, src) in result.sources.iter().enumerate() {
+        assert_eq!(src.reference, references.file_references[&i]);
+        assert_eq!(src.reference.file_package_umid, turnover_audio_id(i as u8 + 1).1);
+    }
+    assert!(store::read_limited(&bytes, craft_cfb::Limits::default(), 1).is_err());
+}
+
+#[test]
+fn turnover_marks_only_descriptors_in_the_mxf_container() {
+    let mut root = store::read(&audio_turnover()).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let left = objs_mut(content, pid::MOBS)
+        .iter_mut()
+        .find(|m| m.class == cls::SOURCE_MOB && m.get(pid::ESSENCE_DESCRIPTION).is_some() && m.string(pid::MOB_NAME).as_deref() == Some("left.mxf"))
+        .unwrap();
+    strong_mut(left, pid::ESSENCE_DESCRIPTION)
+        .set(pid::CONTAINER_FORMAT, Value::Weak(path::CONTAINER_DEFS.to_vec(), pid::IDENTIFICATION, def::CONTAINER_MXF.to_vec()));
+    let result = turnover::read(&store::write(&root, craft_cfb::Version::V4).unwrap(), None).unwrap();
+    let marked: Vec<_> = result.sources.iter().map(|s| (s.name.as_str(), s.mxf_container)).collect();
+    assert!(marked.contains(&("left.mxf", true)), "{marked:?}");
+    assert!(marked.contains(&("right.mxf", false)), "an external-container descriptor stays unmarked: {marked:?}");
+}
+
+#[test]
+fn a_turnover_clip_with_no_source_reads_as_silence() {
+    let bytes = audio_turnover();
+    let mut root = store::read(&bytes).unwrap();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let comp = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    let clip = objs_mut(comp, pid::SLOTS)
+        .iter_mut()
+        .filter_map(|s| s.get(pid::SEGMENT).is_some().then(|| strong_mut(s, pid::SEGMENT)))
+        .filter(|seg| seg.class == cls::SEQUENCE)
+        .find_map(|seg| objs_mut(seg, pid::COMPONENTS).iter_mut().find(|c| c.class == cls::SOURCE_CLIP))
+        .unwrap();
+    clip.set(pid::SOURCE_ID, Value::Data(vec![0; 32]));
+    let before = turnover::read(&bytes, None).unwrap();
+    let after = turnover::read(&store::write(&root, craft_cfb::Version::V4).unwrap(), None).unwrap();
+    let cuts = |t: &turnover::Turnover| t.tracks.iter().map(|t| t.cuts.len()).sum::<usize>();
+    assert_eq!(cuts(&after), cuts(&before) - 1, "the sourceless clip is not a cut");
+    assert!(before.tracks.iter().zip(&after.tracks).all(|(b, a)| b.duration == a.duration), "track lengths are kept");
+    assert!(after.warnings.iter().any(|w| w.contains("as silence")), "{:?}", after.warnings);
+}
+
+#[test]
+fn a_turnover_composition_is_selected_by_its_urn_in_any_case() {
+    let bytes = audio_turnover();
+    let listed = turnover::read(&bytes, Some("urn:smpte:umid:none")).err().unwrap().to_string();
+    let start = listed.find("urn:smpte:umid:").unwrap();
+    let urn = &listed[start..start + listed[start..].find('"').unwrap()];
+    assert!(turnover::read(&bytes, Some(&urn.to_uppercase())).is_ok());
+}
+
+#[test]
+fn a_turnover_with_embedded_audio_is_refused_as_embedded_however_large() {
+    // Above the turnover profile's 32 MiB stream limit, so reading the essence would fail first.
+    let pcm = crate::testdoc::pcm_ramp((33 << 20) / 4, 2, 3);
+    let mut doc = crate::testdoc::sound_only(Some(pcm));
+    let items = &mut doc.compositions[0].tracks[0].items;
+    items.truncate(1);
+    if let Some(CItem::Clip(c)) = items.first_mut() {
+        c.gain = None;
+    }
+    let error = turnover::read(&written(&doc, false), None).err().unwrap().to_string();
+    assert!(error.contains("Embedded essence unsupported"), "{error}");
+}
+
+/// The audio turnover's object tree, to change before writing it back.
+fn turnover_root() -> Obj {
+    store::read(&audio_turnover()).unwrap()
+}
+
+fn turnover_mobs(root: &mut Obj) -> &mut Vec<Obj> {
+    objs_mut(strong_mut(strong_mut(root, pid::ROOT_HEADER), pid::CONTENT), pid::MOBS)
+}
+
+/// The first composition track's sequence of components.
+fn turnover_track(root: &mut Obj) -> &mut Obj {
+    let comp = turnover_mobs(root).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    objs_mut(comp, pid::SLOTS)
+        .iter_mut()
+        .filter_map(|s| s.get(pid::SEGMENT).is_some().then(|| strong_mut(s, pid::SEGMENT)))
+        .find(|seg| seg.class == cls::SEQUENCE && seg.objs(pid::COMPONENTS).iter().any(|c| c.class == cls::SOURCE_CLIP))
+        .unwrap()
+}
+
+fn turnover_error(root: &Obj) -> String {
+    turnover::read(&store::write(root, craft_cfb::Version::V4).unwrap(), None).err().map(|e| e.to_string()).unwrap_or_default()
+}
+
+#[test]
+fn damaged_turnovers_never_panic() {
+    let bytes = audio_turnover();
+    for cut in (0..bytes.len()).step_by(97) {
+        let _ = turnover::read(&bytes[..cut], None);
+    }
+    let mut seed = 0x5A5A_4321_8765_CBA9u64;
+    for _ in 0..400 {
+        let mut g = bytes.clone();
+        for _ in 0..8 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let at = (seed as usize) % g.len();
+            g[at] = (seed >> 40) as u8;
+        }
+        let _ = turnover::read(&g, None);
+    }
+}
+
+#[test]
+fn a_master_clip_that_points_back_to_itself_is_refused() {
+    let mut root = turnover_root();
+    let master = turnover_mobs(&mut root).iter_mut().find(|m| m.class == cls::MASTER_MOB).unwrap();
+    let own = master.mob_id(pid::MOB_ID).unwrap();
+    let slot = &mut objs_mut(master, pid::SLOTS)[0];
+    let slot_id = slot.u32(pid::SLOT_ID).unwrap();
+    let segment = strong_mut(slot, pid::SEGMENT);
+    let clip = if segment.class == cls::SEQUENCE { &mut objs_mut(segment, pid::COMPONENTS)[0] } else { segment };
+    clip.set(pid::SOURCE_ID, Value::Data(own.to_vec())).set(pid::SOURCE_MOB_SLOT_ID, Value::Data(slot_id.to_le_bytes().to_vec()));
+    let error = turnover_error(&root);
+    assert!(error.contains("Cyclic"), "{error}");
+}
+
+#[test]
+fn audio_components_past_the_turnover_limit_are_refused() {
+    let mut root = turnover_root();
+    let track = turnover_track(&mut root);
+    let components = objs_mut(track, pid::COMPONENTS);
+    let filler = Obj::new(cls::FILLER)
+        .with(pid::DATA_DEFINITION, components[0].get(pid::DATA_DEFINITION).unwrap().clone())
+        .data_prop(pid::LENGTH, 1i64.to_le_bytes().to_vec());
+    components.resize(100_001, filler);
+    let error = turnover_error(&root);
+    assert!(error.contains("Too many audio components"), "{error}");
+}
+
+#[test]
+fn a_source_id_longer_than_a_mob_id_is_missing() {
+    let mut root = turnover_root();
+    let clip = objs_mut(turnover_track(&mut root), pid::COMPONENTS).iter_mut().find(|c| c.class == cls::SOURCE_CLIP).unwrap();
+    let mut id = clip.mob_id(pid::SOURCE_ID).unwrap().to_vec();
+    id.push(0);
+    clip.set(pid::SOURCE_ID, Value::Data(id));
+    let error = turnover_error(&root);
+    assert!(error.contains("Missing source mob ID"), "{error}");
+}
+
+#[test]
+fn the_turnover_profile_has_tighter_storage_limits_than_the_general_reader() {
+    // `objects` extra objects, each with `props` unknown properties of 60,000 bytes (the most one
+    // property holds), so each object's property stream is `props` × 60,000 bytes.
+    let padded = |objects: usize, props: u16| {
+        let mut root = turnover_root();
+        let mut pad = Obj::new(cls::FILLER);
+        for p in 0..props {
+            pad.set(0xF000 + p, Value::Data(vec![0x5a; 60_000]));
+        }
+        let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+        content.set(0xF000, Value::StrongVec(vec![pad; objects]));
+        store::write(&root, craft_cfb::Version::V4).unwrap()
+    };
+    let refused = |bytes: &[u8]| {
+        assert!(store::read(bytes).is_ok(), "the general reader accepts it");
+        turnover::read(bytes, None).err().map(|e| e.to_string()).unwrap_or_default()
+    };
+    // One 36 MB property stream: over the profile's 32 MiB stream limit.
+    let error = refused(&padded(1, 600));
+    assert!(error.contains("limit"), "{error}");
+    // Five 27 MB streams: each under that limit, together over the profile's 128 MiB budget.
+    // (the remaining budget caps the fifth read, so the stream reader reports it)
+    let error = refused(&padded(5, 450));
+    assert!(error.contains("limit"), "{error}");
+    // Over 400,000 directory entries: each object is a storage and a property stream.
+    let mut root = turnover_root();
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    content.set(0xF000, Value::StrongVec(vec![Obj::new(cls::FILLER); 200_001]));
+    let error = refused(&store::write(&root, craft_cfb::Version::V4).unwrap());
+    assert!(error.contains("limit"), "{error}");
+}
+
+#[test]
+fn turnover_tracks_keep_trailing_filler_and_all_filler_length() {
+    let rate = FrameRate::FPS_24;
+    let bytes = audio_turnover_with(
+        |i, name| if i == 0 { vec![clip(rate, i, 0, 24, name), CItem::Filler(rate.tick_of(24))] } else { vec![CItem::Filler(rate.tick_of(48))] },
+        None,
+    );
+    let result = turnover::read(&bytes, None).unwrap();
+    assert_eq!(result.tracks.len(), 2);
+    assert_eq!(result.tracks[0].cuts.len(), 1);
+    assert_eq!(result.tracks[0].cuts[0].end, turnover::Ratio(1, 1), "the cut ends after one second");
+    assert_eq!(result.tracks[0].duration, turnover::Ratio(2, 1), "one second of cut and one of trailing filler");
+    assert!(result.tracks[1].cuts.is_empty());
+    assert_eq!(result.tracks[1].duration, turnover::Ratio(2, 1), "an all-filler track keeps its length");
+}
+
+#[test]
+fn a_turnover_cut_past_its_files_declared_length_is_refused() {
+    let rate = FrameRate::FPS_24;
+    // Each file declares one second (48,000 samples); the master slot is longer.
+    let inside = audio_turnover_with(|i, name| vec![clip(rate, i, 0, 24, name)], Some(48_000));
+    assert!(turnover::read(&inside, None).is_ok(), "a cut ending exactly at the file's end is inside");
+    let outside = audio_turnover_with(|i, name| vec![clip(rate, i, 48, 24, name)], Some(48_000));
+    let error = turnover::read(&outside, None).err().expect("a cut two seconds into a one-second file");
+    assert!(error.to_string().contains("exceeds file length"), "{error}");
 }

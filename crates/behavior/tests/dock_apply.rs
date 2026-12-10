@@ -3,7 +3,8 @@
 use craft_behavior::Axis;
 use craft_behavior::dock::{
     Action, Column, DockEdge, DockError, DockPlacement, DockSide, Floating, Group, Layout, NamedWorkspace, Node, PanelPlace, PanelState, Permissions,
-    SplitSize, Target, Workspace, WorkspaceChrome, WorkspaceKeeps, WorkspaceSet, node_at,
+    SplitSize, StackEntry, Target, Workspace, WorkspaceChrome, WorkspaceDeletes, WorkspaceEdits, WorkspaceError, WorkspaceKeeps, WorkspaceSet,
+    node_at,
 };
 use emath::{Rect, pos2, vec2};
 
@@ -170,6 +171,120 @@ fn only_a_replacement_changes_the_live_generation() {
     assert_eq!(loaded, live, "the generation is not saved and not part of equality");
 }
 
+/// Under `UntilSaved` only the current workspace's edit is kept; Save Changes on a built-in saves an override that
+/// Reset returns to and Restore Original drops; a built-in keeps its name; deleting the current workspace shows the
+/// first built-in; the overrides are stored, and a file without them loads.
+#[test]
+fn until_saved_workspaces_keep_only_the_current_edit_and_saved_changes() {
+    let edit = Workspace::new(Layout::new(Some(tabs(&[1, 3, 4], 0)), Vec::new()));
+    let color = Workspace::new(Layout::new(Some(tabs(&[2], 0)), Vec::new()));
+    let mut set = WorkspaceSet::new(vec![NamedWorkspace::new("edit", "Edit", edit.clone()), NamedWorkspace::new("color", "Color", color)])
+        .edits(WorkspaceEdits::UntilSaved)
+        .deletes(WorkspaceDeletes::Current);
+    let mut live = edit;
+
+    // The host records the current workspace's edit as it is made; leaving the workspace drops it.
+    live.set_visible(3, false, None, false, allow).unwrap();
+    set.edited.insert(set.current.clone(), live.clone());
+    set.select("color", &mut live).unwrap();
+    assert!(set.edited.is_empty(), "leaving a workspace drops its edit");
+    set.select("edit", &mut live).unwrap();
+    assert!(live.layout().contains(&3), "coming back shows the layout without the dropped edit");
+
+    // Save Changes over a built-in keeps the code layout and saves an override that Reset returns to.
+    live.set_visible(3, false, None, false, allow).unwrap();
+    set.edited.insert(set.current.clone(), live.clone());
+    set.save_changes(&live).unwrap();
+    assert!(set.overrides.contains_key("edit") && !set.edited.contains_key("edit"), "the edit became the override");
+    live.set_visible(4, false, None, false, allow).unwrap();
+    set.edited.insert(set.current.clone(), live.clone());
+    set.reset(&mut live).unwrap();
+    assert!(!live.layout().contains(&3) && live.layout().contains(&4), "Reset returns to the saved changes, not the code layout");
+    assert_eq!(set.layout(), set.overrides.get("edit"), "the workspace shows its override");
+
+    // The override is stored; a file from before overrides loads with none.
+    let stored = serde_json::to_string(&set).unwrap();
+    let mut loaded: WorkspaceSet<u32> = serde_json::from_str(&stored).unwrap();
+    loaded.builtin = set.builtin.clone();
+    loaded.edits = set.edits;
+    loaded.deletes = set.deletes;
+    assert_eq!(loaded, set, "the override round-trips");
+    let mut older: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    assert!(older.as_object_mut().and_then(|file| file.remove("overrides")).is_some(), "the file names overrides");
+    let older: WorkspaceSet<u32> = serde_json::from_value(older).unwrap();
+    assert!(older.overrides.is_empty() && older.current == set.current, "a file without overrides loads");
+
+    // Restore Original drops the override and shows the code layout; a workspace with no override refuses.
+    set.restore_original("edit", &mut live).unwrap();
+    assert!(set.overrides.is_empty() && live.layout().contains(&3), "Restore Original shows the code layout");
+    assert_eq!(set.restore_original("color", &mut live), Err(WorkspaceError::UnknownId));
+
+    // A built-in keeps its name; a saved workspace takes a free name and keeps its id, and the current one stays.
+    let mine = set.save("Mine", live.clone(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    let other = set.save("Other", live.clone(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    assert_eq!(set.rename("edit", "Cut"), Err(WorkspaceError::BuiltinKeepsName));
+    assert_eq!(set.rename(&mine, "other"), Err(WorkspaceError::NameTaken), "another saved workspace has the name");
+    assert_eq!(set.rename(&mine, "Color"), Err(WorkspaceError::NameTaken), "a built-in has the name");
+    set.rename(&mine, "Mine Too").unwrap();
+    assert_eq!(set.find(&mine).map(|w| w.name.as_str()), Some("Mine Too"));
+    assert_eq!(set.current, other, "a rename leaves the current workspace current");
+
+    // Deleting the current workspace makes the first built-in current and shows the layout it shows (its override).
+    set.select("edit", &mut live).unwrap();
+    live.set_visible(3, false, None, false, allow).unwrap();
+    set.save_changes(&live).unwrap();
+    set.select(&other, &mut live).unwrap();
+    assert!(live.layout().contains(&3), "the saved workspace shows its own layout");
+    set.delete_live(&other, &mut live).unwrap();
+    assert!(set.find(&other).is_none());
+    assert_eq!(Some(&set.current), set.builtin.first().map(|w| &w.id), "the first built-in is current");
+    assert!(!live.layout().contains(&3), "live shows the first built-in's override");
+
+    // Restoring a workspace that is not current leaves the live layout alone.
+    set.select("color", &mut live).unwrap();
+    set.restore_original("edit", &mut live).unwrap();
+    assert!(live.layout().contains(&2) && !live.layout().contains(&1), "live still shows the current workspace");
+}
+
+/// By default the current workspace can't be deleted and the live layout stays; another saved one can. A set that never
+/// saved over a built-in stores no overrides.
+#[test]
+fn the_current_workspace_is_not_deleted_by_default() {
+    let edit = Workspace::new(Layout::new(Some(tabs(&[1, 3], 0)), Vec::new()));
+    let mut set = WorkspaceSet::new(vec![NamedWorkspace::new("edit", "Edit", edit.clone())]);
+    let mut live = edit;
+    let other = set.save("Other", live.clone(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    let mine = set.save("Mine", live.clone(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+    live.set_visible(3, false, None, false, allow).unwrap();
+    let before = live.clone();
+    assert_eq!(set.delete_live(&mine, &mut live), Err(WorkspaceError::CurrentCannotBeDeleted));
+    assert!(set.find(&mine).is_some() && set.current == mine && live == before, "the refused delete changes nothing");
+    set.delete_live(&other, &mut live).unwrap();
+    assert!(set.find(&other).is_none() && live == before, "another saved workspace is deleted, the live layout kept");
+    let stored: serde_json::Value = serde_json::to_value(&set).unwrap();
+    assert!(stored.get("overrides").is_none(), "no overrides are written while there are none: {stored}");
+}
+
+/// `delete` without the live workspace refuses the current one whatever `WorkspaceDeletes` says and deletes another
+/// saved one; `delete_live` under `WorkspaceDeletes::Current` deletes the current one too.
+#[test]
+fn delete_without_the_live_workspace_never_deletes_the_current_one() {
+    let edit = Workspace::new(Layout::new(Some(tabs(&[1, 3], 0)), Vec::new()));
+    for deletes in [WorkspaceDeletes::NotCurrent, WorkspaceDeletes::Current] {
+        let mut set = WorkspaceSet::new(vec![NamedWorkspace::new("edit", "Edit", edit.clone())]).deletes(deletes);
+        let mut live = edit.clone();
+        let other = set.save("Other", live.clone(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+        let mine = set.save("Mine", live.clone(), WorkspaceChrome::default(), WorkspaceKeeps::NONE).unwrap();
+        assert_eq!(set.delete(&mine), Err(WorkspaceError::CurrentCannotBeDeleted), "{deletes:?}");
+        assert!(set.find(&mine).is_some() && set.current == mine, "the refused delete changes nothing ({deletes:?})");
+        assert_eq!(set.delete("nowhere"), Err(WorkspaceError::UnknownId));
+        set.delete(&other).unwrap();
+        assert!(set.find(&other).is_none(), "another saved workspace is deleted ({deletes:?})");
+        let current = set.delete_live(&mine, &mut live);
+        assert_eq!(current.is_ok(), deletes == WorkspaceDeletes::Current, "delete_live follows {deletes:?}");
+    }
+}
+
 /// Open of a hidden panel follows its record: a floating panel returns to its window; a record whose anchor is gone
 /// falls back to the anchor Open names.
 #[test]
@@ -193,7 +308,7 @@ fn front(layout: &Layout<u32>, panel: u32) -> u32 {
     *layout.group(&layout.place(&panel).unwrap()).unwrap().active_panel().unwrap()
 }
 
-/// Tabs closed in one batch (one at a time, as a preset does, or by Close Tab Group) come back together with whichever
+/// Tabs closed in one batch (one at a time, as a preset does, or by Close Panel Group) come back together with whichever
 /// of them reopens, in their order and with that one in front, after a save and a load; a tab closed in a batch of its
 /// own stays closed.
 #[test]
@@ -724,4 +839,151 @@ fn window_ids_stay_unique_within_each_layout_and_are_never_reused() {
     let mut layout = loaded.layout().clone();
     let fresh = layout.fresh_window_id();
     assert!(!window_ids(&loaded).contains(&fresh), "a draw past the top of the range takes a free id: {fresh}");
+}
+
+/// Reveal shows a panel the layout already holds: in a column collapsed to icons the column opens and the panel's
+/// tab is the group's active one.
+#[test]
+fn revealing_a_panel_in_a_collapsed_column_opens_the_column_with_the_panel_in_front() {
+    let mut layout = docked();
+    layout.apply(Action::set_iconic(2, true)).unwrap();
+    assert_eq!(layout.panel_state(&2), PanelState::Open, "its tab is behind 3 and the column is collapsed");
+    layout.apply(Action::reveal(2)).unwrap();
+    assert!(!column_of(&layout, 2).iconic, "the column opens");
+    assert_eq!(front(&layout, 2), 2, "and its tab is the group's active one");
+    assert_eq!(layout.panel_state(&2), PanelState::Front);
+}
+
+/// Reveal of a panel in an expanded group selects its tab, in a column and in the docked tree alike.
+#[test]
+fn revealing_a_panel_takes_its_tab_to_the_front_of_its_group() {
+    let mut layout = docked();
+    assert_eq!(front(&layout, 3), 3, "the group shows its second tab");
+    layout.apply(Action::reveal(2)).unwrap();
+    assert_eq!(front(&layout, 2), 2, "the tab switches");
+    assert_eq!(layout.panel_state(&2), PanelState::Front);
+    assert_eq!(layout.panel_state(&3), PanelState::Open, "the panel it replaced is open behind it");
+
+    let mut layout = docked();
+    layout.apply(Action::reveal(11)).unwrap();
+    let place = layout.place(&11).unwrap();
+    let Some(Node::Tabs { active, .. }) = layout.node_of(&place) else { panic!("11 stays a tab node") };
+    assert_eq!(*active, 0, "a tab of the docked tree is selected the same way");
+}
+
+/// Revealing a panel that already shows edits nothing at all.
+#[test]
+fn revealing_a_shown_panel_changes_nothing() {
+    let mut layout = docked();
+    let before = layout.clone();
+    assert_eq!(layout.panel_state(&3), PanelState::Front);
+    layout.apply(Action::reveal(3)).unwrap();
+    assert_eq!(layout, before, "the whole layout is byte for byte what it was");
+
+    let mut layout = columns();
+    let before = layout.clone();
+    layout.apply(Action::reveal(6)).unwrap();
+    assert_eq!(layout, before, "a showing panel of a floating window changes nothing either");
+}
+
+/// Reveal opens only the panel's own column: other collapsed columns, the groups around it and the floating
+/// window keep their state and sizes.
+#[test]
+fn revealing_a_panel_leaves_the_other_columns_and_the_rest_of_the_dock_as_they_are() {
+    let mut layout = docked();
+    layout.apply(Action::set_iconic(2, true)).unwrap();
+    layout.apply(Action::set_iconic(5, true)).unwrap();
+    let float_before = layout.floating.clone();
+    layout.apply(Action::reveal(4)).unwrap();
+    let columns = end_dock(&layout);
+    assert!(!columns[0].iconic, "the panel's column opens");
+    assert_eq!(columns[0].width, Some(180.0), "with the width the user gave it");
+    assert!(columns[1].iconic, "the other collapsed column stays collapsed");
+    assert_eq!(columns[1].width, Some(120.0), "with its width");
+    assert_eq!(columns[0].groups[0].active_panel(), Some(&3), "its neighbour group keeps its active tab");
+    assert_eq!(front(&layout, 4), 4);
+    assert_eq!(layout.floating, float_before, "the floating window is untouched");
+    assert_eq!(layout.panel_state(&1), PanelState::Front, "the docked tree is untouched");
+}
+
+/// A floating window's column is a column too: reveal opens a collapsed one, shows the panel, and keeps the
+/// window's place and the edge its strip hung from.
+#[test]
+fn revealing_a_panel_in_a_collapsed_float_expands_the_window_and_shows_the_panel() {
+    let mut layout = docked();
+    layout.apply(Action::set_iconic(6, true)).unwrap();
+    layout.apply(Action::move_floating_with_edge(6, window(), Some(DockEdge::End))).unwrap();
+    assert_eq!(layout.panel_state(&6), PanelState::Open);
+    layout.apply(Action::reveal(6)).unwrap();
+    assert!(!column_of(&layout, 6).iconic, "the collapsed window opens");
+    assert_eq!(front(&layout, 6), 6, "its tab comes to the front");
+    assert_eq!(layout.panel_state(&6), PanelState::Front);
+    assert_eq!(layout.floating[0].edge, Some(DockEdge::End), "the strip's edge survives the reveal");
+    assert_eq!(layout.floating[0].rect, window(), "the window keeps its place");
+}
+
+/// A panel the layout does not hold is refused: closing and opening stay one call each, so a reveal never
+/// silently re-places a closed panel.
+#[test]
+fn revealing_a_closed_panel_is_refused_and_changes_nothing() {
+    let mut layout = docked();
+    layout.apply(Action::close(5)).unwrap();
+    let before = layout.clone();
+    assert_eq!(layout.apply(Action::reveal(5)), Err(DockError::MissingPanel));
+    assert_eq!(layout, before);
+}
+
+/// A group minimized to its tab strip hides all its panels: reveal expands the group as well as selecting
+/// the tab, so the panel ends showing, and the group keeps the height the user gave it.
+#[test]
+fn revealing_a_panel_expands_its_minimized_group() {
+    let mut layout = docked();
+    layout.apply(Action::set_minimized(2, true)).unwrap();
+    layout.apply(Action::resize_group(2, Some(120.0))).unwrap();
+    assert_eq!(layout.panel_state(&2), PanelState::Open, "the group shows only its tab strip");
+    layout.apply(Action::reveal(2)).unwrap();
+    let group = layout.group(&layout.place(&2).unwrap()).unwrap();
+    assert!(!group.minimized, "the group expands");
+    assert_eq!(front(&layout, 2), 2, "and its tab is the active one");
+    assert_eq!(group.height, Some(120.0), "the group keeps the height the user gave it");
+    assert_eq!(layout.panel_state(&2), PanelState::Front);
+}
+
+/// A panel of the docked tree hidden as a closed accordion entry: reveal opens the entry, leaves the other
+/// entries as they are, and ends with the panel showing.
+#[test]
+fn revealing_a_panel_opens_its_closed_accordion_entry() {
+    let root = Node::stack(vec![StackEntry { panel: 11, open: false, height: Some(80.0) }, StackEntry { panel: 12, open: true, height: None }]);
+    let mut layout = Layout::new(Some(root), Vec::new());
+    assert_eq!(layout.panel_state(&11), PanelState::Open, "the closed entry");
+    layout.apply(Action::reveal(11)).unwrap();
+    let place = layout.place(&11).unwrap();
+    let Some(Node::Stack { entries }) = layout.node_of(&place) else { panic!("11 stays an accordion entry") };
+    assert!(entries[0].open, "the entry opens");
+    assert_eq!(entries[0].height, Some(80.0), "and keeps its height");
+    assert!(entries[1].open, "the entry that was open stays open");
+    assert_eq!(layout.panel_state(&11), PanelState::Front);
+}
+
+/// Today's `Activate` keeps its meaning: it selects the tab but leaves the column collapsed, which is what the
+/// Window menu's flyout path relies on. Reveal is the call that opens the column.
+#[test]
+fn activating_a_panel_in_a_collapsed_column_still_keeps_the_column_closed() {
+    let mut layout = docked();
+    layout.apply(Action::set_iconic(2, true)).unwrap();
+    layout.apply(Action::activate(2)).unwrap();
+    assert!(column_of(&layout, 2).iconic, "the column stays collapsed");
+    assert_eq!(front(&layout, 2), 2, "the tab is selected under the closed column");
+    assert_eq!(layout.panel_state(&2), PanelState::Open, "and the panel still does not show");
+}
+
+/// Today's `Workspace::set_visible` keeps its meaning too: showing a panel selects its tab and opens a minimized
+/// group, but does not expand a column collapsed to icons.
+#[test]
+fn showing_a_panel_with_set_visible_still_leaves_a_collapsed_column_closed() {
+    let mut workspace = Workspace::new(docked());
+    workspace.apply(Action::set_iconic(2, true), false, allow).unwrap();
+    workspace.set_visible(2, true, None, false, allow).unwrap();
+    assert!(column_of(workspace.layout(), 2).iconic, "the column stays collapsed");
+    assert_eq!(front(workspace.layout(), 2), 2, "the tab is selected");
 }
