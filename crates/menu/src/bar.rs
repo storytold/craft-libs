@@ -174,6 +174,11 @@ impl<'a> MenuBarUi<'a> {
     /// its children. Rows drawn there should run commands
     /// (`MenuItem::command`), so automation sees them, and keep keyboard focus and accessible names as menu rows do.
     /// Without a drawer the submenu shows its children.
+    ///
+    /// The body closure may run more than once in one frame or pass. Reusing a plain egui widget ID there (an
+    /// `egui::TextEdit` with an explicit `.id(..)`, or `MenuItem::command` rows with no salt) triggers egui's
+    /// "Second use of widget ID" debug warning. Use craft-ui components, such as craft-ui's `TextField`, and give
+    /// repeated rows an `id_salt`, as the menu's own command rows do (`MenuItem::command(..).id_salt(command.key())`).
     pub fn custom_content(mut self, draw: &'a dyn Fn(&str, &mut Ui)) -> MenuBarUi<'a> {
         self.custom = Some(draw);
         self
