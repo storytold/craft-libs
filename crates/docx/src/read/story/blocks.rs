@@ -397,6 +397,12 @@ impl Reader<'_> {
                     let old = ch.child("w:tcPr").map(|o| tcpr(&self.pc, o).0).unwrap_or_default();
                     props.fmt_change = PropChange::boxed(self.revision(RevisionKind::Format, ch), old);
                 }
+                if let Some(m) = tc.child("w:tcPr").and_then(|p| p.child("w:cellMerge")) {
+                    use craft_wordmodel::props::{CellMergeChange, MergeMark};
+                    let mark = |a: &str| m.attr(a).and_then(MergeMark::from_ooxml);
+                    let rev = self.revision(RevisionKind::Format, m);
+                    props.merge_change = Some(CellMergeChange { rev, v_merge: mark("w:vMerge"), v_merge_orig: mark("w:vMergeOrig") });
+                }
                 if hcont && let Some(prev) = row.cells.last_mut() {
                     prev.props.span = (prev.props.span + props.span.max(1)).min(63);
                     continue;
