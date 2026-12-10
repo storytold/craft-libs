@@ -87,6 +87,3 @@ time-bound = 1
 
 ["crates/video/tests/it/vp9_decode/robustness.rs"]
 time-bound = 1
-
-["crates/wordmodel/src/tests.rs"]
-time-bound = 6
