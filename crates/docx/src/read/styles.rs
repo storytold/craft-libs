@@ -78,6 +78,29 @@ impl Reader<'_> {
         !defaults.is_empty()
     }
 
+    /// A style's frame has what it leaves out from the style it is based on, which comes first.
+    fn inherit_frames(&self, root: &El, sheet: &mut StyleSheet) {
+        let framed = |s: &&El| s.child("w:pPr").is_some_and(|p| p.child("w:framePr").is_some());
+        let mut framed: Vec<(usize, String, &El)> = root
+            .children("w:style")
+            .take(10_000)
+            .filter(framed)
+            .filter_map(|s| {
+                let id = self.pc.style_id(s.attr("w:styleId")?);
+                Some((sheet.chain(&id).len(), id, s.child("w:pPr")?))
+            })
+            .collect();
+        framed.sort_by_key(|f| f.0);
+        for (_, id, ppr) in framed {
+            let Some(st) = sheet.get(&id).filter(|s| s.based_on.is_some()) else { continue };
+            let (mut para, base) = (st.para.clone(), st.based_on.clone().unwrap_or_default());
+            props::inherit_frame(sheet, ppr, &mut para, &base);
+            if let Some(st) = sheet.get_mut(&id) {
+                st.para.frame = para.frame;
+            }
+        }
+    }
+
     pub(super) fn read_styles(&mut self, path: &str) -> Result<(), DocxError> {
         /// Largest `w:latentStyles` kept (Word's has ~380 exceptions, ~40 KB).
         const MAX_LATENT_STYLES_XML: usize = 1 << 20;
@@ -222,6 +245,7 @@ impl Reader<'_> {
             }
         }
         self.no_default_table_style = !self.has_default_table_style(&root);
+        self.inherit_frames(&root, &mut sheet);
         // Styles that give only a list level take the list from the style they are based on
         // (Heading 3: level 3 of Heading 2's outline list).
         let fixed: Vec<Option<craft_wordmodel::props::NumRef>> = sheet
