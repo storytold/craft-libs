@@ -4,6 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline: one reading of In and Out
+
+- In and Out each name a frame and both frames are in the marked span, which ends one frame after the Out mark at the
+  axis's frame rate. `TimelineModel::in_out` and the `in_out` props of `TimelineRuler` and `WaveformStrip` say so,
+  and every widget reads the marks this way, as the ruler's band always did: the Timeline panel's lanes wash the same
+  frames the ruler's band shades, In on Out washes one frame instead of none, and `WaveformStrip` shades through the
+  Out frame (storytold/craft-libs#7326).
+- Snapping lands on In and on the span's end, where the band ends: with the panel's snap targets, and with the Shift
+  snap of a `TimelineRuler` given no snap targets. That Shift snap used to land on the Out mark itself, so a Shift
+  scrub to Out on a monitor ruler, or on the panel's ruler with snapping off, now lands one frame later, at the band's
+  end.
+- Hosts must pass the Out mark itself, not the span's end. A host that passes the span's end gets the lanes' wash and
+  a waveform strip's shade one frame too long, as the ruler's band already was, and Out's snap one frame late.
+
 ### craft-naming: file-name templates (new crate)
 
 - LightCraft's file-name template engine, moved here unchanged and no longer tied to its catalog: tokens
