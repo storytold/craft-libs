@@ -415,8 +415,12 @@ fn lp_args_for(job: &Job, apple: bool) -> Vec<String> {
     }
     let mut tray_named = false;
     for (key, value) in &job.options {
-        // CUPS uses the last occurrence. Keep saved driver options from overriding the job's Grayscale setting.
+        // CUPS uses the last occurrence. Keep saved driver options from overriding the job's Grayscale
+        // setting and output bin.
         if job.grayscale && key.eq_ignore_ascii_case("print-color-mode") {
+            continue;
+        }
+        if job.finishing.output_bin.is_some() && key.eq_ignore_ascii_case("output-bin") {
             continue;
         }
         // Driver options are PPD keywords; anything else is not something lp can be given.

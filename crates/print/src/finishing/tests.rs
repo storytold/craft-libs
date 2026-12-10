@@ -50,6 +50,16 @@ fn staples_and_punches_have_their_registry_values() {
 }
 
 #[trial]
+fn a_chosen_output_bin_replaces_a_saved_driver_one_for_lp() {
+    let saved = Job { options: vec![("Output-Bin".to_string(), "face-up".to_string())], ..Job::default() };
+    let finishing = Finishing { output_bin: Some("face-down".into()), ..Finishing::default() };
+    let chosen = Job { finishing, ..saved.clone() };
+    let bins = |job: &Job| -> Vec<String> { crate::lp_args(job).into_iter().filter(|a| a.to_ascii_lowercase().starts_with("output-bin=")).collect() };
+    assert_eq!(bins(&chosen), ["output-bin=face-down"]);
+    assert_eq!(bins(&saved), ["Output-Bin=face-up"]);
+}
+
+#[trial]
 fn lp_carries_the_finishing_as_ipp_options() {
     let f =
         Finishing { staple: Some(Staple::TopLeft), punch: Some(Punch { edge: Edge::Left, holes: Some(3) }), output_bin: Some("face-down".into()) };
