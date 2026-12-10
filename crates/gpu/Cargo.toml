@@ -31,7 +31,7 @@ craft-atomic = { workspace = true, optional = true }
 pollster = { version = "1", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-registry = { version = "0.6", optional = true }
+windows-registry = { version = "0.101", optional = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

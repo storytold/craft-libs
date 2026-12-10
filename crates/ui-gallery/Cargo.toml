@@ -74,7 +74,7 @@ egui = { workspace = true }
 eframe = { version = "0.37", default-features = false }
 proc-macro2 = "1"
 quote = "1"
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }
 
 # The viewer's saved settings and its panel layout.
 craft-behavior = { workspace = true }

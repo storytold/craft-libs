@@ -40,7 +40,7 @@ craft-win32 = { workspace = true }
 log = { workspace = true }
 wintab = { version = "=0.1.1", optional = true }
 wintab-sys = { version = "=0.1.0", optional = true }
-windows = { version = "0.62", features = ["Win32_Foundation"], optional = true }
+windows = { version = "0.101", features = ["Win32_Foundation"], optional = true }
 
 # The browser's pointer events (`web`, feature `web`).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
