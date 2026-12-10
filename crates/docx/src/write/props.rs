@@ -622,8 +622,7 @@ pub fn trpr(w: &mut W, r: &RowProps, change: Option<&ChangeAttrs>) {
         tblprex(w, x);
     }
     let change = change.zip(r.fmt_change.as_ref());
-    let gaps = r.grid_before > 0 || r.grid_after > 0 || r.w_before.is_some() || r.w_after.is_some();
-    if r.height.is_none() && !r.header && !r.cant_split && !gaps && change.is_none() {
+    if !has_trpr_inner(r) && change.is_none() {
         return;
     }
     w.open("w:trPr", &[]);
@@ -663,6 +662,29 @@ fn tblprex(w: &mut W, t: &TableProps) {
     w.close("w:tblPrEx");
 }
 
+/// Whether `trpr_inner` writes at least one child of `w:trPr`.
+pub(super) fn has_trpr_inner(r: &RowProps) -> bool {
+    r.height.is_some()
+        || r.header
+        || r.cant_split
+        || r.header_off
+        || r.cant_split_off
+        || r.grid_before > 0
+        || r.grid_after > 0
+        || r.w_before.is_some()
+        || r.w_after.is_some()
+        || r.align.is_some()
+        || r.hidden
+        || r.cell_spacing.is_some()
+}
+
+/// `w:trPr` for a table style, which does not carry row exceptions or revision metadata.
+pub(super) fn style_trpr(w: &mut W, r: &RowProps) {
+    w.open("w:trPr", &[]);
+    trpr_inner(w, r);
+    w.close("w:trPr");
+}
+
 fn trpr_inner(w: &mut W, r: &RowProps) {
     // The grid gaps go first, in the schema's order (as Word writes them).
     if r.grid_before > 0 {
@@ -678,6 +700,8 @@ fn trpr_inner(w: &mut W, r: &RowProps) {
     }
     if r.cant_split {
         w.empty("w:cantSplit", &[]);
+    } else if r.cant_split_off {
+        w.empty("w:cantSplit", &[("w:val", "0")]);
     }
     if let Some(h) = r.height {
         let rule = match r.height_rule {
@@ -689,6 +713,17 @@ fn trpr_inner(w: &mut W, r: &RowProps) {
     }
     if r.header {
         w.empty("w:tblHeader", &[]);
+    } else if r.header_off {
+        w.empty("w:tblHeader", &[("w:val", "0")]);
+    }
+    if let Some(v) = r.cell_spacing {
+        w.empty("w:tblCellSpacing", &[("w:w", &twips(v)), ("w:type", "dxa")]);
+    }
+    if let Some(a) = r.align {
+        w.val("w:jc", align_val(if a == Align::Justify || a == Align::Distribute { Align::Left } else { a }));
+    }
+    if r.hidden {
+        w.empty("w:hidden", &[]);
     }
 }
 

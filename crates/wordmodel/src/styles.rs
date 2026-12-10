@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::props::{
-    Align, Border, BorderStyle, Borders, CharProps, LineSpacing, ParaProps, PropChange, Rgb, TabAlign, TabLeader, TabStop, TableLook, TextColor,
-    Underline, VAlign,
+    Align, Border, BorderStyle, Borders, CharProps, LineSpacing, ParaProps, PropChange, Rgb, RowProps, TabAlign, TabLeader, TabStop, TableLook,
+    TextColor, Underline, VAlign,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -27,6 +27,10 @@ pub struct Style {
     pub id: String,
     /// Display name (`Heading 1`).
     pub name: String,
+    /// The source DOCX omitted the optional `w:name` (ECMA-376 §17.7.4.9). Save with no name
+    /// when the display name is still the fallback style id.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub omit_name: bool,
     pub kind: StyleKind,
     pub based_on: Option<String>,
     /// Style for the paragraph after this one (Enter at the end).
@@ -113,6 +117,9 @@ pub struct TableStyleParts {
     /// parts through [`TableStyleParts::part`] / [`TableStyleParts::set_part`].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub regions: BTreeMap<TablePart, PartFormat>,
+    /// Row properties of the table style itself (`w:style/w:trPr`), before conditional overrides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row: Option<RowProps>,
 }
 
 /// A conditional formatting part of a table style (`w:tblStylePr/@w:type`, ECMA-376 §17.7.6).
@@ -276,7 +283,7 @@ pub fn part_borders(parts: &[(TablePart, Borders)], (ri, nrows): (usize, usize),
     out
 }
 
-/// What one table style part gives its cells.
+/// What one table style part gives its cells and rows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PartFormat {
@@ -289,6 +296,9 @@ pub struct PartFormat {
     pub align: Option<Align>,
     /// Vertical alignment in the cells (`w:tcPr/w:vAlign`).
     pub v_align: Option<VAlign>,
+    /// Row properties of this conditional part (`w:tblStylePr/w:trPr`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row: Option<RowProps>,
 }
 
 impl PartFormat {
@@ -308,6 +318,7 @@ impl PartFormat {
         };
         self.align = patch.align.or(self.align);
         self.v_align = patch.v_align.or(self.v_align);
+        overlay_row(&mut self.row, patch.row.as_ref());
     }
 }
 
@@ -350,24 +361,16 @@ impl TableStyleParts {
         for (k, f) in &patch.regions {
             self.regions.entry(*k).or_default().overlay(f);
         }
+        overlay_row(&mut self.row, patch.row.as_ref());
     }
 
     /// Part `p`'s formatting. The whole table's text formatting is the style's own
     /// ([`Style::table_part`] adds it); its borders are the table borders.
     pub fn part(&self, p: TablePart) -> PartFormat {
-        let extra = self.regions.get(&p).cloned().unwrap_or_default();
-        let named = |chr: &CharProps, fill: Option<Rgb>, borders: Option<Borders>| PartFormat {
-            chr: chr.clone(),
-            fill,
-            borders,
-            align: extra.align,
-            v_align: extra.v_align,
-        };
-        match p {
-            TablePart::WholeTable => {
-                PartFormat { chr: CharProps::default(), fill: self.fill, borders: self.borders, align: None, v_align: extra.v_align }
-            }
-            TablePart::FirstRow => named(&self.header_chr, self.header_fill, self.header_borders),
+        let extra = self.regions.get(&p);
+        let (chr, fill, borders) = match p {
+            TablePart::WholeTable => (None, self.fill, self.borders),
+            TablePart::FirstRow => (Some(&self.header_chr), self.header_fill, self.header_borders),
             TablePart::LastRow => {
                 // The built-in top rule is the region's top edge unless its borders set one.
                 let borders = match (self.total_borders, self.total_border_top) {
@@ -377,59 +380,76 @@ impl TableStyleParts {
                     }
                     (None, top) => top.map(|t| Borders { top: Some(t), ..Borders::default() }),
                 };
-                named(&self.total_chr, self.total_fill, borders)
+                (Some(&self.total_chr), self.total_fill, borders)
             }
-            TablePart::FirstCol => named(&self.first_col_chr, self.first_col_fill, self.first_col_borders),
-            TablePart::LastCol => named(&self.last_col_chr, self.last_col_fill, self.last_col_borders),
-            TablePart::Band1Vert => named(&self.col_band_chr, self.col_band_fill, self.col_band_borders),
-            TablePart::Band1Horz => named(&self.band_chr, self.band_fill, self.band_borders),
-            _ => extra,
+            TablePart::FirstCol => (Some(&self.first_col_chr), self.first_col_fill, self.first_col_borders),
+            TablePart::LastCol => (Some(&self.last_col_chr), self.last_col_fill, self.last_col_borders),
+            TablePart::Band1Vert => (Some(&self.col_band_chr), self.col_band_fill, self.col_band_borders),
+            TablePart::Band1Horz => (Some(&self.band_chr), self.band_fill, self.band_borders),
+            _ => return extra.cloned().unwrap_or_default(),
+        };
+        PartFormat {
+            chr: chr.cloned().unwrap_or_default(),
+            fill,
+            borders,
+            align: extra.filter(|_| p != TablePart::WholeTable).and_then(|f| f.align),
+            v_align: extra.and_then(|f| f.v_align),
+            row: extra.and_then(|f| f.row.clone()),
         }
     }
 
-    /// Replace part `p`'s formatting (for the whole table only its fill, borders and vertical
-    /// alignment: [`Style::set_table_part`] stores the rest).
+    /// Replace part `p`'s formatting (for the whole table: fill, borders, vertical alignment and
+    /// row properties; [`Style::set_table_part`] stores its text formatting).
     pub fn set_part(&mut self, p: TablePart, f: PartFormat) {
-        let align_only = PartFormat { align: f.align, v_align: f.v_align, ..PartFormat::default() };
-        let PartFormat { chr, fill, borders, .. } = f.clone();
+        let PartFormat { chr, fill, borders, align, v_align, row } = f;
+        let extra = PartFormat { align, v_align, row, ..PartFormat::default() };
         let rest = match p {
             TablePart::WholeTable => {
                 self.fill = fill;
                 self.borders = borders;
-                PartFormat { v_align: f.v_align, ..PartFormat::default() }
+                PartFormat { align: None, ..extra }
             }
             TablePart::FirstRow => {
                 (self.header_chr, self.header_fill, self.header_borders) = (chr, fill, borders);
-                align_only
+                extra
             }
             TablePart::LastRow => {
                 (self.total_chr, self.total_fill) = (chr, fill);
                 self.total_border_top = borders.and_then(|b| b.top);
                 self.total_borders = borders.map(|b| Borders { top: None, ..b }).filter(|b| *b != Borders::default());
-                align_only
+                extra
             }
             TablePart::FirstCol => {
                 (self.first_col_chr, self.first_col_fill, self.first_col_borders) = (chr, fill, borders);
-                align_only
+                extra
             }
             TablePart::LastCol => {
                 (self.last_col_chr, self.last_col_fill, self.last_col_borders) = (chr, fill, borders);
-                align_only
+                extra
             }
             TablePart::Band1Vert => {
                 (self.col_band_chr, self.col_band_fill, self.col_band_borders) = (chr, fill, borders);
-                align_only
+                extra
             }
             TablePart::Band1Horz => {
                 (self.band_chr, self.band_fill, self.band_borders) = (chr, fill, borders);
-                align_only
+                extra
             }
-            _ => f,
+            _ => PartFormat { chr, fill, borders, ..extra },
         };
         if rest.is_empty() {
             self.regions.remove(&p);
         } else {
             self.regions.insert(p, rest);
+        }
+    }
+}
+
+fn overlay_row(dst: &mut Option<RowProps>, patch: Option<&RowProps>) {
+    if let Some(patch) = patch {
+        match dst {
+            Some(base) => base.overlay(patch),
+            None => *dst = Some(patch.clone()),
         }
     }
 }

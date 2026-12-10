@@ -5642,3 +5642,117 @@ fn extreme_chart_with_text_fallback_uses_the_package_order_map() {
         assert_eq!(other.frame().unwrap().2.z, shape_raw);
     }
 }
+
+#[test]
+fn omitted_table_style_name_stays_omitted_until_renamed() {
+    let styles = format!(
+        r#"<w:styles {W_NS}>
+        <w:style w:type="table" w:styleId="Unnamed"/>
+        <w:style w:type="table" w:styleId="TableNormal"><w:name w:val="Normal Table"/></w:style>
+        </w:styles>"#
+    );
+    let input = docx("<w:p/>", &[("styles", "styles", "styles.xml")], &[("word/styles.xml", &styles)]);
+    let mut d = craft_docx::read(&input).unwrap();
+    assert_eq!(d.styles.get("Unnamed").unwrap().name, "Unnamed");
+    let names_after_save = |doc: &Document| {
+        let files = unzip(&craft_docx::write(doc).unwrap());
+        let xml = craft_xml::parse(&files["word/styles.xml"]).unwrap();
+        ["Unnamed", "TableNormal"].map(|id| {
+            let style = xml.children("w:style").find(|s| s.attr("w:styleId") == Some(id)).unwrap();
+            style.child_attr("w:name", "w:val").map(str::to_string)
+        })
+    };
+    assert_eq!(names_after_save(&d), [None, Some("Normal Table".into())]);
+    let mut renamed = d.styles.get("Unnamed").unwrap().clone();
+    renamed.name = "Renamed table".into();
+    Arc::make_mut(&mut d.styles).upsert(renamed);
+    assert_eq!(names_after_save(&d), [Some("Renamed table".into()), Some("Normal Table".into())]);
+}
+
+#[test]
+fn explicit_row_off_markers_survive_on_rows_and_table_styles() {
+    let body = r#"<w:tbl><w:tblPr><w:tblStyle w:val="Contract"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>
+        <w:tr><w:trPr><w:cantSplit w:val="0"/><w:tblHeader w:val="false"/></w:trPr><w:tc><w:p/></w:tc></w:tr>
+        <w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"#;
+    let styles = format!(
+        r#"<w:styles {W_NS}><w:style w:type="table" w:styleId="Contract"><w:name w:val="Contract"/>
+        <w:trPr><w:cantSplit w:val="off"/><w:tblHeader w:val="0"/></w:trPr></w:style></w:styles>"#
+    );
+    let d = craft_docx::read(&docx(body, &[("styles", "styles", "styles.xml")], &[("word/styles.xml", &styles)])).unwrap();
+    let files = unzip(&craft_docx::write(&d).unwrap());
+    let doc_xml = craft_xml::parse(&files["word/document.xml"]).unwrap();
+    let styles_xml = craft_xml::parse(&files["word/styles.xml"]).unwrap();
+    let table = doc_xml.child("w:body").unwrap().child("w:tbl").unwrap();
+    let mut rows = table.children("w:tr");
+    let first = rows.next().unwrap();
+    let second = rows.next().unwrap();
+    let contract = styles_xml.children("w:style").find(|s| s.attr("w:styleId") == Some("Contract")).unwrap();
+    for marker in ["w:cantSplit", "w:tblHeader"] {
+        assert_eq!(first.child("w:trPr").and_then(|r| r.child_attr(marker, "w:val")), Some("0"), "{marker} on the first row");
+        assert_eq!(contract.child("w:trPr").and_then(|r| r.child_attr(marker, "w:val")), Some("0"), "{marker} on the table style");
+        assert!(second.child("w:trPr").and_then(|r| r.child(marker)).is_none(), "{marker} was unset on the second row");
+    }
+}
+
+#[test]
+fn conditional_table_style_row_properties_survive_with_their_scope_and_order() {
+    let styles = format!(
+        r#"<w:styles {W_NS}>
+        <w:style w:type="table" w:styleId="Contract">
+            <w:tblPr><w:tblStyleRowBandSize w:val="1"/></w:tblPr>
+            <w:trPr><w:cantSplit/></w:trPr>
+            <w:tblStylePr w:type="firstRow"><w:pPr><w:jc w:val="center"/></w:pPr><w:rPr><w:b/></w:rPr>
+                <w:trPr><w:cantSplit/><w:tblHeader/></w:trPr><w:tcPr><w:shd w:val="clear" w:fill="D9E2F3"/></w:tcPr>
+            </w:tblStylePr>
+            <w:tblStylePr w:type="band1Horz"><w:trPr><w:tblHeader w:val="0"/></w:trPr></w:tblStylePr>
+        </w:style>
+        <w:style w:type="table" w:styleId="TableNormal"><w:name w:val="Normal Table"/>
+            <w:tblStylePr w:type="wholeTable"><w:trPr><w:cantSplit w:val="0"/></w:trPr></w:tblStylePr>
+        </w:style></w:styles>"#
+    );
+    let d = craft_docx::read(&docx("<w:p/>", &[("styles", "styles", "styles.xml")], &[("word/styles.xml", &styles)])).unwrap();
+    let files = unzip(&craft_docx::write(&d).unwrap());
+    let xml = craft_xml::parse(&files["word/styles.xml"]).unwrap();
+    let style = |id| xml.children("w:style").find(|s| s.attr("w:styleId") == Some(id)).unwrap();
+    let contract = style("Contract");
+    let first = contract.children("w:tblStylePr").find(|p| p.attr("w:type") == Some("firstRow")).unwrap();
+    assert!(first.elements().map(|e| e.name.as_str()).eq(["w:pPr", "w:rPr", "w:trPr", "w:tcPr"]), "{}", first.to_xml());
+    let first_row = first.child("w:trPr").unwrap();
+    assert!(first_row.child("w:tblHeader").is_some() && first_row.child("w:cantSplit").is_some());
+    let band = contract.children("w:tblStylePr").find(|p| p.attr("w:type") == Some("band1Horz")).unwrap();
+    assert_eq!(band.child("w:trPr").and_then(|r| r.child_attr("w:tblHeader", "w:val")), Some("0"));
+    assert!(contract.child("w:name").is_none());
+    assert!(contract.child("w:trPr").and_then(|r| r.child("w:cantSplit")).is_some());
+    let normal = style("TableNormal");
+    assert_eq!(normal.child_attr("w:name", "w:val"), Some("Normal Table"));
+    assert!(normal.child("w:trPr").is_none());
+    let whole = normal.children("w:tblStylePr").find(|p| p.attr("w:type") == Some("wholeTable")).unwrap();
+    assert_eq!(whole.child("w:trPr").and_then(|r| r.child_attr("w:cantSplit", "w:val")), Some("0"));
+}
+
+#[test]
+fn based_on_table_style_merges_row_properties_with_explicit_off() {
+    use craft_wordmodel::styles::TablePart;
+
+    let styles = format!(
+        r#"<w:styles {W_NS}>
+        <w:style w:type="table" w:styleId="Base"><w:trPr><w:cantSplit/></w:trPr>
+            <w:tblStylePr w:type="firstRow"><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr></w:tblStylePr>
+        </w:style>
+        <w:style w:type="table" w:styleId="Derived"><w:basedOn w:val="Base"/>
+            <w:tblStylePr w:type="firstRow"><w:trPr><w:cantSplit w:val="0"/></w:trPr></w:tblStylePr>
+        </w:style>
+        <w:style w:type="table" w:styleId="Reset"><w:basedOn w:val="Derived"/>
+            <w:tblStylePr w:type="firstRow"><w:trPr><w:cantSplit/></w:trPr></w:tblStylePr>
+        </w:style></w:styles>"#
+    );
+    let d = craft_docx::read(&docx("<w:p/>", &[("styles", "styles", "styles.xml")], &[("word/styles.xml", &styles)])).unwrap();
+    let d = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+    let derived = d.styles.table_style("Derived").unwrap();
+    assert!(derived.parts.row.as_ref().is_some_and(|r| r.cant_split), "the unconditioned row property stays inherited");
+    let row = derived.part(TablePart::FirstRow).row.unwrap();
+    assert!(row.header && !row.header_off, "unset header inherits the base value");
+    assert!(!row.cant_split && row.cant_split_off, "explicit off overrides the base value");
+    let row = d.styles.table_style("Reset").unwrap().part(TablePart::FirstRow).row.unwrap();
+    assert!(row.cant_split && !row.cant_split_off, "explicit on clears the inherited off marker");
+}
