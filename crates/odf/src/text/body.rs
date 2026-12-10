@@ -1430,8 +1430,12 @@ impl Body<'_> {
         // keeps it; else its part of the text width.
         let room = width.filter(|_| align.is_some() && rel.is_none()).or_else(|| width_pct.map(|p| self.sec.text_width() * p / 100.0));
         let contained = !self.tables.is_empty() || self.containers.len() > 1 || self.sec.columns.count > 1;
+        let rtl = self.styles.table_rtl(get(a, "table:style-name"));
+        // ODF's `table:align` is the page's side (§20.300); the model's is the table's own (left
+        // is where a right-to-left table starts, at the right).
+        let align = align.map(|al| al.visual(rtl));
         let extra =
-            model::TableExtra { align, width: None, width_pct, heights: Vec::new(), keep_rows: Vec::new(), fixed: true, space, header_rows: 0 };
+            model::TableExtra { align, width: None, width_pct, heights: Vec::new(), keep_rows: Vec::new(), fixed: true, space, header_rows: 0, rtl };
         let background = get(a, "table:style-name").and_then(|s| self.styles.table_background(s));
         self.tables.push(TableB {
             rows: Vec::new(),

@@ -1,10 +1,12 @@
 //! Integration tests for craft-pcap.
 
+mod dns_answers_query_known_answers;
 mod dns_discovery_answers;
 mod dns_question_class;
 mod dns_rdata_names;
 mod pcap_dns_name_limit;
 mod pcap_dns_txt_lengths;
+mod pcap_endpoint_counts;
 mod pcap_flow_time_range;
 mod pcap_http_host_boundary;
 mod pcap_http_methods;
