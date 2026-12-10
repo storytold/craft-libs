@@ -58,6 +58,7 @@ mod toc_ranges;
 mod twips_wrap;
 mod undefined_style;
 mod vml_shapes;
+mod webp_pictures;
 mod word_xml;
 mod wordml2003_write;
 mod wps_fallback;
