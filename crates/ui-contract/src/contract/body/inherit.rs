@@ -81,8 +81,10 @@ impl BodyHooks<'_> {
             None | Some(SurfaceKind::Frame) => core.ink,
             Some(kind) => kind.ink(),
         };
-        // A unit of a row given its width, counted in no room (`mount_room`).
-        let counted = matches!(scoped.shrink, Some(crate::layout::Shrink::Count(_))) && !scoped.content.0;
+        // A unit of a row given its width, counted in no room (`mount_room`) under `RowUnitCount::Asked`.
+        let counted = matches!(scoped.shrink, Some(crate::layout::Shrink::Count(_)))
+            && !scoped.content.0
+            && scoped.values.get::<crate::layout::RowUnitCount>() == crate::layout::RowUnitCount::Asked;
         scoped.start_room();
         // A container that sized an axis itself (a rect it was shown at, a fixed layer, a role's width) bounds the room
         // along it for every region: a child that fills its header's or footer's width takes the band, never the view

@@ -324,6 +324,23 @@ fn a_font_registered_outside_the_scanned_folders_is_a_change_with_the_font_servi
 }
 
 #[test]
+fn metric_candidates_leave_catalog_matching_explicit() {
+    let root = temp("metric-opt-in");
+    let fonts = root.join("usr/share/fonts/test");
+    write(&fonts.join("Substitute-Regular.ttf"), font(&spec("Liberation Sans", "Regular", 400)));
+    write(&fonts.join("Substitute-Bold.ttf"), font(&spec("Liberation Sans", "Bold", 700)));
+    let catalog = Catalog::new(linux_env(&root)).with_font_service(false);
+    catalog.rescan();
+
+    assert!(catalog.resolve("Arial", "Bold").is_none());
+    let replacement = metric_family_candidates("  aRiAl  ").iter().find_map(|name| catalog.resolve(name, "Bold"));
+    let (face, matched) = replacement.expect("explicit lookup finds the installed replacement");
+    assert_eq!(face.weight, 700.0);
+    assert_eq!(matched, Match::Exact);
+    assert!(catalog.resolve("Arial", "Bold").is_none());
+}
+
+#[test]
 fn a_rescan_with_no_changes_keeps_the_generation() {
     let root = temp("rescan-same");
     write(&root.join("home/.local/share/fonts/Same-Regular.ttf"), font(&spec("Same", "Regular", 400)));

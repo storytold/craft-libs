@@ -56,6 +56,84 @@ fixture_tests!(
     vt_high_1080p,
 );
 
+macro_rules! wide_fixture_tests {
+    ($($name:ident),* $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                match common::check_wide_fixture(stringify!($name)) {
+                    Ok(true) => {}
+                    Ok(false) => eprintln!("skipped {}", stringify!($name)),
+                    Err(e) => panic!("{e}"),
+                }
+            }
+        )*
+    };
+}
+
+// High 4:2:2 (8 and 10 bits) and High 10, through `Decoder::decode_pictures`
+wide_fixture_tests!(
+    high422_intra_cavlc,
+    high422_intra_cqm,
+    high422_bpyramid,
+    high422_10_bpyramid,
+    high422_10_cavlc_temporal,
+    high422_10_weightp,
+    high422_10_slices_deblock,
+    high422_10_qp_low_cavlc,
+    high422_10_qp_high,
+    high422_10_crop_350x285,
+    high10_bpyramid,
+);
+
+/// `Decoder::decode` returns 8-bit 4:2:0 pictures only: a 4:2:2 or 10-bit stream fails there as
+/// unsupported, naming `decode_pictures`, while `decode_pictures` decodes it.
+#[test]
+fn decode_refuses_what_only_decode_pictures_returns() {
+    for name in ["high422_intra_cavlc", "high10_bpyramid"] {
+        let (f, pix_fmt) = common::wide_fixture(name);
+        let Some((h264, _)) = common::ensure_as(f, pix_fmt) else {
+            eprintln!("skipped {name}");
+            continue;
+        };
+        let data = std::fs::read(&h264).unwrap();
+        let mut dec = craft_video::h264::decode::Decoder::with_threads(1);
+        match dec.decode(&data, 0) {
+            Err(e @ craft_video::h264::decode::Error::Unsupported(_)) => assert!(e.to_string().contains("decode_pictures"), "{name}: {e}"),
+            other => panic!("{name}: {:?}", other.map(|p| p.len())),
+        }
+        assert!(dec.flush().is_empty(), "{name}");
+        let mut dec = craft_video::h264::decode::Decoder::with_threads(1);
+        let n = dec.decode_pictures(&data, 0).unwrap().len() + dec.flush_pictures().len();
+        assert_eq!(n, f.frames as usize, "{name}");
+    }
+}
+
+/// `decode_pictures` returns 8-bit 4:2:0 streams as `Plane::U8` pictures equal to what `decode`
+/// returns.
+#[test]
+fn decode_pictures_of_8_bit_420_matches_decode() {
+    for name in ["main_cabac_b", "crop_1918x1078"] {
+        let f = common::fixture(name);
+        let Some((h264, yuv)) = common::ensure(f) else {
+            eprintln!("skipped {name}");
+            continue;
+        };
+        let reference = std::fs::read(&yuv).unwrap();
+        let pics = common::decode_file_pictures(&h264, 3).unwrap_or_else(|(au, e, _)| panic!("{name}: error at {au}: {e}"));
+        assert!(pics.iter().all(|p| p.y.as_u8().is_some() && p.u.as_u8().is_some() && p.v.as_u8().is_some()), "{name}: 8-bit planes");
+        common::compare_pictures(&pics, &reference, f.width as usize, f.height as usize, "yuv420p").unwrap_or_else(|e| panic!("{name}: {e}"));
+        let legacy = common::decode_file_threads(&h264, 3).unwrap_or_else(|(au, e, _)| panic!("{name}: error at {au}: {e}"));
+        assert_eq!(legacy.len(), pics.len(), "{name}");
+        for (a, b) in legacy.iter().zip(&pics) {
+            assert_eq!((a.pts, a.poc, a.key, a.y_stride, a.uv_stride), (b.pts, b.poc, b.key, b.y_stride, b.uv_stride), "{name}");
+            assert_eq!(Some(&a.y[..]), b.y.as_u8(), "{name}: luma of pts {}", a.pts);
+            assert_eq!(Some(&a.u[..]), b.u.as_u8(), "{name}: cb of pts {}", a.pts);
+            assert_eq!(Some(&a.v[..]), b.v.as_u8(), "{name}: cr of pts {}", a.pts);
+        }
+    }
+}
+
 /// Draft mode (reduced-resolution playback) skips deblocking of non-reference pictures only:
 /// every other picture stays bit-exact with ffmpeg, single- and frame-threaded, the skipped ones
 /// are flagged, and they are the only ones that differ.
@@ -143,9 +221,10 @@ fn coverage_report() {
 #[ignore]
 fn generate_fixtures() {
     let dir = common::fixtures_dir();
-    for f in common::FIXTURES {
+    let all = common::FIXTURES.iter().map(|f| (f, "yuv420p")).chain(common::WIDE_FIXTURES.iter().map(|(f, p)| (f, *p)));
+    for (f, pix_fmt) in all {
         let outs = [dir.join(format!("{}.h264", f.name)), dir.join(format!("{}.yuv", f.name))];
-        craft_media_testkit::generate_and_report(&format!("h264/{}", f.name), &outs, || common::ensure(f));
+        craft_media_testkit::generate_and_report(&format!("h264/{}", f.name), &outs, || common::ensure_as(f, pix_fmt));
     }
 }
 

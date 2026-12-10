@@ -1976,18 +1976,24 @@ fn inverted_and_gapped_pieces_are_skipped() {
 #[test]
 fn many_pieces_walk_in_n_log_n() {
     // 200k one-character pieces: the old per-character scan over every piece was
-    // O(chars × pieces) = 4e10 steps; with binary search this opens instantly.
+    // O(chars × pieces) = 4e10 steps; with binary search each lookup compares about
+    // log2(pieces) boundaries.
     let n = 200_000usize;
     let mut text = vec![b'x'; n - 1];
     text.push(b'\r');
     let cps: Vec<u32> = (0..=n as u32).collect();
     let fcs: Vec<u32> = (0..n as u32).map(|i| (2 * (TEXT_FC + i)) | 0x4000_0000).collect();
-    let started = std::time::Instant::now();
+    crate::piece::PROBED.with(|p| p.set(0));
     let doc = read(&raw_piece_doc(&cps, &fcs, &text, n as u32)).expect("opens");
+    // The reader's work, not its wall time: about two piece-table lookups per character, each
+    // comparing at most log2(pieces) + 1 boundaries; the bound allows four lookups. A linear
+    // search per lookup compares about n² = 4e10.
+    let probed = crate::piece::PROBED.with(std::cell::Cell::get);
+    let per_lookup = (usize::BITS - n.leading_zeros()) as usize + 1;
+    assert!(probed <= 4 * per_lookup * n, "compared {probed} piece boundaries to read {n} one-character pieces");
     let body = body_texts(&doc);
     assert_eq!(body.len(), 1);
     assert_eq!(body[0].len(), n - 1);
-    assert!(started.elapsed() < std::time::Duration::from_secs(30), "took {:?}", started.elapsed());
 }
 
 #[test]

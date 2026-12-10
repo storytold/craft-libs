@@ -6,14 +6,19 @@
 //! message taken from the queue) and `WH_CALLWNDPROC` the sent ones, where Windows documents `WM_POINTERENTER` and
 //! `WM_POINTERLEAVE`.
 //!
+//! [`pen_frames`] reads a pen's pressure, tilt, rotation, flags and the frames the system coalesced into one message;
+//! [`message_extra_info`] tells a real mouse's message from one Windows made from a pen or a touch.
+//!
 //! Moved from PhotoCraft (storytold/photocraft `crates/tablet/src/windows.rs`).
 
 use std::cell::Cell;
 
+use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-use windows_sys::Win32::UI::Input::Pointer::{GetPointerPenInfo, POINTER_PEN_INFO};
+use windows_sys::Win32::UI::Input::Pointer::{GetPointerPenInfo, GetPointerPenInfoHistory, GetPointerType, POINTER_PEN_INFO};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CWPSTRUCT, CallNextHookEx, HHOOK, MSG, SetWindowsHookExW, UnhookWindowsHookEx, WH_CALLWNDPROC, WH_GETMESSAGE,
+    CWPSTRUCT, CallNextHookEx, GetMessageExtraInfo, HHOOK, MSG, PM_REMOVE, PT_PEN, SetWindowsHookExW, UnhookWindowsHookEx, WH_CALLWNDPROC,
+    WH_GETMESSAGE,
 };
 
 /// Gets a message the thread takes from its queue: `(message, wparam, lparam)`.
@@ -34,16 +39,16 @@ thread_local! {
 pub enum HookError {
     /// The thread already has a live [`PointerHooks`]; it keeps its hooks and handlers.
     AlreadyInstalled,
-    /// `SetWindowsHookExW(WH_GETMESSAGE)` returned null.
-    SetHookFailed,
+    /// `SetWindowsHookExW(WH_GETMESSAGE)` returned null, with the thread's `GetLastError` code.
+    SetHookFailed(u32),
 }
 
 impl std::fmt::Display for HookError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::AlreadyInstalled => "the pointer hooks are already installed on this thread",
-            Self::SetHookFailed => "SetWindowsHookExW(WH_GETMESSAGE) returned null",
-        })
+        match self {
+            Self::AlreadyInstalled => f.write_str("the pointer hooks are already installed on this thread"),
+            Self::SetHookFailed(code) => write!(f, "SetWindowsHookExW(WH_GETMESSAGE) failed with Windows error {code}"),
+        }
     }
 }
 
@@ -88,8 +93,10 @@ impl PointerHooks {
         HANDLERS.with(|h| h.set(Some((posted, sent))));
         let get_msg = set_hook(WH_GETMESSAGE, get_msg_proc);
         if get_msg.is_null() {
+            // SAFETY: GetLastError has no preconditions; it reads the failed call's code on this thread.
+            let code = unsafe { GetLastError() };
             HANDLERS.with(|h| h.set(None));
-            return Err(HookError::SetHookFailed);
+            return Err(HookError::SetHookFailed(code));
         }
         Ok(Self { hooks: [get_msg, set_hook(WH_CALLWNDPROC, call_wnd_proc)] })
     }
@@ -125,9 +132,90 @@ pub fn pen_flags(pointer_id: u32) -> Option<u32> {
     ok.then_some(info.penFlags)
 }
 
-/// `WH_GETMESSAGE`: the posted messages, as the thread takes them from its queue.
+/// Most frames [`pen_frames`] reads for one message. Windows keeps a bounded history itself; this caps the buffer a
+/// broken `historyCount` could ask for.
+pub const HISTORY_CAP: u32 = 256;
+
+/// One frame of a pen's `POINTER_PEN_INFO`, as Windows reports it.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PenFrame {
+    /// `pointerInfo.pointerFlags` (`POINTER_FLAG_*`).
+    pub pointer_flags: u32,
+    /// `pointerInfo.ButtonChangeType` (`POINTER_CHANGE_*`).
+    pub button_change_type: i32,
+    /// `pointerInfo.dwTime`, in milliseconds (wraps).
+    pub time: u32,
+    /// `penFlags` (`PEN_FLAG_*`).
+    pub pen_flags: u32,
+    /// `penMask` (`PEN_MASK_*`): which of the fields below the pen reports.
+    pub pen_mask: u32,
+    /// 0..=1024.
+    pub pressure: u32,
+    /// Degrees clockwise, 0..=359.
+    pub rotation: u32,
+    /// Degrees, -90..=90, positive to the right.
+    pub tilt_x: i32,
+    /// Degrees, -90..=90, positive towards the user.
+    pub tilt_y: i32,
+}
+
+impl From<&POINTER_PEN_INFO> for PenFrame {
+    fn from(p: &POINTER_PEN_INFO) -> Self {
+        Self {
+            pointer_flags: p.pointerInfo.pointerFlags,
+            button_change_type: p.pointerInfo.ButtonChangeType,
+            time: p.pointerInfo.dwTime,
+            pen_flags: p.penFlags,
+            pen_mask: p.penMask,
+            pressure: p.pressure,
+            rotation: p.rotation,
+            tilt_x: p.tiltX,
+            tilt_y: p.tiltY,
+        }
+    }
+}
+
+/// The frames of a pen's current pointer message, newest first: the message's own and those the system coalesced
+/// into it (`GetPointerPenInfoHistory`), at most [`HISTORY_CAP`]. Empty when the pointer is not a pen
+/// (`GetPointerType` is not `PT_PEN`: a mouse, a finger) or is gone.
+pub fn pen_frames(pointer_id: u32) -> Vec<PenFrame> {
+    let mut kind = 0;
+    // SAFETY: `kind` is a stack `POINTER_INPUT_TYPE` that outlives the call; an unknown id makes the call fail.
+    if unsafe { GetPointerType(pointer_id, &mut kind) } == 0 || kind != PT_PEN {
+        return Vec::new();
+    }
+    let mut info = POINTER_PEN_INFO::default();
+    // SAFETY: as in `pen_flags`.
+    if unsafe { GetPointerPenInfo(pointer_id, &mut info) } == 0 {
+        return Vec::new();
+    }
+    let mut count = info.pointerInfo.historyCount.clamp(1, HISTORY_CAP);
+    if count > 1 {
+        let mut history = vec![POINTER_PEN_INFO::default(); count as usize];
+        // SAFETY: `history` holds `count` entries and `count` says so; the call writes at most that many and stores
+        // in `count` how many the history has, which can be more than it wrote.
+        if unsafe { GetPointerPenInfoHistory(pointer_id, &mut count, history.as_mut_ptr()) } != 0 {
+            history.truncate(count as usize);
+            if !history.is_empty() {
+                return history.iter().map(PenFrame::from).collect();
+            }
+        }
+    }
+    vec![PenFrame::from(&info)]
+}
+
+/// `GetMessageExtraInfo`: the extra information of the message the thread last took from its queue. A mouse message
+/// Windows made from a pen or a touch carries `MI_WP_SIGNATURE` in it.
+pub fn message_extra_info() -> isize {
+    // SAFETY: GetMessageExtraInfo has no preconditions.
+    unsafe { GetMessageExtraInfo() }
+}
+
+/// `WH_GETMESSAGE`: the posted messages, as the thread takes them from its queue. A peek that leaves the message
+/// queued (`PM_NOREMOVE` in `w_param`) is skipped, so a message reaches `posted` once, when it is removed.
 unsafe extern "system" fn get_msg_proc(code: i32, w_param: usize, l_param: isize) -> isize {
-    if code >= 0 && l_param != 0 {
+    if code >= 0 && l_param != 0 && takes_message(w_param) {
         // SAFETY: for code >= 0 Windows passes in l_param a valid MSG taken from this thread's queue.
         let msg = unsafe { &*(l_param as *const MSG) };
         if let Some((posted, _)) = HANDLERS.with(Cell::get) {
@@ -136,6 +224,11 @@ unsafe extern "system" fn get_msg_proc(code: i32, w_param: usize, l_param: isize
     }
     // SAFETY: passes the parameters down the hook chain; the first parameter is ignored and may be null.
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, w_param, l_param) }
+}
+
+/// Whether a `WH_GETMESSAGE` call's `w_param` says the message leaves the queue (`PM_REMOVE`), not a peek.
+fn takes_message(w_param: usize) -> bool {
+    w_param & PM_REMOVE as usize != 0
 }
 
 /// `WH_CALLWNDPROC`: the messages sent to the thread's windows.
@@ -202,7 +295,7 @@ mod tests {
             installed.push(id_hook);
             std::ptr::null_mut()
         });
-        assert_eq!(r.err(), Some(HookError::SetHookFailed));
+        assert!(matches!(r.err(), Some(HookError::SetHookFailed(_))));
         assert_eq!(installed, [WH_GETMESSAGE], "no sent hook without the posted hook");
         assert_eq!(live_listener(), None, "a failed install leaves no listener behind");
     }
@@ -236,5 +329,14 @@ mod tests {
     #[test]
     fn an_unknown_pointer_is_not_a_pen() {
         assert_eq!(pen_flags(0xFFFF), None);
+        assert!(pen_frames(0xFFFF).is_empty());
+    }
+
+    /// A message peeked with `PM_NOREMOVE` and later removed reaches the handler once, on its removal.
+    #[test]
+    fn a_peek_is_not_a_take() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::PM_NOREMOVE;
+        assert!(!takes_message(PM_NOREMOVE as usize));
+        assert!(takes_message(PM_REMOVE as usize));
     }
 }
