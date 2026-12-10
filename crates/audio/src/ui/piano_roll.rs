@@ -13,7 +13,7 @@ use craft_behavior::{
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Opacity;
 use craft_timeline::ui::{CellMove, TimeAxis, TimeKeys, TimelineRuler, TimelineRulerResponse, cell_cursor, time_axis, time_divisions, time_keys};
-use craft_timeline::{ClipEdge, ClipId, EdgeZones, SnapTargets, Tick, TimeDivisions, TimeRange, edge_at, snap_floor, snap_time};
+use craft_timeline::{ClipEdge, ClipId, EdgeZones, SnapTargets, Tick, TimeDivisions, TimeRange, edge_at, snap_floor, snap_time_except};
 use craft_ui::buttons::{Button, ButtonOutput};
 use craft_ui::contract::{
     Access, Bind, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Role,
@@ -608,7 +608,7 @@ impl<'a> PianoRoll<'a> {
 
     /// `t` snapped to the host's targets within reach, skipping the ends of the notes `except`.
     fn snapped(&self, t: Tick, axis: &TimeAxis, reach: f32, except: &[ClipId]) -> Tick {
-        self.snap.map_or(t, |targets| snap_time(targets, t, &axis.view, reach, except).0)
+        self.snap.map_or(t, |targets| snap_time_except(targets, t, &axis.view, reach, except).0)
     }
 
     /// `t` floored to its grid cell, for a placement.

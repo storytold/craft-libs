@@ -317,7 +317,13 @@ pub fn snap_floor(targets: &SnapTargets, t: Tick) -> Tick {
 /// reports no target (a cell edge draws no snap line). While the targets are suspended, `t` comes back unchanged.
 // filmcraft: crates/ui-egui/src/panels/timeline/snap.rs:15 `snap_to` (distance in screen
 // points, nearest wins).
-pub fn snap_time(targets: &SnapTargets, t: Tick, view: &TimeView, tolerance: f32, except: &[ClipId]) -> (Tick, Option<Tick>) {
+pub fn snap_time(targets: &SnapTargets, t: Tick, view: &TimeView, tolerance: f32) -> (Tick, Option<Tick>) {
+    snap_time_except(targets, t, view, tolerance, &[])
+}
+
+/// [`snap_time`] skipping the targets owned by the clips in `except` ([`SnapTargets::owned`]), so a dragged clip
+/// does not snap to its own ends.
+pub fn snap_time_except(targets: &SnapTargets, t: Tick, view: &TimeView, tolerance: f32, except: &[ClipId]) -> (Tick, Option<Tick>) {
     if targets.suspended {
         return (t, None);
     }

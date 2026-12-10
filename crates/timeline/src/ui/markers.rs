@@ -337,7 +337,7 @@ impl<'a> MarkerStrip<'a> {
                 others.suspend(suspended);
                 others.extend(targets.times().filter(|target| Some(*target) != own));
                 // The marker's own place is filtered by value above, so no owner is skipped.
-                snap_time(&others, t.max(Tick::ZERO), &axis.view, reach, &[]).0
+                snap_time(&others, t.max(Tick::ZERO), &axis.view, reach).0
             }
             None => t.max(Tick::ZERO),
         }

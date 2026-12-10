@@ -111,6 +111,7 @@ mod spelling;
 pub mod tr;
 mod user_dict;
 pub mod vi;
+mod vowel_letters;
 
 use std::collections::HashSet;
 use std::ops::Range;

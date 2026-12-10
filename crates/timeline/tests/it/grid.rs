@@ -66,18 +66,18 @@ fn a_grid_cell_wins_over_distance_a_point_target_in_reach_wins_and_suspension_fr
 
     let mut bare = SnapTargets::new();
     bare.push(seconds(10.45));
-    let (free, line) = snap_time(&bare, early, &view, 0.5, &[]);
+    let (free, line) = snap_time(&bare, early, &view, 0.5);
     assert_eq!((free, line), (early, None), "without a grid a time out of reach stays where it is");
     assert_eq!(snap_floor(&bare, late), late, "without a grid nothing floors");
 
     let mut targets = SnapTargets::new();
     targets.grid(grid.clone());
     // a reach of half a point: the cell edges are 3 points away, far out of it
-    let (snapped, line) = snap_time(&targets, early, &view, 0.5, &[]);
+    let (snapped, line) = snap_time(&targets, early, &view, 0.5);
     assert!(on_edge_of_cell(&*grid, early, snapped), "{snapped} is an edge of the cell holding {early}");
     assert!((snapped - early).abs() < (grid.cell_at(early).end() - early).abs(), "the nearer edge wins");
     assert_eq!(line, None, "a cell edge draws no snap line");
-    let (snapped_late, _) = snap_time(&targets, late, &view, 0.5, &[]);
+    let (snapped_late, _) = snap_time(&targets, late, &view, 0.5);
     assert!(on_edge_of_cell(&*grid, late, snapped_late));
     assert!(snapped_late > late, "past the middle of its cell a time goes to the cell's end");
 
@@ -89,16 +89,16 @@ fn a_grid_cell_wins_over_distance_a_point_target_in_reach_wins_and_suspension_fr
     // a point target, off the grid, within a reach of 5 points
     let target = seconds(10.45);
     targets.push(target);
-    let (snapped, line) = snap_time(&targets, early, &view, 5.0, &[]);
+    let (snapped, line) = snap_time(&targets, early, &view, 5.0);
     assert_eq!((snapped, line), (target, Some(target)), "a target in reach beats the cell");
-    let (out_of_reach, line) = snap_time(&targets, early, &view, 1.0, &[]);
+    let (out_of_reach, line) = snap_time(&targets, early, &view, 1.0);
     assert!(on_edge_of_cell(&*grid, early, out_of_reach) && line.is_none(), "a target out of reach leaves the cell to win");
 
     targets.suspend(true);
-    assert_eq!(snap_time(&targets, early, &view, 5.0, &[]), (early, None), "a suspended set snaps to nothing");
+    assert_eq!(snap_time(&targets, early, &view, 5.0), (early, None), "a suspended set snaps to nothing");
     assert_eq!(snap_floor(&targets, late), late, "a suspended set floors nothing");
     targets.suspend(false);
-    assert_eq!(snap_time(&targets, early, &view, 5.0, &[]).0, target, "lifting the suspension restores the snap");
+    assert_eq!(snap_time(&targets, early, &view, 5.0).0, target, "lifting the suspension restores the snap");
 }
 
 // A musical page turns once the playhead leaves the view and starts on the bar that holds it when that keeps the

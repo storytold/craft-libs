@@ -81,8 +81,10 @@ impl BodyHooks<'_> {
             None | Some(SurfaceKind::Frame) => core.ink,
             Some(kind) => kind.ink(),
         };
-        // A unit of a row given its width, counted in no room (`mount_room`).
-        let counted = matches!(scoped.shrink, Some(crate::layout::Shrink::Count(_))) && !scoped.content.0;
+        // A unit of a row given its width, counted in no room (`mount_room`) under `RowUnitCount::Asked`.
+        let counted = matches!(scoped.shrink, Some(crate::layout::Shrink::Count(_)))
+            && !scoped.content.0
+            && scoped.values.get::<crate::layout::RowUnitCount>() == crate::layout::RowUnitCount::Asked;
         // The row whose counting sweep runs the container as a unit: a ranked row in its body hands that row its units.
         let unit_of = match scoped.shrink {
             Some(crate::layout::Shrink::Count(row)) => Some(row),
