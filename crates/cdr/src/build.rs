@@ -409,10 +409,11 @@ fn flgs_bytes(ix: &Index, c: &Chunk) -> Option<[u8; 4]> {
 }
 
 /// Whether group `g` holds an object (a list other than a group), in it or in a group inside it,
-/// or a group past the depth limit, whose chunks were not read. Its own chunks (`spnd`, flags)
-/// are not objects, and neither is a guideline whose `loda` record and line read without damage. A record
-/// in a data stream (version 16 on) is not read for this, and its object counts. The second value
-/// says whether it holds such a guideline. Each chunk is looked at once.
+/// or a group past the depth limit or with chunks the index left out, whose chunks were not read.
+/// Its own chunks (`spnd`, flags) are not objects, and neither is a guideline whose `loda` record
+/// and line read without damage. A record in a data stream (version 16 on) is not read for this,
+/// and its object counts. The second value says whether it holds such a guideline. Each chunk is
+/// looked at once.
 fn holds_objects(ix: &Index, p: &Profile, limits: &crate::Limits, g: &Chunk) -> (bool, bool) {
     let guideline = |list: &Chunk| {
         let mut warn = Vec::new();
@@ -425,7 +426,7 @@ fn holds_objects(ix: &Index, p: &Profile, limits: &crate::Limits, g: &Chunk) -> 
     let mut guidelines = false;
     let mut stack = vec![g];
     while let Some(c) = stack.pop() {
-        if ix.is_cut(c) {
+        if ix.is_cut(c) || ix.skipped_children(c) {
             return (true, guidelines);
         }
         for child in ix.children(c).iter().filter(|child| child.id == crate::riff::LIST) {
@@ -670,8 +671,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
                     return Vec::new();
                 }
             } else if c.is_list(b"grp ") {
-                // A group past the depth limit leaves out what it holds.
-                if ix.is_cut(c) {
+                // A group past the depth limit, or with chunks the index left out, leaves out what it
+                // holds.
+                if ix.is_cut(c) || ix.skipped_children(c) {
                     self.dropped += 1;
                 }
                 let own = self.group_placement(c);
@@ -686,7 +688,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 self.dropped += 1;
             } else if c.id == crate::riff::LIST && !c.is_list(b"lgob") {
                 // Other lists under a layer are looked through (R22).
-                if ix.is_cut(c) {
+                if ix.is_cut(c) || ix.skipped_children(c) {
                     self.dropped += 1;
                 }
                 let guides_from = guides.len();
@@ -1015,8 +1017,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// the chunks clipped groups may walk is left out with the limit warning, the guidelines it
     /// holds included. Either way the container stays, as a plain shape, and counts as a container
     /// that lost what it clips; so does one whose clipped group's objects were all left out, a group
-    /// past the depth limit among them, whose unread contents count as left out. The
-    /// objects of a group left out at a limit count only with that container.
+    /// past the depth limit or with chunks the index left out among them, whose unread contents
+    /// count as left out. The objects of a group left out at a limit count only with that container.
     fn clip(&mut self, container: Box<Shape>, id: u32, guides: &mut Vec<Guideline>) -> Object {
         let Some(&group) = self.clips.get(&id) else {
             push(self.warn, Warning::Damaged);
@@ -1031,6 +1033,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
         self.open_clips.push(id);
         let (ix, mark, counted, dropped) = (self.ix, guides.len(), self.left_out, self.dropped);
         let objects = self.objects(ix.children(group), guides);
+        if ix.skipped_children(group) {
+            self.dropped += 1;
+        }
         self.open_clips.pop();
         if std::mem::take(&mut self.clip_cut) {
             guides.truncate(mark);

@@ -71,6 +71,9 @@ pub(crate) struct Index<'a> {
     /// The lists past the depth limit that hold bytes, by source and start; their chunks were not
     /// read.
     cut: BTreeSet<(u32, u32)>,
+    /// Lists some of whose chunks were left out: redirects that are lost or past a limit, or the
+    /// chunks from one that can't be read to the end of the list.
+    skipped: BTreeSet<(u32, u32)>,
 }
 
 /// A list still to be split into its children.
@@ -154,6 +157,7 @@ impl<'a> Index<'a> {
             shared_left: Cell::new(budget.limits.member),
             vrsn: None,
             cut: BTreeSet::new(),
+            skipped: BTreeSet::new(),
         };
         ix.chunks.push(Chunk { id: *b"RIFF", form, src: 0, start: 12, len: 0, first: 0, count: 0 });
         let mut queue = vec![Pending { entry: 0, src: 0, start: 12, end, pool: None, depth: 0 }];
@@ -211,6 +215,11 @@ impl<'a> Index<'a> {
         !self.cut.is_empty() && self.cut.contains(&(c.src, c.start))
     }
 
+    /// Whether list `c` had chunks the index left out, so that what they held was not read.
+    pub(crate) fn skipped_children(&self, c: &Chunk) -> bool {
+        !self.skipped.is_empty() && self.skipped.contains(&(c.src, c.start))
+    }
+
     pub(crate) fn root(&self) -> Option<&Chunk> {
         self.chunks.first()
     }
@@ -242,9 +251,11 @@ impl<'a> Index<'a> {
         let first = self.chunks.len();
         let mut at = p.start;
         let mut lists = Vec::new();
+        let mut skipped = false;
         while at < p.end {
             let Some((read, next, cut)) = self.read_chunk(p.src, at, p.end, p.pool) else {
                 push(warn, Warning::Damaged);
+                skipped = true;
                 break;
             };
             if cut {
@@ -258,11 +269,16 @@ impl<'a> Index<'a> {
                 Read::Chunk(chunk) => chunk,
                 Read::Lost => {
                     push(warn, Warning::Damaged);
+                    skipped = true;
                     continue;
                 }
-                Read::PastLimit => continue,
+                Read::PastLimit => {
+                    skipped = true;
+                    continue;
+                }
                 Read::SharedPastLimit => {
                     push(warn, Warning::TooDeep);
+                    skipped = true;
                     continue;
                 }
             };
@@ -279,6 +295,9 @@ impl<'a> Index<'a> {
         if let Some(parent) = self.chunks.get_mut(p.entry) {
             parent.first = first as u32;
             parent.count = count;
+            if skipped {
+                self.skipped.insert((parent.src, parent.start));
+            }
         }
         for i in lists {
             let Some(c) = self.chunks.get(i).copied() else { continue };
