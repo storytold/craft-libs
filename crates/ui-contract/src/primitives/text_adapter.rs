@@ -742,9 +742,9 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         state.seed_history = false;
         text_edit::seed_history(ctx, widget, &base);
     }
-    // A part that reports Up and Down keeps them (`keys_of`) and takes the plain one from the pass's key intents before
-    // `apply` hands kept moves to the editor, so the caret stays where it was. The intents are this pass's own input:
-    // a second pass of the frame has none to take.
+    // A part that reports Up and Down keeps them (`keys_of`) and takes the plain one from the pass's key intents; its
+    // widget reads no vertical arrow (the filter below), so the caret stays where it was. The intents are this pass's
+    // own input: a second pass of the frame has none to take.
     let up_down = (input.focused && reports_up_down(input.options) && state.preedit.is_none() && !input.read_only)
         .then(|| {
             input.intents.take_move_where(|mv, mods| {
@@ -818,7 +818,10 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     let env = crate::runtime::env::Env::of(input.ui);
     let multiline = input.options.multiline();
     let scroll = if multiline { scroll_before(ctx, widget) } else { 0.0 };
-    let filter = egui_focus::event_filter(input.keys.keep, false);
+    // A part that reports Up and Down keeps them for the report, not for its caret: its widget never reads them, or
+    // the widget's single line would take Up and Down to its start and end.
+    let mut filter = egui_focus::event_filter(input.keys.keep, false);
+    filter.vertical_arrows &= !reports_up_down(input.options);
     // A single line sits on the baseline of its control's line, whatever its face: a number field's mono digits on
     // the body text's.
     let baseline = (!input.options.multiline()).then(|| {
@@ -878,7 +881,15 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     // egui's widget moves the caret to any press, so the selection from before the press is put back.
     let secondary = crate::runtime::pointer::frame_raw(ctx).press.is_some_and(|press| press.button == craft_behavior::PointerButton::Secondary);
     let kept = selection(ctx, widget).filter(|(caret, anchor)| secondary && caret != anchor);
+    let diag_before = selection(ctx, widget);
     let shown = text_edit::show(input.ui, &env, edit);
+    if reports_up_down(input.options) && input.focused {
+        eprintln!(
+            "DIAG a_field_that_reports_up_and_down_keeps_them_and_hands_each_back: up_down={up_down:?} keep={:?} caret {diag_before:?} -> {:?}",
+            input.keys.keep,
+            selection(ctx, widget)
+        );
+    }
     record_access_edits(ctx, input.id, state, &before_widget, &display, &shown.edits);
     crate::runtime::pointer::record_text_widget(ctx, widget, input.id);
     keep_focus_and_place_caret(ctx, widget, &input, &shown, focused_before && state.preedit.is_none());
