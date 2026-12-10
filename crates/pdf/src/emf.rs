@@ -341,8 +341,7 @@ fn stencil_rgba(luma: &LumaData, [r, g, b]: [u8; 3]) -> Option<Vec<u8>> {
 /// Whether giving each image pixel the mask sample over it draws the mask as it is: every sample
 /// covers whole pixels, and is not to be blended with its neighbours.
 fn mask_fits_grid(mask: &LumaData, width: u32, height: u32) -> bool {
-    let same = mask.width == width && mask.height == height;
-    same || (!mask.interpolate && width.is_multiple_of(mask.width) && height.is_multiple_of(mask.height))
+    !mask.interpolate && width.is_multiple_of(mask.width) && height.is_multiple_of(mask.height)
 }
 
 /// The path clipped to for `clip`. The writer sets no clip for a path without a line or curve,

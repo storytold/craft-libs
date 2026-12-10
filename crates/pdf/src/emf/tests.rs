@@ -263,9 +263,19 @@ fn a_coarser_mask_is_kept_only_when_its_samples_cover_whole_image_pixels() {
     let (three, four) = (grey_image(3, "000000>", "/SMask 6 0 R"), grey_image(4, "00000000>", "/SMask 6 0 R"));
     let uneven = page(three, mask(2, "00ff>"));
     assert!(matches!(uneven, Err(Error::NeedsRaster(_))), "{uneven:?}");
-    assert!(page(four.clone(), mask(2, "00ff>")).is_ok());
-    let smooth = page(four, grey_image(2, "00ff>", "/Interpolate true"));
-    assert!(matches!(smooth, Err(Error::NeedsRaster(_))), "{smooth:?}");
+    assert!(page(four, mask(2, "00ff>")).is_ok());
+}
+
+#[test]
+fn a_mask_to_be_interpolated_is_handed_back_whatever_its_size() {
+    let (resources, content) = ("<< /XObject << /I 5 0 R >> >>", "q 50 0 0 50 10 10 cm /I Do Q");
+    let image = grey_image(4, "00000000>", "/SMask 6 0 R");
+    for (width, hex) in [(2, "00ff>"), (4, "00ff00ff>")] {
+        let page = |entries: &str| drawn_with(content, resources, &[image.clone(), grey_image(width, hex, entries)], Limits::default());
+        let smooth = page("/Interpolate true");
+        assert!(matches!(smooth, Err(Error::NeedsRaster(_))), "{width} samples: {smooth:?}");
+        assert!(page("").is_ok(), "{width} samples");
+    }
 }
 
 #[test]
