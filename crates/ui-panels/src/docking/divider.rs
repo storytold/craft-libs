@@ -5,9 +5,10 @@
 //! [`declare_focusing`] in its parts, `pointer` and [`keys`] in its update, and [`describe`] in its access, and declares `KeyUse::SPLITTER` for the arrow keys.
 
 use crate::contract::{Access, Component, Cx, Focus as _, Name, Numeric, PartBuilder, PartsCx, Pointer as _, Role};
+use crate::runtime::access::SubNode;
 use craft_behavior::dock::DockEdge;
 use craft_behavior::nav::{StepResult, ValueAxes, ValueSteps, step_value};
-use craft_behavior::{Axis, CursorIcon, Flow, HitLevel, HitPriority, NavMove, PartKey, PressPhase, Sense};
+use craft_behavior::{Axis, CursorIcon, Flow, HitLevel, HitPriority, HitShape, NavMove, PartKey, PressPhase, Sense};
 use egui::{Pos2, Rect};
 
 /// A divider as its container lays it out, in reading order.
@@ -110,8 +111,21 @@ fn along_y(mv: NavMove) -> NavMove {
 /// them to resize. `rect` is the container's rect, which the bar is mirrored across for right-to-left. The part is
 /// returned for what a caller adds (a tooltip that names the edge).
 pub fn declare<'a, C: Component>(cx: &'a mut PartsCx<'_, C>, rect: Rect, key: PartKey, index: u64, divider: &Divider) -> PartBuilder<'a> {
+    declare_excluding(cx, rect, key, index, divider, Vec::new())
+}
+
+/// [`declare`] with the discs `holes` (a centre and a radius each, on screen) cut out of the bar.
+fn declare_excluding<'a, C: Component>(
+    cx: &'a mut PartsCx<'_, C>,
+    rect: Rect,
+    key: PartKey,
+    index: u64,
+    divider: &Divider,
+    holes: Vec<(Pos2, f32)>,
+) -> PartBuilder<'a> {
     let bar = Flow::new(rect, cx.flow.is_rtl()).to_physical(divider.bar);
-    cx.part(key.at(index), bar)
+    let shape = if holes.is_empty() { HitShape::Rect(bar) } else { HitShape::excluding(HitShape::Rect(bar), holes) };
+    cx.part(key.at(index), shape)
         .sense(Sense::DRAG | Sense::KEEP_FOCUS)
         .priority(HitPriority::new(HitLevel::Edge, 0))
         .cursor(divider.cursor())
@@ -123,6 +137,19 @@ pub fn declare<'a, C: Component>(cx: &'a mut PartsCx<'_, C>, rect: Rect, key: Pa
 /// panes: a press on the divider takes key focus, so the arrow keys after a click step it.
 pub fn declare_focusing<'a, C: Component>(cx: &'a mut PartsCx<'_, C>, rect: Rect, key: PartKey, index: u64, divider: &Divider) -> PartBuilder<'a> {
     declare(cx, rect, key, index, divider).sense(Sense::DRAG | Sense::TAKE_FOCUS)
+}
+
+/// [`declare_focusing`] with the discs `holes` (a centre and a radius each, on screen) cut out of the bar: a divider
+/// drawn over another control's handles (a margin edge over the ruler's indent markers) leaves them to that control.
+pub fn declare_focusing_excluding<'a, C: Component>(
+    cx: &'a mut PartsCx<'_, C>,
+    rect: Rect,
+    key: PartKey,
+    index: u64,
+    divider: &Divider,
+    holes: Vec<(Pos2, f32)>,
+) -> PartBuilder<'a> {
+    declare_excluding(cx, rect, key, index, divider, holes).sense(Sense::DRAG | Sense::TAKE_FOCUS)
 }
 
 /// What the pointer did to the divider `key.at(index)` this pass.
@@ -166,9 +193,11 @@ pub fn keys<C: Component>(cx: &mut Cx<'_, C>, key: PartKey, dividers: &[(u64, Di
     Some((focused, value as f32))
 }
 
-/// The accessibility node of the divider `key.at(index)`: a splitter named `name` whose value is its coordinate.
-pub fn describe(access: &mut Access, key: PartKey, index: u64, divider: &Divider, name: &str, step: f32) {
+/// The accessibility node of the divider `key.at(index)`: a splitter named `name` whose value is its coordinate. It
+/// returns the node, for a container that keys it with its host's name.
+pub fn describe<'n>(access: &'n mut Access, key: PartKey, index: u64, divider: &Divider, name: &str, step: f32) -> &'n mut SubNode {
     let node = access.node(key.at(index), Role::SPLITTER);
     node.name = Name::Text(name.to_owned());
     node.numeric = Some(Numeric::new(f64::from(divider.at), f64::from(divider.lo)..=f64::from(divider.hi)).step(f64::from(step)));
+    node
 }
