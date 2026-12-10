@@ -286,7 +286,8 @@ pub fn restore_position(window: &winit::window::Window, placement: &craft_behavi
     if placement.fullscreen {
         return;
     }
-    let monitors = embed::window_monitors(window).unwrap_or_default();
+    let listed = embed::window_monitors(window);
+    let monitors = craft_window::system::ListingWindows::new(move || listed.clone()).monitors();
     let defaults = Defaults::new(placement.normal.size, [0.0; 2]);
     let placement = craft_behavior::placement::place(Some(placement), &monitors, None, &defaults);
     match placement.outer_position(craft_host::target::Os::current()) {
