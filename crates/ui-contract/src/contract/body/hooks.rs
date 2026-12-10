@@ -971,14 +971,7 @@ impl BodyHooks<'_> {
         }
         // A move of the area's own ends a glide; a child reveal starts one. A running glide moves the offset toward
         // its aim.
-        let kept = stage.session::<ScrollState>(sub(id, "scroll")).glide;
-        if kept.is_some() {
-            eprintln!(
-                "DIAG a_fixed_strip_stays_while_the_rest_scroll_and_a_revealed_strip_comes_into_view: step quiet={quiet} moved={} offset={:?} kept={kept:?}",
-                self.moved, self.offset
-            );
-        }
-        self.glide = if self.moved { None } else { kept };
+        self.glide = if self.moved { None } else { stage.session::<ScrollState>(sub(id, "scroll")).glide };
         if let Some(child) = crate::contract::child_reveal(&ctx, id, quiet) {
             self.glide = Some(Glide { child, to: None, running: false });
         }
@@ -996,7 +989,6 @@ impl BodyHooks<'_> {
             self.offset = ScrollPos { x: f64::from(at.x), y: f64::from(at.y) };
             self.moved = true;
             if at == to {
-                eprintln!("DIAG a_fixed_strip_stays_while_the_rest_scroll_and_a_revealed_strip_comes_into_view: glide arrived at={at:?}");
                 self.glide = None;
             }
         }
@@ -2022,15 +2014,7 @@ impl BodyHooks<'_> {
         if lays_out {
             let placed = crate::runtime::lazy::placed(ctx, id);
             crate::contract::run::draw_bar_rules(&region_ui, &placed.line);
-            // A running glide aims at its child from each run's placement, so it owns the offset: an anchor kept beside
-            // it would shift the offset away from the aim in every run, and the glide would never arrive.
-            let keeps = !self.scroll_bound && !self.follows_end && self.glide.is_none();
-            if self.glide.is_some() {
-                eprintln!(
-                    "DIAG a_fixed_strip_stays_while_the_rest_scroll_and_a_revealed_strip_comes_into_view: scrolled offset={:?} read={:?} anchor={:?} real={}",
-                    self.offset, self.offset_at_read, self.anchor.map(|anchor| anchor.child), run.real
-                );
-            }
+            let keeps = !self.scroll_bound && !self.follows_end;
             follow_anchor(ctx, (&placed, scroll, keeps), (extent, seen.size()), (&mut self.offset, self.offset_at_read), &mut self.anchor);
             aim_glide(&mut self.glide, placed.reveal, shown, (extent, seen.size()), scroll);
             if self.glide.is_some_and(|glide| glide.to != Some(Vec2::new(shown.x as f32, shown.y as f32))) {
