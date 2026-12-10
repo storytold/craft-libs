@@ -49,6 +49,7 @@ craft_ui::words! {
         resolution_unit: "sizing.resolutionUnit" = "Resolution unit";
         resample: "sizing.resample" = "Resample";
         resample_method: "sizing.resampleMethod" = "Resample method";
+        image_size_options: "sizing.imageSizeOptions" = "Image Size options";
         scale_styles: "sizing.scaleStyles" = "Scale Styles";
         relative: "sizing.relative" = "Relative";
         anchor: "sizing.anchor" = "Anchor";
