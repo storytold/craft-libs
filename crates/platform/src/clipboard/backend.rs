@@ -415,6 +415,7 @@ impl ClipboardBackend for SystemClipboard {
 
     // vectorcraft: crates/ui-egui/src/sysclip.rs:27 SystemClipboard::read
     fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+        let mut offered = None;
         for &mime in mimes {
             let found = match mime {
                 TEXT => {
@@ -438,15 +439,15 @@ impl ClipboardBackend for SystemClipboard {
                     };
                     html.map(|html| Flavor::new(HTML, html.into_bytes()))
                 }
-                RTF => offer::read_rtf(&mut self.offer, limit)?.map(|text| Flavor::new(RTF, text.into_bytes())),
+                RTF => offer::read_rtf(&mut self.offer, limit, &mut offered)?.map(|text| Flavor::new(RTF, text.into_bytes())),
                 // The bytes as the clipboard holds them; a read converts nothing to PNG. The PNG held may be one a
                 // write gave, or one made from its pixels when it was written (by this crate on Wayland, by arboard
                 // on Windows and X11; none on macOS).
-                SVG => offer::read_encoded(&mut self.offer, SVG, limit)?.map(|data| Flavor::new(SVG, data)),
-                PDF => offer::read_encoded(&mut self.offer, PDF, limit)?.map(|data| Flavor::new(PDF, data)),
-                PNG => offer::read_encoded(&mut self.offer, PNG, limit)?.map(|data| Flavor::new(PNG, data)),
-                EMF => offer::read_encoded(&mut self.offer, EMF, limit)?.map(|data| Flavor::new(EMF, data)),
-                EPS => offer::read_encoded(&mut self.offer, EPS, limit)?.map(|data| Flavor::new(EPS, data)),
+                SVG => offer::read_encoded(&mut self.offer, SVG, limit, &mut offered)?.map(|data| Flavor::new(SVG, data)),
+                PDF => offer::read_encoded(&mut self.offer, PDF, limit, &mut offered)?.map(|data| Flavor::new(PDF, data)),
+                PNG => offer::read_encoded(&mut self.offer, PNG, limit, &mut offered)?.map(|data| Flavor::new(PNG, data)),
+                EMF => offer::read_encoded(&mut self.offer, EMF, limit, &mut offered)?.map(|data| Flavor::new(EMF, data)),
+                EPS => offer::read_encoded(&mut self.offer, EPS, limit, &mut offered)?.map(|data| Flavor::new(EPS, data)),
                 BITMAP | RGBA8 => self.read_image(limit)?.map(|image| Flavor::rgba8(&image)),
                 URI_LIST => {
                     let files = self.copied_files(ClipboardLimits::DEFAULT.files)?.filter(|files| !files.is_empty());

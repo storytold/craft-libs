@@ -240,6 +240,7 @@ impl WaylandBackend {
 pub(in crate::clipboard) struct Offered {
     pub(super) formats: Vec<String>,
     pub(super) data_device: bool,
+    pub(super) wayland: bool,
 }
 
 fn data_control_types(state: &mut State) -> Option<Vec<String>> {
@@ -624,18 +625,39 @@ fn portal_retrieve_files(key: &str, limit: usize) -> Result<Vec<PathBuf>, Clipbo
     Ok(files.into_iter().take(limit.saturating_add(1)).map(PathBuf::from).collect())
 }
 
-pub(super) fn rtf(state: &mut State, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
-    if let Some(types) = wayland_types(state) {
-        return match rtf_target(&types) {
-            Some(mime) => wayland_read(state, mime, limit),
-            None => Ok(None),
-        };
-    }
-    let offered = state.targets().map(x11::Targets::offered).unwrap_or_default();
-    match rtf_target(&offered) {
-        Some(target) => x11::read(target, limit),
-        None => Ok(None),
-    }
+pub(super) fn read_offered_with<S>(
+    state: &mut S,
+    offered: &mut Option<Offered>,
+    list: impl FnOnce(&mut S) -> Offered,
+    pick: impl FnOnce(&[String]) -> Option<String>,
+    read: impl FnOnce(&mut S, bool, &str) -> Result<Option<Vec<u8>>, ClipboardError>,
+) -> Result<Option<Vec<u8>>, ClipboardError> {
+    let cached = offered.get_or_insert_with(|| list(state));
+    let Some(target) = pick(&cached.formats) else {
+        return Ok(None);
+    };
+    read(state, cached.wayland, &target)
+}
+
+fn read_offered(
+    state: &mut State,
+    offered: &mut Option<Offered>,
+    limit: u64,
+    pick: impl FnOnce(&[String]) -> Option<String>,
+) -> Result<Option<Vec<u8>>, ClipboardError> {
+    read_offered_with(
+        state,
+        offered,
+        self::offered,
+        pick,
+        |state, wayland, target| {
+            if wayland { wayland_read(state, target, limit) } else { x11::read(target, limit) }
+        },
+    )
+}
+
+pub(super) fn rtf(state: &mut State, limit: u64, offered: &mut Option<Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
+    read_offered(state, offered, limit, |formats| rtf_target(formats).map(str::to_owned))
 }
 
 /// The name in `offered` that matches `mime` in any letter case, as [`offered_has`] matches it,
@@ -674,25 +696,15 @@ pub(super) fn file_list(state: &mut State, mime: &str, limit: u64) -> Result<Opt
 
 /// The bytes of `mime` on offer, read by the name the source offers it under. On X11 that is the
 /// target name; a copy from this process there holds only arboard's targets.
-pub(super) fn encoded(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
-    if let Some(types) = wayland_types(state) {
-        return match offered_name(&types, mime).map(str::to_owned) {
-            Some(name) => wayland_read(state, &name, limit),
-            None => Ok(None),
-        };
-    }
-    let offered = state.targets().map(x11::Targets::offered).unwrap_or_default();
-    match offered_name(&offered, mime) {
-        Some(target) => x11::read(target, limit),
-        None => Ok(None),
-    }
+pub(super) fn encoded(state: &mut State, mime: &str, limit: u64, offered: &mut Option<Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
+    read_offered(state, offered, limit, |formats| offered_name(formats, mime).map(str::to_owned))
 }
 
 fn offered_for(state: &mut State, asker: Asker) -> Offered {
     if let Some((backend, formats)) = resolve_wayland(state) {
-        return Offered { formats, data_device: backend.is_data_device() };
+        return Offered { formats, data_device: backend.is_data_device(), wayland: true };
     }
-    Offered { formats: state.targets_for(asker).map(x11::Targets::offered).unwrap_or_default(), data_device: false }
+    Offered { formats: state.targets_for(asker).map(x11::Targets::offered).unwrap_or_default(), data_device: false, wayland: false }
 }
 
 pub(super) fn offered(state: &mut State) -> Offered {
