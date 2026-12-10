@@ -29,6 +29,30 @@ fn transport_bar_media(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     .into()
 }
 
+/// The sequencer's buttons: the pattern/song switch, Play and Stop in one capsule, then Record in its own slot.
+const SEQUENCER: [TransportButton; 4] = [TransportButton::Mode, TransportButton::PlayStop, TransportButton::Stop, TransportButton::Record];
+
+/// The sequencer look: stopped in pattern mode, then playing and recording in song mode.
+#[story(TransportBar<'static>, covers = [], drive = Drive::Never)]
+fn transport_bar_sequencer(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let shown = craft_ui::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(TransportLook::Sequencer);
+        },
+        |ui| {
+            Stack::new().show(ui, |ui, _| {
+                let _ = TransportBar::new("Sequencer transport, stopped", &SEQUENCER).show(ui);
+                TransportBar::new("Sequencer transport, playing", &SEQUENCER).song(true).playing(true).recording(true).show(ui)
+            })
+        },
+    );
+    match shown.inner {
+        Some(bar) => bar.into(),
+        None => shown.output.into(),
+    }
+}
+
 #[story(TransportBar<'static>, covers = [], drive = Drive::Never)]
 fn transport_bar_with_ends(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let buttons = [TransportButton::GoToIn, TransportButton::PlayStop, TransportButton::GoToOut, TransportButton::Record];

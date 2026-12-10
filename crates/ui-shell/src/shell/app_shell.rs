@@ -16,11 +16,12 @@ use super::title_bar::PageBand;
 use super::words::ShellWords;
 use crate::contract::overlay::{PopupRegion, Resize};
 use crate::contract::{
-    Bind, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, DragBand, DropZone, HeaderRegion, MemoView, Mount, NoValue, Outcome,
-    Overlay, PaneEdge, Props as _, Remember as _, Role, ShellPane, ShowContainer as _, Sizing,
+    Bind, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, DragBand, DropZone, HeaderRegion, MemoView, Mount, NoValue, OsFile,
+    OsFiles, Outcome, Overlay, PaneEdge, Pointer as _, Props as _, Remember as _, Role, ShellPane, ShowContainer as _, Sizing,
 };
 use crate::layout_components::Stack;
 use crate::notices::ToastStack;
+use crate::popover::WholeWindow;
 use crate::runtime::commands::{CommandAccess as _, CommandScope, CommandSet as _};
 use crate::runtime::drag::zone_target;
 use crate::runtime::egui::pass;
@@ -221,6 +222,8 @@ pub struct ShellRegionStyle {
 pub struct ShellRegionOutput {
     /// The region's response; its rect is the region's place in the window.
     pub response: Response,
+    /// The OS files dropped on the window this pass that no other target took; empty unless the region takes them.
+    pub dropped_files: Vec<OsFile>,
 }
 
 impl Outcome for ShellRegionOutput {
@@ -252,31 +255,41 @@ pub struct ShellRegion {
     /// Whether the region senses a press on its own surface, where no child or part takes it (`Sense::SURFACE`).
     #[prop(flag)]
     senses_surface: bool,
+    /// Whether the region takes the OS files dropped on its window that no other target took
+    /// ([`AppShellOutput::dropped_files`]).
+    window_files: bool,
+    /// The files taken this pass: `update` writes them, `finish` reports them. A region is built anew every pass, so
+    /// nothing outlives it.
+    dropped: Vec<OsFile>,
 }
 
 impl ShellRegion {
+    /// A region with `props` and nothing else set.
+    fn with_props(props: ContainerProps) -> Self {
+        ShellRegion { common: Common::new(), props, shell: None, popups: None, mode_set: None, senses_surface: false, window_files: false, dropped: Vec::new() }
+    }
+
     /// The whole content of the window: its edges resize the window where the app draws the frame. It paints the
     /// background surface under everything the shell places, so a gap between parts (a dock's gutter, the room beside
     /// the document tabs) shows the background, never the platform's clear colour.
     pub fn window() -> Self {
-        let props =
-            ContainerProps::new().mount(Mount::window(Resize::GRIPS)).surface(SurfaceKind::Background).command_scope(ScreenModeCommands::SCOPE);
-        ShellRegion { common: Common::new(), props, shell: None, popups: None, mode_set: None, senses_surface: false }
+        Self::with_props(
+            ContainerProps::new().mount(Mount::window(Resize::GRIPS)).surface(SurfaceKind::Background).command_scope(ScreenModeCommands::SCOPE),
+        )
     }
 
     /// The content of a shell shown inside a region of another window: it fills its room, answers the screen-mode
     /// commands of its own scope and never frames or resizes the OS window.
     pub fn embedded() -> Self {
-        let props =
-            ContainerProps::new().sizing(crate::contract::Sizing::Fill).surface(SurfaceKind::Background).command_scope(ScreenModeCommands::SCOPE);
-        ShellRegion { common: Common::new(), props, shell: None, popups: None, mode_set: None, senses_surface: false }
+        Self::with_props(
+            ContainerProps::new().sizing(crate::contract::Sizing::Fill).surface(SurfaceKind::Background).command_scope(ScreenModeCommands::SCOPE),
+        )
     }
 
     /// An inline region that fills its room and sets `shell` for everything inside it.
     pub fn scope(shell: ShellCx) -> Self {
         let props = ContainerProps::new().sizing(crate::contract::Sizing::Fill).command_scope(crate::runtime::commands::CommandScope::APP);
-        let popups = Some(PopupRegion::new(None));
-        ShellRegion { common: Common::new(), props, shell: Some(shell), popups, mode_set: None, senses_surface: false }
+        ShellRegion { shell: Some(shell), popups: Some(PopupRegion::new(None)), ..Self::with_props(props) }
     }
 
     /// The region's popups, and the popups opened from them, stay inside `rect`.
@@ -285,13 +298,18 @@ impl ShellRegion {
         self
     }
 
+    /// The region takes the OS files dropped on its window that no other target takes.
+    fn takes_window_files(mut self) -> Self {
+        self.window_files = true;
+        self
+    }
+
     /// A pane of the window; it fills the room its edge gives it. A top or bottom pane lays its content along its edge
     /// on one line at the middle of its height, so a bar in it fills that height and centres its members there; a
     /// start, end or centre pane stacks its content.
     pub fn pane(pane: ShellPane) -> Self {
         let layout = if matches!(pane.edge, PaneEdge::Top | PaneEdge::Bottom) { BodyLayout::row() } else { BodyLayout::stack() };
-        let props = ContainerProps::new().mount(Mount::Pane(pane)).focus(FocusPolicy::PANE).layout(layout);
-        ShellRegion { common: Common::new(), props, shell: None, popups: None, mode_set: None, senses_surface: false }
+        Self::with_props(ContainerProps::new().mount(Mount::Pane(pane)).focus(FocusPolicy::PANE).layout(layout))
     }
 
     /// A bar or rail pane at an edge of the window: it paints the chrome surface over the whole pane and a divider
@@ -332,8 +350,21 @@ impl Component for ShellRegion {
         }
     }
 
+    /// Takes the files dropped on the window that no other target took: a window target lies below every target over a
+    /// component, which takes the drop wherever it accepts, and a positional one waits for the pointer, so the target at
+    /// the drop's position takes the files first. No veil shows.
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if !self.window_files {
+            return;
+        }
+        let target = WholeWindow::new(cx.rect).positional().unmarked();
+        if let Some(dropped) = cx.window_drop_target::<OsFiles, _>(&target) {
+            self.dropped = dropped.files;
+        }
+    }
+
     fn finish(self, cx: Cx<'_, Self>) -> ShellRegionOutput {
-        ShellRegionOutput { response: cx.response.clone() }
+        ShellRegionOutput { response: cx.response.clone(), dropped_files: self.dropped }
     }
 }
 
@@ -897,6 +928,10 @@ impl<'a, S> AppShell<'a, S> {
         slots.sort_by_key(Placed::rank);
 
         let mut root = if embedded { ShellRegion::embedded() } else { ShellRegion::window() }.id_salt(window.as_str()).label(words.window.clone());
+        // The window's own shell takes the files nothing in the window took; an embedded one leaves them to its window's.
+        if !embedded {
+            root = root.takes_window_files();
+        }
         if let Some(room) = content_room {
             root.props = root.props.room_height(room);
             root = root.sizing(Sizing::FillWidth);
@@ -1239,6 +1274,7 @@ impl<'a, S> AppShell<'a, S> {
             None => root.show(ui, shell_body),
         };
         let response = shown.output.response;
+        let dropped_files = shown.output.dropped_files;
         match shown.inner {
             Some(parts) => AppShellOutput {
                 response,
@@ -1247,7 +1283,7 @@ impl<'a, S> AppShell<'a, S> {
                 panels_hidden: parts.panels_hidden,
                 screen_mode: parts.mode,
                 dropped: parts.dropped,
-                dropped_files: Vec::new(), // P3(shell-w3): sh.F20
+                dropped_files,
             },
             None => AppShellOutput {
                 response,
@@ -1256,7 +1292,7 @@ impl<'a, S> AppShell<'a, S> {
                 panels_hidden: false,
                 screen_mode: ScreenMode::default(),
                 dropped: false,
-                dropped_files: Vec::new(),
+                dropped_files,
             },
         }
     }

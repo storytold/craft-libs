@@ -9,20 +9,21 @@ use craft_theme::variant::Tone;
 use craft_ui::bars::{Bar, BarBackgroundPress, BarKind, BarLook, BarWords};
 use craft_ui::buttons::{ActiveLook, Button, IconButton, SwitchMeaning, ToggleButton};
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Access, Common, Component, Cx, MeasureCx, OverlayUi, Overlays as _, PaintUi, PartsCx, Role, WordSetCx as _};
+use craft_ui::contract::{Access, Common, Component, Cx, MeasureCx, OverlayUi, Overlays as _, PaintUi, PartsCx, Role, Styled as _, WordSetCx as _};
 use craft_ui::contract::{Bind, BodyCx, Held, NoValue, Outcome, Pattern, PopupKind, Props, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::display::{Divider, Text};
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::Stack;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::popover::Popover;
+use craft_ui::primitives::{HAlign, PaintShape, TextRun};
 use craft_ui::runtime::access::{Name, part_key};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::style::TypeRole;
-use craft_ui::style::{ComponentStyle, GlyphRole, StyleCx};
+use craft_ui::style::{ComponentStyle, GlyphRole, Stateful, States, StyleColor, StyleCx, UiTokens};
 use craft_ui::value_drag::Slider;
-use egui::{Rect, Response, Ui, Vec2, pos2};
+use egui::{CornerRadius, Rect, Response, Ui, Vec2, pos2};
 use std::cell::RefCell;
 
 /// How far the arrows and the seek keys move the position, in seconds.
@@ -59,6 +60,9 @@ craft_ui::words! {
         pattern: "transport.pattern" = "PAT";
         song: "transport.song" = "SONG";
         stop: "transport.stop" = "Stop";
+
+        mode_pattern: "transport.modePattern" = "Pattern";
+        mode_song: "transport.modeSong" = "Song";
     }
 }
 
@@ -159,7 +163,8 @@ impl TransportButton {
     }
 
     /// The button's id: `addMarker`, `markIn`, `markOut`, `goToIn`, `stepBack`, `playStop`, `stepForward`, `goToOut`,
-    /// `insert`, `overwrite`, `lift`, `extract`, `exportFrame`, `loop`, `record`, or a custom button's `id`.
+    /// `insert`, `overwrite`, `lift`, `extract`, `exportFrame`, `loop`, `record`, `mode`, `stop`, or a custom button's
+    /// `id`.
     pub fn id(&self) -> &str {
         match self {
             Self::AddMarker => "addMarker",
@@ -188,8 +193,12 @@ impl TransportButton {
         self.icon_in(TransportLook::Standard, playing)
     }
 
-    /// The button's icon in `look`; Play shows as Pause while `playing`.
+    /// The button's icon in `look`; Play shows as Pause while `playing`, except in [`TransportLook::Sequencer`], where
+    /// Play keeps its glyph and is lit instead.
     pub fn icon_in(&self, look: TransportLook, playing: bool) -> IconId {
+        if look == TransportLook::Sequencer && *self == Self::PlayStop {
+            return IconId::new("play");
+        }
         if look == TransportLook::Standard {
             return match self {
                 Self::AddMarker => IconId::new("flag"),
@@ -304,12 +313,47 @@ struct EditorOpen(bool);
 const TRANSPORT_ITEM: PartKey = PartKey::new("item");
 const TRANSPORT_MORE: PartKey = PartKey::new("more");
 
-#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
 struct TransportItemsStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// The gap between two buttons once the roomy one leaves some out: the media look's.
     tight: f32,
+    /// The sequencer capsule's sunken well: the field surface.
+    well: StyleColor,
+    /// The well's corners: the control radius.
+    well_corner: CornerRadius,
+    /// The rule between two parts of the capsule: the divider line, `stroke.thin` wide.
+    divider: StyleColor,
+    thin: f32,
+    /// How far the dividers stop short of the well's top and bottom.
+    divider_inset: f32,
+    /// The lit half of the pattern/song switch, and its word: the strong accent and the text on it.
+    lit: Stateful<StyleColor>,
+    on_lit: Stateful<StyleColor>,
+    /// The unlit half's word.
+    unlit: Stateful<StyleColor>,
+    /// How far the switch's halves stand in from its cell, and the room beside its words.
+    switch_inset: f32,
+    switch_pad: f32,
+}
+
+
+/// A word of the pattern/song switch, centred in its half.
+fn switch_run(text: &str) -> TextRun<'_> {
+    TextRun::new(text).role(TypeRole::Caption).align(HAlign::Center)
+}
+
+/// Whether `button` stands in the sequencer's capsule, joined to its neighbours there, rather than in a slot of its own.
+fn in_capsule(button: &TransportButton) -> bool {
+    matches!(button, TransportButton::Mode | TransportButton::PlayStop | TransportButton::Stop)
+}
+
+/// The words of the sequencer's pattern/song switch: its two stacked halves and its access value.
+struct SwitchWords {
+    pattern: String,
+    song: String,
+    value: String,
 }
 
 struct TransportEntry {
@@ -346,6 +390,9 @@ struct TransportItems {
     button_prefix: Option<std::sync::Arc<str>>,
     /// The app's look: its glyphs, and whether buttons that do not fit go into More.
     look: TransportLook,
+    /// Whether the song half of the pattern/song switch is lit.
+    song: bool,
+    switch: SwitchWords,
 }
 
 /// An icon button's face in `look`: at the transport glyph size in the media look.
@@ -361,6 +408,14 @@ fn toggle_face(entry: &TransportEntry, on: bool, look: TransportLook) -> ToggleB
     if look == TransportLook::Standard {
         return match entry.button {
             TransportButton::Record => face.meaning(SwitchMeaning::Record),
+            _ => face,
+        };
+    }
+    if look == TransportLook::Sequencer {
+        return match entry.button {
+            TransportButton::Record => face.meaning(SwitchMeaning::Record),
+            // Play keeps its glyph while playing and lights it.
+            TransportButton::PlayStop => face.active_look(ActiveLook::Ink),
             _ => face,
         };
     }
@@ -388,8 +443,94 @@ impl TransportItems {
         }
     }
 
+    /// Whether entry `at` is the sequencer's pattern/song switch, whose stacked words the face paints itself.
+    fn is_switch(&self, at: usize) -> bool {
+        self.look == TransportLook::Sequencer && self.entries.get(at).is_some_and(|entry| entry.button == TransportButton::Mode)
+    }
+
+    /// The space before the `i`th of `order` (entry indices, in row order): none before the first, none between two
+    /// parts of the sequencer's capsule, which meet at a divider, and `gap` elsewhere.
+    fn gap_before(&self, order: &[usize], i: usize, gap: f32) -> f32 {
+        if i == 0 {
+            return 0.0;
+        }
+        let joined =
+            self.look == TransportLook::Sequencer && in_capsule(&self.entries[order[i - 1]].button) && in_capsule(&self.entries[order[i]].button);
+        if joined { 0.0 } else { gap }
+    }
+
+    /// The width of every entry in a row with `gap` between them, as [`gap_before`](Self::gap_before) spaces them.
+    fn natural(&self, sizes: &[Vec2], gap: f32) -> f32 {
+        let order: Vec<usize> = (0..sizes.len()).collect();
+        sizes.iter().map(|size| size.x).sum::<f32>() + (0..order.len()).map(|i| self.gap_before(&order, i, gap)).sum::<f32>()
+    }
+
+    /// Paints the sequencer's capsule behind its buttons: one sunken well round each run of joined parts, a divider
+    /// between two parts, and the pattern/song switch's stacked words with its lit half filled.
+    fn paint_capsule(&self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let style = &cx.style;
+        let draw = ui.draw();
+        let mut wells: Vec<Rect> = Vec::new();
+        // Each divider's x, and the well it stands in.
+        let mut dividers: Vec<(f32, usize)> = Vec::new();
+        let mut open = false;
+        for (i, &(at, cell)) in self.shown.iter().enumerate() {
+            if !in_capsule(&self.entries[at].button) {
+                open = false;
+                continue;
+            }
+            match wells.last_mut() {
+                Some(well) if open => {
+                    let (_, before) = self.shown[i - 1];
+                    // Joined parts meet at their shared edge, whichever side of the other this one stands.
+                    let x = if before.center().x < cell.center().x { cell.min.x } else { cell.max.x };
+                    *well = well.union(cell);
+                    dividers.push((x, wells.len() - 1));
+                }
+                _ => wells.push(cell),
+            }
+            open = true;
+        }
+        for well in &wells {
+            draw.fill(&PaintShape::Rect(*well, style.well_corner), style.well);
+        }
+        for &(x, of) in &dividers {
+            let well = wells[of];
+            let inset = style.divider_inset.min(well.height() / 4.0);
+            let rule = Rect::from_min_max(pos2(x - style.thin / 2.0, well.min.y + inset), pos2(x + style.thin / 2.0, well.max.y - inset));
+            draw.fill(&PaintShape::Rect(rule, CornerRadius::ZERO), style.divider);
+        }
+        for &(at, cell) in &self.shown {
+            if !self.is_switch(at) {
+                continue;
+            }
+            let part = TRANSPORT_ITEM.at(at as u64);
+            let inner = cell.shrink(style.switch_inset);
+            let middle = inner.center().y;
+            let halves = [
+                (Rect::from_min_max(inner.min, pos2(inner.max.x, middle)), &self.switch.pattern, !self.song),
+                (Rect::from_min_max(pos2(inner.min.x, middle), inner.max), &self.switch.song, self.song),
+            ];
+            for (half, word, lit) in halves {
+                if lit {
+                    draw.fill(&PaintShape::Rect(half, style.well_corner), cx.resolve_part(part, &style.lit));
+                }
+                let ink = if lit { cx.resolve_part(part, &style.on_lit) } else { cx.resolve_part(part, &style.unlit) };
+                draw.text(half, &switch_run(word).color(ink));
+            }
+        }
+    }
+
     fn face_size(&self, cx: &MeasureCx<'_, Self>, at: usize) -> Vec2 {
         let Some(entry) = self.entries.get(at) else { return Vec2::ZERO };
+        if self.is_switch(at) {
+            // As high as a button, or as the two stacked words need; as wide as the wider word with room beside it.
+            let button = cx.face(icon_face(entry.icon.clone(), entry.label.clone(), self.look));
+            let pattern = cx.layout(&switch_run(&self.switch.pattern)).size();
+            let song = cx.layout(&switch_run(&self.switch.song)).size();
+            let inset = cx.style.switch_inset;
+            return Vec2::new(pattern.x.max(song.x) + 2.0 * (inset + cx.style.switch_pad), button.y.max(pattern.y + song.y + 2.0 * inset));
+        }
         if let Some(on) = entry.toggle {
             cx.face(toggle_face(entry, on, self.look))
         } else {
@@ -407,16 +548,40 @@ impl Component for TransportItems {
         // The media look sets its buttons a control's padding apart while every one fits, and closes them up to the tight
         // gap before any goes into More.
         let gap = if cx.env::<TransportLook>() == TransportLook::Media { cx.tokens.space.pad.control } else { cx.tokens.space.gap.inline };
-        TransportItemsStyle { metrics: Metrics::new().gap(gap), tight: cx.tokens.space.gap.tight }
+        let color = &cx.tokens.color;
+        TransportItemsStyle {
+            metrics: Metrics::new().gap(gap),
+            tight: cx.tokens.space.gap.tight,
+            well: cx.color(color.surface.sunken),
+            well_corner: UiTokens::corner(cx.tokens.shape.radius.control),
+            divider: cx.color(color.line.divider),
+            thin: cx.tokens.stroke.thin,
+            divider_inset: cx.tokens.space.gap.inline,
+            lit: {
+                let rest = cx.color(color.accent.strong);
+                Stateful::new(rest).off(States::new(rest, rest, rest, cx.color(color.line.divider)))
+            },
+            on_lit: {
+                let rest = cx.color(color.text.on_strong);
+                Stateful::new(rest).off(States::new(rest, rest, rest, cx.color(color.text.disabled)))
+            },
+            unlit: {
+                let rest = cx.color(color.text.muted);
+                let active = cx.color(color.text.normal);
+                Stateful::new(rest).off(States::new(rest, active, active, cx.color(color.text.disabled)))
+            },
+            switch_inset: cx.tokens.space.gap.tight,
+            switch_pad: cx.tokens.space.gap.tight,
+        }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let sizes: Vec<_> = (0..self.entries.len()).map(|at| self.face_size(cx, at)).collect();
         let more = cx.face(icon_face(IconId::new("more"), cx.env.words::<BarWords>().items_more.clone(), self.look));
-        let natural = sizes.iter().map(|size| size.x).sum::<f32>() + cx.gap() * sizes.len().saturating_sub(1) as f32;
+        let natural = self.natural(&sizes, cx.gap());
         let width = match self.look {
-            // Every button stays in the row; a bar too narrow for it scrolls.
-            TransportLook::Standard => natural,
+            // Every button stays in the row; a bar too narrow for it scrolls. The sequencer's capsule has no More.
+            TransportLook::Standard | TransportLook::Sequencer => natural,
             _ if cx.proposal == Proposal::Min => more.x,
             _ => cx.room.map_or(natural, |room| natural.min(room)),
         };
@@ -436,11 +601,11 @@ impl Component for TransportItems {
             .zip(&sizes)
             .map(|(entry, size)| FitItem::new(size.x, 0, if entry.button == TransportButton::PlayStop { FitKeep::Pinned } else { FitKeep::Free }))
             .collect();
-        let natural = sizes.iter().map(|size| size.x).sum::<f32>() + cx.gap() * sizes.len().saturating_sub(1) as f32;
+        let natural = self.natural(&sizes, cx.gap());
         let gap = if self.look == TransportLook::Media && natural > rect.width() { cx.style.tight.min(cx.gap()) } else { cx.gap() };
-        let (shown, overflow) = match self.look {
+        let (shown, overflow): (Vec<usize>, Vec<usize>) = match self.look {
             // Every button stays in the row, as the bar's own members would; the bar scrolls.
-            TransportLook::Standard => ((0..items.len()).collect(), Vec::new()),
+            TransportLook::Standard | TransportLook::Sequencer => ((0..items.len()).collect(), Vec::new()),
             _ => {
                 let fit = fit_items(&items, rect.width(), gap, gap, more.x);
                 (fit.shown, fit.overflow)
@@ -448,10 +613,8 @@ impl Component for TransportItems {
         };
         let mut x = 0.0;
         self.shown.clear();
-        for at in shown {
-            if !self.shown.is_empty() {
-                x += gap;
-            }
+        for (i, &at) in shown.iter().enumerate() {
+            x += self.gap_before(&shown, i, gap);
             let left = if cx.flow.is_rtl() { rect.max.x - x - sizes[at].x } else { rect.min.x + x };
             let cell = Rect::from_min_size(pos2(left, rect.center().y - sizes[at].y / 2.0), sizes[at]);
             cx.part(TRANSPORT_ITEM.at(at as u64), cell).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(self.entries[at].label.clone());
@@ -511,6 +674,9 @@ impl Component for TransportItems {
             let entry = &self.entries[at];
             let node = access.node(TRANSPORT_ITEM.at(at as u64), Role::BUTTON);
             node.name = Name::Text(entry.label.clone());
+            if self.is_switch(at) {
+                node.value(self.switch.value.clone());
+            }
             self.key_button(node, &entry.key);
         }
         if self.more.is_some() {
@@ -522,7 +688,13 @@ impl Component for TransportItems {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if self.look == TransportLook::Sequencer {
+            self.paint_capsule(ui, cx);
+        }
         for &(at, _) in &self.shown {
+            if self.is_switch(at) {
+                continue;
+            }
             let entry = &self.entries[at];
             if let Some(on) = entry.toggle {
                 ui.face(TRANSPORT_ITEM.at(at as u64), toggle_face(entry, on, self.look));
@@ -658,7 +830,7 @@ impl<'a> TransportBar<'a> {
             looping,
             editable,
             recording,
-            song: _,
+            song,
             toggled,
             reset_to,
             ids,
@@ -671,7 +843,8 @@ impl<'a> TransportBar<'a> {
         let look = Env::of(ui).get::<TransportLook>();
         // The editor in the end region writes the settings the body reads; in a measuring run it runs first.
         let held = RefCell::new(settings.map(Held::new));
-        let editor = editable && held.borrow().is_some();
+        // The sequencer's capsule has no button editor.
+        let editor = editable && look != TransportLook::Sequencer && held.borrow().is_some();
         let has_trailing = editor || trailing.is_some();
         let (mut pressed, mut changed) = (None, false);
         let trailing = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
@@ -735,7 +908,8 @@ impl<'a> TransportBar<'a> {
                 .filter(|button| !shown.hidden.contains(button))
                 .map(|button| {
                     let toggle = match button {
-                        TransportButton::PlayStop if play_pressed => Some(playing),
+                        // The sequencer lights Play while playing.
+                        TransportButton::PlayStop if play_pressed || look == TransportLook::Sequencer => Some(playing),
                         TransportButton::Loop => Some(looping),
                         TransportButton::Record => Some(recording),
                         TransportButton::Custom { toggle: true, .. } => Some(toggled.contains(button)),
@@ -760,6 +934,12 @@ impl<'a> TransportBar<'a> {
                 pressed: None,
                 button_prefix: button_keys.clone(),
                 look,
+                song,
+                switch: SwitchWords {
+                    pattern: words.pattern.as_str().to_owned(),
+                    song: words.song.as_str().to_owned(),
+                    value: if song { words.mode_song.as_str() } else { words.mode_pattern.as_str() }.to_owned(),
+                },
             };
             if let Some(key) = &automation_key {
                 items = items.automation_key(key.clone());

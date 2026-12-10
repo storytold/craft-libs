@@ -291,6 +291,12 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
         DockArea { locked: true, ..Self::new(label, Bind::given(Arc::clone(workspace)), specs, panels, config) }
     }
 
+    /// How [`floating_front_to_back`](crate::runtime::egui::areas::floating_front_to_back) names the floating window
+    /// whose top group shows `panel`: by the panel's key, so a host tells its windows apart by their panels.
+    pub fn floating_window(panel: &P) -> crate::runtime::egui::areas::FloatingWindow {
+        crate::runtime::egui::areas::FloatingWindow::Group(Id::new(PanelKey::of(panel)))
+    }
+
     /// Keeps floating windows below the top `inset` points of the window: the height of the bars (notices) the
     /// windows float over. A window's place is clamped to the float bounds, so one at the top of the area sits just
     /// below the bars and moves with them as they show and close. A negative or non-finite inset is none.
@@ -2981,15 +2987,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             if let Some(scale) = scale {
                 group = group.scale(scale);
             }
-            // The host's focus request brings the window that holds its panel to the front.
-            if scene.focus.is_some_and(|focus| window.panels().any(|held| held == focus)) {
+            // The host's focus or raise request brings the window that holds its panel to the front.
+            let holds = |asked: Option<&P>| asked.is_some_and(|asked| window.panels().any(|held| held == asked));
+            let raised = holds(scene.focus) || holds(scene.raise);
+            if raised {
                 group = group.raise();
             }
             if let Some(grab) = continued {
                 group = group.continue_move(grab);
-            }
-            if scene.raise.is_some_and(|raised| window.panels().any(|held| held == raised)) {
-                group = group.raise();
             }
             group = match opening.spec.clone() {
                 Some(window_spec) => group.native(window_spec),
@@ -3022,6 +3027,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             });
             self.dock = area_dock;
             let output = shown.output;
+            crate::runtime::egui::areas::note_floating_group(&ctx, DockArea::<P>::floating_window(&active), output.response.id, raised);
             native::waited(&ctx, &opening, &output);
             // The window's grips, then everything it drew, in the OS window it shows in, if it has one.
             let grips = output.grip.map(|(rect, node)| DockSource::new(SourceKind::WindowGrip(anchor.clone()), rect, node));

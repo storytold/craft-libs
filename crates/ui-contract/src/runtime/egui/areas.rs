@@ -1,10 +1,11 @@
 //! `Area` with its left-top pivot, `Order`, sublayers, transform layers and `set_layer_order`.
 
+use crate::runtime::frame::{PerViewport, Stamped, Stored};
 use crate::runtime::shift::Shift;
 #[cfg(feature = "testing")]
 use egui::Ui;
 use egui::emath::TSTransform;
-use egui::{Color32, Context, Id, LayerId, Order, Painter, Pos2, Rect, Sense, Vec2};
+use egui::{Color32, Context, Id, LayerId, Order, Painter, Pos2, Rect, Sense, Vec2, ViewportId};
 
 /// Shows an `egui::Area` named `name` and runs `body` on its `Ui`.
 #[cfg(feature = "testing")]
@@ -120,12 +121,107 @@ pub enum FloatingWindow {
     Dialog(Id),
 }
 
-/// Every floating window front to back: the dock area's floating groups and the open modeless dialogs, read once per
-/// pass from the framework's own layer list after every floating window of the pass is shown. In-window windows go by
-/// their layer, native ones after them by `ViewportInfo::focused`, since Wayland gives no z-order.
+/// Where a registered floating window shows in this pass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FloatingAt {
+    /// A layer of the running viewport.
+    Layer(LayerId),
+    /// An OS window of its own.
+    Native(ViewportId),
+}
+
+/// One floating window a host registered as shown in the running pass, and whether its host raised it in that pass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FloatingShown {
+    window: FloatingWindow,
+    at: FloatingAt,
+    raised: bool,
+}
+
+crate::stays!(FloatingShown);
+
+/// The floating windows registered in the running pass of a viewport, in registration order. A pass starts empty, so
+/// a second pass of a frame reports what it showed itself.
+#[derive(Default)]
+struct FloatingWindows(Vec<FloatingShown>);
+
+impl Stored for FloatingWindows {}
+
+fn with_floating<R>(ctx: &Context, f: impl FnOnce(&mut FloatingWindows) -> R) -> R {
+    let viewport = super::pass::current_viewport(ctx);
+    PerViewport::<Stamped<FloatingWindows>>::with_pass(ctx, viewport, super::pass::pass_nr(ctx, viewport), |windows, _| windows.0.clear(), f)
+}
+
+/// Registers `shown` for the running pass; a window registered again replaces its earlier registration. A settled
+/// view's replay registers it again.
+fn note_shown_floating(ctx: &Context, shown: FloatingShown) {
+    crate::runtime::replay::journal_distinct(ctx, || shown, |ctx, shown| note_shown_floating(ctx, *shown));
+    with_floating(ctx, |windows| {
+        windows.0.retain(|kept| kept.window != shown.window);
+        windows.0.push(shown);
+    });
+}
+
+/// Where the overlay layer or OS window whose container is `container` shows in this pass; `None` when it showed in
+/// neither (an egui sizing pass).
+fn floating_at(ctx: &Context, container: Id) -> Option<FloatingAt> {
+    crate::runtime::overlay::current_egui_layer(ctx, container)
+        .map(FloatingAt::Layer)
+        .or_else(|| crate::runtime::windows::WindowHost::of(ctx).viewport_of(container).map(FloatingAt::Native))
+}
+
+/// Registers the dock floating group `window`, shown in this pass as the container `container` (its response's id),
+/// for [`floating_front_to_back`]. `raised` says the host raised the group in this pass (`FloatingGroup::raise`): egui
+/// moves a raised layer to the top only as the pass ends, so the report puts it in front at once. Call it after the
+/// group showed.
+pub fn note_floating_group(ctx: &Context, window: FloatingWindow, container: Id, raised: bool) {
+    if let Some(at) = floating_at(ctx, container) {
+        note_shown_floating(ctx, FloatingShown { window, at, raised });
+    }
+}
+
+/// Registers the open modeless dialog `dialog` of a dialog host, shown in this pass (`overlay::stack_place`), for
+/// [`floating_front_to_back`]. Call it after the dialog showed.
+pub fn note_floating_dialog(ctx: &Context, dialog: Id) {
+    if let Some(container) = crate::runtime::overlay::dialog_container(ctx, dialog)
+        && let Some(at) = floating_at(ctx, container)
+    {
+        note_shown_floating(ctx, FloatingShown { window: FloatingWindow::Dialog(dialog), at, raised: false });
+    }
+}
+
+/// Every floating window front to back: the dock area's floating groups and the open modeless dialogs, each as its
+/// host registered it in the running pass (`note_floating_group`, `note_floating_dialog`). Read it once per pass,
+/// after every floating window of the pass is shown.
+///
+/// Windows in the app window go by egui's layer order (bottom first, as `interactive_layers` reads it), with the ones
+/// their host raised in this pass in front of the rest, as the order stands once the pass ends. Windows in OS windows
+/// come after them: egui reports no z-order between OS windows, and Wayland gives none to any client, so the one
+/// `ViewportInfo::focused` reports comes first and the others keep the order they were shown in. Nothing is kept
+/// across passes: a second pass of a frame reports the windows it showed itself, in the order the first pass left.
 pub fn floating_front_to_back(ctx: &Context) -> Vec<FloatingWindow> {
-    let _ = ctx;
-    todo!("sh.F19")
+    let shown = with_floating(ctx, |windows| windows.0.clone());
+    let order = area_order(ctx);
+    let place = |layer: LayerId| order.iter().position(|at| *at == layer).unwrap_or(order.len());
+    let mut in_window: Vec<(bool, usize, FloatingWindow)> = shown
+        .iter()
+        .filter_map(|shown| match shown.at {
+            FloatingAt::Layer(layer) => Some((shown.raised, place(layer), shown.window)),
+            FloatingAt::Native(_) => None,
+        })
+        .collect();
+    in_window.sort_by_key(|(raised, at, _)| std::cmp::Reverse((*raised, *at)));
+    let focused: Vec<ViewportId> =
+        super::viewports::reported(ctx).into_iter().filter(|(_, facts)| facts.focus_reported).map(|(viewport, _)| viewport).collect();
+    let mut native: Vec<(bool, FloatingWindow)> = shown
+        .iter()
+        .filter_map(|shown| match shown.at {
+            FloatingAt::Native(viewport) => Some((!focused.contains(&viewport), shown.window)),
+            FloatingAt::Layer(_) => None,
+        })
+        .collect();
+    native.sort_by_key(|(behind, _)| *behind);
+    in_window.into_iter().map(|(.., window)| window).chain(native.into_iter().map(|(_, window)| window)).collect()
 }
 
 /// The shown, interactable layers with their screen rects, bottom first, without `skipped`.

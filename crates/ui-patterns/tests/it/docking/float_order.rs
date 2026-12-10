@@ -3,13 +3,16 @@
 
 use super::Numbered;
 use craft_behavior::dock::{Floating, Layout, Node, Workspace};
-use craft_ui::contract::{Bind, BodyCx, Tracked};
+use craft_ui::contract::{Bind, BodyCx, Show as _, ShowContainer as _, Tracked};
+use craft_ui::dialog::{Dialog, DialogHost, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft_ui::display::Text;
 use craft_ui::docking::{DockConfig, DockPanels};
 use craft_ui::patterns::dock::DockArea;
+use craft_ui::runtime::egui::areas::{FloatingWindow, floating_front_to_back};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
-use egui::{Pos2, Rect, Ui, Vec2};
-use std::cell::Cell;
+use egui::{Align2, Pos2, Rect, Ui, Vec2};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -87,4 +90,86 @@ fn a_raised_floating_panel_comes_to_the_front_of_the_window_it_overlaps() {
     raise.set(Some(1));
     fixture.frame(Vec::new()).settle();
     assert_eq!(fixture.ctx().layer_id_at(OVERLAP), Some(lower), "a docked panel's raise moves no window");
+}
+
+/// The app's modeless tool dialog, beside the floating window.
+struct ToolDialog;
+
+const TOOL: &str = "Tool";
+const TOOL_BODY: &str = "Tool settings";
+/// Right of `WINDOW_AT`, so a press on the dialog's body lands on the dialog alone.
+const TOOL_AT: Pos2 = Pos2::new(360.0, 100.0);
+
+impl StackDialog for ToolDialog {
+    type Result = ();
+
+    fn id(&self) -> DialogId {
+        dialog_id(TOOL)
+    }
+
+    fn modeless(&self) -> bool {
+        true
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        let shown = Dialog::new(TOOL).modeless().first_place(TOOL_AT, Align2::LEFT_TOP).show(ui, |ui, _| {
+            Text::new(TOOL_BODY).show(ui);
+        });
+        shown.output.closed.map(|_| DialogResult::Ok(()))
+    }
+}
+
+/// The front-to-back report follows the stacking the user and the host make, not the order the windows were shown in:
+/// a raise of the floating window puts it before the modeless dialog opened after it, in the raise's own pass and in a
+/// second pass of that frame, and a press on the dialog puts the dialog first again.
+#[trial]
+fn the_dock_area_reports_its_floating_windows_front_to_back() {
+    let layout = Layout::new(Some(Node::tabs(vec![1], 0)), vec![Floating::single(100, vec![2], 0, WINDOW_AT)]);
+    let mut workspace = Arc::new(Workspace::new(layout));
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let raise = Rc::new(Cell::new(None));
+    let rerun = Rc::new(Cell::new(false));
+    // Each pass's report, in pass order.
+    let reports: Rc<RefCell<Vec<Vec<FloatingWindow>>>> = Rc::new(RefCell::new(Vec::new()));
+    let (dialogs, asked, again, reported) = (Rc::clone(&host), Rc::clone(&raise), Rc::clone(&rerun), Rc::clone(&reports));
+    let specs = Tracked::new(Numbered);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut panels = Panels;
+        let mut area = DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default());
+        if let Some(panel) = asked.take() {
+            area = area.raise(panel);
+        }
+        area.show(ui);
+        dialogs.borrow_mut().run(ui);
+        reported.borrow_mut().push(floating_front_to_back(ui.ctx()));
+        if again.take() {
+            ui.ctx().request_discard("the raise's frame runs a second pass");
+        }
+    });
+    let latest = |reports: &Rc<RefCell<Vec<Vec<FloatingWindow>>>>| reports.borrow().last().cloned().unwrap_or_default();
+    let group = DockArea::<usize>::floating_window(&2);
+    let dialog = FloatingWindow::Dialog(dialog_id(TOOL));
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    assert_eq!(latest(&reports), vec![group], "the floating window is reported alone");
+
+    host.borrow_mut().open(ToolDialog);
+    fixture.settle();
+    assert_eq!(latest(&reports), vec![dialog, group], "the dialog opened after the window is in front of it");
+
+    reports.borrow_mut().clear();
+    raise.set(Some(2));
+    rerun.set(true);
+    fixture.frame(Vec::new());
+    let passes = reports.borrow().clone();
+    assert!(passes.len() > 1, "the raise's frame runs a second pass");
+    assert!(
+        passes.iter().all(|report| *report == vec![group, dialog]),
+        "every pass of the raise's frame puts the raised window in front, each window once: {passes:?}"
+    );
+    fixture.settle();
+    assert_eq!(latest(&reports), vec![group, dialog], "the raised window stays in front");
+
+    let body = fixture.by_label(TOOL_BODY).expect("the tool dialog shows");
+    fixture.click(&body).settle();
+    assert_eq!(latest(&reports), vec![dialog, group], "a press on the dialog brings it in front of the window");
 }

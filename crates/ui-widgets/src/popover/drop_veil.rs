@@ -47,18 +47,27 @@ impl Outcome for DropVeilOutput {
 pub struct WholeWindow {
     rect: Rect,
     positional: bool,
+    marked: bool,
 }
 
 impl WholeWindow {
     /// A target over the window, marked with `rect` while files hover.
     pub fn new(rect: Rect) -> Self {
-        WholeWindow { rect, positional: false }
+        WholeWindow { rect, positional: false, marked: true }
     }
 
     /// Waits for the pointer so a more specific target can take the drop at that position.
     #[must_use]
     pub fn positional(mut self) -> Self {
         self.positional = true;
+        self
+    }
+
+    /// Shows no mark while files hover: for a window whose only drop target is this one, where an outline round the
+    /// whole window would say nothing.
+    #[must_use]
+    pub fn unmarked(mut self) -> Self {
+        self.marked = false;
         self
     }
 }
@@ -75,7 +84,7 @@ impl WindowDropTarget<OsFiles> for WholeWindow {
     }
 
     fn mark(&self, _drop: &OsFiles) -> DropMark {
-        DropMark::Into(self.rect)
+        if self.marked { DropMark::Into(self.rect) } else { DropMark::None }
     }
 }
 
