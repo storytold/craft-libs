@@ -51,6 +51,20 @@ fn inert_and_late_markup_cannot_supply_a_base() {
 }
 
 #[test]
+fn head_compatible_void_elements_do_not_end_the_base_scan() {
+    let message = archive(&[("root", "https://archive.example/pages/logo.png"), ("head", "https://archive.example/assets/logo.png")]);
+    for tag in ["basefont", "bgsound"] {
+        let base = format!(r#"<{tag}><base href="../assets/">"#);
+        let head = format!("<head>{base}</head>");
+        let body = format!("<body><p>Body content</p>{base}</body>");
+        let in_head = AttachmentResolver::new(&message.root, &head, ROOT);
+        let in_body = AttachmentResolver::new(&message.root, &body, ROOT);
+        assert_eq!(attachment(&in_head, "logo.png"), Some("head"), "{tag}");
+        assert_eq!(attachment(&in_body, "logo.png"), Some("root"), "{tag}");
+    }
+}
+
+#[test]
 fn invalid_first_href_leaves_the_mime_location_as_base() {
     let message = archive(&[
         ("root", "https://archive.example/pages/logo.png"),
@@ -79,4 +93,29 @@ fn archive_spelling_precedes_normalized_absolute_base_but_relative_paths_use_sep
 
     let relative = AttachmentResolver::new(&message.root, r#"<base href="../assets/charts\weekly/">"#, ROOT);
     assert_eq!(attachment(&relative, "logo.png"), Some("normalized"));
+}
+
+#[test]
+fn spaced_base_falls_back_to_serialized_url_after_literal_locations() {
+    let message = archive(&[
+        ("literal", "https://archive.example/My Images/logo.png"),
+        ("encoded-shadow", "https://archive.example/My%20Images/logo.png"),
+        ("encoded", "https://archive.example/My%20Images/other.png"),
+        ("raw", "override.png"),
+        ("encoded-override", "https://archive.example/My%20Images/override.png"),
+        ("relative", "My Images/logo.png"),
+        ("placeholder", "https://mhtml.invalid/My%20Images/other.png"),
+    ]);
+    for (html, mime_location) in
+        [(r#"<base href="../My Images/">"#, ROOT), (r#"<base href="https://archive.example/My Images/">"#, "pages/index.html")]
+    {
+        let resolver = AttachmentResolver::new(&message.root, html, mime_location);
+        assert_eq!(attachment(&resolver, "logo.png"), Some("literal"));
+        assert_eq!(attachment(&resolver, "other.png"), Some("encoded"));
+        assert_eq!(attachment(&resolver, "override.png"), Some("raw"));
+    }
+
+    let relative = AttachmentResolver::new(&message.root, r#"<base href="../My Images/">"#, "pages/index.html");
+    assert_eq!(attachment(&relative, "logo.png"), Some("relative"));
+    assert_eq!(attachment(&relative, "other.png"), None);
 }

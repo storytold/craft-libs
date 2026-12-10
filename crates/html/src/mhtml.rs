@@ -11,8 +11,12 @@ use crate::{Lexer, Options, Token};
 /// Looks up HTML resource references in a MIME archive without fetching anything.
 pub struct AttachmentResolver<'a> {
     resources: Resources<'a>,
-    base: String,
-    alternate: Option<String>,
+    bases: BaseLocations,
+}
+
+struct BaseLocations {
+    primary: String,
+    alternates: [Option<String>; 2],
 }
 
 impl<'a> AttachmentResolver<'a> {
@@ -21,14 +25,17 @@ impl<'a> AttachmentResolver<'a> {
     /// `mime_location` is that HTML part's Content-Location, or an empty string
     /// when absent. It remains the base if the HTML supplies no usable base.
     pub fn new(archive: &'a Part, html: &str, mime_location: &str) -> Self {
-        let (base, alternate) = html_base_location(html, mime_location).unwrap_or_else(|| (mime_location.to_owned(), None));
-        Self { resources: Resources::of(archive), base, alternate }
+        let bases =
+            html_base_location(html, mime_location).unwrap_or_else(|| BaseLocations { primary: mime_location.to_owned(), alternates: [None, None] });
+        Self { resources: Resources::of(archive), bases }
     }
 
     /// Find an attached part by Content-ID, literal location, or location relative
-    /// to the selected base. A normalized alternate base is tried last.
+    /// to the selected base. Alternate spellings of the base are tried last.
     pub fn find(&self, reference: &str) -> Option<&'a Part> {
-        self.resources.find(reference, &self.base).or_else(|| self.alternate.as_ref().and_then(|base| self.resources.find(reference, base)))
+        self.resources
+            .find(reference, &self.bases.primary)
+            .or_else(|| self.bases.alternates.iter().flatten().find_map(|base| self.resources.find(reference, base)))
     }
 }
 
@@ -52,7 +59,7 @@ fn html_base_href(html: &str) -> Option<String> {
                     return Some(href);
                 }
             }
-            Token::Start(tag) if matches!(tag.name.as_str(), "html" | "head" | "body" | "meta" | "link") => (),
+            Token::Start(tag) if matches!(tag.name.as_str(), "html" | "head" | "body" | "meta" | "link" | "basefont" | "bgsound") => (),
             Token::End(name) if name == "head" => (),
             Token::Text(text) if text.trim().is_empty() => (),
             _ => break,
@@ -67,19 +74,21 @@ fn slash_separated_location(location: &str) -> Option<String> {
     path.contains('\\').then(|| path.replace('\\', "/") + suffix)
 }
 
-fn html_base_location(html: &str, mime_location: &str) -> Option<(String, Option<String>)> {
+fn html_base_location(html: &str, mime_location: &str) -> Option<BaseLocations> {
     let href = html_base_href(html)?;
     // HTML URL preprocessing removes internal ASCII tabs and line endings.
     let href = href.trim().replace(['\t', '\n', '\r'], "");
     if href.is_empty() {
         return None;
     }
-    let (parsed, relative) = match url::Url::parse(&href) {
-        Ok(absolute) => (absolute, false),
+    let (parsed, relative, real_url) = match url::Url::parse(&href) {
+        Ok(absolute) => (absolute, false, true),
         Err(url::ParseError::RelativeUrlWithoutBase) => {
             // Content-Location may itself be relative or absent. Use a placeholder only for validation.
-            let base = url::Url::parse(mime_location).or_else(|_| url::Url::parse("https://mhtml.invalid/")).ok()?;
-            (base.join(&href).ok()?, true)
+            match url::Url::parse(mime_location) {
+                Ok(base) => (base.join(&href).ok()?, true, true),
+                Err(_) => (url::Url::parse("https://mhtml.invalid/").ok()?.join(&href).ok()?, true, false),
+            }
         }
         Err(_) => return None,
     };
@@ -90,19 +99,20 @@ fn html_base_location(html: &str, mime_location: &str) -> Option<(String, Option
     // resolve its backslash path as separators before looking up any attachment.
     let location = craft_mime::resolve_location(mime_location, &href);
     let scheme = location.split_once(':').map_or("", |(scheme, _)| scheme);
-    let alternate = if ["ftp", "file", "http", "https", "ws", "wss"].iter().any(|special| scheme.eq_ignore_ascii_case(special)) {
+    let (primary, slash_alternate) = if ["ftp", "file", "http", "https", "ws", "wss"].iter().any(|special| scheme.eq_ignore_ascii_case(special)) {
         let mime_slashes = slash_separated_location(mime_location);
         let href_slashes = slash_separated_location(&href);
         let normalized = (mime_slashes.is_some() || href_slashes.is_some())
             .then(|| craft_mime::resolve_location(mime_slashes.as_deref().unwrap_or(mime_location), href_slashes.as_deref().unwrap_or(&href)));
-        if relative && href_slashes.is_some() {
-            return normalized.map(|base| (base, None));
-        }
-        normalized
+        if relative && href_slashes.is_some() { (normalized?, None) } else { (location, normalized) }
     } else {
-        None
+        (location, None)
     };
-    Some((location, alternate))
+    // Attachments can spell a space as %20. Preserve literal and slash-normalized
+    // locations first, and never use the validation placeholder as a lookup base.
+    let serialized =
+        (real_url && primary.contains(' ')).then(|| parsed.to_string()).filter(|base| base != &primary && slash_alternate.as_ref() != Some(base));
+    Some(BaseLocations { primary, alternates: [slash_alternate, serialized] })
 }
 
 #[cfg(test)]
