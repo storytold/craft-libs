@@ -155,6 +155,16 @@ pub(super) fn hover_cursor(tool: BezierTool, hit: BezierHit, mods: Mods, precise
     // pc: crates/ui-egui/src/canvas/tool_cursor.rs, crates/ui-egui/src/tools/anchor_tools.rs (#12729, #12709).
     let cursor = match hit {
         BezierHit::Fill { .. } => PaintedCursor::arrow(false),
+        // The Pen's Auto Add/Delete on a path: the pen with the plus over a segment a press splits, with the minus over
+        // an anchor it removes.
+        BezierHit::Segment { .. } | BezierHit::Anchor { .. } if tool.acting(mods) == BezierTool::AutoAddDelete && !mods.cmd => {
+            if precise {
+                PaintedCursor::Crosshair
+            } else {
+                let badge = if matches!(hit, BezierHit::Segment { .. }) { CursorBadge::Add } else { CursorBadge::Subtract };
+                PaintedCursor::tool(ToolIcon::Pen.icon(), Vec2::Y * ICON_BOX, Some(badge))
+            }
+        }
         _ if tool.acting(mods) != BezierTool::AddAnchor || mods.cmd => return None,
         _ if precise => PaintedCursor::Crosshair,
         _ if tool.takes_subpath(mods) => PaintedCursor::badged(CursorIcon::Default, CursorBadge::Add),

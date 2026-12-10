@@ -2867,3 +2867,34 @@ fn handle_lines_lie_under_the_anchor_marks() {
         assert!(first_mark > last_line, "{what} (from triangle {first_mark}) is painted over every handle line (the last at {last_line})");
     }
 }
+
+// The Pen's Auto Add/Delete on a path says what a click does: the pen with "+" over a segment it splits, with "−" over
+// an anchor it removes; under ⌘ the cursor is the host tool's; the canvas's precise cursor makes it the crosshair.
+#[trial]
+fn auto_add_delete_shows_the_pen_with_plus_over_a_segment_and_minus_over_an_anchor() {
+    use craft_behavior::{Cursor, CursorBadge, PaintedCursor};
+    let cursor_at = |h: &mut Harness, at: Point, mods: egui::Modifiers| {
+        let at = h.screen(at);
+        h.fixture.hold(mods);
+        h.fixture.frame(vec![pointer::moved(at)]);
+        h.fixture.frame(Vec::new());
+        h.fixture.hold(egui::Modifiers::NONE);
+        craft_ui::runtime::cursor::current(h.fixture.ctx())
+    };
+    let pen_with = |cursor: &Option<Cursor>, mark: CursorBadge| matches!(cursor, Some(Cursor::Painted(PaintedCursor::Tool { badge: Some(b), .. })) if *b == mark);
+    let (segment, anchor) = (p(110.0, 60.0), p(160.0, 60.0));
+
+    let mut h = two_paths();
+    h.update(|st| st.tool = BezierTool::AutoAddDelete);
+    let over_segment = cursor_at(&mut h, segment, egui::Modifiers::NONE);
+    assert!(pen_with(&over_segment, CursorBadge::Add), "{over_segment:?}");
+    let over_anchor = cursor_at(&mut h, anchor, egui::Modifiers::NONE);
+    assert!(pen_with(&over_anchor, CursorBadge::Subtract), "{over_anchor:?}");
+    let with_cmd = cursor_at(&mut h, segment, egui::Modifiers::COMMAND);
+    assert!(!pen_with(&with_cmd, CursorBadge::Add), "{with_cmd:?}");
+
+    h.update(|st| st.precise = true);
+    for at in [segment, anchor] {
+        assert_eq!(cursor_at(&mut h, at, egui::Modifiers::NONE), Some(Cursor::Painted(PaintedCursor::Crosshair)), "{at:?}");
+    }
+}
