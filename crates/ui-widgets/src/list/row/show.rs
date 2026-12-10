@@ -7,7 +7,7 @@ use super::placement::{Placed, Sizes, StatusMeasure, action_link, lead_run};
 use super::style::{FillKey, ListRowStyle, RowForm, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
 use super::thumb::{RowThumb, target_at};
 use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key, label_key, lead_key};
-use super::{HueTarget, LeadAlign, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk, StripeLook};
+use super::{HueTarget, LeadAlign, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk};
 use crate::buttons::ControlPlace;
 use crate::contract::{
     Access, Bind, Component, Cx, DragPreview, Focus as _, MeasureCx, Name, OpenChange, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowPressed,
@@ -17,7 +17,7 @@ use crate::controls::disclosure::Disclosure;
 use crate::display::Progress;
 use crate::list::toggle::{ToggleCell, ToggleFace, ToggleState};
 use crate::list::words::ListWords;
-use crate::primitives::{DocRun, DocText, Draw, PaintShape, RectSide, RuleKind, StrokeWidth, TextRun, Wrap, glyph};
+use crate::primitives::{DocRun, DocText, PaintShape, RectSide, RuleKind, StrokeWidth, TextRun, Wrap, glyph};
 use crate::runtime::commands::FireSource;
 use crate::runtime::env::{Label, WordTemplate};
 use crate::style::{DataColor, Flags, IconLook, StyleColor, StyleCx, SurfaceLook, TextLook, UiTokens};
@@ -631,8 +631,6 @@ impl Component for ListRow<'_> {
             ui.draw().rule(RuleKind::Divider, Pos2::new(rect.left(), y), Pos2::new(rect.right(), y));
             return;
         }
-        let fill = style.card_fill.as_ref().unwrap_or(&style.surface.fill);
-        self.lead_fill = cx.state().flags.contains(Flags::LEAD).then(|| cx.resolve(fill).egui().into());
         if let Some(card) = &style.card_fill {
             // The card under the room it keeps above itself, with the row's corners.
             let body = Rect::from_min_max(Pos2::new(rect.left(), (rect.top() + self.room_above(sizes)).min(rect.bottom())), rect.max);
@@ -644,11 +642,6 @@ impl Component for ListRow<'_> {
         }
         let placed = self.place(sizes, &widths, rect, rtl);
         self.label_rect = placed.label;
-        if self.lead_fill.is_some()
-            && let Some(bounds) = self.focus_bounds(&ui.draw(), cx, &placed)
-        {
-            self.lead_focus_bounds = Some(bounds);
-        }
         {
             let draw = ui.draw();
             if let (Some(slot), Some((color, _))) = (placed.chip, &self.label_chip) {
@@ -732,16 +725,7 @@ impl Component for ListRow<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> RowOutput {
-        RowOutput {
-            response: cx.response.clone(),
-            event: self.event,
-            open: self.open,
-            menu: self.menu,
-            label: self.label_rect,
-            name: self.name_rect,
-            lead_fill: self.lead_fill,
-            lead_focus_bounds: self.lead_focus_bounds,
-        }
+        RowOutput { response: cx.response.clone(), event: self.event, open: self.open, menu: self.menu, label: self.label_rect, name: self.name_rect }
     }
 }
 
@@ -762,32 +746,6 @@ fn part_mods(cx: &Cx<'_, ListRow<'_>>, part: PartRef, source: FireSource) -> Mod
 }
 
 impl ListRow<'_> {
-    /// The bounds of the focus ring on a lead row: inside the row's outline and clear of its stripe and corner mark.
-    /// None when nothing is left.
-    fn focus_bounds(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, placed: &Placed) -> Option<Rect> {
-        let rtl = cx.env.direction().is_rtl();
-        let rect = cx.rect;
-        let handle = cx.style.sizes.handle;
-        let mut bounds = if self.layer || self.run.is_some() { rect.shrink(draw.width(StrokeWidth::Thin)) } else { rect };
-        if let Some((_, width)) = self.stripe {
-            let inset = if self.stripe_look == StripeLook::Bar { cx.style.sizes.bar_inset.x } else { 0.0 };
-            let width = inset + draw.width(width);
-            if rtl {
-                bounds.max.x = bounds.max.x.min(placed.band.right() - width);
-            } else {
-                bounds.min.x = bounds.min.x.max(placed.band.left() + width);
-            }
-        }
-        if self.corner_mark {
-            if rtl {
-                bounds.min.x = bounds.min.x.max(rect.left() + handle);
-            } else {
-                bounds.max.x = bounds.max.x.min(rect.right() - handle);
-            }
-        }
-        bounds.is_positive().then_some(bounds)
-    }
-
     /// Paints the lead column in its slot: its lines placed as its `LeadAlign` says, or the lead picture.
     fn paint_lead(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
         let rtl = cx.env.direction().is_rtl();

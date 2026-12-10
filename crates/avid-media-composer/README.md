@@ -45,8 +45,10 @@ Comparison against the 25-bin corpus covered 95,990 core objects and 14,269 loca
 ## Opt-in corpus tests
 
 The four ignored tests read private corpora outside the repository:
-- `FILMCRAFT_AVB_CORPUS_MANIFEST`: an explicit manifest of bins.
-- `FILMCRAFT_AVB_SEMANTIC_ORACLE` and `FILMCRAFT_AVB_LOCATION_ORACLE`: pyavb-exported comparison data.
-- `FILMCRAFT_AVID_TIMEWARP_BIN`: a timewarp fixture.
+- `CRAFT_AVB_CORPUS_MANIFEST`: an explicit manifest of bins.
+- `CRAFT_AVB_SEMANTIC_ORACLE` and `CRAFT_AVB_LOCATION_ORACLE`: pyavb-exported comparison data.
+- `CRAFT_AVB_TIMEWARP_BIN`: a timewarp fixture.
 
-The variable names are kept from FilmCraft, so existing corpus setups keep working.
+Each test's name contains `corpus`, so `cargo test -p craft-avid-media-composer corpus -- --ignored` runs all four.
+
+These variables were named `FILMCRAFT_AVB_*` and `FILMCRAFT_AVID_TIMEWARP_BIN` before the crate moved here; corpus setups that still use those names need the new ones.

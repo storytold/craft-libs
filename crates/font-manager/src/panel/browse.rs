@@ -37,7 +37,7 @@ use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
 use crate::Source;
 use crate::index::{Category, Family, Index, source_label};
 use crate::panel::app::{
-    Detail, FontsPanel, FontsPanelWords, Origin, Pending, Preset, Show, Tab, category_label, family_key, regular, source_name, style_count,
+    Detail, FontsPanel, FontsPanelWords, Origin, Pending, Preset, ShowFilter, Tab, category_label, family_key, regular, source_name, style_count,
 };
 use crate::panel::faces::Owner;
 use crate::panel::jobs::Kind;
@@ -305,9 +305,9 @@ impl FontsPanel {
         }
 
         let rows = [
-            (Show::All, browse.all_fonts.clone(), self.show_counts[0]),
-            (Show::Installed, browse.installed.clone(), self.show_counts[1]),
-            (Show::NotInstalled, browse.not_installed.clone(), self.show_counts[2]),
+            (ShowFilter::All, browse.all_fonts.clone(), self.show_counts[0]),
+            (ShowFilter::Installed, browse.installed.clone(), self.show_counts[1]),
+            (ShowFilter::NotInstalled, browse.not_installed.clone(), self.show_counts[2]),
         ];
         Section::fixed(browse.show.clone()).id_salt("show").show(ui, |ui, _| {
             radio_column(ui, browse.show.clone(), texts.format, &mut self.show, &rows);
@@ -316,7 +316,7 @@ impl FontsPanel {
         let filtered = self.query.category.is_some()
             || self.query.language.is_some()
             || self.query.script.is_some()
-            || self.show != Show::All
+            || self.show != ShowFilter::All
             || self.source.is_some();
         if filtered && clicked(&Link::new(browse.clear_filters.clone()).show(ui)) {
             self.clear_filters();
@@ -328,7 +328,7 @@ impl FontsPanel {
         self.query.language = None;
         self.query.script = None;
         self.source = None;
-        self.show = Show::All;
+        self.show = ShowFilter::All;
     }
 
     fn installed_filters(&mut self, ui: &mut Ui, texts: &Texts<'_>) {
