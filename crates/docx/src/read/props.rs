@@ -6,7 +6,7 @@ use craft_wordmodel::para::cap_alt;
 use craft_wordmodel::props::{
     Align, Border, BorderStyle, Borders, CellProps, CharProps, CombineBrackets, EastAsianLayout, HeightRule, Highlight, Kashida, LineSpacing, NumRef,
     ParaProps, ParagraphTextDirection, Rgb, RowProps, TabAlign, TabLeader, TabStop, TableFloat, TableLook, TableProps, TextAlignment, TextColor,
-    TextDirection, ThemeFont, Underline, VAlign, VMerge, VertAlign,
+    TextDirection, TextFrame, ThemeFont, Underline, VAlign, VMerge, VertAlign,
 };
 use craft_wordmodel::section::{
     Columns, DocGrid, DocGridType, LineNumberRestart, LineNumbering, MAX_CHAR_SPACE, MAX_GRID_PITCH, NotePos, NoteProps, NoteRestart, NumFormat,
@@ -18,25 +18,56 @@ use super::drawing_color::adjust_lum;
 use crate::units::{int, line_multiple, measure, on_off, tw, tw_i16, tw_u16, u32_of};
 
 /// A text frame (`w:framePr` without a drop cap, ECMA-376 §17.3.1.11), sizes and offsets in
-/// points (clamped), names kept as OOXML writes them.
-fn text_frame(k: &El) -> craft_wordmodel::props::TextFrame {
+/// points (clamped), names kept as OOXML writes them. Each attribute is a property of its own: one
+/// left out is that of `base`, the frame the paragraph's style gives it (Word writes only
+/// `w:wrap="notBeside"` on the paragraphs of an envelope's return address, whose style places the
+/// frame). An offset and an alignment take each other's place.
+pub(crate) fn text_frame(k: &El, base: Option<&TextFrame>) -> TextFrame {
     let len = |name: &str| tw(k, name).filter(|v| v.is_finite()).map(|v| v.clamp(-1584.0, 1584.0));
-    let word = |name: &str, allowed: &[&str], default: &str| k.attr(name).filter(|v| allowed.contains(v)).unwrap_or(default).to_string();
-    let align = |name: &str, allowed: &[&str]| k.attr(name).filter(|v| allowed.contains(v)).map(str::to_string);
-    craft_wordmodel::props::TextFrame {
-        w: len("w:w").filter(|v| *v >= 0.0),
-        h: len("w:h").map(f32::abs),
-        h_exact: k.attr("w:hRule") == Some("exact"),
-        x: len("w:x").unwrap_or(0.0),
-        y: len("w:y").unwrap_or(0.0),
-        x_align: align("w:xAlign", &["left", "center", "right", "inside", "outside"]),
-        y_align: align("w:yAlign", &["top", "center", "bottom", "inside", "outside"]),
-        h_anchor: word("w:hAnchor", &["text", "margin", "page"], "page"),
-        v_anchor: word("w:vAnchor", &["text", "margin", "page"], "page"),
-        wrap: word("w:wrap", &["around", "auto", "notBeside", "none", "tight", "through"], "auto"),
-        anchor_lock: k.attr("w:anchorLock").map(|v| !matches!(v.trim(), "0" | "false" | "off" | "False" | "FALSE")),
-        h_space: len("w:hSpace").unwrap_or(0.0).max(0.0),
-        v_space: len("w:vSpace").unwrap_or(0.0).max(0.0),
+    let word = |name: &str, allowed: &[&str], base: Option<&String>, default: &str| match k.attr(name) {
+        Some(v) if allowed.contains(&v) => v.to_string(),
+        Some(_) => default.to_string(),
+        None => base.cloned().unwrap_or_else(|| default.to_string()),
+    };
+    let place = |offset: &str, align: &str, allowed: &[&str], base: Option<(f32, Option<String>)>| match (len(offset), k.attr(align)) {
+        (x, Some(a)) => (x.unwrap_or(0.0), Some(a.to_string()).filter(|a| allowed.contains(&a.as_str()))),
+        (Some(x), None) => (x, None),
+        (None, None) => base.unwrap_or_default(),
+    };
+    let (x, x_align) = place("w:x", "w:xAlign", &["left", "center", "right", "inside", "outside"], base.map(|b| (b.x, b.x_align.clone())));
+    let (y, y_align) = place("w:y", "w:yAlign", &["inline", "top", "center", "bottom", "inside", "outside"], base.map(|b| (b.y, b.y_align.clone())));
+    TextFrame {
+        w: len("w:w").filter(|v| *v >= 0.0).or(base.and_then(|b| b.w)),
+        h: len("w:h").map(f32::abs).or(base.and_then(|b| b.h)),
+        h_exact: k.attr("w:hRule").map_or(base.is_some_and(|b| b.h_exact), |r| r == "exact"),
+        x,
+        y,
+        x_align,
+        y_align,
+        h_anchor: word("w:hAnchor", &["text", "margin", "page"], base.map(|b| &b.h_anchor), "page"),
+        v_anchor: word("w:vAnchor", &["text", "margin", "page"], base.map(|b| &b.v_anchor), "page"),
+        wrap: word("w:wrap", &["around", "auto", "notBeside", "none", "tight", "through"], base.map(|b| &b.wrap), "auto"),
+        anchor_lock: k
+            .attr("w:anchorLock")
+            .map(|v| !matches!(v.trim(), "0" | "false" | "off" | "False" | "FALSE"))
+            .or(base.and_then(|b| b.anchor_lock)),
+        h_space: len("w:hSpace").or(base.map(|b| b.h_space)).unwrap_or(0.0).max(0.0),
+        v_space: len("w:vSpace").or(base.map(|b| b.v_space)).unwrap_or(0.0).max(0.0),
+    }
+}
+
+/// The frame the style `id` gives its paragraphs.
+pub(crate) fn style_frame<'a>(sheet: &'a craft_wordmodel::styles::StyleSheet, id: &str) -> Option<&'a TextFrame> {
+    sheet.chain(id).into_iter().rev().find_map(|s| s.para.frame.as_ref())
+}
+
+/// Give a frame read by [`PropCtx::ppr`] from `ppr` what it inherits from the style `style`.
+pub(crate) fn inherit_frame(sheet: &craft_wordmodel::styles::StyleSheet, ppr: &El, p: &mut ParaProps, style: &str) {
+    if p.frame.is_some()
+        && let Some(k) = ppr.child("w:framePr")
+        && let Some(base) = style_frame(sheet, style)
+    {
+        p.frame = Some(text_frame(k, Some(base)));
     }
 }
 use crate::xml::El;
@@ -396,7 +427,7 @@ impl PropCtx {
                         p.drop_cap_distance =
                             tw(k, "w:hSpace").filter(|d| d.is_finite() && *d > 0.0).map(|d| d.min(craft_wordmodel::resolve::MAX_DROP_CAP_DISTANCE));
                     } else {
-                        p.frame = Some(text_frame(k));
+                        p.frame = Some(text_frame(k, None));
                     }
                 }
                 "w:numPr" => {
