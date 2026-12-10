@@ -651,6 +651,23 @@ fn a_cursor_frame_with_an_out_of_frame_hotspot_falls_through() {
 }
 
 #[test]
+fn an_out_of_frame_hotspot_is_refused_before_the_size_limits() {
+    // The largest entry's hotspot names no pixel of the 16x16 frame it declares, so that entry is
+    // malformed rather than merely over budget: it falls through to the 2x2 frame instead of
+    // refusing the cursor for exceeding `max_width`.
+    let larger = encode(&rgba_image(16, 16, &rgba_pixels(16, 16, 9)), Format::Png, &EncodeOptions::default()).unwrap();
+    let smaller = encode(&rgba_image(2, 2, &rgba_pixels(2, 2, 7)), Format::Png, &EncodeOptions::default()).unwrap();
+    let bytes = multi_container(2, &[(16, 16, (16, 0), &larger), (2, 2, (1, 1), &smaller)]);
+    let opts = DecodeOptions { limits: Limits { max_width: 8, max_height: 8, ..Limits::default() }, ..DecodeOptions::default() };
+    let back = decode_as_with(Format::Cur, &bytes, &opts).unwrap();
+    assert_eq!(back.dimensions(), (2, 2));
+    assert_eq!(back.cursor_hotspot(), Some((1, 1)));
+    // The same entry with a hotspot inside its frame is over budget, so it still refuses.
+    let valid = multi_container(2, &[(16, 16, (0, 0), &larger), (2, 2, (1, 1), &smaller)]);
+    assert!(matches!(decode_as_with(Format::Cur, &valid, &opts), Err(CodecError::LimitExceeded(_))));
+}
+
+#[test]
 fn an_out_of_frame_hotspot_does_not_spend_a_shared_frame() {
     // Two cursor entries name one payload. The first entry's hotspot has no pixel in it, so it is
     // malformed for that entry alone; the second entry, valid, still gets to decode the frame

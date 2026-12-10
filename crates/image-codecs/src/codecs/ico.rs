@@ -203,21 +203,23 @@ fn try_frames<T>(
     for (position, &index) in order.iter().enumerate() {
         let entry = entries[index];
         let payload = entry_payload(format, bytes, &entry)?;
+        let declared = declared_dimensions(&entry);
+        // A cursor entry whose hotspot has no pixel in the image it declares is malformed for
+        // that entry: skip it before the limits and before recording the payload, so a later
+        // entry sharing the payload but naming a valid hotspot is still tried. The declared size
+        // is what the frame must match, so it is the size the hotspot names pixels of.
+        if format == Format::Cur && (u32::from(entry.hotspot.0) >= declared.0 || u32::from(entry.hotspot.1) >= declared.1) {
+            continue;
+        }
         // frame_dimensions refuses a header that disagrees with the entry's declared size, so
         // only the entry's own image can reach the limits: when it is over budget, refuse it.
-        let size = match frame_dimensions(format, payload, declared_dimensions(&entry), limits) {
-            Ok(size) => size,
+        match frame_dimensions(format, payload, declared, limits) {
+            Ok(_) => {}
             // A frame the caller's limits exclude is not a reason to read a smaller one: the
             // declared image is over budget, so refuse it.
             Err(error @ CodecError::LimitExceeded(_)) => return Err(error),
             Err(_) => continue,
         };
-        // A cursor entry whose hotspot has no pixel in this frame is malformed for that entry:
-        // skip it before recording the payload, so a later entry sharing the payload but naming
-        // a valid hotspot is still tried.
-        if format == Format::Cur && (u32::from(entry.hotspot.0) >= size.0 || u32::from(entry.hotspot.1) >= size.1) {
-            continue;
-        }
         // Mark the payload as attempted only once it is accepted: an alias with a wrong
         // declaration must not stop a later entry that points at the same frame correctly.
         if !seen.insert((entry.offset, entry.size)) {
@@ -482,8 +484,8 @@ fn decode_entry(format: Format, payload: &[u8], entry: &IconEntry, limits: &Limi
     };
     if format == Format::Cur {
         let (width, height) = image.dimensions();
-        // A hotspot names a pixel of this frame. One outside it is malformed, so selection can
-        // fall through to a later frame rather than report a position the image does not have.
+        // Selection refuses an entry whose hotspot names no pixel of the image it declares, so
+        // this only catches a frame whose decoded size differs from its header.
         if u32::from(entry.hotspot.0) >= width || u32::from(entry.hotspot.1) >= height {
             return Err(CodecError::malformed(format, "the cursor hotspot lies outside its frame"));
         }
