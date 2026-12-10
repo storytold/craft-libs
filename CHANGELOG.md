@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-audio: waveform overviews saved to disk
+
+- `peak_file` (feature `peaks`): a versioned file of a source's waveform overview at several zoom levels (min, max
+  and mean square per bucket), tied to the source by its length, modification time, a fingerprint of both ends,
+  sample rate, channels and frames. `PeakFile::open` checks the header, layout, length and chunk table, and refuses a stale,
+  truncated, damaged or oversized file; `PeakFile::read` reads any run of buckets of a level and
+  checks the bucket data of only the chunks it touches, returning `Corrupt` for a damaged one
+  (storytold/soundcraft#2229).
+
 ### craft-media: Matroska block addition mappings
 
 - `matroska::MkvWriter` writes a track's block addition mappings: `TrackSpec::block_addition_mappings`, a list of
@@ -129,9 +138,10 @@ Breaking (migrate as shown):
 ### craft-win32: displays and their colour profiles
 
 - `display::displays()` lists the displays attached to the desktop, the primary one first, with their device name,
-  name (the monitor's, or the display adapter's when Windows lists no monitor or names it blank), frame in physical
-  pixels and ICC profile file: the one Windows Color System associates with the monitor (in the current user's scope
-  first when the monitor uses per-user profiles, then system-wide), else the one GDI colour-manages the display with.
+  the active target's friendly name when it is unambiguous and nonblank, or the child monitor's label. The name is
+  empty when neither is available. The frame is in physical pixels. The ICC profile file is the one Windows Color
+  System associates with the monitor (in the current user's scope first when the monitor uses per-user profiles,
+  then system-wide), else the one GDI colour-manages the display with.
   A failed Windows Color System lookup is reported in `profile_error` instead of falling back to another profile. A
   display whose monitor Windows doesn't list gets the GDI profile without a lookup, even if the monitor has an
   association. A display that has no association and no profile from GDI has `profile: None` and no

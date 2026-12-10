@@ -86,6 +86,8 @@ pub(crate) mod pid {
     pub const META_CLASS_DEFINITIONS: u16 = 0x0003;
     pub const META_TYPE_DEFINITIONS: u16 = 0x0004;
     pub const META_IDENTIFICATION: u16 = 0x0005;
+    // ClassDefinition
+    pub const CLASS_PARENT: u16 = 0x0008;
     // Header
     pub const BYTE_ORDER: u16 = 0x3B01;
     pub const LAST_MODIFIED: u16 = 0x3B02;
