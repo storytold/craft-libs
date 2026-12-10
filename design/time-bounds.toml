@@ -34,9 +34,6 @@ time-bound = 1
 ["crates/doc-binary/src/tests/drawing.rs"]
 time-bound = 1
 
-["crates/gpu/src/startup/probe_tests.rs"]
-time-bound = 1
-
 ["crates/ipc/src/client.rs"]
 time-bound = 1
 
@@ -80,12 +77,6 @@ time-bound = 1
 time-bound = 1
 
 ["crates/ppt-binary/src/tests.rs"]
-time-bound = 1
-
-["crates/raw/src/pef.rs"]
-time-bound = 1
-
-["crates/raw/tests/it/robust.rs"]
 time-bound = 1
 
 ["crates/testkit/src/process.rs"]
