@@ -12,6 +12,8 @@ use crate::officeart;
 const CB_HEADER: usize = 0x44;
 /// Offsets inside PICF: `PICMID.dxaGoal/dyaGoal/mx/my` start at 28.
 const OFF_PICMID: usize = 28;
+/// The four crops (left, top, right, bottom, 2 bytes each) follow `mx` and `my`.
+const OFF_CROP: usize = OFF_PICMID + 8;
 
 /// Most distinct pictures one document materialises from the Data stream.
 const MAX_PICTURES: usize = 5_000;
@@ -121,7 +123,7 @@ impl Pictures {
             Found::Range(pic) => {
                 let bytes = data.get(pic.range.clone()).filter(|b| b.len() <= room)?.to_vec();
                 let key = self.insert(bytes, pic.ext, false)?;
-                Some(Inline { key, w: pic.w, h: pic.h, crop: [0.0; 4], alt: String::new() })
+                Some(Inline { key, w: pic.w, h: pic.h, crop: pic.crop, alt: String::new() })
             }
             Found::Shape { w, h, key, props } => Some(Inline { key: key?, w, h, crop: props.crop, alt: props.alt }),
         }
@@ -185,6 +187,8 @@ impl Pictures {
 struct Located {
     w: f32,
     h: f32,
+    /// Crop fractions of the goal size: left, top, right, bottom.
+    crop: [f32; 4],
     range: Range<usize>,
     ext: &'static str,
 }
@@ -229,13 +233,21 @@ fn locate(data: &[u8], fc_pic: u32, pics: &mut Pictures) -> Option<Found> {
         let h = (dya_goal / 20.0 * (1.0 - ct - cb).max(0.01) * scale(my)).clamp(1.0, 1584.0);
         return Some(Found::Shape { w, h, key, props });
     }
-    let w = (dxa_goal / 20.0 * scale(mx)).clamp(1.0, 1584.0);
-    let h = (dya_goal / 20.0 * scale(my)).clamp(1.0, 1584.0);
+    // The crops follow the scale in the PICF, in twips of the goal size: left, top, right, bottom.
+    let crops = pic.get(OFF_CROP..OFF_CROP + 8)?;
+    let crop_of = |at: usize, goal: f32| {
+        let twips = f32::from(i16::from_le_bytes([crops[at], crops[at + 1]]));
+        if goal > 0.0 { (twips / goal).clamp(0.0, 1.0) } else { 0.0 }
+    };
+    let crop = [crop_of(0, dxa_goal), crop_of(2, dya_goal), crop_of(4, dxa_goal), crop_of(6, dya_goal)];
+    let w = (dxa_goal / 20.0 * (1.0 - crop[0] - crop[2]).max(0.01) * scale(mx)).clamp(1.0, 1584.0);
+    let h = (dya_goal / 20.0 * (1.0 - crop[1] - crop[3]).max(0.01) * scale(my)).clamp(1.0, 1584.0);
     let body = pic.get(cb_header..end)?;
-    let at = sniff(body)?;
+    // Raster data first (it may sit behind a small metafile header), else a Windows metafile.
+    let at = sniff(body).or_else(|| is_wmf(body).then_some(0))?;
     let image = body.get(at..)?;
     let start = base.checked_add(cb_header)?.checked_add(at)?;
-    Some(Found::Range(Located { w, h, range: start..start.checked_add(image.len())?, ext: ext_of(image) }))
+    Some(Found::Range(Located { w, h, crop, range: start..start.checked_add(image.len())?, ext: ext_of(image) }))
 }
 
 /// An `OfficeArtInlineSpContainer`: the picture shape, then the `OfficeArtFBSE` records its
@@ -264,8 +276,16 @@ fn sniff(body: &[u8]) -> Option<usize> {
     None
 }
 
+/// A Windows metafile: the placeable header's key, or a standard header (memory or disk type,
+/// 9-word header, version 0x0100 or 0x0300).
+fn is_wmf(b: &[u8]) -> bool {
+    b.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A]) || matches!(b, [1 | 2, 0, 9, 0, 0, 1 | 3, ..])
+}
+
 fn ext_of(b: &[u8]) -> &'static str {
-    if b.starts_with(b"\x89PNG") {
+    if is_wmf(b) {
+        "wmf"
+    } else if b.starts_with(b"\x89PNG") {
         "png"
     } else if b.starts_with(b"\xFF\xD8\xFF") {
         "jpeg"

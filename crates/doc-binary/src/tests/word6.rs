@@ -94,6 +94,8 @@ struct Doc6<'a> {
     styles: &'a [Option<Std<'a>>],
     /// The main text's length in characters, when it isn't the stored bytes' (16-bit text).
     ccp: Option<u32>,
+    /// Bytes stored in the WordDocument stream right after the text (a picture's PICF and data).
+    after_text: &'a [u8],
 }
 
 fn put16(v: &mut [u8], at: usize, x: u16) {
@@ -154,6 +156,7 @@ fn fkp(w: &mut Vec<u8>, runs: &[(u32, u32, &[u8])], papx: bool, istds: &[u16]) -
 fn word_stream(d: &Doc6) -> Vec<u8> {
     let mut w = vec![0u8; TEXT_AT as usize];
     w.extend_from_slice(d.text);
+    w.extend_from_slice(d.after_text);
     let ccp = match (d.ccp, d.pieces) {
         (Some(ccp), _) => ccp,
         (None, pieces) => match pieces {
@@ -744,4 +747,68 @@ proptest! {
         let w = full_stream();
         let _ = read(&cfb_file(&[("WordDocument", &w[..n.min(w.len())])]));
     }
+}
+
+/// A Word 6.0/95 PICF (58 bytes, `cbHeader` 0x3A, `mm` 8) and its metafile: goal size, scale in
+/// thousandths, then the crops (left, top, right, bottom) in twips.
+fn picf6(goal: (i16, i16), scale: (u16, u16), crop: [i16; 4], wmf: &[u8]) -> Vec<u8> {
+    let mut p = vec![0u8; 0x3A];
+    put32(&mut p, 0, (0x3A + wmf.len()) as u32);
+    put16(&mut p, 4, 0x3A);
+    put16(&mut p, 6, 8);
+    put16(&mut p, 28, goal.0 as u16);
+    put16(&mut p, 30, goal.1 as u16);
+    put16(&mut p, 32, scale.0);
+    put16(&mut p, 34, scale.1);
+    for (i, c) in crop.iter().enumerate() {
+        put16(&mut p, 36 + 2 * i, *c as u16);
+    }
+    p.extend_from_slice(wmf);
+    p
+}
+
+/// A one-character picture anchor (0x01) between two letters, its run naming the picture at the
+/// start of the bytes stored after the text, as Word 95 writes it (`sprmCPicLocation`, 0x44).
+fn picture_doc(after_text: &[u8]) -> craft_wordmodel::Document {
+    let text = b"a\x01b\r";
+    let fc = (TEXT_AT as usize + text.len()) as u32;
+    let mut g = vec![0x75, 0x01, 0x44, 0x04];
+    g.extend_from_slice(&fc.to_le_bytes());
+    let runs: &[(u32, u32, &[u8])] = &[(0, 1, &[]), (1, 2, &g), (2, 4, &[])];
+    read(&word6_file(&Doc6 { text, runs, after_text, ..Default::default() })).expect("a Word 6.0/95 file opens")
+}
+
+fn images(doc: &craft_wordmodel::Document) -> Vec<(String, f32, f32, [f32; 4])> {
+    use craft_wordmodel::para::InlineObject;
+    let para = doc.body.first().and_then(|b| b.as_para()).expect("a paragraph");
+    para.objects
+        .iter()
+        .filter_map(|o| if let InlineObject::Image { media, w, h, crop, .. } = o { Some((media.clone(), *w, *h, *crop)) } else { None })
+        .collect()
+}
+
+#[test]
+fn a_picture_in_the_word_document_stream_is_read_as_a_metafile() {
+    let wmf = [1u8, 0, 9, 0, 0, 3, 0xAA, 0xBB, 0xCC, 0xDD];
+    // 1000 x 600 twips, cropped 100/50/200/150, scaled 50 % wide and 200 % high.
+    let doc = picture_doc(&picf6((1000, 600), (500, 2000), [100, 50, 200, 150], &wmf));
+    assert_eq!(body_texts(&doc), ["a\u{FFFC}b"]);
+    let imgs = images(&doc);
+    let [(media, w, h, crop)] = &imgs[..] else { panic!("one image expected: {imgs:?}") };
+    let (w, h, crop) = (*w, *h, *crop);
+    assert_eq!(doc.media.get(media).map(|b| b.as_slice()), Some(&wmf[..]));
+    assert!(media.ends_with(".wmf"), "{media}");
+    // (goal - crop) x scale: narrower than the goal (50 pt) and taller than it (30 pt).
+    assert!((w - 17.5).abs() < 0.01 && (h - 40.0).abs() < 0.01, "{w} x {h}");
+    // Each side's crop is its share of the goal size on that axis.
+    assert!(crop[0] > 0.0 && crop[2] > crop[0] && crop[3] > crop[1] && crop[1] > 0.0, "{crop:?}");
+    assert!((crop[0] - 0.1).abs() < 1e-4 && (crop[3] - 0.25).abs() < 1e-4, "{crop:?}");
+}
+
+#[test]
+fn a_picture_location_that_holds_no_picture_leaves_the_text() {
+    // Nothing is stored after the text: the location lands on bytes that are no PICF.
+    let doc = picture_doc(&[]);
+    assert_eq!(body_texts(&doc), ["ab"]);
+    assert!(images(&doc).is_empty());
 }
