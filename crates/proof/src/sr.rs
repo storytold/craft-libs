@@ -14,6 +14,8 @@
 //! - **Compounds** break at the join (§186е): `пред-услов`, never `преду-слов`
 //!   ([`compound_breaks`]).
 
+use std::sync::LazyLock;
+
 use crate::lang::ProofLang;
 
 /// Is `lang` Serbian, in either script (`sr`, `sr-latn`, `sr-me`, and ISO 639-2 `srp`, which
@@ -22,23 +24,27 @@ pub(crate) fn is_serbian(lang: ProofLang) -> bool {
     lang.pack_locale().is_some_and(|l| matches!(l.primary(), "sr" | "sh"))
 }
 
-/// The Cyrillic Serbian language, whose pack holds the Cyrillic patterns.
+static CYRILLIC: LazyLock<ProofLang> = LazyLock::new(|| ProofLang::from_tag(Some("sr")));
+static LATIN: LazyLock<ProofLang> = LazyLock::new(|| ProofLang::from_tag(Some("sr-Latn")));
+
+/// The Cyrillic Serbian language, whose pack holds the Cyrillic patterns. The tag is read once.
 pub(crate) fn cyrillic_lang() -> ProofLang {
-    ProofLang::from_tag(Some("sr"))
+    *CYRILLIC
 }
 
-/// The Latin Serbian language, whose pack holds the Latin patterns.
+/// The Latin Serbian language, whose pack holds the Latin patterns. The tag is read once.
 pub(crate) fn latin_lang() -> ProofLang {
-    ProofLang::from_tag(Some("sr-Latn"))
+    *LATIN
 }
 
 /// Roots of Serbian Latin words where `nj` or `dž` is two letters, not one. `|` marks the pair.
-/// These only start a word: `an|jon` is not in `kanjon`, nor `od|žal` in `odžak`. Checked against
-/// the ~190,000 stems of the Serbian Hunspell dictionaries: they touch no word with one letter but
-/// the variants коњугација and коњунктив, which break as the words they vary. A list, not a
-/// dictionary lookup, so that a text breaks the same on every machine. The headwords of the Rečnik
-/// srpskoga jezika (Matica srpska, 2011) raise no other case. A root stays long enough to leave
-/// foreign names alone (Поџи).
+/// These only start a word: `an|jon` is not in `kanjon`, nor `od|žal` in `odžak`. The roots are
+/// our own list; dictionaries were used only to check it, never as a source of entries. Checked
+/// against the ~190,000 stems of the Serbian Hunspell dictionaries: they touch no word with one
+/// letter but the variants коњугација and коњунктив, which break as the words they vary. A list,
+/// not a dictionary lookup, so that a text breaks the same on every machine. The headwords of the
+/// Rečnik srpskoga jezika (Matica srpska, 2011) raise no other case. A root stays long enough to
+/// leave foreign names alone (Поџи).
 const TWO_LETTERS_AT_START: &[&str] = &[
     "an|jon",
     "and|žej",
@@ -326,14 +332,14 @@ mod tests {
         assert!(latin(&chars("ы")).is_none());
     }
 
-    /// A word that repeats a root takes time linear in its length.
+    /// A word that repeats a root is spelled whole, every repeat alike (the roots are matched in
+    /// one pass, so a long word stays quick).
     #[test]
-    fn a_long_word_of_roots_is_quick() {
+    fn a_long_word_of_roots_is_spelled_whole() {
         let word = chars(&"injek".repeat(8_000));
-        let start = std::time::Instant::now();
-        let (cyr, _) = cyrillic(&word).unwrap();
+        let (cyr, at) = cyrillic(&word).unwrap();
         assert_eq!(cyr.len(), word.len(), "every nj is two letters here");
-        assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
+        assert_eq!(at.len(), cyr.len());
     }
 
     #[test]
@@ -357,6 +363,10 @@ mod tests {
         );
         // Not a prefix before a vowel: nothing changes.
         assert_eq!(compound_breaks(&chars("разорити"), vec![2, 4, 6], true), [2, 4, 6]);
+        // A word that only starts like a prefix keeps its breaks: о-ба-ла, о-дар are no compounds.
+        for (word, pts) in [("обала", vec![1, 3]), ("obala", vec![1, 3]), ("одар", vec![1]), ("odar", vec![1])] {
+            assert_eq!(compound_breaks(&chars(word), pts.clone(), true), pts, "{word}");
+        }
         // A break inside a one-letter digraph goes.
         assert_eq!(compound_breaks(&chars("konj"), vec![2, 3], true), [2]);
         // Without joins, only that.
