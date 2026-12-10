@@ -172,11 +172,12 @@ impl BlackWhiteEditor<'_> {
         use craft_ui::contract::{Entry, PopupKind, Trigger};
         use craft_ui::menu::Menu;
         use craft_ui::runtime::env::Env;
+        use craft_ui::runtime::memory::sub;
 
         use crate::ui::adjust::BlackWhitePresetAction::{Delete, Load, Save};
 
         let words = Env::of(ui).words::<PresetWords>();
-        let gear_id = ui.make_persistent_id("black-white-preset-options");
+        let gear_id = sub(ui.scope_id(), "black-white-preset-options");
         let gear = IconButton::new(IconId::new("settings"))
             .id(gear_id)
             .label(words.options.clone())
