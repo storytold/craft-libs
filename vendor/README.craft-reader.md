@@ -97,7 +97,10 @@ not by every endpoint lying within [0, 1], so an extended unit `/Decode` such as
 the direct path, padding staying 0. On a plate, the space a plate wraps answers whether it is
 tinted and which units its components take, so a matted image there keeps both; and an ICC
 `/Lab` space takes bytes only when its `/Range` is the whole unit encoding, so a part of it
-such as L\* `[0 .5]` maps 8-bit samples through the decode path. Tests: `x_object::tests::matte_source_space`. PdfCraft's
+such as L\* `[0 .5]` maps 8-bit samples through the decode path, while a single colour in such
+a space is scaled from the unit encoding before the float conversion (`ColorSpace::convert_sample`),
+so it draws as the same image sample does. A matted spot-colour image's converted-once cache
+starts again when it holds 4096 colours, so a colour repeated after them is converted once. Tests: `x_object::tests::matte_source_space`. PdfCraft's
 renderer-level tests of #7291 (`raster::tests::matte_source_space`) stay in PdfCraft.
 
 A craft-libs patch, labeled `Craft patch (CMYK masks)` in code comments,
