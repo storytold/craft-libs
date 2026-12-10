@@ -317,7 +317,7 @@ fn show_tip(call: TipCall<'_>) {
     let wants_input = wants_input && env.tooltips;
     let state_id = sub(id, "tip_state");
     let built = std::cell::OnceCell::new();
-    let text = || built.get_or_init(build).as_deref();
+    let text = || built.get_or_init(build).as_deref().filter(|text| !text.is_empty());
     let wants = wants_input && (rich.is_some() || text().is_some());
     // A component no pointer or keyboard wants a tooltip of, with no timer or fading layer left from before, has
     // nothing to advance.

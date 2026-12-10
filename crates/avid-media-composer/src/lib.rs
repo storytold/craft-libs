@@ -5,11 +5,16 @@
 //!   identities, attributes, descriptors, media locations, timeline wrappers and the effect,
 //!   parameter, picture and matte objects listed in the README. Raw payloads stay borrowed, and
 //!   unknown objects stay accessible undecoded.
+//! - [`import()`]: a bin's master clips and subclips onto craft-timeline's shared
+//!   [`interchange::Project`](craft_timeline::interchange::Project), with Media Composer's own
+//!   identities kept under the `"avid"` key of each item's `ext`.
 //!
-//! This crate reads files. Turning a bin into an application's project is the application's
-//! policy. See the README for evidence, coverage and limits.
+//! Finding and binding media, and how a project uses what it imports, stay the application's.
+//! See the README for evidence, coverage and limits.
 
 pub mod bin;
+mod import;
+pub use import::{EXT_KEY, REFERENCED_BIN, import, import_with_checkpoint};
 
 /// Errors from reading Media Composer files.
 #[derive(Debug, thiserror::Error)]

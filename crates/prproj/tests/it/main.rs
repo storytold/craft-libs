@@ -4,4 +4,5 @@
 
 mod hostile;
 mod mapping;
+mod old_format;
 mod support;

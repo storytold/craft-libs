@@ -119,6 +119,9 @@ pub(crate) struct FocusedRecord {
     pub(crate) menu_bar: Option<Id>,
     /// The registered menu bar takes only the Alt+letter chords it claims as mnemonics (`register_menu_bar_by_claim`).
     pub(crate) menu_bar_by_claim: bool,
+    /// Alt does not reach the registered menu bar (`register_menu_bar_without_alt`): a lone Alt does not focus it and
+    /// Alt with a letter is no mnemonic.
+    pub(crate) menu_bar_without_alt: bool,
     /// The window's document canvas (`KeyUse::chrome_key`) the last pass registered, while no stop has focus and no
     /// modal layer is open: its state-dependent claims hold, as its tool takes the arrows, Enter and Escape with nothing
     /// focused.
@@ -245,6 +248,8 @@ pub(crate) struct State {
     pub(super) menu_bar: Option<Id>,
     /// The registered menu bar takes only the Alt+letter chords it claims as mnemonics.
     pub(super) menu_bar_by_claim: bool,
+    /// Alt does not reach the registered menu bar.
+    pub(super) menu_bar_without_alt: bool,
     /// The menu bar that took focus and the stop it took focus from, for the bar or a menu pick to give back.
     pub(super) bar_return: Option<(Id, StopKey)>,
     pub(crate) press: press::PressState,
@@ -943,11 +948,19 @@ pub(crate) fn pop_scope(ctx: &Context) {
 ///
 /// With `by_claim` the bar has no mnemonic letters of its own: an Alt+letter reaches it only as a chord it claims, and
 /// any other stays the app's shortcut. A menu bar's titles name their letters, so it registers without.
-pub(crate) fn register_menu_bar(ctx: &Context, id: Id, by_claim: bool) {
-    crate::runtime::replay::journal(ctx, || (id, by_claim), |ctx, &(id, by_claim)| register_menu_bar(ctx, id, by_claim));
+///
+/// With `without_alt` Alt does not reach the bar: a lone Alt does not focus it and an Alt+letter is no mnemonic. F10
+/// and the letters of the focused bar still do.
+pub(crate) fn register_menu_bar(ctx: &Context, id: Id, by_claim: bool, without_alt: bool) {
+    crate::runtime::replay::journal(
+        ctx,
+        || (id, by_claim, without_alt),
+        |ctx, &(id, by_claim, without_alt)| register_menu_bar(ctx, id, by_claim, without_alt),
+    );
     with(ctx, |state| {
         state.menu_bar = Some(id);
         state.menu_bar_by_claim = by_claim;
+        state.menu_bar_without_alt = without_alt;
     });
 }
 

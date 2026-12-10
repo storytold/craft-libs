@@ -34,6 +34,9 @@ pub(crate) mod stories;
 mod tool;
 mod words;
 
+#[cfg(test)]
+pub(crate) mod size_step_tests;
+
 pub use bar::{FillBar, FillBarOutput};
 pub use commands::FillCommands;
 pub use lasso::FillAreaEdit;
