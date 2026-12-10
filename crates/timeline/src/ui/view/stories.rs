@@ -1,8 +1,8 @@
 //! Stories of `TimelineView`: the time area over a 30 s sequence with its bar, the strip chromes, the wheel that
 //! scrolls time, musical divisions and their phrase bands, the Alt wheel and the arrows left to the hosted rows, a
-//! range fitted on request, and the drop layer over the panes.
+//! range fitted on request, the host's marks, and the drop layer over the panes.
 
-use super::{AltWheel, DivisionLook, Overlay, PressView, TimeKeys, TimelineView, WheelScroll};
+use super::{AltWheel, DivisionLook, Overlay, PressView, TimeKeys, TimeMark, TimeMarkLook, TimelineView, WheelScroll};
 use crate::clips::SnapTargets;
 use crate::grid::{Division, Phrase, TimeDivisions};
 use crate::model::{TrackId, TrackKind};
@@ -323,6 +323,33 @@ fn fit_a_range(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     };
     let out = area.show(ui, |ui, _| {
         TimelineRuler::new("Time ruler", Bind::given(Tick::ZERO)).show(ui);
+    });
+    out.output.into()
+}
+
+/// The marks of the host marks story: a step cursor's line at 6 s and a pattern end's flag at 20 s.
+fn story_marks() -> [TimeMark; 2] {
+    [
+        TimeMark::new("step", "Step cursor", Tick::from_seconds_f64(6.0), TimeMarkLook::Line),
+        TimeMark::new("end", "Pattern end", Tick::from_seconds_f64(20.0), TimeMarkLook::Flag),
+    ]
+}
+
+/// A step cursor's line and a pattern end's flag across a ruler and the panes' room under it, drawn by the view's
+/// overlay.
+#[story(TimelineView<'static>, covers = [], title = "Host marks", drive = Drive::Never)]
+fn host_marks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let view = data.value("marks", TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
+    let overlay = Overlay::default();
+    let marks = story_marks();
+    let area = TimelineView::new("Time", Bind::bound(view), format(), Tick::from_seconds_f64(END_SECONDS)).overlay(&overlay).marks(&marks);
+    let out = area.show(ui, |ui, _| {
+        TimelineRuler::new("Time ruler", Bind::given(Tick::ZERO)).show(ui);
+        // The room under the ruler stands for two panes: the overlay takes their union, as the panel reports it, and a
+        // mark crosses the boundary between them.
+        let room = ui.available_rect_before_wrap();
+        let [upper, lower] = drop_rows(room, 0.0).map(|row| row.rect);
+        overlay.panes(upper.union(lower), room.left());
     });
     out.output.into()
 }

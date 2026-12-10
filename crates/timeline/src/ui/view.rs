@@ -233,6 +233,8 @@ const TIME_COMMANDS: [TimeCommand; 3] = [TimeCommand::ZoomIn, TimeCommand::ZoomO
 
 const BAR: PartKey = PartKey::new("bar");
 const DROP_BAND: PartKey = PartKey::new("drop_band");
+/// A host mark's access node, keyed by the mark's own key.
+const MARK: PartKey = PartKey::new("mark");
 /// The time area's access node, keyed only when the host names it.
 const TRACKS: PartKey = PartKey::new("tracks");
 /// The bar's thumb's access node, keyed only when the host names it ([`TimelineView::bar_keys`]).
@@ -261,6 +263,10 @@ pub struct TimelineViewStyle {
     playhead: StyleColor,
     /// The line at the time a drag snapped to.
     snap: StyleColor,
+    /// A host mark's line and flag ([`TimeMark`]).
+    mark: StyleColor,
+    /// The height of a [`TimeMarkLook::Flag`]'s flag, and the width of a mark's access bounds.
+    mark_flag: f32,
     /// The width of the triangles that end the snap line at the panes' top and bottom.
     snap_end: f32,
     /// Between a placeholder's ghost box and its label.
@@ -473,6 +479,10 @@ pub struct TimelineView<'a> {
     /// A one-shot request to show a range across the time area in this pass; the result is written to the bound view.
     #[prop]
     show_range: Option<TimeRange>,
+    /// The host's marks, drawn over the ruler and the panes beside the playhead; a mark outside the visible range
+    /// draws nothing. They take no presses: the panes under them keep theirs.
+    #[prop]
+    marks: &'a [TimeMark],
 }
 
 /// How the time area draws its divisions.
@@ -508,6 +518,39 @@ pub enum TimeKeys {
     /// The arrows step the cell cursor of the hosted track stack or piano roll, which takes them as the focus owner;
     /// the view keeps Home, End and its zoom commands.
     Cells,
+}
+
+/// A time the host marks across the ruler and the panes ([`TimelineView::marks`]): a step cursor, the end of a
+/// pattern.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimeMark {
+    /// The time the mark stands at.
+    pub at: Tick,
+    /// How the mark is drawn.
+    pub look: TimeMarkLook,
+    /// The mark's part, keyed `<view key>.<key>` for automation.
+    pub key: Arc<str>,
+    /// The mark's access name.
+    pub name: Label,
+}
+
+impl TimeMark {
+    /// A mark keyed `key` and named `name`, at `at`, drawn as `look`.
+    pub fn new(key: impl Into<Arc<str>>, name: impl Into<Label>, at: Tick, look: TimeMarkLook) -> Self {
+        TimeMark { at, look, key: key.into(), name: name.into() }
+    }
+}
+
+/// How a [`TimeMark`] is drawn.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TimeMarkLook {
+    /// A line in the accent from the ruler's top to the panes' bottom.
+    #[default]
+    Line,
+    /// The same line with a flag at the ruler's top edge.
+    Flag,
 }
 
 /// The env value that carries the divisions of the innermost [`TimelineView`] and how they are drawn.
@@ -640,6 +683,7 @@ impl<'a> TimelineView<'a> {
             alt_wheel: AltWheel::Zoom,
             time_keys: TimeKeys::Playhead,
             show_range: None,
+            marks: &[],
         }
         .label(label)
     }
@@ -1001,6 +1045,8 @@ impl Component for TimelineView<'_> {
             look: bar.zoom_ends(cx.tokens, cx.env::<craft_ui::style::ZoomEnds>()),
             playhead: cx.color(playhead),
             snap: cx.color(cx.tokens.color.overlay.line),
+            mark: cx.color(cx.tokens.color.accent.solid),
+            mark_flag: cx.tokens.size.icon.glyph_sm,
             // as wide as the ruler's playhead head
             snap_end: cx.tokens.size.handle.sm,
             tag_pad: cx.tokens.space.gap.tight,
@@ -1170,8 +1216,8 @@ impl Component for TimelineView<'_> {
         self.paint_bar(ui, cx);
     }
 
-    /// The lines, the marquee, a hovering drop's bands and the gesture's tip over the panes, after the body has
-    /// reported them.
+    /// The host's marks, the lines, the marquee, a hovering drop's bands and the gesture's tip over the panes, after the
+    /// body has reported them.
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(overlay) = self.overlay else { return };
         let Some((panes, left)) = overlay.panes.get() else { return };
@@ -1179,6 +1225,16 @@ impl Component for TimelineView<'_> {
         let style = cx.style;
         {
             let draw = ui.draw();
+            // The host's marks, under the snap line and the playhead: a line down the mark's bounds, a flag from the
+            // line's top towards later times.
+            for (_, mark, x, bounds) in self.shown_marks(cx) {
+                draw.stroke(&PaintShape::Path(vec![Pos2::new(x, bounds.top()), Pos2::new(x, bounds.bottom())]), StrokeWidth::Thin, style.mark);
+                if mark.look == TimeMarkLook::Flag {
+                    let (top, size) = (bounds.top(), style.mark_flag);
+                    let flag = vec![Pos2::new(x, top), Pos2::new(x + size, top + size / 2.0), Pos2::new(x, top + size)];
+                    draw.fill(&PaintShape::Polygon(flag), style.mark);
+                }
+            }
             for (at, color) in [(overlay.snap.get(), style.snap), (Some(self.playhead), style.playhead)] {
                 let Some(at) = at else { continue };
                 let x = axis.x_of(at, left);
@@ -1256,6 +1312,13 @@ impl Component for TimelineView<'_> {
                 node.name = Name::Text(part.name.clone());
             }
         }
+        // Each shown mark is a label keyed `<view key>.<mark key>`: no Tab stop and no hit part.
+        for (index, mark, _, bounds) in self.shown_marks(cx) {
+            let node = access.node(MARK.at(index as u64), Role::LABEL);
+            node.automation_key(&mark.key);
+            node.bounds(bounds);
+            node.name = Name::Text(cx.env.resolve(&mark.name).as_str().to_owned());
+        }
         if let Some(key) = &self.track_key {
             let span = cx.flow.span(self.inset(), self.width(cx.rect));
             let bottom = if self.shows_bar() { Self::bar_row(cx.rect, cx.style).top() } else { cx.rect.bottom() };
@@ -1306,6 +1369,25 @@ impl Component for TimelineView<'_> {
 }
 
 impl TimelineView<'_> {
+    /// Each host mark in the visible range with its index in `marks` (stable while others scroll out), its line's x and
+    /// its bounds, over the panes the body reported: from the view's top, where the ruler stands over the panes, to the
+    /// panes' bottom, a flag wide about the line, or for a flag mark from half a flag left of it to a whole flag right
+    /// of it, which must stay inside the panes. None without panes.
+    fn shown_marks(&self, cx: &Cx<'_, Self>) -> impl Iterator<Item = (usize, &TimeMark, f32, Rect)> {
+        let panes = self.overlay.and_then(|overlay| overlay.panes.get());
+        let axis = self.axis(cx);
+        let half = cx.style.mark_flag / 2.0;
+        let top = cx.rect.top();
+        let flag = cx.style.mark_flag;
+        self.marks.iter().enumerate().filter_map(move |(index, mark)| {
+            let (panes, left) = panes?;
+            let x = axis.x_of(mark.at, left);
+            let top = top.min(panes.top());
+            let right = if mark.look == TimeMarkLook::Flag { x + flag } else { x + half };
+            (x >= left && right <= panes.right()).then(|| (index, mark, x, Rect::from_min_max(Pos2::new(x - half, top), Pos2::new(right, panes.bottom()))))
+        })
+    }
+
     /// The horizontal bar along the bottom edge, when the view shows it.
     fn paint_bar(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if !self.shows_bar() {
