@@ -1039,6 +1039,7 @@ A theme with its own shape replaces the radii or adds an offset to control, surf
 | `size.length.strip` | A mixer's channel strip width |
 | `size.length.strip_wide` | A mixer's wide channel strip width |
 | `size.length.strip_large` | A mixer's large channel strip width |
+| `size.length.strip_name` | The most length of a channel strip's upward name (64 in the comfortable density) |
 | `size.row.text` | A row that shows text only: one body line and `space.gap.tight`; read-only display tables take it, lists the user picks from keep control-high rows |
 | `size.row.menu` | A menu row's height at the medium control size (`MenuItem`); follows an app's `size.control.md` unless the app sets it |
 | `size.dialog.least`, `size.dialog.wrap` | A dialog's content: the least width it opens at, and the line length its paragraphs wrap at (`LeastWidth::Dialog`, `WrapWidth::Dialog`); content that cannot wrap widens it past that |
