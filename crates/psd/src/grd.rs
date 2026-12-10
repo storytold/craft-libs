@@ -107,7 +107,10 @@ fn color(c: &Descriptor) -> Option<GrdColor> {
         // Every component documented as 0..=1 is clamped here, like every other range in this
         // module: a hostile file can store any integer at all, and dividing by 100 or 255 does not
         // bring it back into range on its own.
-        b"RGBC" => GrdColor::Rgb([f(c, "Rd  ") / 255.0, f(c, "Grn ") / 255.0, f(c, "Bl  ") / 255.0].map(clamp01)),
+        b"RGBC" => {
+            let channel = |key| clamp01(finite(c.get_number(key).unwrap_or(0.0) / 255.0).unwrap_or(0.0));
+            GrdColor::Rgb(["Rd  ", "Grn ", "Bl  "].map(channel))
+        }
         // Hue is a circular degree value in 0..=360; see `hue`. An in-range value (including
         // exactly 360) is kept, only an out-of-range one wraps, so a hostile hue cannot become a
         // different, wrong colour at the boundary.
@@ -280,6 +283,14 @@ mod tests {
             [GrdGradient { name: "Mixed color stops".into(), stops, opacity: vec![(0.0, 0.25, 0.5), (1.0, 0.875, 0.75)], ..Default::default() }];
         let reopened = parse(&write(&source)).unwrap();
         assert_eq!(reopened, source);
+    }
+
+    #[test]
+    fn rgb_round_trip_retains_the_blue_12_channel_bits() {
+        let mut gradient = sample().remove(0);
+        gradient.stops[1].color = GrdColor::Rgb([0.70659995, 0.7651291, 0.93340003]);
+        let source = [gradient];
+        assert_eq!(parse(&write(&source)).unwrap(), source);
     }
 
     fn sample() -> Vec<GrdGradient> {
