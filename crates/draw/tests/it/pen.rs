@@ -978,3 +978,52 @@ fn a_shift_press_on_the_first_anchor_still_closes_the_path() {
     assert_eq!(done.knots.len(), 3, "no snapped anchor is added: {:?}", done.knots);
     assert_eq!(done.knots[0].anchor, doc(100.0, 300.0), "the first anchor keeps its place");
 }
+
+/// A draft whose last anchor is smooth: a click at (60, 150), then a drag from (200, 150) to (260, 150), so the out
+/// handle ends at (260, 150) and the in handle at (140, 150).
+fn smooth_last() -> Pen {
+    let mut pen = pen();
+    pen.click_doc(60.0, 150.0);
+    let (from, to) = (pen.at(200.0, 150.0), pen.at(260.0, 150.0));
+    pen.drag(from, to, Modifiers::NONE);
+    pen
+}
+
+// The Pen takes a handle end as the path overlay takes its parts: within the theme's hit target, not only within the
+// click slop, so an ⌥ press beside the drawn dot still grabs the handle.
+#[trial]
+fn an_alt_press_beside_a_handle_end_grabs_that_handle() {
+    let mut pen = smooth_last();
+    let before = pen.draft();
+    assert_eq!(before.knots.len(), 2);
+    // Six points off the out handle's end: outside the 3-point slop, inside the 8-point hit target.
+    let (from, to) = (pen.at(260.0, 156.0), pen.at(260.0, 106.0));
+    pen.drag(from, to, Modifiers::ALT);
+    let after = pen.draft();
+    assert_eq!(after.knots.len(), 2, "no anchor is added");
+    let (was, now) = (&before.knots[1], &after.knots[1]);
+    assert_eq!(now.anchor, was.anchor, "the anchor stays");
+    assert_eq!(now.in_ctrl, was.in_ctrl, "the other handle stays");
+    assert!(now.out_ctrl.y < was.out_ctrl.y - 30.0, "the out handle follows the drag up: {:?}", now.out_ctrl);
+}
+
+#[trial]
+fn alt_over_a_handle_end_shows_the_convert_point_cursor() {
+    use craft_behavior::{Cursor, PaintedCursor};
+    use craft_ui::primitives::ToolIcon;
+    let mut pen = smooth_last();
+    let mut icon_at = |x: f64, y: f64, modifiers: Modifiers| {
+        let at = pen.at(x, y);
+        pen.move_to(at, modifiers);
+        pen.fixture.fixture().frame(Vec::new());
+        match craft_ui::runtime::cursor::current(pen.fixture.fixture().ctx()) {
+            Some(Cursor::Painted(PaintedCursor::Tool { icon, .. })) => icon,
+            other => panic!("the Pen shows a tool cursor: {other:?}"),
+        }
+    };
+    let convert = ToolIcon::ConvertPoint.icon();
+    assert_eq!(icon_at(140.0, 152.0, Modifiers::ALT), convert, "⌥ over the in handle's end");
+    assert_eq!(icon_at(260.0, 150.0, Modifiers::ALT), convert, "⌥ over the out handle's end");
+    assert_ne!(icon_at(260.0, 150.0, Modifiers::NONE), convert, "no ⌥: the pen");
+    assert_ne!(icon_at(320.0, 250.0, Modifiers::ALT), convert, "⌥ over empty canvas: the pen");
+}

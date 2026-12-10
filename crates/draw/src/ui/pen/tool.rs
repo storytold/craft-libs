@@ -3,6 +3,7 @@
 use std::mem;
 use std::sync::Arc;
 
+use super::anchor_tool::CONVERT_TIP;
 use super::auto::AutoEdit;
 use super::bezier::{EditSubpath, HandleSide, Knot, KnotRef};
 use super::{PathOptionsSettings, PenMode, PenWords};
@@ -400,6 +401,16 @@ impl PenTool {
         self.sensing && self.drag.is_none() && self.closes_at(&self.shown, pointer.pos, &space.view, reach(cx))
     }
 
+    /// Whether a press at the pointer would grab a handle of the last anchor: sensing, the Pen, ⌥ held, no button down
+    /// and the pointer over a shown handle end. The pointer then shows Convert Point's caret.
+    fn grabs(&self, cx: &ToolContext<'_>) -> bool {
+        let (Some(space), Some(pointer)) = (cx.space(), cx.pointer) else { return false };
+        self.sensing
+            && self.mode != PenMode::Curvature
+            && self.drag.is_none()
+            && grabbed_handle(&self.shown, pointer.pos, cx.mods, &space.view, reach(cx)).is_some()
+    }
+
     /// Whether a press at the pointer would continue an open path: sensing, no draft, no button down and the pointer
     /// over an end point of [`ends`](Self::ends).
     fn continues(&self, cx: &ToolContext<'_>) -> bool {
@@ -533,13 +544,7 @@ impl PenTool {
         }
         let near = |p: Point| view.to_screen(p).distance(pos) <= reach;
         let n = draft.knots.len();
-        let handle = (n > 0 && mods.alt)
-            .then(|| {
-                let last = draft.knots[n - 1];
-                [HandleSide::Out, HandleSide::In].into_iter().find(|&side| !last.retracted(side) && near(last.handle(side)))
-            })
-            .flatten();
-        let kind = if let Some(side) = handle {
+        let kind = if let Some(side) = grabbed_handle(&draft, pos, mods, view, reach) {
             Kind::Grab(side)
         } else if n >= self.close_count() && !draft.closed && near(draft.knots[0].anchor) {
             Kind::Close
@@ -631,9 +636,21 @@ impl PenTool {
     }
 }
 
-/// How far from an anchor, a handle or an end point a press still takes it, in screen points.
+/// How far from an anchor, a handle or an end point a press still takes it, in screen points: the theme's hit target
+/// ([`ToolContext::reach`]), as the path overlay takes its parts, and never less than the click slop.
 pub(super) fn reach(cx: &ToolContext<'_>) -> f32 {
-    cx.slop
+    cx.reach().max(cx.slop)
+}
+
+/// The handle of the draft's last anchor that an ⌥ press at screen point `pos` takes: the nearer of the shown ones
+/// within `reach`, which then moves alone.
+fn grabbed_handle(draft: &EditSubpath, pos: Pos2, mods: Mods, view: &CanvasView, reach: f32) -> Option<HandleSide> {
+    let last = draft.knots.last().filter(|_| mods.alt)?;
+    let distance = |side: HandleSide| view.to_screen(last.handle(side)).distance(pos);
+    [HandleSide::Out, HandleSide::In]
+        .into_iter()
+        .filter(|&side| !last.retracted(side) && distance(side) <= reach)
+        .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
 }
 
 /// Where ⇧ puts the anchor a press adds at `at`, following the last anchor `from` (#12893): on the nearest of the
@@ -786,6 +803,9 @@ impl CanvasTool for PenTool {
             PenMode::Pen | PenMode::Corners => ToolIcon::Pen,
             PenMode::Curvature => ToolIcon::CurvaturePen,
         };
+        if self.grabs(cx) {
+            return Cursor::Painted(PaintedCursor::tool(ToolIcon::ConvertPoint.icon(), CONVERT_TIP, None));
+        }
         // The pen's tip where an icon set names none; each set's own drawing names where its nib is.
         let badge = if self.closes(cx) { Some(CursorBadge::Close) } else { self.continues(cx).then_some(CursorBadge::Continue) };
         Cursor::Painted(PaintedCursor::tool(icon.icon(), Vec2::Y * ICON_BOX, badge))
