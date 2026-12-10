@@ -70,9 +70,7 @@ fn the_light_wheel_draws_the_altitude_marker_at_the_bound_value() {
     let center = face.center();
     let radius = face.width() / 2.0;
     let marker_near = |shapes: Vec<Shape>, expected: egui::Pos2| {
-        shapes.iter().any(|shape| {
-            matches!(shape, Shape::Circle(circle) if circle.radius < radius / 2.0 && circle.center.distance(expected) <= 1.0)
-        })
+        shapes.iter().any(|shape| matches!(shape, Shape::Circle(circle) if circle.radius < radius / 2.0 && circle.center.distance(expected) <= 1.0))
     };
     assert!(marker_near(fixture.frame_shapes(), center));
     *value.borrow_mut() = [90.0, 0.0];
