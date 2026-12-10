@@ -6,8 +6,9 @@ use std::sync::Arc;
 use super::{NoteEdit, NoteLevels, NoteTool, PianoNote, PianoRoll, PianoRollOutput};
 use crate::ui::piano_keys::PianoKeys;
 use craft_behavior::{EditEvent, SelectionChange};
-use craft_timeline::ui::{TimeKeys, TimelineView};
+use craft_timeline::ui::{TimeKeys, TimelineRuler, TimelineView};
 use craft_timeline::{Division, FrameRate, SnapTargets, TICKS_PER_SECOND, Tick, TimeDivisions, TimeFormat, TimeRange, TimeView};
+use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use egui::{Ui, pos2};
@@ -62,7 +63,8 @@ fn place(start: Tick, len: Tick) -> String {
     if len == Tick::ZERO { format!("beat {at}") } else { format!("beat {at}, {} beats", len.0 as f64 / BEAT.0 as f64) }
 }
 
-/// What one story's roll shows and the host keeps: the view, the rows, the notes, the selection and the cursor.
+/// What one story's roll shows and the host keeps: the view, the rows, the notes, the selection, the cursor and the
+/// ruler's playhead.
 #[derive(Clone, PartialEq)]
 struct Doc {
     view: TimeView,
@@ -72,6 +74,7 @@ struct Doc {
     cursor: (Tick, u8),
     anchor: Option<(Tick, u8)>,
     key_height: f32,
+    playhead: Tick,
 }
 
 impl Doc {
@@ -92,6 +95,7 @@ impl Doc {
             cursor: (Tick::ZERO, 60),
             anchor: None,
             key_height: f32::MAX,
+            playhead: beats(2),
         }
     }
 
@@ -179,6 +183,10 @@ struct Look {
     scale: bool,
     /// Fills by level.
     shade: bool,
+    /// A ruler over the grid's columns.
+    ruler: bool,
+    /// A button in the lane's corner under the gutter.
+    corner: bool,
 }
 
 /// The notes of another clip, overlapping the phrase.
@@ -197,7 +205,7 @@ fn shown(ui: &mut Ui, data: &mut StoryData, name: &'static str, look: Look) -> S
     targets.grid(Arc::clone(&divisions));
     targets.ranges(doc.notes.iter().map(|note| TimeRange::new(note.start, note.len)));
     let ghosts = if look.ghosts.is_some() { ghost_notes() } else { Vec::new() };
-    let Doc { view, top, notes, selection, cursor, anchor, key_height } = &mut *doc;
+    let Doc { view, top, notes, selection, cursor, anchor, key_height, playhead } = &mut *doc;
     let mut shown = TimelineView::new("Time", Bind::bound(view), format(), BAR * BARS)
         .divisions(Arc::clone(&divisions))
         .time_keys(TimeKeys::Cells)
@@ -219,6 +227,8 @@ fn shown(ui: &mut Ui, data: &mut StoryData, name: &'static str, look: Look) -> S
                 None => roll,
             };
             let roll = if look.scale { roll.scale(C_MAJOR) } else { roll };
+            let roll = if look.ruler { roll.ruler(TimelineRuler::new("Ruler", Bind::bound(&mut *playhead))) } else { roll };
+            let roll = if look.corner { roll.lane_corner(Button::new("Velocity")) } else { roll };
             roll.show(ui)
         });
     let _ = shown.settle(|_, out| doc.apply(out));
@@ -309,4 +319,16 @@ fn piano_roll_scale_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(PianoRoll<'static>, covers = [], drive = Drive::Never, title = "Level shading")]
 fn piano_roll_level_shading(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown(ui, data, "level shading", Look { shade: true, ..Look::default() })
+}
+
+/// A ruler over the grid's columns: its ticks and the grid's beat lines share one left edge beside the gutter.
+#[story(PianoRoll<'static>, covers = [], drive = Drive::Never, title = "Ruler over the grid")]
+fn piano_roll_ruler_over_the_grid(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    shown(ui, data, "ruler", Look { ruler: true, ..Look::default() })
+}
+
+/// A button in the level lane's corner under the gutter: the host opens its lane menu from the button's output.
+#[story(PianoRoll<'static>, covers = [], drive = Drive::Never, title = "Lane corner")]
+fn piano_roll_lane_corner_button(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    shown(ui, data, "lane corner", Look { levels: Some(false), corner: true, ..Look::default() })
 }

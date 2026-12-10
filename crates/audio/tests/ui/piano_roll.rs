@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use craft_audio::ui::piano_keys::PianoKeys;
 use craft_audio::ui::piano_roll::{NoteEdit, NoteLevels, PianoNote, PianoRoll};
-use craft_behavior::{EditEvent, GesturePhase, Mixed, PartKey, PartRef, SelectionChange};
+use craft_behavior::{EditEvent, GestureId, GesturePhase, Mixed, PartKey, PartRef, SelectionChange};
 use craft_timeline::ui::{TimeKeys, TimelineView};
 use craft_timeline::{Division, FrameRate, SnapTargets, TICKS_PER_SECOND, Tick, TimeDivisions, TimeFormat, TimeRange, TimeView};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
@@ -77,7 +77,7 @@ struct Host {
     /// Asks for a second pass in the next frame's first pass.
     rerun: bool,
     edits: Vec<EditEvent<NoteEdit>>,
-    places: Vec<(Tick, u8, bool)>,
+    places: Vec<(Tick, u8, GestureId)>,
     selects: Vec<SelectionChange<u64>>,
     ghosts: Vec<u64>,
     levels: Vec<EditEvent<(u64, f32)>>,

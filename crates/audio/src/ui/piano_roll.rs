@@ -12,8 +12,9 @@ use craft_behavior::{
 };
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Opacity;
-use craft_timeline::ui::{CellMove, TimeAxis, TimeKeys, cell_cursor, time_axis, time_divisions, time_keys};
+use craft_timeline::ui::{CellMove, TimeAxis, TimeKeys, TimelineRuler, TimelineRulerResponse, cell_cursor, time_axis, time_divisions, time_keys};
 use craft_timeline::{ClipEdge, ClipId, EdgeZones, SnapTargets, Tick, TimeDivisions, TimeRange, edge_at, snap_floor, snap_time};
+use craft_ui::buttons::{Button, ButtonOutput};
 use craft_ui::contract::{
     Access, Bind, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Role,
 };
@@ -237,12 +238,16 @@ impl Rows {
 /// Where the roll's pieces stand in its rect.
 #[derive(Clone, Copy, Debug)]
 struct Layout {
+    /// The ruler over the grid's columns, from the grid's left edge; of no height without a ruler.
+    ruler: Rect,
     /// The key gutter, at the leading edge.
     gutter: Rect,
     /// The note grid; its left edge is the time area's.
     grid: Rect,
     /// The level lane under the grid.
     lane: Option<Rect>,
+    /// The lane's corner under the gutter, beside the lane: the host's button.
+    corner: Option<Rect>,
     /// The rows of the grid and the gutter.
     rows: Rows,
 }
@@ -322,6 +327,8 @@ enum Hold {
     },
     /// A Paint drag: the cells placed so far run from `lo` to `hi` steps of `step` from `origin`.
     Paint {
+        /// The gesture: every cell of the stroke carries it.
+        id: GestureId,
         /// The first note's start.
         origin: Tick,
         /// The distance between notes.
@@ -364,7 +371,7 @@ enum Pressed {
 #[derive(Default)]
 struct Events {
     edit: Option<EditEvent<NoteEdit>>,
-    place: Vec<(Tick, u8, bool)>,
+    place: Vec<(Tick, u8, GestureId)>,
     select: Option<SelectionChange<u64>>,
     open: Option<u64>,
     erase: Vec<u64>,
@@ -376,6 +383,8 @@ struct Events {
     context: Option<(Option<u64>, Pos2)>,
     activate: Option<(Tick, u8)>,
     key_height: Option<f32>,
+    ruler: Option<TimelineRulerResponse>,
+    lane_corner: Option<ButtonOutput>,
 }
 
 /// What the gutter leaves the roll once `paint` has shown it: the keys it covers and their names, which the access
@@ -433,11 +442,23 @@ pub struct PianoRoll<'a> {
     /// The key gutter beside the rows.
     #[prop]
     keys: Option<PianoKeys<'a>>,
+    /// The ruler over the grid's columns, laid from the grid's left edge so its ticks and the grid's lines align.
+    #[prop]
+    ruler: Option<TimelineRuler<'a>>,
+    /// The host's button in the lane's corner under the gutter, shown with `levels`.
+    #[prop]
+    lane_corner: Option<Button<'a>>,
+    /// Keys to bring into view this pass: centred in the rows, or from the top when taller than the view. The host
+    /// passes it once.
+    #[prop]
+    show_keys: Option<RangeInclusive<u8>>,
     places: Option<&'a dyn Fn(Tick, Tick) -> String>,
     /// The pass's reports.
     out: Events,
     /// The gutter's width this pass, from its own measure.
     gutter_width: f32,
+    /// The ruler's height this pass, from its own measure.
+    ruler_height: f32,
     /// The gutter's range and names once `paint` has shown it.
     shown_keys: Option<ShownKeys>,
     /// The gutter's press this pass.
@@ -468,9 +489,13 @@ impl<'a> PianoRoll<'a> {
             cursor_anchor: None,
             shade_by_level: false,
             keys: None,
+            ruler: None,
+            lane_corner: None,
+            show_keys: None,
             places: None,
             out: Events::default(),
             gutter_width: 0.0,
+            ruler_height: 0.0,
             shown_keys: None,
             gutter_edges: Vec::new(),
             top: None,
@@ -536,12 +561,30 @@ impl<'a> PianoRoll<'a> {
         let lane_height = if self.levels.is_some() { style.lane.min(rect.height()) } else { 0.0 };
         let rows_bottom = rect.bottom() - lane_height;
         let split = (rect.left() + self.gutter_width).min(rect.right());
-        let gutter = Rect::from_min_max(rect.min, pos2(split, rows_bottom));
-        let grid = Rect::from_min_max(pos2(split, rect.top()), pos2(rect.right(), rows_bottom));
+        let rows_top = (rect.top() + self.ruler_height).min(rows_bottom);
+        let ruler = Rect::from_min_max(pos2(split, rect.top()), pos2(rect.right(), rows_top));
+        let gutter = Rect::from_min_max(pos2(rect.left(), rows_top), pos2(split, rows_bottom));
+        let grid = Rect::from_min_max(pos2(split, rows_top), pos2(rect.right(), rows_bottom));
         let lane = self.levels.as_ref().map(|_| Rect::from_min_max(pos2(split, rows_bottom), pos2(rect.right(), rect.bottom())));
+        let corner = self.levels.as_ref().map(|_| Rect::from_min_max(pos2(rect.left(), rows_bottom), pos2(split, rect.bottom())));
         let range = self.key_range();
         let rows = Rows { top: grid.top(), top_key: self.shown_top(), height: self.row_height(style), lo: *range.start(), hi: *range.end() };
-        Layout { gutter, grid, lane, rows }
+        Layout { ruler, gutter, grid, lane, corner, rows }
+    }
+
+    /// The top key that answers `show_keys`: the keys centred in the rows, or the highest at the top when they are
+    /// more than the rows show; none without a request.
+    fn requested_top(&self, layout: &Layout) -> Option<f32> {
+        let wanted = self.show_keys.as_ref()?;
+        let rows = layout.rows;
+        let (lo, hi) = ((*wanted.start()).max(rows.lo), (*wanted.end()).min(rows.hi));
+        if lo > hi {
+            return None;
+        }
+        let view = layout.grid.height();
+        let (count, visible) = (f32::from(hi - lo) + 1.0, rows.visible(view));
+        let top = if count > visible { f32::from(hi) } else { f32::from(hi) + ((visible - count) / 2.0).floor() };
+        Some(rows.clamp_top(top, view))
     }
 
     /// The notes under the cursor at `at`.
@@ -618,10 +661,11 @@ impl<'a> PianoRoll<'a> {
                         let key = layout.rows.key_at(origin.y);
                         let at = self.floored(t);
                         if self.range.is_none_or(|range| range.contains(at)) {
-                            self.out.place.push((at, key, false));
+                            let id = next_gesture_id(&cx.response.ctx);
+                            self.out.place.push((at, key, id));
                             if self.tool == NoteTool::Paint {
                                 let step = time_divisions(&cx.env).map_or(axis.frame(), |divisions| divisions.cell_at(at).duration).max(Tick(1));
-                                *cx.press_slot::<Hold>() = Some(Hold::Paint { origin: at, step, lo: 0, hi: 0 });
+                                *cx.press_slot::<Hold>() = Some(Hold::Paint { id, origin: at, step, lo: 0, hi: 0 });
                             }
                         }
                     }
@@ -730,7 +774,7 @@ impl<'a> PianoRoll<'a> {
                 let len = self.resized(note, start, least_len(cx, start), pos, seen);
                 self.out.edit = Some(EditEvent::update(id, NoteEdit::Resize { note, len }));
             }
-            Hold::Paint { origin, step, lo, hi } => {
+            Hold::Paint { id, origin, step, lo, hi } => {
                 // At most `PAINT_BURST` cells a pass, in sweep order; the next pass goes on from the last one placed.
                 let reached = (axis.tick_at(pos.x, layout.grid.left()) - origin).0.div_euclid(step.0);
                 let cells: Vec<i64> = if reached > hi {
@@ -750,7 +794,7 @@ impl<'a> PianoRoll<'a> {
                 for at in cells {
                     let start = origin + step * at;
                     if start >= Tick::ZERO && self.range.is_none_or(|range| range.contains(start)) {
-                        self.out.place.push((start, key, true));
+                        self.out.place.push((start, key, id));
                     }
                 }
                 if self.out.place.len() > before {
@@ -1138,8 +1182,8 @@ pub struct PianoRollOutput {
     /// A drag's edit of notes.
     pub edit: Option<EditEvent<NoteEdit>>,
     /// The cells a press on the empty grid or a Paint drag placed this pass, in order, at most 64: the time, the key,
-    /// and whether it continues a paint.
-    pub place: Vec<(Tick, u8, bool)>,
+    /// and the press's gesture, which every cell of one stroke shares, the first included.
+    pub place: Vec<(Tick, u8, GestureId)>,
     /// A change of the selection.
     pub select: Option<SelectionChange<u64>>,
     /// An Alt-click or double click on a note.
@@ -1163,12 +1207,17 @@ pub struct PianoRollOutput {
     pub activate: Option<(Tick, u8)>,
     /// The row height the Alt zoom wheel asks for, clamped to the row tokens.
     pub key_height: Option<f32>,
+    /// What the ruler over the grid reported, when the roll shows one.
+    pub ruler: Option<TimelineRulerResponse>,
+    /// What the button in the lane's corner reported, when the roll shows one; the host opens its menu from it.
+    pub lane_corner: Option<ButtonOutput>,
 }
 
 impl PianoRollOutput {
     fn of(response: Response, events: Events) -> Self {
-        let Events { edit, place, select, open, erase, mute, slice, ghost, level, audition, context, activate, key_height } = events;
-        Self { response, edit, place, select, open, erase, mute, slice, ghost, level, audition, context, activate, key_height }
+        let Events { edit, place, select, open, erase, mute, slice, ghost, level, audition, context, activate, key_height, ruler, lane_corner } =
+            events;
+        Self { response, edit, place, select, open, erase, mute, slice, ghost, level, audition, context, activate, key_height, ruler, lane_corner }
     }
 }
 
@@ -1226,16 +1275,20 @@ impl Component for PianoRoll<'_> {
         Some(Axis::X)
     }
 
-    /// The gutter's own width beside a plot's room, and the lane under them; the rows scroll, so the gutter's height
-    /// asks for nothing.
+    /// The gutter's own width beside a plot's room, the ruler's height over them and the lane under them; the rows
+    /// scroll, so the gutter's height asks for nothing.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.feed_gutter(cx.style);
         let gutter = match self.keys.as_mut() {
             Some(keys) => cx.child("keys", keys, Proposal::Ideal),
             None => Vec2::ZERO,
         };
+        let ruler = match self.ruler.as_mut() {
+            Some(ruler) => cx.child("ruler", ruler, Proposal::Ideal).y,
+            None => 0.0,
+        };
         let lane = if self.levels.is_some() { cx.style.lane } else { 0.0 };
-        Vec2::new(gutter.x + cx.style.room.x, cx.style.room.y + lane)
+        Vec2::new(gutter.x + cx.style.room.x, ruler + cx.style.room.y + lane)
     }
 
     fn sense(&self) -> Sense {
@@ -1256,8 +1309,17 @@ impl Component for PianoRoll<'_> {
             Some(keys) => cx.child("keys", keys, Proposal::Ideal).x,
             None => 0.0,
         };
+        self.ruler_height = match self.ruler.as_mut() {
+            Some(ruler) => cx.child("ruler", ruler, Proposal::Ideal).y,
+            None => 0.0,
+        };
         let Some(axis) = time_axis(&cx.env) else { return };
-        let layout = self.layout(rect, cx.style);
+        let mut layout = self.layout(rect, cx.style);
+        // A `show_keys` request moves the rows before they are laid out; `update` writes it to the bound top key.
+        if let Some(top) = self.requested_top(&layout) {
+            self.top = Some(top);
+            layout = self.layout(rect, cx.style);
+        }
         if layout.grid.is_positive() {
             cx.part(GRID, layout.grid)
                 .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
@@ -1300,6 +1362,9 @@ impl Component for PianoRoll<'_> {
         let Some(axis) = time_axis(&cx.env) else { return };
         let editable = !cx.resolved.read_only;
         let style = cx.style.clone();
+        if let Some(top) = self.requested_top(&self.layout(cx.rect, &style)) {
+            self.set_top(cx, top);
+        }
         let layout = self.layout(cx.rect, &style);
         let seen = Seen { axis, layout, reach: style.reach, zones: style.zones };
 
@@ -1357,6 +1422,16 @@ impl Component for PianoRoll<'_> {
             if let (Some(lane), Some(levels)) = (layout.lane, self.levels.as_ref()) {
                 self.paint_lane(&draw, axis, lane, levels, cx.style);
             }
+        }
+        if let Some(ruler) = self.ruler.take()
+            && layout.ruler.is_positive()
+        {
+            self.out.ruler = Some(ui.child("ruler", layout.ruler, ruler));
+        }
+        if let (Some(button), Some(corner)) = (self.lane_corner.take(), layout.corner)
+            && corner.is_positive()
+        {
+            self.out.lane_corner = Some(ui.child("lane_corner", corner, button));
         }
         // The gutter is shown last, with this pass's rows; the names of the keys the access tree names stay.
         self.feed_gutter(cx.style);
