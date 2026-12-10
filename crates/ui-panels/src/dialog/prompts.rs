@@ -148,9 +148,11 @@ impl Outcome for StandardPromptOutput {
     }
 }
 
-/// A standard confirmation on the dialog host: a prompt with the platform's button order by default, a letter on every answer
+/// A standard confirmation on the dialog host: a prompt with the platform's button order, a letter on every answer
 /// and, with `dont_show_again`, a check box under the message. Escape and the close action cancel, or give the
 /// choice `escape` names.
+///
+/// Use [`Self::preserve_button_order`] to keep declaration order in a row.
 ///
 /// The question comes from the `PromptKind` constructor; `title`, `message`, `paragraph` and `button` replace or add
 /// to it. The app's own texts are labels, translated by the scope's catalog before they reach the prompt. The skip
