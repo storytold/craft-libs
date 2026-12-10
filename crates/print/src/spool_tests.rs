@@ -15,7 +15,7 @@ use craft_host::ManualJobs;
 use craft_ui::testing::trial;
 
 use crate::spool::isolated::{self, CANCELLED, Request, Submission};
-use crate::spool::{Pending, Spool, SpoolBackend};
+use crate::spool::{Pending, Spool, SpoolBackend, print_in_browser};
 use crate::submission::{Failure, JobId, NativeStatus, Receipt};
 use crate::{DriverSettings, Duplex, Job, Scaling};
 
@@ -596,4 +596,25 @@ fn job_options_survive_the_process_boundary() {
         let request: Request = serde_json::from_value(wire).unwrap();
         assert!(request.job().is_err(), "{hex:?}");
     }
+}
+
+/// The browser's print dialog never opens for a job whose finishing no printer could be asked for.
+#[trial]
+fn the_browser_dialog_stays_closed_for_finishing_that_cannot_be_asked_for() {
+    let opened = std::cell::Cell::new(false);
+    let print = |finishing| {
+        opened.set(false);
+        let result = print_in_browser(&Job { finishing, ..Job::default() }, || {
+            opened.set(true);
+            Ok(())
+        });
+        (result.is_ok(), opened.get())
+    };
+    let holes = |holes| crate::Finishing { punch: Some(crate::Punch { edge: crate::Edge::Left, holes: Some(holes) }), ..Default::default() };
+    let bin = |name: &str| crate::Finishing { output_bin: Some(name.into()), ..Default::default() };
+    assert_eq!(print(holes(5)), (false, false));
+    assert_eq!(print(bin("tray 1")), (false, false));
+    assert_eq!(print(holes(2)), (true, true));
+    assert_eq!(print(bin("tray-1")), (true, true));
+    assert_eq!(print(crate::Finishing::default()), (true, true));
 }
