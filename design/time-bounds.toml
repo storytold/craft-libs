@@ -85,12 +85,6 @@ time-bound = 1
 ["crates/ppt-binary/src/tests.rs"]
 time-bound = 1
 
-["crates/raw/src/pef.rs"]
-time-bound = 1
-
-["crates/raw/tests/it/robust.rs"]
-time-bound = 1
-
 ["crates/testkit/src/process.rs"]
 time-bound = 1
 
