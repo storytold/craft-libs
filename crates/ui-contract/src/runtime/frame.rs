@@ -51,9 +51,9 @@ pub enum WindowInput {
     /// The window system's input reaches every hosted window.
     #[default]
     Live,
-    /// An agent-driven session: a hosted window's events, hovered files and dropped files are dropped before any
-    /// stage reads them, so only the runtime's injected input reaches it. Its window facts (size, focus, close
-    /// requests) stay.
+    /// An agent-driven session: every window's events, hovered files and dropped files are dropped before any stage
+    /// reads them, the root's included (the host drops the root's in its raw-input hook), so only the runtime's
+    /// injected input reaches a window. Its window facts (size, focus, close requests) stay.
     Dropped,
 }
 
@@ -169,6 +169,13 @@ pub struct FrameOutput {
     /// The components whose live preview ended because they stopped showing; the host ends the preview it holds for
     /// each id.
     pub ended_previews: Vec<egui::Id>,
+    /// The open requests of the passes since the last call, in order (`open::request_open`), that nothing has run yet.
+    /// `embed::before_input` runs each through `open::run` and hands the host this list empty, with the requests that
+    /// failed in `open_failures`; a host that calls `take_output` itself runs each through `open::run`.
+    pub opened: Vec<crate::runtime::open::OpenRequest>,
+    /// The open failures since the last call, each with its request and the error: a `Reveal` worker's late ones,
+    /// then, through `embed::before_input`, the requests `open::run` refused or could not start.
+    pub open_failures: Vec<(crate::runtime::open::OpenRequest, String)>,
 }
 
 /// The per-frame and per-context state of the frame loop.
@@ -530,8 +537,9 @@ pub(crate) fn app_modal(ctx: &Context) -> Option<(ViewportId, u64)> {
     pass_state::with::<FrameState, _>(ctx, |state| state.app_modal)
 }
 
-/// The frame's window-input policy; `Live` before the app sets any input.
-pub(crate) fn window_input(ctx: &Context) -> WindowInput {
+/// The policy the running frame's `FrameInput` gave; `Live` outside a frame. A layer that reads window input of its
+/// own (a native menu's clicks) drops it under `WindowInput::Dropped` as the runtime does.
+pub fn window_input(ctx: &Context) -> WindowInput {
     pass_state::with::<FrameState, _>(ctx, |state| state.input.as_ref().map(|input| input.window_input)).unwrap_or_default()
 }
 
@@ -558,9 +566,28 @@ pub fn refuse(ctx: &Context) {
     pass_state::with::<FrameState, _>(ctx, |state| state.output.refused = true);
 }
 
+pub(crate) fn push_opened(ctx: &Context, request: crate::runtime::open::OpenRequest) {
+    pass_state::with::<FrameState, _>(ctx, |state| state.output.opened.push(request));
+}
+
+#[derive(Default)]
+struct OpenFailures(Vec<(crate::runtime::open::OpenRequest, String)>);
+
+/// A reveal that failed on its own thread; the web reveals nothing, so only native code records one.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn push_open_failure(ctx: &Context, request: crate::runtime::open::OpenRequest, error: String) {
+    crate::runtime::egui::memory::Service::<OpenFailures>::run(ctx, |failures| failures.0.push((request, error)));
+}
+
+#[cfg(feature = "testing")]
+pub(crate) fn take_opened(ctx: &Context) -> Vec<crate::runtime::open::OpenRequest> {
+    pass_state::with::<FrameState, _>(ctx, |state| std::mem::take(&mut state.output.opened))
+}
+
 /// Everything accumulated since the last call, across passes and discarded passes.
 pub fn take_output(ctx: &Context) -> FrameOutput {
     let mut output = pass_state::with::<FrameState, _>(ctx, |state| std::mem::take(&mut state.output));
+    output.open_failures.extend(crate::runtime::egui::memory::Service::<OpenFailures>::run(ctx, |failures| std::mem::take(&mut failures.0)));
     output.fired = commands::take_fired(ctx);
     output.delivered = commands::take_delivered(ctx);
     output.dimmed = commands::take_dimmed(ctx);
@@ -572,6 +599,11 @@ pub fn take_output(ctx: &Context) -> FrameOutput {
     for fired in &output.fired {
         if fired.phase == commands::FirePhase::Press && commands::QuitCommand::from_ref(&fired.command).is_some() {
             windows::act(ctx, ViewportId::ROOT, windows::WindowAction::Close);
+        }
+        if fired.phase == commands::FirePhase::Press
+            && let (Some(command), Some(viewport)) = (commands::ToolWindowCommand::from_ref(&fired.command), focused)
+        {
+            windows::cycle_tool_window(ctx, viewport, command == commands::ToolWindowCommand::NextToolWindow);
         }
         if fired.source == commands::FireSource::Key {
             continue;
@@ -841,6 +873,10 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     // H0: one press per pass.
     let frame = pass::frame_nr(ctx, viewport);
     let held_back = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| raw_input::hold_back_presses(&mut events, frame, &mut record.held));
+    // H4's touch contact is followed here when a modal layer in another viewport drops the touch events.
+    if overlay::modal_elsewhere(ctx, viewport) {
+        windows::follow_contact_under_modal(ctx, viewport, &events);
+    }
     // H3: the key stage strips what the runtime owns; egui decides on a repaint from the events left. The events sent
     // to the focus are counted first, before the IME and key stages take theirs.
     keys::count_sent(ctx, viewport, &events);
@@ -913,10 +949,17 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     // H5: install the root `Env` and the theme styles' direction from `FrameInput.root`.
     let env = Env::from_root(&ctx, &input.root, input.host, scale::pixels_per_point(&ctx));
     style::set_theme_direction(&ctx, ui, env.direction.is_rtl());
+    // egui's own style follows the theme only in an app that asks for it: another app keeps the style it set.
+    if env.get::<style::EguiStyle>() == style::EguiStyle::Theme {
+        let surface = &env.tokens.color.surface;
+        let egui_color = |c: craft_theme::Rgba| egui::Color32::from_rgba_unmultiplied(c.0[0], c.0[1], c.0[2], c.0[3]);
+        let fills = style::ThemeFills { panel: egui_color(surface.panel), window: egui_color(surface.raised), field: egui_color(surface.sunken) };
+        style::set_theme_visuals(&ctx, ui, input.root.effective_mode(&ctx), fills);
+    }
     Env::set_root(&ctx, viewport, env.clone());
     drop(Env::install_for(ui, env));
     // H7: focus moves and the press classification, then the pass's intents, then the wheel split.
-    focus::begin(&ctx, input.root.tab_all_controls || windows::os_of(&ctx) != Os::Mac, input.root.dialog_tab);
+    focus::begin(&ctx, input.root.tab_all_controls || windows::os_of(&ctx) != Os::Mac, input.root.dialog_tab, input.root.dialog_focus);
     ime::begin(&ctx, focus::focused_rec(&ctx).filter(|rec| rec.stop.text).map(|rec| rec.stop.root));
     // Lead-1: an Escape over a captured press cancels the press and reaches no component. Any other Escape the key
     // stage took ends egui's own drag, as egui's Escape would have before any widget runs.
@@ -968,6 +1011,7 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     windows::end(&ctx);
     pointer::end_pass(&ctx);
     ime::end_pass(&ctx);
+    crate::runtime::egui::sizing::note_foreign(&ctx);
     pass_state::with::<FrameState, _>(&ctx, |state| state.passes_open = state.passes_open.saturating_sub(1));
     #[cfg(feature = "testing")]
     crate::runtime::egui::access::check_parents_acyclic(&ctx);

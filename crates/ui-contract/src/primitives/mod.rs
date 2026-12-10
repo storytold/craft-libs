@@ -46,6 +46,8 @@ pub use flag_mark::{FlagMark, paint_flag_mark, paint_galley_flags};
 pub use focus_ring::{FocusKind, FocusRing};
 pub use handle::{Handle, HandleShape};
 pub use host::HostStyle;
+#[cfg(feature = "suite")]
+pub(crate) use icon::LayerInks;
 pub(crate) use icon::SvgIcon;
 pub use icon::{Glyph, IconMark, IconSet, IconSource, IconSpec, Mirror, has_icon, icon_names, paint_icon};
 pub use ime_surface::ImeSurface;
@@ -71,7 +73,8 @@ pub(crate) use svg_set::Layer;
 pub use svg_set::{AppIcons, register_app_icons};
 pub use text::{ChordText, HAlign, LayoutRun, LeastLayout, ReadingMeasure, Span, TextLayout, TextRun, Wrap};
 pub use text_input::{
-    Completer, Completion, EditorLine, EditorPurpose, EditorRun, EditorState, EditorSurrounding, ImeStamp, SubmitKey, TabKey, TextKey, TextOptions,
+    Completer, Completion, EditorLine, EditorPurpose, EditorRun, EditorState, EditorSurrounding, ImeStamp, LineBreak, LineBreaks, SubmitKey, TabKey,
+    TextKey, TextOptions,
 };
 pub use textures::TextureCache;
 pub use tool::ToolIcon;
