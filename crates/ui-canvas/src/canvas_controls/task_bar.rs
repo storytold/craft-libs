@@ -97,6 +97,9 @@ pub struct TaskBar<'a> {
     hang: Hang<'a>,
     place: Bind<'a, TaskBarPlace>,
     rows: Vec<PanelRow>,
+    /// Sets the host actions above a separator and Hide, Reset, Pin in the More menu, in the given order.
+    /// Selecting one reports its index through [`TaskBarOutput::leading_action_index`]. An empty list keeps the default menu.
+    #[prop]
     leading_more_actions: Vec<Label>,
     /// Which bar this is: the task bar, a bar over a selection, or a fixed bar.
     #[prop]
@@ -388,13 +391,6 @@ impl<'a> TaskBar<'a> {
     /// Selecting it sets [`TaskBarOutput::leading_action`].
     pub fn leading_more_action(self, label: impl Into<Label>) -> Self {
         self.leading_more_actions(vec![label.into()])
-    }
-
-    /// Sets the host actions above a separator and Hide, Reset, Pin in the More menu, in the given order.
-    /// Selecting one reports its index through [`TaskBarOutput::leading_action_index`]. An empty list keeps the default menu.
-    pub fn leading_more_actions(mut self, labels: Vec<Label>) -> Self {
-        self.leading_more_actions = labels;
-        self
     }
 
     /// Hangs the bar on `side` of the anchor's screen bounds, aligned by `align`, in place of the kind's side (below
