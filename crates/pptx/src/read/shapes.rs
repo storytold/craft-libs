@@ -94,6 +94,7 @@ pub fn sp_tree(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, tree: &El, depth: us
 /// for it, as a picture above the slide's shapes. Controls without one are left out.
 pub fn controls(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, controls: &El) -> Vec<Shape> {
     let mut out = vec![];
+    let mut omitted = false;
     for c in controls.children(Local("control")) {
         if ctx.count >= MAX_SHAPES {
             break;
@@ -101,7 +102,15 @@ pub fn controls(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, controls: &El) -> V
         if let Some(p) = c.child(Local("pic")) {
             ctx.count += 1;
             out.push(pic(imp, part, ctx, p));
+        } else {
+            omitted = true;
         }
+    }
+    if !out.is_empty() {
+        imp.warn(format!("embedded controls in {} were imported as preview pictures only", part.name));
+    }
+    if omitted {
+        imp.warn(format!("embedded controls without a preview picture in {} were omitted", part.name));
     }
     out
 }

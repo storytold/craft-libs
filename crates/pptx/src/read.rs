@@ -58,11 +58,11 @@ pub struct Imp<'a> {
     /// Whether a part has relationships of its own, by normalized part name: looked up once
     /// however many embedded objects point at the part.
     pub has_rels: HashMap<String, bool>,
-    /// Warnings for content cut to fit a limit during import.
+    /// Warnings for content reduced or omitted during import.
     pub warnings: Vec<String>,
 }
 
-/// Import warnings kept; a hostile file with many oversized tables adds no more than this.
+/// Maximum number of warnings kept in the import report.
 const MAX_IMPORT_WARNINGS: usize = 32;
 
 impl<'a> Imp<'a> {
@@ -413,8 +413,7 @@ pub fn import_checked(bytes: &[u8], defaults: &dyn Defaults) -> Result<(Presenta
     import_report(bytes, defaults).map(|(p, lost, _)| (p, lost))
 }
 
-/// [`import_checked`], plus warnings for content the file had that was cut to fit a limit (a
-/// table past the cell cap keeps its leading rows).
+/// [`import_checked`], plus warnings for content reduced or omitted during import.
 pub fn import_report(bytes: &[u8], defaults: &dyn Defaults) -> Result<(Presentation, Vec<String>, Vec<String>), Error> {
     import_report_with_chart_points(bytes, defaults, chart::MAX_PRESENTATION_CHART_POINTS)
 }
