@@ -14,7 +14,7 @@ use craft_ui::contract::{
 use craft_ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id};
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::Field;
-use craft_ui::layout::RowAlign;
+use craft_ui::layout::{RowAlign, SectionGroup};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::ListRow;
 use craft_ui::notices::{Notice, NoticeLayout};
@@ -77,6 +77,10 @@ const MESSAGE: PartKey = PartKey::new("message");
 const MARK_GAP: f32 = 4.0;
 const MARK_LEN: f32 = 10.0;
 
+/// The fewest control rows the folding region of `PrintLayout::Panes` scrolls in; with less height left beside the
+/// preview, the sections stand in full.
+const FOLDING_LEAST_ROWS: f32 = 3.0;
+
 /// Which marks the preview draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -106,6 +110,10 @@ pub enum PrintLayout {
     /// The preset row, the printer row and the header rows above a list of sections beside the shown one, with the
     /// preview under the list.
     Sections,
+    /// The preview filling the start half; at the end half Printer Setup in two columns
+    /// ([`PrintPanelLayout::Columns`]) holding the rows of the sections marked [`PrintSection::in_printer_setup`],
+    /// the fixed sections under it, then the folding sections in a region that scrolls.
+    Panes,
 }
 
 /// What the sheet preview shows on the paper.
@@ -317,12 +325,14 @@ pub struct PrintSection {
     buttons: Vec<(String, Label, bool)>,
     /// The rows stand without the section's heading in a document dialog (`PrintLayout::Document`).
     untitled: bool,
+    /// The rows stand in Printer Setup (`PrintLayout::Panes`).
+    in_setup: bool,
 }
 
 impl PrintSection {
     /// The section titled `title` with its `params` rows.
     pub fn new(title: impl Into<Label>, params: Vec<Param>) -> Self {
-        Self { title: title.into(), params, folded: None, buttons: Vec::new(), untitled: false }
+        Self { title: title.into(), params, folded: None, buttons: Vec::new(), untitled: false, in_setup: false }
     }
 
     /// Collapses the section when `open` is false, through `Section::initially_open`.
@@ -337,6 +347,14 @@ impl PrintSection {
     #[must_use]
     pub fn untitled(mut self) -> Self {
         self.untitled = true;
+        self
+    }
+
+    /// With `PrintLayout::Panes` the section's rows stand in Printer Setup, under the Printer row, with no heading of
+    /// their own; the other layouts show the section as usual.
+    #[must_use]
+    pub fn in_printer_setup(mut self) -> Self {
+        self.in_setup = true;
         self
     }
 
@@ -485,11 +503,15 @@ pub(super) struct PrintPreview<'a> {
     /// The preview of a job that prints in grayscale (`on`): the pictures stand tinted grey, as production's do.
     #[prop(vis = "pub(super)")]
     grayscale: bool,
+    /// The preview is a dialog column wide (`size.dialog.wrap`, `PrintLayout::Panes`) instead of the theme's plot
+    /// width, so the paper stands about as tall as the settings beside it.
+    #[prop(vis = "pub(super)")]
+    wide: bool,
 }
 
 impl<'a> PrintPreview<'a> {
     pub(super) fn new(label: impl Into<Label>, sheet: &'a PrintSheet, position: Bind<'a, Pos2>) -> Self {
-        PrintPreview { common: Common::new(), sheet, position, grayscale: false }.label(label)
+        PrintPreview { common: Common::new(), sheet, position, grayscale: false, wide: false }.label(label)
     }
 
     /// The colour the pictures are multiplied by.
@@ -528,9 +550,12 @@ impl Component for PrintPreview<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let width = cx.room.unwrap_or(cx.tokens.size.plot.width).min(cx.tokens.size.plot.width).max(1.0);
+        let plot = cx.tokens.size.plot.width;
         let paper = self.sheet.paper;
         let aspect = if paper.x > 0.0 && paper.y > 0.0 { paper.y / paper.x } else { 1.0 };
+        let width =
+            if self.wide { cx.tokens.size.dialog.wrap.min(cx.room.unwrap_or(f32::INFINITY)).max(plot) } else { cx.room.unwrap_or(plot).min(plot) }
+                .max(1.0);
         // A message takes the lines it wraps to at this width, so a larger text size grows the part instead of
         // overflowing it.
         let message = match &self.sheet.content {
@@ -1210,7 +1235,10 @@ impl<'a> PrintDialog<'a> {
                             return None;
                         };
                         let position = sheet.image_box().map_or(Pos2::ZERO, |image| image.min);
-                        let preview = PrintPreview::new(words.preview.clone(), sheet, Bind::given(position)).grayscale(grayscale).show(ui);
+                        let preview = PrintPreview::new(words.preview.clone(), sheet, Bind::given(position))
+                            .grayscale(grayscale)
+                            .wide(layout == PrintLayout::Panes)
+                            .show(ui);
                         moved.extend(preview.edit.events);
                         paper_px = preview.paper_px;
                         let mut step = None;
@@ -1237,6 +1265,75 @@ impl<'a> PrintDialog<'a> {
                                     }
                                 });
                                 Stack::new().show(ui, |ui, _| printer_setup(ui, values, form.requests()));
+                            });
+                        }
+                        PrintLayout::Panes => {
+                            // The group hands the preview's and the upper settings' heights to the folding region, in
+                            // the measuring run too.
+                            Row::new().show(ui, |ui, _| {
+                                SectionGroup::scope(ui, "panes", |ui| {
+                                    // The wide preview keeps its paper size, grayscale and notes with several sheets too; the
+                                    // step row follows it.
+                                    let preview = Stack::new().show(ui, |ui, _| {
+                                        preview_step = sheet_column(ui, &mut moved);
+                                        if let Some(sheet) = sheet.filter(|sheet| preview_pager.is_none() && sheet.count > 1) {
+                                            step_row(ui, &words, sheet.count, &mut index_bind, &mut stepped);
+                                        }
+                                    });
+                                    SectionGroup::report_shown(ui, "preview", &preview.output);
+                                    Stack::new().show(ui, |ui, _| {
+                                        let requests = form.requests();
+                                        let (folding, fixed): (Vec<_>, Vec<_>) = sections
+                                            .iter()
+                                            .enumerate()
+                                            .filter(|(_, section)| !section.in_setup)
+                                            .partition(|(_, section)| section.folded.is_some());
+                                        let above = Stack::new().show(ui, |ui, _| {
+                                            Section::fixed(words.printer_setup.clone()).id_salt("printer").show(ui, |ui, _| {
+                                                let mut host_rows = |ui: &mut Ui| {
+                                                    for section in sections.iter().filter(|section| section.in_setup) {
+                                                        param_rows(ui, requests, &section.title, &section.params, values);
+                                                    }
+                                                };
+                                                let panel = PrintPanel::new(settings.reborrowed(), printers)
+                                                    .layout(PrintPanelLayout::Columns)
+                                                    .host_rows(&mut host_rows)
+                                                    .discovering(discovering)
+                                                    .busy(busy)
+                                                    .driver(driver)
+                                                    .destinations(destinations)
+                                                    .duplex_by_layout(duplex_by_layout)
+                                                    .printer_search(printer_search)
+                                                    .show(ui);
+                                                refresh |= panel.refresh;
+                                                settings_clicked |= panel.settings_clicked;
+                                                if panel.printer_chosen.is_some() {
+                                                    printer_chosen = panel.printer_chosen;
+                                                }
+                                            });
+                                            for &(at, section) in &fixed {
+                                                section.show(ui, at, false, values, requests);
+                                            }
+                                        });
+                                        SectionGroup::report_shown(ui, "above", &above.output);
+                                        // The folding sections scroll in the height left beside the preview, so Printer Setup
+                                        // and the fixed sections stay in view; with less than a few rows left there, they
+                                        // stand in full and the dialog's own scroll carries them.
+                                        let left = SectionGroup::height(ui, "preview")
+                                            .zip(SectionGroup::height(ui, "above"))
+                                            .map(|(beside, above)| beside - above);
+                                        let room = left.filter(|left| *left >= env.tokens.size.control.sm * FOLDING_LEAST_ROWS);
+                                        let region = Stack::new().fill_width();
+                                        let region = if let Some(room) = room { region.room_height(room) } else { region };
+                                        region.show(ui, |ui, _| {
+                                            Stack::new().fill_width().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                                                for &(at, section) in &folding {
+                                                    section.show(ui, at, false, values, requests);
+                                                }
+                                            });
+                                        });
+                                    });
+                                })
                             });
                         }
                         PrintLayout::Document => {
@@ -1671,7 +1768,11 @@ impl HostedPrint {
     /// Answers the held OK: `Ok` closes the dialog, `Err` keeps it open and shows the refusal. Without a held OK it does
     /// nothing.
     pub fn answer_ok(&mut self, answer: Result<(), Label>) {
-        self.held.answer(answer);
+        if self.held.answer(answer)
+            && let Some((reason, _)) = self.held.refusal()
+        {
+            log::warn!("Print dialog refused the request: {}", reason.as_str());
+        }
     }
 
     /// The answer of the dialog as it stands.

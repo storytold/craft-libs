@@ -115,6 +115,8 @@ pub use craft_ease as ease;
 pub use craft_ecproj_format as ecproj_format;
 #[cfg(feature = "elf")]
 pub use craft_elf as elf;
+#[cfg(feature = "embroidery")]
+pub use craft_embroidery as embroidery;
 #[cfg(feature = "eps")]
 pub use craft_eps as eps;
 #[cfg(feature = "epub")]
@@ -269,6 +271,10 @@ pub use craft_metafile as metafile;
 pub use craft_midi as midi;
 #[cfg(feature = "mime")]
 pub use craft_mime as mime;
+#[cfg(feature = "naming")]
+pub use craft_naming as naming;
+#[cfg(feature = "nest")]
+pub use craft_nest as nest;
 #[cfg(feature = "nightly")]
 pub use craft_nightly as nightly;
 #[cfg(feature = "odf")]

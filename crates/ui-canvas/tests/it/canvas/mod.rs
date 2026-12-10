@@ -2,6 +2,7 @@
 
 pub(crate) mod crop;
 
+pub(crate) mod display_part;
 pub(crate) mod editor;
 
 pub(crate) mod focus_on_show;
@@ -14,12 +15,15 @@ pub(crate) mod navigate;
 
 #[path = "../../../src/canvas/navigate/bar_scrubby_tooltip_tests.rs"]
 pub(crate) mod bar_scrubby_tooltip_tests;
+pub(crate) mod home_end_keys;
 
 pub(crate) mod navigator;
 
 pub(crate) mod node_graph;
 
 pub(crate) mod opacity_keys;
+
+pub(crate) mod overscroll_off_one_axis;
 
 pub(crate) mod overscroll_off_limit;
 
@@ -38,6 +42,8 @@ pub(crate) mod rotate_angle_field;
 pub(crate) mod rulers;
 
 pub(crate) mod rotate_compass_overlay;
+
+pub(crate) mod rotate_view_cursor;
 
 pub(crate) mod scrollbars;
 
@@ -74,3 +80,5 @@ pub(crate) mod zoom_motion_step_easing;
 #[path = "../../../src/canvas/zoom_motion_scrub_rate_tests.rs"]
 pub(crate) mod zoom_motion_scrub_rate_tests;
 pub(crate) mod zoom_wheel_pref_ctrl;
+
+pub(crate) mod rotate_angle_label_scrub;

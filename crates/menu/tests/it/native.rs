@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use craft_behavior::{EditCommand, Input, Intent};
 use craft_keymap::Mods;
 use craft_menu::{
-    Alternate, Attempt, Backend, Builtin, Chord, ClipboardKeys, CommandRef, Dispatch, Event, Gate, ItemState, LayoutOptions, MenuBar, NativeMenu,
-    REBUILD_RETRY, RebuildRetry, apply_state, mac_layout, structure_key,
+    Alternate, Attempt, Backend, Builtin, Chord, ClipboardKeys, CommandRef, Dispatch, Event, Gate, Item, ItemKind, ItemState, LayoutOptions, Menu,
+    MenuBar, NativeMenu, REBUILD_RETRY, RebuildRetry, apply_state, mac_layout, structure_key,
 };
 use craft_ui::contract::{
     Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, Show as _, ShowContainer as _, Tracked,
@@ -43,6 +43,7 @@ struct Fake {
     events: Rc<RefCell<Vec<Event>>>,
     tracking: Rc<Cell<bool>>,
     cancels: Rc<Cell<usize>>,
+    panel_keys: Rc<Cell<bool>>,
     /// What the backend's menu event handler would call.
     dispatch: Rc<RefCell<Option<Dispatch>>>,
 }
@@ -57,12 +58,68 @@ impl Backend for Fake {
     fn tracking(&self) -> bool {
         self.tracking.get()
     }
+    fn system_panel_has_keys(&self) -> bool {
+        self.panel_keys.get()
+    }
     fn cancel_tracking(&mut self) {
         self.cancels.set(self.cancels.get() + 1);
         self.tracking.set(false);
     }
     fn attach(&mut self, dispatch: Dispatch) {
         *self.dispatch.borrow_mut() = Some(dispatch);
+    }
+}
+
+#[trial]
+fn a_system_panel_with_the_keys_gets_the_platform_edit_items() {
+    let fake = Fake::default();
+    let synced = fake.synced.clone();
+    let panel = fake.panel_keys.clone();
+    let mut menu = NativeMenu::new(Box::new(fake));
+    let translate = |label| format!("translated {label}");
+    let opts = LayoutOptions::new("Sample").label(&translate);
+    let builds = Cell::new(0);
+    menu.sync_with(&1_u64, || {
+        builds.set(builds.get() + 1);
+        mac_layout(&sample(false, true), &opts)
+    });
+    panel.set(true);
+    menu.poll(&egui::Context::default());
+    panel.set(false);
+    menu.poll(&egui::Context::default());
+    let synced = synced.borrow();
+    assert_eq!(builds.get(), 1);
+    assert_eq!(synced.len(), 3);
+    let edit = |bar: &MenuBar| bar.menus.iter().position(|m| m.role == craft_menu::MenuRole::Edit).unwrap();
+    let index = edit(&synced[0]);
+    let kinds: Vec<_> = synced[1].menus[index]
+        .children
+        .iter()
+        .map(|node| match node {
+            craft_menu::Node::Standard { kind, label, .. } => {
+                assert!(label.starts_with("translated "));
+                *kind
+            }
+            _ => panic!("the panel gets platform text items"),
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            craft_menu::Standard::Undo,
+            craft_menu::Standard::Redo,
+            craft_menu::Standard::Cut,
+            craft_menu::Standard::Copy,
+            craft_menu::Standard::Paste,
+            craft_menu::Standard::Delete,
+            craft_menu::Standard::SelectAll
+        ]
+    );
+    assert_eq!(synced[0], synced[2]);
+    for (i, original) in synced[0].menus.iter().enumerate() {
+        if i != index {
+            assert_eq!(original, &synced[1].menus[i]);
+        }
     }
 }
 
@@ -600,6 +657,20 @@ fn apply_state_with_no_change_keeps_the_revision() {
     let moved = model.revision();
     apply_state(&mut model, |command| ItemState::default().enabled(*command != cmd("file.new")));
     assert_eq!(model.revision(), moved, "and the same changed state again does not");
+}
+
+/// A frame's bool checked state sets a check item and leaves a mixed mark as the model gave it: the dash is the
+/// app's own statement, not something a plain checked state clears.
+#[trial]
+fn apply_state_sets_a_check_item_and_keeps_a_mixed_mark() {
+    let mut model = Tracked::new(MenuBar::new(vec![Menu::new(
+        "Edit",
+        vec![Item::new("edit.undo", "Undo").mixed().into(), Item::new("edit.redo", "Redo").check(false).into()],
+    )]));
+    let redo = cmd("edit.redo");
+    apply_state(&mut model, |command| ItemState::default().checked(Some(*command == redo)));
+    let kinds: Vec<ItemKind> = model.items().iter().map(|it| it.kind).collect();
+    assert_eq!(kinds, [ItemKind::Mixed, ItemKind::Check(true)], "the check item took the state and the mixed mark stayed dashed");
 }
 
 /// Menus whose build failed are not built again before their retry is due, are built once when it

@@ -658,6 +658,106 @@ fn a_script_filter_keeps_only_the_families_whose_face_covers_the_script() {
     assert!(with(FontScript::Japanese).is_empty(), "none covers Japanese");
 }
 
+/// A face named `family` in `style` at `weight`: only the tables the catalog reads, with an empty `glyf` so it counts
+/// as drawable.
+fn styled_face(family: &str, style: &str, weight: u16) -> Vec<u8> {
+    classified_face(family, style, weight, [0; 10])
+}
+
+/// [`styled_face`] with the PANOSE digits `panose` in its `OS/2` table.
+fn classified_face(family: &str, style: &str, weight: u16, panose: [u8; 10]) -> Vec<u8> {
+    use write_fonts::FontBuilder;
+    use write_fonts::tables::maxp::Maxp;
+    use write_fonts::tables::name::{Name, NameRecord};
+    use write_fonts::tables::os2::Os2;
+    use write_fonts::types::{NameId, Tag};
+
+    let records = vec![
+        NameRecord::new(3, 1, 0x409, NameId::new(1), family.to_owned().into()),
+        NameRecord::new(3, 1, 0x409, NameId::new(2), style.to_owned().into()),
+        NameRecord::new(3, 1, 0x409, NameId::new(4), format!("{family} {style}").into()),
+        NameRecord::new(3, 1, 0x409, NameId::new(6), format!("{}-{style}", family.replace(' ', "")).into()),
+    ];
+    let mut builder = FontBuilder::new();
+    builder.add_table(&Name::new(records)).expect("name");
+    builder.add_table(&Os2 { us_weight_class: weight, us_width_class: 5, panose_10: panose, ..Default::default() }).expect("OS/2");
+    builder.add_table(&Maxp::new(1)).expect("maxp");
+    builder.add_raw(Tag::new(b"glyf"), vec![0u8; 4]);
+    builder.build()
+}
+
+/// A system face that the platform's complete list of available fonts leaves out is not in the picker's family list,
+/// its style rows or the installed list, and still resolves for a document that names it.
+#[trial]
+fn the_lists_leave_out_system_fonts_the_platform_does_not_list() {
+    let root = std::env::temp_dir().join(format!("craft-font-manager-hidden-{}", std::process::id()));
+    let fonts = root.join("System/Library/Fonts");
+    std::fs::create_dir_all(&fonts).expect("a temporary font folder");
+    let faces = [("Regular", 400), ("Bold", 700), ("Black", 900)].map(|(style, weight)| {
+        let file = fonts.join(format!("TestGrotesk-{style}.ttf"));
+        std::fs::write(&file, styled_face("Test Grotesk", style, weight)).expect("a font file");
+        file
+    });
+    std::fs::write(fonts.join("Hack.ttf"), epaint_default_fonts::HACK_REGULAR).expect("a font file");
+    // The platform lists Regular and Bold; Black and Hack are hidden.
+    let named = faces[..2].to_vec();
+    let env = FontEnv { os: Os::MacOs, root: root.clone(), home: Some(root.join("home")), ..FontEnv::default() };
+    let catalog = Arc::new(Catalog::new(env).with_font_service(false).with_complete_lister(Arc::new(move || named.clone())));
+    catalog.rescan();
+    let rows = family_rows(&catalog, &FamilyInfos::of(&catalog), "", None, &FontFilters::default(), &[], "en");
+    let installed = craft_font_manager::installed::group(&catalog.faces());
+    assert_eq!(rows.iter().map(|row| (row.family.as_str(), row.styles)).collect::<Vec<_>>(), [("Test Grotesk", 2)]);
+    assert_eq!(installed.iter().map(|f| (f.name.as_str(), f.faces.len())).collect::<Vec<_>>(), [("Test Grotesk", 2)]);
+    assert!(catalog.resolve("Hack", "Regular").is_some_and(|(face, _)| face.is_hidden()), "a hidden family still resolves");
+    assert!(catalog.resolve("Test Grotesk", "Black").is_some_and(|(face, _)| face.style == "Black"), "a hidden style still resolves");
+
+    let (mut fx, _) = rig(catalog, vec![]);
+    open(&mut fx);
+    let family = fx.by_label("Test Grotesk").expect("the family row");
+    fx.access(AccessActionKind::Expand, &family);
+    fx.settle();
+    let (bold, black) = (present(&fx, "Bold"), present(&fx, "Black"));
+    drop(fx);
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(bold && !black, "the open family lists only its listed styles");
+}
+
+/// A family whose faces spell its name in different cases is one family: when the platform hides the face that gives
+/// the family its spelling, the row still counts the listed faces spelled otherwise, and Show Similar Fonts still
+/// finds the family under the other spelling.
+#[trial]
+fn a_hidden_face_does_not_hide_the_listed_faces_spelled_in_another_case() {
+    let root = std::env::temp_dir().join(format!("craft-font-manager-hidden-case-{}", std::process::id()));
+    let fonts = root.join("System/Library/Fonts");
+    std::fs::create_dir_all(&fonts).expect("a temporary font folder");
+    let sans = [2, 11, 6, 4, 2, 2, 2, 2, 2, 4];
+    let serif = [2, 2, 6, 3, 5, 4, 5, 2, 3, 4];
+    let specs = [
+        ("A-Regular", "Test Sans", "Regular", 400, sans),
+        ("B-Bold", "TEST SANS", "Bold", 700, sans),
+        ("C-Black", "TEST SANS", "Black", 900, sans),
+        ("D-Serif", "Aaa Serif", "Regular", 400, serif),
+    ];
+    let faces = specs.map(|(name, family, style, weight, panose)| {
+        let file = fonts.join(format!("{name}.ttf"));
+        std::fs::write(&file, classified_face(family, style, weight, panose)).expect("a font file");
+        file
+    });
+    // The platform lists all but Regular, which sorts first and spells the family.
+    let named = faces[1..].to_vec();
+    let env = FontEnv { os: Os::MacOs, root: root.clone(), home: Some(root.join("home")), ..FontEnv::default() };
+    let catalog = Arc::new(Catalog::new(env).with_font_service(false).with_complete_lister(Arc::new(move || named.clone())));
+    catalog.rescan();
+    let infos = FamilyInfos::of(&catalog);
+    let rows = family_rows(&catalog, &infos, "", None, &FontFilters::default(), &[], "en");
+    let mut similar = FontFilters::default();
+    similar.similar = Some("TEST SANS".into());
+    let ranked = family_rows(&catalog, &infos, "", None, &similar, &[], "en");
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(rows.iter().map(|row| (row.family.as_str(), row.styles)).collect::<Vec<_>>(), [("Aaa Serif", 1), ("Test Sans", 2)]);
+    assert_eq!(ranked.iter().map(|row| row.family.as_str()).collect::<Vec<_>>(), ["Test Sans", "Aaa Serif"], "the nearest family first");
+}
+
 /// Thai coverage comes from the face's `cmap` and Japanese from its `OS/2` code pages and Unicode ranges, which the
 /// scan's records do not hold: a Thai face and a CJK face each pass their own script's filter and not the other's.
 #[trial]
@@ -879,6 +979,106 @@ fn with_the_class_column_shown_the_field_keys_move_and_pick_in_the_family_list()
     fx.settle();
     assert_eq!(reported.borrow().picks.last().map(String::as_str), Some("Inter"), "the field commits the typed name");
     assert_eq!(filters.borrow().class, Some(FontClass::Monospace), "the class column is unchanged");
+}
+
+#[trial]
+fn escape_discards_the_font_filter_without_picking_or_changing_recents() {
+    use craft_behavior::EditEvent;
+    use craft_ui::runtime::access::Role;
+
+    let catalog = catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]);
+    let mut original = FontPickerSettings::default();
+    original.recent.push("Inter".to_owned());
+    let settings = Rc::new(RefCell::new(original.clone()));
+    let family = Rc::new(RefCell::new(String::from("Inter")));
+    let commits = Rc::new(RefCell::new(Vec::new()));
+    let (held, prefs, recorded) = (Rc::clone(&family), Rc::clone(&settings), Rc::clone(&commits));
+    let mut fx = Fixture::new(move |ui| {
+        let out =
+            FontPicker::new("Font family", Bind::bound(&mut *held.borrow_mut()), &catalog).settings(Bind::bound(&mut *prefs.borrow_mut())).show(ui);
+        recorded.borrow_mut().extend(out.edit.events.iter().filter_map(|event| match event {
+            EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } => Some(after.clone()),
+            _ => None,
+        }));
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    let field = |fx: &Fixture| fx.by_role(Role::COMBO_BOX).into_iter().next().expect("the font family field");
+    let shows = |fx: &Fixture, text: &str| {
+        let rect = field(fx).rect;
+        fx.texts().iter().any(|painted| rect.contains_rect(painted.rect) && painted.text == text)
+    };
+    for query in ["Ha", "Hack"] {
+        fx.click(&field(&fx));
+        fx.settle();
+        fx.type_text(query);
+        fx.settle();
+        assert!(shows(&fx, query), "the field is showing its draft");
+        assert!(fx.by_label("Favorite Hack").is_some(), "the list is filtered to Hack");
+        assert!(fx.by_label("Favorite Inter").is_none(), "Inter is filtered out");
+
+        fx.key(Key::Escape, Modifiers::NONE);
+        fx.settle();
+        assert!(shows(&fx, "Inter"), "Escape restores the painted family name");
+        assert!(!shows(&fx, query), "the draft does not outlive the list");
+        assert!(fx.by_label("Favorite Hack").is_none(), "Escape closes the list");
+        assert_eq!(*family.borrow(), "Inter");
+        assert_eq!(*settings.borrow(), original);
+        assert!(commits.borrow().is_empty(), "Escape commits no family");
+    }
+
+    let chevron = fx.by_label(FontPickerWords::default().list.as_str()).expect("the chevron");
+    fx.click(&chevron);
+    fx.settle();
+    assert!(fx.by_label("Favorite Inter").is_some() && fx.by_label("Favorite Hack").is_some(), "the reopened list is unfiltered");
+    fx.click(&fx.by_label("Hack").expect("the Hack row can still be picked"));
+    fx.settle();
+    assert_eq!(*family.borrow(), "Hack");
+    assert_eq!(*commits.borrow(), ["Hack"]);
+    assert_eq!(settings.borrow().recent.first().map(String::as_str), Some("Hack"));
+}
+
+#[trial]
+fn escape_restores_the_selected_family_after_keyboard_font_preview() {
+    for more_typing in [false, true] {
+        let catalog = catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR, epaint_default_fonts::UBUNTU_LIGHT]);
+        let (mut fx, seen) = rig_with(catalog, vec![], FontPickerSettings::default(), Some(FontFilters::default()));
+        let original = String::from("Ubuntu");
+        seen.borrow_mut().family = original.clone();
+        fx.settle();
+        let field = |fx: &Fixture| fx.by_label("Font family").expect("the family field");
+        let shows = |fx: &Fixture, text: &str| {
+            let rect = field(fx).rect;
+            fx.texts().iter().any(|painted| rect.contains_rect(painted.rect) && painted.text == text)
+        };
+        fx.click(&field(&fx));
+        fx.settle();
+        // Two matches let Down move the lead instead of stepping past the only row.
+        fx.type_text("n");
+        fx.settle();
+        assert!(fx.by_label("Favorite Inter").is_some() && fx.by_label("Favorite Ubuntu").is_some());
+        assert_eq!(seen.borrow().preview, None, "typing has not previewed a family");
+
+        fx.key(Key::ArrowDown, Modifiers::NONE);
+        fx.settle();
+        assert!(matches!(seen.borrow().preview.as_deref(), Some("Inter" | "Ubuntu")), "Down previews a matching family");
+        assert!(shows(&fx, "n"));
+        if more_typing {
+            fx.type_text("te");
+            fx.settle();
+            assert!(shows(&fx, "nte"), "typing continues in the same draft after Down");
+            assert!(fx.by_label("Favorite Inter").is_some());
+            assert!(fx.by_label("Favorite Ubuntu").is_none());
+        }
+
+        fx.key(Key::Escape, Modifiers::NONE);
+        fx.settle();
+        assert_eq!(seen.borrow().preview, None);
+        assert_eq!(seen.borrow().family, original);
+        assert!(seen.borrow().picks.is_empty());
+        assert!(shows(&fx, &original), "the first Escape restores the family name, more_typing={more_typing}");
+        assert!(fx.by_label("Favorite Inter").is_none(), "the first Escape closes the list");
+    }
 }
 
 /// A `Plain` picker over `family` with `recent` families, `actions` rows and the face `shown_as`.
@@ -1216,6 +1416,32 @@ fn a_squeezed_ribbon_font_box_keeps_a_short_fields_name() {
     let short = craft_ui::testing::style::tokens(craft_theme::Mode::Light, craft_theme::Contrast::Standard).size.length.short;
     assert!(squeezed > short, "the squeezed font box keeps a name field {short} wide and its arrow: {squeezed}");
     assert!(squeezed <= picker_width("Inter", true) + 0.5, "and is no wider than where the room allows");
+}
+
+/// A field outside a ribbon narrows to its least as a text field and a combo box do, its menu arrow's room, so a row
+/// too short for its name (a property row's value column) keeps it in the room left beside the other parts, the start
+/// of the name showing.
+#[trial]
+fn a_squeezed_font_field_stays_in_the_room_its_row_leaves() {
+    use craft_ui::contract::ShowContainer as _;
+    const LEFT: f32 = 60.0;
+    let catalog = catalog_of(&[INTER_REGULAR]);
+    let mut fx = Fixture::new(move |ui| {
+        let mut family = "Inter".to_owned();
+        let rest = ui.available_width() - LEFT;
+        craft_ui::layout_components::Row::new().show(ui, |ui, _| {
+            craft_ui::testing::layout::Block::new(egui::Vec2::new(rest, 20.0)).show(ui);
+            let _ = FontPicker::new("Font family", Bind::bound(&mut family), &catalog).show(ui);
+        });
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    let short = craft_ui::testing::style::tokens(craft_theme::Mode::Light, craft_theme::Contrast::Standard).size.length.short;
+    let window = fx.ctx().content_rect();
+    let picker = fx.by_label("Font family").expect("the picker").rect;
+    assert!(LEFT < short, "the row leaves less than a short field");
+    assert!(picker.right() <= window.right() + 0.5, "the field stays inside its row: {picker:?} in {window:?}");
+    assert!(picker.width() > 0.0 && picker.width() < short, "it narrows past a short field to the room it is left: {}", picker.width());
 }
 
 /// The family data builds of the last frame.
@@ -1851,4 +2077,86 @@ fn the_toolbar_script_select_names_a_kept_script_the_host_does_not_offer() {
     fx.settle();
     open(&mut fx);
     assert!(present(&fx, "Thai"), "the closed select names the kept script");
+}
+
+#[trial]
+fn unloaded_picker_does_not_schedule_polling_repaints() {
+    let (entered, scan_entered) = std::sync::mpsc::channel();
+    let (release, scan_released) = std::sync::mpsc::channel::<()>();
+    let scan_released = std::sync::Mutex::new(scan_released);
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false).with_lister(Arc::new(move || {
+        let _ = entered.send(());
+        let _ = scan_released.lock().unwrap().recv();
+        Vec::new()
+    })));
+    let (mut fx, _seen) = rig(Arc::clone(&catalog), vec![]);
+    fx.frame(vec![]);
+    scan_entered.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    fx.frame(vec![]);
+    assert!(fx.repaint_delay().is_none(), "waiting font picker must rely on notify_when_ready instead of polling request_repaint_after");
+    let _ = release.send(());
+    drop(release);
+    for _ in 0..50 {
+        if catalog.is_ready() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(catalog.is_ready());
+}
+
+#[trial]
+fn memoized_picker_updates_when_catalog_scan_finishes() {
+    use craft_ui::contract::{MemoProps, MemoView, Tracked};
+
+    #[derive(MemoProps)]
+    struct MemoPicker<'a> {
+        family: &'a Tracked<String>,
+        #[memo_props(covered_by = "catalog_id", reason = "test keeps one catalog")]
+        catalog: &'a Arc<Catalog>,
+        catalog_id: u64,
+    }
+
+    fn show_picker(props: &mut MemoPicker<'_>, ui: &mut egui::Ui) {
+        let mut family = props.family.as_str().to_owned();
+        let _ = FontPicker::new("Font family", Bind::bound(&mut family), props.catalog).show(ui);
+    }
+
+    let (entered, scan_entered) = std::sync::mpsc::channel();
+    let (release, scan_released) = std::sync::mpsc::channel::<()>();
+    let scan_released = std::sync::Mutex::new(scan_released);
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false).with_lister(Arc::new(move || {
+        let _ = entered.send(());
+        let _ = scan_released.lock().unwrap().recv();
+        Vec::new()
+    })));
+    catalog.add_bytes(INTER_REGULAR.to_vec(), Source::Bundled, &Limits::default()).expect("a font file");
+    let catalog_id = catalog.id();
+    let ready_cat = Arc::clone(&catalog);
+    let family = Tracked::new(String::from("Inter"));
+    let loading = FontPickerWords::default().loading.as_str().to_owned();
+    let mut fx = Fixture::new(move |ui| {
+        let props = MemoPicker { family: &family, catalog: &catalog, catalog_id };
+        let _ = MemoView::new("memo_picker", props, show_picker).show(ui);
+    });
+    fx.in_room(Room::Window);
+    fx.settle();
+    scan_entered.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    fx.frame(vec![]);
+    assert!(present(&fx, &loading), "memoized picker shows Loading while catalog scans");
+    assert!(fx.repaint_delay().is_none(), "memoized picker schedules no polling repaints");
+
+    let _ = release.send(());
+    drop(release);
+    for _ in 0..100 {
+        if ready_cat.is_ready() && fx.repaint_requested() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(ready_cat.is_ready());
+    assert!(fx.repaint_requested(), "ready wakeup requests a repaint to wake an idle app");
+    fx.settle();
+    assert!(!present(&fx, &loading), "memoized picker leaves Loading once catalog scan finishes");
+    assert!(present(&fx, "Inter"), "memoized picker shows the family name once ready");
 }

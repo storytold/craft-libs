@@ -181,7 +181,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     let cover = match overlay.rank {
         Rank::Modal { backdrop } => {
             let scrim = match backdrop {
-                Backdrop::Scrim => crate::style::scrim_color(&layer.env.tokens).gamma_multiply(layer.fade),
+                Backdrop::Scrim => crate::style::scrim_color(layer.env).gamma_multiply(layer.fade),
                 Backdrop::None => egui::Color32::TRANSPARENT,
             };
             let through = crate::runtime::sampler::through(ctx, crate::runtime::egui::pass::current_viewport(ctx), layer.id);
@@ -203,7 +203,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         tier,
         at: placed.at,
         size: layer.size.and(size),
-        interactable: overlay.rank != Rank::Tooltip && !layer.exiting,
+        interactable: overlay.rank != Rank::Tooltip && !layer.exiting && !overlay.passive_input,
         root: None,
     };
     // A popup's or a modal's layer, and any layer while it fades out, has a root node, made before its `Area` shows so
@@ -228,6 +228,9 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         overlay::close_popups_under_modal(ctx, layer.id);
     }
     overlay::begin_layer(ctx, layer.id, tier, layer.exiting, placed.side);
+    if overlay.passive_input {
+        crate::runtime::pointer::passive_layer(ctx, areas::layer_of(tier, area));
+    }
     let shown = areas::show_layer(ctx, &spec, |ui| {
         if let Some(region) = layer.region {
             ui.set_clip_rect(ui.clip_rect().intersect(region));
@@ -257,7 +260,13 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         // control inside a body's content): no enclosing transcript takes its measure calls and no enclosing body
         // checks them. Without the boundary a tooltip's text was checked against the body's kept transcript, which
         // asked for a discard pass every other frame while the tooltip showed.
-        access::scope::outside(ctx, || layout_memory::boundary(ctx, true, || body(ui)));
+        access::scope::outside(ctx, || {
+            if overlay.passive_input {
+                focus::without_stops(ctx, || layout_memory::boundary(ctx, true, || body(ui)));
+            } else {
+                layout_memory::boundary(ctx, true, || body(ui));
+            }
+        });
         if real && overlay.rank.is_modal() {
             access::report_modal(ctx, layer.id);
         }
@@ -274,6 +283,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     entry.parent = parent;
     entry.adopted = adopted.is_some();
     entry.role = overlay.role;
+    entry.opened = overlay.opener.is_some();
     entry.anchor = matches!(overlay.place, Place::Anchored { .. }).then_some(anchor);
     entry.side = placed.side;
     entry.asked = placed.asked;
@@ -363,6 +373,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     entry.parent = parent;
     entry.adopted = adopted.is_some();
     entry.role = overlay.role;
+    entry.opened = overlay.opener.is_some();
     entry.anchor = matches!(overlay.place, Place::Anchored { .. }).then_some(anchor);
     entry.side = placed.side;
     entry.asked = placed.asked;
@@ -409,7 +420,7 @@ fn show_in_popup(
     let cover = match overlay.rank {
         Rank::Modal { backdrop } => {
             let scrim = match backdrop {
-                Backdrop::Scrim => crate::style::scrim_color(&layer.env.tokens).gamma_multiply(layer.fade),
+                Backdrop::Scrim => crate::style::scrim_color(layer.env).gamma_multiply(layer.fade),
                 Backdrop::None => egui::Color32::TRANSPARENT,
             };
             let cover_id = sub(layer.id, "cover");
@@ -427,7 +438,7 @@ fn show_in_popup(
         tier,
         at: window.min,
         size: layer.size.map(|size| Vec2::new(size.x.max(min_width), size.y)),
-        interactable: overlay.rank != Rank::Tooltip && !layer.exiting,
+        interactable: overlay.rank != Rank::Tooltip && !layer.exiting && !overlay.passive_input,
         root: None,
     };
     // The layer's root node, made before its `Area` shows, as in `host`.
@@ -435,6 +446,9 @@ fn show_in_popup(
         spec.root = areas::content_rect(&ctx, &spec).map(|rect| access::report_layer(&ctx, layer.id, rect, layer.exiting));
     }
     overlay::begin_layer(&ctx, layer.id, tier, layer.exiting, placed.side);
+    if overlay.passive_input {
+        crate::runtime::pointer::passive_layer(&ctx, areas::layer_of(tier, area));
+    }
     let shown = areas::show_layer(&ctx, &spec, |ui| {
         areas::fade(ui, layer.fade * overlay.opacity);
         let installed = Env::install_for(ui, env.clone());
@@ -455,7 +469,13 @@ fn show_in_popup(
         if overlay.fit == OverlayFit::Resizable {
             ui.set_min_size(overlay.size_limits.min.min(placed.room));
         }
-        access::scope::outside(&ctx, || layout_memory::boundary(&ctx, true, || body(ui)));
+        access::scope::outside(&ctx, || {
+            if overlay.passive_input {
+                focus::without_stops(&ctx, || layout_memory::boundary(&ctx, true, || body(ui)));
+            } else {
+                layout_memory::boundary(&ctx, true, || body(ui));
+            }
+        });
         if real && overlay.rank.is_modal() {
             access::report_modal(&ctx, layer.id);
         }
@@ -467,6 +487,7 @@ fn show_in_popup(
     overlay::end_layer(&ctx);
     let mut entry = OpenEntry::new(layer.id, overlay.rank, overlay.keys, shown.rect, shown.layer);
     entry.role = overlay.role;
+    entry.opened = overlay.opener.is_some();
     entry.side = placed.side;
     entry.asked = placed.asked;
     entry.exiting = layer.exiting;
@@ -584,6 +605,7 @@ pub(crate) fn host_window(ctx: &Context, layer: &Layer<'_>, rect: Rect) -> Layer
         areas::layer_of(overlay::layer_tier(ctx, overlay.rank, overlay.among_windows), area_id(layer.id)),
     );
     entry.role = overlay.role;
+    entry.opened = overlay.opener.is_some();
     entry.scoped = scope.is_some();
     entry.window = true;
     overlay::record(ctx, entry);

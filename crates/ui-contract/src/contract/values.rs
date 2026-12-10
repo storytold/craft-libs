@@ -2,6 +2,7 @@
 //! between the app and the pipeline.
 
 use crate::contract::{MemoKey, MemoProps};
+use crate::primitives::LineBreak;
 use crate::runtime::env::Message;
 use crate::runtime::memory::{MemoryStage, Savable, SaveKey, StageAccess};
 use crate::runtime::reads::{self, BindKey};
@@ -674,6 +675,9 @@ pub struct EditResponse<T> {
     pub tab: Option<bool>,
     /// The bound caret (byte offset) after the pass.
     pub caret: Option<usize>,
+    /// The line break a `LineBreaks::Host` text part reported in this pass and did not apply; `None` on every other
+    /// component.
+    pub line_break: Option<LineBreak>,
     /// The pointer's stay over the control.
     pub hover: Hover,
 }
@@ -711,6 +715,7 @@ impl<T> EditResponse<T> {
             value_text: None,
             tab: None,
             caret: None,
+            line_break: None,
             hover: Hover::default(),
         }
     }
@@ -737,6 +742,7 @@ impl<T> EditResponse<T> {
             value_text: None,
             tab: None,
             caret: None,
+            line_break: None,
             hover: Hover::default(),
         }
     }
@@ -781,6 +787,7 @@ impl<T: Clone> EditResponse<T> {
             value_text: self.value_text,
             tab: self.tab,
             caret: self.caret,
+            line_break: self.line_break,
             hover: self.hover,
         }
     }
@@ -830,16 +837,6 @@ pub trait ItemOutput<E>: Outcome {
     /// after a short name does not. Defaults to the label rect.
     fn name_rect(&self) -> Option<egui::Rect> {
         self.label_rect()
-    }
-
-    /// The lead item's resolved fill, which the collection uses as the background of its focus ring.
-    fn lead_fill(&self) -> Option<craft_theme::Rgba> {
-        None
-    }
-
-    /// The lead item's focus ring bounds, in the item's layer. The default uses the item's full bounds.
-    fn lead_focus_bounds(&self) -> Option<egui::Rect> {
-        None
     }
 }
 

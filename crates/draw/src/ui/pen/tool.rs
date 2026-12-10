@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::auto::AutoEdit;
 use super::bezier::{EditSubpath, HandleSide, Knot, KnotRef};
 use super::{PathOptionsSettings, PenMode, PenWords};
-use craft_behavior::geometry::turn_to_45;
+use craft_behavior::geometry::{Directions, round_to_direction, turn_to_45};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{CancelReason, CanvasView, Cursor, CursorBadge, EditEvent, GestureId, Mixed, PaintedCursor, PointerButton};
 use craft_keymap::{Key, Mods};
@@ -80,12 +80,17 @@ impl<'a> PenDraft<'a> {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct PenStyle {
-    /// The path so far and the rubber band: the Path Options' colour, else the overlay line.
+    /// The path so far, the rubber band and the direction lines: the Path Options' colour, else the overlay line.
     pub line: StyleColor,
     /// An anchor and a direction handle's end.
     pub handle: HandleLook,
     /// The last anchor's fill, and the fill of the first anchor while a press there closes the path.
     pub selected: StyleColor,
+    /// The ring just outside an anchor's or a handle end's rim, `overlay.halo`: with it the white fill reads on a
+    /// light canvas and the rim on a dark one, so the marks show on any colour (photocraft#22332).
+    pub halo: StyleColor,
+    /// The width of that ring.
+    pub halo_width: f32,
     /// Dash length of the rubber band.
     pub dash: f32,
     /// Gap length of the rubber band.
@@ -101,7 +106,15 @@ impl PenStyle {
             Some([r, g, b]) => cx.color(Rgba::rgb(r, g, b)),
             None => cx.color(tokens.color.overlay.line),
         };
-        PenStyle { line, handle: cx.handle(), selected: cx.color(tokens.color.accent.solid), dash: tokens.stroke.dash, gap: tokens.stroke.dash_gap }
+        PenStyle {
+            line,
+            handle: cx.handle(),
+            selected: cx.color(tokens.color.accent.solid),
+            halo: cx.color(tokens.color.overlay.halo),
+            halo_width: tokens.stroke.thin,
+            dash: tokens.stroke.dash,
+            gap: tokens.stroke.dash_gap,
+        }
     }
 }
 
@@ -149,7 +162,7 @@ struct Run {
 ///   grabs that handle alone. A press on the first anchor closes the path on release, a drag there pulling out that
 ///   anchor's handles. With no draft, a press on an open path's end point ([`ends`](Self::ends)) reports
 ///   [`PenEvent::Resumed`].
-/// - Keys while a draft is open: Enter and Escape end it open and keep it (a draft of one anchor is discarded, as no
+/// - Keys while an open-shape draft is open: Enter and Escape end it open and keep it (a draft of one anchor is discarded, as no
 ///   path has fewer than two anchors); Backspace and Delete remove the last anchor, the only one discarding the
 ///   draft, and the host's Undo does the same through [`remove_last`](Self::remove_last), except on a
 ///   [`PenDraft::Foreign`] draft, whose anchors both leave to the app. Each ending is [`PenEvent::Finished`].
@@ -167,6 +180,8 @@ struct Run {
 ///   end point resumes it. Hover: with two or more anchors a dashed
 ///   preview of the curve the next click makes, with one a dashed line; always drawn, whatever the rubber band
 ///   setting.
+/// - [`PenMode::Corners`] adds corner anchors without pulling handles. A [`PenShape::Closed`] draft closes on Enter,
+///   Escape or interruption once it has enough anchors; shorter drafts are discarded on Escape or interruption.
 /// - [`sensing`](Self::sensing) false: drawn, keys kept, no press taken (the host's Direct Selection acts).
 ///   [`auto_add_delete`](Self::auto_add_delete) (Pen mode): a press on a segment of the draft inserts an anchor, on
 ///   an anchor that is not the first or the last deletes it, each an `Update`; off while ⇧, ⌥ or ⌘ is held. The hover
@@ -194,6 +209,31 @@ pub struct PenTool {
     /// The leading anchors of the draft that belong to the path a press continued: they keep their handles when the
     /// Curvature mode reflows the draft, and Undo, Backspace and Delete never take them back.
     pub(super) kept: usize,
+    /// Whether the draft is open or closed by the host's rule.
+    pub(super) shape: PenShape,
+}
+
+/// The shape a [`PenTool`] draws.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PenShape {
+    /// An open path.
+    #[default]
+    Open,
+    /// A closed outline: a press on the first anchor closes it only with `min_anchors` or more anchors, and Enter with
+    /// fewer is consumed.
+    #[non_exhaustive]
+    Closed {
+        /// The fewest anchors a closed outline holds.
+        min_anchors: usize,
+    },
+}
+
+impl PenShape {
+    /// A closed shape that needs `min_anchors` anchors.
+    pub const fn closed(min_anchors: usize) -> Self {
+        PenShape::Closed { min_anchors }
+    }
 }
 
 impl Default for PenTool {
@@ -221,6 +261,30 @@ impl PenTool {
             drag: None,
             events: Vec::new(),
             kept: 0,
+            shape: PenShape::default(),
+        }
+    }
+
+    /// The shape drawn: open by default; a closed shape holds at least its anchor count, in every drawing mode.
+    pub fn shape(&mut self, shape: PenShape) -> &mut Self {
+        self.shape = shape;
+        self
+    }
+
+    /// The number of anchors needed to close the current shape.
+    pub(super) fn close_count(&self) -> usize {
+        let mode = if self.mode == PenMode::Curvature { 3 } else { 2 };
+        match self.shape {
+            PenShape::Open => mode,
+            PenShape::Closed { min_anchors } => min_anchors.max(2).max(mode),
+        }
+    }
+
+    /// The number of anchors needed to keep a draft when ending it.
+    fn end_count(&self) -> usize {
+        match self.shape {
+            PenShape::Open => 2,
+            PenShape::Closed { .. } => self.close_count(),
         }
     }
 
@@ -425,9 +489,19 @@ impl PenTool {
     /// Ends the draft open as `end`: a path of two anchors or more is kept, a shorter one dropped. `reason` is what a
     /// dropped draft's cancel says.
     fn end(&mut self, reason: CancelReason, end: PenEnd) {
-        if self.shown.knots.len() < 2 {
+        let needed = self.end_count();
+        if self.shown.knots.len() < needed {
             self.drop_short(reason);
         } else {
+            if matches!(self.shape, PenShape::Closed { .. }) {
+                let mut draft = self.shown.clone();
+                draft.closed = true;
+                // The Curvature Pen's handles follow the closing segment too, as when a press closes the path.
+                if self.mode == PenMode::Curvature {
+                    draft.reflow_kept(self.kept);
+                }
+                self.change(draft);
+            }
             self.commit();
         }
         self.finish(end);
@@ -480,7 +554,7 @@ impl PenTool {
             .flatten();
         let kind = if let Some(side) = handle {
             Kind::Grab(side)
-        } else if n >= 2 && !draft.closed && near(draft.knots[0].anchor) {
+        } else if n >= self.close_count() && !draft.closed && near(draft.knots[0].anchor) {
             Kind::Close
         } else if n >= 1 && near(draft.knots[n - 1].anchor) {
             Kind::Retract
@@ -497,7 +571,7 @@ impl PenTool {
             Kind::Pull => {
                 let mut p = at;
                 if mods.shift && n > 0 {
-                    p = turn_to_45(draft.knots[n - 1].anchor, p);
+                    p = shift_clicked_anchor(draft.knots[n - 1].anchor, p);
                 }
                 draft.knots.push(Knot::corner(p));
                 p
@@ -545,7 +619,9 @@ impl PenTool {
                             k.in_ctrl += by;
                             k.out_ctrl += by;
                             drag.in_ctrl += by;
-                        } else {
+                        } else if self.mode != PenMode::Corners || matches!(kind, Kind::Grab(_)) {
+                            // A Corners drag pulls no handle: not off a new anchor, the first one it closes on or the
+                            // last one; only a grabbed handle moves.
                             pull(k, kind, to, mods, &mut drag.in_ctrl);
                         }
                         self.change(draft);
@@ -571,6 +647,25 @@ impl PenTool {
 /// How far from an anchor, a handle or an end point a press still takes it, in screen points.
 pub(super) fn reach(cx: &ToolContext<'_>) -> f32 {
     cx.slop
+}
+
+/// Where ⇧ puts the anchor a press adds at `at`, following the last anchor `from` (#12893): on the nearest of the
+/// 45° rays from `from`, but without leaving the click's shorter axis. On an axis ray `at` moves onto the axis
+/// through `from` and keeps its offset along it; on a diagonal ray both offsets become the shorter of the click's
+/// two, with the pointer's signs. `at` itself for a zero or non-finite offset.
+fn shift_clicked_anchor(from: Point, at: Point) -> Point {
+    let delta = at - from;
+    if !delta.x.is_finite() || !delta.y.is_finite() || (delta.x == 0.0 && delta.y == 0.0) {
+        return at;
+    }
+    // The nearest ray is the one `turn_to_45` turns a handle drag to; only the distance along it differs here.
+    let (sin, cos) = round_to_direction(delta.atan2(), Directions::Eight).sin_cos();
+    let (x, y) = (cos.round(), sin.round());
+    if x == 0.0 || y == 0.0 {
+        return if x == 0.0 { Point::new(from.x, at.y) } else { Point::new(at.x, from.y) };
+    }
+    let shorter = delta.x.abs().min(delta.y.abs());
+    Point::new(from.x + shorter.copysign(delta.x), from.y + shorter.copysign(delta.y))
 }
 
 /// A pulled knot: its handles follow `to`. A pull and a close drag put the out handle there and the in handle
@@ -615,7 +710,7 @@ impl CanvasTool for PenTool {
         // A new anchor goes where the canvas snaps the pointer (View > Snap To and the pixel grid).
         let at = cx.snap(space.view.to_doc(pointer.pos));
         match self.mode {
-            PenMode::Pen => self.press_pen(pointer.pos, at, pointer.mods, &space.view, reach),
+            PenMode::Pen | PenMode::Corners => self.press_pen(pointer.pos, at, pointer.mods, &space.view, reach),
             PenMode::Curvature => self.press_curve(pointer, at, &space.view, reach),
         }
     }
@@ -655,7 +750,11 @@ impl CanvasTool for PenTool {
         }
         match key {
             ToolKey::Submit => {
-                self.end(CancelReason::Escape, PenEnd::Submit);
+                if matches!(self.shape, PenShape::Open) {
+                    self.end(CancelReason::Escape, PenEnd::Submit);
+                } else if self.shown.knots.len() >= self.close_count() {
+                    self.end(CancelReason::Escape, PenEnd::Closed);
+                }
                 true
             }
             ToolKey::Cancel => {
@@ -685,7 +784,7 @@ impl CanvasTool for PenTool {
         }
         let look = PenStyle::of(style, &self.options);
         match self.mode {
-            PenMode::Pen => self.paint_pen(draw, cx, style, &look, &space.view),
+            PenMode::Pen | PenMode::Corners => self.paint_pen(draw, cx, style, &look, &space.view),
             PenMode::Curvature => self.paint_curve(draw, cx, &look, &space.view),
         }
     }
@@ -697,7 +796,7 @@ impl CanvasTool for PenTool {
             return Cursor::Painted(PaintedCursor::Crosshair);
         }
         let icon = match self.mode {
-            PenMode::Pen => ToolIcon::Pen,
+            PenMode::Pen | PenMode::Corners => ToolIcon::Pen,
             PenMode::Curvature => ToolIcon::CurvaturePen,
         };
         // The pen's tip where an icon set names none; each set's own drawing names where its nib is.
@@ -734,8 +833,16 @@ impl PenTool {
     fn paint_pen(&self, draw: &Draw<'_>, cx: &ToolContext<'_>, style: &StyleCx<'_>, look: &PenStyle, view: &CanvasView) {
         let draft = &self.shown;
         let n = draft.knots.len();
-        paint_path(draw, look, view, draft);
-        let last = draft.knots[n - 1];
+        // A press on the first anchor closes the path on release; while it is held the path shows closed, so a drag
+        // there previews the closing segment its handles shape (photocraft#22332), and the handles shown are the first
+        // anchor's, the ones the drag pulls.
+        let closing = self.drag.is_some_and(|drag| drag.kind == Kind::Close);
+        if closing {
+            paint_path(draw, look, view, &EditSubpath { closed: true, ..draft.clone() });
+        } else {
+            paint_path(draw, look, view, draft);
+        }
+        let last = draft.knots[if closing { 0 } else { n - 1 }];
         let pointer = cx.pointer.filter(|_| self.sensing).map(|pointer| pointer.pos);
         let pressing = self.drag.is_some();
         // Where a press edits the draft, the hover marks that edit and no rubber band runs.
@@ -757,13 +864,15 @@ impl PenTool {
         for side in [HandleSide::In, HandleSide::Out] {
             if !last.retracted(side) {
                 let line = PaintShape::Path(vec![view.to_screen(last.anchor), view.to_screen(last.handle(side))]);
-                draw.stroke(&line, StrokeWidth::Thin, look.handle.fill.off.rest);
+                draw.stroke(&line, StrokeWidth::Thin, look.line);
             }
         }
         paint_anchors(draw, look, view, draft);
         for side in [HandleSide::In, HandleSide::Out] {
             if !last.retracted(side) {
-                let end = PaintShape::Circle(view.to_screen(last.handle(side)), look.handle.side / 2.0);
+                let at = view.to_screen(last.handle(side));
+                draw.fill(&PaintShape::Circle(at, halo_side(look) / 2.0), look.halo);
+                let end = PaintShape::Circle(at, look.handle.side / 2.0);
                 draw.fill(&end, look.handle.fill.off.rest);
                 draw.stroke(&end, StrokeWidth::Thin, look.handle.stroke);
             }
@@ -795,7 +904,13 @@ pub(super) fn paint_anchors(draw: &Draw<'_>, look: &PenStyle, view: &CanvasView,
     }
 }
 
+/// The side of an anchor's or a handle end's halo: the mark, its rim and the ring around it.
+fn halo_side(look: &PenStyle) -> f32 {
+    look.handle.side + look.handle.stroke_width + 2.0 * look.halo_width
+}
+
 fn square(draw: &Draw<'_>, look: &PenStyle, at: Pos2, fill: StyleColor) {
+    draw.fill(&PaintShape::Rect(Rect::from_center_size(at, Vec2::splat(halo_side(look))), CornerRadius::ZERO), look.halo);
     let shape = PaintShape::Rect(Rect::from_center_size(at, Vec2::splat(look.handle.side)), CornerRadius::ZERO);
     draw.fill(&shape, fill);
     draw.stroke(&shape, StrokeWidth::Thin, look.handle.stroke);

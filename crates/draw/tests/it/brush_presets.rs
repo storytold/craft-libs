@@ -2,7 +2,8 @@
 //! opens the picker at a point without its field; a resized picker keeps its size; the head edits angle and
 //! roundness; Escape reverts the head's edits; a Size or Hardness typed out of range reports the range alert, and the
 //! picker stays open under the alert; a typed Size fraction is cut off; the recent row under the search row picks its
-//! presets and Show Recent Brushes hides it.
+//! presets and Show Recent Brushes hides it; the Brushes panel's Brush Settings button sits right of Size and picks
+//! Open Settings.
 
 use craft_draw::ui::brush_presets::{
     BrushCardParts, BrushPick, BrushPickerSettings, BrushPickerState, BrushPickerValues, BrushPresetPicker, BrushRowPaint, BrushesPanel, brush_row,
@@ -143,6 +144,10 @@ const OPENED: BrushPickerValues = BrushPickerValues::new(12.0, Some(0.5)).with_t
 /// A picker over two presets showing `opened`'s values, opened by the app at [`POINT`] when `at_point`, else from its
 /// field; with `remember`, resizable with its size saved. The host applies every edit and Escape's revert.
 fn opened_rig(at_point: bool, remember: bool) -> (Fixture, Rc<RefCell<Opened>>) {
+    opened_rig_with_options(at_point, remember, false, false)
+}
+
+fn opened_rig_with_options(at_point: bool, remember: bool, compact: bool, close_on_enter: bool) -> (Fixture, Rc<RefCell<Opened>>) {
     let at = at_point.then_some(POINT);
     let host = Rc::new(RefCell::new(Opened {
         current: Some(HARD),
@@ -160,7 +165,9 @@ fn opened_rig(at_point: bool, remember: bool) -> (Fixture, Rc<RefCell<Opened>>) 
         let Opened { current, state, values, open, tip_edits, at, offset, alerts } = &mut *host;
         ui.add_space(*offset);
         let rows = PresetSource::new(state.parts, PresetFns::new(two_rows));
-        let mut picker = BrushPresetPicker::new("Brush Preset picker", Bind::bound(current), &rows, Bind::bound(state), *values);
+        let mut picker = BrushPresetPicker::new("Brush Preset picker", Bind::bound(current), &rows, Bind::bound(state), *values)
+            .compact(compact)
+            .close_on_enter(close_on_enter);
         if remember {
             picker = picker.resizable(SaveKey::new("craft_draw_tests.brush_picker"));
         }
@@ -298,6 +305,61 @@ fn type_into(fixture: &mut Fixture, label: &str, text: &str) {
     fixture.type_text(text);
     fixture.key(Key::Enter, Modifiers::NONE);
     fixture.idle(3);
+}
+
+#[trial]
+fn enter_commits_and_closes_both_picker_forms_at_either_anchor() {
+    for at_point in [false, true] {
+        for compact in [false, true] {
+            let (mut fixture, host) = opened_rig_with_options(at_point, false, compact, true);
+            if !at_point {
+                let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the closed field shows");
+                fixture.click(&field);
+                fixture.settle();
+            }
+            type_into(&mut fixture, "Size", "9999");
+            {
+                let host = host.borrow();
+                let [alert] = host.alerts.as_slice() else { panic!("the invalid size reports one range alert: {:?}", host.alerts) };
+                assert_eq!((alert.typed, alert.kept, host.values.diameter), (9999.0, 5000.0, 5000.0));
+            }
+            assert!(!fixture.by_role(Role::DIALOG).is_empty(), "the field keeps Enter for the range alert: at_point={at_point}, compact={compact}");
+
+            type_into(&mut fixture, "Size", "40");
+            assert_eq!(host.borrow().values.diameter, 40.0, "the valid size lands before the picker closes");
+            assert_eq!(host.borrow().alerts.len(), 1);
+            assert!(fixture.by_role(Role::DIALOG).is_empty(), "the valid Enter closes the picker");
+            if at_point {
+                assert!(!host.borrow().open, "closing writes back to the canvas opening binding");
+            }
+        }
+    }
+}
+
+#[trial]
+fn closing_on_enter_keeps_search_activation_and_escape_reversion() {
+    let (mut fixture, host) = opened_rig_with_options(false, false, false, true);
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the closed field shows");
+    fixture.click(&field);
+    fixture.settle();
+    fixture.type_text("Soft Round");
+    fixture.idle(3);
+    fixture.key(Key::ArrowDown, Modifiers::NONE);
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(host.borrow().current, Some(1), "Enter still activates the result from the search field");
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "activating the preset closes the picker");
+
+    let (mut fixture, host) = opened_rig_with_options(true, false, false, true);
+    let size = fixture.by_role(Role::SLIDER).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Size"));
+    let size = size.expect("the Size slider shows").rect;
+    fixture.click_at(size.left_center() + Vec2::new(size.width() * 0.8, 0.0));
+    fixture.idle(3);
+    assert_ne!(host.borrow().values.diameter, OPENED.diameter, "the slider changes Size before Escape");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(host.borrow().values, OPENED, "Escape restores the opening values");
+    assert!(!host.borrow().open);
 }
 
 /// Size and Hardness typed past their ranges keep the closest value and report the range alert once each, with the
@@ -558,4 +620,39 @@ fn compact_app_rows_replay_measurement_and_commit_visible_values() {
     fixture.click_at(slider.rect.left_center() + Vec2::new(slider.rect.width() * 0.8, 0.0));
     fixture.settle();
     assert!(host.borrow().2 > 50.0, "the visible control commits to the app's value: {}", host.borrow().2);
+}
+
+/// A Brushes panel over two presets with or without the Brush Settings button; the host keeps the panel's picks.
+fn panel_rig(settings: bool) -> (Fixture, Rc<RefCell<Vec<BrushPick<u32>>>>) {
+    use craft_draw::ui::brush_presets::BrushesPanel;
+    use craft_ui::patterns::presets::PresetState;
+    let picks = Rc::new(RefCell::new(Vec::new()));
+    let kept = Rc::clone(&picks);
+    let mut state = PresetState::<u32>::new();
+    let mut diameter = 12.0;
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = PresetSource::new(BrushCardParts::default(), PresetFns::new(two_rows));
+        let out = BrushesPanel::new("Brushes", &rows, Bind::bound(&mut state), Bind::bound(&mut diameter), 5000.0).settings(settings).show(ui);
+        kept.borrow_mut().extend(out.picks);
+    });
+    fixture.room(Vec2::new(320.0, 480.0));
+    fixture.settle();
+    (fixture, picks)
+}
+
+/// The Brushes panel's Brush Settings button sits right of the Size field, and a click on it picks Open Settings; a
+/// panel without it shows no such button.
+#[trial]
+fn the_brushes_panel_settings_button_sits_right_of_size_and_opens_settings() {
+    let (mut fixture, picks) = panel_rig(true);
+    let size = fixture.by_label("Size").expect("the Size field shows");
+    let button = fixture.by_label("Brush Settings…").expect("the Brush Settings button shows");
+    assert!(button.rect.min.x >= size.rect.max.x - 1.0, "the button is right of Size: {:?} / {:?}", size.rect, button.rect);
+    assert!(button.rect.min.y < size.rect.max.y && size.rect.min.y < button.rect.max.y, "on Size's line: {:?} / {:?}", size.rect, button.rect);
+    fixture.click(&button);
+    fixture.idle(3);
+    assert!(picks.borrow().contains(&BrushPick::OpenSettings), "the click picks Open Settings: {:?}", picks.borrow());
+
+    let (plain, _) = panel_rig(false);
+    assert!(plain.by_label("Size").is_some() && plain.by_label("Brush Settings…").is_none(), "without it the panel has no button");
 }
