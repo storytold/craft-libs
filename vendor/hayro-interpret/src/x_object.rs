@@ -2150,6 +2150,7 @@ mod tests {
     /// converter in the units it takes on every path.
     mod matte_source_space {
         use super::super::{ImageData, ImageXObject, decode_raster};
+        use crate::color::{Ink, Plate};
         use crate::cache::Cache;
         use crate::interpret::WarningSinkFn;
         use hayro_syntax::Pdf;
@@ -2309,6 +2310,71 @@ mod tests {
             let (direct, looked_up) = (&direct[..3], &looked_up[..3]);
             assert!(direct.iter().all(|&c| c > 64), "direct: {direct:?}");
             assert!(close(looked_up, direct), "looked up {looked_up:?}, direct {direct:?}");
+        }
+
+        /// An ICC `/Lab` space whose `/Range` is only part of the unit encoding keeps its 8-bit
+        /// samples off the byte path, which would stretch them over the whole encoding: the
+        /// largest L\* sample under `/Range [0 .5 0 1 0 1]` draws as L\* 50 does under the
+        /// whole range.
+        #[test]
+        fn a_part_unit_lab_range_maps_8_bit_samples_through_it() {
+            let space = "[/ICCBased 3 0 R]";
+            let half_l = image(space, 8, 1, "", &[255, 128, 128], None, &[stream("/N 3 /Range [0 .5 0 1 0 1]", &lab_profile())]);
+            let whole = image(space, 16, 1, "", &[32768_u16.to_be_bytes(), 32896_u16.to_be_bytes(), 32896_u16.to_be_bytes()].concat(), None, &[stream("/N 3", &lab_profile())]);
+            assert!(close(&half_l, &whole), "part range {half_l:?}, whole range {whole:?}");
+        }
+
+        /// The RGB (film) object 1 of `objects` decodes to on the black plate.
+        fn decode_on_plate(objects: &[Vec<u8>], spots_as_process: bool) -> Vec<u8> {
+            let pdf = pdf(objects);
+            let stream = pdf.xref().get::<Stream<'_>>(ObjectIdentifier::new(1, 0)).expect("image");
+            let sink: WarningSinkFn = Arc::new(|_| {});
+            let cache = Cache::new();
+            let image = ImageXObject::new(&stream, |_| None, &sink, None, &cache, None, false, None, None).expect("image object");
+            let plate = Plate { ink: Ink::Black, overprint: false, simulation: None, spots_as_process };
+            match decode_raster(&image.for_plate(&plate), None).expect("decoded").image {
+                ImageData::Rgb(rgb) => rgb.data,
+                ImageData::Luma(luma) => luma.data.iter().flat_map(|&v| [v; 3]).collect(),
+            }
+        }
+
+        /// An 8-bit ICC `/Lab` image on a plate with an opaque soft mask and a `/Matte` draws as
+        /// it does without the matte: the plate's components reach the space it wraps in the
+        /// physical L\*a\*b\* it takes.
+        #[test]
+        fn an_opaque_matte_leaves_an_icc_lab_image_on_a_plate_as_it_was() {
+            let profile = stream("/N 3", &lab_profile());
+            let common = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8";
+            let sample = [128_u8, 128, 128];
+            let plain = decode_on_plate(&[stream(&format!("{common} /ColorSpace [/ICCBased 3 0 R]"), &sample), stream("/N 1", b"x"), profile.clone()], false);
+            let matted = decode_on_plate(
+                &[
+                    stream(&format!("{common} /ColorSpace [/ICCBased 3 0 R] /SMask 2 0 R"), &sample),
+                    stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Matte [0 0 0]", &[255]),
+                    profile,
+                ],
+                false,
+            );
+            assert!(plain[0] < 250, "a mid grey puts some black on the plate: {plain:?}");
+            assert!(close(&matted, &plain), "matted {matted:?}, plain {plain:?}");
+        }
+
+        /// A matted spot-colour image on a plate still runs its tint transform once per colour,
+        /// not once per pixel.
+        #[test]
+        fn a_matted_spot_colour_image_on_a_plate_converts_each_colour_once() {
+            let width = 5000;
+            let space = "[/Separation /Spot /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>]";
+            let common = format!("/Type /XObject /Subtype /Image /Width {width} /Height 1 /BitsPerComponent 8");
+            let objects = [
+                stream(&format!("{common} /ColorSpace {space} /SMask 2 0 R"), &vec![200; width]),
+                stream(&format!("{common} /ColorSpace /DeviceGray /Matte [0]"), &vec![255; width]),
+            ];
+            let before = crate::color::tint_transform_runs();
+            let film = decode_on_plate(&objects, true);
+            let runs = crate::color::tint_transform_runs() - before;
+            assert!(film[0] < 250, "the spot colour puts black on the plate: {:?}", &film[..3]);
+            assert!(runs < width as u64 / 100, "{runs} tint transform runs for one colour");
         }
     }
 }

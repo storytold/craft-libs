@@ -462,12 +462,13 @@ impl ColorSpace {
     }
 
     /// Matte patch (pdfcraft #7291): whether this is a `/Separation` or `/DeviceN` space, whose
-    /// components go through a tint transform.
+    /// components go through a tint transform, on a plate too.
     pub(crate) fn is_tinted(&self) -> bool {
-        matches!(
-            self.0.as_ref(),
-            ColorSpaceType::Separation(_) | ColorSpaceType::DeviceN(_)
-        )
+        match self.0.as_ref() {
+            ColorSpaceType::Separation(_) | ColorSpaceType::DeviceN(_) => true,
+            ColorSpaceType::Plate(p) => p.inner.is_tinted(),
+            _ => false,
+        }
     }
 
     /// Matte patch (pdfcraft #7291): whether an image in this space decoded through `decode_arr` holds
@@ -478,8 +479,11 @@ impl ColorSpace {
     /// unit encoding (a\* = -128 at 0) never does. A `/Decode` reaching past 1, such as
     /// `[0 2 0 2 0 2]`, is still the unit encoding, extended.
     pub(crate) fn decodes_unit_lab(&self, decode_arr: &[(f32, f32)]) -> bool {
-        let ColorSpaceType::ICCBased(icc) = self.0.as_ref() else {
-            return false;
+        let icc = match self.0.as_ref() {
+            ColorSpaceType::ICCBased(icc) => icc,
+            // A plate converts its samples through the space it wraps.
+            ColorSpaceType::Plate(p) => return p.inner.decodes_unit_lab(decode_arr),
+            _ => return false,
         };
         let profile_is_unit = icc.0.lab_range.is_none_or(|r| is_unit_lab_range(&r));
         let decode_is_physical = decode_arr
@@ -500,8 +504,13 @@ impl ColorSpace {
         bits_per_component: f32,
         decode_arr: &[(f32, f32)],
     ) -> SmallVec<[(f32, f32); 4]> {
-        let ColorSpaceType::ICCBased(icc) = self.0.as_ref() else {
-            return self.default_decode_arr(bits_per_component);
+        let icc = match self.0.as_ref() {
+            ColorSpaceType::ICCBased(icc) => icc,
+            // A plate converts its samples through the space it wraps.
+            ColorSpaceType::Plate(p) => {
+                return p.inner.to_converter_units(data, bits_per_component, decode_arr);
+            }
+            _ => return self.default_decode_arr(bits_per_component),
         };
         if !icc.is_lab() {
             return self.default_decode_arr(bits_per_component);
@@ -1703,8 +1712,10 @@ impl ToRgb for ICCProfile {
     }
 
     fn supports_u8(&self) -> bool {
-        // Matte patch (pdfcraft #7291): bytes are the unit encoding, not a physical `/Range`'s.
-        self.0.lab_range.is_none_or(|r| is_unit_lab_range(&r))
+        // Matte patch (pdfcraft #7291): bytes are the whole unit encoding, not a physical
+        // `/Range`'s or a part of the unit one's (such as L\* `[0 .5]`), which the bytes would
+        // stretch to the whole.
+        self.0.lab_range.is_none_or(|r| r == [(0.0, 1.0); 3])
     }
 
     fn convert_u8(&self, input: &[u8], output: &mut [u8]) -> Option<()> {
