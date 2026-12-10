@@ -1,21 +1,31 @@
 //! The offer on Linux and the BSDs.
 //!
 //! Wayland when `WAYLAND_DISPLAY` is set and the compositor has a data-control protocol, else
-//! X11: the order arboard picks its own backend in. On Wayland a write is one offer from
-//! `wl_clipboard_rs::copy` with SVG, PDF, the PNG of a bitmap and the owner marker in it; on X11 arboard owns the selection, and
-//! ownership is the selection owner being the window arboard set.
+//! native Wayland `wl_data_device` when a Wayland display was attached (GNOME, KDE KWin, Niri,
+//! Flatpak), else X11: the order arboard picks its own backend in. On Wayland a write is one offer
+//! with SVG, PDF, the PNG of a bitmap, files and the owner marker in it; on X11 arboard owns the
+//! selection, and ownership is the selection owner being the window arboard set.
 
 use std::io::Read;
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+#[cfg(target_os = "linux")]
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Instant;
 
+#[cfg(target_os = "linux")]
+use craft_wayland::clipboard::{ReadError as WaylandReadError, WaylandClipboard, WriteError as WaylandWriteError};
+#[cfg(target_os = "linux")]
+use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use wl_clipboard_rs::copy::{self, MimeSource, Options, Source};
 use wl_clipboard_rs::paste::{self, ClipboardType, Seat, get_contents, get_mime_types_ordered};
 
 use super::{Plan, Primary, arboard_write};
+use crate::clipboard::convert::uri_list;
 use crate::clipboard::reopen::{Asker, Reopen};
 use crate::clipboard::types::{
-    BITMAP, ClipboardError, ClipboardImage, EMF, EPS, GNOME_COPIED_FILES, HTML, MATHML, PDF, PNG, RGBA8, RTF, SVG, TEXT, URI_LIST,
+    BITMAP, ClipboardError, ClipboardImage, EMF, EPS, GNOME_COPIED_FILES, HTML, MATHML, PDF, PNG, PORTAL_FILE_TRANSFER, RGBA8, RTF, SVG, TEXT,
+    URI_LIST,
 };
 
 /// The Wayland text type the copy's text goes under.
@@ -24,12 +34,25 @@ const UTF8_TEXT: &str = "text/plain;charset=utf-8";
 /// wl-clipboard-rs would fill them from the first type it counts as text, which can be HTML or
 /// SVG markup (any type ending in `xml`).
 const TEXT_ALIASES: [&str; 5] = [UTF8_TEXT, "text/plain", "UTF8_STRING", "STRING", "TEXT"];
+/// HTML MIME names accepted by both offer probes and native Wayland HTML reads.
+const HTML_ALIASES: [&str; 2] = [HTML, "text/html;charset=utf-8"];
+/// BMP MIME names accepted by both bitmap offer probes and native Wayland image reads.
+const BMP_ALIASES: [&str; 2] = ["image/bmp", "image/x-bmp"];
+/// File-list and owner marker MIME types preserved even past [`MAX_TYPES`].
+const RESERVED_MIMES: [&str; 4] = [URI_LIST, GNOME_COPIED_FILES, PORTAL_FILE_TRANSFER, OWNER_MIME];
 /// The MIME type of the owner marker in a Wayland offer.
 const OWNER_MIME: &str = "application/x-craft-clipboard-owner";
 /// RTF types a clipboard may offer, best first.
 const RTF_MIMES: [&str; 3] = ["text/rtf", "application/rtf", "text/richtext"];
 /// Most formats looked at, so a hostile owner's list can't make the app allocate without end.
 const MAX_TYPES: usize = 128;
+/// Most encoded image bytes read before decoding on `wl_data_device` (128 MiB).
+const MAX_ENCODED_IMAGE_BYTES: u64 = 128 << 20;
+/// Most bytes in a Flatpak FileTransfer portal key.
+const MAX_PORTAL_KEY_BYTES: u64 = 1024;
+/// Process-wide shared `wl_data_device` client so `ClipboardProbe` and `try_read_later` reuse it.
+#[cfg(target_os = "linux")]
+static WAYLAND_DISPLAY: Mutex<Option<Weak<WaylandClipboard>>> = Mutex::new(None);
 
 /// How this process's last write can be recognised later.
 #[derive(Clone, Copy)]
@@ -46,16 +69,83 @@ enum Mark {
 /// "available again".
 static X11_LOGGED: AtomicBool = AtomicBool::new(false);
 
-/// The cached X11 connection for `TARGETS` and the selection owner, and how the last write
-/// can be recognised.
+/// The cached X11 connection for `TARGETS` and the selection owner, the optional `wl_data_device`
+/// Wayland client, whether `data-control` was available, and how the last write can be recognised.
 pub(super) struct State {
     x11: Reopen<x11::Targets>,
     mark: Mark,
+    #[cfg(target_os = "linux")]
+    wayland: Option<Arc<WaylandClipboard>>,
+    data_control: Option<bool>,
 }
 
 impl State {
     pub(super) fn new() -> Self {
-        Self { x11: Reopen::new(&X11_LOGGED).named("the X11 connection for the clipboard's formats"), mark: Mark::Nothing }
+        Self {
+            x11: Reopen::new(&X11_LOGGED).named("the X11 connection for the clipboard's formats"),
+            mark: Mark::Nothing,
+            #[cfg(target_os = "linux")]
+            wayland: None,
+            data_control: None,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn attach_wayland_display<D>(&mut self, display: Arc<D>)
+    where
+        D: HasDisplayHandle + Send + Sync + 'static,
+    {
+        let Ok(handle) = display.display_handle() else { return };
+        let RawDisplayHandle::Wayland(raw) = handle.as_raw() else { return };
+        let ptr = raw.display.as_ptr() as usize;
+        let mut slot = WAYLAND_DISPLAY.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(existing) = slot.as_ref().and_then(Weak::upgrade)
+            && existing.display_ptr() == ptr
+            && existing.is_running()
+        {
+            self.wayland = Some(existing);
+            return;
+        }
+        match WaylandClipboard::start("craft-wayland-clipboard", display) {
+            Ok(Some(wl)) => {
+                let wl = Arc::new(wl);
+                *slot = Some(Arc::downgrade(&wl));
+                self.wayland = Some(wl);
+            }
+            Ok(None) => {}
+            Err(error) => log::warn!("wayland clipboard: {error}"),
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn attach_wayland_display<D>(&mut self, _display: std::sync::Arc<D>) {}
+
+    #[cfg(target_os = "linux")]
+    fn wayland_clipboard(&mut self) -> Option<Arc<WaylandClipboard>> {
+        if let Some(wl) = &self.wayland {
+            if wl.is_running() {
+                return Some(Arc::clone(wl));
+            }
+            self.wayland = None;
+        }
+        let mut slot = WAYLAND_DISPLAY.lock().unwrap_or_else(PoisonError::into_inner);
+        let wl = slot.as_ref().and_then(Weak::upgrade)?;
+        if !wl.is_running() {
+            *slot = None;
+            return None;
+        }
+        self.wayland = Some(Arc::clone(&wl));
+        Some(wl)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn wayland_client(&mut self) -> Option<Arc<WaylandClipboard>> {
+        self.wayland_clipboard()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn attach_wayland_client(&mut self, wl: Arc<WaylandClipboard>) {
+        self.wayland = Some(wl);
     }
 
     /// Nothing this process wrote is on offer any more.
@@ -76,22 +166,24 @@ impl State {
 }
 
 /// Whether the target or MIME names in `offered` contain a format that can be read as `mime`.
-/// Text includes the X11 text targets; a bitmap is `image/png`, the only bitmap arboard reads
-/// on Linux.
-pub(super) fn offered_has(offered: &[String], mime: &str) -> bool {
+/// Text includes the X11 text targets; a bitmap is `image/png`, plus `image/bmp` or `image/x-bmp`
+/// when `data_device` is true (the native `wl_data_device` reader; X11 and `data-control` via
+/// arboard read `image/png` only).
+pub(super) fn offered_has(offered: &[String], mime: &str, data_device: bool) -> bool {
     let any = |names: &[&str]| offered.iter().any(|offer| names.iter().any(|name| offer.eq_ignore_ascii_case(name)));
     match mime {
         TEXT => any(&["text/plain", UTF8_TEXT, "UTF8_STRING", "STRING", "TEXT"]),
-        HTML => any(&[HTML]),
+        HTML => any(&HTML_ALIASES),
         RTF => rtf_target(offered).is_some(),
         MATHML => any(&[MATHML]),
         SVG => any(&[SVG]),
         PDF => any(&[PDF]),
         EMF => any(&[EMF]),
         EPS => any(&[EPS]),
+        BITMAP | RGBA8 if data_device => any(&[PNG, BMP_ALIASES[0], BMP_ALIASES[1]]),
         BITMAP | RGBA8 | PNG => any(&[PNG]),
-        // GNOME Files' own list reads as copied files too.
-        URI_LIST => any(&[URI_LIST, GNOME_COPIED_FILES]),
+        // GNOME Files' own list and Flatpak FileTransfer portal keys read as copied files too.
+        URI_LIST => any(&[URI_LIST, GNOME_COPIED_FILES, PORTAL_FILE_TRANSFER]),
         _ => false,
     }
 }
@@ -130,38 +222,118 @@ pub(super) fn add_piece(out: &mut Vec<u8>, piece: &[u8], remaining: usize, cap: 
     Piece::More
 }
 
-/// The Wayland offer's MIME types, best first; `None` outside Wayland or without a data-control
-/// protocol, where X11 answers.
-fn wayland_types() -> Option<Vec<String>> {
+enum WaylandBackend {
+    DataControl,
+    #[cfg(target_os = "linux")]
+    DataDevice(Arc<WaylandClipboard>),
+}
+
+impl WaylandBackend {
+    fn is_data_device(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return matches!(self, Self::DataDevice(_));
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+}
+
+pub(in crate::clipboard) struct Offered {
+    pub(super) formats: Vec<String>,
+    pub(super) data_device: bool,
+}
+
+fn data_control_types(state: &mut State) -> Option<Vec<String>> {
     std::env::var_os("WAYLAND_DISPLAY")?;
+    if state.data_control == Some(false) {
+        return None;
+    }
     match get_mime_types_ordered(ClipboardType::Regular, Seat::Unspecified) {
-        Ok(types) => Some(limit_types(types)),
+        Ok(types) => {
+            state.data_control = Some(true);
+            Some(limit_types(types))
+        }
         // Nothing is copied.
-        Err(paste::Error::NoSeats | paste::Error::ClipboardEmpty | paste::Error::NoMimeType) => Some(Vec::new()),
+        Err(paste::Error::NoSeats | paste::Error::ClipboardEmpty | paste::Error::NoMimeType) => {
+            state.data_control = Some(true);
+            Some(Vec::new())
+        }
+        Err(error @ (paste::Error::MissingProtocol { .. } | paste::Error::PrimarySelectionUnsupported)) => {
+            log::debug!("no Wayland data control for the clipboard, falling back: {error}");
+            state.data_control = Some(false);
+            None
+        }
         Err(error) => {
-            log::debug!("no Wayland data control for the clipboard, using X11: {error}");
+            log::debug!("Wayland data control probe failed transiently, falling back: {error}");
             None
         }
     }
 }
 
-/// The first [`MAX_TYPES`] of a Wayland offer's `types`, followed by the file-list types
-/// ([`URI_LIST`] and [`GNOME_COPIED_FILES`], in any letter case) the offer lists after them.
+fn resolve_wayland(state: &mut State) -> Option<(WaylandBackend, Vec<String>)> {
+    if let Some(types) = data_control_types(state) {
+        return Some((WaylandBackend::DataControl, types));
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(wl) = state.wayland_clipboard() {
+        return match wl.formats() {
+            Ok(types) => Some((WaylandBackend::DataDevice(wl), limit_types(types))),
+            Err(error) => {
+                log::debug!("Wayland wl_data_device formats failed: {error}");
+                None
+            }
+        };
+    }
+    None
+}
+
+pub(super) fn uses_data_device(state: &mut State) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        matches!(resolve_wayland(state), Some((WaylandBackend::DataDevice(_), _)))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = state;
+        false
+    }
+}
+
+/// The Wayland offer's MIME types, best first; `None` outside Wayland or without a data-control
+/// or `wl_data_device` backend, where X11 answers.
+fn wayland_types(state: &mut State) -> Option<Vec<String>> {
+    resolve_wayland(state).map(|(_, types)| types)
+}
+
+/// The first [`MAX_TYPES`] of a Wayland offer's `types`, followed by the file-list and owner
+/// types ([`URI_LIST`], [`GNOME_COPIED_FILES`], [`PORTAL_FILE_TRANSFER`], [`OWNER_MIME`], in any
+/// letter case) the offer lists after them, deduplicated case-insensitively.
 pub(super) fn limit_types(mut types: Vec<String>) -> Vec<String> {
-    let later: Vec<String> = types
-        .iter()
-        .skip(MAX_TYPES)
-        .filter(|name| [URI_LIST, GNOME_COPIED_FILES].iter().any(|mime| name.eq_ignore_ascii_case(mime)))
-        .take(2)
-        .cloned()
-        .collect();
+    let mut later: Vec<String> = Vec::new();
+    for name in types.iter().skip(MAX_TYPES) {
+        if RESERVED_MIMES.iter().any(|mime| name.eq_ignore_ascii_case(mime)) && !later.iter().any(|seen| seen.eq_ignore_ascii_case(name)) {
+            later.push(name.clone());
+            if later.len() == RESERVED_MIMES.len() {
+                break;
+            }
+        }
+    }
     types.truncate(MAX_TYPES);
     types.extend(later);
     types
 }
 
 /// One Wayland MIME type's bytes, at most `limit` of them.
-fn wayland_read(mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+fn wayland_read(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    #[cfg(target_os = "linux")]
+    if data_control_types(state).is_none()
+        && let Some(wl) = state.wayland_clipboard()
+    {
+        return wl.read(mime, limit).map_err(|error| match error {
+            WaylandReadError::TooLarge => ClipboardError::TooLarge { limit },
+            WaylandReadError::Failed(reason) => ClipboardError::Other(reason),
+        });
+    }
+    let _ = state;
     let (pipe, _) = match get_contents(ClipboardType::Regular, Seat::Unspecified, paste::MimeType::Specific(mime)) {
         Ok(contents) => contents,
         Err(paste::Error::NoSeats | paste::Error::ClipboardEmpty | paste::Error::NoMimeType) => return Ok(None),
@@ -194,6 +366,10 @@ type WaylandOffer = Vec<(&'static str, Vec<u8>)>;
 /// its HTML, RTF or MathML, the first of them the copy has; a copy with none of these offers no
 /// plain text. `None` when the plan needs arboard (a file list) or offers nothing.
 pub(super) fn wayland_offer(plan: &Plan<'_>, owner: &[u8]) -> Result<Option<(usize, WaylandOffer)>, ClipboardError> {
+    build_wayland_offer(plan, owner, false)
+}
+
+pub(super) fn build_wayland_offer(plan: &Plan<'_>, owner: &[u8], include_files: bool) -> Result<Option<(usize, WaylandOffer)>, ClipboardError> {
     let text = |part: &Option<super::Part<'_>>, mime: &'static str| part.as_ref().map(|part| (part.index, mime, part.text.as_bytes().to_vec()));
     let parts: Vec<(usize, &'static str, Vec<u8>)> = match plan.primary() {
         Some(Primary::Picture) => {
@@ -204,8 +380,14 @@ pub(super) fn wayland_offer(plan: &Plan<'_>, owner: &[u8]) -> Result<Option<(usi
             };
             [Some((picture.index, PNG, png)), text(&plan.text, UTF8_TEXT), text(&plan.html, HTML)].into_iter().flatten().collect()
         }
-        // arboard offers a file list with the names file managers read (`text/uri-list` and GNOME's own).
-        Some(Primary::Files) => return Ok(None),
+        // `data-control` lets arboard offer a file list; `wl_data_device` publishes it directly.
+        Some(Primary::Files) if !include_files => return Ok(None),
+        Some(Primary::Files) => {
+            let Some(files) = plan.files.as_ref() else { return Ok(None) };
+            let list = uri_list(&files.paths, false);
+            let gnome = format!("copy\n{list}");
+            vec![(files.index, URI_LIST, list.into_bytes()), (files.index, GNOME_COPIED_FILES, gnome.into_bytes())]
+        }
         _ => [text(&plan.text, UTF8_TEXT), text(&plan.html, HTML), text(&plan.rtf, RTF), text(&plan.mathml, MATHML)].into_iter().flatten().collect(),
     };
     let Some(first) = parts.iter().map(|&(index, _, _)| index).min() else { return Ok(None) };
@@ -224,38 +406,228 @@ pub(super) fn wayland_offer(plan: &Plan<'_>, owner: &[u8]) -> Result<Option<(usi
     Ok(Some((first, offer)))
 }
 
-/// The plan written as one Wayland offer ([`wayland_offer`]), with no plain-text names added by
-/// wl-clipboard-rs; `None` when the plan needs arboard.
-fn wayland_write(plan: &Plan<'_>, owner: &[u8]) -> Result<Option<usize>, ClipboardError> {
-    let Some((first, offer)) = wayland_offer(plan, owner)? else { return Ok(None) };
-    let sources = offer
-        .into_iter()
-        .map(|(mime, data)| MimeSource { source: Source::Bytes(data.into()), mime_type: copy::MimeType::Specific(mime.into()) })
-        .collect();
-    let mut options = Options::new();
-    options.omit_additional_text_mime_types(true);
-    options.copy_multi(sources).map_err(|error| ClipboardError::Other(error.to_string()))?;
-    Ok(Some(first))
+/// Clears the Wayland `wl_data_device` selection when that backend is active.
+pub(super) fn clear_wayland_data_device(state: &mut State) -> Option<Result<(), ClipboardError>> {
+    #[cfg(target_os = "linux")]
+    if let Some((WaylandBackend::DataDevice(wl), _)) = resolve_wayland(state) {
+        return Some(wl.write(Vec::new()).map_err(|error| match error {
+            WaylandWriteError::Unavailable => ClipboardError::Unavailable,
+            WaylandWriteError::Failed(reason) => ClipboardError::Other(reason),
+        }));
+    }
+    let _ = state;
+    None
 }
 
-pub(super) fn write(handle: &mut arboard::Clipboard, state: &mut State, plan: &Plan<'_>, owner: &[u8]) -> Result<usize, ClipboardError> {
-    let wayland = wayland_types().is_some();
-    if wayland && let Some(index) = wayland_write(plan, owner)? {
-        state.forget();
-        return Ok(index);
+/// Writes `plan` via `wl-clipboard-rs` (`data-control`) or `wl_data_device` when active.
+/// Returns `None` when X11/arboard should handle the write.
+pub(super) fn try_wayland_write(state: &mut State, plan: &Plan<'_>, owner: &[u8]) -> Option<Result<usize, ClipboardError>> {
+    match resolve_wayland(state)? {
+        (WaylandBackend::DataControl, _) => {
+            let (first, offer) = match wayland_offer(plan, owner) {
+                Ok(Some(offer)) => offer,
+                Ok(None) => return None,
+                Err(error) => return Some(Err(error)),
+            };
+            let sources = offer
+                .into_iter()
+                .map(|(mime, data)| MimeSource { source: Source::Bytes(data.into()), mime_type: copy::MimeType::Specific(mime.into()) })
+                .collect();
+            let mut options = Options::new();
+            options.omit_additional_text_mime_types(true);
+            if let Err(error) = options.copy_multi(sources) {
+                return Some(Err(ClipboardError::Other(error.to_string())));
+            }
+            state.forget();
+            Some(Ok(first))
+        }
+        #[cfg(target_os = "linux")]
+        (WaylandBackend::DataDevice(wl), _) => {
+            let (first, offer) = match build_wayland_offer(plan, owner, true) {
+                Ok(Some(offer)) => offer,
+                Ok(None) => return Some(Err(ClipboardError::NoFormat)),
+                Err(error) => return Some(Err(error)),
+            };
+            let items: Vec<(String, Vec<u8>)> = offer.into_iter().map(|(mime, data)| (mime.to_owned(), data)).collect();
+            if let Err(error) = wl.write(items) {
+                return Some(Err(match error {
+                    WaylandWriteError::Unavailable => ClipboardError::Unavailable,
+                    WaylandWriteError::Failed(reason) => ClipboardError::Other(reason),
+                }));
+            }
+            state.forget();
+            Some(Ok(first))
+        }
     }
+}
+
+pub(super) fn write_arboard(handle: &mut arboard::Clipboard, state: &mut State, plan: &Plan<'_>) -> Result<usize, ClipboardError> {
+    let wayland_data_control = data_control_types(state).is_some();
     let (index, _) = arboard_write(handle, plan)?;
-    // On Wayland arboard's offer carries no marker, and on X11 the owner may be unreadable:
-    // `owns` can't tell then, and the caller compares content.
-    let recorded = if wayland { None } else { state.targets().and_then(x11::Targets::owner) };
+    // On Wayland data-control arboard's offer carries no marker, and on X11 the owner may be
+    // unreadable: `owns` can't tell then, and the caller compares content.
+    let recorded = if wayland_data_control { None } else { state.targets().and_then(x11::Targets::owner) };
     state.mark = recorded.map_or(Mark::Unmarked, Mark::X11);
     Ok(index)
 }
 
+/// Reads plain text directly from `wl_data_device` when that backend is active (`None` otherwise).
+pub(super) fn read_wayland_text(state: &mut State, limit: u64) -> Option<Result<Option<String>, ClipboardError>> {
+    #[cfg(target_os = "linux")]
+    if let Some((WaylandBackend::DataDevice(wl), types)) = resolve_wayland(state) {
+        let Some(mime) = TEXT_ALIASES.into_iter().find_map(|alias| offered_name(&types, alias)) else {
+            return Some(Ok(None));
+        };
+        let bytes = match wl.read(mime, limit) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return Some(Ok(None)),
+            Err(WaylandReadError::TooLarge) => return Some(Err(ClipboardError::TooLarge { limit })),
+            Err(WaylandReadError::Failed(reason)) => return Some(Err(ClipboardError::Other(reason))),
+        };
+        let text = match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+        };
+        if text.len() as u64 > limit {
+            return Some(Err(ClipboardError::TooLarge { limit }));
+        }
+        return Some(Ok(Some(text)));
+    }
+    let _ = (state, limit);
+    None
+}
+
+/// Reads HTML directly from `wl_data_device` when that backend is active (`None` otherwise).
+pub(super) fn read_wayland_html(state: &mut State, limit: u64) -> Option<Result<Option<String>, ClipboardError>> {
+    #[cfg(target_os = "linux")]
+    if let Some((WaylandBackend::DataDevice(wl), types)) = resolve_wayland(state) {
+        let Some(mime) = HTML_ALIASES.into_iter().find_map(|alias| offered_name(&types, alias)) else {
+            return Some(Ok(None));
+        };
+        let bytes = match wl.read(mime, limit) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return Some(Ok(None)),
+            Err(WaylandReadError::TooLarge) => return Some(Err(ClipboardError::TooLarge { limit })),
+            Err(WaylandReadError::Failed(reason)) => return Some(Err(ClipboardError::Other(reason))),
+        };
+        let html = decode_html_bytes(bytes);
+        if html.len() as u64 > limit {
+            return Some(Err(ClipboardError::TooLarge { limit }));
+        }
+        return Some(Ok(Some(html)));
+    }
+    let _ = (state, limit);
+    None
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn decode_html_bytes(bytes: Vec<u8>) -> String {
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).collect();
+        return String::from_utf16_lossy(&units).trim_end_matches('\0').to_owned();
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|&c| u16::from_be_bytes(c)).collect();
+        return String::from_utf16_lossy(&units).trim_end_matches('\0').to_owned();
+    }
+    String::from_utf8_lossy(&bytes).trim_end_matches('\0').to_owned()
+}
+
+/// Reads a bitmap directly from `wl_data_device` when that backend is active (`None` otherwise).
+pub(super) fn read_wayland_image(state: &mut State, limit: u64) -> Option<Result<Option<ClipboardImage>, ClipboardError>> {
+    #[cfg(target_os = "linux")]
+    if let Some((WaylandBackend::DataDevice(wl), types)) = resolve_wayland(state) {
+        let (mime, format) = if let Some(name) = offered_name(&types, PNG) {
+            (name, image::ImageFormat::Png)
+        } else if let Some(name) = BMP_ALIASES.into_iter().find_map(|alias| offered_name(&types, alias)) {
+            (name, image::ImageFormat::Bmp)
+        } else {
+            return Some(Ok(None));
+        };
+        let bytes = match wl.read(mime, MAX_ENCODED_IMAGE_BYTES) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return Some(Ok(None)),
+            Err(WaylandReadError::TooLarge) => return Some(Err(ClipboardError::TooLarge { limit: MAX_ENCODED_IMAGE_BYTES })),
+            Err(WaylandReadError::Failed(reason)) => return Some(Err(ClipboardError::Other(reason))),
+        };
+        return Some(decode_image_bytes(&bytes, format, limit).map(Some));
+    }
+    let _ = (state, limit);
+    None
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn decode_image_bytes(bytes: &[u8], format: image::ImageFormat, limit: u64) -> Result<ClipboardImage, ClipboardError> {
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(limit.max(64 * 1024));
+    reader.limits(limits);
+    let dynamic = reader.decode().map_err(|error| match error {
+        image::ImageError::Limits(_) => ClipboardError::TooLarge { limit },
+        _ => ClipboardError::Undecodable,
+    })?;
+    let rgba_bytes = u64::from(dynamic.width())
+        .checked_mul(u64::from(dynamic.height()))
+        .and_then(|pixels| pixels.checked_mul(4))
+        .filter(|&bytes| bytes <= limit && usize::try_from(bytes).is_ok());
+    if rgba_bytes.is_none() {
+        return Err(ClipboardError::TooLarge { limit });
+    }
+    let rgba = dynamic.into_rgba8();
+    let (width, height) = rgba.dimensions();
+    let raw = rgba.into_raw();
+    Ok(ClipboardImage { width, height, rgba: raw })
+}
+
+pub(super) fn parse_portal_key(bytes: &[u8]) -> Option<String> {
+    let key = std::str::from_utf8(bytes).ok()?.trim();
+    if key.is_empty() || key.len() > 512 || key.bytes().any(|b| b == 0 || b < 0x20) {
+        return None;
+    }
+    Some(key.to_owned())
+}
+
+/// Reads copied file paths from an `application/vnd.portal.filetransfer` offer via XDG FileTransfer portal.
+pub(super) fn read_portal_files(state: &mut State, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+    let Some(types) = wayland_types(state) else { return Ok(None) };
+    let Some(name) = offered_name(&types, PORTAL_FILE_TRANSFER) else { return Ok(None) };
+    let Some(bytes) = wayland_read(state, name, MAX_PORTAL_KEY_BYTES)? else { return Ok(None) };
+    let Some(key) = parse_portal_key(&bytes) else { return Ok(None) };
+    portal_retrieve_files(&key, limit).map(Some)
+}
+
+fn portal_retrieve_files(key: &str, limit: usize) -> Result<Vec<PathBuf>, ClipboardError> {
+    use zbus::zvariant::Value;
+
+    let key = key.to_owned();
+    let call = async move {
+        let conn = zbus::Connection::session().await.map_err(|e| e.to_string())?;
+        let options: std::collections::HashMap<&str, Value<'_>> = std::collections::HashMap::new();
+        let reply = conn
+            .call_method(
+                Some("org.freedesktop.portal.Documents"),
+                "/org/freedesktop/portal/documents",
+                Some("org.freedesktop.portal.FileTransfer"),
+                "RetrieveFiles",
+                &(key.as_str(), options),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let files: Vec<String> = reply.body().deserialize().map_err(|e| e.to_string())?;
+        Ok::<Vec<String>, String>(files)
+    };
+    let timeout = async {
+        async_io::Timer::after(std::time::Duration::from_secs(2)).await;
+        Err::<Vec<String>, String>("timed out waiting for FileTransfer portal".to_owned())
+    };
+    let files = async_io::block_on(futures_lite::future::or(call, timeout)).map_err(ClipboardError::Other)?;
+    Ok(files.into_iter().take(limit.saturating_add(1)).map(PathBuf::from).collect())
+}
+
 pub(super) fn rtf(state: &mut State, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
-    if let Some(types) = wayland_types() {
+    if let Some(types) = wayland_types(state) {
         return match rtf_target(&types) {
-            Some(mime) => wayland_read(mime, limit),
+            Some(mime) => wayland_read(state, mime, limit),
             None => Ok(None),
         };
     }
@@ -287,9 +659,9 @@ pub(super) fn x11_may_hold_file_list(offered: &[String], cut: bool) -> bool {
 /// also requested when the owner's `TARGETS` list is longer than the part that was read; on
 /// Wayland [`limit_types`] keeps the file-list types of the whole offer.
 pub(super) fn file_list(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
-    if let Some(types) = wayland_types() {
-        return match offered_name(&types, mime) {
-            Some(name) => wayland_read(name, limit),
+    if let Some(types) = wayland_types(state) {
+        return match offered_name(&types, mime).map(str::to_owned) {
+            Some(name) => wayland_read(state, &name, limit),
             None => Ok(None),
         };
     }
@@ -303,9 +675,9 @@ pub(super) fn file_list(state: &mut State, mime: &str, limit: u64) -> Result<Opt
 /// The bytes of `mime` on offer, read by the name the source offers it under. On X11 that is the
 /// target name; a copy from this process there holds only arboard's targets.
 pub(super) fn encoded(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
-    if let Some(types) = wayland_types() {
-        return match offered_name(&types, mime) {
-            Some(name) => wayland_read(name, limit),
+    if let Some(types) = wayland_types(state) {
+        return match offered_name(&types, mime).map(str::to_owned) {
+            Some(name) => wayland_read(state, &name, limit),
             None => Ok(None),
         };
     }
@@ -316,19 +688,24 @@ pub(super) fn encoded(state: &mut State, mime: &str, limit: u64) -> Result<Optio
     }
 }
 
-pub(super) fn formats(state: &mut State) -> Vec<String> {
-    if let Some(types) = wayland_types() {
-        return types;
+fn offered_for(state: &mut State, asker: Asker) -> Offered {
+    if let Some((backend, formats)) = resolve_wayland(state) {
+        return Offered { formats, data_device: backend.is_data_device() };
     }
-    state.targets().map(x11::Targets::offered).unwrap_or_default()
+    Offered { formats: state.targets_for(asker).map(x11::Targets::offered).unwrap_or_default(), data_device: false }
 }
 
-/// [`formats`] for the paste probe, which retries a failed X11 connection after the growing wait.
-pub(super) fn probe_formats(state: &mut State) -> Vec<String> {
-    if let Some(types) = wayland_types() {
-        return types;
-    }
-    state.targets_for(Asker::Probe).map(x11::Targets::offered).unwrap_or_default()
+pub(super) fn offered(state: &mut State) -> Offered {
+    offered_for(state, Asker::User)
+}
+
+/// [`offered`] for the paste probe, which retries a failed X11 connection after the growing wait.
+pub(super) fn probe_offered(state: &mut State) -> Offered {
+    offered_for(state, Asker::Probe)
+}
+
+pub(super) fn formats(state: &mut State) -> Vec<String> {
+    offered_for(state, Asker::User).formats
 }
 
 /// `None` for every type but [`URI_LIST`] on X11: [`encoded`] reads only a type that [`formats`]
@@ -344,7 +721,7 @@ pub(super) fn probe_holds_encoded(state: &mut State, mime: &str) -> Option<bool>
 }
 
 fn holds_encoded_for(state: &mut State, mime: &str, asker: Asker) -> Option<bool> {
-    if mime != URI_LIST || wayland_types().is_some() {
+    if mime != URI_LIST || wayland_types(state).is_some() {
         return None;
     }
     let (offered, cut) = state.targets_for(asker).map(x11::Targets::offered_and_cut).unwrap_or_default();
@@ -352,14 +729,18 @@ fn holds_encoded_for(state: &mut State, mime: &str, asker: Asker) -> Option<bool
 }
 
 pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
-    if let Some(types) = wayland_types() {
+    if let Mark::X11(recorded) = state.mark {
+        let current = state.targets()?.owner();
+        return Some(current == Some(recorded));
+    }
+    if let Some(types) = wayland_types(state) {
         if matches!(state.mark, Mark::Unmarked) {
             return None;
         }
         if !types.iter().any(|mime| mime == OWNER_MIME) {
             return Some(false);
         }
-        return match wayland_read(OWNER_MIME, owner.len() as u64) {
+        return match wayland_read(state, OWNER_MIME, owner.len() as u64) {
             Ok(marker) => Some(marker.is_some_and(|marker| marker == owner)),
             // A marker longer than ours is another process's.
             Err(ClipboardError::TooLarge { .. }) => Some(false),

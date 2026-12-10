@@ -484,26 +484,33 @@ impl<'b> BodyHooks<'b> {
                     // shrink step gave it, never wider than the role's;
                     // in the row's least measure it runs in the unbounded room, so its content takes its least.
                     let sizing = self.sizing(props);
-                    // What is left of the line in the counting sweep of a row given its width is no room a unit of it
-                    // was given: the row counts the unit at the width it asks for, as a leaf reports its ideal in no
-                    // room, and narrows it after. A row sized from its content counts it in the room that row runs in.
-                    let counting = matches!(env.shrink, Some(crate::layout::Shrink::Count(_))) && !env.content.0;
+                    // Under `RowUnitCount::Asked` what is left of the line in the counting sweep of a row given its
+                    // width is no room a unit of it was given: the row counts the unit at the width it asks for, as a
+                    // leaf reports its ideal in no room, and narrows it after. A row sized from its content counts it in
+                    // the room that row runs in, and so does every row under `RowUnitCount::Room` (the default).
+                    let counted = matches!(env.shrink, Some(crate::layout::Shrink::Count(_))) && !env.content.0;
+                    let counting = counted && env.values.get::<crate::layout::RowUnitCount>() == crate::layout::RowUnitCount::Asked;
                     let x = match sizing.role_width() {
                         Some(_) if sizing.role_width_narrows() && env.least => room.x,
                         Some(role) if sizing.role_width_narrows() => {
                             // Not narrowed by a row's shrink step, it runs at most in its room: a unit around it (a
                             // `Lazy` the row narrowed) holds its room. Counted, it takes the role's width.
                             let most = super::regions::least_of(tokens, Some(role));
-                            let within = (!counting).then_some(room.x);
+                            let within = (!counted).then_some(room.x);
                             cap.map_or(within.map_or(most, |within| most.min(within)), |cap| cap.min(most))
                         }
                         Some(role) => super::regions::least_of(tokens, Some(role)),
                         // Counted, it measures its content unbounded along x (`scope_regions`), as the row's probe for
                         // its units' leasts runs it.
                         None if counting && !fills => f32::INFINITY,
-                        // Given its width, it runs in that width, never past what is left of its row: a body the row
-                        // narrows stays inside the row's end.
-                        None => cap.map_or(room.x, |cap| room.x.min(cap)),
+                        // Given its width, it runs in that width, as a leaf shows at its: a row that cannot fit its
+                        // units at their least keeps their widths and runs past its end, so what is left of the line
+                        // for its last units is less than the row gave them. Under `RowUnitCount::Room` it runs at most
+                        // in what is left of the line, as it was counted there.
+                        None if env.values.get::<crate::layout::RowUnitCount>() == crate::layout::RowUnitCount::Room => {
+                            cap.map_or(room.x, |cap| room.x.min(cap))
+                        }
+                        None => cap.unwrap_or(room.x),
                     };
                     // A most height is a share of the flow's whole height, not of what the earlier siblings left: in the
                     // real run a sibling above that fills has taken its share already, which the measuring run counted as

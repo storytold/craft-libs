@@ -359,7 +359,13 @@ fn a_refused_print_keeps_a_held_dialog_open_until_a_value_changes() {
     assert!(print_disabled(&fixture), "Print waits disabled for the app's answer");
     assert_eq!(host.borrow().held_state(id), Some(HeldOk::Waiting));
 
-    on_print(&host, |dialog| dialog.answer_ok(Err(Label::from(REFUSED))));
+    let (_, warnings) = craft_testkit::log::warnings(|| {
+        on_print(&host, |dialog| dialog.answer_ok(Err(Label::from(REFUSED))));
+        // A late worker reply after the refusal has already been shown must not log a second error.
+        on_print(&host, |dialog| dialog.answer_ok(Err(Label::from("late reply"))));
+    })
+    .expect("capture print dialog warnings");
+    assert_eq!(warnings, [format!("Print dialog refused the request: {REFUSED}")]);
     assert_eq!(host.borrow().held_state(id), Some(HeldOk::Refused(Label::from(REFUSED))));
     fixture.idle(4);
     assert!(host.borrow().is_open::<HostedPrint>(), "a refusal keeps the dialog open");
@@ -739,4 +745,26 @@ fn the_paper_stands_inset_in_the_preview_well() {
         .expect("a white sheet is painted");
     assert!(paper.left() > room.left() + 2.0 && room.right() > paper.right() + 2.0, "the well shows beside the sheet: {room:?} {paper:?}");
     assert!(paper.top() > room.top() + 2.0 && room.bottom() > paper.bottom() + 2.0, "the well shows above and below the sheet: {room:?} {paper:?}");
+}
+
+/// In the sectioned dialog the two native actions share a single host event.
+/// Properties must not also render a second button for the same action.
+#[trial]
+fn sectioned_print_offers_a_single_properties_action() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut state = State::default();
+    state.settings.destination = Destination::Printer("Office".into());
+    state.printers = vec![Printer::new("Office")];
+    let dialog = HostedPrint::new(state, DialogFields::default(), Vec::new()).layout(PrintLayout::Sections).driver(DriverControls::Properties);
+    host.borrow_mut().open(dialog);
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.idle(4);
+    let properties = fixture.by_label("Properties…").expect("the Properties… button");
+    assert!(fixture.by_label("Setup…").is_none());
+    fixture.click(&properties);
+    fixture.idle(4);
+    assert_eq!(on_print(&host, HostedPrint::take_setup), Some(true));
+    assert_eq!(on_print(&host, HostedPrint::take_setup), Some(false));
 }

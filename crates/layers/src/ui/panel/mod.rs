@@ -23,6 +23,7 @@ pub use footer::{LayersFooterAction, LayersFooterButton};
 pub use menu::{LayersMenuAction, LayersPanelCommands, LayersPanelKeys, panel_rows};
 #[cfg(feature = "screen-testing")]
 pub(crate) use row::FX_BADGE;
+pub use row::LAYER_THUMB_CHECKER;
 
 use std::cell::{Cell, RefCell};
 
@@ -81,8 +82,11 @@ craft_ui::words! {
         kind_layer: "layersPanel.kindLayer" = "layer";
         kind_guide: "layersPanel.kindGuide" = "guide";
         kind_spine: "layersPanel.kindSpine" = "spine";
+        kind_video: "layersPanel.kindVideo" = "video layer";
         clipped: "layersPanel.clipped" = "clipped";
         locked: "layersPanel.locked" = "locked";
+        fully_locked: "layersPanel.fullyLocked" = "fully locked";
+        partly_locked: "layersPanel.partlyLocked" = "partly locked";
         linked: "layersPanel.linked" = "linked";
         layer_mask: "layersPanel.layerMask" = "layer mask";
         vector_mask: "layersPanel.vectorMask" = "vector mask";
@@ -105,6 +109,10 @@ craft_ui::words! {
         filter_options: "layersPanel.filterOptions" = "Filter Options";
         row_menu: "layersPanel.rowMenu" = "Layer";
         label_color_menu: "layersPanel.labelColorMenu" = "Label Color";
+        hide_this_layer: "layersPanel.hideThisLayer" = "Hide this layer";
+        show_this_layer: "layersPanel.showThisLayer" = "Show this layer";
+        show_hide_others: "layersPanel.showHideOthers" = "Show/Hide all other layers";
+        no_color: "layersPanel.noColor" = "No Color";
     }
 }
 
@@ -171,7 +179,7 @@ type FooterFn<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 ///   commands ([`LayersPanelCommands`]).
 /// - **Pointer**: clicks select (Cmd/Ctrl toggles, Shift extends, the empty space clears), the eye
 ///   and lock columns sweep, Alt-click on an eye shows only that layer, the eye's right-click opens
-///   its colour menu, a modified thumbnail click is a [`LayersEvent::ThumbClick`], double clicks
+///   its menu (show or hide the row, show or hide the others, the label colours), a modified thumbnail click is a [`LayersEvent::ThumbClick`], double clicks
 ///   rename or activate, rows drag to reorder (Alt copies) and onto the footer, a mask thumbnail drags onto
 ///   another layer's row to move the mask there and the `fx` badge to move every effect (Alt copies). The empty space's
 ///   right-click opens the host's menu for no row ([`MenuTarget::row`] `None`). With Cmd/Ctrl held over a thumbnail
@@ -552,8 +560,15 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                     let properties = tree.properties();
                     let modes =
                         tree.blend_modes(properties.as_ref().is_some_and(|p| p.group), properties.as_ref().map_or("normal", |p| &p.blend_key));
+                    let background_percent_hover_only = properties.as_ref().is_some_and(|p| !p.editable)
+                        && cx
+                            .selection
+                            .active
+                            .as_ref()
+                            .is_some_and(|active| cx.selection.layers.as_slice() == std::slice::from_ref(active) && tree.info(active).background);
                     let mut edits = Vec::new();
-                    let props = BlendProps { properties: properties.as_ref(), modes: &modes, edits: Outbox::new(&mut edits) };
+                    let props =
+                        BlendProps { properties: properties.as_ref(), modes: &modes, background_percent_hover_only, edits: Outbox::new(&mut edits) };
                     let _ = MemoView::new("layers-blend-rows", props, show_blend_rows).show(ui);
                     events.borrow_mut().extend(edits.into_iter().map(LayersEvent::Properties));
                 }
@@ -608,11 +623,13 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
 struct BlendProps<'a> {
     properties: Option<&'a LayerProperties>,
     modes: &'a [Entry<String>],
+    background_percent_hover_only: bool,
     edits: Outbox<'a, LayerPropertyEdit>,
 }
 
 fn show_blend_rows(props: &mut BlendProps<'_>, ui: &mut Ui) {
-    for edit in BlendRows::new(props.properties, props.modes).show(ui).events {
+    let rows = BlendRows::new(props.properties, props.modes).background_percent_hover_only(props.background_percent_hover_only);
+    for edit in rows.show(ui).events {
         props.edits.send(edit);
     }
 }

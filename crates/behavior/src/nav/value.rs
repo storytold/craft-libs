@@ -111,12 +111,33 @@ pub fn step_until_changed<T: PartialEq + Copy>(from: T, step: impl Fn(T) -> T, s
     }
 }
 
+/// How a single-value control reads the wheel's part notches and modifiers ([`wheel_step_by`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WheelRule {
+    /// Every share steps at least one notch; Shift scales the notch by `large / small` and Alt by `fine / small`, both
+    /// together keep it, as the arrow keys do.
+    #[default]
+    Scaled,
+    /// An options bar's field: only whole wheel lines step, so a share of part of a notch steps nothing (the parts do
+    /// not add up). Shift, with or without Ctrl/Cmd, scales the notch by `large / small`. Alt or Ctrl/Cmd alone step a
+    /// plain notch on a field whose small step is whole, and nothing on a field with a fractional one. Shift with Alt
+    /// keeps the notch, as with `Scaled`, whatever the field's step. A share of points or pages steps one notch, as
+    /// with `Scaled`.
+    Bar,
+}
+
 /// Maps a wheel share to the new value of a single-value control: one `notch` per whole wheel line the share carries
 /// ([`Wheel::lines`]), and one for a share of points or pages, up for positive scroll. Vertical scroll counts first;
 /// horizontal scroll counts when there is none (a vertical-only control ignores it), flipped under right-to-left text.
 /// Shift scales the notch by `large / small` and Alt by `fine / small`; both together keep the notch, as the arrow
-/// keys do. Zero scroll is `Ignored`.
+/// keys do. Zero scroll is `Ignored`. This is [`wheel_step_by`] with [`WheelRule::Scaled`].
 pub fn wheel_step(steps: &ValueSteps, axes: ValueAxes, wheel: &Wheel, rtl: bool) -> StepResult {
+    wheel_step_by(steps, axes, wheel, rtl, WheelRule::Scaled)
+}
+
+/// [`wheel_step`] with part notches and modifiers read by `rule`.
+pub fn wheel_step_by(steps: &ValueSteps, axes: ValueAxes, wheel: &Wheel, rtl: bool, rule: WheelRule) -> StepResult {
     let (along, lines) = if wheel.scroll.y != 0.0 {
         (wheel.scroll.y, wheel.lines.y)
     } else if matches!(axes, ValueAxes::Vertical) || wheel.scroll.x == 0.0 {
@@ -126,12 +147,30 @@ pub fn wheel_step(steps: &ValueSteps, axes: ValueAxes, wheel: &Wheel, rtl: bool)
     } else {
         (wheel.scroll.x, wheel.lines.x)
     };
-    let notches = f64::from(lines.abs().trunc().max(1.0));
-    let scale = match (wheel.mods.shift, wheel.mods.alt) {
-        (true, false) if steps.small != 0.0 => steps.large / steps.small,
-        (false, true) if steps.small != 0.0 => steps.fine / steps.small,
-        _ => 1.0,
+    let scale = match rule {
+        WheelRule::Scaled => match (wheel.mods.shift, wheel.mods.alt) {
+            (true, false) if steps.small != 0.0 => steps.large / steps.small,
+            (false, true) if steps.small != 0.0 => steps.fine / steps.small,
+            _ => 1.0,
+        },
+        WheelRule::Bar => {
+            let command = wheel.mods.cmd || wheel.mods.ctrl;
+            match (wheel.mods.shift, wheel.mods.alt || command) {
+                (true, _) if !wheel.mods.alt && steps.small != 0.0 => steps.large / steps.small,
+                (false, true) if steps.small.fract() != 0.0 => return StepResult::Ignored,
+                _ => 1.0,
+            }
+        }
     };
+    let notches = match rule {
+        WheelRule::Scaled => f64::from(lines.abs().trunc().max(1.0)),
+        // Lines are zero for a share of points or pages: one notch, as `Scaled` takes it.
+        WheelRule::Bar if lines == 0.0 => 1.0,
+        WheelRule::Bar => f64::from(lines.abs().trunc()),
+    };
+    if notches == 0.0 {
+        return StepResult::Ignored;
+    }
     let delta = steps.notch * scale * notches * f64::from(along.signum());
     StepResult::Set((steps.value + delta).clamp(steps.min, steps.max))
 }

@@ -3,7 +3,7 @@
 
 use craft_behavior::geometry::quad::BoxState;
 use craft_behavior::kurbo::{Point, Rect, Size};
-use craft_behavior::{CancelReason, EditEvent, Mixed, RulerUnits};
+use craft_behavior::{CancelReason, EditEvent, Mixed, RulerUnits, Ticks};
 use craft_draw::ui::transform::{FieldArrangement, SizeUnit, TransformField, TransformFields, TransformGroups, TransformRow, TransformSource};
 use craft_ui::canvas::{CanvasRulers, RulerText};
 use craft_ui::contract::Bind;
@@ -33,6 +33,7 @@ struct Config {
     groups: TransformGroups,
     document: Option<Size>,
     relative: bool,
+    length_decimals: Option<fn(UnitKind) -> usize>,
 }
 
 struct Harness {
@@ -41,7 +42,15 @@ struct Harness {
 }
 
 fn plain() -> Config {
-    Config { bar: false, size_unit: SizeUnit::default(), rulers: None, groups: TransformGroups::ALL, document: None, relative: false }
+    Config {
+        bar: false,
+        size_unit: SizeUnit::default(),
+        rulers: None,
+        groups: TransformGroups::ALL,
+        document: None,
+        relative: false,
+        length_decimals: None,
+    }
 }
 
 fn harness_of(row: TransformRow, config: Config) -> Harness {
@@ -71,6 +80,9 @@ fn harness_of(row: TransformRow, config: Config) -> Harness {
         }
         if config.relative {
             fields = fields.relative(Bind::bound(relative));
+        }
+        if let Some(rule) = config.length_decimals {
+            fields = fields.length_decimals(rule);
         }
         let output = fields.show(ui);
         events.extend(output.events);
@@ -664,4 +676,35 @@ fn a_scrub_ended_by_an_undo_keeps_the_undone_box() {
     fixture.release_at(glyph + egui::vec2(40.0, 0.0)).settle();
     assert_eq!(*row.borrow(), undone, "the release after the Undo commits nothing");
     assert!(!events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the release emits no commit: {:?}", events.borrow());
+}
+
+/// Four decimals for millimetres and one for everything else, as a host might ask.
+fn four_for_millimetres(kind: UnitKind) -> usize {
+    if kind == UnitKind::Millimetres { 4 } else { 1 }
+}
+
+/// The fields of the start box measured in millimetres (a document unit is a point), with `length_decimals`.
+fn millimetres(length_decimals: Option<fn(UnitKind) -> usize>) -> Harness {
+    let mm = RulerText::new(RulerUnits::new(25.4 / 72.0, Ticks::decimal(false)), UnitKind::Millimetres);
+    let config = Config { rulers: Some(CanvasRulers::new(mm, mm, Point::ZERO)), size_unit: SizeUnit::length(mm, mm), length_decimals, ..plain() };
+    harness_of(TransformRow::new(BoxState::from_rect(START), 0.0), config)
+}
+
+/// A host's length decimals set what X, Y, W and H show: with four for millimetres the 100 pt side reads 35.2778 and a
+/// typed change of 0.001 mm sets that height; without the rule the unit's own two decimals show 35.28.
+#[trial]
+fn a_hosts_length_decimals_show_finer_millimetres() {
+    let texts = |h: &Harness| h.fixture.texts().iter().map(|painted| painted.text.clone()).collect::<Vec<_>>();
+    let start = BoxState::from_rect(START);
+
+    let mut h = millimetres(Some(four_for_millimetres));
+    let shown = texts(&h);
+    assert!(shown.iter().any(|text| text.contains("35.2778")), "H shows four decimals: {shown:?}");
+    assert!(shown.iter().any(|text| text.contains("70.5556")), "W shows four decimals: {shown:?}");
+    h.type_into("Height", "35.2788");
+    let height = h.row().state.quad[0].distance(h.row().state.quad[3]);
+    assert!(h.row().state != start && (height * 25.4 / 72.0 - 35.2788).abs() < 1e-9, "a 0.001 mm change applies: {:?}", h.row());
+
+    let shown = texts(&millimetres(None));
+    assert!(shown.iter().any(|text| text.contains("35.28")) && !shown.iter().any(|text| text.contains("35.2778")), "{shown:?}");
 }

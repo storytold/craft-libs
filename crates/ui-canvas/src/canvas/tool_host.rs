@@ -757,7 +757,7 @@ impl<'m> ToolHost<'m> {
         // A tool's view goes through the canvas's clamp, and its ease through the canvas's one zoom ease; a view that
         // jumps stops that ease.
         if let Some(view) = response.view.as_mut() {
-            *view = pass.clamped(*view);
+            *view = pass.clamped(*view, requests.pan.is_some() && before.is_some_and(|before| before.center != view.center));
             if let (Some(scroll_all), Some(before)) = (requests.pan, before) {
                 response.pan = Some(ViewPan::new(view.center - before.center, scroll_all));
             }
@@ -1528,8 +1528,8 @@ impl<'a, 't: 'a> Run<'a, 't> {
         }
     }
 
-    /// For a gesture whose tool takes every move: one drag call per pointer move of the pass after its press, inside
-    /// the click distance too, their times spread from the last delivered move to the pass time. False when the tool
+    /// For a gesture whose tool takes every move: one drag call per pointer move of the pass after its press and before
+    /// its release, inside the click distance too, their times spread from the last delivered move to the pass time. False when the tool
     /// does not take every move or the pass has no move to give it.
     fn every_move(&mut self, start: PressStart, press: &PressState) -> bool {
         let Some(active) = self.state.gesture else { return false };
@@ -1538,8 +1538,10 @@ impl<'a, 't: 'a> Run<'a, 't> {
         }
         let moves: Vec<(Pos2, Option<PointerSample>)> = pointer::with_pass_pointer(self.ctx, |pass| {
             let from = pass.events.iter().rposition(|event| matches!(event, PointerEvent::Pressed { .. })).map_or(0, |at| at + 1);
+            // A move after the gesture's release is a hover (a pen lifting in the pass), not part of the drag.
             pass.events[from..]
                 .iter()
+                .take_while(|event| !matches!(event, PointerEvent::Released { button, .. } if *button == start.button))
                 .filter_map(|event| match event {
                     PointerEvent::Moved { at, sample, .. } => Some((*at, *sample)),
                     _ => None,
