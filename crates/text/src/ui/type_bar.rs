@@ -277,6 +277,16 @@ impl<'a> TypeBar<'a> {
             let button = IconButton::new(IconId::new("panels_top_left")).label(bar_words.panels.clone()).show(ui);
             panels = clicked(&button);
         });
-        TypeBarOutput { response: row.output.response().clone(), edits, preview_family, preview_style, rested_family, requests, size_out_of_range, warp, panels }
+        TypeBarOutput {
+            response: row.output.response().clone(),
+            edits,
+            preview_family,
+            preview_style,
+            rested_family,
+            requests,
+            size_out_of_range,
+            warp,
+            panels,
+        }
     }
 }
