@@ -881,15 +881,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     // egui's widget moves the caret to any press, so the selection from before the press is put back.
     let secondary = crate::runtime::pointer::frame_raw(ctx).press.is_some_and(|press| press.button == craft_behavior::PointerButton::Secondary);
     let kept = selection(ctx, widget).filter(|(caret, anchor)| secondary && caret != anchor);
-    let diag_before = selection(ctx, widget);
     let shown = text_edit::show(input.ui, &env, edit);
-    if reports_up_down(input.options) && input.focused {
-        eprintln!(
-            "DIAG a_field_that_reports_up_and_down_keeps_them_and_hands_each_back: up_down={up_down:?} keep={:?} caret {diag_before:?} -> {:?}",
-            input.keys.keep,
-            selection(ctx, widget)
-        );
-    }
     record_access_edits(ctx, input.id, state, &before_widget, &display, &shown.edits);
     crate::runtime::pointer::record_text_widget(ctx, widget, input.id);
     keep_focus_and_place_caret(ctx, widget, &input, &shown, focused_before && state.preedit.is_none());

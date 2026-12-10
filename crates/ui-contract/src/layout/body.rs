@@ -1509,9 +1509,6 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
             units.extend(handed);
         });
     }
-    if leaves.iter().any(ranked_within) {
-        eprintln!("DIAG a_ranked_part_leaves_before_its_ranked_group: hand row={id:?} nested_in={nested_in:?} leaves={}", leaves.len());
-    }
     if let Some(container) = labelled {
         scope::record_row_min(&ctx, container, fixed + fills + leaves.iter().map(|leaf| leaf.widths.least).sum::<f32>());
     }
@@ -1578,16 +1575,6 @@ fn settle_shrink(
             }
             dropped.0.extend(nested_dropped.iter().copied());
         });
-    }
-    if ranks.contains(&Some(3)) || nested.iter().any(|units| !units.is_empty()) || gone.contains(&true) {
-        eprintln!(
-            "DIAG a_ranked_part_leaves_before_its_ranked_group: settle row={:?} room={room:.1} rank_room={rank_room:.1} fixed={fixed:.1} ranks={ranks:?} ideals={:?} nested={:?} gone={gone:?} nested_dropped={} caps={:?}",
-            id,
-            units.iter().map(|unit| unit.ideal).collect::<Vec<_>>(),
-            nested.iter().map(|units| units.iter().map(|unit| (unit.unit.rank, unit.unit.widths.ideal)).collect::<Vec<_>>()).collect::<Vec<_>>(),
-            nested_dropped.len(),
-            widths.iter().map(|cap| (cap.width, cap.dropped)).collect::<Vec<_>>(),
-        );
     }
     if !nested_dropped.is_empty() {
         let given = layout_memory::ShrinkGiven { dropped: true, narrowed: true };
