@@ -408,7 +408,7 @@ impl Default for Session {
 impl Session {
     /// Highest session version this build reads. Newer files get `SessionError::Version`,
     /// not a parse error.
-    pub const FORMAT_VERSION: u32 = 3;
+    pub const FORMAT_VERSION: u32 = Self::BASIC_FOLDER_FORMAT_VERSION;
 
     /// The version a session declares when nothing in it needs a newer reader.
     const BASE_FORMAT_VERSION: u32 = 1;
@@ -423,6 +423,9 @@ impl Session {
     /// field and would drop it on save, so the file would reopen as managed media the host may
     /// rewrite or move.
     const EXTERNAL_SOURCE_VERSION: u32 = 3;
+
+    /// A basic folder kind is unknown to v1 through v3.
+    const BASIC_FOLDER_FORMAT_VERSION: u32 = 4;
 
     pub fn new(name: impl Into<String>, sample_rate: SampleRate) -> Self {
         let mut s = Session {
@@ -790,12 +793,14 @@ impl Session {
     /// declares the version that added it: an older reader then refuses it with
     /// `SessionError::Version` rather than a generic parse error. A linked source declares
     /// v3 too: an older reader would read it, but saving from it would drop the link.
+    /// A basic folder declares v4 so older readers reject the version before parsing its kind.
     /// Identities and digests stay readable by older builds, which only lose them on save.
     fn saved_format_version(&self) -> u32 {
         let needs = |version: u32, used: bool| if used { version } else { Self::BASE_FORMAT_VERSION };
         needs(Self::MXF_SOURCE_VERSION, self.sources.iter().any(|s| s.format == crate::FileFormat::Mxf))
             .max(needs(Self::EXTERNAL_SOURCE_VERSION, self.sources.iter().any(|s| s.reference.external)))
             .max(needs(Self::INSTRUMENT_ROUTE_VERSION, self.uses_instrument_routes()))
+            .max(needs(Self::BASIC_FOLDER_FORMAT_VERSION, self.tracks.iter().any(|t| t.kind == TrackKind::BasicFolder)))
     }
 
     /// Any `Route::Instrument` on a track's input, output or send.
@@ -1297,7 +1302,76 @@ mod tests {
         let mut plain = Session::default();
         plain.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
         let head: serde_json::Value = serde_json::from_str(&plain.to_json().unwrap()).unwrap();
-        assert_eq!(head["format_version"], serde_json::json!(Session::BASE_FORMAT_VERSION), "nothing v2-only stays v1");
+        assert_eq!(head["format_version"], serde_json::json!(1), "nothing v2-only stays v1");
+    }
+
+    /// A basic folder is a kind older readers do not know. Its file declares a version above
+    /// every one they read, so they refuse it by version, not with a parse error; this build
+    /// reads it back with the members still inside.
+    #[test]
+    fn a_session_with_a_basic_folder_saves_above_older_readers_and_keeps_its_members() {
+        let mut s = Session::default();
+        let folder = s.add_track(TrackKind::BasicFolder, ChannelFormat::Stereo, Some("Drums"));
+        let member = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Kick"));
+        s.track_mut(member).unwrap().folder = Some(folder);
+        s.track_mut(folder).unwrap().folder_open = false;
+        let alone: serde_json::Value = serde_json::from_str(&s.to_json().unwrap()).unwrap();
+        assert_eq!(alone["format_version"], serde_json::json!(4), "a basic folder alone declares v4");
+        // An instrument route as well must not pull the version back down.
+        let keys = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Keys"));
+        s.track_mut(member).unwrap().mixer.input = Route::Instrument { track: keys, bus: 1 };
+
+        let text = s.to_json().unwrap();
+        let head: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(head["format_version"], serde_json::json!(4), "readers up to v3 refuse it by version");
+
+        let back = Session::from_json(&text).unwrap();
+        assert_eq!(back.track(folder).map(|t| (t.kind, t.folder_open)), Some((TrackKind::BasicFolder, false)));
+        assert_eq!(back.track(member).and_then(|t| t.folder), Some(folder), "the member stays inside");
+    }
+
+    /// The version a file declares is a contract with older readers, so it is checked against
+    /// literal versions, not the constants that produce it.
+    #[test]
+    fn each_feature_declares_the_version_older_readers_expect() {
+        let saved = |s: &Session| -> serde_json::Value {
+            serde_json::from_str::<serde_json::Value>(&s.to_json().unwrap()).unwrap()["format_version"].clone()
+        };
+
+        let mut plain = Session::default();
+        plain.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+        assert_eq!(saved(&plain), serde_json::json!(1), "neither feature");
+
+        let mut routing = Session::default();
+        let bus = routing.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Bus"));
+        let inside = routing.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        routing.track_mut(inside).unwrap().folder = Some(bus);
+        assert_eq!(saved(&routing), serde_json::json!(1), "routing folder only");
+
+        let mut instrument = Session::default();
+        let keys = instrument.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+        let out = instrument.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+        instrument.track_mut(out).unwrap().mixer.input = Route::Instrument { track: keys, bus: 1 };
+        assert_eq!(saved(&instrument), serde_json::json!(2), "instrument route only");
+
+        let mut basic = Session::default();
+        basic.add_track(TrackKind::BasicFolder, ChannelFormat::Stereo, None);
+        assert_eq!(saved(&basic), serde_json::json!(4), "basic folder only");
+
+        let both = instrument.add_track(TrackKind::BasicFolder, ChannelFormat::Stereo, None);
+        instrument.track_mut(out).unwrap().folder = Some(both);
+        assert_eq!(saved(&instrument), serde_json::json!(4), "basic folder and instrument route");
+    }
+
+    /// A track kind this build does not know fails the load; it is never read as another kind.
+    #[test]
+    fn an_unknown_track_kind_is_refused() {
+        let mut s = Session::default();
+        s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let mut v = serde_json::to_value(&s).unwrap();
+        v["format_version"] = serde_json::json!(Session::FORMAT_VERSION);
+        v["tracks"][0]["kind"] = serde_json::json!("SomeNewerFolder");
+        assert!(matches!(Session::from_json(&v.to_string()), Err(SessionError::Format(m)) if m.contains("SomeNewerFolder")));
     }
 
     #[test]
@@ -1448,7 +1522,7 @@ mod tests {
         session.sources[0].format = crate::FileFormat::Mxf;
         let text = session.to_json().unwrap();
         assert!(version(&session).as_u64() > before.as_u64(), "an MXF source needs a newer reader");
-        assert_eq!(version(&session), serde_json::json!(Session::FORMAT_VERSION));
+        assert_eq!(version(&session), serde_json::json!(3), "external sources retain v3");
         assert_eq!(Session::from_json(&text).unwrap().sources, session.sources);
     }
 
