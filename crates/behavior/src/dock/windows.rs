@@ -251,7 +251,9 @@ impl<D: Clone + Eq + Hash> DocumentWindows<D> {
 
         self.transpose_panes(self.docked_columns());
         self.docked.extend(self.floating.drain(..).map(|(group, _)| group));
-        if self.docked.len() > count && let Some(lead) = self.docked.iter().position(|group| group.documents.contains(active)) {
+        if self.docked.len() > count
+            && let Some(lead) = self.docked.iter().position(|group| group.documents.contains(active))
+        {
             let mut first = self.docked.remove(lead);
             first.shown = Some(active.clone());
             let tail = self.docked.split_off(count - 1);
