@@ -2,9 +2,13 @@
 
 use craft_ui::contract::{Bind, Props as _, Show as _, Sizing};
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::{NumberField, NumberLook};
+use craft_ui::text::{NumberFace, NumberField, NumberLook, StepArrows};
+use egui::Rect;
 use std::cell::Cell;
 use std::rc::Rc;
+
+/// Rounding room for comparing laid-out edges.
+const SLACK: f32 = 0.5;
 
 /// The ends of a range whose two texts are the same length and different widths: the inline look sets the number in
 /// the proportional face, where "1" is narrower than "0", so "100" is wider than "111".
@@ -45,4 +49,94 @@ fn a_range_is_sized_by_the_shaped_width_of_every_value_it_shows() {
     assert!(low > high + 1.0, "the label face sets 100 wider than 111: {low} against {high}");
     assert!(ranged + 0.5 >= low, "the range is as wide as its wider end: {ranged} against {low}");
     assert!(ranged + 0.5 >= high, "the range is as wide as its other end: {ranged} against {high}");
+}
+
+/// What a split-fraction field over a tempo range shows under `look`: each field's rect, the room its step arrows
+/// take in the field showing the widest value, and the runs the frame painted.
+struct SplitSeen {
+    widest: Rect,
+    narrowest: Rect,
+    arrows: Rect,
+    /// Each painted run's text, rect and whether it was cut.
+    texts: Vec<(String, Rect, bool)>,
+}
+
+fn split_fields(look: NumberLook) -> SplitSeen {
+    let shown = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING, egui::Id::NULL)));
+    let seen = shown.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let field = |ui: &mut egui::Ui, value: f64, salt: &'static str| {
+            NumberField::new("Tempo", Bind::given(Some(value)))
+                .face(NumberFace::SplitFraction)
+                .range(20.0..=999.999)
+                .fixed_decimals(3)
+                .step_arrows(StepArrows::Trailing)
+                .sizing(Sizing::Content)
+                .id_salt(salt)
+                .show(ui)
+                .response
+        };
+        let widest = field(ui, 999.999, "widest");
+        let narrowest = field(ui, 20.0, "narrowest");
+        seen.set((widest.rect, narrowest.rect, widest.id));
+    });
+    fixture.root_value(look);
+    fixture.settle();
+    let (widest, narrowest, id) = shown.get();
+    let up = fixture.part_rect(id, NumberField::STEP_UP).expect("the up step arrow");
+    let down = fixture.part_rect(id, NumberField::STEP_DOWN).expect("the down step arrow");
+    let texts = fixture.texts().iter().map(|run| (run.text.clone(), run.rect, run.elided)).collect();
+    SplitSeen { widest, narrowest, arrows: up.union(down), texts }
+}
+
+/// The split face sets the whole part large and the fraction small, so the plain text's width is not the room it
+/// needs: a field measured from one run in one face clips the fraction or runs it under the step arrows. Both runs of
+/// the range's widest value stand inside the field and clear of its arrows, uncut, and a field showing the narrow end
+/// keeps the same room, under every number look.
+#[trial]
+fn a_split_fraction_field_holds_the_widest_value_clear_of_its_arrows() {
+    for look in [NumberLook::Centred, NumberLook::Inline, NumberLook::Plain] {
+        let seen = split_fields(look);
+        let run = |text: &str| seen.texts.iter().find(|run| run.0 == text).unwrap_or_else(|| panic!("{look:?}: no run {text:?}"));
+        let (whole, fraction) = (run("999"), run(".999"));
+        assert!(fraction.1.left() + SLACK >= whole.1.right(), "{look:?}: the fraction follows the whole part");
+        for (text, rect, elided) in [whole, fraction] {
+            assert!(!elided, "{look:?}: {text:?} was cut");
+            assert!(rect.left() + SLACK >= seen.widest.left(), "{look:?}: {text:?} starts outside its field");
+            assert!(rect.right() <= seen.arrows.left() + SLACK, "{look:?}: {text:?} runs under the step arrows");
+        }
+        assert!(seen.narrowest.width() + SLACK >= seen.widest.width(), "{look:?}: the narrow end's field is narrower than the range's widest value");
+    }
+}
+
+/// The widths of content-sized fields over a range: one with a format that writes a long text for the high end only,
+/// one with no format, and one with no range sized by the long text alone.
+fn formatted_widths() -> [f32; 3] {
+    let shown = Rc::new(Cell::new([0.0; 3]));
+    let seen = shown.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let width = |ui: &mut egui::Ui, value: f64, ranged: bool, formatted: bool, salt: &'static str| {
+            let mut field = NumberField::new("Rate", Bind::given(Some(value))).fixed_decimals(0).sizing(Sizing::Content).id_salt(salt);
+            if ranged {
+                field = field.range(1.0..=4.0);
+            }
+            if formatted {
+                field = field.format(|value| if value >= 4.0 { "Every incoming sample".to_owned() } else { format!("{value}") });
+            }
+            field.show(ui).response.rect.width()
+        };
+        seen.set([width(ui, 1.0, true, true, "formatted"), width(ui, 1.0, true, false, "plain"), width(ui, 4.0, false, true, "alone")]);
+    });
+    fixture.settle();
+    shown.get()
+}
+
+/// A format writes the whole shown text, so a range is sized by the format's text at both ends, not the digits: the
+/// field showing its low end makes room for the long text of its high end, as wide as a field sized by that text
+/// alone, and wider than the same range with no format.
+#[trial]
+fn a_formatted_range_is_sized_by_the_text_of_both_ends() {
+    let [formatted, plain, alone] = formatted_widths();
+    assert!(formatted + SLACK >= alone, "the range holds the format's text of its high end: {formatted} against {alone}");
+    assert!(formatted > plain + SLACK, "the format's text sizes the range, not its digits: {formatted} against {plain}");
 }

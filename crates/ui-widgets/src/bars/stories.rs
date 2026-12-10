@@ -192,6 +192,44 @@ fn ranked_row_in_a_narrow_bar(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     .into()
 }
 
+/// The widths of `bar_nested_fit`, wide to narrow: one that holds every member, one that holds some of the ranked
+/// members, and one that holds little more than the unranked row.
+const NESTED_WIDTHS: [f32; 3] = [STATUS_WIDTH, TOOLS_NARROW + 60.0, NARROW + 40.0];
+
+/// A bar whose ranked group holds a ranked part, at three widths: the part ranked below everything leaves first, the
+/// low-ranked row next, then the group with the rest of its members; the unranked row stays at every width.
+#[story(Bar<'static>, covers = [], drive = Drive::Never)]
+fn bar_nested_fit(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let mut output = StoryOutput::default();
+    Stack::new().show(ui, |ui, _| {
+        for (at, width) in NESTED_WIDTHS.into_iter().enumerate() {
+            let shown = crate::testing::memory::scoped_by(ui, at, |ui| {
+                ui.set_max_width(width);
+                Bar::new(format!("Transport {}", at + 1), BarKind::Tool)
+                    .show(ui, |ui, _| {
+                        Row::new().fit_rank(3).show(ui, |ui, _| {
+                            Button::new("Volume").show(ui);
+                            Row::new().fit_rank(1).show(ui, |ui, _| {
+                                Button::new("Pitch").show(ui);
+                            });
+                        });
+                        Row::new().fit_rank(2).show(ui, |ui, _| {
+                            Button::new("Seek through the song").show(ui);
+                        });
+                        Row::new().show(ui, |ui, _| {
+                            Button::new("Play").show(ui);
+                        });
+                    })
+                    .output
+            });
+            if at == 0 {
+                output = shown.into();
+            }
+        }
+    });
+    output
+}
+
 /// The brush tool's bar: Home and the tool, the brush cells, a rule, the sampling group and its hint, then commit
 /// and cancel.
 #[story(Bar<'static>, covers = [], drive = Drive::Never)]

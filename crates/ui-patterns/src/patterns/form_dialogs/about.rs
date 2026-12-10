@@ -308,10 +308,14 @@ pub struct AboutDialog<'a> {
     /// link it reads from [`AboutOutput::link`]. A link is reported either way.
     #[prop]
     open_links: bool,
-    /// One app button in the footer beside OK or Close, in the platform's order; it does not close the dialog.
+    /// One app button in the footer beside OK or Close, in the platform's order; it does not close the dialog. The app
+    /// builds it as a [`DialogRole::Other`] button.
     #[prop(into)]
     action: Option<FooterButton>,
 }
+
+/// The place of the app's button ([`AboutDialog::action`]) among the footer buttons the dialog gives, after OK or Close.
+const ACTION_BUTTON: usize = 1;
 
 impl<'a> AboutDialog<'a> {
     /// The dialog over `info` and `credits`, opening on the About tab.
@@ -333,7 +337,8 @@ impl<'a> AboutDialog<'a> {
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> AboutOutput {
         let AboutDialog { info, credits, open, tab, licenses, mut app_tabs, layout, column, open_links, action } = self;
-        let _ = action; // P3(shell-w2): sh.F10
+        // The app's button reports and leaves the dialog open; it stands with the other outcomes in the footer's order.
+        let action = action.map(|button| button.stays_open(true));
         let licenses = licenses.unwrap_or_default();
         // The strip shows the titles while the body draws a tab, so it reads its own copy of them.
         let app_titles: Vec<Label> = app_tabs.as_deref().unwrap_or_default().iter().map(|app| app.title.clone()).collect();
@@ -352,7 +357,9 @@ impl<'a> AboutDialog<'a> {
             AboutLayout::Centred => common.ok.clone(),
             AboutLayout::Listed | AboutLayout::Column => words.close.clone(),
         };
-        let mut dialog = Dialog::new(title.clone()).collection_body().close_on_enter(true).buttons([FooterButton::new(button, DialogRole::Accept)]);
+        // OK or Close is the first button given, the app's button the second (`DialogOutput::picked` counts in this order).
+        let buttons = std::iter::once(FooterButton::new(button, DialogRole::Accept)).chain(action);
+        let mut dialog = Dialog::new(title.clone()).collection_body().close_on_enter(true).buttons(buttons);
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
@@ -405,8 +412,8 @@ impl<'a> AboutDialog<'a> {
             }
             *cx.memory::<View>() = view.borrow().clone();
         });
-        let DialogOutput { response, closed, .. } = shown_dialog.output;
-        AboutOutput { response, closed, link: link.into_inner(), action: false } // P3(shell-w2): sh.F11
+        let DialogOutput { response, closed, picked, .. } = shown_dialog.output;
+        AboutOutput { response, closed, link: link.into_inner(), action: picked == Some(ACTION_BUTTON) }
     }
 }
 
@@ -845,6 +852,10 @@ pub struct HostedAbout {
     layout: AboutLayout,
     column: AboutColumn,
     open_links: bool,
+    /// The app's footer button ([`AboutDialog::action`]).
+    action: Option<FooterButton>,
+    /// The app's button was activated since the last [`take_action`](HostedAbout::take_action).
+    acted: bool,
     #[cfg(feature = "testing")]
     facts: crate::testing::StoryOutput,
 }
@@ -864,9 +875,24 @@ impl HostedAbout {
             layout: AboutLayout::default(),
             column: AboutColumn::default(),
             open_links: false,
+            action: None,
+            acted: false,
             #[cfg(feature = "testing")]
             facts: crate::testing::StoryOutput::default(),
         }
+    }
+
+    /// One app button in the footer beside OK or Close ([`AboutDialog::action`]); it leaves the dialog open, and
+    /// [`take_action`](Self::take_action) reports it.
+    #[must_use]
+    pub fn action(mut self, button: impl Into<FooterButton>) -> Self {
+        self.action = Some(button.into());
+        self
+    }
+
+    /// Whether the app's button was activated since the last call, once.
+    pub fn take_action(&mut self) -> bool {
+        std::mem::take(&mut self.acted)
     }
 
     /// The license texts of the Licenses tab ([`AboutDialog::licenses`]); without any the dialog has no Licenses tab.
@@ -990,9 +1016,10 @@ impl StackDialog for HostedAbout {
             layout: self.layout,
             column: self.column,
             open_links: self.open_links,
-            action: None, // P3(shell-w2): sh.F10
+            action: self.action.clone(),
         }
         .show(ui);
+        self.acted |= shown.action;
         #[cfg(feature = "testing")]
         {
             self.facts = crate::contract::Outcome::story_facts(&shown);

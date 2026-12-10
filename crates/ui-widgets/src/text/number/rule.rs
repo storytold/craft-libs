@@ -31,12 +31,26 @@ impl<'a> NumberStepper<'a> {
 }
 
 /// The text a number field shows for a value outside text edit, in place of its own formatting.
-pub struct NumberFormat<'a>(#[allow(dead_code)] Box<dyn Fn(f64) -> String + 'a>); // P3(shell-w2): sp.S4
+pub struct NumberFormat<'a>(Box<dyn Fn(f64) -> String + 'a>);
 
 impl<'a> NumberFormat<'a> {
     /// The format that shows `format(value)` as the whole shown text of the value.
     pub fn new(format: impl Fn(f64) -> String + 'a) -> Self {
         NumberFormat(Box::new(format))
+    }
+
+    /// The text of `number`, in the shown unit.
+    pub(crate) fn text(&self, number: f64) -> String {
+        (self.0)(number)
+    }
+}
+
+/// `text` cut before its last `decimal`: the whole part, and the fraction with its point. Text with no point is all
+/// whole part. A split-fraction face sets the two in different sizes.
+pub(super) fn split_fraction(text: &str, decimal: char) -> (&str, &str) {
+    match text.rfind(decimal) {
+        Some(at) => text.split_at(at),
+        None => (text, ""),
     }
 }
 
@@ -229,8 +243,9 @@ impl<V: NumberValue> Ruled<V> {
     /// inside each, at most four, each written with its unit; for a name or an open range, the value alone. These are
     /// the candidates [`NumberCodec::widest`] weighs by character count, kept apart so a field can weigh them by the
     /// width they take in the face it paints. A field fitted to its value ([`super::NumberFit::Value`]) is sized for
-    /// the value alone.
-    pub(super) fn samples(&self, current: &V, fit: super::NumberFit) -> impl Iterator<Item = String> {
+    /// the value alone. With a caller's `format` each sample is that format's text of the number, the whole text the
+    /// field shows at rest.
+    pub(super) fn samples(&self, current: &V, fit: super::NumberFit, format: Option<&NumberFormat<'_>>) -> impl Iterator<Item = String> {
         let ranged = fit == super::NumberFit::Range && self.rule.low.is_finite() && self.rule.high.is_finite();
         let samples: Vec<String> = if current.named().is_none() && ranged {
             // A field that rounds what it commits shows no more places than that.
@@ -238,10 +253,14 @@ impl<V: NumberValue> Ruled<V> {
             let (low, high) = (self.rule.low, self.rule.high);
             let place = 10f64.powi(-i32::try_from(codec.decimals()).unwrap_or(i32::MAX));
             let inside = |end: f64, other: f64| (codec.decimals() > 0 && (other - end).abs() >= place).then(|| end + place.copysign(other - end));
-            let written = |number: f64| self.written(codec.format(&Some(number)));
+            let written = |number: f64| match format {
+                Some(format) => format.text(number),
+                None => self.written(codec.format(&Some(number))),
+            };
             [Some(low), Some(high), inside(low, high), inside(high, low)].into_iter().flatten().map(written).collect()
         } else {
-            vec![self.format(current)]
+            let formatted = format.zip(self.shown(current).filter(|_| current.named().is_none() && !self.mixed));
+            vec![formatted.map_or_else(|| self.format(current), |(format, number)| format.text(number))]
         };
         samples.into_iter()
     }
@@ -388,6 +407,8 @@ impl<V: NumberValue> Codec for Ruled<V> {
     }
 
     fn sample(&self, current: &V) -> Cow<'_, str> {
-        Cow::Owned(self.samples(current, super::NumberFit::Range).max_by_key(|text| text.chars().count()).unwrap_or_default())
+        // The codec outlives a pass and holds no caller's format; the field measures a formatted range itself
+        // (`samples` with the format), so this is the codec's own text.
+        Cow::Owned(self.samples(current, super::NumberFit::Range, None).max_by_key(|text| text.chars().count()).unwrap_or_default())
     }
 }

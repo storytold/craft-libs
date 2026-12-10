@@ -957,6 +957,100 @@ fn a_wheel_run_on_a_field_is_one_edit_gesture() {
     assert_eq!(gestures, ["begin", "commit", "begin", "commit"], "two edit gestures, the first committed: {:?}", steps.borrow());
 }
 
+/// A readout is a display you drag, as the settings dials are: with a vertical scrub axis, upward travel raises the
+/// value by the scrub step per point and sideways travel moves nothing; the drag is one edit gesture that commits once,
+/// on release; and the press that started it leaves no text edit behind, so typed digits change nothing.
+#[trial]
+fn a_readout_scrubs_up_by_half_a_step_a_point_and_commits_once_on_release() {
+    use craft_behavior::Axis;
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::NumberFace;
+    use std::rc::Rc;
+    const RATE: f64 = 0.5;
+    const TRAVEL: f32 = 24.0;
+    let value = Rc::new(RefCell::new(Some(START)));
+    let steps: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    let (held, seen) = (value.clone(), steps.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut guard = held.borrow_mut();
+        let out = NumberField::new("Buffer", Bind::bound(&mut *guard))
+            .id_salt("buffer")
+            .range(0.0..=1000.0)
+            .face(NumberFace::Readout)
+            .scrub_axis(Axis::Y)
+            .scrub_step(RATE)
+            .show(ui);
+        for event in &out.edit.events {
+            seen.borrow_mut().push(step_name(event));
+        }
+    });
+    fixture.settle();
+    let field = fixture.by_label("Buffer").expect("the readout");
+    let from = field.rect.center();
+
+    fixture.drag_at(from, Vec2::new(TRAVEL * 2.0, 0.0)).settle();
+    assert_eq!(*value.borrow(), Some(START), "sideways travel moved a vertical scrub");
+
+    steps.borrow_mut().clear();
+    fixture.drag_hold_at(from, Vec2::new(0.0, -TRAVEL));
+    let raised = value.borrow().unwrap_or(START) - START;
+    assert!(raised > 0.0, "upward travel did not raise the value");
+    assert!(raised <= f64::from(TRAVEL) * RATE + RATE, "the value rose {raised} over {TRAVEL} points, more than the scrub step a point");
+    assert!(!steps.borrow().contains(&"commit"), "the drag committed before its release: {:?}", steps.borrow());
+    fixture.release_at(from - Vec2::new(0.0, TRAVEL)).settle();
+    {
+        let steps = steps.borrow();
+        assert_eq!(steps.iter().filter(|step| **step == "begin").count(), 1, "one gesture: {steps:?}");
+        assert_eq!(steps.iter().filter(|step| **step == "commit").count(), 1, "the release commits once: {steps:?}");
+        assert_eq!(steps.last(), Some(&"commit"), "{steps:?}");
+    }
+
+    let after = *value.borrow();
+    fixture.type_text("5").settle();
+    assert_eq!(*value.borrow(), after, "typing reached a readout as text");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), after, "a typed draft committed on a readout");
+}
+
+/// The split face paints its two runs at rest and hands the room to the text part once a click focuses it: typed digits
+/// commit, and with the focus gone the two runs are painted again. A focused readout steps on Up.
+#[trial]
+fn a_split_field_edits_after_a_click_and_paints_its_runs_again_when_focus_leaves_and_a_readout_steps_on_up() {
+    use craft_ui::buttons::Button;
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::NumberFace;
+    use std::rc::Rc;
+    let value = Rc::new(RefCell::new(Some(120.0)));
+    let held = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut guard = held.borrow_mut();
+        NumberField::new("Tempo", Bind::bound(&mut *guard)).id_salt("tempo").range(20.0..=999.999).fixed_decimals(3).face(NumberFace::SplitFraction).show(ui);
+        Button::new("Elsewhere").show(ui);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Tempo").expect("the split field");
+    fixture.click(&field).settle();
+    fixture.type_text("77").settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), Some(77.0), "digits typed after a click did not commit");
+    let elsewhere = fixture.by_label("Elsewhere").expect("the other control");
+    fixture.click(&elsewhere).settle();
+    let runs: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    assert!(runs.iter().any(|text| text == ".000"), "the fraction run is not painted again: {runs:?}");
+    assert!(!runs.iter().any(|text| text == "77.000"), "the plain text stays after focus left: {runs:?}");
+
+    let level = Rc::new(RefCell::new(Some(START)));
+    let held = level.clone();
+    let mut readout = Fixture::new(move |ui| {
+        let mut guard = held.borrow_mut();
+        NumberField::new("Buffer", Bind::bound(&mut *guard)).id_salt("buffer").range(0.0..=1000.0).face(NumberFace::Readout).show(ui);
+    });
+    readout.settle();
+    readout.key(Key::Tab, Modifiers::NONE).settle();
+    readout.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert!(level.borrow().unwrap_or(START) > START, "Up did not step a focused readout");
+}
+
 /// An arrow over a typed sum applies the sum first and steps from it, and the field keeps focus.
 #[trial]
 fn arrow_keys_step_from_a_typed_sum() {

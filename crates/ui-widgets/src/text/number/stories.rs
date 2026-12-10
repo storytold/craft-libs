@@ -1,6 +1,6 @@
 //! Stories of `NumberField`.
 
-use super::{NamedOr, NumberField, NumberFit, NumberLook, NumberName, NumberPick, NumberPrecision, StepArrows, UnitPlacement};
+use super::{NamedOr, NumberFace, NumberField, NumberFit, NumberLook, NumberName, NumberPick, NumberPrecision, StepArrows, UnitPlacement};
 use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Validity};
 use crate::display::Text;
 use crate::form::{Field, FieldGroup};
@@ -445,4 +445,66 @@ fn number_field_inch_mark(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         },
     );
     out.flatten().map(StoryOutput::from).unwrap_or_default()
+}
+
+/// The tempo range a split-fraction well is sized for: its widest value is 999.999.
+const TEMPO: std::ops::RangeInclusive<f64> = 20.0..=999.999;
+
+/// A tempo well ([`NumberFace::SplitFraction`]): the whole beats large and the thousandths one type step smaller on
+/// the same baseline, right-aligned before the step arrows; a click shows the plain number to type over.
+#[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Split fraction")]
+fn number_field_split_fraction(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    NumberField::new("Tempo", data.bind("tempo", Some(120.0)))
+        .range(TEMPO)
+        .step(1.0)
+        .fixed_decimals(3)
+        .step_arrows(StepArrows::Trailing)
+        .face(NumberFace::SplitFraction)
+        .show(ui)
+        .edit
+        .into()
+}
+
+/// Drags the readout up by a few points, scrubbing its value up.
+fn scrub_readout(fixture: &mut Fixture) {
+    if let Some(field) = fixture.by_label("Buffer") {
+        fixture.drag_at(field.center(), egui::vec2(0.0, -24.0));
+    }
+    fixture.idle(2);
+}
+
+/// A settings dial ([`NumberFace::Readout`]): the value centred in a sunken well with no arrows, raised by an upward
+/// drag (`scrub_axis(Axis::Y)`) and stepped by Up and Down; it never enters text edit.
+#[story(NumberField<'static>, covers = [], drive = Drive::Custom(scrub_readout), title = "Readout")]
+fn number_field_readout(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    NumberField::new("Buffer", data.bind("buffer", Some(256.0)))
+        .range(32.0..=4096.0)
+        .step(32.0)
+        .scrub_step(16.0)
+        .fixed_decimals(0)
+        .face(NumberFace::Readout)
+        .scrub_axis(craft_behavior::Axis::Y)
+        .show(ui)
+        .edit
+        .into()
+}
+
+/// Fields whose shown text is the host's own (`format`): a gain written with its sign and decibels, and the same
+/// format in a split-fraction well. Editing shows the plain number.
+#[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Formatted")]
+fn number_field_formatted(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let out = FieldGroup::new("Formatted").show(ui, |ui, _| {
+        let first = row("Gain").show(ui, |ui, _| {
+            NumberField::new("Gain", data.bind("gain", Some(-3.5))).range(-60.0..=12.0).step(0.5).format(|v| format!("{v:+.1} dB")).show(ui).edit
+        });
+        row("Rate").show(ui, |ui, _| {
+            NumberField::new("Rate", data.bind("rate", Some(44.1)))
+                .range(8.0..=192.0)
+                .format(|v| format!("{v:.1} kHz"))
+                .face(NumberFace::SplitFraction)
+                .show(ui);
+        });
+        first.inner
+    });
+    out.inner.flatten().map(StoryOutput::from).unwrap_or_default()
 }

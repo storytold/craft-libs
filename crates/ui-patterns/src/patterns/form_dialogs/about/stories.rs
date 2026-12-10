@@ -8,6 +8,7 @@ use super::{
 use crate::contract::Show as _;
 use crate::dialog::stories::hosted;
 use crate::display::Text;
+use crate::sections::{DialogRole, FooterButton};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use egui::{Color32, ColorImage, Ui};
 use std::sync::{Arc, LazyLock};
@@ -100,6 +101,15 @@ fn about_dialog_app_tab(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             Text::new("Deutsch 1.1 · 91% translated").show(ui);
         });
         HostedAbout::new(info(community, false), CREDITS.clone()).app_tab(languages).tab(AboutTab::App(0))
+    })
+}
+
+/// The dialog with the app's own footer button beside OK: a press reports it and leaves the dialog open.
+#[story(AboutDialog<'static>, covers = [], drive = Drive::Never, title = "About with an app button")]
+fn about_with_action(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let community = *data.value("community_button", true);
+    hosted(ui, data, community, || {
+        HostedAbout::new(info(community, false), CREDITS.clone()).action(FooterButton::new("Copy diagnostics", DialogRole::Other))
     })
 }
 

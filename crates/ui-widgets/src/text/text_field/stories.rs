@@ -229,6 +229,32 @@ fn text_field_tab_reports(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown.inner.map(StoryOutput::from).unwrap_or_default()
 }
 
+/// The lines a recalling field steps through, oldest first.
+const RECALLED: [&str; 3] = ["play", "loop 4", "tempo 128"];
+
+/// A command line that recalls earlier lines: Up takes the line before the one shown, Down the one after, and the
+/// caret never moves for them; Tab stays in the field and is reported too (`tab_reports` beside `up_down_reports`).
+#[story(TextField<'static, PlainText>, covers = [], drive = Drive::Never)]
+fn text_field_recalls_lines(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let ((line, line_at), (at, _)) = data.pair_at(("line", String::new()), ("recalled", RECALLED.len()));
+    let shown = Stack::new().show(ui, |ui, _| {
+        let field = TextField::new("Command", line_at.bind(&mut *line)).tab_reports().up_down_reports().show(ui);
+        // `at` is the index of the recalled line shown, or the length for the fresh line past the newest.
+        match field.up_down {
+            Some(true) if *at > 0 => *at -= 1,
+            Some(false) if *at < RECALLED.len() => *at += 1,
+            _ => {}
+        }
+        if field.up_down.is_some() {
+            *line = RECALLED.get(*at).map_or_else(String::new, |recalled| (*recalled).to_owned());
+        }
+        let readout = if *at < RECALLED.len() { format!("Recalled line {} of {}", *at + 1, RECALLED.len()) } else { String::from("New line") };
+        Text::new(readout).shade(Shade::Muted).show(ui);
+        field
+    });
+    shown.inner.map(StoryOutput::from).unwrap_or_default()
+}
+
 /// One line of a document of lines: Enter, Backspace at the start and a paste with a line break are left to the host,
 /// and the readout shows the last one the field reported.
 #[story(TextField<'static, PlainText>, covers = [], drive = Drive::Never)]

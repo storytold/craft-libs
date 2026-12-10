@@ -15,7 +15,7 @@ use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, Entry, Focus as _, Input, MeasureCx, Numeric, OverlayUi, Overlays as _, PaintUi,
     PartsCx, Pointer as _, Props as _, Role, Scrub, Sizing, Styled as _, WordSetCx as _,
 };
-use crate::primitives::{TextOptions, TextRun};
+use crate::primitives::{HAlign, PaintShape, TextOptions, TextRun};
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind, Units};
 use crate::runtime::frame;
 use crate::style::{ComponentStyle, Ink, Span, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
@@ -34,7 +34,7 @@ mod rule;
 mod value;
 
 pub use rule::{NumberFormat, NumberStepper};
-use rule::{Rule, Ruled, in_f32_range, key_scale, round_to};
+use rule::{Rule, Ruled, in_f32_range, key_scale, round_to, split_fraction};
 pub use value::{NamedOr, NumberName, NumberOutput, NumberPick, NumberValue, RangeAlert};
 
 /// The step of an arrow press, the wheel and a scrub when the field sets none.
@@ -179,6 +179,13 @@ const SLIDER: PartKey = PartKey::new("slider");
 /// The step halves, whose press applies a typed draft first on a field that commits typed text (`commit_typed`).
 const STEP_HALVES: &[PartKey] = &[NumberField::STEP_UP, NumberField::STEP_DOWN];
 
+/// The role of a split-fraction face's whole part, and of its text in edit.
+const SPLIT_WHOLE: TypeRole = TypeRole::BodyLarge;
+/// The role of a split-fraction face's fraction: one type step below the whole part.
+const SPLIT_FRACTION: TypeRole = TypeRole::Body;
+/// The role of a readout face's run.
+const READOUT: TypeRole = TypeRole::Label;
+
 /// The style of a number field: the field look, which the chevrons are laid out by, and the unit's text.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -194,6 +201,12 @@ pub struct NumberStyle {
     field: FieldStyle,
     /// The colour of the inside label's glyph, a scrub handle.
     handle: Stateful<StyleColor>,
+    /// The ink of the split face's two runs.
+    face_ink: Stateful<StyleColor>,
+    /// The ink of the readout face's run.
+    readout_ink: Stateful<StyleColor>,
+    /// The fill of the readout face's well.
+    well: Stateful<StyleColor>,
     /// The width of one number cell at the control's size (`size.length.number`), padding included.
     cell: f32,
 }
@@ -259,15 +272,14 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     step_arrows: StepArrows,
     /// How the value is drawn: the app's look (the default), a split fraction or a draggable readout.
     #[prop]
-    #[allow(dead_code)] // P3(shell-w2): sh.F8
     face: NumberFace,
     /// The axis a scrub drag reads; `Axis::Y` raises the value on upward travel.
     #[prop]
-    #[allow(dead_code)] // P3(shell-w2): sp.S3
     scrub_axis: craft_behavior::Axis,
-    /// The text shown for a value outside text edit, and its access value; edit shows the plain number.
+    /// The text shown for a value outside text edit, and its access value; edit shows the plain number. It is the
+    /// whole shown text: the field draws no unit beside it, and its fixed decimals and explicit plus do not apply to
+    /// it; the floor text still wins at the low end, and a derived value shows it in parentheses.
     #[prop(func = "Fn(f64) -> String")]
-    #[allow(dead_code)] // P3(shell-w2): sp.S4
     format: Option<NumberFormat<'a>>,
     #[style_key]
     status_zoom: bool,
@@ -388,6 +400,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     trailing: Vec<Adornment>,
     /// Width of the current value in this pass, including its caret.
     value_width: f32,
+    /// The text part was declared this pass, so it draws the value; otherwise the face paints its own runs.
+    text_declared: bool,
 }
 
 impl<'a> NumberField<'a, Option<f64>> {
@@ -483,6 +497,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             leading: Vec::new(),
             trailing: Vec::new(),
             value_width: 0.0,
+            text_declared: false,
         }
         .label(label)
     }
@@ -610,6 +625,19 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.options.arrows_from_end = inline;
         self.options.select_on_focus |= inline;
         self.options.enter_leaves |= inline;
+        // A face of its own sets its text the same under every look: the split face's edit text stands at the end in
+        // the whole part's role and accent ink, as its runs do at rest; the readout has no edit text.
+        if self.face != NumberFace::Plain {
+            let split = self.face == NumberFace::SplitFraction;
+            self.options.centred = !split;
+            self.options.end_aligned = split;
+            self.options.mono = false;
+            self.options.role = if split { SPLIT_WHOLE } else { READOUT };
+            self.options.tabular = true;
+            self.options.ink = split.then_some(Ink::Accent);
+            self.options.inline = false;
+            self.options.arrows_from_end = false;
+        }
         self.precision = env.get();
         if let Some(lengths) = self.lengths {
             self.scale = env.units().length_scale(lengths).unwrap_or(1.0);
@@ -622,9 +650,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// The unit the field shows with its number: the field's own, else the symbol of its unit kind; none when the host
-    /// draws it after the field.
+    /// draws it after the field, or when the caller's format writes the whole shown text.
     fn unit_label(&self, units: &Units) -> Option<Label> {
-        if !self.unit_inside() {
+        if !self.unit_inside() || self.format.is_some() {
             return None;
         }
         self.unit.clone().or_else(|| self.unit_kind.map(|kind| units.symbol(kind).into()))
@@ -662,6 +690,96 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             Some(unit) => format!("({number} {})", unit.as_str()),
             None => format!("({number})"),
         }
+    }
+
+    /// The caller's format of `value`, for a number the field shows; `None` without a format, and for a name, a blank
+    /// or a number that is not finite, which show as they would without it.
+    fn formatted(&self, value: &V) -> Option<String> {
+        let format = self.format.as_ref()?;
+        if value.named().is_some() || self.shows_blank(Some(value)) {
+            return None;
+        }
+        self.shown_number(Some(value)).map(|number| format.text(number))
+    }
+
+    /// The text of `value` as the field reads it out: the floor text at the low end, else the caller's format, else
+    /// the codec's text.
+    fn read_text(&self, value: &V, ruled: &Ruled<V>, env: &EnvView<'_>) -> String {
+        self.floor_value_text(Some(value), env).or_else(|| self.formatted(value)).unwrap_or_else(|| ruled.format(value))
+    }
+
+    /// The text `value` shows while the field is not in edit: [`read_text`](Self::read_text), in parentheses for a
+    /// derived value (the floor text stays bare).
+    fn rest_text(&self, value: &V, ruled: &Ruled<V>, env: &EnvView<'_>) -> String {
+        self.floor_value_text(Some(value), env).unwrap_or_else(|| {
+            let text = self.formatted(value).unwrap_or_else(|| ruled.format(value));
+            if self.derives(Some(value)) { self.derived_text(&text, &env.units()) } else { text }
+        })
+    }
+
+    /// Whether `value` shows text at rest other than the codec's own, which the text part then shows in its place.
+    fn rests_apart(&self, value: &V, env: &EnvView<'_>) -> bool {
+        self.floor_value_text(Some(value), env).is_some() || self.derives(Some(value)) || self.formatted(value).is_some()
+    }
+
+    /// The step arrows the field shows: none on a readout.
+    fn arrows(&self) -> StepArrows {
+        if self.face == NumberFace::Readout { StepArrows::Hidden } else { self.step_arrows }
+    }
+
+    /// The size of `sample` in the face the field paints it in at rest. A split face's two runs are laid side by side,
+    /// and it holds the plain text it shows in edit too.
+    fn sample_size(&self, cx: &MeasureCx<'_, Self>, sample: &str, decimal: char) -> Vec2 {
+        let run = |text: &str, role: TypeRole| {
+            let span = Span::new(text.to_owned());
+            let span = if self.options.tabular { span.tabular() } else { span };
+            TextRun::spans(vec![span]).role(role)
+        };
+        match self.face {
+            NumberFace::Plain => cx.field_text(&run(sample, self.value_role())),
+            NumberFace::Readout => cx.field_text(&run(sample, READOUT)),
+            NumberFace::SplitFraction => {
+                let (whole, fraction) = split_fraction(sample, decimal);
+                let whole = cx.field_text(&run(whole, SPLIT_WHOLE));
+                let fraction = cx.layout(&run(fraction, SPLIT_FRACTION)).size();
+                let split = Vec2::new(whole.x + fraction.x, whole.y.max(fraction.y));
+                split.max(cx.field_text(&run(sample, SPLIT_WHOLE)))
+            }
+        }
+    }
+
+    /// The text a face of its own paints: the value at rest, the "Mixed" word or the dash.
+    fn face_text(&self, cx: &Cx<'_, Self>, ruled: &Ruled<V>) -> String {
+        match cx.value() {
+            Some(value) if !self.shows_blank(Some(value)) => self.rest_text(value, ruled, &cx.env),
+            None if self.mixed_word => cx.env.resolve(&cx.words::<TextWords>().mixed).as_str().to_owned(),
+            _ => BLANK.to_owned(),
+        }
+    }
+
+    /// Paints `text` as the split face's two runs, the whole part and then the fraction with its point, on the whole
+    /// part's baseline at the end of `rect` (the start under right-to-left).
+    fn paint_split(&self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>, rect: Rect, text: &str, decimal: char) {
+        let draw = ui.draw();
+        let ink = cx.resolve(&cx.style.face_ink);
+        let run = |text: &str, role: TypeRole| TextRun::spans(vec![Span::new(text.to_owned()).tabular()]).role(role).color(ink);
+        let (whole, fraction) = split_fraction(text, decimal);
+        let whole = draw.layout(&run(whole, SPLIT_WHOLE), f32::INFINITY);
+        let fraction = draw.layout(&run(fraction, SPLIT_FRACTION), f32::INFINITY);
+        let width = whole.size().x + fraction.size().x;
+        let start = if cx.flow.is_rtl() { rect.left() } else { rect.right() - width };
+        let baseline = draw.line_baseline(rect.center().y, SPLIT_WHOLE);
+        draw.galley(egui::pos2(start, baseline - whole.first_baseline), &whole);
+        draw.galley(egui::pos2(start + whole.size().x, baseline - fraction.first_baseline), &fraction);
+    }
+
+    /// Paints `text` as the readout face: one centred run in a well on the sunken surface.
+    fn paint_readout(ui: &PaintUi<'_>, cx: &Cx<'_, Self>, text: &str) {
+        let draw = ui.draw();
+        let rect = cx.content_rect;
+        draw.fill(&PaintShape::Rect(rect, cx.style.surface.radius), cx.resolve(&cx.style.well));
+        let run = TextRun::spans(vec![Span::new(text.to_owned()).tabular()]).role(READOUT).align(HAlign::Center).color(cx.resolve(&cx.style.readout_ink));
+        draw.text_on_line(rect, &run, READOUT);
     }
 
     /// The text the number's run holds around the number: the status zoom's sign; in the inline look the unit kind's
@@ -891,7 +1009,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let arrow = crate::controls::disclosure::DisclosureGlyph::dropdown_of(cx.env.get());
         let chevrons = chevrons.iter().map(|(key, name)| Adornment::button(*key, arrow.clone(), name.clone()));
         let mut after: Vec<_> = unit.into_iter().chain(chevrons).collect();
-        if self.step_arrows == StepArrows::Trailing {
+        if self.arrows() == StepArrows::Trailing {
             after.push(Adornment::steps(NumberField::STEP_UP, NumberField::STEP_DOWN));
         }
         after
@@ -1037,6 +1155,15 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 Stateful::new(faint).off(States::new(faint, faint, faint, cx.color(cx.tokens.color.text.disabled))),
             ),
             handle: Stateful::new(muted).off(States::new(muted, muted, muted, cx.color(cx.tokens.color.text.disabled))),
+            face_ink: {
+                let accent = cx.color(cx.tokens.color.accent.text);
+                Stateful::new(accent).off(States::new(accent, accent, accent, cx.color(cx.tokens.color.text.disabled)))
+            },
+            readout_ink: {
+                let normal = cx.color(cx.tokens.color.text.normal);
+                Stateful::new(normal).off(States::new(normal, normal, normal, cx.color(cx.tokens.color.text.disabled)))
+            },
+            well: Stateful::new(cx.color(cx.tokens.color.surface.sunken)),
             cell: cx.control().number,
             field,
         }
@@ -1050,6 +1177,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.settle(&cx.env);
         let codec = self.ruled(&cx.env, false, self.names(|row| cx.env.resolve(&row.label().clone())));
+        let decimal = codec.inner.reader().decimal_separator();
         // The value area holds the widest value the field shows, shaped in the face it paints (the range's ends at the
         // codec's precision, or at the places it commits when it rounds what it commits, or the value when the range is
         // open) with the caret and the unit, at most one number cell; a longer value scrolls inside it. The inside
@@ -1071,16 +1199,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             // value wider than a longer one ("100" beside "111"), so the widest of them takes the value area. A derived
             // value is sized as it shows at rest, in parentheses with its unit.
             let derived = self.derives(shown);
-            let role = self.value_role();
             let units = cx.env.units();
             codec
-                .samples(shown.unwrap_or(&blank), if content { self.fit } else { NumberFit::Range })
+                .samples(shown.unwrap_or(&blank), if content { self.fit } else { NumberFit::Range }, self.format.as_ref())
                 .map(|sample| if derived { self.derived_text(sample.as_str(), &units) } else { sample })
-                .map(|sample| {
-                    let span = Span::new(sample.as_str());
-                    let span = if self.options.tabular { span.tabular() } else { span };
-                    cx.field_text(&TextRun::spans(vec![span]).role(role))
-                })
+                .map(|sample| self.sample_size(cx, &sample, decimal))
                 .fold(Vec2::ZERO, Vec2::max)
         };
         // A floor text (`-inf` at the range's floor) is a value the field shows too.
@@ -1090,15 +1213,13 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         if let Some(floor) = floor
             && let Some(word) = self.floor_value_text(Some(&floor), &cx.env)
         {
-            let span = Span::new(word.as_str());
-            let span = if self.options.tabular { span.tabular() } else { span };
-            text = text.max(cx.field_text(&TextRun::spans(vec![span]).role(self.value_role())));
+            text = text.max(self.sample_size(cx, &word, decimal));
         }
         if content {
             text.x = crate::layout::ambient_width(cx.ui.ctx(), &VALUES, text.x).map_or(text.x, |width| width.max(text.x));
         }
         let chevrons = self.chevrons(&cx.words::<TextWords>());
-        self.leading = Self::before_text(cx, self.step_arrows);
+        self.leading = Self::before_text(cx, self.arrows());
         self.trailing = self.after_text(cx, &chevrons);
         let unit = &self.trailing[..self.chevron_range(chevrons.len()).start];
         let value = text.x + reserve(&cx.style.field, &[], unit);
@@ -1108,7 +1229,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         let field = cx.style.field.metrics();
         let cell = cx.style.cell - field.padding.start - field.padding.end;
-        Vec2::new((value.min(cell) + beside).max(cell), text.y)
+        // A face of its own paints its runs whole, with no scroll at rest, so it keeps its widest value past a cell.
+        let value = if self.face == NumberFace::Plain { value.min(cell) } else { value };
+        Vec2::new((value + beside).max(cell), text.y)
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
@@ -1116,16 +1239,13 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.track = cx.tokens.size.length.track;
         let rtl = cx.flow.is_rtl();
         let chevrons = self.chevrons(&cx.words::<TextWords>());
-        self.leading = Self::before_text(cx, self.step_arrows);
+        self.leading = Self::before_text(cx, self.arrows());
         self.trailing = self.after_text(cx, &chevrons);
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
         // A derived value is measured as it shows at rest, in parentheses with its unit, so its reading takes the
         // padding it needs as a longer number does.
         self.value_width = cx.value().map_or(0.0, |value| {
-            let text = self.floor_value_text(Some(value), &cx.env).unwrap_or_else(|| {
-                let text = self.ruled(&cx.env, false, names).format(value);
-                if self.derives(Some(value)) { self.derived_text(&text, &cx.env.units()) } else { text }
-            });
+            let text = self.rest_text(value, &self.ruled(&cx.env, false, names), &cx.env);
             // Measured in the role and face the text part paints it in.
             let span = Span::new(text.as_str());
             let span = if self.options.tabular { span.tabular() } else { span };
@@ -1152,11 +1272,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
         let blank = V::blank().unwrap_or_else(|| V::of_number(self.rule().blank()));
         let ruled = self.ruled(&cx.env, shown.is_none(), names);
-        // A derived value shows in parentheses until the field is edited; the text part keeps the plain number for the
-        // edit to start from.
-        self.options.resting = self
-            .floor_value_text(shown, &cx.env)
-            .or_else(|| shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_text(&ruled.format(value), &cx.env.units())));
+        // A floor text, a derived value in parentheses and a caller's format show until the field is edited; the text
+        // part keeps the plain number for the edit to start from.
+        self.options.resting = shown.filter(|value| self.rests_apart(value, &cx.env)).map(|value| self.rest_text(value, &ruled, &cx.env));
         let mut options = self.options.clone();
         if options.placeholder.is_none() {
             if self.mixed_word && shown.is_none() {
@@ -1167,7 +1285,17 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 options.placeholder = Some(cx.words::<TextWords>().automatic.clone());
             }
         }
-        cx.text(text_part::<V>(), text, &ruled, shown.unwrap_or(&blank), &options);
+        // The split face paints its runs at rest and hands the room to the text part once the field holds focus, where
+        // a click or a key put it; the readout never edits, so its press only focuses and its drag always scrubs
+        // (`Scrub::on_field` scrubs while no text part takes the pointer).
+        self.text_declared = match self.face {
+            NumberFace::Plain => true,
+            NumberFace::SplitFraction => cx.is_focused(),
+            NumberFace::Readout => false,
+        };
+        if self.text_declared {
+            cx.text(text_part::<V>(), text, &ruled, shown.unwrap_or(&blank), &options);
+        }
         let slider_reason =
             if self.presets.is_some() { "Alt+Down opens the presets list; the slider opens by pointer" } else { "Alt+Down opens the slider" };
         let chevron_rects = &placed.trailing[self.chevron_range(chevrons.len())];
@@ -1202,6 +1330,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let rule = self.rule();
         let step = self.scrub_step.filter(|step| step.is_finite() && *step > 0.0).unwrap_or(rule.step);
         let drag = ValueDrag::relative(step, rule.bounds())
+            .axis(self.scrub_axis)
             .warp(true)
             .hide_cursor(true)
             .coarse(LARGE_STEPS)
@@ -1382,6 +1511,18 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let rtl = cx.flow.is_rtl();
         let chevrons = self.chevrons(&cx.words::<TextWords>());
         let placed = self.laid_out(cx.style, cx.content_rect, rtl);
+        // A face of its own paints its value where no text part draws it, under the unit and the chevrons: the
+        // readout's well spans the content.
+        if !self.text_declared {
+            let names = self.names(|row| cx.env.resolve(&row.label().clone()));
+            let ruled = self.ruled(&cx.env, cx.value().is_none(), names);
+            let text = self.face_text(cx, &ruled);
+            match self.face {
+                NumberFace::SplitFraction => self.paint_split(ui, cx, placed.text, &text, ruled.inner.reader().decimal_separator()),
+                NumberFace::Readout => Self::paint_readout(ui, cx, &text),
+                NumberFace::Plain => {}
+            }
+        }
         if self.painted_unit(cx).is_some()
             && let (Some(unit), Some(at)) = (self.trailing.first(), placed.trailing.first())
         {
@@ -1395,10 +1536,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
     }
 
-    /// The value as the field shows it: its ruled codec's text, in the shown unit, a name as its presets row's label.
+    /// The value as the field shows it: the caller's format or its ruled codec's text, in the shown unit, a name as its
+    /// presets row's label.
     fn word_value(&self, value: &V, cx: &Cx<'_, Self>) -> Option<String> {
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
-        Some(self.floor_value_text(Some(value), &cx.env).unwrap_or_else(|| self.ruled(&cx.env, false, names).format(value)))
+        Some(self.read_text(value, &self.ruled(&cx.env, false, names), &cx.env))
     }
 
     /// The edit, the preset picked, and what the committed text's parse learned: its unit, whether the range held it

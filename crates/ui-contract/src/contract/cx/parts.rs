@@ -404,6 +404,12 @@ impl<C: Component> PartsCx<'_, C> {
         self.last_state.1
     }
 
+    /// Whether the component holds key focus now (not last pass's state), so `parts` can declare a part that exists
+    /// only while focused. False for a collection's member.
+    pub fn is_focused(&self) -> bool {
+        self.stage.is_some_and(|(_, id)| crate::runtime::focus::is_focused(self.measure.ui.ctx(), id))
+    }
+
     /// The component's value gesture runs: begun in an earlier pass and not yet committed or cancelled. A part that
     /// only a gesture keeps declared reads it.
     pub fn gesture_running(&self) -> bool {

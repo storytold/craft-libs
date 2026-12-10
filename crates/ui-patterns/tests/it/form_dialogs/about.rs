@@ -111,6 +111,38 @@ fn the_listed_about_tab_stands_one_item_to_a_line_and_closes_with_close() {
     assert_eq!(links.borrow().as_slice(), ["https://example.org".to_owned()]);
 }
 
+/// Footer buttons close their dialog by default; the app's own About button reports once and leaves the dialog open,
+/// with no stay-open mark of its own, while OK beside it still closes the dialog.
+#[trial]
+fn the_about_action_reports_without_closing() {
+    use craft_ui::sections::{DialogRole, FooterButton};
+    use std::cell::Cell;
+    let open = Rc::new(Cell::new(true));
+    let actions = Rc::new(Cell::new(0usize));
+    let closes = Rc::new(Cell::new(0usize));
+    let (held, acted, closed) = (Rc::clone(&open), Rc::clone(&actions), Rc::clone(&closes));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        let shown = AboutDialog::new(&INFO, &CREDITS)
+            .opened(Bind::bound(&mut now))
+            .action(FooterButton::new("Copy diagnostics", DialogRole::Other))
+            .show(ui);
+        held.set(now);
+        acted.set(acted.get() + usize::from(shown.action));
+        closed.set(closed.get() + usize::from(shown.closed.is_some()));
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let button = fixture.by_label("Copy diagnostics").expect("the app's button shows in the footer");
+    fixture.click(&button).idle(6);
+    assert_eq!(actions.get(), 1, "one click on the app's button reports once");
+    assert!(open.get() && closes.get() == 0, "the app's button closed the dialog");
+    assert!(fixture.by_label("Copy diagnostics").is_some(), "the dialog and its button stay after the click");
+    let ok = fixture.by_label("OK").expect("OK shows beside the app's button");
+    fixture.click(&ok).idle(6);
+    assert!(!open.get(), "OK beside the app's button closes the dialog");
+    assert_eq!(actions.get(), 1, "OK was reported as the app's button");
+}
+
 /// With `open_links` the dialog opens an activated link itself, and still reports it.
 #[trial]
 fn with_open_links_the_dialog_opens_a_link_and_reports_it() {

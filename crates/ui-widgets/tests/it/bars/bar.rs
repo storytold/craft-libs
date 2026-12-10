@@ -620,6 +620,87 @@ fn ranked_rows_leave_a_narrow_bar_by_rank_and_take_their_rule() {
     assert!(shown.iter().any(|[low, mid, _]| !low && *mid), "the lowest rank never left alone: {shown:?}");
 }
 
+/// A bar's ranked members by what is there in a frame: a ranked part (rank 1) inside a ranked group (rank 3), the
+/// group's own member, a ranked row (rank 2) and an unranked row.
+#[derive(Clone, Copy, Debug)]
+struct NestedShown {
+    part: bool,
+    group: bool,
+    row: bool,
+    unranked: bool,
+}
+
+/// A fixture of a tool bar holding a ranked group with a ranked part, a ranked row and an unranked row; `nested`
+/// false builds the same bar with the part as a plain member of the group, so it has no nested rank.
+fn nested_bar(nested: bool) -> Fixture {
+    Fixture::new(move |ui| {
+        Bar::new("Transport", BarKind::Tool).show(ui, |ui, _| {
+            Row::new().fit_rank(3).show(ui, |ui, _| {
+                Button::new("Volume").show(ui);
+                if nested {
+                    Row::new().fit_rank(1).show(ui, |ui, _| {
+                        Button::new("Pitch").show(ui);
+                    });
+                } else {
+                    Button::new("Pitch").show(ui);
+                }
+            });
+            Row::new().fit_rank(2).show(ui, |ui, _| {
+                Button::new("Seek through the song").show(ui);
+            });
+            Row::new().show(ui, |ui, _| {
+                Button::new("Play").show(ui);
+            });
+        });
+    })
+}
+
+/// The passes of the first frame after each narrowing of `fixture` through `widths`, and what it shows once settled.
+fn narrow_through(fixture: &mut Fixture, widths: &[f32]) -> (Vec<usize>, Vec<NestedShown>) {
+    let mut passes = Vec::new();
+    let mut shown = Vec::new();
+    for width in widths {
+        fixture.room(Vec2::new(*width, 80.0)).frame(vec![]);
+        passes.push(fixture.passes());
+        fixture.settle();
+        shown.push(NestedShown {
+            part: fixture.by_label("Pitch").is_some(),
+            group: fixture.by_label("Volume").is_some(),
+            row: fixture.by_label("Seek through the song").is_some(),
+            unranked: fixture.by_label("Play").is_some(),
+        });
+    }
+    (passes, shown)
+}
+
+#[trial]
+fn a_ranked_part_leaves_before_its_ranked_group() {
+    let widths: Vec<f32> = (40..=800).rev().step_by(20).map(|width| width as f32).collect();
+    let mut nested = nested_bar(true);
+    nested.room(Vec2::new(widths[0], 80.0)).settle();
+    let (nested_passes, shown) = narrow_through(&mut nested, &widths);
+    let first = shown[0];
+    assert!(first.part && first.group && first.row && first.unranked, "a wide bar shows every member: {first:?}");
+    for (width, seen) in widths.iter().zip(&shown) {
+        assert!(seen.unranked, "the unranked row left a bar {width} wide");
+        assert!(!(seen.part && !seen.row), "the ranked row left before the nested part ranked below it at {width}: {seen:?}");
+        assert!(!(seen.row && !seen.group), "the group left before the row ranked below it at {width}: {seen:?}");
+        assert!(!(seen.part && !seen.group), "the group left without its nested part at {width}: {seen:?}");
+    }
+    // The three steps of giving way: the part alone, then the row, then the group.
+    assert!(shown.iter().any(|seen| !seen.part && seen.row && seen.group), "the nested part never left alone: {shown:?}");
+    assert!(shown.iter().any(|seen| !seen.row && seen.group), "the ranked row never left before the group: {shown:?}");
+    assert!(shown.iter().any(|seen| !seen.group), "the group never left the narrowest bar: {shown:?}");
+
+    // A nested rank costs no measuring pass: each narrowing frame runs no more passes than the same bar without it.
+    let mut flat = nested_bar(false);
+    flat.room(Vec2::new(widths[0], 80.0)).settle();
+    let (flat_passes, _) = narrow_through(&mut flat, &widths);
+    for ((width, nested), flat) in widths.iter().zip(&nested_passes).zip(&flat_passes) {
+        assert!(nested <= flat, "narrowing to {width} ran {nested} passes with a nested rank against {flat} without");
+    }
+}
+
 /// The texts a status bar `width` wide paints, each with whether it was cut: the readout of the document sizes, a long
 /// message and the render-path link in its trailing group.
 fn readout_texts(width: f32) -> Vec<(String, bool)> {
