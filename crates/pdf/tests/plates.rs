@@ -260,8 +260,10 @@ fn a_process_space_that_repeats_the_alternate_is_not_read_twice() {
         objects.push(format!("[/DeviceN [/P1] {next} 5 0 R << /Process << /ColorSpace {next} /Components [/P1] >> >>]").into_bytes());
     }
     let pdf = page_pdf("/N cs 1 scn 0 0 40 40 re f", "/ColorSpace << /N 6 0 R >>", &objects);
+    #[cfg(not(target_arch = "wasm32"))]
     let start = std::time::Instant::now();
     assert_eq!(spots_seen(&pdf).len(), 1);
+    #[cfg(not(target_arch = "wasm32"))]
     assert!(start.elapsed() < std::time::Duration::from_secs(20), "{:?}", start.elapsed());
 }
 
@@ -333,8 +335,10 @@ fn colorants_entries_nested_through_each_other_are_read_a_bounded_number_of_time
         objects.push(format!("[/DeviceN [{names}] /DeviceCMYK 5 0 R << /Colorants << {entries}>> >>]").into_bytes());
     }
     let pdf = page_pdf("/N cs 1 1 1 1 1 1 scn 0 0 40 40 re f", "/ColorSpace << /N 6 0 R >>", &objects);
+    #[cfg(not(target_arch = "wasm32"))]
     let start = std::time::Instant::now();
     let seen = spots_seen(&pdf);
     assert_eq!(seen.len(), 6);
+    #[cfg(not(target_arch = "wasm32"))]
     assert!(start.elapsed() < std::time::Duration::from_secs(20), "{:?}", start.elapsed());
 }
