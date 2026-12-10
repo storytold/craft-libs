@@ -55,6 +55,12 @@ impl Rule {
         value.clamp(self.low, self.high)
     }
 
+    /// The visible/interaction origin may be bounded while the binding and edit history retain the stored value.
+    pub(super) fn displayed(&self, value: f64, clamp: bool) -> f64 {
+        // Non-finite origins show no number; do not expose a finite range endpoint in their place.
+        if clamp && value.is_finite() && self.low <= self.high { self.settle(value) } else { value }
+    }
+
     /// Where a blank field steps from: 0, kept in the range.
     pub(super) fn blank(&self) -> f64 {
         self.settle(0.0)
@@ -177,6 +183,8 @@ pub(super) struct Ruled<V> {
     pub(super) decimals: Option<usize>,
     /// A typed number with a fraction is held like one past the range (`NumberField::whole_only`).
     pub(super) whole_only: bool,
+    pub(super) clamp_display: bool,
+    pub(super) numeric_only: bool,
     pub(super) mixed: bool,
     pub(super) positive_only: bool,
     /// A typed number outside the range is not applied as typed; it waits for the commit.
@@ -203,6 +211,8 @@ impl<V> Clone for Ruled<V> {
             truncate: self.truncate,
             decimals: self.decimals,
             whole_only: self.whole_only,
+            clamp_display: self.clamp_display,
+            numeric_only: self.numeric_only,
             mixed: self.mixed,
             positive_only: self.positive_only,
             outside_waits: self.outside_waits,
@@ -245,9 +255,24 @@ impl<V: NumberValue> Ruled<V> {
         self.rule.settle(self.decimals.map_or(snapped, |decimals| round_to(snapped, decimals)))
     }
 
+    /// The stored number in the field's units, before display clamping.
+    fn in_shown_units(&self, v: &V) -> Option<f64> {
+        v.number().filter(|number| number.is_finite()).map(|number| number * self.scale)
+    }
+
     /// The number the value holds, as the field shows it; a non-finite number is shown as no number.
     fn shown(&self, v: &V) -> Option<f64> {
-        v.number().filter(|number| number.is_finite()).map(|number| number * self.scale)
+        self.in_shown_units(v).map(|number| self.rule.displayed(number, self.clamp_display))
+    }
+
+    /// Keep only existing affix text. A whitespace-trimmed unit must contain a nonnumeric character, or its
+    /// digits could be new input instead ("12" must not lose a "2" suffix whose separator was deleted).
+    fn draft_affix<'a>(&self, text: &str, affix: &'a str, prefix: bool) -> Option<&'a str> {
+        [affix, affix.trim()].into_iter().find(|part| {
+            !part.is_empty()
+                && (*part == affix || part.chars().any(|c| !self.filter(c)))
+                && if prefix { text.starts_with(*part) } else { text.ends_with(*part) }
+        })
     }
 
     /// `text` with the unit written around it; empty text stays empty.
@@ -323,7 +348,7 @@ impl<V: NumberValue> Codec for Ruled<V> {
         {
             return Ok((V::of_number(number), ParseNote::default()));
         }
-        let (read, mut note) = self.inner.parse_tagged(self.unwritten(text), &self.shown(start))?;
+        let (read, mut note) = self.inner.parse_tagged(self.unwritten(text), &self.in_shown_units(start))?;
         match read {
             Some(number) => {
                 if self.positive_only && number <= 0.0 {
@@ -359,7 +384,28 @@ impl<V: NumberValue> Codec for Ruled<V> {
     }
 
     fn filter(&self, c: char) -> bool {
-        self.inner.filter(c) || (!self.names.is_empty() && c.is_alphabetic())
+        self.inner.filter(c) || (!self.numeric_only && !self.names.is_empty() && c.is_alphabetic())
+    }
+
+    fn filter_draft(&self, text: &str) -> String {
+        // Retain recognizable affixes already in the draft, including a unit whose separator was deleted.
+        // Keeping the matched substrings prevents unit digits joining the number without recreating deleted text.
+        let (prefix, body, suffix) = if self.numeric_only
+            && let Some((before, after)) = &self.affixes
+        {
+            let prefix = self.draft_affix(text, before, true).unwrap_or("");
+            let body = text.strip_prefix(prefix).unwrap_or(text);
+            let suffix = self.draft_affix(body, after, false).unwrap_or("");
+            let body = body.strip_suffix(suffix).unwrap_or(body);
+            (prefix, body, suffix)
+        } else {
+            ("", text, "")
+        };
+        let mut filtered = String::with_capacity(text.len());
+        filtered.push_str(prefix);
+        filtered.extend(body.chars().filter(|c| self.filter(*c)));
+        filtered.push_str(suffix);
+        filtered
     }
 
     fn key_rule(&self, c: char) -> bool {
