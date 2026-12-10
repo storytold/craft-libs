@@ -428,7 +428,8 @@ impl StackDialog for HostedLayerStyle {
                     *alert_return = Some(field);
                 }
                 asks.extend(out.asks());
-                true
+                // The same Enter may have committed the edit and asked the form to accept.
+                range_alert.is_none()
             });
         // `picked` is this pass's own press: a second pass in the same frame sees none and queues nothing.
         if shown.picked == Some(2) {

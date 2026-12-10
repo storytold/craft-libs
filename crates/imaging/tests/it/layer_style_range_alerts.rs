@@ -26,13 +26,13 @@ fn rig() -> (Fixture, Rc<RefCell<DialogHost>>) {
     (fixture, host)
 }
 
-fn commit(fixture: &mut Fixture, label: &str, text: &str) -> Target {
+fn commit(fixture: &mut Fixture, label: &str, text: &str, key: Key) -> Target {
     let field = fixture
         .by_role(Role::SPIN_BUTTON)
         .into_iter()
         .find(|node| fixture.tree().name_of(node.node) == Some(label))
         .unwrap_or_else(|| panic!("{label} field"));
-    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Tab, Modifiers::NONE).idle(4);
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(text).key(key, Modifiers::NONE).idle(4);
     field
 }
 
@@ -58,7 +58,7 @@ fn bevel_range_alert_reports_current_bounds_and_returns_to_the_number_field() {
         ("Range", "contourRange", "150", 1, 100, 100.0),
     ] {
         let (mut fixture, host) = rig();
-        let field = commit(&mut fixture, label, text);
+        let field = commit(&mut fixture, label, text, Key::Tab);
         assert_eq!(number(&host, key), Some(kept), "{label} has the clamped value");
         let alerts = fixture.by_role(Role::ALERT_DIALOG);
         let [alert] = alerts.as_slice() else { panic!("{label} has exactly one range alert") };
@@ -76,7 +76,30 @@ fn bevel_range_alert_reports_current_bounds_and_returns_to_the_number_field() {
 #[trial]
 fn bevel_value_inside_its_range_has_no_alert() {
     let (mut fixture, host) = rig();
-    commit(&mut fixture, "Depth", "42");
+    commit(&mut fixture, "Depth", "42", Key::Tab);
     assert_eq!(number(&host, "depth"), Some(42.0));
     assert!(fixture.by_role(Role::ALERT_DIALOG).is_empty());
+}
+
+#[trial]
+fn bevel_out_of_range_enter_waits_for_the_alert() {
+    let (mut fixture, host) = rig();
+    let field = commit(&mut fixture, "Angle", "200", Key::Enter);
+    assert_eq!(number(&host, "angle"), Some(180.0));
+    assert_eq!(fixture.by_role(Role::ALERT_DIALOG).len(), 1);
+    assert!(host.borrow_mut().take::<HostedLayerStyle>().is_none());
+
+    fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(fixture.by_role(Role::ALERT_DIALOG).is_empty());
+    assert!(host.borrow().get::<HostedLayerStyle>().is_some());
+    assert_eq!(fixture.tree().focused_key(), field.node);
+}
+
+#[trial]
+fn bevel_in_range_enter_accepts_the_style() {
+    let (mut fixture, host) = rig();
+    commit(&mut fixture, "Angle", "42", Key::Enter);
+    assert!(fixture.by_role(Role::ALERT_DIALOG).is_empty());
+    let style = host.borrow_mut().take::<HostedLayerStyle>().and_then(|result| result.ok()).expect("Enter accepts an in-range Angle");
+    assert_eq!(style.effect(EffectId(1)).and_then(|effect| effect.params.number("angle")), Some(42.0));
 }
