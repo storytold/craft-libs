@@ -79,6 +79,8 @@ pub struct AppCatalog {
     replaced: Arc<[(String, Vec<Binding>)]>,
     /// Which chords fire while a text component has the keyboard (`typing_rule`); `None` keeps the keymap's default.
     typing: Option<TypingRule>,
+    /// App-catalog command ids that read the clipboard when pasted (`CommandInput::paste_reads_clipboard`).
+    clipboard_readers: Arc<[String]>,
 }
 
 impl AppCatalog {
@@ -93,7 +95,14 @@ impl AppCatalog {
             }
             registry::index_id(&mut index, &def.command.key_text(), at)?;
         }
-        Ok(AppCatalog { defs: defs.into(), index: Arc::new(index), generation, replaced: Arc::from([]), typing: None })
+        Ok(AppCatalog {
+            defs: defs.into(),
+            index: Arc::new(index),
+            generation,
+            replaced: Arc::from([]),
+            typing: None,
+            clipboard_readers: Arc::from([]),
+        })
     }
 
     /// Gives the linked set's command `id` the default chords `bindings` in place of the set's own; an empty list drops
@@ -118,6 +127,27 @@ impl AppCatalog {
     pub fn typing_rule(mut self, rule: TypingRule) -> Self {
         self.typing = Some(rule);
         self
+    }
+
+    /// Marks the command `id` as reading the clipboard when pasted ([`CommandInput::paste_reads_clipboard`]): when
+    /// fired at the app without paste content from a menu, toolbar button, keytip or palette while
+    /// [`CommandInput::paste_reads_clipboard`] is on, the runtime asks the platform for the clipboard and delivers the
+    /// command with [`Fired::pasted`]; when fired by a paste chord, it carries the paste event's content in
+    /// [`Fired::pasted`] (and [`FrameOutput::declined`](crate::runtime::frame::FrameOutput::declined) when disabled).
+    #[must_use]
+    pub fn paste_reads_clipboard(mut self, id: impl Into<String>) -> Self {
+        let id = id.into();
+        if !self.clipboard_readers.iter().any(|existing| existing == &id) {
+            let mut readers = self.clipboard_readers.to_vec();
+            readers.push(id);
+            self.clipboard_readers = readers.into();
+        }
+        self
+    }
+
+    /// Whether `id` was marked as reading the clipboard via [`Self::paste_reads_clipboard`].
+    pub(crate) fn reads_clipboard(&self, id: &str) -> bool {
+        self.clipboard_readers.iter().any(|reader| reader == id)
     }
 
     /// The default chords the app gives the linked set's command `id`, when it replaced them.
@@ -624,10 +654,10 @@ impl CommandInput {
         self
     }
 
-    /// Whether the library's Paste ([`EditCommands::Paste`]), fired at the app by a menu row, a toolbar button or the
-    /// palette, first asks the platform for the clipboard in the pass that fires it and reaches the app with the
-    /// clipboard's content, as ⌘V does. Off (the default), it reaches the app at once with no content and the app
-    /// reads its clipboard itself.
+    /// Whether [`EditCommands::Paste`] (and any app command marked with [`AppCatalog::paste_reads_clipboard`]), fired
+    /// at the app by a menu row, a toolbar button or the palette, first asks the platform for the clipboard in the
+    /// pass that fires it and reaches the app with the clipboard's content, as ⌘V does. Off (the default), it reaches
+    /// the app at once with no content and the app reads its clipboard itself.
     #[must_use]
     pub fn paste_reads_clipboard(mut self, on: bool) -> Self {
         self.paste_reads_clipboard = on;
@@ -749,6 +779,17 @@ pub fn fire(ctx: &Context, command: impl Into<CommandRef>, source: FireSource) -
         return false;
     }
     board::fire_from(ctx, &command.into(), source)
+}
+
+/// Requests the platform clipboard for `command` (for example an app paste variant such as keep-text-only or
+/// merge-formatting, or a fallback when the system clipboard cannot be opened); the next clipboard delivery in this
+/// viewport fires `command` with its [`Fired::pasted`] content and `source`. Returns `false` when the command cannot
+/// run in the current scope or is disabled.
+pub fn request_paste(ctx: &Context, command: impl Into<CommandRef>, source: FireSource) -> bool {
+    if !crate::runtime::measure::effect(ctx, "commands::request_paste") {
+        return false;
+    }
+    board::request_paste(ctx, &command.into(), source)
 }
 
 /// Requests a paste at a screen point; the delivered command carries the point with its content. The next clipboard
