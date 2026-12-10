@@ -226,6 +226,10 @@ pub(crate) struct State {
     pub(super) body_end: FastMap<Id, usize>,
     pub(crate) groups: FastMap<Id, Group>,
     pub(crate) last_groups: FastMap<Id, Group>,
+    /// The member each row of a roving group with `Roving::row_stops` last held the focus at, by (group, row): Tab
+    /// enters the row there, as `Group::selected` names the arrival of a whole group. Dropped for a group no pass
+    /// registers (`rotate`).
+    pub(super) row_focus: FastMap<(Id, usize), StopKey>,
     pub(crate) row_sets: Vec<RowGroups>,
     pub(crate) last_row_sets: Vec<RowGroups>,
     pub(crate) focused: FastMap<Id, StopKey>,
@@ -368,7 +372,12 @@ pub(crate) fn register_stop(ctx: &Context, stop: Stop) {
 impl State {
     /// Appends `stop` to the running pass's stops in the innermost open scope; it takes the focus a request of the pass
     /// awaits for it.
-    fn push_stop(&mut self, stop: Stop) -> Vec<Act> {
+    fn push_stop(&mut self, mut stop: Stop) -> Vec<Act> {
+        // A part group registers before its members, so they meet it here; a body group registers after its members
+        // (`register_group`).
+        if let Some(group) = stop.group.and_then(|id| self.groups.get(&id)) {
+            member_keys(&mut stop, group);
+        }
         let scope = self.open.last().map(|(id, _)| *id);
         self.stop_ids.insert(stop.id);
         self.stop_roots.insert(stop.root);
@@ -818,11 +827,26 @@ pub(crate) fn end_body(ctx: &Context, container: Id) {
     });
 }
 
-/// Registers a roving group of the running pass.
+/// Registers a roving group of the running pass. A body group registers after `update`, once its members' stops have
+/// registered (`contract/run.rs`, `update_steps`), so the group's rules for its members apply to those stops here;
+/// a member that registers after the group meets them in `State::push_stop`.
 pub(crate) fn register_group(ctx: &Context, group: Group) {
     with(ctx, |state| {
+        for rec in state.stops.iter_mut().filter(|rec| rec.stop.group == Some(group.id)) {
+            member_keys(&mut rec.stop, &group);
+        }
         state.groups.insert(group.id, group);
     });
+}
+
+/// The keys the member `stop` of `group` keeps: a group that hands Up and Down to its value controls
+/// (`Roving::vertical_members`) takes Left and Right from a member that keeps all four arrows, so the member keeps
+/// `VerticalArrows`. A member that keeps Tab too, or only Left and Right, keeps its keys. Every reader of a stop's
+/// keys (key routing, the egui filter) reads the stop as registered, so this is the one place the rule applies.
+fn member_keys(stop: &mut Stop, group: &Group) {
+    if group.roving.vertical_members && stop.group == Some(group.id) && stop.keys.keep == KeepKeys::BlockArrows {
+        stop.keys.keep = KeepKeys::VerticalArrows;
+    }
 }
 
 /// Names the member Tab arrives at in the roving group `group` registered in the running pass, once its members have

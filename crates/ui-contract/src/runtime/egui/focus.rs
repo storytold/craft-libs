@@ -117,7 +117,7 @@ pub(crate) fn event_filter(keep: crate::runtime::focus::KeepKeys, escape: bool) 
     EventFilter {
         tab: keep.keeps_tab(),
         horizontal_arrows: keep == KeepKeys::InlineArrows || keep.keeps_block_arrows(),
-        vertical_arrows: keep.keeps_block_arrows(),
+        vertical_arrows: keep.keeps_vertical_arrows(),
         escape,
     }
 }

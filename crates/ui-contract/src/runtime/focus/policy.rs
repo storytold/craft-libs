@@ -252,6 +252,12 @@ impl KeepKeys {
     pub(crate) fn keeps_block_arrows(self) -> bool {
         matches!(self, KeepKeys::BlockArrows | KeepKeys::TabAndBlockArrows)
     }
+
+    /// Whether a focused component with these keys keeps Up and Down: every keep of all four arrows, and
+    /// `VerticalArrows`.
+    pub(crate) fn keeps_vertical_arrows(self) -> bool {
+        self.keeps_block_arrows() || self == KeepKeys::VerticalArrows
+    }
 }
 
 /// The keys that activate a component.

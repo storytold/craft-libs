@@ -606,6 +606,7 @@ fn holds_press(owner: KeyOwner, target: Option<&StopRec>, press: &Press, taken: 
     let tab = keys.keep.keeps_tab() && press.key == Key::Tab && (taken || !press.mods.is_none());
     let arrows = match keys.keep {
         focus::KeepKeys::InlineArrows => matches!(press.key, Key::Left | Key::Right),
+        focus::KeepKeys::VerticalArrows => matches!(press.key, Key::Up | Key::Down),
         keep => keep.keeps_block_arrows() && is_arrow(press.key),
     };
     let kept = (tab || arrows) && (!is_arrow(press.key) || keys.keeps_arrow_mods(press.mods));
@@ -778,11 +779,23 @@ pub(crate) fn note_fired(ctx: &Context, input: &KeyInput, repeat: bool) {
     });
 }
 
-/// This pass's key events that no component claimed, whatever has focus; component claims are honoured. Read from the
-/// same routing record as [`leftover_events`].
+/// The key, text and clipboard events of the running pass that nothing took, whatever has keyboard focus, in the order
+/// they arrived.
+///
+/// They are the events [`leftover_events`] gives, by the same rules and from the same routing record, except that a
+/// focused component does not empty the list: a host that plays keys as its own input beside the focused component (an
+/// on-screen keyboard played from the computer keyboard) reads them here. What a component claimed is still not in it:
+/// the presses the focused component holds (a text field's typing, a list's keys), the key stage's own keys and the
+/// keys a command fired for. While a text field has the keys, the text and clipboard events are its typing, which its
+/// egui text widget reads from the input, so none of them is in it either. An app's own egui widget reads its presses
+/// from egui's input, where they stay, so the framework knows no claim of it: they are in it.
+///
+/// Call it once the viewport's content has run. The same in every call of a pass: it reads the pass and changes
+/// nothing. A second pass of a frame gets none of the frame's events from egui, so it gets none here: a host reads it
+/// every pass and plays each event once.
 pub fn unclaimed_events(ctx: &Context) -> Vec<Event> {
-    let _ = ctx;
-    todo!("cw.C17")
+    let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+    untaken_events(ctx, focus::typing(ctx, viewport))
 }
 
 /// The key, text and clipboard events of the running pass that nothing took, in the order they arrived.
@@ -817,6 +830,13 @@ pub fn leftover_events(ctx: &Context) -> Vec<Event> {
     if record.focused.is_some() || record.foreign || crate::runtime::egui::focus::focused(ctx).is_some() {
         return Vec::new();
     }
+    untaken_events(ctx, false)
+}
+
+/// The key, text and clipboard events of the running pass that neither a component, the key stage nor a command took,
+/// read from the pass's routing record whatever has focus: the body of [`leftover_events`] and [`unclaimed_events`].
+/// With `typing`, a text field has the keys and the text and clipboard events egui still holds are its typing.
+fn untaken_events(ctx: &Context, typing: bool) -> Vec<Event> {
     let platform = craft_keymap::egui::platform(ctx);
     // The keys whose press a command took in an earlier pass and that are still held as this pass's events begin. The
     // key stage ends the hold for the passes after this one (`note_fired_up`); this reading ends it where a fresh press
@@ -896,7 +916,8 @@ pub fn leftover_events(ctx: &Context) -> Vec<Event> {
                 }
                 left.push(event);
             }
-            Leftover::Plain => left.push(event),
+            Leftover::Plain if !typing => left.push(event),
+            Leftover::Plain => {}
             Leftover::Other => {}
         }
     }
@@ -1134,7 +1155,7 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
         }
         // A document canvas's editor reads Shift+Tab itself (a word processor's outdent, the previous slot of an
         // equation). No other stop that keeps Tab gets it as an intent.
-        None if press.key == Key::Tab && press.mods == Mods::SHIFT && stop.keys.keep == focus::KeepKeys::Tab && stop.keys.is_document_editor() => {
+        None if press.key == Key::Tab && press.mods == Mods::SHIFT && stop.keys.keep.keeps_tab() && stop.keys.is_document_editor() => {
             PressRoute::Intent(Intent::BackTab)
         }
         None if stop.role.nudge => nudge_of(press).map_or(PressRoute::Free, PressRoute::Nudge),

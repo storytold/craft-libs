@@ -161,6 +161,28 @@ impl Roving {
         self
     }
 
+    /// The row of the member at `member` when each row is its own Tab entry (`row_stops` on a shape with columns), as
+    /// the grid step lays members out: after the blank cells of `first_column` in the first row. `None` for every other
+    /// group, which is one Tab entry.
+    pub const fn row_of(&self, member: usize) -> Option<usize> {
+        if !self.row_stops {
+            return None;
+        }
+        let columns = match self.shape {
+            NavShape::WrappedGrid { columns, .. } => columns,
+            NavShape::BoundedGrid { columns, .. } => columns,
+            _ => return None,
+        };
+        if columns == 0 {
+            return None;
+        }
+        let blanks = match self.first_column {
+            Some(column) => column % columns,
+            None => 0,
+        };
+        Some((member + blanks) / columns)
+    }
+
     /// The state a step over this group starts from, at `lead`, or from no lead when the group has none.
     pub const fn state(&self, lead: Option<usize>) -> NavState {
         let lead = if self.no_lead { None } else { lead };

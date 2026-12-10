@@ -1,14 +1,16 @@
 //! `runtime::keys::leftover_events`: the keys of a pass that nothing took, for a host that runs shortcuts of its own on
 //! a window's input.
 
+use craft_behavior::Input;
 use craft_keymap::Overrides;
 use craft_ui::contract::Tracked;
 use craft_ui::runtime::commands::{
     AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandSet as _, CommandState, CommandStates, EditCommands, Scope, Trigger,
 };
+use craft_ui::runtime::focus::{FocusTarget, KeyUse, request};
 use craft_ui::runtime::frame::take_output;
-use craft_ui::runtime::keys::leftover_events;
-use craft_ui::testing::focus::key_release;
+use craft_ui::runtime::keys::{leftover_events, unclaimed_events};
+use craft_ui::testing::focus::{Stop, is_focused, key_release, named_id, register_stop, widget};
 use craft_ui::testing::input::{key_press, key_repeat, text};
 use craft_ui::testing::{Frames, trial};
 use egui::{Event, Key, Modifiers, Ui};
@@ -52,6 +54,60 @@ fn leftover_events_holds_the_keys_no_command_took() {
     frames.frame(vec![key_press(Key::F4, Modifiers::NONE)], &mut show);
     frames.frame(vec![key_release(Key::F4, Modifiers::NONE)], &mut show);
     assert_eq!(keys(left.take()), [(Key::F4, true), (Key::F4, false)], "an unbound key's are left over");
+}
+
+/// With a text field focused, the unclaimed events still hold a key nothing took, where the leftover events hold
+/// nothing; the field's typing and a key whose command fired are not in them. Each input frame runs a second pass,
+/// which egui gives none of the frame's events, so the host reading every pass gets each event once.
+#[trial]
+fn an_unclaimed_event_reaches_the_host_whatever_has_focus_and_a_claimed_one_does_not() {
+    let mut frames = Frames::new();
+    let binding = Binding::parse("F1").expect("the trial's chord parses");
+    let help = CommandDef::new("leftoverTrial.unclaimed", "Help", Scope::app()).with_default(binding);
+    frames.commands(CommandInput::new().catalog(AppCatalog::new(vec![help], 1).expect("the trial's catalog is valid")));
+    let field = named_id("unclaimed field");
+    let (unclaimed, left) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let (focused, rerun, passes) = (Cell::new(false), Cell::new(false), Cell::new(0));
+    let mut show = |ui: &mut Ui| {
+        widget(ui, field);
+        register_stop(ui.ctx(), Stop::new(field, KeyUse::of(Input::Text)).text());
+        focused.set(is_focused(ui.ctx(), field));
+        unclaimed.borrow_mut().extend(unclaimed_events(ui.ctx()));
+        left.borrow_mut().extend(leftover_events(ui.ctx()));
+        passes.set(passes.get() + 1);
+        if rerun.take() {
+            ui.ctx().request_discard("the trial reruns each input frame");
+        }
+    };
+    frames.idle(2, &mut show);
+    request(&frames.ctx, FocusTarget::Id(field));
+    frames.idle(2, &mut show);
+    assert!(focused.get(), "the text field has the focus");
+    take_output(&frames.ctx);
+    unclaimed.borrow_mut().clear();
+    left.borrow_mut().clear();
+    let mut input = |events: Vec<Event>| {
+        rerun.set(true);
+        passes.set(0);
+        frames.frame(events, &mut show);
+        assert!(passes.get() > 1, "the input frame runs a second pass");
+    };
+
+    input(vec![key_press(Key::F4, Modifiers::NONE)]);
+    input(vec![key_release(Key::F4, Modifiers::NONE)]);
+    assert_eq!(key_events(unclaimed.take()), [(Key::F4, true), (Key::F4, false)], "a key nothing took reaches the host once, though a field has the focus");
+    assert!(key_events(left.take()).is_empty(), "the leftover events stay empty while a component has the focus");
+
+    input(vec![key_press(Key::Z, Modifiers::NONE), text("z")]);
+    input(vec![key_release(Key::Z, Modifiers::NONE)]);
+    let typed = unclaimed.take();
+    assert!(typed.is_empty(), "the field's typing, its press, text and release, is the field's: {typed:?}");
+
+    input(vec![key_press(Key::F1, Modifiers::NONE)]);
+    input(vec![key_release(Key::F1, Modifiers::NONE)]);
+    assert_eq!(take_output(&frames.ctx).fired.len(), 1, "the command fired");
+    assert!(key_events(unclaimed.take()).is_empty(), "the press and release of a key whose command fired are the command's");
+    assert!(focused.get(), "the field kept the focus through it all");
 }
 
 /// With nothing focused and nothing bound, both pastes of a pass are the host's: the second one reaches it as the first

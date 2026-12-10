@@ -810,8 +810,9 @@ fn stops_step(at: StopsStep<'_>, e: &mut dyn ErasedPass<'_>, facts: &TypeFacts, 
     let role = e.key_role().nudge(keys.nudge);
     let role = role.document(role.document || env.in_view_body());
     let role = role.type_ahead(role.type_ahead || keys.type_ahead);
-    // A bound component that keeps the arrows reads them as value steps; a text value sets `steps_value` in its text options.
-    let arrows = keys.keep.keeps_block_arrows();
+    // A bound component that keeps the arrows reads them as value steps; a text value sets `steps_value` in its text
+    // options. Up and Down alone count: a bound control in a grid steps its value with them.
+    let arrows = keys.keep.keeps_vertical_arrows();
     let value = role.value || keys.value || (bound && !role.nudge && !text && arrows);
     e.core().header_stops = steps::register_stops(&StopsIn {
         ctx,
@@ -1355,6 +1356,7 @@ fn update_steps(p: &mut Pass<'_, '_, '_>, env: &Env, h: &HostStep) {
         let keys = h.text_keys.unwrap_or_else(|| e.keys());
         let held = |mv: NavMove| match keys.keep {
             focus::KeepKeys::InlineArrows => matches!(mv, NavMove::Back | NavMove::Forward),
+            focus::KeepKeys::VerticalArrows => matches!(mv, NavMove::Up | NavMove::Down),
             keep => keep.keeps_block_arrows(),
         };
         debug_assert!(
