@@ -99,7 +99,7 @@ fn for_each_sample(depth: u16, raw: &[u8], w: usize, h: usize, mut f: impl FnMut
 
 /// The sRGB encoding of a linear value.
 pub fn srgb_encode(v: f32) -> f32 {
-    if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+    craft_color::linear_to_srgb(v)
 }
 
 /// CIE L*a*b* (D50; L* 0..100, a* and b* about −128..127) to sRGB (D65 through the

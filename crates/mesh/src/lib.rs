@@ -897,15 +897,8 @@ impl Scene {
     }
 }
 
-/// sRGB-encoded component to linear.
-pub fn srgb_to_linear(c: f32) -> f32 {
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-}
-
-/// Linear component to sRGB-encoded.
-pub fn linear_to_srgb(c: f32) -> f32 {
-    if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
-}
+/// sRGB-encoded component to linear, and back: the one pair of craft-color.
+pub use craft_color::{linear_to_srgb, srgb_to_linear};
 
 /// Decode standard or URL-safe base64 (with or without padding; whitespace ignored).
 pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
