@@ -1762,6 +1762,7 @@ dependencies = [
  "craft-ease",
  "craft-ecproj-format",
  "craft-elf",
+ "craft-embroidery",
  "craft-eps",
  "craft-epub",
  "craft-esign",
@@ -2046,7 +2047,6 @@ version = "0.1.0"
 dependencies = [
  "candle-core",
  "candle-nn",
- "candle-transformers",
  "craft-testkit",
  "craft-time",
  "rayon",
@@ -2055,7 +2055,6 @@ dependencies = [
  "sha2 0.11.1",
  "tempfile",
  "thiserror 2.0.21",
- "tokenizers",
  "ureq",
 ]
 
@@ -2131,6 +2130,7 @@ dependencies = [
 name = "craft-avid-media-composer"
 version = "0.1.0"
 dependencies = [
+ "craft-timeline",
  "encoding_rs",
  "proptest",
  "serde",
@@ -2644,6 +2644,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-embroidery"
+version = "0.1.0"
+dependencies = [
+ "kurbo",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-eps"
 version = "0.1.0"
 dependencies = [
@@ -2771,6 +2779,7 @@ name = "craft-file-import"
 version = "0.1.0"
 dependencies = [
  "craft-dxf",
+ "craft-embroidery",
  "craft-eps",
  "craft-file-formats",
  "craft-geom",

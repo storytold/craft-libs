@@ -166,6 +166,24 @@ mod native {
         }))
         .map_err(|_| "the DWG→DXF conversion failed on this file".to_string())?;
         if out.exceeded {
+            // A drawing whose ASCII DXF passes the limit (a site plan held in huge
+            // block definitions) is tried again as binary DXF, which holds the same data in far
+            // fewer bytes and which the DXF reader reads as well. Drawings under the limit never
+            // take this path, so they read exactly as before.
+            out = CappedWriter { buf: Vec::new(), limit: limits.max_dxf_bytes, exceeded: false };
+            let written = std::panic::catch_unwind(AssertUnwindSafe(|| acadrust::DxfWriter::new_binary(&doc).write_to_writer(&mut out)))
+                .map_err(|_| "the DWG→DXF conversion failed on this file".to_string())?;
+            if !out.exceeded {
+                written.map_err(|e| format!("DWG→DXF: {e}"))?;
+                notes.push(format!(
+                    "DWG: read through binary DXF ({}), its text form being larger than the {} limit",
+                    mb(out.buf.len() as u64),
+                    mb(limits.max_dxf_bytes as u64)
+                ));
+                return Ok((add_header_vars_binary(out.buf, &doc.header), notes));
+            }
+        }
+        if out.exceeded {
             return Err(format!(
                 "DWG: converting this {} file produced more than {} of drawing data (the limit); \
                  the file is probably damaged, or uses objects the DWG reader misreads",
@@ -1433,6 +1451,45 @@ mod native {
         dxf
     }
 
+    /// [`add_header_vars`] for acadrust's binary DXF: the same variables, added before the
+    /// HEADER section's ENDSEC with two-byte group codes, values as 8-byte doubles (codes 40, 50)
+    /// or 2-byte integers (code 70), little-endian; a variable already written is left alone.
+    /// Data of another layout (no sentinel, or a HEADER section not first) is returned unchanged.
+    fn add_header_vars_binary(mut dxf: Vec<u8>, h: &acadrust::document::HeaderVariables) -> Vec<u8> {
+        const START: &[u8] = b"AutoCAD Binary DXF\r\n\x1a\0\0\0SECTION\0\x02\0HEADER\0";
+        const END: &[u8] = b"\0\0ENDSEC\0";
+        if !dxf.starts_with(START) {
+            return dxf;
+        }
+        let Some(end) = dxf.windows(END.len()).position(|w| w == END) else { return dxf };
+        let section = dxf.get(..end).unwrap_or_default();
+        let mut add = Vec::new();
+        for (name, code, value) in unwritten_header_vars(h) {
+            let mut key = vec![9u8, 0];
+            key.extend_from_slice(name.as_bytes());
+            key.push(0);
+            if section.windows(key.len()).any(|w| w == key.as_slice()) {
+                continue;
+            }
+            let Ok(v) = value.parse::<f64>() else { continue };
+            let bytes = match code {
+                // Integer codes hold whole values in range; anything else is not written.
+                70 if v.fract() == 0.0 && (f64::from(i16::MIN)..=f64::from(i16::MAX)).contains(&v) => {
+                    i16::try_from(v as i64).ok().map(|n| n.to_le_bytes().to_vec())
+                }
+                70 => None,
+                _ if v.is_finite() => Some(v.to_le_bytes().to_vec()),
+                _ => None,
+            };
+            let (Some(bytes), Ok(code)) = (bytes, u16::try_from(code)) else { continue };
+            add.extend_from_slice(&key);
+            add.extend_from_slice(&code.to_le_bytes());
+            add.extend_from_slice(&bytes);
+        }
+        dxf.splice(end..end, add);
+        dxf
+    }
+
     /// Collects the DXF text and fails the write once it would grow past `limit`.
     struct CappedWriter {
         buf: Vec<u8>,
@@ -2406,6 +2463,37 @@ mod native {
             let mut doc = acadrust::CadDocument::new();
             assert!(doc.add_entity(EntityType::Table(Box::new(t))).is_ok());
             doc
+        }
+
+        /// The binary DXF acadrust writes starts with the sentinel (which ends in a null) and the
+        /// two-byte group code 0 before `SECTION`, three nulls after the Ctrl-Z byte, which is the
+        /// pattern `add_header_vars_binary` looks for: a header variable missing from the HEADER
+        /// section of the writer's real bytes is added back there, once (review on #4975).
+        #[test]
+        fn binary_dxf_gets_a_missing_header_variable_back() {
+            let mut doc = acadrust::CadDocument::new();
+            doc.header.fillet_radius = 2.5;
+            let mut written = Vec::new();
+            acadrust::DxfWriter::new_binary(&doc).write_to_writer(&mut written).unwrap();
+            assert!(written.starts_with(b"AutoCAD Binary DXF\r\n\x1a\0\0\0SECTION\0\x02\0HEADER\0"), "the writer's own start");
+            // The variable as the writer writes it: group 9, name, code 40, a double.
+            let mut var = vec![9u8, 0];
+            var.extend_from_slice(b"$FILLETRAD\0");
+            var.extend_from_slice(&40u16.to_le_bytes());
+            var.extend_from_slice(&2.5f64.to_le_bytes());
+            let at = written.windows(var.len()).position(|w| w == var.as_slice()).expect("the writer writes $FILLETRAD");
+            let mut without = written.clone();
+            without.drain(at..at + var.len());
+            assert!(!without.windows(var.len()).any(|w| w == var.as_slice()));
+            let back = add_header_vars_binary(without, &doc.header);
+            assert_eq!(back.windows(var.len()).filter(|w| *w == var.as_slice()).count(), 1, "added back once");
+            let endsec = back.windows(9).position(|w| w == b"\0\0ENDSEC\0".as_slice()).unwrap();
+            let added = back.windows(var.len()).position(|w| w == var.as_slice()).unwrap();
+            assert!(added < endsec, "inside the HEADER section");
+            assert_eq!(back.len(), written.len(), "the same bytes, the variable at the section's end");
+            // Nothing is added again, to the writer's own output either.
+            assert_eq!(add_header_vars_binary(back.clone(), &doc.header), back);
+            assert_eq!(add_header_vars_binary(written.clone(), &doc.header), written);
         }
 
         /// Overlapping whole-table ranges can't make the merge pass visit more than its budget (#1934).

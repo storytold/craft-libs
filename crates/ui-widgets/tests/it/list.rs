@@ -1713,6 +1713,53 @@ impl craft_behavior::ItemSource<usize> for LockedFirst {
     }
 }
 
+/// An Off box uses the same disabled ink as the glyph on a closed toggle.
+#[trial]
+fn a_closed_off_toggle_draws_its_box_in_disabled_ink() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::contract::{ColumnSpec, ToggleColumn};
+    use craft_ui::list::ToggleCell;
+    use craft_ui::runtime::env::Env;
+    use craft_ui::testing::pointer;
+    use egui::{Color32, Rect, Shape};
+    use std::cell::Cell;
+
+    const EYE: ColumnKey = ColumnKey::new("boxed-eye");
+    const NAME: ColumnKey = ColumnKey::new("name");
+    let disabled = Rc::new(Cell::new(Color32::TRANSPARENT));
+    let ink = disabled.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let [r, g, b, a] = Env::of(ui).tokens.tokens().color.text.disabled.0;
+        ink.set(Color32::from_rgba_unmultiplied(r, g, b, a));
+        let columns = vec![ColumnSpec::toggle(EYE, "", ToggleColumn::sweepable()), ColumnSpec::new(NAME, "", ColumnWidth::fill(1.0))];
+        let _ = List::new("Layers")
+            .columns(columns)
+            .show_items(ui, &LockedFirst, &mut |key, cx| ListRow::new(NAMES[*key]).cells(cx.cells()).toggle(ToggleCell::eye(EYE, false).off_box()));
+    });
+    fixture.room(Vec2::new(300.0, 200.0)).settle();
+    let closed = fixture.by_label("Visibility Artboard 1").expect("closed visibility cell");
+    let open = fixture.by_label("Visibility Artboard 2").expect("open visibility cell");
+    assert!(fixture.tree().is_disabled_key(closed.node));
+    assert!(!fixture.tree().is_disabled_key(open.node));
+
+    let box_ink = |fixture: &mut Fixture, cell: Rect| {
+        let strokes: Vec<_> = fixture
+            .frame_shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(outline) if cell.contains_rect(outline.rect) && outline.stroke.width > 0.0 => Some(outline.stroke.color),
+                _ => None,
+            })
+            .collect();
+        let [color] = strokes.as_slice() else { panic!("expected one outline in {cell:?}, got {strokes:?}") };
+        *color
+    };
+    assert_eq!(box_ink(&mut fixture, closed.rect), disabled.get());
+    assert_ne!(box_ink(&mut fixture, open.rect), disabled.get());
+    fixture.frame(vec![pointer::moved(closed.rect.center())]).idle(2);
+    assert_eq!(box_ink(&mut fixture, closed.rect), disabled.get());
+}
+
 /// A toggle cell the source does not flip paints its glyph in `text.disabled` at rest, under the pointer and under a
 /// press, shows no off glyph under the pointer, and its node reads disabled; the cells of a row that flips keep
 /// `text.muted`, their off glyph under the pointer and enabled nodes.
