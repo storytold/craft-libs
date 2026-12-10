@@ -510,19 +510,19 @@ impl NumberCodec {
         }
     }
 
-    /// The widest text the codec writes for a number in `range`: the longest of each end and the number one place of
-    /// the last decimal inside it ("100" and "99.9" over 0 to 100 at one decimal), so a field over the range is sized
-    /// for any value it shows in it.
-    pub fn widest(&self, range: &RangeInclusive<f64>) -> String {
+    /// The texts the codec writes for the numbers a field over `range` is sized for: each end and the number one place
+    /// of the last decimal inside it ("100" and "99.9" over 0 to 100 at one decimal), at most four.
+    pub fn candidates(&self, range: &RangeInclusive<f64>) -> Vec<String> {
         let (low, high) = (*range.start(), *range.end());
         let place = 10f64.powi(-i32::try_from(self.decimals).unwrap_or(i32::MAX));
         let inside = |end: f64, other: f64| (self.decimals > 0 && (other - end).abs() >= place).then(|| end + place.copysign(other - end));
-        [Some(low), Some(high), inside(low, high), inside(high, low)]
-            .into_iter()
-            .flatten()
-            .map(|number| self.format(&Some(number)))
-            .max_by_key(|text| text.chars().count())
-            .unwrap_or_default()
+        [Some(low), Some(high), inside(low, high), inside(high, low)].into_iter().flatten().map(|number| self.format(&Some(number))).collect()
+    }
+
+    /// The widest text the codec writes for a number in `range`: the longest of [`Self::candidates`], so a field over
+    /// the range is sized for any value it shows in it.
+    pub fn widest(&self, range: &RangeInclusive<f64>) -> String {
+        self.candidates(range).into_iter().max_by_key(|text| text.chars().count()).unwrap_or_default()
     }
 
     /// The most decimal places the codec writes.
@@ -638,6 +638,22 @@ impl Codec for NumberCodec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The candidates a field over a range is sized for are the ends and the numbers just inside them, and the widest
+    /// of them is the longest of those.
+    #[test]
+    fn candidates_hold_the_ends_and_the_numbers_just_inside_them() {
+        let codec = NumberCodec::new(Reader::new(), 1);
+        let candidates = codec.candidates(&(0.0..=100.0));
+        assert!(candidates.contains(&"100".to_string()), "the high end is a candidate: {candidates:?}");
+        assert!(candidates.contains(&"99.9".to_string()), "the number just inside the high end is a candidate: {candidates:?}");
+        assert!(candidates.len() <= 4, "at most four candidates: {candidates:?}");
+        assert!(candidates.contains(&codec.widest(&(0.0..=100.0))), "the widest text is one of the candidates");
+        assert!(
+            candidates.iter().all(|text| text.chars().count() <= codec.widest(&(0.0..=100.0)).chars().count()),
+            "no candidate is wider than the widest"
+        );
+    }
 
     /// A codec with a floor writes its least places in full and the places past them only where the number has them.
     #[test]

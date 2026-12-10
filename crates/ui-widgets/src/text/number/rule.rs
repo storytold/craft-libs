@@ -227,19 +227,15 @@ impl<V> Clone for Ruled<V> {
 impl<V: NumberValue> Ruled<V> {
     /// The texts the field is sized for: both ends of the range and the number one place of the last decimal just
     /// inside each, at most four, each written with its unit; for a name or an open range, the value alone. These are
-    /// the candidates [`NumberCodec::widest`] weighs by character count, kept apart so a field can weigh them by the
-    /// width they take in the face it paints. A field fitted to its value ([`super::NumberFit::Value`]) is sized for
-    /// the value alone.
+    /// [`NumberCodec::candidates`], which [`NumberCodec::widest`] weighs by character count, kept apart so a field can
+    /// weigh them by the width they take in the face it paints. A field fitted to its value
+    /// ([`super::NumberFit::Value`]) is sized for the value alone.
     pub(super) fn samples(&self, current: &V, fit: super::NumberFit) -> impl Iterator<Item = String> {
         let ranged = fit == super::NumberFit::Range && self.rule.low.is_finite() && self.rule.high.is_finite();
         let samples: Vec<String> = if current.named().is_none() && ranged {
             // A field that rounds what it commits shows no more places than that.
             let codec = self.decimals.map_or_else(|| self.inner.clone(), |places| self.inner.clone().at_most(places));
-            let (low, high) = (self.rule.low, self.rule.high);
-            let place = 10f64.powi(-i32::try_from(codec.decimals()).unwrap_or(i32::MAX));
-            let inside = |end: f64, other: f64| (codec.decimals() > 0 && (other - end).abs() >= place).then(|| end + place.copysign(other - end));
-            let written = |number: f64| self.written(codec.format(&Some(number)));
-            [Some(low), Some(high), inside(low, high), inside(high, low)].into_iter().flatten().map(written).collect()
+            codec.candidates(&(self.rule.low..=self.rule.high)).into_iter().map(|text| self.written(text)).collect()
         } else {
             vec![self.format(current)]
         };
