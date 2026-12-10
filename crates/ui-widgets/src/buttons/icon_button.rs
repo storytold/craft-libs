@@ -144,6 +144,8 @@ pub struct IconButton<'a> {
     #[common]
     common: Common,
     icon: IconSpec<'a>,
+    /// Keeps the button at least as wide and tall as its parent layout cell.
+    #[prop(quantity = "side of the parent layout cell in points")]
     minimum_side: f32,
     /// Whether the button is a Tab stop; off for a button that repeats a key of the control it sits in, as a search
     /// field's clear button repeats Escape.
@@ -187,13 +189,6 @@ impl<'a> IconButton<'a> {
             choice: None,
             drag_source: None,
         }
-    }
-
-    /// Keeps the button at least this wide and tall when it sits in a larger control cell.
-    #[must_use]
-    pub fn minimum_side(mut self, side: f32) -> Self {
-        self.minimum_side = side;
-        self
     }
 
     /// Makes the button a drag source: a primary drag past the slop starts one session carrying `payload`, shown as
