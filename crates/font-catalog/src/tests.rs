@@ -201,6 +201,7 @@ fn fontconfig_dirs_follow_includes_prefixes_and_skip_the_rest() {
 #[test]
 fn fontconfig_path_selects_the_first_existing_config_in_search_order() {
     let root = temp("config-search");
+    let _remove = RemoveOnDrop(root.clone());
     let first = root.join("first");
     let second = root.join("second");
     write(&first.join("fonts.conf"), "<fontconfig><dir>/first/fonts</dir></fontconfig>");
@@ -229,6 +230,7 @@ fn fontconfig_path_selects_the_first_existing_config_in_search_order() {
 #[test]
 fn a_relative_selected_config_uses_the_search_path_and_keeps_relative_includes() {
     let root = temp("selected-config");
+    let _remove = RemoveOnDrop(root.clone());
     let config = root.join("config");
     write(&config.join("chosen.conf"), "<fontconfig><include>conf.d</include></fontconfig>");
     write(&config.join("conf.d/10-fonts.conf"), "<fontconfig><dir prefix=\"relative\">../../fonts</dir></fontconfig>");
@@ -242,6 +244,7 @@ fn a_relative_selected_config_uses_the_search_path_and_keeps_relative_includes()
 #[test]
 fn an_absolute_selected_config_bypasses_the_search_path() {
     let root = temp("absolute-config");
+    let _remove = RemoveOnDrop(root.clone());
     write(&root.join("search/fonts.conf"), "<fontconfig><dir>/wrong/fonts</dir></fontconfig>");
     write(&root.join("selected.conf"), "<fontconfig><dir>/selected/fonts</dir></fontconfig>");
     let mut env = linux_env(&root);
@@ -256,6 +259,7 @@ fn an_absolute_selected_config_bypasses_the_search_path() {
 #[test]
 fn configuration_search_falls_back_to_standard_folders() {
     let root = temp("default-config");
+    let _remove = RemoveOnDrop(root.clone());
     let config = root.join("etc/fonts");
     write(&config.join("fonts.conf"), "<fontconfig><dir>/default/fonts</dir></fontconfig>");
     write(&config.join("selected.conf"), "<fontconfig><dir>/selected/fonts</dir></fontconfig>");
@@ -273,6 +277,7 @@ fn configuration_search_falls_back_to_standard_folders() {
 fn configuration_search_preserves_non_unicode_folder_names() {
     use std::os::unix::ffi::OsStrExt;
     let root = temp("non-unicode-config");
+    let _remove = RemoveOnDrop(root.clone());
     let config = root.join(std::ffi::OsStr::from_bytes(b"config-\xff"));
     write(&config.join("fonts.conf"), "<fontconfig><dir>/configured/fonts</dir></fontconfig>");
     let mut env = linux_env(&root);
@@ -285,6 +290,7 @@ fn configuration_search_preserves_non_unicode_folder_names() {
 fn configuration_search_skips_unreadable_files() {
     use std::os::unix::fs::PermissionsExt;
     let root = temp("unreadable-config");
+    let _remove = RemoveOnDrop(root.clone());
     let first = root.join("first/fonts.conf");
     let second = root.join("second/fonts.conf");
     write(&first, "<fontconfig><dir>/unreadable/fonts</dir></fontconfig>");
