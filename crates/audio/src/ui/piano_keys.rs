@@ -9,6 +9,7 @@ use craft_ui::contract::{
     Access, Common, Component, Cx, Focus as _, Input, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props, Role,
 };
 use craft_ui::primitives::{HAlign, PaintShape, StrokeWidth, TextRun, Wrap};
+use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, FocusLook, StyleColor, StyleCx, TypeRole};
@@ -336,9 +337,7 @@ impl Component for PianoKeys<'_> {
                 .sense(Sense::CLICK | Sense::DRAG | Sense::FOCUS)
                 .focusable()
                 .exact_hit()
-                .priority(HitPriority::new(HitLevel::Body, u8::from(laid.black)))
-                // Enter and Space sound the focused key until they come up; a click with no release would hold it.
-                .access_click(false);
+                .priority(HitPriority::new(HitLevel::Body, u8::from(laid.black)));
             if self.held.contains(&laid.key) {
                 part.flags(Flags::CHECKED);
             }
@@ -368,7 +367,14 @@ impl Component for PianoKeys<'_> {
             .and_then(|part| part.index)
             .and_then(|index| laid.iter().find(|key| u64::from(key.key) == index))
             .map(|key| (key.key, key.rect));
-        let activated = cx.activation().is_some_and(|activation| activation.by_key);
+        // Enter and Space sound the focused key until they come up. An AccessKit click on a key, focused or not, sounds
+        // that key: no key-up follows it, so it strikes and releases at once.
+        let clicked = laid
+            .iter()
+            .find(|key| matches!(cx.part_activated(KEY.at(u64::from(key.key))), Some(FireSource::Access)))
+            .map(|key| (key.key, key.rect));
+        let activated = clicked.is_some() || cx.activation().is_some_and(|activation| activation.by_key);
+        let lead = clicked.or(lead);
         let events = Momentary::new().slides(true).read(&cx.ctx, &press, delta, |pos| key_at(&laid, pos), lead, activated);
         // Every event of the pass is reported, so a tap that strikes and releases inside one pass still sounds.
         for event in events {
