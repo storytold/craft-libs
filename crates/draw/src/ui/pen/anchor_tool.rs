@@ -16,9 +16,9 @@ const CONVERT_TIP: Vec2 = Vec2::new(ICON_BOX / 2.0, 5.5);
 /// tools is the path overlay's ([`PathMode::resolve`](super::PathMode::resolve) gives its tool); a press off the
 /// overlay does nothing, so it never starts a path.
 ///
-/// - The open pen draft ([`draft`](Self::draft)), when the host passes it, is drawn and keeps its keys (Enter,
-///   Escape, and Delete unless the draft is [`PenDraft::Foreign`](super::PenDraft::Foreign)) as [`PathMode`](super::PathMode)
-///   describes; it takes no press.
+/// - The open pen draft ([`draft`](Self::draft)), when the host passes it, keeps its keys (Enter, Escape, and Delete
+///   unless the draft is [`PenDraft::Foreign`](super::PenDraft::Foreign)) as [`PathMode`](super::PathMode) describes;
+///   it takes no press, and the overlay, which the host passes it to as well, draws it.
 /// - Cursor off the overlay parts: the crosshair with precise cursors, Direct Selection's arrow under the command
 ///   modifier, Add Anchor's arrow (with "+" under Alt), Delete Anchor's white arrow until an editable path overlay
 ///   supplies its cursor, Convert Point's icon, or Direct Selection's arrow. The overlay sets the cursor over its parts.
@@ -34,7 +34,7 @@ impl<'a> AnchorTool<'a> {
         Self { tool, draft: None }
     }
 
-    /// The open pen draft, drawn and keyed while the tool runs: `pen` stops sensing.
+    /// The open pen draft, keyed while the tool runs: `pen` stops sensing, and the overlay draws the draft.
     #[must_use]
     pub fn draft(mut self, pen: &'a mut PenTool) -> Self {
         pen.sensing(false);
