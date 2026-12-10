@@ -510,12 +510,9 @@ fn a_short_popup_slider_can_select_its_midpoint_without_explicit_precision() {
 #[trial]
 fn truncated_range_readouts_keep_factory_values_and_typed_rounding() {
     for popup in [false, true] {
-        let radius = Param::new("radius", "Radius", ParamKind::range(1.0, 500.0, 7.68, SliderScale::Linear))
-            .decimals(0)
-            .truncated_range_display(0);
-        let strength = Param::new("strength", "Strength", ParamKind::range(0.1, 4.0, 0.5296, SliderScale::Linear))
-            .decimals(2)
-            .truncated_range_display(2);
+        let radius = Param::new("radius", "Radius", ParamKind::range(1.0, 500.0, 7.68, SliderScale::Linear)).decimals(0).truncated_range_display(0);
+        let strength =
+            Param::new("strength", "Strength", ParamKind::range(0.1, 4.0, 0.5296, SliderScale::Linear)).decimals(2).truncated_range_display(2);
         let control = Param::new("control", "Rounded control", ParamKind::range(0.1, 4.0, 0.5296, SliderScale::Linear)).decimals(2);
         let params = vec![if popup { radius.popup_slider() } else { radius }, strength, control];
         let values = Rc::new(RefCell::new(DialogFields::new()));
@@ -525,7 +522,7 @@ fn truncated_range_readouts_keep_factory_values_and_typed_rounding() {
         assert!(painted.iter().any(|run| run.text == "0.52"), "the displayed strength is cut off");
         assert!(painted.iter().any(|run| run.text == "0.53"), "an ordinary neighbouring range still rounds");
 
-        let field = fixture.by_label("Radius").expect("the radius field");
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the radius field");
         fixture.click(&field).key(Key::Tab, Modifiers::NONE).settle();
         let remembered = ParamDialog::remembered(&params, &values.borrow());
         assert_eq!(remembered.number("radius"), Some(7.68));
