@@ -78,7 +78,7 @@ fn pad_grid_selected(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn pad_grid_empty(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
     let pads = bank(0);
     let source = keyed(&pads, |pad: &usize| *pad);
-    PadGrid::new("Pads").automation_key(GRID).show_items(ui, &source, &mut |key, _| numbered(*key)).into()
+    PadGrid::new("Pads").empty("No pads").automation_key(GRID).show_items(ui, &source, &mut |key, _| numbered(*key)).into()
 }
 
 /// A grid of one pad, named.
