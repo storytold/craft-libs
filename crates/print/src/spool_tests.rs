@@ -16,6 +16,7 @@ use craft_ui::testing::trial;
 
 use crate::spool::isolated::{self, CANCELLED, Request, Submission};
 use crate::spool::{Pending, Spool, SpoolBackend};
+use crate::submission::{Failure, JobId, NativeStatus, Receipt};
 use crate::{DriverSettings, Duplex, Job, Scaling};
 
 /// A guard against a hang, never a timing the trials rely on.
@@ -86,6 +87,28 @@ impl SpoolBackend for Fake {
 
 fn titled(title: &str) -> Job {
     Job { title: title.into(), ..Job::default() }
+}
+
+#[trial]
+fn cancelling_a_tracked_job_targets_that_entry_even_after_another_submission() {
+    let jobs = Arc::new(ManualJobs::new());
+    let (asked_tx, asked) = channel();
+    let fake = Arc::new(Fake { scripts: Mutex::new(VecDeque::new()), asked: asked_tx, finished: Arc::default() });
+    let spool = Spool::with_backend(jobs.clone(), fake.clone());
+    let release_a = fake.script(false, true);
+    let release_b = fake.script(true, true);
+    let first = spool.submit_tracked(PDF.to_vec(), titled("A"), |_, _| {});
+    let next = spool.submit_tracked(PDF.to_vec(), titled("B"), |_, _| {});
+    assert!(!first.cancel());
+    assert_eq!(asked.recv_timeout(LIMIT).unwrap(), "A");
+    assert!(next.cancel());
+    assert_eq!(asked.recv_timeout(LIMIT).unwrap(), "B");
+    release_a.send(()).unwrap();
+    release_b.send(()).unwrap();
+    jobs.run_all();
+    assert_eq!(first.outcome.recv_timeout(LIMIT).unwrap().unwrap().message, "A");
+    assert!(!first.cancel(), "a completed job keeps its receipt");
+    assert!(asked.try_recv().is_err());
 }
 
 /// Shutdown waits for a job already being sent, so the spooler has it before the process exits,
@@ -165,6 +188,9 @@ fn stand_in_print_helper() {
     let marks = PathBuf::from(std::env::var_os(PRINT_MARKS).unwrap());
     let mode = std::env::var(PRINT_MODE).unwrap_or_default();
     let stages = std::env::var(PRINT_STAGES).ok().map(|address| TcpStream::connect(address).unwrap());
+    if mode == "startup-crash" {
+        std::process::exit(13);
+    }
     // Each stage is marked in the folder and reported to the parent.
     let reached = |stage: &str| {
         std::fs::write(marks.join(stage), stage).unwrap();
@@ -182,7 +208,7 @@ fn stand_in_print_helper() {
     let result = isolated::helper(
         &directory,
         move |token| if refuses { false } else { token.cancel() },
-        |pdf, job, _token| {
+        |pdf, job, _token, observe| {
             assert_eq!(pdf, PDF);
             assert_eq!(job.printer.as_deref(), Some("test queue"));
             reached("driver");
@@ -201,13 +227,70 @@ fn stand_in_print_helper() {
                     let mut release = String::new();
                     BufReader::new(stages.as_ref().unwrap()).read_line(&mut release).unwrap();
                     assert_eq!(release.trim_end(), "release");
-                    Ok("spooled synthetic job".into())
+                    Ok(Receipt::message("spooled synthetic job".into()))
                 }
-                _ => Ok("spooled synthetic job".into()),
+                "after-receipt" => Ok(Receipt { message: "queued job 42".into(), job_id: Some(JobId::Windows(42)), status: None }),
+                "after-last-sheet" => {
+                    for sent in 0..=2 {
+                        isolated::report_sheets(sent, 2);
+                    }
+                    std::process::exit(28);
+                }
+                "after-observation" => {
+                    observe(Receipt {
+                        message: "observed native job 43".into(),
+                        job_id: Some(JobId::Windows(43)),
+                        status: Some(NativeStatus::WindowsHResult(0)),
+                    });
+                    std::process::exit(27);
+                }
+                _ => Ok(Receipt::message("spooled synthetic job".into())),
             }
         },
     );
-    std::process::exit(i32::from(result.is_err()));
+    std::process::exit(if mode == "after-receipt" && result.is_ok() { 29 } else { i32::from(result.is_err()) });
+}
+
+#[trial]
+fn helper_crash_after_acceptance_keeps_the_receipt_and_exit_code() {
+    let marks = tempfile::tempdir().unwrap();
+    let failed = |mode| Submission::new().submit_tracking(PDF, &job(), None, |dir| helper_command(dir, marks.path(), None, mode, false));
+    assert!(matches!(failed("startup-crash"), Err(Failure::NotSubmitted { .. })));
+    assert!(matches!(failed("crash"), Err(Failure::OutcomeUnknown { status: Some(NativeStatus::ProcessExit(7)), receipt: None, .. })));
+    let failure = failed("after-receipt").unwrap_err();
+    assert!(failure.to_string().contains("Check the printer's queue"));
+    assert!(matches!(
+        failure,
+        Failure::OutcomeUnknown { status: Some(NativeStatus::ProcessExit(29)), receipt: Some(Receipt { job_id: Some(JobId::Windows(42)), .. }), .. }
+    ));
+}
+
+#[trial]
+fn helper_crash_before_terminal_reply_keeps_the_observed_native_job_id() {
+    let marks = tempfile::tempdir().unwrap();
+    let failure =
+        Submission::new().submit_tracking(PDF, &job(), None, |dir| helper_command(dir, marks.path(), None, "after-observation", false)).unwrap_err();
+    assert!(matches!(
+        failure,
+        Failure::OutcomeUnknown {
+            status: Some(NativeStatus::ProcessExit(27)),
+            receipt: Some(Receipt { job_id: Some(JobId::Windows(43)), status: Some(NativeStatus::WindowsHResult(0)), .. }),
+            ..
+        }
+    ));
+}
+
+#[trial]
+fn the_last_processed_sheet_does_not_replace_a_lost_receipt() {
+    let marks = tempfile::tempdir().unwrap();
+    let (tx, rx) = channel();
+    let failure = Submission::new()
+        .submit_tracking(PDF, &job(), Some(Box::new(move |sent, total| tx.send((sent, total)).unwrap())), |dir| {
+            helper_command(dir, marks.path(), None, "after-last-sheet", false)
+        })
+        .unwrap_err();
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [(0, 2), (1, 2), (2, 2)]);
+    assert!(matches!(failure, Failure::OutcomeUnknown { status: Some(NativeStatus::ProcessExit(28)), receipt: None, .. }));
 }
 
 /// Launches [`stand_in_print_helper`] over `directory` in `mode`, marking its stages in `marks`

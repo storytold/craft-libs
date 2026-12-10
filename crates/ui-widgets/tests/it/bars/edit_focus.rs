@@ -1,6 +1,6 @@
 //! A toolbar's Undo and Redo act in the focused text field while it has a step for them, and otherwise go on to the
 //! app's command, whose state then enables the button; the press keeps the focus in the field either way. A menu's
-//! edit commands act in the focused field too.
+//! edit commands act in the focused field too. Typing that Enter or a step key handed to the app is the app's to undo.
 
 use craft_ui::bars::{BarItem, BarItems};
 use craft_ui::contract::{Bind, Props as _, Show as _};
@@ -8,8 +8,8 @@ use craft_ui::display::Text;
 use craft_ui::runtime::commands::{self, CommandRef, CommandSet as _, CommandState, EditCommands, FireSource};
 use craft_ui::runtime::frame;
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::TextField;
-use egui::{Id, Key, Modifiers, Vec2};
+use craft_ui::text::{NumberField, TextField};
+use egui::{Event, Id, Key, Modifiers, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -124,6 +124,151 @@ fn undo_with_no_step_in_the_field_runs_the_app_command() {
     rig.fixture.command_state(EditCommands::Undo, CommandState::new().enabled(false));
     rig.fixture.settle();
     assert!(rig.disabled(EditCommands::Undo), "with neither the field nor the app able to undo, the toolbar's Undo is disabled");
+}
+
+/// Enter hands the typing to the app as a committed value, which the app's Undo takes back. With the focus still in the
+/// field, Cmd+Z and the toolbar's Undo then run the app's Undo and leave the field's text as committed, instead of
+/// putting the text from before the typing back into the field.
+#[trial]
+fn undo_after_enter_commits_the_typing_runs_the_app_command() {
+    let undo = CommandRef::from(EditCommands::Undo).id;
+    for by_key in [true, false] {
+        let mut rig = rig(true);
+        rig.fixture.type_text("abc");
+        rig.fixture.advance(2.0);
+        rig.fixture.settle();
+        rig.fixture.key(Key::Enter, Modifiers::NONE);
+        rig.fixture.settle();
+        assert_eq!(*rig.text.borrow(), "helloabc", "Enter commits the typing");
+        assert!(rig.focus_in_the_field(), "the field keeps the focus after Enter");
+        let fired = if by_key {
+            frame::take_output(rig.fixture.ctx());
+            rig.fixture.key(Key::Z, Modifiers::COMMAND);
+            rig.fixture.settle();
+            let fired = frame::take_output(rig.fixture.ctx()).fired;
+            fired.into_iter().map(|fired| fired.command.id).filter(|id| *id == undo).collect()
+        } else {
+            rig.press(EditCommands::Undo)
+        };
+        let how = if by_key { "Cmd+Z" } else { "the toolbar's Undo" };
+        assert_eq!(fired, vec![undo.clone()], "{how} runs the app's Undo");
+        assert_eq!(*rig.text.borrow(), "helloabc", "{how} leaves the committed text in the field");
+        assert!(rig.focus_in_the_field(), "{how} keeps the focus in the field");
+    }
+}
+
+/// The app sets the focused field's value, and a paste arrives in the same pass. The paste is the field's own edit:
+/// Cmd+Z takes it back to the app's value in the field and does not run the app's Undo.
+#[trial]
+fn undo_takes_back_a_paste_in_the_pass_the_value_changed() {
+    let undo = CommandRef::from(EditCommands::Undo).id;
+    let mut rig = rig(true);
+    *rig.text.borrow_mut() = "world".to_owned();
+    rig.fixture.frame(vec![Event::Paste("xyz".to_owned())]).settle();
+    assert_ne!(*rig.text.borrow(), "world", "the paste reaches the field");
+    frame::take_output(rig.fixture.ctx());
+    rig.fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    let fired: Vec<String> = frame::take_output(rig.fixture.ctx()).fired.into_iter().map(|f| f.command.id).filter(|id| *id == undo).collect();
+    assert_eq!(fired, Vec::<String>::new(), "Cmd+Z with the paste to take back runs nothing of the app's");
+    assert_eq!(*rig.text.borrow(), "world", "Cmd+Z takes back the paste");
+    assert!(rig.focus_in_the_field(), "Cmd+Z keeps the focus in the field");
+}
+
+/// The app puts a shorter value in the focused field, whose caret was past the new end, and Cmd+Z arrives in the same
+/// pass. The field has no edit of its own to take back, so Cmd+Z runs the app's Undo.
+#[trial]
+fn undo_in_the_pass_a_shorter_value_arrives_runs_the_app_command() {
+    let undo = CommandRef::from(EditCommands::Undo).id;
+    let mut rig = rig(true);
+    rig.fixture.key(Key::End, Modifiers::NONE).settle();
+    *rig.text.borrow_mut() = "hi".to_owned();
+    frame::take_output(rig.fixture.ctx());
+    rig.fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    let fired: Vec<String> = frame::take_output(rig.fixture.ctx()).fired.into_iter().map(|f| f.command.id).filter(|id| *id == undo).collect();
+    assert_eq!(fired, vec![undo.clone()], "Cmd+Z runs the app's Undo");
+    assert_eq!(*rig.text.borrow(), "hi", "Cmd+Z leaves the app's value in the field");
+}
+
+/// Enter commits the typing, and a paste arrives in the very next pass. The paste is the field's own edit: Cmd+Z takes
+/// it back to the committed text and does not run the app's Undo.
+#[trial]
+fn undo_takes_back_a_paste_in_the_pass_after_enter() {
+    let undo = CommandRef::from(EditCommands::Undo).id;
+    let mut rig = rig(true);
+    rig.fixture.type_text("abc");
+    rig.fixture.advance(2.0);
+    rig.fixture.settle();
+    let enter = |pressed| Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    rig.fixture.frame(vec![enter(true)]);
+    rig.fixture.frame(vec![enter(false), Event::Paste("xyz".to_owned())]).settle();
+    assert_eq!(*rig.text.borrow(), "helloabcxyz", "Enter commits the typing and the paste follows it");
+    frame::take_output(rig.fixture.ctx());
+    rig.fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    let fired: Vec<String> = frame::take_output(rig.fixture.ctx()).fired.into_iter().map(|f| f.command.id).filter(|id| *id == undo).collect();
+    assert_eq!(fired, Vec::<String>::new(), "Cmd+Z with the paste to take back runs nothing of the app's");
+    assert_eq!(*rig.text.borrow(), "helloabc", "Cmd+Z takes back the paste, to the committed text");
+    assert!(rig.focus_in_the_field(), "Cmd+Z keeps the focus in the field");
+}
+
+/// Enter commits the typing, and Select All or a caret move follows with the focus still in the field. The field's text
+/// has not changed since Enter, so Cmd+Z and Cmd+Shift+Z run the app's Undo and Redo instead of only putting the caret
+/// back, and the field's text stays as committed.
+#[trial]
+fn undo_after_enter_and_a_caret_move_runs_the_app_command() {
+    let history = [EditCommands::Undo, EditCommands::Redo].map(|command| CommandRef::from(command).id);
+    for (key, modifiers) in [(Key::A, Modifiers::COMMAND), (Key::Home, Modifiers::NONE)] {
+        let mut rig = rig(true);
+        rig.fixture.type_text("abc");
+        rig.fixture.advance(2.0);
+        rig.fixture.settle();
+        rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        rig.fixture.key(key, modifiers).settle();
+        for (redo, chord) in [(false, Modifiers::COMMAND), (true, Modifiers::COMMAND | Modifiers::SHIFT)] {
+            frame::take_output(rig.fixture.ctx());
+            rig.fixture.key(Key::Z, chord).settle();
+            let fired: Vec<String> =
+                frame::take_output(rig.fixture.ctx()).fired.into_iter().map(|f| f.command.id).filter(|id| history.contains(id)).collect();
+            let how = if redo { "Cmd+Shift+Z" } else { "Cmd+Z" };
+            assert_eq!(fired, vec![history[usize::from(redo)].clone()], "{how} after {key:?} runs the app's command");
+            assert_eq!(*rig.text.borrow(), "helloabc", "{how} after {key:?} leaves the committed text in the field");
+            assert!(rig.focus_in_the_field(), "{how} keeps the focus in the field");
+        }
+    }
+}
+
+/// The Up arrow steps a focused number field's value, after committing any typing first. The app's Undo takes back
+/// a step, so Cmd+Z with the focus still in the field runs the app's Undo and leaves the field's value as stepped,
+/// with or without typing before the steps, instead of putting an earlier text back into the field as a new value.
+#[trial]
+fn undo_after_a_step_key_runs_the_app_command() {
+    let undo = CommandRef::from(EditCommands::Undo).id;
+    for typed in [true, false] {
+        let value = Rc::new(Cell::new(Some(10.0_f64)));
+        let held = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut shown = held.get();
+            NumberField::new("Size", Bind::bound(&mut shown)).id_salt("size").show(ui);
+            held.set(shown);
+        });
+        for command in [EditCommands::Undo, EditCommands::Redo] {
+            fixture.command_state(command, CommandState::new().enabled(true));
+        }
+        fixture.settle();
+        let field = fixture.by_label("Size").expect("the number field");
+        fixture.click(&field).settle();
+        if typed {
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("42").advance(2.0).settle();
+        }
+        fixture.key(Key::ArrowUp, Modifiers::NONE).advance(2.0).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).advance(2.0).settle();
+        let stepped = if typed { 44.0 } else { 12.0 };
+        assert_eq!(value.get(), Some(stepped), "typed {typed}: two steps of 1 reach the value");
+        frame::take_output(fixture.ctx());
+        fixture.key(Key::Z, Modifiers::COMMAND).settle();
+        let fired: Vec<String> = frame::take_output(fixture.ctx()).fired.into_iter().map(|f| f.command.id).filter(|id| *id == undo).collect();
+        assert_eq!(fired, vec![undo.clone()], "typed {typed}: Cmd+Z runs the app's Undo");
+        assert_eq!(value.get(), Some(stepped), "typed {typed}: Cmd+Z leaves the stepped value to the app's Undo");
+    }
 }
 
 /// A system menu's Select All, then its Copy, each picked before the frame's UI, select the field's text and copy it
