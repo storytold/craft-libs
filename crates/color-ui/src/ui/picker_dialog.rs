@@ -643,6 +643,7 @@ impl ColorPickerDialog {
     /// working space shows its own numbers, and [`kept`](Self::kept) values in it stay as given.
     #[must_use]
     pub fn working_rgb(mut self, model: impl ColorModel + Send + Sync + 'static) -> ColorPickerDialog {
+        let current = self.current;
         if model.channel_precision() == ChannelPrecision::Float32 {
             for held in [&mut self.opening, &mut self.current] {
                 *held = held.filter(|picked| [picked.color.r, picked.color.g, picked.color.b, picked.color.a].iter().all(|v| v.is_finite())).map(
@@ -657,6 +658,9 @@ impl ColorPickerDialog {
                     },
                 );
             }
+        }
+        if self.current != current {
+            self.restored_swatch = false;
         }
         self.working_rgb = Some(Box::new(model));
         self
@@ -758,6 +762,7 @@ impl ColorPickerDialog {
             return;
         };
         self.current = Some(picked);
+        self.restored_swatch = false;
         self.color_set = true;
         self.picked_swatch = None;
     }
@@ -790,7 +795,7 @@ impl ColorPickerDialog {
             return None;
         }
         self.swatches.as_ref()?.libraries.get(swatch.library)?.swatches.get(swatch.index)?;
-        self.restored_swatch = self.current == self.opening && (self.picked_swatch.is_none() || self.restored_swatch);
+        self.restored_swatch |= self.picked_swatch.is_none() && self.current == self.opening;
         self.color_set = true;
         self.memory.library = swatch.library;
         self.picked_swatch = Some(swatch);
@@ -1239,6 +1244,7 @@ impl StackDialog for ColorPickerDialog {
                 self.restored_swatch = false;
             } else if restored || sample_processed || after != self.current {
                 self.picked_swatch = None;
+                self.restored_swatch = false;
             }
             self.current = constrained;
         }
@@ -1261,6 +1267,7 @@ impl StackDialog for ColorPickerDialog {
         if !ok && picked == Some(1) && footer.resetting() {
             self.current = self.opening;
             self.picked_swatch = None;
+            self.restored_swatch = false;
             return None;
         }
         if picked.is_some() && picked == add_at {

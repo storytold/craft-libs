@@ -1150,6 +1150,43 @@ fn restoring_a_swatch_before_kept_preserves_native_values_on_confirmation() {
 }
 
 #[trial]
+fn restoring_a_swatch_again_after_startup_keeps_values_until_a_color_edit() {
+    for values in [ModelValues::new("cmyk", &[0.0, 100.0, 0.0, 0.0]), ModelValues::new("lab", &[50.0, 150.0, -30.0])] {
+        for edit in [false, true] {
+            let dialogs = Rc::new(RefCell::new(DialogHost::new()));
+            let shown = Rc::clone(&dialogs);
+            let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+            fixture.room(vec2(900.0, 700.0));
+            fixture.host(std::sync::Arc::new(Host::builder(AppInfo { id: "restore-swatch-repeat-test", name: "Picker test", version: "0" }).build()));
+            fixture.idle(1);
+            let ctx = fixture.ctx().clone();
+            let id = dialog_id(("color-picker", "fill"));
+            dialogs.borrow_mut().open(ColorPickerDialog::new("fill", "Fill", SWATCH_RED));
+            assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "webColors", serde_json::json!(true)), Ok(()));
+            assert_eq!(swatch_answer(&dialogs, &fixture), Some((SWATCH_RED.to_hex(), None)));
+
+            let ink = Srgba::from_hex("#123456").unwrap();
+            let libraries = vec![PickerLibrary::new("Inks", vec![(Label::from("Ink"), ink)])];
+            let mut dialog = ColorPickerDialog::new("fill", "Fill", ink).swatch_view(PickerSwatches::new(libraries, "No swatches"));
+            let swatch = PickedSwatch::new(0, 0);
+            assert_eq!(dialog.restore_swatch(swatch), Some(()));
+            assert_eq!(dialog.set_json_field(&ctx, "library", serde_json::json!(0)), Ok(()));
+            assert_eq!(dialog.opening().unwrap().color.to_hex(), "#003366");
+            assert_eq!(dialog.current(), Some(PickedColor::rgb(ink)));
+            assert_eq!(dialog.restore_swatch(swatch), Some(()));
+            if edit {
+                assert_eq!(dialog.set_json_field(&ctx, "color", serde_json::json!(SWATCH_BLUE.to_hex())), Ok(()));
+                assert_eq!(dialog.restore_swatch(swatch), Some(()));
+            }
+            let mut dialog = dialog.kept(values);
+            let result = dialog.confirm(&ctx).unwrap();
+            assert_eq!(result.picked, if edit { PickedColor::rgb(SWATCH_BLUE) } else { PickedColor { color: ink, model: Some(values) } });
+            assert_eq!(result.swatch, Some(swatch));
+        }
+    }
+}
+
+#[trial]
 fn restoring_a_swatch_preserves_native_values_and_later_edits_clear_it() {
     for values in [ModelValues::new("cmyk", &[0.0, 100.0, 0.0, 0.0]), ModelValues::new("lab", &[50.0, 150.0, -30.0])] {
         for edit in [false, true] {
