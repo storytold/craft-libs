@@ -94,7 +94,10 @@ ICC `/Lab` image's decoded components are physical L\*a\*b\* is decided by the p
 not by every endpoint lying within [0, 1], so an extended unit `/Decode` such as
 `[0 2 0 2 0 2]` is still scaled from the unit encoding; and patch 28's lookup table
 (`rgb_via_lookup`) brings its entries and the decoded samples past them into the same units as
-the direct path, padding staying 0. Tests: `x_object::tests::matte_source_space`. PdfCraft's
+the direct path, padding staying 0. On a plate, the space a plate wraps answers whether it is
+tinted and which units its components take, so a matted image there keeps both; and an ICC
+`/Lab` space takes bytes only when its `/Range` is the whole unit encoding, so a part of it
+such as L\* `[0 .5]` maps 8-bit samples through the decode path. Tests: `x_object::tests::matte_source_space`. PdfCraft's
 renderer-level tests of #7291 (`raster::tests::matte_source_space`) stay in PdfCraft.
 
 A craft-libs patch, labeled `Craft patch (CMYK masks)` in code comments,
