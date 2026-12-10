@@ -7,7 +7,7 @@ use craft_theme::variant::Tone;
 use craft_theme::{Srgba, TypeRole};
 use craft_ui::buttons::Button;
 use craft_ui::choice::{Checkbox, Swatch};
-use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use craft_ui::layout::RowAlign;
@@ -203,36 +203,34 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             // an edit.
             let raw = shown.number(key).unwrap_or(0.0);
             let value = if (*min..=*max).contains(&raw) || *max - *min < 360.0 { raw } else { (raw - *min).rem_euclid(360.0) + *min };
-            let edits = Field::new(label.clone())
-                .id_salt(key)
-                .show(ui, |ui, _| {
-                    Row::new()
-                        .show(ui, |ui, _| {
-                            let dial = AngleDial::new(Bind::given(value)).label(label.clone()).id_salt("dial").show(ui);
-                            let number = NumberField::new(label.clone(), Bind::given(Some(value)))
-                                .codec(NumberCodec::new(input.units.reader(Some(UnitKind::Degrees)), WHOLE))
-                                .unit_kind(UnitKind::Degrees)
-                                .range(*min..=*max)
-                                .id_salt("field")
-                                .show(ui)
-                                .edit;
-                            (dial, number)
-                        })
-                        .inner
-                })
-                .inner
-                .flatten();
-            if let Some((dial, number)) = edits {
+            Field::new(label.clone()).id_salt(key).show(ui, |ui, cx| {
+                let Some((dial, number)) = Row::new()
+                    .show(ui, |ui, _| {
+                        // The dial takes the field's range, so its proposals are values the field keeps as they are:
+                        // a value the host applies comes back unchanged and the drag goes on.
+                        let dial = AngleDial::new(Bind::given(value)).label(label.clone()).range(*min..=*max).id_salt("dial").show(ui);
+                        let number = NumberField::new(label.clone(), Bind::given(Some(value)))
+                            .codec(NumberCodec::new(input.units.reader(Some(UnitKind::Degrees)), WHOLE))
+                            .unit_kind(UnitKind::Degrees)
+                            .range(*min..=*max)
+                            .id_salt("field")
+                            .show(ui)
+                            .edit;
+                        (dial, number)
+                    })
+                    .inner
+                else {
+                    return;
+                };
                 // A wrapped value stands for the stored one: an edit's value before (and a cancel's) is the stored
                 // style, so undo puts back 200, not −160. A drag runs over several passes and the host applies its
                 // previews, so the wrapped value and the stored angle it stood for when the gesture began are kept
-                // until it ends.
+                // in the field's memory until it ends.
                 let number = number.map(|v| v.unwrap_or(value));
-                let origin_id = ui.make_persistent_id(("layer-style-angle-origin", key));
                 let shown_now = (value != raw).then_some((value, raw));
                 let began = dial.events.began() || number.events.began();
                 let running = dial.events.iter().chain(number.events.iter()).any(|event| event.id().is_some());
-                let origin = match ui.data(|data| data.get_temp::<(f64, f64)>(origin_id)) {
+                let origin = match *cx.memory_at::<Option<(f64, f64)>>("angle-origin") {
                     Some(kept) if running && !began => Some(kept),
                     _ => shown_now,
                 };
@@ -251,14 +249,13 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 push_edit(&mut out.edit, angle_edit(&number));
                 let ended = dial.events.ended().is_some() || number.events.ended().is_some();
                 // A pass of the gesture can carry no event (the pointer held still): the origin stays until it ends.
-                ui.data_mut(|data| match origin.filter(|_| began && !ended) {
-                    Some(origin) => {
-                        data.insert_temp(origin_id, origin);
-                    }
-                    None if began || ended => data.remove::<(f64, f64)>(origin_id),
+                let kept = cx.memory_at::<Option<(f64, f64)>>("angle-origin");
+                match origin.filter(|_| began && !ended) {
+                    Some(origin) => *kept = Some(origin),
+                    None if began || ended => *kept = None,
                     None => {}
-                });
-            }
+                }
+            });
         }
         FieldKind::Color => {
             let color = match shown.get(key) {
