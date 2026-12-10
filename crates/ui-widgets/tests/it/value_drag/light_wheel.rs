@@ -20,7 +20,7 @@ fn wheel(value: [f64; 2]) -> (Fixture, Rc<RefCell<[f64; 2]>>) {
 
 fn face(fixture: &Fixture) -> Rect {
     let target = fixture.by_label("Light direction").expect("the wheel has a name");
-    part_rect_of_node(fixture.ctx(), target.node, craft_behavior::PartKey::new("face")).expect("the wheel has a circular pointer part")
+    part_rect_of_node(fixture.ctx(), target.node.into(), craft_behavior::PartKey::new("face")).expect("the wheel has a circular pointer part")
 }
 
 #[trial]
