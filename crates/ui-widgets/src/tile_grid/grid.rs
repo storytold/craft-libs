@@ -324,6 +324,7 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     #[prop]
     column_rule: ColumnRule,
     /// Group headers rename in place; Enter or focus loss commits, Escape cancels.
+    /// A `can_rename` test, when set, also decides which headers may be renamed.
     #[prop(flag)]
     can_rename_groups: bool,
     /// A drag starting on a header moves the group, with a drop line between groups.
@@ -407,6 +408,8 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Tiles show a check box and Space toggles the lead tile's check.
     checks: bool,
     /// Which tiles may be renamed; a rename request on another tile does nothing.
+    /// With `can_rename_groups` on, the same test is asked with a group key, so it also decides
+    /// which group headers may be renamed.
     #[prop(func = "Fn(&K) -> bool")]
     can_rename: Option<RowTest<'a, K>>,
     /// Which tiles may be dragged.
