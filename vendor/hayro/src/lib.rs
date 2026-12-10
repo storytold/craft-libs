@@ -264,9 +264,11 @@ pub fn render_into<'a>(
     // the full render's edge. A fractional last pixel is left out: whole-page canvases are
     // `floor` (`render_size`) or pdfcraft-render's `ceil` with a 0.01 px tolerance wide, and
     // only a whole pixel exists in both, so an edge hairline snapped onto it stays visible.
+    // The scaled size is taken exactly as `render_size` takes it (an `f32` product, floored),
+    // so the edge never lies past the canvas `render_size` allocates.
     let full_side = |pt: f32, scale: f32| {
-        let scaled = f64::from(pt) * f64::from(scale);
-        if !scaled.is_finite() || scaled <= 0.0 { 0.0 } else { (scaled + 0.01).floor() }
+        let scaled = f64::from(pt * scale);
+        if !scaled.is_finite() || scaled <= 0.0 { 0.0 } else { scaled.floor() }
     };
     let x0 = -f64::from(render_settings.x_offset);
     let y0 = -f64::from(render_settings.y_offset);
@@ -996,11 +998,17 @@ mod hairline_viewport_tests {
     use vello_cpu::color::palette::css::WHITE;
 
     fn fractional_page_hairline_pdf() -> Vec<u8> {
-        let body = b"0 w 0 0 0 RG 130 5 m 130 35 l S";
+        page_hairline_pdf("130.25", "130")
+    }
+
+    fn page_hairline_pdf(page_width: &str, line_x: &str) -> Vec<u8> {
+        let body = format!("0 w 0 0 0 RG {line_x} 5 m {line_x} 35 l S");
+        let body = body.as_bytes();
         let objs: Vec<Vec<u8>> = vec![
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 130.25 40] /Contents 4 0 R >>".to_vec(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_width} 40] /Contents 4 0 R >>")
+                .into_bytes(),
             [format!("<< /Length {} >>\nstream\n", body.len()).as_bytes(), body, b"\nendstream"].concat(),
         ];
         let mut out = b"%PDF-1.4\n".to_vec();
@@ -1064,6 +1072,20 @@ mod hairline_viewport_tests {
             }
         }
         let px = tile.sample(79, 20);
+        assert_ne!([px.r, px.g, px.b, px.a], [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn a_page_just_short_of_a_whole_pixel_keeps_its_edge_hairline_on_the_canvas() {
+        // 130.995 px wide: the canvas is 130 px, and a hairline whose centre lies in the last
+        // partial pixel must not snap onto a column past the canvas.
+        let pdf = Pdf::new(page_hairline_pdf("130.995", "130.2")).unwrap();
+        let page = pdf.pages().get(0).expect("the fixture has one page");
+        let cache = RenderCache::new();
+        let interpreter = InterpreterSettings::default();
+        let full = render(page, &cache, &interpreter, &RenderSettings { bg_color: WHITE, ..RenderSettings::default() });
+        assert_eq!(full.width(), 130);
+        let px = full.sample(129, 20);
         assert_ne!([px.r, px.g, px.b, px.a], [255, 255, 255, 255]);
     }
 }

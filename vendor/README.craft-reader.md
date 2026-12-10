@@ -90,7 +90,8 @@ that lists no vertical feature leaves the lookups to `DFLT`, then to every scrip
 widened to the one-pixel hairline is snapped to pixel centres (`snap_hairline` in hayro
 `renderer.rs`), so it inks one whole row or column instead of two half-grey ones. Points on the
 page's outer edges snap onto the last pixel instead of off the canvas; `render_into` computes
-that box once per page and scale (`snap_bounds`), so tiles share it. A dash pattern that fits
+that box once per page and scale (`snap_bounds`), so tiles share it; its far edge is the
+scaled size floored exactly as `render_size` floors it, so it never lies past the canvas. A dash pattern that fits
 the given path but not the snapped one strokes the given path, a hairline is rejected before
 snapping when even the snapped path could not reach the canvas, and a Type 3 glyph saves and
 restores the glyph flag instead of clearing it. In this tree `snap_bounds` also reaches the
