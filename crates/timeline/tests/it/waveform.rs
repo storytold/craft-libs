@@ -1,12 +1,12 @@
-//! Waveform reduction and the direction of a drag.
+//! Waveform reduction, the direction of a drag, the tools' lanes and times, and the grips.
 
-use craft_behavior::EditEvent;
-use craft_timeline::ui::{TimelineView, WaveData, WaveformStrip};
-use craft_timeline::{FrameRate, Tick, TimeFormat, TimeView};
+use craft_behavior::{EditEvent, MotionMode};
+use craft_timeline::ui::{DragEvent, TimelineView, WaveData, WaveGrip, WaveStroke, WaveTool, WaveformStrip};
+use craft_timeline::{FrameRate, Tick, TimeFormat, TimeRange, TimeView};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::runtime::drag::{self, DragPreview};
-use craft_ui::testing::{Fixture, trial};
-use egui::{Rect, Shape, vec2};
+use craft_ui::testing::{Fixture, pointer, trial};
+use egui::{Key, Modifiers, Pos2, Rect, Shape, pos2, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -126,4 +126,207 @@ fn a_silent_strips_centre_line_leaves_its_label_clear() {
     for (from, to, y) in lines {
         assert!(to <= label.left() || from >= label.right(), "the line {from}..{to} at {y} crosses the label {label:?}");
     }
+}
+
+/// A two-lane strip under `tool` whose view a trial changes between frames, with what it reported. Every frame runs
+/// a second pass, which gets no input of its own.
+struct LaneRig {
+    fixture: Fixture,
+    view: Rc<Cell<TimeView>>,
+    selection: Rc<RefCell<Vec<DragEvent<Option<TimeRange>>>>>,
+    stroke: Rc<RefCell<Vec<DragEvent<WaveStroke>>>>,
+}
+
+fn lane_rig(tool: WaveTool) -> LaneRig {
+    let view = Rc::new(Cell::new(TimeView::new(Tick::ZERO, 2.0)));
+    let (selection, stroke) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
+    let (shown, selected, stroked) = (view.clone(), selection.clone(), stroke.clone());
+    let loud: Vec<(f32, f32)> = (0..1200).map(|_| (-0.5, 0.5)).collect();
+    let quiet: Vec<(f32, f32)> = (0..1200).map(|_| (-0.1, 0.1)).collect();
+    let mut fixture = Fixture::new(move |ui| {
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("exercise the second pass");
+        }
+        let mut view = shown.get();
+        let lanes = [loud.as_slice(), quiet.as_slice()];
+        TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), Tick::from_seconds_f64(1200.0)).strip().show(
+            ui,
+            |ui, _| {
+                let out = WaveformStrip::new("Waveform", WaveData::lanes(&lanes, 1.0, Tick::ZERO)).tool(tool).show(ui);
+                selected.borrow_mut().extend(out.selection);
+                stroked.borrow_mut().extend(out.stroke);
+            },
+        );
+        shown.set(view);
+    });
+    fixture.room(vec2(600.0, 120.0)).motion(MotionMode::Off).pixels_per_point(1.0).settle();
+    LaneRig { fixture, view, selection, stroke }
+}
+
+/// `a` and `b` lie within `slack` of each other.
+fn near(a: Tick, b: Tick, slack: Tick) -> bool {
+    (a - b).abs() <= slack
+}
+
+/// The time one point covers at `view`'s zoom, times `points`.
+fn points_of(view: TimeView, points: f64) -> Tick {
+    Tick::from_seconds_f64(points / view.points_per_second)
+}
+
+/// A Select drag keeps the time it was pressed at and follows the time under the pointer through a zoom; a Draw
+/// stroke stays in the lane it began in however far the pointer goes, and a fast drag leaves no gap between points.
+#[trial]
+fn a_selection_and_a_stroke_keep_their_lane_and_time_across_zoom() {
+    let mut select = lane_rig(WaveTool::Select);
+    let rect = select.fixture.by_label("Waveform").expect("waveform").rect;
+    let (left, old) = (rect.left(), select.view.get());
+    let from = pos2(left + 100.0, rect.center().y);
+    select.fixture.drag_hold_at(from, vec2(100.0, 0.0));
+    let zoomed = TimeView::new(old.start, old.points_per_second * 2.0);
+    select.view.set(zoomed);
+    let to = pos2(left + 400.0, rect.top() + 2.0);
+    select.fixture.frame(vec![pointer::moved(to)]).release_at(to);
+    let events = select.selection.borrow();
+    assert_eq!(events.iter().filter(|e| matches!(e, DragEvent::Begin(_))).count(), 1, "one drag begins once, second passes too");
+    let range = events.iter().find_map(|e| if let DragEvent::Commit(Some(range)) = e { Some(*range) } else { None }).expect("the sweep commits");
+    assert!(near(range.start, old.time_at(from.x, left), points_of(old, 1.0)), "the press keeps the time it was made at: {range:?}");
+    assert!(near(range.end(), zoomed.time_at(to.x, left), points_of(zoomed, 1.0)), "the end is the time under the pointer at the new zoom");
+    assert!(!near(range.end(), old.time_at(to.x, left), points_of(zoomed, 1.0)), "the end is not read at the zoom the press began in");
+    drop(events);
+
+    let mut draw = lane_rig(WaveTool::Draw);
+    let old = draw.view.get();
+    let press = pos2(left + 50.0, rect.top() + rect.height() * 0.25);
+    // Four moves of fifty points each: far more than a point between passes.
+    draw.fixture.drag_hold_at(press, vec2(200.0, 0.0));
+    let zoomed = TimeView::new(old.start, old.points_per_second * 2.0);
+    draw.view.set(zoomed);
+    let to = pos2(left + 500.0, rect.bottom() - 2.0);
+    draw.fixture.frame(vec![pointer::moved(to)]).release_at(to);
+    let events = draw.stroke.borrow();
+    assert_eq!(events.iter().filter(|e| matches!(e, DragEvent::Begin(_))).count(), 1, "one stroke begins once, second passes too");
+    assert_eq!(events.iter().filter(|e| matches!(e, DragEvent::Commit(_))).count(), 1, "one stroke commits once");
+    let stroke = events.iter().find_map(|e| if let DragEvent::Commit(stroke) = e { Some(stroke.clone()) } else { None }).expect("committed");
+    assert_eq!(stroke.lane, Some(0), "the stroke stays in the upper lane it was pressed in");
+    let (first, last) = (stroke.points[0], *stroke.points.last().expect("points"));
+    assert!(last.1 <= -0.99, "a pointer in the lower lane holds the stroke at its own lane's floor, not the other lane's level");
+    assert!(near(first.0, old.time_at(press.x, left), points_of(old, 1.0)), "the first point keeps its time across the zoom");
+    assert!(near(last.0, zoomed.time_at(to.x, left), points_of(zoomed, 1.0)), "the stroke reaches the pointer at the new zoom");
+    let widest = points_of(old, 1.5);
+    for pair in stroke.points.windows(2) {
+        assert!((pair[1].0 - pair[0].0).abs() <= widest, "a gap between {:?} and {:?}", pair[0], pair[1]);
+    }
+}
+
+/// Three grips over a strip whose extent fills 600 points from its left, with the edits they reported. The last grip
+/// resets to [`RESET`]. Every frame runs a second pass, which gets no input of its own.
+struct GripRig {
+    fixture: Fixture,
+    events: Rc<RefCell<Vec<(usize, EditEvent<f64>)>>>,
+    values: Rc<RefCell<Vec<f64>>>,
+    rect: Rect,
+}
+
+const RESET: f64 = 0.25;
+
+fn grip_rig(values: Vec<f64>) -> GripRig {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let values = Rc::new(RefCell::new(values));
+    let (seen, held) = (events.clone(), values.clone());
+    let peaks: Vec<(f32, f32)> = (0..1200).map(|_| (-0.5, 0.5)).collect();
+    let grips = [WaveGrip::new("start", "Start"), WaveGrip::new("loopStart", "Loop start"), WaveGrip::new("loopEnd", "Loop end").reset(RESET)];
+    let mut fixture = Fixture::new(move |ui| {
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("exercise the second pass");
+        }
+        let mut view = TimeView::new(Tick::ZERO, 0.5);
+        let mut values = held.borrow().clone();
+        TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), Tick::from_seconds_f64(1200.0)).strip().show(
+            ui,
+            |ui, _| {
+                let out = WaveformStrip::new("Waveform", WaveData::buckets(&peaks, 1.0, Tick::ZERO))
+                    .tool(WaveTool::View)
+                    .grips(&grips, Bind::bound(&mut values))
+                    .show(ui);
+                seen.borrow_mut().extend(out.grips);
+            },
+        );
+        *held.borrow_mut() = values;
+    });
+    fixture.room(vec2(800.0, 120.0)).motion(MotionMode::Off).pixels_per_point(1.0).settle();
+    let rect = fixture.by_label("Waveform").expect("waveform").rect;
+    GripRig { fixture, events, values, rect }
+}
+
+impl GripRig {
+    /// Where fraction `f` of the extent stands: 1200 seconds at half a point a second fill 600 points.
+    fn at(&self, f: f32) -> Pos2 {
+        pos2(self.rect.left() + 600.0 * f, self.rect.center().y)
+    }
+
+    /// The grips the reported edits name.
+    fn moved(&self) -> Vec<usize> {
+        let mut grips: Vec<usize> = self.events.borrow().iter().map(|(n, _)| *n).collect();
+        grips.dedup();
+        grips
+    }
+}
+
+/// Coincident grips give the press to the later index and a nearer grip beats both; a drag is one gesture under one
+/// id that Escape cancels; the fine modifier moves a grip less than the same drag without it; a double click resets.
+#[trial]
+fn coincident_grips_give_the_press_to_the_later_grip_and_each_drag_is_one_gesture() {
+    // Grip 0 at 0.52 (12 points right of 0.5); grips 1 and 2 both at 0.5.
+    let coincident = vec![0.52, 0.5, 0.5];
+    let mut tie = grip_rig(coincident.clone());
+    let from = tie.at(0.5);
+    tie.fixture.drag_at(from, vec2(20.0, 0.0));
+    assert_eq!(tie.moved(), vec![2], "at one centre the later grip takes the press");
+    let events = tie.events.borrow();
+    let count = |kind: fn(&EditEvent<f64>) -> bool| events.iter().filter(|(_, e)| kind(e)).count();
+    assert_eq!(count(|e| matches!(e, EditEvent::Begin { .. })), 1, "one drag begins once, second passes too");
+    assert_eq!(count(|e| matches!(e, EditEvent::Commit { .. })), 1, "one drag commits once");
+    assert!(count(|e| matches!(e, EditEvent::Update { .. })) > 0, "the drag proposes values on the way");
+    let ids: Vec<_> = events.iter().filter_map(|(_, e)| e.id()).collect();
+    assert!(ids.windows(2).all(|pair| pair[0] == pair[1]), "every edit of the drag is one gesture");
+    drop(events);
+    assert!(tie.values.borrow()[2] > 0.5 && tie.values.borrow()[1] == 0.5, "the dragged grip moved and its twin stayed");
+
+    // Nine points right of 0.5: three from grip 0, nine from grips 1 and 2, inside all three's areas.
+    let mut nearest = grip_rig(coincident.clone());
+    let from = nearest.at(0.5) + vec2(9.0, 0.0);
+    for name in ["Start", "Loop start", "Loop end"] {
+        let area = nearest.fixture.by_label(name).expect("the grip is in the access tree").rect;
+        assert!(area.contains(from), "the press at {from:?} lies inside the area of {name} {area:?}, so the rank is what decides");
+    }
+    nearest.fixture.drag_at(from, vec2(20.0, 0.0));
+    assert_eq!(nearest.moved(), vec![0], "the nearest grip takes the press though a later one lies under it");
+
+    let mut escaped = grip_rig(coincident);
+    let from = escaped.at(0.5);
+    escaped.fixture.drag_hold_at(from, vec2(20.0, 0.0)).key(Key::Escape, Modifiers::NONE).release_at(from + vec2(20.0, 0.0));
+    let events = escaped.events.borrow();
+    assert!(events.iter().any(|(_, e)| matches!(e, EditEvent::Cancel { .. })), "Escape cancels the drag");
+    assert!(!events.iter().any(|(_, e)| matches!(e, EditEvent::Commit { .. })), "a cancelled drag commits nothing");
+    drop(events);
+    assert_eq!(escaped.values.borrow()[2], 0.5, "the cancel restores the value the drag began from");
+
+    // Grip 2 alone at 0.5, the others out of reach.
+    let alone = vec![0.9, 0.9, 0.5];
+    let mut plain = grip_rig(alone.clone());
+    let from = plain.at(0.5);
+    plain.fixture.drag_at(from, vec2(60.0, 0.0));
+    let mut fine = grip_rig(alone.clone());
+    fine.fixture.hold(Modifiers::ALT).drag_at(from, vec2(60.0, 0.0)).hold(Modifiers::NONE);
+    let (plain_moved, fine_moved) = (plain.values.borrow()[2] - 0.5, fine.values.borrow()[2] - 0.5);
+    assert!(fine_moved > 0.0 && fine_moved < plain_moved, "the fine drag moves {fine_moved}, less than the plain {plain_moved}");
+
+    let mut reset = grip_rig(alone);
+    let from = reset.at(0.5);
+    reset.fixture.click_at(from).click_at(from);
+    assert_eq!(reset.values.borrow()[2], RESET, "a double click puts the grip at its reset");
+    assert!(
+        reset.events.borrow().iter().any(|(n, e)| *n == 2 && matches!(e, EditEvent::Set { after, .. } if *after == RESET)),
+        "the reset is one step of the grip"
+    );
 }
