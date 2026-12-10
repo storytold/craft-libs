@@ -214,10 +214,20 @@ impl Anchors {
 
     /// Change the anchors as a `Vec` (for edits that move many of them, such as reversing).
     pub fn with_vec<R>(&mut self, f: impl FnOnce(&mut Vec<Anchor>) -> R) -> R {
-        let mut v = std::mem::take(self).into_vec();
-        let r = f(&mut v);
-        *self = Self::from(v);
-        r
+        /// Puts the anchors back when it is dropped, so a panic in `f` (a range past the end, say)
+        /// that a caller catches leaves the list as it was, not empty.
+        struct Restore<'a> {
+            list: &'a mut Anchors,
+            v: Vec<Anchor>,
+        }
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                *self.list = Anchors::from(std::mem::take(&mut self.v));
+            }
+        }
+        let v = std::mem::take(self).into_vec();
+        let mut guard = Restore { list: self, v };
+        f(&mut guard.v)
     }
 
     /// Rebuild `ends` and `len` after the chunks changed, dropping empty chunks.
@@ -693,6 +703,21 @@ mod tests {
     fn own_chunks(a: &Anchors, b: &Anchors) -> Vec<usize> {
         let theirs: Vec<usize> = b.chunk_allocations().map(|(id, _)| id).collect();
         a.chunk_allocations().filter(|(id, _)| !theirs.contains(id)).map(|(_, cap)| cap).collect()
+    }
+
+    #[test]
+    fn a_drain_or_splice_past_the_end_panics_and_keeps_the_anchors() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        // One chunk, and several, so both shapes of list are covered.
+        for n in [10, CHUNK * 3 + 5] {
+            let mut list = Anchors::from(line(n));
+            let drained = catch_unwind(AssertUnwindSafe(|| list.drain(n - 1..n + 100).count()));
+            assert!(drained.is_err(), "{n} anchors: a drain past the end panics");
+            assert_eq!(list, line(n), "{n} anchors: the list is as it was after the drain panicked");
+            let spliced = catch_unwind(AssertUnwindSafe(|| list.splice(n + 1.., line(2)).count()));
+            assert!(spliced.is_err(), "{n} anchors: a splice starting past the end panics");
+            assert_eq!(list, line(n), "{n} anchors: the list is as it was after the splice panicked");
+        }
     }
 
     #[test]
