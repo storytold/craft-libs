@@ -1,6 +1,6 @@
 //! A clip lane shown on its own in a timeline view.
 
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::primitives::{PaintShape, StrokeWidth};
 use craft_ui::style::DataColor;
 use craft_ui::testing::{StoryData, StoryOutput, story};
@@ -29,14 +29,18 @@ fn clip(id: u64, name: &'static str, from: f64, to: f64) -> ClipInfo<'static> {
 
 /// `clips` in a ten-second view, on a lane that `build` sets up (each time the view runs its body).
 ///
-/// A `tall` lane takes the room's whole height, so its clips have a name band over a picture; else it is a control's
-/// height.
+/// A `tall` lane fills a plain view, the room's whole height, so its clips have a name band over a picture; else it is
+/// a control's height.
 fn show_lane<'a>(ui: &mut Ui, data: &mut StoryData, clips: &'a [ClipInfo<'a>], tall: bool, build: impl Fn(ClipLane<'a>) -> ClipLane<'a>) -> StoryOutput {
     let view = data.value("view", TimeView::new(Tick::ZERO, 40.0));
     let timeline = TimelineView::new("Timeline", Bind::bound(view), TimeFormat::timecode(FrameRate::FPS_24), Tick::from_seconds_f64(10.0));
     let timeline = if tall { timeline.plain() } else { timeline.strip() };
     timeline
-        .show(ui, |ui, _| build(ClipLane::new(clips)).show(ui))
+        .show(ui, |ui, _| {
+            let lane = build(ClipLane::new(clips));
+            let lane = if tall { lane.sizing(Sizing::Fill) } else { lane };
+            lane.show(ui)
+        })
         .inner
         .map(StoryOutput::from)
         .unwrap_or_default()

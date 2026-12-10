@@ -860,6 +860,12 @@ impl<'a> TrackStack<'a> {
             };
             (at, row) = cell_cursor::step(at, row, step, &*divisions, &self.rows);
         }
+        eprintln!(
+            "DIAG the_cell_cursor_steps_by_cell_and_by_bar_and_stays_inside_its_rows: pass {} cursor {start:?} -> {:?}, the stack's arrows are its owner's: {}",
+            cx.response.ctx.current_pass_index(),
+            (at, row),
+            self.items.item_keys == ItemKeys::Owner
+        );
         let entered = cx.activation().is_some_and(|activation| activation.by_key) || cx.intents().take(Intent::Activate);
         let inserted = cx.intents().take_release(Key::Insert).is_some();
         if (at, row) != start {

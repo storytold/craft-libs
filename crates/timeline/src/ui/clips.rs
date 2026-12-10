@@ -2028,6 +2028,17 @@ impl Component for ClipLane<'_> {
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        if self.clip_menu == ClipMenu::NameBand {
+            let look = &cx.style.clip;
+            eprintln!(
+                "DIAG the_clip_menu_arrow_reports_the_clip_and_is_absent_on_a_clip_too_narrow_for_its_name_band: lane {:?} splits at {} (name band {} + picture {}), menu live {}",
+                cx.rect,
+                split_height(look.name_band, look.zones.edge),
+                look.name_band,
+                look.zones.edge,
+                self.menu_live(look)
+            );
+        }
         if let Some(axis) = time_axis(&cx.env) {
             self.lane_access(access, cx.rect, &axis, &cx.style.clip, &cx.words::<TimelineWords>());
         }
