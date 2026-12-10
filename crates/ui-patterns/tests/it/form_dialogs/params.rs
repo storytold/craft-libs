@@ -506,6 +506,37 @@ fn a_short_popup_slider_can_select_its_midpoint_without_explicit_precision() {
     assert!((value - 0.0005).abs() <= 0.00002, "linear midpoint: {value}");
 }
 
+/// The shorter display never becomes an edit just because a user visits the field.
+#[trial]
+fn truncated_range_readouts_keep_factory_values_and_typed_rounding() {
+    for popup in [false, true] {
+        let radius = Param::new("radius", "Radius", ParamKind::range(1.0, 500.0, 7.68, SliderScale::Linear))
+            .decimals(0)
+            .truncated_range_display(0);
+        let strength = Param::new("strength", "Strength", ParamKind::range(0.1, 4.0, 0.5296, SliderScale::Linear))
+            .decimals(2)
+            .truncated_range_display(2);
+        let control = Param::new("control", "Rounded control", ParamKind::range(0.1, 4.0, 0.5296, SliderScale::Linear)).decimals(2);
+        let params = vec![if popup { radius.popup_slider() } else { radius }, strength, control];
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(params.clone(), &values);
+        let painted = fixture.texts();
+        assert!(painted.iter().any(|run| run.text == "7"), "the displayed radius is cut off");
+        assert!(painted.iter().any(|run| run.text == "0.52"), "the displayed strength is cut off");
+        assert!(painted.iter().any(|run| run.text == "0.53"), "an ordinary neighbouring range still rounds");
+
+        let field = fixture.by_label("Radius").expect("the radius field");
+        fixture.click(&field).key(Key::Tab, Modifiers::NONE).settle();
+        let remembered = ParamDialog::remembered(&params, &values.borrow());
+        assert_eq!(remembered.number("radius"), Some(7.68));
+        assert_eq!(remembered.number("strength"), Some(0.5296));
+
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("12.6");
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("radius"), Some(13.0), "typed values still round");
+    }
+}
+
 /// A range row with a step moves by it on the slider's arrow keys, snaps a typed value to it, and keeps it when its
 /// slider is a popup; a step that is not positive leaves the row as it was.
 #[trial]

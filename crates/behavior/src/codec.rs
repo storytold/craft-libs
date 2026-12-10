@@ -202,6 +202,7 @@ pub struct NumberCodec {
     decimals: usize,
     /// Every decimal place is written, trailing zeros included.
     fixed: bool,
+    truncate_display: bool,
     /// The fewest decimal places written, trailing zeros included up to them ([`NumberCodec::at_least`]).
     least: Option<usize>,
     custom: Option<Custom>,
@@ -231,6 +232,7 @@ impl fmt::Debug for NumberCodec {
             .field("reader", &self.reader)
             .field("decimals", &self.decimals)
             .field("fixed", &self.fixed)
+            .field("truncate_display", &self.truncate_display)
             .field("least", &self.least)
             .field("zoom", &self.zoom)
             .field("share", &self.share)
@@ -262,6 +264,7 @@ impl PartialEq for NumberCodec {
         self.reader == other.reader
             && self.decimals == other.decimals
             && self.fixed == other.fixed
+            && self.truncate_display == other.truncate_display
             && self.least == other.least
             && self.zoom == other.zoom
             && self.share == other.share
@@ -320,6 +323,7 @@ impl NumberCodec {
             reader,
             decimals,
             fixed: false,
+            truncate_display: false,
             least: None,
             custom: None,
             primary: None,
@@ -362,6 +366,13 @@ impl NumberCodec {
     /// at a set precision does.
     pub fn fixed(mut self) -> Self {
         self.fixed = true;
+        self
+    }
+
+    /// Cuts the written value toward zero at the codec's decimal places. Parsing and round-trip f32 writing are unchanged.
+    #[must_use]
+    pub fn truncate_display(mut self) -> Self {
+        self.truncate_display = true;
         self
     }
 
@@ -561,8 +572,20 @@ impl Codec for NumberCodec {
             let shown = number.to_string().replace('.', &self.reader.decimal_separator().to_string());
             return if self.plus && number > 0.0 { format!("+{shown}") } else { shown };
         }
-        let written = format!("{number:.*}", self.decimals);
-        // A value that rounds to zero at these decimals carries no sign.
+        let written = if self.truncate_display && number.is_finite() {
+            // Cut the shortest decimal spelling so binary scaling cannot turn 0.29 into 0.28.
+            let plain = number.to_string();
+            let (integer, fraction) = plain.split_once('.').unwrap_or((&plain, ""));
+            if self.decimals == 0 {
+                integer.to_owned()
+            } else {
+                let fraction = &fraction[..fraction.len().min(self.decimals)];
+                format!("{integer}.{fraction:0<width$}", width = self.decimals)
+            }
+        } else {
+            format!("{number:.*}", self.decimals)
+        };
+        // A value that displays as zero at these decimals carries no sign.
         let fixed = match written.strip_prefix('-') {
             Some(digits) if digits.bytes().all(|byte| matches!(byte, b'0' | b'.')) => digits,
             _ => &written,
@@ -652,6 +675,18 @@ mod tests {
 
     /// A step kept as an `f32` (a model's 0.1 dB) carries its float noise into `f64`; it still needs only the places it
     /// was written with, and a tiny step still needs all of its own.
+    #[test]
+    fn truncating_the_display_keeps_decimal_boundaries_and_leaves_parsing_alone() {
+        let whole = NumberCodec::new(Reader::new(), 0).truncate_display();
+        let two = NumberCodec::new(Reader::new(), 2).truncate_display();
+        assert_eq!(whole.format(&Some(7.68)), "7");
+        assert_eq!(two.format(&Some(0.5296)), "0.52");
+        assert_eq!(two.format(&Some(-0.5296)), "-0.52");
+        assert_eq!(two.format(&Some(0.29)), "0.29");
+        assert_eq!(two.clone().fixed().format(&Some(0.5)), "0.50");
+        assert_eq!(two.parse("0.5296", &None), Ok(Some(0.5296)));
+    }
+
     #[test]
     fn a_single_precision_step_needs_the_places_it_was_written_with() {
         let tenth = f64::from(0.1_f32);
