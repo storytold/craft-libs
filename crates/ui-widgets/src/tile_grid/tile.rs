@@ -1534,7 +1534,7 @@ impl Component for Tile<'_> {
                     (Some((lamp, rest)), Some(tone)) => {
                         let color = Tone::ALL.iter().position(|each| *each == tone).map_or(face_ink, |at| style.tone_glyphs[at]);
                         let state = cx.state();
-                        lamp_face(&draw, lamp, 1.0, color, state.t.hover, state.state == State::Pressed);
+                        lamp_face(&draw, lamp, 1.0, color, state.t.hover, f32::from(u8::from(state.state == State::Pressed)));
                         rest
                     }
                     _ => picture,

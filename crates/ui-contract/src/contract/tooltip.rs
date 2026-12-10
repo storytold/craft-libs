@@ -97,7 +97,7 @@ impl frame::Stored for HoveredHint {}
 
 /// The key the hint's reads and edits share in the read record.
 fn hint_key() -> egui::Id {
-    egui::Id::unique("craft tooltip hovered hint")
+    crate::runtime::egui::memory::unique("craft tooltip hovered hint")
 }
 
 fn with_hint<R>(ctx: &egui::Context, f: impl FnOnce(&mut HoveredHint) -> R) -> R {

@@ -92,7 +92,7 @@ impl Component for Lamp {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let level = cx.anim("level", self.level(), spec::CHECK);
         let face = Rect::from_center_size(cx.content_rect.center(), Vec2::splat(cx.style.side));
-        lamp_face(&ui.draw(), face, level, cx.resolve(&cx.style.lit), 0.0, false);
+        lamp_face(&ui.draw(), face, level, cx.resolve(&cx.style.lit), 0.0, 0.0);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
@@ -103,14 +103,15 @@ impl Component for Lamp {
 /// The one lamp face shared by [`Lamp`], the lamp look of `Switch` and the lamp of an icon picker item: a rounded
 /// square in a rim in `rect`, a little inside it, filled between the unlit tone and `tone` by `level` (0 to 1) and
 /// lighter at the top as it lights. `near` (0 to 1) is how close the pointer is: the rim brightens toward the normal
-/// ink. While `pressed` the face contracts by a pixel each side inside the unchanged hit area.
+/// ink. `press` (0 to 1) is how far the face has contracted for a press: by up to a pixel each side, inside the
+/// unchanged hit area.
 ///
 /// Every colour is a theme role or `tone` painted at an opacity, so each theme's own colours apply.
-pub(crate) fn lamp_face(draw: &Draw<'_>, rect: Rect, level: f32, tone: StyleColor, near: f32, pressed: bool) {
+pub(crate) fn lamp_face(draw: &Draw<'_>, rect: Rect, level: f32, tone: StyleColor, near: f32, press: f32) {
     let side = rect.width().min(rect.height());
     // The rim is `line.control_edge`, the edge a control's boundary is drawn in, which holds the non-text contrast on
     // the panel.
-    let inset = draw.width(StrokeWidth::Medium) + if pressed { draw.width(StrokeWidth::Hairline) } else { 0.0 };
+    let inset = draw.width(StrokeWidth::Medium) + press.clamp(0.0, 1.0) * draw.width(StrokeWidth::Hairline);
     let outer = Rect::from_center_size(rect.center(), Vec2::splat((side - 2.0 * inset).max(0.0)));
     if outer.width() <= 0.0 {
         return;

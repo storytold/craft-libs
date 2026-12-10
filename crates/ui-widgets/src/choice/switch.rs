@@ -38,6 +38,8 @@ pub struct SwitchStyle {
     lamp_face: f32,
     /// The colour the lamp look lights in.
     lamp_tone: Stateful<StyleColor>,
+    /// How far the lamp face has contracted for a press, 0 to 1.
+    lamp_press: Stateful<f32>,
 }
 
 /// How a switch is drawn.
@@ -108,6 +110,7 @@ impl Component for Switch<'_> {
             lamp_square: cx.tokens.size.control.sm,
             lamp_face: cx.tokens.size.icon.sm,
             lamp_tone: cx.track_fill(cx.color(colors.accent.solid)),
+            lamp_press: Stateful::new(0.0).off(States::new(0.0, 0.0, 1.0, 0.0)),
         }
     }
 
@@ -140,9 +143,7 @@ impl Component for Switch<'_> {
         if self.look == SwitchLook::Lamp {
             // The face sits in the middle of the square the switch measures, which stays its hit area.
             let face = Rect::from_center_size(cx.rect.center(), Vec2::splat(style.lamp_face));
-            let state = cx.state();
-            let pressed = state.state == craft_theme::State::Pressed;
-            lamp_face(&ui.draw(), face, at, cx.resolve(&style.lamp_tone), state.t.hover, pressed);
+            lamp_face(&ui.draw(), face, at, cx.resolve(&style.lamp_tone), cx.state().t.hover, cx.resolve(&style.lamp_press));
             return;
         }
         let track = Rect::from_center_size(cx.rect.center(), Vec2::new(style.width, style.height));

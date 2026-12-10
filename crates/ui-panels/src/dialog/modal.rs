@@ -592,7 +592,7 @@ impl Component for Dialog<'_> {
         if self.is_modeless() && self.closed.is_none() {
             let core = &cx.core;
             let name = if overlay::drawing_parent(&core.ctx).is_none() { overlay::running_dialog(&core.ctx).unwrap_or(core.id) } else { core.id };
-            crate::runtime::egui::areas::note_floating_dialog(&core.ctx, name, core.id);
+            crate::contract::overlay::note_floating_dialog(&core.ctx, name, core.id);
         }
         if self.holds_outer_gesture() {
             // The dialog's answer decides the end: an OK commits, every other close cancels.
