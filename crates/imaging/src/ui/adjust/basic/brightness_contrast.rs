@@ -1,7 +1,8 @@
 //! Brightness/Contrast: its value and editor.
 
+use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, EditResponse, Pattern, Props as _, Remember as _, Show as _};
+use craft_ui::contract::{Bind, EditResponse, Pattern, Props as _, Remember as _, Show as _, clicked};
 use craft_ui::runtime::env::Label;
 use egui::Ui;
 
@@ -86,9 +87,20 @@ impl<'a> BrightnessContrastEditor<'a> {
 
     /// Shows the editor and returns this pass's edit of the `BrightnessContrast`.
     pub fn show(self, ui: &mut Ui) -> EditResponse<BrightnessContrast> {
+        self.show_editor(ui, false).0
+    }
+
+    /// Shows the editor with an Auto button and returns its edit and whether Auto was pressed.
+    /// The host computes the image-dependent values. Auto is disabled while Clip to SDR is off.
+    pub fn show_with_auto(self, ui: &mut Ui) -> (EditResponse<BrightnessContrast>, bool) {
+        self.show_editor(ui, true)
+    }
+
+    fn show_editor(self, ui: &mut Ui, offer_auto: bool) -> (EditResponse<BrightnessContrast>, bool) {
         let BrightnessContrastEditor { label, mut value, context, clip_to_sdr } = self;
         let words = words(ui);
         let mut edit = None;
+        let mut auto = false;
         let shown = editor_group(ui, label, context, |ui, cx| {
             let now = read(&mut value, cx).unwrap_or_default();
             // Clip to SDR starts on each time the editor is shown anew, though its memory outlives a
@@ -124,9 +136,13 @@ impl<'a> BrightnessContrastEditor<'a> {
                     }
                 }
             }
+            if offer_auto {
+                let available = !clip_to_sdr || !cx.memory::<BrightnessMemory>().unclipped;
+                auto = clicked(&Button::new(words.auto.clone()).enabled(available).id_salt("auto").show(ui));
+            }
             cx.memory::<BrightnessMemory>().began = run.began();
             edit = Some(run.finish());
         });
-        lifted(edit, shown.output)
+        (lifted(edit, shown.output), auto)
     }
 }

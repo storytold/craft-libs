@@ -6,11 +6,52 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::Mixed;
-use craft_imaging::ui::adjust::{AdjustSession, HueRangeValue, HueSaturation, HueSaturationEditor};
+use craft_imaging::ui::adjust::{AdjustSession, BrightnessContrast, BrightnessContrastEditor, HueRangeValue, HueSaturation, HueSaturationEditor};
 use craft_theme::Srgba;
 use craft_ui::contract::{Bind, Role};
 use craft_ui::testing::{Fixture, trial};
 use egui::vec2;
+
+// ---------------------------------------------------------------------------------------------
+// Brightness/Contrast
+
+#[trial]
+fn brightness_contrast_auto_requests_host_values_only_when_available() {
+    let mut standard = Fixture::new(|ui| {
+        let mut value = BrightnessContrast::default();
+        BrightnessContrastEditor::new("Brightness/Contrast", Bind::bound(&mut value)).show(ui);
+    });
+    standard.settle();
+    assert!(standard.by_label("Auto").is_none(), "current editor hosts do not offer an unhandled Auto action");
+
+    for clip_to_sdr in [false, true] {
+        let start = BrightnessContrast::new(12.0, -5.0, true);
+        let state = Rc::new(RefCell::new((start, 0)));
+        let held = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let (value, requests) = &mut *held.borrow_mut();
+            let (edit, auto) = BrightnessContrastEditor::new("Brightness/Contrast", Bind::bound(value)).clip_to_sdr(clip_to_sdr).show_with_auto(ui);
+            if auto {
+                assert!(edit.events.is_empty(), "Auto asks the host and does not write a slider edit");
+                *requests += 1;
+            }
+        });
+        fixture.settle();
+
+        click(&mut fixture, "Auto");
+        assert_eq!(*state.borrow(), (start, 1));
+        if clip_to_sdr {
+            click(&mut fixture, "Clip to SDR");
+            let auto = fixture.by_label("Auto").expect("the disabled Auto button remains visible");
+            assert!(fixture.tree().is_disabled_key(auto.node));
+            fixture.click(&auto).settle();
+            assert_eq!(*state.borrow(), (start, 1), "unclipped 32-bit Auto makes no request");
+            click(&mut fixture, "Clip to SDR");
+            click(&mut fixture, "Auto");
+            assert_eq!(*state.borrow(), (start, 2), "clipping again makes Auto available");
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Hue/Saturation
