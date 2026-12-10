@@ -844,3 +844,28 @@ fn the_panes_folding_sections_scroll_under_a_printer_setup_that_stays() {
     );
     assert!((printer_after.top() - printer.top()).abs() < 1.0, "Printer Setup stays where it was");
 }
+
+/// With the driver's page controls, a Landscape press in the panes layout reaches the app.
+#[trial]
+fn a_landscape_press_in_the_panes_layout_reaches_the_app() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut state = State::default();
+    state.settings.destination = Destination::Printer("Office".into());
+    state.printers = vec![Printer::new("Office")];
+    let mut dialog = HostedPrint::new(state, DialogFields::default(), Vec::new()).layout(PrintLayout::Panes).driver(DriverControls::Page);
+    dialog.set_page(Some(LETTER));
+    host.borrow_mut().open(dialog);
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let sheet = PrintSheet::new(LETTER, Rect::from_min_size(IMAGE_AT, IMAGE_SIZE), picture(ui), "Letter".into());
+        on_print(&shown, |print| print.set_sheet(sheet));
+        shown.borrow_mut().run(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.idle(4);
+    let landscape = fixture.by_label("Landscape").expect("the Landscape button");
+    assert!(!fixture.tree().is_disabled_key(landscape.node), "a portrait page can turn to landscape");
+    fixture.click(&landscape);
+    fixture.idle(2);
+    assert_eq!(on_print(&host, HostedPrint::take_turned), Some(Some(true)), "the press reaches the app");
+}
