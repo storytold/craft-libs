@@ -355,11 +355,36 @@ impl W {
 // Reading
 // ---------------------------------------------------------------------------------------------
 
+/// A stream left unread under the essence stream's property id: the object's class, the file it
+/// names, and the stream's entry. Whether it is essence waits until classes are resolved.
+pub(super) struct Deferred {
+    class: Auid,
+    mob: Option<[u8; 32]>,
+    stream: usize,
+}
+
+/// The essence streams among `found`, by the file each belongs to: those on EssenceData or a class
+/// derived from it (`built_in` gives a class's nearest built-in class). A stream on any other class
+/// that reuses the property id isn't essence; EssenceData without a file named is malformed.
+pub(super) fn essence_streams(found: Vec<Deferred>, built_in: impl Fn(&Auid) -> Auid) -> Result<std::collections::HashMap<[u8; 32], usize>, String> {
+    let mut streams = std::collections::HashMap::new();
+    for d in found {
+        if built_in(&d.class) != super::ids::cls::ESSENCE_DATA {
+            continue;
+        }
+        let id = d.mob.ok_or_else(|| bad("missing essence MobID"))?;
+        if streams.insert(id, d.stream).is_some() {
+            return Err(bad("duplicate embedded essence MobID"));
+        }
+    }
+    Ok(streams)
+}
+
 struct R<'a, 'b> {
     /// Stream bytes the caller's profile allows to be materialized.
     budget: usize,
     cf: &'b CompoundFile<'a>,
-    deferred: Option<&'b mut std::collections::HashMap<[u8; 32], usize>>,
+    deferred: Option<&'b mut Vec<Deferred>>,
     paths: Vec<Vec<u16>>,
     objects: usize,
     materialized_stream_bytes: usize,
@@ -386,8 +411,10 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Obj, String> {
 /// stay unread; the result also holds the embedded essence MobIDs.
 pub(super) fn read_turnover(bytes: &[u8]) -> Result<(Obj, std::collections::HashMap<[u8; 32], usize>), String> {
     let cf = CompoundFile::open_with(bytes, craft_cfb::Limits { max_dir_entries: 400_000, max_stream_size: 32 << 20 }).map_err(|e| e.to_string())?;
-    let mut essence = std::collections::HashMap::new();
-    let root = read_tree_within(&cf, Some(&mut essence), 128 << 20)?;
+    let mut found = Vec::new();
+    let root = read_tree_within(&cf, Some(&mut found), 128 << 20)?;
+    let ancestors = super::classes::built_in_ancestors(&root);
+    let essence = essence_streams(found, |c| ancestors.get(c).copied().unwrap_or(*c))?;
     Ok((root, essence))
 }
 
@@ -396,11 +423,11 @@ pub(super) fn read_limited(bytes: &[u8], limits: craft_cfb::Limits, budget: usiz
     read_tree_within(&cf, None, budget)
 }
 
-pub(super) fn read_tree(cf: &CompoundFile<'_>, deferred: Option<&mut std::collections::HashMap<[u8; 32], usize>>) -> Result<Obj, String> {
+pub(super) fn read_tree(cf: &CompoundFile<'_>, deferred: Option<&mut Vec<Deferred>>) -> Result<Obj, String> {
     read_tree_within(cf, deferred, MAX_MATERIALIZED_STREAM_BYTES)
 }
 
-fn read_tree_within(cf: &CompoundFile<'_>, deferred: Option<&mut std::collections::HashMap<[u8; 32], usize>>, budget: usize) -> Result<Obj, String> {
+fn read_tree_within(cf: &CompoundFile<'_>, deferred: Option<&mut Vec<Deferred>>, budget: usize) -> Result<Obj, String> {
     cf.validate_root_chain().map_err(|e| e.to_string())?;
     let mut paths = Vec::new();
     let references = if deferred.is_some() {
@@ -561,7 +588,10 @@ impl R<'_, '_> {
                         if self.cf.entry(id).is_none_or(|e| e.kind != EntryKind::Stream) {
                             return Err(bad("data stream property does not reference a stream"));
                         }
-                        if o.class == super::ids::cls::ESSENCE_DATA && pid == super::ids::pid::ESSENCE_STREAM {
+                        // EssenceData's stream property is static, so it marks the essence of
+                        // EssenceData and of any class a file derives from it; classes aren't
+                        // resolved until the whole tree is read.
+                        if pid == super::ids::pid::ESSENCE_STREAM {
                             essence_stream = Some(id);
                         }
                         continue;
@@ -572,11 +602,8 @@ impl R<'_, '_> {
             };
             o.props.push((pid, value));
         }
-        if let (Some(map), Some(stream)) = (self.deferred.as_mut(), essence_stream) {
-            let id = o.mob_id(super::ids::pid::ESSENCE_MOB_ID).ok_or_else(|| bad("missing essence MobID"))?;
-            if map.insert(id, stream).is_some() {
-                return Err(bad("duplicate embedded essence MobID"));
-            }
+        if let (Some(found), Some(stream)) = (self.deferred.as_mut(), essence_stream) {
+            found.push(Deferred { class: o.class, mob: o.mob_id(super::ids::pid::ESSENCE_MOB_ID), stream });
         }
         Ok(o)
     }
