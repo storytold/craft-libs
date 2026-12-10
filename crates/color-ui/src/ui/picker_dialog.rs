@@ -302,6 +302,7 @@ pub struct ColorPickerDialog {
     swatches: Option<PickerSwatches>,
     /// The swatch the current colour was picked from, while no other change has followed the click.
     picked_swatch: Option<PickedSwatch>,
+    restored_swatch: bool,
     eyedropper: bool,
     canvas_samples: bool,
     canvas: Option<Id>,
@@ -493,6 +494,7 @@ impl ColorPickerDialog {
             gamut: None,
             swatches: None,
             picked_swatch: None,
+            restored_swatch: false,
             eyedropper: true,
             canvas_samples: true,
             external: false,
@@ -572,12 +574,11 @@ impl ColorPickerDialog {
     /// what the sRGB colour converts to (storytold/photocraft#4196).
     #[must_use]
     pub fn kept(mut self, values: craft_theme::ModelValues) -> ColorPickerDialog {
+        let keep_current = self.picked_swatch.is_none() || self.restored_swatch;
         if let Some(held) = &mut self.opening {
             held.model = Some(values);
         }
-        if self.picked_swatch.is_none()
-            && let Some(held) = &mut self.current
-        {
+        if keep_current && let Some(held) = &mut self.current {
             held.model = Some(values);
         }
         self
@@ -789,6 +790,7 @@ impl ColorPickerDialog {
             return None;
         }
         self.swatches.as_ref()?.libraries.get(swatch.library)?.swatches.get(swatch.index)?;
+        self.restored_swatch = self.current == self.opening && (self.picked_swatch.is_none() || self.restored_swatch);
         self.color_set = true;
         self.memory.library = swatch.library;
         self.picked_swatch = Some(swatch);
@@ -803,6 +805,7 @@ impl ColorPickerDialog {
         }
         let (_, color) = self.swatches.as_ref()?.libraries.get(swatch.library)?.swatches.get(swatch.index)?;
         self.current = Some(self.constrain_color(PickedColor::rgb(*color))?);
+        self.restored_swatch = false;
         self.color_set = true;
         self.memory.library = swatch.library;
         self.picked_swatch = Some(swatch);
@@ -1029,6 +1032,7 @@ impl StackDialog for ColorPickerDialog {
             self.current,
             self.color_set,
             self.picked_swatch,
+            self.restored_swatch,
             self.memory.clone(),
             self.tab,
             self.on_swatches,
@@ -1036,8 +1040,18 @@ impl StackDialog for ColorPickerDialog {
         self.start_headless(ctx);
         for (field, value) in fields {
             if let Err(refusal) = self.set_field(field, value.clone()) {
-                (self.started, self.host, self.opening, self.current, self.color_set, self.picked_swatch, self.memory, self.tab, self.on_swatches) =
-                    before;
+                (
+                    self.started,
+                    self.host,
+                    self.opening,
+                    self.current,
+                    self.color_set,
+                    self.picked_swatch,
+                    self.restored_swatch,
+                    self.memory,
+                    self.tab,
+                    self.on_swatches,
+                ) = before;
                 return Err(refusal);
             }
         }
@@ -1222,6 +1236,7 @@ impl StackDialog for ColorPickerDialog {
             // A swatch click names the swatch; any other change to the colour leaves it picked from no swatch.
             if clicked.is_some() {
                 self.picked_swatch = clicked;
+                self.restored_swatch = false;
             } else if restored || sample_processed || after != self.current {
                 self.picked_swatch = None;
             }

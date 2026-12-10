@@ -1122,6 +1122,34 @@ fn opening_model_values_do_not_change_a_picked_swatch() {
 }
 
 #[trial]
+fn restoring_a_swatch_before_kept_preserves_native_values_on_confirmation() {
+    for values in [ModelValues::new("cmyk", &[0.0, 100.0, 0.0, 0.0]), ModelValues::new("lab", &[50.0, 150.0, -30.0])] {
+        for color in [SWATCH_BLUE, SWATCH_RED] {
+            let libraries = vec![PickerLibrary::new("Inks", vec![(Label::from("Ink"), color)])];
+            let mut dialog = ColorPickerDialog::new("fill", "Fill", SWATCH_RED).swatch_view(PickerSwatches::new(libraries, "No swatches"));
+            let swatch = PickedSwatch::new(0, 0);
+            assert_eq!(dialog.restore_swatch(swatch), Some(()));
+            let fields = [("swatch".to_owned(), serde_json::json!([0, 0])), ("swatch".to_owned(), serde_json::json!([99, 0]))];
+            let ctx = egui::Context::default();
+            assert!(dialog.set_json_fields(&ctx, &fields).is_err());
+            let mut dialog = dialog.kept(values);
+            let native = PickedColor { color: SWATCH_RED, model: Some(values) };
+            assert_eq!(dialog.current(), Some(native));
+            assert_eq!(dialog.opening(), Some(native));
+            let result = dialog.confirm(&ctx).unwrap();
+            assert_eq!(result.picked, native);
+            assert_eq!(result.swatch, Some(swatch));
+            assert_eq!(dialog.pick_swatch(swatch), Some(()));
+            assert_eq!(dialog.restore_swatch(swatch), Some(()));
+            let mut dialog = dialog.kept(values);
+            let result = dialog.confirm(&ctx).unwrap();
+            assert_eq!(result.picked, PickedColor::rgb(color));
+            assert_eq!(result.swatch, Some(swatch));
+        }
+    }
+}
+
+#[trial]
 fn restoring_a_swatch_preserves_native_values_and_later_edits_clear_it() {
     for values in [ModelValues::new("cmyk", &[0.0, 100.0, 0.0, 0.0]), ModelValues::new("lab", &[50.0, 150.0, -30.0])] {
         for edit in [false, true] {
