@@ -59,9 +59,9 @@ impl Forward {
     }
 
     /// Device colour whose result matches the Lab colour `target`, found from `seed` by
-    /// [`Forward::newton`]. A solve that stops where the result is flat (a flat toe or shoulder
-    /// of an input curve) is retried from points on the grey diagonal, and the closest result is
-    /// kept. Also returns whether that result still stopped on a flat region.
+    /// [`Forward::newton`]. A solve that stalls (see [`Forward::newton`]: a flat or nearly flat
+    /// toe or shoulder of an input curve) is retried from points on the grey diagonal, and the
+    /// closest result is kept. Also returns whether that result still stalled.
     fn solve(&self, target: Vec3, seed: Vec3) -> (Vec3, bool) {
         let mut best = self.newton(target, seed);
         for k in 1..8u8 {
@@ -78,13 +78,14 @@ impl Forward {
 
     /// Damped Newton steps from `seed`, clamped to the device cube. If `target` is out of gamut,
     /// the result is the clamped solution of the last step that lowered the error. Returns the
-    /// result, its squared error, and whether the solve stopped on a singular Jacobian (every
-    /// probe around the result gives the same colour) short of `target`.
+    /// result, its squared error, and whether the solve stalled short of `target`: on a singular
+    /// Jacobian (every probe around the result gives the same colour), or on a nearly flat region
+    /// that no damped step can leave (see the comment at the line search).
     fn newton(&self, target: Vec3, seed: Vec3) -> (Vec3, f64, bool) {
         let norm = |e: Vec3| e[0] * e[0] + e[1] * e[1] + e[2] * e[2];
         let mut x = seed.map(|v| v.clamp(0.0, 1.0));
         let mut e = self.error(x, target);
-        for _ in 0..ITERATIONS {
+        for i in 0..ITERATIONS {
             if norm(e) < CONVERGED {
                 break;
             }
@@ -93,6 +94,7 @@ impl Forward {
             // Damped step: halve it until the error drops.
             let mut t = 1.0;
             let mut next = None;
+            let mut last = x;
             for _ in 0..8 {
                 let y = [0, 1, 2].map(|i| (x[i] - t * dx[i]).clamp(0.0, 1.0));
                 let ey = self.error(y, target);
@@ -100,9 +102,19 @@ impl Forward {
                     next = Some((y, ey));
                     break;
                 }
+                last = y;
                 t *= 0.5;
             }
-            let Some((y, ey)) = next else { break };
+            let Some((y, ey)) = next else {
+                // No damped step lowers the error. Near a clamped solution (an out-of-gamut
+                // target) the smallest step stays close to `x`. If even that step (1/128 of the
+                // Newton step) still lands on a face of the cube that `x` is not on, the slope at
+                // `seed` is nearly flat and the step overshoots across the cube: count that as a
+                // stall, but only on the first step, so only a node whose own seed is unusable
+                // pays the grey-seed retries.
+                let pinned = (0..3).any(|c| last[c] != x[c] && (last[c] == 0.0 || last[c] == 1.0));
+                return (x, norm(e), i == 0 && pinned);
+            };
             let gain = norm(e) - norm(ey);
             (x, e) = (y, ey);
             if gain < CONVERGED {
