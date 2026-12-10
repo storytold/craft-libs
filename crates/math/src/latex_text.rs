@@ -2,6 +2,8 @@
 //! documents, whose math should read back as it was written. [`crate::math_latex`] converts the
 //! same two syntaxes through the equation tree.
 
+use crate::math::{MScr, math_alnum};
+
 /// Nesting limit for groups and arguments (hostile input).
 const MAX_NEST: usize = 32;
 
@@ -205,6 +207,30 @@ const MATH_COMMANDS: &[&str] = &[
     "not",
 ];
 
+/// Math alphabets a LaTeX command selects, with the alphabet and boldness `math_alnum` takes.
+const MATH_ALPHABETS: &[(&str, MScr, bool)] = &[
+    ("mathbb", MScr::DoubleStruck, false),
+    ("mathcal", MScr::Script, false),
+    ("mathfrak", MScr::Fraktur, false),
+    ("mathbf", MScr::Roman, true),
+    ("mathsf", MScr::SansSerif, false),
+];
+
+fn math_alphabet(name: &str) -> Option<(MScr, bool)> {
+    MATH_ALPHABETS.iter().find(|(n, _, _)| *n == name).map(|(_, scr, bold)| (*scr, *bold))
+}
+
+/// The command and plain letter or digit of a math alphanumeric (`ℕ` is `\mathbb` and `N`), so
+/// the export names the alphabet rather than writing a character pdfLaTeX cannot typeset.
+fn math_alphabet_of(c: char) -> Option<(&'static str, char)> {
+    if !matches!(c, '\u{2100}'..='\u{214F}' | '\u{1D400}'..='\u{1D7FF}') {
+        return None;
+    }
+    MATH_ALPHABETS.iter().find_map(|(name, scr, bold)| {
+        ('A'..='Z').chain('a'..='z').chain('0'..='9').find(|p| math_alnum(*p, *bold, false, *scr) == c).map(|p| (*name, p))
+    })
+}
+
 /// May `\\name` from an equation's text be written to the exported file as a command? Only the
 /// names known here. An equation's text comes from the document (a file someone else may have
 /// made), and `\\input`, `\\write` or `\\def` in it would act on the machine of whoever compiles
@@ -343,6 +369,11 @@ fn linear_to_latex_at(linear: &str, depth: usize) -> String {
             '{' => o.push_str("\\{"),
             '}' => o.push_str("\\}"),
             '~' => o.push_str("\\sim "),
+            c if math_alphabet_of(c).is_some() => {
+                if let Some((name, plain)) = math_alphabet_of(c) {
+                    o.push_str(&format!("\\{name}{{{plain}}}"));
+                }
+            }
             c => match MATH_SYMBOLS.iter().find(|(s, _)| *s == c) {
                 Some((_, name)) => {
                     o.push('\\');
@@ -564,11 +595,20 @@ fn math_seq(t: &[MTok], pos: &mut usize, depth: usize, in_opt: bool) -> String {
                             *pos += 1;
                         }
                     }
-                    "text" | "textrm" | "textit" | "textbf" | "mathrm" | "mathit" | "mathbf" | "mathsf" | "mathtt" | "mathcal" | "mathbb"
-                    | "mathfrak" | "boldsymbol" | "bm" | "pmb" | "operatorname" | "mbox" | "hbox" | "displaystyle" | "textstyle" | "scriptstyle" => {
+                    "text" | "textrm" | "textit" | "textbf" | "mathrm" | "mathit" | "mathtt" | "boldsymbol" | "bm" | "pmb" | "operatorname"
+                    | "mbox" | "hbox" | "displaystyle" | "textstyle" | "scriptstyle" => {
                         if t.get(*pos) == Some(&MTok::Open) || !matches!(name, "displaystyle" | "textstyle" | "scriptstyle") {
                             let a = math_arg(t, pos, depth);
                             o.push_str(&a);
+                        }
+                    }
+                    // The argument in the alphabet's own characters (`\mathbb{N}` is ℕ), which is what
+                    // tells it from the plain letter.
+                    n if math_alphabet(n).is_some() => {
+                        let a = math_arg(t, pos, depth);
+                        match math_alphabet(n) {
+                            Some((scr, bold)) => o.extend(a.chars().map(|c| math_alnum(c, bold, false, scr))),
+                            None => o.push_str(&a),
                         }
                     }
                     "overline" | "bar" => o.push_str(&format!("{}¯", wrap_part(&math_arg(t, pos, depth)))),
@@ -662,6 +702,30 @@ mod tests {
         ] {
             assert_eq!(linear_to_latex(linear), tex, "{linear}");
         }
+    }
+
+    /// `\mathbb{N}` and its kin keep their alphabet: ℕ is not N. The export names the alphabet again.
+    #[test]
+    fn math_alphabets_survive_both_ways() {
+        for (tex, linear) in [
+            (r"\mathbb{N}", "ℕ"),
+            (r"\mathbb{Z}", "ℤ"),
+            (r"\mathcal{U}", "𝒰"),
+            (r"\mathfrak{g}", "𝔤"),
+            (r"\mathbf{1}", "𝟏"),
+            (r"\mathsf{ap}_f(p)", "𝖺𝗉_f(p)"),
+            (r"\mathbb{N}\to\mathbb{R}", "ℕ→ℝ"),
+        ] {
+            assert_eq!(latex_to_linear(tex), linear, "{tex}");
+        }
+        for (linear, tex) in
+            [("ℕ", r"\mathbb{N}"), ("𝒰", r"\mathcal{U}"), ("𝟏", r"\mathbf{1}"), ("𝖺𝗉", r"\mathsf{a}\mathsf{p}"), ("∈ℕ", r"\in\mathbb{N}")]
+        {
+            assert_eq!(linear_to_latex(linear), tex, "{linear}");
+        }
+        // Empty argument, and plain `\text` still keeps the letters as they are.
+        assert_eq!(latex_to_linear(r"\mathbb{}x"), "x");
+        assert_eq!(latex_to_linear(r"\text{N}"), "N");
     }
 
     /// Characters read and copied while converting `linear`, counted rather than timed.

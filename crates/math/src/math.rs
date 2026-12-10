@@ -614,9 +614,20 @@ fn lin_script(a: &[MNode], s: &mut String, depth: usize) {
     lin_operand(a, s, depth);
 }
 
+/// A run's alphabet and boldness in the alphabet's own characters (ℕ, 𝒰, 𝟏), as MathML writes
+/// them, so the plain letter is not read as the same symbol.
+fn lin_run(r: &MRun, s: &mut String) {
+    let bold = matches!(r.sty, Some(MSty::Bold | MSty::BoldItalic));
+    if !r.nor && (bold || r.scr != MScr::Roman) {
+        s.extend(r.text.chars().map(|c| math_alnum(c, bold, false, r.scr)));
+    } else {
+        s.push_str(&r.text);
+    }
+}
+
 fn lin_node(n: &MNode, s: &mut String, depth: usize) {
     match n {
-        MNode::Run(r) => s.push_str(&r.text),
+        MNode::Run(r) => lin_run(r, s),
         MNode::Frac { kind, num, den } => {
             lin_operand(num, s, depth);
             s.push(match kind {
@@ -917,6 +928,18 @@ mod tests {
 
     fn run(t: &str) -> MNode {
         MNode::Run(MRun::new(t))
+    }
+
+    /// A run's math alphabet and boldness show in the linear text, so `ℕ` is not read as `N`.
+    #[test]
+    fn linear_text_keeps_the_runs_alphabet() {
+        let mut blackboard = MRun::new("N");
+        blackboard.scr = MScr::DoubleStruck;
+        let mut bold = MRun::new("1");
+        bold.sty = Some(MSty::Bold);
+        assert_eq!(to_linear(&[MNode::Run(blackboard)]), "ℕ");
+        assert_eq!(to_linear(&[MNode::Run(bold)]), "𝟏");
+        assert_eq!(to_linear(&[run("N1")]), "N1");
     }
 
     #[test]
