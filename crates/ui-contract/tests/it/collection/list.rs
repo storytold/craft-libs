@@ -870,3 +870,39 @@ fn a_hovered_list_takes_delete_before_an_unfocused_canvas_claim() {
     assert!(!seen.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Delete(_))), "explicit canvas focus keeps Delete");
     assert!(canvas_took_delete.get(), "the focused canvas receives its claim");
 }
+
+#[trial]
+fn a_hovered_list_takes_delete_before_a_declared_canvas_claim() {
+    use craft_ui::contract::HoverKeys;
+    use craft_ui::runtime::focus::KeyUse;
+    use craft_ui::testing::focus::{Stop, register_stop, take_claimed};
+    const DELETE: Chord = Chord::new(Mods::NONE, craft_keymap::Key::Delete);
+    const CLAIMS: &[Chord] = &[DELETE];
+    let words = Words::flat(&labels());
+    let seen = Seen::default();
+    let selection = RefCell::new(Selection::<usize>::single(1));
+    let canvas = Id::unique("declaring canvas");
+    let canvas_rect = Rect::from_min_size(ORIGIN + Vec2::new(VIEW.x + 20.0, 0.0), VIEW);
+    let canvas_took_delete = Cell::new(false);
+    let mut show = |ui: &mut Ui| {
+        ui.interact(canvas_rect, canvas, Sense::click());
+        register_stop(ui.ctx(), Stop::new(canvas, KeyUse::CANVAS.with_claims(CLAIMS)));
+        if take_claimed(ui.ctx(), canvas, DELETE) {
+            canvas_took_delete.set(true);
+        }
+        let mut held = selection.borrow().clone();
+        let list = List::new(SelectMode::Single).hover_keys(HoverKeys::DELETE).selection(Bind::bound(&mut held));
+        show_words(ui, list, &words, &seen);
+        *selection.borrow_mut() = held;
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let row = seen.rect.get().left_top() + Vec2::new(20.0, ROW_H * 1.5);
+    frames.frame(vec![pointer::moved(row)], &mut show);
+    frames.idle(2, &mut show);
+    assert!(craft_ui::runtime::focus::focused_rec(&frames.ctx).is_none());
+    seen.events.borrow_mut().clear();
+    press(&mut frames, Key::Delete, Modifiers::NONE, &mut show);
+    assert!(seen.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Delete(keys) if *keys == [1])));
+    assert!(!canvas_took_delete.get(), "a canvas that only declares Delete does not also delete");
+}
