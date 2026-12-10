@@ -290,6 +290,8 @@ impl PsdFile {
         let cmyk = h.color_mode == ColorMode::Cmyk && want > 3;
         let black_bytes = if cmyk { 4 * n as u64 } else { 0 };
         within(limit, self.merged_peak((16 * n as u64).saturating_add(black_bytes), plane as u64))?;
+        // The cap on decoding every plane at once applies before anything big is allocated.
+        ImageData::layout(h).decoded_len()?;
         // A ZIP image is one compressed stream of all planes: it is inflated whole here, so the
         // stream and the inflater's buffer are gone before the result is allocated.
         let inflated = if self.merged_is_inflated() { Some(self.decode_merged()?) } else { None };
