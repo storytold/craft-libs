@@ -283,6 +283,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     entry.side = placed.side;
     entry.asked = placed.asked;
     entry.exiting = layer.exiting;
+    entry.invisible = overlay.opacity <= 0.0;
     entry.cover = cover;
     entry.region = layer.region;
     entry.among_windows = overlay.among_windows;
@@ -349,8 +350,9 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     // The body reports in its parent's space: the popup's points are the opener's screen less the layer's place.
     let to_parent = overlay::parent_space(ctx, layer.id);
     let tooltip = overlay.rank == Rank::Tooltip;
-    let spec =
-        WindowSpec::popup().takes_focus(!tooltip && (scope.is_some() || overlay.rank.takes_keys())).passes_pointer(tooltip || overlay.opacity <= 0.0);
+    let spec = WindowSpec::popup()
+        .takes_focus(!tooltip && overlay.opacity > 0.0 && (scope.is_some() || overlay.rank.takes_keys()))
+        .passes_pointer(tooltip || overlay.opacity <= 0.0);
     let known = measured.map(|size| Rect::from_min_size(unplaced.at, size));
     let open = PopupOpen { id: layer.id, spec: &spec, rect: known.map(|rect| rect.translate(popup.origin.to_vec2())) };
     let mut shown = None;
@@ -373,6 +375,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     entry.side = placed.side;
     entry.asked = placed.asked;
     entry.exiting = layer.exiting;
+    entry.invisible = overlay.opacity <= 0.0;
     entry.scoped = scope.is_some();
     entry.absorbs = overlay.dismiss.outside == Outside::Absorb;
     entry.closes_on_commands = overlay.dismiss.commands;
@@ -480,6 +483,7 @@ fn show_in_popup(
     entry.side = placed.side;
     entry.asked = placed.asked;
     entry.exiting = layer.exiting;
+    entry.invisible = overlay.opacity <= 0.0;
     entry.cover = cover;
     entry.scoped = scope.is_some();
     overlay::record(&ctx, entry);

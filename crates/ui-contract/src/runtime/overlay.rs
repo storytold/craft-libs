@@ -170,6 +170,8 @@ pub struct OpenEntry {
     pub(crate) asked: Option<Side>,
     /// It is fading out: not `top`, not counted by `any_open`, taking no input.
     pub exiting: bool,
+    /// It is shown at no opacity (`Overlay::opacity`): it takes no input, as when `exiting`.
+    pub(crate) invisible: bool,
     /// The layer's egui id and the cover under it, listed in the order.
     pub(crate) layer: Layer,
     pub(crate) cover: Option<Layer>,
@@ -238,6 +240,7 @@ impl OpenEntry {
             side: None,
             asked: None,
             exiting: false,
+            invisible: false,
             layer,
             cover: None,
             scoped: false,
@@ -266,7 +269,7 @@ impl OpenEntry {
 
     /// Whether the layer takes pointer input.
     fn interactable(&self) -> bool {
-        !self.exiting && self.rank != Rank::Tooltip
+        !self.exiting && !self.invisible && self.rank != Rank::Tooltip
     }
 }
 
