@@ -1,7 +1,7 @@
 //! Stories of the ruler: frame, second and minute zoom with the marker strip above, a work area and cache bars, a
 //! playhead that differs across a selection, one the check refuses, and a monitor's ruler with and without In and Out.
 
-use super::{InOutDrag, RangeGrab, RenderBarState, RenderSpan, RulerLook, SplitMarks, TimelineRuler, TimelineRulerResponse};
+use super::{InOutDrag, RangeGrab, RenderBarState, RenderSpan, RulerLook, RulerSpan, SplitMarks, TimelineRuler, TimelineRulerResponse};
 use crate::markers::{Marker, MarkerColor, MarkerId};
 use crate::rates::FrameRate;
 use crate::time::{Tick, TimeRange, TimeView};
@@ -10,6 +10,7 @@ use crate::ui::DragEvent;
 use crate::ui::markers::{MarkerEdit, MarkerNames, MarkerPlacement, MarkerStrip, RulerWithMarkers};
 use crate::ui::view::TimelineView;
 use craft_behavior::Mixed;
+use craft_keymap::Mods;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _, Validity};
 use craft_ui::layout_components::Stack;
 use craft_ui::runtime::env::{Message, with_env};
@@ -234,6 +235,47 @@ fn monitor_with_in_out_and_markers(ui: &mut Ui, data: &mut StoryData) -> StoryOu
 #[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Monitor, zoomed")]
 fn monitor_zoomed(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     monitor(ui, data, TimeView::new(secs(10.0), FRAME_ZOOM), (Some(secs(11.0)), Some(secs(12.0))), false, false)
+}
+
+/// The state of the sweeps story: its view, playhead, work area and In and Out.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Swept {
+    view: TimeView,
+    playhead: Tick,
+    work_area: Option<TimeRange>,
+    in_out: (Option<Tick>, Option<Tick>),
+}
+
+/// The spans the sweeps story's ruler sweeps: Cmd/Ctrl+drag the work area (a loop region), Shift+drag In and Out (a
+/// time selection); a plain drag scrubs.
+const SWEEPS: [(Mods, RulerSpan); 2] = [(Mods::CMD, RulerSpan::WorkArea), (Mods::SHIFT, RulerSpan::InOut)];
+
+/// Cmd/Ctrl+drag sweeps the work area and Shift+drag the In/Out span, from the press to the pointer; a click with
+/// either clears its span, as a host clears a loop or a selection.
+#[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Sweeps")]
+fn sweeps(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let state = data.value("sweeps", Swept { view: TimeView::new(Tick::ZERO, SECOND_ZOOM), playhead: secs(5.0), ..Swept::default() });
+    let Swept { view, playhead, work_area, in_out } = state;
+    in_view(ui, view, |ui| {
+        let ruler = TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead)).in_out(*in_out).sweeps(&SWEEPS);
+        let ruler = match *work_area {
+            Some(area) => ruler.work_area(area),
+            None => ruler,
+        };
+        let shown = ruler.show(ui);
+        if let Some(DragEvent::Begin(range) | DragEvent::Update(range) | DragEvent::Commit(range)) = shown.work_area.as_ref() {
+            *work_area = Some(*range);
+        }
+        if let Some(DragEvent::Begin(drag) | DragEvent::Update(drag) | DragEvent::Commit(drag)) = shown.in_out.as_ref() {
+            *in_out = (Some(drag.range.start), Some(drag.range.end() - RATE.frame_duration()));
+        }
+        match shown.sweep_click {
+            Some((RulerSpan::WorkArea, _)) => *work_area = None,
+            Some((RulerSpan::InOut, _)) => *in_out = (None, None),
+            _ => {}
+        }
+        Some(shown)
+    })
 }
 
 #[story(TimelineRuler<'static>, covers = [Mixed])]

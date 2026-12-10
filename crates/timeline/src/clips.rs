@@ -258,6 +258,16 @@ impl SnapTargets {
         self.suspended = on;
     }
 
+    /// The grid a time quantises to: the targets' grid unless they are suspended.
+    fn cells(&self) -> Option<&dyn TimeDivisions> {
+        self.grid.as_deref().filter(|_| !self.suspended)
+    }
+
+    /// Whether a time with no target in reach quantises to a grid cell: the targets have a grid and are not suspended.
+    pub fn quantises(&self) -> bool {
+        self.cells().is_some()
+    }
+
     /// An empty set.
     pub fn new() -> Self {
         Self::default()
@@ -296,16 +306,21 @@ impl Extend<Tick> for SnapTargets {
 
 /// `t` floored to the start of its grid cell when the targets have a grid and are not suspended, else `t`.
 pub fn snap_floor(targets: &SnapTargets, t: Tick) -> Tick {
-    let _ = (targets, t);
-    todo!("ed.E5")
+    targets.cells().map_or(t, |grid| grid.cell_at(t).start)
 }
 
 /// `t` snapped to the nearest target within `tolerance` points at this zoom (the
 /// `timeline.snap_distance` token), and the target it
 /// snapped to (the timeline draws the snap line there); `t` and `None` when none is in reach.
+///
+/// With a grid and no target in reach, `t` quantises to the nearer edge of its grid cell, whatever the reach, and
+/// reports no target (a cell edge draws no snap line). While the targets are suspended, `t` comes back unchanged.
 // filmcraft: crates/ui-egui/src/panels/timeline/snap.rs:15 `snap_to` (distance in screen
 // points, nearest wins).
 pub fn snap_time(targets: &SnapTargets, t: Tick, view: &TimeView, tolerance: f32, except: &[ClipId]) -> (Tick, Option<Tick>) {
+    if targets.suspended {
+        return (t, None);
+    }
     let x = view.x_of(t, 0.0);
     let mut best: Option<(f32, Tick)> = None;
     let free = targets.times.iter().filter(|(owner, _)| owner.is_none_or(|o| !except.contains(&o)));
@@ -315,5 +330,15 @@ pub fn snap_time(targets: &SnapTargets, t: Tick, view: &TimeView, tolerance: f32
             best = Some((distance, target));
         }
     }
-    best.map_or((t, None), |(_, target)| (target, Some(target)))
+    if let Some((_, target)) = best {
+        return (target, Some(target));
+    }
+    match targets.cells() {
+        Some(grid) => {
+            let cell = grid.cell_at(t);
+            let nearer = if t - cell.start <= cell.end() - t { cell.start } else { cell.end() };
+            (nearer, None)
+        }
+        None => (t, None),
+    }
 }

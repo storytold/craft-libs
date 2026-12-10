@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::clips::{ClipContent, ClipFill, ClipLane, ClipLook, ContextTarget, LineOwner, MoveStart, TimelineTool, context_menu};
-use super::drops::{DropBand, DropHover, DropPreview, TimelineDrop, register, show_bands};
+use super::drops::{DropBand, DropHover, DropPreview, TimelineDrop, TimelineDropLayer, show_bands};
 use super::markers::{MarkerEdit, MarkerSpan, MarkerStrip, RulerWithMarkers};
 use super::ruler::{RenderSpan, SplitMarks, TimelineRuler};
 use super::stack::{
@@ -381,6 +381,15 @@ pub struct TimelineRow {
     pub lane_left: f32,
 }
 
+impl TimelineRow {
+    /// The row of `track`, a track of `kind`, laid out at `rect`, of which `visible` is inside its pane, its lane
+    /// starting at `lane_left`: what a host of a [`TimelineDropLayer`] passes for each row it shows.
+
+    pub fn new(track: TrackId, kind: TrackKind, rect: Rect, visible: Rect, lane_left: f32) -> Self {
+        TimelineRow { track, kind, rect, visible, lane_left }
+    }
+}
+
 impl<'a, M: TimelineModel> Timeline<'a, M> {
     /// The panel named `label` over `model`.
     pub fn new(label: impl Into<Label>, model: &'a mut M) -> Self {
@@ -429,9 +438,9 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
     /// refuses), and a release is reported as [`TimelineEdit::Drop`] with the payload boxed. Callable once per payload
     /// type: a host that takes its own items and the OS's files (`OsFiles`) calls it twice.
     pub fn drops<P: Clone + Send + Sync + 'static>(mut self, rule: impl Fn(&DropHover<'_, P>) -> Option<DropPreview> + 'a) -> Self {
-        self.drops.push(Box::new(move |cx: &mut Cx<'_, DropLayer<'_>>, args: &DropArgs<'_>| {
-            let drop = register::<P>(cx, &rule, args.area, args.rows, &args.axis, args.targets, args.overlay)?;
-            let TimelineDrop { payload, track, new_track, at, op, mods } = drop;
+        self.drops.push(Box::new(move |ui: &mut Ui, args: &DropArgs<'_>| {
+            let layer = TimelineDropLayer::<P>::new(&rule, args.area, args.rows, args.targets, args.overlay);
+            let TimelineDrop { payload, track, new_track, at, op, mods, .. } = layer.show_at(ui, args.area).drop?;
             let payload: Arc<dyn Any + Send + Sync> = Arc::new(payload);
             Some(TimelineDrop { payload, track, new_track, at, op, mods })
         }));
@@ -442,70 +451,17 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
 /// A drop of whichever payload type a [`Timeline::drops`] rule took, its payload boxed.
 type ErasedDrop = TimelineDrop<Arc<dyn Any + Send + Sync>>;
 
-/// One [`Timeline::drops`] registration: it registers its payload type's target from the drop layer's `update`.
-type DropRule<'a> = Box<dyn Fn(&mut Cx<'_, DropLayer<'_>>, &DropArgs<'_>) -> Option<ErasedDrop> + 'a>;
+/// One [`Timeline::drops`] registration: it shows its payload type's [`TimelineDropLayer`] over the panes, after them,
+/// so the rows, the axis and the snap targets are this pass's.
+type DropRule<'a> = Box<dyn Fn(&mut Ui, &DropArgs<'_>) -> Option<ErasedDrop> + 'a>;
 
-/// What the drop rules see of the pass: the panes' rect, the shown rows, the axis, the snap targets and the overlay
-/// the bands are drawn into.
+/// What the drop rules see of the pass: the panes' rect, the shown rows, the snap targets and the overlay the bands are
+/// drawn into. The layers read the axis from the view around them.
 struct DropArgs<'d> {
     area: Rect,
     rows: &'d [TimelineRow],
-    axis: TimeAxis,
     targets: &'d SnapTargets,
     overlay: &'d Overlay,
-}
-
-/// The panes' drop target: shown over the panes after them, so the rows, the axis and the snap targets are this
-/// pass's. It has no parts and senses nothing, so every press goes to the rows beneath.
-#[derive(Component)]
-#[component(unregistered)]
-struct DropLayer<'d> {
-    #[common]
-    common: Common,
-    rules: &'d [DropRule<'d>],
-    args: DropArgs<'d>,
-    dropped: Vec<ErasedDrop>,
-}
-
-impl<'d> DropLayer<'d> {
-    fn new(rules: &'d [DropRule<'d>], args: DropArgs<'d>) -> Self {
-        DropLayer { common: Common::new(), rules, args, dropped: Vec::new() }
-    }
-}
-
-/// The drop layer has no look of its own: the view's overlay draws the bands.
-#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
-#[non_exhaustive]
-struct DropLayerStyle {
-    #[style(metrics)]
-    metrics: Metrics,
-}
-
-impl Component for DropLayer<'_> {
-    const ROLE: Role = Role::None;
-    const OVERLAYS: bool = false;
-    type Style = DropLayerStyle;
-    type Output = LayerOutput;
-
-    fn style(_: &StyleCx<'_>, _: DropLayerStyleKey) -> DropLayerStyle {
-        DropLayerStyle::default()
-    }
-
-    fn sense(&self) -> Sense {
-        Sense::empty()
-    }
-
-    fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        for rule in self.rules {
-            if let Some(drop) = rule(cx, &self.args) {
-                self.dropped.push(drop);
-            }
-        }
-    }
-
-    fn finish(self, cx: Cx<'_, Self>) -> LayerOutput {
-        LayerOutput { response: cx.response.clone(), edits: self.dropped.into_iter().map(TimelineEdit::Drop).collect() }
-    }
 }
 
 /// A pane's empty room above or below its rows.
@@ -1467,10 +1423,10 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         })
                     })
                     .collect();
-                if let (false, Some(area), Some(axis)) = (drops.is_empty(), panes_rect, axis) {
+                if let (false, Some(area), Some(_)) = (drops.is_empty(), panes_rect, axis) {
                     let targets = shared.targets.unwrap_or(&no_targets);
-                    let args = DropArgs { area, rows: &shown_rows, axis, targets, overlay: &overlay };
-                    edits.extend(DropLayer::new(&drops, args).show_at(ui, area).edits);
+                    let args = DropArgs { area, rows: &shown_rows, targets, overlay: &overlay };
+                    edits.extend(drops.iter().filter_map(|rule| rule(ui, &args)).map(TimelineEdit::Drop));
                 }
                 if let (false, Some(area), Some(axis), Some(pointer)) =
                     (gesture_bands.is_empty(), panes_rect, axis, pointer_state::frame(ui.ctx()).pos)

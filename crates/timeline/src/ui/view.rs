@@ -16,7 +16,8 @@ use craft_ui::contract::{
     Access, Bind, BindMut, CommandSet, Commands as _, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, Focus as _,
     MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Role, Sizing, WordSetCx as _,
 };
-use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
+use craft_behavior::kurbo;
+use craft_ui::primitives::{GridInk, GridLines, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::access::Numeric;
 use craft_ui::runtime::commands::CommandState;
 use craft_ui::runtime::env::{AppValues, EnvValue, EnvView, Label};
@@ -290,6 +291,10 @@ pub struct TimelineViewStyle {
     /// The fill and the edge of a filled marquee.
     marquee_fill: StyleColor,
     marquee_edge: StyleColor,
+    /// The fill of a shaded phrase under [`DivisionLook::Phrases`]: the alternate band of striped lists.
+    stripe: StyleColor,
+    /// The least room between two grid lines of the divisions; a finer level that would stand closer is not drawn.
+    grid_gap: f32,
 }
 
 /// The room a fitted strip leaves before its origin and past its end: half the ruler's playhead head (`head_width`),
@@ -298,7 +303,8 @@ fn end_room(tokens: &UiTokens) -> f32 {
     tokens.size.icon.glyph_sm / 2.0
 }
 
-/// One shape of a hovering drop's preview the view draws over the panes (`drops::register` works them out): a band
+/// One shape of a hovering drop's preview the view draws over the panes ([`TimelineDropLayer`](super::TimelineDropLayer)
+/// works them out): a band
 /// filled in the accent role, or only its label where the ghost layer already outlines it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DropShape {
@@ -487,7 +493,8 @@ pub enum AltWheel {
     /// Zooms time about the pointer.
     #[default]
     Zoom,
-    /// Scrolls the pane.
+    /// Leaves Alt+wheel to the pane under the pointer (a track stack's rows read it as height steps); a pinch and the
+    /// zoom zone still zoom.
     Pane,
 }
 
@@ -498,7 +505,8 @@ pub enum TimeKeys {
     /// The arrows step the playhead.
     #[default]
     Playhead,
-    /// The arrows step the cell cursor of the grid.
+    /// The arrows step the cell cursor of the hosted track stack or piano roll, which takes them as the focus owner;
+    /// the view keeps Home, End and its zoom commands.
     Cells,
 }
 
@@ -535,14 +543,24 @@ pub fn time_divisions(env: &EnvView<'_>) -> Option<Arc<dyn TimeDivisions>> {
     env.get::<InDivisions>().0
 }
 
+/// The env value that carries what the time keys of the innermost [`TimelineView`] move, so a hosted cell cursor knows
+/// whether the arrows are its own.
+#[derive(Clone, Copy, Debug, PartialEq, craft_ui::contract::MemoProps)]
+#[memo_props(every_pass = "the key mode the timeline rebuilds each pass from its props")]
+struct InTimeKeys(TimeKeys);
+
+impl EnvValue for InTimeKeys {
+    fn root() -> Self {
+        InTimeKeys(TimeKeys::Playhead)
+    }
+}
+
 /// What the time keys of the `TimelineView` around the component move: [`TimeKeys::Playhead`] outside one.
 pub fn time_keys(env: &EnvView<'_>) -> TimeKeys {
-    let _ = env;
-    todo!("ed.E48")
+    env.get::<InTimeKeys>().0
 }
 
 /// How the divisions of the `TimelineView` around the component are drawn.
-#[allow(dead_code)] // P3(editors-w1): ed.E52
 pub(crate) fn division_look(env: &EnvView<'_>) -> DivisionLook {
     env.get::<InDivisions>().1
 }
@@ -845,7 +863,10 @@ impl<'a> TimelineView<'a> {
     /// Reads this pass's wheel into `next`.
     fn wheel(&mut self, wheel: Wheel, next: &mut TimeView, at: Tick, width: f32) {
         let pinched = (f64::from(wheel.zoom) - 1.0).abs() > PINCH_EPSILON;
-        if pinched || ((wheel.zooms || wheel.mods.alt) && wheel.scroll.y != 0.0) {
+        // Under `AltWheel::Pane` the Alt wheel belongs to the pane under the pointer (a row's height steps); a pinch and
+        // the zoom zone still zoom.
+        let alt_zooms = wheel.mods.alt && self.alt_wheel == AltWheel::Zoom;
+        if pinched || ((wheel.zooms || alt_zooms) && wheel.scroll.y != 0.0) {
             let factor = if pinched { f64::from(wheel.zoom) } else { wheel_zoom_factor(wheel.scroll.y) };
             if factor.is_finite() {
                 self.zoom(next, factor, at, width);
@@ -869,6 +890,42 @@ impl<'a> TimelineView<'a> {
         }
     }
 
+    /// The divisions over the time area `area`, under the clips: under [`DivisionLook::Phrases`] the shaded phrases
+    /// first, filled across the area from the view's edge for one that starts before it, then the grid lines, level 0
+    /// in the grid's major ink and the finer levels in its minor ink.
+    fn paint_divisions(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, area: Rect) {
+        let Some(divisions) = self.divisions.as_deref() else { return };
+        let axis = self.axis(cx);
+        let pps = axis.view.points_per_second;
+        if !(pps > 0.0 && pps.is_finite() && area.is_positive()) {
+            return;
+        }
+        let left = area.left();
+        let visible = TimeRange::from_bounds(axis.view.start, axis.tick_at(area.right(), left));
+        if self.division_look == DivisionLook::Phrases {
+            let draw = ui.draw();
+            for phrase in divisions.phrases(visible).into_iter().filter(|phrase| phrase.shaded) {
+                let from = axis.x_of(phrase.range.start, left).max(area.left());
+                let to = axis.x_of(phrase.range.end(), left).min(area.right());
+                if to > from {
+                    let band = Rect::from_x_y_ranges(from..=to, area.y_range());
+                    draw.fill(&PaintShape::Rect(band, CornerRadius::ZERO), cx.style.stripe);
+                }
+            }
+        }
+        let mut grid = GridLines::default();
+        grid.extent = Some(kurbo::Rect::new(f64::from(area.left()), f64::from(area.top()), f64::from(area.right()), f64::from(area.bottom())));
+        for line in divisions.lines(visible, pps, cx.style.grid_gap) {
+            let x = axis.x_of(line.at, left);
+            if !(area.left()..=area.right()).contains(&x) {
+                continue;
+            }
+            let lines = if line.level == 0 { &mut grid.x.major } else { &mut grid.x.minor };
+            lines.push(f64::from(x));
+        }
+        ui.content_painter(cx).grid_lines(&grid, &GridInk::new());
+    }
+
     /// Runs the time area's keys and zoom commands on `next`.
     fn keys(&mut self, cx: &mut Cx<'_, Self>, next: &mut TimeView, width: f32) {
         let rate = self.format.rate;
@@ -876,10 +933,12 @@ impl<'a> TimelineView<'a> {
         let words = cx.words::<TimelineWords>();
         let label = words.move_playhead.as_str().to_owned();
         // Alt+arrow is a nudge of a clip, and Cmd+arrow is not Premiere's: only the bare and Shift chords are taken, so
-        // the others reach the shortcuts scoped around the view (the host's clip nudge).
+        // the others reach the shortcuts scoped around the view (the host's clip nudge). Under `TimeKeys::Cells` the
+        // arrows are the cell cursor's, which the hosted stack or roll takes as the focus owner; Home and End stay here.
+        let cells = self.time_keys == TimeKeys::Cells;
         let ours = |step: NavMove, mods: MoveMods| {
             let arrow = matches!(step, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down);
-            !(mods.fine || mods.lead || (arrow && mods.by != Granularity::Unit))
+            !(mods.fine || mods.lead || (arrow && (cells || mods.by != Granularity::Unit)))
         };
         while let Some((step, mods)) = cx.intents().take_move_where(ours) {
             let frames = if mods.extend { SHIFT_STEP_FRAMES } else { STEP_FRAMES };
@@ -957,6 +1016,8 @@ impl Component for TimelineView<'_> {
             ants: video,
             marquee_fill: cx.color(cx.tokens.color.accent.soft),
             marquee_edge: cx.color(cx.tokens.color.accent.border),
+            stripe: cx.color(cx.tokens.color.state.stripe),
+            grid_gap: cx.tokens.space.gap.inline,
         }
     }
 
@@ -1031,6 +1092,12 @@ impl Component for TimelineView<'_> {
         // What the user's own moves (wheel, keys, bar, auto-scroll) start from: a fitted view stays fitted until
         // one of them changes it.
         let before_user = next;
+        // A host's one-shot request shows its range across the time area, with the fit's own margin; like a user
+        // zoom, it takes a fitted view off its fit.
+        if let Some(range) = self.show_range {
+            next = TimeView::fit(range, width, width * cx.style.fit_margin);
+            self.anim.anchor = None;
+        }
         let span = cx.flow.span(self.inset(), width);
         let left = span.left();
         if let Some(wheel) = cx.take_wheel() {
@@ -1064,7 +1131,8 @@ impl Component for TimelineView<'_> {
         // Follow: while playing the view follows the playhead; a jump while stopped reveals it. A playhead outside the
         // times a sequence can hold moves nothing: before zero, or at a bound a non-finite time clamps to.
         let sane = (Tick::ZERO..Tick::MAX).contains(&self.playhead);
-        let mut moved = sane.then(|| self.anim.follow.update(self.follow, self.playing, &next, width, self.playhead, None)).flatten(); // P3(editors-w1): ed.E8
+        let divisions = self.divisions.as_deref();
+        let mut moved = sane.then(|| self.anim.follow.update(self.follow, self.playing, &next, width, self.playhead, divisions)).flatten();
         if sane
             && moved.is_none()
             && !self.playing
@@ -1088,6 +1156,7 @@ impl Component for TimelineView<'_> {
     fn content_env(&self, cx: &Cx<'_, Self>, values: &mut AppValues) {
         values.set(InTimeline(Some(self.axis(cx))));
         values.set(InDivisions(self.divisions.clone(), self.division_look));
+        values.set(InTimeKeys(self.time_keys));
     }
 
     /// The time area under the panes, from the end of the headers to the end edge, and the bar in its row under them.
@@ -1096,6 +1165,7 @@ impl Component for TimelineView<'_> {
             let span = cx.flow.span(self.inset(), self.width(cx.rect));
             let area = Rect::from_min_max(Pos2::new(span.left(), cx.rect.top()), Pos2::new(span.right(), cx.rect.bottom()));
             ui.draw().fill(&PaintShape::Rect(area, CornerRadius::ZERO), cx.style.well);
+            self.paint_divisions(ui, cx, area);
         }
         self.paint_bar(ui, cx);
     }

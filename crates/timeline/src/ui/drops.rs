@@ -13,8 +13,8 @@ use craft_ui::style::{ComponentStyle, StyleCx};
 use egui::{Pos2, Rect, Response};
 
 use super::panel::TimelineRow;
-use super::view::{DropPart, DropShape, Overlay, TimeAxis};
-use crate::clips::{SnapTargets, snap_time};
+use super::view::{DropPart, DropShape, Overlay, TimeAxis, time_axis};
+use crate::clips::{SnapTargets, snap_floor, snap_time};
 use crate::model::{TrackId, TrackKind};
 use crate::time::{Tick, TimeRange};
 
@@ -163,37 +163,6 @@ pub struct TimelineDrop<P> {
     pub mods: craft_keymap::Mods,
 }
 
-/// Registers a drop target for payloads of type `P` over `area`: its `accept` builds the [`DropHover`] and runs `rule`
-/// (`None` refuses, and the drag runtime shows the refusal), its `mark` gives the drop mark the ghost layer paints, the
-/// bands, tags and labels go to `overlay`, and a release clones the payload into the [`TimelineDrop`]. Escape drops
-/// nothing: the runtime cancels the session. The time snaps to a target of `targets` within the hit reach, else to the
-/// nearest frame. Every pass of a frame registers the same target from the same state, so a rerun pass shows the same
-/// preview and takes no second drop (the runtime hands a release to one pass).
-pub(crate) fn register<P: Clone + Send + Sync + 'static>(
-    cx: &mut Cx<'_, impl Component>,
-    rule: &dyn Fn(&DropHover<'_, P>) -> Option<DropPreview>,
-    area: Rect,
-    rows: &[TimelineRow],
-    axis: &TimeAxis,
-    targets: &SnapTargets,
-    overlay: &Overlay,
-) -> Option<TimelineDrop<P>> {
-    let frame = craft_ui::runtime::pointer::frame(&cx.ctx);
-    let target = Target {
-        rule,
-        area,
-        rows,
-        axis,
-        targets,
-        overlay,
-        mods: craft_ui::runtime::pointer::mods(&cx.ctx),
-        drop_mods: frame.pick_mods,
-        reach: frame.target,
-        payload: PhantomData,
-    };
-    cx.drop_target::<P, _>(&target).map(|landing| landing.drop)
-}
-
 /// Shows `bands` over the panes as a hovering drop's bands are, each filled; `pointer` picks the side of a new track's
 /// band. Used for a running clip gesture, which no drop target carries.
 pub(crate) fn show_bands(
@@ -253,7 +222,9 @@ impl<P: Clone> DropTarget<P> for Target<'_, P> {
         let lane_left = row.map_or_else(|| self.lane_left(), |row| row.lane_left);
         let time = self.snapped(self.axis.tick_at(at.x, lane_left).max(Tick::ZERO));
         let track = row.map(|row| row.track);
-        let hover = DropHover { payload, track, new_track, at: time, op, pointer: at, mods: self.mods, in_lane: false }; // P3(editors-w1): ed.E13
+        // Over a header the pointer is left of its row's lane: the host picks the time there.
+        let in_lane = row.is_some_and(|row| at.x >= row.lane_left);
+        let hover = DropHover { payload, track, new_track, at: time, op, pointer: at, mods: self.mods, in_lane };
         let preview = (self.rule)(&hover)?;
         let (mark, shapes, parts) = self.shown(&preview, &hover, lane_left);
         self.overlay.show_drop(shapes, parts);
@@ -266,11 +237,18 @@ impl<P: Clone> DropTarget<P> for Target<'_, P> {
 }
 
 impl<P> Target<'_, P> {
-    /// `t` at a snap target within reach (and the view's snap line there), else at the nearest frame.
+    /// `t` at a snap target within reach (and the view's snap line there), else at the start of its grid cell when the
+    /// targets quantise, else at the nearest frame.
     fn snapped(&self, t: Tick) -> Tick {
         let (to, target) = snap_time(self.targets, t, &self.axis.view, self.reach, &[]);
         self.overlay.snapped(target);
-        if target.is_some() { to } else { self.axis.format.rate.snap_nearest(t).max(Tick::ZERO) }
+        if target.is_some() {
+            to
+        } else if self.targets.quantises() {
+            snap_floor(self.targets, t).max(Tick::ZERO)
+        } else {
+            self.axis.format.rate.snap_nearest(t).max(Tick::ZERO)
+        }
     }
 
     /// The kind of track a drop at `y`, over no row, adds: above every row the topmost row's kind, below every row the
@@ -384,9 +362,16 @@ impl<P> Target<'_, P> {
 /// The drop layer of a timeline: shown last in a `TimelineView` body over the panes' `area`, it takes drops of payload
 /// type `P` on the rows, reads the time axis from the env, snaps the time with `targets` and draws the bands into
 /// `overlay`; `rule` answers each hover with a [`DropPreview`] or refuses it.
+///
+/// Its target's `accept` builds the [`DropHover`] and runs `rule` (`None` refuses, and the drag runtime shows the
+/// refusal), its `mark` gives the drop mark the ghost layer paints, and a release clones the payload into the
+/// [`TimelineDrop`]. Escape drops nothing: the runtime cancels the session. The time snaps to a target of `targets`
+/// within the hit reach, else to the start of its grid cell when `targets` has a grid and is not suspended, else to
+/// the nearest frame. Every pass of a frame registers the same target from the same state, so a rerun pass shows the
+/// same preview and takes no second drop (the runtime hands a release to one pass). It has no parts and senses
+/// nothing, so every press goes to the rows beneath; outside a `TimelineView` it takes nothing.
 #[derive(Component)]
 #[component(probe(TimelineDropLayer<'static, u32>))]
-#[allow(dead_code)] // P3(editors-w1): ed.E12
 pub struct TimelineDropLayer<'a, P: Clone + Send + Sync + 'static> {
     #[common]
     common: Common,
@@ -395,6 +380,7 @@ pub struct TimelineDropLayer<'a, P: Clone + Send + Sync + 'static> {
     rows: &'a [TimelineRow],
     targets: &'a SnapTargets,
     overlay: &'a Overlay,
+    dropped: Option<TimelineDrop<P>>,
 }
 
 impl<'a, P: Clone + Send + Sync + 'static> TimelineDropLayer<'a, P> {
@@ -406,7 +392,7 @@ impl<'a, P: Clone + Send + Sync + 'static> TimelineDropLayer<'a, P> {
         targets: &'a SnapTargets,
         overlay: &'a Overlay,
     ) -> Self {
-        TimelineDropLayer { common: Common::new(), rule, area, rows, targets, overlay }
+        TimelineDropLayer { common: Common::new(), rule, area, rows, targets, overlay, dropped: None }
     }
 }
 
@@ -432,12 +418,26 @@ impl<P: Clone + Send + Sync + 'static> Component for TimelineDropLayer<'_, P> {
         Sense::empty()
     }
 
-    fn update(&mut self, _cx: &mut Cx<'_, Self>) {
-        todo!("ed.E12")
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let Some(axis) = time_axis(&cx.env) else { return };
+        let frame = craft_ui::runtime::pointer::frame(&cx.ctx);
+        let target = Target {
+            rule: self.rule,
+            area: self.area,
+            rows: self.rows,
+            axis: &axis,
+            targets: self.targets,
+            overlay: self.overlay,
+            mods: craft_ui::runtime::pointer::mods(&cx.ctx),
+            drop_mods: frame.pick_mods,
+            reach: frame.target,
+            payload: PhantomData,
+        };
+        self.dropped = cx.drop_target::<P, _>(&target).map(|landing| landing.drop);
     }
 
-    fn finish(self, _cx: Cx<'_, Self>) -> TimelineDropOutput<P> {
-        todo!("ed.E12")
+    fn finish(self, cx: Cx<'_, Self>) -> TimelineDropOutput<P> {
+        TimelineDropOutput { response: cx.response.clone(), drop: self.dropped }
     }
 }
 

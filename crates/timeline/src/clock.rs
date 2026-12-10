@@ -295,6 +295,10 @@ impl Follow {
     /// target was moved by something else, so the follow holds and returns `None`. A playhead
     /// back in view clears the hold. While stopped, [`FollowMode::AfterPlayback`] reveals the
     /// playhead once (on the pass playback stopped).
+    ///
+    /// With `divisions`, a [`FollowMode::Page`] page turns when the playhead leaves the view and starts at the bar
+    /// that holds the playhead ([`TimeDivisions::major_at`]) when that keeps the playhead in view, else at the
+    /// playhead. The other modes ignore `divisions`.
     // soundcraft: crates/ui-egui/src/edit_window/scroll.rs:121 `follow_update` (the hold);
     // filmcraft: crates/ui-egui/src/panels/timeline.rs:513 (the 95 % / 5 % page rule and the
     // centred smooth scroll).
@@ -307,7 +311,6 @@ impl Follow {
         playhead: Tick,
         divisions: Option<&dyn TimeDivisions>,
     ) -> Option<Tick> {
-        let _ = divisions; // P3(editors-w1): ed.E8
         let was_playing = std::mem::replace(&mut self.was_playing, playing);
         let start = view.start;
         let moved_by_other = self.last_start.is_some_and(|last| last != start) && self.last_target != Some(start);
@@ -334,7 +337,16 @@ impl Follow {
         }
         let behind = |share: f64| playhead - Tick::from_seconds_f64(width * share / pps);
         let target = match mode {
-            FollowMode::Page => (x > width * PAGE_EDGE || x < 0.0).then(|| behind(PAGE_MARGIN)),
+            FollowMode::Page => match divisions {
+                // A musical page turns once the playhead leaves the view and starts on the bar that holds it, so
+                // the page reads from a downbeat; a bar wider than the view would leave the playhead out of it.
+                Some(divisions) => (x >= width || x < 0.0).then(|| {
+                    let bar = divisions.major_at(playhead).start;
+                    let kept = bar <= playhead && (playhead - bar).seconds() * pps < width;
+                    if kept { bar } else { playhead }
+                }),
+                None => (x > width * PAGE_EDGE || x < 0.0).then(|| behind(PAGE_MARGIN)),
+            },
             FollowMode::Center => (x > width * CENTRE || x < 0.0).then(|| behind(CENTRE)),
             FollowMode::Continuous => Some(behind(CENTRE)),
             FollowMode::None | FollowMode::AfterPlayback => None,

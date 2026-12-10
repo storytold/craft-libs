@@ -18,14 +18,12 @@ pub struct Division {
 impl Division {
     /// A line at `at` of `level`, with no label.
     pub fn new(at: Tick, level: u8) -> Self {
-        let _ = (at, level);
-        todo!("ed.E1")
+        Self { at, level, label: None }
     }
 
     /// The line labelled `label`.
     pub fn label(self, label: impl Into<String>) -> Self {
-        let _ = label;
-        todo!("ed.E1")
+        Self { label: Some(label.into()), ..self }
     }
 }
 
@@ -41,8 +39,7 @@ pub struct Phrase {
 impl Phrase {
     /// A phrase over `range`, shaded or not.
     pub fn new(range: TimeRange, shaded: bool) -> Self {
-        let _ = (range, shaded);
-        todo!("ed.E53")
+        Self { range, shaded }
     }
 }
 

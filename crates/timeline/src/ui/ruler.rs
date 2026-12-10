@@ -20,11 +20,12 @@ use std::ops::Deref;
 
 use super::DragEvent;
 use super::markers::{MarkerPlacement, strip_height};
-use super::view::{TimeAxis, TimelineLook, time_axis};
-use crate::clips::SnapTargets;
+use super::view::{DivisionLook, TimeAxis, TimelineLook, division_look, time_axis, time_divisions};
+use crate::clips::{SnapTargets, snap_floor};
 use crate::grid::{Division, TimeDivisions};
-use crate::time::{Tick, TimeRange};
-use crate::timecode::format_time;
+use crate::time::{Tick, TimeRange, TimeView};
+use crate::timecode::{TimeFormat, format_time};
+use craft_keymap::Mods;
 
 /// Frames one arrow key steps, without and with Shift.
 pub(crate) const STEP_FRAMES: i64 = 1;
@@ -104,35 +105,72 @@ pub fn ruler_ladder(base: i64, line: f32) -> StepLadder {
     spaced_ladder(base, line, LABEL_GAP_LINES)
 }
 
-/// The divisions of a ruler with none set: the timecode ticks of the axis's timecode base, whose labels are `line`
-/// points high and `gap` label heights apart.
-#[allow(dead_code)] // P3(editors-w1): ed.E9
+/// The divisions of a ruler with none set: the timecode ticks of `format`'s timecode base, whose labels are `line`
+/// points high and `gap` label heights apart. A major tick is level 0 and carries its timecode, a mid tick level 1
+/// and a minor tick level 2, so the ruler draws them as it draws any divisions.
 struct TimecodeDivisions {
-    base: i64,
+    format: TimeFormat,
     line: f32,
     gap: f32,
 }
 
 impl TimeDivisions for TimecodeDivisions {
     fn lines(&self, range: TimeRange, points_per_second: f64, min_gap: f32) -> Vec<Division> {
-        let _ = (range, points_per_second, min_gap);
-        todo!("ed.E9")
+        let axis = TimeAxis::new(TimeView::new(range.start, points_per_second), self.format, range.end());
+        let width = (range.duration.seconds() * points_per_second) as f32;
+        let ladder = StepLadder::new(self.format.rate.timecode_base(), self.line * self.gap, min_gap);
+        ruler_ticks(&axis, width, ladder)
+            .into_iter()
+            .map(|tick| {
+                let line = Division::new(tick.at, level_of(tick.rank));
+                match tick.label {
+                    Some(label) => line.label(label),
+                    None => line,
+                }
+            })
+            .collect()
     }
 
     fn cell_at(&self, t: Tick) -> TimeRange {
-        let _ = t;
-        todo!("ed.E9")
+        let rate = self.format.rate.sane();
+        let frame = rate.frame_at(t);
+        TimeRange::from_bounds(rate.tick_of(frame), rate.tick_of(frame.saturating_add(1)))
     }
 
     fn major_at(&self, t: Tick) -> TimeRange {
-        let _ = t;
-        todo!("ed.E9")
+        let rate = self.format.rate.sane();
+        let base = rate.timecode_base().max(1);
+        let first = rate.frame_at(t).div_euclid(base).saturating_mul(base);
+        TimeRange::from_bounds(rate.tick_of(first), rate.tick_of(first.saturating_add(base)))
     }
+}
+
+/// The division level of a tick of `rank`: a major tick is the coarsest.
+fn level_of(rank: TickRank) -> u8 {
+    match rank {
+        TickRank::Major => 0,
+        TickRank::Mid => 1,
+        _ => 2,
+    }
+}
+
+/// The tick rank a division of `level` is drawn at: level 0 major, level 1 mid, finer levels minor.
+fn rank_of(level: u8) -> TickRank {
+    match level {
+        0 => TickRank::Major,
+        1 => TickRank::Mid,
+        _ => TickRank::Minor,
+    }
+}
+
+/// The least room between two ticks of a ruler whose labels are `line` points high.
+fn tick_gap(line: f32) -> f32 {
+    line * TICK_GAP_LINES
 }
 
 /// The step ladder of a ruler whose labels are `line` points high and at least `gap` label heights apart.
 fn spaced_ladder(base: i64, line: f32, gap: f32) -> StepLadder {
-    StepLadder::new(base, line * gap, line * TICK_GAP_LINES)
+    StepLadder::new(base, line * gap, tick_gap(line))
 }
 
 /// The ticks over a view `width` points wide: one every ladder stride from the first one at or before the left edge,
@@ -246,8 +284,28 @@ fn dragged_range(grab: RangeGrab, anchor: TimeRange, moved: Tick, frame: Tick, s
             TimeRange::from_bounds(start, anchor.end())
         }
         RangeGrab::End => TimeRange::from_bounds(anchor.start, settle((anchor.end() + moved).max(anchor.start + frame))),
-        // P3(editors-w1): ed.E10
-        RangeGrab::Sweep => anchor,
+        // A sweep's anchor is the unsnapped time of its press: the range runs between it and the pointer, whichever
+        // side the pointer is on, a frame at least.
+        RangeGrab::Sweep => {
+            let (from, to) = (settle(anchor.start), settle((anchor.start + moved).max(Tick::ZERO)));
+            let (low, high) = (from.min(to), from.max(to));
+            TimeRange::from_bounds(low, high.max(low + frame))
+        }
+    }
+}
+
+/// A sweep under way: the span it sets, the unsnapped time and the x of its press. It lasts from the press with a
+/// sweep's mods to its release or cancel, so a press that began as a sweep stays one whatever is held later.
+#[derive(Clone, Copy, Debug)]
+struct SweepHold {
+    span: RulerSpan,
+    from: Tick,
+    press_x: f32,
+}
+
+impl Default for SweepHold {
+    fn default() -> Self {
+        SweepHold { span: RulerSpan::WorkArea, from: Tick::ZERO, press_x: 0.0 }
     }
 }
 
@@ -301,6 +359,9 @@ pub struct TimelineRulerStyle {
     needs_render: StyleColor,
     on_disk: StyleColor,
     label: TextLook,
+    /// The label of a major tick that starts a phrase, under the view's [`DivisionLook::Phrases`]: larger and in the
+    /// full ink, so a phrase's first bar reads apart.
+    phrase_label: TextLook,
     /// The tick row: the label line over the split-mark row.
     body: f32,
     /// The work-area band above the body.
@@ -460,9 +521,14 @@ pub struct TimelineRuler<'a> {
     /// How the ruler looks.
     #[prop]
     look: RulerLook,
-    /// A sweep over the ruler's ticks with the modifiers sets the span beside them.
+    /// The spans a press sweeps instead of scrubbing: a press with exactly a listed `Mods` (`Mods::NONE` makes a plain
+    /// drag sweep) sweeps its span from the press to the pointer, snapped as a scrub, in every look. A `WorkArea` sweep
+    /// reports through [`TimelineRulerResponse::work_area`], an `InOut` one through
+    /// [`TimelineRulerResponse::in_out`] with [`RangeGrab::Sweep`]; a press with the mods and no drag reports
+    /// [`TimelineRulerResponse::sweep_click`]. A read-only or disabled ruler sweeps nothing and scrubs.
     #[prop]
-    sweeps: &'a [(craft_keymap::Mods, RulerSpan)],
+    sweeps: &'a [(Mods, RulerSpan)],
+    sweep_click: Option<(RulerSpan, Tick)>,
     work: Option<DragEvent<TimeRange>>,
     in_out_drag: Option<DragEvent<InOutDrag>>,
     snapped: Option<Tick>,
@@ -502,6 +568,7 @@ impl<'a> TimelineRuler<'a> {
             range_body_key: None,
             look: RulerLook::Timeline,
             sweeps: &[],
+            sweep_click: None,
             work: None,
             in_out_drag: None,
             snapped: None,
@@ -594,6 +661,73 @@ impl<'a> TimelineRuler<'a> {
         Some((held.grab, event))
     }
 
+    /// `t` snapped as a scrub snaps: to the nearest of `targets` within `tolerance`, else to the start of its grid cell
+    /// when the app's targets quantise, else to the nearest frame; with the target it hit, for the snap line.
+    fn settled(&self, targets: Option<&[Tick]>, t: Tick, tolerance: Tick, axis: &TimeAxis) -> (Tick, Option<Tick>) {
+        if let Some(hit) = targets.and_then(|targets| nearest(targets, t, tolerance)) {
+            return (hit, Some(hit));
+        }
+        match self.snap.filter(|snap| snap.quantises()) {
+            Some(snap) => (snap_floor(snap, t).max(Tick::ZERO), None),
+            None => (axis.format.rate.snap_nearest(t), None),
+        }
+    }
+
+    /// The sweep of this pass's press on the scrub strip: a primary press with exactly a [`sweeps`](Self::sweeps)
+    /// entry's mods holds that span from its `Down`; its drag reports the swept range, snapped as a scrub, and a release
+    /// within slop reports [`TimelineRulerResponse::sweep_click`] at the press's snapped time. Returns whether the press
+    /// is a sweep, so the strip does not scrub with it. A pass applies only its own phase: the hold is the press's
+    /// slot, set at `Down` and cleared at the release or cancel, so a second pass of a frame reads the same hold and
+    /// reports nothing the first pass did not receive.
+    fn sweep(&mut self, cx: &mut Cx<'_, Self>, axis: &TimeAxis, live: bool) -> bool {
+        if self.sweeps.is_empty() || cx.part_if_declared(SCRUB).is_none() {
+            return false;
+        }
+        let press = cx.part(SCRUB).press;
+        let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { return false };
+        let left = cx.rect.left();
+        let slot = cx.press_slot::<SweepHold>();
+        if matches!(press.phase, PressPhase::Down { .. })
+            && live
+            && let Some(&(_, span)) = self.sweeps.iter().find(|(mods, _)| *mods == press.mods)
+        {
+            *slot = Some(SweepHold { span, from: time_at(axis, start.origin.x, left), press_x: start.origin.x });
+        }
+        let Some(held) = *slot else { return false };
+        if matches!(press.phase, PressPhase::Release { .. } | PressPhase::Cancel { .. }) {
+            *slot = None;
+        }
+        let playhead = cx.value().copied().unwrap_or(Tick::ZERO);
+        let moving = match held.span {
+            RulerSpan::WorkArea => Moving::WorkArea,
+            RulerSpan::InOut => Moving::InOut,
+        };
+        let targets = self.targets(false, playhead, moving);
+        let tolerance = snap_reach(cx.style, axis);
+        let settle = |t: Tick| self.settled(targets.as_deref(), t, tolerance, axis).0;
+        let anchor = TimeRange::new(held.from, Tick::ZERO);
+        let swept = |x: f32| {
+            let moved = Tick::from_seconds_f64(f64::from(x - held.press_x) / axis.view.points_per_second);
+            dragged_range(RangeGrab::Sweep, anchor, moved, axis.format.rate.frame_duration(), settle)
+        };
+        let event = match press.phase {
+            PressPhase::DragStart { pos, .. } => DragEvent::Begin(swept(pos.x)),
+            PressPhase::Drag { pos, .. } => DragEvent::Update(swept(pos.x)),
+            PressPhase::Release { pos, click: false, .. } => DragEvent::Commit(swept(pos.x)),
+            PressPhase::Release { click: true, .. } => {
+                self.sweep_click = Some((held.span, settle(held.from)));
+                return true;
+            }
+            PressPhase::Cancel { .. } => DragEvent::Cancel,
+            _ => return true,
+        };
+        match held.span {
+            RulerSpan::WorkArea => self.work = Some(event),
+            RulerSpan::InOut => self.in_out_drag = Some(in_out_event(RangeGrab::Sweep, event)),
+        }
+        true
+    }
+
     /// The monitor look's In/Out parts: an end where its mark is set, the band between them with both set, and the
     /// playhead's head over all of them, so a press on the head scrubs even where it covers an end.
     fn in_out_parts(&self, rect: Rect, axis: &TimeAxis, cx: &mut PartsCx<'_, Self>) {
@@ -645,6 +779,28 @@ impl<'a> TimelineRuler<'a> {
 }
 
 impl TimelineRuler<'_> {
+    /// The ruler's ticks over `rect`, one path for every look: the lines of the divisions of the `TimelineView` around
+    /// it, else of the timecode divisions of the axis. A level-0 line is a major tick and carries its label, level 1 a
+    /// mid tick and finer levels minor ones. Also the times at which a phrase starts, under the view's
+    /// [`DivisionLook::Phrases`]; none under [`DivisionLook::Lines`] or for divisions that group no phrases.
+    fn ticks(&self, cx: &Cx<'_, Self>, axis: &TimeAxis, rect: Rect) -> ShownTicks {
+        let style = cx.style;
+        let visible = TimeRange::from_bounds(axis.view.start, axis.tick_at(rect.right(), rect.left()));
+        let set = time_divisions(&cx.env);
+        let timecode = TimecodeDivisions { format: axis.format, line: style.line, gap: style.label_gap };
+        let divisions: &dyn TimeDivisions = set.as_deref().unwrap_or(&timecode);
+        let ticks = divisions
+            .lines(visible, axis.view.points_per_second, tick_gap(style.line))
+            .into_iter()
+            .map(|line| TimeTick { at: line.at, label: line.label.filter(|_| line.level == 0), rank: rank_of(line.level) })
+            .collect();
+        let phrases = match division_look(&cx.env) {
+            DivisionLook::Phrases => divisions.phrases(visible).into_iter().map(|phrase| phrase.range.start).collect(),
+            _ => Vec::new(),
+        };
+        ShownTicks { ticks, phrases }
+    }
+
     /// The marker row's height: the style's, but none for the lane look, which carries no markers.
     fn marker_row(&self, style: &TimelineRulerStyle) -> f32 {
         if self.look == RulerLook::Lane { 0.0 } else { style.markers }
@@ -687,8 +843,9 @@ impl TimelineRuler<'_> {
         // A monitor's scrub bar has two short tick lengths and no labels: a major tick, which would carry a label and run
         // the ruler's whole depth up through the marker lane, is the mid length here and the rest are minor, all
         // standing in the In/Out band under the markers.
-        let ticks = ruler_ticks(axis, rect.width(), spaced_ladder(axis.format.rate.timecode_base(), style.line, style.label_gap));
-        let marks: Vec<TickMark> = ticks
+        let marks: Vec<TickMark> = self
+            .ticks(cx, axis, rect)
+            .ticks
             .iter()
             .map(|tick| {
                 let rank = if matches!(tick.rank, TickRank::Major) { TickRank::Mid } else { TickRank::Minor };
@@ -701,7 +858,8 @@ impl TimelineRuler<'_> {
     /// The ticks and labels under [`TimelineLook::Video`]: short ticks in the tick row, a major one its depth and the
     /// rest a share of it, with no mid length, and each label centred over its major tick, standing on the row's top.
     /// A label cut by the ruler's ends shows its part inside, as production's did.
-    fn paint_video_ticks(&self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>, axis: &TimeAxis, ticks: &[TimeTick], rect: Rect, body: Rect) {
+    fn paint_video_ticks(&self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>, axis: &TimeAxis, shown: &ShownTicks, rect: Rect, body: Rect) {
+        let ticks = &shown.ticks;
         let style = cx.style;
         let left = rect.left();
         let row = tick_row(body, style);
@@ -716,10 +874,9 @@ impl TimelineRuler<'_> {
         painter.ticks(row, TickEdge::Bottom, RulerFace::Edge, &marks(&majors));
         painter.ticks(short, TickEdge::Bottom, RulerFace::Edge, &marks(&minors));
         let draw = ui.draw();
-        let color = cx.resolve(&style.label.color);
         draw.clipped(rect, |draw| {
             for (tick, text) in majors.iter().filter_map(|tick| tick.label.as_ref().map(|text| (tick, text))) {
-                let layout = draw.layout(&TextRun::new(text.as_str()).role(style.label.role).color(color), f32::INFINITY);
+                let layout = draw.layout(&label_run(cx, tick, text, &shown.phrases), f32::INFINITY);
                 let size = layout.size();
                 let at = Pos2::new(axis.x_of(tick.at, left) - size.x / 2.0, row.top() - size.y);
                 if rect.intersects(Rect::from_min_size(at, size)) {
@@ -728,6 +885,20 @@ impl TimelineRuler<'_> {
             }
         });
     }
+}
+
+/// The ruler's ticks of one pass and the times at which a phrase starts among them.
+struct ShownTicks {
+    ticks: Vec<TimeTick>,
+    phrases: Vec<Tick>,
+}
+
+/// The run of a tick label: a major tick that starts a phrase in the phrase-start look (the label role, the normal
+/// ink), every other label in the ruler's label look.
+fn label_run<'t>(cx: &Cx<'_, TimelineRuler<'_>>, tick: &TimeTick, text: &'t str, phrases: &[Tick]) -> TextRun<'t> {
+    let starts = matches!(tick.rank, TickRank::Major) && phrases.contains(&tick.at);
+    let look = if starts { &cx.style.phrase_label } else { &cx.style.label };
+    TextRun::new(text).role(look.role).color(cx.resolve(&look.color))
 }
 
 /// The playhead's head. With `pentagon` (the monitor look, and [`TimelineLook::Video`]) a pentagon, square above its point, that stands on the bottom edge
@@ -825,6 +996,7 @@ impl Component for TimelineRuler<'_> {
             needs_render: cx.color(c.data.red),
             on_disk: cx.color(c.data.blue),
             label: TextLook::new(LABEL_ROLE, Stateful::new(cx.color(c.text.muted))),
+            phrase_label: TextLook::new(TypeRole::Label, Stateful::new(cx.color(c.text.normal))),
             // a video editor's tick body is the label line over the ticks, and its render bar thinner
             body: if video { cx.tokens.typography.get(LABEL_ROLE).line_height + cx.tokens.size.handle.md } else { body_height(cx.tokens) },
             band: handle,
@@ -957,10 +1129,14 @@ impl Component for TimelineRuler<'_> {
         let playhead = cx.value().copied().unwrap_or(Tick::ZERO);
         let rate = axis.format.rate;
         let tolerance = snap_reach(cx.style, &axis);
+        // The ranges are the app's edits beside the playhead: a read-only or disabled ruler reports none.
+        let live = cx.resolved.enabled && !cx.resolved.read_only;
+        // A press on the strip with a sweep's mods sweeps its span and does not scrub.
+        let sweeping = self.sweep(cx, &axis, live);
 
         // The playhead: a press or drag on the strip or the head scrubs, a release commits. The head edits no marks.
         for key in [SCRUB, HEAD] {
-            if cx.part_if_declared(key).is_none() {
+            if cx.part_if_declared(key).is_none() || (key == SCRUB && sweeping) {
                 continue;
             }
             let press = cx.part(key).press;
@@ -972,9 +1148,10 @@ impl Component for TimelineRuler<'_> {
             };
             if let Some(x) = at {
                 let t = time_at(&axis, x, left);
-                let hit = self.targets(press.mods.shift, playhead, Moving::Playhead).and_then(|targets| nearest(&targets, t, tolerance));
+                let targets = self.targets(press.mods.shift, playhead, Moving::Playhead);
+                let (to, hit) = self.settled(targets.as_deref(), t, tolerance, &axis);
                 self.snapped = hit;
-                cx.propose(hit.unwrap_or_else(|| rate.snap_nearest(t)));
+                cx.propose(to);
             }
             if matches!(press.phase, PressPhase::Release { .. }) {
                 cx.commit();
@@ -987,9 +1164,6 @@ impl Component for TimelineRuler<'_> {
                 self.context = Some(if pointer { time_at(&axis, pos.x, left) } else { playhead });
             }
         }
-
-        // The ranges are the app's edits beside the playhead: a read-only or disabled ruler reports none.
-        let live = cx.resolved.enabled && !cx.resolved.read_only;
 
         // The work area: the bar moves, an end resizes.
         if let Some(area) = self.work_area.filter(|_| live) {
@@ -1043,6 +1217,15 @@ impl Component for TimelineRuler<'_> {
                 self.in_out_drag = Some(in_out_event(grab, DragEvent::Cancel));
             }
             _ => {}
+        }
+        // A sweep needs no range set before it, only a ruler that takes edits.
+        let sweep_on = cx.press_slot::<SweepHold>().map(|hold| hold.span);
+        if let (Some(span), false) = (sweep_on, live) {
+            *cx.press_slot::<SweepHold>() = None;
+            match span {
+                RulerSpan::WorkArea => self.work = Some(DragEvent::Cancel),
+                RulerSpan::InOut => self.in_out_drag = Some(in_out_event(RangeGrab::Sweep, DragEvent::Cancel)),
+            }
         }
 
         // The keys: a frame (Shift: five) either way, or the start or the end.
@@ -1132,15 +1315,17 @@ impl Component for TimelineRuler<'_> {
             }
         }
 
-        let ticks = ruler_ticks(&axis, rect.width(), spaced_ladder(rate.timecode_base(), style.line, style.label_gap));
+        let shown_ticks = self.ticks(cx, &axis, rect);
         if video_rows {
-            self.paint_video_ticks(ui, cx, &axis, &ticks, rect, body);
+            self.paint_video_ticks(ui, cx, &axis, &shown_ticks, rect, body);
         } else {
-            let marks: Vec<TickMark> = ticks.iter().map(|tick| TickMark::new(axis.x_of(tick.at, left) - left, tick.rank)).collect();
+            let marks: Vec<TickMark> =
+                shown_ticks.ticks.iter().map(|tick| TickMark::new(axis.x_of(tick.at, left) - left, tick.rank)).collect();
             ui.content_painter(cx).ticks(body, TickEdge::Bottom, RulerFace::Edge, &marks);
         }
-        for (tick, text) in ticks.iter().filter(|_| !video_rows).filter_map(|tick| tick.label.as_ref().map(|text| (tick, text))) {
-            let layout = draw.layout(&TextRun::new(text.as_str()).role(style.label.role).color(color), f32::INFINITY);
+        for (tick, text) in shown_ticks.ticks.iter().filter(|_| !video_rows).filter_map(|tick| tick.label.as_ref().map(|text| (tick, text))) {
+            let run = label_run(cx, tick, text, &shown_ticks.phrases);
+            let layout = draw.layout(&run, f32::INFINITY);
             let at = Pos2::new(axis.x_of(tick.at, left) + style.pad, body.top());
             let text_rect = Rect::from_min_size(at, layout.size());
             if body.intersects(text_rect) && rect.contains_rect(text_rect) {
@@ -1296,7 +1481,7 @@ impl Component for TimelineRuler<'_> {
             context: self.context,
             in_out: self.in_out_drag,
             head: self.overhang,
-            sweep_click: None, // P3(editors-w1): ed.E11
+            sweep_click: self.sweep_click,
         }
     }
 }

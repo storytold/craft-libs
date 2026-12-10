@@ -1,15 +1,23 @@
-//! Stories of `TimelineView`: the time area over a 30 s sequence with its bar, the strip chromes and the wheel that
-//! scrolls time.
+//! Stories of `TimelineView`: the time area over a 30 s sequence with its bar, the strip chromes, the wheel that
+//! scrolls time, musical divisions and their phrase bands, the Alt wheel and the arrows left to the hosted rows, a
+//! range fitted on request, and the drop layer over the panes.
 
-use super::{PressView, TimelineView, WheelScroll};
+use super::{AltWheel, DivisionLook, Overlay, PressView, TimeKeys, TimelineView, WheelScroll};
+use crate::clips::SnapTargets;
+use crate::grid::{Division, Phrase, TimeDivisions};
+use crate::model::{TrackId, TrackKind};
 use crate::rates::FrameRate;
 use crate::time::{Tick, TimeRange, TimeView};
 use crate::timecode::TimeFormat;
+use crate::ui::drops::{DropBand, DropHover, DropPreview, TimelineDropLayer};
+use crate::ui::panel::TimelineRow;
 use crate::ui::ruler::TimelineRuler;
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _, Validity};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Bind, Show as _, ShowContainer as _, Validity, clicked};
 use craft_ui::runtime::env::Message;
 use craft_ui::testing::{Drive, Fixture, StoryData, StoryOutput, pointer, story};
-use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, TouchPhase, Ui, Vec2};
+use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, TouchPhase, Ui, Vec2};
+use std::sync::Arc;
 
 /// The sequence's end, in seconds.
 const END_SECONDS: f64 = 30.0;
@@ -135,4 +143,212 @@ fn wheel_scrolls_time(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         },
     );
     out.output.into()
+}
+
+/// The beats a bar of the fixed meter holds.
+const BEATS_PER_BAR: i64 = 4;
+/// The cells a beat of the fixed meter splits into at its finest level.
+const CELLS_PER_BEAT: i64 = 4;
+/// The bars a phrase of the fixed meter groups.
+const BARS_PER_PHRASE: i64 = 4;
+/// The least room a bar number of the fixed meter takes, in points: closer bars number every second, fourth, ... one.
+const BAR_LABEL_ROOM: f32 = 36.0;
+/// The most lines one call gives, however wide the range.
+const MOST_LINES: usize = 4096;
+/// The beat of the stories' fixed meter: 120 beats a minute.
+const STORY_BEAT_SECONDS: f64 = 0.5;
+
+/// A fixed meter of four beats to the bar from time zero, an example of the divisions a host gives a `TimelineView`
+/// (an app's own grid, such as a song with meter changes, is the app's). Bars are level 0, numbered from 1; beats
+/// level 1; quarter beats level 2. A cell is a beat, a major cell a bar, and a phrase four bars, every second one
+/// shaded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FixedMeter {
+    beat: Tick,
+}
+
+impl FixedMeter {
+    /// A meter of four beats of `beat` each to the bar; a beat of no length is one tick.
+    pub(crate) fn new(beat: Tick) -> Self {
+        FixedMeter { beat: beat.max(Tick(1)) }
+    }
+
+    /// The stories' meter: 120 beats a minute.
+    pub(crate) fn story() -> Self {
+        FixedMeter::new(Tick::from_seconds_f64(STORY_BEAT_SECONDS))
+    }
+
+    fn bar(&self) -> Tick {
+        self.beat * BEATS_PER_BAR
+    }
+
+    /// The cell of `step` holding `t`.
+    fn cell(t: Tick, step: Tick) -> TimeRange {
+        let start = Tick(t.0.div_euclid(step.0).saturating_mul(step.0));
+        TimeRange::new(start, step)
+    }
+}
+
+impl TimeDivisions for FixedMeter {
+    fn lines(&self, range: TimeRange, points_per_second: f64, min_gap: f32) -> Vec<Division> {
+        if !(points_per_second > 0.0 && points_per_second.is_finite()) || range.is_empty() {
+            return Vec::new();
+        }
+        let points = |step: Tick| (step.seconds() * points_per_second) as f32;
+        let (bar, beat) = (self.bar(), self.beat);
+        let quarter = (beat / CELLS_PER_BEAT).max(Tick(1));
+        // Bars closer than the gap thin out by doubling, as do their numbers under the label room.
+        let mut bars = 1_i64;
+        while points(bar * bars) < min_gap && bars < 1 << 20 {
+            bars *= 2;
+        }
+        let mut numbered = bars;
+        while points(bar * numbered) < BAR_LABEL_ROOM && numbered < 1 << 20 {
+            numbered *= 2;
+        }
+        let step = if points(quarter) >= min_gap {
+            quarter
+        } else if points(beat) >= min_gap {
+            beat
+        } else {
+            bar * bars
+        };
+        let mut lines = Vec::new();
+        let mut at = Self::cell(range.start.max(Tick::ZERO), step).start;
+        while at <= range.end() && lines.len() < MOST_LINES {
+            let level = if at.0.rem_euclid(bar.0) == 0 {
+                0
+            } else if at.0.rem_euclid(beat.0) == 0 {
+                1
+            } else {
+                2
+            };
+            let index = at.0.div_euclid(bar.0);
+            let line = Division::new(at, level);
+            lines.push(if level == 0 && index.rem_euclid(numbered) == 0 { line.label((index + 1).to_string()) } else { line });
+            at = at + step;
+        }
+        lines
+    }
+
+    fn cell_at(&self, t: Tick) -> TimeRange {
+        Self::cell(t, self.beat)
+    }
+
+    fn major_at(&self, t: Tick) -> TimeRange {
+        Self::cell(t, self.bar())
+    }
+
+    fn phrases(&self, range: TimeRange) -> Vec<Phrase> {
+        let length = self.bar() * BARS_PER_PHRASE;
+        let mut phrases = Vec::new();
+        let mut phrase = Self::cell(range.start.max(Tick::ZERO), length);
+        while phrase.start < range.end() && phrases.len() < MOST_LINES {
+            let index = phrase.start.0.div_euclid(length.0);
+            phrases.push(Phrase::new(phrase, index.rem_euclid(2) == 1));
+            phrase = TimeRange::new(phrase.end(), length);
+        }
+        phrases
+    }
+}
+
+/// A time area over the stories' fixed meter under `look`, with a ruler numbering its bars and the view's options
+/// `options` sets.
+fn musical(ui: &mut Ui, data: &mut StoryData, key: &str, look: DivisionLook, options: impl FnOnce(TimelineView<'_>) -> TimelineView<'_>) -> StoryOutput {
+    let meter = data.value(key, (Arc::new(FixedMeter::story()), TimeView::new(Tick::ZERO, POINTS_PER_SECOND * 2.0)));
+    let (meter, view) = (Arc::clone(&meter.0) as Arc<dyn TimeDivisions>, &mut meter.1);
+    let area = TimelineView::new("Time", Bind::bound(view), format(), Tick::from_seconds_f64(END_SECONDS)).divisions(meter).division_look(look);
+    let out = options(area).show(ui, |ui, _| {
+        TimelineRuler::new("Time ruler", Bind::given(Tick::ZERO)).show(ui);
+    });
+    out.output.into()
+}
+
+/// Bars, beats and quarter beats of a fixed four-beat meter drawn across the time area, finer levels dropping out as
+/// the Alt wheel zooms out, with the ruler numbering the bars.
+#[story(TimelineView<'static>, covers = [], title = "Musical divisions", drive = Drive::Custom(zoom_the_time_area))]
+fn musical_divisions(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    musical(ui, data, "musical", DivisionLook::Lines, |view| view)
+}
+
+/// The label of the button that switches the phrase story's look.
+const SWITCH_LOOK: &str = "Switch look";
+
+/// A ruler over a time area of four-bar phrases, every second one shaded and its first bar's number larger and
+/// brighter on the ruler; the button switches to the plain lines of the same divisions.
+#[story(TimelineView<'static>, covers = [], title = "Phrase bands", drive = Drive::Never)]
+fn phrase_bands(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let lines = data.value("phraseLines", false);
+    if clicked(&Button::new(SWITCH_LOOK).show(ui)) {
+        *lines = !*lines;
+    }
+    let look = if *lines { DivisionLook::Lines } else { DivisionLook::Phrases };
+    musical(ui, data, "phrases", look, |view| view)
+}
+
+/// Under [`AltWheel::Pane`] the Alt wheel over the time area is left to the rows under the pointer: the drive's Alt
+/// turn zooms nothing.
+#[story(TimelineView<'static>, covers = [], title = "Alt+wheel to the rows", drive = Drive::Custom(zoom_the_time_area))]
+fn alt_wheel_to_the_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    musical(ui, data, "altPane", DivisionLook::Lines, |view| view.alt_wheel(AltWheel::Pane))
+}
+
+/// Under [`TimeKeys::Cells`] the arrows are the hosted cell cursor's: the view keeps Home, End and its zoom commands.
+#[story(TimelineView<'static>, covers = [], title = "Cell cursor keys", drive = Drive::Never)]
+fn cell_cursor_keys(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    musical(ui, data, "cells", DivisionLook::Lines, |view| view.time_keys(TimeKeys::Cells))
+}
+
+/// The label of the button that asks the fit story's view to show its range.
+const FIT_RANGE: &str = "Show 8 to 12 seconds";
+
+/// A button asks the view to show 8 s to 12 s across its time area; the request is passed once, on the pass after the
+/// click, and the view keeps the fit it wrote.
+#[story(TimelineView<'static>, covers = [], title = "Fit a range", drive = Drive::Never)]
+fn fit_a_range(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (asked, view) = data.value("fitRange", (None::<TimeRange>, TimeView::new(Tick::ZERO, POINTS_PER_SECOND)));
+    if clicked(&Button::new(FIT_RANGE).show(ui)) {
+        *asked = Some(TimeRange::from_bounds(Tick::from_seconds_f64(8.0), Tick::from_seconds_f64(12.0)));
+    }
+    let area = TimelineView::new("Time", Bind::bound(view), format(), Tick::from_seconds_f64(END_SECONDS));
+    let area = match asked.take() {
+        Some(range) => area.show_range(range),
+        None => area,
+    };
+    let out = area.show(ui, |ui, _| {
+        TimelineRuler::new("Time ruler", Bind::given(Tick::ZERO)).show(ui);
+    });
+    out.output.into()
+}
+
+/// The drop layer story's two rows, each half the area high, their lanes starting `header` points in.
+fn drop_rows(area: Rect, header: f32) -> [TimelineRow; 2] {
+    let half = area.height() / 2.0;
+    let row = |index: u64, kind: TrackKind, top: f32| {
+        let rect = Rect::from_min_max(Pos2::new(area.left(), top), Pos2::new(area.right(), top + half));
+        TimelineRow::new(TrackId(index), kind, rect, rect, area.left() + header)
+    };
+    [row(1, TrackKind::Video, area.top()), row(2, TrackKind::Audio, area.top() + half)]
+}
+
+/// The drop layer over two rows of a time area, its bands drawn into the view's overlay: a payload hovering a lane
+/// shows a one-second band on its row; over a header or below the rows it is refused. Its own surface has no parts,
+/// so the suite's part cases have nothing of it to reach.
+#[story(TimelineDropLayer<'static, u32>, covers = [Default], title = "timeline_drop_layer", drive = Drive::Never)]
+fn timeline_drop_layer(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let view = data.value("drops", TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
+    let overlay = Overlay::default();
+    let targets = SnapTargets::new();
+    let rule = |hover: &DropHover<'_, u32>| {
+        let track = hover.track.filter(|_| hover.in_lane)?;
+        Some(DropPreview::Bands(vec![DropBand::new(TimeRange::new(hover.at, Tick::from_seconds_f64(1.0)), "dropBand").track(track)]))
+    };
+    let out = TimelineView::new("Time", Bind::bound(view), format(), Tick::from_seconds_f64(END_SECONDS)).overlay(&overlay).show(ui, |ui, _| {
+        let area = ui.available_rect_before_wrap();
+        let header = craft_ui::runtime::env::Env::of(ui).tokens.size.control.sm;
+        let rows = drop_rows(area, header);
+        overlay.panes(area, area.left() + header);
+        TimelineDropLayer::new(&rule, area, &rows, &targets, &overlay).show_at(ui, area)
+    });
+    out.inner.map(StoryOutput::from).unwrap_or_default()
 }

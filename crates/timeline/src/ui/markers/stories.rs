@@ -7,7 +7,8 @@ use craft_ui::runtime::env::{Label, with_env};
 use craft_ui::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use egui::Ui;
 
-use super::{MarkerDialog, MarkerDraft, MarkerFields, MarkerNames, MarkerStrip};
+use super::{MarkerDialog, MarkerDraft, MarkerFields, MarkerGestures, MarkerNames, MarkerStrip};
+use crate::clips::SnapTargets;
 use crate::interchange::MarkerKind;
 use crate::markers::{Marker, MarkerColor, MarkerId};
 use crate::rates::FrameRate;
@@ -74,6 +75,33 @@ fn point_and_range_markers(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let markers = [point(), range()];
     let mut view = *data.value("view", start_view());
     let shown = in_view(ui, &mut view, |ui| MarkerStrip::new("Markers", &markers).bin().show(ui));
+    *data.value("view", start_view()) = view;
+    shown
+}
+
+/// Three point markers under [`MarkerGestures::Point`]: a drag moves a marker, Alt held during it frees it from the snap
+/// to the others, no drag sets a length and Cmd-click deletes nothing.
+#[story(MarkerStrip<'static>, covers = [], title = "Point markers")]
+fn point_markers(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let at = |id, start, name: &str| Marker { id: MarkerId(id), start: seconds(start), name: name.into(), ..point() };
+    let markers = [at(1, 2.0, "Verse"), at(3, 6.0, "Chorus"), at(4, 11.0, "Bridge")];
+    let mut targets = SnapTargets::new();
+    targets.extend(markers.iter().map(|marker| marker.start));
+    let mut view = *data.value("view", start_view());
+    let shown = in_view(ui, &mut view, |ui| MarkerStrip::new("Markers", &markers).gestures(MarkerGestures::Point).snap(&targets).show(ui));
+    *data.value("view", start_view()) = view;
+    shown
+}
+
+/// A fixed marker among draggable ones: the first flag, a project's own flag at the start, takes no drag, while its
+/// click, double click and context still report.
+#[story(MarkerStrip<'static>, covers = [], title = "Fixed marker")]
+fn fixed_marker(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let start = Marker { id: MarkerId(5), start: Tick::ZERO, name: "Song start".into(), ..point() };
+    let markers = [start, point(), range()];
+    let fixed = [MarkerId(5)];
+    let mut view = *data.value("view", start_view());
+    let shown = in_view(ui, &mut view, |ui| MarkerStrip::new("Markers", &markers).fixed(&fixed).show(ui));
     *data.value("view", start_view()) = view;
     shown
 }
