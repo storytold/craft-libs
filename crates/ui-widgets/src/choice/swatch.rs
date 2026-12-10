@@ -5,16 +5,16 @@
 use super::radio::RadioKind;
 use super::words::ChoiceWords;
 use crate::contract::{
-    Access, Activation, Bind, BindMut, Common, Component, Cx, DisabledLook, DragPreview, Edit as _, GroupHandle, MeasureCx, Meta as _, Outcome,
+    Access, Activation, Bind, BindMut, Common, Component, Cx, DisabledLook, DragPreview, Edit as _, GroupHandle, MeasureCx, Meta as _, Name, Outcome,
     PaintUi, Pointer as _, Props as _, Role, Sizing, Styled as _, WordSetCx as _,
 };
 use crate::primitives::textures::UNTINTED;
 use crate::primitives::{
-    Checker, ContentPainterCx, DataWidth, Draw, FacePaint, IconSpec, MixedMark, PaintShape, StrokeWidth, TextureCache, WellFill,
+    Checker, ContentPainterCx, DataWidth, Draw, FacePaint, HAlign, IconSpec, MixedMark, PaintShape, StrokeWidth, TextRun, TextureCache, WellFill,
 };
 use crate::runtime::focus::FocusShape;
 use crate::runtime::requests::ColorRequest;
-use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, UiTokens, resolve_style};
+use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, TypeRole, UiTokens, resolve_style};
 use craft_behavior::{EditEvents, IconId, Metrics, Mixed, PointerButton, PressPhase, Sense, Value};
 use craft_theme::{Hsb, Rgba, Srgba, Stateful, States, over};
 use egui::{Color32, ColorImage, CornerRadius, Mesh, Pos2, Rect, Response, Shape, Vec2, pos2};
@@ -133,14 +133,19 @@ impl SwatchStyle {
     /// A ring of black or white at partial alpha that stands out from `color`, or from the mixed well for `None`: for
     /// a composition that paints a well apart from its colours.
     pub fn inner_edge(&self, color: Option<Srgba>) -> DataColor {
+        let [r, g, b, a] = self.contrast_base(color).with_alpha(INNER_EDGE_ALPHA).0;
+        DataColor::new(Color32::from_rgba_unmultiplied(r, g, b, a))
+    }
+
+    /// Black or white, whichever ring at [`INNER_EDGE_ALPHA`] stands out more from `color` (or the mixed well for
+    /// `None`) over each checker cell: the one contrast pick, which the inner edge and a caption's ink share.
+    fn contrast_base(&self, color: Option<Srgba>) -> Rgba {
         let color = color.map_or(self.mixed_rgba, Srgba::to_rgba);
         let shown = self.checker.map(|behind| over(color, behind));
         let ring = |base: Rgba| base.with_alpha(INNER_EDGE_ALPHA);
         let least = |base: Rgba| shown.iter().map(|&s| craft_theme::contrast_ratio(over(ring(base), s), s)).fold(f64::INFINITY, f64::min);
         let (black, white) = (Srgba::BLACK.to_rgba(), Srgba::WHITE.to_rgba());
-        let base = if least(black) >= least(white) { black } else { white };
-        let [r, g, b, a] = ring(base).0;
-        DataColor::new(Color32::from_rgba_unmultiplied(r, g, b, a))
+        if least(black) >= least(white) { black } else { white }
     }
 }
 
@@ -355,7 +360,6 @@ pub struct Swatch<T: Value + 'static = ()> {
     /// Caption centred over the well in the caption text role, inked by the swatch's contrast pick; the accessible name
     /// starts with it.
     #[prop(into)]
-    #[allow(dead_code)] // P3(settings-performance-w1): sp.S5
     caption: Option<crate::runtime::env::Label>,
     /// The shape of the well.
     #[prop]
@@ -662,6 +666,15 @@ impl<T: Value + 'static> Component for Swatch<T> {
         } else if self.cell || self.icon.is_some() {
             access.role(Role::LIST_BOX_OPTION);
         }
+        // The name starts with the caption the well shows; the label follows when it says more.
+        if let Some(caption) = &self.caption {
+            let caption = cx.env.resolve(caption).as_str().to_owned();
+            // A caption that is the label already names the well through it.
+            if !caption.is_empty() && caption != cx.resolved.label {
+                let label = cx.resolved.label;
+                access.name(if label.is_empty() { Name::Text(caption) } else { Name::Joined(vec![caption, label.to_owned()]) });
+            }
+        }
         if self.icon.is_some() {
             return;
         }
@@ -689,7 +702,9 @@ impl<T: Value + 'static> Component for Swatch<T> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let caption = self.caption.as_ref().map(|caption| cx.env.resolve(caption));
         let face = Face {
+            caption: caption.as_ref().map(|caption| caption.as_str()),
             style: cx.style,
             state: cx.state(),
             fill: &self.fill,
@@ -728,12 +743,14 @@ impl<T: Value + 'static> Component for Swatch<T> {
 /// What the one swatch face painter paints: the well in `shape` (the empty sunken well under the `glyph` of an icon
 /// cell, the host's face over a checkerboard, a ring of the colour, or `fill`), then the outline, the cell marks and
 /// the selection ring, in `state`. A split well's before half is at the start edge, the transparent mark's checker half
-/// and the corner marks follow the flow, mirrored when `rtl`.
+/// and the corner marks follow the flow, mirrored when `rtl`. A `caption` is centred on the well in the caption role
+/// set in capitals, under the outline and the selection ring.
 struct Face<'a> {
     style: &'a SwatchStyle,
     state: &'a StateSet,
     fill: &'a SwatchFill,
     face: Option<&'a FacePaint>,
+    caption: Option<&'a str>,
     stroke: bool,
     marks: CellMarks,
     glyph: Option<&'a IconId>,
@@ -777,6 +794,13 @@ impl Face<'_> {
             painter.checker_with(&Checker::new(), half, CornerRadius::ZERO);
         }
         painter.with_draw(|draw| {
+            if let Some(caption) = self.caption.filter(|caption| !caption.is_empty()) {
+
+                let [r, g, b, a] = style.contrast_base(self.caption_backdrop()).0;
+                let ink = DataColor::new(Color32::from_rgba_unmultiplied(r, g, b, a));
+                let run = TextRun::new(caption).role(TypeRole::SectionCaption).align(HAlign::Center).elide().data_color(ink);
+                draw.text(well, &run);
+            }
             match ring {
                 // The ring's outline sits outside its well, so the well is taken in by one line to keep the outline in the rect.
                 Some(color) => {
@@ -789,6 +813,17 @@ impl Face<'_> {
             let ring = if style.dot > 0.0 { self.outline(cell.shrink(draw.width(StrokeWidth::Thick) / 2.0)) } else { edge };
             draw.stroke(&ring, StrokeWidth::Thick, self.state.resolve(&style.ring));
         });
+    }
+
+    /// The colour a caption stands on: the well's colour, the clear well's checker for an empty one, and the mixed
+    /// well for a fill of no single colour.
+    fn caption_backdrop(&self) -> Option<Srgba> {
+        match self.fill {
+            SwatchFill::Color(color) => color.same().copied(),
+            SwatchFill::Split(_, after) => Some(*after),
+            SwatchFill::Empty => Some(CLEAR),
+            SwatchFill::Spectrum | SwatchFill::Image(_) | SwatchFill::None => None,
+        }
     }
 
     /// The cell marks that `Draw` paints, with the corner marks at the start-top and end-bottom corners of the flow.
@@ -1007,6 +1042,7 @@ impl SwatchFace {
             state: &state,
             fill: &fill,
             face: None,
+            caption: None,
             stroke: false,
             marks: CellMarks::default(),
             glyph: None,

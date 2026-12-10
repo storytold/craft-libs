@@ -269,8 +269,8 @@ impl<'a> PreferencesWindow<'a> {
     pub fn show<H: PreferencesDraft + ?Sized>(self, ui: &mut Ui, host: &mut H) -> PreferencesOutput {
         let PreferencesWindow { state, title, embedded, remember, mode, layout, size: asked, escape_keeps_typing, help, automation_key, page_steps } =
             self;
-        // Cards scroll from page to page, and a classic window has its own Prev and Next.
-        let page_steps = page_steps && !matches!(layout, PreferencesLayout::Cards | PreferencesLayout::Classic);
+        // Cards scroll from page to page, a classic window has its own Prev and Next, and tabs step through the strip.
+        let page_steps = page_steps && !matches!(layout, PreferencesLayout::Cards | PreferencesLayout::Classic | PreferencesLayout::Tabs);
         let env = Env::of(ui);
         let words = env.words::<PreferencesWords>();
         let common = env.words::<CommonWords>();

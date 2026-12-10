@@ -8,7 +8,7 @@ use super::rows::{RowsOut, ShownRow, reset_button, show_row};
 use super::search::{self, Listed};
 use super::window::PreferencesState;
 use super::words::PreferencesWords;
-use crate::contract::{Bind, Gap, NoValue, Outcome, Pad, Pattern, Props, Scroll, Show as _, ShowContainer as _};
+use crate::contract::{Bind, CollectionEvent, Gap, NoValue, Outcome, Pad, Pattern, Props, Scroll, Show as _, ShowCollection as _, ShowContainer as _};
 use crate::display::{Shade, Text};
 use crate::form::FieldGroup;
 use crate::layout::{CellAlign, GridFit};
@@ -16,19 +16,22 @@ use crate::layout_components::{Grid, Row, Stack};
 use crate::list::{ListRow, RowInk};
 use crate::notices::{Notice, NoticeLayout};
 use crate::patterns::form_dialogs::SectionList;
+use crate::runtime::access::part_key;
 use crate::runtime::env::{Env, Label, Units};
 use crate::runtime::memory::Remember as _;
 use crate::runtime::requests::ColorRequest;
 use crate::sections::{GroupBox, Section};
 use crate::style::{SurfaceKind, TypeRole};
+use crate::tabs::{DialogTabLook, Tab, TabStrip, TabWidth};
 use crate::text::TextField;
-use craft_behavior::{ColumnWidth, DisplayOrder, EditEvent, ItemSource, Mixed, Proposal};
+use craft_behavior::{ColumnWidth, DisplayOrder, EditEvent, ItemSource, Mixed, Proposal, SelectionChange};
 use craft_i18n::matcher::Matcher;
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};
 use std::sync::Arc;
 
-/// How a [`PreferencesPage`] lays out the host's pages. Both keep the same search, rows, edits and Reset Section.
+/// How a [`PreferencesPage`] lays out the host's pages. Each keeps the same rows and edits; where the search
+/// field and Reset Section stand, if anywhere, is as each layout says.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PreferencesLayout {
@@ -170,7 +173,14 @@ impl<'a> PreferencesPage<'a> {
                     let shown = snap.shown.iter().find(|page| page.id == work.selected).or(snap.shown.first());
                     shown.map(|page| page.id.clone())
                 }
-                PreferencesLayout::Tabs => todo!("sp.S6"),
+                PreferencesLayout::Tabs => {
+                    // The tabs have no search field: every page is listed, whatever search another layout left.
+                    let everything = Matcher::new(&env.folder(), "");
+                    let snap = snapshot(&*host, &everything, &work.selected);
+                    show_tabs(ui, &mut *host, &snap, &mut work, &Look { words: &words, units: &units, layout, key }, &mut out);
+                    listed = snap.list.iter().map(|entry| entry.id.clone()).collect();
+                    snap.shown.map(|page| page.id)
+                }
             };
             PageRun { before, work, out, page, listed }
         });
@@ -361,11 +371,56 @@ fn show_body<H: PreferencesModel + ?Sized>(
     }
 }
 
+/// Shows the pages as a strip of equal-width tabs over the shown page in a sunken panel. A tab press, or a pick from
+/// the strip's overflow menu, sets `state.selected`; the rows' edits go to `out`. Each tab is keyed
+/// `<key>.tab.<page id>`.
+fn show_tabs<H: PreferencesModel + ?Sized>(
+    ui: &mut Ui,
+    host: &mut H,
+    snap: &Snapshot,
+    state: &mut PreferencesState,
+    look: &Look<'_>,
+    out: &mut BodyOut,
+) {
+    let Some(page) = &snap.shown else {
+        // With no search, only a host without pages lists none.
+        Notice::new(Tone::Info, look.words.empty_page.clone()).layout(NoticeLayout::Centred).show(ui);
+        return;
+    };
+    let source = Pages(&snap.list);
+    let kind = Env::of(ui).get::<DialogTabLook>().kind();
+    let strip = TabStrip::new(look.words.pages_label.clone()).kind(kind).width(TabWidth::Fill).shown(page.id.clone()).show_items(
+        ui,
+        &source,
+        &mut |id: &String, _| {
+            let tab = Tab::new(snap.list.iter().find(|entry| entry.id == *id).map_or_else(Label::default, |entry| entry.title.clone()));
+            match look.key {
+                Some(owner) => tab.automation_key(part_key(owner, &format!("tab.{id}"))),
+                None => tab,
+            }
+        },
+    );
+    for event in strip.response.events {
+        if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
+            && let Some(id) = keys.into_iter().last()
+        {
+            state.selected = id;
+        }
+    }
+    if let Some(id) = strip.picked {
+        state.selected = id;
+    }
+    Stack::new().fill_width().surface(SurfaceKind::Sunken).pad(Pad::Regular).label(page.title.clone()).show(ui, |ui, _| {
+        show_page(ui, host, page, false, look, out);
+    });
+}
+
 /// The page's title, groups, footnote and Reset Section.
 fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &ShownPage, searching: bool, look: &Look<'_>, out: &mut BodyOut) {
     let Look { words, units, layout, key } = *look;
     let classic = layout.framed();
-    if !classic {
+    // A framed page list names the page beside it, and the shown tab names the page over it.
+    if !classic && layout != PreferencesLayout::Tabs {
         Text::new(page.title.clone()).role(TypeRole::Title).show(ui);
     }
     if page.custom {
@@ -399,9 +454,10 @@ fn show_page<H: PreferencesModel + ?Sized>(ui: &mut Ui, host: &mut H, page: &Sho
     if let Some(note) = &page.footnote {
         Text::new(note.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
     }
-    // ClassicFooter's window carries the page's reset in its footer.
+    // ClassicFooter's window carries the page's reset in its footer; the tabs offer none.
     if page.resettable
         && layout != PreferencesLayout::ClassicFooter
+        && layout != PreferencesLayout::Tabs
         && !searching
         && (page.custom || !page.groups.is_empty())
         && reset_button(ui, words.reset_section.clone(), key.map(|key| format!("{key}.reset")))

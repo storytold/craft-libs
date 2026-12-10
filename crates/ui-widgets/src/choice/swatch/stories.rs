@@ -2,12 +2,12 @@
 
 use super::{CellMarks, Swatch, SwatchFill, SwatchImage, SwatchShape};
 use crate::choice::RadioGroup;
-use crate::contract::{Gap, Props as _, Show as _, ShowContainer as _};
-use crate::layout_components::{Row, Stack};
+use crate::contract::{Gap, Props as _, Show as _, ShowContainer as _, Sizing};
+use crate::layout_components::{Grid, Row, Stack};
 use crate::primitives::FacePaint;
 use crate::testing::pictures::sample_picture;
 use crate::testing::{Drive, StoryData, StoryOutput, show_as_only_item, story};
-use craft_behavior::Mixed;
+use craft_behavior::{ColumnWidth, Mixed};
 use craft_theme::Srgba;
 use egui::Ui;
 
@@ -124,6 +124,23 @@ fn swatch_face(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         cx.painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(0x2f, 0x6f, 0xd9));
     });
     Swatch::new("Face", BLUE).face(face).show(ui).into()
+}
+
+/// Three captioned wells of equal width in a `RadioGroup`: each caption centred in capitals, inked black or white by
+/// its well's colour, and the radio's name starting with it.
+#[story(Swatch<u8>, covers = [], drive = Drive::Never)]
+fn swatch_caption_face(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    const THIRDS: [ColumnWidth; 3] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
+    let styles = [("Light", PALETTE[3]), ("Middle", PALETTE[11]), ("Deep", BLUE)];
+    RadioGroup::new("Desk style", data.bind("style", 0u8))
+        .show(ui, |ui, _| {
+            Grid::new(&THIRDS).fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+                for (n, (name, color)) in (0u8..).zip(styles) {
+                    Swatch::new(format!("{name} desk"), color).caption(name).sizing(Sizing::FillWidth).member(n).show(ui);
+                }
+            });
+        })
+        .into()
 }
 
 /// The colour as a ring, opaque, translucent, selected and mixed.
