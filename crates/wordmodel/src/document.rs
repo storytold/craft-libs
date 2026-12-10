@@ -791,9 +791,9 @@ impl Document {
             any
         };
         let as_read: Vec<u32> = match self.kept.get() {
-            Some(k) if !k.story_fps.is_empty() && self.parts.values().any(|p| p.blocks.iter().any(holds)) => {
+            Some(k) if !k.story_fps.is_empty() && self.parts.values().any(|p| p.blocks.iter().any(holds)) => crate::kept::while_writing(self, || {
                 k.story_fps.iter().filter(|(id, fp)| **fp == crate::kept::story_fingerprint(self, **id)).map(|(id, _)| *id).collect()
-            }
+            }),
             _ => Vec::new(),
         };
         let mut moves: Vec<crate::kept::Moved> = Vec::new();
@@ -816,7 +816,8 @@ impl Document {
                 moves.push((before, crate::kept::identities(b)));
             }
         }
-        let refreshed: Vec<(u32, u64)> = as_read.into_iter().map(|id| (id, crate::kept::story_fingerprint(self, id))).collect();
+        let refreshed: Vec<(u32, u64)> =
+            crate::kept::while_writing(self, || as_read.into_iter().map(|id| (id, crate::kept::story_fingerprint(self, id))).collect());
         if let Some(k) = self.kept.get_mut() {
             for (before, after) in moves {
                 k.follow(&before, &after);

@@ -387,6 +387,8 @@ pub fn story_fingerprint(doc: &crate::Document, id: u32) -> u64 {
 
 /// The preceding frame of each destination in a valid text chain.
 fn incoming_frames(doc: &crate::Document) -> HashMap<u32, u32> {
+    #[cfg(test)]
+    INCOMING_BUILDS.with(|n| n.set(n.get() + 1));
     let mut incoming = HashMap::new();
     for chain in doc.text_box_chains() {
         for pair in chain.windows(2) {
@@ -422,6 +424,7 @@ thread_local! {
 
 #[cfg(test)]
 thread_local! {
+    static INCOMING_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times [`replies`] was built (tests).
     static REPLY_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -754,13 +757,18 @@ mod tests {
         let mut k = KeptXml { format: "odt".into(), ..Default::default() };
         k.paras.insert(fp, Arc::from("<text:p>Body</text:p>"));
         k.groups.insert(fp, (1, 1));
+        let next = doc.add_part(crate::PartKind::TextBox, Vec::new());
+        doc.parts.get_mut(&id).unwrap().body.next = Some(next);
+        k.story_fps.insert(next, story_fingerprint(&doc, next));
         k.story_fps.insert(id, story_fingerprint(&doc, id));
+        let before = INCOMING_BUILDS.with(std::cell::Cell::get);
         doc.kept = Kept::new(k);
         doc.fill_objects(&|o| matches!(o, InlineObject::Field { result, .. } if result.is_empty()), &mut |o| {
             if let InlineObject::Field { result, .. } = o {
                 *result = "filled".into();
             }
         });
+        assert_eq!(INCOMING_BUILDS.with(std::cell::Cell::get) - before, 2, "one incoming-link index build per pass");
         let p = doc.body[0].as_para().unwrap();
         assert_ne!(fingerprint(p), fp, "the paragraph's fingerprint moved");
         let k = doc.kept.get().unwrap();
