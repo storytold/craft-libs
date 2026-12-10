@@ -277,6 +277,7 @@ fn root_placement(spec: &AppSpec) -> craft_behavior::placement::Placement {
 /// opens a new window on the primary display whatever position it is created at, so a window saved on another display
 /// moves there only now. Nothing moves where no position is saved (Wayland) or the window was saved full screen.
 /// The restore fits the saved position and size when the display coordinates can be compared.
+/// Without comparable display coordinates, the window keeps its startup size.
 ///
 /// [`Placement::outer_position`]: craft_behavior::placement::Placement::outer_position
 #[cfg(not(target_arch = "wasm32"))]
@@ -298,7 +299,7 @@ pub fn restore_position(window: &winit::window::Window, placement: &craft_behavi
     // A move takes a maximized window out of that state on Windows, so it is maximized again on the display it moved to.
     if placement.maximized {
         window.set_maximized(true);
-    } else {
+    } else if !monitors.is_empty() {
         let [width, height] = placement.normal.size;
         let _ = window.request_inner_size(LogicalSize::new(width, height));
     }
