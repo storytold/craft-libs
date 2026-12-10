@@ -63,7 +63,7 @@ impl RasterSource for Grey {
 }
 
 /// The app's side: two pictures, a count of the develops asked for, and whether the scope gets a histogram.
-struct Source {
+pub(crate) struct Source {
     after: Grey,
     before: Grey,
     develops: AtomicUsize,
@@ -72,7 +72,7 @@ struct Source {
 
 impl Source {
     /// A source whose scope shows no frame.
-    fn new() -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Arc::new(Source { after: Grey::new(0x80), before: Grey::new(0x40), develops: AtomicUsize::new(0), histogram: false })
     }
 
@@ -123,9 +123,9 @@ impl RawDevelopSource for Source {
     }
 }
 
-type Hosted = HostedWorkspace<RawDevelopWorkspace>;
+pub(crate) type Hosted = HostedWorkspace<RawDevelopWorkspace>;
 
-fn open(target: RawTarget) -> RawDevelopOpen {
+pub(crate) fn open(target: RawTarget) -> RawDevelopOpen {
     let items = ["IMG_0001.CR3", "IMG_0002.CR3"].into_iter().map(RawFilmItem::new).collect();
     RawDevelopOpen::new("IMG_0001.CR3", PixelSize::new(IMAGE[0], IMAGE[1]), target, RawDevelopSettings::default())
         .demosaic(Demosaic::Ahd)
@@ -133,7 +133,7 @@ fn open(target: RawTarget) -> RawDevelopOpen {
 }
 
 /// A host the fixture runs every pass; `rerun` asks the next pass to run twice inside its frame.
-fn fixture(host: &Rc<RefCell<DialogHost>>, rerun: &Rc<Cell<bool>>) -> Fixture {
+pub(crate) fn fixture(host: &Rc<RefCell<DialogHost>>, rerun: &Rc<Cell<bool>>) -> Fixture {
     let (host, rerun) = (Rc::clone(host), Rc::clone(rerun));
     let mut fixture = Fixture::new(move |ui| {
         if rerun.replace(false) {
@@ -172,7 +172,7 @@ fn nudge(fixture: &mut Fixture, name: &str) {
 }
 
 /// A click on the canvas, which takes the focus: the workspace's keys reach it only with the focus inside.
-fn focus_canvas(fixture: &mut Fixture) -> Target {
+pub(crate) fn focus_canvas(fixture: &mut Fixture) -> Target {
     let canvas = fixture.by_role(Role::CANVAS).into_iter().next().expect("the workspace shows a canvas");
     fixture.click(&canvas).idle(2);
     canvas
