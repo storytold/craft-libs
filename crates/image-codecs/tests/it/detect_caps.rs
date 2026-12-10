@@ -601,6 +601,24 @@ fn detect_tga_footer_wins_over_an_icon_like_header() {
     b.extend_from_slice(b"TRUEVISION-XFILE.\0");
     assert_eq!(detect(&b), Some(Format::Tga));
 }
+
+#[test]
+fn detect_footerless_tga_with_an_unused_nonzero_colour_map_origin() {
+    // A 1x1 RGB24 TGA: its unused colour-map origin has high byte 1, which lands in the icon
+    // heuristic's count field. The complete TGA header (18 bytes) must win over the 6-byte icon
+    // prefix, even without a 2.0 footer.
+    let b = [
+        0u8, 0, 2, // ID length, no colour map, true-colour image
+        0, 1, // unused colour-map origin, left non-zero by some writers
+        0, 0, 0, // zero colour-map length, colour-map depth unused
+        0, 0, 0, 0, // x, y origin
+        1, 0, 1, 0, // 1x1
+        24, 0, // RGB24, stored top-left
+        10, 20, 30, // one BGR pixel
+    ];
+    assert_eq!(u16::from_le_bytes([b[4], b[5]]), 1, "the icon prefix would see one entry");
+    assert_eq!(detect(&b), Some(Format::Tga));
+}
 #[test]
 fn detect_negatives() {
     assert_eq!(detect(b""), None);

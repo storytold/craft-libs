@@ -75,7 +75,13 @@ fn check_iccp(payload: &[u8], max: u64, total: &mut u64) -> Result<(), CodecErro
         let Some(end) = data.checked_add(length) else { return Ok(()) };
         let Some(chunk) = payload.get(data..end) else { return Ok(()) };
         if kind == b"iCCP"
+            && payload.get(end..end.saturating_add(4)).is_some_and(|crc| {
+                u32::from_be_bytes([crc[0], crc[1], crc[2], crc[3]]) == crc32fast::hash(&payload[at + 4..end])
+            })
             && let Some(nul) = chunk.iter().position(|&b| b == 0)
+            // The decoder skips a profile with an unknown compression method; only an eligible
+            // one is inflated here.
+            && chunk.get(nul + 1) == Some(&0)
             && let Some(compressed) = chunk.get(nul + 2..)
         {
             let limit = max.saturating_sub(*total).min(per_profile);
@@ -86,9 +92,10 @@ fn check_iccp(payload: &[u8], max: u64, total: &mut u64) -> Result<(), CodecErro
                 Ok(got) if got as u64 > limit => {
                     return Err(CodecError::LimitExceeded(format!("an icon frame's embedded colour profile exceeds {limit} bytes")));
                 }
-                Ok(got) => *total += got as u64,
-                // A profile the decoder will reject as malformed needs no budget of its own.
-                Err(_) => {}
+                Ok(got) => *total = (*total).saturating_add(got as u64),
+                // A profile the decoder will reject as malformed still spent what it inflated
+                // before failing, so later profiles stay under the aggregate budget.
+                Err(_) => *total = (*total).saturating_add(sink.len() as u64),
             }
         }
         if kind == b"IEND" {

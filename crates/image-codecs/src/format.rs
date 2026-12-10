@@ -519,6 +519,12 @@ pub fn detect(bytes: &[u8]) -> Option<Format> {
         return Some(Format::Tga);
     }
     if b.len() >= 6 && b[0] == 0 && b[1] == 0 && matches!(b[2], 1 | 2) && b[3] == 0 && u16::from_le_bytes([b[4], b[5]]) > 0 {
+        // A TGA header shares this prefix (no ID, no colour map, image type 1 or 2), and its
+        // unused colour-map origin occupies the icon count's high bytes: a complete header that
+        // reads as a plausible TGA is a TGA, not a cursor. Keep short signatures detectable.
+        if b.len() >= 18 && looks_like_tga(b) {
+            return Some(Format::Tga);
+        }
         return Some(if b[2] == 1 { Format::Ico } else { Format::Cur });
     }
     if b.len() >= 3 && b[0] == b'P' && matches!(b[1], b'1'..=b'7' | b'F' | b'f') && b[2].is_ascii_whitespace() {

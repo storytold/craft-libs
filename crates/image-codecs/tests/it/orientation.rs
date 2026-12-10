@@ -321,6 +321,22 @@ fn cursor_hotspot_turns_with_the_image() {
     assert_eq!(turned.cursor_hotspot(), Some((0, 1)));
 }
 
+/// Orientation rewrites pixels and metadata, not the colour description of the samples.
+#[test]
+fn orientation_keeps_the_cicp_description() {
+    let cicp = Cicp { primaries: 9, transfer: 14, matrix: 9, full_range: true };
+    let mut img = Image::from_u8(5, 3, ChannelLayout::Gray, vec![0; 15]).unwrap();
+    img.cicp = Some(cicp);
+    assert_eq!(img.clone().oriented(6).unwrap().cicp, Some(cicp));
+    let mut steps = OrientSteps::new(img, 6).unwrap();
+    let turned = loop {
+        if let Some(img) = steps.step(&mut || true).unwrap() {
+            break img;
+        }
+    };
+    assert_eq!(turned.cicp, Some(cicp), "the banded path keeps it too");
+}
+
 /// Extra samples (a TIFF's alpha and spot planes) turn with the image, so a channel stays
 /// aligned with the pixels for every orientation.
 #[test]

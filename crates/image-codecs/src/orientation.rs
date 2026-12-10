@@ -278,6 +278,7 @@ impl Image {
             Some((u16::try_from(x).ok()?, u16::try_from(y).ok()?))
         });
         let mut out = Image::from_raw(ow as u32, oh as u32, layout, sample, data)?.with_icc(self.icc).with_meta(meta);
+        out.cicp = self.cicp;
         out.set_cursor_hotspot(cursor_hotspot);
         out.warnings = self.warnings;
         Ok(out)
