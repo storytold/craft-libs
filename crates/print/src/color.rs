@@ -236,14 +236,10 @@ fn collect(dir: &Path, depth: u32, files: &mut Vec<PathBuf>) {
 
 /// The installed profile `name` names: its description or its file name, ignoring case.
 pub fn find_installed<'a>(profiles: &'a [InstalledProfile], name: &str) -> Option<&'a InstalledProfile> {
-    let name = name.trim();
-    profiles.iter().find(|p| p.name.eq_ignore_ascii_case(name)).or_else(|| {
-        profiles.iter().find(|p| {
-            let file = p.path.file_name().map(|f| f.to_string_lossy()).unwrap_or_default();
-            let stem = p.path.file_stem().map(|f| f.to_string_lossy()).unwrap_or_default();
-            file.eq_ignore_ascii_case(name) || stem.eq_ignore_ascii_case(name)
-        })
-    })
+    let name = name.trim().to_lowercase();
+    let same = |text: &str| text.to_lowercase() == name;
+    let same_part = |part: Option<&std::ffi::OsStr>| part.is_some_and(|part| same(&part.to_string_lossy()));
+    profiles.iter().find(|p| same(&p.name)).or_else(|| profiles.iter().find(|p| same_part(p.path.file_name()) || same_part(p.path.file_stem())))
 }
 
 #[cfg(test)]

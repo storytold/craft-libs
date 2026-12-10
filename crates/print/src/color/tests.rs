@@ -17,10 +17,8 @@ fn a_profile_read_stops_one_byte_past_the_limit() {
 #[cfg(unix)]
 #[trial]
 fn a_fifo_named_like_a_profile_is_skipped() {
-    let dir = std::env::temp_dir().join(format!("craft-print-color-fifo-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let fifo = dir.join("printer.icc");
-    let _ = std::fs::remove_file(&fifo);
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("printer.icc");
     let made = std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success());
     if !made {
         eprintln!("mkfifo is unavailable; skipped");
@@ -28,12 +26,11 @@ fn a_fifo_named_like_a_profile_is_skipped() {
     }
     // On a thread, so that a read which blocks fails the test instead of hanging it.
     let (tx, rx) = std::sync::mpsc::channel();
-    let (folders, path) = (vec![dir.clone()], fifo.clone());
+    let (folders, path) = (vec![dir.path().to_path_buf()], fifo);
     std::thread::spawn(move || {
         let _ = tx.send((installed_profiles_in(&folders).len(), PrinterProfile::read(&path).err()));
     });
     let outcome = rx.recv_timeout(std::time::Duration::from_secs(10));
-    let _ = std::fs::remove_dir_all(&dir);
     let (listed, refused) = outcome.expect("reading the FIFO blocked");
     assert_eq!(listed, 0, "the listing skipped the FIFO");
     assert!(refused.is_some_and(|e| e.contains("not a regular file")), "the FIFO was refused before it was opened");
@@ -125,8 +122,8 @@ fn cmyk_and_other_bytes_are_refused() {
 /// profiles, other files and broken ones; a name finds one by description or file name.
 #[trial]
 fn installed_profiles_are_rgb_and_gray_ones() {
-    let dir = std::env::temp_dir().join(format!("craft-print-color-profiles-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
     std::fs::create_dir_all(dir.join("vendor").join("deeper")).unwrap();
     std::fs::write(dir.join("office.ICC"), Builtin::Srgb.profile().to_bytes().as_slice()).unwrap();
     std::fs::write(dir.join("vendor").join("matte.icm"), lifted_black_gray()).unwrap();
@@ -134,7 +131,7 @@ fn installed_profiles_are_rgb_and_gray_ones() {
     std::fs::write(dir.join("press.icc"), Builtin::CoatedCmyk.profile().to_bytes().as_slice()).unwrap();
     std::fs::write(dir.join("broken.icc"), b"acsp?").unwrap();
     std::fs::write(dir.join("notes.txt"), b"hello").unwrap();
-    let found = installed_profiles_in(std::slice::from_ref(&dir));
+    let found = installed_profiles_in(&[dir.to_path_buf()]);
     let names: Vec<(&str, bool)> = found.iter().map(|p| (p.name.as_str(), p.gray)).collect();
     assert_eq!(names.len(), 2, "{found:?}");
     assert!(names.contains(&("Lifted black gray", true)), "{names:?}");
@@ -143,5 +140,15 @@ fn installed_profiles_are_rgb_and_gray_ones() {
     assert!(find_installed(&found, "matte").is_some_and(|p| p.gray), "by file stem");
     assert!(find_installed(&found, "office.icc").is_some_and(|p| !p.gray), "by file name");
     assert!(find_installed(&found, "press").is_none());
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A name finds a profile whatever the case of its letters, accented ones too.
+#[trial]
+fn a_profile_is_found_ignoring_the_case_of_accented_letters() {
+    let profile = |name: &str, file: &str| InstalledProfile { name: name.into(), path: file.into(), gray: false };
+    let profiles = [profile("Épreuve", "a.icc"), profile("Other", "Größe Ä.icc")];
+    let found = |name: &str| find_installed(&profiles, name).map(|p| p.name.as_str());
+    assert_eq!(found("épreuve"), Some("Épreuve"), "by description");
+    assert_eq!(found("GRÖßE ä.ICC"), Some("Other"), "by file name");
+    assert_eq!(found("größe ä"), Some("Other"), "by file stem");
 }
