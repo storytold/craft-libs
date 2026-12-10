@@ -263,13 +263,13 @@ pub(crate) fn note_unsettled(ctx: &Context) {
     PerViewport::<Wanted>::with(ctx, pass::current_viewport(ctx), |wanted| wanted.unsettled = true);
 }
 
-/// The end hook: one repaint request for the running viewport, now when an animation is unsettled, else at the
-/// earliest wake.
+/// The end hook: one repaint request for the running viewport, the next frame when an animation is unsettled, else
+/// at the earliest wake. An animation's frame asks for no frame after it: the pass that settles it is its last.
 pub(crate) fn end_pass(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
     let wanted = PerViewport::<Wanted>::with(ctx, viewport, std::mem::take);
     if wanted.unsettled {
-        repaint::request_of(ctx, viewport);
+        repaint::request_next_frame(ctx, viewport);
     } else if let Some(at) = wanted.wake {
         repaint::request_after(ctx, viewport, at - frame::clock(ctx));
     }

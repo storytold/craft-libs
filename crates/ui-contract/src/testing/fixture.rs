@@ -479,6 +479,11 @@ impl Fixture {
         self.frames.repaint_delay()
     }
 
+    /// Whether the latest frame asked for the next one: an immediate repaint, or a running animation's next frame.
+    pub fn next_frame_asked(&self) -> bool {
+        self.frames.next_frame_asked()
+    }
+
     /// The system cursor the latest frame's output asked for.
     pub fn cursor_icon(&self) -> egui::CursorIcon {
         self.frames.cursor_icon()
