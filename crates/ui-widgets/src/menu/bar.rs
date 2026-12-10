@@ -16,7 +16,9 @@
 //! nothing, so it runs no shortcut.
 //! Down and Enter open the focused title's menu; Space opens none. A `&` in a title's words row marks its mnemonic; without
 //! one the title takes the first letter no earlier title holds. The mnemonic is underlined while Alt is held or the bar
-//! has focus, on a bar that takes the keyboard only.
+//! has focus, on a bar that takes the keyboard only. On a bar with `alt_keys` off a lone Alt does not focus the bar and
+//! Alt with a letter opens no menu: F10 and the letters of the focused bar still work, and the mnemonic is underlined
+//! only while the bar has focus.
 //!
 //! The Help menu can start with a search field over a list of `HelpEntry` commands: typing lists up to `search::MAX_RESULTS`
 //! matches by label, English label, menu path or command id, each as a command row with its path as detail.
@@ -384,6 +386,12 @@ pub struct MenuBar<'a> {
     /// Whether the bar takes F10, Alt and Alt+letter. Off while a dialog or the shortcut recorder owns the keys.
     #[prop]
     keyboard: bool,
+    /// Whether Alt reaches a bar that takes the keyboard: a lone Alt focuses it and Alt+letter opens a menu (on by
+    /// default). Off, a lone Alt does not focus it and Alt+letter opens no menu. F10 still focuses the bar, a letter on
+    /// the focused bar still opens its title, and the titles underline and report their access keys only while the bar
+    /// has focus.
+    #[prop]
+    alt_keys: bool,
     /// Whether the bar belongs to a view: it is then drawn in its window under every `MenuPlacement`, including
     /// `ScreenTop`, which hides the app menu's bar. Off by default.
     #[prop]
@@ -398,7 +406,18 @@ pub struct MenuBar<'a> {
 impl<'a> MenuBar<'a> {
     /// A bar named `label` with one title per menu, in reading order.
     pub fn new(label: impl Into<Label>, titles: Vec<MenuTitle<'a>>) -> Self {
-        MenuBar { common: Common::new(), titles, help: None, keyboard: true, in_view: false, open: false, natural: 0.0, opened: false }.label(label)
+        MenuBar {
+            common: Common::new(),
+            titles,
+            help: None,
+            keyboard: true,
+            alt_keys: true,
+            in_view: false,
+            open: false,
+            natural: 0.0,
+            opened: false,
+        }
+        .label(label)
     }
 
     fn in_window(&self, env: &EnvView<'_>) -> bool {
@@ -571,7 +590,11 @@ impl Component for MenuBar<'_> {
         let texts = self.texts(&cx.env);
         let opened = Self::opened(cx, &slots, found);
         let keys = if self.keyboard && self.in_window(&cx.env) {
-            cx.register_menu_bar();
+            if self.alt_keys {
+                cx.register_menu_bar();
+            } else {
+                cx.register_menu_bar_without_alt();
+            }
             cx.take_menu_keys()
         } else {
             Vec::new()
@@ -747,7 +770,9 @@ impl Component for MenuBar<'_> {
             node.name = Name::Text(name);
             node.has_popup(PopupKind::Menu);
             if let Open::Title(title) = slot {
+                // Without Alt the letter opens the title only on the focused bar, so it is an access key only there.
                 if self.keyboard
+                    && (self.alt_keys || cx.is_focused())
                     && let Some((letter, _)) = texts[*title].1
                 {
                     node.access_key(letter);
@@ -764,8 +789,9 @@ impl Component for MenuBar<'_> {
         let found = declared(cx);
         let texts = self.texts(&cx.env);
         let words = cx.env.words::<MenuWords>();
-        // A bar whose keyboard is off (a view's own bar) takes no Alt+letter or letter, so it marks none.
-        let underlined = self.keyboard && (cx.modifiers().alt || cx.is_focused());
+        // A bar whose keyboard is off (a view's own bar) takes no Alt+letter or letter, so it marks none. A bar Alt does
+        // not reach marks its letters only while it has focus.
+        let underlined = self.keyboard && ((self.alt_keys && cx.modifiers().alt) || cx.is_focused());
         for slot in Self::slots(found) {
             let part = Self::slot_part(slot);
             let text = match slot {

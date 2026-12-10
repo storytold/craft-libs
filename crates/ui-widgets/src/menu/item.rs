@@ -379,6 +379,7 @@ pub struct MenuItem<'a> {
     opens: bool,
     open: bool,
     active: bool,
+    active_highlight: bool,
     submenu_engaged: bool,
 }
 
@@ -411,6 +412,7 @@ impl<'a> MenuItem<'a> {
             opens: false,
             open: false,
             active: false,
+            active_highlight: false,
             submenu_engaged: false,
         }
         .label(label)
@@ -739,7 +741,9 @@ impl Component for MenuItem<'_> {
         // it or the keyboard starts driving the menu.
         input.activate(&ctx, cx.id, &level, enabled);
         // A disabled row is never active.
-        self.active = enabled && level.is_active(cx.id);
+        let (active, active_highlight) = level.row_activity(cx.id);
+        self.active = enabled && active;
+        self.active_highlight = enabled && active_highlight;
         // A crossed row waits for the rest to end: one pass when it does.
         if hovered && heading && rested < AIM_REST {
             frame::request_repaint_after(&ctx, AIM_REST - rested);
@@ -804,7 +808,7 @@ impl Component for MenuItem<'_> {
         flags.set(Flags::CHECKED, !mixed && (self.check == Some(true) || self.radio_mark == Some(true) || self.entry == Some(true)));
         flags.set(Flags::MIXED, mixed);
         flags.set(Flags::SELECTED, self.chosen);
-        let highlighted = self.active || self.submenu_engaged;
+        let highlighted = self.active_highlight || self.submenu_engaged;
         flags.set(Flags::LEAD, highlighted);
         // If aim holds an open submenu while a sibling takes the highlight, keep the parent's quieter tint.
         flags.set(Flags::EMPHASIZED, self.open && !highlighted);
