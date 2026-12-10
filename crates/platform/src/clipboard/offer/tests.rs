@@ -718,3 +718,41 @@ fn wayland_html_bom_and_image_decoding_respect_limits() {
         Err(ClipboardError::Other("portal down".to_owned()))
     );
 }
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn encoded_and_rtf_reads_list_the_offer_once() {
+    use super::unix::{Offered, offered_name, read_offered_with, rtf_target};
+    use crate::clipboard::types::{PDF, PNG, SVG};
+
+    let mut listed = 0usize;
+    let mut read_targets = Vec::new();
+    let mut offered = None;
+    let mut state = ();
+
+    macro_rules! read_with {
+        ($pick:expr) => {
+            read_offered_with(
+                &mut state,
+                &mut offered,
+                |_| {
+                    listed += 1;
+                    Offered { formats: vec!["TARGETS".to_owned(), "Image/PNG".to_owned()], data_device: false, wayland: false }
+                },
+                $pick,
+                |_, wayland, target| {
+                    assert!(!wayland);
+                    read_targets.push(target.to_owned());
+                    Ok((target == "Image/PNG").then(|| b"png".to_vec()))
+                },
+            )
+        };
+    }
+
+    assert_eq!(read_with!(|formats| offered_name(formats, SVG).map(str::to_owned)).unwrap(), None);
+    assert_eq!(read_with!(|formats| offered_name(formats, PDF).map(str::to_owned)).unwrap(), None);
+    assert_eq!(read_with!(|formats| rtf_target(formats).map(str::to_owned)).unwrap(), None);
+    assert_eq!(read_with!(|formats| offered_name(formats, PNG).map(str::to_owned)).unwrap(), Some(b"png".to_vec()));
+    assert_eq!(listed, 1);
+    assert_eq!(read_targets, vec!["Image/PNG"]);
+}

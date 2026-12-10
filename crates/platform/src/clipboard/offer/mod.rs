@@ -297,8 +297,8 @@ pub(super) fn read_wayland_image(offer: &mut Offer, limit: u64) -> Option<Result
 }
 
 /// The clipboard's RTF text, at most `limit` bytes of it.
-pub(super) fn read_rtf(offer: &mut Offer, limit: u64) -> Result<Option<String>, ClipboardError> {
-    let Some(bytes) = platform::rtf(&mut offer.state, limit)? else { return Ok(None) };
+pub(super) fn read_rtf(offer: &mut Offer, limit: u64, offered: &mut Option<Offered>) -> Result<Option<String>, ClipboardError> {
+    let Some(bytes) = platform::rtf(&mut offer.state, limit, offered)? else { return Ok(None) };
     // RTF is 7-bit by the spec; stray 8-bit bytes become replacement characters. Windows
     // programs NUL-terminate it.
     let text = String::from_utf8_lossy(&bytes);
@@ -308,11 +308,11 @@ pub(super) fn read_rtf(offer: &mut Offer, limit: u64) -> Result<Option<String>, 
 
 /// The clipboard's bytes of `mime` ([`SVG`], [`PDF`], [`PNG`], [`EMF`] or [`EPS`]), at most `limit` of them. `None`
 /// for any other type, and where the platform has no format for it (PDF on Windows).
-pub(super) fn read_encoded(offer: &mut Offer, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+pub(super) fn read_encoded(offer: &mut Offer, mime: &str, limit: u64, offered: &mut Option<Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
     if !(ENCODED.contains(&mime) || [PNG, EMF, EPS].contains(&mime)) {
         return Ok(None);
     }
-    platform::encoded(&mut offer.state, mime, limit)
+    platform::encoded(&mut offer.state, mime, limit, offered)
 }
 
 /// The clipboard's text, at most `limit` bytes of UTF-8, read in one opening of the clipboard with the size of its
