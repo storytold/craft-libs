@@ -805,8 +805,9 @@ impl Stored for NestedUnits {}
 
 /// The nested units an outer row's rank step dropped in this pass, by their record key (`shrink_key(row, leaf)`): the
 /// nested row's own shrink step, in the outer row's later sweeps of the same measuring run, keeps them dropped instead
-/// of writing its own widths over the outer row's drop. Each is taken as the nested row reads it; empty at the start of
-/// every pass.
+/// of writing its own widths over the outer row's drop, and so does every later run of the nested row's body in the
+/// pass (a body measures again in the real run). The outer row's latest rank step rewrites the entries of its nested
+/// units; empty at the start of every pass.
 #[derive(Default)]
 struct RankDropped(IdSet);
 
@@ -825,6 +826,14 @@ fn with_rank_dropped<R>(ctx: &egui::Context, f: impl FnOnce(&mut RankDropped) ->
 /// Whether `unit` or a unit nested in it, at any depth, carries a rank.
 fn ranked_within(unit: &Reported) -> bool {
     unit.rank.is_some() || unit.nested.iter().any(|nested| ranked_within(&nested.unit))
+}
+
+/// Adds the record keys (`shrink_key` of their rows) of the units `nested` in a unit, at any depth.
+fn nested_keys(nested: &[NestedUnit], keys: &mut Vec<Id>) {
+    for unit in nested {
+        keys.push(shrink_key(unit.row, unit.unit.leaf));
+        nested_keys(&unit.unit.nested, keys);
+    }
 }
 
 /// The widths of a unit of a row that shrinks to fit: the width it asks for and the least it narrows to.
@@ -1519,8 +1528,8 @@ fn settle_shrink(
     let first: Vec<bool> = continuous.iter().map(|leaf| leaf.cut_first).collect();
     let ranks: Vec<Option<u8>> = continuous.iter().map(|leaf| leaf.rank).collect();
     let nested: Vec<&[NestedUnit]> = continuous.iter().map(|leaf| leaf.nested.as_slice()).collect();
-    // The units an outer row dropped by rank stay dropped here (`RankDropped`).
-    let gone: Vec<bool> = with_rank_dropped(ctx, |dropped| continuous.iter().map(|leaf| dropped.0.remove(&shrink_key(id, leaf.leaf))).collect());
+    // The units an outer row dropped by rank stay dropped here (`RankDropped`), in every run of this row in the pass.
+    let gone: Vec<bool> = with_rank_dropped(ctx, |dropped| continuous.iter().map(|leaf| dropped.0.contains(&shrink_key(id, leaf.leaf))).collect());
     let level_widths: Vec<Vec<f32>> = levelled.iter().map(|leaf| leaf.levels.clone()).collect();
     let levels = if room.is_finite() {
         plan_levels(&level_widths, room - fixed - units.iter().map(|unit| unit.least).sum::<f32>())
@@ -1542,14 +1551,36 @@ fn settle_shrink(
     // records its content's run leaves for the real run come from a sweep at the levels given.
     let mut again = !levelled.is_empty();
     // A nested unit the rank step dropped shows nothing, as a unit of this row it dropped does: the record is its own
-    // row's, which keeps the drop through this row's later sweeps (`RankDropped`). The sweep at the widths given runs
-    // the nested row again with it dropped.
+    // row's, which keeps the drop through every later run of the nested row in this pass (`RankDropped`), however
+    // often its body measures. This row's latest step decides for all its nested units: one it kept is no longer
+    // dropped. The sweep at the widths given runs the nested row again with it dropped.
+    let mut nested_all = Vec::new();
+    for leaf in &continuous {
+        nested_keys(&leaf.nested, &mut nested_all);
+    }
+    if !nested_all.is_empty() {
+        with_rank_dropped(ctx, |dropped| {
+            for key in &nested_all {
+                dropped.0.remove(key);
+            }
+            dropped.0.extend(nested_dropped.iter().copied());
+        });
+    }
+    if ranks.contains(&Some(3)) || nested.iter().any(|units| !units.is_empty()) || gone.contains(&true) {
+        eprintln!(
+            "DIAG a_ranked_part_leaves_before_its_ranked_group: settle row={:?} room={room:.1} rank_room={rank_room:.1} fixed={fixed:.1} ranks={ranks:?} ideals={:?} nested={:?} gone={gone:?} nested_dropped={} caps={:?}",
+            id,
+            units.iter().map(|unit| unit.ideal).collect::<Vec<_>>(),
+            nested.iter().map(|units| units.iter().map(|unit| (unit.unit.rank, unit.unit.widths.ideal)).collect::<Vec<_>>()).collect::<Vec<_>>(),
+            nested_dropped.len(),
+            widths.iter().map(|cap| (cap.width, cap.dropped)).collect::<Vec<_>>(),
+        );
+    }
     if !nested_dropped.is_empty() {
         let given = layout_memory::ShrinkGiven { dropped: true, narrowed: true };
         for key in &nested_dropped {
             layout_memory::emit_shrink(ctx, *key, layout_memory::Measured::new(Vec2::new(room, 0.0), Vec2::ZERO), given);
         }
-        with_rank_dropped(ctx, |dropped| dropped.0.extend(nested_dropped.iter().copied()));
         again = true;
     }
     for (leaf, cap) in continuous.iter().zip(widths) {
