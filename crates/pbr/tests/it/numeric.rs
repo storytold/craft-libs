@@ -5,7 +5,7 @@ use craft_pbr::{
     EnvImage, Environment, Limits, PbrError, PrefilterOptions, dir_of, ggx_distribution, ggx_distribution_between, irradiance, try_prefilter, try_sh9,
 };
 
-use crate::{energy, env_from, max_rel_diff, opts};
+use crate::{EnergyGrid, energy, env_from, max_rel_diff, opts};
 
 #[test]
 fn a_constant_environment_prefilters_to_itself_at_every_roughness() {
@@ -115,10 +115,10 @@ fn ggx_between_vectors_keeps_its_peak_off_axis() {
 /// The radiance of each level at least 32 pixels wide integrated over the sphere, relative to the
 /// source's. Narrower levels are left out: bilinear lookups between their few pixel centers miss
 /// the peak of a lobe, so the measurement, not the filtering, loses energy there.
-fn energy_ratios(env: &EnvImage) -> Vec<f64> {
-    let source = energy(env);
+fn energy_ratios(env: &EnvImage, grid: &EnergyGrid) -> Vec<f64> {
+    let source = grid.energy(env);
     let mips = try_prefilter(env, &PrefilterOptions::default(), &Limits::default()).unwrap();
-    mips.iter().filter(|m| m.width() >= 32).map(|m| energy(m)[0] / source[0]).collect()
+    mips.iter().filter(|m| m.width() >= 32).map(|m| grid.energy(m)[0] / source[0]).collect()
 }
 
 /// Largest change of the light energy of a level, relative to the source. The 128 samples read a
@@ -129,9 +129,10 @@ const ENERGY_TOLERANCE: f64 = 0.07;
 #[test]
 fn prefiltering_keeps_the_light_energy() {
     let limits = Limits::default();
+    let grid = EnergyGrid::new();
     for e in Environment::ALL {
         let env = e.try_render(256, &limits).unwrap();
-        let ratios = energy_ratios(&env);
+        let ratios = energy_ratios(&env, &grid);
         eprintln!("{}: energy ratios {ratios:?}", e.name());
         assert_eq!(ratios.len(), 4);
         for (l, r) in ratios.iter().enumerate() {
@@ -140,7 +141,7 @@ fn prefiltering_keeps_the_light_energy() {
     }
     // A small bright patch facing +Z on a dim background.
     let patch = env_from(256, 128, |x, y| if (60..68).contains(&x) && (60..68).contains(&y) { [500.0; 3] } else { [0.1; 3] });
-    let ratios = energy_ratios(&patch);
+    let ratios = energy_ratios(&patch, &grid);
     eprintln!("patch: energy ratios {ratios:?}");
     for (l, r) in ratios.iter().enumerate() {
         assert!((r - 1.0).abs() < ENERGY_TOLERANCE, "patch level {l}: energy ratio {r}");
