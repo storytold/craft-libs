@@ -211,6 +211,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     drops: Option<Box<dyn HostDrops<T::Id> + 'a>>,
     footer: Option<FooterFn<'a>>,
     deletable: bool,
+    focus_rows_on_press: bool,
 }
 
 /// How a layer row is drawn.
@@ -293,6 +294,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             drops: None,
             footer: None,
             deletable: false,
+            focus_rows_on_press: true,
         }
     }
 
@@ -330,6 +332,14 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     /// [`LayerColumn::Lock`].
     pub fn lock_column(mut self, lock_column: bool) -> Self {
         self.lock_column = lock_column;
+        self
+    }
+
+    /// Whether a pointer press in the rows takes keyboard focus (default on). Off leaves focus
+    /// where it is while pointer presses still select layers. Keyboard and accessibility focus
+    /// can still enter the rows and use their navigation keys.
+    pub fn focus_rows_on_press(mut self, on: bool) -> Self {
+        self.focus_rows_on_press = on;
         self
     }
 
@@ -473,6 +483,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             drops,
             footer: mut host_footer,
             deletable,
+            focus_rows_on_press,
         } = self;
         let tree: &T = tracked;
         let env = Env::of(ui);
@@ -499,6 +510,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
             look,
             deletable,
+            focus_rows_on_press,
             drops: drops.as_deref(),
         };
         let events = RefCell::new(Vec::new());
