@@ -316,6 +316,10 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         self.comp.wheel_notch()
     }
 
+    fn wheel_gate(&self) -> Option<craft_keymap::Mods> {
+        self.comp.wheel_gate()
+    }
+
     fn bound(&mut self) -> (bool, bool) {
         self.comp.bind().map_or((false, false), |bind| (true, bind.reset_value().is_some()))
     }

@@ -511,6 +511,13 @@ pub trait Component: Meta + Sized {
         craft_behavior::WheelNotch::DEFAULT
     }
 
+    /// The modifiers the component's own wheel taker is gated to (`WheelTaker::only_with`): it takes only the wheel
+    /// turned with exactly these held, and every other turn goes on as if it were absent. `None`, the default, takes
+    /// every turn the sense asks for.
+    fn wheel_gate(&self) -> Option<craft_keymap::Mods> {
+        None
+    }
+
     /// Named sub-rects: thumbs, chevrons, handles, segments and the roving groups over them.
     fn parts(&mut self, _rect: Rect, _cx: &mut PartsCx<'_, Self>) {}
 

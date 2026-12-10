@@ -587,6 +587,9 @@ pub(crate) trait ErasedPass<'a> {
     fn comp_sense(&self) -> Sense;
     /// `Component::wheel_notch`.
     fn wheel_notch(&self) -> craft_behavior::WheelNotch;
+    /// `Component::wheel_gate`.
+    #[allow(dead_code)] // P3(editors-w5): ed.E55
+    fn wheel_gate(&self) -> Option<craft_keymap::Mods>;
     /// Whether the component is bound, and whether its binding has a reset value.
     fn bound(&mut self) -> (bool, bool);
     fn paint_outset(&self, tokens: &crate::style::UiTokens) -> f32;
@@ -1180,6 +1183,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
         ShapeKind::Item => !own.intersects(Sense::WHEELS),
     };
     if !inert && registers {
+        // P3(editors-w5): ed.E55: apply `e.wheel_gate()` with `WheelTaker::only_with` here.
         let sensed = craft_behavior::WheelTaker::for_sense(id, rect, own).map(|taker| taker.notch(e.wheel_notch()));
         steps::register_wheel(&ctx, sensed, e.bound().0 && !facts.binds_view, facts.text(), env.wheel);
     }
