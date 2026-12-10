@@ -448,7 +448,8 @@ pub(crate) fn button_of(button: egui::PointerButton) -> PointerButton {
 /// Converts the running pass's pointer input. The pen's readings since the last drain pair with the pass's pointer
 /// moves (`PenPass::paired`); a touch's force pairs with its moves instead. A pen tip pressed with the barrel button
 /// held is the secondary button until it lifts. A touch event without a force keeps its contact's last force
-/// ([`TouchForce`]), and a hovering pen's touch event leaves the pass's force as its contacts left it.
+/// ([`TouchForce`]), and a hovering pen's touch event leaves the pass's force as its contacts left it. A press with no
+/// contact down is no contact's and clears the pass's touch force.
 ///
 /// Only a pass whose events carry pointer events drains the pen's queue: a pass without one (another window's, or a
 /// rerun pass, whose events egui hands only to the frame's first pass) leaves the readings for the pass with the moves.
@@ -494,6 +495,11 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
         for event in &input.raw.events {
             if let Event::PointerButton { pressed: true, modifiers, .. } = event {
                 press_mods = Some(Mods::from_egui(modifiers, os));
+                // A contact's press follows its touch start, so a press with no contact down is no contact's: the
+                // force a contact that ended earlier in the pass left does not reach it.
+                if !touch_force.any_down() {
+                    touch_sample = None;
+                }
             }
             match event {
                 Event::PointerButton { pos, button, pressed, modifiers } if *button != egui::PointerButton::Primary => {
@@ -681,6 +687,11 @@ impl TouchForce {
     /// Whether contact `id` is down.
     fn holds(&self, id: TouchKey) -> bool {
         self.contacts.iter().any(|(contact, _)| *contact == id)
+    }
+
+    /// Whether any contact is down.
+    fn any_down(&self) -> bool {
+        !self.contacts.is_empty()
     }
 
     /// The force of touch event `id` in `phase` that reported `force`, after the contact's earlier events.
