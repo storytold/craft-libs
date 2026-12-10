@@ -92,7 +92,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> PadGrid<'a, K> {
     }
 
     /// The pads per row, at least one.
-    fn columns(&self) -> usize {
+    fn column_count(&self) -> usize {
         self.in_columns.max(1)
     }
 }
@@ -324,7 +324,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for PadGrid<'_, K>
     /// The pads share `width` in `in_columns` columns, square; a grid given no width takes pads of the least side. The
     /// arrows stop at the row ends and at the first and last rows.
     fn item_layout(&self, source: &dyn ItemSource<K>, width: f32, cx: &StyleCx<'_>) -> TileLayout {
-        let columns = self.columns();
+        let columns = self.column_count();
         let (least, gap) = pad_sizes(cx);
         let width = if width.is_finite() && width > 0.0 { width } else { row_width(columns, least, gap) };
         let side = ((width - columns.saturating_sub(1) as f32 * gap) / columns as f32).max(0.0);
@@ -333,12 +333,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for PadGrid<'_, K>
 
     fn ideal_width(&self, _item: Option<Vec2>, _line: f32, cx: &StyleCx<'_>) -> f32 {
         let (least, gap) = pad_sizes(cx);
-        row_width(self.columns(), least, gap)
+        row_width(self.column_count(), least, gap)
     }
 
     /// Under `BottomUp`, the pads in screen order (`source_index`); `TopDown` shows the source as it is.
     fn filtered<'s>(&self, source: &'s dyn ItemSource<K>, _env: &Env, _kept: Option<&K>) -> Option<Box<dyn ItemSource<K> + 's>> {
-        (self.order == PadOrder::BottomUp).then(|| Box::new(BottomUp { source, columns: self.columns() }) as Box<dyn ItemSource<K> + 's>)
+        (self.order == PadOrder::BottomUp).then(|| Box::new(BottomUp { source, columns: self.column_count() }) as Box<dyn ItemSource<K> + 's>)
     }
 
     fn rings_lead(&self) -> bool {
