@@ -300,16 +300,39 @@ fn entry_payload<'a>(format: Format, bytes: &'a [u8], entry: &IconEntry) -> Resu
 }
 
 /// The width and height in a PNG frame's IHDR chunk, without parsing the rest of the file. Frame
-/// selection must not inflate an iCCP profile once for every alias in the directory. The size
-/// limits are applied by the caller, after the entry's declared size has been compared.
+/// selection must not inflate an iCCP profile once for every alias in the directory, so only the
+/// IHDR chunk is read — never an ancillary chunk — and the whole of it is validated before the
+/// size is returned: its length and type, the fields the decoder accepts, and its checksum. A
+/// truncated or corrupt header is refused as malformed here, before the caller applies the size
+/// limits, so it falls through to the next frame instead of refusing the whole icon.
 fn png_dimensions(format: Format, payload: &[u8]) -> Result<(u32, u32), CodecError> {
+    let bad = || CodecError::malformed(format, "truncated PNG icon frame");
+    // 8 signature + 4 length + 4 type + 13 data + 4 CRC: the complete first chunk.
+    if payload.len() < 33 {
+        return Err(bad());
+    }
     if payload.get(8..12) != Some(&[0, 0, 0, 13][..]) || payload.get(12..16) != Some(&b"IHDR"[..]) {
         return Err(CodecError::malformed(format, "an icon frame has no PNG IHDR"));
     }
-    let width = be_u32(payload, 16).ok_or_else(|| CodecError::malformed(format, "truncated PNG icon frame"))?;
-    let height = be_u32(payload, 20).ok_or_else(|| CodecError::malformed(format, "truncated PNG icon frame"))?;
+    let width = be_u32(payload, 16).ok_or_else(bad)?;
+    let height = be_u32(payload, 20).ok_or_else(bad)?;
     if width == 0 || height == 0 || width > MAX_ICON_DIMENSIONS || height > MAX_ICON_DIMENSIONS {
         return Err(CodecError::InvalidImage(format!("icon frame is {width}x{height}, outside 1x1 to {MAX_ICON_DIMENSIONS}x{MAX_ICON_DIMENSIONS}")));
+    }
+    // The variant is validated before the limits, like a DIB frame in an unsupported
+    // compression: a header outside what the decoder reads must fall through, not measure
+    // over budget and refuse the whole icon.
+    let depth = payload[24]; // bit depth
+    let colour_type = payload[25]; // colour type
+    let compression = payload[26]; // must be deflate
+    let filter = payload[27]; // must be the default filter method
+    let interlace = payload[28]; // none or Adam7
+    if !matches!(depth, 1 | 2 | 4 | 8 | 16) || !matches!(colour_type, 0 | 2 | 3 | 4 | 6) || compression != 0 || filter != 0 || interlace > 1 {
+        return Err(CodecError::malformed(format, "the icon frame uses an unsupported PNG variant"));
+    }
+    // The chunk CRC covers the type and the data, bytes 12..29.
+    if be_u32(payload, 29) != Some(crc32fast::hash(&payload[12..29])) {
+        return Err(CodecError::malformed(format, "an icon frame's PNG IHDR checksum does not match"));
     }
     Ok((width, height))
 }

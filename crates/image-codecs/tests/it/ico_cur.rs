@@ -348,6 +348,41 @@ fn an_oversized_frame_that_mismatches_its_entry_falls_through() {
 }
 
 #[test]
+fn a_truncated_png_frame_falls_through_to_the_next_frame() {
+    // A 16x16 PNG cut to 24 bytes: signature, the IHDR length and type, width and height — but
+    // no depth, colour type, compression, filter, interlace or checksum. The header is malformed,
+    // so the frame is refused before its 16x16 size meets the caller's 8x8 limits, and the
+    // fallback reaches the valid 2x2 frame instead of aborting with LimitExceeded.
+    let mut truncated = Vec::new();
+    truncated.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    truncated.extend_from_slice(&[0, 0, 0, 13]); // the IHDR length
+    truncated.extend_from_slice(b"IHDR");
+    truncated.extend_from_slice(&16u32.to_be_bytes());
+    truncated.extend_from_slice(&16u32.to_be_bytes());
+    assert_eq!(truncated.len(), 24);
+    let good = encode(&rgba_image(2, 2, &rgba_pixels(2, 2, 7)), Format::Png, &EncodeOptions::default()).unwrap();
+    let bytes = multi_container(1, &[(16, 16, (0, 0), &truncated), (2, 2, (0, 0), &good)]);
+    let opts = DecodeOptions { limits: Limits { max_width: 8, max_height: 8, ..Limits::default() }, ..DecodeOptions::default() };
+    let back = decode_as_with(Format::Ico, &bytes, &opts).unwrap();
+    assert_eq!(back.dimensions(), (2, 2));
+    assert_eq!(probe_size(&bytes).unwrap(), (2, 2), "probing falls through with decoding");
+}
+
+#[test]
+fn a_png_frame_with_a_broken_ihdr_checksum_falls_through() {
+    // A valid 16x16 PNG whose IHDR checksum is corrupted: on its own its size would overdraw
+    // the caller's 8x8 limits, but the checksum refuses the frame as malformed first, so the
+    // fallback reaches the valid 2x2 frame instead of aborting with LimitExceeded.
+    let mut frame = encode(&rgba_image(16, 16, &rgba_pixels(16, 16, 3)), Format::Png, &EncodeOptions::default()).unwrap();
+    frame[32] ^= 0xFF; // a bit of the IHDR checksum
+    let good = encode(&rgba_image(2, 2, &rgba_pixels(2, 2, 7)), Format::Png, &EncodeOptions::default()).unwrap();
+    let bytes = multi_container(1, &[(16, 16, (0, 0), &frame), (2, 2, (0, 0), &good)]);
+    let opts = DecodeOptions { limits: Limits { max_width: 8, max_height: 8, ..Limits::default() }, ..DecodeOptions::default() };
+    let back = decode_as_with(Format::Ico, &bytes, &opts).unwrap();
+    assert_eq!(back.dimensions(), (2, 2));
+}
+
+#[test]
 fn paletted_dib_frame_uses_its_palette_and_and_mask() {
     let palette = [[255u8, 0, 0], [0, 255, 0], [0, 0, 255]];
     let dib = dib_8(2, 2, &[0, 1, 2, 0], &palette);
