@@ -83,6 +83,8 @@ pub(crate) fn parse(root: &El, seen: &mut Seen, room: usize) -> Sources {
 
     let mut out = Sources { sources: Vec::new(), style };
     for src_el in root.els().filter(|e| e.local() == "Source") {
+        #[cfg(test)]
+        tests::VISITED.with(|n| n.set(n.get() + 1));
         if out.sources.len() >= room {
             log::warn!("docx: more than {MAX_SOURCES} bibliography sources; the rest are dropped");
             break;
@@ -300,5 +302,28 @@ mod tests {
         assert_eq!(f.style.as_deref(), Some("MLA"));
         assert_eq!(f.sources.len(), 1);
         assert_eq!(f.sources[0].tag, "Riv21");
+    }
+
+    thread_local! {
+        /// How many `b:Source` elements [`super::parse`] has looked at on this thread.
+        pub(super) static VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Reading stops at the source cap: a file with far more sources than the cap looks at no more
+    /// of them than a file with one source past it.
+    #[test]
+    fn sources_past_the_cap_are_not_read() {
+        let visited = |count: usize| {
+            let mut xml = String::from(r#"<b:Sources xmlns:b="http://schemas.openxmlformats.org/officeDocument/2006/bibliography">"#);
+            for i in 0..count {
+                xml.push_str(&format!("<b:Source><b:Tag>T{i}</b:Tag><b:Title>Title {i}</b:Title></b:Source>"));
+            }
+            xml.push_str("</b:Sources>");
+            VISITED.with(|n| n.set(0));
+            let f = read_sources(xml.as_bytes()).unwrap();
+            assert_eq!(f.sources.len(), MAX_SOURCES, "{count} sources: kept");
+            VISITED.with(|n| n.get())
+        };
+        assert_eq!(visited(MAX_SOURCES * 3), visited(MAX_SOURCES + 1), "sources looked at past the cap");
     }
 }
