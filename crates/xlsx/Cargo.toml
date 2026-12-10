@@ -19,6 +19,8 @@ craft-drawingml = { workspace = true }
 craft-opc = { workspace = true }
 craft-sheet = { workspace = true }
 craft-xml = { workspace = true }
+memchr = "2"
+quick-xml = { version = "0.41", default-features = false }
 thiserror = { workspace = true }
 
 [dev-dependencies]

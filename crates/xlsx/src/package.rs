@@ -108,7 +108,7 @@ impl<'a> Package<'a> {
     /// The XML options parts are read with: the names of [`crate::ns::CANONICAL`], an undefined
     /// entity kept as written, [`Limits::xml`].
     pub fn xml_options(&self) -> Options<'static> {
-        Options { unknown_entity: UnknownEntity::Literal, ..Options::canonical(&crate::ns::CANONICAL) }.with_limits(self.limits.xml)
+        part_options(self.limits.xml)
     }
 
     /// Part `part` as XML; `Ok(None)` when there is no such part.
@@ -293,11 +293,26 @@ impl<'a> Package<'a> {
         }
         let bytes = self.required(&part)?;
         let rels = self.opc.rels(&part)?;
-        let mut rows = RowReader::default();
-        let (root, err) = self.xml_options().parse_streaming_partial(&bytes, &["row"], |e| match rows.row(&e) {
-            Some(row) => each(row).map_err(Stop::Caller),
-            None => Ok(()),
-        });
+        let options = self.xml_options();
+        let (root, err, rows) = match crate::fast_rows::read(&bytes, self.limits.xml) {
+            // The rows were read straight from the bytes; the rest of the part is read as a tree.
+            Some(fast) => {
+                drop(bytes);
+                let (root, err) = options.parse_streaming_partial(&fast.tree, &["row"], |_| Ok::<(), Stop>(()));
+                for row in fast.rows {
+                    each(row)?;
+                }
+                (root, err, fast.reader)
+            }
+            None => {
+                let mut rows = RowReader::default();
+                let (root, err) = options.parse_streaming_partial(&bytes, &["row"], |e| match rows.row(&e) {
+                    Some(row) => each(row).map_err(Stop::Caller),
+                    None => Ok(()),
+                });
+                (root, err, rows)
+            }
+        };
         let damaged = match err {
             Some(Stop::Caller(e)) => return Err(e),
             Some(Stop::Xml(e)) => {
@@ -585,6 +600,11 @@ impl<'a> Package<'a> {
     fn required(&mut self, part: &str) -> Result<Vec<u8>, Error> {
         self.opc.read(part)?.ok_or_else(|| Error::Invalid(format!("missing part {part}")))
     }
+}
+
+/// The options every part is read with, under `limits`.
+pub(crate) fn part_options(limits: craft_xml::Limits) -> Options<'static> {
+    Options { unknown_entity: UnknownEntity::Literal, ..Options::canonical(&crate::ns::CANONICAL) }.with_limits(limits)
 }
 
 /// Why a streamed worksheet stopped: the XML, or the caller.
