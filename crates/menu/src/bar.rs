@@ -84,6 +84,7 @@ pub struct MenuBarUi<'a> {
     target: Option<Target>,
     preferred: &'a [(&'a str, char)],
     keyboard: Option<bool>,
+    alt_keys: bool,
     help_search: bool,
     icons: bool,
     compact: bool,
@@ -97,6 +98,7 @@ struct BarProps<'a> {
     target: Target,
     preferred: &'a [(&'a str, char)],
     keyboard: bool,
+    alt_keys: bool,
     help: Option<usize>,
     label: Label,
     icons: bool,
@@ -110,7 +112,7 @@ struct BarProps<'a> {
 impl<'a> MenuBarUi<'a> {
     /// The bar for `bar`, already laid out ([`crate::layout`]), on the shell's platform ([`Target::of_shell`]).
     pub fn new(bar: &'a Tracked<MenuBar>) -> MenuBarUi<'a> {
-        MenuBarUi { bar, target: None, preferred: &[], keyboard: None, help_search: false, icons: true, compact: false, custom: None }
+        MenuBarUi { bar, target: None, preferred: &[], keyboard: None, alt_keys: true, help_search: false, icons: true, compact: false, custom: None }
     }
 }
 
@@ -127,6 +129,15 @@ impl<'a> MenuBarUi<'a> {
     /// app turns it off while a modal dialog or the shortcut recorder has the keys.
     pub fn keyboard(mut self, on: bool) -> MenuBarUi<'a> {
         self.keyboard = Some(on);
+        self
+    }
+
+    /// Whether Alt reaches the bar when it takes the keyboard (on by default). Off, a released lone Alt does not focus
+    /// the bar, and Alt with a letter opens no menu: a keymap shortcut on it still runs. F10 still focuses the bar, a
+    /// letter on the focused bar still opens its title, and the titles underline their mnemonics only while the bar
+    /// has focus.
+    pub fn alt_keys(mut self, on: bool) -> MenuBarUi<'a> {
+        self.alt_keys = on;
         self
     }
 
@@ -180,6 +191,7 @@ impl<'a> MenuBarUi<'a> {
             target,
             preferred: self.preferred,
             keyboard: self.keyboard.unwrap_or(target != Target::Mac),
+            alt_keys: self.alt_keys,
             help,
             label: env.words::<BarWords>().label.clone(),
             icons: self.icons,
@@ -232,7 +244,7 @@ fn show_bar(props: &mut BarProps<'_>, ui: &mut Ui) -> MenuBarOutput {
     // Collecting the search's commands walks every row of every menu: the bar does it only while Help is open.
     let bar_model: &MenuBar = props.bar;
     let entries = move || entries_of(bar_model);
-    let mut bar = Bar::new(props.label.clone(), titles).keyboard(props.keyboard);
+    let mut bar = Bar::new(props.label.clone(), titles).keyboard(props.keyboard).alt_keys(props.alt_keys);
     if let Some(menu) = props.help {
         bar = bar.help(MenuHelp::new(menu, &entries));
     }

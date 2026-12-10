@@ -766,7 +766,7 @@ fn bare_tab(input: &KeyInput) -> bool {
 /// Records that the shortcut dispatcher fired a command for the press `input` in the running pass, or holds it for a
 /// hold binding's wait, so [`leftover_events`] leaves the press, its auto-repeats until its release, the release and the
 /// clipboard event that stood for it to the command. With `repeat`, the command fired for an auto-repeat of a press
-/// the dispatcher left (`RootEnv::shortcuts_repeat`): that repeat alone is the command's, and the press's release goes
+/// the dispatcher left (the viewport's `CommandInput::shortcut_repeats` list, else `RootEnv::shortcuts_repeat`): that repeat alone is the command's, and the press's release goes
 /// the way of the press.
 pub(crate) fn note_fired(ctx: &Context, input: &KeyInput, repeat: bool) {
     let held = input.physical.or(input.typed).filter(|_| !repeat);
@@ -789,7 +789,8 @@ pub(crate) fn note_fired(ctx: &Context, input: &KeyInput, repeat: bool) {
 /// widget), the key stage neither took it for itself (Escape, Tab and focus moves, claimed and edit chords, the menu
 /// bar's keys) nor handed it to a component (typing, a list's keys), no widget has read it from egui's input since,
 /// and the shortcut dispatcher fired no command for it. A press a command fired for holds its key: the key's
-/// auto-repeats are the command's too, whether or not they fire it again (`RootEnv::shortcuts_repeat`), and so is its
+/// auto-repeats are the command's too, whether or not they fire it again (the viewport's
+/// `CommandInput::shortcut_repeats` list decides first, `RootEnv::shortcuts_repeat` is the fallback), and so is its
 /// release. The hold ends at any release of the key, wherever it lands, so the next press and release of the key are
 /// left over; a press of it that is no repeat ends it too, at that press, whose own place in the pass keeps the events
 /// before it the command's. A press is no repeat as the platform sends it, even where egui reads it as one because the
@@ -879,7 +880,7 @@ pub fn leftover_events(ctx: &Context) -> Vec<Event> {
                     continue;
                 }
                 // A later pass's repeat of a key a command took at its press is the command's whether or not the repeat
-                // fires it again (`RootEnv::shortcuts_repeat`): it is known by the key staying down since that press.
+                // fires it again (the viewport's `CommandInput::shortcut_repeats` list, else `RootEnv::shortcuts_repeat`): it is known by the key staying down since that press.
                 if pressed && repeat && key_of(&input).is_some_and(|key| down.contains(&key)) {
                     continue;
                 }
