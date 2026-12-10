@@ -7,7 +7,7 @@ use craft_behavior::{EditEvent, Mixed, Selection};
 use craft_timeline::ui::{RenderItemId, RenderQueueEvent, RenderQueueItem, RenderQueueList, RenderQueueLook, RenderQueueStyle, RenderStatus};
 use craft_ui::contract::Bind;
 use craft_ui::testing::{Fixture, Target, trial};
-use egui::vec2;
+use egui::{Rect, pos2, vec2};
 
 #[derive(Default)]
 struct Seen {
@@ -180,6 +180,65 @@ fn the_jobs_variant_hides_finished_rows_and_cancels_only_running_ones() {
             assert!(fixture.tree().find_key(&format!("k.item.{id}.{part}")).is_empty());
         }
     }
+}
+
+/// The strip shows each job's own actions under the item's key: a running job's Cancel, a result's Show in file manager
+/// (only when the app can open it) and Dismiss, a failed job's Dismiss. A cancelled job leaves the strip, finished rows
+/// stay with no checkbox, and each button reports its item in click order.
+#[trial]
+fn the_strip_variant_shows_results_and_reports_each_rows_actions() {
+    let keyed = |id: u64, status: RenderStatus, key: &str| item(id, status).automation_key(key);
+    let (mut fixture, seen) = fixture(
+        vec![
+            keyed(1, RenderStatus::working(Some(0.4), "Rendering 40%"), "jobs.1"),
+            keyed(2, RenderStatus::Done, "jobs.done.2").revealable(true),
+            keyed(3, RenderStatus::Done, "jobs.done.3"),
+            keyed(4, RenderStatus::failed("error", None), "jobs.done.4"),
+            keyed(5, RenderStatus::cancelled(None), "jobs.done.5"),
+        ],
+        RenderQueueStyle::Strip,
+        RenderQueueLook::Standard,
+    );
+    let absent = |fixture: &Fixture, key: &str| fixture.tree().find_key(key).is_empty();
+    // The trial's shell is a native one, which has a file manager.
+    // PLAN: the fixture has no hook to run on a shell without `Caps::FILE_SYSTEM` (a web build), so the trial cannot
+    // drive the gate's other side; owner: craft-ui-contract testing (unowned).
+    for (key, present, missing) in [
+        ("jobs.1", &["cancel"][..], &["reveal", "dismiss"][..]),
+        ("jobs.done.2", &["reveal", "dismiss"][..], &["cancel"][..]),
+        ("jobs.done.3", &["dismiss"][..], &["cancel", "reveal"][..]),
+        ("jobs.done.4", &["dismiss"][..], &["cancel", "reveal"][..]),
+    ] {
+        target(&fixture, key);
+        for part in present {
+            target(&fixture, &format!("{key}.{part}"));
+        }
+        for part in missing {
+            assert!(absent(&fixture, &format!("{key}.{part}")), "{key} has no {part}");
+        }
+    }
+    assert!(absent(&fixture, "jobs.done.5") && absent(&fixture, "jobs.done.5.dismiss"), "a cancelled job is not shown");
+    for key in ["k.showFinished", "k.start", "k.item.1", "k.item.2"] {
+        assert!(absent(&fixture, key), "{key} is not in the strip");
+    }
+    for key in ["jobs.1.cancel", "jobs.done.2.reveal", "jobs.done.2.dismiss", "jobs.done.4.dismiss"] {
+        click(&mut fixture, key);
+    }
+    let id = RenderItemId::new;
+    assert_eq!(
+        seen.borrow().events,
+        vec![RenderQueueEvent::Cancel(id(1)), RenderQueueEvent::Reveal(id(2)), RenderQueueEvent::Remove(id(2)), RenderQueueEvent::Remove(id(4))]
+    );
+    // Given a body, the strip is a layer at the body's end-bottom corner, inside it.
+    let body = Rect::from_min_max(pos2(100.0, 100.0), pos2(700.0, 500.0));
+    let shown = vec![keyed(1, RenderStatus::working(Some(0.4), "Rendering 40%"), "jobs.1")];
+    let mut cornered = Fixture::new(move |ui| {
+        let _ = RenderQueueList::new("Queue", &shown, Bind::kept()).style(RenderQueueStyle::Strip).corner(body).show(ui);
+    });
+    cornered.room(vec2(1200.0, 800.0)).settle();
+    let rect = target(&cornered, "jobs.1").rect;
+    assert!(body.contains_rect(rect), "the strip stands inside the body: {rect:?} in {body:?}");
+    assert!(rect.center().x > body.center().x && rect.center().y > body.center().y, "at its end-bottom corner: {rect:?}");
 }
 
 /// In the stacked look each queue item is a card lifted off the column, the first item too, where rows that only

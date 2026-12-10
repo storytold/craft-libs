@@ -2,6 +2,7 @@
 
 use super::{RenderItemId, RenderQueueItem, RenderQueueList, RenderQueueLook, RenderQueueStyle, RenderStatus};
 use craft_behavior::Selection;
+use craft_ui::contract::Bind;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 use std::time::Duration;
@@ -77,6 +78,31 @@ fn render_queue_jobs_many(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             item(6, RenderStatus::cancelled(Some(0.35))),
         ],
     )
+}
+
+/// The strip of background jobs and results: a running job with Cancel, a result that can be shown in the file
+/// manager, one that cannot, and a failed job.
+#[story(RenderQueueList<'static>, drive = Drive::Never)]
+fn render_queue_strip(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
+    let items = strip_items();
+    RenderQueueList::new("Jobs", &items, Bind::kept()).style(RenderQueueStyle::Strip).show(ui).into()
+}
+
+/// The strip over a body, laid out as a toast at the body's end-bottom corner.
+#[story(RenderQueueList<'static>, drive = Drive::Never)]
+fn render_queue_strip_corner(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
+    let items = strip_items();
+    let body = ui.group(|ui| ui.allocate_space(egui::vec2(520.0, 320.0)).1).inner;
+    RenderQueueList::new("Jobs", &items, Bind::kept()).style(RenderQueueStyle::Strip).corner(body).show(ui).into()
+}
+
+fn strip_items() -> [RenderQueueItem; 4] {
+    [
+        RenderQueueItem::new(RenderItemId::new(1), "Clip 01", "", "", RenderStatus::working(Some(0.45), "Rendering 45%  0:12")),
+        RenderQueueItem::new(RenderItemId::new(2), "Clip 02", "~/Movies", "", RenderStatus::Done).revealable(true),
+        RenderQueueItem::new(RenderItemId::new(3), "Clip 03", "Saved without its audio", "", RenderStatus::Done),
+        RenderQueueItem::new(RenderItemId::new(4), "Clip 04", "", "", RenderStatus::failed("Disk full", None)),
+    ]
 }
 
 #[story(RenderQueueList<'static>, drive = Drive::Never)]

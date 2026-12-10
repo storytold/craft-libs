@@ -8,19 +8,20 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Duration;
 
-use craft_behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Selection, SelectionChange};
+use craft_behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Metrics, Mixed, Selection, SelectionChange, Sense};
+use craft_host::target::Caps;
 use craft_theme::{ControlSize, Variant, variant::Tone};
 use craft_ui::buttons::{Button, ButtonOutput, IconButton};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{
-    Bind, BodyCx, CollectionEvent, Held, NoValue, Outcome, Pattern, Props, ReorderMove, ReorderRule, SelectMode, Show as _, ShowCollection as _,
-    ShowContainer as _, clicked,
+    Bind, BindMut, BodyCx, CollectionEvent, Common, Component, Container, ContainerProps, Cx, Held, Mount, NoValue, Outcome, Overlay, Pad, Pattern,
+    Props, ReorderMove, ReorderRule, Role, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked, toast,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::{List, ListRow, ProgressLayout, RowProgress};
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::style::GlyphRole;
+use craft_ui::style::{ComponentStyle, GlyphRole, StyleCx, SurfaceKind};
 use egui::{Rect, Response, Ui};
 
 craft_ui::words! {
@@ -291,6 +292,71 @@ pub fn format_eta(env: &Env, time: Duration) -> String {
     }
 }
 
+/// The "Encoding n%" status of an item `progress` (0 to 1) of the way done, in the user's digits.
+fn encoding_text(env: &Env, words: &RenderQueueWords, progress: f32) -> String {
+    let percent = (f64::from(progress.clamp(0.0, 1.0)) * 100.0).round() as u64;
+    words.encoding.fill(&[("n", &env.format().integer(percent))])
+}
+
+/// Whether the strip shows `item`: a job the user cancelled leaves it, every other one stays until dismissed.
+fn in_strip(item: &RenderQueueItem) -> bool {
+    !matches!(item.status, RenderStatus::Cancelled { .. })
+}
+
+/// The strip's corner layer: it mounts the strip as a toast at the body's corner on the floating panel surface,
+/// sized to its rows, and adds nothing to the access tree of its own.
+#[derive(craft_ui::contract::Component)]
+#[component(container, unregistered)]
+struct StripLayer {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    /// Open while the strip has a row; the list shows the layer each pass, so it closes when the last row leaves.
+    open: Bind<'static, bool>,
+}
+
+impl StripLayer {
+    /// A layer at `toast::corner` of `body`, as the toasts stand, open when `open`.
+    fn new(env: &Env, body: Rect, open: bool) -> Self {
+        let overlay = Overlay::toast(body, toast::corner(env));
+        let props =
+            ContainerProps::new().mount(Mount::Layer(overlay)).surface(SurfaceKind::Floating).pad(Pad::Control).sizing(Sizing::Content);
+        StripLayer { common: Common::new(), props, open: Bind::given(open) }
+    }
+}
+
+/// The strip layer's style: the surface comes from the container.
+#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+struct StripLayerStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+}
+
+impl Component for StripLayer {
+    const ROLE: Role = Role::None;
+    type Style = StripLayerStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: StripLayerStyleKey) -> StripLayerStyle {
+        StripLayerStyle::default()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl Container for StripLayer {
+    fn open(&mut self) -> Option<BindMut<'_, bool>> {
+        Some(self.open.reborrow())
+    }
+}
+
 /// What every row of one list shares.
 #[derive(Clone, Copy)]
 struct QueueRows<'a, 'r> {
@@ -309,27 +375,9 @@ struct QueueRows<'a, 'r> {
 /// Builds the row of `item`, the `index`th shown, and reports its button actions to the list's events.
 fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) -> ListRow<'r> {
     let QueueRows { env, words, len, list_key, style, label, events } = rows;
-    let stacked = style == RenderQueueStyle::Jobs || env.get::<RenderQueueLook>() == RenderQueueLook::Stacked;
-    let format = env.format();
-    let status = match &item.status {
-        RenderStatus::Ready => words.ready.as_str().to_owned(),
-        RenderStatus::Encoding { progress, remaining } => {
-            let percent = (f64::from(progress.clamp(0.0, 1.0)) * 100.0).round() as u64;
-            let encoding = words.encoding.fill(&[("n", &format.integer(percent))]);
-            // The time left is part of the status, which the row keeps in any width: "Encoding 25% · 15 s left". The
-            // standard row shows it at its end instead.
-            match remaining {
-                Some(time) if stacked => format!("{encoding} \u{b7} {}", words.time_left.fill(&[("time", &format_eta(env, *time))])),
-                _ => encoding,
-            }
-        }
-        RenderStatus::Done => words.done.as_str().to_owned(),
-        RenderStatus::Failed { error, .. } => words.failed.fill(&[("e", error)]),
-        RenderStatus::Cancelled { .. } => words.cancelled.as_str().to_owned(),
-        RenderStatus::Working { detail, .. } => detail.clone(),
-    };
     let id = item.id;
-    let row_key = list_key.map(|key| format!("{key}.item.{}", id.0));
+    // The item's own key stands in for the list's `{list}.item.{id}`, so a host keeps the automation ids it had.
+    let row_key = item.key.as_deref().map(str::to_owned).or_else(|| list_key.map(|key| format!("{key}.item.{}", id.0)));
     let button = |text: &Label, part: &str| {
         let button = Button::new(text.clone()).size(ControlSize::Sm);
         match &row_key {
@@ -343,6 +391,66 @@ fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) 
                 events.borrow_mut().push(event);
             }
         }
+    };
+    // The strip is its own branch, ahead of `stacked`: the stacked look is the queue's and must not reach it.
+    if style == RenderQueueStyle::Strip {
+        let mut row = ListRow::new(item.source.clone());
+        row = match &item.status {
+            // A running job: its state at the row's end, then Cancel outermost, and its bar under it.
+            RenderStatus::Ready | RenderStatus::Encoding { .. } | RenderStatus::Working { .. } => {
+                let state = match &item.status {
+                    RenderStatus::Encoding { progress, .. } => encoding_text(env, words, *progress),
+                    RenderStatus::Working { detail, .. } => detail.clone(),
+                    _ => words.ready.as_str().to_owned(),
+                };
+                let row = row.trailing_field(button(&words.cancel, "cancel"), on_click(RenderQueueEvent::Cancel(id))).trailing(state);
+                match &item.status {
+                    RenderStatus::Encoding { progress, .. } => row.progress(*progress),
+                    RenderStatus::Working { progress, .. } => row.progress(progress.map_or_else(RowProgress::unknown, RowProgress::new)),
+                    _ => row,
+                }
+            }
+            // A result: Done with the host's detail (the folder, or a warning), Show in file manager where the host has
+            // one and the app can open this output, then Dismiss.
+            RenderStatus::Done => {
+                let detail =
+                    if item.file.is_empty() { words.done.as_str().to_owned() } else { format!("{} \u{b7} {}", words.done.as_str(), item.file) };
+                let mut row = row.detail(detail);
+                if item.revealable && env.view().shell().caps.contains(Caps::FILE_SYSTEM) {
+                    row = row.below(button(&words.reveal, "reveal"), on_click(RenderQueueEvent::Reveal(id)));
+                }
+                row.below(button(&words.dismiss, "dismiss"), on_click(RenderQueueEvent::Remove(id)))
+            }
+            // A job that stopped: the reason in the failure tone, then Dismiss. `show` leaves a cancelled job out.
+            RenderStatus::Failed { .. } | RenderStatus::Cancelled { .. } => {
+                let reason = match &item.status {
+                    RenderStatus::Failed { error, .. } => words.failed.fill(&[("e", error)]),
+                    _ => words.cancelled.as_str().to_owned(),
+                };
+                row.detail(reason).detail_tone(Tone::Bad).below(button(&words.dismiss, "dismiss"), on_click(RenderQueueEvent::Remove(id)))
+            }
+        };
+        if let Some(key) = &row_key {
+            row = row.automation_key(key.clone());
+        }
+        return row;
+    }
+    let stacked = style == RenderQueueStyle::Jobs || env.get::<RenderQueueLook>() == RenderQueueLook::Stacked;
+    let status = match &item.status {
+        RenderStatus::Ready => words.ready.as_str().to_owned(),
+        RenderStatus::Encoding { progress, remaining } => {
+            let encoding = encoding_text(env, words, *progress);
+            // The time left is part of the status, which the row keeps in any width: "Encoding 25% · 15 s left". The
+            // standard row shows it at its end instead.
+            match remaining {
+                Some(time) if stacked => format!("{encoding} \u{b7} {}", words.time_left.fill(&[("time", &format_eta(env, *time))])),
+                _ => encoding,
+            }
+        }
+        RenderStatus::Done => words.done.as_str().to_owned(),
+        RenderStatus::Failed { error, .. } => words.failed.fill(&[("e", error)]),
+        RenderStatus::Cancelled { .. } => words.cancelled.as_str().to_owned(),
+        RenderStatus::Working { detail, .. } => detail.clone(),
     };
     let (name, detail) = if style == RenderQueueStyle::Jobs {
         (item.source.clone(), status)
@@ -504,7 +612,7 @@ impl<'a> RenderQueueList<'a> {
     /// Shows the list and reports what the user did.
     pub fn show(self, ui: &mut Ui) -> RenderQueueListOutput {
         let RenderQueueList { label, items, selection, running, style, show_finished, key, corner } = self;
-        let _ = corner; // P3(browser-w3): br.F12
+        let strip = style == RenderQueueStyle::Strip;
         let env = Env::of(ui);
         let words = env.words::<RenderQueueWords>();
         let stacked = env.get::<RenderQueueLook>() == RenderQueueLook::Stacked;
@@ -516,7 +624,7 @@ impl<'a> RenderQueueList<'a> {
         let mut held = Held::new(selection);
         let mut held_finished = show_finished.map(Held::new);
 
-        let body = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
+        let mut body = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
             let mut show_all = true;
             if style == RenderQueueStyle::Jobs
                 && let Some(held_finished) = &mut held_finished
@@ -534,23 +642,27 @@ impl<'a> RenderQueueList<'a> {
             }
             let visible: Vec<_> = items
                 .iter()
-                .filter(|item| {
-                    style != RenderQueueStyle::Jobs
-                        || show_all
-                        || !matches!(item.status, RenderStatus::Done | RenderStatus::Failed { .. } | RenderStatus::Cancelled { .. })
+                .filter(|item| match style {
+                    RenderQueueStyle::Strip => in_strip(item),
+                    RenderQueueStyle::Jobs => {
+                        show_all || !matches!(item.status, RenderStatus::Done | RenderStatus::Failed { .. } | RenderStatus::Cancelled { .. })
+                    }
+                    RenderQueueStyle::Queue => true,
                 })
                 .cloned()
                 .collect();
-            let before = held.read(cx).unwrap_or_default();
+            // The strip selects nothing, so it leaves the host's selection unread.
+            let before = if strip { Selection::default() } else { held.read(cx).unwrap_or_default() };
             let mut selected = before.clone();
             if visible.is_empty() {
-                Text::new(if style == RenderQueueStyle::Jobs { words.no_jobs.clone() } else { words.empty.clone() }).shade(Shade::Muted).show(ui);
+                // An empty strip paints nothing; the other styles say why the list is empty.
+                if !strip {
+                    Text::new(if style == RenderQueueStyle::Jobs { words.no_jobs.clone() } else { words.empty.clone() }).shade(Shade::Muted).show(ui);
+                }
             } else {
                 let source = Items { items: &visible };
-                let mut list = List::<RenderItemId>::new(words.title.clone())
-                    .select(SelectMode::Multi)
-                    .deletable(style == RenderQueueStyle::Queue)
-                    .selection(Bind::bound(&mut selected));
+                let mut list = List::<RenderItemId>::new(words.title.clone()).deletable(style == RenderQueueStyle::Queue);
+                list = if strip { list.select(SelectMode::None) } else { list.select(SelectMode::Multi).selection(Bind::bound(&mut selected)) };
                 if let Some(key) = &key {
                     list = list.automation_key(key.clone());
                 }
@@ -612,8 +724,18 @@ impl<'a> RenderQueueList<'a> {
             });
         };
 
-        let stack = Stack::new().fill().label(label.clone());
-        let shown = if style == RenderQueueStyle::Queue { stack.footer(footer).show(ui, body) } else { stack.show(ui, body) };
-        RenderQueueListOutput { response: shown.output, events: events.into_inner() }
+        let response = match corner {
+            // Over a body the strip is a toast-cornered layer sized from its rows.
+            Some(body_rect) if strip => {
+                let layer = StripLayer::new(&env, body_rect, items.iter().any(in_strip)).show(ui, |ui, _| Stack::new().label(label.clone()).show(ui, &mut body).output);
+                layer.inner.unwrap_or(layer.output)
+            }
+            _ => {
+                let stack = Stack::new().fill().label(label.clone());
+                let shown = if style == RenderQueueStyle::Queue { stack.footer(footer).show(ui, body) } else { stack.show(ui, body) };
+                shown.output
+            }
+        };
+        RenderQueueListOutput { response, events: events.into_inner() }
     }
 }
