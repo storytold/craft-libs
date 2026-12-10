@@ -35,6 +35,8 @@ const MAX_STEPS: usize = 20_000_000;
 const MAX_STACK: usize = 1 << 20;
 const MAX_MEMO: usize = 1 << 22;
 const MAX_ITEMS: usize = 1 << 24;
+/// Most dictionaries and lists made: each is kept until the description is read, even once nothing refers to it.
+const MAX_CONTAINERS: usize = 1 << 20;
 /// Most dimensions a tensor may have.
 const MAX_DIMS: usize = 8;
 /// Most files the archive may list (a checkpoint has one per storage, plus a few).
@@ -271,8 +273,12 @@ impl<'a> Machine<'a> {
 
     fn reduce(&mut self, callable: Value, args: Value) -> Result<Value, Error> {
         let Value::Global(module, name) = callable else { return Ok(Value::Opaque) };
+        // a call that makes a tensor is applied or refused, never dropped as if it were metadata: a weight left out
+        // while the others load would make a model that runs and gives wrong results
+        let rebuild = (module == "torch" || module.starts_with("torch.")) && name.starts_with("_rebuild");
         let args = match args {
             Value::Tuple(a, _) => a,
+            _ if rebuild => return format(format!("`{module}.{name}` is called without its arguments")),
             _ => return Ok(Value::Opaque),
         };
         Ok(match (module.as_str(), name.as_str()) {
@@ -292,6 +298,8 @@ impl<'a> Machine<'a> {
                     _ => return format("a parameter is not made from a tensor"),
                 }
             }
+            // such as `torch._tensor._rebuild_from_type_v2` (a tensor with Python attributes) or a quantized tensor
+            _ if rebuild => return format(format!("a tensor is made by `{module}.{name}`, which this reader does not apply")),
             _ => Value::Opaque,
         })
     }
@@ -342,8 +350,18 @@ impl<'a> Machine<'a> {
         }
     }
 
+    /// Room for one more dictionary or list.
+    fn container(&self) -> Result<(), Error> {
+        if self.dicts.len().saturating_add(self.lists.len()) >= MAX_CONTAINERS {
+            format("the description makes too many dictionaries and lists")
+        } else {
+            Ok(())
+        }
+    }
+
     fn new_dict(&mut self) -> Result<Value, Error> {
         self.count(1)?;
+        self.container()?;
         self.dicts.push(Vec::new());
         self.keys.push(HashMap::new());
         Ok(Value::Dict(self.dicts.len() - 1))
@@ -384,6 +402,7 @@ impl<'a> Machine<'a> {
                 }
                 b']' => {
                     self.count(1)?;
+                    self.container()?;
                     self.lists.push(Vec::new());
                     self.push(Value::List(self.lists.len() - 1))?
                 }
@@ -884,6 +903,12 @@ mod tests {
         assert!(matches!(describe(&negated), Err(Error::Format(m)) if m.contains("flags")));
         let no_offset = bare(&[(b"v", tensor("0", Some(0), &[2], &[1], None)), (b"w", tensor("1", None, &[2], &[1], None))]);
         assert!(matches!(describe(&no_offset), Err(Error::Format(m)) if m.contains("storage, an offset")));
+        let unargued = bare(&[(b"v", tensor("0", Some(0), &[2], &[1], None)), (b"w", b"ctorch._utils\n_rebuild_tensor_v2\nNR".to_vec())]);
+        assert!(matches!(describe(&unargued), Err(Error::Format(m)) if m.contains("without its arguments")));
+        let mut typed = b"ctorch._tensor\n_rebuild_from_type_v2\n(ctorch._utils\n_rebuild_tensor_v2\nctorch\nTensor\n".to_vec();
+        typed.extend_from_slice(b")}tR"); // (function, type, its arguments, the attributes)
+        let typed = bare(&[(b"v", tensor("0", Some(0), &[2], &[1], None)), (b"w", typed)]);
+        assert!(matches!(describe(&typed), Err(Error::Format(m)) if m.contains("_rebuild_from_type_v2")));
         let surrogates =
             bare(&[(b"w\xed\xa0\x80", tensor("0", Some(0), &[2], &[1], None)), (b"w\xed\xa0\x81", tensor("1", Some(0), &[2], &[1], None))]);
         assert!(matches!(describe(&surrogates), Err(Error::Format(m)) if m.contains("UTF-8")), "two names are never made one");
@@ -928,5 +953,10 @@ mod tests {
         copies.extend(std::iter::repeat_n([b'h', 0], 400).flatten());
         copies.push(b'.');
         assert!(matches!(describe(&copies), Err(Error::Format(m)) if m.contains("copies")));
+        // dictionaries and lists made and dropped are still kept, so how many are made is bounded
+        let mut made = vec![0x80, 2];
+        made.extend(std::iter::repeat_n(*b"}0]0", 600_000).flatten());
+        made.push(b'.');
+        assert!(matches!(describe(&made), Err(Error::Format(m)) if m.contains("dictionaries and lists")));
     }
 }
