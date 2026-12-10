@@ -94,6 +94,159 @@ pub fn rate_term(cplx: f64) -> f64 {
     cplx.max(1.0).powf(QCOMP)
 }
 
+/// The term a one-pass I frame's size follows at a given rate factor, from its intra complexity and, with the
+/// macroblock tree, its `content` (see [`RateControl::curve_and_term`]).
+pub fn i_frame_term(intra: f64, content: Option<f64>) -> f64 {
+    match content {
+        Some(c) => intra.max(1.0) / c.max(1.0).powf(1.0 - QCOMP),
+        None => rate_term(intra),
+    }
+}
+
+/// The share of the VBV's maximum rate a whole-clip plan may give any second of frames: the buffer absorbs what single
+/// frames take beyond it, not a scene that takes the maximum throughout.
+const SCAN_VBV_SHARE: f64 = 0.9;
+
+/// The highest of `v[e - half..=e + half]` (within `v`) for every `e`.
+fn window_max(v: &[f64], half: usize) -> Vec<f64> {
+    let mut out = Vec::with_capacity(v.len());
+    // indices whose values fall from front to back: the front is the window's highest
+    let mut queue = std::collections::VecDeque::new();
+    let mut next = 0;
+    for e in 0..v.len() {
+        while next < v.len() && next <= e.saturating_add(half) {
+            while queue.back().is_some_and(|&b: &usize| v[b] <= v[next]) {
+                queue.pop_back();
+            }
+            queue.push_back(next);
+            next += 1;
+        }
+        while queue.front().is_some_and(|&f| f + half < e) {
+            queue.pop_front();
+        }
+        out.push(queue.front().map_or(0.0, |&f| v[f]));
+    }
+    out
+}
+
+/// One-pass rate control's plan of a whole clip from a pre-scan ([`super::FrameScan`]): how many frames' budgets at the
+/// target bitrate the frames before each frame are to take, so that every frame is coded at about one rate factor, as
+/// the scan's complexities predict its size there (its term in the rate model: [`i_frame_term`] for the frames the
+/// encoder will code as I frames, [`rate_term`] for the others), and the clip lands on its target.
+#[derive(Clone, Debug)]
+pub struct ScanPlan {
+    /// `before[e]`: the budgets of the frames before entry `e` (of `span` frames each, the last one fewer); the last
+    /// element holds all the scanned frames'.
+    before: Vec<f64>,
+    /// The budget of a frame of each entry, averaged over about a second around it.
+    local: Vec<f64>,
+    span: f64,
+    frames: f64,
+}
+
+impl ScanPlan {
+    /// The plan of `frames` frames whose weights, summed per entry of `span` frames, are `weights`, at `fps`. `cap`
+    /// bounds the budget of a frame, averaged over about a second, in budgets (the VBV's maximum rate over the target).
+    /// `None` when the weights do not describe that many frames.
+    pub fn new(weights: &[f64], span: u64, frames: u64, fps: f64, cap: Option<f64>) -> Option<ScanPlan> {
+        let n = weights.len();
+        let full = (n as u64).checked_sub(1)?.checked_mul(span)?;
+        if span == 0 || frames <= full || frames - full > span || !fps.is_finite() || fps <= 0.0 {
+            return None;
+        }
+        let count = |e: usize| if e + 1 == n { (frames - full) as f64 } else { span as f64 };
+        // each entry's weight per frame
+        let per: Vec<f64> = (0..n).map(|e| weights[e] / count(e)).map(|w| if w.is_finite() { w.max(1.0) } else { 1.0 }).collect();
+        // averaged over about a second, by frames
+        let half = ((fps / 2.0 / span as f64).round() as usize).max(1);
+        let smooth = |v: &[f64]| -> Vec<f64> {
+            let mut sum = vec![0.0; n + 1];
+            let mut cnt = vec![0.0; n + 1];
+            for e in 0..n {
+                sum[e + 1] = sum[e] + v[e] * count(e);
+                cnt[e + 1] = cnt[e] + count(e);
+            }
+            (0..n)
+                .map(|e| {
+                    let (a, b) = (e.saturating_sub(half), (e + half + 1).min(n));
+                    (sum[b] - sum[a]) / (cnt[b] - cnt[a]).max(1.0)
+                })
+                .collect()
+        };
+        // A frame's budget is capped by its weight over the highest mean weight of the seconds it lies in: no second of
+        // frames then averages above the cap, not even one that a calm scene shares with a busy one.
+        let around = window_max(&smooth(&per), half);
+        let total = frames as f64;
+        let budgets = |lambda: f64| -> Vec<f64> {
+            per.iter()
+                .zip(&around)
+                .map(|(&w, &a)| match cap {
+                    Some(c) => (lambda * w).min(c * w / a.max(1.0)),
+                    None => lambda * w,
+                })
+                .collect()
+        };
+        let sum = |b: &[f64]| -> f64 { b.iter().enumerate().map(|(e, &x)| x * count(e)).sum() };
+        let lambda0 = total / sum(&per).max(1.0);
+        let mut share = budgets(lambda0);
+        if cap.is_some() && sum(&share) < total {
+            // the rate factor at which the capped budgets add up to the clip's (or as near as the cap allows)
+            let (mut lo, mut hi) = (lambda0, lambda0);
+            for _ in 0..64 {
+                hi *= 2.0;
+                if sum(&budgets(hi)) >= total {
+                    break;
+                }
+            }
+            for _ in 0..64 {
+                let mid = 0.5 * (lo + hi);
+                if sum(&budgets(mid)) < total {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            share = budgets(hi);
+        }
+        // Spread over about a second: the scan predicts the cost of a scene well, of a single frame less so. (Planned
+        // frame by frame, single scenes measured up to 0.1 VMAF lower than without a scan, and mixed ones 0.1 lower.)
+        let share = smooth(&share);
+        let got = sum(&share);
+        if !(got.is_finite() && got > 0.0) {
+            return None;
+        }
+        let share: Vec<f64> = share.iter().map(|&b| b * total / got).collect();
+        let mut before = vec![0.0; n + 1];
+        for e in 0..n {
+            before[e + 1] = before[e] + share[e] * count(e);
+        }
+        Some(ScanPlan { before, local: smooth(&share), span: span as f64, frames: total })
+    }
+
+    /// The budgets the first `k` frames are to take (the frames past the scan one each).
+    fn before(&self, k: f64) -> f64 {
+        if k.is_nan() || k <= 0.0 {
+            return 0.0;
+        }
+        let all = self.before.last().copied().unwrap_or(0.0);
+        if k >= self.frames {
+            return all + (k - self.frames);
+        }
+        let e = (k / self.span).floor();
+        let (Some(&a), Some(&b)) = (self.before.get(e as usize), self.before.get(e as usize + 1)) else { return all };
+        let len = (self.frames - e * self.span).min(self.span).max(1.0);
+        a + (b - a) * ((k - e * self.span) / len).clamp(0.0, 1.0)
+    }
+
+    /// The budget of frame `k`, averaged over about a second around it (one past the scan).
+    fn local(&self, k: f64) -> f64 {
+        if k.is_nan() || k < 0.0 || k >= self.frames {
+            return 1.0;
+        }
+        self.local.get((k / self.span) as usize).copied().unwrap_or(1.0)
+    }
+}
+
 /// The rate model's coefficients (bits ≈ coef · cplx / qscale) per frame type before a frame of the type is coded,
 /// and the proportions kept between them while a type is unobserved. Measured on natural 1080p footage and
 /// synthetic sources at 4 to 25 Mbit/s: I and P frames come out near 1 (0.6 to 1.8), B frames far below
@@ -354,6 +507,8 @@ pub struct RateControl {
     /// 1-pass ABR: how many frames' budgets may be spent ahead of an even spread for what the frames in the lookahead
     /// are expected to leave unspent (negative: to take beyond their budgets); see [`Self::set_lookahead`].
     credit: f64,
+    /// 1-pass ABR: the plan of the whole clip from a pre-scan, when the application made one ([`Self::set_scan`]).
+    plan: Option<ScanPlan>,
 }
 
 impl RateControl {
@@ -399,6 +554,7 @@ impl RateControl {
             bref_peq: None,
             tf,
             credit: 0.0,
+            plan: None,
         }
     }
 
@@ -540,7 +696,14 @@ impl RateControl {
                 let fade = (1.0 - self.frames as f64 / pn0).max(0.0);
                 let (pn, ps) = (pn0 * fade, pn0 * fade * per_frame);
                 let s = self.sum_s + s_here + ps;
-                let wanted = bpf * (self.frames as f64 + 1.0 + pn);
+                // With a plan of the whole clip, the frames so far are to take their planned budgets (and the
+                // virtual frames, like the first second's, the budgets of those), not one budget each.
+                let plan = self.plan.as_ref().filter(|_| !self.first_pass);
+                let k = self.frames as f64;
+                let wanted = match plan {
+                    Some(p) => bpf * (p.before(k + 1.0) + pn * p.local(0.0)),
+                    None => bpf * (self.frames as f64 + 1.0 + pn),
+                };
                 let mut rf = s / wanted;
                 // A quarter second of bits: with a longer horizon the correction is so weak that a short clip
                 // that starts over target never pays the excess back (+10..14% on 2 s of high motion at 1 s).
@@ -548,14 +711,20 @@ impl RateControl {
                 // frame and the correction would overshoot in the other direction every frame.
                 let settled = self.first_pass && self.frames as f64 >= self.fps;
                 let horizon = if settled { FIRST_PASS_HORIZON } else { 0.25 };
-                let abr_buffer = (bpf * self.fps.max(1.0) * horizon).max(bpf);
+                // a frame's budget where the plan puts it: the horizon and the frames' excesses count in it
+                let local = plan.map_or(bpf, |p| bpf * p.local(k));
+                let abr_buffer = (local * self.fps.max(1.0) * horizon).max(local);
                 // Measured against a spread that follows the GOP, not an even one: an I frame takes several frames'
                 // budgets and the inter frames after it pay that back over its GOP (at most a second), and a P frame
                 // takes more than the B-frames coded after it. Against an even spread, the I frame's share read as
                 // overspending and starved the frames right after it, and the P frame's did the same to its B-frames.
                 // A first pass codes segments at one quantiser and measures what the content costs: it takes no credit.
+                // A plan covers what the lookahead would credit.
                 let credit = if self.first_pass { 0.0 } else { self.credit };
-                let expected = bpf * (self.frames as f64 + self.lead(t) + credit);
+                let expected = match plan {
+                    Some(p) => bpf * p.before(k) + local * self.lead(t),
+                    None => bpf * (self.frames as f64 + self.lead(t) + credit),
+                };
                 let overflow = (1.0 + (self.total_bits - expected) / abr_buffer).clamp(0.5, 2.0);
                 rf *= overflow;
                 if !self.first_pass {
@@ -647,6 +816,18 @@ impl RateControl {
         };
     }
 
+    /// One-pass ABR: plan the whole clip from a pre-scan's weights (summed per entry of `span` frames) of its `frames`
+    /// frames (see [`ScanPlan`]). Other rate controls, and a first pass, keep no plan.
+    pub fn set_scan(&mut self, weights: &[f64], span: u64, frames: u64) {
+        let RcKind::Abr { kbps } = self.kind else { return };
+        if self.first_pass {
+            return;
+        }
+        let bpf = f64::from(kbps) * 1000.0 / self.fps;
+        let cap = (self.vbv_size > 0.0 && bpf > 0.0).then(|| SCAN_VBV_SHARE * self.vbv_max_bits_per_frame / bpf);
+        self.plan = ScanPlan::new(weights, span, frames, self.fps, cap);
+    }
+
     /// Update after coding a frame with actual `bits`; `costs` and `boost` as in [`Self::frame_qp`].
     pub fn update(&mut self, t: SliceType, bref: bool, qp: f64, costs: FrameCosts, bits: u64, boost: f64) {
         let boost = if boost.is_finite() && boost > 0.0 { boost } else { 1.0 };
@@ -681,8 +862,13 @@ impl RateControl {
         let s_frame = boost * self.coef[ti] * self.curve_and_term(t, cplx, costs.content).1 / self.tf.of(t);
         self.sum_s += s_frame;
         if let RcKind::Abr { kbps } = self.kind {
-            // what this frame took beyond one frame's budget, in budgets
-            let over = bits as f64 / (f64::from(kbps) * 1000.0 / self.fps) - 1.0;
+            // what this frame took beyond one frame's budget (where a plan puts it), in budgets
+            let bpf = f64::from(kbps) * 1000.0 / self.fps;
+            let budget = match self.plan.as_ref().filter(|_| !self.first_pass) {
+                Some(p) => bpf * p.local(self.frames as f64),
+                None => bpf,
+            };
+            let over = bits as f64 / budget - 1.0;
             if t == SliceType::I {
                 self.gop_inter = 0.0;
                 self.gop_i = (s_frame, over);
@@ -838,6 +1024,31 @@ mod tests {
     fn one_pass_spends_ahead_of_calm_frames_and_saves_for_busy_ones() {
         let (calm, like, busy) = (p_qp_with_lookahead(0.3), p_qp_with_lookahead(1.0), p_qp_with_lookahead(3.0));
         assert!(calm < like - 0.5 && busy > like + 0.5, "QP {calm:.2} with calm frames ahead, {like:.2} with like ones, {busy:.2} with busy ones");
+    }
+
+    /// A scan's plan gives frames budgets by their weights, the busy ones more, every frame's together the clip's; with
+    /// a VBV cap, no second of frames more than the cap, and the calm frames what the busy ones cannot take.
+    #[test]
+    fn a_scan_plan_shares_the_clip_by_weight_within_the_cap() {
+        let weights: Vec<f64> = (0..96).map(|k| if k < 48 { 1_000.0 } else { 8_000.0 }).collect();
+        for cap in [None, Some(1.35)] {
+            let Some(p) = ScanPlan::new(&weights, 1, 96, 24.0, cap) else { panic!("no plan for {cap:?}") };
+            let (calm, busy) = (p.before(48.0), p.before(96.0) - p.before(48.0));
+            assert!((p.before(96.0) - 96.0).abs() < 1e-6, "{cap:?}: {} budgets in all", p.before(96.0));
+            assert!(calm < 48.0 && busy > 48.0, "{cap:?}: calm {calm:.1}, busy {busy:.1} budgets");
+            match cap {
+                // within a hundredth: the spread over a second takes in fewer frames at the ends of the clip
+                Some(c) => {
+                    let most = (0..96).map(|k| p.local(f64::from(k))).fold(0.0, f64::max);
+                    assert!(busy <= 1.01 * c * 48.0 && most <= 1.01 * c, "busy {busy:.1} budgets, at most {most:.2} a frame");
+                }
+                None => assert!(calm < 0.5 * 48.0, "calm {calm:.1} budgets"),
+            }
+            // past the scan, a budget a frame
+            assert!((p.before(100.0) - 100.0).abs() < 1e-6 && p.local(100.0) == 1.0);
+        }
+        // weights that do not describe the frames make no plan
+        assert!(ScanPlan::new(&weights, 1, 97, 24.0, None).is_none() && ScanPlan::new(&[], 1, 0, 24.0, None).is_none());
     }
 
     #[test]

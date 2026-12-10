@@ -6,6 +6,7 @@ use crate::h264::encode::pixel::Pixel;
 
 /// Half-resolution 8-bit luma (2x2 box filtered) of the macroblock-aligned picture. Higher bit depths are
 /// scaled down to 8 bits, so rate control and scene-cut decisions see the same numbers at every depth.
+#[derive(Clone)]
 pub struct LowRes {
     pub w: usize,
     pub h: usize,

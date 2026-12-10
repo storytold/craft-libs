@@ -7,8 +7,9 @@
 //!   reference for the others), in-loop deblocking.
 //! - Interlaced frames coded as frame pictures or as field pairs, chosen per frame (field pictures refer to two
 //!   fields per list).
-//! - Rate control: constant QP, constant quality (CRF-like), 1-pass ABR with VBV, 2-pass VBR; a macroblock tree (a
-//!   lookahead of a GOP) lowers the quantiser of the blocks that later pictures take over.
+//! - Rate control: constant QP, constant quality (CRF-like), 1-pass ABR with VBV (planned over the whole clip when the
+//!   application gives it a cheap pre-scan of the clip, [`FrameScan`]), 2-pass VBR; a macroblock tree (a lookahead of a
+//!   GOP) lowers the quantiser of the blocks that later pictures take over.
 //! - Slice-parallel encoding with rayon (opt-in feature `threads`).
 //!
 //! ```no_run
@@ -38,6 +39,7 @@ mod nal;
 mod picture;
 mod pixel;
 mod ratecontrol;
+mod scan;
 mod slice;
 mod syntax;
 mod tables;
@@ -47,6 +49,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 pub use ratecontrol::{FrameStat, PassStats};
+pub use scan::FrameScan;
 
 use cabac::CostTable;
 use deblock::{BandPlane, DeblockParams, deblock_band};
@@ -462,6 +465,38 @@ pub enum FrameType {
     B,
 }
 
+/// Whether an encoder of `cfg` runs the macroblock tree. It looks a GOP ahead (at most 48 frames, and about 64 million
+/// samples of pictures held), with the presets that take the time for it, whenever the quantiser may vary.
+fn uses_tree(cfg: &EncoderConfig) -> bool {
+    !cfg.intra_only && cfg.keyint > 1 && cfg.preset != Preset::Speed && !matches!(cfg.rate, RateControl::Qp(_))
+}
+
+/// Where the encoder places its IDR frames (see [`GopRule::is_idr`]).
+#[derive(Clone, Copy, Debug)]
+struct GopRule {
+    fps_num: u32,
+    fps_den: u32,
+    keyint: u32,
+    scenecut: bool,
+}
+
+impl GopRule {
+    fn of(cfg: &EncoderConfig) -> Self {
+        GopRule { fps_num: cfg.fps_num, fps_den: cfg.fps_den, keyint: cfg.keyint, scenecut: cfg.scenecut }
+    }
+
+    /// Whether frame `display` (in display order, `since` frames after the last IDR frame, `cplx` its complexity
+    /// against the frame before it) is an IDR frame: the first frame, a frame `keyint` after the last IDR frame, and
+    /// with `scenecut` a scene cut, a frame half a second or more after it whose cost predicted from the frame before
+    /// is above three quarters of its intra cost.
+    fn is_idr(self, display: u64, since: u64, cplx: Complexity) -> bool {
+        let fps = self.fps_num as f64 / self.fps_den as f64;
+        let min_gap = (fps / 2.0).max(1.0) as u64;
+        let scenecut = self.scenecut && display > 0 && since >= min_gap && cplx.inter as f64 > 0.75 * cplx.intra as f64;
+        display == 0 || since >= self.keyint as u64 || scenecut
+    }
+}
+
 /// One coded picture (access unit).
 #[derive(Clone, Debug)]
 pub struct Packet {
@@ -775,9 +810,7 @@ impl<P: Pixel> Core<P> {
                 bi_refine: 2,
             },
         };
-        // The macroblock tree looks a GOP ahead (at most 48 frames, and about 64 million samples of pictures held),
-        // with the presets that take the time for it, whenever the quantiser may vary.
-        let tree = !cfg.intra_only && cfg.keyint > 1 && cfg.preset != Preset::Speed && !matches!(cfg.rate, RateControl::Qp(_));
+        let tree = uses_tree(&cfg);
         let tree_strength = if tree { TREE_STRENGTH } else { 0.0 };
         let held = ((1usize << 26) / (mbw * mbh * 256).max(1)).max(usize::from(cfg.bframes) + 1);
         let la_depth = if tree_strength > 0.0 { (cfg.keyint as usize).clamp(usize::from(cfg.bframes) + 1, 48).min(held) } else { 0 };
@@ -986,6 +1019,15 @@ impl<P: Pixel> Core<P> {
         self.pps_nal = nal::nal(3, NAL_PPS, &self.pps.rbsp());
     }
 
+    fn set_scan(&mut self, scan: &FrameScan) -> Result<(), Error> {
+        if scan.size() != (self.cfg.width as usize, self.cfg.height as usize) {
+            return Err(Error::InvalidConfig("the scan was made for another picture size".into()));
+        }
+        let (weights, span) = scan.weights();
+        self.rc.set_scan(&weights, span, scan.len());
+        Ok(())
+    }
+
     /// First-pass statistics (only when configured with [`Pass::First`]).
     pub fn pass_stats(&self) -> Option<PassStats> {
         if !self.record_pass1 {
@@ -1038,10 +1080,7 @@ impl<P: Pixel> Core<P> {
             self.all_pts.push(pts);
         }
         let since = display - self.decided_idr;
-        let fps = self.cfg.fps_num as f64 / self.cfg.fps_den as f64;
-        let min_gap = (fps / 2.0).max(1.0) as u64;
-        let scenecut = self.cfg.scenecut && display > 0 && since >= min_gap && cplx.inter as f64 > 0.75 * cplx.intra as f64;
-        let idr = display == 0 || since >= self.cfg.keyint as u64 || scenecut;
+        let idr = GopRule::of(&self.cfg).is_idr(display, since, cplx);
         if idr {
             self.decided_idr = display;
         }
@@ -2366,6 +2405,17 @@ impl Encoder {
     /// First-pass statistics (only when configured with [`Pass::First`]).
     pub fn pass_stats(&self) -> Option<PassStats> {
         core!(&self.core, c => c.pass_stats())
+    }
+
+    /// Plan one-pass bitrate-targeted rate control ([`RateControl::Cbr`] and [`RateControl::Vbr`] with
+    /// [`Pass::Single`]) over the whole clip from a pre-scan of its frames (see [`FrameScan`]): the clip's frames are
+    /// coded at about one rate factor, keeping bits back for hard scenes that come later and not overspending on early
+    /// hard scenes when easier ones follow, and the stream still lands on its target. Call it before the first frame;
+    /// the scan's frames are the frames given to the encoder, in order (frames past the end of the scan are planned
+    /// one budget each). Constant quality, constant QP and two-pass encoding ignore the scan, as does an empty one, and
+    /// a later call replaces the plan. [`Error::InvalidConfig`] when the scan was made for another picture size.
+    pub fn set_scan(&mut self, scan: &FrameScan) -> Result<(), Error> {
+        core!(&mut self.core, c => c.set_scan(scan))
     }
 
     /// Encode one 8-bit picture (scaled up exactly at higher bit depths). Returns zero or more packets
