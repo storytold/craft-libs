@@ -20,9 +20,10 @@ use crate::pdf::PdfVersion;
 use crate::reader::Reader;
 use crate::reader::{Readable, ReaderContext, ReaderExt};
 use crate::sync::{Arc, FxHashMap, Mutex, RwLock, RwLockExt};
-use crate::trivia::is_white_space_character;
+use crate::trivia::{is_eol_character, is_regular_character, is_white_space_character};
 use crate::util::findr_needle;
 use crate::{DecodeLimits, PdfData, object};
+use alloc::borrow::Cow;
 use alloc::collections::BTreeSet;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -590,6 +591,52 @@ impl XRef {
         }
     }
 
+    pub(crate) fn bounded_direct_objects(
+        &self,
+        max_entries: usize,
+        max_bytes: usize,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Vec<(ObjectIdentifier, Object<'_>)>> {
+        let Inner::Some(repr) = &self.0 else { return None };
+        let data = repr.data.get().as_ref();
+        if data.len() > max_bytes || self.is_encrypted() || cancelled() {
+            return None;
+        }
+        let mut entries = {
+            let map = repr.map.get();
+            if map.repaired || map.xref_map.len() > max_entries {
+                return None;
+            }
+            let mut entries = Vec::with_capacity(map.xref_map.len());
+            for (&id, entry) in &map.xref_map {
+                let EntryType::Normal(offset) = *entry else { return None };
+                entries.push((offset, id));
+            }
+            entries
+        };
+        let end = find_last_xref_pos_controlled(data, None)?;
+        complete_direct_snapshot_tail(data, end, max_entries, &cancelled)?;
+        let object_data = data.get(..end)?;
+        // Disjoint spans bound parse work and prevent a damaged stream from consuming the next
+        // indexed object. A gap containing another object also makes this proof ineligible.
+        entries.sort_unstable_by_key(|&(offset, _)| offset);
+        let mut prefix = Reader::new(object_data.get(..entries.first()?.0)?);
+        prefix.skip_white_spaces_and_comments();
+        if !prefix.at_end() {
+            return None;
+        }
+        let mut objects = Vec::with_capacity(entries.len());
+        for (i, &(offset, id)) in entries.iter().enumerate() {
+            if cancelled() || !starts_after_line_end(data, offset) {
+                return None;
+            }
+            let next = entries.get(i + 1).map_or(end, |&(next, _)| next);
+            let span = object_data.get(offset..next)?;
+            objects.push((id, direct_object_in_span(span, id)?));
+        }
+        (!cancelled()).then_some(objects)
+    }
+
     pub(crate) fn objects(&self) -> impl IntoIterator<Item = Object<'_>> + '_ {
         match &self.0 {
             Inner::Dummy => unimplemented!(),
@@ -891,6 +938,148 @@ impl XRef {
             }
         }
     }
+}
+
+fn direct_object_in_span(span: &[u8], id: ObjectIdentifier) -> Option<Object<'_>> {
+    let mut reader = Reader::new(span);
+    let SnapshotInteger(object_number) = reader.read_without_context()?;
+    reader.skip_white_spaces_and_comments();
+    let SnapshotInteger(generation) = reader.read_without_context()?;
+    reader.skip_white_spaces_and_comments();
+    reader.forward_tag(b"obj")?;
+    if ObjectIdentifier::new(object_number, generation) != id
+        || reader.peek_byte().is_some_and(is_regular_character)
+    {
+        return None;
+    }
+    reader.skip_white_spaces_and_comments();
+    let start = reader.offset();
+    // A dummy context prevents stream lengths and other values from fetching or repairing the
+    // live xref. Alias objects and streams without direct lengths are ineligible.
+    let MaybeRef::NotRef(object) = reader.read_without_context::<MaybeRef<Object<'_>>>()? else { return None };
+    let body = span.get(start..reader.offset())?;
+    match &object {
+        Object::Null(_) if body != b"null" => return None,
+        Object::Stream(stream) => {
+            let dict = stream.dict();
+            if dict.contains_key(TYPE)
+                && !matches!(dict.get_raw::<Name<'_>>(TYPE), Some(MaybeRef::NotRef(kind)) if !matches!(kind.as_ref(), b"XRef" | b"ObjStm"))
+            {
+                return None;
+            }
+            let MaybeRef::NotRef(SnapshotInteger(length)) = dict.get_raw(b"Length")? else {
+                return None;
+            };
+            let before_marker = body.strip_suffix(b"endstream")?;
+            let Cow::Borrowed(raw) = stream.raw_data() else { return None };
+            // A missing marker can leave the reader at the end of the payload. Require a
+            // separate marker after the declared bytes.
+            if raw.len() != usize::try_from(length).ok()?
+                || raw.as_ptr_range().end > before_marker.as_ptr_range().end
+            {
+                return None;
+            }
+        }
+        _ => {}
+    }
+    if matches!(&object, Object::Null(_) | Object::Number(_) | Object::Boolean(_))
+        && reader.peek_byte().is_some_and(is_regular_character)
+    {
+        return None;
+    }
+    reader.skip_white_spaces_and_comments();
+    reader.forward_tag(b"endobj")?;
+    reader.skip_white_spaces_and_comments();
+    reader.at_end().then_some(object)
+}
+
+struct SnapshotInteger(i32);
+
+impl Readable<'_> for SnapshotInteger {
+    fn read(reader: &mut Reader<'_>, _: &ReaderContext<'_>) -> Option<Self> {
+        let start = reader.offset();
+        let value = reader.read_without_context::<i32>()?;
+        let token = reader.range(start..reader.offset())?;
+        let digits = token.strip_prefix(b"+").or_else(|| token.strip_prefix(b"-")).unwrap_or(token);
+        (!digits.is_empty() && digits.iter().all(u8::is_ascii_digit)).then_some(Self(value))
+    }
+}
+
+fn starts_after_line_end(data: &[u8], offset: usize) -> bool {
+    offset.checked_sub(1).and_then(|at| data.get(at).copied()).is_some_and(is_eol_character)
+}
+
+fn snapshot_line_end(reader: &mut Reader<'_>) -> Option<()> {
+    reader.forward_while(|byte| matches!(byte, b' ' | b'\t'));
+    reader.forward_tag(b"\r\n").or_else(|| reader.forward_if(is_eol_character))
+}
+
+fn complete_direct_snapshot_tail(
+    data: &[u8],
+    offset: usize,
+    mut remaining: usize,
+    cancelled: &impl Fn() -> bool,
+) -> Option<()> {
+    if !starts_after_line_end(data, offset) {
+        return None;
+    }
+    let mut reader = Reader::new(data.get(offset..)?);
+    reader.forward_tag(b"xref")?;
+    snapshot_line_end(&mut reader)?;
+    reader.skip_white_spaces();
+    let mut subsections = alloc::collections::BTreeMap::new();
+    while let Some(SnapshotInteger(start)) = reader.read_without_context() {
+        reader.forward_while_1(|byte| matches!(byte, b' ' | b'\t'))?;
+        let SnapshotInteger(count) = reader.read_without_context()?;
+        snapshot_line_end(&mut reader)?;
+        let start = u32::try_from(start).ok()?;
+        let count = u32::try_from(count).ok()?;
+        let end = start + count;
+        if count == 0
+            || end > i32::MAX as u32 + 1
+            || subsections.range(..end).next_back().is_some_and(|(_, &previous_end)| previous_end > start)
+        {
+            return None;
+        }
+        remaining = remaining.checked_sub(count as usize)?;
+        subsections.insert(start, end);
+        for number in start..end {
+            if cancelled() {
+                return None;
+            }
+            let row = reader.read_bytes(XREF_ENTRY_LEN)?;
+            let entry = XRefEntry::read(row)?;
+            if row[10] != b' '
+                || row[16] != b' '
+                || !matches!(row[17], b'n' | b'f')
+                || !matches!(&row[18..], b" \n" | b" \r" | b"\r\n")
+                || entry.gen_number > i32::from(u16::MAX)
+                || (number == 0 && entry.used)
+            {
+                return None;
+            }
+        }
+        reader.skip_white_spaces();
+    }
+    reader.forward_tag(b"trailer")?;
+    reader.skip_white_spaces();
+    let trailer = reader.read_without_context::<Dict<'_>>()?;
+    if [PREV, XREF_STM, ENCRYPT].into_iter().any(|key| trailer.contains_key(key)) {
+        return None;
+    }
+    reader.skip_white_spaces_and_comments();
+    reader.forward_tag(b"startxref")?;
+    snapshot_line_end(&mut reader)?;
+    reader.skip_white_spaces();
+    let SnapshotInteger(declared) = reader.read_without_context()?;
+    if usize::try_from(declared).ok()? != offset {
+        return None;
+    }
+    snapshot_line_end(&mut reader)?;
+    reader.skip_white_spaces();
+    reader.forward_tag(b"%%EOF")?;
+    reader.skip_white_spaces();
+    reader.at_end().then_some(())
 }
 
 /// An input that is passed to the xref constructor so that we can fully resolve
@@ -1649,6 +1838,118 @@ mod tests {
     use super::*;
     use crate::Pdf;
     use alloc::string::String;
+
+    fn direct_snapshot_fixture(header: &str, tail: &str) -> Vec<u8> {
+        direct_snapshot_with_extra(header, tail, None)
+    }
+
+    fn direct_snapshot_with_extra(header: &str, tail: &str, extra: Option<(&str, i32, &str)>) -> Vec<u8> {
+        let mut data = b"%PDF-1.7\n".to_vec();
+        let offset = data.len();
+        data.extend_from_slice(alloc::format!("{header} obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n").as_bytes());
+        let pages = data.len();
+        data.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Count 0 /Kids [] >>\nendobj\n");
+        let extra_row = extra.map(|(header, generation, body)| {
+            let at = data.len();
+            data.extend_from_slice(alloc::format!("{header} obj\n{body}\nendobj\n").as_bytes());
+            alloc::format!("{at:010} {generation:05} n \n")
+        });
+        let size = if extra_row.is_some() { 4 } else { 3 };
+        let extra_row = extra_row.as_deref().unwrap_or_default();
+        let xref = data.len();
+        data.extend_from_slice(alloc::format!(
+            "xref\n0 {size}\n0000000000 65535 f \n{offset:010} 00000 n \n{pages:010} 00000 n \n{extra_row}\
+             trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n{tail}"
+        ).as_bytes());
+        data
+    }
+
+    #[test]
+    fn direct_snapshot_rejects_fractional_headers() {
+        for header in ["1.5 0", "1 0.5", "1.0 0", "1 0.0"] {
+            let pdf = Pdf::new(direct_snapshot_fixture(header, "%%EOF\n")).unwrap();
+            assert!(pdf.bounded_direct_objects(16, 4096, || false).is_none(), "{header}");
+        }
+        let pdf = Pdf::new(direct_snapshot_fixture("1 0", "%%EOF\n")).unwrap();
+        assert_eq!(pdf.bounded_direct_objects(16, 4096, || false).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn direct_snapshot_rejects_incomplete_file_tails() {
+        for tail in ["%%EOF\n4 0 obj\n42\nendobj\n", "", "%%EO", "%%EOFjunk"] {
+            let pdf = Pdf::new(direct_snapshot_fixture("1 0", tail)).unwrap();
+            assert!(pdf.bounded_direct_objects(16, 4096, || false).is_none(), "{tail}");
+        }
+        let pdf = Pdf::new(direct_snapshot_fixture("1 0", "%%EOF\n \r\n")).unwrap();
+        assert_eq!(pdf.bounded_direct_objects(16, 4096, || false).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn direct_snapshot_counts_free_rows_and_preserves_the_loaded_pdf_on_refusal() {
+        let data = direct_snapshot_fixture("1 0", "%%EOF\n");
+        let bytes = data.len();
+        let pdf = Pdf::new(data).unwrap();
+        let root = pdf.xref().root_id();
+        assert!(pdf.bounded_direct_objects(2, bytes, || false).is_none());
+        assert!(pdf.bounded_direct_objects(3, bytes - 1, || false).is_none());
+        assert!(pdf.bounded_direct_objects(3, bytes, || true).is_none());
+        let checks = core::cell::Cell::new(0);
+        let objects = pdf
+            .bounded_direct_objects(3, bytes, || {
+                checks.set(checks.get() + 1);
+                false
+            })
+            .unwrap();
+        let final_check = checks.replace(0);
+        assert!(
+            pdf.bounded_direct_objects(3, bytes, || {
+                checks.set(checks.get() + 1);
+                checks.get() == final_check
+            })
+            .is_none()
+        );
+        assert_eq!(pdf.len(), objects.len());
+        assert!(pdf.xref().get::<Dict<'_>>(root).is_some());
+        assert!(pdf.bounded_direct_objects(3, bytes, || false).is_some());
+    }
+
+    #[test]
+    fn direct_snapshot_rejects_an_invalid_free_row_status() {
+        let mut data = direct_snapshot_fixture("1 0", "%%EOF\n");
+        let free = crate::util::find_needle(&data, b"65535 f").unwrap();
+        data[free + 6] = b'x';
+        let pdf = Pdf::new(data).unwrap();
+        assert!(pdf.bounded_direct_objects(16, 4096, || false).is_none());
+        assert!(pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).is_some());
+    }
+
+    #[test]
+    fn direct_snapshot_rejects_a_table_that_starts_inside_a_comment() {
+        let mut data = direct_snapshot_fixture("1 0", "%%EOF\n");
+        let xref = crate::util::find_needle(&data, b"\nxref\n").unwrap();
+        data[xref] = b'%';
+        let pdf = Pdf::new(data).unwrap();
+        assert!(pdf.bounded_direct_objects(16, 4096, || false).is_none());
+    }
+
+    #[test]
+    fn direct_snapshot_requires_matching_generations_and_integer_stream_lengths() {
+        for (header, length, payload) in [("3 7", "9", "startxref"), ("3 8", "3", "abc"), ("3 7", "3.5", "abc")] {
+            let body = alloc::format!("<< /Length {length} >>\nstream\n{payload}\nendstream");
+            let data = direct_snapshot_with_extra("1 0", "%%EOF\n", Some((header, 7, &body)));
+            let pdf = Pdf::new(data).unwrap();
+            let snapshot = pdf.bounded_direct_objects(16, 4096, || false);
+            if header == "3 7" && length == "9" {
+                let snapshot = snapshot.unwrap();
+                let (id, object) = snapshot.last().unwrap();
+                assert_eq!(*id, ObjectIdentifier::new(3, 7));
+                let stream = object.cast_ref::<Stream<'_>>().unwrap();
+                assert_eq!(stream.raw_data().as_ref(), b"startxref");
+            } else {
+                assert!(snapshot.is_none(), "{header}, {length}");
+            }
+        }
+    }
 
     /// A file with an xref stream: `stored` are objects on their own, as they would follow
     /// `n 0 obj`, and `packed` says of each object in an object stream which stream and place.

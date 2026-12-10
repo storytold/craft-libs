@@ -2,8 +2,9 @@
 //! further lines, a control high and `space.gap.item` apart, inside the room it is offered.
 
 use craft_ui::choice::{Segmented, SegmentedLayout};
+use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Id, Rect, Vec2};
 
 const NAMES: [&str; 5] = ["New", "Add", "Subtract", "Intersect", "Exclude"];
@@ -100,4 +101,26 @@ fn a_segmented_row_in_a_narrow_room_wraps_without_cutting_a_segment() {
     assert!(last.rect.top() > segments[0].rect.top(), "the row wraps to a second line");
     fixture.click(&last).settle();
     assert_eq!(usize::from(picked.get()), MODES.len() - 1, "the wrapped last segment picks");
+}
+
+/// Each segment exposes its own help through pointer hover and the accessibility tree.
+#[trial]
+fn text_segments_show_and_announce_their_own_descriptions() {
+    const FIRST: &str = "Apply to the first region";
+    const SECOND: &str = "Apply to the second region";
+    let mut fixture = Fixture::new(|ui| {
+        let entries = [Entry::new(0_u8, "First").description(FIRST), Entry::new(1, "Second").description(SECOND), Entry::new(2, "Third")];
+        let mut value = 0;
+        Segmented::new("Region", Bind::bound(&mut value), &entries).show(ui);
+    });
+    fixture.settle();
+    for (label, expected) in [("First", Some(FIRST)), ("Second", Some(SECOND)), ("Third", None)] {
+        let target = fixture.by_label(label).expect("the segment keeps its label");
+        assert_eq!(fixture.tree().description_of(target.node), expected);
+        fixture.frame(vec![pointer::moved(target.rect.center())]);
+        fixture.advance(DELAY).settle();
+        for text in [FIRST, SECOND] {
+            assert_eq!(fixture.texts().iter().any(|run| run.text == text), expected == Some(text), "hovering {label}");
+        }
+    }
 }

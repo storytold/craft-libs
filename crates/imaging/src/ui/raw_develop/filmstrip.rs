@@ -18,10 +18,18 @@ use craft_ui::runtime::memory::Remember as _;
 use craft_ui::tile_grid::{BadgeKind, BadgeSlot, CaptionPlace, ColumnRule, GridEvent, Tile, TileBadge, TileFlag, TileGrid, TileMark};
 use egui::{Rect, Response, Ui, load::SizedTexture, pos2};
 
+use craft_ui::runtime::memory::{SaveKey, run_value, set_run_value};
+
 use super::commands::RawDevelopCommands;
 use super::grid::{RawFilmMeta, RawLabel, StripOrientation};
 use super::words::RawDevelopWords;
 use crate::raw::{Demosaic, RawDevelopSettings};
+
+/// The run slot of whether Shift or Cmd/Ctrl was held at the last tile press, until its release.
+const PRESS_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.filmstrip_press");
+
+/// The run slot of the selection at a right-button press, kept until its release.
+const RIGHT_KEY: SaveKey = SaveKey::new("craft_imaging.raw_develop.filmstrip_right");
 
 /// One filmstrip tile.
 #[derive(Clone, Debug)]
@@ -48,6 +56,9 @@ pub struct RawFilmItem {
     pub settings: Option<RawDevelopSettings>,
     /// The demosaic the raw opens with, while raws are being opened.
     pub demosaic: Option<Demosaic>,
+    /// The raw's default settings, which Reset to Default gives it (the app's defaults for raws, without the raw's
+    /// sidecar). `None`: the settings' defaults.
+    pub defaults: Option<RawDevelopSettings>,
 }
 
 impl RawFilmItem {
@@ -64,7 +75,15 @@ impl RawFilmItem {
             meta: RawFilmMeta::default(),
             settings: None,
             demosaic: None,
+            defaults: None,
         }
+    }
+
+    /// Sets the raw's default settings, which Reset to Default gives it.
+    #[must_use]
+    pub fn defaults(mut self, defaults: RawDevelopSettings) -> Self {
+        self.defaults = Some(defaults);
+        self
     }
 
     /// Sets the settings the raw opens with.
@@ -168,8 +187,11 @@ pub struct RawFilmstripOutput {
 
 /// The tiles of the raws at the start edge (or under the preview, horizontal), shown for more than one raw: the
 /// edited dot, the stars, the colour label, the reject and delete marks and the current frame. A click on a tile
-/// writes its index to `current`; a right-click picks it and opens the menu of the workspace's commands (Set Rating,
-/// Set Label, Set as Reject, Mark for Deletion, Filmstrip Orientation, Show Filenames, Show Ratings & Color Labels).
+/// writes its index to `current`; a right-click opens the menu of the workspace's commands (Copy Edit Settings, Copy
+/// Selected Edit Settings, Paste Edit Settings, Sync Settings, Save Image with [`save_rows`](Self::save_rows), Set
+/// Rating, Set Label, Set as Reject, Mark for Deletion, Filmstrip Orientation, Show Filenames, Show Ratings & Color
+/// Labels), which act on the selection: with [`selected`](Self::selected) the right-click leaves it as it was, without
+/// it the tile clicked is shown.
 ///
 /// With [`selected`](Self::selected) the tiles select several raws beside the current one: a click shows the raw and
 /// selects it alone, Shift-click selects the range from the current raw, Cmd/Ctrl-click adds a raw or takes it out.
@@ -184,6 +206,7 @@ pub struct RawFilmstrip<'a> {
     orientation: StripOrientation,
     show_names: bool,
     show_marks: bool,
+    save_rows: bool,
 }
 
 /// The filmstrip's memory: whether the right-click menu is open.
@@ -193,7 +216,16 @@ struct MenuOpen(bool);
 impl<'a> RawFilmstrip<'a> {
     /// The filmstrip over `items` with `current` picked.
     pub fn new(items: &'a [RawFilmItem], current: Bind<'a, usize>) -> Self {
-        Self { items, current, selected: None, order: None, orientation: StripOrientation::Vertical, show_names: true, show_marks: true }
+        Self {
+            items,
+            current,
+            selected: None,
+            order: None,
+            orientation: StripOrientation::Vertical,
+            show_names: true,
+            show_marks: true,
+            save_rows: false,
+        }
     }
 
     /// The raws selected beside the current one, which the tiles' modified clicks change.
@@ -221,9 +253,15 @@ impl<'a> RawFilmstrip<'a> {
         self
     }
 
+    /// Whether the right-click menu has the Save Image rows (Save Image…, Save as DNG, Save as JPEG).
+    pub fn save_rows(mut self, on: bool) -> Self {
+        self.save_rows = on;
+        self
+    }
+
     /// Draws the tiles.
     pub fn show(self, ui: &mut Ui) -> RawFilmstripOutput {
-        let Self { items, mut current, mut selected, order, orientation, show_names, show_marks } = self;
+        let Self { items, mut current, mut selected, order, orientation, show_names, show_marks, save_rows } = self;
         let all: Vec<usize> = (0..items.len()).collect();
         let order = order.unwrap_or(&all);
         let words = Env::of(ui).words::<RawDevelopWords>();
@@ -246,6 +284,33 @@ impl<'a> RawFilmstrip<'a> {
             let mut picked = None;
             let mut menu = cx.memory::<MenuOpen>().0;
             let columns = if horizontal { order.len().max(1) } else { 1 };
+            // A Shift- or Cmd/Ctrl-click changes the selection only: the raw shown stays. The keys count as held at the
+            // press, so one let go before the button still adds the tile rather than showing it.
+            let held = craft_ui::runtime::pointer::mods(ui.ctx());
+            let (pressed, released, secondary, secondary_held) = ui.input(|input| {
+                let pointer = &input.pointer;
+                let held = pointer.button_down(egui::PointerButton::Secondary) || pointer.secondary_released();
+                (pointer.primary_pressed(), pointer.primary_released(), pointer.secondary_pressed(), held)
+            });
+            let ctx = ui.ctx().clone();
+            if pressed {
+                set_run_value(&ctx, &PRESS_KEY, Some(held.shift || held.cmd));
+            }
+            let primary_held = ui.input(|input| input.pointer.primary_down()) || released;
+            if !primary_held {
+                set_run_value::<Option<bool>>(&ctx, &PRESS_KEY, None);
+            }
+            let pressed_modified = released && run_value::<Option<bool>>(&ctx, &PRESS_KEY).unwrap_or(false);
+            // A right-click opens the menu, which acts on the selection: from its press to its release (where the grid
+            // adds the tile) the selection stays as it was.
+            if multi && secondary {
+                set_run_value(&ctx, &RIGHT_KEY, Some(selection.clone()));
+            }
+            // Gone once the button is up past its release pass (the body may run twice in one pass).
+            if !secondary_held {
+                set_run_value::<Option<Selection<usize>>>(&ctx, &RIGHT_KEY, None);
+            }
+            let kept = run_value::<Option<Selection<usize>>>(&ctx, &RIGHT_KEY);
             let grid = TileGrid::<usize>::new(words.filmstrip.clone())
                 .thumb_size(ThumbSize::Large)
                 .card_columns(columns)
@@ -260,16 +325,14 @@ impl<'a> RawFilmstrip<'a> {
                 .natural_height(true)
                 .selection(Bind::bound(&mut *selection))
                 .show_items(ui, &Order::new(items, order), &mut |key, _| tile_of(&items[*key], &words, show_marks));
-            // A Shift- or Cmd/Ctrl-click changes the selection only: the raw shown stays.
-            let held = craft_ui::runtime::pointer::mods(ui.ctx());
-            let modified = multi && (held.shift || held.cmd);
+            let modified = multi && (held.shift || held.cmd || pressed_modified);
             for event in grid.response.events {
                 match event {
                     CollectionEvent::Activate(key) if !modified => picked = Some(key),
-                    // A right-click on a selected photo keeps the selection, so the menu acts on all of them; on another
-                    // photo it shows that one, selected alone.
+                    // A right-click keeps the selection, so the menu acts on all of it; without multi-select it shows
+                    // the photo clicked.
                     CollectionEvent::ContextMenu(request) => {
-                        if !(multi && selection.contains(&request.key)) {
+                        if !multi {
                             picked = Some(request.key);
                         }
                         menu = true;
@@ -281,6 +344,9 @@ impl<'a> RawFilmstrip<'a> {
                 if let GridEvent::Rate { keys, rating, .. } = event {
                     rated = Some((keys, rating));
                 }
+            }
+            if let Some(kept) = kept {
+                *selection = kept;
             }
             let picked = picked.filter(|index| *index != at && *index < items.len());
             if multi {
@@ -296,7 +362,7 @@ impl<'a> RawFilmstrip<'a> {
                 let _ = bind.write(cx, &EditEvent::set(Mixed::Same(at), index, name, None));
             }
             if menu {
-                let shown = Menu::context(words.filmstrip_menu.clone(), &grid.response.response).show(ui, |ui, _| strip_menu(ui, &words));
+                let shown = Menu::context(words.filmstrip_menu.clone(), &grid.response.response).show(ui, |ui, _| strip_menu(ui, &words, save_rows));
                 menu = shown.inner.is_some();
             }
             cx.memory::<MenuOpen>().0 = menu;
@@ -307,7 +373,14 @@ impl<'a> RawFilmstrip<'a> {
 
 /// The rows of the filmstrip's right-click menu: each runs one of the workspace's commands, which act on the selected
 /// photos and show their keys.
-fn strip_menu(ui: &mut Ui, words: &RawDevelopWords) {
+fn strip_menu(ui: &mut Ui, words: &RawDevelopWords, save_rows: bool) {
+    super::sync::strip_rows(ui);
+    Divider::horizontal().show(ui);
+    if save_rows {
+        let save_words = Env::of(ui).words::<super::save_images::SaveImagesWords>();
+        super::save_images::menu_rows(ui, &save_words);
+        Divider::horizontal().show(ui);
+    }
     Menu::submenu_row(ui, words.set_rating.clone(), |ui, _| {
         for command in RawDevelopCommands::RATINGS {
             MenuItem::command(command).show(ui);

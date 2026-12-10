@@ -1165,25 +1165,26 @@ pub(crate) fn press_shapes_of_widget(ctx: &Context, viewport: ViewportId, widget
 }
 
 /// The hit areas the running pass has registered so far for the components `of` takes, in screen points: each shape's
-/// bounds before and after growing to its least size across, with its component and part.
-pub(crate) fn hit_areas(ctx: &Context, of: impl Fn(Id) -> bool) -> Vec<(Id, Option<PartRef>, egui::Rect, egui::Rect)> {
+/// bounds before and after growing to its least size across, and the clip it is registered under,
+/// with its component and part.
+pub(crate) fn hit_areas(ctx: &Context, of: impl Fn(Id) -> bool) -> Vec<(Id, Option<PartRef>, egui::Rect, egui::Rect, egui::Rect)> {
     let viewport = pass::current_viewport(ctx);
-    let found: Vec<(Layer, Id, Option<PartRef>, egui::Rect, egui::Rect)> = PerViewport::<Shapes>::with(ctx, viewport, |record| {
+    let found: Vec<(Layer, Id, Option<PartRef>, egui::Rect, egui::Rect, egui::Rect)> = PerViewport::<Shapes>::with(ctx, viewport, |record| {
         let mut found = Vec::new();
         for (layer, roots) in &record.this {
-            for shape in roots.values().flat_map(|root| root.shapes.iter()).filter(|shape| of(shape.owner)) {
+            for (shape, placed) in roots.values().flat_map(|root| root.shapes.iter().zip(&root.placed)).filter(|(shape, _)| of(shape.owner)) {
                 let bounds = shape.shape.bounds();
                 let grow = (egui::Vec2::splat(shape.min_across) - bounds.size()).max(egui::Vec2::ZERO) / 2.0;
-                found.push((*layer, shape.owner, shape.part, bounds, bounds.expand2(grow)));
+                found.push((*layer, shape.owner, shape.part, bounds, bounds.expand2(grow), placed.clip));
             }
         }
         found
     });
     found
         .into_iter()
-        .map(|(layer, owner, part, bounds, rect)| {
+        .map(|(layer, owner, part, bounds, rect, clip)| {
             let to_screen = areas::layer_to_screen(ctx, layer);
-            (owner, part, to_screen * bounds, to_screen * rect)
+            (owner, part, to_screen * bounds, to_screen * rect, to_screen * clip)
         })
         .collect()
 }
