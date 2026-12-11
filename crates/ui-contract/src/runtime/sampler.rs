@@ -7,7 +7,8 @@
 //! ⌘-click), each a button with the modifiers it needs, its drag included. Every other press stays blocked. Focus,
 //! keys and Escape stay with the dialog. One registration holds per app (the latest; the controls of one pass add
 //! up), for the root frame it is made in and the next, and only while the modal layer that made it is the top modal: a
-//! modal opened over it blocks the canvas again.
+//! modal opened over it blocks the canvas again, unless it keeps the same canvas, and then the covers of both leave
+//! the canvas clear.
 //!
 //! One test answers a pointer input (`Hole::answers`): the point lies in the canvas and no layer lies over the
 //! canvas's own layer there (the dialog, a popup above it, a floating panel). The input hook keeps the events the
@@ -163,6 +164,9 @@ impl Hole {
 struct Registry {
     /// The dialog's part: the canvas a modal body keeps, its reach and that modal.
     body: Option<(u64, Armed)>,
+    /// Every modal body's own part, each with the root frame it was last made in: `(made, modal, canvas)`. A modal
+    /// under the top one that keeps the same canvas leaves it clear too.
+    kept: SmallVec<[(u64, Id, Id); 2]>,
     /// The host's part: the canvas whose tool the host runs and the gestures the tool takes. It holds only beside a
     /// body part for the same canvas, whatever order the two are made in.
     tool: Option<(u64, Id, Reach)>,
@@ -170,6 +174,10 @@ struct Registry {
     space: bool,
     /// The pointer stands where the canvas answers.
     over: bool,
+    /// The root frame a window pick was last armed in (`arm_window_pick`).
+    window_pick: Option<u64>,
+    /// The press a window a modal blocks took for the armed pick: its window and where it landed.
+    picked: Option<(ViewportId, Pos2)>,
 }
 
 /// Registers `canvas` with `reach` for the modal layer whose body is running. Made outside every modal body it is
@@ -181,13 +189,41 @@ pub(crate) fn register(ctx: &Context, canvas: Id, reach: Reach) {
     }
     let now = pass::root_frame_nr(ctx);
     let Some(modal) = overlay::modal_drawing(ctx) else { return };
+    // A modal under the top one runs its body first: it keeps the top modal's live registration in place, and only
+    // notes that it keeps `canvas` too.
+    let held = Service::<Registry>::run(ctx, |registry| registry.body.as_ref().filter(|(made, _)| made + 1 >= now).map(|(_, held)| held.modal));
+    let under_top = held.is_some_and(|held| held != modal && overlay::is_top_modal(ctx, held) && !overlay::is_top_modal(ctx, modal));
     Service::<Registry>::run(ctx, |registry| {
+        registry.kept.retain(|(made, held, _)| *held != modal && *made + 1 >= now);
+        registry.kept.push((now, modal, canvas));
+        if under_top {
+            return;
+        }
         let reach = match registry.body.take() {
             Some((made, held)) if made == now && held.canvas == canvas && held.modal == modal => held.reach.join(reach),
             _ => reach,
         };
         registry.body = Some((now, Armed { canvas, reach, modal }));
     });
+}
+
+/// Whether the modal layer `modal` kept `canvas` open in this root frame or the last.
+fn keeps(ctx: &Context, modal: Id, canvas: Id) -> bool {
+    let now = pass::root_frame_nr(ctx);
+    Service::<Registry>::run(ctx, |registry| registry.kept.iter().any(|(made, held, kept)| *made + 1 >= now && *held == modal && *kept == canvas))
+}
+
+/// The modal layers in `viewport` whose covers leave the armed canvas clear, top first: the top modal that made the
+/// registration, and under it each modal that keeps the same canvas, down to the first that does not. A Color Picker
+/// opened from a dialog that keeps the canvas leaves the canvas clear of both covers.
+fn clear_modals(ctx: &Context, viewport: ViewportId, armed: &Armed) -> SmallVec<[overlay::TopModal; 2]> {
+    overlay::modals_in(ctx, viewport)
+        .into_iter()
+        .rev()
+        .enumerate()
+        .take_while(|(at, shown)| if *at == 0 { shown.id == armed.modal } else { keeps(ctx, shown.id, armed.canvas) })
+        .map(|(_, shown)| shown)
+        .collect()
 }
 
 /// The canvas host's entry (`ToolHost`): passes `gesture` on `canvas`, the canvas whose tool the host runs. It takes
@@ -206,6 +242,57 @@ pub fn pass_tool_gesture(ctx: &Context, canvas: Id, gesture: CanvasGesture) {
             _ => reach,
         };
         registry.tool = Some((now, canvas, reach));
+    });
+}
+
+/// Arms a pick from another window for this root frame and the next: while a modal in one window blocks the app's
+/// other windows (`FrameInput::app_modal`, or a modal layer), the next primary press one of them drops is kept for
+/// [`take_window_pick`]. The press still reaches nothing in that window, and it still raises the modal's window. An
+/// eyedropper in a modal window calls it in every pass while it waits for its click, so it can sample the window
+/// under the press.
+pub fn arm_window_pick(ctx: &Context) {
+    if !crate::runtime::measure::effect(ctx, "sampler::arm_window_pick") {
+        return;
+    }
+    let now = pass::root_frame_nr(ctx);
+    Service::<Registry>::run(ctx, |registry| registry.window_pick = Some(now));
+}
+
+/// Whether a window pick is armed (`arm_window_pick`), in this root frame or the last: a window the modal blocks shows
+/// the crosshair, not the blocked cursor.
+pub(crate) fn window_pick_armed(ctx: &Context) -> bool {
+    let now = pass::root_frame_nr(ctx);
+    Service::<Registry>::run(ctx, |registry| registry.window_pick.is_some_and(|made| made + 1 >= now))
+}
+
+/// The press an armed window pick took (`arm_window_pick`): the blocked window it landed in and where, in that
+/// window's points. Taken once.
+pub fn take_window_pick(ctx: &Context) -> Option<(ViewportId, Pos2)> {
+    if !crate::runtime::measure::effect(ctx, "sampler::take_window_pick") {
+        return None;
+    }
+    Service::<Registry>::run(ctx, |registry| registry.picked.take())
+}
+
+/// Keeps the first primary press of `events`, which the modal blocking `viewport` drops, for an armed window pick; the
+/// pick is used up.
+pub(crate) fn note_window_pick(ctx: &Context, viewport: ViewportId, events: &[Arrived], hole: Option<&Hole>) {
+    // A press the modal admits through a kept canvas (`Hole`) is that canvas's, not a pick.
+    let Some(at) = events.iter().find_map(|arrived| match arrived.event {
+        Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. }
+            if !hole.is_some_and(|hole| hole.admits(&arrived.event, None)) =>
+        {
+            Some(pos)
+        }
+        _ => None,
+    }) else {
+        return;
+    };
+    let now = pass::root_frame_nr(ctx);
+    Service::<Registry>::run(ctx, |registry| {
+        if registry.window_pick.take().is_some_and(|made| made + 1 >= now) {
+            registry.picked = Some((viewport, at));
+        }
     });
 }
 
@@ -262,8 +349,9 @@ pub(crate) fn hole_of_pass(ctx: &Context) -> Option<Hole> {
         return hole;
     }
     let hole = open_hole(ctx).filter(|hole| hole.viewport == viewport).map(|mut hole| {
-        let scrim = overlay::top_modal_in(ctx, viewport).and_then(|top| top.cover);
-        hole.covers = areas::rects_over(ctx, hole.layer, scrim);
+        let scrims: SmallVec<[Layer; 2]> =
+            armed(ctx).map_or_else(SmallVec::new, |armed| clear_modals(ctx, viewport, &armed).into_iter().filter_map(|shown| shown.cover).collect());
+        hole.covers = areas::rects_over(ctx, hole.layer, &scrims);
         hole
     });
     PerViewport::<Seen>::with(ctx, viewport, |seen| {
@@ -313,10 +401,19 @@ pub(crate) fn wheel_allowed(ctx: &Context, at: Pos2) -> bool {
 }
 
 /// The canvas rect the cover of the modal layer `modal`, shown in `viewport`, leaves clear: the canvas, when that
-/// layer made the registration.
+/// layer made the registration, or keeps the same canvas under a stack of modals that each keep it.
 pub(crate) fn through(ctx: &Context, viewport: ViewportId, modal: Id) -> Option<Rect> {
-    let hole = open_hole(ctx)?;
-    (armed(ctx)?.modal == modal && hole.viewport == viewport).then_some(hole.rect)
+    let hole = open_hole(ctx).filter(|hole| hole.viewport == viewport)?;
+    let armed = armed(ctx)?;
+    (armed.modal == modal || clear_modals(ctx, viewport, &armed).iter().any(|shown| shown.id == modal)).then_some(hole.rect)
+}
+
+/// The canvas rect the modal covers in `viewport` leave clear, with the cover layers of every modal that leaves it
+/// clear: a rect inside the canvas is under none of those covers.
+pub(crate) fn clear_covers(ctx: &Context, viewport: ViewportId) -> Option<(Rect, SmallVec<[Layer; 2]>)> {
+    let hole = open_hole(ctx).filter(|hole| hole.viewport == viewport)?;
+    let armed = armed(ctx)?;
+    Some((hole.rect, clear_modals(ctx, viewport, &armed).into_iter().filter_map(|shown| shown.cover).collect()))
 }
 
 /// The input hook's step for the canvas a modal keeps open, on the events of any viewport. It follows where the
@@ -339,15 +436,17 @@ pub(crate) fn hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arrived>) -
     let before = events.len();
     let os = crate::runtime::windows::os_of(ctx);
     let latin = &input.latin_layout_chars;
+    let mut held = Mods::NONE;
     let is_space = |key: &KeyInput| key.physical.or(key.typed) == Some(craft_keymap::Key::Space);
     events.retain(|Arrived { event, .. }| {
         match event {
             Event::PointerMoved(pos) if here => over = hole.answers(*pos),
             Event::PointerGone if here => over = false,
+            Event::ModifiersChanged(modifiers) => held = Mods::from_egui(modifiers, os),
             Event::PointerButton { pos, .. } if here => over = hole.answers(*pos),
             _ => {}
         }
-        match raw_input::key_event(event, os, latin) {
+        match raw_input::key_event(event, os, latin, held) {
             KeyEvent::Press { input: key, .. } if is_space(&key) && (space || over) => {
                 space = true;
                 hole.space = true;

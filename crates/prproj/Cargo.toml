@@ -1,0 +1,23 @@
+[package]
+name = "craft-prproj"
+description = "Reader for Premiere project files (.prproj): bins, project items, sequences, tracks, clips, markers and effect parameters, with exact times."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.23"
+craft-timeline = { workspace = true }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+roxmltree = "0.21"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+craft-testkit = { workspace = true }

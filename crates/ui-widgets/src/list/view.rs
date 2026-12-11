@@ -7,16 +7,19 @@ use super::predicate::{DropTest, RowTest, RowText};
 use super::{ListRow, RowEvent, TreeLeaves};
 use crate::contract::{
     Access, ActivateOn, Bind, BindMut, Collection, CollectionProps, CollectionResponse, ColumnLayout, Common, Component, ContainerProps, Cx,
-    DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, Role, RowState, SelectMode, Sizing,
+    DragPayload, DragScope, DragSelection, DropKind, EdgePress, EditResponse, HoverLead, LeadOnOpen, ListDrag, Props as _, Role, RowHeight, RowState,
+    SelectMode, Show as _, Sizing,
 };
 use crate::fonts::FontRef;
 use crate::primitives::HAlign;
 use crate::runtime::env::{Env, Label};
-use crate::style::{ComponentStyle, StyleCx};
+use crate::style::{ComponentStyle, FocusLook, StyleCx};
+use crate::tile_grid::GroupHeads;
 use craft_behavior::{ColumnKey, DisplayOrder, ItemSource, Metrics, Selection, SizeHint, SpanLayout};
 use craft_i18n::matcher::{Matcher, Rank};
 use egui::{Rect, Ui};
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// How the rows of a list show their labels as document text: the document's font, size and alignment.
@@ -38,12 +41,14 @@ impl DocumentRows {
     }
 }
 
-/// The style of the list: it has no look of its own beyond its container's surface.
-#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+/// The style of the list: the focus ring around the whole list, and no other look beyond its container's surface.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ListStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
 }
 
 /// A list of rows: one Tab stop, the selection rules of the collection contract, type-ahead on the rows' text (off
@@ -65,6 +70,8 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// The selection the caller owns.
     #[prop]
     selection: Option<Bind<'a, Selection<K>>>,
+    /// The host's concrete keyboard lead, read before input and written when the lead moves.
+    keyboard_lead: Option<Bind<'a, Option<K>>>,
     /// The column arrangement the caller owns: the header starts each pass from it and writes each change into it.
     #[prop]
     column_layout: Option<Bind<'a, ColumnLayout>>,
@@ -107,19 +114,43 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// The kept rows are in order of how well they match the query.
     #[prop]
     ranked: bool,
+    /// Whether every group after the first starts below a full-width divider row instead of a titled group row.
+    #[prop]
+    group_heads: crate::tile_grid::GroupHeads,
     /// The rows' labels are document text at the document's font, size and alignment; UI text keeps its tokens.
     #[prop(name = "document_rows")]
     document: Option<DocumentRows>,
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
+    /// Binds the host's keyboard lead. An unbound list retains its own lead; a bound `None` clears it.
+    pub fn keyboard_lead(mut self, lead: Bind<'a, Option<K>>) -> Self {
+        self.items = self.items.keyboard_lead(lead.value().cloned().flatten());
+        self.keyboard_lead = Some(lead);
+        self
+    }
+
+    /// Selects an unselected grabbed row at drag start when requested, preserving selection by default.
+    pub fn drag_selection(mut self, selection: DragSelection) -> Self {
+        self.items = self.items.drag_selection(selection);
+        self
+    }
+
+    /// Chooses the dragged rows independently of Delete and stacking actions; defaults to the selection.
+    pub fn drag_scope(mut self, scope: DragScope) -> Self {
+        self.items = self.items.drag_scope(scope);
+        self
+    }
+
     /// A list named `label`, with multiple selection.
     pub fn new(label: impl Into<Label>) -> Self {
         List {
             common: Common::new(),
             props: ContainerProps::new().sizing(Sizing::Fill),
+            // A plain list's rows take the item row height, as a table's; a tree's take the tree row height (`rows`).
             items: CollectionProps::new().select(SelectMode::Multi),
             selection: None,
+            keyboard_lead: None,
             column_layout: None,
             reveal: None,
             tree: false,
@@ -134,9 +165,19 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             row_menu: false,
             filter: None,
             ranked: false,
+            group_heads: crate::tile_grid::GroupHeads::Titled,
             document: None,
         }
         .label(label)
+    }
+
+    /// The height role of this list's rows: a tree's control-high rows take the tree row height (`size.row.tree`); a
+    /// plain list's, as a table's, keep the item row height, unless the caller names `RowHeight::Tree` itself.
+    fn rows(&self) -> RowHeight {
+        match self.items.row_height {
+            RowHeight::Control if self.tree => RowHeight::Tree,
+            height => height,
+        }
     }
 
     /// The options list of a value picker's popup (completions, number presets, `PopupList`): one selection, a click
@@ -171,7 +212,34 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
         let mut hasher = DefaultHasher::new();
         query.hash(&mut hasher);
         self.items = self.items.rows_stamp(hasher.finish());
-        self.filter = Some(Filter { query: query.to_owned(), texts: Box::new(texts) });
+        self.filter = Some(Filter { query: query.to_owned(), texts: Box::new(texts), count: None });
+        self
+    }
+
+    /// [`filter`](Self::filter), reporting the number of matching non-section rows in `count` when the collection
+    /// reads its items. The count includes matches outside the viewport and excludes a renamed row kept only for
+    /// editing. An empty query counts every non-section row. The caller supplies a fresh count for each show.
+    #[must_use]
+    pub fn filter_counted(mut self, query: &str, texts: impl Fn(&K) -> Vec<Label> + 'a, count: &'a Cell<usize>) -> Self {
+        self = self.filter(query, texts);
+        if let Some(filter) = self.filter.as_mut() {
+            filter.count = Some(count);
+        }
+        self
+    }
+
+    /// Which end of the rows the list stays at while rows are added: `End` follows the newest row as long as the user
+    /// left the scroll at the end.
+    #[must_use]
+    pub fn scroll_anchor(mut self, anchor: crate::contract::ScrollAnchor) -> Self {
+        self.items.scroll_anchor = anchor;
+        self
+    }
+
+    /// Which end of the view rows shorter than it sit against: `End` sets them against the view's end.
+    #[must_use]
+    pub fn content_align(mut self, align: crate::contract::ContentAlign) -> Self {
+        self.items.content_align = align;
         self
     }
 
@@ -180,6 +248,13 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
     #[must_use]
     pub fn drag_payload<P: Send + Sync + 'static>(mut self, map: impl Fn(&ListDrag<K>) -> Option<P> + Send + Sync + 'static) -> Self {
         self.items = self.items.drag_payload(map);
+        self
+    }
+
+    /// A row drag carries `payload` of it too, beside the payloads given before (`CollectionProps::carry`).
+    #[must_use]
+    pub fn carry(mut self, payload: DragPayload) -> Self {
+        self.items = self.items.carry(payload);
         self
     }
 
@@ -208,8 +283,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for List<'_, K> {
     type Style = ListStyle;
     type Output = CollectionResponse<K, RowEvent>;
 
-    fn style(_: &StyleCx<'_>, _: ListStyleKey<K>) -> ListStyle {
-        ListStyle::default()
+    fn style(cx: &StyleCx<'_>, _: ListStyleKey<K>) -> ListStyle {
+        ListStyle { metrics: Metrics::default(), focus: cx.focus_look() }
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
@@ -218,8 +293,19 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for List<'_, K> {
         }
     }
 
-    fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
-        cx.collection_response()
+    fn finish(mut self, mut cx: Cx<'_, Self>) -> Self::Output {
+        let out = cx.collection_response();
+        if let Some(binding) = self.keyboard_lead.as_mut()
+            && let Some(key) = out.events.iter().rev().find_map(|event| match event {
+                crate::contract::CollectionEvent::LeadMoved { key, .. } => Some(key.clone()),
+                _ => None,
+            })
+        {
+            let before = binding.value().cloned().flatten();
+            let label = cx.label_arc();
+            binding.reborrow().write(&mut cx, &craft_behavior::EditEvent::set(craft_behavior::Mixed::Same(before), Some(key), label, None));
+        }
+        out
     }
 }
 
@@ -238,12 +324,18 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
         let filter = self.filter.as_ref()?;
         let matcher = Matcher::new(&env.folder(), &filter.query);
         if matcher.is_empty() {
+            if let Some(count) = filter.count {
+                count.set((0..source.len()).filter(|&at| !source.is_section(at)).count());
+            }
             return None;
         }
         let mut matches: Vec<(Rank, usize)> = (0..source.len())
             .filter(|&at| !source.is_section(at))
             .filter_map(|at| filter.rank(&matcher, &source.key(at), env).map(|rank| (rank, at)))
             .collect();
+        if let Some(count) = filter.count {
+            count.set(matches.len());
+        }
         let renamed = kept.and_then(|key| source.index_of(key)).filter(|at| !matches.iter().any(|(_, held)| held == at));
         if self.ranked {
             matches.sort_by_key(|(rank, _)| *rank);
@@ -270,12 +362,15 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
     }
 
     fn item_layout(&self, source: &dyn ItemSource<K>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
-        let layout = SpanLayout::sized(source, width, self.items.row_height.of(cx));
+        let layout = SpanLayout::sized(source, width, self.rows().of(cx));
         if self.tree { layout.tree() } else { layout }
     }
 
     fn dress<'r>(&self, row: Self::Item<'r>, state: &RowState) -> Self::Item<'r> {
-        let row = row.rows(self.items.row_height).sub_row(state).leaves(self.tree_leaves);
+        // Under `Rule` every top-level group after the first is a divider row, not a titled one.
+        let rule = self.group_heads == GroupHeads::Rule && row.group.is_some() && row.depth == Some(0) && !state.first;
+        let row = row.rows(self.rows()).sub_row(state).leaves(self.tree_leaves);
+        let row = if rule { row.rule_head() } else { row };
         let row = match self.document.clone() {
             Some(document) => row.document(document),
             None => row,
@@ -320,7 +415,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {
-        Some(crate::text::rename_field(ui, draft, label, name))
+        Some(crate::text::rename_field(draft, name).show_at(ui, label))
     }
 }
 
@@ -331,6 +426,7 @@ type KeyTexts<'a, K> = Box<dyn Fn(&K) -> Vec<Label> + 'a>;
 struct Filter<'a, K> {
     query: String,
     texts: KeyTexts<'a, K>,
+    count: Option<&'a Cell<usize>>,
 }
 
 impl<K> Filter<'_, K> {
@@ -402,6 +498,10 @@ impl<K> DisplayOrder<K> for Filtered<'_, K> {
 
     fn has_children(&self, at: usize) -> bool {
         self.source.has_children(self.at[at])
+    }
+
+    fn allows_center_drop(&self, at: usize) -> bool {
+        self.source.allows_center_drop(self.at[at])
     }
 
     fn open(&self, at: usize) -> bool {

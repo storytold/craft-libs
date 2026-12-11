@@ -3,17 +3,20 @@
 //! a command or app shortcut it leaves runs and closes it.
 
 use craft_host::{AppInfo, Host};
+use craft_theme::TypeRole;
 use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::close_popups;
 use craft_ui::contract::{Bind, CommandSet, Entry, Role, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Stack;
+use craft_ui::list::ListRow;
 use craft_ui::pickers::Select;
 use craft_ui::runtime::commands::Commands as _;
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::{key_press, text};
 use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, trial};
-use egui::{Event, Key, Modifiers, Ui};
+use egui::{Event, Key, Modifiers, Ui, Vec2};
 use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// A select over One to Four.
@@ -61,6 +64,23 @@ fn keys_in_the_open_list_move_the_value_and_escape_puts_it_back() {
     assert_eq!(value(&mut fixture), 1, "and puts back the value from before the list opened");
 }
 
+/// The list that Escape closed is closed for its field's keys while it still fades out: the Enter that follows at once
+/// is the field's own and opens the list again, rather than choosing a row of the list that is leaving.
+#[trial]
+fn enter_on_the_field_right_after_escape_opens_the_list_again_during_its_exit_fade() {
+    let mut fixture = focused();
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    assert!(list_open(&mut fixture), "Alt+Down opens the list");
+    fixture.key(Key::ArrowDown, Modifiers::NONE);
+    fixture.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(value(&mut fixture), 1, "Escape puts back the value from before the list opened");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    assert!(list_open(&mut fixture), "Enter on the focused field opens the list again before the old one has faded out");
+    assert_eq!(value(&mut fixture), 1, "and picks no row of the list that was leaving");
+}
+
 #[trial]
 fn typing_on_the_closed_select_opens_the_list_on_the_first_match() {
     let mut fixture = focused();
@@ -68,6 +88,26 @@ fn typing_on_the_closed_select_opens_the_list_on_the_first_match() {
     fixture.settle();
     assert!(list_open(&mut fixture), "a typed letter opens the list");
     assert_eq!(value(&mut fixture), 2, "on the first entry it begins, after the held one");
+}
+
+#[trial]
+fn typing_on_the_closed_select_skips_disabled_matches_when_wrapping() {
+    let story = Story::new("select_with_disabled_entries", |ui, data| {
+        let entries = [Entry::new(2u8, "Beta"), Entry::new(1u8, "Current"), Entry::new(3u8, "Blocked").enabled(false)];
+        Select::new("Pick", data.bind("value", 1u8), &entries).show(ui).into()
+    });
+    let mut fixture = Fixture::story(&story);
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+    fixture.type_text("bl");
+    fixture.settle();
+    assert!(!list_open(&mut fixture), "a disabled-only match leaves the list closed");
+    assert_eq!(value(&mut fixture), 1, "and keeps the held value");
+    fixture.type_text("b");
+    fixture.settle();
+    assert!(list_open(&mut fixture), "a disabled match does not stop the search");
+    assert_eq!(value(&mut fixture), 2, "the search wraps to the enabled match");
 }
 
 #[trial]
@@ -153,6 +193,34 @@ fn a_heading_in_the_list_takes_no_pick_and_the_keys_and_type_ahead_pass_over_it(
     fixture.settle();
     assert!(!list_open(&mut fixture), "a heading's caption is no type-ahead match");
     assert_eq!(value(&mut fixture), 1, "and the value stays");
+}
+
+/// The type roles of the rows of the open grouped list under the root value `heading`.
+fn open_list_roles(heading: craft_ui::pickers::PickListHeading) -> Vec<TypeRole> {
+    let mut fixture = Fixture::story(&Story::new("select_grouped", grouped));
+    fixture.root_value(heading);
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    assert!(list_open(&mut fixture), "the list opens");
+    fixture.styles_of(std::any::type_name::<ListRow<'static>>()).iter().filter_map(|style| style.looks.texts.first().map(|text| text.role)).collect()
+}
+
+/// Under `PickListHeading::Caption` (FilmCraft's) a group's heading in the open list is a caption over its options, as
+/// a menu heads its groups: its row lays its text out in the caption role, where the options keep the body role.
+#[trial]
+fn a_heading_in_the_open_list_is_set_as_a_caption_over_its_options() {
+    let roles = open_list_roles(craft_ui::pickers::PickListHeading::Caption);
+    assert!(roles.contains(&TypeRole::Caption), "a heading row takes the caption role: {roles:?}");
+    assert!(roles.iter().any(|role| *role != TypeRole::Caption), "the options keep their own role: {roles:?}");
+}
+
+/// By default a group's heading in the open list is a list heading row, in no caption role.
+#[trial]
+fn a_heading_in_the_open_list_is_a_heading_row_by_default() {
+    let roles = open_list_roles(craft_ui::pickers::PickListHeading::Heading);
+    assert!(!roles.contains(&TypeRole::Caption), "no row takes the caption role: {roles:?}");
 }
 
 /// The select in an app that reads its own shortcuts from egui's input before the select runs, as PhotoCraft does: the
@@ -298,6 +366,100 @@ fn the_wheel_steps_the_open_select_a_line_an_entry_and_commits_when_it_stops() {
     assert_eq!(*value.borrow(), 4);
 }
 
+/// What an open list shows: the window, the select's field, the popup, the list, its option rows and
+/// `space.pad.regular`.
+struct OpenList {
+    window: egui::Rect,
+    field: egui::Rect,
+    popup: egui::Rect,
+    list: egui::Rect,
+    rows: Vec<egui::Rect>,
+    pad: f32,
+}
+
+/// The open list of a long select in a short window, whose list may be wider than the window.
+fn opened_long_list(room: Vec2, list_width: Option<f32>) -> OpenList {
+    use craft_ui::runtime::env::Env;
+    let pad = Rc::new(Cell::new(0.0f32));
+    let seen = Rc::clone(&pad);
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(Env::of(ui).tokens.tokens().space.pad.regular);
+        let entries: Vec<Entry<u8>> = (0..60u8).map(|at| Entry::new(at, format!("Item {at}"))).collect();
+        let select = Select::new("Pick", Bind::given(0u8), &entries);
+        let _ = match list_width {
+            Some(width) => select.list_width(width),
+            None => select,
+        }
+        .show(ui);
+    });
+    fixture.room(room).settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    let window = fixture.ctx().content_rect();
+    let field = fixture.by_role(Role::COMBO_BOX).first().expect("the select's field").rect;
+    let list = fixture.by_role(Role::LIST_BOX).first().expect("Alt+Down opens the list").rect;
+    let rows = fixture.by_role(Role::LIST_BOX_OPTION).into_iter().map(|row| row.rect).collect();
+    let layers = craft_ui::testing::snapshot::layer_rects(fixture.ctx());
+    let popup = layers.into_iter().find(|layer| layer.contains_rect(list)).expect("the list's popup layer");
+    OpenList { window, field, popup, list, rows, pad: pad.get() }
+}
+
+/// A popup that asks to be as wide as the window or wider keeps `space.pad.regular` off the window's edges, except
+/// where its field reaches nearer the edge than that.
+#[trial]
+fn a_long_list_keeps_a_margin_from_the_window_edges() {
+    for (room, wide) in [(Vec2::new(900.0, 640.0), None), (Vec2::new(900.0, 640.0), Some(2000.0)), (Vec2::new(1000.0, 700.0), Some(1000.0))] {
+        let OpenList { window, field, popup, pad, .. } = opened_long_list(room, wide);
+        assert!(pad > 0.0, "the theme has a regular pad");
+        let inside = window.shrink(pad).union(field);
+        assert!(inside.expand(0.5).contains_rect(popup), "the popup {popup:?} in a {room:?} window keeps {pad} off its edges {window:?}");
+        if wide.is_some() {
+            assert!(popup.right() <= window.right() - pad + 0.5, "the wide popup {popup:?} keeps {pad} off the window's end edge {window:?}");
+        }
+    }
+}
+
+/// A list too long for its popup ends on a whole row and scrolls the rest: no row is cut off at its bottom edge.
+#[trial]
+fn a_long_list_ends_on_a_whole_row() {
+    for height in [640.0, 700.0, 733.0, 811.0, 917.0] {
+        let OpenList { list, rows, .. } = opened_long_list(Vec2::new(900.0, height), None);
+        assert!(rows.len() < 60 || rows.iter().any(|row| row.top() >= list.bottom()), "the list scrolls in a window {height} high");
+        for row in rows.iter().filter(|row| row.top() < list.bottom() - 0.5 && row.bottom() > list.top() + 0.5) {
+            let whole = row.top() >= list.top() - 0.5 && row.bottom() <= list.bottom() + 0.5;
+            assert!(whole, "a row {row:?} is cut off by an end of the list {list:?} in a window {height} high");
+        }
+    }
+}
+
+/// The entry a long select holds.
+const HELD: u8 = 40;
+
+/// A select over sixty entries, holding `HELD`.
+fn long(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries: Vec<Entry<u8>> = (0..60u8).map(|at| Entry::new(at, format!("Item {at}"))).collect();
+    Select::new("Pick", data.bind("value", HELD), &entries).show(ui).into()
+}
+
+#[trial]
+fn a_long_list_in_a_short_window_opens_on_the_roomier_side_with_the_pick_in_view() {
+    let mut fixture = Fixture::story(&Story::new("select_long", long));
+    fixture.room(Vec2::new(400.0, 240.0)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    let window = fixture.ctx().content_rect();
+    let list = fixture.by_role(Role::LIST_BOX).first().expect("Alt+Down opens the list").rect;
+    assert!(window.contains_rect(list), "the list {list:?} stays inside the window {window:?}");
+    let held = fixture.by_label(&format!("Item {HELD}")).expect("the held entry shows").rect;
+    assert!(list.expand(0.5).contains_rect(held), "the held entry {held:?} is in view in the list {list:?}");
+    fixture.key(Key::Space, Modifiers::NONE);
+    fixture.settle();
+    assert!(!list_open(&mut fixture), "Space on the lead picks and closes the list");
+    assert_eq!(*fixture.data().value("value", HELD), HELD, "the lead the list opened on is the held entry");
+}
+
 /// The pointer over a row of an open list moves the lead only: the held value stays the selected option in every
 /// frame, and Enter then chooses the row the pointer is on.
 #[trial]
@@ -349,4 +511,92 @@ fn a_separator_in_the_list_draws_a_rule_and_the_keys_pass_over_it() {
     fixture.key(Key::ArrowDown, Modifiers::NONE);
     fixture.settle();
     assert_eq!(value(&mut fixture), 3, "Down from Two lands on Three");
+}
+
+/// Thirteen rates, as FilmCraft's export Frame Rate list holds.
+const RATES: [&str; 13] = ["10", "12", "12.5", "15", "23.976", "24", "25", "29.97", "30", "50", "59.94", "60", "120"];
+
+/// A select over the rates, listing every option while the story's `every` is set.
+fn rates(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let every = *data.value("every", false);
+    let entries: Vec<Entry<u8>> = RATES.iter().enumerate().map(|(at, rate)| Entry::new(at as u8, *rate)).collect();
+    let select = Select::new("Frame rate", data.bind("rate", 0u8), &entries);
+    let select = if every { select.lists_every_option() } else { select };
+    select.show(ui).into()
+}
+
+/// How many options of the open list of thirteen show whole in the list, with `every` set or not.
+fn shown_options(every: bool) -> usize {
+    let mut fixture = Fixture::story(&Story::new("select_rates", rates));
+    *fixture.data().value("every", false) = every;
+    fixture.room(Vec2::new(480.0, 600.0)).settle();
+    let field = *fixture.by_role(Role::COMBO_BOX).first().expect("the select");
+    fixture.click(&field).settle();
+    let list = fixture.by_role(Role::LIST_BOX).first().copied().expect("the open list").rect;
+    fixture.by_role(Role::LIST_BOX_OPTION).iter().filter(|option| list.contains_rect(option.rect)).count()
+}
+
+/// A select that lists every option opens past the dropdown's share of the window: all thirteen rates show in a window
+/// whose standard dropdown stops short of them.
+#[trial]
+fn a_select_that_lists_every_option_shows_more_than_the_standard_list() {
+    let capped = shown_options(false);
+    let every = shown_options(true);
+    assert!(capped < RATES.len(), "the standard list stops at its share of the window: {capped} shown");
+    assert_eq!(every, RATES.len(), "every option shows: {every} of {}", RATES.len());
+}
+
+/// The optional host-submit policy on an otherwise ordinary select, including a disabled first row.
+fn select_with_enter_policy(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let submit = *data.value("enter_submits", false);
+    let entries = [Entry::new(0u8, "Unavailable").enabled(false), Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Three")];
+    Select::new("Pick", data.bind("value", 1u8), &entries).enter_submits(submit).show(ui).into()
+}
+
+fn focused_enter_policy(submit: bool) -> Fixture {
+    let mut fixture = Fixture::story(&Story::new("select_enter_policy", select_with_enter_policy));
+    *fixture.data().value("enter_submits", false) = submit;
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().expect("the select").node;
+    assert_eq!(fixture.tree().focused_key(), field, "the select owns real focus");
+    fixture
+}
+
+#[trial]
+fn select_enter_policy_is_opt_in() {
+    for submit in [false, true] {
+        let mut fixture = focused_enter_policy(submit);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(list_open(&mut fixture), !submit, "only the opted-in field leaves closed Enter to its host");
+        assert_eq!(value(&mut fixture), 1, "an opening or unhandled Enter changes no value");
+    }
+}
+
+#[trial]
+fn select_enter_policy_preserves_moves_popup_pick_and_cancel() {
+    let mut fixture = focused_enter_policy(true);
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(value(&mut fixture), 2);
+    fixture.key(Key::End, Modifiers::NONE).settle();
+    assert_eq!(value(&mut fixture), 3);
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert!(list_open(&mut fixture), "Space still opens the opted-in field");
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!list_open(&mut fixture), "Enter in the popup picks and closes it");
+    assert_eq!(value(&mut fixture), 2);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!list_open(&mut fixture), "closed Enter does not reopen the popup");
+    assert_eq!(value(&mut fixture), 2);
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    assert!(list_open(&mut fixture), "Alt+Down still opens the opted-in field");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(value(&mut fixture), 3);
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(!list_open(&mut fixture));
+    assert_eq!(value(&mut fixture), 2, "Escape restores the opening value");
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(value(&mut fixture), 1, "closed navigation still skips the disabled first row");
 }

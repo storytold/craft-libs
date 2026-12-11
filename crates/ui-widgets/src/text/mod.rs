@@ -16,21 +16,26 @@ pub(crate) mod zoom_field;
 pub use adorn::{Adornment, Placed, place, reserve};
 pub use alt_text::{AltText, AltTextField, AltTextFieldStyle, AltTextWords};
 pub use chips::{ChipCodec, ChipField, ChipFieldOutput, ChipFieldStyle, ChipWords, PartialChips};
-pub use hex::{HexCodec, HexField};
+pub use hex::{HexCodec, HexField, HexPrefix, HexShorthand};
 pub use linked::{LinkMode, LinkedFields, LinkedFieldsStyle, LinkedLayout, LinkedOutput, LinkedWords, follow_equal, follow_ratio, link_toggle};
-pub use number::{NamedOr, NumberField, NumberName, NumberOutput, NumberPick, NumberStepper, NumberStyle, NumberValue, RangeAlert, UnitPlacement};
+pub use number::{
+    NamedOr, NumberEnter, NumberField, NumberFit, NumberLook, NumberName, NumberOutput, NumberPick, NumberPrecision, NumberStepper, NumberStyle,
+    NumberValue, PopupSliderEscape, PresetClick, RangeAlert, StepArrows, UnitPlacement,
+};
 pub use selectable_text::{SelectableStyle, SelectableText};
 pub use text_field::TextField;
-pub use word_run::{RunWord, WordRun, WordRunOutput, WordRunStyle, WordState};
+pub use word_run::{RunWord, WordRange, WordRun, WordRunOutput, WordRunStyle, WordState};
 pub use words::TextWords;
 pub use zoom_field::{InvalidZoom, ZoomField, ZoomFieldOutput, ZoomScale};
 
-use crate::contract::{Bind, EditResponse};
+use crate::contract::Bind;
 use crate::primitives::TextKey;
 use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, SurfaceLook};
 use craft_behavior::{Insets, Metrics, PartKey};
 use craft_theme::{ControlSize, Stateful, States};
 use egui::Vec2;
+
+pub use craft_ui_contract::style::FieldLook;
 
 /// The style of a text field: padding and minimum size from the control metrics, and the sizes of the adornments
 /// a field draws beside its text (`adorn::place`).
@@ -50,6 +55,12 @@ pub struct FieldStyle {
     button: f32,
 }
 
+/// The space above the first and below the last of the lines of a multi-line text in a field of `metrics`, its lines
+/// `line` high: that of a single line in its control, so a box of `n` lines shows them whole.
+pub(crate) fn lines_inset(metrics: &Metrics, line: f32) -> f32 {
+    ((metrics.min_size.y - line) / 2.0).max(0.0)
+}
+
 impl FieldStyle {
     /// The style a text-like field reads from the theme.
     pub fn at(cx: &StyleCx<'_>) -> FieldStyle {
@@ -57,7 +68,7 @@ impl FieldStyle {
         let metrics = Metrics::new()
             .padding(Insets::horizontal(control.pad_x))
             .gap(control.gap)
-            .min_size(Vec2::new(cx.tokens.size.length.short, control.height))
+            .min_size(Vec2::new(cx.tokens.size.length.short, crate::buttons::row_height(cx, control.height)))
             .ideal_width(control.field)
             // Where a row shrinks it, a field narrows to its padding and one glyph; what it shows there (an
             // ellipsis, its adornments) its content measure adds.
@@ -66,6 +77,34 @@ impl FieldStyle {
         let off = cx.color(cx.tokens.color.text.disabled);
         let glyph = IconLook::new(control.icon, Stateful::new(ink).off(States::new(ink, ink, ink, off)));
         FieldStyle { surface: cx.field(), metrics, glyph, button: cx.control_of(ControlSize::Sm).height }
+    }
+
+    /// The style with its glyph adornments `side` points square: a select's mark at the icon size.
+    #[must_use]
+    pub(crate) fn glyph_side(mut self, side: f32) -> FieldStyle {
+        self.glyph.side = side;
+        self
+    }
+
+    /// The style for `look`: `Inline` takes [`StyleCx::inline_field`]'s surface (its hover by the app's
+    /// [`InlineHover`](crate::style::InlineHover)), and in a rack of dense rows ([`ControlPlace::Rack`]) it stands as
+    /// its text does, a body line and `space.gap.tight` high and its text half that gap in from each side, as a rack's
+    /// buttons stand a caption line high. The other looks return `self`.
+    ///
+    /// [`ControlPlace::Rack`]: crate::buttons::ControlPlace::Rack
+    #[must_use]
+    pub fn look(mut self, cx: &StyleCx<'_>, look: FieldLook) -> FieldStyle {
+        if look == FieldLook::Inline {
+            self.surface = cx.inline_field();
+            if cx.env::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::Rack {
+                let tight = cx.tokens.space.gap.tight;
+                self.metrics.min_size.y = cx.tokens.typography.get(crate::style::TypeRole::Body).line_height + tight;
+                // Its text stands half the tight gap in from each side too, so a rack's column of values is as narrow
+                // as they are (a panner's fields beside its pad).
+                (self.metrics.padding.start, self.metrics.padding.end) = (tight / 2.0, tight / 2.0);
+            }
+        }
+        self
     }
 
     /// The style of a field whose `measure` gives its whole width (its widest value or time): the look, padding and
@@ -97,7 +136,13 @@ impl FieldStyle {
     /// The width of a field that holds `chars` characters: `chars` times the width of a `0` in the body face (CSS's
     /// `ch`), plus the field's padding on both sides. [`held_at`](Self::held_at) takes it as the field's length.
     pub fn chars_width(cx: &StyleCx<'_>, chars: u16) -> f32 {
-        let digit = cx.text_width(crate::style::TypeRole::Body, "0");
+        Self::chars_width_in(cx, crate::style::TypeRole::Body, chars)
+    }
+
+    /// [`chars_width`](Self::chars_width) with the `0` set in the face of `role`: `TypeRole::Mono` for a field that
+    /// draws its text in the monospace face.
+    pub(crate) fn chars_width_in(cx: &StyleCx<'_>, role: crate::style::TypeRole, chars: u16) -> f32 {
+        let digit = cx.text_width(role, "0");
         let digit = if digit.is_finite() && digit > 0.0 { digit } else { 0.0 };
         f32::from(chars) * digit + 2.0 * cx.control().pad_x
     }
@@ -120,9 +165,9 @@ fn text_part<V>() -> TextKey<V> {
     TextKey::new(TEXT)
 }
 
-/// The text field every collection's `rename_editor` shows over an item's label: it selects the name on focus, so
-/// typing replaces it.
-pub(crate) fn rename_field(ui: &mut egui::Ui, draft: Bind<'_, String>, label: egui::Rect, name: &str) -> EditResponse<String> {
-    use crate::contract::Show as _;
-    TextField::new(name.to_owned(), draft).select_on_focus().show_at(ui, label)
+/// The text field every collection's `rename_editor` and the canvas `Pasteboard`'s page-name rename show over a label:
+/// it selects the name on focus, so typing replaces it. It caps nothing: the item's name is the app's, and a rename shows
+/// and edits all of it.
+pub fn rename_field<'a>(draft: Bind<'a, String>, name: &str) -> TextField<'a> {
+    TextField::new(name.to_owned(), draft).select_on_focus().limit(None::<usize>)
 }

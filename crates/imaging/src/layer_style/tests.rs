@@ -18,6 +18,19 @@ fn set_offset(draft: &mut LayerStyleDraft, n: u32, offset: [f64; 2]) {
 // Per effect, the field keys in order with their kinds and ranges match the table in
 // `EffectSpec::photoshop`'s doc (Outer Glow: Technique before Spread, Range after Contour).
 
+// photocraft#14944, #14917: both glow pages draw Noise right under Opacity, ahead of the Color
+// and Technique rows, so a host shows the reference order without reordering the spec.
+#[trial]
+fn the_glow_pages_put_noise_right_under_opacity() {
+    for kind in [EffectKind::OuterGlow, EffectKind::InnerGlow] {
+        let rows: Vec<String> = EffectSpec::photoshop(kind).fields.iter().map(|f| f.key.to_string()).collect();
+        let at = |key: &str| rows.iter().position(|k| k == key);
+        let (opacity, noise) = (at("opacity"), at("noise"));
+        assert!(opacity.is_some() && noise == opacity.map(|o| o + 1), "{}: Noise follows Opacity in {rows:?}", kind.key());
+        assert!(noise < at("color") && noise < at("technique"), "{}: Noise comes before Color and Technique in {rows:?}", kind.key());
+    }
+}
+
 // The ten tables' defaults equal PhotoCraft's engine `effect_defaults` (Drop Shadow Multiply,
 // black, 75, 120°, global light, 5, 0, 5; Satin Multiply, 50, 19°, 11, 14, anti-aliased, inverted).
 
@@ -74,6 +87,134 @@ fn shadow_drag_uses_whole_degrees_and_pixels_and_moves_the_global_angle() {
     // Other pages are not dragged.
     draft.page = LayerStylePage::Blending;
     assert!(!draft.drag_shadow(&defaults, true, [10.0, 10.0]));
+}
+
+/// A Satin at `angle` / `distance` on its selected page, with a Drop Shadow beside it.
+fn satin_draft(angle: f64, distance: f64) -> LayerStyleDraft {
+    let mut draft = LayerStyleDraft::new(style_with(&[(1, EffectKind::Satin), (2, EffectKind::DropShadow)]));
+    draft.page = LayerStylePage::Effect(EffectId(1));
+    draft.set_param(EffectId(1), "angle", StyleValue::Number(angle));
+    draft.set_param(EffectId(1), "distance", StyleValue::Number(distance));
+    draft
+}
+
+fn satin_shown(draft: &LayerStyleDraft) -> (Option<f64>, Option<f64>) {
+    let params = &draft.style.effect(EffectId(1)).expect("the Satin").params;
+    (params.number("angle"), params.number("distance"))
+}
+
+// From Angle 90 / Distance 20, each drag gives the angle and distance measured in the reference
+// application: both truncated (not rounded), negative angles toward zero.
+#[trial]
+fn satin_drag_truncates_the_angle_and_distance() {
+    let defaults = EffectSpec::photoshop(EffectKind::Satin).defaults;
+    for (total, want) in [
+        ([30.0, 0.0], (146.0, 36.0)),
+        ([0.0, -30.0], (-90.0, 10.0)),
+        ([0.0, 30.0], (90.0, 50.0)),
+        ([-30.0, 0.0], (33.0, 36.0)),
+        ([20.0, -20.0], (180.0, 20.0)),
+        ([5.0, 0.0], (104.0, 20.0)),
+        ([5.0, -30.0], (-116.0, 11.0)),
+        ([-5.0, -30.0], (-63.0, 11.0)),
+        ([30.0, 10.0], (135.0, 42.0)),
+    ] {
+        let mut draft = satin_draft(90.0, 20.0);
+        assert!(draft.drags_satin() && draft.drags_on_canvas());
+        draft.drag_satin(&defaults, true, [0.0, 0.0]);
+        draft.drag_satin(&defaults, false, total);
+        assert_eq!(satin_shown(&draft), (Some(want.0), Some(want.1)), "drag {total:?}");
+    }
+}
+
+// The zero offset gives Distance 1 and keeps the angle shown, also when one drag passes through it;
+// a quarter pixel still has a direction; Distance stays within 1..=250; a non-finite drag and a
+// press change nothing, fractions included; a drag back to the press restores the start values.
+#[trial]
+fn satin_drag_keeps_the_angle_at_zero_and_the_values_without_travel() {
+    let defaults = EffectSpec::photoshop(EffectKind::Satin).defaults;
+    let mut draft = satin_draft(90.0, 20.0);
+    draft.drag_satin(&defaults, true, [0.0, 0.0]);
+    draft.drag_satin(&defaults, false, [0.0, -20.0]);
+    assert_eq!(satin_shown(&draft), (Some(90.0), Some(1.0)));
+
+    let mut draft = satin_draft(90.0, 20.0);
+    draft.drag_satin(&defaults, true, [0.0, 0.0]);
+    draft.drag_satin(&defaults, false, [30.0, 0.0]);
+    draft.drag_satin(&defaults, false, [0.0, -20.0]);
+    assert_eq!(satin_shown(&draft), (Some(146.0), Some(1.0)), "the angle shown, not the press's");
+
+    let mut draft = satin_draft(90.0, 20.0);
+    draft.drag_satin(&defaults, true, [0.0, 0.0]);
+    draft.drag_satin(&defaults, false, [0.25, -20.0]);
+    assert_eq!(satin_shown(&draft), (Some(180.0), Some(1.0)));
+
+    let mut draft = satin_draft(90.0, 20.0);
+    draft.drag_satin(&defaults, true, [0.0, 0.0]);
+    draft.drag_satin(&defaults, false, [0.0, 380.0]);
+    assert_eq!(satin_shown(&draft).1, Some(250.0));
+    assert!(!draft.drag_satin(&defaults, true, [f64::NAN, 0.0]));
+
+    let mut draft = satin_draft(90.5, 20.75);
+    assert!(!draft.drag_satin(&defaults, true, [0.0, 0.0]), "a press writes nothing");
+    assert!(draft.shadow_drag.is_some());
+    draft.drag_satin(&defaults, false, [30.0, 0.0]);
+    assert_eq!(satin_shown(&draft), (Some(145.0), Some(36.0)));
+    draft.drag_satin(&defaults, false, [0.0, 0.0]);
+    assert_eq!(satin_shown(&draft), (Some(90.5), Some(20.75)));
+    draft.end_drag();
+    assert!(draft.shadow_drag.is_none());
+}
+
+// A press and release on a Satin whose angle and distance are not stored (they come from the spec
+// defaults) leaves its parameters empty; a drag that leaves and comes back does store them.
+#[trial]
+fn satin_press_without_travel_keeps_a_sparse_instance_sparse() {
+    let defaults = EffectSpec::photoshop(EffectKind::Satin).defaults;
+    let mut draft = LayerStyleDraft::new(style_with(&[(1, EffectKind::Satin)]));
+    draft.page = LayerStylePage::Effect(EffectId(1));
+    draft.style.effect_mut(EffectId(1)).expect("the Satin").params = StyleParams::default();
+    let before = draft.style.clone();
+    assert!(!draft.drag_satin(&defaults, true, [0.0, 0.0]));
+    assert!(!draft.drag_satin(&defaults, false, [0.0, 0.0]));
+    draft.end_drag();
+    assert_eq!(draft.style, before, "the parameter map is unchanged");
+    assert_eq!(satin_shown(&draft), (None, None));
+
+    draft.drag_satin(&defaults, true, [0.0, 0.0]);
+    assert!(draft.drag_satin(&defaults, false, [30.0, 0.0]));
+    assert!(draft.drag_satin(&defaults, false, [0.0, 0.0]), "back to the start values");
+}
+
+// Only the Satin page takes the Satin drag; it leaves Global Light and the shadow alone, and the
+// shadow drag does not take a Satin page. Shadow, Satin and Gradient Overlay pages take canvas drags.
+#[trial]
+fn satin_drag_is_the_satin_pages_alone() {
+    let satin = EffectSpec::photoshop(EffectKind::Satin).defaults;
+    let shadow = EffectSpec::photoshop(EffectKind::DropShadow).defaults;
+    let mut draft = satin_draft(90.0, 20.0);
+    let light = draft.style.global_light;
+    let before = draft.style.effect(EffectId(2)).cloned();
+    assert!(!draft.drags_shadow());
+    assert!(!draft.drag_shadow(&shadow, true, [30.0, 0.0]));
+    assert_eq!(satin_shown(&draft), (Some(90.0), Some(20.0)));
+    draft.drag_satin(&satin, true, [0.0, 0.0]);
+    assert!(draft.drag_satin(&satin, false, [30.0, 0.0]));
+    assert_eq!(draft.style.global_light, light);
+    assert_eq!(draft.style.effect(EffectId(2)).cloned(), before);
+
+    draft.end_drag();
+    draft.page = LayerStylePage::Effect(EffectId(2));
+    assert!(!draft.drags_satin() && draft.drags_on_canvas());
+    assert!(!draft.drag_satin(&satin, true, [30.0, 0.0]));
+    assert_eq!(draft.style.effect(EffectId(2)).cloned(), before);
+    draft.page = LayerStylePage::Blending;
+    assert!(!draft.drags_on_canvas());
+    let mut gradient = LayerStyleDraft::new(style_with(&[(1, EffectKind::GradientOverlay), (2, EffectKind::ColorOverlay)]));
+    gradient.page = LayerStylePage::Effect(EffectId(1));
+    assert!(gradient.drags_on_canvas());
+    gradient.page = LayerStylePage::Effect(EffectId(2));
+    assert!(!gradient.drags_on_canvas());
 }
 
 // An instance without angle and distance starts the drag from the spec's defaults, not from 120°
@@ -138,3 +279,69 @@ fn a_gradient_offset_drag_starts_from_the_shown_offset_and_rebases_on_another_in
 
 // A `StyleValue::Other` key no field shows survives `set_param`, `toggle` and
 // `StyleParams::over` unchanged.
+
+/// Drop Shadows with a `size` of their own, so a move that rewrote an effect's values shows up. An odd id starts turned
+/// off, so a move that also touched a check shows up.
+fn shadows(sizes: &[(u32, f64)]) -> LayerStyle {
+    let effects = sizes
+        .iter()
+        .map(|&(n, size)| {
+            let mut params = StyleParams::default();
+            params.set("size", StyleValue::Number(size));
+            EffectInstance { id: EffectId(n), kind: EffectKind::DropShadow, on: n % 2 == 0, params }
+        })
+        .collect();
+    LayerStyle { effects, ..LayerStyle::default() }
+}
+
+/// The instance ids of `draft` in the style's order.
+fn order(draft: &LayerStyleDraft) -> Vec<u32> {
+    draft.style.effects.iter().map(|effect| effect.id.0).collect()
+}
+
+/// Each instance's own size and check, by id: what a move must leave exactly as it was, whatever order the instances
+/// end up in.
+fn values(draft: &LayerStyleDraft) -> Vec<(u32, Option<f64>, bool)> {
+    let mut values: Vec<(u32, Option<f64>, bool)> =
+        draft.style.effects.iter().map(|effect| (effect.id.0, effect.params.number("size"), effect.on)).collect();
+    values.sort_by_key(|value| value.0);
+    values
+}
+
+#[trial]
+fn moving_an_effect_swaps_it_with_the_sibling_of_its_kind() {
+    let mut draft = LayerStyleDraft::new(shadows(&[(1, 5.0), (2, 15.0), (3, 25.0)]));
+    let (before_values, before_style) = (values(&draft), draft.style.clone());
+    assert!(draft.move_instance(EffectId(2), -1));
+    assert_eq!(order(&draft), [2, 1, 3], "the second Drop Shadow took the first one's place");
+    assert_eq!(values(&draft), before_values, "every instance kept its own size and its own check");
+    assert!(draft.move_instance(EffectId(2), 1));
+    assert_eq!(order(&draft), [1, 2, 3], "and it came back down");
+    assert_eq!(draft.style, before_style, "the style is the one it started from");
+}
+
+#[trial]
+fn moving_an_effect_stays_among_the_effects_of_its_kind() {
+    let mut style = shadows(&[(1, 5.0), (3, 25.0)]);
+    style.effects.insert(1, EffectInstance { id: EffectId(2), kind: EffectKind::Satin, on: true, params: StyleParams::default() });
+    let mut draft = LayerStyleDraft::new(style);
+    let satin_at = draft.style.effects.iter().position(|effect| effect.kind == EffectKind::Satin);
+    assert!(draft.move_instance(EffectId(3), -1));
+    assert_eq!(order(&draft), [3, 2, 1], "the two Drop Shadows swapped across the Satin");
+    assert_eq!(draft.style.effects.iter().position(|effect| effect.kind == EffectKind::Satin), satin_at, "the Satin stayed where it was");
+    assert!(!draft.move_instance(EffectId(2), -1), "Satin takes one effect, so it has no sibling to swap with");
+}
+
+#[trial]
+fn moving_at_the_end_of_a_kind_or_an_unknown_effect_changes_nothing() {
+    let mut draft = LayerStyleDraft::new(shadows(&[(1, 5.0), (2, 15.0)]));
+    let before = draft.style.clone();
+    assert!(!draft.move_instance(EffectId(1), -1), "the first of its kind has nowhere to move up to");
+    assert!(!draft.move_instance(EffectId(2), 1), "the last of its kind has nowhere to move down to");
+    assert!(!draft.move_instance(EffectId(7), -1), "an instance the style does not have moves nothing");
+    assert_eq!(draft.style, before, "and the style is byte for byte what it was");
+    let mut lone = LayerStyleDraft::new(shadows(&[(1, 5.0)]));
+    let before = lone.style.clone();
+    assert!(!lone.move_instance(EffectId(1), -1) && !lone.move_instance(EffectId(1), 1));
+    assert_eq!(lone.style, before, "an only effect of its kind moves nowhere");
+}

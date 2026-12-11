@@ -6,6 +6,7 @@ use crate::choice::SwatchFace;
 use crate::contract::{Role, ShowContainer as _, Validity};
 use crate::list::ThumbAspect;
 use crate::patterns::presets::{PresetFns, PresetRow, PresetSource, PresetState};
+use crate::primitives::FacePaint;
 use crate::runtime::env::Env;
 use crate::runtime::env::Message;
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
@@ -21,7 +22,8 @@ const TEAL: u32 = 21;
 fn rows(_: &(), _: &Env) -> Vec<PresetRow<u32>> {
     let thumb = |row: PresetRow<u32>, hex: &str| {
         let color = Srgba::from_hex(hex).unwrap_or(Srgba::BLACK);
-        row.preview(ThumbAspect::SQUARE, move |cx, rect| SwatchFace::new(color).paint(cx, rect))
+        let key = row.key.into();
+        row.preview_face(ThumbAspect::SQUARE, FacePaint::new(key, move |cx, rect| SwatchFace::new(color).paint(cx, rect)))
     };
     vec![
         PresetRow::group(10, "Warm", 0).count(2),
@@ -37,6 +39,14 @@ fn preset_picker(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let rows = PresetSource::new((), PresetFns::new(rows));
     let ((swatch, state), swatch_at) = data.value_at("swatch", (Some(AMBER), PresetState::<u32>::new()));
     PresetPicker::new("Swatch", swatch_at.bind(swatch), &rows, swatch_at.bind(state)).field(PickerField::ThumbnailAndName).show(ui).into()
+}
+
+/// A picker with an action after its grouped presets.
+#[story(PresetPicker<'static, u32>, covers = [], drive = Drive::Never)]
+fn preset_picker_action_row(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(rows));
+    let ((swatch, state), at) = data.value_at("action", (None::<u32>, PresetState::<u32>::new()));
+    PresetPicker::new("Swatch", at.bind(swatch), &rows, at.bind(state)).placeholder("Custom").action_rows(["More presets…".into()]).show(ui).into()
 }
 
 /// The compact chip in an options bar: the swatch over its caption, on the bar's line.

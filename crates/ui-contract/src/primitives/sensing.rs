@@ -15,9 +15,10 @@ use crate::runtime::frame::PerViewport;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::pointer;
 use crate::runtime::pointer::PassPointer;
+use crate::runtime::{pass_state, replay};
 use craft_behavior::{
-    Cursor, HitLevel, HitPriority, HitShape, PartKey, PartRef, PassInput, PointerSample, PressMachine, PressPhase, PressPick, PressState, Sense,
-    Shape, Winner,
+    Cursor, HitLevel, HitPriority, HitShape, PartKey, PartRef, PassInput, PointerButton, PointerSample, PressMachine, PressPhase, PressPick,
+    PressStart, PressState, Sense, Shape, Winner,
 };
 use craft_keymap::Mods;
 use craft_theme::Flags;
@@ -36,8 +37,9 @@ pub struct PartResult {
     pub press: PressState,
     /// The pointer is over it and nothing above takes the hover.
     pub hovered: bool,
-    /// The pointer's position while `hovered`, in the owner's layer space.
-    pub hover_pos: Option<Pos2>,
+    /// The pointer's position while `hovered`, in the owner's layer space: read through `Cx::hover_pos`, which marks the
+    /// part as following the pointer.
+    pub(crate) hover_pos: Option<Pos2>,
     /// The value flags the component set on the part.
     pub flags: Flags,
     /// What the part senses, as declared.
@@ -47,6 +49,8 @@ pub struct PartResult {
     pub inactive: bool,
     /// The component holds a press on the part that the part does not sense itself: it paints pressed.
     pub held: bool,
+    /// A collection's part in its rows' space (`PartsCx::in_body`): its press reads in that space.
+    pub(crate) body: bool,
 }
 
 impl PartResult {
@@ -60,6 +64,7 @@ impl PartResult {
         sense: Sense::empty(),
         inactive: false,
         held: false,
+        body: false,
     };
 
     /// The part paints pressed: its own press, or one its component holds on it.
@@ -80,12 +85,18 @@ pub struct TextOutcome<V> {
     pub value: Option<V>,
     /// The laid-out text, so an editor draws gutters and line numbers beside it.
     pub layout: Option<super::TextLayout>,
+    /// Where the origin of `layout` sits on screen this pass, the text's margin and scroll included: a row of the
+    /// layout is at its galley position moved by this. The rect's corner until the text is laid out.
+    pub origin: egui::Pos2,
     /// Whether the caret stroke shows this pass (the caret blink).
     pub caret_visible: bool,
     /// The draft is not a value of the codec.
     pub invalid: bool,
     /// What the parse learned in the pass the draft committed through Enter, a separator or blur; `None` otherwise.
     pub committed: Option<craft_behavior::ParseNote>,
+    /// Enter tried to commit a draft that is not a value, in this pass; the draft stays. A separator or a step key
+    /// that meets such a draft is not reported.
+    pub rejected: bool,
     /// An IME composition is under way.
     pub composing: bool,
     /// The completion candidates the list shows; empty while it is closed.
@@ -102,9 +113,11 @@ impl<V> TextOutcome<V> {
             draft: None,
             value: None,
             layout: None,
+            origin: rect.min,
             caret_visible: true,
             invalid: false,
             committed: None,
+            rejected: false,
             composing: false,
             completions: Vec::new(),
             clicked: false,
@@ -124,6 +137,9 @@ pub(crate) struct PartDecl {
     pub cursor: Option<Cursor>,
     /// Drawn by `paint_over`: stacks above the body members.
     pub over: bool,
+    /// A collection's part in its rows' space (`PartsCx::in_body`): the item step records it with the rows, under
+    /// them or, when `over`, above them.
+    pub body: bool,
     pub flags: Flags,
     /// The part paints with the Disabled state and its data colours take the theme's disabled fill. It keeps sensing.
     pub inactive: bool,
@@ -147,6 +163,7 @@ impl PartDecl {
             priority: HitPriority::BODY,
             cursor: None,
             over: false,
+            body: false,
             flags: Flags::default(),
             inactive: false,
             held: false,
@@ -173,6 +190,7 @@ pub(crate) struct MemberDecl {
     pub rect: Rect,
     pub sense: Sense,
     pub parts: SmallVec<[PartDecl; 4]>,
+    pub enabled: bool,
     /// The shapes lie in the body layer's space; `join` sets it.
     pub local: bool,
     /// The stack position of the member's `over` parts: just above the member until its body has run, then above
@@ -182,8 +200,8 @@ pub(crate) struct MemberDecl {
 
 impl MemberDecl {
     /// A member `id` over `rect` sensing `sense`, with `parts`.
-    pub(crate) fn new(id: Id, rect: Rect, sense: Sense, parts: &[PartDecl]) -> Self {
-        MemberDecl { id, rect, sense, parts: parts.iter().cloned().collect(), local: false, over_at: 0 }
+    pub(crate) fn new(id: Id, rect: Rect, sense: Sense, parts: &[PartDecl], enabled: bool) -> Self {
+        MemberDecl { id, rect, sense, parts: parts.iter().cloned().collect(), enabled, local: false, over_at: 0 }
     }
 }
 
@@ -243,6 +261,8 @@ impl Hovered {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Outcome {
     pass: u64,
+    /// The layer in which this outcome was actually resolved, even if an early result is later reused.
+    layer: Option<Layer>,
     pub hover: Hovered,
     /// A shape of the arena lies under the pointer, on top or not.
     pub contains: bool,
@@ -258,14 +278,55 @@ pub(crate) struct Outcome {
     xf: Option<LayerMap>,
 }
 
+/// A real run reuses its buffer; a replay borrows the immutable registration it
+/// recorded. Swapping current and previous lists keeps the same lifecycle as an
+/// ordinary registration without copying each part on every stationary replay.
+struct Registrations<T> {
+    owned: Vec<T>,
+    retained: Option<Arc<[T]>>,
+}
+
+impl<T> Default for Registrations<T> {
+    fn default() -> Self {
+        Self { owned: Vec::new(), retained: None }
+    }
+}
+
+impl<T> std::ops::Deref for Registrations<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &Self::Target {
+        self.retained.as_deref().unwrap_or(&self.owned)
+    }
+}
+
+impl<T> Registrations<T> {
+    fn clear(&mut self) {
+        self.retained = None;
+        self.owned.clear();
+    }
+
+    fn retain(&mut self, values: &Arc<[T]>) {
+        self.owned.clear();
+        self.retained = Some(Arc::clone(values));
+    }
+}
+
+impl<T: Clone> Registrations<T> {
+    fn copy_from(&mut self, values: &[T]) {
+        self.clear();
+        self.owned.extend_from_slice(values);
+    }
+}
+
 #[derive(Default)]
 struct ArenaState {
     /// The pass the registration lists below belong to.
     pass: u64,
     members: Vec<MemberDecl>,
     previous: Vec<MemberDecl>,
-    own: Vec<PartDecl>,
-    previous_own: Vec<PartDecl>,
+    own: Registrations<PartDecl>,
+    previous_own: Registrations<PartDecl>,
     /// The stack position of the root's own `over` parts: above the members its body showed and below the ones
     /// `paint_over` shows (`place_over_widgets`). Above everything until the owner has placed them.
     own_over_at: u32,
@@ -275,17 +336,23 @@ struct ArenaState {
     /// The root takes its members' senses: it was enabled at its step 8 this pass.
     widens: bool,
     layer: Option<Layer>,
+    /// The transformed body's layer this pass's body parts lie in (`place_body`); none when they lie in the root's.
+    body_parts_in: Option<Layer>,
     /// The layer the root's widgets had at its last step 8, for `sense_early`.
     last_layer: Option<Layer>,
     /// The pass whose outcome `sense_early` stepped before the root's step 8.
     early: u64,
     root: Option<RootInfo>,
-    /// The egui widgets of the root: the root's, the transform forwarder and the edge widgets.
-    widgets: Vec<Id>,
     machine: PressMachine<Hit>,
     outcome: Option<Outcome>,
-    /// The host asked to end the open press (`cancel_press_of`): the arena's next lifecycle run ends it.
-    host_cancel: bool,
+    /// The host asked to end the open press (`cancel_press_of`), and why: the arena's next lifecycle run ends it.
+    host_cancel: Option<craft_behavior::PressCancel>,
+    /// The part the open press was handed to (`hand_over_press`) and the pass that handed it: it reads the press in
+    /// that pass, though it was first declared then.
+    handed: Option<(PartRef, u64)>,
+    /// The owner and part the open press is on, with the bounds the part last had when it was declared: a part that
+    /// stops being declared while it holds the press still reads the press, over these bounds (`part_results_in`).
+    held_rect: Option<(Id, PartRef, Rect)>,
 }
 
 #[derive(Default)]
@@ -294,6 +361,9 @@ pub(crate) struct Arenas {
     swept: u64,
     /// The end sweep is registered; the runtime layer below cannot register it at install.
     sweep_registered: bool,
+    /// How many times the viewport's part reads searched an owner's parts of the last pass (`known_part_lookups`).
+    #[cfg(feature = "testing")]
+    known_lookups: u64,
 }
 
 fn with_arena<R>(ctx: &Context, arena: ArenaId, pass_nr: u64, f: impl FnOnce(&mut ArenaState) -> R) -> R {
@@ -307,10 +377,11 @@ fn with_arena_in<R>(ctx: &Context, viewport: ViewportId, arena: ArenaId, pass_nr
             crate::runtime::frame::register_end_sweep(ctx, std::any::TypeId::of::<Arenas>(), sweep_undrawn);
             crate::runtime::frame::register_begin_hook(ctx, std::any::TypeId::of::<Arenas>(), note_pressed_parts);
             pointer::register_press_probe(ctx, any_press_open);
+            pointer::register_press_cancel(ctx, cancel_open_press_in);
         }
         if arenas.swept != pass_nr {
             arenas.swept = pass_nr;
-            arenas.by_root.retain(|_, state| state.pass + 2 >= pass_nr);
+            arenas.by_root.retain(|_, state| state.pass + 2 >= pass_nr || state.machine.removal_pending());
         }
         f(arenas.by_root.entry(arena.0).or_default())
     })
@@ -324,6 +395,7 @@ fn rotate(state: &mut ArenaState, pass_nr: u64) {
         std::mem::swap(&mut state.previous_own, &mut state.own);
         state.own.clear();
         state.own_over_at = u32::MAX;
+        state.body_parts_in = None;
         state.union_sense = Sense::empty();
         state.widens = false;
         state.pass = pass_nr;
@@ -338,14 +410,14 @@ fn own_part_shape(part: &PartDecl, root: Id, position: u32, target: f32) -> Shap
     shape
 }
 
-/// The root's own parts but the `over` ones, at position 0.
+/// The root's own parts but the `over` and the body ones, at position 0.
 fn own_shapes(own: &[PartDecl], root: Id, target: f32) -> impl Iterator<Item = Shape<Id>> + '_ {
-    own.iter().filter(|part| !part.over).map(move |part| own_part_shape(part, root, 0, target))
+    own.iter().filter(|part| !part.over && !part.body).map(move |part| own_part_shape(part, root, 0, target))
 }
 
-/// The root's own `over` parts, at the position the owner left them.
+/// The root's own `over` parts but the body ones, at the position the owner left them.
 fn own_over_shapes(own: &[PartDecl], root: Id, position: u32, target: f32) -> Vec<Shape<Id>> {
-    own.iter().filter(|part| part.over).map(|part| own_part_shape(part, root, position, target)).collect()
+    own.iter().filter(|part| part.over && !part.body).map(|part| own_part_shape(part, root, position, target)).collect()
 }
 
 /// The stack position of the member at `index` in show order. Members take the even positions from 2, so the
@@ -419,10 +491,79 @@ pub fn cancel_press_of(ctx: &Context, owner: Id) {
     PerViewport::<Arenas>::each(ctx, |arenas| {
         for state in arenas.by_root.values_mut() {
             if state.machine.target().is_some_and(|target| target.owner == owner) {
-                state.host_cancel = true;
+                state.host_cancel = Some(craft_behavior::PressCancel::Host);
             }
         }
     });
+}
+
+/// Marks the press `owner` holds open in `viewport` for an end with `reason` at its arena's next lifecycle run, as
+/// [`cancel_press_of`] does, without ending a drag session. Returns whether `owner` holds one there. The runtime layer
+/// calls it through `pointer::cancel_open_press_of`.
+fn cancel_open_press_in(ctx: &Context, viewport: ViewportId, owner: Id, reason: craft_behavior::PressCancel) -> bool {
+    PerViewport::<Arenas>::with(ctx, viewport, |arenas| {
+        let mut found = false;
+        for state in arenas.by_root.values_mut() {
+            if state.machine.target().is_some_and(|target| target.owner == owner) {
+                state.host_cancel = Some(reason);
+                found = true;
+            }
+        }
+        found
+    })
+}
+
+/// Gives the held primary press to the part `part` of the root `owner`, as a drag from `origin`: the move band of a
+/// window floated from a torn-off group carries on the press that tore it off (`Overlay::continue_move`). The arena
+/// that holds the press lets it go with no phase; when no arena holds a press, a plain egui widget holds the primary
+/// button (an app's own popup title), and the owner takes the press from egui's pointer state. The owner's next
+/// lifecycle run reports `DragStart`, and the runs after it the press's own `Drag`, `Release` or `Cancel` from their
+/// pass's input, so the handover turns no held button into an event. Nothing happens when the primary button is up,
+/// when another arena holds a press it cannot hand over, or when `owner` holds the press already, and so a rerun of
+/// the pass that asks again takes nothing. Call it before the owner's step 8 (in its parts step) for the press to show in
+/// the same pass.
+pub(crate) fn hand_over_press(ctx: &Context, owner: Id, part: PartRef, origin: Pos2) {
+    let read = PassRead::of(ctx);
+    let held = PerViewport::<Arenas>::with(ctx, read.viewport, |arenas| {
+        if !arenas.by_root.iter().any(|(root, state)| *root != owner && state.machine.button().is_some()) {
+            return Held::ByNoArena;
+        }
+        let Some((_, state)) = arenas
+            .by_root
+            .iter_mut()
+            .find(|(root, state)| **root != owner && state.machine.button() == Some(PointerButton::Primary) && !state.machine.release_held())
+        else {
+            return Held::Elsewhere;
+        };
+        let Some(start) = state.machine.start() else { return Held::Elsewhere };
+        state.machine = PressMachine::default();
+        state.host_cancel = None;
+        Held::Taken(start.time)
+    });
+    let time = match held {
+        Held::Taken(time) => time,
+        // An egui widget holds the press, or no button is down.
+        Held::ByNoArena => match ctx.input(|input| input.pointer.primary_down().then(|| input.pointer.press_start_time()).flatten()) {
+            Some(time) => time,
+            None => return,
+        },
+        Held::Elsewhere => return,
+    };
+    let target = Hit { owner, part: Some(part), sense: Sense::DRAG, local: false };
+    with_arena_in(ctx, read.viewport, ArenaId::new(owner), read.pass_nr, |state| {
+        state.machine.take_over(target, Sense::DRAG, PressStart::new(origin, PointerButton::Primary, time, 1));
+        state.handed = Some((part, read.pass_nr));
+    });
+}
+
+/// Where `hand_over_press` found the held press.
+enum Held {
+    /// An arena held the primary press and let it go; the press began at this time.
+    Taken(f64),
+    /// No arena but the owner's holds a press.
+    ByNoArena,
+    /// Another arena holds a press it cannot hand over: of another button, or released and waiting for its pass.
+    Elsewhere,
 }
 
 /// Records the transformed body's egui layer.
@@ -485,29 +626,27 @@ impl crate::runtime::Shift for RootRegistration {
 #[derive(Clone, Debug, PartialEq)]
 struct RootRegistration {
     info: RootInfo,
-    own: Vec<PartDecl>,
-    widgets: Vec<Id>,
+    own: Arc<[PartDecl]>,
     layer: Layer,
 }
 
 /// Notes a root's step-8 registration in the open records.
-fn journal_root(ctx: &Context, arena: ArenaId, info: RootInfo, own: &[PartDecl], widgets: &[Id], layer: Layer) {
+fn journal_root(ctx: &Context, arena: ArenaId, info: RootInfo, own: &[PartDecl], layer: Layer) {
     crate::runtime::replay::journal(
         ctx,
-        || (arena, RootRegistration { info, own: own.to_vec(), widgets: widgets.to_vec(), layer }),
-        |ctx, (arena, registration)| register_root_again(ctx, *arena, registration.clone()),
+        || (arena, RootRegistration { info, own: Arc::from(own), layer }),
+        |ctx, (arena, registration)| register_root_again(ctx, *arena, registration),
     );
 }
 
 /// A replayed root's step-8 registration: its own parts, rect, widgets and layer, with no press run.
-fn register_root_again(ctx: &Context, arena: ArenaId, registration: RootRegistration) {
-    journal_root(ctx, arena, registration.info, &registration.own, &registration.widgets, registration.layer);
+fn register_root_again(ctx: &Context, arena: ArenaId, registration: &RootRegistration) {
+    journal_root(ctx, arena, registration.info, &registration.own, registration.layer);
     let pass_nr = pass::pass_nr(ctx, pass::current_viewport(ctx));
     with_arena(ctx, arena, pass_nr, |state| {
         rotate(state, pass_nr);
-        state.own = registration.own;
+        state.own.retain(&registration.own);
         state.root = Some(registration.info);
-        state.widgets = registration.widgets;
         state.last_layer = Some(registration.layer);
     });
 }
@@ -646,10 +785,13 @@ pub(crate) fn part_press(ctx: &Context, owner: Id, part: PartRef) -> PartPress {
         (state.outcome.filter(|outcome| outcome.pass == read.pass_nr), known_in(state, owner))
     });
     let (mods, sample, at) = read.inputs(outcome.and_then(|outcome| outcome.phase));
-    match outcome {
+    let read_press = match outcome {
         Some(outcome) => part_press_in(&outcome, &known, (mods, sample, at), owner, part),
         None => PartPress { press: PressState::new(PressPhase::Idle).mods(mods).sample(sample), hovered: false, hover_pos: None },
-    }
+    };
+    #[cfg(feature = "testing")]
+    known.tally(ctx, read.viewport);
+    read_press
 }
 
 /// What a root registers and reads at step 8.
@@ -706,15 +848,13 @@ pub(crate) fn sense_root(ui: &Ui, spec: RootSpec<'_>) -> RootResult {
     let background = background_shape(spec.id, spec.rect, spec.own_sense | Sense::HOVER);
     pointer::record_widgets_in(ctx, read.viewport, layer, spec.id, &widgets, sense.contains(Sense::CLICK));
     let info = RootInfo { id: spec.id, rect: spec.rect };
-    journal_root(ctx, arena, info, spec.own, &widgets, layer);
+    journal_root(ctx, arena, info, spec.own, layer);
     // The parts last pass registered, which this pass's results read.
     let known = with_arena_in(ctx, read.viewport, arena, read.pass_nr, |state| {
         rotate(state, read.pass_nr);
         state.widens = spec.enabled;
-        state.own.clear();
-        state.own.extend_from_slice(spec.own);
+        state.own.copy_from(spec.own);
         state.root = Some(info);
-        state.widgets = widgets;
         state.last_layer = Some(layer);
         // A root that stepped early while it was not yet known to be inert: an open press ends as the disabled root's
         // would, by stepping again with the cancel.
@@ -732,6 +872,7 @@ pub(crate) fn sense_root(ui: &Ui, spec: RootSpec<'_>) -> RootResult {
         std::iter::once(background).chain(own_shapes(spec.own, spec.id, read.target())),
     );
     let mut response = response;
+    response::restrict_enabled(&mut response, spec.enabled);
     let outcome = outcome_in(ctx, &read, arena, layer, spec.enabled);
     // The root is hovered while a shape of its arena shows hover (`pointer::Under`): its background, a part or a member;
     // it contains the pointer while any shape of the arena lies under it.
@@ -748,25 +889,95 @@ pub(crate) fn sense_root(ui: &Ui, spec: RootSpec<'_>) -> RootResult {
         None => (false, None),
     };
     let inputs = read.inputs(outcome.phase);
-    RootResult {
-        response,
-        parts: part_results_in(&outcome, &known, inputs, spec.id, spec.own),
-        press: shape_press_in(&outcome, inputs.0, inputs.1, spec.id),
-        activation,
-        activated_member,
-        sense,
+    let parts = part_results_in(&outcome, &known, inputs, spec.id, spec.own);
+    #[cfg(feature = "testing")]
+    known.tally(ctx, read.viewport);
+    RootResult { response, parts, press: shape_press_in(&outcome, inputs.0, inputs.1, spec.id), activation, activated_member, sense }
+}
+
+/// The `over` parts that take a press: above the body's members and nested roots (8.3). The body ones are the rows'
+/// (`place_body_parts`).
+fn over_parts(own: &[PartDecl]) -> impl Iterator<Item = &PartDecl> {
+    own.iter().filter(|part| part.over && !part.body && part.sense.takes_press())
+}
+
+/// Whether a root's own `part` is an edge or handle part, not `over` nor in the body, that reaches outside the root's
+/// `rect`: it gets an egui widget of its own, so egui's hit test names the root there and not a raw egui widget beneath.
+fn reaches_out(rect: Rect, part: &PartDecl) -> bool {
+    !part.over && !part.body && part.priority.level >= HitLevel::Edge && !rect.contains_rect(part.shape.bounds())
+}
+
+/// Records the body parts (`PartsCx::in_body`) of the collection `id` on the layer of `ui`, the one its rows show in:
+/// the parts that are not `over` before the item step shows the rows (`over` false), under them in paint order, and
+/// the `over` ones after (`over` true), above them, each `over` one with an egui widget there, so egui's hit test
+/// names the collection over its rows. On a transformed body's layer the shapes lie in the layer's space, as its
+/// members' do, so the press and hover of a body part read in that space.
+pub(crate) fn place_body_parts(ui: &Ui, id: Id, over: bool) {
+    let (ctx, clip, layer) = (ui.ctx(), ui.clip_rect(), ui.layer_id());
+    let arena = ArenaId::new(id);
+    place_body(ctx, (arena, over, layer, clip));
+    if !over {
+        return;
+    }
+    let pass_nr = pass::pass_nr(ctx, pass::current_viewport(ctx));
+    let parts: Vec<PartDecl> = with_arena(ctx, arena, pass_nr, |state| {
+        state.own.iter().filter(|part| part.body && part.over && part.sense.takes_press()).cloned().collect()
+    });
+    let widgets: Vec<Id> = parts
+        .iter()
+        .map(|part| {
+            let widget = over_widget(id, part);
+            response::widget(ui, widget, part.shape.bounds(), part.sense);
+            crate::runtime::egui::access::hide(ctx, widget);
+            widget
+        })
+        .collect();
+    if !widgets.is_empty() {
+        pointer::record_widgets(ctx, layer, id, &widgets, parts.iter().any(|part| part.sense.contains(Sense::CLICK)));
     }
 }
 
-/// The `over` parts that take a press: above the body's members and nested roots (8.3).
-fn over_parts(own: &[PartDecl]) -> impl Iterator<Item = &PartDecl> {
-    own.iter().filter(|part| part.over && part.sense.takes_press())
+/// Records the shapes of the body parts of `arena`'s root on `layer` through `clip`: under the rows (`over` false) at
+/// the bottom of the stack, above them at the position after the members joined so far. Journaled, so a replay
+/// records them in the replaying pass's order.
+fn place_body(ctx: &Context, (arena, over, layer, clip): (ArenaId, bool, Layer, Rect)) {
+    crate::runtime::replay::journal(
+        ctx,
+        || (arena, over, layer, crate::runtime::Clip::new(clip)),
+        |ctx, &(arena, over, layer, clip)| place_body(ctx, (arena, over, layer, clip.rect())),
+    );
+    let read = PassRead::of(ctx);
+    let shapes: Vec<Shape<Id>> = with_arena_in(ctx, read.viewport, arena, read.pass_nr, |state| {
+        rotate(state, read.pass_nr);
+        let local = state.layer == Some(layer);
+        state.body_parts_in = local.then_some(layer);
+        let position = if over { over_position(state.members.len()) } else { 0 };
+        let shapes: Vec<Shape<Id>> = state
+            .own
+            .iter()
+            .filter(|part| part.body && part.over == over)
+            .map(|part| own_part_shape(part, arena.0, position, read.target()).local(local))
+            .collect();
+        // The forwarding widget of a transformed body takes their senses, as it takes its members' (`widen_root`).
+        state.union_sense |= shapes.iter().fold(Sense::empty(), |sense, shape| sense | shape.sense);
+        shapes
+    });
+    if !shapes.is_empty() {
+        pointer::add_shapes_in(ctx, read.viewport, layer, arena.0, clip, shapes);
+    }
 }
 
-/// Whether a root's own `part` is an edge or handle part, not `over`, that reaches outside the root's `rect`: it gets
-/// an egui widget of its own, so egui's hit test names the root there and not a raw egui widget beneath.
-fn reaches_out(rect: Rect, part: &PartDecl) -> bool {
-    !part.over && part.priority.level >= HitLevel::Edge && !rect.contains_rect(part.shape.bounds())
+/// `rect`, a body part's of the root `id` as its part result gives it, in the root's layer space: through the
+/// transformed body's layer when this pass's body parts lie in one, as an access node reports it.
+pub(crate) fn body_rect_in_root(ctx: &Context, id: Id, rect: Rect) -> Rect {
+    let pass_nr = pass::pass_nr(ctx, pass::current_viewport(ctx));
+    let (body, root) = with_arena(ctx, ArenaId::new(id), pass_nr, |state| (state.body_parts_in, state.last_layer));
+    let Some(body) = body.and_then(|layer| areas::layer_map(ctx, layer)) else { return rect };
+    let screen = Rect::from_two_pos(body.to_screen(rect.min), body.to_screen(rect.max));
+    match root.and_then(|layer| areas::layer_map(ctx, layer)) {
+        Some(map) => Rect::from_two_pos(map.to_layer(screen.min), map.to_layer(screen.max)),
+        None => screen,
+    }
 }
 
 fn over_widget(root: Id, part: &PartDecl) -> Id {
@@ -797,6 +1008,55 @@ pub(crate) fn place_over_widgets(ui: &Ui, id: Id, member: Option<ArenaId>, decls
     // A root's widgets are in its widget record from step 8.
     if member.is_some() && !widgets.is_empty() {
         pointer::record_widgets(ctx, layer, arena.0, &widgets, decls.iter().any(|part| part.sense.contains(Sense::CLICK)));
+    }
+}
+
+/// The `over` placements edge panes leave to the containers that show them: one frame per container whose steps 9 to
+/// 16 run, innermost last.
+#[derive(Default)]
+pub(crate) struct HeldOver(Vec<HostFrame>);
+
+/// A running container and the `over` placements its edge panes hold for it.
+struct HostFrame {
+    viewport: ViewportId,
+    layer: Layer,
+    /// The replay records open around the container: a placement held past the end of a record would leave it.
+    records: usize,
+    held: Vec<(Id, Rect, Vec<PartDecl>)>,
+}
+
+/// Opens the frame of the container about to show its children in `ui`, which `close_host` closes.
+pub(crate) fn open_host(ui: &Ui) {
+    let ctx = ui.ctx();
+    let frame = HostFrame { viewport: pass::current_viewport(ctx), layer: ui.layer_id(), records: replay::depth(ctx), held: Vec::new() };
+    pass_state::with::<HeldOver, _>(ctx, |stack| stack.0.push(frame));
+}
+
+/// Closes the frame `open_host` opened for the root or member `id` with the parts `decls`: places the `over` parts its
+/// edge panes held, then its own (`place_over_widgets`). An edge pane whose host runs on its layer, in the same replay
+/// records, holds its own for the host (`waits`): its grip stands above what the host shows after it, the centre that
+/// shares its inner edge.
+pub(crate) fn close_host(ui: &mut Ui, id: Id, member: Option<ArenaId>, decls: &[PartDecl], waits: bool) {
+    let ctx = ui.ctx().clone();
+    let (viewport, layer, records, clip) = (pass::current_viewport(&ctx), ui.layer_id(), replay::depth(&ctx), ui.clip_rect());
+    let (frame, held) = pass_state::with::<HeldOver, _>(&ctx, |stack| {
+        let frame = stack.0.pop();
+        let host = stack.0.last_mut().filter(|host| host.viewport == viewport && host.layer == layer && host.records == records);
+        match host {
+            Some(host) if waits && member.is_none() => {
+                host.held.push((id, clip, decls.to_vec()));
+                (frame, true)
+            }
+            _ => (frame, false),
+        }
+    });
+    for (pane, at, decls) in frame.map(|frame| frame.held).unwrap_or_default() {
+        ui.set_clip_rect(at);
+        place_over_widgets(ui, pane, None, &decls);
+    }
+    ui.set_clip_rect(clip);
+    if !held {
+        place_over_widgets(ui, id, member, decls);
     }
 }
 
@@ -876,7 +1136,7 @@ pub(crate) fn sense_members(ui: &Ui, arena: ArenaId, specs: &[MemberSpec<'_>]) -
     let outcome = with_arena(ctx, arena, pass_nr, |state| {
         rotate(state, pass_nr);
         for spec in specs {
-            let decl = MemberDecl::new(spec.id, spec.rect, spec.sense, spec.parts);
+            let decl = MemberDecl::new(spec.id, spec.rect, spec.sense, spec.parts, spec.enabled);
             if recording {
                 recorded.push(decl.clone());
             }
@@ -895,14 +1155,36 @@ pub(crate) fn sense_members(ui: &Ui, arena: ArenaId, specs: &[MemberSpec<'_>]) -
         .zip(joined)
         .map(|(spec, (local, known))| {
             let view = member_view(&outcome, spec.id, local, pointer_pos);
+            let parts = part_results_in(&outcome, &known, (mods, sample, pointer_pos), spec.id, spec.parts);
+            #[cfg(feature = "testing")]
+            known.tally(ctx, pass::current_viewport(ctx));
             MemberResult {
                 response: response::member(ui, spec.id, spec.rect, spec.enabled, view),
-                parts: part_results_in(&outcome, &known, (mods, sample, pointer_pos), spec.id, spec.parts),
+                parts,
                 press: shape_press_in(&outcome, mods, sample, spec.id),
                 activated: view.press.clicked,
             }
         })
         .collect()
+}
+
+/// The `Response` of the arena member `id` in the running pass, as `sense_members` gives it: from its arena's latest
+/// registration of it, a replay's included, and the arena's outcome of the pass. `None` when no arena of the viewport
+/// holds `id`.
+pub(crate) fn member_response(ui: &Ui, id: Id) -> Option<Response> {
+    let ctx = ui.ctx();
+    let viewport = pass::current_viewport(ctx);
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    let pointer_pos = pointer::with_frame(ctx, |_, hover| hover);
+    let (decl, outcome) = PerViewport::<Arenas>::with(ctx, viewport, |arenas| {
+        arenas.by_root.values().find_map(|state| {
+            let find = |members: &[MemberDecl]| members.iter().find(|member| member.id == id).cloned();
+            // Until the arena's root runs in this pass, `members` holds last pass's registrations.
+            let decl = find(&state.members).or_else(|| (state.pass == pass_nr).then(|| find(&state.previous)).flatten())?;
+            Some((decl, state.outcome.filter(|outcome| outcome.pass == pass_nr).unwrap_or_default()))
+        })
+    })?;
+    Some(response::member(ui, id, decl.rect, decl.enabled, member_view(&outcome, id, decl.local, pointer_pos)))
 }
 
 fn member_view(outcome: &Outcome, id: Id, local: bool, pointer_pos: Option<Pos2>) -> MemberView {
@@ -939,17 +1221,13 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
         .as_ref()
         .map_or((0.0, egui::Vec2::ZERO, None, craft_behavior::Buttons::empty()), |frame| (frame.slop, frame.delta, frame.pos, frame.buttons));
     let (body_layer, host_cancel) = with_arena(ctx, arena, pass_nr, |state| (state.layer, std::mem::take(&mut state.host_cancel)));
-    let cancel = if enabled {
-        pointer::cancel_of_pass(ctx).or(host_cancel.then_some(craft_behavior::PressCancel::Host))
-    } else {
-        Some(craft_behavior::PressCancel::Disabled)
-    };
+    let cancel = if enabled { pointer::cancel_of_pass(ctx).or(host_cancel) } else { Some(craft_behavior::PressCancel::Disabled) };
     let xf = body_layer.and_then(|layer| areas::layer_map(ctx, layer));
     // What the viewport's one resolution of the pointer puts on this arena (`pointer::Under`): hover shows where a press
     // would go.
     let (under, contains, captured) = pointer::with_hover(ctx, read.viewport, |under, captured| {
         let hovered = under.map_or(Hovered::default(), |under| Hovered {
-            press: under.press.hit_of(arena.0).map(Hit::from),
+            press: under.press.hover_of(arena.0).map(Hit::from),
             only: under.hover_top_of(arena.0).map(Hit::from),
         });
         (hovered, under.is_some_and(|under| under.contains(arena.0)), captured)
@@ -1034,8 +1312,18 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
             None if others_press => Hovered::default(),
             None => under,
         };
-        let outcome =
-            Outcome { pass: pass_nr, hover, contains, target: step.target, phase: step.phase, dragging, activated: step.activated, aside, xf };
+        let outcome = Outcome {
+            pass: pass_nr,
+            layer: Some(layer),
+            hover,
+            contains,
+            target: step.target,
+            phase: step.phase,
+            dragging,
+            activated: step.activated,
+            aside,
+            xf,
+        };
         state.outcome = Some(outcome);
         outcome
     });
@@ -1049,10 +1337,19 @@ fn outcome_in(ctx: &Context, read: &PassRead, arena: ArenaId, layer: Layer, enab
 }
 
 /// The end hook's sweep: a press whose root, or whose member owner, was not drawn in the pass ends, so a removed
-/// owner never keeps the pointer captured. egui's own drag ends at the next begin hook.
+/// owner never keeps the pointer captured; the arena's next run reports its `Cancel` with `PressCancel::Removed`
+/// (`PressMachine::remove`). A root still not shown once the button is up has had its release: the cancel it was owed
+/// went with it. egui's own drag ends at the next begin hook.
 fn sweep_undrawn(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
     let pass_nr = pass::pass_nr(ctx, viewport);
+    let held = pointer::with_pass_raw(ctx, |pointer| {
+        pointer.primary_down
+            || pointer
+                .frame
+                .as_ref()
+                .is_some_and(|frame| frame.buttons.intersects(craft_behavior::Buttons::MIDDLE | craft_behavior::Buttons::SECONDARY))
+    });
     let gone = PerViewport::<Arenas>::with(ctx, viewport, |arenas| {
         let mut gone = false;
         for state in arenas.by_root.values_mut() {
@@ -1063,9 +1360,12 @@ fn sweep_undrawn(ctx: &Context) {
                 })
             };
             if orphaned(state) {
-                state.machine = PressMachine::default();
-                state.host_cancel = false;
+                state.machine.remove();
+                state.host_cancel = None;
                 gone = true;
+            }
+            if state.pass != pass_nr && !held && state.machine.removal_pending() {
+                state.machine = PressMachine::default();
             }
         }
         gone
@@ -1075,8 +1375,8 @@ fn sweep_undrawn(ctx: &Context) {
     }
 }
 
-fn any_press_open(ctx: &Context) -> bool {
-    PerViewport::<Arenas>::with(ctx, pass::current_viewport(ctx), |arenas| arenas.by_root.values().any(|state| state.machine.target().is_some()))
+fn any_press_open(ctx: &Context, viewport: ViewportId) -> bool {
+    PerViewport::<Arenas>::with(ctx, viewport, |arenas| arenas.by_root.values().any(|state| state.machine.target().is_some()))
 }
 
 /// The begin hook's note of the parts holding a press as the pass starts, which `pointer::active_part` reads for the
@@ -1086,6 +1386,25 @@ fn note_pressed_parts(ctx: &Context) {
         arenas.by_root.values().filter_map(|state| state.machine.target().and_then(|hit| hit.part.map(|part| (hit.owner, part)))).collect()
     });
     crate::runtime::pointer::set_pressed_parts(ctx, parts);
+}
+
+/// Whether an actually captured press in exactly `layer` already ended by Escape in this pass. This observes
+/// the arena's existing outcome after its body ran; it neither delivers a key nor changes the press machine.
+pub(crate) fn escape_cancelled_in_layer(ctx: &Context, layer: Layer) -> bool {
+    let viewport = pass::current_viewport(ctx);
+    let pass_nr = pass::pass_nr(ctx, viewport);
+    PerViewport::<Arenas>::with(ctx, viewport, |arenas| {
+        arenas.by_root.values().any(|state| {
+            state.pass == pass_nr
+                && state.machine.target().is_none()
+                && state.outcome.is_some_and(|outcome| {
+                    outcome.pass == pass_nr
+                        && outcome.layer == Some(layer)
+                        && outcome.target.is_some()
+                        && matches!(outcome.phase, Some(PressPhase::Cancel { reason: craft_behavior::PressCancel::Escape, .. }))
+                })
+        })
+    })
 }
 
 /// The arena's outcome of the running pass, idle when the root has not run yet.
@@ -1102,26 +1421,78 @@ fn in_owner_space(phase: PressPhase, target: &Hit, xf: Option<LayerMap>) -> Pres
     }
 }
 
-fn known_in(state: &ArenaState, owner: Id) -> Vec<(PartKey, Option<u64>)> {
+/// How many times the part reads of the current viewport of `ctx` searched an owner's parts of the last pass for a
+/// part they read (`part_press_in`).
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn known_part_lookups(ctx: &Context) -> u64 {
+    PerViewport::<Arenas>::with(ctx, pass::current_viewport(ctx), |arenas| arenas.known_lookups)
+}
+
+/// An owner's parts that last pass registered, which this pass's part results read.
+struct Known {
+    parts: Vec<(PartKey, Option<u64>)>,
+    /// The owner's part the open press is on and its bounds when it was last declared.
+    held_rect: Option<(PartRef, Rect)>,
+    /// How many times `has` searched `parts`.
+    #[cfg(feature = "testing")]
+    lookups: std::cell::Cell<u64>,
+}
+
+impl Known {
+    fn has(&self, part: PartRef) -> bool {
+        #[cfg(feature = "testing")]
+        self.lookups.set(self.lookups.get() + 1);
+        self.parts.contains(&(part.key, part.index))
+    }
+
+    /// Adds the searches of `has` to the viewport's count (`known_part_lookups`).
+    #[cfg(feature = "testing")]
+    fn tally(&self, ctx: &Context, viewport: ViewportId) {
+        PerViewport::<Arenas>::with(ctx, viewport, |arenas| arenas.known_lookups += self.lookups.get());
+    }
+}
+
+fn known_in(state: &mut ArenaState, owner: Id) -> Known {
     let parts: &[PartDecl] = if state.root.is_some_and(|root| root.id == owner) {
         &state.previous_own
     } else {
         state.previous.iter().find(|member| member.id == owner).map_or(&[], |member| member.parts.as_slice())
     };
-    parts.iter().map(|part| (part.key, part.index)).collect()
+    let handed =
+        state.handed.filter(|(_, pass)| *pass == state.pass).map(|(part, _)| part).filter(|_| state.root.is_some_and(|root| root.id == owner));
+    // The pressed part's bounds as last declared, kept for the passes it is not declared in while it holds the press.
+    let pressed = state.machine.target().or(state.outcome.and_then(|outcome| outcome.target)).filter(|hit| hit.owner == owner);
+    let declared = pressed
+        .and_then(|hit| hit.part)
+        .and_then(|part| parts.iter().find(|decl| decl.key == part.key && decl.index == part.index).map(|decl| (owner, part, decl.shape.bounds())));
+    let known = parts.iter().map(|part| (part.key, part.index)).chain(handed.map(|part| (part.key, part.index))).collect();
+    if declared.is_some() {
+        state.held_rect = declared;
+    }
+    Known {
+        parts: known,
+        held_rect: state.held_rect.filter(|(held, _, _)| *held == owner).map(|(_, part, rect)| (part, rect)),
+        #[cfg(feature = "testing")]
+        lookups: std::cell::Cell::new(0),
+    }
 }
 
 /// The part results of one owner: a part reads the press phase when it is the press winner, `Hover` when it is
 /// the topmost shape under the pointer, else idle. A part first registered this pass is not in last pass's
 /// registrations and reads idle.
+///
+/// The part an open press is on keeps a result while the press runs though `parts` no longer declares it (it scrolled
+/// out of view, its shape went empty, its owner stopped declaring it mid-drag): the press's drag, its release and its
+/// cancel still reach the owner, so a gesture it began always gets its close. Its bounds are the ones it last had.
 fn part_results_in(
     outcome: &Outcome,
-    known: &[(PartKey, Option<u64>)],
+    known: &Known,
     (mods, sample, at): (Mods, Option<PointerSample>, Option<Pos2>),
     owner: Id,
     decls: &[PartDecl],
 ) -> PartResults {
-    decls
+    let mut results: PartResults = decls
         .iter()
         .map(|decl| {
             let read = part_press_in(outcome, known, (mods, sample, at), owner, decl.part_ref());
@@ -1137,25 +1508,40 @@ fn part_results_in(
                     sense: decl.sense,
                     inactive: decl.inactive,
                     held: decl.held,
+                    body: decl.body,
                 },
             )
         })
-        .collect()
+        .collect();
+    if let Some(target) = outcome.target.filter(|target| target.owner == owner)
+        && let Some(part) = target.part
+        && !results.contains_key(&(part.key, part.index))
+    {
+        let read = part_press_in(outcome, known, (mods, sample, at), owner, part);
+        if read.press.phase.start().is_some() {
+            let rect = known.held_rect.filter(|(held, _)| *held == part).map_or(Rect::NOTHING, |(_, rect)| rect);
+            let result = PartResult { rect, press: read.press, sense: target.sense, ..PartResult::IDLE };
+            results.insert((part.key, part.index), result);
+        }
+    }
+    results
 }
 
 /// One part's press: the phase when it is the press winner, `Hover` when it is the topmost shape under the pointer,
-/// else idle. A part not in `known` reads idle.
+/// else idle. A part not in `known` reads idle. `known` is searched only for a part that a hit of the pass names, so
+/// an owner with many parts reads them in time linear in their count.
 fn part_press_in(
     outcome: &Outcome,
-    known: &[(PartKey, Option<u64>)],
+    known: &Known,
     (mods, sample, at): (Mods, Option<PointerSample>, Option<Pos2>),
     owner: Id,
     part: PartRef,
 ) -> PartPress {
-    let is_known = known.contains(&(part.key, part.index));
-    let mine = |hit: &Hit| hit.owner == owner && hit.part == Some(part);
-    let won = outcome.target.filter(|target| is_known && mine(target));
-    let hover = outcome.hover.find(|hit| is_known && mine(hit));
+    let mine = |hit: &Hit| hit.owner == owner && hit.part == Some(part) && known.has(part);
+    // A press that went down on the part last pass carries on there whether or not the part was declared since.
+    let carries_on = !matches!(outcome.phase, None | Some(PressPhase::Down { .. }));
+    let won = outcome.target.filter(|target| target.owner == owner && target.part == Some(part) && (carries_on || known.has(part)));
+    let hover = outcome.hover.find(|hit| mine(hit));
     let hovered = hover.is_some();
     let hover_pos = hover.zip(at).map(|(hit, at)| if hit.local { outcome.xf.map_or(at, |map| map.to_layer(at)) } else { at });
     let phase = match (won, outcome.phase) {
@@ -1164,8 +1550,9 @@ fn part_press_in(
         _ => PressPhase::Idle,
     };
     let captured = won.is_some() && outcome.dragging && phase.is_drag();
-    let context = aside_at(outcome, |hit| is_known && mine(hit));
-    let press = PressState::new(phase).mods(mods).sample(sample).captured(captured).context(context);
+    let context = aside_at(outcome, mine);
+    let dragged = won.is_some() && outcome.dragging && !matches!(phase, PressPhase::Release { .. });
+    let press = PressState::new(phase).mods(mods).sample(sample).captured(captured).context(context).with_dragged(dragged);
     PartPress { press, hovered, hover_pos }
 }
 
@@ -1188,7 +1575,8 @@ fn shape_press_in(outcome: &Outcome, mods: Mods, sample: Option<PointerSample>, 
     };
     let captured = won.is_some() && phase.is_drag();
     let context = aside_at(outcome, |hit| hit.owner == owner && hit.part.is_none());
-    PressState::new(phase).mods(mods).sample(sample).captured(captured).context(context)
+    let dragged = won.is_some() && outcome.dragging && !matches!(phase, PressPhase::Release { .. });
+    PressState::new(phase).mods(mods).sample(sample).captured(captured).context(context).with_dragged(dragged)
 }
 
 /// The cursor a hovered part of `decls` declares, if any: the sensing core's request for the cursor service.

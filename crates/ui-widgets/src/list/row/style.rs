@@ -2,7 +2,7 @@
 
 use super::placement::Sizes;
 use crate::display::divider::SeparatorRule;
-use crate::style::{ComponentStyle, DataColor, Flags, IconLook, StyleColor, StyleCx, SurfaceLook, TextLook};
+use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, IconLook, StyleColor, StyleCx, SurfaceLook, TextLook};
 use craft_behavior::Metrics;
 use craft_theme::{Contrast, Rgba, Stateful, States, contrast_ratio, identifiable_outline, over};
 
@@ -17,6 +17,8 @@ pub struct ListRowStyle {
     pub(super) surface: SurfaceLook,
     #[style(metrics)]
     pub(super) metrics: Metrics,
+    #[style(focus)]
+    pub(super) focus: FocusLook,
     /// The label.
     #[style(text)]
     pub(super) text: TextLook,
@@ -26,6 +28,9 @@ pub struct ListRowStyle {
     /// The row's trailing icons.
     #[style(icon)]
     pub(super) trailing_icon: IconLook,
+    /// The ink of a strong trailing text part by the part's own state (`part_enabled`): none of its own while enabled,
+    /// so the part reads in the row's muted ink, and `text.disabled` while disabled.
+    pub(super) part_text: Stateful<Option<StyleColor>>,
     /// The glyph of a toggle cell that is on and of a link between thumbnails that links: `text.muted` at rest, the
     /// normal ink under the pointer.
     #[style(icon)]
@@ -44,11 +49,20 @@ pub struct ListRowStyle {
     #[style(text)]
     pub(super) cell_muted: TextLook,
 
+    /// The edge of an off toggle cell's empty box (`ToggleCell::off_box`): `line.control_edge`, `stroke.thin` wide.
+    pub(super) toggle_box: StyleColor,
+    /// The inside of that box: `surface.sunken`, a little darker than the row.
+    pub(super) toggle_box_fill: StyleColor,
+    /// The ink of a lead column's time line ([`LeadColumn::time`](super::LeadColumn::time)): `accent.text`, as every
+    /// time value reads.
+    pub(super) time: StyleColor,
     /// The frame at the edge of each thumbnail's slot, around its picture: `line.frame`, `stroke.thin` wide.
     pub(super) thumb_frame: StyleColor,
-    pub(super) thumb_frame_width: f32,
     /// The rule of a separator row and its room, as a menu's separator has.
     pub(super) separator: SeparatorRule,
+    /// A job card's fill ([`ProgressLayout::Card`](super::ProgressLayout::Card)), which it paints under the room it
+    /// keeps above itself; `None` for every other row, whose surface is its fill.
+    pub(super) card_fill: Option<Stateful<StyleColor>>,
     pub(super) sizes: Sizes,
 }
 
@@ -71,6 +85,86 @@ impl RowForm {
             _ if option => RowForm::Option,
             _ => RowForm::List,
         }
+    }
+}
+
+/// How the active row of a menu, a popup list's command rows and the palette, and an open menu bar title, show it. An
+/// app sets it once at its root (`RootEnv::values`); the default is the accent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum CommandHighlight {
+    /// `accent.solid` with `text.on_accent`.
+    #[default]
+    Accent,
+    /// The hover tint (`state.hover`) with the row's own ink, as a row with an open submenu shows it.
+    Hover,
+}
+
+/// How the chosen row of a listbox (a select's or a combo box's open list) shows it. An app sets it once at its root
+/// (`RootEnv::values`); the default is the selection's fill, as a list's selected row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ChosenOption {
+    /// `state.selected` with `text.on_selected`, and a check mark before the chosen row's text.
+    #[default]
+    Selected,
+    /// `accent.solid` with `text.on_accent`, apart from a list's selected rows, and no mark column: the fill alone
+    /// marks the chosen row. FilmCraft's.
+    Accent,
+}
+
+impl ChosenOption {
+    /// The fill and the ink of a chosen option: a list's chosen row, a filled tab, the current row of a filled value
+    /// menu.
+    pub fn fill_and_ink(self, colors: &craft_theme::ColorTokens) -> (Rgba, Rgba) {
+        match self {
+            ChosenOption::Selected => (colors.state.selected, colors.text.on_selected),
+            ChosenOption::Accent => (colors.accent.solid, colors.text.on_accent),
+        }
+    }
+}
+
+/// How tall a row with a thumbnail stands, and how far a tree row indents per level. An app sets it at its root or on
+/// the scope of a list (`with_env`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ThumbRows {
+    /// The thumbnail with `space.gap.stack` around it, at least a standard control and the panel padding high; a level
+    /// of indent is an icon slot.
+    #[default]
+    Roomy,
+    /// The thumbnail with `space.gap.tight` around it, at least the row's own height; a level of indent is a small
+    /// icon and `space.gap.tight`: VectorCraft's Layers panel.
+    Tight,
+}
+
+/// How far a tree row indents per level, in points: a host whose tree narrows its step as it deepens sets it on the
+/// scope of the lists (`with_env`), and changes it when the room its names need does. `0`, the default, keeps the size
+/// set's own step: an icon slot, or `ThumbRows::Tight`'s small icon and `space.gap.tight`. The label, the icon and the
+/// disclosure all follow it, and so does the `AccessKit` tree's level: only the step changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+pub struct TreeIndent(f32);
+
+impl TreeIndent {
+    /// A host's step, in points; `0` (or no value) keeps the size set's own step.
+    pub const fn new(step: f32) -> Self {
+        TreeIndent(step)
+    }
+
+    /// The step in points, as given.
+    pub const fn step(self) -> f32 {
+        self.0
+    }
+}
+
+impl std::hash::Hash for TreeIndent {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // (a length folded into the style key by its bits: `f32` has no `Hash` of its own)
+        std::hash::Hash::hash(&self.0.to_bits(), state);
     }
 }
 
@@ -106,10 +200,12 @@ pub(super) fn fill_of(cx: &StyleCx<'_>, key: FillKey) -> Stateful<StyleColor> {
         // resting on a row adds nothing, and a chosen option keeps the selected fill.
         fill = fill.off(States::new(c(rest), c(rest), c(rest), c(rest)));
     }
+    let chosen = cx.env::<ChosenOption>();
     if key.form == RowForm::Option {
-        fill = fill.on(States::new(c(state.selected), c(state.selected), c(state.selected), c(state.selected)));
+        let (on, _) = chosen.fill_and_ink(&cx.tokens.color);
+        fill = fill.on(States::new(c(on), c(on), c(on), c(on)));
     }
-    for rule in flag_rules(key.form) {
+    for rule in flag_rules(key.form, cx.env::<CommandHighlight>(), chosen) {
         let rgba = match rule.fill {
             RuleFill::Tinted => tinted,
             RuleFill::Selected => state.selected,
@@ -165,20 +261,26 @@ struct FlagRule {
 /// the fill under it: the lead row on a selected row paints the selected hover fill with `text.on_selected`, a
 /// selected row shows its selection whether or not it is emphasized, an emphasized row that is not selected keeps its
 /// hover-like fill and base ink, and the lead row alone keeps the hover tint. The command
-/// form of a menu paints the lead row with `accent.solid` and `text.on_accent`. The option form paints the chosen row
-/// with `state.selected` and `text.on_selected`, lead or not, and the lead row alone with `state.hover`.
-fn flag_rules(form: RowForm) -> Vec<FlagRule> {
+/// form of a menu paints the lead row as `highlight` says: `accent.solid` with `text.on_accent`, or the hover tint with
+/// the base ink. The option form paints the chosen row as `chosen` says, `state.selected` with `text.on_selected` or
+/// `accent.solid` with `text.on_accent`, lead or not, and the lead row alone with `state.hover`.
+fn flag_rules(form: RowForm, highlight: CommandHighlight, chosen: ChosenOption) -> Vec<FlagRule> {
     let emphasized = FlagRule { flags: Flags::EMPHASIZED, fill: RuleFill::Tinted, ink: RuleInk::Base };
     match form {
         RowForm::Command => {
             let emphasized = FlagRule { fill: RuleFill::Hover, ..emphasized };
-            return vec![emphasized, FlagRule { flags: Flags::LEAD, fill: RuleFill::Accent, ink: RuleInk::OnAccent }];
+            let lead = match highlight {
+                CommandHighlight::Accent => FlagRule { flags: Flags::LEAD, fill: RuleFill::Accent, ink: RuleInk::OnAccent },
+                CommandHighlight::Hover => FlagRule { flags: Flags::LEAD, ..emphasized },
+            };
+            return vec![emphasized, lead];
         }
         RowForm::Option => {
-            return vec![
-                FlagRule { flags: Flags::SELECTED, fill: RuleFill::Selected, ink: RuleInk::OnSelected },
-                FlagRule { flags: Flags::LEAD, fill: RuleFill::Hover, ink: RuleInk::Base },
-            ];
+            let chosen = match chosen {
+                ChosenOption::Selected => FlagRule { flags: Flags::SELECTED, fill: RuleFill::Selected, ink: RuleInk::OnSelected },
+                ChosenOption::Accent => FlagRule { flags: Flags::SELECTED, fill: RuleFill::Accent, ink: RuleInk::OnAccent },
+            };
+            return vec![chosen, FlagRule { flags: Flags::LEAD, fill: RuleFill::Hover, ink: RuleInk::Base }];
         }
         RowForm::List => {}
     }
@@ -192,8 +294,8 @@ fn flag_rules(form: RowForm) -> Vec<FlagRule> {
 
 /// The row looks of the collection items, on a `StyleCx`: lists, menus and popup lists share them.
 pub trait RowStyleCx {
-    /// The fill of a row of a menu or popup list: the active (lead) row is a command highlight in `accent.solid`, and a
-    /// row with an open submenu (emphasized) keeps the hover tint.
+    /// The fill of a row of a menu or popup list: the active (lead) row is the command highlight ([`CommandHighlight`]),
+    /// and a row with an open submenu (emphasized) keeps the hover tint.
     fn command_row_surface(&self) -> Stateful<StyleColor>;
 
     /// The surface of a face of a menu: the command highlight on square corners, as the old menu rows and bar titles
@@ -204,8 +306,8 @@ pub trait RowStyleCx {
     /// fills, and `text.disabled` on a disabled item.
     fn row_ink(&self, base: Rgba) -> Stateful<StyleColor>;
 
-    /// The ink of a menu or popup list row: `base`, `text.on_accent` on the active row, and `text.disabled` on a
-    /// disabled row.
+    /// The ink of a menu or popup list row: `base`, the command highlight's ink on the active row, and `text.disabled` on
+    /// a disabled row.
     fn command_row_ink(&self, base: Rgba) -> Stateful<StyleColor>;
 }
 
@@ -250,7 +352,7 @@ pub(super) fn row_ink_of(cx: &StyleCx<'_>, base: StyleColor, form: RowForm) -> S
     let on_accent = cx.color(cx.tokens.color.text.on_accent);
     let disabled = cx.color(cx.tokens.color.text.disabled);
     let mut ink = Stateful::new(base).off(States::new(base, base, base, disabled)).on(States::new(on_selected, on_selected, on_selected, disabled));
-    for rule in flag_rules(form) {
+    for rule in flag_rules(form, cx.env::<CommandHighlight>(), cx.env::<ChosenOption>()) {
         ink = ink.when(
             rule.flags,
             match rule.ink {

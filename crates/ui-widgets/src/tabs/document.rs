@@ -5,7 +5,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use super::{Tab, TabStrip};
+use super::{Tab, TabAlign, TabStrip};
 use crate::contract::{
     CollectionEvent, ContextMenuRequest, DropAt, DropKind, DropPlace, ListDrag, OsFiles, Props as _, ReorderRule, ShowCollection as _,
     ShowContainer as _, Sizing,
@@ -28,6 +28,12 @@ pub struct DocumentTab<D> {
     pub label: Label,
     /// Unsaved changes: the tab shows the modified mark.
     pub modified: bool,
+    /// The modified mark after the whole label is set off from it by a space (`Title *`, not `Title*`); the mark after
+    /// a name part and the marker dot are unchanged. Off by default.
+    pub spaced_mark: bool,
+    /// The length in bytes of the label's name part (the document's name before its zoom and colour mode): the
+    /// modified mark follows the name, not the whole label. `None`: the label is all name.
+    pub name_len: Option<usize>,
     /// The tab shows a close button.
     pub closable: bool,
     /// How far the document has opened, between 0 and 1; `None` for a document that is open.
@@ -40,21 +46,43 @@ pub struct DocumentTab<D> {
     pub tooltip: Option<Label>,
     /// The tab can be dragged and key-moved, and other tabs can be dropped past it (default true).
     pub movable: bool,
+    /// The tab's own automation key, on its member node; its close button is `<key>.close`.
+    pub key: Option<std::sync::Arc<str>>,
+    /// The tab's part in the overflow list: its entry is `<strip key>.list.<list key>`.
+    pub list_key: Option<std::sync::Arc<str>>,
 }
 
 impl<D> DocumentTab<D> {
+    /// The tab's part in the overflow list, `<strip key>.list.<list key>`.
+    #[must_use]
+    pub fn list_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.list_key = Some(key.into());
+        self
+    }
+
+    /// The tab's own automation key (`key`), on its member node; its close button is `<key>.close`.
+    #[must_use]
+    pub fn key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
     /// A closable, unmodified tab for document `id` named `label`.
     pub fn new(id: D, label: impl Into<Label>) -> Self {
         DocumentTab {
             id,
             label: label.into(),
             modified: false,
+            spaced_mark: false,
+            name_len: None,
             closable: true,
             progress: None,
             detail: None,
             close_label: None,
             tooltip: None,
             movable: true,
+            key: None,
+            list_key: None,
         }
     }
 
@@ -62,6 +90,20 @@ impl<D> DocumentTab<D> {
     #[must_use]
     pub fn modified(mut self, on: bool) -> Self {
         self.modified = on;
+        self
+    }
+
+    /// Whether a space sets the modified mark off from the label it follows.
+    #[must_use]
+    pub fn spaced_mark(mut self, on: bool) -> Self {
+        self.spaced_mark = on;
+        self
+    }
+
+    /// The label's name part: its first `len` bytes, which the modified mark follows.
+    #[must_use]
+    pub fn name_len(mut self, len: usize) -> Self {
+        self.name_len = Some(len);
         self
     }
 
@@ -129,7 +171,8 @@ fn keeps_fixed<D: PartialEq>(tabs: &[DocumentTab<D>], moved: &[D], to: usize) ->
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum DocumentTabsEvent<D> {
-    /// The tab was selected: a click, Space or Enter, or a drag of another payload resting over the tab.
+    /// The tab was selected: a click (on the tab already selected too), Space or Enter, or a drag of another payload
+    /// resting over the tab.
     Selected(D),
     /// The tab was activated: Enter, or a double click.
     Activated(D),
@@ -137,6 +180,8 @@ pub enum DocumentTabsEvent<D> {
     CloseRequested(D),
     /// The tab was picked in the overflow menu: the host shows it.
     Picked(D),
+    /// A pointer began dragging this document's tab.
+    DragStarted(D),
     /// The tabs moved within the strip: now before `before`, or last when `None`.
     #[non_exhaustive]
     Reordered {
@@ -145,13 +190,13 @@ pub enum DocumentTabsEvent<D> {
         /// The tab they now sit before.
         before: Option<D>,
     },
-    /// Tabs of another group dropped on this strip, on the tab `over`.
+    /// Tabs of another group dropped on this strip, on the tab `over` or on none.
     #[non_exhaustive]
     DroppedInto {
         /// The dropped documents in the order they had.
         documents: Vec<D>,
-        /// The tab the drop landed on.
-        over: D,
+        /// The tab the drop landed on; `None` in the room after the tabs, or on a strip with no tabs.
+        over: Option<D>,
     },
     /// The tab was dragged out and released over no strip: float it at `at`.
     #[non_exhaustive]
@@ -190,6 +235,18 @@ pub struct DocumentTabsOutput<D> {
 
 type Area<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 
+/// Which of a strip's closable tabs show their close button, and where ([`DocumentTabs::closes`]). Either way every
+/// closable tab closes by the Close command and a middle click.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TabCloses {
+    /// Every closable tab, on the platform's side of its title ([`close_side`](super::close_side)).
+    #[default]
+    Platform,
+    /// The shown tab only, before its title at the reading start: FilmCraft's sequence tabs.
+    ShownBeforeTitle,
+}
+
 /// The tab strip of one document group. Give the strips of all groups the same `accepts` rule (the default takes
 /// every group) and a tab dropped from one reaches the other as `DroppedInto`.
 #[must_use = "show the tabs with `show`"]
@@ -203,8 +260,13 @@ pub struct DocumentTabs<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug
     tear_off: bool,
     large: bool,
     takes_files: bool,
+    wheel_selects: bool,
+    key: Option<std::sync::Arc<str>>,
     leading: Option<Area<'a>>,
     trailing: Option<Area<'a>>,
+    sizing: Option<Sizing>,
+    closes: TabCloses,
+    align: TabAlign,
 }
 
 impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> DocumentTabs<'a, D> {
@@ -218,9 +280,33 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
             tear_off: false,
             large: false,
             takes_files: false,
+            wheel_selects: false,
+            key: None,
             leading: None,
             trailing: None,
+            sizing: None,
+            closes: TabCloses::Platform,
+            align: TabAlign::Start,
         }
+    }
+
+    /// Which closable tabs show their close button, and where.
+    pub fn closes(mut self, closes: TabCloses) -> Self {
+        self.closes = closes;
+        self
+    }
+
+    /// Sizes the strip: [`Sizing::Content`] takes its tabs' width. Unset, the strip takes its row.
+    pub fn sizing(mut self, sizing: Sizing) -> Self {
+        self.sizing = Some(sizing);
+        self
+    }
+
+    /// The edge the shown tabs pack against when they leave room over: [`TabAlign::End`] sets them at the row's end
+    /// (FilmCraft's sequence tabs in the Timeline's header), and the tabs that do not fit still go to the overflow menu.
+    pub fn align(mut self, align: TabAlign) -> Self {
+        self.align = align;
+        self
     }
 
     /// The document the group shows.
@@ -265,14 +351,54 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
         self
     }
 
+    /// With `on`, the wheel steps the shown tab: passed to `TabStrip::wheel_selects`.
+    pub fn wheel_selects(mut self, on: bool) -> Self {
+        self.wheel_selects = on;
+        self
+    }
+
+    /// The strip's automation key, which goes to the `TabStrip` the pattern builds; its overflow button is
+    /// `<key>.more`, the overflow list's entries `<key>.list.<list key>` (`DocumentTab::list_key`), and a tab without
+    /// a key of its own `<key>.<index>`.
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
     /// Shows the group's strip.
     pub fn show(self, ui: &mut Ui) -> DocumentTabsOutput<D> {
-        let DocumentTabs { label, tabs, selected, reorderable, tear_off, leading, trailing, large, takes_files } = self;
+        let DocumentTabs {
+            label,
+            tabs,
+            selected,
+            reorderable,
+            tear_off,
+            leading,
+            trailing,
+            large,
+            takes_files,
+            wheel_selects,
+            key: strip_key,
+            sizing,
+            closes,
+            align,
+        } = self;
         let source = keyed(tabs, |tab: &DocumentTab<D>| tab.id.clone()).with_text(|tab| Cow::Borrowed(tab.label.as_str()));
         let make_strip = || {
             let mut strip = TabStrip::new(label.clone())
                 .takes_drop(DropKind::new(DropPlace::Between, |_: &ListDrag<D>, _| true))
-                .can_close(move |key: &D| tabs.iter().any(|tab| &tab.id == key && tab.closable));
+                .can_close(move |key: &D| tabs.iter().any(|tab| &tab.id == key && tab.closable))
+                .entry_key(move |key: &D| tabs.iter().find(|tab| &tab.id == key).and_then(|tab| tab.list_key.clone()))
+                .align(align);
+            if let Some(key) = &strip_key {
+                strip = strip.automation_key(key.clone());
+            }
+            if let Some(sizing) = sizing {
+                strip = strip.sizing(sizing);
+            }
+            if wheel_selects {
+                strip = strip.wheel_selects();
+            }
             if takes_files {
                 strip = strip.takes_drop(DropKind::new(DropPlace::Between, |_: &OsFiles, _| true));
             }
@@ -289,7 +415,7 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                 strip = strip
                     .reorder(ReorderRule::new())
                     // The held tab is the preview; production shows no filename badge beside the pointer.
-                    .drag_badge(false)
+                    .drag_preview(crate::contract::RowPreview::None)
                     .can_drag(move |key: &D| tabs.iter().find(|tab| &tab.id == key).is_none_or(|tab| tab.movable))
                     .accepts(move |drag: &ListDrag<D>, _, insert| {
                         // `insert` counts every tab; `keeps_fixed` takes the place among the tabs left without the dragged ones.
@@ -305,12 +431,29 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                 if cx.row.pointer_over {
                     *hovered.borrow_mut() = Some(key.clone());
                 }
-                let Some(document) = tabs.iter().find(|tab| &tab.id == key) else {
+                let Some((index, document)) = tabs.iter().enumerate().find(|(_, tab)| &tab.id == key) else {
                     return Tab::new(Label::default()).closable(false);
                 };
-                let mut tab = Tab::new(document.label.clone()).closable(document.closable);
+                let mut tab = Tab::new(document.label.clone());
+                tab = match closes {
+                    TabCloses::Platform => tab.closable(document.closable),
+                    // The tab's button shows on the shown tab only; the strip's `can_close` keeps the others closable.
+                    TabCloses::ShownBeforeTitle => tab.closable(document.closable && selected.as_ref() == Some(key)).close_before_title(),
+                };
+                // A tab's own key is whole; a tab without one is named by its place under the strip's key.
+                let tab_key =
+                    document.key.clone().or_else(|| strip_key.as_deref().map(|strip| crate::runtime::access::part_key(strip, &index.to_string())));
+                if let Some(tab_key) = tab_key {
+                    tab = tab.automation_key(tab_key);
+                }
                 if document.modified {
                     tab = tab.modified();
+                }
+                if document.spaced_mark {
+                    tab = tab.spaced_mark();
+                }
+                if let Some(len) = document.name_len {
+                    tab = tab.name_len(len);
                 }
                 if let Some(fraction) = document.progress {
                     tab = tab.progress(fraction);
@@ -390,8 +533,14 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
         let response = shown.response.response.clone();
         for event in shown.response.events {
             match event {
-                CollectionEvent::Selection(SelectionChange::Set(keys)) => events.extend(keys.last().cloned().map(DocumentTabsEvent::Selected)),
+                CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
+                    events.extend(keys.last().cloned().map(DocumentTabsEvent::Selected))
+                }
+                // A click on the tab already selected selects it again, as a dock group's tab click does: the host
+                // brings its document forward.
+                CollectionEvent::Picked { key, .. } => events.push(DocumentTabsEvent::Selected(key)),
                 CollectionEvent::Activate(key) => events.push(DocumentTabsEvent::Activated(key)),
+                CollectionEvent::DragStarted(key) => events.push(DocumentTabsEvent::DragStarted(key)),
                 CollectionEvent::Reorder(edit) => {
                     if let (Some(moved), true) = (edit.value(), matches!(edit, EditEvent::Set { .. } | EditEvent::Commit { .. })) {
                         let remaining: Vec<&D> = tabs.iter().map(|tab| &tab.id).filter(|id| !moved.keys.contains(id)).collect();
@@ -407,8 +556,8 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                     if let Some(files) = payload.get::<OsFiles>() {
                         events
                             .push(DocumentTabsEvent::FilesDropped { files: files.files.clone(), before: tabs.get(insert).map(|tab| tab.id.clone()) });
-                    } else if let (Some(drag), Some(over)) = (payload.get::<ListDrag<D>>(), key) {
-                        events.push(DocumentTabsEvent::DroppedInto { documents: drag.keys.clone(), over });
+                    } else if let Some(drag) = payload.get::<ListDrag<D>>() {
+                        events.push(DocumentTabsEvent::DroppedInto { documents: drag.keys.clone(), over: key });
                     }
                 }
                 _ => {}
