@@ -89,6 +89,7 @@ impl HeaderTracker {
 /// decodes; a frame that does not refresh the entropy probabilities restores the previous
 /// ones only afterwards, in [`HeaderTracker::observe`].
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct HeaderSnapshot {
     pub tag: FrameTag,
     pub header: FrameHeader,

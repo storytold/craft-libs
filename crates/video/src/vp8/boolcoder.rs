@@ -9,6 +9,7 @@
 /// carries it (`VABoolCoderContextVPX`): the current range, the top byte of the value
 /// register, and the bits remaining in that byte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BoolContext {
     pub range: u8,
     pub value: u8,
