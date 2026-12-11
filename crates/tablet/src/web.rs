@@ -71,6 +71,35 @@ impl PenPressure {
     }
 }
 
+/// One canvas's pen contact. Only a press on this canvas claims its pointer ID; document events from any
+/// other pointer (including a pen that started on a different canvas) cannot change its pressure.
+#[derive(Default)]
+#[cfg(any(all(target_arch = "wasm32", feature = "egui"), test))]
+struct CanvasPressure {
+    active: Option<i32>,
+    pressure: PenPressure,
+}
+
+#[cfg(any(all(target_arch = "wasm32", feature = "egui"), test))]
+impl CanvasPressure {
+    fn event(&mut self, id: i32, kind: &str, phase: Phase, force: f32) {
+        if phase == Phase::Down {
+            self.active = (kind == "pen").then_some(id);
+        } else if self.active != Some(id) {
+            return;
+        } else if phase == Phase::End {
+            self.active = None;
+        }
+        self.pressure.event(kind, phase, force);
+    }
+
+    fn take(&mut self) -> Option<f32> {
+        self.pressure.take()
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "egui"))]
+pub(crate) use page::CanvasReader;
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 pub use page::{install, take};
 
@@ -114,6 +143,55 @@ mod page {
             .try_for_each(|(target, kind)| target.add_event_listener_with_callback_and_bool(kind, listener_fn, true));
         listener.forget();
         added
+    }
+
+    #[cfg(feature = "egui")]
+    pub(crate) struct CanvasReader {
+        pressure: std::rc::Rc<RefCell<super::CanvasPressure>>,
+        listener: Closure<dyn Fn(web_sys::PointerEvent)>,
+        targets: Vec<(web_sys::EventTarget, &'static str)>,
+    }
+
+    #[cfg(feature = "egui")]
+    impl CanvasReader {
+        pub(crate) fn install(canvas: &web_sys::HtmlCanvasElement) -> Result<Self, wasm_bindgen::JsValue> {
+            use std::rc::Rc;
+            let pressure: Rc<RefCell<super::CanvasPressure>> = Rc::default();
+            let shared = Rc::clone(&pressure);
+            let listener = Closure::<dyn Fn(web_sys::PointerEvent)>::new(move |event: web_sys::PointerEvent| {
+                let phase = match event.type_().as_str() {
+                    "pointerdown" => Phase::Down,
+                    "pointermove" => Phase::Move,
+                    _ => Phase::End,
+                };
+                shared.borrow_mut().event(event.pointer_id(), &event.pointer_type(), phase, event.pressure());
+            });
+            let mut reader = Self { pressure, listener, targets: Vec::new() };
+            let canvas_target: web_sys::EventTarget = canvas.clone().into();
+            let page = canvas.owner_document().map_or_else(|| canvas_target.clone(), Into::into);
+            // Only down is canvas-local. An active contact keeps reporting from outside the canvas.
+            for (target, kind) in
+                [(canvas_target, "pointerdown"), (page.clone(), "pointermove"), (page.clone(), "pointerup"), (page, "pointercancel")]
+            {
+                target.add_event_listener_with_callback_and_bool(kind, reader.listener.as_ref().unchecked_ref(), true)?;
+                reader.targets.push((target, kind));
+            }
+            Ok(reader)
+        }
+
+        pub(crate) fn take(&mut self) -> Option<f32> {
+            self.pressure.borrow_mut().take()
+        }
+    }
+
+    #[cfg(feature = "egui")]
+    impl Drop for CanvasReader {
+        fn drop(&mut self) {
+            // Also removes any listeners installed before a partial install failed.
+            for (target, kind) in &self.targets {
+                let _ = target.remove_event_listener_with_callback_and_bool(kind, self.listener.as_ref().unchecked_ref(), true);
+            }
+        }
     }
 
     /// The pen pressure for the frame about to draw: the latest since the last frame, if any.

@@ -94,3 +94,25 @@ fn a_mouse_and_a_finger_report_none() {
         }
     }
 }
+
+#[test]
+fn each_canvas_consumes_only_the_pressure_from_its_own_contact() {
+    let mut a = crate::web::CanvasPressure::default();
+    let mut b = crate::web::CanvasPressure::default();
+    // The two presses started on different canvases. The subsequent document events go to both.
+    a.event(1, "pen", Down, 0.25);
+    b.event(2, "pen", Down, 0.65);
+    for canvas in [&mut a, &mut b] {
+        canvas.event(1, "pen", Move, 0.4);
+        canvas.event(2, "pen", Move, 0.8);
+        canvas.event(1, "pen", End, 0.0);
+        canvas.event(1, "pen", Move, 0.0);
+    }
+    assert_eq!(b.take(), Some(0.8), "B repaints first without draining A");
+    assert_eq!(a.take(), Some(0.4), "A receives its last pressure even after release outside it");
+    assert_eq!(a.take(), None);
+    assert_eq!(b.take(), None);
+    b.event(2, "pen", Move, 0.3);
+    b.event(3, "mouse", Down, 0.5);
+    assert_eq!(b.take(), None, "a new mouse press on B clears B's pending pen force");
+}

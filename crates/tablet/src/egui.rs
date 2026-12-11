@@ -204,7 +204,7 @@ pub struct Tablet {
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     wayland: Option<wayland::Input>,
     #[cfg(target_arch = "wasm32")]
-    page: bool,
+    page: Option<crate::web::CanvasReader>,
 }
 
 impl Tablet {
@@ -224,12 +224,12 @@ impl Tablet {
     /// Starts the browser pen reader on `canvas`, the page's egui canvas (the one handed to eframe's
     /// `WebRunner::start`). Each frame then gets the pressure of the pen's pointer events since the last one; the sink
     /// hears nothing. If the page refuses the listeners it logs why; the pen then works as a mouse. The listeners last
-    /// as long as the page.
+    /// as long as this tablet.
     #[cfg(target_arch = "wasm32")]
     pub fn start_web(ctx: &egui::Context, canvas: &web_sys::HtmlCanvasElement, options: Options) -> Self {
         let mut tablet = Self::idle(ctx, &options);
-        match crate::web::install(canvas) {
-            Ok(()) => tablet.page = true,
+        match crate::web::CanvasReader::install(canvas) {
+            Ok(reader) => tablet.page = Some(reader),
             Err(e) => log::error!("couldn't listen for pen pressure: {e:?}"),
         }
         tablet
@@ -251,7 +251,7 @@ impl Tablet {
             #[cfg(all(target_os = "linux", feature = "wayland"))]
             wayland: None,
             #[cfg(target_arch = "wasm32")]
-            page: false,
+            page: None,
         }
     }
 
@@ -399,9 +399,9 @@ impl Tablet {
         // A browser pen's pressure goes to the frame as the page reported it: the pen's pointer events since the last
         // frame, a real 0 included (a pressure-sensitive pen tapering off while pressed).
         #[cfg(target_arch = "wasm32")]
-        if self.page {
+        if let Some(page) = &mut self.page {
             if self.frame_force {
-                set_pen_force(ctx, crate::web::take());
+                set_pen_force(ctx, page.take());
             }
             return;
         }
