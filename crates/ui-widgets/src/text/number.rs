@@ -317,6 +317,13 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// field, so an enclosing dialog's default button waits until the host has shown its alert.
     #[prop]
     whole_only: bool,
+    /// Typing takes no decimal separator: all of ".", "," and the Arabic decimal separator (U+066B) are refused, whatever
+    /// the locale writes, and a typed one never reaches the text, so it neither replaces the selection nor moves the
+    /// caret (`TextOptions::refuse_keys`). Pasted and composed text keeps its separator, so with
+    /// [`whole_only`](Self::whole_only) a pasted fraction still rounds on commit with the range alert. Off by default,
+    /// and not implied by `whole_only`.
+    #[prop]
+    refuse_typed_decimal: bool,
     /// Limit inserted text to decimal digits, the locale decimal mark and minus; parsing remains unchanged.
     #[prop]
     numeric_only: bool,
@@ -463,6 +470,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             derived: false,
             commit_decimals: None,
             whole_only: false,
+            refuse_typed_decimal: false,
             numeric_only: false,
             clamp_display: false,
             fixed_decimals: None,
@@ -843,6 +851,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             truncate: self.truncate_typed,
             decimals: self.commit_places().filter(|_| !self.round_trip_f32 || self.whole_only),
             whole_only: self.whole_only,
+            refuse_typed_decimal: self.refuse_typed_decimal,
             clamp_display: self.clamp_display,
             numeric_only,
             mixed,
@@ -1154,7 +1163,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
         self.options.commit_before_step = self.commit_typed;
         self.options.step_parts = STEP_HALVES;
-        self.options.refuse_keys = self.whole_percent_typing;
+        self.options.refuse_keys = self.whole_percent_typing || self.refuse_typed_decimal;
         self.options.submits |= cx.env.get::<NumberEnter>() == NumberEnter::Commits;
         let shown = cx.value();
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
