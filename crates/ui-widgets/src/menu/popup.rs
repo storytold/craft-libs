@@ -1,6 +1,6 @@
 //! `Menu` (11.4, 15.4): the container of menu rows, on a menu layer, inline, or as a submenu.
 
-use super::item::{MenuItem, MenuItemOutput};
+use super::item::{MenuItem, MenuItemOutput, close_on_pick};
 use super::level::{LevelMemory, MenuLevel, level_env};
 use super::words::MenuWords;
 use crate::contract::overlay::{Anchor, Dismiss, Outside, Place, Popup};
@@ -469,6 +469,15 @@ impl<'a> Menu<'a> {
             head.note_submenu(open && shown.output.closed.is_none(), shown.output.response.rect);
         }
         head
+    }
+
+    /// Closes the whole menu chain for a pick made in a menu body by a control that is no menu row (a swatch in a
+    /// submenu), as running a row does: focus returns to the stop that held it before the outermost menu opened, and
+    /// the menu the body runs in closes with every menu it opened from. Call it in the body, in the pass of the pick.
+    pub fn close_after_pick(ui: &Ui) {
+        let ctx = ui.ctx();
+        close_on_pick(ctx);
+        crate::runtime::overlay::note_pick(ctx);
     }
 
     fn with_layer(mut self, change: impl FnOnce(Overlay) -> Overlay) -> Self {

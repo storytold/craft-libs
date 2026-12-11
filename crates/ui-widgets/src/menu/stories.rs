@@ -2,7 +2,8 @@
 
 use super::{Alternate, Menu, MenuIcon, MenuIconRow, MenuItem, PanelMenu, PanelRow, ValueMark};
 use crate::buttons::{Button, IconButton};
-use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
+use crate::choice::SwatchTable;
+use crate::contract::{ActivateOn, Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use crate::display::Divider;
 use crate::fonts::FontRef;
 use crate::layout_components::{Row, Stack};
@@ -11,7 +12,7 @@ use crate::primitives::{DocRun, DocText, FacePaint};
 use crate::runtime::commands::EditCommands;
 use crate::style::DataColor;
 use crate::testing::{Drive, StoryData, StoryOutput, story};
-use craft_behavior::{Axis, IconId};
+use craft_behavior::{Axis, IconId, Selection};
 use craft_keymap::Mods;
 use craft_theme::{ControlSize, Srgba};
 use egui::{Color32, CornerRadius, Ui, pos2};
@@ -362,6 +363,44 @@ fn context_menu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             });
             Divider::horizontal().show(ui);
             ran |= MenuItem::new("Show Guides (stays open)").check(true).keep_open(true).show(ui).ran;
+        });
+        let mut output = StoryOutput::from(shown.output);
+        output.clicked |= ran;
+        output
+    })
+}
+
+/// A context menu with a "Color" submenu whose body is a swatch table, not menu rows: a swatch picked there closes the
+/// whole menu chain (`Menu::close_after_pick`), as running a row does.
+#[story(Menu<'static>, covers = [], drive = Drive::Never)]
+fn context_menu_with_swatch_submenu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let swatches: Vec<(crate::runtime::env::Label, Srgba)> = [
+        ("Red", Srgba::rgb(0.86, 0.24, 0.2)),
+        ("Orange", Srgba::rgb(0.94, 0.55, 0.18)),
+        ("Green", Srgba::rgb(0.3, 0.7, 0.32)),
+        ("Blue", Srgba::rgb(0.22, 0.42, 0.86)),
+        ("Violet", Srgba::rgb(0.55, 0.3, 0.8)),
+        ("Grey", Srgba::rgb(0.5, 0.5, 0.5)),
+    ]
+    .into_iter()
+    .map(|(name, color)| (name.into(), color))
+    .collect();
+    in_row(ui, |ui| {
+        let target = Button::new("Right-click, or focus and press Shift+F10").show(ui);
+        let mut ran = false;
+        let shown = Menu::context("Track", &target).show(ui, |ui, _| {
+            ran |= MenuItem::new("Rename").show(ui).ran;
+            Menu::submenu_row(ui, "Color", |ui, _| {
+                let table = SwatchTable::new("Color", &swatches)
+                    .per_row(3)
+                    .activate(ActivateOn::Click)
+                    .selection(data.bind("color", Selection::single(0usize)))
+                    .show_all(ui);
+                if table.selected.is_some() {
+                    ran = true;
+                    Menu::close_after_pick(ui);
+                }
+            });
         });
         let mut output = StoryOutput::from(shown.output);
         output.clicked |= ran;

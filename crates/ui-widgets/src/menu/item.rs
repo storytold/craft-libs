@@ -38,7 +38,7 @@ const AIM_REST: f64 = 0.3;
 
 /// Closes the menus out from the one a picked row runs in. Focus leaves them first, so a command the row fires after
 /// this reaches the stop focus returns to. Every row that runs on a pick (`MenuItem`, `MenuIconRow`) closes through
-/// this one path.
+/// this one path, and so does a pick in a menu body that is no row (`Menu::close_after_pick`).
 pub(crate) fn close_on_pick(ctx: &Context) {
     if let Some(menu) = crate::runtime::focus::running_menu(ctx) {
         crate::runtime::focus::return_from_pick(ctx, crate::runtime::focus::PickedIn::Menus(menu));

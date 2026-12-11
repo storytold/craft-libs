@@ -862,6 +862,21 @@ pub(crate) fn note_activated(ctx: &Context, id: Id) {
     with_pass(ctx, |pass| pass.activated.push((id, closes)));
 }
 
+/// Records a pick made in the body of the innermost running layer by a control that does not activate as a menu row
+/// does (a swatch picked in a submenu): the layer and the menus the walk out of it crosses close on it as on a row's
+/// run (`Dismiss.on_activate`). Nothing in a measuring run.
+#[doc(hidden)]
+pub fn note_pick(ctx: &Context) {
+    if !crate::runtime::measure::effect(ctx, "overlay::note_pick") {
+        return;
+    }
+    let Some(layer) = with_pass(ctx, |pass| pass.drawing.last().map(|(layer, _)| *layer)) else {
+        return;
+    };
+    let closes = crate::runtime::focus::menus_closed_from(ctx, layer);
+    with_pass(ctx, |pass| pass.activated.push((layer, closes)));
+}
+
 /// Records that the activation of `component` in this pass toggled a popup it opens: an opener's activation opens
 /// its popup and is no pick, so the layers it sits in stay open. Called before or after `note_activated`.
 pub(crate) fn claim_activation(ctx: &Context, component: Id) {

@@ -1,9 +1,13 @@
 //! Submenus: a row opens its submenu as soon as the pointer is on it, in one pass that runs nothing outside the menu,
 //! and an open submenu stays open while the pointer heads for it across other rows.
 
+use craft_behavior::Selection;
+use craft_theme::Srgba;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{MemoProps, MemoView, Show as _, ShowContainer as _, Trigger};
+use craft_ui::choice::SwatchTable;
+use craft_ui::contract::{ActivateOn, Bind, MemoProps, MemoView, Show as _, ShowContainer as _, Trigger};
 use craft_ui::menu::{Menu, MenuItem};
+use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, pointer, trial};
 use std::time::Duration;
 
@@ -82,6 +86,46 @@ fn a_reopened_menu_shows_no_submenu_left_open_when_it_closed() {
     fixture.settle();
     assert!(fixture.by_label("Recent").is_some(), "premise: the menu opened again");
     assert!(fixture.by_label("Report.txt").is_none(), "the reopened menu shows no submenu");
+}
+
+/// A swatch picked in a submenu whose body is a swatch table, not menu rows, by a press that is no activation (a
+/// secondary click, which a palette takes as a pick) closes the whole chain through `Menu::close_after_pick`, as a
+/// row's run does: the submenu and the menu it opened from both close.
+#[trial]
+fn a_pick_in_a_submenu_body_closes_the_whole_chain() {
+    let swatches: Vec<(Label, Srgba)> = vec![("Red".into(), Srgba::rgb(0.86, 0.24, 0.2)), ("Blue".into(), Srgba::rgb(0.22, 0.42, 0.86))];
+    let mut selection = Selection::single(0usize);
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Main").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::new("New").show(ui);
+            Menu::submenu_row(ui, "Color", |ui, _| {
+                let table = SwatchTable::new("Color", &swatches)
+                    .activate(ActivateOn::Click)
+                    .primary_picks(false)
+                    .selection(Bind::bound(&mut selection))
+                    .show_all(ui);
+                let secondary = ui.input(|input| {
+                    input.pointer.button_pressed(egui::PointerButton::Secondary) || input.pointer.button_released(egui::PointerButton::Secondary)
+                });
+                if table.selected.is_some() && secondary {
+                    Menu::close_after_pick(ui);
+                }
+            });
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener);
+    fixture.settle();
+    let color = fixture.by_label("Color").expect("the menu is open").center();
+    fixture.frame(vec![pointer::moved(color)]).idle(1);
+    let blue = fixture.by_label("Blue").expect("premise: the submenu is open").center();
+    fixture.frame(vec![pointer::moved(blue), pointer::secondary(blue, true)]);
+    fixture.frame(vec![pointer::secondary(blue, false)]);
+    fixture.settle();
+    assert!(fixture.by_label("Blue").is_none(), "the submenu closes on the pick");
+    assert!(fixture.by_label("New").is_none(), "the menu the submenu opened from closes too");
 }
 
 /// Escape closes a submenu the pointer opened, and the row the pointer still rests on does not open it again, so a
