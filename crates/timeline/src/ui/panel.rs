@@ -610,6 +610,8 @@ struct Memory {
     before_show_only: Vec<(TrackId, bool)>,
     /// The running clip gesture's last reported Update, with the track fields the panel gave it.
     moving: Option<(GestureId, ClipEdit)>,
+    /// The clip gestures the panel took over from a track's row, until the row ends them on its side.
+    taken: Vec<GestureId>,
     /// The header button whose entry menu is open: its track, its id and the rect of the click that opened it.
     action_menu: Option<(TrackId, ActionId, Rect)>,
     /// Whether that menu shows.
@@ -617,6 +619,17 @@ struct Memory {
     /// The scroll of each pane in [`PANES`] order that the model keeps none of: the panel binds every pane, so a pan
     /// moves a pane the same way whoever keeps its scroll.
     pane_scrolls: [ScrollPos; 3],
+}
+
+impl Memory {
+    /// Whether `event` is a row's end of a gesture whose press the panel took over, which goes on. A row that kept its
+    /// press, released before the panel could take it, ends the gesture itself.
+    fn passed_on(&mut self, event: &EditEvent<ClipEdit>) -> bool {
+        let (EditEvent::Commit { id, .. } | EditEvent::Cancel { id, .. }) = event else { return false };
+        let Some(at) = self.taken.iter().position(|taken| taken == id) else { return false };
+        self.taken.swap_remove(at);
+        matches!(event, EditEvent::Cancel { reason: craft_behavior::CancelReason::Removed, .. })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -875,7 +888,7 @@ impl Mapping<'_> {
                     if let Some(start) = row.move_start.clone() {
                         reports.move_start = Some((*track, start));
                     }
-                    edits.extend(row.clip.iter().cloned().map(TimelineEdit::Clip));
+                    edits.extend(row.clip.iter().filter(|event| !memory.passed_on(event)).cloned().map(TimelineEdit::Clip));
                     if let Some(change) = row.select.clone() {
                         edits.push(TimelineEdit::Select { change, unlinked: row.unlinked });
                     }
@@ -1357,8 +1370,8 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 // The row supplies the original move calculation at drag start. The view takes its press before a
                 // preview can move the clip out of that row, and carries the same gesture through its release.
                 if let (Some((track, start)), Some((_, pointer)), Some(left)) = (&reports.move_start, reports.drag, lane_left)
-                    && let Some(before) = edits.iter().find_map(|edit| match edit {
-                        TimelineEdit::Clip(EditEvent::Begin { before, .. }) => Some(before.clone()),
+                    && let Some((id, before)) = edits.iter().find_map(|edit| match edit {
+                        TimelineEdit::Clip(EditEvent::Begin { id, before, .. }) => Some((*id, before.clone())),
                         _ => None,
                     })
                     && let Some(clips) = edits.iter().find_map(|edit| match edit {
@@ -1371,6 +1384,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     let await_selection = edits.iter().any(|edit| matches!(edit, TimelineEdit::Select { change: SelectionChange::Set(_), .. }));
                     held.move_capture = Some(MoveCapture { start: start.clone(), track: *track, row, sources, before, await_selection });
                     cx.take_part_drag(MOVE_CAPTURE, start.origin);
+                    memory.taken.push(id);
                 }
                 if reports.move_start.is_none()
                     && !selection.is_empty()
