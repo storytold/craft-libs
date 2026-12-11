@@ -45,24 +45,24 @@ pub struct Token<'a> {
 }
 
 /// A placed file's preview (binary): (begin, end) markers.
-const PREVIEW: (&[u8], &[u8]) = (b"%AI26_BeginPlacedObjectPreview", b"%AI26_EndPlacedObjectPreview");
+pub(crate) const PREVIEW: (&[u8], &[u8]) = (b"%AI26_BeginPlacedObjectPreview", b"%AI26_EndPlacedObjectPreview");
 /// A placed file's markers, which a hidden one has on `%_` lines.
-const PLACE: [&[u8]; 2] = [b"%AI5_BeginPlace", b"%AI5_EndPlace"];
+pub(crate) const PLACE: [&[u8]; 2] = [b"%AI5_BeginPlace", b"%AI5_EndPlace"];
 /// A path's note comments, also read on `%_` lines.
-const NOTES: [&[u8]; 3] = [b"%AI3_Note:", b"%%Note:", b"%AI5_NoteMore:"];
+pub(crate) const NOTES: [&[u8]; 3] = [b"%AI3_Note:", b"%%Note:", b"%AI5_NoteMore:"];
 /// The markers around a placed file's relative folder, which a hidden one has on `%_` lines too.
-const RELATIVE: [&[u8]; 2] = [b"%AI28_BeginPlacedRelativePath", b"%AI28_EndPlacedRelativePath"];
+pub(crate) const RELATIVE: [&[u8]; 2] = [b"%AI28_BeginPlacedRelativePath", b"%AI28_EndPlacedRelativePath"];
 /// A document included whole: (begin, end) markers.
-const DOCUMENT: (&[u8], &[u8]) = (b"%%BeginDocument", b"%%EndDocument");
+pub(crate) const DOCUMENT: (&[u8], &[u8]) = (b"%%BeginDocument", b"%%EndDocument");
 
-fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+pub(crate) fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() {
         return Some(0);
     }
     hay.windows(needle.len()).position(|w| w == needle)
 }
 
-fn hex_decode(bytes: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn hex_decode(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(bytes.len() / 2);
     let mut high: Option<u8> = None;
     for &b in bytes {
@@ -83,7 +83,7 @@ fn hex_decode(bytes: &[u8]) -> Option<Vec<u8>> {
 
 /// The line of `src` before the one that starts at `at`, without its line end, when it ends within
 /// [`OPERAND_LINE`] bytes of `at` and is no longer than that.
-fn previous_line(src: &[u8], at: usize) -> Option<&[u8]> {
+pub(crate) fn previous_line(src: &[u8], at: usize) -> Option<&[u8]> {
     let before = src.get(at.saturating_sub(OPERAND_LINE)..at)?;
     let end = before.iter().rposition(|b| !is_eol(*b))? + 1;
     let start = before.get(..end)?.iter().rposition(|b| is_eol(*b))? + 1;
@@ -91,12 +91,12 @@ fn previous_line(src: &[u8], at: usize) -> Option<&[u8]> {
 }
 
 /// The longest line of an image's `XI` operands looked at.
-const OPERAND_LINE: usize = 1024;
+pub(crate) const OPERAND_LINE: usize = 1024;
 
 /// How many bytes the alpha channel of an image whose `XI` operands are on `line` takes (`[matrix]
 /// llx lly urx ury w h bits type alpha …`, `%_` before them in a hidden object): a byte a pixel when
 /// the alpha count isn't 0, else none (or when the operands aren't of that shape).
-fn alpha_bytes(line: &[u8]) -> usize {
+pub(crate) fn alpha_bytes(line: &[u8]) -> usize {
     let line = line.strip_prefix(b"%_").unwrap_or(line);
     let Some(after) = line.iter().rposition(|b| *b == b']').and_then(|i| line.get(i + 1..)) else { return 0 };
     let nums: Vec<f64> = std::str::from_utf8(after).unwrap_or_default().split_whitespace().take(9).map_while(|w| w.parse().ok()).collect();
@@ -107,39 +107,118 @@ fn alpha_bytes(line: &[u8]) -> usize {
     }
 }
 
+/// The marker that ends an image's samples.
+pub(crate) const END_DATA: &[u8] = b"%%EndData";
+
+/// What the bytes after a `%%EndData` make of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AfterEndData {
+    /// `XH` (or `%_XH`) is on the next line: it ends the samples.
+    Ends,
+    /// Only a line end, or the end of the bytes looked at, follows: it ends them when no marker
+    /// that `XH` follows does.
+    LineEnd,
+    /// Other text follows on its line.
+    Other,
+    /// The bytes held so far can still become [`Self::Ends`] or [`Self::LineEnd`].
+    Undecided,
+}
+
+/// What `rest`, the bytes after a `%%EndData` to the end of those looked at, makes of the marker.
+/// `complete` is whether `rest` ends where the bytes looked at end (no more of them will come).
+pub(crate) fn after_end_data(rest: &[u8], complete: bool) -> AfterEndData {
+    const NEXT: [&[u8]; 6] = [b"\r\nXH", b"\r\n%_XH", b"\rXH", b"\r%_XH", b"\nXH", b"\n%_XH"];
+    match rest.first() {
+        None if complete => AfterEndData::LineEnd,
+        None => AfterEndData::Undecided,
+        Some(b) if !is_eol(*b) => AfterEndData::Other,
+        Some(_) if NEXT.iter().any(|n| rest.starts_with(n)) => AfterEndData::Ends,
+        Some(_) if !complete && NEXT.iter().any(|n| n.starts_with(rest)) => AfterEndData::Undecided,
+        Some(_) => AfterEndData::LineEnd,
+    }
+}
+
 /// Where in `w` the `%%EndData` that ends an image's samples starts: the first one on a line whose
 /// next line is `XH` (`%_XH` in a hidden object), as an image's is; else the first one that a line
 /// end, or the end of `w`, follows.
 fn end_data(w: &[u8]) -> Option<usize> {
-    const MARK: &[u8] = b"%%EndData";
     let mut first = None;
     let mut at = 0;
-    while let Some(i) = w.get(at..).and_then(|r| find(r, MARK)) {
+    while let Some(i) = w.get(at..).and_then(|r| find(r, END_DATA)) {
         let i = at + i;
-        let rest = w.get(i + MARK.len()..).unwrap_or_default();
-        if rest.first().is_none_or(|b| matches!(b, b'\r' | b'\n')) {
-            let next = rest.strip_prefix(b"\r").unwrap_or(rest);
-            let next = next.strip_prefix(b"\n").unwrap_or(next);
-            let next = next.strip_prefix(b"%_").unwrap_or(next);
-            if next.starts_with(b"XH") {
-                return Some(i);
-            }
-            first = first.or(Some(i));
+        match after_end_data(w.get(i + END_DATA.len()..).unwrap_or_default(), true) {
+            AfterEndData::Ends => return Some(i),
+            AfterEndData::LineEnd => first = first.or(Some(i)),
+            AfterEndData::Other | AfterEndData::Undecided => {}
         }
         at = i + 1;
     }
     first
 }
 
-fn is_space(b: u8) -> bool {
+/// The count a `%%BeginData:` comment line gives.
+pub(crate) fn data_count(line: &[u8]) -> Option<usize> {
+    count(std::str::from_utf8(line.strip_prefix(b"%%BeginData:")?).ok()?.split_whitespace().next()?)
+}
+
+/// A comment's decimal count. One too large for a `usize` reads as `usize::MAX`, which no data
+/// holds, so the section is still counted and refused by a limit instead of read as tokens.
+fn count(word: &str) -> Option<usize> {
+    let digits = word.strip_prefix('+').unwrap_or(word);
+    match word.parse() {
+        Ok(n) => Some(n),
+        Err(_) if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) => Some(usize::MAX),
+        Err(_) => None,
+    }
+}
+
+/// What a `%%BeginData:` or `%%BeginBinary:` comment counts (`n`, its text after the colon,
+/// `count [type [Bytes|Lines]]`): the count, and whether it counts lines rather than bytes.
+pub(crate) fn counted(n: &[u8]) -> Option<(usize, bool)> {
+    let mut words = std::str::from_utf8(n).unwrap_or_default().split_whitespace();
+    let count = count(words.next()?)?;
+    Some((count, words.nth(1).is_some_and(|unit| unit.eq_ignore_ascii_case("lines"))))
+}
+
+/// The window `%%EndData` is looked for in after an image's samples, which start at `data`: from
+/// before the `declared` end of the `n` counted bytes (past an `alpha` channel's bytes after them)
+/// to well past it. The end is not bounded by the length of the data.
+pub(crate) fn samples_window(declared: usize, n: usize, alpha: usize, data: usize) -> (usize, usize) {
+    let start = if alpha > 0 { declared.saturating_add(alpha).saturating_sub(2) } else { declared.saturating_sub(4) }.max(data);
+    let stop = declared.saturating_add(n.saturating_mul(2)).saturating_add(64).max(start.saturating_add(64));
+    (start, stop)
+}
+
+/// The hidden flag after `skipped` is passed over without reading tokens, and how much of a `%_`
+/// the line it ends in starts with when the skip ends before that is decided. The line is the one
+/// after the last line end in `skipped`; with none, it is the line a skip just before left
+/// undecided (`carried`, the bytes of `%_` it had), or the line `skipped` starts when it starts
+/// one (`at_line_start`). The flag is whether that line starts with `%_`, and it stays as it was
+/// (`hidden`) when `skipped` is empty or starts no line.
+pub(crate) fn hidden_after(skipped: &[u8], at_line_start: bool, carried: Option<usize>, hidden: bool) -> (bool, Option<usize>) {
+    const PSEUDO: &[u8] = b"%_";
+    if skipped.is_empty() {
+        return (hidden, carried);
+    }
+    let (had, line) = match (skipped.iter().rposition(|b| is_eol(*b)), carried) {
+        (Some(i), _) => (0, skipped.get(i + 1..).unwrap_or_default()),
+        (None, Some(had)) => (had, skipped),
+        (None, None) if at_line_start => (0, skipped),
+        (None, None) => return (hidden, None),
+    };
+    let need = PSEUDO.get(had..).unwrap_or_default();
+    if line.len() >= need.len() { (line.starts_with(need), None) } else { (false, need.starts_with(line).then_some(had + line.len())) }
+}
+
+pub(crate) fn is_space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'\x0c' | b'\0')
 }
 
-fn is_delim(b: u8) -> bool {
+pub(crate) fn is_delim(b: u8) -> bool {
     matches!(b, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%')
 }
 
-fn is_eol(b: u8) -> bool {
+pub(crate) fn is_eol(b: u8) -> bool {
     matches!(b, b'\r' | b'\n')
 }
 
@@ -149,11 +228,14 @@ pub struct Lexer<'a> {
     pos: usize,
     /// The current line started with `%_`.
     hidden: bool,
+    /// Where the last `skip_past` ended when it left its line's `%_` undecided, and the bytes of
+    /// `%_` the line had.
+    carried: Option<(usize, usize)>,
 }
 
 impl<'a> Lexer<'a> {
     pub fn new(src: &'a [u8]) -> Self {
-        Self { src, pos: 0, hidden: false }
+        Self { src, pos: 0, hidden: false, carried: None }
     }
 
     fn peek(&self) -> Option<u8> {
@@ -195,8 +277,13 @@ impl<'a> Lexer<'a> {
     }
 
     /// Look for the next token at `pos` again (the end of the data at most).
+    ///
+    /// The line state starts over at `pos`, whatever an earlier read or skip left: tokens are read
+    /// as hidden only after a `%_` at or after `pos`. Seek to a line's start to read its `%_`.
     pub fn seek(&mut self, pos: usize) {
         self.pos = pos.min(self.src.len());
+        self.hidden = false;
+        self.carried = None;
     }
 
     /// The data from `from` to `to` (empty where that isn't in it).
@@ -206,10 +293,17 @@ impl<'a> Lexer<'a> {
 
     /// Skip past the next `needle` (the end of data that isn't tokens) → what was skipped.
     pub fn skip_past(&mut self, needle: &[u8]) -> &'a [u8] {
+        let from = self.pos;
         let rest = self.rest();
         let n = find(rest, needle).map_or(rest.len(), |i| i + needle.len());
         self.pos += n;
-        rest.get(..n).unwrap_or_default()
+        let skipped = rest.get(..n).unwrap_or_default();
+        let carried = self.carried.take().filter(|(to, _)| *to == from).map(|(_, had)| had);
+        let at_line_start = from == 0 || self.src.get(from - 1).is_some_and(|b| is_eol(*b));
+        let (hidden, carried) = hidden_after(skipped, at_line_start, carried, self.hidden);
+        self.hidden = hidden;
+        self.carried = carried.map(|had| (self.pos, had));
+        skipped
     }
 
     /// The next token; `None` at the end.
@@ -297,8 +391,7 @@ impl<'a> Lexer<'a> {
         if line.starts_with(DOCUMENT.0) {
             return Some(Token { tok: Tok::Document(self.document()), hidden: false });
         }
-        let n = line.strip_prefix(b"%%BeginData:")?;
-        let n: usize = std::str::from_utf8(n).ok()?.split_whitespace().next()?.parse().ok()?;
+        let n = data_count(line)?;
         // The count starts after the comment's line end character (a following `\n` counts).
         let from = self.pos + 1;
         let region = self.src.get(from..)?;
@@ -324,8 +417,8 @@ impl<'a> Lexer<'a> {
         let line_start = self.pos.saturating_sub(line.len());
         let line_start = if line_start >= 2 && self.src.get(line_start - 2..line_start) == Some(b"%_") { line_start - 2 } else { line_start };
         let alpha = previous_line(self.src, line_start).map_or(0, alpha_bytes);
-        let start = if alpha > 0 { declared.saturating_add(alpha).saturating_sub(2) } else { declared.saturating_sub(4) }.max(data);
-        let stop = declared.saturating_add(n.saturating_mul(2)).saturating_add(64).max(start.saturating_add(64)).min(self.src.len());
+        let (start, stop) = samples_window(declared, n, alpha, data);
+        let stop = stop.min(self.src.len());
         let end = match self.src.get(start..stop).and_then(end_data) {
             Some(i) => start + i,
             None => declared,
@@ -370,9 +463,8 @@ impl<'a> Lexer<'a> {
     /// Skip what a `%%BeginData:` or `%%BeginBinary:` comment counts (`n`, its text after the
     /// colon): `count [type [Bytes|Lines]]`, bytes unless it says `Lines`.
     fn skip_counted(&mut self, n: &[u8]) {
-        let mut words = std::str::from_utf8(n).unwrap_or_default().split_whitespace();
-        let Some(count) = words.next().and_then(|c| c.parse::<usize>().ok()) else { return };
-        if words.nth(1).is_some_and(|unit| unit.eq_ignore_ascii_case("lines")) {
+        let Some((count, lines)) = counted(n) else { return };
+        if lines {
             for _ in 0..count {
                 if self.pos >= self.src.len() {
                     break;
@@ -576,6 +668,17 @@ mod tests {
         assert_eq!(l.skip_past(b"~>"), b"\r\n%_(abc[%\r\n%x~>");
         assert_eq!(l.next_token().map(|t| t.tok), Some(Tok::Word(b";")));
         assert_eq!(l.next_token().map(|t| t.tok), Some(Tok::Num(1.0)));
+    }
+
+    #[test]
+    fn seek_starts_the_line_state_over() {
+        let mut l = Lexer::new(b"1\n%_blob~>2");
+        l.skip_past(b"~>");
+        l.seek(0);
+        assert!(l.next_token().is_some_and(|t| t.tok == Tok::Num(1.0) && !t.hidden));
+        assert!(l.next_token().is_some_and(|t| t.tok == Tok::Word(b"blob~") && t.hidden), "the line's `%_` is read again");
+        l.seek(4);
+        assert!(l.next_token().is_some_and(|t| t.tok == Tok::Word(b"blob~") && !t.hidden));
     }
 
     #[test]

@@ -14,6 +14,8 @@ pub(crate) struct RunNode<'a> {
     pub id: Id,
     pub parent: Id,
     pub rect: Rect,
+    /// The part of the screen the run can show in; see [`super::node::NodeSpec::clip`].
+    pub clip: Rect,
     pub text: &'a str,
     pub rtl: bool,
     /// Each character's start offset from the run's left edge, and its advance.
@@ -49,11 +51,21 @@ fn word_starts(text: &str) -> Vec<u8> {
     starts
 }
 
+/// The character positions AccessKit takes for a run `width` wide: each one counts from the edge the text starts at,
+/// so a right-to-left run's count from its right edge to each character's right edge. `positions` count from the left
+/// edge to each character's left edge, and `widths` are the advances.
+fn directional(rtl: bool, width: f32, positions: &[f32], widths: &[f32]) -> Vec<f32> {
+    if !rtl {
+        return positions.to_vec();
+    }
+    positions.iter().zip(widths.iter().chain(std::iter::repeat(&0.0))).map(|(at, advance)| width - at - advance).collect()
+}
+
 /// Creates and fills the `TextRun` node of `run` below its parent.
 pub(crate) fn write_run(ctx: &Context, run: &RunNode<'_>) {
     super::register_parent(ctx, run.id, run.parent);
     crate::runtime::egui::widgets::note_node(ctx, run.id);
-    ctx.accesskit_node_builder(run.id, |node| {
+    let written = ctx.accesskit_node_builder(run.id, |node| {
         node.set_role(accesskit::Role::TextRun);
         node.set_bounds(accesskit::Rect {
             x0: f64::from(run.rect.min.x),
@@ -63,11 +75,14 @@ pub(crate) fn write_run(ctx: &Context, run: &RunNode<'_>) {
         });
         node.set_value(run.text.to_owned());
         node.set_character_lengths(lengths(run.text));
-        node.set_character_positions(run.positions.to_vec());
+        node.set_character_positions(directional(run.rtl, run.rect.width(), run.positions, run.widths));
         node.set_character_widths(run.widths.to_vec());
         node.set_word_starts(word_starts(run.text));
         node.set_text_direction(if run.rtl { accesskit::TextDirection::RightToLeft } else { accesskit::TextDirection::LeftToRight });
     });
+    if written.is_some() && run.clip != Rect::EVERYTHING {
+        super::note_clip(ctx, run.id, run.clip);
+    }
 }
 
 /// Adds the text value, the text actions and the selection to the node of `id`.

@@ -1,12 +1,15 @@
 //! `DockPanels`: what a dock asks of the host for each panel, and the requests its bodies send the running pass.
 
+use super::PanelKey;
 use super::flyout::GroupAt;
 use super::spec::PanelSpec;
+use super::targets::DockTargets;
 use crate::contract::{BodyCx, PlainData, Revision, Tracked};
 use crate::menu::PanelRow;
 use crate::runtime::memory;
 use craft_behavior::dock::{Action, Permissions};
-use egui::{Context, Id, Ui};
+use egui::{Context, Id, Pos2, Ui};
+use std::hash::Hash;
 
 /// What a dock reads of the host's panels: each panel's spec and permissions. The host keeps an implementation in a
 /// [`Tracked`] and gives the dock a reference to it; the dock reads it only when the `Tracked`'s revision or the
@@ -56,7 +59,8 @@ impl<P, S: PanelSpecs<P>> SpecSource<P> for Tracked<S> {
 /// 1. `group_view`, with the group's panels and where the group goes. When it returns a height the host took the group
 ///    itself: the dock shows no tab strip and no panel body for that group, and calls neither `group_header` nor `body`
 ///    for it. A flyout measures its group before it shows it, so a host view runs at `GroupAt::Measure` too.
-/// 2. Otherwise `group_header` once, inside the group's header before its tab strip, then `body` for the panels whose
+/// 2. Otherwise `group_header` once, inside the group's header before its tab strip, or after it where `header_place`
+///    says `End`, then `body` for the panels whose
 ///    bodies are shown, and `footer` under the body of a shown panel whose spec has `PanelSpec::footer`.
 ///
 /// Each of these runs every pass the group runs. Where every shown panel of a column has a version
@@ -121,14 +125,104 @@ pub trait DockPanels<P> {
     }
 
     /// Shows the host's controls in the header of the group holding `panels`, whose tab `active` is selected,
-    /// before its tab strip (the default shows none). It does not run for a group whose `group_view` took it.
+    /// before its tab strip for [`HeaderPlace::Start`] and after it for [`HeaderPlace::End`] (`header_place`); the
+    /// default shows none. It does not run for a group whose `group_view` took it.
     fn group_header(&mut self, _panels: &[P], _active: usize, _ui: &mut Ui, _cx: &mut BodyCx<'_>) {}
+
+    /// The script name the host gives the access node of `source` (a tab, a group bar, a grip, a divider); the default
+    /// has none.
+    fn source_key(&self, _source: &super::sources::SourceKind<P>) -> Option<std::sync::Arc<str>> {
+        None
+    }
+
+    /// The script name the host gives the panel-menu button of the group whose active panel is `panel`; the default has
+    /// none.
+    fn menu_key(&self, _panel: &P) -> Option<std::sync::Arc<str>> {
+        None
+    }
+
+    /// The key the rows of that group's panel menu are keyed under (`<key>.<row part>`), for a host whose panel keys
+    /// its menu's rows apart from the button; the default is the button's [`menu_key`](Self::menu_key).
+    fn menu_rows_key(&self, panel: &P) -> Option<std::sync::Arc<str>> {
+        self.menu_key(panel)
+    }
+
+    /// The script name the host gives the access node of the group whose shown panel is `panel` (a docked group or
+    /// a floating window's), so a script finds the panel while it is in front; the default has none.
+    fn panel_key(&self, _panel: &P) -> Option<std::sync::Arc<str>> {
+        None
+    }
+
+    /// Where the host's `group_header` items sit in the header of the group holding `panels`, whose tab `active` is
+    /// selected: `Start` (the default) before the tab strip, `End` after it.
+    fn header_place(&self, _panels: &[P], _active: usize) -> HeaderPlace {
+        HeaderPlace::Start
+    }
 
     /// The host's rows of `panel`'s menu, shown before the dock's own rows (the default has none): command rows,
     /// which run by themselves. Read while the menu of `panel`'s group is open, and once per pass for whether the
     /// group shows its panel menu button.
     fn panel_rows(&mut self, _panel: &P) -> Vec<PanelRow> {
         Vec::new()
+    }
+
+    /// Whether the dock includes a command in this panel's menu. A host that supplies its own
+    /// equivalent row can suppress the dock's row for that panel.
+    fn show_dock_menu_command(&self, _panel: &P, _command: super::DockCommands) -> bool {
+        true
+    }
+}
+
+/// Where the host's header items sit in a group's header.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub enum HeaderPlace {
+    /// Before the tab strip.
+    #[default]
+    Start,
+    /// After the tab strip and before the panel-menu button, at their own widths where the tabs at their ideal widths
+    /// leave the room, else in at most `share` of the header's line.
+    #[non_exhaustive]
+    End {
+        /// The most of the line the items take when the tabs need the room, between 0 and 1.
+        share: f32,
+        /// When `share` holds the items.
+        when: HeaderShare,
+    },
+}
+
+/// When an end-placed header's items are held to their share of the line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HeaderShare {
+    /// Only where the tabs at their ideal widths need the room: else the items take the room the tabs leave.
+    #[default]
+    WhenNeeded,
+    /// Always: the items never take more than their share, so wide items overflow within it and the tabs keep the rest.
+    Always,
+}
+
+impl HeaderPlace {
+    /// Places the host's items after the tabs, within `share` of a crowded header.
+    pub const fn end(share: f32) -> Self {
+        Self::End { share, when: HeaderShare::WhenNeeded }
+    }
+
+    /// Places the host's items after the tabs, never in more than `share` of the header's line.
+    pub const fn end_capped(share: f32) -> Self {
+        Self::End { share, when: HeaderShare::Always }
+    }
+}
+
+/// Opens the panel menu of the group holding `panel` at `at`, once, as a context request on one of its tabs does.
+///
+/// The group is found in the dock's registry of shown groups: among those shown so far in this pass, else among the
+/// previous pass's. A request made before the group runs in the pass (a key handler, a body shown before it) opens the
+/// menu in that pass; one made while the group's own header or body runs (a button among the host's header items)
+/// opens it in the next pass. A request for a panel no group shows does nothing.
+pub fn open_panel_menu<P: Clone + Hash + Send + Sync + 'static>(ctx: &Context, panel: P, at: Pos2) {
+    if let Some(group) = DockTargets::<P>::group_holding(ctx, PanelKey::of(&panel)) {
+        super::group::ask_menu(ctx, group, at);
     }
 }
 
