@@ -6,7 +6,7 @@ use super::bezier::{BezierHit, BezierOverlay, EditPath, EditSubpath, HandlesShow
 use super::tool::{Drag, Kind, PenEnd, PenEvent, PenStyle, paint_anchors, paint_close_cue, paint_path};
 use crate::geometry::curvature::CURVATURE_T_RANGE;
 use craft_behavior::CanvasView;
-use craft_behavior::kurbo::{BezPath, Point};
+use craft_behavior::kurbo::{BezPath, Point, Vec2 as DocVec};
 use craft_ui::canvas::{ToolAction, ToolContext, ToolPointer};
 use craft_ui::primitives::{Dashes, Draw, StrokeWidth};
 use egui::Pos2;
@@ -65,6 +65,7 @@ impl PenTool {
             return ToolAction::Done;
         }
         let under = under.filter(|&i| i >= self.kept || (i + 1 == self.kept && pointer.clicks == 2));
+        let mut grip = DocVec::ZERO;
         let index = match under {
             Some(i) => {
                 if pointer.clicks == 2 {
@@ -82,6 +83,9 @@ impl PenTool {
                 None => {
                     let shift = pointer.mods.shift && !pointer.mods.alt;
                     let at = if shift { super::tool::added_anchor(&draft, at, pointer.mods) } else { at };
+                    if shift {
+                        grip = at - view.to_doc(pointer.pos);
+                    }
                     draft.knots.push(Knot { smooth: true, ..Knot::corner(at) });
                     self.shift_appended = shift.then_some(n);
                     n
@@ -91,7 +95,7 @@ impl PenTool {
         draft.reflow_kept(self.kept);
         let in_ctrl = draft.knots[index].in_ctrl;
         self.change(draft);
-        self.drag = Some(Drag { origin: pointer.pos, kind: Kind::Move(index), last: pointer.pos, moved: false, in_ctrl, first: None });
+        self.drag = Some(Drag { origin: pointer.pos, kind: Kind::Move { knot: index, grip }, last: pointer.pos, moved: false, in_ctrl, first: None });
         ToolAction::Claimed
     }
 

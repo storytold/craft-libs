@@ -132,8 +132,9 @@ pub(super) enum Kind {
     /// ⌥ on a shown handle ([`shown_handles`]): a drag moves the handle of `side` of the anchor at `knot` alone, by the
     /// pointer's travel: `grip` is the handle's end less the press point, so the handle does not jump to the pointer.
     Grab { knot: usize, side: HandleSide, grip: DocVec },
-    /// Curvature mode: a drag moves the anchor at this index.
-    Move(usize),
+    /// Curvature mode: a drag moves the anchor at `knot`; `grip` is the anchor less the press point, zero but for an
+    /// anchor a ⇧ press placed off the pointer, so that anchor follows the pointer's travel without jumping to it.
+    Move { knot: usize, grip: DocVec },
 }
 
 impl Kind {
@@ -142,7 +143,7 @@ impl Kind {
     fn knot(self, n: usize) -> usize {
         match self {
             Kind::Close => 0,
-            Kind::Grab { knot, .. } | Kind::Move(knot) => knot,
+            Kind::Grab { knot, .. } | Kind::Move { knot, .. } => knot,
             Kind::Pull | Kind::Retract => n.saturating_sub(1),
         }
     }
@@ -629,7 +630,7 @@ impl PenTool {
                 k.smooth = false;
                 k.in_ctrl
             }
-            Kind::Close | Kind::Grab { .. } | Kind::Move(_) => draft.knots[knot].in_ctrl,
+            Kind::Close | Kind::Grab { .. } | Kind::Move { .. } => draft.knots[knot].in_ctrl,
         };
         self.change(draft);
         self.drag = Some(Drag { origin: pos, kind, last: pos, moved: false, in_ctrl, first });
@@ -696,7 +697,7 @@ impl PenTool {
         if drag.moved {
             let mut draft = self.shown.clone();
             match drag.kind {
-                Kind::Move(index) => {
+                Kind::Move { knot: index, .. } => {
                     if let Some(k) = draft.knots.get_mut(index) {
                         let by = to - k.anchor;
                         k.anchor += by;
@@ -743,7 +744,7 @@ impl PenTool {
     fn target(&self, pos: Pos2, view: &CanvasView, cx: &ToolContext<'_>) -> Point {
         let at = view.to_doc(pos);
         match self.drag {
-            Some(Drag { kind: Kind::Grab { grip, .. }, .. }) => cx.snap(at + grip),
+            Some(Drag { kind: Kind::Grab { grip, .. } | Kind::Move { grip, .. }, .. }) => cx.snap(at + grip),
             _ => cx.snap(at),
         }
     }
@@ -842,7 +843,7 @@ fn pull(knot: &mut Knot, kind: Kind, to: Point, mods: Mods, in_ctrl: &mut Point)
             knot.in_ctrl = knot.anchor + v;
             knot.smooth = false;
         }
-        Kind::Close | Kind::Move(_) => {}
+        Kind::Close | Kind::Move { .. } => {}
     }
 }
 

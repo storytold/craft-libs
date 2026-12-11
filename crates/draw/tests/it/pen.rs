@@ -1474,6 +1474,18 @@ fn a_curvature_shift_alt_click_places_the_anchor_at_the_pointer() {
     assert_near(draft.knots[1].anchor, doc(300.0, 340.0), 1e-6, "the ⇧⌥-click's anchor");
 }
 
+// A drag from a ⇧ press moves the anchor ⇧ placed by the pointer's travel, rather than jumping it to the pointer.
+#[trial]
+fn a_curvature_shift_press_drag_moves_the_placed_anchor_without_a_jump() {
+    let mut pen = measured_curvature_pen();
+    pen.click_doc(100.0, 300.0);
+    let (from, to) = (pen.at(300.0, 340.0), pen.at(320.0, 340.0));
+    pen.drag(from, to, Modifiers::SHIFT);
+    let draft = pen.draft();
+    assert_eq!(draft.knots.len(), 2, "one anchor added: {:?}", anchors_of(&draft));
+    assert_near(draft.knots[1].anchor, doc(320.0, 300.0), 1e-6, "the ⇧ anchor moved by the drag's travel");
+}
+
 // A ⇧ double click still places one corner anchor: the second press finds the anchor ⇧ moved off the pointer.
 #[trial]
 fn a_curvature_shift_double_click_places_one_corner_anchor() {
