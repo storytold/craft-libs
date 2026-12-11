@@ -472,7 +472,9 @@ pub enum MoveBandCursor {
 }
 
 /// How much of the container's padding a ruled stacked header keeps above its row, and as much again between the row
-/// and the rule, so the row stands centred between the top edge and the rule.
+/// and the rule, so the row stands centered between the top edge and the rule. It applies to a stacked header with a
+/// rule and no fill, and shares out the padding the container applies above its regions: none where its padding edges
+/// leave the top unpadded. A `HeaderRegion::rule_gap` and a rule above the header add their own bands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum HeaderRoom {
@@ -508,7 +510,7 @@ pub struct HeaderRegion {
     /// moves the window or layer.
     pub band: DragBand,
     /// Whether a rule separates the header from the body, in a band of its own between them. An inline header has no
-    /// rule. A stacked header with a rule and no fill stands centred between the container's top edge and the rule, with
+    /// rule. A stacked header with a rule and no fill stands centered between the container's top edge and the rule, with
     /// the room [`room`](Self::room) gives above and under its row.
     pub rule: bool,
     /// The room above and under a ruled stacked header's row, as a share of the container's padding.

@@ -141,7 +141,7 @@ pub(super) fn footer_rule_under(props: &ContainerProps) -> bool {
     props.footer.is_some_and(|footer| footer.place == FooterPlace::EndTop) && footer_in_end(props)
 }
 
-/// Where `props`' ruled stacked header stands, so its row is centred between the top edge and the rule with its
+/// Where `props`' ruled stacked header stands, so its row is centered between the top edge and the rule with its
 /// `HeaderRoom` share of the padding above and under it: the room the header takes under its row, and how far it rises
 /// into the padding above it. `pad` is the padding the container applies above its regions (`BodyHooks::pads`), none
 /// where its padding edges leave the top unpadded. None for a header with no rule or with a fill band, which starts at
@@ -359,9 +359,7 @@ impl<'b> BodyHooks<'b> {
         let ctx = ui.ctx().clone();
         let (id, rtl) = (frame.id, frame.rtl);
         let (line, _) = self.header_line(header, inset, parts, rtl);
-        // The children's region keeps the room under the row (`HeaderPlace::under`), so a band painted behind the header
-        // reaches its rule; the children lie from its top. The controls lie in the line above that room.
-        let mut header_rect = Rect::from_min_max(line.min, Pos2::new(line.max.x, header.max.y.max(line.max.y)));
+        let mut header_rect = line;
         let header = line;
         let mut controls = Vec2::ZERO;
         if trailing {
@@ -411,8 +409,9 @@ impl<'b> BodyHooks<'b> {
     /// The header's line inside its inset, less the slots of the container's own header parts at its two edges: the
     /// rect the header's children get, and the slots. An end edge that narrows (`HeaderParts::end_narrows`) gives up
     /// room, down to its least, until the children keep their room. The room a ruled header keeps under its row
-    /// (`HeaderPlace::under`) is left out: the trailing controls and the slots lie in the band above it, so a control
-    /// centered on the line stays level with the title.
+    /// (`HeaderPlace::under`) is left out: the children, the trailing controls and the slots lie in the band above it,
+    /// so a control centered on the line stays level with the title and a child that fills its region does not take
+    /// that room as its own.
     pub(super) fn header_line(&self, header: Rect, inset: f32, parts: HeaderParts, rtl: bool) -> (Rect, PartSlots) {
         let mut line = header.shrink2(Vec2::new(inset, 0.0));
         if line.height().is_finite() {

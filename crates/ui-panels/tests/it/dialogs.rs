@@ -1151,8 +1151,9 @@ fn a_dialogs_close_x_stands_in_the_corner_on_the_title_capitals() {
         fixture.frame(Vec::new());
         let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
         let close = fixture.by_label("Close").expect("the close x").rect;
-        // The x's glyph is centred in its square part, so the part's gaps to the edges are the glyph's less one inset.
+        // The x's glyph is centered in its square part, so the part's gaps to the edges are the glyph's less one inset.
         let (top_gap, end_gap) = (close.top() - dialog.top(), dialog.right() - close.right());
+        assert!(top_gap >= 0.0 && end_gap >= 0.0, "{case}: the x lies inside the dialog: {top_gap} {end_gap}");
         assert!(top_gap <= end_gap + 0.01, "{case}: the x stands no farther from the top edge than from the end edge: {top_gap} {end_gap}");
         let mut painted = Vec::new();
         for clipped in fixture.take_paint().map(|paint| paint.shapes).unwrap_or_default() {
@@ -1218,6 +1219,7 @@ fn a_dialogs_title_band_reaches_its_rule() {
         .min_by(|a, b| a.top().total_cmp(&b.top()))
         .expect("the header's rule is painted");
     assert!(band.bottom() >= rule.top() - 0.5, "the band reaches the rule: band {band:?}, rule {rule:?}");
+    assert!(band.bottom() <= rule.bottom() + 0.5, "the band ends at the rule: band {band:?}, rule {rule:?}");
 }
 
 /// Every shape `shape` holds, each with the clip it is painted under.

@@ -130,7 +130,8 @@ pub enum IconButtonShape {
     /// A square with the control corners.
     #[default]
     Square,
-    /// The circle inscribed in the button: a bare glyph that stands alone, as a title row's close x.
+    /// Fully rounded corners: a circle on a square button, such as a title row's bare close x, and a capsule on a wider
+    /// one.
     Round,
 }
 

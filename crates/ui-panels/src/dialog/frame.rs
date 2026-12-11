@@ -193,8 +193,8 @@ pub(crate) fn adapt_header(props: &mut ContainerProps, env: &crate::runtime::env
 }
 
 /// Paints the band of a dialog's title bar under [`DialogHeaderLook::Band`] behind the header region `ui` fills: the
-/// chrome surface from the dialog's inner edge at the top and the sides, `pad` out from the region, down to the region's
-/// bottom, where the header's rule runs.
+/// chrome surface from the dialog's inner edge at the top and the sides, `pad` out from the region, down across the
+/// room [`HEADER`]'s `HeaderRoom::Full` keeps under the row (one `pad`) to the header's rule.
 fn title_band(ui: &Ui, pad: Pad) {
     let env = crate::runtime::env::Env::of(ui);
     if env.get::<DialogHeaderLook>() != DialogHeaderLook::Band || ui.is_sizing_pass() {
@@ -208,7 +208,7 @@ fn title_band(ui: &Ui, pad: Pad) {
     let edge = tokens.stroke.thin;
     let band = egui::Rect::from_min_max(
         egui::pos2(region.min.x - pad + edge, region.min.y - pad + edge),
-        egui::pos2(region.max.x + pad - edge, region.max.y),
+        egui::pos2(region.max.x + pad - edge, region.max.y + pad),
     );
     if !band.is_positive() {
         return;
@@ -392,7 +392,7 @@ pub fn close_action(closable: bool) -> &'static [HeaderAction] {
 /// The space between a dialog's regions: under the header's rule, above the footer and beside a column of buttons.
 pub(super) const REGION_GAP: Gap = Gap::Section;
 
-/// The header region of a dialog shell: the title row centred between the dialog's top edge and the rule under it, the
+/// The header region of a dialog shell: the title row centered between the dialog's top edge and the rule under it, the
 /// whole padding above and under it (`HeaderRoom::Full`), so the close x stands as far from the top edge as from the end
 /// edge and off the rule by the dialog's padding (photocraft#22763), and the region gap before the body.
 #[doc(hidden)]

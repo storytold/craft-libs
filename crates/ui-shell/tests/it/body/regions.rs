@@ -412,8 +412,8 @@ impl Container for RuledHeader<'_> {
     }
 }
 
-/// Shows a filling `RuledHeader` at `AREA` with `props` until it settles: what its header and controls took, and the
-/// top of the rule under the header.
+/// Shows a filling `RuledHeader` at `AREA` with `props` for two idle frames and one painted frame: what its header and
+/// controls took in that last frame, and the top of the rule under the header.
 fn ruled_header(props: ContainerProps, header: Vec2, controls: Vec2) -> (HeaderTook, f32) {
     let took = RefCell::new(HeaderTook::default());
     let mut frames = Frames::new();
@@ -439,21 +439,24 @@ fn ruled_header(props: ContainerProps, header: Vec2, controls: Vec2) -> (HeaderT
 
 /// A ruled header stands centered between the container's top edge and its rule by the padding the container really
 /// has above its regions: with its padding on the start and end edges only there is none, so the header neither rises
-/// past the top edge nor keeps room under its row.
+/// past the top edge nor keeps room under its row. The padding is on those edges only when the props ask for it, and
+/// when the container centers an unwrapped row body in the fixed height it is shown at.
 #[trial]
 fn a_ruled_header_without_padding_above_keeps_no_room_round_its_row() {
-    use craft_ui::contract::{HeaderRoom, Pad, PadEdges};
+    use craft_ui::contract::{BodyLayout, HeaderRoom, Pad, PadEdges};
     for room in [HeaderRoom::Half, HeaderRoom::Full] {
         let header = HeaderRegion::new().rule(true).room(room);
-        let props = ContainerProps::new().sizing(Sizing::Fill).pad(Pad::Regular).pad_edges(PadEdges::Inline).header(header);
-        let (took, rule) = ruled_header(props, Vec2::new(100.0, 20.0), Vec2::ZERO);
-        let header = took.header.expect("the header took its block");
-        let (above, below) = (header.top() - AREA.top(), rule - header.bottom());
-        assert!(above >= -EDGE_SLACK, "{room:?}: the header stays inside the container: {above} above its top edge");
-        assert!(
-            (above - below).abs() <= EDGE_SLACK,
-            "{room:?}: the header stands centered between the top edge and the rule: {above} above, {below} below"
-        );
+        let padded = ContainerProps::new().sizing(Sizing::Fill).pad(Pad::Regular).header(header);
+        for (case, props) in [("inline edges", padded.clone().pad_edges(PadEdges::Inline)), ("centered row", padded.layout(BodyLayout::row()))] {
+            let (took, rule) = ruled_header(props, Vec2::new(100.0, 20.0), Vec2::ZERO);
+            let header = took.header.expect("the header took its block");
+            let (above, below) = (header.top() - AREA.top(), rule - header.bottom());
+            assert!(above >= -EDGE_SLACK, "{room:?}, {case}: the header stays inside the container: {above} above its top edge");
+            assert!(
+                (above - below).abs() <= EDGE_SLACK,
+                "{room:?}, {case}: the header stands centered between the top edge and the rule: {above} above, {below} below"
+            );
+        }
     }
 }
 

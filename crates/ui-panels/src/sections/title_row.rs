@@ -104,7 +104,7 @@ pub enum TitleAlign {
     Centre,
 }
 
-/// How a title row draws its action parts (close, menu, float). Either look stands each action in a square centred
+/// How a title row draws its action parts (close, menu, float). Either look stands each action in a square centered
 /// on the row, beside the title's capitals.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -302,7 +302,7 @@ pub struct TitleRow<'a> {
     /// stands apart from a panel's title by the room it keeps round its title.
     #[style_key]
     section: bool,
-    /// Whether the row stands as a title bar, a control high whatever its weight, as high as its action parts: a
+    /// Whether the row stands as a title bar, at least a control high whatever its weight, as its action parts are: a
     /// dialog's title.
     #[style_key]
     #[prop]
@@ -325,8 +325,8 @@ struct Placed {
     title: Rect,
     note: Option<Rect>,
     subtitle: Option<Rect>,
-    /// How far the texts stand below the row's centre line as `text_on_centre_line` places them: the middle of the
-    /// title's capitals, not of its lowercase letters, sits on that line, beside the glyphs centred on it.
+    /// How far the texts stand below the row's center line as `text_on_centre_line` places them: the middle of the
+    /// title's capitals, not of its lowercase letters, sits on that line, beside the glyphs centered on it.
     drop: f32,
 }
 
@@ -526,7 +526,7 @@ impl Component for TitleRow<'_> {
         let natural = text + (side + cx.gap()) * parts as f32 + (cx.style.icon.side + cx.gap()) * glyphs as f32 + lead;
         // A row takes the room it is offered, a filling row all of it, and never more: the title elides to what is left.
         let width = cx.room.map_or(natural, |room| if self.fill { room } else { natural.min(room) });
-        // The middle of the title's capitals sits on the row's centre line, so a row no taller than its text (a text row,
+        // The middle of the title's capitals sits on the row's center line, so a row no taller than its text (a text row,
         // or a title bar under a large text size) holds it there.
         let centre = cx.layout(&TextRun::new("H").role(role)).galley.mesh_bounds.center().y;
         Vec2::new(width, title.y.max(2.0 * centre).max(2.0 * (title.y - centre)).max(cx.style.line))
@@ -551,7 +551,7 @@ impl Component for TitleRow<'_> {
         let mut rects = Vec::new();
         for _ in 0..commands + self.actions.len() {
             let (part, rest) = flow.take_end(cx.style.action.min(side));
-            // An action part is a square centred on the row, so its hover fill and edge read as a square on a tall
+            // An action part is a square centered on the row, so its hover fill and edge read as a square on a tall
             // header. The first parts taken from the end edge are the actions; command parts keep the row's height.
             let part = if rects.len() < self.actions.len() {
                 Rect::from_center_size(part.center(), Vec2::splat(part.width().min(part.height())))
