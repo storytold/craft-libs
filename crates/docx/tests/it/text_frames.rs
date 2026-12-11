@@ -44,3 +44,37 @@ fn a_frame_takes_what_it_leaves_out_from_the_style() {
     // An offset of its own takes the place of the style's alignment.
     assert_eq!((frames[2].x, frames[2].x_align.as_deref(), frames[2].y_align.as_deref()), (5.0, None, Some("inline")));
 }
+
+/// Paragraph style `id`, based on `based` when it is not empty, with `w:framePr` attributes `frame`
+/// when it is not `None`.
+fn style(id: &str, based: &str, frame: Option<&str>) -> String {
+    let based = if based.is_empty() { String::new() } else { format!(r#"<w:basedOn w:val="{based}"/>"#) };
+    let frame = frame.map(|f| format!("<w:pPr><w:framePr {f}/></w:pPr>")).unwrap_or_default();
+    format!(r#"<w:style w:type="paragraph" w:styleId="{id}"><w:name w:val="{id}"/>{based}{frame}</w:style>"#)
+}
+
+#[test]
+fn a_style_deep_in_a_long_chain_takes_the_frame_its_base_inherits() {
+    // S0 ← S1 ← … ← S32: S30 places the frame, S31 gives only a width, and S32, which comes before
+    // S31, only a height. The chain is longer than a style chain is followed.
+    let frame = |i: usize| match i {
+        30 => Some(r#"w:w="2000" w:x="1440""#),
+        31 => Some(r#"w:w="3000""#),
+        32 => Some(r#"w:h="500""#),
+        _ => None,
+    };
+    let based = |i: usize| if i == 0 { String::new() } else { format!("S{}", i - 1) };
+    let styles: String = (0..=30).chain([32, 31]).map(|i| style(&format!("S{i}"), &based(i), frame(i))).collect();
+    let d = read(&styles, "<w:p/>");
+    let x = |id: &str| d.styles.get(id).unwrap().para.frame.as_ref().unwrap().x;
+    assert_ne!(x("S30"), 0.0);
+    assert_eq!(x("S31"), x("S30"));
+    assert_eq!(x("S32"), x("S30"));
+}
+
+#[test]
+fn framed_styles_based_on_each_other_are_read() {
+    let styles = style("A", "B", Some(r#"w:w="2000""#)) + &style("B", "A", Some(r#"w:h="500""#));
+    let d = read(&styles, "<w:p/>");
+    assert!(d.styles.get("A").is_some_and(|s| s.para.frame.is_some()));
+}

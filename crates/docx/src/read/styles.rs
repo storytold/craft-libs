@@ -4,6 +4,7 @@ use super::{
 };
 use crate::units::tw_i16;
 use craft_wordmodel::props::PropChange;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 fn numbering_level_index(value: Option<&str>) -> Option<usize> {
@@ -81,22 +82,30 @@ impl Reader<'_> {
     /// A style's frame has what it leaves out from the style it is based on, which comes first.
     fn inherit_frames(&self, root: &El, sheet: &mut StyleSheet) {
         let framed = |s: &&El| s.child("w:pPr").is_some_and(|p| p.child("w:framePr").is_some());
-        let mut framed: Vec<(usize, String, &El)> = root
+        let framed: HashMap<String, &El> = root
             .children("w:style")
             .take(10_000)
             .filter(framed)
-            .filter_map(|s| {
-                let id = self.pc.style_id(s.attr("w:styleId")?);
-                Some((sheet.chain(&id).len(), id, s.child("w:pPr")?))
-            })
+            .filter_map(|s| Some((self.pc.style_id(s.attr("w:styleId")?), s.child("w:pPr")?)))
             .collect();
-        framed.sort_by_key(|f| f.0);
-        for (_, id, ppr) in framed {
-            let Some(st) = sheet.get(&id).filter(|s| s.based_on.is_some()) else { continue };
-            let (mut para, base) = (st.para.clone(), st.based_on.clone().unwrap_or_default());
-            props::inherit_frame(sheet, ppr, &mut para, &base);
-            if let Some(st) = sheet.get_mut(&id) {
-                st.para.frame = para.frame;
+        // Each style once: the ones from a style up to the first already seen (or a cycle), then
+        // those, the base first.
+        let mut seen = HashSet::new();
+        for id in framed.keys() {
+            let mut path = Vec::new();
+            let mut cur = Some(id.clone());
+            while let Some(c) = cur.filter(|c| seen.insert(c.clone())) {
+                cur = sheet.get(&c).and_then(|s| s.based_on.clone());
+                path.push(c);
+            }
+            for id in path.into_iter().rev() {
+                let Some(ppr) = framed.get(&id) else { continue };
+                let Some(st) = sheet.get(&id).filter(|s| s.based_on.is_some()) else { continue };
+                let (mut para, base) = (st.para.clone(), st.based_on.clone().unwrap_or_default());
+                props::inherit_frame(sheet, ppr, &mut para, &base);
+                if let Some(st) = sheet.get_mut(&id) {
+                    st.para.frame = para.frame;
+                }
             }
         }
     }
