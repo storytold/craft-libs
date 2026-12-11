@@ -93,7 +93,8 @@ impl BlendingOp {
 
 /// Draws Photoshop's Blending Options page:
 ///
-/// - General Blending: Blend Mode (a `Select` over `input.blend_modes`), Opacity 0..=100 %.
+/// - General Blending: Blend Mode (a `Select` over `input.blend_modes`; the mode under the pointer in its open list is
+///   proposed, as the keys' lead is), Opacity 0..=100 %.
 /// - Advanced Blending: Fill Opacity 0..=100 %; "Channels:" with one check per name in `input.channel_names`
 ///   (checked: the channel blends); Knockout (None, Shallow, Deep); the five checks in Photoshop's order (Blend
 ///   Interior Effects as Group, Blend Clipped Layers as Group, Transparency Shapes Layer, Layer Mask Hides Effects,
@@ -116,7 +117,7 @@ pub(super) fn blending_page(ui: &mut Ui, input: &BlendingInput<'_>) -> BlendingO
             FieldGroup::new(words.general_blending.clone()).show(ui, |ui, _| {
                 Field::new(words.blend_mode.clone()).show(ui, |ui, _| {
                     let shown = with_current(input.blend_modes, &b.blend);
-                    let edit = Select::new(words.blend_mode.clone(), Bind::given(b.blend.clone()), &shown).show(ui);
+                    let edit = Select::new(words.blend_mode.clone(), Bind::given(b.blend.clone()), &shown).preview().show(ui);
                     push(style_edit(&edit, style, |v: &String| StyleOp::Blending(BlendingOp::Blend(v.clone()))));
                 });
                 Field::new(words.opacity.clone()).show(ui, |ui, _| {
