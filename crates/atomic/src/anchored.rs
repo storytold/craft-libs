@@ -105,7 +105,7 @@ pub(crate) fn replace_checked(path: &Path, fill: impl FnOnce(&mut File) -> io::R
 /// Flush the open folder `dir`. It is opened for reading here: the folder handle may allow name
 /// lookups only. A folder that can be searched but not read can't be opened to flush it, so it
 /// counts as a folder this file system can't flush (`Unsupported`), as in the other writes.
-pub(super) fn flush_folder(dir: &OwnedFd) -> io::Result<()> {
+fn flush_folder(dir: &OwnedFd) -> io::Result<()> {
     let folder = match rustix::fs::openat(dir, ".", OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()) {
         Ok(folder) => folder,
         // Looking `.` up needs search permission on the folder, so a folder whose access was
@@ -127,7 +127,7 @@ pub(super) fn flush_folder(dir: &OwnedFd) -> io::Result<()> {
 /// The result of the folder flush after `path` was put in place: a folder that can't be flushed
 /// on this file system (`Unsupported`, `InvalidInput`) counts as flushed, and any other failure is
 /// reported as [`super::NotFlushed`], with the file already written.
-pub(super) fn flushed(result: io::Result<()>, path: &Path) -> io::Result<()> {
+fn flushed(result: io::Result<()>, path: &Path) -> io::Result<()> {
     match result {
         Err(e) if !matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput) => Err(super::written_error(e, path)),
         _ => Ok(()),
@@ -140,7 +140,7 @@ fn not_a_file_path(path: &Path) -> io::Error {
 
 /// A new temporary file beside `name` in `dir`, owner-only when it replaces a file. A name
 /// something already has is skipped, never opened.
-pub(super) fn create_stage(dir: &OwnedFd, name: &OsStr, replacing: bool) -> io::Result<(OsString, File)> {
+fn create_stage(dir: &OwnedFd, name: &OsStr, replacing: bool) -> io::Result<(OsString, File)> {
     let mode = if replacing { Mode::RUSR | Mode::WUSR } else { Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::WGRP | Mode::ROTH | Mode::WOTH };
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     for _ in 0..8 {
@@ -278,7 +278,7 @@ fn folder_now(dir: &OwnedFd, opened: &Path) -> PathBuf {
 /// stage can't be put in that file's group. On Linux the stage then gets that file's access ACL
 /// (read through `dir`; `shown` names the file in errors) before its mode is set, as in the other
 /// writes. A new file keeps the mode it was created with. `path` is the caller's path, for errors.
-pub(super) fn keep_permissions_at(dir: &OwnedFd, name: &OsStr, stage: &File, shown: &Path, path: &Path) -> io::Result<()> {
+fn keep_permissions_at(dir: &OwnedFd, name: &OsStr, stage: &File, shown: &Path, path: &Path) -> io::Result<()> {
     let old = match rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(old) => old,
         Err(rustix::io::Errno::NOENT) => return Ok(()),
@@ -306,7 +306,7 @@ pub(super) fn keep_permissions_at(dir: &OwnedFd, name: &OsStr, stage: &File, sho
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn keep_attributes_at(dir: &OwnedFd, name: &OsStr, stage: &File) -> io::Result<()> {
+fn keep_attributes_at(dir: &OwnedFd, name: &OsStr, stage: &File) -> io::Result<()> {
     use std::os::macos::fs::FileTimesExt;
 
     use rustix::io::Errno;
