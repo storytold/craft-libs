@@ -12,7 +12,7 @@ use craft_color_ui::ui::{
     SwatchesState, SwatchesWords, Well, swatch_rows,
 };
 use craft_host::target::Os;
-use craft_theme::{ColorModel as _, HsbModel, ModelValues, RgbModel, Srgba};
+use craft_theme::{ColorModel as _, FloatRgbModel, HsbModel, ModelValues, RgbModel, Srgba};
 use craft_ui::buttons::Button;
 use craft_ui::choice::SwatchTable;
 use craft_ui::contract::Role;
@@ -62,6 +62,11 @@ impl PanelRig {
     /// The panel from `start`, with the RGB units cells where `units` is set, and the foreground taking each value the
     /// panel reports where `apply` is set.
     fn with_state(start: ColorPanelState, room: Vec2, units: bool, apply: bool) -> Self {
+        Self::with_model(start, room, units, apply, None)
+    }
+
+    /// As [`PanelRig::with_state`], with `working` as the host's working-RGB model where it is set.
+    fn with_model(start: ColorPanelState, room: Vec2, units: bool, apply: bool, working: Option<FloatRgbModel>) -> Self {
         let state = Rc::new(RefCell::new(start));
         let colors = Rc::new(Cell::new([RED, BLUE]));
         type Shared = (Edits, Rc<RefCell<Vec<ColorRequest>>>, Rc<RefCell<Vec<PanelTarget>>>);
@@ -69,7 +74,11 @@ impl PanelRig {
         let (s, c, e, o, a) = (state.clone(), colors.clone(), edits.clone(), opened, added);
         let mut fixture = Fixture::new(move |ui| {
             let mut current = *s.borrow();
-            let shown = ColorPanel::new(Bind::bound(&mut current), c.get()).rgb_units_cell(units).show(ui);
+            let panel = ColorPanel::new(Bind::bound(&mut current), c.get()).rgb_units_cell(units);
+            let shown = match &working {
+                Some(model) => panel.working_rgb(model).show(ui),
+                None => panel.show(ui),
+            };
             *s.borrow_mut() = current;
             let taken = shown.edits.iter().rev().find_map(|(target, edit)| edit.value().filter(|_| *target == PanelTarget::Foreground));
             if let Some(picked) = taken.filter(|_| apply) {
@@ -322,6 +331,25 @@ fn a_web_color_drag_back_to_its_start_keeps_an_off_level_channel() {
     rig.fixture.release_at(from).settle();
     let (before, after) = committed(&rig);
     assert_eq!(after, before, "red is back where it began, and so is green ({before:?}, {after:?})");
+}
+
+/// The same with a Float32 working RGB model, whose channels the slider reads back at f32 precision: green, off the
+/// web levels, is back where it began.
+#[trial]
+fn a_web_color_drag_back_to_its_start_keeps_an_off_level_channel_of_a_float_model() {
+    let state = ColorPanelState { mode: ColorPanelMode::WebColorSliders, ..Default::default() };
+    let mut rig = PanelRig::with_model(state, COLOR_ROOM, true, true, Some(FloatRgbModel::bounded()));
+    let start = Srgba::rgb(0.6, 200.0 / 255.0, 0.0);
+    rig.set_colors([start, BLUE]);
+    let red = slider(&rig, 0);
+    let from = red.center();
+    rig.fixture.hold(Modifiers::COMMAND).drag_hold_at(from, Vec2::new(-400.0, 0.0));
+    rig.fixture.frame(vec![moved(from)]);
+    rig.fixture.release_at(from).settle();
+    let moved_to = rig.edits.borrow().iter().filter_map(|(_, e)| e.value().map(|v| v.color)).collect::<Vec<_>>();
+    assert!(moved_to.iter().any(|c| c.r < start.r), "the drag moved red away first ({moved_to:?})");
+    let end = rig.colors.get()[0];
+    assert_eq!(end, start, "red is back where it began, and so is green");
 }
 
 /// Dragged up with Shift held, an RGB slider lifts a channel at zero by as much as it moved, and scales the others.
