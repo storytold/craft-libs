@@ -9,7 +9,7 @@ use super::text::{TextEnv, TextLayout, TextRun};
 use crate::fonts::document::DocumentFaces;
 use crate::fonts::stack_facts;
 use crate::fonts::{FaceBytes, FaceState, FontRef};
-use crate::runtime::egui::memory;
+use crate::runtime::egui::{areas, memory};
 use crate::style::{Corners, DataColor, Ink, StyleColor, SurfaceKind, SurfaceStyle, TypeRole, UiTokens, ink_color, rule_look, surface_style};
 use craft_i18n::Direction;
 use craft_theme::Srgba;
@@ -1037,25 +1037,15 @@ impl<'a> Draw<'a> {
         }
     }
 
-    /// How far in `layer`'s points a shape's feathered edge spans when tessellated into [`kept_mesh`](Self::kept_mesh)
-    /// on `layer` (`0.0` when feathering is off).
-    pub fn feather_reach(ctx: &egui::Context, layer: egui::LayerId) -> f32 {
-        let options = ctx.tessellation_options(|options| *options);
-        if !options.feathering {
-            return 0.0;
-        }
-        let pixels_per_point = (ctx.pixels_per_point() * Self::layer_scale_of(ctx, layer)).max(f32::EPSILON);
-        options.feathering_size_in_pixels.max(0.0) / pixels_per_point
-    }
-
-    fn layer_scale_of(ctx: &egui::Context, layer: egui::LayerId) -> f32 {
-        let transform = ctx.layer_transform_to_global(layer);
-        transform.map(|transform| transform.scaling).filter(|scale| scale.is_finite() && *scale > 0.0).unwrap_or(1.0)
+    /// How far in this painter's layer points a shape's feathered edge spans when tessellated into
+    /// [`kept_mesh`](Self::kept_mesh) (`0.0` when feathering is off).
+    pub fn feather_reach(&self) -> f32 {
+        areas::feather_reach(self.painter.ctx(), self.painter.layer_id())
     }
 
     /// How much the context scales this painter's layer, 1 for a layer it does not transform.
     fn layer_scale(&self) -> f32 {
-        Self::layer_scale_of(self.painter.ctx(), self.painter.layer_id())
+        areas::layer_scale(self.painter.ctx(), self.painter.layer_id())
     }
 }
 

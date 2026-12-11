@@ -271,7 +271,7 @@ impl<C: Component> Cx<'_, C> {
     /// How far in this component's layer points a shape's feathered edge spans when tessellated into
     /// [`Draw::kept_mesh`](crate::primitives::Draw::kept_mesh) (`0.0` when feathering is off).
     pub fn feather_reach(&self) -> f32 {
-        crate::primitives::Draw::feather_reach(&self.core.ctx, self.core.response.layer_id)
+        crate::runtime::egui::areas::feather_reach(&self.core.ctx, self.core.response.layer_id)
     }
 
     /// Asks the platform to open `url`, in a new tab where the platform has tabs and `new_tab` is set.
