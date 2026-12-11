@@ -151,15 +151,21 @@ mod page {
                     "pointermove" => Phase::Move,
                     _ => Phase::End,
                 };
-                let on_canvas = event.target().as_ref() == Some(&own_target);
+                // Document events may be retargeted to a shadow host. The canvas
+                // listener is the source of truth for canvas-local takeover.
+                let on_canvas = event.current_target().as_ref() == Some(&own_target);
                 shared.borrow_mut().event(event.pointer_id(), &event.pointer_type(), phase, event.pressure(), on_canvas);
             });
             let mut reader = Self { pressure, listener, targets: Vec::new() };
-            let page = canvas.owner_document().map_or_else(|| canvas_target.clone(), Into::into);
-            // Only down is canvas-local. An active contact keeps reporting from outside the canvas.
-            for (target, kind) in
-                [(canvas_target, "pointerdown"), (page.clone(), "pointermove"), (page.clone(), "pointerup"), (page, "pointercancel")]
-            {
+            let page = canvas.owner_document().map(Into::into);
+            let tracking = ["pointermove", "pointerup", "pointercancel"];
+            // Listen on the canvas for local takeover, including closed shadows. The document
+            // keeps a held pen alive off-canvas; pen moves seen by both are idempotent.
+            let targets = std::iter::once("pointerdown")
+                .chain(tracking)
+                .map(|kind| (canvas_target.clone(), kind))
+                .chain(page.into_iter().flat_map(|page: web_sys::EventTarget| tracking.map(|kind| (page.clone(), kind))));
+            for (target, kind) in targets {
                 target.add_event_listener_with_callback_and_bool(kind, reader.listener.as_ref().unchecked_ref(), true)?;
                 reader.targets.push((target, kind));
             }
