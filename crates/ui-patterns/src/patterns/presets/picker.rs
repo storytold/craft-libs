@@ -736,6 +736,15 @@ impl<K: Value + Eq + Hash + 'static> PickerFace<'_, K> {
         self.captioned(face.thumb(self.cell_shape.aspect(), |_, _| {}).name(!self.thumb_only()), caption)
     }
 
+    /// A face showing `text`, at the host's `face_thumb_size` when it gave one.
+    fn sized_face(&self, text: Label) -> SelectFace<'static> {
+        let face = SelectFace::new(text);
+        match self.face_thumb_size {
+            Some(size) => face.thumb_size(size),
+            None => face,
+        }
+    }
+
     /// The caption the field measures with: the widest number of `caption_range`, else the caption.
     fn measured_caption(&self, env: &EnvView<'_>) -> Option<Label> {
         let Some((range, decimals)) = &self.caption_range else { return self.caption.clone() };
@@ -746,11 +755,7 @@ impl<K: Value + Eq + Hash + 'static> PickerFace<'_, K> {
     /// without, the muted look of a mixed value or a placeholder, which a thumbnail-only field shows as an empty
     /// thumbnail. The measured candidates and the painted face are both built here.
     fn face_of(&self, text: Label, row: Option<&PresetRow<K>>, paint: bool, caption: Option<&Label>) -> SelectFace<'static> {
-        let face = SelectFace::new(text);
-        let face = match self.face_thumb_size {
-            Some(size) => face.thumb_size(size),
-            None => face,
-        };
+        let face = self.sized_face(text);
         if let Some(thumb) = self.face_thumb.as_ref().filter(|_| self.field != PickerField::Name) {
             let face = if row.is_some() { face } else { face.placeholder() };
             let draw = paint.then(|| thumb.clone());
@@ -815,7 +820,7 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
         let words = cx.words::<PresetWords>();
         let caption = self.measured_caption(&cx.env);
         let caption = caption.as_ref();
-        let empty = SelectFace::new(Label::Empty);
+        let empty = self.sized_face(Label::Empty);
         let empty = if self.field == PickerField::Name { empty } else { self.empty_thumb(empty, caption) };
         let rows = self.rows.iter().filter(|row| !row.is_group());
         let faces = rows.map(|row| {

@@ -6,7 +6,7 @@ use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Entry, FormControls, Role, Show as _, ShowContainer as _};
 use craft_ui::form::{Field, FieldGroup};
-use craft_ui::list::ThumbAspect;
+use craft_ui::list::{ThumbAspect, ThumbPoints, ThumbSize};
 use craft_ui::patterns::presets::{PickerField, PresetFns, PresetPicker, PresetRow, PresetSource, PresetState, PresetView};
 use craft_ui::pickers::Select;
 use craft_ui::popover::Popover;
@@ -305,4 +305,29 @@ fn a_content_sized_picker_keeps_its_names_width_in_a_filling_form() {
     };
     let (filled, content) = (shown(false), shown(true));
     assert!(content.width() + 100.0 < filled.width(), "the content-sized picker stays narrow: {content:?} against {filled:?}");
+}
+
+/// A thumbnail-only field given a thumbnail smaller than the default (`face_thumb_size`) measures to that thumbnail:
+/// none of the faces it measures keeps the default's size.
+#[trial]
+fn a_thumbnail_field_with_a_smaller_thumbnail_is_smaller() {
+    let shown = |size: Option<ThumbSize>| {
+        let rows = PresetSource::new((), PresetFns::new(|_, _| vec![pictured(PresetRow::item(CORAL, "Coral", 0))]));
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            let picker = PresetPicker::new("Tile", Bind::given(Some(CORAL)), &rows, Bind::bound(&mut state))
+                .field(PickerField::Thumbnail)
+                .face_sizing(craft_ui::contract::Sizing::Content);
+            let picker = match size {
+                Some(size) => picker.face_thumb_size(size),
+                None => picker,
+            };
+            let _ = picker.show(ui);
+        });
+        fixture.room(Vec2::new(600.0, 400.0));
+        fixture.settle();
+        fixture.by_role(Role::COMBO_BOX).into_iter().map(|target| target.rect).next().expect("the picker shows")
+    };
+    let (plain, small) = (shown(None), shown(Some(ThumbSize::Custom(ThumbPoints::new(ThumbPoints::MIN)))));
+    assert!(small.width() < plain.width(), "the smaller thumbnail makes a narrower field: {small:?} against {plain:?}");
 }
