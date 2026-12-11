@@ -215,8 +215,8 @@ fn escape(text: &str) -> String {
         } else if let Some(c) = rest.chars().next() {
             match c {
                 '\n' | '\r' => out.push_str("\\N"),
-                // Empty override block separates a literal slash from N/n/h.
-                '\\' => out.push_str("\\{}"),
+                // A no-op override separates a literal slash from N/n/h.
+                '\\' => out.push_str("\\{\\}"),
                 '{' => out.push('\u{ff5b}'),
                 '}' => out.push('\u{ff5d}'),
                 '\u{a0}' => out.push_str("\\h"),

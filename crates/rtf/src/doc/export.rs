@@ -804,8 +804,13 @@ impl Writer {
         } else {
             vec![total / cols as f32; cols]
         };
+        let rtl = t.extra.as_ref().is_some_and(|x| x.rtl);
         for (ri, row) in t.rows.iter().enumerate() {
             out.push_str("\\trowd\\trgaph108\\trleft0");
+            // Its cells run right to left (RTF 1.9.1 `\taprtl`, `\rtlrow`).
+            if rtl {
+                out.push_str("\\rtlrow\\taprtl");
+            }
             if let Some((height, exact)) = t.extra.as_ref().and_then(|x| x.heights.get(ri).copied().flatten()) {
                 let twips = (height * 20.0).round() as i64;
                 let signed = if exact { -twips } else { twips };
