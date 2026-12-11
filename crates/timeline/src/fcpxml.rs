@@ -61,9 +61,10 @@ pub(crate) fn parse_time(s: &str) -> Option<Tick> {
         }
         let n = a.checked_mul(TICKS_PER_SECOND as i128)?;
         // Exact for every broadcast rate; round to the nearest tick otherwise.
-        let q = n.div_euclid(b);
-        let r = n.rem_euclid(b);
-        let t = if 2 * r >= b.abs() { q.checked_add(1)? } else { q };
+        let q = n.checked_div_euclid(b)?;
+        let r = n.checked_rem_euclid(b)? as u128;
+        // Compare the distances without doubling the remainder or taking a signed abs.
+        let t = if r >= b.unsigned_abs() - r { q.checked_add(1)? } else { q };
         return i64::try_from(t).ok().map(Tick);
     }
     if let Ok(i) = s.parse::<i64>() {
