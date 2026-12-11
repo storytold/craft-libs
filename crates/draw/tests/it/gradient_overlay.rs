@@ -100,7 +100,6 @@ fn a_cancelled_press_on_a_stop_leaves_the_selection_as_it_was() {
     assert_eq!(*s.selected.borrow(), None);
 }
 
-
 /// The measured hit zones, through what a press takes.
 ///
 /// `Zones` shows the overlay in a canvas whose view the trial reads, so a trial presses at a screen point given as a
