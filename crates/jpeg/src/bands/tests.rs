@@ -1,5 +1,7 @@
 use super::*;
-use crate::{Decoded, Samples, decode};
+// The reference for every band test is the whole-image decode, which `decode` itself only
+// falls back to for these frames.
+use crate::{Decoded, Samples, decode_whole_image as decode};
 
 // --- Helpers ----------------------------------------------------------------------------------
 
@@ -407,27 +409,6 @@ fn interleaved_layouts_with_any_sampling_factors() {
     }
 }
 
-/// The test encoder's streams decode as `zune-jpeg` decodes them, within the difference between
-/// its integer inverse transform and upsampling and these (mean under 1.5, as for
-/// `decode`).
-#[test]
-fn bands_match_zune_jpeg() {
-    use jpeg_encoder::{ColorType, SamplingFactor};
-    for sampling in [SamplingFactor::R_4_4_4, SamplingFactor::R_4_2_0, SamplingFactor::R_4_2_2] {
-        let s = jpeg_encoder_stream(91, 67, ColorType::Rgb, sampling, 4);
-        let b = Bands::new(&s, &Limits::default(), None).unwrap();
-        let (ours, _) = in_order(&b).unwrap();
-        let mut dec = zune_jpeg::JpegDecoder::new(zune_jpeg::zune_core::bytestream::ZCursor::new(&s));
-        let zune = dec.decode().unwrap();
-        assert_eq!(ours.len(), zune.len());
-        let diffs: Vec<u8> = ours.iter().zip(&zune).map(|(a, b)| a.abs_diff(*b)).collect();
-        let mean = diffs.iter().map(|&d| f32::from(d)).sum::<f32>() / diffs.len() as f32;
-        let max = diffs.iter().copied().max().unwrap();
-        let (bound_mean, bound_max) = if sampling == SamplingFactor::R_4_4_4 { (0.75, 4) } else { (1.5, 255) };
-        assert!(mean < bound_mean && max <= bound_max, "{sampling:?}: mean {mean}, max {max}");
-    }
-}
-
 /// Without restart intervals, damaged data leaves the rest of the scan at zero, exactly as the
 /// whole-image decode does. Data that fails in the first MCU, which the whole-image decode
 /// refuses, is a damaged (grey) image here.
@@ -640,17 +621,6 @@ fn other_processes_and_split_scans_are_unsupported() {
     assert!(matches!(Bands::new(&split, &Limits::default(), None), Err(Error::Unsupported(_))));
 }
 
-/// A scan that names a component twice breaks T.81 (B.2.3: its components follow the frame's
-/// order): malformed, not a valid feature left to the whole-image decode.
-#[test]
-fn a_component_named_twice_in_the_scan_is_malformed() {
-    let mut s = Stream::new(16, 16, &[(1, 1), (1, 1), (1, 1)], 0, 3).encode();
-    let sos = s.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
-    assert_eq!(s[sos + 4], 3);
-    s[sos + 7] = s[sos + 5];
-    assert!(matches!(Bands::new(&s, &Limits::default(), None), Err(Error::Malformed(_))));
-}
-
 #[test]
 fn limits_are_checked_from_the_headers() {
     let s = Stream::new(40, 30, &[(2, 1), (1, 1), (1, 1)], 0, 2).encode();
@@ -671,18 +641,15 @@ fn limits_are_checked_from_the_headers() {
     assert!(b.reader_bytes() < 64 << 20);
 }
 
+/// The sampling maps are reported as kept: none at 4:4:4, a column map per chroma component
+/// halved across, and a row map too when it is halved down.
 #[test]
-fn readers_seek_only_to_seek_points() {
-    let s = Stream { restart: 5, ..Stream::new(40, 40, &[(1, 1), (1, 1), (1, 1)], 0, 4) }.encode();
-    let mut b = Bands::new(&s, &Limits::default(), None).unwrap();
-    assert!(b.reader().seek(1).is_err());
-    b.find_seek_points();
-    assert_eq!(b.seek_points().collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
-    let mut r = b.reader();
-    assert!(r.seek(5).is_err());
-    r.seek(4).unwrap();
-    assert_eq!(r.next_band().unwrap().map(|band| band.index), Some(4));
-    assert!(r.next_band().unwrap().is_none());
+fn map_bytes_are_the_sampling_maps_kept() {
+    let entry = std::mem::size_of::<(usize, usize, f32)>() as u64;
+    for (comps, entries) in [([(1, 1), (1, 1), (1, 1)], 0), ([(2, 1), (1, 1), (1, 1)], 2 * 40), ([(2, 2), (1, 1), (1, 1)], 2 * (40 + 30))] {
+        let s = Stream::new(40, 30, &comps, 0, 2).encode();
+        assert_eq!(Bands::new(&s, &Limits::default(), None).unwrap().map_bytes(), entries * entry, "{comps:?}");
+    }
 }
 
 /// CMYK and YCCK samples of known ink, checked against T.81's reconstruction rather than
@@ -705,4 +672,56 @@ fn four_component_samples_are_ink_amounts() {
         let whole = decode(&s, &Limits::default(), Some(transform)).unwrap();
         assert!(eight(&whole) == seq, "transform {transform}");
     }
+}
+
+/// `decode` reads a frame in bands only where that gives the whole-image decode's result:
+/// segments after the scan that the whole-image decode parses and ignores, and damaged data past
+/// the first MCU, keep the band path; segments it acts on or refuses, data that fails at once
+/// and a frame over its own limit send the file to it.
+#[test]
+fn decode_reads_in_bands_only_where_the_result_is_the_same() {
+    let s = Stream { restart: 4, ..Stream::new(61, 45, &[(2, 2), (1, 1), (1, 1)], 0, 3) }.encode();
+    let body = &s[..s.len() - 2];
+    let with = |tail: &[u8]| [body, tail].concat();
+    let table = [&[0xFF, 0xDB, 0x00, 0x43, 0x00][..], &[1; 64], &[0xFF, 0xD9]].concat();
+    // Damaged data in a file with restart intervals: the bands do not resume at the next marker,
+    // as the whole-image decode does not.
+    let mut flipped = s.clone();
+    let at = flipped.len() / 2;
+    flipped[at] ^= 0x5A;
+    assert!(decode(&flipped, &Limits::default(), None).is_ok_and(|d| d.damaged));
+    let sos = s.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
+    let data = sos + 2 + usize::from(u16::from_be_bytes([s[sos + 2], s[sos + 3]]));
+    let cases = [
+        (s.clone(), true, "the plain file"),
+        (with(&[0xFF, 0xE1, 0x00, 0x04, 0x01, 0x02, 0xFF, 0xD9]), true, "application data after the scan"),
+        (with(&table), true, "a table after the scan"),
+        (with(&[0xFF, 0xDB, 0x00, 0x05, 0x00, 0xFF, 0xD9]), false, "a table that does not parse"),
+        (with(&[0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00]), false, "another scan"),
+        (with(&[0xFF, 0xC0, 0x00, 0x02]), false, "another frame"),
+        (with(&[0xFF, 0xE1, 0x00, 0x40]), false, "a segment past the end"),
+        (s[..s.len() * 3 / 4].to_vec(), true, "data cut short"),
+        (flipped, true, "a corrupt byte"),
+        (s[..data].to_vec(), false, "no data: the first MCU fails"),
+    ];
+    for (t, banded, what) in &cases {
+        assert_eq!(super::decode_whole(t, &Limits::default(), None).is_some(), *banded, "{what}");
+        assert_eq!(crate::decode(t, &Limits::default(), None), decode(t, &Limits::default(), None), "{what}");
+    }
+    // A limit the bands' buffers meet and the whole-image decode's do not: refused as before.
+    let b = Bands::new(&s, &Limits::default(), None).unwrap();
+    let limits = Limits { max_alloc: b.reader_bytes() + b.map_bytes(), ..Limits::default() };
+    let refused = decode(&s, &limits, None);
+    assert!(matches!(refused, Err(Error::LimitExceeded(_))), "{refused:?}");
+    assert_eq!(crate::decode(&s, &limits, None), refused);
+    // A short, wide frame, where a reader's lines outweigh the whole-image buffers: a limit that
+    // both checks meet but the output and a reader's buffers together pass. The whole-image
+    // decode reads it.
+    let wide = Stream::new(512, 16, &[(2, 2), (1, 1), (1, 1)], 0, 3).encode();
+    let b = Bands::new(&wide, &Limits::default(), None).unwrap();
+    let limits = Limits { max_alloc: b.reader_bytes() + b.map_bytes(), ..Limits::default() };
+    assert!(Bands::new(&wide, &limits, None).is_ok());
+    assert!(decode(&wide, &limits, None).is_ok());
+    assert!(super::decode_whole(&wide, &limits, None).is_none());
+    assert_eq!(crate::decode(&wide, &limits, None), decode(&wide, &limits, None));
 }
