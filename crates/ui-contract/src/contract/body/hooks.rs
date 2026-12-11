@@ -1584,7 +1584,12 @@ impl BodyHooks<'_> {
             })
         });
         let frame = RegionFrame { id: plan.id, rtl: plan.rtl, node: plan.node, env: header_env.as_ref().unwrap_or(&plan.region_env), gap: plan.gap };
+        // A container the header shows marks no body in the scope: only the body below the header is one.
+        let clear_header_mark = plan.real && !crate::runtime::focus::has_body_mark(&plan.ctx);
         let closed = self.header_region(comp, ui, &mut bcx, &frame, plan.regions.header, (trailing, inset, header_parts));
+        if clear_header_mark {
+            crate::runtime::focus::clear_body_mark(&plan.ctx);
+        }
         plan.close = plan.close.or(closed);
         for stop in after_header {
             crate::runtime::focus::register_stop(&plan.ctx, stop);
@@ -1615,7 +1620,8 @@ impl BodyHooks<'_> {
         if footer_in_end(props) || footer_in_body(props) || !self.wide() {
             plan.footer_env = plan.region_env.derive_local(|scoped| scoped.content_column = true);
         }
-        if plan.real {
+        // A container that passes its body on leaves the mark to the container it wraps.
+        if plan.real && !props.passes_body {
             crate::runtime::focus::begin_body(&plan.ctx, plan.id);
         }
         // A stack is a content column where its width comes from its content: a content-sized stack in flow, or a
