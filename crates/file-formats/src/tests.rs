@@ -61,7 +61,19 @@ fn complete_macpaint_pages_route_by_content_before_filename_hints() -> Result<()
         include_bytes!("../../image-codecs/tests/fixtures/macpaint/macbinary-ii.bin"),
         include_bytes!("../../image-codecs/tests/fixtures/macpaint/macbinary-iii.bin"),
     ];
-    for bytes in inputs {
+    let mut collisions = Vec::new();
+    let mut dicom_pattern = inputs[0].to_vec();
+    dicom_pattern[128..132].copy_from_slice(b"DICM");
+    collisions.push(dicom_pattern);
+    for name in [b"xxftypavif", b"xxftypheic"] {
+        // MacBinary I has no checksum; codec tests also cover II/III checksums.
+        let mut bytes = inputs[1].to_vec();
+        bytes[1] = name.len() as u8;
+        bytes[2..65].fill(0);
+        bytes[2..2 + name.len()].copy_from_slice(name);
+        collisions.push(bytes);
+    }
+    for bytes in inputs.into_iter().chain(collisions.iter().map(Vec::as_slice)) {
         for name in ["", "renamed.dat", "misnamed.png"] {
             let format = super::detect(name, bytes).ok_or("complete MacPaint page is not identified")?;
             assert_eq!(format, Format::MacPaint);

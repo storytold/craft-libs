@@ -52,6 +52,68 @@ fn macpaint_detection_requires_a_complete_page_in_every_feature_configuration() 
     assert!(decode_as(Format::MacPaint, &zeros).unwrap().data().iter().all(|&value| value == 255));
 }
 
+// Detection must use the complete page before interpreting metadata as another
+// format's signature. Check the public decoder too, including disabled builds.
+fn assert_detected_page(bytes: &[u8]) {
+    #[cfg(feature = "macpaint")]
+    let expected = decode(MIXED).unwrap();
+    #[cfg(feature = "macpaint")]
+    assert_eq!(decode_as(Format::MacPaint, bytes).unwrap().data(), expected.data());
+    assert_eq!(detect(bytes), Some(Format::MacPaint));
+    assert_eq!(detect_prefix(bytes), detect_prefix(MIXED));
+    #[cfg(feature = "macpaint")]
+    assert_eq!(decode(bytes).unwrap().data(), expected.data());
+    #[cfg(not(feature = "macpaint"))]
+    {
+        let error = craft_image_codecs::decode(bytes).unwrap_err();
+        assert!(matches!(error, CodecError::Unsupported { .. }));
+        assert!(error.to_string().contains("macpaint"));
+    }
+}
+
+#[test]
+fn macpaint_pattern_bytes_that_resemble_other_formats_preserve_detection() {
+    for version in [0u32, 2, 3] {
+        for (offset, signature, fallback) in
+            [(128, &b"DICM"[..], Format::Dicom), (4, &b"ftypavif"[..], Format::Avif), (4, &b"ftypheic"[..], Format::Heif)]
+        {
+            let mut bytes = MIXED.to_vec();
+            bytes[..4].copy_from_slice(&version.to_be_bytes());
+            bytes[offset..offset + signature.len()].copy_from_slice(signature);
+            assert_detected_page(&bytes);
+            // Without a complete valid page, the original signature still wins.
+            assert_eq!(detect(&bytes[..512]), Some(fallback));
+        }
+    }
+}
+
+#[test]
+fn macpaint_macbinary_filenames_that_resemble_bmff_preserve_detection() {
+    for source in MACBINARY {
+        for (name, fallback) in [(b"xxftypavif", Format::Avif), (b"xxftypheic", Format::Heif)] {
+            let mut bytes = source.to_vec();
+            bytes[1] = name.len() as u8;
+            bytes[2..65].fill(0);
+            bytes[2..2 + name.len()].copy_from_slice(name);
+            if source[122] >= 129 {
+                update_crc(&mut bytes);
+            }
+            assert_detected_page(&bytes);
+            assert_eq!(detect(&bytes[..512]), Some(fallback));
+        }
+    }
+}
+
+#[test]
+fn macpaint_macbinary_trailers_that_resemble_tga_preserve_detection() {
+    for source in MACBINARY {
+        let mut bytes = source.to_vec();
+        bytes.extend_from_slice(&[0; 8]);
+        bytes.extend_from_slice(b"TRUEVISION-XFILE.\0");
+        assert_detected_page(&bytes);
+    }
+}
+
 #[test]
 #[cfg(feature = "macpaint")]
 fn macpaint_pattern_and_reserved_header_bytes_do_not_change_the_page() {
@@ -172,7 +234,6 @@ fn macpaint_macbinary_checks_header_crc_and_required_version() {
 
 // Test mutations need valid replacement checksums to reach checks after the CRC.
 // The positive fixture checksums are produced independently by Python's stdlib.
-#[cfg(feature = "macpaint")]
 fn update_crc(bytes: &mut [u8]) {
     let mut remainder = 0u32;
     for &byte in &bytes[..124] {

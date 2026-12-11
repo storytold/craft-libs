@@ -457,8 +457,9 @@ impl PrefixDetector {
 }
 
 /// Identify a format from its leading bytes (magic numbers). TGA has no
-/// magic and is recognized by header plausibility. MacPaint is checked afterward,
-/// and requires a complete structurally valid file rather than a short prefix.
+/// magic and is recognized by header plausibility. MacPaint requires a complete
+/// structurally valid file and takes precedence over signatures that can occur
+/// in its pattern data, MacBinary filename or unused wrapper trailer.
 ///
 /// JPEG-LS is told from JPEG by the frame header that follows the marker segments, so `bytes`
 /// must reach that header; a buffer that ends before it is reported as [`Format::Jpeg`] when it
@@ -503,6 +504,11 @@ pub fn detect(bytes: &[u8]) -> Option<Format> {
     }
     if b.starts_with(b"#?RADIANCE") || b.starts_with(b"#?RGBE") {
         return Some(Format::Hdr);
+    }
+    // Full-page validation is stronger than coincidental ftyp/DICM/footer bytes
+    // in a MacPaint header or MacBinary wrapper. Keep detection feature-independent.
+    if crate::codecs::macpaint::looks_like_macpaint(b) {
+        return Some(Format::MacPaint);
     }
     if b.len() >= 12 && &b[4..8] == b"ftyp" {
         let prefix = &b[..b.len().min(64)];
@@ -553,9 +559,6 @@ pub fn detect(bytes: &[u8]) -> Option<Format> {
     }
     if looks_like_tga(b) {
         return Some(Format::Tga);
-    }
-    if crate::codecs::macpaint::looks_like_macpaint(b) {
-        return Some(Format::MacPaint);
     }
     None
 }

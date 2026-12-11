@@ -410,6 +410,16 @@ mod tests {
     }
 
     #[test]
+    fn generic_detection_preserves_dicom_with_a_zero_preamble() {
+        // This complete file is long enough to reach the MacPaint page probe,
+        // whose version-zero header also begins with four zero bytes.
+        let pixels: Vec<u8> = (0..1024).map(|i| (i % 256) as u8).collect();
+        let bytes = synth("1.2.840.10008.1.2.1", true, false, 0, 32, 32, 1, 8, "MONOCHROME2", &pixels);
+        assert_eq!(crate::detect(&bytes), Some(crate::Format::Dicom));
+        assert_eq!(crate::decode(&bytes).unwrap().data(), pixels);
+    }
+
+    #[test]
     fn decodes_16bit_monochrome_and_scales() {
         let px: Vec<u8> = [0u16, 32768, 65535].iter().flat_map(|v| v.to_le_bytes()).collect();
         let b = synth("1.2.840.10008.1.2.1", true, false, 0, 3, 1, 1, 16, "MONOCHROME2", &px);

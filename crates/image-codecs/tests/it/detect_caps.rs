@@ -563,6 +563,19 @@ fn detect_magic_avif() {
     assert_eq!(detect(b"\0\0\0\x18ftypmif1\0\0\0\0mif1avif"), Some(Format::Avif), "compatible brand");
     assert_eq!(detect(b"\0\0\0\x18ftypisom\0\0\0\0isommp41"), None, "mp4 is not avif");
 }
+
+#[test]
+fn detect_complete_avif_preserves_routing_with_or_without_macpaint() {
+    let bytes = include_bytes!("../fixtures/avif/quad-444-gbr-lossless.avif");
+    assert_eq!(detect(bytes), Some(Format::Avif));
+    assert_eq!(detect_prefix(bytes), detect_prefix(b"\0\0\0\x1cftypavif"));
+    #[cfg(all(feature = "avif-decode", not(target_arch = "wasm32")))]
+    {
+        let image = decode(bytes).unwrap().to_rgba8();
+        let rgb: Vec<u8> = image.chunks_exact(4).flat_map(|pixel| pixel[..3].iter().copied()).collect();
+        assert_eq!(rgb, include_bytes!("../fixtures/avif/quad-source.rgb"));
+    }
+}
 #[test]
 fn detect_magic_dicom() {
     let mut b = vec![0u8; 128];
