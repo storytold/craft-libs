@@ -55,12 +55,13 @@ fn read(dec: &mut Decoder<'_>, frames: Option<usize>) -> Vec<f32> {
     out
 }
 
-/// CELT predicts each band's energy from the frame before (RFC 6716 §4.3.2.1), so after a seek
-/// the decoder's reset state lingers in the output and fades by half (6 dB) every 20 ms frame
-/// decoded before the target. With the 80 ms pre-roll RFC 7845 §4.6 asks for at least, the first
-/// 20 ms after a seek are only about 20 dB from a decode from the start (libopus too); with
-/// 320 ms they are about 90 dB from it. 60 dB sits between with margin both ways: 200 ms of
-/// pre-roll reaches about 58 dB and fails.
+/// CELT predicts each band's log energy from the frame before (RFC 6716 §4.3.2.1), so after a
+/// seek the energies the decoder reset linger: their difference in log energy from a decode from
+/// the start halves with every 20 ms frame decoded before the target, and once it is small the
+/// output error falls by about 6 dB a frame. Measured on this noise, not a bound for every stream:
+/// with the 80 ms pre-roll RFC 7845 §4.6 asks for at least, the first 20 ms after a seek are only
+/// about 20 dB from a decode from the start (libopus too); with 320 ms they are about 90 dB from
+/// it. 60 dB sits between with margin both ways: 200 ms of pre-roll reaches about 58 dB and fails.
 #[test]
 fn a_seek_in_ogg_opus_gives_the_samples_of_a_decode_from_the_start() {
     let file = ogg_opus(&noise(48_000));

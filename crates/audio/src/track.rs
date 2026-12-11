@@ -798,11 +798,16 @@ fn reorder(mut channels: Vec<Vec<f32>>, order: Option<&[usize]>) -> Vec<Vec<f32>
     }
 }
 
-/// Frames of Opus (at 48 kHz) decoded before a seek target: 320 ms. CELT predicts each band's
-/// energy from the frame before (RFC 6716 §4.3.2.1), so the state a seek resets lingers in the
-/// output and fades only by half (6 dB) every 20 ms frame. After the 80 ms that RFC 7845 §4.6 asks
-/// for at least, the output is about 20 dB from a decode from the start (libopus's too); after
-/// sixteen 20 ms frames, about 90 dB.
+/// Frames of Opus (at 48 kHz) decoded before a seek target: 320 ms. CELT codes each band's energy
+/// in the base-2 log domain, predicted from the frame before (RFC 6716 §4.3.2.1), so the energies a
+/// seek resets linger: each frame scales their difference in log energy from a decode from the
+/// start by the time-prediction coefficient, 1/2 for 20 ms frames. That halves the log energy
+/// error, not the output error; once the log energy error is small, the output error falls with
+/// it, by about 6 dB a frame. The figures that follow were measured, not derived, on white noise
+/// and on 440 Hz and 1 kHz tones coded in 20 ms CELT frames, and other streams may differ: after
+/// the 80 ms that RFC 7845 §4.6 asks for at least, the first 20 ms after a seek were about 20 dB
+/// from a decode from the start (libopus's too); after 200 ms about 60 dB; after sixteen 20 ms
+/// frames (320 ms), about 90 dB.
 #[cfg(feature = "opus-decode")]
 const OPUS_PREROLL_FRAMES: usize = 16 * 960;
 
