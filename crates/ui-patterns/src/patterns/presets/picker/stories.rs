@@ -41,6 +41,14 @@ fn preset_picker(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     PresetPicker::new("Swatch", swatch_at.bind(swatch), &rows, swatch_at.bind(state)).field(PickerField::ThumbnailAndName).show(ui).into()
 }
 
+/// A picker with an action after its grouped presets.
+#[story(PresetPicker<'static, u32>, covers = [], drive = Drive::Never)]
+fn preset_picker_action_row(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let rows = PresetSource::new((), PresetFns::new(rows));
+    let ((swatch, state), at) = data.value_at("action", (None::<u32>, PresetState::<u32>::new()));
+    PresetPicker::new("Swatch", at.bind(swatch), &rows, at.bind(state)).placeholder("Custom").action_rows(["More presets…".into()]).show(ui).into()
+}
+
 /// The compact chip in an options bar: the swatch over its caption, on the bar's line.
 #[story(PresetPicker<'static, u32>, covers = [], drive = Drive::Never)]
 fn preset_picker_chip(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
