@@ -9,8 +9,9 @@ use craft_layers::ui::panel::{ActivateOn, LayerDrop, LayersEvent, LayersPanel, M
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerSelection, MaskInfo, SubRow, SubRowGroup, SubRows};
 use craft_ui::contract::Tracked;
 use craft_ui::list::{ThumbPoints, ThumbSize};
+use craft_ui::style::DataColor;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
-use egui::{Key, Modifiers, Vec2};
+use egui::{Color32, Key, Modifiers, Pos2, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -61,17 +62,21 @@ fn apply(tree: &mut FakeLayers, event: &LayersEvent<u32>) {
 }
 
 fn rig(tree: FakeLayers) -> (Fixture, Shared) {
-    rig_with(tree, None)
+    rig_with(tree, None, None)
 }
 
-/// [`rig`] with the panel's saved `settings`, when given.
-fn rig_with(tree: FakeLayers, settings: Option<LayersSettings>) -> (Fixture, Shared) {
+/// The panel of [`rig`], with an optional host tint for the hovered and highlighted rows, and the panel's saved
+/// `settings`, when given.
+fn rig_with(tree: FakeLayers, tint: Option<DataColor>, settings: Option<LayersSettings>) -> (Fixture, Shared) {
     let app = Rc::new(RefCell::new(App { tree: Tracked::new(tree), events: Vec::new(), hovered: None }));
     let shared = Rc::clone(&app);
     let mut fixture = Fixture::new(move |ui| {
         let mut app = shared.borrow_mut();
         let App { tree, events, hovered } = &mut *app;
-        let panel = LayersPanel::new(tree);
+        let mut panel = LayersPanel::new(tree);
+        if let Some(color) = tint {
+            panel = panel.hover_tint(color);
+        }
         let out = match &settings {
             Some(settings) => panel.settings(settings).show(ui),
             None => panel.show(ui),
@@ -316,7 +321,7 @@ fn a_double_click_renames_only_on_the_name_and_activates_the_row_elsewhere() {
 fn a_double_click_above_the_name_in_a_tall_row_activates_the_row() {
     let mut settings = LayersSettings::default();
     settings.options.thumbnail_size = ThumbSize::Custom(ThumbPoints::new(72));
-    let (mut fixture, app) = rig_with(tree(), Some(settings));
+    let (mut fixture, app) = rig_with(tree(), None, Some(settings));
     take(&app);
     let row = node(&fixture, "Background").rect;
     let text = fixture.texts().iter().find(|run| run.text == "Background").map(|run| run.rect).expect("the layer's name is painted");
@@ -511,4 +516,88 @@ fn a_long_layer_list_asks_only_for_the_rows_in_view() {
     }
     assert!(calls[0] > 0, "the rows in view are built");
     assert_eq!(calls[0], calls[1], "a settled frame builds as many rows for 2,000 layers as for 200");
+}
+
+/// A host's row tint no theme paints: photocraft#18994's measured Yellow Panel Color on a hovered row, (148, 148, 76).
+const TINT: Color32 = Color32::from_rgb(148, 148, 76);
+
+/// The Background layer of [`tree`].
+const BACKGROUND: u32 = 3;
+
+/// The fills painted across a row at `at`: a rect or a one-colour mesh, at least most of the panel wide (the row's
+/// own fill, not a glyph, a thumbnail or the eye), whose bounds hold the point.
+fn fills_at(fixture: &mut Fixture, at: Pos2) -> Vec<Color32> {
+    let wide = |w: f32| w >= PANEL.x * 0.5;
+    fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if wide(rect.rect.width()) && rect.rect.contains(at) && rect.fill.a() > 0 => Some(rect.fill),
+            egui::Shape::Mesh(mesh) => {
+                let bounds = mesh.calc_bounds();
+                if !wide(bounds.width()) || !bounds.contains(at) {
+                    return None;
+                }
+                let first = mesh.vertices.first()?.color;
+                (first.a() > 0 && mesh.vertices.iter().all(|v| v.color == first)).then_some(first)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The fills of the Background and the Smart Object rows of `fixture` once the pointer rests at `pointer` (off the
+/// panel for `None`) and the hover has settled.
+fn settled_fills(fixture: &mut Fixture, pointer: Option<Pos2>) -> (Vec<Color32>, Vec<Color32>) {
+    let background = node(fixture, "Visibility Background").rect.center();
+    let smart = node(fixture, "Visibility Smart Object").rect.center();
+    let at = pointer.unwrap_or(Pos2::new(PANEL.x + 200.0, PANEL.y + 20.0));
+    fixture.frame(vec![pointer::moved(at)]).settle();
+    (fills_at(fixture, background), fills_at(fixture, smart))
+}
+
+/// photocraft#18994's Panel Color from the row: a host tint fills the row the pointer hovers with exactly the host's
+/// colour; the other rows draw as they did with no hover.
+#[trial]
+fn a_hover_tint_fills_the_pointer_hovered_row_with_the_host_colour() {
+    let (mut fixture, _app) = rig_with(tree(), Some(DataColor::new(TINT)), None);
+    let (_, smart_at_rest) = settled_fills(&mut fixture, None);
+    let background = node(&fixture, "Visibility Background").rect.center();
+    let (hovered, smart) = settled_fills(&mut fixture, Some(background));
+    assert_eq!(hovered, [TINT], "the row under the pointer is filled with the host tint");
+    assert_eq!(smart, smart_at_rest, "a row the pointer does not hover draws as at rest");
+    assert!(!smart.contains(&TINT), "the tint stays on the hovered row");
+}
+
+/// photocraft#18994's Panel Color from the canvas: the row of the layer the tree reports hovered (the layer under the
+/// pointer on the canvas) is filled with the same host colour, with the pointer nowhere near the panel.
+#[trial]
+fn a_hover_tint_fills_the_row_of_the_layer_hovered_on_the_canvas() {
+    let mut hovered = tree();
+    hovered.hovered = Some(BACKGROUND);
+    let (mut fixture, _app) = rig_with(hovered, Some(DataColor::new(TINT)), None);
+    let (background, smart) = settled_fills(&mut fixture, None);
+    assert_eq!(background, [TINT], "the canvas-hovered layer's row is filled with the host tint");
+    assert!(!smart.contains(&TINT), "another row is not tinted");
+    // Without a tint the same canvas hover keeps the theme's fill, which is not the host colour.
+    let mut plain = tree();
+    plain.hovered = Some(BACKGROUND);
+    let (mut fixture, _app) = rig(plain);
+    let (theme, _) = settled_fills(&mut fixture, None);
+    assert!(!theme.is_empty() && !theme.contains(&TINT), "a panel without a tint highlights in the theme's fill: {theme:?}");
+}
+
+/// A host that gives no tint draws the pointer-hovered row in the theme's own hover fill, as it does today.
+#[trial]
+fn a_panel_without_a_hover_tint_keeps_the_theme_hover_fill() {
+    let (mut fixture, _app) = rig(tree());
+    let background = node(&fixture, "Visibility Background").rect.center();
+    let (hovered, _) = settled_fills(&mut fixture, Some(background));
+    let (tinted_fixture_fill, _) = {
+        let (mut tinted, _app) = rig_with(tree(), Some(DataColor::new(TINT)), None);
+        settled_fills(&mut tinted, Some(background))
+    };
+    assert!(!hovered.is_empty(), "the pointer hover paints a fill");
+    assert!(!hovered.contains(&TINT), "no host colour is painted where no host set one: {hovered:?}");
+    assert_ne!(hovered, tinted_fixture_fill, "the theme's hover fill is not the tinted one");
 }
