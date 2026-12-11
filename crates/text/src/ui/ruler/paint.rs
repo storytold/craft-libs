@@ -108,12 +108,12 @@ impl TextRuler<'_> {
             // The corner continues the strip round it, the box is the column's colour.
             let surround = if style.face == RulerFace::Centred { style.strip } else { style.margin };
             draw.fill(&rect(corner), surround);
-            let side = style.selector_side.min(corner.width() - style.pad).min(corner.height() - style.pad);
-            let inset = INSET * side;
-            let room = side - 2.0 * inset;
-            // A box too small to hold a mark is not drawn either.
-            if side > 0.0 && room > 0.0 {
-                let boxed = PaintShape::Rect(Rect::from_center_size(corner.center(), vec2(side, side)), style.selector_radius);
+            // The layout's selector box is the one test of whether the selector shows: with none, nothing is drawn,
+            // and the corner neither takes a press nor is announced.
+            if let Some(selector) = layout.selector {
+                let side = selector.width();
+                let room = side - 2.0 * INSET * side;
+                let boxed = PaintShape::Rect(selector, style.selector_radius);
                 draw.fill(&boxed, cx.resolve_part(SELECTOR, &style.selector));
                 draw.stroke(&boxed, StrokeWidth::Thin, style.tick);
                 // One scale for every kind, set by the stem standing inside the room (never grown); a mark wider or
