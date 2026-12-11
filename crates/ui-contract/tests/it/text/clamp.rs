@@ -13,6 +13,12 @@ use std::rc::Rc;
 /// One word of twelve letters, each an `e` followed by a combining acute accent.
 const DECOMPOSED: &str = "e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}";
 
+/// One word of a script that separates its words with spaces.
+const GEORGIAN: &str = "საქართველო";
+
+/// Letters of a script that may wrap between any two of them.
+const MYANMAR_EXTENDED_A: &str = "\u{AA60}\u{AA60}\u{AA60}\u{AA60}\u{AA60}\u{AA60}\u{AA60}\u{AA60}";
+
 /// The rows of a layout as text, the ellipsis included.
 fn rows(layout: &TextLayout) -> Vec<String> {
     layout.galley.rows.iter().map(|placed| placed.row.glyphs.iter().map(|glyph| glyph.chr).collect()).collect()
@@ -46,6 +52,9 @@ impl Component for Probe {
             ("Underpainting", width("Underpainting") * 0.6),
             // One word of letters with combining accents too wide for the room.
             (DECOMPOSED, width(DECOMPOSED) * 0.6),
+            // One Georgian word too wide for the room, then Myanmar letters that wrap between any two of them.
+            (GEORGIAN, width(GEORGIAN) * 0.6),
+            (MYANMAR_EXTENDED_A, width(MYANMAR_EXTENDED_A) * 0.7),
             // A word that fits, then one too wide for the room.
             ("Dry Underpainting", width("Underpainting") * 0.6),
             // Two words that each fit the room.
@@ -80,14 +89,19 @@ fn a_clamped_run_cuts_a_word_too_wide_for_the_room_with_an_ellipsis() {
     });
     fixture.frame(Vec::new());
     let seen = seen.borrow();
-    assert_eq!(seen.len(), 4, "every case was laid out");
+    assert_eq!(seen.len(), 6, "every case was laid out");
     for (text, rows, elided, width, room) in seen.iter() {
         assert!(*width <= *room + 0.5, "{text:?} stays inside its room: {width} in {room}");
         match *text {
-            "Underpainting" | DECOMPOSED => {
+            "Underpainting" | DECOMPOSED | GEORGIAN => {
                 assert_eq!(rows.len(), 1, "{text:?} is not split onto a second line: {rows:?}");
                 assert!(rows[0].ends_with('\u{2026}'), "{text:?} ends its line with the ellipsis: {rows:?}");
                 assert!(*elided, "{text:?} is reported cut");
+            }
+            MYANMAR_EXTENDED_A => {
+                assert_eq!(rows.len(), 2, "{text:?} wraps onto two lines: {rows:?}");
+                assert_eq!(rows.concat(), MYANMAR_EXTENDED_A, "{text:?} keeps every letter: {rows:?}");
+                assert!(!*elided, "{text:?} shows whole");
             }
             "Dry Underpainting" => {
                 assert_eq!(rows.len(), 2, "{text:?} keeps the word that fits on its own line: {rows:?}");

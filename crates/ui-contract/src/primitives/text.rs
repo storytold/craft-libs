@@ -295,20 +295,25 @@ fn word_cut_row(galley: &Galley) -> Option<usize> {
     })
 }
 
-/// A letter or digit of a script that separates its words with spaces. Chinese, Japanese, Korean, Thai, Lao, Tibetan,
-/// Myanmar and Khmer text may wrap between any two of its characters, so those scripts are left out.
+/// A letter or digit of a script that separates its words with spaces. Chinese, Japanese, Korean, Yi, Thai, Lao,
+/// Tibetan, Myanmar and Khmer text may wrap between any two of its characters, so those scripts are left out.
 fn spaced_word_char(c: char) -> bool {
     c.is_alphanumeric()
         && !matches!(
             c,
             '\u{0E00}'..='\u{0FFF}'
-                | '\u{1000}'..='\u{11FF}'
+                | '\u{1000}'..='\u{109F}'
+                | '\u{1100}'..='\u{11FF}'
                 | '\u{1780}'..='\u{17FF}'
                 | '\u{2E80}'..='\u{A4CF}'
                 | '\u{A960}'..='\u{A97F}'
+                | '\u{A9E0}'..='\u{A9FF}'
+                | '\u{AA60}'..='\u{AA7F}'
                 | '\u{AC00}'..='\u{D7FF}'
                 | '\u{F900}'..='\u{FAFF}'
                 | '\u{FF00}'..='\u{FFEF}'
+                | '\u{116D0}'..='\u{116FF}'
+                | '\u{1AFF0}'..='\u{1B16F}'
                 | '\u{20000}'..='\u{3FFFF}'
         )
 }
