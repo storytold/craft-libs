@@ -42,7 +42,7 @@ const TRAILING_TEXT: PartKey = PartKey::new("trailing-text");
 pub(super) const THUMB: PartKey = PartKey::new("thumb");
 const LEAD: PartKey = PartKey::new("lead");
 /// The leading icon's access sub-node.
-const ICON: PartKey = PartKey::new("icon");
+pub(super) const ICON: PartKey = PartKey::new("icon");
 const CHIP: PartKey = PartKey::new("chip");
 /// A status cell, by its column's position: its tip's part and its cell node.
 const STATUS: PartKey = PartKey::new("status");
