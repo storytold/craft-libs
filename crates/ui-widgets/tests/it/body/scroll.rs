@@ -391,6 +391,41 @@ fn an_overflowing_bodys_settled_memo_children_run_no_measuring_run_when_it_measu
     assert_eq!(ran("::Line"), 0, "no settled line ran, in a measuring run or the real run: {runs:?}");
 }
 
+/// A memoized view holding one button, `Line <at>`.
+#[derive(MemoProps)]
+struct Labeled {
+    at: usize,
+}
+
+fn labeled(props: &mut Labeled, ui: &mut Ui) -> usize {
+    Button::new(format!("Line {}", props.at)).show(ui);
+    props.at
+}
+
+/// The buttons of 30 memoized views in a scrolling body the first few fill, each view shown out of view when `out`
+/// holds: whether the first and the last button have accessibility nodes after the body settles.
+fn labeled_nodes(out: bool) -> (bool, bool) {
+    let mut fixture = Fixture::new(move |ui| {
+        Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("labeled").show(ui, |ui, _| {
+            for at in 0..30 {
+                let view = MemoView::new(("labeled", at), Labeled { at }, labeled);
+                let view = if out { view.shown_out_of_view() } else { view };
+                view.show(ui);
+            }
+        });
+    });
+    fixture.room(VIEW).settle();
+    (fixture.by_label("Line 0").is_some(), fixture.by_label("Line 29").is_some())
+}
+
+/// A memoized view in a scrolling body takes its extent out of view without running; one shown out of view runs or
+/// replays there, so its button keeps its node while the body has scrolled away from it.
+#[trial]
+fn a_memo_view_shown_out_of_view_keeps_its_nodes_out_of_view() {
+    assert_eq!(labeled_nodes(false), (true, false), "out of view, a view's button has no node");
+    assert_eq!(labeled_nodes(true), (true, true), "a view shown out of view keeps its button's node");
+}
+
 /// A vertical scroll body of `Lazy` children, child `at` as tall as `height(at)` and estimated at `estimate(at)`
 /// before it ran. It counts each child's runs and keeps the rects of the children the last real pass ran.
 struct LazyColumn {
@@ -597,6 +632,36 @@ fn a_revealed_child_glides_to_the_view_start() {
     }
     assert!(arrived, "the child reached the view's start");
     assert!(between > 1, "the glide showed offsets between the start and the child: {between} frames");
+}
+
+/// A wheel turned while a reveal glide still runs ends the glide: once the input stops, the content stays where the
+/// wheel left it and the glide does not resume toward its child. Guards that the cleared glide is stored, not only
+/// dropped for the frame of the move.
+#[trial]
+fn a_wheel_during_a_reveal_glide_ends_it() {
+    const CHILDREN: usize = 40;
+    // Frames the glide would take to finish: two seconds at 60 Hz.
+    const GLIDE_FRAMES: usize = 120;
+    let column = LazyColumn::new(CHILDREN);
+    let mut show = |ui: &mut Ui| column.show(ui, varied, |_| HUNDRED / 2.0);
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show);
+    let target = CHILDREN - 6;
+    column.reveal.set(Some(target));
+    frames.frame(vec![], &mut show);
+    column.reveal.set(None);
+    frames.idle(4, &mut show);
+    let (gliding, _) = column.top().expect("a child in view");
+    assert!(gliding > 0 && gliding < target, "the glide is under way: child {gliding} at the top");
+    let view = column.view.get();
+    for _ in 0..3 {
+        wheel_at(&mut frames, view.center(), BIG_STEP, &mut show);
+    }
+    let (left, rect) = column.top().expect("a child in view");
+    frames.idle(GLIDE_FRAMES, &mut show);
+    let (top, at) = column.top().expect("a child in view");
+    assert_eq!(top, left, "the child the wheel left at the top is still there, not the glide's child {target}");
+    assert!((at.min.y - rect.min.y).abs() <= SAME, "and at the same place: {at:?}, then {rect:?}");
 }
 
 /// A press on a field the view shows only in part focuses it where it lies: the body moves no content under the held

@@ -8,15 +8,59 @@ use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Role, WordSetCx as _,
 };
-use crate::primitives::{PaintShape, StrokeWidth};
+use crate::primitives::{Draw, PaintShape, StrokeWidth};
 use crate::runtime::env::{Env, Label};
 use crate::runtime::focus::KeyUse;
-use crate::style::{ComponentStyle, StyleColor, StyleCx};
+use crate::style::{ComponentStyle, DataColor, StyleColor, StyleCx};
 use craft_behavior::geometry::crop::{normalized_angle, snap_angle};
 use craft_behavior::{CancelReason, CanvasView, CursorIcon, HitLevel, HitPriority, HitShape, Metrics, PartKey, PressPhase, Sense};
 use egui::{Align2, Pos2, Rect, Response, Ui, Vec2};
 
 pub(super) const RIM: PartKey = PartKey::new("rim");
+
+/// The transient Rotate View rose. Its light face and dark outline stay legible on any image, while the red needle
+/// follows document up through the view's rotation and mirror. Its size stays in screen points at every zoom.
+pub(super) fn paint_drag_compass(draw: &Draw<'_>, style: &StyleCx<'_>, view: &CanvasView) {
+    let up = view.map_vec(craft_behavior::kurbo::Vec2::new(0.0, -1.0));
+    if !up.is_finite() || up.length_sq() < f32::EPSILON || !view.rect.center().is_finite() {
+        return;
+    }
+    let up = up.normalized();
+    let right = Vec2::new(-up.y, up.x);
+    let center = view.rect.center();
+    let radius = style.tokens.size.thumb.lg * 0.5;
+    let white = style.color(style.tokens.color.overlay.marquee);
+    let black = DataColor::new(style.color(style.tokens.color.overlay.halo).egui().to_opaque());
+    let red = style.color(style.tokens.color.data.red);
+    let rose = PaintShape::Polygon(
+        (0..16)
+            .map(|point| {
+                let angle = point as f32 * std::f32::consts::TAU / 16.0;
+                let reach = if point % 2 == 0 { 0.8 } else { 0.22 };
+                center + (up * angle.cos() + right * angle.sin()) * (radius * reach)
+            })
+            .collect(),
+    );
+    draw.fill(&rose, white);
+    draw.stroke(&rose, StrokeWidth::Thin, black);
+    let needle = |direction: Vec2| {
+        PaintShape::Polygon(vec![
+            center + direction * (radius * 1.3),
+            center + right * (radius * 0.18),
+            center - direction * (radius * 0.18),
+            center - right * (radius * 0.18),
+        ])
+    };
+    let bottom = needle(-up);
+    draw.fill(&bottom, white);
+    draw.stroke(&bottom, StrokeWidth::Thin, black);
+    let top = needle(up);
+    draw.fill(&top, red);
+    draw.stroke(&top, StrokeWidth::Thin, black);
+    let ring = PaintShape::Circle(center, radius * 0.14);
+    draw.fill(&ring, white);
+    draw.stroke(&ring, StrokeWidth::Medium, black);
+}
 
 /// The compass shows while the view is turned by more than this many degrees.
 const VISIBLE_DEG: f64 = 0.05;
@@ -89,7 +133,9 @@ impl<'a> RotateView<'a> {
     }
 
     /// The compass' rect in the top corner of `canvas` where the reading direction ends, a medium thumbnail side
-    /// across (`size.thumb.md`, as the old `compass_rect`), inset from the canvas edges by the stack gap.
+    /// across (`size.thumb.md`, as the old `compass_rect`), inset from the canvas edges by the stack gap. A canvas that
+    /// shows scroll bars passes [`CanvasScrollbars::clear_of`](super::CanvasScrollbars::clear_of) its rect, so the
+    /// vertical bar does not cover the compass.
     pub fn compass_rect(ui: &Ui, canvas: Rect) -> Rect {
         let env = Env::of(ui);
         let corner = if env.direction.is_rtl() { Align2::LEFT_TOP } else { Align2::RIGHT_TOP };
