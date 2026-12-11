@@ -185,6 +185,10 @@ fn is_cargo_build_dir(dir: &Path) -> bool {
 /// Whether this installed copy can update itself. [`release_installs`] says whether a given
 /// release has a file to update it from.
 pub fn is_self_updating(app: &App) -> bool {
+    #[cfg(target_os = "macos")]
+    if Platform::current().is_none() {
+        return false;
+    }
     std::env::current_exe().is_ok_and(|exe| can_self_update_at(app, &exe, std::env::var_os(DEV_VAR).is_some()))
 }
 
@@ -215,14 +219,15 @@ pub fn release_installs(app: &App, release: &Release) -> bool {
     if !cfg!(target_os = "macos") {
         return true;
     }
-    let Ok(exe) = std::env::current_exe() else { return true };
-    release_installs_at(app, &exe, std::env::var_os(DEV_VAR).is_some(), release, Platform::current())
+    let platform = Platform::current();
+    let Ok(exe) = std::env::current_exe() else { return platform.is_some() };
+    release_installs_at(app, &exe, std::env::var_os(DEV_VAR).is_some(), release, platform)
 }
 
 /// [`release_installs`] for a known executable, opt-in setting and platform, without reading the
 /// ambient environment.
 fn release_installs_at(app: &App, exe: &Path, opted_in: bool, release: &Release, platform: Option<Platform>) -> bool {
-    current_at(app, exe, opted_in).is_none_or(|install| installs_from(app, &install, release, platform))
+    platform.is_some() && current_at(app, exe, opted_in).is_none_or(|install| installs_from(app, &install, release, platform))
 }
 
 /// Whether the update can install `install` from `release` on `platform`. Only a standalone
@@ -3939,6 +3944,7 @@ mod tests {
     fn a_standalone_macos_program_without_a_tarball_gets_the_download_link() {
         let app = &crate::suite::SOUNDCRAFT;
         let release = release_with(&["soundcraft-0.19.0-macos-universal.dmg", "soundcraft-cli-0.19.0-macos-universal.zip"]);
+        assert!(!release_installs_at(app, Path::new("soundcraft"), true, &release, None));
         let standalone = Install::Standalone(PathBuf::from("/Users/someone/bin/soundcraft"));
         for arch in [crate::Arch::Arm64, crate::Arch::X64] {
             let mac = Some(Platform { os: crate::Os::MacOs, arch });
