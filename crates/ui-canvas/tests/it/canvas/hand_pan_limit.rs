@@ -472,14 +472,15 @@ fn a_flick_glide_keeps_today_s_run_past_the_limit_and_flick_off_stops_at_it() {
     }
 }
 
-/// The wheel keeps today's free scroll with Overscroll on: the issue measures a Hand drag, not a scroll.
+/// With Overscroll on the wheel stops at the scroll bars' range, the same limit as the Hand drag (craft-libs#4702).
 #[trial]
-fn a_wheel_scroll_with_overscroll_on_keeps_today_s_free_view() {
+fn a_wheel_scroll_with_overscroll_on_stops_at_the_scroll_bar_range() {
     let mut rig = Rig::new(HandTool::new(overscroll()), overscroll(), None, DOCUMENT, 1.0);
     rig.tick(FRAME, vec![pointer::moved(VIEW.center())]);
     for _ in 0..10 {
         rig.tick(FRAME, vec![pointer::wheel_lines(20.0)]);
     }
     let got = rig.view().center.y;
-    assert!(got < past_start(Axis::Y, 1.0) - 100.0, "the wheel scrolls past the drag's limit as today: {got} against {}", past_start(Axis::Y, 1.0));
+    let limit = past_start(Axis::Y, 1.0);
+    assert!((got - limit).abs() <= SHOWN, "the wheel stops at the drag's limit: {got} against {limit}");
 }
