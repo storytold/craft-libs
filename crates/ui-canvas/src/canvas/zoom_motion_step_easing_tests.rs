@@ -267,6 +267,65 @@ fn a_command_step_started_after_a_press_supplies_the_target_for_the_clicks_relea
 }
 
 #[trial]
+fn a_command_ease_that_starts_and_ends_during_a_press_still_counts_as_a_step() {
+    for lent in [false, true] {
+        for command in [ViewCommands::ZoomIn, ViewCommands::ZoomOut] {
+            let mut rig = Rig::with(1.0, MotionMode::Full, true, lent, false, false);
+            let ppp = f64::from(rig.fixture.ctx().pixels_per_point());
+            let size = Size::new(4000.0, 4000.0);
+            let at = rig.space().view.rect.center() + Vec2::new(-90.0, 60.0);
+            rig.frame(vec![pointer::moved(at)]);
+            rig.frame(vec![pointer::press(at)]);
+            assert!(!rig.space().easing(), "the press starts idle");
+            rig.command(command);
+            rig.frame(vec![]);
+            assert!(rig.space().easing(), "the command starts an ease");
+            let target = rig.space().target().zoom * ppp;
+            let next = rig.space().zoom_scheme().step(target, 1, size);
+            let mut frames = 0;
+            while rig.space().easing() {
+                rig.frame(vec![]);
+                frames += 1;
+                assert!(f64::from(frames + 2) * FRAME < HoldZoom::DELAY, "the ease ends before hold zoom starts");
+            }
+            rig.frame(vec![pointer::release(at)]);
+            let doc = rig.space().view.to_doc(at);
+            let landed = rig.settle_ease();
+            assert!((landed.view.zoom * ppp / next - 1.0).abs() < 1e-9, "lent {lent}: the click steps from the completed command: {landed:?}");
+            assert!(landed.view.to_screen(doc).distance(at) <= 1.0, "the release keeps its shown point anchored");
+        }
+    }
+}
+
+#[trial]
+fn an_idle_press_keeps_its_start_view_even_after_an_earlier_press_observed_easing() {
+    for lent in [false, true] {
+        for prior in [false, true] {
+            let mut rig = Rig::with(1.0, MotionMode::Full, true, lent, false, false);
+            if prior {
+                rig.click();
+                rig.frame(vec![]);
+                rig.click();
+                rig.settle_ease();
+            }
+            let ppp = f64::from(rig.fixture.ctx().pixels_per_point());
+            let at = rig.space().view.rect.center();
+            rig.frame(vec![pointer::moved(at)]);
+            rig.frame(vec![pointer::press(at)]);
+            assert!(!rig.space().easing(), "this press starts idle");
+            let next = rig.space().zoom_scheme().step(rig.space().view.zoom * ppp, 1, Size::new(4000.0, 4000.0));
+            // A placement jumps, so it must not make this click step from a new ease target.
+            rig.queued.borrow_mut().push(ViewRequest::Place(ViewCommands::ZoomIn));
+            rig.frame(vec![]);
+            assert!(!rig.space().easing(), "placement does not ease");
+            rig.frame(vec![pointer::release(at)]);
+            let landed = rig.settle_ease();
+            assert!((landed.view.zoom * ppp / next - 1.0).abs() < 1e-9, "lent {lent}, prior {prior}: idle click uses its press view: {landed:?}");
+        }
+    }
+}
+
+#[trial]
 fn a_second_click_elsewhere_during_a_step_keeps_the_point_shown_under_it_under_the_pointer() {
     let mut rig = Rig::new(1.0, MotionMode::Full, true);
     let (ppp, size) = (rig.fixture.ctx().pixels_per_point(), Size::new(4000.0, 4000.0));

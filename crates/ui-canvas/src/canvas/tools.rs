@@ -732,7 +732,7 @@ pub struct ZoomTool {
     drag: Option<ZoomDrag>,
     /// The view, time and screen point of the press in progress.
     press: Option<(CanvasView, f64, Pos2)>,
-    /// A zoom eased when the press in progress came: its click steps from the ease's target.
+    /// A zoom eased at any point during this press: its click steps from the current target.
     eased: bool,
     /// The pointer at the last drag sample.
     last: Pos2,
@@ -967,6 +967,7 @@ impl CanvasTool for ZoomTool {
         self.end_alt_step(cx);
         // The hold advances without pointer movement, so a press held perfectly still keeps zooming.
         if self.press.is_some() {
+            self.eased |= cx.space().is_some_and(|space| space.easing());
             let (at, mods, time) = (self.last, cx.mods, cx.time);
             self.advance(at, mods, time, cx);
         }
@@ -1024,8 +1025,8 @@ impl CanvasTool for ZoomTool {
         // A release that reaches a scrub's start with no drag pass in between (the last move came with it) is a scrub.
         let scrubs = drag.rect().is_none() && drag.starts(pointer.pos);
         if !self.dragged && !scrubs {
-            // A click steps from the view the press found. While a zoom eases, it steps from the zoom the ease heads
-            // for, about the document point shown under the pointer, so a click during an ease is one more step.
+            // A click steps from the view the press found. If a zoom eased during the press, it steps from the
+            // current target's zoom about the point shown under the pointer, even if the ease already ended.
             let eased = self.eased || space.easing();
             let seen = if eased { space.view } else { start };
             let from = if eased { step_base(&seen, &space.target(), anchor, ppp) } else { Some(start) };
