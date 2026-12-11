@@ -655,11 +655,20 @@ fn detail_input_axis(d: &Detail, output: std::ops::Range<usize>, limit: usize) -
         }
     }
     if let Some(noise) = &d.luminance {
+        // Luminance Contrast blurs the guided filter's result, so its radii widen the range first.
+        if let Some((radii, _)) = &noise.contrast {
+            luminance = box_input_axis(luminance, radii, limit);
+        }
         // The guided filter averages the input and then the coefficient field.
         luminance = box_input_axis(luminance, &[noise.radius; 2], limit);
     }
     if let Some(chroma) = &d.color {
-        luminance = union(luminance, box_input_axis(output, &chroma.radii, limit));
+        // Color Smoothness blurs the reduced chroma again, wider: its radii first, then the reduction's.
+        let wide = match &chroma.smooth {
+            Some((radii, _)) => box_input_axis(output, radii, limit),
+            None => output,
+        };
+        luminance = union(luminance, box_input_axis(wide, &chroma.radii, limit));
     }
     luminance
 }
@@ -1660,7 +1669,9 @@ mod tests {
             region.axis(1).flat_map(|y| img[y * width + x.start..y * width + x.end].iter().copied()).collect::<Vec<_>>()
         };
 
-        for p in [detail.clone(), cr! { detail => whites: 32.0, blacks: -28.0, contrast: 25.0 }] {
+        // Luminance Contrast and Color Smoothness above the middle blur again, wider: their reach is in the input too.
+        let wider = cr! { detail => noise_luminance_contrast: 100.0, noise_color_smoothness: 90.0 };
+        for p in [detail.clone(), cr! { detail => whites: 32.0, blacks: -28.0, contrast: 25.0 }, wider] {
             let points = PreparedRegionDevelop::new(&frame, frame_size, &p, &inputs);
             let mut whole = frame.clone();
             super::develop(&mut whole, width, height, &p, &inputs, false);
