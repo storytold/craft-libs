@@ -1,9 +1,9 @@
 //! Header-state tracking: the state between frames that decides whether a frame can be left
 //! out, kept without decoding any pixels (see [`HeaderTracker`]).
 
-use crate::vp8::boolcoder::BoolDecoder;
+use crate::vp8::boolcoder::{BoolContext, BoolDecoder};
 use crate::vp8::error::{Error, Result, ensure};
-use crate::vp8::header::{EntropyContext, FrameTag, LfDeltas, Segmentation, read_header};
+use crate::vp8::header::{EntropyContext, FrameHeader, FrameTag, LfDeltas, Segmentation, read_header};
 
 /// The frame-header state a [`crate::vp8::Decoder`] carries from frame to frame — segmentation
 /// adjustments, loop-filter deltas and the entropy probability context, plus whether a usable
@@ -68,35 +68,100 @@ impl HeaderTracker {
     /// an error (a malformed or truncated header, or an inter frame before any key frame was
     /// observed) the tracked state is unchanged.
     pub fn observe(&mut self, frame: &[u8]) -> Result<()> {
-        let tag = FrameTag::parse(frame)?;
-        ensure!(tag.first_part_size > 0, "empty first partition");
-        if tag.key_frame {
-            ensure!(tag.width > 0 && tag.height > 0, "key frame of size {}x{}", tag.width, tag.height);
-        } else if !self.has_reference {
-            return Err(Error::MissingReference("inter frame before the first key frame".into()));
-        }
-        let first_start = tag.header_len;
-        let first_end = first_start.saturating_add(tag.first_part_size);
-        ensure!(first_end <= frame.len(), "first partition ({} bytes) runs past the frame ({} bytes)", tag.first_part_size, frame.len());
         // Read the header against copies and commit only on success, so an error cannot leave
         // half-updated probabilities or segmentation behind.
-        let (mut seg, mut lf, mut ctx) = (self.seg, self.lf, self.ctx.clone());
-        if tag.key_frame {
-            reset_for_key_frame(&mut seg, &mut lf, &mut ctx);
-        }
-        let mut d = BoolDecoder::new(&frame[first_start..first_end]);
-        let mut saved = None;
-        let hdr = read_header(&mut d, tag.key_frame, &mut seg, &mut lf, &mut ctx, &mut saved);
-        ensure!(!d.overrun(), "truncated first partition header");
-        restore_saved_probs(&mut ctx, saved);
-        self.seg = seg;
-        self.lf = lf;
-        self.ctx = ctx;
-        if hdr.refresh_last {
+        let mut parsed = parse_against(self.seg, self.lf, self.ctx.clone(), self.has_reference, frame)?;
+        restore_saved_probs(&mut parsed.ctx, parsed.saved.take());
+        self.seg = parsed.seg;
+        self.lf = parsed.lf;
+        self.ctx = parsed.ctx;
+        if parsed.header.refresh_last {
             self.has_reference = true;
         }
         Ok(())
     }
+}
+
+/// One frame's parsed header against a tracked state, without committing it: the fields a
+/// hardware decoder's picture-parameter and IQ-matrix buffers are filled from, plus the
+/// bool-coder state at the end of the header (where macroblock decoding resumes). `ctx` is
+/// the probability state this frame's own updates produce — the values in effect while it
+/// decodes; a frame that does not refresh the entropy probabilities restores the previous
+/// ones only afterwards, in [`HeaderTracker::observe`].
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct HeaderSnapshot {
+    pub tag: FrameTag,
+    pub header: FrameHeader,
+    /// Segmentation adjustments after this frame's header (carried to the next frame).
+    pub seg: Segmentation,
+    /// Loop-filter deltas after this frame's header.
+    pub lf: LfDeltas,
+    /// Entropy probabilities in effect for this frame only; [`HeaderTracker::observe`]
+    /// restores the carried ones when `refresh_entropy_probs` is 0.
+    pub ctx: EntropyContext,
+    /// Bool-coder state at the end of the compressed header.
+    pub bool_context: BoolContext,
+    /// Bits consumed in the first partition, the macroblock data's bit offset.
+    pub bit_offset: usize,
+}
+
+impl HeaderTracker {
+    /// Parse `frame`'s header against the tracked state and return everything a hardware
+    /// decoder needs to decode it, without advancing the tracker: the caller hands the
+    /// frame to the hardware and calls [`observe`](Self::observe) only after it decoded
+    /// successfully (or never, for a frame it skips). Errors exactly where `observe`
+    /// errors, and a failed snapshot leaves the tracker unchanged.
+    pub fn snapshot(&self, frame: &[u8]) -> Result<HeaderSnapshot> {
+        let parsed = parse_against(self.seg, self.lf, self.ctx.clone(), self.has_reference, frame)?;
+        Ok(HeaderSnapshot {
+            tag: parsed.tag,
+            header: parsed.header,
+            seg: parsed.seg,
+            lf: parsed.lf,
+            ctx: parsed.ctx,
+            bool_context: parsed.bool_context,
+            bit_offset: parsed.bit_offset,
+        })
+    }
+}
+
+/// One header parsed against copies of a tracked state: the tag, the parsed fields, the
+/// resulting segmentation/loop-filter/probability state (`ctx` before any saved-probability
+/// restore), and the bool-coder state at the end of the header. Shared by `observe` (which
+/// restores and commits it) and `snapshot` (which only reads it), so the two can never
+/// disagree about what a frame's header says or where it may be rejected.
+struct ParsedHeader {
+    tag: FrameTag,
+    header: FrameHeader,
+    seg: Segmentation,
+    lf: LfDeltas,
+    ctx: EntropyContext,
+    saved: Option<EntropyContext>,
+    bool_context: BoolContext,
+    bit_offset: usize,
+}
+
+fn parse_against(seg: Segmentation, lf: LfDeltas, ctx: EntropyContext, has_reference: bool, frame: &[u8]) -> Result<ParsedHeader> {
+    let tag = FrameTag::parse(frame)?;
+    ensure!(tag.first_part_size > 0, "empty first partition");
+    if tag.key_frame {
+        ensure!(tag.width > 0 && tag.height > 0, "key frame of size {}x{}", tag.width, tag.height);
+    } else if !has_reference {
+        return Err(Error::MissingReference("inter frame before the first key frame".into()));
+    }
+    let first_start = tag.header_len;
+    let first_end = first_start.saturating_add(tag.first_part_size);
+    ensure!(first_end <= frame.len(), "first partition ({} bytes) runs past the frame ({} bytes)", tag.first_part_size, frame.len());
+    let (mut seg, mut lf, mut ctx) = (seg, lf, ctx);
+    if tag.key_frame {
+        reset_for_key_frame(&mut seg, &mut lf, &mut ctx);
+    }
+    let mut d = BoolDecoder::new(&frame[first_start..first_end]);
+    let mut saved = None;
+    let header = read_header(&mut d, tag.key_frame, &mut seg, &mut lf, &mut ctx, &mut saved);
+    ensure!(!d.overrun(), "truncated first partition header");
+    Ok(ParsedHeader { tag, header, seg, lf, ctx, saved, bool_context: d.context(), bit_offset: d.bit_offset() })
 }
 
 /// The disposable-frame question against an explicit header state: an inter frame that refreshes
@@ -138,5 +203,41 @@ pub(crate) fn reset_for_key_frame(seg: &mut Segmentation, lf: &mut LfDeltas, ctx
 pub(crate) fn restore_saved_probs(ctx: &mut EntropyContext, saved: Option<EntropyContext>) {
     if let Some(s) = saved {
         *ctx = s;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tag(key_frame: bool, first_part_size: u32) -> [u8; 3] {
+        let v = u32::from(!key_frame) | (1 << 4) | (first_part_size << 5);
+        [v as u8, (v >> 8) as u8, (v >> 16) as u8]
+    }
+
+    #[test]
+    fn snapshot_refuses_inter_before_key_and_truncated_partitions() {
+        let tracker = HeaderTracker::new();
+        // an inter frame with no reference observed yet
+        let mut inter = tag(false, 4).to_vec();
+        inter.resize(7, 0xFF);
+        assert!(tracker.snapshot(&inter).is_err());
+        // a key frame whose first partition runs past the frame
+        let mut key = tag(true, 100).to_vec();
+        key.extend_from_slice(&[0x9d, 0x01, 0x2a, 64, 0, 0, 48, 0]);
+        key.resize(20, 0xFF);
+        assert!(tracker.snapshot(&key).is_err());
+        // a key frame whose partition fits the frame but not its own header: the bool
+        // decoder runs past the partition end, and snapshot and observe refuse it alike
+        let mut short = tag(true, 4).to_vec();
+        short.extend_from_slice(&[0x9d, 0x01, 0x2a, 64, 0, 0, 48, 0]);
+        short.resize(14, 0xFF);
+        assert!(tracker.snapshot(&short).is_err());
+        let mut tracker = HeaderTracker::new();
+        assert!(tracker.observe(&short).is_err());
+        assert!(tracker.snapshot(&short).is_err());
+        // a failed snapshot leaves the tracker untouched: the same answers again
+        assert!(tracker.snapshot(&inter).is_err());
+        assert!(!tracker.is_disposable(&inter));
     }
 }
