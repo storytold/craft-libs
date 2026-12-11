@@ -42,9 +42,9 @@ struct Unit {
 /// A leading `-` is a negative number. A unit is the longest
 /// registered spelling at the start of the letters after a number, so `2inx3` is `2in` times 3 and `2px` stays a
 /// quantity when `px` is registered. A unit after the last of some plain numbers multiplied or divided is the unit of
-/// the result: `1/2 in` is half of `1 in`, and `2*3in` is `6in`. A registered spelling that starts with `/` (`/in`) is a unit when the letters after
-/// the `/` start it, so `40/in` is 40 of it; any other `/` divides (`80/2`). A group separator counts only before
-/// exactly three digits; so does one space between digits (`1 234`), in any locale.
+/// the result: `1/2 in` is half of `1 in`, and `2*3in` is `6in`. A registered spelling that starts with `/` (`/in`) is a
+/// unit when the letters after the `/` start it, so `40/in` is 40 of it; any other `/` divides (`80/2`). A group
+/// separator counts only before exactly three digits; so does one space between digits (`1 234`), in any locale.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reader {
     decimal: char,
@@ -700,6 +700,11 @@ mod tests {
         for text in ["144/(2in*1)", "144/(2in/1)", "144/(2in*100%)", "144/(2in/100%)", "144/(1*(2in))"] {
             assert_eq!(reader.read(text, None), reader.read("144/(2in)", None), "{text}");
         }
+        assert_eq!(reader.read("144/(2in*-1)", None), Ok(-5184.0));
+        assert_eq!(reader.read("144/(2in/-1)", None), Ok(-5184.0));
+        for text in ["144/(2in*0)", "2in/0", "144/(2in*)"] {
+            assert_eq!(reader.read(text, None), Err(NotAValue), "{text}");
+        }
         assert_eq!(reader.read("72in/(2in*1)", None), Ok(36.0));
         assert_eq!(reader.read("*2/1", Some(10.0)), Ok(20.0));
         assert_eq!(reader.read("12*2/1", None), Ok(12.0));
@@ -712,6 +717,10 @@ mod tests {
         for text in ["144/(1in+1in)", "144/(3in-1in)", "144/(1in+(2in-1in))"] {
             assert_eq!(reader.read(text, None), reader.read("144/(2in)", None), "{text}");
         }
+        assert_eq!(reader.read("144/(1in-3in)", None), Ok(-5184.0));
+        for text in ["144/(1in-1in)", "144/(1in+)"] {
+            assert_eq!(reader.read(text, None), Err(NotAValue), "{text}");
+        }
         assert_eq!(reader.read("144/(1in+72pt)", None), Ok(1.0));
         assert_eq!(reader.read("144pt/(1in+1in)", None), Ok(1.0));
     }
@@ -722,8 +731,14 @@ mod tests {
         for text in ["24/2p0", "24/(2p0)", "24/(2p0*1)", "24/(2p0/1)"] {
             assert_eq!(reader.read(text, None), reader.read("24/2p", None), "{text}");
         }
+        assert_eq!(reader.read("24/-2p0", None), reader.read("24/-2p", None));
+        assert_eq!(reader.read("24/2p0.0", None), reader.read("24/2p", None));
+        assert_eq!(reader.read_tagged("24/2p0", None), Ok((144.0, Some(0))));
         assert_eq!(reader.read("60/2p6", None), Ok(2.0));
         assert_eq!(reader.read("2p0", None), reader.read("2p", None));
+        for text in ["24/0p0", "24/2p0.0.0", "24/2p0junk"] {
+            assert_eq!(reader.read(text, None), Err(NotAValue), "{text}");
+        }
     }
 
     /// Gujarati, Bengali, Tamil and Thai digits read as ASCII digits do, in numbers, units and expressions; one number
