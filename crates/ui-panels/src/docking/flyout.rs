@@ -131,7 +131,8 @@ impl Flyout {
             )
             .body_scroll(false)
             .among_windows(true);
-        if bounded { overlay.bounds(self.within) } else { overlay }
+        // Nothing the flyout paints, its shadow included, shows past its bounds: a bar below a dock keeps its pixels.
+        if bounded { overlay.bounds(self.within).clip_to_bounds(true) } else { overlay }
     }
 
     /// Shows the flyout as the layer of `popup` while it is open, its top left at `anchor` (a point, or a rect's top

@@ -258,10 +258,15 @@ impl Body<'_> {
             return;
         }
         // A group's member (placed in the group, not on the paragraph) or a shape in line: known
-        // by its kind only, never in the paragraph's coordinates.
-        let seq = if self.member_at.is_some() { usize::MAX } else { self.para_seq };
+        // by its kind only, never in the paragraph's coordinates. So is a shape in a text box.
+        let seq = if self.member_at.is_some() || self.note.is_some() { usize::MAX } else { self.para_seq };
         let f = float.cloned().unwrap_or_default();
         self.shape_places.insert(c.id, (kind, [f.x, f.y, w, h], f, if float.is_some() { seq } else { usize::MAX }));
+        if self.note.is_some() {
+            self.story_shapes.insert(c.id);
+        } else {
+            self.story_shapes.remove(&c.id);
+        }
     }
 
     /// The connectors of paragraph `p` glued to shapes (see [`Self::conn_of`]): each end's glue
@@ -289,14 +294,17 @@ impl Body<'_> {
         }
         let Inline::Shape { kind, w, h, float, look, .. } = i else { return };
         let Some(c) = look.conn.as_deref_mut().filter(|_| kind.is_connector()) else { return };
+        // A connector in a text box's text is glued only to shapes there, and never placed in the
+        // paragraph's coordinates.
+        let in_story = self.note.is_some();
         let resolve = |e: Option<craft_wordmodel::connector::ConnEnd>| {
-            let e = e?;
+            let e = e.filter(|e| !in_story || self.story_shapes.contains(&e.id))?;
             let place = self.shape_places.get(&e.id)?;
             site_of_glue(place.0, e.site).map(|site| (craft_wordmodel::connector::ConnEnd { id: e.id, site }, place))
         };
         let (start, end) = (resolve(c.start), resolve(c.end));
         (c.start, c.end) = (start.map(|(e, _)| e), end.map(|(e, _)| e));
-        let (Some((s, sp)), Some((e, ep)), Some(f)) = (start, end, float.as_deref_mut()) else { return };
+        let (Some((s, sp)), Some((e, ep)), Some(f), false) = (start, end, float.as_deref_mut(), in_story) else { return };
         let same = |pl: &(craft_wordmodel::para::ShapeKind, [f32; 4], craft_wordmodel::para::Float, usize)| {
             pl.3 == self.para_seq && pl.2.h_rel == f.h_rel && pl.2.v_rel == f.v_rel
         };
@@ -359,6 +367,16 @@ impl Body<'_> {
         let float = (float.wrap != craft_wordmodel::para::Wrap::Inline || float.z != 0).then(|| Box::new(float));
         let fit = |v: f32| if v.is_finite() { v.clamp(1.0, MAX_LEN) } else { 1.0 };
         self.push_inline(Inline::Group { w: fit(x1 - x0), h: fit(y1 - y0), float, members, link: None });
+    }
+
+    /// Whether a drawing shape starting here is read: in the text, or in a frame's text box (not
+    /// a shape's text, a note or a comment), outside a group. A text box in it isn't read, nor a
+    /// shape in its text, so this nests no deeper.
+    pub(in crate::text) fn shape_room(&self) -> bool {
+        match &self.note {
+            None => true,
+            Some(n) => n.outer.is_none() && n.comment.is_none() && n.text_box.is_some() && self.shape_kind.is_none() && self.group_at.is_none(),
+        }
     }
 
     /// Begin a drawing shape (ODF 1.3 §10.3): its size, placement and look, and its text read

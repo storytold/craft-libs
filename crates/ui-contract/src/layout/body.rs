@@ -5,7 +5,7 @@ use super::column_group::{ColumnGroup, Columns};
 use crate::contract::InBar;
 use crate::runtime::access::scope;
 use crate::runtime::egui::{alloc, child};
-use crate::runtime::env::{ColumnSweep, Env, RowLine, Shrink, ViewCell, ViewLine};
+use crate::runtime::env::{ColumnSweep, Env, RowLine, Scoped, Shrink, ViewCell, ViewLine};
 use crate::runtime::layout_memory;
 use crate::runtime::measure;
 use crate::runtime::memory::sub;
@@ -239,12 +239,22 @@ pub enum ParagraphSpan {
 #[non_exhaustive]
 pub enum RowUnitCount {
     /// In the room the row has left of its line: the unit measures as it then runs, a picture in it at the width it
-    /// shows and a label beside or above its control as it stands there.
+    /// shows and a label beside or above its control as it stands there. A unit that carries a rank
+    /// (`ContainerProps::fit_rank`) counts as under `Asked`.
     #[default]
     Room,
     /// At the width it asks for, in a room unbounded along x, and narrowed to the width the row gives it after: a
     /// narrow footer moves its trailing actions below its leading controls rather than past the room's end. FilmCraft's.
     Asked,
+}
+
+/// Whether a body placed under `scoped` is a unit of a row given its width that the row counts at the width it asks
+/// for, in no room: every unit under `RowUnitCount::Asked`, and under any count one that carries a rank (`ranked`). A
+/// ranked unit leaves the row whole when the row does not fit at that width, so it never narrows to what is left of
+/// the line.
+pub(crate) fn counts_in_no_room(scoped: &Scoped, ranked: bool) -> bool {
+    let counted = matches!(scoped.shrink, Some(Shrink::Count(_))) && !scoped.content.0;
+    counted && (ranked || scoped.values.get::<RowUnitCount>() == RowUnitCount::Asked)
 }
 
 /// The content-sized `Stack` columns under a line length for paragraphs (`Scoped::measure`) whose first sweep runs
@@ -1469,10 +1479,13 @@ fn settle_shrink(
 
 /// In a body that scrolls along `axis`, what its view shows along it from the start of the rest of `ui`'s layout: along
 /// x the width a row there shrinks to fit and a child that fills its width fills, along y the height the children that
-/// fill a `Stack` there share. `None` outside such a body.
+/// fill a `Stack` there share. `None` outside such a body, and along x in a unit its row counts in no room
+/// (`counts_in_no_room`).
 #[doc(hidden)]
 pub fn view_room(ui: &Ui, env: &Env, axis: Axis) -> Option<f32> {
-    let scrolls = |view: &crate::runtime::lazy::View| if axis == Axis::X { env.unbounded.0 && view.axes.0 } else { env.unbounded.1 && view.axes.1 };
+    let scrolls = |view: &crate::runtime::lazy::View| {
+        if axis == Axis::X { env.unbounded.0 && view.axes.0 && !view.no_room_x } else { env.unbounded.1 && view.axes.1 }
+    };
     env.lazy.filter(scrolls).map(|view| {
         let start = view.start_of(ui.available_rect_before_wrap());
         let (length, at) = if axis == Axis::X { (view.rect.width(), start.x) } else { (view.rect.height(), start.y) };
@@ -2284,8 +2297,10 @@ const STACKED: &[ColumnWidth] = &[ColumnWidth::fill(1.0)];
 /// each column keeps at least its least, a `Content` column measuring in the room the others leave at theirs. When
 /// the leasts do not fit beside each other, that last sweep lays the cells out one under another across the room
 /// instead, so no column is cut. A `GridFit::Fixed` grid sweeps its cells once at their own sizes in unbounded room,
-/// whatever the room and the probe, and overflows the room. The real run places the cells from the widths, leasts and
-/// layout the measuring run recorded.
+/// whatever the room and the probe, and overflows the room. Under a body sized from its content, a grid whose width
+/// shared by weight would lay a fill column out narrower than its cells took (`squeezes`) sweeps the probe and the last
+/// sweep as a short grid does, so the real run keeps each column at its least. The real run places the cells from the
+/// widths, leasts and layout the measuring run recorded.
 fn run_grid<R>(
     ui: &mut Ui,
     env: &Env,
@@ -2390,7 +2405,7 @@ fn run_grid<R>(
     let mut alone = |ui: &mut Ui, seed: Option<Vec<Columns>>| {
         let seeded = seed.is_some();
         crate::contract::keeping_ids(&ctx, || {
-            let (out, kept) = layout_memory::draft(
+            let (mut out, kept) = layout_memory::draft(
                 &ctx,
                 || {
                     let mut first = laid_out_child(ui, layout);
@@ -2400,6 +2415,10 @@ fn run_grid<R>(
                 },
                 |out| seeded || out.4.is_none(),
             );
+            // Under a body sized from its content, a grid whose width shared by weight would lay a fill column out
+            // narrower than its cells took asks its columns for their least as a short grid does, unless every leaf
+            // already measures at its least inside an enclosing probe.
+            out.3 = out.3 || (content_run && !env.least && craft_behavior::grid::squeezes(columns, &out.1.columns));
             let restore = !kept || out.3;
             (out, restore)
         })
