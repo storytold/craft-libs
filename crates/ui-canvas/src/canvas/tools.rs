@@ -711,7 +711,7 @@ impl CanvasTool for HandTool {
 }
 
 /// The Zoom tool: a click steps the ladder about the clicked point (Alt: out; Zoom Clicked Point to Center centres
-/// it), a press held still zooms continuously ([`HoldZoom`], Animated Zoom only), a drag scrubs or draws a zoom
+/// it), from the zoom a running ease heads for, so each click during an ease is one more step; a press held still zooms continuously ([`HoldZoom`], Animated Zoom only), a drag scrubs or draws a zoom
 /// rectangle ([`ZoomDrag`], Scrubby Zoom, once the pointer is [`ZoomDrag::START`] points away; Shift at the release
 /// snaps a scrub to the nearest rung), which Space moves while held. Space held since the press (Cmd+Space lends the
 /// tool) sizes the rectangle until it is let go. The cursor is the magnifier, with a minus while the tool zooms out. At a
@@ -731,6 +731,8 @@ pub struct ZoomTool {
     drag: Option<ZoomDrag>,
     /// The view, time and screen point of the press in progress.
     press: Option<(CanvasView, f64, Pos2)>,
+    /// A zoom eased when the press in progress came: its click steps from the ease's target.
+    eased: bool,
     /// The pointer at the last drag sample.
     last: Pos2,
     /// The press is a drag: the host called `drag` (the pointer moved past the arena's slop) and, for a scrub, the
@@ -762,6 +764,7 @@ impl ZoomTool {
             hold: None,
             drag: None,
             press: None,
+            eased: false,
             last: Pos2::ZERO,
             dragged: false,
             space_moves: false,
@@ -854,6 +857,19 @@ impl ZoomTool {
 enum ZoomClick {
     Changed(CanvasView),
     AtLimit,
+}
+
+/// The view a click during a zoom ease steps from: `shown` (the view part way through the ease) at the zoom of
+/// `target` (the view the ease heads for), with the document point shown at `screen` kept there. `None` when the
+/// target's zoom is not a finite positive number or `screen` is not finite: the click has no view to step from.
+fn step_base(shown: &CanvasView, target: &CanvasView, screen: Pos2, pixels_per_point: f32) -> Option<CanvasView> {
+    let goal = zoom::device(target, pixels_per_point);
+    if !(goal.is_finite() && goal > 0.0 && screen.is_finite()) {
+        return None;
+    }
+    let mut base = *shown;
+    zoom::anchor(&mut base, screen, shown.to_doc(screen), goal, pixels_per_point);
+    Some(base)
 }
 
 /// A click steps once using the current scheme. A real directional bound is an eligible click;
@@ -962,6 +978,7 @@ impl CanvasTool for ZoomTool {
         let view = space.view;
         self.alt_step = None;
         self.press = Some((view, pointer.time, pointer.pos));
+        self.eased = space.easing();
         self.last = pointer.pos;
         self.dragged = false;
         self.space_moves = !cx.held(Key::Space);
@@ -1005,18 +1022,24 @@ impl CanvasTool for ZoomTool {
         // A release that reaches a scrub's start with no drag pass in between (the last move came with it) is a scrub.
         let scrubs = drag.rect().is_none() && drag.starts(pointer.pos);
         if !self.dragged && !scrubs {
-            // A click steps from the view the press found.
-            let step = click_step(&start, anchor, out, size, &self.options, ppp, &scheme);
+            // A click steps from the view the press found. While a zoom eases, it steps from the zoom the ease heads
+            // for, about the document point shown under the pointer, so a click during an ease is one more step.
+            let eased = self.eased || space.easing();
+            let seen = if eased { space.view } else { start };
+            let from = if eased { step_base(&seen, &space.target(), anchor, ppp) } else { Some(start) };
+            let step = from.and_then(|from| click_step(&from, anchor, out, size, &self.options, ppp, &scheme));
             let report = step.is_some();
             match step {
                 Some(ZoomClick::Changed(next)) if self.options.animated_zoom => {
-                    let anchored = (!self.options.zoom_clicked_point_to_center).then(|| (start.to_doc(anchor), anchor));
+                    let anchored = (!self.options.zoom_clicked_point_to_center).then(|| (seen.to_doc(anchor), anchor));
                     let token = cx.ease_view(next, anchored);
                     // Alt chose this step's zoom-out: letting go of it ends the ease.
                     let alt_out = out && !self.out && pointer.mods.alt && !self.lent;
                     self.alt_step = alt_out.then_some(AltStep { token, easing: false, canvas: space.canvas() });
                 }
                 Some(ZoomClick::Changed(next)) => cx.set_view(next),
+                // An ease that runs on toward its zoom keeps running.
+                Some(ZoomClick::AtLimit) | None if eased => {}
                 Some(ZoomClick::AtLimit) | None => cx.set_view(start),
             }
             if report && !self.lent {
