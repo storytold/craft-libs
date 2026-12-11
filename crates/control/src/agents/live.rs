@@ -18,7 +18,7 @@
 //!   folders win), or an error that says what to do.
 //!
 //! Once headless, the session stays headless: documents don't move under the agent. Only a session
-//! made with the app's agent folders ends when the person stops letting agents in; the next call
+//! that looked up the app's agent folders (even when none could be used) ends when the person stops letting agents in; the next call
 //! gets one with the command's folders. A window route is dropped as soon as no app accepts agents.
 //! Lookups are
 //! serialised, so concurrent calls start the app once: calls that queued while a start was under
@@ -147,6 +147,16 @@ pub struct LiveConfig<W, H> {
     pub launch_timeout: Duration,
     /// How often a starting app is looked for ([`LAUNCH_POLL`]; kept between 1 ms and 1 s).
     pub poll: Duration,
+    /// The clock the launch timeout is measured on ([`Instant::now`]).
+    #[doc(hidden)]
+    pub now: Box<dyn Fn() -> Instant + Send + Sync>,
+    /// Waits one poll while a started app is looked for ([`std::thread::sleep`]).
+    #[doc(hidden)]
+    pub sleep: Box<dyn Fn(Duration) + Send + Sync>,
+    /// Called by each [`Live::resolve`] once it has noted how many starts have finished, before it
+    /// waits for the lookup.
+    #[doc(hidden)]
+    pub on_queued: Option<Box<dyn Fn() + Send + Sync>>,
     consent: ConsentFn,
     connect: ConnectFn<W>,
     headless: HeadlessFn<H>,
@@ -173,6 +183,9 @@ impl<W, H> LiveConfig<W, H> {
             launch: None,
             launch_timeout: LAUNCH_TIMEOUT,
             poll: LAUNCH_POLL,
+            now: Box::new(Instant::now),
+            sleep: Box::new(std::thread::sleep),
+            on_queued: None,
             consent: Box::new(consent),
             connect: Box::new(connect),
             headless: Box::new(headless),
@@ -188,8 +201,8 @@ struct Current<W, H> {
     route: Route<W, H>,
     /// For a window, the key its client was made for.
     key: Option<WindowKey>,
-    /// A headless session that holds folders of the app's agent settings: it lasts only while
-    /// the person lets agents in.
+    /// A headless session made from the app's agent settings (whether or not it got a folder
+    /// from them): it lasts only while the person lets agents in.
     app_folders: bool,
 }
 
@@ -246,6 +259,9 @@ impl<W: Clone, H: Clone> Live<W, H> {
     /// result.
     pub fn resolve(&self) -> Result<Route<W, H>, String> {
         let queued_at = self.finished.load(Ordering::Acquire);
+        if let Some(queued) = &self.cfg.on_queued {
+            queued();
+        }
         let mut last_failure = self.lookup.lock().unwrap_or_else(PoisonError::into_inner);
         let consent = (self.cfg.consent)(&self.cfg.config_dir);
         // Allow Agent Control off refuses agents, as the app does: it doesn't listen then.
@@ -267,17 +283,14 @@ impl<W: Clone, H: Clone> Live<W, H> {
             WhenAppClosed::Headless => {
                 // The app's folders, its default agent folder for an empty setting; only looked up
                 // (and the default created) when the command leaves a direction open.
-                let own = if self.cfg.read_roots.is_empty() || self.cfg.write_root.is_none() {
-                    consent.settings.folders_with(self.cfg.default_folder.as_deref())
-                } else {
-                    super::AgentFolders::default()
-                };
-                let app_read = self.cfg.read_roots.is_empty() && own.read.is_some();
-                let app_write = self.cfg.write_root.is_none() && own.write.is_some();
+                // A session that looked the app's folders up ends with consent even when none could
+                // be used, so it never outlives the person's choice.
+                let looked_up = self.cfg.read_roots.is_empty() || self.cfg.write_root.is_none();
+                let own = if looked_up { consent.settings.folders_with(self.cfg.default_folder.as_deref()) } else { super::AgentFolders::default() };
                 let read = if self.cfg.read_roots.is_empty() { own.read.into_iter().collect() } else { self.cfg.read_roots.clone() };
                 let write = self.cfg.write_root.clone().or(own.write);
                 let why = format!("{app} isn't running and its agent folders can't be used");
-                self.headless(&HeadlessFolders { read, write }, app_read || app_write, &why)
+                self.headless(&HeadlessFolders { read, write }, looked_up, &why)
             }
             WhenAppClosed::Launch => {
                 // A start finished while this call waited and the app still isn't there: its answer
@@ -295,8 +308,8 @@ impl<W: Clone, H: Clone> Live<W, H> {
         }
     }
 
-    /// A headless session with `folders` from now on; `app_folders` when some of them are the
-    /// app's agent folders. `why` leads its error.
+    /// A headless session with `folders` from now on; `app_folders` when they were looked up in
+    /// the app's agent settings. `why` leads its error.
     fn headless(&self, folders: &HeadlessFolders, app_folders: bool, why: &str) -> Result<Route<W, H>, String> {
         let session = (self.cfg.headless)(folders).map_err(|e| format!("{why}: {e}"))?;
         Ok(self.set(Route::Headless(session), None, app_folders))
@@ -310,15 +323,15 @@ impl<W: Clone, H: Clone> Live<W, H> {
         };
         launch().map_err(|e| format!("couldn't start {app}: {e}"))?;
         let timeout = self.cfg.launch_timeout.min(MAX_LAUNCH_TIMEOUT);
-        let started = Instant::now();
+        let started = (self.cfg.now)();
         let deadline = started.checked_add(timeout).unwrap_or(started);
         let poll = self.cfg.poll.clamp(POLL_RANGE.0, POLL_RANGE.1);
         loop {
-            std::thread::sleep(poll);
+            (self.cfg.sleep)(poll);
             if let Some(window) = self.find_app()? {
                 return self.use_window(window);
             }
-            if Instant::now() >= deadline {
+            if (self.cfg.now)() >= deadline {
                 return Err(format!(
                     "{app} didn't accept agents within {} s of starting. If it's still opening, try again in a moment; otherwise check that AI agents are on in ArtCraft Launcher › Settings › AI agents.",
                     timeout.as_secs()

@@ -131,6 +131,16 @@ impl<T: Shift, const N: usize> Shift for [T; N] {
     }
 }
 
+impl<T: Shift> Shift for Arc<[T]> {
+    fn shifted(&self, by: &RecordShift) -> Self {
+        if by.is_none() { Arc::clone(self) } else { self.iter().map(|value| value.shifted(by)).collect() }
+    }
+
+    fn snapped(&self, to: &Self, within: f32) -> Self {
+        snapped_items(self.iter(), to.iter(), within).into()
+    }
+}
+
 impl<T: Shift> Shift for Vec<T> {
     fn shifted(&self, by: &RecordShift) -> Self {
         self.iter().map(|value| value.shifted(by)).collect()

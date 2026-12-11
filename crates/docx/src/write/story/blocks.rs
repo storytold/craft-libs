@@ -1,5 +1,6 @@
 use super::toc::written_toc_span;
-use super::{Block, Blocks, CharProps, MAX_DEPTH, PartRels, Table, W, Writer, tblpr, tcpr, trpr, twips};
+use super::{Block, Blocks, CharProps, MAX_DEPTH, PartRels, Table, W, Writer, empty_change, tblpr, tcpr, trpr, twips};
+use crate::write::props::TableChanges;
 
 impl Writer<'_> {
     fn write_trailing_para(&mut self, w: &mut W, depth: usize) {
@@ -77,13 +78,11 @@ impl Writer<'_> {
                 continue;
             }
             let name = self.doc.move_name(Some(rev)).unwrap_or("").to_string();
-            let (id, author, date) = self.rev_attrs(rev);
+            let mut a = self.change_attrs(rev);
+            let id = a.first().map(|(_, id)| id.clone()).unwrap_or_default();
+            a.insert(1, ("w:name", name));
             let tag = if to { "w:moveToRangeStart" } else { "w:moveFromRangeStart" };
-            if date.is_empty() {
-                w.empty(tag, &[("w:id", &id), ("w:name", &name), ("w:author", &author)]);
-            } else {
-                w.empty(tag, &[("w:id", &id), ("w:name", &name), ("w:author", &author), ("w:date", &date)]);
-            }
+            empty_change(w, tag, &a);
             self.open_moves.push((rev, id, to));
         }
     }
@@ -112,8 +111,13 @@ impl Writer<'_> {
                 open_rows += 1;
             }
             w.open("w:tr", &[]);
-            let chg = r.props.fmt_change.as_ref().map(|c| self.change_attrs(c.rev));
-            trpr(w, &r.props, chg.as_ref());
+            let row_changes = self.table_changes(
+                r.props.ins,
+                r.props.del,
+                r.props.fmt_change.as_ref().map(|ch| ch.rev),
+                r.props.exceptions.as_ref().and_then(|x| x.fmt_change.as_ref()).map(|ch| ch.rev),
+            );
+            trpr(w, &r.props, &row_changes);
             let mut open_cells = 0u32;
             for c in &r.cells {
                 for ctl in &c.controls.open {
@@ -121,8 +125,8 @@ impl Writer<'_> {
                     open_cells += 1;
                 }
                 w.open("w:tc", &[]);
-                let chg = c.props.fmt_change.as_ref().map(|c| self.change_attrs(c.rev));
-                tcpr(w, &c.props, chg.as_ref());
+                let cell_changes = self.table_changes(c.props.ins, c.props.del, c.props.fmt_change.as_ref().map(|ch| ch.rev), None);
+                tcpr(w, &c.props, &cell_changes);
                 self.blocks(w, &c.blocks, rels, false, depth + 1);
                 w.close("w:tc");
                 let n = c.controls.close.min(open_cells);
@@ -145,5 +149,14 @@ impl Writer<'_> {
             crate::write::sdt::close(w);
         }
         w.close("w:tbl");
+    }
+
+    fn table_changes(&mut self, ins: Option<u32>, del: Option<u32>, format: Option<u32>, exception: Option<u32>) -> TableChanges {
+        TableChanges {
+            exception: exception.map(|id| self.change_attrs(id)),
+            ins: ins.map(|id| self.change_attrs(id)),
+            del: del.map(|id| self.change_attrs(id)),
+            format: format.map(|id| self.change_attrs(id)),
+        }
     }
 }
