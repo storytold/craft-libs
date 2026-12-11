@@ -1197,6 +1197,9 @@ fn dns(msg: &[u8], d: &mut Decoded, label: &'static str, mdns_wire_format: bool)
             out.answers.push(DnsAnswer { name, rtype: qtype_name(rt), ttl, value });
             off = rd_off + usize::from(rdlen);
         }
+        if an > 64 {
+            out.incomplete = true;
+        }
     }
     out.incomplete |= flags & 0x0200 != 0;
     d.dns = Some(out);
@@ -1208,12 +1211,30 @@ fn http_method(method: &str) -> bool {
 }
 
 /// Remove `user:password@` from an absolute request target.
+///
+/// Only an absolute-form target (`scheme "://" authority ...`, RFC 9112 3.2.1)
+/// has an authority component that can carry userinfo. Origin-form, authority-form
+/// and asterisk-form targets must be reported byte-for-byte, even if a `"://"`
+/// happens to appear in a path or query.
 pub fn strip_userinfo(target: &str) -> String {
-    if let Some((scheme, rest)) = target.split_once("://") {
-        let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        if let Some(at) = rest.get(..auth_end).and_then(|a| a.rfind('@')) {
-            return format!("{scheme}://{}", rest.get(at + 1..).unwrap_or(""));
-        }
+    // Only treat a `"://"` as a scheme separator when it follows a valid scheme
+    // at the very beginning of the target. A valid scheme starts with an ASCII
+    // letter and contains only scheme characters, so an origin-form target such
+    // as `/redir?url=http://user:pw@example.com/x` is never mistaken for one.
+    let scheme_end = match target.find("://") {
+        Some(pos) if pos > 0 => pos,
+        _ => return target.to_string(),
+    };
+    let scheme = target.get(..scheme_end).unwrap_or("");
+    if !scheme.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+        || !scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.')
+    {
+        return target.to_string();
+    }
+    let rest = target.get(scheme_end + 3..).unwrap_or("");
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    if let Some(at) = rest.get(..auth_end).and_then(|a| a.rfind('@')) {
+        return format!("{scheme}://{}", rest.get(at + 1..).unwrap_or(""));
     }
     target.to_string()
 }
@@ -1608,9 +1629,7 @@ pub fn summarize(data: &[u8], cancelled: &dyn Fn() -> bool) -> Result<Summary, F
             continue;
         };
         endpoints.add(ip.src.to_string());
-        if ip.dst != ip.src {
-            endpoints.add(ip.dst.to_string());
-        }
+        endpoints.add(ip.dst.to_string());
         if let Some((key, forward)) = d.flow_key()
             && let Some(id) = flows.id_for(key)
         {
@@ -1657,10 +1676,10 @@ pub fn summarize(data: &[u8], cancelled: &dyn Fn() -> bool) -> Result<Summary, F
                     queries.add(format!("{} ({})", q.name, q.qtype));
                 }
             }
-            for a in &dns.answers {
-                answers.add(format!("{} {} {}", a.name, a.rtype, a.value));
-            }
             if dns.response {
+                for a in &dns.answers {
+                    answers.add(format!("{} {} {}", a.name, a.rtype, a.value));
+                }
                 for a in dns.answers.iter().filter(|a| matches!(a.rtype.as_str(), "A" | "AAAA") && a.value.parse::<IpAddr>().is_ok()) {
                     // Questionless replies (including unsolicited mDNS) name the address in the answer.
                     let name = dns.questions.first().map_or(&a.name, |q| &q.name);

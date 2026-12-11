@@ -1,0 +1,251 @@
+//! The fader and the pan knob.
+
+use std::ops::RangeInclusive;
+
+use craft_behavior::Axis;
+use craft_theme::variant::Tone;
+use craft_ui::contract::{Bind, EditResponse, Gap, Pattern, Props, Show as _, ShowContainer as _, Sizing, Tooltip};
+use craft_ui::display::{Shade, Text};
+use craft_ui::layout::RowAlign;
+use craft_ui::layout_components::{Row, Stack};
+use craft_ui::runtime::env::{Env, Label};
+use craft_ui::style::TypeRole;
+use craft_ui::text::{FieldLook, NumberField};
+use craft_ui::value_drag::{AngleDial, DialDrag, Slider, SliderScale, SliderThumb};
+use egui::Ui;
+
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
+
+/// A vertical `Slider` (cap thumb, the given scale) with labelled marks; where their labels would overlap it keeps
+/// `thin_marks` first and every other mark whose label still fits. At or below
+/// the range start the text reads `floor_text`; `reset` is the double-click value.
+#[must_use = "show the fader with `show`"]
+#[derive(Pattern, Props)]
+pub struct Fader<'a> {
+    label: Label,
+    value: Bind<'a, f64>,
+    range: RangeInclusive<f64>,
+    key: Option<std::sync::Arc<str>>,
+    /// The slider's scale.
+    #[prop]
+    scale: SliderScale,
+    /// The labelled marks, shown when they fit.
+    #[prop]
+    marks: Vec<f64>,
+    /// The marks kept first when the labelled ones do not all fit.
+    #[prop]
+    thin_marks: Vec<f64>,
+    /// The text shown at or below the range start.
+    #[prop]
+    floor_text: Option<Label>,
+    /// The scale's unit, a caption over the scale.
+    #[prop]
+    unit: Option<Label>,
+    /// The value a double click sets.
+    #[prop]
+    reset: Option<f64>,
+}
+
+impl<'a> Fader<'a> {
+    /// A fader named `label` editing `value` over `range`.
+    pub fn new(label: impl Into<Label>, value: Bind<'a, f64>, range: RangeInclusive<f64>) -> Self {
+        Self {
+            label: label.into(),
+            value,
+            range,
+            key: None,
+            scale: SliderScale::Linear,
+            marks: Vec::new(),
+            thin_marks: Vec::new(),
+            floor_text: None,
+            unit: None,
+            reset: None,
+        }
+    }
+
+    /// Names the fader's cap for automation: the key names the part a press grabs and drags, as a mixer's fader key does.
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
+    /// Draws the fader and reports the edit.
+    pub fn show(self, ui: &mut Ui) -> EditResponse<f64> {
+        let env = Env::of(ui);
+        let text = |value: f64| -> Label {
+            if value <= *self.range.start()
+                && let Some(label) = &self.floor_text
+            {
+                return label.clone();
+            }
+            env.format().number(value, 0).into()
+        };
+        let marks: Vec<_> = self.marks.iter().copied().map(|value| (value, text(value))).collect();
+        let fallback: Vec<_> = self.thin_marks.iter().copied().map(|value| (value, text(value))).collect();
+        let floor = self.value.value().is_some_and(|value| *value <= *self.range.start());
+        let mut value = self.value;
+        if let Some(reset) = self.reset {
+            value = value.reset(reset);
+        }
+        let mut slider = |ui: &mut Ui| {
+            let mut slider = Slider::new(value.reborrowed(), self.range.clone())
+                .axis(Axis::Y)
+                .scale(self.scale)
+                .thumb(SliderThumb::Cap)
+                .sizing(Sizing::FillHeight)
+                .marks_labelled(marks.clone())
+                .label(self.label.clone());
+            if let Some(key) = &self.key {
+                slider = slider.thumb_key(key.clone());
+            }
+            if !fallback.is_empty() {
+                slider = slider.fallback_marks_labelled(fallback.clone());
+            }
+            if floor && let Some(label) = &self.floor_text {
+                slider = slider.value_text(label.clone());
+            }
+            slider.show(ui)
+        };
+        let Some(unit) = self.unit.clone() else { return slider(ui) };
+        let stack = Stack::new().sizing(Sizing::FillHeight).gap(Gap::None).show(ui, |ui, _| {
+            Text::new(unit.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            // The slider takes the height under the caption.
+            Row::new().sizing(Sizing::FillHeight).gap(Gap::None).show(ui, |ui, _| slider(ui)).inner
+        });
+        stack.inner.flatten().unwrap_or_else(|| EditResponse::lifted(stack.output, Default::default(), None))
+    }
+}
+
+/// An `AngleDial` (relative, sweep 135, reset 0) whose value text is the pan value, with captions for its two ends and an
+/// inline `NumberField` whose commit is `typed` and whose Enter ends the edit. L and R are physical sides, so the knob
+/// does not mirror in RTL.
+#[must_use = "show the knob with `show`"]
+#[derive(Pattern, Props)]
+pub struct PanKnob<'a> {
+    label: Label,
+    value: Bind<'a, f64>,
+    key: Option<std::sync::Arc<str>>,
+    value_key: Option<std::sync::Arc<str>>,
+    /// The pan range.
+    #[prop]
+    range: RangeInclusive<f64>,
+    /// The captions at the two ends (left, right).
+    #[prop]
+    captions: (Label, Label),
+    /// Whether the inline number field shows.
+    #[prop]
+    value_field: bool,
+    /// The dial's tooltip: how the knob is driven, in the host's words.
+    #[prop(into)]
+    tooltip: Option<Tooltip>,
+    /// The decimals the readout writes, zeros included ("0.0"), and a typed value keeps: whole numbers by default.
+    #[prop]
+    decimals: usize,
+    /// The tone the two end captions take, in place of the text's own ink: FilmCraft's Clip Mixer wrote its L and R in
+    /// the accent.
+    #[prop]
+    captions_tone: Option<Tone>,
+}
+
+impl<'a> PanKnob<'a> {
+    /// A knob named `label` editing `value`.
+    pub fn new(label: impl Into<Label>, value: Bind<'a, f64>) -> Self {
+        Self {
+            label: label.into(),
+            value,
+            key: None,
+            value_key: None,
+            range: -100.0..=100.0,
+            captions: ("L".into(), "R".into()),
+            value_field: true,
+            tooltip: None,
+            decimals: 0,
+            captions_tone: None,
+        }
+    }
+
+    /// Names the dial for automation.
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
+    /// Names the inline number field for automation, with a key the host chooses whole (it need not sit under the
+    /// dial's key).
+    pub fn value_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.value_key = Some(key.into());
+        self
+    }
+
+    /// Draws the knob.
+    pub fn show(self, ui: &mut Ui) -> PanKnobOutput {
+        let mut value = self.value;
+        let shown = value.value().copied();
+        let env = Env::of(ui);
+        let decimals = self.decimals.min(3);
+        let word = shown.map(|value| env.format().number(value, decimals));
+        // The knob and its value stand centred over each other, as a strip's pan readout sits under its knob.
+        let stack = Stack::new().show(ui, |ui, _| {
+            let row = Row::new().ltr_axis().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+                caption(self.captions.0.clone(), self.captions_tone).show(ui);
+                let mut dial = AngleDial::new(value.reborrowed().reset(0.0))
+                    .label(self.label.clone())
+                    .range(self.range.clone())
+                    .drag(DialDrag::Relative)
+                    .sweep(135.0);
+                if let Some(key) = &self.key {
+                    dial = dial.automation_key(key.clone());
+                }
+                if let Some(word) = &word {
+                    dial = dial.value_text(word.clone());
+                }
+                if let Some(tooltip) = &self.tooltip {
+                    dial = dial.tooltip(tooltip.clone());
+                }
+                let edit = dial.show(ui);
+                caption(self.captions.1.clone(), self.captions_tone).show(ui);
+                edit
+            });
+            let typed = if self.value_field {
+                Row::new()
+                    .fill_width()
+                    .align(RowAlign::Center)
+                    .show(ui, |ui, _| {
+                        let field = NumberField::new(self.label.clone(), Bind::given(shown));
+                        let field = match &self.value_key {
+                            Some(key) => field.automation_key(key.clone()),
+                            None => field,
+                        };
+                        let field =
+                            field.range(self.range.clone()).look(FieldLook::Inline).step(1.0).commit_decimals(decimals).max_decimals(decimals);
+                        let field = if decimals > 0 { field.fixed_decimals(decimals) } else { field };
+                        field.show(ui).edit.events.committed().copied().flatten()
+                    })
+                    .inner
+                    .flatten()
+            } else {
+                None
+            };
+            (row.inner, typed)
+        });
+        let (edit, typed) = stack.inner.unwrap_or((None, None));
+        PanKnobOutput { edit: edit.unwrap_or_else(|| EditResponse::lifted(stack.output, Default::default(), None)), typed }
+    }
+}
+
+/// An end caption of a pan knob, in `tone` when it has one.
+fn caption(text: Label, tone: Option<Tone>) -> Text {
+    match tone {
+        Some(tone) => Text::new(text).tone(tone),
+        None => Text::new(text),
+    }
+}
+
+/// What [`PanKnob::show`] returns.
+pub struct PanKnobOutput {
+    /// The dial's edit.
+    pub edit: EditResponse<f64>,
+    /// The value committed in the inline field this pass.
+    pub typed: Option<f64>,
+}
