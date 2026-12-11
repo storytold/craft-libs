@@ -327,11 +327,16 @@ impl<'a> Archive<'a> {
         }
     }
 
-    /// Visit a named entry through the archive's indexed, bounded reader. The remainder is
-    /// drained before returning the callback's value, so a callback that stops early cannot
-    /// make a partial read pass size or checksum validation.
-    pub fn with_entry_reader<T>(&mut self, name: &str, max: u64, read: impl FnOnce(&mut dyn std::io::BufRead) -> T) -> Result<Option<T>, Error> {
-        let Some(index) = self.zip.index_for_name(name) else { return Ok(None) };
+    /// Visit the entry at an already selected virtual index, with the same name validation as
+    /// [`Self::read_virtual_index`]. The remainder is drained before returning the callback's
+    /// value, so stopping early cannot bypass size or checksum validation.
+    pub fn with_virtual_index_reader<T>(
+        &mut self,
+        index: usize,
+        max: u64,
+        read: impl FnOnce(&mut dyn std::io::BufRead) -> T,
+    ) -> Result<Option<T>, Error> {
+        let Some(name) = self.virtual_entry_name(index)? else { return Ok(None) };
         let entry = |msg: String| Error::Entry { name: name.to_string(), msg };
         let file = self.zip.by_index(index).map_err(|e| entry(e.to_string()))?;
         let declared = file.size();

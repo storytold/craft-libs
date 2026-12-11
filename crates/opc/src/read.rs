@@ -321,8 +321,8 @@ impl<'a> LazyPackage<'a> {
     /// A successful return verifies the whole entry, including any remainder the visitor
     /// left unread. ZIP failure consumes the remaining package allowance, as for `read`.
     pub fn with_part_reader<T>(&mut self, part: &str, maximum: u64, read: impl FnOnce(&mut dyn std::io::BufRead) -> T) -> Result<Option<T>, Error> {
-        let Some(entry) = self.names.get(&normalize(part)) else { return Ok(None) };
-        let size = self.zip.declared_size(entry).unwrap_or(0);
+        let Some(&(index, _)) = self.names.get(&normalize(part)) else { return Ok(None) };
+        let size = self.zip.virtual_entry_size(index).ok().flatten().unwrap_or(0);
         if size > maximum {
             return Err(Error::PartTooLarge { part: part.to_string(), limit: maximum });
         }
@@ -332,7 +332,7 @@ impl<'a> LazyPackage<'a> {
             self.total = self.limits.max_total;
             return Err(Error::PackageTooLarge { limit });
         }
-        match self.zip.with_entry_reader(entry, maximum.min(remaining), read) {
+        match self.zip.with_virtual_index_reader(index, maximum.min(remaining), read) {
             Ok(Some(value)) => {
                 // The archive only succeeds at a verified end with exactly the declared length.
                 self.total += size;

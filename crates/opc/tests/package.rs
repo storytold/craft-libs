@@ -210,6 +210,19 @@ fn backslash_zip_entry_names_are_found() {
     assert_eq!(lazy.canonical("nothing"), None);
     assert_eq!(lazy.read("PPT/slides/slide1.xml").unwrap().as_deref(), Some(&b"<a/>"[..]));
     assert_eq!(lazy.read("docProps/core.xml").unwrap().as_deref(), Some(&b"<b/>"[..]));
+
+    let buffered_size = lazy.spent();
+    for (alias, expected) in [("/PPT\\SLIDES/SLIDE1.XML", b'a'), ("\\DOCPROPS\\CORE.XML", b'b')] {
+        let first_element = lazy
+            .with_part_reader(alias, 4, |reader| {
+                let mut prefix = [0; 2];
+                std::io::Read::read_exact(reader, &mut prefix).unwrap();
+                prefix
+            })
+            .unwrap();
+        assert_eq!(first_element, Some([b'<', expected]));
+    }
+    assert_eq!(lazy.spent(), 2 * buffered_size);
 }
 
 #[test]
@@ -223,6 +236,10 @@ fn traversal_zip_entry_names_are_not_parts() {
     assert_eq!(lazy.names(), ["a.xml"]);
     assert_eq!(lazy.read("../evil.xml").unwrap(), None);
     assert_eq!(lazy.read("evil.xml").unwrap(), None);
+    let mut visited = false;
+    assert_eq!(lazy.with_part_reader("../evil.xml", 4, |_| visited = true), Ok(None));
+    assert!(!visited);
+    assert_eq!(lazy.spent(), 0);
 }
 
 /// Indexing part names reads only the central directory: one part whose local header is
