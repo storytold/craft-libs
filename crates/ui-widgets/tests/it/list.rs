@@ -632,6 +632,37 @@ fn the_row_menu_button_shows_on_the_hovered_and_selected_rows_and_asks_for_the_r
     );
 }
 
+/// A pointer that rested on one row and moves onto the next reports the rest of that row too, also when the first pass
+/// after the first rest already has the pointer on the next row.
+#[trial]
+fn a_pointer_resting_on_the_next_row_after_a_rest_reports_it_too() {
+    use craft_ui::contract::tooltip::DELAY;
+    use craft_ui::testing::pointer;
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let out = List::options("Artboards").show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]).option());
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    let center = |fixture: &Fixture, row: usize| fixture.by_label(NAMES[row]).expect("each row shows").rect.center();
+    let (first, second) = (center(&fixture, 0), center(&fixture, 1));
+    let rests = |seen: &Events| -> Vec<usize> {
+        seen.borrow().iter().filter_map(|event| if let CollectionEvent::Rested(key) = event { Some(*key) } else { None }).collect()
+    };
+    fixture.frame(vec![pointer::moved(first)]);
+    fixture.advance(DELAY);
+    fixture.frame(vec![]);
+    assert_eq!(rests(&seen), [0], "the rest on the first row is reported");
+    fixture.frame(vec![pointer::moved(second)]);
+    fixture.advance(DELAY);
+    fixture.frame(vec![]);
+    assert_eq!(rests(&seen), [0, 1], "the rest on the next row is reported too");
+}
+
 /// A right-click on a row's thumbnail asks for the row's menu and names the thumbnail. With command clicks on, a
 /// Cmd/Ctrl click on a row's label or on its thumbnail is a command on the row and leaves the selection alone.
 #[trial]
