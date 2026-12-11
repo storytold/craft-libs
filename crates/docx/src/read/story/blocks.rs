@@ -1,7 +1,9 @@
+use craft_wordmodel::bookmark::{BookmarkAttrs, BookmarkContainer, BookmarkPlace};
+
 use super::{
     Arc, Block, Blocks, Cell, CharProps, El, InlineObject, MAX_COLS, MAX_ROWS, MAX_TABLE_DEPTH, Node, NumChange, PB, Paragraph, Phase, PropChange,
-    Reader, Rels, RevisionKind, Row, Run, RunCtx, StoryCtx, Table, children_of_choice, clean_text, collect, last_para_mut, para_block,
-    placeholder_of, sectpr, tcpr, trpr,
+    Reader, Rels, RevisionKind, Row, Run, RunCtx, StoryCtx, Table, TableChild, children_of_choice, clean_text, collect, edge_block_para_mut,
+    edge_para_mut, para_block, placeholder_of, sectpr, tcpr, trpr,
 };
 
 impl Reader<'_> {
@@ -45,7 +47,7 @@ impl Reader<'_> {
                 }
                 "w:tbl" => {
                     if depth / 4 >= MAX_TABLE_DEPTH {
-                        out.push(para_block(Paragraph::with_text(&clean_text(&e.deep_text()), CharProps::default())));
+                        out.push(para_block(self.flattened_table(sc, e)));
                     } else if let Some(t) = self.read_table(sc, e, rels, depth) {
                         out.push(Arc::new(Block::Table(t)));
                     }
@@ -67,7 +69,7 @@ impl Reader<'_> {
                 }
                 "w:bookmarkStart" | "w:bookmarkEnd" | "w:commentRangeStart" | "w:commentRangeEnd" | "w:permStart" | "w:permEnd" => {
                     if let Some(o) = self.marker(e) {
-                        sc.pending.push(o);
+                        sc.pending.push((o, sc.tables));
                     }
                 }
                 "w:moveFromRangeStart" | "w:moveFromRangeEnd" | "w:moveToRangeStart" | "w:moveToRangeEnd" => self.move_range(e),
@@ -120,47 +122,127 @@ impl Reader<'_> {
 
     /// Markers left over at the end of a story go to its last paragraph (after a final table:
     /// the last paragraph of its last cell, so a bookmark around the table keeps its end).
+    /// An unsupported chunk may leave no block; keep its markers in one empty paragraph.
     pub fn flush_pending(&mut self, sc: &mut StoryCtx, out: &mut Blocks) {
-        if sc.pending.is_empty() {
+        let marks = sc.pending.drain(..).map(|(o, _)| o).collect::<Vec<_>>();
+        if !marks.is_empty() && out.is_empty() {
+            out.push(para_block(Paragraph::new()));
+        }
+        self.attach_bookmarks(out, marks, BookmarkContainer::Block, true);
+    }
+
+    /// Attach markers to an edge paragraph and record their source container and nesting.
+    fn attach_bookmarks(&mut self, blocks: &mut Blocks, marks: Vec<InlineObject>, container: BookmarkContainer, after: bool) {
+        if marks.is_empty() {
             return;
         }
-        if let Some(p) = last_para_mut(out, 0) {
-            for o in sc.pending.drain(..) {
+        let Some((p, tables)) = edge_para_mut(blocks, after, 0) else { return };
+        for o in &marks {
+            self.bookmark_place(o, BookmarkPlace { container, after, tables });
+        }
+        if after {
+            for o in marks {
                 let props = p.runs.last().map(|r| r.props.clone()).unwrap_or_default();
                 p.text.push(craft_wordmodel::para::OBJ);
                 p.objects.push(o);
                 p.runs.push(Run { len: craft_wordmodel::para::OBJ.len_utf8(), props });
             }
             p.normalize();
+        } else {
+            let props = p.props_of_char(0).clone();
+            let len = marks.len().saturating_mul(craft_wordmodel::para::OBJ.len_utf8());
+            let mut text = craft_wordmodel::para::OBJ.to_string().repeat(marks.len());
+            text.push_str(&p.text);
+            p.text = text;
+            let mut objects = marks;
+            objects.append(&mut p.objects);
+            p.objects = objects;
+            p.runs.insert(0, Run { len, props });
+            p.normalize();
         }
-        sc.pending.clear();
+    }
+
+    /// Record the structural position of one imported bookmark boundary.
+    fn bookmark_place(&mut self, o: &InlineObject, place: BookmarkPlace) {
+        let (name, end) = match o {
+            InlineObject::BookmarkStart { name } => (name, false),
+            InlineObject::BookmarkEnd { name } => (name, true),
+            _ => return,
+        };
+        let Some(attrs) = Arc::make_mut(&mut self.doc.bookmark_attrs).get_mut(name) else { return };
+        if end {
+            attrs.end = Some(place);
+        } else {
+            attrs.start = Some(place);
+        }
+    }
+
+    /// Markers are read in order with their rows/cells. Ends can follow the preceding
+    /// child; a pending start and its subsequent markers stay together before the next child.
+    fn boundary_bookmark(&mut self, child: &TableChild, previous: Option<&mut Blocks>, lead: &mut Vec<InlineObject>, container: BookmarkContainer) {
+        let Some(o) = self.marker(child.el) else { return };
+        let (name, end) = match &o {
+            InlineObject::BookmarkStart { name } => (name, false),
+            InlineObject::BookmarkEnd { name } => (name, true),
+            _ => return,
+        };
+        if let Some(attrs) = Arc::make_mut(&mut self.doc.bookmark_attrs).get_mut(name) {
+            if end {
+                attrs.end_control_depth = child.control_depth;
+            } else {
+                attrs.start_control_depth = child.control_depth;
+            }
+        }
+        if child.after.unwrap_or(end && lead.is_empty())
+            && let Some(previous) = previous
+        {
+            self.attach_bookmarks(previous, vec![o], container, true);
+        } else {
+            lead.push(o);
+        }
     }
 
     /// Markers read before content placed whole (a chunk's `next`) stay before it: at the end of
     /// the paragraph before, or after a table or with none, at the start of the content's first
-    /// paragraph, as a paragraph read there would take them (with a table first, the next
-    /// paragraph read takes them).
+    /// paragraph, including one inside the chunk's first table. Preserve the table depth so
+    /// saving restores each marker outside the same imported content.
     pub fn flush_pending_before(&mut self, sc: &mut StoryCtx, out: &mut Blocks, next: &mut [Block]) {
         if out.last().is_some_and(|b| matches!(**b, Block::Para(_))) {
             return self.flush_pending(sc, out);
         }
-        if let Some(Block::Para(p)) = next.first_mut() {
-            for o in sc.pending.drain(..).rev() {
+        if let Some((p, nested)) = next.first_mut().and_then(|block| edge_block_para_mut(block, false, 0)) {
+            for (o, tables) in sc.pending.drain(..).rev() {
+                self.bookmark_place(
+                    &o,
+                    BookmarkPlace {
+                        container: BookmarkContainer::Block,
+                        after: false,
+                        tables: sc.tables.saturating_sub(tables).saturating_add(nested),
+                    },
+                );
                 let _ = p.insert_object(0, o, &CharProps::default());
             }
         }
     }
 
+    /// Read a story marker and retain bounded bookmark attributes and identifiers.
     pub(super) fn marker(&mut self, e: &El) -> Option<InlineObject> {
         let id = e.attr("w:id").map(str::trim).unwrap_or("").to_string();
         match e.name.as_str() {
             "w:bookmarkStart" => {
-                if self.bookmarks.len() >= 100_000 {
+                if self.bookmarks.len() >= 100_000 || self.doc.bookmark_attrs.len() >= 100_000 {
                     return None;
                 }
                 let name = e.attr("w:name").map(str::trim).unwrap_or("").to_string();
                 if name.is_empty() || name.len() > 256 {
                     return None;
+                }
+                let attr = |a| e.attr(a).filter(|v| v.len() <= 256).map(str::to_string);
+                if id.len() <= 256 {
+                    Arc::make_mut(&mut self.doc.bookmark_attrs).insert(
+                        name.clone(),
+                        BookmarkAttrs { id: id.clone(), col_first: attr("w:colFirst"), col_last: attr("w:colLast"), ..Default::default() },
+                    );
                 }
                 self.bookmarks.insert(id, name.clone());
                 Some(InlineObject::BookmarkStart { name })
@@ -207,14 +289,51 @@ impl Reader<'_> {
         self.comment_map.get(file_id).copied()
     }
 
+    /// Consume pending boundaries before the first content, including in a flattened table.
+    fn start_paragraph(&mut self, sc: &mut StoryCtx, pb: &mut PB) {
+        for (o, tables) in std::mem::take(&mut sc.pending) {
+            self.bookmark_place(&o, BookmarkPlace { container: BookmarkContainer::Block, after: false, tables: sc.tables.saturating_sub(tables) });
+            pb.push_obj(o, &CharProps::default());
+        }
+    }
+
+    /// Keep the text fallback at the existing depth limit, interleaving its bookmarks in XML order.
+    fn flattened_table(&mut self, sc: &mut StoryCtx, table: &El) -> Paragraph {
+        fn append(reader: &mut Reader<'_>, el: &El, pb: &mut PB, depth: usize) {
+            if depth > crate::xml::MAX_DEPTH {
+                return;
+            }
+            if matches!(el.name.as_str(), "w:bookmarkStart" | "w:bookmarkEnd") {
+                if let Some(marker) = reader.marker(el) {
+                    pb.push_obj(marker, &CharProps::default());
+                }
+                return;
+            }
+            for child in &el.kids {
+                match child {
+                    Node::Text(s) => pb.push_text(&clean_text(s), &CharProps::default()),
+                    Node::El(e) => append(reader, e, pb, depth + 1),
+                }
+            }
+        }
+
+        let mut pb = PB::default();
+        self.start_paragraph(sc, &mut pb);
+        append(self, table, &mut pb, 0);
+        let mut p = Paragraph::new();
+        p.text = pb.text;
+        p.runs = pb.runs;
+        p.objects = pb.objects;
+        p.normalize();
+        p
+    }
+
     fn read_para(&mut self, sc: &mut StoryCtx, e: &El, rels: &Rels, depth: usize) -> Paragraph {
         let mut pb = PB::default();
         let mut para = Paragraph::new();
         let mut mark_moves: [Option<&El>; 2] = [None, None];
         self.moves.closed_here = [None, None];
-        for o in std::mem::take(&mut sc.pending) {
-            pb.push_obj(o, &CharProps::default());
-        }
+        self.start_paragraph(sc, &mut pb);
         if let Some(ppr) = e.child("w:pPr") {
             let (mut props, mark) = self.pc.ppr(ppr);
             crate::read::props::resolve_level_only(&self.doc.styles, &mut props, "Normal");
@@ -342,6 +461,7 @@ impl Reader<'_> {
         })
     }
 
+    /// Read bounded physical table rows and cells while preserving their bookmark boundaries.
     fn read_table(&mut self, sc: &mut StoryCtx, t: &El, rels: &Rels, depth: usize) -> Option<Table> {
         let mut table = Table::default();
         if let Some(p) = t.child("w:tblPr") {
@@ -378,12 +498,46 @@ impl Reader<'_> {
                 .collect();
         }
         let mut rows = Vec::new();
-        collect(t, "w:tr", &mut rows, &mut Vec::new(), 0);
-        for (tr, row_controls) in rows.into_iter().take(MAX_ROWS) {
-            let mut row = Row { props: self.read_row_props(tr), cells: Vec::new(), controls: row_controls };
+        collect(t, "w:tr", &mut rows, 0);
+        let mut row_lead = Vec::new();
+        let mut row_count = 0;
+        sc.tables = sc.tables.saturating_add(1);
+        for child in rows {
+            let tr = child.el;
+            if matches!(tr.name.as_str(), "w:bookmarkStart" | "w:bookmarkEnd") {
+                let previous = table.rows.last_mut().and_then(|r: &mut Row| r.cells.last_mut()).map(|c| &mut c.blocks);
+                self.boundary_bookmark(&child, previous, &mut row_lead, BookmarkContainer::Row);
+                continue;
+            }
+            if row_count >= MAX_ROWS {
+                continue;
+            }
+            row_count += 1;
+            let mut row = Row { props: self.read_row_props(tr), cells: Vec::new(), controls: child.controls };
             let mut tcs = Vec::new();
-            collect(tr, "w:tc", &mut tcs, &mut Vec::new(), 0);
-            for (tc, cell_controls) in tcs.into_iter().take(MAX_COLS) {
+            collect(tr, "w:tc", &mut tcs, 0);
+            // A row without cells is omitted from the model. Its bookmarks still lie
+            // between the surrounding rows, just like direct children of the table.
+            if !tcs.iter().any(|child| child.el.name == "w:tc") {
+                for child in tcs {
+                    let previous = table.rows.last_mut().and_then(|r| r.cells.last_mut()).map(|c| &mut c.blocks);
+                    self.boundary_bookmark(&child, previous, &mut row_lead, BookmarkContainer::Row);
+                }
+                continue;
+            }
+            let mut cell_lead = Vec::new();
+            let mut cell_count = 0;
+            for child in tcs {
+                let tc = child.el;
+                if matches!(tc.name.as_str(), "w:bookmarkStart" | "w:bookmarkEnd") {
+                    let previous = row.cells.last_mut().map(|c| &mut c.blocks);
+                    self.boundary_bookmark(&child, previous, &mut cell_lead, BookmarkContainer::Cell);
+                    continue;
+                }
+                if cell_count >= MAX_COLS {
+                    continue;
+                }
+                cell_count += 1;
                 let cell_pr = tc.child("w:tcPr");
                 let (mut props, hcont) = cell_pr
                     .map(|p| tcpr(&self.pc, p))
@@ -403,15 +557,31 @@ impl Reader<'_> {
                 let mut blocks = Blocks::new();
                 let outer = std::mem::replace(&mut sc.in_cell, true);
                 self.read_blocks(sc, tc, rels, &mut blocks, depth + 4);
+                if blocks.is_empty() {
+                    // Treat an omitted cell paragraph like <w:p/>, including pending-marker depth.
+                    let empty = El { name: "w:p".into(), ..Default::default() };
+                    let p = self.read_para(sc, &empty, rels, depth + 4);
+                    blocks.push(para_block(p));
+                }
                 self.flush_pending(sc, &mut blocks);
                 sc.in_cell = outer;
-                row.cells.push(Cell { props, blocks, controls: cell_controls });
+                self.attach_bookmarks(&mut blocks, std::mem::take(&mut cell_lead), BookmarkContainer::Cell, false);
+                row.cells.push(Cell { props, blocks, controls: child.controls });
             }
-            if !row.cells.is_empty() {
+            if let Some(cell) = row.cells.last_mut() {
+                self.attach_bookmarks(&mut cell.blocks, cell_lead, BookmarkContainer::Cell, true);
+            }
+            if let Some(cell) = row.cells.first_mut() {
+                self.attach_bookmarks(&mut cell.blocks, std::mem::take(&mut row_lead), BookmarkContainer::Row, false);
                 table.rows.push(row);
             }
         }
-        if table.rows.is_empty() {
+        sc.tables = sc.tables.saturating_sub(1);
+        if let Some(cell) = table.rows.last_mut().and_then(|r| r.cells.last_mut()) {
+            self.attach_bookmarks(&mut cell.blocks, row_lead, BookmarkContainer::Row, true);
+        } else {
+            // With no surviving row, carry the markers at this boundary of the enclosing story.
+            sc.pending.extend(row_lead.into_iter().map(|o| (o, sc.tables)));
             return None;
         }
         if table.grid.is_empty() {
