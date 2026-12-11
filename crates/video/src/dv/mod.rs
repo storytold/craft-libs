@@ -142,10 +142,11 @@ pub fn sniff(bytes: &[u8]) -> bool {
 /// Reads the header of the DV frame `frame` (its first DIF sequence is enough; [`Header::frame_bytes`] says how long
 /// the whole frame is).
 ///
-/// The VAUX packs are looked for in every DIF sequence of `frame`, skipping those whose header DIF block marks its
-/// VAUX and video data invalid (TF2, BT.1618-1 §1.3.2). Without a VAUX source pack the frame is taken for the
-/// 25 Mb/s structure, so a frame size read from a first DIF sequence without one is provisional: a later sequence
-/// of the same frame can still show the 50 Mb/s structure, twice as long.
+/// The VAUX packs are looked for in the DIF sequences of the first channel in `frame`, then in those of the second
+/// channel (whose DIF block IDs say so, FSC = 1) that `frame` holds, skipping every sequence whose header DIF block
+/// marks its VAUX and video data invalid (TF2, BT.1618-1 §1.3.2). Without a VAUX source pack the frame is taken for
+/// the 25 Mb/s structure, so a frame size read from a first DIF sequence without one is provisional: a later
+/// sequence of the same frame can still show the 50 Mb/s structure, twice as long.
 ///
 /// # Errors
 /// When the bytes do not start with a header DIF block, or are shorter than a DIF sequence; and
@@ -191,9 +192,16 @@ pub fn header(frame: &[u8]) -> Result<Header> {
 
 /// The first VAUX pack whose header is `id` (fifteen 5-byte packs in each VAUX DIF block, BT.1618-1 Fig. 7), in the
 /// DIF sequences whose VAUX is valid: TF2, the top bit of byte 6 of the header DIF block, is 0 (§1.3.2, Table 6).
+/// Every DIF sequence has a VAUX section, in both channels of the 50 Mb/s structure (§1.2), so when the first
+/// channel's sequences give none, those of the second channel that `frame` holds are searched: the ones whose
+/// header DIF block's ID has FSC = 1 (Table 1), so that the packs of a 25 Mb/s stream's next frame are not taken.
 fn vaux_pack(frame: &[u8], system: System, id: u8) -> Option<[u8; 5]> {
-    for sequence in 0..system.sequences() {
-        if frame.get(sequence * SEQUENCE + 6).is_none_or(|&byte| byte & 0x80 != 0) {
+    let sequences = system.sequences();
+    for sequence in 0..2 * sequences {
+        let at = sequence * SEQUENCE;
+        let invalid = frame.get(at + 6).is_none_or(|&byte| byte & 0x80 != 0);
+        let other_frame = sequence >= sequences && frame.get(at + 1).is_none_or(|&byte| byte & 0x08 == 0);
+        if invalid || other_frame {
             continue;
         }
         for block in 3..6 {

@@ -217,3 +217,29 @@ fn the_packs_of_a_sequence_marked_invalid_are_not_read() {
     let header = dv::header(&frame).expect("a header");
     assert_eq!((header.wide, header.field_order), (false, FieldOrder::BottomFieldFirst));
 }
+
+/// A 525/60 DVCPRO50 frame whose first channel's DIF sequences all mark their VAUX and video data invalid (TF2) is
+/// still read as 50 Mb/s from the VAUX source pack of its second channel (FSC = 1 in the IDs, BT.1618-1 Table 1);
+/// bytes after the first channel whose IDs say first channel are another frame's, and their packs are not taken.
+#[test]
+fn the_second_channel_shows_the_structure_when_the_first_is_marked_invalid() {
+    let frame = |second_channel: bool| {
+        let mut frame = vec![0u8; 2 * System::Lines525.frame_bytes()];
+        for sequence in 0..20 {
+            let at = sequence * dv::SEQUENCE;
+            let id1 = ((sequence % 10) << 4) as u8 | if sequence >= 10 && second_channel { 0x08 } else { 0 } | 0x07;
+            // The header DIF block (DSF 0, APT 001; TF2 set in the first channel), and a VAUX source pack of the
+            // 50 Mb/s structure in the first VAUX DIF block.
+            let tf2 = if sequence < 10 { 0x80 } else { 0 };
+            frame[at..at + 8].copy_from_slice(&[0x1F, id1, 0x00, 0x3F, 0x01, 0x00, tf2, 0x00]);
+            let vaux = at + 3 * dv::DIF_BLOCK;
+            frame[vaux..vaux + 2].copy_from_slice(&[0x5F, id1]);
+            frame[vaux + 3..vaux + 8].copy_from_slice(&[0x60, 0xFF, 0xFF, 0xC0 | 0b00100, 0xFF]);
+        }
+        frame
+    };
+    let header = dv::header(&frame(true)).expect("a header");
+    assert_eq!((header.sampling, header.frame_bytes()), (Sampling::C422, 2 * System::Lines525.frame_bytes()));
+    assert_eq!(dv::decode(&frame(true)).expect("a picture").layout, Layout::Yuv422);
+    assert_eq!(dv::header(&frame(false)).expect("a header").sampling, Sampling::C411);
+}

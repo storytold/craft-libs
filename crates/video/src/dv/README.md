@@ -49,9 +49,10 @@ Every length and number read from a frame is checked. A frame shorter than its D
 one whose VAUX source pack signals a type other than the 25 and 50 Mb/s structures (DVCPRO HD). Damaged blocks inside
 a whole frame decode grey: a block with the DC error code of §2.6, every block of a macro block whose status
 (Table 26) says it has errors, and every macro block of a DIF sequence whose header DIF block marks its VAUX and video
-data invalid (TF2, §1.3.2; that sequence's VAUX packs are not read either). Pass 3 runs only over the macro blocks
-whose status keeps their data continuous with each other (s3 = 0 and s0 = 0), so a damaged one, or one concealed
-without that guarantee, neither gives nor takes bits there.
+data invalid (TF2, §1.3.2; that sequence's VAUX packs are not read either, and when every sequence of the first
+channel is marked, the packs come from the second channel's, whose IDs have FSC = 1). Pass 3 runs only over the
+macro blocks whose status keeps their data continuous with each other (s3 = 0 and s0 = 0), so a damaged one, or one
+concealed without that guarantee, neither gives nor takes bits there.
 
 A block whose data is broken (16 bits that start no code of Table 25, or a coefficient past the 63rd) leaves unknown
 where its data ends, and so where the overflow placed after it starts. Its macro block decodes grey and gives no bits
@@ -72,5 +73,6 @@ code table, the scan orders, the quantisation table, that the super block layout
 that the inverse DCT undoes §2.2.1's forward transform, the three-pass reading, the EOB after a block whose last
 coefficient is coded, the macro block status, TF2, and that the bits after an invalid code reach no other block.
 Synthetic frames check that other signal types are refused, that the interlace and first/second field flags set the
-field order, and that the packs of a sequence marked invalid are not read. Damaged and truncated frames go through
+field order, that the packs of a sequence marked invalid are not read, and that a 50 Mb/s frame whose first channel
+is marked invalid is still read from its second channel's packs. Damaged and truncated frames go through
 `craft_media_testkit::hostile::hammer`.
