@@ -952,15 +952,16 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// One step of `notches` (up positive) scaled by `scale`, from the applied value or from blank, by the stepper when
-    /// the field has one and by the rule otherwise. A wheel run commits first and the step starts from the value it
-    /// showed. Whether it set a value.
-    fn step_by(&mut self, cx: &mut Cx<'_, Self>, notches: i32, scale: f64) -> bool {
+    /// the field has one and by the rule otherwise; with `from_blank`, from blank whatever the applied value. A wheel run
+    /// commits first and the step starts from the value it showed. Whether it set a value.
+    fn step_by(&mut self, cx: &mut Cx<'_, Self>, notches: i32, scale: f64, from_blank: bool) -> bool {
         self.stepped = true;
         if cx.in_wheel_run() {
             cx.commit();
         }
         let rule = self.rule();
-        let from = self.shown_number(cx.value()).unwrap_or_else(|| rule.blank());
+        let applied = if from_blank { None } else { self.shown_number(cx.value()) };
+        let from = applied.unwrap_or_else(|| rule.blank());
         let next = match &self.stepper {
             Some(stepper) => rule.settle(stepper.next(from, notches, scale)),
             None if self.round_trip_f32 => rule.settle(from + f64::from(notches) * rule.step * scale),
@@ -976,12 +977,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// The step moves of the pass: arrows, Page keys and AccessKit Increment and Decrement (the Forward and Back no Left
     /// or Right key gave). A draft that is no number refuses them, except the Up and Down of a field that steps from
-    /// typed text: those step from the applied value and drop the draft, and each of them selects the whole text.
+    /// typed text: those step from blank over an empty draft, even of a value that holds no blank, and from the applied
+    /// value over other text, and drop the draft; each of them selects the whole text.
     fn step_moves(&mut self, cx: &mut Cx<'_, Self>, fine_shows: bool) {
         while let Some((mv, mods, keyed)) = cx.intents().take_keyed_move() {
             // Up and Down only ever come from a key: AccessKit Increment and Decrement arrive as Forward and Back.
             let from_typed = self.step_from_typed && matches!(mv, NavMove::Up | NavMove::Down);
-            let invalid = cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
+            let (invalid, empty) = cx
+                .text(&text_part::<V>())
+                .map_or((false, false), |outcome| (outcome.invalid, outcome.draft.as_deref().is_some_and(|draft| draft.trim().is_empty())));
             if invalid && !from_typed {
                 continue;
             }
@@ -996,9 +1000,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 NavMove::Back if !keyed => (-1, 1.0),
                 _ => continue,
             };
-            let stepped = self.step_by(cx, notches, scale);
+            if from_typed && invalid {
+                // The typing run's edit keeps what it applied (a number typed before the text that is no number), so
+                // dropping the draft below ends the run without putting back the value from before it.
+                cx.commit();
+            }
+            let stepped = self.step_by(cx, notches, scale, from_typed && invalid && empty);
             if from_typed {
-                // A draft that is no number goes: the step starts from the applied value and its text replaces it.
+                // A draft that is no value goes: the step starts from blank or the applied value, and its text
+                // replaces the draft.
                 if invalid && stepped {
                     cx.set_draft(None);
                 }
@@ -1339,7 +1349,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             let (now, elapsed) = frame::running(&ctx).map_or((start.time, 0.0), |facts| (facts.now, facts.elapsed));
             let scale = key_scale(MoveMods::new(press.mods.shift, false, Granularity::Unit).fine(press.mods.alt), fine_shows);
             for _ in 0..if first { 1 } else { hold.due(now, elapsed) } {
-                self.step_by(cx, notches, scale);
+                self.step_by(cx, notches, scale, false);
             }
             frame::request_repaint_after(&ctx, hold.next_repeat(now) - now);
         }
