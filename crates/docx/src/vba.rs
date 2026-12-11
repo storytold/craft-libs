@@ -87,7 +87,8 @@ const REC_MODULE_NAME_UNICODE: u16 = 0x0047;
 pub struct Project {
     /// The modules in `dir` order.
     pub modules: Vec<Module>,
-    /// The project's code page (the MBCS encoding its names and source use).
+    /// The project's code page (the MBCS encoding its names and source use); cp1252 when the
+    /// project withholds the record, which is what [MS-OVBA] §2.3.4.2.1.5 projects write.
     pub code_page: u16,
     /// The project lists more modules than [`MAX_MODULES`] (the rest are left out).
     pub truncated: bool,
@@ -126,7 +127,7 @@ pub fn project(bytes: &[u8]) -> Result<Project, DocxError> {
     // it once per module — about 768 MiB decoded with lossy replacement from a small file.
     // The stream cache is bounded by [`MAX_CACHED_STREAMS`]: a project naming more distinct
     // streams than fit reads the extra ones again, so a re-read costs time, not memory.
-    let mut streams: HashMap<String, Option<Arc<(Vec<u8>, bool)>>> = HashMap::new();
+    let mut streams: HashMap<String, Option<Arc<Vec<u8>>>> = HashMap::new();
     let mut cached = 0u64;
     let mut budget = MAX_TOTAL_SOURCE;
     for module in &mut project.modules {
@@ -151,9 +152,9 @@ pub fn project(bytes: &[u8]) -> Result<Project, DocxError> {
                 // isn't re-read once per module.
                 let fits = match &read {
                     Some(v) => {
-                        let fits = cached + v.0.len() as u64 <= MAX_CACHED_STREAMS;
+                        let fits = cached + v.len() as u64 <= MAX_CACHED_STREAMS;
                         if fits {
-                            cached += v.0.len() as u64;
+                            cached += v.len() as u64;
                         }
                         fits
                     }
@@ -169,7 +170,7 @@ pub fn project(bytes: &[u8]) -> Result<Project, DocxError> {
             module.source = None;
             continue;
         };
-        read_source(module, &bytes.0, bytes.1, project.code_page, &mut budget);
+        read_source(module, &bytes, project.code_page, &mut budget);
     }
     Ok(project)
 }
@@ -180,7 +181,7 @@ pub fn project(bytes: &[u8]) -> Result<Project, DocxError> {
 /// of `budget` — decoded first (lossy decoding can only expand), then cut to the remaining
 /// budget at a character boundary, so an ASCII source keeps its full bytes while they fit —
 /// and the module says `truncated` when anything was cut, instead of the source vanishing.
-fn read_source(module: &mut Module, stream: &[u8], stream_cut: bool, code_page: u16, budget: &mut u64) {
+fn read_source(module: &mut Module, stream: &[u8], code_page: u16, budget: &mut u64) {
     let at = module.text_offset.min(stream.len() as u64) as usize;
     let rest = &stream[at..];
     let (raw, truncated) = if rest.first() == Some(&CONTAINER_SIGNATURE) {
@@ -193,9 +194,9 @@ fn read_source(module: &mut Module, stream: &[u8], stream_cut: bool, code_page: 
             }
         }
     } else {
-        // A raw source: the stream read stops at [`MAX_MODULE_STREAM`], so a source longer
-        // than [`MAX_SOURCE`] is cut at the cap and says so below.
-        (rest.to_vec(), stream_cut)
+        // A raw source is a slice of the stream, which `module_stream` reads whole or
+        // refuses; only [`MAX_SOURCE`] below can cut it, and `take` sees that.
+        (rest.to_vec(), false)
     };
     let take = raw.len().min(MAX_SOURCE as usize);
     if craft_codepage::is_byte_code_page(code_page) {
@@ -258,34 +259,31 @@ fn read_source(module: &mut Module, stream: &[u8], stream_cut: bool, code_page: 
     module.source = Some(decoded[..end].into());
 }
 
-/// A module stream: at most [`MAX_MODULE_STREAM`] bytes, with whether the stream was longer.
-/// A large module is cut instead of refused, so its code still shows in the audit.
-fn module_stream(comp: &craft_cfb::CompoundFile, path: &str) -> Result<(Vec<u8>, bool), DocxError> {
+/// A module stream: the whole stream. A stream over [`MAX_MODULE_STREAM`] is taken in one
+/// larger bounded read (four caps: real ones are far below), so a large module still shows
+/// in the audit; a bigger one is refused and the module is listed without source, like the
+/// audit's other lenient paths.
+fn module_stream(comp: &craft_cfb::CompoundFile, path: &str) -> Result<Vec<u8>, DocxError> {
     let name = path.trim_start_matches('/');
-    // craft-cfb reads whole streams, so a module stream over the cap is taken in one bounded
-    // read (four caps: real ones are far below) and its source is cut; a bigger one is refused
-    // and the module is listed without source, like the audit's other lenient paths.
     match comp.read_path_capped(path, MAX_MODULE_STREAM) {
-        Ok(v) => Ok((v, false)),
-        Err(_) => {
-            let v = comp.read_path_capped(path, 4 * MAX_MODULE_STREAM).map_err(|e| bad(format!("can't read {name} ({e})")))?;
-            Ok((v, true))
-        }
+        Ok(v) => Ok(v),
+        Err(_) => comp.read_path_capped(path, 4 * MAX_MODULE_STREAM).map_err(|e| bad(format!("can't read {name} ({e})"))),
     }
 }
 
 /// The `dir` stream: a flat list of `id + size + payload` records ([MS-OVBA] §2.3.4.2).
 /// Unknown records are skipped; a cut record ends the walk (lenient).
 fn walk_dir(dir: &[u8]) -> Result<Project, DocxError> {
-    let mut project = Project::default();
+    // The code page the MBCS records are in: PROJECTCODEPAGE precedes the name records in
+    // every real project; a hostile file that withholds it decodes as cp1252, which is what
+    // the spec's projects write ([MS-OVBA] §2.3.4.2.1.5). The source decodes in the same
+    // code page as the names, so the default is set once here, not left at `Default`'s 0.
+    let mut project = Project { code_page: 1252, ..Project::default() };
     let mut modules: Vec<Module> = Vec::new();
     let mut count: Option<u32> = None;
     let mut in_module = false;
     let mut skipping = false;
-    // The code page the MBCS records are in: PROJECTCODEPAGE precedes the name records in
-    // every real project; a hostile file that withholds it decodes as cp1252, which is what
-    // the spec's projects write ([MS-OVBA] §2.3.4.2.1.5).
-    let mut cp = 1252u16;
+    let mut cp = project.code_page;
     let mut at = 0;
     while at + 6 <= dir.len() {
         let (Some(id), Some(size)) = (u16_at(dir, at), u32_at(dir, at + 2)) else { break };

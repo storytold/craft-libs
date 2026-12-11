@@ -646,3 +646,45 @@ fn the_budget_cuts_between_characters_not_inside_one() {
     assert_eq!(src, "éé", "the budget's last bytes pay for whole characters, the third é does not fit");
     assert!(module.truncated, "the cut is told of");
 }
+
+#[test]
+fn a_project_without_a_code_page_decodes_names_and_source_as_cp1252() {
+    // eliets2 review: the name walk defaulted to cp1252 but `Project::code_page` stayed 0, so
+    // a project withholding PROJECTCODEPAGE got cp1252 names and lossy-UTF-8 source, and the
+    // report said 0. The default is set once, for both.
+    let mut dir = Vec::new();
+    record(&mut dir, 0x0001, &0x00000001u32.to_le_bytes()); // SysKind
+    project_version(&mut dir);
+    record(&mut dir, 0x000F, &1u16.to_le_bytes()); // one module
+    record(&mut dir, 0x0019, b"M\xf3dulo1"); // MODULENAME, cp1252: ó is 0xF3; no CodePage record
+    record(&mut dir, 0x001A, b"M\xf3dulo1"); // MODULESTREAMNAME
+    record(&mut dir, 0x0031, &4u32.to_le_bytes()); // MODULEOFFSET
+    record(&mut dir, 0x002B, &0u32.to_le_bytes()); // terminator
+    let source = b"Sub Caf\xe9()\nEnd Sub\n"; // 0xE9 is é in cp1252
+    let project = craft_docx::vba::project(&cfb_project_streams(&compress(&dir), &[("Módulo1", &module_stream(source))])).unwrap();
+    assert_eq!(project.code_page, 1252, "a withheld CODE PAGE decodes as cp1252, not 0");
+    assert_eq!(project.modules[0].name, "Módulo1");
+    assert_eq!(project.modules[0].source.as_deref(), Some("Sub Café()\nEnd Sub\n"));
+}
+
+#[test]
+fn a_raw_source_is_not_truncated_by_the_stream_read_cap() {
+    // eliets2 review: a stream over MAX_MODULE_STREAM is re-read whole at four caps, yet the
+    // flag saying it had been cut was used as the raw source's `truncated`, so a module with a
+    // large performance cache and a small complete source reported truncated=true.
+    let cache_len = craft_docx::vba::MAX_MODULE_STREAM as usize;
+    let mut dir = Vec::new();
+    record(&mut dir, 0x0001, &0x00000001u32.to_le_bytes()); // SysKind
+    record(&mut dir, 0x0003, &CODE_PAGE_1252.to_le_bytes()); // CodePage
+    project_version(&mut dir);
+    record(&mut dir, 0x000F, &1u16.to_le_bytes()); // one module
+    record(&mut dir, 0x0019, b"Module1");
+    record(&mut dir, 0x001A, b"Module1");
+    record(&mut dir, 0x0031, &(cache_len as u32).to_le_bytes()); // source starts after the cache
+    record(&mut dir, 0x002B, &0u32.to_le_bytes()); // terminator
+    let mut stream = vec![0xCCu8; cache_len]; // the performance cache: over the read cap
+    stream.extend_from_slice(b"Sub Small()\nEnd Sub\n"); // a complete raw source
+    let project = craft_docx::vba::project(&cfb_project(&compress(&dir), &stream)).unwrap();
+    assert_eq!(project.modules[0].source.as_deref(), Some("Sub Small()\nEnd Sub\n"));
+    assert!(!project.modules[0].truncated, "the source fit: nothing was cut");
+}
