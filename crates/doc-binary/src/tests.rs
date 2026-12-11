@@ -1345,6 +1345,7 @@ const TCGRF_FLOW_TBRL: u16 = 1 << 2;
 const TCGRF_FLOW_BTLR: u16 = 3 << 2;
 const TCGRF_FLOW_LRTBV: u16 = 4 << 2;
 const TCGRF_FLOW_TBRLV: u16 = 5 << 2;
+const TCGRF_FLOW_BTLRV: u16 = 7 << 2;
 
 /// A turned cell's direction is in the `textFlow` of its TC80 (a table made in Word 16 and
 /// saved as `.doc` and `.docx`: the `.docx` has `w:textDirection` `btLr` / `tbRl` on exactly
@@ -3335,4 +3336,22 @@ fn formatting_runs_break_where_the_chpx_changes() {
     // "aaaa" bold, "bbbb" plain plus the field's anchor (3 bytes, default formatting), "ccd" bold
     // (the run from the field to CP 20), "d(ee" italic.
     assert_eq!(shape, [(4, Some(true), None), (7, None, None), (3, Some(true), None), (4, None, Some(true))], "{shape:?}");
+}
+
+/// `TextFlow` 7 is `btLrV`: up, with vertical glyphs, as 5 `tbRlV` is down. In a TC80 it turns
+/// the cell up, and an explicit `sprmTTextFlow` 7 keeps a cell up rather than straightening it.
+#[test]
+fn text_flow_7_btlrv_reads_as_up() {
+    use craft_wordmodel::props::TextDirection;
+    let def = t_def_table_tcgrf(&[0, 1440, 2880, 4320], &[TCGRF_FLOW_BTLRV, TCGRF_FLOW_TBRL, 0]);
+    let row = crate::table::decode(&def);
+    assert_eq!(row.text_flow_of(0), Some(TextDirection::Up), "a TC80 textFlow 7 turns the cell up");
+    // sprmTTextFlow 7 on cells 0..3: the TC80 up stays up, the TC80 down turns up, cell 2 goes up.
+    let flow7 = [0x29u8, 0x76, 0, 3, 7, 0];
+    for papx in [[&flow7[..], &def].concat(), [&def[..], &flow7].concat()] {
+        let row = crate::table::decode(&papx);
+        for cell in 0..3 {
+            assert_eq!(row.text_flow_of(cell), Some(TextDirection::Up), "cell {cell}");
+        }
+    }
 }

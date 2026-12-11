@@ -539,12 +539,13 @@ struct TcFlags {
 }
 
 /// The cell direction a `TextFlow` value names ([MS-DOC] `TCGRF.textFlow`, `sprmTTextFlow`):
-/// 1 `tbRl` and 5 `tbRlV` turn down, 3 `btLr` turns up; 0 `lrTb`, 4 `lrTbV` and anything
-/// else are horizontal, as [`TextDirection::from_ooxml`] reads the same names.
+/// the low two bits are the direction and bit 2 asks for vertical glyphs, so 1 `tbRl` and
+/// 5 `tbRlV` turn down, 3 `btLr` and 7 `btLrV` turn up; 0 `lrTb`, 4 `lrTbV` and anything else
+/// are horizontal.
 fn text_flow(v: u16) -> TextDirection {
     match v {
         1 | 5 => TextDirection::Down,
-        3 => TextDirection::Up,
+        3 | 7 => TextDirection::Up,
         _ => TextDirection::Horizontal,
     }
 }
