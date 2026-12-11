@@ -602,7 +602,7 @@ pub struct BezierOverlay<'a> {
     /// is the same on every display scale (PhotoCraft's Convert Point measures 5 px: storytold/photocraft#12748,
     /// #13174). A press on the anchor's part farther than that converts nothing and is taken all the same, so the
     /// segment or path behind does not get it. Shown handles and segments keep the theme's reach. `None` to start.
-    #[prop]
+    #[prop(quantity = "device pixels")]
     anchor_reach_px: Option<f32>,
     /// The display scale of this pass, set where a step begins.
     pixels_per_point: f32,
