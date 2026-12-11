@@ -356,6 +356,8 @@ fn a_repeated_key_equivalent_reaches_egui_with_one_release() {
     let undo = chord("Cmd+Z");
 
     for delivered in [false, true] {
+        // egui reads a press as a repeat only while it holds the key, so Z is held before the repeat arrives.
+        through(&mut menu, &mut frames, vec![key(Key::Z, true, cmd)]);
         let release = key(Key::Z, false, if delivered { Modifiers::COMMAND } else { cmd });
         let input = if delivered { vec![release.clone()] } else { vec![] };
         events.borrow_mut().push(Event::Repeat(undo));
