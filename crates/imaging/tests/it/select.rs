@@ -5,7 +5,7 @@ use craft_behavior::geometry::{Constraint, SelectionOperation, SnapKind, SnapOpt
 use craft_behavior::{Axis, CancelReason, EditEvent, PixelSize, PointerButton};
 use craft_imaging::ui::select::{
     DragKind, EdgeSearch, EdgeTracer, LassoTool, MagneticLassoTool, MagneticSettings, MarqueeKind, MarqueeTool, PolygonLassoTool, SelectEvent,
-    SelectPhase, SelectToolPass, SelectionDrag, SelectionProbe, SelectionShape,
+    SelectPhase, SelectSnap, SelectToolPass, SelectionDrag, SelectionProbe, SelectionShape,
 };
 use craft_keymap::{Mods, Platform};
 use craft_ui::canvas::{CanvasTool, Snap, ToolAccess, ToolContext, ToolHost, ToolInput, ToolKey, ToolPath, ToolPointer};
@@ -26,6 +26,8 @@ struct Fake {
     selection: Option<Rect>,
     floating: Option<Rect>,
     document: u64,
+    /// The cursor Cmd shows inside the selection when the active layer has no pixels to cut.
+    uncut: Option<craft_behavior::Cursor>,
 }
 
 impl Fake {
@@ -70,6 +72,10 @@ impl SelectionProbe for Fake {
 
     fn on_floating(&self, at: Point) -> bool {
         self.floating.is_some_and(|piece| piece.contains(at))
+    }
+
+    fn uncut_layer_cursor(&self) -> Option<craft_behavior::Cursor> {
+        self.uncut.clone()
     }
 }
 
@@ -216,6 +222,34 @@ where
     rig.fixture().os(Platform::Mac);
     rig.fixture().frame(Vec::new());
     rig
+}
+
+/// [`rig`] on a canvas that snaps to `targets`, on macOS.
+fn snapped_to<T: Reports + 'static>(label: &'static str, tool: T, probe: Fake, targets: SnapTargets) -> Rig<T>
+where
+    for<'a> SelectToolPass<'a, T>: CanvasTool,
+{
+    let snap = Snap::new(Arc::new(targets), SnapOptions::default());
+    let mut rig = ToolFixture::with_snap(label, Owned::new(tool, probe), same_points, snap, |_, _| {});
+    rig.fixture().os(Platform::Mac);
+    rig.fixture().frame(Vec::new());
+    rig
+}
+
+/// Vertical snap lines of each kind: a layer's edges at x = 100 and 160 and its centre at 130, the document's edge at
+/// 200 and a guide at 250.
+fn kinds_apart() -> SnapTargets {
+    let mut targets = SnapTargets::new();
+    for (x, kind) in [
+        (100.0, SnapKind::LayerEdge),
+        (130.0, SnapKind::LayerCenter),
+        (160.0, SnapKind::LayerEdge),
+        (200.0, SnapKind::Bounds),
+        (250.0, SnapKind::Guide),
+    ] {
+        targets.add(SnapTarget::new(Axis::Y, x, kind));
+    }
+    targets
 }
 
 fn at(point: (f64, f64)) -> Pos2 {
@@ -371,7 +405,8 @@ fn marquee_corners_follow_constraint_and_modifiers() {
     assert!(square.width() > 0.0 && square.width() == square.height(), "{square:?}");
 
     marquee.tool_mut().tool().constraint(Constraint::Ratio(2.0, 1.0));
-    let events = stroke(&mut marquee, (10.0, 10.0), (50.0, 12.0), NONE, NONE);
+    // #18142: the largest 2 : 1 box inside the drag, bound here by its width.
+    let events = stroke(&mut marquee, (10.0, 10.0), (50.0, 40.0), NONE, NONE);
     assert_eq!(events, [commit((10.0, 10.0, 50.0, 30.0), SelectionOperation::New)]);
 
     marquee.tool_mut().tool().constraint(Constraint::Size(10.0, 10.0));
@@ -498,6 +533,76 @@ fn a_marquee_corner_and_a_dragged_selection_snap_to_a_guide() {
     click(&mut rig, (95.5, 45.0), NONE);
     let events = rig.tool_mut().events();
     assert_eq!(events[2..], [commit((100.0, 0.0, 101.0, 300.0), SelectionOperation::New)], "the click selects the guide's column");
+}
+
+// storytold/photocraft#16862: under Photoshop's rules a marquee's corners snap to no layer edge or centre and not to the
+// document's edge, and still to a guide. Every kind (the default) pulls them onto all of them.
+#[trial]
+fn photoshop_s_marquee_corners_leave_out_layers_and_the_document_edge() {
+    let mut marquee = MarqueeTool::new(MarqueeKind::Rectangle);
+    marquee.snapping(SelectSnap::PHOTOSHOP);
+    let mut rig = snapped_to("Marquee", marquee, Fake::empty(), kinds_apart());
+    let events = stroke(&mut rig, (104.0, 20.0), (157.0, 60.0), NONE, NONE);
+    assert_eq!(events, [commit((104.0, 20.0, 157.0, 60.0), SelectionOperation::New)], "the layer's edges stay apart");
+    let events = stroke(&mut rig, (104.0, 20.0), (127.0, 60.0), NONE, NONE);
+    assert_eq!(events, [commit((104.0, 20.0, 127.0, 60.0), SelectionOperation::New)], "the layer's centre stays apart");
+    let events = stroke(&mut rig, (104.0, 20.0), (197.0, 60.0), NONE, NONE);
+    assert_eq!(events, [commit((104.0, 20.0, 197.0, 60.0), SelectionOperation::New)], "the document's edge stays apart");
+    let events = stroke(&mut rig, (104.0, 20.0), (247.0, 60.0), NONE, NONE);
+    assert_eq!(events, [commit((104.0, 20.0, 250.0, 60.0), SelectionOperation::New)], "the guide snaps");
+
+    // The Single Column Marquee keeps snapping to every kind: a click 2.5 pixels right of the layer's edge selects the
+    // column on it.
+    let mut column = MarqueeTool::new(MarqueeKind::SingleColumn);
+    column.snapping(SelectSnap::PHOTOSHOP);
+    let mut rig = snapped_to("Marquee", column, Fake::empty(), kinds_apart());
+    click(&mut rig, (102.5, 45.0), NONE);
+    assert_eq!(rig.tool_mut().events(), [commit((100.0, 0.0, 101.0, 300.0), SelectionOperation::New)], "the column snaps to the edge");
+
+    let mut rig = snapped_to("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), Fake::empty(), kinds_apart());
+    let events = stroke(&mut rig, (104.0, 20.0), (157.0, 60.0), NONE, NONE);
+    assert_eq!(events, [commit((100.0, 20.0, 160.0, 60.0), SelectionOperation::New)], "every kind pulls onto the edges");
+    let events = stroke(&mut rig, (104.0, 20.0), (197.0, 60.0), NONE, NONE);
+    assert_eq!(events, [commit((100.0, 20.0, 200.0, 60.0), SelectionOperation::New)], "and onto the document's edge");
+}
+
+// storytold/photocraft#16863: under Photoshop's rules a dragged selection's bounds snap to no layer edge or centre, and
+// still to the document's edge, for the Marquee, the Lasso and the Polygonal Lasso (Cmd: its plain press does not drag).
+// The selection is 30 wide from x = 30.
+#[trial]
+fn photoshop_s_selection_drag_leaves_out_layers_but_not_the_document_edge() {
+    fn drags<T: Reports + 'static>(mut rig: Rig<T>, mods: Mods, name: &str, moves: &[(f64, &str)])
+    where
+        for<'a> SelectToolPass<'a, T>: CanvasTool,
+    {
+        let modifiers = if mods.cmd { Modifiers::MAC_CMD } else { Modifiers::NONE };
+        for (to, tag) in moves {
+            hold(&mut rig, modifiers);
+            down(&mut rig, (35.0, 45.0), mods);
+            drag_to(&mut rig, (*to, 45.0), mods);
+            up(&mut rig, (*to, 45.0), mods);
+            hold(&mut rig, Modifiers::NONE);
+            let events = rig.tool_mut().events();
+            assert_eq!(tags(&events).last().map(String::as_str), Some(*tag), "{name} to {to}: {events:?}");
+        }
+    }
+    let selected = || Fake::selected(Rect::new(30.0, 30.0, 60.0, 60.0));
+    // Left edge 4 right of the layer's edge at 100; centre 3 left of its centre at 130; right edge 3 left of the
+    // document's edge at 200.
+    let photoshop = [(109.0, "commit 74,0"), (117.0, "commit 82,0"), (172.0, "commit 140,0")];
+    let every = [(109.0, "commit 70,0"), (117.0, "commit 85,0"), (172.0, "commit 140,0")];
+
+    let mut marquee = MarqueeTool::new(MarqueeKind::Rectangle);
+    marquee.snapping(SelectSnap::PHOTOSHOP);
+    drags(snapped_to("Marquee", marquee, selected(), kinds_apart()), NONE, "Marquee", &photoshop);
+    let mut lasso = LassoTool::new();
+    lasso.snapping(SelectSnap::PHOTOSHOP);
+    drags(snapped_to("Lasso", lasso, selected(), kinds_apart()), NONE, "Lasso", &photoshop);
+    let mut polygon = PolygonLassoTool::new();
+    polygon.snapping(SelectSnap::PHOTOSHOP);
+    drags(snapped_to("Polygonal Lasso", polygon, selected(), kinds_apart()), Mods::CMD, "Polygonal Lasso", &photoshop);
+
+    drags(snapped_to("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), selected(), kinds_apart()), NONE, "default Marquee", &every);
 }
 
 // Inside the click distance a selection drag still moves: one that snapping pulls back to its start (its edge on the
@@ -657,14 +762,19 @@ fn the_lasso_reports_the_operation_its_outline_latched() {
 
 // ---- the Polygonal Lasso ----
 
-// Shift turns a segment to 45 degree steps from the last vertex, not for the first vertex and not with Alt.
+// Shift puts a segment on the axis or the 45 degree line from the last vertex, not for the first vertex and not with
+// Alt.
 #[trial]
 fn polygon_shift_constrains_to_45_degrees() {
     let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::empty());
     focus(&mut rig);
     hold(&mut rig, Modifiers::SHIFT);
     click(&mut rig, (50.0, 50.0), Mods::SHIFT);
-    // 11 degrees from the last vertex rounds to 0, keeping the distance.
+    // Shift held since the first click only set Add: it snaps once released and pressed again.
+    hold(&mut rig, Modifiers::NONE);
+    drag_to(&mut rig, (100.0, 60.0), NONE);
+    hold(&mut rig, Modifiers::SHIFT);
+    // 11 degrees from the last vertex goes onto the axis, keeping the pointer's x.
     click(&mut rig, (150.0, 70.0), Mods::SHIFT);
     hold(&mut rig, Modifiers::SHIFT | Modifiers::ALT);
     click(&mut rig, (140.0, 170.0), Mods { shift: true, alt: true, ..NONE });
@@ -673,10 +783,9 @@ fn polygon_shift_constrains_to_45_degrees() {
     let events = rig.tool_mut().events();
     let [SelectEvent::Commit { shape: SelectionShape::Polygon(points), operation, .. }] = events.as_slice() else { panic!("one commit: {events:?}") };
     assert_eq!(*operation, SelectionOperation::Add);
-    let turned = Point::new(50.0 + 100.0_f64.hypot(20.0), 50.0);
     assert_eq!(points.len(), 3);
     assert_eq!(points[0], Point::new(50.0, 50.0), "the first vertex is never turned");
-    assert!((points[1] - turned).hypot() < 1e-9, "{:?}", points[1]);
+    assert_eq!(points[1], Point::new(150.0, 50.0));
     assert_eq!(points[2], Point::new(140.0, 170.0), "Shift with Alt keeps the point");
 }
 
@@ -715,6 +824,76 @@ fn a_polygonal_lasso_closes_by_double_click_or_its_start_and_retracts_by_backspa
     }
     let events = rig.tool_mut().events();
     assert_eq!(events, [polygon(&[(100.0, 100.0), (200.0, 100.0), (200.0, 200.0)], SelectionOperation::New)], "a click on the start closes");
+}
+
+// A Cmd-click on an open outline of two or more vertices adds its point as the last vertex and closes; on a lone
+// first vertex it is an ordinary vertex.
+#[trial]
+fn a_cmd_click_closes_a_polygonal_lasso_at_its_point() {
+    let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::empty());
+    focus(&mut rig);
+    click(&mut rig, (100.0, 100.0), NONE);
+    hold(&mut rig, Modifiers::COMMAND);
+    click(&mut rig, (300.0, 100.0), Mods::CMD);
+    assert_eq!(rig.tool().phase(), SelectPhase::Outline { points: 2 }, "a Cmd-click on one vertex adds a vertex");
+    click(&mut rig, (300.0, 300.0), Mods::CMD);
+    hold(&mut rig, Modifiers::NONE);
+    let events = rig.tool_mut().events();
+    assert_eq!(events, [polygon(&[(100.0, 100.0), (300.0, 100.0), (300.0, 300.0)], SelectionOperation::New)]);
+    assert_eq!(rig.tool().phase(), SelectPhase::Idle, "the outline is closed");
+}
+
+// photocraft#18116: with no outline open, a plain New press inside the selection drags its outline as the Lasso's does
+// (a click is a zero move, which the app takes as Deselect) and shows the move cursor; Shift (Add) starts an outline
+// there, and so does any press once an outline is open.
+#[trial]
+fn a_polygonal_lasso_press_inside_the_selection_drags_its_outline() {
+    use craft_behavior::CursorIcon;
+    let mut tool = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::selected(Rect::new(100.0, 100.0, 200.0, 200.0)));
+    focus(&mut tool);
+    click(&mut tool, (150.0, 150.0), NONE);
+    assert_eq!(tags(&tool.tool_mut().events()), ["begin", "commit 0,0"], "a click inside");
+    assert_eq!(tool.tool().phase(), SelectPhase::Idle, "no outline opened");
+
+    down(&mut tool, (150.0, 150.0), NONE);
+    drag_to(&mut tool, (200.0, 200.0), NONE);
+    up(&mut tool, (200.0, 200.0), NONE);
+    assert_eq!(tags(&tool.tool_mut().events()), ["begin", "update 50,50", "commit 50,50"], "a drag inside");
+
+    hold(&mut tool, Modifiers::SHIFT);
+    click(&mut tool, (150.0, 150.0), Mods::SHIFT);
+    hold(&mut tool, Modifiers::NONE);
+    assert_eq!(tool.tool().phase(), SelectPhase::Outline { points: 1 }, "Shift inside starts an Add outline");
+    click(&mut tool, (160.0, 160.0), NONE);
+    assert_eq!(tool.tool().phase(), SelectPhase::Outline { points: 2 }, "an open outline takes a plain press inside");
+    assert!(tool.tool_mut().events().is_empty());
+
+    let mut covered = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::selected(Rect::new(-1e4, -1e4, 1e4, 1e4)));
+    assert_eq!(lasso_cursor(&mut covered, Modifiers::NONE), Some(CursorIcon::Move.into()), "the move cursor over the selection");
+    assert_ne!(lasso_cursor(&mut covered, Modifiers::SHIFT), Some(CursorIcon::Move.into()), "Add draws");
+}
+
+// Enter or a double-click on an outline of two vertices commits the line, which the app turns into an empty
+// selection (photocraft#18113); one vertex and Enter commits nothing.
+#[trial]
+fn a_polygonal_lasso_of_two_vertices_closes_into_a_line() {
+    let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::selected(Rect::new(300.0, 250.0, 350.0, 290.0)));
+    focus(&mut rig);
+    click(&mut rig, (100.0, 100.0), NONE);
+    click(&mut rig, (200.0, 100.0), NONE);
+    press_key(&mut rig, Key::Enter, Modifiers::NONE);
+    let line = [(100.0, 100.0), (200.0, 100.0)];
+    assert_eq!(rig.tool_mut().events(), [polygon(&line, SelectionOperation::New)], "Enter commits the two vertices");
+    assert_eq!(rig.tool().phase(), SelectPhase::Idle, "the outline is closed");
+
+    click(&mut rig, (100.0, 100.0), NONE);
+    rig.double_press_at(at((200.0, 100.0)));
+    assert_eq!(rig.tool_mut().events(), [polygon(&line, SelectionOperation::New)], "a double-click at the second vertex commits them");
+
+    click(&mut rig, (100.0, 100.0), NONE);
+    press_key(&mut rig, Key::Enter, Modifiers::NONE);
+    assert!(rig.tool_mut().events().is_empty(), "one vertex and Enter commits nothing");
+    assert_eq!(rig.tool().phase(), SelectPhase::Idle, "and drops the outline");
 }
 
 // A new outline replaces the selection while it is open: true only for the operation New.
@@ -911,6 +1090,57 @@ fn magnetic_closes_by_start_click_double_click_or_enter_and_retracts_to_the_firs
     assert!(rig.tool_mut().events().is_empty(), "retracting commits nothing");
 }
 
+/// The Magnetic Lasso's live segment is the straight line from the outline's last point to `pointer`.
+fn straight_to(rig: &mut Rig<MagneticLassoTool<Circle>>, pointer: Point) -> bool {
+    let mut owned = rig.tool_mut();
+    let o = owned.tool().outline().expect("an outline is open");
+    o.straight && o.live.len() == 2 && o.live.first() == o.path.last() && o.live[1].distance(pointer) < 0.01
+}
+
+/// An outline traced along the circle, then an Alt-drag from the circle in towards the centre, the button still down.
+fn alt_drag_inward(rig: &mut Rig<MagneticLassoTool<Circle>>) -> Point {
+    click(rig, pt(on(0.0)), NONE);
+    glide_along(rig, 0.0, 1.0);
+    hold(rig, Modifiers::ALT);
+    let end = CENTRE + Vec2::new(10.0, 10.0);
+    rig.press_at(at(pt(on(1.0)))).move_to(at(pt(end)));
+    end
+}
+
+// An Alt-drag whose last move was too short to add a point shows the straight line to the pointer from its release
+// on, before any hover.
+#[trial]
+fn a_magnetic_alt_drag_release_starts_the_straight_line_at_once() {
+    let (mut rig, _) = magnetic();
+    let end = alt_drag_inward(&mut rig);
+    let close = end + Vec2::new(0.2, 0.0);
+    rig.move_to(at(pt(close)));
+    // The release's pass alone: with the pointer still, no hover follows to draw the line.
+    let release = egui::Event::PointerButton { pos: at(pt(close)), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::ALT };
+    rig.fixture().frame(vec![release]);
+    assert!(
+        straight_to(&mut rig, close),
+        "the line reaches the pointer: {:?}",
+        rig.tool_mut().tool().outline().map(|o| (o.path.last().copied(), o.live.to_vec()))
+    );
+}
+
+// The pointer moves on in the release's own pass: the straight line runs to where the button came up, not to the drag's
+// last move.
+#[trial]
+fn a_magnetic_alt_drag_release_runs_the_straight_line_to_the_release_point() {
+    let (mut rig, _) = magnetic();
+    let end = alt_drag_inward(&mut rig);
+    let up_at = end + Vec2::new(-15.0, 20.0);
+    let release = egui::Event::PointerButton { pos: at(pt(up_at)), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::ALT };
+    rig.fixture().frame(vec![pointer::moved(at(pt(up_at))), release]);
+    assert!(
+        straight_to(&mut rig, up_at),
+        "the line reaches the release point: {:?}",
+        rig.tool_mut().tool().outline().map(|o| (o.path.last().copied(), o.live.to_vec()))
+    );
+}
+
 // The first point snaps to the edge a few points from the press that placed it, farther than the slop: a click back
 // where the outline began closes it, as a click on the start itself does.
 #[trial]
@@ -923,6 +1153,34 @@ fn a_click_where_the_magnetic_outline_began_closes_it() {
     click(&mut rig, pt(began), NONE);
     let points = committed_polygon(&rig.tool_mut().events());
     assert!(points.len() >= 3 && points.iter().all(|&p| on_circle(p)), "a click where the outline began closes: {points:?}");
+}
+
+// The close square is ±3 screen points on each screen axis, also on a rotated view: at 45°, 2.5 points off on both
+// axes shows the close badge and a click there closes; 4 points off along the screen's x axis does neither
+// (photocraft#19895).
+#[trial]
+fn the_magnetic_close_square_stays_upright_on_a_rotated_view() {
+    use craft_behavior::CursorBadge;
+    let turned = |room: ScreenRect| same_points(room).rotation(45.0);
+    let tool = MagneticLassoTool::new(Circle { log: Rc::new(Log::default()) });
+    let mut rig = ToolFixture::with_view("Magnetic Lasso", Owned::new(tool, Fake::empty()), turned, |_, _| {});
+    focus(&mut rig);
+    let centre = rig.canvas().center();
+    let off = |dx: f64, dy: f64| (f64::from(centre.x) + dx, f64::from(centre.y) + dy);
+    click(&mut rig, off(0.0, 0.0), NONE);
+    for p in [off(40.0, 0.0), off(40.0, 40.0), off(0.0, 40.0), off(0.0, 10.0)] {
+        drag_to(&mut rig, p, NONE);
+    }
+    drag_to(&mut rig, off(4.0, 0.0), NONE);
+    assert_ne!(pointer_badge(cursor_now(&mut rig)), Some(CursorBadge::Close), "4 screen points off along x");
+    drag_to(&mut rig, off(2.5, 2.5), NONE);
+    assert_eq!(pointer_badge(cursor_now(&mut rig)), Some(CursorBadge::Close), "2.5 screen points off on both axes");
+    rig.fixture().advance(1.0);
+    click(&mut rig, off(4.0, 0.0), NONE);
+    assert!(rig.tool_mut().events().is_empty(), "a click 4 screen points off fastens a point");
+    rig.fixture().advance(1.0);
+    click(&mut rig, off(2.5, 2.5), NONE);
+    assert!(committed_polygon(&rig.tool_mut().events()).len() >= 3, "a click 2.5 screen points off on both axes closes");
 }
 
 // `[` and `]` change the width by 1 within 1..=256 while an outline is open.
@@ -951,6 +1209,263 @@ fn the_magnetic_lasso_shows_the_width_circle_under_the_precise_cursor() {
     }
 }
 
+// Under the precise cursor the width circle carries a centre mark on the hotspot and no operation badge; at the
+// minimum width the pointer is four dots round the hotspot instead (photocraft#19898).
+#[trial]
+fn the_magnetic_lasso_precise_cursor_marks_its_centre_and_shows_dots_at_width_one() {
+    use craft_behavior::{Cursor, PaintedCursor};
+    let (mut rig, _) = magnetic();
+    let over = rig.canvas().center();
+    let ctx = rig.fixture().ctx().clone();
+    rig.fixture().frame(vec![pointer::moved(over)]);
+    craft_ui::runtime::windows::WindowHost::of(&ctx).set_caps_lock(Some(true));
+    let cursor_at = |rig: &mut Rig<MagneticLassoTool<Circle>>, width: f32| {
+        rig.tool_mut().tool().settings_mut().width = width;
+        rig.fixture().frame(vec![pointer::moved(over + egui::vec2(width, 0.0))]);
+        rig.fixture().frame(Vec::new());
+        craft_ui::runtime::cursor::current(&ctx)
+    };
+    let circle = cursor_at(&mut rig, 10.0);
+    assert!(
+        matches!(circle, Some(Cursor::Painted(PaintedCursor::Circle { centre: true, badge: None, .. }))),
+        "width 10: a marked circle without a badge, {circle:?}"
+    );
+    for width in [1.0, 1.3] {
+        let dots = cursor_at(&mut rig, width);
+        assert_eq!(dots, Some(Cursor::Painted(PaintedCursor::FourDots)), "width {width}");
+    }
+}
+
+// The Lasso and the Polygonal Lasso follow the canvas's precise cursor too (Other Cursors > Precise, swapped by Caps
+// Lock): the crosshair, its centre the point the outline takes, while it is on; the arrow with the lasso icon otherwise.
+// Before, Caps Lock left the arrow and icon in place.
+#[trial]
+fn the_lassos_show_the_crosshair_under_the_precise_cursor() {
+    use craft_behavior::{Cursor, CursorIcon, PaintedCursor, PointerGlyph};
+    fn check<T: Reports + 'static>(mut rig: Rig<T>, what: &str)
+    where
+        for<'a> SelectToolPass<'a, T>: CanvasTool,
+    {
+        let over = rig.canvas().center();
+        let ctx = rig.fixture().ctx().clone();
+        rig.fixture().frame(vec![pointer::moved(over)]);
+        for caps_lock in [false, true, false] {
+            craft_ui::runtime::windows::WindowHost::of(&ctx).set_caps_lock(Some(caps_lock));
+            rig.fixture().frame(Vec::new());
+            rig.fixture().frame(Vec::new());
+            let cursor = craft_ui::runtime::cursor::current(&ctx);
+            let crosshair = matches!(
+                cursor,
+                Some(Cursor::System(CursorIcon::Crosshair) | Cursor::Painted(PaintedCursor::Badged { base: CursorIcon::Crosshair, .. }))
+            );
+            let arrow = matches!(cursor, Some(Cursor::Painted(PaintedCursor::PointerTool { pointer: PointerGlyph::Arrow, .. })));
+            assert_eq!(crosshair, caps_lock, "{what}, Caps Lock {caps_lock}: {cursor:?}");
+            assert_eq!(arrow, !caps_lock, "{what}, Caps Lock {caps_lock}: {cursor:?}");
+        }
+    }
+    check(rig("Lasso", LassoTool::new(), Fake::empty()), "Lasso");
+    check(rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::empty()), "Polygonal Lasso");
+}
+
+/// The cursor `rig` shows over the middle of its canvas with `mods` held.
+fn lasso_cursor<T: Reports + 'static>(rig: &mut Rig<T>, mods: Modifiers) -> Option<craft_behavior::Cursor>
+where
+    for<'a> SelectToolPass<'a, T>: CanvasTool,
+{
+    let ctx = rig.fixture().ctx().clone();
+    let over = rig.canvas().center();
+    rig.fixture().frame(vec![pointer::moved(over)]);
+    hold(rig, mods);
+    rig.fixture().frame(Vec::new());
+    craft_ui::runtime::cursor::current(&ctx)
+}
+
+// Cmd inside the selection shows the scissors, unless the active layer has no pixels to cut (a type layer): then the
+// probe's cursor (the app's Move tool cursor), as the reference application does (photocraft#18121). Cmd+Alt keeps the
+// copy badge and no Cmd the move cursor.
+#[trial]
+fn cmd_inside_the_selection_shows_the_probes_cursor_over_a_layer_without_pixels() {
+    use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor};
+    let everywhere = Rect::new(-1.0e4, -1.0e4, 1.0e4, 1.0e4);
+    let scissors = Cursor::from(PaintedCursor::badged(CursorIcon::Default, CursorBadge::Scissors));
+    let mut pixels = rig("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), Fake::selected(everywhere));
+    assert_eq!(lasso_cursor(&mut pixels, Modifiers::COMMAND), Some(scissors.clone()), "a pixel layer: the scissors");
+    let mover = Cursor::System(CursorIcon::Grab);
+    let type_layer = Fake { uncut: Some(mover.clone()), ..Fake::selected(everywhere) };
+    let mut text = rig("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), type_layer);
+    assert_eq!(lasso_cursor(&mut text, Modifiers::COMMAND), Some(mover.clone()), "a type layer: the probe's cursor");
+    assert_ne!(lasso_cursor(&mut text, Modifiers::COMMAND | Modifiers::ALT), Some(mover.clone()), "Cmd+Alt keeps the copy badge");
+    assert_eq!(lasso_cursor(&mut text, Modifiers::NONE), Some(Cursor::System(CursorIcon::Move)), "no Cmd: the move cursor");
+    let mut lasso = rig("Lasso", LassoTool::new(), Fake { uncut: Some(mover.clone()), ..Fake::selected(everywhere) });
+    assert_eq!(lasso_cursor(&mut lasso, Modifiers::COMMAND), Some(mover), "the Lasso too");
+}
+
+// With no outline open and the pointer outside the selection (or nothing selected), Cmd hands the press to the Move
+// tool, so the Lasso, the Polygonal Lasso, the Magnetic Lasso and the Marquee show the Move tool's cursor (the arrow
+// with the Move icon) for Cmd and Cmd+Shift, and Cmd+Alt the move-duplicate cursor the selection shows inside;
+// releasing Cmd brings the tool's own cursor back. Inside the selection Cmd keeps the tool's cursor for it, and an open
+// outline keeps its own cursor (photocraft#20372, #19882).
+#[trial]
+fn cmd_outside_the_selection_shows_the_move_tools_cursor_on_the_selection_tools() {
+    use craft_behavior::{Cursor, PaintedCursor};
+    use craft_ui::primitives::ToolIcon;
+    fn moves(cursor: &Option<Cursor>) -> bool {
+        matches!(cursor, Some(Cursor::Painted(PaintedCursor::PointerTool { icon, .. })) if *icon == ToolIcon::Move.icon())
+    }
+    fn outside<T: Reports + 'static>(mut rig: Rig<T>, what: &str, duplicate: &Option<Cursor>)
+    where
+        for<'a> SelectToolPass<'a, T>: CanvasTool,
+    {
+        let own = lasso_cursor(&mut rig, Modifiers::NONE);
+        assert!(!moves(&own), "{what}: no Cmd keeps the tool's cursor: {own:?}");
+        let cmd = lasso_cursor(&mut rig, Modifiers::COMMAND);
+        assert!(moves(&cmd), "{what}, Cmd: the Move tool's cursor: {cmd:?}");
+        assert_eq!(lasso_cursor(&mut rig, Modifiers::COMMAND | Modifiers::SHIFT), cmd, "{what}: Cmd+Shift as Cmd");
+        assert_eq!(&lasso_cursor(&mut rig, Modifiers::COMMAND | Modifiers::ALT), duplicate, "{what}: Cmd+Alt duplicates");
+        assert_eq!(lasso_cursor(&mut rig, Modifiers::NONE), own, "{what}: releasing Cmd brings the tool's cursor back");
+    }
+    let everywhere = Rect::new(-1.0e4, -1.0e4, 1.0e4, 1.0e4);
+    let far = Rect::new(1.0e4, 1.0e4, 1.0e4 + 10.0, 1.0e4 + 10.0);
+    // The move-duplicate cursor: Cmd+Alt inside the selection.
+    let duplicate = lasso_cursor(&mut rig("Lasso", LassoTool::new(), Fake::selected(everywhere)), Modifiers::COMMAND | Modifiers::ALT);
+    assert!(duplicate.is_some() && !moves(&duplicate), "Cmd+Alt inside duplicates: {duplicate:?}");
+    let tracer = || Circle { log: Rc::new(Log::default()) };
+    macro_rules! check {
+        ($what:literal, $tool:expr) => {
+            let inside = lasso_cursor(&mut rig($what, $tool, Fake::selected(everywhere)), Modifiers::COMMAND);
+            assert!(!moves(&inside), "{}, Cmd inside: the tool's cursor for Cmd stays: {inside:?}", $what);
+            outside(rig($what, $tool, Fake::empty()), concat!($what, ", nothing selected"), &duplicate);
+            outside(rig($what, $tool, Fake::selected(far)), concat!($what, ", outside the selection"), &duplicate);
+        };
+    }
+    check!("Lasso", LassoTool::new());
+    check!("Polygonal Lasso", PolygonLassoTool::new());
+    check!("Magnetic Lasso", MagneticLassoTool::new(tracer()));
+    check!("Rectangular Marquee", MarqueeTool::new(MarqueeKind::Rectangle));
+    check!("Elliptical Marquee", MarqueeTool::new(MarqueeKind::Ellipse));
+    let mut open = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::empty());
+    let start = open.canvas().center() + egui::vec2(40.0, 40.0);
+    click(&mut open, (f64::from(start.x), f64::from(start.y)), NONE);
+    assert!(matches!(open.tool().phase(), SelectPhase::Outline { .. }), "the click opens an outline");
+    assert!(!moves(&lasso_cursor(&mut open, Modifiers::COMMAND)), "an open outline keeps its own cursor under Cmd");
+    let mut open = rig("Magnetic Lasso", MagneticLassoTool::new(tracer()), Fake::empty());
+    click(&mut open, (f64::from(start.x), f64::from(start.y)), NONE);
+    assert!(matches!(open.tool().phase(), SelectPhase::Outline { .. }), "the click opens a magnetic outline");
+    assert!(!moves(&lasso_cursor(&mut open, Modifiers::COMMAND)), "an open magnetic outline keeps its own cursor under Cmd");
+}
+
+// The Move tool's cursor for Cmd is only for outside the selection: inside it, Cmd+Shift+Alt (no cut, no duplicate)
+// keeps the tool's cursor rather than the move-duplicate one, and so does Cmd+Shift over a floating piece. The
+// Marquee keeps its crosshair under the precise cursor (photocraft#19882).
+#[trial]
+fn cmd_inside_the_selection_and_the_precise_cursor_keep_the_tools_cursor() {
+    use craft_behavior::{Cursor, CursorIcon, PaintedCursor};
+    use craft_ui::primitives::ToolIcon;
+    fn moves_or_duplicates(cursor: &Option<Cursor>) -> bool {
+        matches!(cursor, Some(Cursor::Painted(PaintedCursor::PointerTool { icon, .. })) if *icon == ToolIcon::Move.icon())
+            || matches!(cursor, Some(Cursor::Painted(PaintedCursor::Badged { base: CursorIcon::Default, .. })))
+    }
+    let everywhere = Rect::new(-1.0e4, -1.0e4, 1.0e4, 1.0e4);
+    let all = Modifiers::COMMAND | Modifiers::SHIFT | Modifiers::ALT;
+    let cursor = lasso_cursor(&mut rig("Lasso", LassoTool::new(), Fake::selected(everywhere)), all);
+    assert!(!moves_or_duplicates(&cursor), "Lasso, Cmd+Shift+Alt inside: the tool's cursor: {cursor:?}");
+    let cursor = lasso_cursor(&mut rig("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), Fake::selected(everywhere)), all);
+    assert!(!moves_or_duplicates(&cursor), "Marquee, Cmd+Shift+Alt inside: the tool's cursor: {cursor:?}");
+    let piece = || Fake::floating(everywhere, everywhere);
+    let shift = Modifiers::COMMAND | Modifiers::SHIFT;
+    let cursor = lasso_cursor(&mut rig("Lasso", LassoTool::new(), piece()), shift);
+    assert!(!moves_or_duplicates(&cursor), "Lasso, Cmd+Shift on a floating piece: the tool's cursor: {cursor:?}");
+    let cursor = lasso_cursor(&mut rig("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), piece()), shift);
+    assert!(!moves_or_duplicates(&cursor), "Marquee, Cmd+Shift on a floating piece: the tool's cursor: {cursor:?}");
+    let mut marquee = rig("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), Fake::empty());
+    let ctx = marquee.fixture().ctx().clone();
+    craft_ui::runtime::windows::WindowHost::of(&ctx).set_caps_lock(Some(true));
+    for mods in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::ALT] {
+        let cursor = lasso_cursor(&mut marquee, mods);
+        let crosshair = matches!(
+            cursor,
+            Some(Cursor::System(CursorIcon::Crosshair) | Cursor::Painted(PaintedCursor::Badged { base: CursorIcon::Crosshair, .. }))
+        );
+        assert!(crosshair, "Marquee, precise cursor, {mods:?}: the crosshair stays: {cursor:?}");
+    }
+    craft_ui::runtime::windows::WindowHost::of(&ctx).set_caps_lock(Some(false));
+}
+
+// The lassos show an arrow with its tip where the outline starts and the tool's icon below right of it, as the reference
+// application does; the operation's badge rides at the icon's lower right. With the icon alone on the pointer, its
+// empty top-left corner was the hotspot, so the outline began beside the icon (photocraft#16671).
+#[trial]
+fn the_lassos_point_an_arrow_at_where_the_outline_starts() {
+    use craft_behavior::{Cursor, CursorBadge, PaintedCursor, PointerGlyph};
+    use craft_ui::primitives::ToolIcon;
+    fn check(cursor: Option<Cursor>, icon: ToolIcon, badge: Option<CursorBadge>, what: &str) {
+        match cursor {
+            Some(Cursor::Painted(PaintedCursor::PointerTool { pointer, icon: shown, badge: b, .. })) => {
+                assert_eq!(pointer, PointerGlyph::Arrow, "{what}: an arrow");
+                assert_eq!(shown, icon.icon(), "{what}: the tool's icon");
+                assert_eq!(b, badge, "{what}: the badge");
+            }
+            other => panic!("{what}: an arrow with the tool's icon, got {other:?}"),
+        }
+    }
+    let selected = Rect::new(20.0, 20.0, 60.0, 60.0);
+    let shift = Modifiers::SHIFT;
+    let mut lasso = rig("Lasso", LassoTool::new(), Fake::selected(selected));
+    check(lasso_cursor(&mut lasso, Modifiers::NONE), ToolIcon::Lasso, None, "Lasso");
+    check(lasso_cursor(&mut lasso, shift), ToolIcon::Lasso, Some(CursorBadge::Add), "Lasso with Shift");
+    let mut polygon = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::selected(selected));
+    check(lasso_cursor(&mut polygon, Modifiers::NONE), ToolIcon::PolygonalLasso, None, "Polygonal Lasso");
+    check(lasso_cursor(&mut polygon, Modifiers::ALT), ToolIcon::PolygonalLasso, Some(CursorBadge::Subtract), "Polygonal Lasso with Alt");
+    let (mut magnetic, _) = magnetic();
+    check(lasso_cursor(&mut magnetic, Modifiers::NONE), ToolIcon::MagneticLasso, None, "Magnetic Lasso");
+}
+
+/// The operation badge on a selection tool's pointer, if any.
+fn pointer_badge(cursor: Option<craft_behavior::Cursor>) -> Option<craft_behavior::CursorBadge> {
+    use craft_behavior::{Cursor, PaintedCursor};
+    match cursor {
+        Some(Cursor::Painted(PaintedCursor::PointerTool { badge, .. })) => badge,
+        Some(Cursor::Painted(PaintedCursor::Badged { badge, .. })) => Some(badge),
+        _ => None,
+    }
+}
+
+// With nothing selected there is nothing to combine with, so neither Shift, Alt and both nor the options bar's mode
+// buttons badge the Marquee's and the lassos' pointers, as in the reference application (photocraft#16816, #18119).
+// Shift+Alt over Subtract was not measured and keeps its badge. With a selection, keys and buttons badge them (above).
+#[trial]
+fn keys_badge_nothing_while_nothing_is_selected() {
+    let keys = [Modifiers::SHIFT, Modifiers::ALT, Modifiers::SHIFT | Modifiers::ALT];
+    let mut marquee = rig("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), Fake::empty());
+    let mut lasso = rig("Lasso", LassoTool::new(), Fake::empty());
+    let mut polygon = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::empty());
+    let (mut magnetic, _) = magnetic();
+    for mods in keys {
+        assert_eq!(pointer_badge(lasso_cursor(&mut marquee, mods)), None, "Marquee with {mods:?}");
+        assert_eq!(pointer_badge(lasso_cursor(&mut lasso, mods)), None, "Lasso with {mods:?}");
+        assert_eq!(pointer_badge(lasso_cursor(&mut polygon, mods)), None, "Polygonal Lasso with {mods:?}");
+        assert_eq!(pointer_badge(lasso_cursor(&mut magnetic, mods)), None, "Magnetic Lasso with {mods:?}");
+    }
+}
+
+#[trial]
+fn mode_buttons_badge_nothing_while_nothing_is_selected() {
+    let keys = [Modifiers::NONE, Modifiers::SHIFT, Modifiers::ALT, Modifiers::SHIFT | Modifiers::ALT];
+    let mut marquee = rig("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), Fake::empty());
+    let mut lasso = rig("Lasso", LassoTool::new(), Fake::empty());
+    for mode in [SelectionOperation::Add, SelectionOperation::Subtract, SelectionOperation::Intersect] {
+        marquee.tool_mut().tool().operation(mode);
+        lasso.tool_mut().tool().operation(mode);
+        for mods in keys {
+            if mode == SelectionOperation::Subtract && mods.shift && mods.alt {
+                continue;
+            }
+            assert_eq!(pointer_badge(lasso_cursor(&mut marquee, mods)), None, "Marquee, {mode:?} button, {mods:?}");
+            assert_eq!(pointer_badge(lasso_cursor(&mut lasso, mods)), None, "Lasso, {mode:?} button, {mods:?}");
+        }
+    }
+}
+
 #[trial]
 fn width_steps_by_one_and_shift_jumps_to_the_limits() {
     let mut settings = MagneticSettings::default();
@@ -972,4 +1487,152 @@ fn width_steps_by_one_and_shift_jumps_to_the_limits() {
     settings.width = f32::NAN;
     settings.step_width(1, false);
     assert_eq!(settings.width, MagneticSettings::default().width, "a width that is no number goes back to the default");
+}
+
+// Cmd+Shift over the selection shows the scissors as Cmd does, while its press still cuts nothing; Cmd+Alt keeps the
+// copy badge, and outside the selection or over a floating piece Cmd+Shift keeps the tool's own cursor.
+#[trial]
+fn cmd_shift_over_the_selection_shows_the_scissors_like_cmd() {
+    use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor};
+    use craft_imaging::ui::select::{PressRule, cursor_over, drag_kind};
+    let cmd = Mods { cmd: true, ..NONE };
+    let cmd_shift = Mods { shift: true, ..cmd };
+    let cmd_alt = Mods { alt: true, ..cmd };
+    let selection = Rect::new(100.0, 100.0, 200.0, 200.0);
+    let probe = Fake::selected(selection);
+    let (inside, outside) = (Point::new(150.0, 150.0), Point::new(300.0, 250.0));
+    let over = |probe: &Fake, at: Point, mods: Mods| cursor_over(probe, at, mods, SelectionOperation::New, PressRule::Drags, None);
+    let scissors = Some(Cursor::from(PaintedCursor::badged(CursorIcon::Default, CursorBadge::Scissors)));
+    assert_eq!(over(&probe, inside, cmd), scissors, "Cmd inside");
+    assert_eq!(over(&probe, inside, cmd_shift), over(&probe, inside, cmd), "Cmd+Shift inside, the same as Cmd");
+    assert_eq!(over(&probe, inside, cmd_alt), Some(Cursor::from(PaintedCursor::badged(CursorIcon::Default, CursorBadge::Copy))), "Cmd+Alt inside");
+    assert_eq!(drag_kind(&probe, inside, cmd_shift, SelectionOperation::New, PressRule::Drags), None, "a Cmd+Shift press still cuts nothing");
+    assert_eq!(over(&probe, outside, cmd_shift), None, "Cmd+Shift outside: the tool's cursor");
+    assert_eq!(over(&Fake::empty(), inside, cmd_shift), None, "Cmd+Shift with nothing selected");
+    let floating = Fake::floating(selection, selection);
+    assert_eq!(over(&floating, inside, cmd_shift), None, "Cmd+Shift over a floating piece, as before");
+    let open = PressRule::clicks(true);
+    assert_eq!(cursor_over(&probe, inside, cmd_shift, SelectionOperation::New, open, None), None, "an open outline takes no press inside");
+}
+
+/// The cursor `rig` shows now, after one pass.
+fn cursor_now<T: Reports + 'static>(rig: &mut Rig<T>) -> Option<craft_behavior::Cursor>
+where
+    for<'a> SelectToolPass<'a, T>: CanvasTool,
+{
+    let ctx = rig.fixture().ctx().clone();
+    rig.fixture().frame(Vec::new());
+    craft_ui::runtime::cursor::current(&ctx)
+}
+
+// While a marquee drags the selection outline the cursor is the plain arrow, as in the reference application, and
+// Shift or Alt pressed mid-drag does not change it; a Cmd drag of the pixels keeps its own arrow (photocraft#18122).
+#[trial]
+fn a_marquee_outline_drag_shows_the_plain_arrow() {
+    use craft_behavior::{Cursor, CursorIcon, PaintedCursor};
+    let selected = || Fake::selected(Rect::new(100.0, 100.0, 200.0, 200.0));
+    for kind in [MarqueeKind::Rectangle, MarqueeKind::Ellipse, MarqueeKind::SingleRow, MarqueeKind::SingleColumn] {
+        let mut outline = rig("Marquee", MarqueeTool::new(kind), selected());
+        down(&mut outline, (150.0, 150.0), NONE);
+        drag_to(&mut outline, (170.0, 160.0), NONE);
+        assert_eq!(cursor_now(&mut outline), Some(Cursor::System(CursorIcon::Default)), "{kind:?}: the outline drag");
+        for (held, mods) in [(Modifiers::SHIFT, Mods::SHIFT), (Modifiers::ALT, Mods::ALT)] {
+            hold(&mut outline, held);
+            drag_to(&mut outline, (175.0, 165.0), mods);
+            assert_eq!(cursor_now(&mut outline), Some(Cursor::System(CursorIcon::Default)), "{kind:?}: {mods:?} mid-drag");
+        }
+        hold(&mut outline, Modifiers::NONE);
+        up(&mut outline, (175.0, 165.0), NONE);
+
+        let mut pixels = rig("Marquee", MarqueeTool::new(kind), selected());
+        hold(&mut pixels, Modifiers::COMMAND);
+        down(&mut pixels, (150.0, 150.0), Mods::CMD);
+        drag_to(&mut pixels, (170.0, 160.0), Mods::CMD);
+        assert_eq!(cursor_now(&mut pixels), Some(Cursor::Painted(PaintedCursor::arrow(true))), "{kind:?}: the pixel drag");
+    }
+
+    let mut lasso = rig("Lasso", LassoTool::new(), selected());
+    down(&mut lasso, (150.0, 150.0), NONE);
+    drag_to(&mut lasso, (170.0, 160.0), NONE);
+    assert_eq!(cursor_now(&mut lasso), Some(Cursor::Painted(PaintedCursor::BlackArrow)), "the Lasso has its own outline arrow");
+}
+
+// While Alt and the button draw a freehand segment of an open Polygonal Lasso outline, the pointer shows the Lasso's
+// icon with the badge the first click latched (none after a plain start, a plus after a Shift start), as the reference
+// application measured; after the release the polygon icon returns. An outline begun with Alt was not measured and
+// keeps the polygon icon (photocraft#20371).
+#[trial]
+fn a_polygonal_lasso_alt_drag_shows_the_lasso_icon() {
+    use craft_behavior::{Cursor, CursorBadge, IconId, PaintedCursor};
+    use craft_ui::primitives::ToolIcon;
+    fn shown(cursor: Option<Cursor>) -> (IconId, Option<CursorBadge>) {
+        match cursor {
+            Some(Cursor::Painted(PaintedCursor::PointerTool { icon, badge, .. })) => (icon, badge),
+            other => panic!("an arrow with a tool icon, got {other:?}"),
+        }
+    }
+    let away = Rect::new(300.0, 250.0, 320.0, 270.0);
+    let polygon = || ToolIcon::PolygonalLasso.icon();
+    for (probe, start, badge, lasso, what) in [
+        (Fake::empty(), Modifiers::NONE, None, true, "a plain start"),
+        (Fake::selected(away), Modifiers::NONE, None, true, "a plain start over a selection"),
+        (Fake::selected(away), Modifiers::SHIFT, Some(CursorBadge::Add), true, "a Shift start"),
+        (Fake::empty(), Modifiers::ALT, None, false, "an Alt start"),
+    ] {
+        let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), probe);
+        focus(&mut rig);
+        hold(&mut rig, start);
+        click(&mut rig, (100.0, 100.0), Mods { shift: start.shift, alt: start.alt, ..NONE });
+        hold(&mut rig, Modifiers::NONE);
+        click(&mut rig, (200.0, 100.0), NONE);
+        assert_eq!(shown(cursor_now(&mut rig)), (polygon(), badge), "{what}: between clicks");
+        hold(&mut rig, Modifiers::ALT);
+        assert_eq!(shown(cursor_now(&mut rig)), (polygon(), badge), "{what}: Alt with the button up");
+        down(&mut rig, (200.0, 150.0), Mods::ALT);
+        drag_to(&mut rig, (220.0, 170.0), Mods::ALT);
+        assert_eq!(shown(cursor_now(&mut rig)), (if lasso { ToolIcon::Lasso.icon() } else { polygon() }, badge), "{what}: Alt with the button down");
+        if lasso {
+            drag_to(&mut rig, (101.0, 101.0), Mods::ALT);
+            assert_eq!(shown(cursor_now(&mut rig)), (ToolIcon::Lasso.icon(), badge), "{what}: over the first vertex");
+        }
+        up(&mut rig, (220.0, 170.0), Mods::ALT);
+        assert!(matches!(rig.tool().phase(), SelectPhase::Outline { .. }), "{what}: the outline stays open");
+        assert_eq!(shown(cursor_now(&mut rig)), (polygon(), badge), "{what}: after the release");
+    }
+}
+
+// While the Lasso draws straight segments (Alt held, the button up) the pointer shows the Polygonal Lasso's icon, as
+// the reference application measured; with the button down, in a plain freehand drag and once releasing Alt closes the
+// outline, the lasso icon. The badge there: none with nothing selected, a plus after a drag begun with Shift, and the
+// intersect mark over a selection with a drag begun without keys, though closing still replaces (photocraft#19881).
+#[trial]
+fn the_lasso_shows_the_polygonal_icon_between_straight_segment_clicks() {
+    use craft_behavior::{Cursor, CursorBadge, IconId, PaintedCursor};
+    use craft_ui::primitives::ToolIcon;
+    fn shown(cursor: Option<Cursor>) -> (IconId, Option<CursorBadge>) {
+        match cursor {
+            Some(Cursor::Painted(PaintedCursor::PointerTool { icon, badge, .. })) => (icon, badge),
+            other => panic!("an arrow with a tool icon, got {other:?}"),
+        }
+    }
+    let away = Rect::new(300.0, 250.0, 320.0, 270.0);
+    for (probe, at_press, badge, what) in [
+        (Fake::empty(), Modifiers::NONE, None, "nothing selected"),
+        (Fake::selected(away), Modifiers::SHIFT, Some(CursorBadge::Add), "a drag begun with Shift"),
+        (Fake::selected(away), Modifiers::NONE, Some(CursorBadge::Intersect), "a selection, no keys"),
+    ] {
+        let mut rig = rig("Lasso", LassoTool::new(), probe);
+        focus(&mut rig);
+        hold(&mut rig, at_press);
+        rig.press_at(at((100.0, 100.0))).move_to(at((140.0, 100.0)));
+        assert_eq!(shown(cursor_now(&mut rig)).0, ToolIcon::Lasso.icon(), "{what}: a plain freehand drag");
+        hold(&mut rig, at_press | Modifiers::ALT);
+        assert_eq!(shown(cursor_now(&mut rig)).0, ToolIcon::Lasso.icon(), "{what}: Alt with the button down");
+        rig.release_at(at((140.0, 100.0)));
+        assert!(matches!(rig.tool().phase(), SelectPhase::Outline { .. }), "{what}: straight segments are on");
+        assert_eq!(shown(cursor_now(&mut rig)), (ToolIcon::PolygonalLasso.icon(), badge), "{what}: Alt with the button up");
+        hold(&mut rig, Modifiers::NONE);
+        assert_eq!(rig.tool().phase(), SelectPhase::Idle, "{what}: releasing Alt closes");
+        assert_eq!(shown(cursor_now(&mut rig)).0, ToolIcon::Lasso.icon(), "{what}: the lasso icon is back");
+    }
 }

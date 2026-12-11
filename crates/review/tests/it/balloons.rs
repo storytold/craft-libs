@@ -4,10 +4,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_pages::ui::PlacedPage;
-use craft_review::comments::{CommentAnchor, CommentMessage, CommentThread, ReviewStatus, ThreadId};
+use craft_review::comments::{CommentAnchor, CommentMessage, CommentThread, ThreadId};
 use craft_review::ui::{BalloonItem, BalloonPlace, CommentBalloons, CommentEdit, CommentsPanelState, CommentsWords};
+use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::env::Direction;
 use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::TextField;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 
 fn thread(id: u64, text: &str) -> CommentThread {
@@ -16,12 +18,28 @@ fn thread(id: u64, text: &str) -> CommentThread {
         anchor: CommentAnchor::Page { page: 0, at: [0.0, 0.0] },
         kind: None,
         color: None,
-        messages: vec![CommentMessage { author: "Ana".into(), created: 0, modified: None, text: text.into(), reactions: Vec::new(), read: true }],
-        status: ReviewStatus::None,
+        messages: vec![CommentMessage {
+            author: "Ana".into(),
+            created: 0,
+            modified: None,
+            text: text.into(),
+            reactions: Vec::new(),
+            read: true,
+            deletable: true,
+        }],
+        statuses: Vec::new(),
+        reply_statuses: Vec::new(),
         marked: false,
         locked: false,
         resolved: false,
     }
+}
+
+/// A panel state with thread `id` selected.
+fn selecting(id: u64) -> CommentsPanelState {
+    let mut state = CommentsPanelState::default();
+    state.selected = craft_behavior::Selection::single(ThreadId(id));
+    state
 }
 
 /// The page at (20, 20), 200 wide, at one screen point per page point.
@@ -115,11 +133,11 @@ fn selecting_a_card_and_posting_a_reply_report_the_matching_edits() {
     let card = shown.card(1);
     shown.fixture.click_at(card.center()).settle();
     assert!(
-        shown.edits.borrow().iter().any(|edit| matches!(edit, CommentEdit::Select(thread) if *thread == ThreadId(1))),
+        shown.edits.borrow().iter().any(|edit| matches!(edit, CommentEdit::Select(threads) if threads == &[ThreadId(1)])),
         "a click on a card reports its selection: {:?}",
         shown.edits.borrow()
     );
-    assert_eq!(shown.state.borrow().selected, Some(ThreadId(1)));
+    assert_eq!(shown.state.borrow().selected.lead, Some(ThreadId(1)));
     let reply = shown.fixture.by_label(words.reply.as_str()).expect("the selected card's reply field");
     shown.fixture.click(&reply).settle();
     shown.fixture.type_text("Thanks").settle();
@@ -140,43 +158,56 @@ fn selecting_a_card_and_posting_a_reply_report_the_matching_edits() {
 fn reselecting_a_card_keeps_its_edit_draft() {
     let threads = vec![(thread(1, "First"), 100.0), (thread(2, "Second"), 400.0)];
     // The app left the balloon (no card selected) and kept the draft the document refused.
-    let left = CommentsPanelState { editing: Some((ThreadId(1), 0, "Edited".into())), ..CommentsPanelState::default() };
+    let mut left = CommentsPanelState::default();
+    left.editing = Some((ThreadId(1), 0, "Edited".into()));
     let mut shown = Shown::new(threads, left, BalloonPlace::Column, room(), Direction::Ltr);
     // A click on the card's heading, above the open edit's field.
     let card = shown.card(1);
     shown.fixture.click_at(card.left_top() + vec2(30.0, 8.0)).settle();
-    assert_eq!(shown.state.borrow().selected, Some(ThreadId(1)), "the click selects the card");
+    assert_eq!(shown.state.borrow().selected.lead, Some(ThreadId(1)), "the click selects the card");
     assert_eq!(shown.state.borrow().editing, Some((ThreadId(1), 0, "Edited".into())), "the card's own draft survives its selection");
 
     let other = shown.card(2);
     shown.fixture.click_at(other.center()).settle();
-    assert_eq!(shown.state.borrow().selected, Some(ThreadId(2)));
+    assert_eq!(shown.state.borrow().selected.lead, Some(ThreadId(2)));
     assert_eq!(shown.state.borrow().editing, None, "selecting another card drops the draft, as before");
 }
 
 /// The inline editor takes the keyboard in the pass it opens, so typing needs no second click on its field, as the
 /// old WordCraft's balloon took typing once selected. An editor that stays open does not take the keyboard back.
+/// While the edit is open the card offers no reply, so the keyboard goes elsewhere through a field of the host.
 #[trial]
 fn an_edit_that_opens_takes_the_keyboard() {
-    let threads = vec![(thread(1, "First"), 100.0)];
-    let selected = CommentsPanelState { selected: Some(ThreadId(1)), ..CommentsPanelState::default() };
-    let mut shown = Shown::new(threads, selected, BalloonPlace::Column, room(), Direction::Ltr);
+    let threads = [(thread(1, "First"), 100.0)];
+    let state = Rc::new(RefCell::new(selecting(1)));
+    let host = Rc::new(RefCell::new(String::new()));
+    let (shown_state, shown_host) = (state.clone(), host.clone());
+    let pages = [page()];
+    let mut fixture = Fixture::new(move |ui| {
+        TextField::new("Elsewhere", Bind::bound(&mut shown_host.borrow_mut())).show(ui);
+        let items: Vec<BalloonItem<'_>> = threads.iter().map(|(thread, y)| BalloonItem::thread(thread, 0, Pos2::new(30.0, *y))).collect();
+        let mut state = shown_state.borrow_mut();
+        let _ = CommentBalloons::new("Comments", &pages, &items, &mut state).place(BalloonPlace::Column).now(Some(3_600)).show(ui);
+    });
+    fixture.room(room()).settle();
     let words = CommentsWords::default();
     // The app opens the edit of the selected card's comment, as on a click on its balloon.
-    shown.state.borrow_mut().editing = Some((ThreadId(1), 0, "First".into()));
-    shown.fixture.settle();
-    shown.fixture.type_text("!").settle();
-    let draft = shown.state.borrow().editing.as_ref().map(|(.., text)| text.clone());
-    assert!(
-        draft.as_deref().is_some_and(|text| text.contains('!') && text.len() == "First!".len()),
-        "typing reaches the edit that opened: {draft:?}"
-    );
+    state.borrow_mut().editing = Some((ThreadId(1), 0, "First".into()));
+    fixture.settle();
+    fixture.type_text("!").settle();
+    let draft = || state.borrow().editing.as_ref().map(|(.., text)| text.clone());
+    assert!(draft().is_some_and(|text| text.contains('!') && text.len() == "First!".len()), "typing reaches the edit that opened: {:?}", draft());
+    assert!(fixture.by_label(words.reply.as_str()).is_none(), "the card offers no reply field while the edit is open");
+    assert!(fixture.by_label(words.reply_button.as_str()).is_none(), "nor the Reply button that focuses it");
+    assert!(fixture.by_label(words.resolve.as_str()).is_some(), "Resolve stays");
 
-    // The reply field takes the keyboard; the open edit does not take it back.
-    let reply = shown.fixture.by_label(words.reply.as_str()).expect("the selected card's reply field");
-    shown.fixture.click(&reply).settle();
-    shown.fixture.type_text("x").settle();
-    assert_eq!(shown.state.borrow().reply, "x", "the reply field keeps the keyboard");
+    // Another field takes the keyboard; the open edit does not take it back.
+    let elsewhere = fixture.by_label("Elsewhere").expect("the host's field");
+    fixture.click(&elsewhere).settle();
+    fixture.idle(3);
+    fixture.type_text("x").settle();
+    assert_eq!(host.borrow().as_str(), "x", "the other field keeps the keyboard");
+    assert!(draft().is_some_and(|text| !text.contains('x')), "the edit does not take the keyboard back: {:?}", draft());
 }
 
 /// Guards `CommentBalloons::read_only`: while comments cannot change, a selected card takes no typing, as the panel's
@@ -184,7 +215,7 @@ fn an_edit_that_opens_takes_the_keyboard() {
 #[trial]
 fn a_read_only_card_takes_no_typing() {
     let threads = vec![(thread(1, "First"), 100.0)];
-    let selected = CommentsPanelState { selected: Some(ThreadId(1)), ..CommentsPanelState::default() };
+    let selected = selecting(1);
     let mut shown = Shown::with(threads, selected, BalloonPlace::Column, room(), Direction::Ltr, true);
     let words = CommentsWords::default();
     assert!(shown.fixture.by_label(words.reply.as_str()).is_none(), "a read-only card shows no reply field");
@@ -200,7 +231,7 @@ fn a_read_only_card_takes_no_typing() {
 #[trial]
 fn a_selected_card_in_buttons_form_reports_reply_resolve_reopen_and_delete() {
     let words = CommentsWords::default();
-    let selected = || CommentsPanelState { selected: Some(ThreadId(1)), ..CommentsPanelState::default() };
+    let selected = || selecting(1);
     let open = vec![(thread(1, "Open"), 100.0)];
     let mut shown = Shown::new(open.clone(), selected(), BalloonPlace::Column, room(), Direction::Ltr);
 
@@ -246,7 +277,7 @@ fn balloons_stack_without_overlap_clip_long_bodies_and_keep_the_next_card_in_vie
     let mut locked = thread(4, "Locked body");
     locked.locked = true;
     let threads = vec![(thread(1, &long), 100.0), (thread(2, "Short."), 110.0), (thread(3, &long), 120.0), (locked, 130.0)];
-    let state = CommentsPanelState { selected: Some(ThreadId(3)), ..CommentsPanelState::default() };
+    let state = selecting(3);
     let shown = Shown::new(threads, state, BalloonPlace::Column, vec2(900.0, 1100.0), Direction::Ltr);
     let texts = shown.fixture.texts().to_vec();
     let line = texts.iter().find(|text| text.text == "Short.").map(|text| text.rect.height()).expect("the short card's body");

@@ -72,8 +72,9 @@ pub fn register_contract(input: TokenStream) -> TokenStream {
     expanded(component::register(input.into()))
 }
 
-/// Writes one setter per `#[prop]` field: `#[prop]`, `#[prop(into)]`, `#[prop(flag)]`, `#[prop(name = "..")]`.
-/// The field's doc comment is the setter's. `#[prop(quantity = "..")]` names what a numeric prop measures; the
+/// Writes one setter per `#[prop]` field: `#[prop]`, `#[prop(into)]`, `#[prop(optional)]`, `#[prop(flag)]`,
+/// `#[prop(name = "..")]`. An optional field normally gets a setter taking its inner value; `optional` makes the
+/// setter take the `Option` itself, so it can set or clear the value. The field's doc comment is the setter's. `#[prop(quantity = "..")]` names what a numeric prop measures; the
 /// `props/point-size` lint reads it as the declaration that the number is not a size in points, and it changes no
 /// generated code.
 ///
@@ -105,9 +106,10 @@ pub fn derive_plain_data(input: TokenStream) -> TokenStream {
 /// `#[memo_props(address = "why")]` and feeds where it points. A field another field of the same variant stands for (a
 /// closure a generation counter covers) carries `#[memo_props(covered_by = "<field>", reason = "why")]` and feeds
 /// nothing; the named field must exist and feed the key itself. A type parameter is bound by `MemoProps`, except one
-/// marked `#[memo_props(stateless)]`: the type of a callback held as `Stateless<E>`, which no fn item or closure
-/// implements `MemoProps` for, is bound by `'static` only (`struct Bar<#[memo_props(stateless)] E> { english:
-/// Stateless<E> }`). A type that is a handle to state written during the pass, or a context rebuilt each pass, carries
+/// that only `covered_by` fields name, which feeds nothing and takes no bound (the app state `&mut S` a shell slot's view
+/// holds), one that only `hash` fields name, bound by `Hash + Sync`, and one marked `#[memo_props(stateless)]`: the type
+/// of a callback held as `Stateless<E>`, which no fn item or closure implements `MemoProps` for, is bound by `'static`
+/// only (`struct Bar<#[memo_props(stateless)] E> { english: Stateless<E> }`). A type that is a handle to state written during the pass, or a context rebuilt each pass, carries
 /// `#[memo_props(every_pass = "why")]`: it feeds no field, and a view whose key holds it runs in every pass.
 #[proc_macro_derive(MemoProps, attributes(memo_props))]
 pub fn derive_memo_props(input: TokenStream) -> TokenStream {
