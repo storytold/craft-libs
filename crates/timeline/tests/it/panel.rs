@@ -1434,6 +1434,36 @@ fn a_smooth_drag_lands_on_the_target_it_shows() {
     }
 }
 
+/// A smooth drag passes a snap target between frames by, for one on a frame near it: it never lands between frames.
+#[trial]
+fn a_smooth_drag_lands_on_a_frame_past_a_target_between_frames() {
+    let points = 12.0;
+    for (tool, seconds, inset) in
+        [(TimelineTool::Selection, 7.0, 0.0), (TimelineTool::Selection, 6.0, EDGE_INSET), (TimelineTool::Rolling, 6.0, EDGE_INSET)]
+    {
+        let target = RATE.snap_nearest(secs(6.2));
+        // Half a frame past the target, and nearer to where the pointer ends.
+        let between = target + Tick((RATE.snap_nearest(target + secs(0.04)) - target).0 / 2);
+        let mut panel = zoomed_on_a_cut_at(points);
+        panel.set(|sequence| {
+            (sequence.snap, sequence.smooth, sequence.tool) = (true, true, tool);
+            sequence.clips.push((ClipId(9), V2, TimeRange::from_bounds(target, secs(9.0))));
+            sequence.clips.push((ClipId(10), A1, TimeRange::from_bounds(between, secs(9.0))));
+        });
+        let from = panel.at(V1, seconds) + Vec2::new(inset, 0.0);
+        let by = Vec2::new(panel.at(V1, between.seconds()).x - panel.at(V1, 6.0).x, 0.0);
+        panel.fixture.drag_hold_at(from, by);
+        panel.fixture.release_at(from + by);
+        let left = panel.clip_events().into_iter().find_map(|event| match event {
+            EditEvent::Commit { after: ClipEdit::Move { delta, .. } | ClipEdit::Trim { delta, .. } | ClipEdit::Roll { delta, .. }, .. } => {
+                Some(delta)
+            }
+            _ => None,
+        });
+        assert_eq!(left, Some(target - secs(6.0)), "the {tool:?} drag from {seconds} s lands on the target on a frame");
+    }
+}
+
 /// With snapping on, an edge leaves the cut it is dragged from at once: the neighbour's edge there does not hold it.
 #[trial]
 fn a_dragged_edge_leaves_its_cut_at_once() {
