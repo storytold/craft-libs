@@ -397,7 +397,7 @@ impl Component for Segment {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        face::measure(cx, &self.spec(cx.resolved.label))
+        face::measure(cx, &self.spec(cx.resolved.label), cx.style.icon.side)
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
