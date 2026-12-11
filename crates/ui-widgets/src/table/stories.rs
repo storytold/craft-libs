@@ -2,7 +2,8 @@
 
 use super::{Table, sort_rows};
 use crate::contract::{Bind, CollectionEvent, ColumnEvent, ColumnKind, ColumnSort, ColumnSpec, ShowCollection as _, ToggleColumn};
-use crate::list::{ListRow, ToggleCell};
+use crate::list::{ListRow, ThumbSize, ToggleCell};
+use crate::runtime::commands::CommandRef;
 use crate::testing::pointer::{moved, secondary};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use crate::text::TextField;
@@ -16,6 +17,13 @@ const SIZE: ColumnKey = ColumnKey::new("size");
 const MODIFIED: ColumnKey = ColumnKey::new("modified");
 const WARNINGS: ColumnKey = ColumnKey::new("warnings");
 const KEEP: ColumnKey = ColumnKey::new("keep");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, craft_ui_macros::CommandSet)]
+#[command(prefix = "tableStory", story)]
+enum TableStoryCommand {
+    #[command(label = "Edit Columns…")]
+    EditColumns,
+}
 
 /// Sizes in megabytes with one decimal, as a file list shows them.
 const MEGABYTES: FileSize = FileSize::BINARY.smallest(SizeUnit::Mega);
@@ -137,7 +145,7 @@ fn table(
         });
     let widths = data.value("widths", Widths::new());
     for event in &out.events {
-        let CollectionEvent::Column(ColumnEvent::Resized { key, width }) = event else { continue };
+        let CollectionEvent::Column(ColumnEvent::Resized { key, width, .. }) = event else { continue };
         match widths.iter_mut().find(|(held, _)| held == key) {
             Some((_, held)) => *held = *width,
             None => widths.push((key.clone(), *width)),
@@ -162,6 +170,55 @@ fn open_header_menu(fixture: &mut Fixture) {
 #[story(Table<'static, usize>, covers = [Open], drive = Drive::Custom(open_header_menu))]
 fn table_header_menu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     table(ui, data, files(12), Some(ColumnSort::ascending(NAME)), true, false, Selection::default())
+}
+
+#[story(Table<'static, usize>, covers = [], drive = Drive::Custom(open_header_menu), title = "Header menu with host rows")]
+fn table_header_menu_with_host_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let ran = data.take_commands(ui).iter().any(|fired| fired.command == CommandRef::from(TableStoryCommand::EditColumns));
+    if ran {
+        *data.value("edit_columns", false) = true;
+    }
+    let rows = files(12);
+    let mut output: StoryOutput = Table::<usize>::new("Files", columns(false, &Widths::new()))
+        .header_commands(vec![CommandRef::from(TableStoryCommand::EditColumns)])
+        .show_items(ui, &Files(&rows), &mut |key, icx| ListRow::new(rows[*key].name.clone()).cells(icx.cells()))
+        .into();
+    if *data.value("edit_columns", false) {
+        output.readout = Some("Edit Columns requested".into());
+    }
+    output
+}
+
+#[story(Table<'static, usize>, covers = [], drive = Drive::Never)]
+fn thumbnails_following_zoom(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let rows = files(4);
+    Table::<usize>::new("Files", columns(false, &Widths::new()))
+        .thumb_zoom(2.0)
+        .show_items(ui, &Files(&rows), &mut |key, icx| {
+            ListRow::new(rows[*key].name.clone()).cells(icx.cells()).thumb(ThumbSize::Medium, |cx, rect| {
+                cx.surface(rect, crate::style::SurfaceKind::Raised, crate::style::Corners::None);
+            })
+        })
+        .into()
+}
+
+/// A leading label column: the colour labels of some files stand in a column at the rows' start, before the tree
+/// indent of the files inside a folder; rows without a label keep its room and the Name header indents past it.
+#[story(Table<'static, usize>, covers = [], drive = Drive::Never)]
+fn leading_label_column(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let rows = files(5);
+    let labels = [Some(("Violet", craft_theme::Srgba::rgb(0.55, 0.35, 0.85))), None, Some(("Iris", craft_theme::Srgba::rgb(0.35, 0.45, 0.9)))];
+    Table::<usize>::new("Files", columns(false, &Widths::new()))
+        .label_chip_column(NAME)
+        .show_items(ui, &Files(&rows), &mut |key, icx| {
+            let row = ListRow::new(rows[*key].name.clone()).cells(icx.cells()).depth(usize::from(*key > 0 && *key < 4));
+            let row = if *key == 0 { row.group(true) } else { row };
+            match labels.get(*key).copied().flatten() {
+                Some((name, color)) => row.label_chip(color, name),
+                None => row,
+            }
+        })
+        .into()
 }
 
 #[story(Table<'static, usize>, covers = [One], drive = Drive::Never)]

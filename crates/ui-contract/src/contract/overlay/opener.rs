@@ -7,7 +7,7 @@ use crate::runtime::egui::areas::{self};
 use crate::runtime::egui::response;
 use crate::runtime::{keys, pointer};
 use craft_behavior::PointerButton;
-use egui::{Context, Id, Rect, Response};
+use egui::{Context, Id, Pos2, Rect, Response};
 
 /// How a free-standing popup's trigger fires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +53,10 @@ pub struct Opener {
     pub trigger: Trigger,
     /// Whether the opener was enabled in the pass that recorded it; a disabled opener closes the layer.
     pub enabled: bool,
+    /// Whether any of the opener's rect lay inside its clip in the pass that recorded it. An opener a scroll moved out
+    /// of its view (a submenu row scrolled past its menu's strips) is no longer shown, and closes the layer as a
+    /// disabled one does. An opener with no area (no pass laid it out yet) counts as shown.
+    pub(crate) shown: bool,
     /// Where the layer hangs when this opener opened it. `None` hangs it at the opener's rect, or, for a
     /// `Trigger::Context` opener, at the pointer a release opened it at or the rect its key request named.
     pub anchor: Option<Anchor>,
@@ -71,6 +75,18 @@ pub struct Opener {
 }
 
 impl Opener {
+    /// The device-independent screen position of this pass's secondary release that would open
+    /// a context menu on `anchor`. Uses the same layer and anchor bounds as the context trigger,
+    /// including while the press lifecycle still holds capture. Keyboard requests return none.
+    pub fn context_release_at(anchor: &Response) -> Option<Pos2> {
+        if !anchor.enabled() {
+            return None;
+        }
+        pointer::with_pass_pointer(&anchor.ctx, |pass| {
+            pass.frame.as_ref().and_then(|frame| frame.pick_pos.and_then(|pos| context_release_at(anchor, frame, pos)))
+        })
+    }
+
     pub(super) fn new(anchor: &Response, trigger: Trigger) -> Opener {
         // The opener's `Response` carries the press path's verdict, for a root with its own egui widget and for an
         // arena member alike: whether the open press is on it and whether a click released on it.
@@ -84,12 +100,9 @@ impl Opener {
             let inside = frame
                 .pos
                 .is_some_and(|pos| anchor.rect.contains(areas::layer_map(&anchor.ctx, anchor.layer_id).map_or(pos, |map| map.to_layer(pos))));
-            let by_pointer = inside
-                && frame.release == Some(PointerButton::Secondary)
-                && frame
-                    .pos
-                    .and_then(|pos| areas::layer_at(&anchor.ctx, pos))
-                    .is_some_and(|at| areas::within_layer(&anchor.ctx, at, anchor.layer_id));
+            // Existing popup triggers keep using the current pointer; the public release query
+            // separately retains the event position when a later move shares this pass.
+            let by_pointer = frame.pos.and_then(|pos| context_release_at(anchor, frame, pos)).is_some();
             // A root opener opens on the primary press inside it, as a pop-up button does, however long the press is
             // then held; a `Click` opener's release completes the click that press began.
             let primary = pressed_on && frame.press.is_some_and(|press| press.button == PointerButton::Primary);
@@ -118,6 +131,7 @@ impl Opener {
             layer: anchor.layer_id,
             trigger,
             enabled: anchor.enabled(),
+            shown: !anchor.rect.is_positive() || anchor.interact_rect.is_positive(),
             anchor: None,
             others: Vec::new(),
             fired,
@@ -142,6 +156,14 @@ impl Opener {
         let (opener, opening) = found.unwrap_or((self, self.opening));
         (opener, stored.unwrap_or(opening))
     }
+}
+
+// The pointer branch of a context opener, shared with hosts that handle a distant release themselves.
+fn context_release_at(anchor: &Response, frame: &pointer::PointerFrame, pos: Pos2) -> Option<Pos2> {
+    (frame.release == Some(PointerButton::Secondary)
+        && anchor.rect.contains(areas::layer_map(&anchor.ctx, anchor.layer_id).map_or(pos, |map| map.to_layer(pos)))
+        && areas::layer_at(&anchor.ctx, pos).is_some_and(|at| areas::within_layer(&anchor.ctx, at, anchor.layer_id)))
+    .then_some(pos)
 }
 
 /// Whether a secondary-button release lands inside `response`'s rect, where its clip shows it, in this pass: the secondary click a
