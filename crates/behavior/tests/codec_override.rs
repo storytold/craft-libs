@@ -179,6 +179,11 @@ fn refuse_letters_keeps_arithmetic_operators_and_leaves_numeric_only_strict() {
         for c in ['+', '*', '/'] {
             assert_eq!(both.filter(c), strict.filter(c), "numeric_only wins over refuse_letters for {c:?}");
         }
+        let zoom = original.clone().zoom_typing();
+        let zoom_letters = zoom.clone().refuse_letters();
+        for c in "0123456789+-*/:aq%".chars().chain([decimal]) {
+            assert_eq!(zoom_letters.filter(c), zoom.filter(c), "zoom typing keeps its own alphabet for {c:?}");
+        }
         assert_ne!(letters, original);
         assert_eq!(letters, letters.clone());
     }

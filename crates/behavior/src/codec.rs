@@ -386,7 +386,8 @@ impl NumberCodec {
 
     /// Limits inserted text to supported decimal digits, the reader's decimal mark, minus and the arithmetic operators
     /// `+`, `*` and `/`, so letters are refused while typed arithmetic ("100/2", "10+5", "3*4") still reaches the parser.
-    /// Parsing is unchanged. [`numeric_only`](Self::numeric_only), when also set, is the stricter alphabet and wins.
+    /// Parsing is unchanged. [`numeric_only`](Self::numeric_only) and zoom typing, when also set, keep their own narrower
+    /// alphabets.
     #[must_use]
     pub fn refuse_letters(mut self) -> Self {
         self.refuse_letters = true;
@@ -637,7 +638,8 @@ impl Codec for NumberCodec {
         if self.numeric_only {
             return crate::quantity::digit(c).is_some() || c == '-' || c == self.reader.decimal_separator();
         }
-        if self.refuse_letters {
+        // Zoom typing's own alphabet already refuses letters and keeps its narrower set of signs.
+        if self.refuse_letters && !self.zoom {
             return crate::quantity::digit(c).is_some() || matches!(c, '+' | '-' | '*' | '/') || c == self.reader.decimal_separator();
         }
         !self.zoom
