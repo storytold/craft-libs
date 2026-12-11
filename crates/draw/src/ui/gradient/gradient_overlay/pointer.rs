@@ -10,7 +10,7 @@ use craft_ui::contract::{Cx, Edit as _, Focus as _, Pointer as _, Remember as _}
 use egui::Pos2;
 
 use super::GradientOverlay;
-use super::parts::{keyboard_order, part_ref, selection_of};
+use super::parts::{keyboard_order, part_ref};
 use crate::ui::gradient::gradient_line::{MIN_MIDPOINT_GAP, project};
 use crate::ui::gradient::{GradientLine, LineGradient, LinePart};
 use craft_color_ui::ui::gradient::stops::{self, round_location};
@@ -67,7 +67,7 @@ impl GradientOverlay<'_> {
             match press.phase {
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary && !mods.cmd => {
                     *cx.press_slot::<Held>() = Some(self.held(cx, part, value, mods));
-                    if let Some(selected) = selection_of(part) {
+                    if let Some(selected) = self.selection_of(value, part) {
                         self.select(cx, Some(selected));
                     }
                     if press.double_pressed() {
@@ -117,7 +117,7 @@ impl GradientOverlay<'_> {
             }
             if context_click(&press).is_some() {
                 self.report.context = Some(part);
-                if let Some(selected) = selection_of(part) {
+                if let Some(selected) = self.selection_of(value, part) {
                     self.select(cx, Some(selected));
                 }
             }

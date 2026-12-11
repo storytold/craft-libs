@@ -46,15 +46,6 @@ pub(super) fn line_part(part: PartRef) -> Option<LinePart> {
     }
 }
 
-/// The stop or midpoint a part selects.
-pub(super) fn selection_of(part: LinePart) -> Option<StopRef> {
-    match part {
-        LinePart::Stop(i) => Some(StopRef::Color(i)),
-        LinePart::Midpoint(i) => Some(StopRef::Midpoint(StopRow::Color, i)),
-        LinePart::Line | LinePart::Start | LinePart::End => None,
-    }
-}
-
 /// The parts of `value` in keyboard order: the line, the start, the stops and midpoints by location, the end.
 pub(super) fn keyboard_order(value: &LineGradient, midpoints: bool) -> Vec<LinePart> {
     let mut order = vec![LinePart::Line, LinePart::Start];
@@ -69,6 +60,26 @@ pub(super) fn keyboard_order(value: &LineGradient, midpoints: bool) -> Vec<LineP
 }
 
 impl GradientOverlay<'_> {
+    /// The colour stop at an end handle of `value`: stop 0 at the start and the last at the end, swapped under
+    /// `reverse`.
+    pub(super) fn end_stop(&self, value: &LineGradient, part: LinePart) -> Option<usize> {
+        let last = value.stops.color.len().checked_sub(1)?;
+        match part {
+            LinePart::Start | LinePart::End => Some(if (part == LinePart::Start) != self.reverse { 0 } else { last }),
+            _ => None,
+        }
+    }
+
+    /// The stop or midpoint a part of `value` selects: an end selects the colour stop at it.
+    pub(super) fn selection_of(&self, value: &LineGradient, part: LinePart) -> Option<StopRef> {
+        match part {
+            LinePart::Stop(i) => Some(StopRef::Color(i)),
+            LinePart::Midpoint(i) => Some(StopRef::Midpoint(StopRow::Color, i)),
+            LinePart::Start | LinePart::End => self.end_stop(value, part).map(StopRef::Color),
+            LinePart::Line => None,
+        }
+    }
+
     /// The parts: handles at handle priority (end, start, stop, midpoint, in that order), the line under them, all in
     /// one roving group so Page keys, Home and End pick the next part.
     pub(super) fn declare_parts(&self, cx: &mut PartsCx<'_, Self>) {
@@ -102,9 +113,10 @@ impl GradientOverlay<'_> {
             let builder =
                 cx.part(part_ref(part), shape).sense(sense).priority(HitPriority::new(level, sub)).cursor(cursor).drag_cursor(CursorIcon::Grabbing);
             if live {
-                // A stop removes itself on Delete (`keys`): it declares it, so the app's routing reaches it either way.
+                // A stop removes itself on Delete and an end asks for the gradient's removal (`keys`): they declare it,
+                // so the app's routing reaches them either way.
                 let builder = builder.focusable();
-                if matches!(part, LinePart::Stop(_)) {
+                if matches!(part, LinePart::Stop(_) | LinePart::Start | LinePart::End) {
                     builder.deletes();
                 }
             }

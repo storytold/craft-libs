@@ -98,14 +98,16 @@ const TEAR_OFF: f32 = 36.0;
 ///   the drag ends there, more than the style's tear-off distance from the line while its row is above `rules.min`, a
 ///   midpoint moves within its segment. Alt drags a copy of a stop with [`alt_copies`](Self::alt_copies). Every update is
 ///   the whole edit of the gradient at the press. Ends and the line snap through the canvas's `Snap`.
-/// - A press on a stop or midpoint selects it and the selection follows a dragged stop. A click on the line adds a colour
+/// - A press on a stop or midpoint selects it, a press on an end the colour stop at it (stop 0 or the last, swapped under
+///   `reverse`), and the selection follows a dragged stop. A click on the line adds a colour
 ///   stop there and selects it. A double-click on a stop, or on an end for the stop there, sets
 ///   [`color_requested`](GradientOverlayOutput::color_requested). A secondary click sets
 ///   [`context`](GradientOverlayOutput::context).
 /// - Keys (one Tab stop): Page Down and Page Up pick the next and previous part, Home and End the first and last: the
 ///   line, the start, the stops and midpoints in location order, the end. Picking a stop or midpoint selects it. The
 ///   arrows move a picked stop or midpoint by 1 %, 10 % with Shift, Left always lowering the location, and a picked end
-///   or the line by 1 document unit, 10 with Shift. Delete and Backspace remove a stop, Insert and Cmd/Ctrl+Enter add one
+///   or the line by 1 document unit, 10 with Shift. Delete and Backspace remove a stop; on an end with its stop selected they set
+///   [`delete_requested`](GradientOverlayOutput::delete_requested) and change nothing. Insert and Cmd/Ctrl+Enter add one
 ///   halfway after the picked stop. Enter and Space on a colour stop or an end set `color_requested`. Each change is one
 ///   Set.
 /// - With [`shared_selection`](Self::shared_selection) the overlay and a [`GradientEditor`](craft_color_ui::ui::gradient::GradientEditor) share one selected stop.
@@ -155,6 +157,7 @@ struct Report {
     selected: Option<StopRef>,
     /// The dragged stop is torn off the line: the drag's release removes it.
     torn: bool,
+    delete_requested: bool,
 }
 
 impl<'a> GradientOverlay<'a> {
@@ -208,16 +211,9 @@ impl<'a> GradientOverlay<'a> {
     /// The colour a part asks for: a colour stop's, or the one at an end handle (stop 0 or the last, swapped under
     /// `reverse`).
     fn color_request(&self, value: &LineGradient, part: LinePart) -> Option<StopColor> {
-        let len = value.stops.color.len();
         let index = match part {
             LinePart::Stop(i) => i,
-            LinePart::Start | LinePart::End if len > 0 => {
-                if (part == LinePart::Start) != self.reverse {
-                    0
-                } else {
-                    len - 1
-                }
-            }
+            LinePart::Start | LinePart::End => self.end_stop(value, part)?,
             _ => return None,
         };
         let stop = value.stops.color.get(index)?;
@@ -258,6 +254,9 @@ pub struct GradientOverlayOutput {
     pub context: Option<LinePart>,
     /// The selected stop or midpoint after this pass.
     pub selected: Option<StopRef>,
+    /// Delete or Backspace on an end handle with its colour stop selected. The stop at an end is not removed on the
+    /// canvas: the host removes the whole gradient (a gradient fill layer, say).
+    pub delete_requested: bool,
 }
 
 impl Outcome for GradientOverlayOutput {
@@ -354,8 +353,8 @@ impl Component for GradientOverlay<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> GradientOverlayOutput {
-        let Report { color_requested, picked, hovered, context, selected, .. } = self.report;
-        GradientOverlayOutput { edit: cx.edit_response(), color_requested, picked, hovered, context, selected }
+        let Report { color_requested, picked, hovered, context, selected, delete_requested, .. } = self.report;
+        GradientOverlayOutput { edit: cx.edit_response(), color_requested, picked, hovered, context, selected, delete_requested }
     }
 }
 
