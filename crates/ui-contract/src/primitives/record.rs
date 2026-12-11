@@ -17,6 +17,9 @@ pub struct PaintRecord {
     pub baseline: Option<f32>,
     /// The faces painted this frame.
     pub faces: Vec<FaceRecord>,
+    /// The full text of the first run each face painted this frame cut, by its part: the tooltip of a part with no
+    /// tooltip of its own while the pointer or the keyboard is on it, when the component has none either.
+    pub cut_faces: Vec<(PartRef, String)>,
     /// Child edits adopted with `cx.adopt`, read at step 15.
     pub adopted: Vec<Adopted>,
     /// The corners of the component's surface, which a faded component's veil takes; square without a surface.
