@@ -22,7 +22,7 @@ impl Meter {
 }
 
 impl TimeDivisions for Meter {
-    fn lines(&self, range: TimeRange, points_per_second: f64, min_gap: f32) -> Vec<Division> {
+    fn lines(&self, range: TimeRange, points_per_second: f64, min_gap: f32, _: f32) -> Vec<Division> {
         let beats_shown = self.beat.seconds() * points_per_second >= f64::from(min_gap);
         let first = range.start.0.div_euclid(self.beat.0);
         let last = range.end().0.div_euclid(self.beat.0);
@@ -42,6 +42,49 @@ impl TimeDivisions for Meter {
         let bar = self.bar();
         TimeRange::new(Tick(t.0.div_euclid(bar) * bar), Tick(bar))
     }
+}
+
+/// Divisions that note the label room each call of `lines` is given, around a meter.
+struct Noted(Meter, std::sync::Mutex<Vec<(f32, f32)>>);
+
+impl TimeDivisions for Noted {
+    fn lines(&self, range: TimeRange, points_per_second: f64, min_gap: f32, label_room: f32) -> Vec<Division> {
+        self.1.lock().map(|mut noted| noted.push((min_gap, label_room))).ok();
+        self.0.lines(range, points_per_second, min_gap, label_room)
+    }
+
+    fn cell_at(&self, t: Tick) -> TimeRange {
+        self.0.cell_at(t)
+    }
+
+    fn major_at(&self, t: Tick) -> TimeRange {
+        self.0.major_at(t)
+    }
+}
+
+/// The ruler hands the view's divisions the room its labels take, from its own type: a finite room wider than the gap
+/// its ticks keep, so a host's grid numbers its bars by the ruler's labels and keeps no size of its own.
+#[trial]
+fn the_ruler_gives_the_divisions_its_label_room() {
+    use craft_timeline::ui::{TimelineRuler, TimelineView};
+    use craft_timeline::{FrameRate, TimeFormat};
+    use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+    let noted = Arc::new(Noted(Meter::new(Tick(TICKS_PER_SECOND / 2), 4), std::sync::Mutex::new(Vec::new())));
+    let divisions: Arc<dyn TimeDivisions> = noted.clone();
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut playhead = Tick::ZERO;
+        TimelineView::new("Time", Bind::given(TimeView::new(Tick::ZERO, 40.0)), TimeFormat::timecode(FrameRate::FPS_24), seconds(60.0))
+            .strip()
+            .divisions(Arc::clone(&divisions))
+            .show(ui, |ui, _| TimelineRuler::new("Ruler", Bind::bound(&mut playhead)).show(ui));
+    });
+    fixture.room(egui::vec2(600.0, 80.0)).settle();
+    let calls = noted.1.lock().map(|noted| noted.clone()).unwrap_or_default();
+    assert!(!calls.is_empty(), "premise: the ruler asked the divisions for its lines");
+    assert!(
+        calls.iter().all(|(gap, room)| room.is_finite() && room > gap),
+        "the ruler's label room is finite and wider than its tick gap: {calls:?}"
+    );
 }
 
 fn seconds(s: f64) -> Tick {

@@ -29,7 +29,7 @@ const HIGH: u8 = 72;
 struct FourFour;
 
 impl TimeDivisions for FourFour {
-    fn lines(&self, range: TimeRange, points_per_second: f64, min_gap: f32) -> Vec<Division> {
+    fn lines(&self, range: TimeRange, points_per_second: f64, min_gap: f32, _: f32) -> Vec<Division> {
         let step = if BEAT.seconds() * points_per_second >= f64::from(min_gap) { BEAT } else { BAR };
         let (first, last) = (range.start.0.div_euclid(step.0), range.end().0.div_euclid(step.0));
         (first..=last)

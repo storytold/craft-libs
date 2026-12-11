@@ -105,20 +105,18 @@ pub fn ruler_ladder(base: i64, line: f32) -> StepLadder {
     spaced_ladder(base, line, LABEL_GAP_LINES)
 }
 
-/// The divisions of a ruler with none set: the timecode ticks of `format`'s timecode base, whose labels are `line`
-/// points high and `gap` label heights apart. A major tick is level 0 and carries its timecode, a mid tick level 1
-/// and a minor tick level 2, so the ruler draws them as it draws any divisions.
+/// The divisions of a ruler with none set: the timecode ticks of `format`'s timecode base, labelled ticks the label
+/// room apart. A major tick is level 0 and carries its timecode, a mid tick level 1 and a minor tick level 2, so the
+/// ruler draws them as it draws any divisions.
 struct TimecodeDivisions {
     format: TimeFormat,
-    line: f32,
-    gap: f32,
 }
 
 impl TimeDivisions for TimecodeDivisions {
-    fn lines(&self, range: TimeRange, points_per_second: f64, min_gap: f32) -> Vec<Division> {
+    fn lines(&self, range: TimeRange, points_per_second: f64, min_gap: f32, label_room: f32) -> Vec<Division> {
         let axis = TimeAxis::new(TimeView::new(range.start, points_per_second), self.format, range.end());
         let width = (range.duration.seconds() * points_per_second) as f32;
-        let ladder = StepLadder::new(self.format.rate.timecode_base(), self.line * self.gap, min_gap);
+        let ladder = StepLadder::new(self.format.rate.timecode_base(), label_room, min_gap);
         ruler_ticks(&axis, width, ladder)
             .into_iter()
             .map(|tick| {
@@ -789,10 +787,10 @@ impl TimelineRuler<'_> {
         let style = cx.style;
         let visible = TimeRange::from_bounds(axis.view.start, axis.tick_at(rect.right(), rect.left()));
         let set = time_divisions(&cx.env);
-        let timecode = TimecodeDivisions { format: axis.format, line: style.line, gap: style.label_gap };
+        let timecode = TimecodeDivisions { format: axis.format };
         let divisions: &dyn TimeDivisions = set.as_deref().unwrap_or(&timecode);
         let ticks = divisions
-            .lines(visible, axis.view.points_per_second, tick_gap(style.line))
+            .lines(visible, axis.view.points_per_second, tick_gap(style.line), style.line * style.label_gap)
             .into_iter()
             .map(|line| TimeTick { at: line.at, label: line.label.filter(|_| line.level == 0), rank: rank_of(line.level) })
             .collect();

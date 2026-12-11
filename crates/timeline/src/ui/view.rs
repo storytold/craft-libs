@@ -992,7 +992,8 @@ impl<'a> TimelineView<'a> {
         }
         let mut grid = GridLines::default();
         grid.extent = Some(kurbo::Rect::new(f64::from(area.left()), f64::from(area.top()), f64::from(area.right()), f64::from(area.bottom())));
-        for line in divisions.lines(visible, pps, cx.style.grid_gap) {
+        // The grid draws no labels.
+        for line in divisions.lines(visible, pps, cx.style.grid_gap, f32::INFINITY) {
             let x = axis.x_of(line.at, left);
             if !(area.left()..=area.right()).contains(&x) {
                 continue;

@@ -43,7 +43,7 @@ impl Meter {
 }
 
 impl TimeDivisions for Meter {
-    fn lines(&self, _: TimeRange, _: f64, _: f32) -> Vec<Division> {
+    fn lines(&self, _: TimeRange, _: f64, _: f32, _: f32) -> Vec<Division> {
         Vec::new()
     }
 
@@ -108,10 +108,14 @@ fn cursor_rig(rtl: bool) -> Rig {
             .show(ui, |ui, _| {
                 let source = Tracks::new(&tracks);
                 let none: [ClipInfo<'_>; 0] = [];
-                TrackStack::new("Tracks", &header, &words).tracks(&tracks).cursor(Bind::bound(&mut *cursor)).show_items(ui, &source, &mut |key, icx| {
-                    let at = tracks.iter().position(|track| track.id == *key).unwrap_or(0);
-                    TrackRow::new(&tracks[at], icx.cells().to_vec(), ClipLane::new(&none), false, false)
-                })
+                TrackStack::new("Tracks", &header, &words).tracks(&tracks).cursor(Bind::bound(&mut *cursor)).show_items(
+                    ui,
+                    &source,
+                    &mut |key, icx| {
+                        let at = tracks.iter().position(|track| track.id == *key).unwrap_or(0);
+                        TrackRow::new(&tracks[at], icx.cells().to_vec(), ClipLane::new(&none), false, false)
+                    },
+                )
             });
         if let Some(out) = shown.inner {
             shown_stack.set(Some(out.response.id));

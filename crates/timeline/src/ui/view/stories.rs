@@ -151,8 +151,6 @@ const BEATS_PER_BAR: i64 = 4;
 const CELLS_PER_BEAT: i64 = 4;
 /// The bars a phrase of the fixed meter groups.
 const BARS_PER_PHRASE: i64 = 4;
-/// The least room a bar number of the fixed meter takes, in points: closer bars number every second, fourth, ... one.
-const BAR_LABEL_ROOM: f32 = 36.0;
 /// The most lines one call gives, however wide the range.
 const MOST_LINES: usize = 4096;
 /// The beat of the stories' fixed meter: 120 beats a minute.
@@ -190,20 +188,21 @@ impl FixedMeter {
 }
 
 impl TimeDivisions for FixedMeter {
-    fn lines(&self, range: TimeRange, points_per_second: f64, min_gap: f32) -> Vec<Division> {
+    fn lines(&self, range: TimeRange, points_per_second: f64, min_gap: f32, label_room: f32) -> Vec<Division> {
         if !(points_per_second > 0.0 && points_per_second.is_finite()) || range.is_empty() {
             return Vec::new();
         }
         let points = |step: Tick| (step.seconds() * points_per_second) as f32;
         let (bar, beat) = (self.bar(), self.beat);
         let quarter = (beat / CELLS_PER_BEAT).max(Tick(1));
-        // Bars closer than the gap thin out by doubling, as do their numbers under the label room.
+        // Bars closer than the gap thin out by doubling, as do their numbers under the ruler's label room: closer bars
+        // number every second, fourth, ... one.
         let mut bars = 1_i64;
         while points(bar * bars) < min_gap && bars < 1 << 20 {
             bars *= 2;
         }
         let mut numbered = bars;
-        while points(bar * numbered) < BAR_LABEL_ROOM && numbered < 1 << 20 {
+        while points(bar * numbered) < label_room && numbered < 1 << 20 {
             numbered *= 2;
         }
         let step = if points(quarter) >= min_gap {

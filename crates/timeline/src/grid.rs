@@ -46,8 +46,10 @@ impl Phrase {
 /// The grid of a timeline: where its lines stand and which cell holds a time. Shared as `Arc<dyn TimeDivisions>`.
 pub trait TimeDivisions: Send + Sync {
     /// The lines in `range`, down to the finest level whose lines stand at least `min_gap` points apart at
-    /// `points_per_second`.
-    fn lines(&self, range: TimeRange, points_per_second: f64, min_gap: f32) -> Vec<Division>;
+    /// `points_per_second`. A line carries a label only where labelled lines stand at least `label_room` points apart:
+    /// the ruler passes the room its labels take from its own type; a caller that draws no labels (the view's grid)
+    /// passes `f32::INFINITY`, which labels none.
+    fn lines(&self, range: TimeRange, points_per_second: f64, min_gap: f32, label_room: f32) -> Vec<Division>;
 
     /// The snapping cell holding `t`.
     fn cell_at(&self, t: Tick) -> TimeRange;
