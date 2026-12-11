@@ -115,3 +115,58 @@ fn a_hold_zooms_by_the_pass_clock_whatever_moves_its_passes_bring() {
     let moved = rig.device() / device;
     assert!((moved / small - 1.0).abs() < 1e-9, "moves of 8 points in the pass that starts the hold: {moved} against {small}");
 }
+
+/// A slow release pass with an optional small move before its release position. `earlier_hold` starts the hold in
+/// a previous pass, so crossing the start at release must leave it zooming.
+fn release_pass(animated: bool, by: Vec2, small_move: bool, earlier_hold: bool) -> CanvasView {
+    let mut rig = Rig::new(ZoomTool::new(options(|o| (o.animated_zoom, o.scrubby_zoom) = (animated, true))), hundred);
+    let at = rig.centre();
+    rig.press(at);
+    // Report the host's drag start while still short of the scrub threshold, so the slow pass can deliver Release
+    // immediately. Otherwise the arena reports DragStart first and defers Release to a later pass.
+    rig.tick(FRAME, vec![pointer::moved(at + vec2(5.0, 0.0))]);
+    if earlier_hold {
+        rig.tick(0.4, Vec::new());
+    }
+    let mut events = Vec::new();
+    if small_move {
+        events.push(pointer::moved(at + vec2(1.0, 0.0)));
+    }
+    events.push(pointer::release(at + by));
+    rig.tick(0.4, events);
+    rig.tick(FRAME, Vec::new());
+    rig.view()
+}
+
+#[trial]
+fn a_release_that_first_reaches_the_scrub_start_drops_only_a_same_pass_hold() {
+    for by in [vec2(12.0, 0.0), vec2(100.0, 0.0), vec2(-100.0, 0.0), vec2(0.0, 100.0)] {
+        let scrub = release_pass(false, by, true, false);
+        let plain_release = release_pass(true, by, false, false);
+        let moved_release = release_pass(true, by, true, false);
+        assert_eq!(moved_release, scrub, "release at {by:?} restores the entire press view before starting the scrub");
+        assert_eq!(moved_release, plain_release, "a small move before release makes no difference at {by:?}");
+    }
+}
+
+#[trial]
+fn a_short_release_or_a_hold_from_an_earlier_pass_keeps_its_hold_zoom() {
+    let still = release_pass(true, Vec2::ZERO, false, false);
+    assert!(still.zoom > 1.0, "the same-pass hold zooms");
+    assert_eq!(release_pass(true, vec2(11.0, 0.0), true, false), still, "a short release keeps the same-pass hold");
+    let earlier = release_pass(true, Vec2::ZERO, false, true);
+    assert!(earlier.zoom > still.zoom, "an earlier hold keeps advancing");
+    assert_eq!(release_pass(true, vec2(100.0, 0.0), true, true), earlier, "a distant release preserves an earlier hold");
+}
+
+#[trial]
+fn cancelling_a_same_pass_hold_restores_the_press_view_and_release_cannot_reapply_it() {
+    let mut rig = Rig::new(ZoomTool::new(options(|o| (o.animated_zoom, o.scrubby_zoom) = (true, true))), hundred);
+    let at = rig.centre();
+    let start = rig.view();
+    rig.press(at);
+    rig.tick(0.4, vec![pointer::window_blurred()]);
+    assert_eq!(rig.view(), start, "losing focus cancels the hold and restores the press view");
+    rig.release(at + vec2(100.0, 0.0), FRAME);
+    assert_eq!(rig.view(), start, "release after cancellation does not apply a hold, scrub or click");
+}

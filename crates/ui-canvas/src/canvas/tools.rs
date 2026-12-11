@@ -1041,12 +1041,15 @@ impl CanvasTool for ZoomTool {
         let ppp = space.pixels_per_point;
         let scheme = space.zoom_scheme();
         let out = self.zooms_out(pointer.mods);
-        // A hold that zoomed has already changed the view; the release is no click.
-        if hold.is_some_and(|hold| hold.zooming()) {
+        // A release can first reach the scrub's start after smaller moves: the host has already called `drag` for
+        // those moves, so it need not call it again at the release position. Apply the same-pass rule here too.
+        let scrubs = drag.rect().is_none() && drag.starts(pointer.pos);
+        let held = hold.is_some_and(|hold| hold.zooming());
+        let interrupted = held && scrubs && self.hold_began == Some(cx.time);
+        // A hold from an earlier pass, or a release short of the start, keeps its zoom and is no click.
+        if held && !interrupted {
             return;
         }
-        // A release that reaches a scrub's start with no drag pass in between (the last move came with it) is a scrub.
-        let scrubs = drag.rect().is_none() && drag.starts(pointer.pos);
         if !self.dragged && !scrubs {
             // A click steps from the view the press found.
             let step = click_step(&start, anchor, out, size, &self.options, ppp, &scheme);
@@ -1067,7 +1070,8 @@ impl CanvasTool for ZoomTool {
             }
             return;
         }
-        let mut view = space.view;
+        // The first scrub sample zooms nothing, so undo the interrupted hold before passing it the release.
+        let mut view = if interrupted { start } else { space.view };
         let mut drag = drag;
         // Shift held at the release fills the view with the rectangle.
         drag.fill(pointer.mods.shift);
