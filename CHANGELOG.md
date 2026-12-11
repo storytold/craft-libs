@@ -13,6 +13,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A maximize asked for while a macOS window enters fullscreen is kept when it leaves fullscreen
   ([winit#70](https://github.com/storytold/winit/pull/70)).
 
+### craft-pathops adds checked Boolean operations
+
+- `try_boolean_checked` returns an error when winding checks cannot verify the result or precision cleanup removes a contour.
+
 ### Opening Windows menus releases held keys
 
 - Opening a Windows menu sends release events for held keys ([winit#67](https://github.com/storytold/winit/pull/67)).
