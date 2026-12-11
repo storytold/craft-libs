@@ -699,17 +699,35 @@ fn track_title(payload: &[u8], left: &mut usize) -> Option<String> {
         let n = u16::from_be_bytes([payload[0], payload[1]]) as usize;
         match payload.get(4..4 + n) {
             Some(s) if n > 0 => decode_title_text(s, left),
-            _ => decode_title_text(payload.split(|&b| b == 0).next().unwrap_or(&[]), left),
+            _ => decode_title_text(plain_title_bytes(payload), left),
         }
     } else {
-        decode_title_text(payload.split(|&b| b == 0).next().unwrap_or(&[]), left)
+        decode_title_text(plain_title_bytes(payload), left)
+    }
+}
+
+/// The text bytes of a plain (unstructured) title payload, up to its terminator. UTF-16BE
+/// text (FE FF BOM) terminates on an aligned U+0000 unit: splitting at the first zero byte
+/// would cut every ASCII-range character in half and drop the title behind its BOM.
+fn plain_title_bytes(payload: &[u8]) -> &[u8] {
+    if payload.starts_with(&[0xFE, 0xFF]) {
+        let mut i = 2;
+        while i + 1 < payload.len() {
+            if payload[i] == 0 && payload[i + 1] == 0 {
+                return &payload[..i];
+            }
+            i += 2;
+        }
+        payload
+    } else {
+        payload.split(|&b| b == 0).next().unwrap_or(&[])
     }
 }
 
 /// A 3GP title atom (`tnam`/`titl`, as current ffmpeg writes track titles):
 /// version/flags + language + NUL-terminated text.
 fn track_title_3gp(payload: &[u8], left: &mut usize) -> Option<String> {
-    decode_title_text(payload.get(6..)?.split(|&b| b == 0).next().unwrap_or(&[]), left)
+    decode_title_text(plain_title_bytes(payload.get(6..)?), left)
 }
 
 fn parse_trak(p: &[u8], file: &Mp4File, file_len: u64, budget: &mut SampleBudget, meta_left: &mut usize) -> Result<Track> {
@@ -882,6 +900,13 @@ mod track_title_tests {
         let mut utf16 = vec![0x00, 0x0A, 0x00, 0x00, 0xFE, 0xFF];
         utf16.extend("Game".encode_utf16().flat_map(|u| u.to_be_bytes()));
         assert_eq!(track_title(&utf16, &mut left).as_deref(), Some("Game"));
+        // plain UTF-16BE behind a BOM, U+0000-terminated: the terminator is an aligned
+        // zero unit, not the high byte of every ASCII-range character
+        let mut plain16 = vec![0xFE, 0xFF];
+        plain16.extend("Game".encode_utf16().flat_map(|u| u.to_be_bytes()));
+        plain16.extend_from_slice(&[0x00, 0x00]);
+        plain16.extend_from_slice(b"ignored");
+        assert_eq!(track_title(&plain16, &mut left).as_deref(), Some("Game"));
         // empty stays absent, and an exhausted budget refuses the title
         assert_eq!(track_title(b"", &mut left), None);
         assert_eq!(track_title(b"\0", &mut left), None);
@@ -914,6 +939,11 @@ mod track_title_tests {
         let mut payload = vec![0x00, 0x00, 0x00, 0x00, 0x55, 0xC4];
         payload.extend_from_slice(b"Mic\0rest");
         assert_eq!(track_title_3gp(&payload, &mut left).as_deref(), Some("Mic"));
+        // UTF-16BE text after the 6-byte header, U+0000-terminated
+        let mut payload16 = vec![0x00, 0x00, 0x00, 0x00, 0x55, 0xC4, 0xFE, 0xFF];
+        payload16.extend("Mic".encode_utf16().flat_map(|u| u.to_be_bytes()));
+        payload16.extend_from_slice(&[0x00, 0x00]);
+        assert_eq!(track_title_3gp(&payload16, &mut left).as_deref(), Some("Mic"));
         assert_eq!(track_title_3gp(&payload[..5], &mut left), None);
     }
 }
