@@ -181,6 +181,18 @@ pub fn tabs_from_indent(doc: &Document) -> bool {
     doc.settings.odf.is_some_and(|o| o.tabs_from_indent)
 }
 
+/// [`Para::extra`] of a paragraph for `opts`: all of [`para_extra`] with [`FlowOpts::paras`]; a
+/// tracked flow (RTF's writer) holds the one thing of it that it needs, widow control off.
+fn flow_para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps, opts: FlowOpts) -> Option<Box<craft_wordmodel::props::ParaProps>> {
+    if opts.paras {
+        para_extra(doc, p)
+    } else if opts.tracked && !doc.styles.resolve_para(p).widow_control {
+        Some(Box::new(craft_wordmodel::props::ParaProps { widow_control: Some(false), ..Default::default() }))
+    } else {
+        None
+    }
+}
+
 /// The paragraph formatting only [`Para::extra`] holds that `p` sets itself; `None` when none.
 fn para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<Box<craft_wordmodel::props::ParaProps>> {
     let tabs = p.tabs.clone().filter(|t| !t.is_empty()).map(|mut tabs| {
@@ -530,9 +542,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts) -> Vec<Para> {
         index: None,
         group: None,
     };
-    if opts.paras {
-        out.extra = para_extra(doc, &p.props);
-    }
+    out.extra = flow_para_extra(doc, &p.props, opts);
     let in_code = kind == Kind::Code;
     let mut k = 0usize;
     let mut control = OpenControl::default();

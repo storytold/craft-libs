@@ -2338,3 +2338,19 @@ fn widow_control_in_a_style_definition_is_read() {
     assert_eq!(paras[1].props.widow_control, Some(false), "a style without the words falls to the document default");
     assert_eq!(paras[2].props.widow_control, Some(false), "the paragraph's own \\nowidctlpar wins over the style");
 }
+
+/// Our own writer keeps widow control: paragraphs that have it (the model default) and those
+/// that have it off both come back as they were written, not all off.
+#[test]
+fn widow_control_survives_export_and_import() {
+    use craft_wordmodel::props::CharProps;
+    let on = craft_wordmodel::Paragraph::with_text("Default", CharProps::default());
+    let mut off = craft_wordmodel::Paragraph::with_text("Off", CharProps::default());
+    off.props.widow_control = Some(false);
+    let mut explicit = craft_wordmodel::Paragraph::with_text("Explicit", CharProps::default());
+    explicit.props.widow_control = Some(true);
+    let doc = doc_with(vec![on, off, explicit], Vec::new());
+    let back = import(export(&doc).as_bytes()).unwrap();
+    let got: Vec<_> = doc_paras(&back).iter().map(|p| (p.text.clone(), p.props.widow_control)).collect();
+    assert_eq!(got, [("Default".to_string(), Some(true)), ("Off".to_string(), Some(false)), ("Explicit".to_string(), Some(true))]);
+}
