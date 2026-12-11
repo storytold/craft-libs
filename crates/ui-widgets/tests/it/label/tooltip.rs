@@ -230,6 +230,31 @@ fn a_component_with_parts_takes_no_parts_cut_text_as_its_tooltip() {
     assert_eq!(keyed, [CLIP_NAME], "the keyboard on a cut button shows its whole label");
 }
 
+/// A select narrower than its picked entry shows the entry whole as its tooltip, on a rest and on the keyboard; a
+/// select with a tooltip of its own shows that tooltip instead, and one whose entry fits shows none.
+#[trial]
+fn a_select_too_narrow_for_its_entry_shows_the_entry_whole() {
+    const SHORT: &str = "CMYK";
+    let select = |tooltip: Option<&'static str>, picked: u8| {
+        move |ui: &mut Ui| {
+            let entries = [craft_ui::contract::Entry::new(0u8, CLIP_NAME), craft_ui::contract::Entry::new(1u8, SHORT)];
+            let select = craft_ui::pickers::Select::new("Profile", craft_ui::contract::Bind::given(picked), &entries);
+            let select = match tooltip {
+                Some(tip) => select.tooltip(tip),
+                None => select,
+            };
+            select.show_at(ui, Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(96.0, 24.0))).response.rect
+        }
+    };
+    assert_eq!(texts_added_by_hover(select(None, 0)), [CLIP_NAME], "a rest on a cut select shows its whole entry");
+    let keyed = texts_added_by_tab(move |ui| {
+        select(None, 0)(ui);
+    });
+    assert_eq!(keyed, [CLIP_NAME], "the keyboard on a cut select shows its whole entry");
+    assert_eq!(texts_added_by_hover(select(Some("Working space"), 0)), ["Working space"], "a select's own tooltip shows in place of the entry");
+    assert!(texts_added_by_hover(select(None, 1)).is_empty(), "a select whose entry fits shows no tooltip");
+}
+
 const SPOT: craft_behavior::PartKey = craft_behavior::PartKey::new("spot");
 
 /// A layer of pointer-only spots over content it does not paint (comments over a page): it takes no room of its own,
