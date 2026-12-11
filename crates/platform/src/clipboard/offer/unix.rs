@@ -392,7 +392,8 @@ pub(super) fn build_wayland_offer(plan: &Plan<'_>, owner: &[u8], include_files: 
         _ => [text(&plan.text, UTF8_TEXT), text(&plan.html, HTML), text(&plan.rtf, RTF), text(&plan.mathml, MATHML)].into_iter().flatten().collect(),
     };
     let Some(first) = parts.iter().map(|&(index, _, _)| index).min() else { return Ok(None) };
-    let plain = parts.iter().find(|&&(_, mime, _)| mime != PNG).map(|(_, _, data)| data.clone());
+    let plain =
+        [UTF8_TEXT, HTML, RTF, MATHML].iter().find_map(|&wanted| parts.iter().find(|&&(_, mime, _)| mime == wanted).map(|(_, _, data)| data.clone()));
     let mut offer: WaylandOffer = parts.into_iter().map(|(_, mime, data)| (mime, data)).collect();
     if let Some(plain) = plain {
         for alias in TEXT_ALIASES {
