@@ -795,6 +795,30 @@ fn an_explicit_char_border_removal_is_kept_as_a_no_draw_border() {
     }
 }
 
+/// A malformed character-border operand (a `sprmCBrc` whose cb is not 8) is ignored: a
+/// border already on the run stays.
+#[test]
+fn a_malformed_char_border_operand_leaves_the_run_border_alone() {
+    use craft_wordmodel::props::BorderStyle as S;
+    for bad in [
+        (0xCA72u16, [7u8, 0, 0, 0, 0, 8, 1, 0].as_slice()), // sprmCBrc, cb is not 8
+        (0xCA72u16, [3u8, 0, 0, 0].as_slice()),             // sprmCBrc, cb is not 8, too short
+    ] {
+        let (op, operand) = bad;
+        let spec = RichSpec {
+            text: "boxed plain\r",
+            styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new())],
+            fonts: vec!["Times New Roman"],
+            chpx_runs: vec![(0, grpprl(&[(0x6865u16, [8u8, 1, 0, 0].as_slice()), (op, operand)])), (6, Vec::new())],
+            papx_entries: vec![(0, 0, Vec::new())],
+        };
+        let doc = read(&rich_doc(&spec)).expect("opens");
+        let p = para0(&doc);
+        let b = p.props_of_char(0).border.expect("the malformed operand leaves the border");
+        assert_eq!((b.style, b.width), (S::Single, 1.0), "sprm {op:#06x}");
+    }
+}
+
 #[test]
 fn font_and_size_from_style_and_direct() {
     let spec = RichSpec {

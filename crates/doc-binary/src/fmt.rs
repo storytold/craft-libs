@@ -256,10 +256,10 @@ pub(crate) fn apply_char(p: &mut CharProps, prl: &Prl, base: &CharProps, fonts: 
             // value stays: it is an explicit removal that resolution drops, so the style's
             // border does not come back through it.
             let b = if op == C_BRC80 { brc80(prl.operand) } else { brc(prl.operand) };
-            p.border = b.map(|mut b| {
+            if let Some(mut b) = b {
                 b.space = 0.0;
-                b
-            });
+                p.border = Some(b);
+            }
         }
         C_HPS => {
             if let Some(hps) = u16_of(prl) {
