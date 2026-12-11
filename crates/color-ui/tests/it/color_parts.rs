@@ -389,11 +389,24 @@ struct HudRig {
 
 impl HudRig {
     fn new(start: Srgba) -> Self {
+        Self::keeping_hue(start, None)
+    }
+
+    /// A rig whose host, given a `hue`, keeps the hue the HUD reports and gives it back each pass.
+    fn keeping_hue(start: Srgba, hue: Option<f32>) -> Self {
         let (held, color) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(start)));
         let (events, closed) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
         let (h, c, e, x) = (held.clone(), color.clone(), events.clone(), closed.clone());
+        let kept = Cell::new(hue);
         let mut fixture = Fixture::new(move |ui| {
-            let out = ColorHud::new("Color HUD", HUD_AT, Bind::given(c.get())).start(start).held(h.get()).show(ui);
+            let mut hud = ColorHud::new("Color HUD", HUD_AT, Bind::given(c.get())).start(start).held(h.get());
+            if let Some(hue) = kept.get() {
+                hud = hud.hue(hue);
+            }
+            let out = hud.show(ui);
+            if kept.get().is_some() {
+                kept.set(Some(out.hue));
+            }
             for event in out.events {
                 if let EditEvent::Update { value, .. } = &event {
                     c.set(*value);
@@ -461,6 +474,35 @@ fn color_hud_follows_the_hosts_press() {
     assert_eq!(rig.count(|event| matches!(event, EditEvent::Cancel { .. })), 0);
     assert_eq!(rig.color.get(), picked, "the picked colour stays");
     assert!(!rig.closed.borrow().is_empty(), "and the HUD reports that it closed");
+}
+
+/// A grey opens the HUD at the hue its host kept, and a pick at saturation 0 keeps the hue for the rest of the gesture,
+/// as does a pick on the strip while the colour is grey: the next pick in the area has that hue.
+#[trial]
+fn color_hud_keeps_the_hue_of_a_grey() {
+    let close = |a: f32, b: f32| (a - b).abs() < 3.0;
+    let mut rig = HudRig::keeping_hue(Srgba::rgb(0.5, 0.5, 0.5), Some(247.0));
+    let area = rig.fixture.by_label(AreaMode::Hue.name()).expect("the area").rect;
+    let strip = rig.fixture.by_label("Hue").expect("the strip").rect;
+    let vivid = pos2(area.right() - 1.0, area.top() + 1.0);
+    rig.move_to(vivid);
+    let [hue, saturation, _] = rig.hsb();
+    assert!(saturation > 90.0 && close(hue, 247.0), "a grey opens at the kept hue: {hue}");
+
+    rig.move_to(pos2(area.left(), area.center().y));
+    let [_, saturation, _] = rig.hsb();
+    assert!(saturation < 1.0, "the area's left edge picks a grey: {saturation}");
+    rig.move_to(vivid);
+    let [hue, ..] = rig.hsb();
+    assert!(close(hue, 247.0), "the gesture keeps the hue through the grey: {hue}");
+
+    rig.move_to(pos2(area.left(), area.center().y));
+    rig.move_to(strip.center());
+    let [_, saturation, _] = rig.hsb();
+    assert!(saturation < 1.0, "the strip leaves the colour grey: {saturation}");
+    rig.move_to(vivid);
+    let [hue, ..] = rig.hsb();
+    assert!(close(hue, 180.0), "and the hue picked on it stays: {hue}");
 }
 
 /// Escape during the gesture keeps what was picked and closes the HUD.
