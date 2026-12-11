@@ -613,6 +613,7 @@ pub(crate) struct RowOptions {
     /// The step of a range row's slider and field ([`Param::step`]).
     range_step: Option<f64>,
     pub(crate) popup_slider: bool,
+    pub(crate) popup_slider_close_on_enter: bool,
     randomize: bool,
     eyedropper: bool,
     eyedropper_armed: bool,
@@ -1618,6 +1619,14 @@ impl Param {
     #[must_use]
     pub fn popup_slider(mut self) -> Self {
         self.options.get_or_insert_default().popup_slider = true;
+        self
+    }
+
+    /// Makes Enter close this row's open slider popup and return to its number field.
+    /// Use with [`Self::popup_slider`]. Enter still reaches the form while the popup is closed.
+    #[must_use]
+    pub fn popup_slider_close_on_enter(mut self) -> Self {
+        self.options.get_or_insert_default().popup_slider_close_on_enter = true;
         self
     }
 
