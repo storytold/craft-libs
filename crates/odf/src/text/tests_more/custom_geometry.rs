@@ -188,11 +188,24 @@ fn equations_referring_twice_to_ones_that_fail_are_worked_out_once() {
         eqs.push_str(&format!(r#"<draw:equation draw:name="f{i}" draw:formula="?f{0}+?f{0}"/>"#, i + 1));
     }
     eqs.push_str(r#"<draw:equation draw:name="f200" draw:formula="?f200"/>"#);
-    let start = std::time::Instant::now();
-    let d = open(&shape(r#"draw:type="hostile" draw:enhanced-path="M 0 0 L ?f0 10 L 20 20 N""#, &eqs));
-    assert!(start.elapsed().as_secs() < 5);
+    let worked_out = |geo: &str, eqs: &str| {
+        crate::text::geometry::WORKED_OUT.with(|n| n.set(0));
+        let d = open(&shape(geo, eqs));
+        (d, crate::text::geometry::WORKED_OUT.with(|n| n.get()))
+    };
+    let (d, count) = worked_out(r#"draw:type="hostile" draw:enhanced-path="M 0 0 L ?f0 10 L 20 20 N""#, &eqs);
+    assert!(count <= 201, "{count} equations worked out, of 201");
     // The line with the unknown end is left out; the rest is drawn.
     assert_eq!(drawn(&d)[0].1, [(vec![(0.0, 0.0), (0.0, 0.0)], false)]);
+    // Equations that work out, each referring twice to the next: worked out naively, 2^21 - 1
+    // steps. Each of the 21 is worked out once.
+    let mut eqs = String::new();
+    for i in 0..20 {
+        eqs.push_str(&format!(r#"<draw:equation draw:name="f{i}" draw:formula="?f{0}+?f{0}"/>"#, i + 1));
+    }
+    eqs.push_str(r#"<draw:equation draw:name="f20" draw:formula="1"/>"#);
+    let (_, count) = worked_out(r#"draw:type="hostile" draw:enhanced-path="M 0 0 L ?f0 10 N""#, &eqs);
+    assert_eq!(count, 21, "equations worked out, of 21");
 }
 
 #[test]

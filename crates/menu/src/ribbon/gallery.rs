@@ -9,9 +9,11 @@ use std::hash::Hash;
 use craft_behavior::{DisplayOrder, Flow, IconId, Insets, ItemSource, Metrics, NavShape, PartKey, Roving, Selection, SelectionChange, Sense};
 use craft_keymap::{Chord, CommandRef, Key};
 use craft_ui::buttons::IconButton;
+use craft_ui::contract::overlay::Anchor;
 use craft_ui::contract::{
-    Access, Bind, CollectionEvent, Common, Component, ContextMenuRequest, Cx, DisabledLook, Focus as _, MeasureCx, Name, NoValue, Outcome, Overlay,
-    OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _, Remember as _, Role, SelectMode, SetPosition, ShowCollection as _, WordSetCx as _,
+    Access, Bind, BodyCx, CollectionEvent, Common, Component, ContextMenuRequest, Cx, DisabledLook, Focus as _, MeasureCx, Name, NoValue, Outcome,
+    Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _, Remember as _, Role, SelectMode, SetPosition, ShowCollection as _,
+    WordSetCx as _,
 };
 use craft_ui::display::{Picture, PictureSize};
 use craft_ui::list::{ThumbAspect, ThumbSize};
@@ -23,7 +25,8 @@ use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, StyleColor, S
 use craft_ui::tile_grid::{CaptionPlace, Tile, TileGrid};
 use egui::{ColorImage, CornerRadius, Rect, Response, Ui, Vec2};
 
-use super::GroupLevel;
+use super::group::RowBottom;
+use super::{GroupLevel, RibbonLook};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -85,6 +88,8 @@ pub struct Gallery<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     caption: CaptionPlace,
     /// Each shown tile's rect.
     laid: Vec<Rect>,
+    /// The room the tiles and buttons take, with the frame's sides.
+    strip: Rect,
     /// The column of stepper buttons, if shown.
     column: Rect,
     picked: Option<K>,
@@ -120,6 +125,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> Gallery<'a, K> {
             thumb_size: ThumbSize::Medium,
             caption: CaptionPlace::None,
             laid: Vec::new(),
+            strip: Rect::NOTHING,
             column: Rect::NOTHING,
             picked: None,
             menu: None,
@@ -191,6 +197,17 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> Gallery<'a, K> {
         let words = cx.env.words::<GalleryWords>();
         let button = cx.face(IconButton::new(IconId::new("more")).label(words.more.clone()).glyphs(GlyphRole::Compact));
         Sizes { tile: cx.face(GalleryTile::blank(self.aspect, self.thumb_size, self.captioned())), button, gap: cx.gap() }
+    }
+
+    /// The height of a strip with buttons that is shorter than three of the ribbon's rows: its tiles' height, and no
+    /// less than three small controls. `None` for a strip as tall as three rows, and for a look that sets no row
+    /// height.
+    fn short_strip(&self, sizes: &Sizes, cx: &MeasureCx<'_, Self>) -> Option<f32> {
+        if cx.env.get::<RibbonLook>().row == 0 || !self.buttons(cx.env.get::<GroupLevel>()) {
+            return None;
+        }
+        let strip = sizes.tile.y.max(3.0 * sizes.button.y.min(cx.style.least_button));
+        (strip < 3.0 * sizes.button.y).then_some(strip)
     }
 }
 
@@ -289,8 +306,8 @@ pub enum GalleryMore<'a> {
     Grid,
     /// The command that opens the app's own surface.
     Command(CommandRef),
-    /// The app's menu body.
-    Body(&'a mut dyn FnMut(&mut Ui)),
+    /// The app's menu body; its context can request that the More popover close after a pick.
+    Body(&'a mut dyn FnMut(&mut Ui, &mut BodyCx<'_>)),
 }
 
 /// What a gallery reports for a pass.
@@ -536,6 +553,10 @@ pub struct GalleryStyle {
     /// The stepper buttons column's track fill and divider.
     track: StyleColor,
     divider: StyleColor,
+    /// The least height of a button in a strip shorter than three rows: a small control's.
+    least_button: f32,
+    /// Between the rows of a ribbon's body.
+    row_gap: f32,
 }
 
 /// The sizes the gallery's faces measure.
@@ -558,6 +579,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
             inset: cx.tokens.space.gap.inline,
             track: cx.color(colors.surface.panel),
             divider: cx.color(colors.line.divider),
+            least_button: cx.tokens.size.control.sm,
+            row_gap: cx.tokens.space.gap.tight,
         }
     }
 
@@ -566,14 +589,17 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
     }
 
     /// The room for every tile of the level, so the gallery keeps its width while the last run shows fewer, and the
-    /// column of three buttons.
+    /// column of three buttons. A strip shorter than three of the ribbon's rows keeps the room of the rows and the gaps
+    /// between them, so it centres in the ribbon's body.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let sizes = self.sizes(cx);
         let level = cx.env.get::<GroupLevel>();
         let slots = self.visible(level) as f32;
         let tiles = slots * sizes.tile.x + (slots - 1.0).max(0.0) * sizes.gap;
         let inner = if self.buttons(level) {
-            Vec2::new(tiles + sizes.gap + sizes.button.x, sizes.tile.y.max(3.0 * sizes.button.y))
+            let rows = 3.0 * sizes.button.y;
+            let height = if self.short_strip(&sizes, cx).is_some() { rows + 2.0 * cx.style.row_gap } else { sizes.tile.y.max(rows) };
+            Vec2::new(tiles + sizes.gap + sizes.button.x, height)
         } else {
             Vec2::new(tiles, sizes.tile.y)
         };
@@ -585,22 +611,32 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         Sense::HOVER
     }
 
-    /// Places the tiles from the start edge and the column of buttons at the end edge, and declares them as one
-    /// roving group in reading order. Which items the tiles hold follows the remembered step, which `update`, `paint`
-    /// and `access` read; the part set depends only on the count.
+    /// Centres a short strip in the gallery's room, places the tiles from the start edge and the column of buttons at
+    /// the end edge, and declares them as one roving group in reading order. Which items the tiles hold follows the
+    /// remembered step, which the tiles' tooltips, `update`, `paint` and `access` read; the part set depends only on
+    /// the count.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let sizes = self.sizes(cx);
         let level = cx.env.get::<GroupLevel>();
         let shown = self.visible(level).min(self.items.len());
         let buttons = self.buttons(level);
-        let rect = rect.shrink2(Vec2::new(self.inset(cx.style), 0.0));
+        self.strip = match self.short_strip(&sizes, cx) {
+            Some(height) => Rect::from_center_size(rect.center(), Vec2::new(rect.width(), height.min(rect.height()))),
+            None => rect,
+        };
+        let rect = self.strip.shrink2(Vec2::new(self.inset(cx.style), 0.0));
         let (column, rest) = Flow::new(rect, cx.flow.is_rtl()).take_end(if buttons { sizes.button.x } else { 0.0 });
         self.column = if buttons { column } else { Rect::NOTHING };
         self.laid.clear();
+        let start = self.start_of(&cx.recall::<State>(), level);
         for at in 0..shown {
             let cell = rest.span(at as f32 * (sizes.tile.x + sizes.gap), sizes.tile.x);
             self.laid.push(cell);
-            cx.part(TILE.at(at as u64), cell).sense(Sense::CLICK | Sense::FOCUS).focusable();
+            // The pointer over a tile fills it and names the item: a captioned tile's name elides.
+            let part = cx.part(TILE.at(at as u64), cell).sense(Sense::CLICK | Sense::FOCUS).focusable().state_layer();
+            if let Some(item) = self.items.get(start + at) {
+                part.tooltip(item.label.clone());
+            }
         }
         let height = column.height() / 3.0;
         let cell = |at: usize| Rect::from_min_size(column.min + Vec2::new(0.0, at as f32 * height), Vec2::new(column.width(), height));
@@ -657,10 +693,18 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         let popup = cx.popup("more");
         let name = cx.label();
         let (items, current, aspect, size) = (self.items, self.current_at(), self.aspect, self.thumb_size);
+        // In a ribbon row the list hangs from the More column, below the row, clear of the captions of the taller controls
+        // beside the gallery.
+        let overlay = match cx.env.get::<RowBottom>().0 {
+            Some(bottom) if self.column.is_positive() => {
+                Overlay::popover().anchor(Anchor::Rect(self.column.with_max_y(self.column.max.y.max(bottom))))
+            }
+            _ => Overlay::popover(),
+        };
         let more = &mut self.more;
-        let shown = ui.show(popup, Overlay::popover(), |ui, _| match more {
+        let shown = ui.show(popup, overlay, |ui, body_cx| match more {
             GalleryMore::Body(body) => {
-                (**body)(ui);
+                (**body)(ui, body_cx);
                 GridResult::default()
             }
             _ => grid(ui, &name, items, current, aspect, size),
@@ -711,7 +755,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         let current = self.current_at();
         if self.framed {
             let (fill, edge, radius) = cx.style.frame;
-            let shape = PaintShape::Rect(cx.rect, CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8));
+            let shape = PaintShape::Rect(self.strip, CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8));
             let draw = ui.draw();
             draw.fill(&shape, fill);
             draw.stroke(&shape, craft_ui::primitives::StrokeWidth::Thin, edge);

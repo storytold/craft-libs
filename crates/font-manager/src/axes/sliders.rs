@@ -12,7 +12,7 @@ use craft_ui::contract::{Bind, Entry, NoValue, Outcome, Pattern, Props, Show as 
 use craft_ui::form::{Field, FieldGroup, SliderField};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label};
-use egui::{Response, Ui};
+use egui::{AsIdSalt, IdSalt, Response, Ui};
 
 use crate::picker::{read_bind, write_event};
 use skrifa::raw::types::Tag;
@@ -149,6 +149,8 @@ pub struct AxisSliders<'a> {
     #[prop]
     #[allow(dead_code)] // P3(type-w3): ty.X21a
     mixed: &'a [[u8; 4]],
+    /// The text the number fields edit; see [`edit_target`](Self::edit_target).
+    edit_target: Option<IdSalt>,
 }
 
 impl<'a> AxisSliders<'a> {
@@ -163,12 +165,21 @@ impl<'a> AxisSliders<'a> {
             italic: false,
             optical_size: OpticalSize::default(),
             mixed: &[],
+            edit_target: None,
         }
+    }
+
+    /// Identifies the text the sliders edit, for sliders reused across selections or documents: the number field of
+    /// every axis takes `key` as its [`SliderField::edit_target`]. When the key changes, a value typed into one of them
+    /// and not yet committed is discarded, even where the new text has the same value, and the field keeps its focus.
+    pub fn edit_target(mut self, key: impl AsIdSalt) -> Self {
+        self.edit_target = Some(IdSalt::new(key));
+        self
     }
 
     /// Draws the sliders (and the instance list, if any) and reports the edit made this pass.
     pub fn show(self, ui: &mut Ui) -> AxisSlidersOutput {
-        let AxisSliders { label, axes, mut values, instances, weight, italic, optical_size, mixed: _ } = self;
+        let AxisSliders { label, axes, mut values, instances, weight, italic, optical_size, mixed: _, edit_target } = self;
         let drawn = Drawn { weight, italic };
         let env = Env::of(ui);
         let words = env.words::<AxisSlidersWords>();
@@ -204,9 +215,12 @@ impl<'a> AxisSliders<'a> {
                 let mut value = f64::from(value_of(&held, axis, drawn));
                 let name = Label::from(label_in(axis, &words));
                 let default = f64::from(axis.default.clamp(axis.min, axis.max));
-                let slider = SliderField::new(name.clone(), Bind::bound(&mut value).reset(default), f64::from(axis.min)..=f64::from(axis.max))
-                    .step(if wide { 1.0 } else { 0.01 })
-                    .show(ui);
+                let mut slider = SliderField::new(name.clone(), Bind::bound(&mut value).reset(default), f64::from(axis.min)..=f64::from(axis.max))
+                    .step(if wide { 1.0 } else { 0.01 });
+                if let Some(target) = edit_target {
+                    slider = slider.edit_target(target);
+                }
+                let slider = slider.show(ui);
                 for event in slider.edit.events {
                     let clamp = |v: f64| (v as f32).clamp(axis.min, axis.max);
                     let event = event.map(|v| {

@@ -41,3 +41,26 @@ fn a_stack_measures_what_it_shows() {
     assert!(shown.contains_rect(span) && shown.height() > span.height(), "the stack pads its children: {shown:?} {span:?}");
     assert_eq!(measured, shown.size(), "the measure is the size the stack shows at");
 }
+
+/// A host with no parent Ui can measure current content with its supplied environment, without allocating or
+/// inheriting the viewport's different direction. Both entries must keep using the container sizing pipeline.
+#[trial]
+fn a_container_measures_from_context_with_the_supplied_environment() {
+    use craft_ui::runtime::env::{Direction, Env, with_env};
+    let mut frames = Frames::new();
+    frames.frame(vec![], |ui| {
+        let env = with_env(ui, |o| o.direction = Some(Direction::Rtl), |ui| Env::of(ui));
+        let proposal = Proposal::Size(Vec2::new(240.0, 180.0));
+        let expected = with_env(ui, |o| o.direction = Some(Direction::Rtl), |ui| stack().measure_in(ui, proposal, |ui, _| blocks(ui, 3)));
+        let before = ui.min_rect();
+        let mut calls = 0;
+        let actual = stack().measure_with_env(ui.ctx(), &env, proposal, |ui, _| {
+            calls += 1;
+            assert_eq!(Env::of(ui).direction, env.direction, "the body inherits the supplied environment");
+            blocks(ui, 3);
+        });
+        assert_eq!(actual, expected, "both entries measure the same content, gaps and padding");
+        assert_eq!(ui.min_rect(), before, "measurement allocates no room in the host");
+        assert_eq!(calls, 1, "the sizing pipeline runs the body once");
+    });
+}

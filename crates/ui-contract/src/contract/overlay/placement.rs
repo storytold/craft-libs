@@ -53,7 +53,8 @@ pub(super) fn opened_overlay(ctx: &Context, overlay: &Overlay, stored: Option<Op
 }
 
 /// Whether a layer of `overlay` may cover its anchor when it fits on neither side of it: a menu's layer (its key class
-/// is [`OwnerClass::Menu`]) hung at the pointer, at a point, or at the rect a context request named. No other overlay
+/// is [`OwnerClass::Menu`]) hung at the pointer, at a point, at the rect a context request named, or below or above
+/// the control that opened it. No other overlay
 /// covers its anchor: a tooltip or a popover at the pointer stays off it, unless its place asks for it
 /// ([`Place::covering_anchor`]). `stored` is the opening the layer decided.
 pub(super) fn layer_covers_anchor(ctx: &Context, overlay: &Overlay, stored: Option<Opening>) -> bool {
@@ -77,6 +78,11 @@ pub(super) fn layer_covers_anchor(ctx: &Context, overlay: &Overlay, stored: Opti
         Anchor::Pointer | Anchor::Point(_) => true,
         // `opener_anchor` gives a requested rect only for a context request's opening.
         Anchor::Rect(_) => requested,
+        // A menu that hangs below or above the control that opened it slides up over that control rather than
+        // scrolling, as a context menu does: the release of the opening press picks a row only after a drag
+        // (`overlay::begin_layer`), so a plain click on the control picks nothing that slid under the pointer. A
+        // submenu beside its row keeps its side.
+        Anchor::Response => matches!(overlay.place, Place::Anchored { side: Side::Below | Side::Above, .. }),
         _ => false,
     }
 }
@@ -138,7 +144,10 @@ impl Overlay {
     /// keeps its cap.
     pub(crate) fn opened_in(&self, env: &Env) -> Overlay {
         let shell = self.rank.is_modal() || matches!(self.rank, crate::runtime::overlay::Rank::Window);
-        if shell && region_for(env, self).is_some() { self.in_region() } else { self.clone() }
+        let mut overlay = if shell && region_for(env, self).is_some() { self.in_region() } else { self.clone() };
+        // design: allow[style/token-read](an overlay has no style: the layer runtime turns its most-width role into points in the theme the layer opens in)
+        overlay.most_points = overlay.most_width.map(|role| role.points(env.tokens.tokens()));
+        overlay
     }
 
     /// The overlay as a layer contained in a region shows: its content may take the whole region.
@@ -148,6 +157,12 @@ impl Overlay {
             overlay.fit = OverlayFit::ContentCapped(ViewportShare::new(1.0, 1.0));
         }
         overlay
+    }
+
+    /// `room` within what the safe rect `bounds`, cut to the overlay's own bounds (`within_bounds`) as the layer is
+    /// placed in them, leaves a float placed by its top share ([`FloatPlace::room_in`](super::FloatPlace)).
+    pub(crate) fn room_in(&self, bounds: Rect, room: egui::Vec2) -> egui::Vec2 {
+        self.place.room_in(within_bounds(self, bounds), room)
     }
 }
 
@@ -240,14 +255,20 @@ fn off_edge(overlay: &Overlay, bounds: Rect, anchor: Rect, inset: f32) -> Rect {
 }
 
 /// The most a layer's body may take: the fit's share of the safe rect `bounds`, at least as wide as the layer's
-/// least width, or the whole safe rect.
+/// least width, or the whole safe rect; for a float placed by its top share, no taller than the room below its top.
 fn cap(overlay: &Overlay, bounds: Rect, anchor: Rect) -> egui::Vec2 {
-    match overlay.fit {
+    let cap = match overlay.fit {
         OverlayFit::ContentCapped(share) => {
-            egui::Vec2::new((bounds.width() * share.x).max(overlay.least_width(anchor.width())), bounds.height() * share.y)
+            egui::Vec2::new((bounds.width() * share.x).max(overlay.least_width(anchor.width())), overlay.capped_height(share.y, bounds.height()))
         }
         _ => bounds.size(),
-    }
+    };
+    // A layer that names its most width offers its body no more across, at least its least width.
+    let cap = match overlay.most_points {
+        Some(most) => egui::Vec2::new(cap.x.min(most.max(overlay.least_width(anchor.width()))), cap.y),
+        None => cap,
+    };
+    overlay.room_in(bounds, cap)
 }
 
 /// The room a layer offers its content before it is placed: the cap (a share of the safe rect `bounds`), and for an
@@ -321,7 +342,7 @@ pub(super) fn placement(ctx: &Context, layer: &Layer<'_>, covers: bool, size: Op
         Place::Float(float) => {
             let kept = within_bounds(layer.overlay, bounds);
             let size = size.unwrap_or(egui::Vec2::ZERO);
-            let min = float.top_left(size).unwrap_or_else(|| kept.center() - size / 2.0);
+            let min = float.top_left_in(kept, size);
             let rect = Rect::from_min_size(min, size);
             let at = layer.overlay.drag_bounds.keep(rect, kept, &layer.env.tokens).min;
             let inside = crate::contract::body::keep_inside(rect, kept).min;
