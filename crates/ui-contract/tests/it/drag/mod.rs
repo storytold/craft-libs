@@ -917,6 +917,38 @@ fn a_drag_released_with_no_taker_ends_at_its_release_point() {
     assert!((at - open).length() < 0.5, "the end is where the button went up: {at:?}");
 }
 
+/// Reads how the last drag of a `Payload` ended, from outside its source.
+#[derive(MemoProps)]
+struct EndView {}
+
+fn end_view(_: &mut EndView, ui: &mut Ui) -> Option<u32> {
+    drag::ended_with::<Payload>(ui.ctx(), ui.layer_id()).map(|(_, _, payload)| payload.0)
+}
+
+/// A memoized view that read a drag's end runs again once the end is no longer readable, so it does not keep showing
+/// the end in the frames after.
+#[trial]
+fn a_memoized_view_that_read_a_drag_end_stops_seeing_it_in_the_frame_after() {
+    let seen = RefCell::new(Seen::default());
+    let read = Cell::new(None);
+    let mut show = |ui: &mut Ui| {
+        Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+        read.set(MemoView::new("end view", EndView {}, end_view).show(ui).flatten());
+    };
+    let mut frames = Frames::new();
+    frames.idle(5, &mut show);
+    let open = Pos2::new(120.0, 200.0);
+    drag_chip_to(&mut frames, open, &mut show);
+    frames.frame(vec![release(open)], &mut show);
+    let mut reads = Vec::new();
+    for _ in 0..3 {
+        frames.frame(vec![], &mut show);
+        reads.push(read.get());
+    }
+    assert!(reads.contains(&Some(7)), "the view saw the end: {reads:?}");
+    assert_eq!(reads.last(), Some(&None), "the view no longer sees the end: {reads:?}");
+}
+
 /// A drag let go with the pointer outside the window ends where the pointer last was in it, never at the origin.
 #[trial]
 fn a_drag_released_outside_the_window_ends_at_the_last_pointer_place() {

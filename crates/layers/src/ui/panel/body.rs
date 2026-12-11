@@ -102,17 +102,19 @@ pub(super) fn show_body<T: LayerTree>(
         list = list.reveal(key);
     }
     let mut hovered = None;
-    // The row under the pointer while the panel's own mask thumbnail is dragged, for a release no target takes.
+    // The rows shown while the panel's own mask thumbnail is dragged, to find the one under a release no target takes.
     let mask_drag = craft_ui::runtime::drag::active::<LayersDrag<T::Id>>(&ctx).is_some_and(|drag| own_mask(list_id, &drag).is_some());
-    let mut mask_over = None;
+    let mut mask_rows = Vec::new();
     let out = list.show_items(ui, rows, &mut |key, item| {
         if item.row.hovered
             && let LayerRowKey::Layer(id) = key
         {
             hovered = Some(id.clone());
         }
-        if mask_drag && item.row.pointer_over {
-            mask_over = Some(key.layer().clone());
+        // The list may build a row more than once in a pass; the last build is where it shows.
+        if mask_drag {
+            mask_rows.retain(|(shown, _): &(LayerRowKey<T::Id>, egui::Rect)| shown != key);
+            mask_rows.push((key.clone(), item.rect));
         }
         let row = build_row(cx, key).cells(item.cells()).state(item.row.clone());
         match rows.rows().get(item.at) {
@@ -155,10 +157,12 @@ pub(super) fn show_body<T: LayerTree>(
     let list_events = out.events;
     map_events(cx, order, &parent_of, filtered, lock_name, session, list_events, &mut events);
     if mask_drag {
-        session.mask_over = mask_over;
-    } else {
-        let released = craft_ui::runtime::drag::ended_with::<LayersDrag<T::Id>>(&ctx);
-        events.extend(mask_release_event(list_id, released, session.mask_over.take()));
+        // A row counts where it shows: inside the list and its clip.
+        let shown = out.response.rect.intersect(ui.clip_rect());
+        session.mask_rows = mask_rows.into_iter().map(|(key, rect)| (key.layer().clone(), rect.intersect(shown))).collect();
+    } else if !session.mask_rows.is_empty() {
+        let released = craft_ui::runtime::drag::ended_with::<LayersDrag<T::Id>>(&ctx, out.response.layer_id);
+        events.extend(mask_release_event(list_id, released, &std::mem::take(&mut session.mask_rows)));
     }
     if selection_changed {
         let mut layers: Vec<T::Id> = Vec::new();

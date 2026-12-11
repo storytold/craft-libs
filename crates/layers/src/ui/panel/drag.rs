@@ -250,17 +250,18 @@ pub(super) fn own_mask<K>(list: egui::Id, drag: &LayersDrag<K>) -> Option<(&K, L
     }
 }
 
-/// What the end of a drag `released` in the previous frame means for the rows' list `list`, when the pointer was over
-/// the row of `over` in the drag's last pass: a mask thumbnail of `list` that no target took is a `MaskReleased`.
+/// What the end of a drag `released` in the previous frame means for the rows' list `list`, whose `rows` showed at
+/// their rects in the drag's last pass: a mask thumbnail of `list` that no target took, released over one of them, is a
+/// `MaskReleased`.
 pub(super) fn mask_release_event<K: Clone>(
     list: egui::Id,
-    released: Option<(Option<DropOperation>, LayersDrag<K>)>,
-    over: Option<K>,
+    released: Option<(Option<DropOperation>, egui::Pos2, LayersDrag<K>)>,
+    rows: &[(K, egui::Rect)],
 ) -> Option<LayersEvent<K>> {
-    let over = over?;
-    let (None, drag) = released? else { return None };
+    let (None, at, drag) = released? else { return None };
     let (layer, part) = own_mask(list, &drag)?;
-    Some(LayersEvent::mask_released(layer.clone(), part, over))
+    let (over, _) = rows.iter().find(|(_, rect)| rect.contains(at))?;
+    Some(LayersEvent::mask_released(layer.clone(), part, over.clone()))
 }
 
 /// The cursor of the line between the rows `above` and `below` while Alt is held, where a click there clips the upper

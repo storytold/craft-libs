@@ -167,6 +167,15 @@ fn a_mask_thumbnail_released_over_a_row_without_a_drop_reports_its_mask() {
     assert_eq!(mask_releases(&seen), (vec![(MASKED, LayerPart::LayerMask, 5)], false), "Levels 1 has a layer mask already");
     drag_onto(&mut fixture, from, "Title");
     assert_eq!(mask_releases(&seen), (vec![], true), "Title takes the mask");
+    // The release counts where the button went up, though the pointer moves on in the same frame.
+    let own = node(&fixture, "Masked").center();
+    let beside = Pos2::new(PANEL.x + 40.0, own.y);
+    fixture.drag_hold_at(from, own - from);
+    fixture.frame(vec![pointer::release(own), pointer::moved(beside)]).idle(2);
+    assert_eq!(mask_releases(&seen), (vec![(MASKED, LayerPart::LayerMask, MASKED)], false), "released on its own row, then moved away");
+    fixture.drag_hold_at(from, beside - from);
+    fixture.frame(vec![pointer::release(beside), pointer::moved(own)]).idle(2);
+    assert_eq!(mask_releases(&seen), (vec![], false), "released beside the panel, then moved onto its own row");
 }
 
 /// A mask thumbnail drag released away from the rows, or cancelled with Escape over a row, reports no release.

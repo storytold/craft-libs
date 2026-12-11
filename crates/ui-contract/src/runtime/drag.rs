@@ -501,13 +501,15 @@ pub fn started(ctx: &Context) -> u64 {
     board(ctx, |board| board.started)
 }
 
-type DragState = (u64, Option<(usize, Vec<usize>, Option<u64>, bool)>);
+type DragState = (u64, Option<(usize, Vec<usize>, Option<u64>, bool)>, Option<u64>);
 
 /// What a drag reader sees of the session, as the tracked input `Drag` compares it: the sessions started,
-/// the payloads of the running one, and the state of any deferred delivery.
+/// the payloads of the running one, the state of any deferred delivery, and the frame of the last end while
+/// [`ended_with`] still reads it, so a view that read the end runs again once it no longer does.
 pub(crate) fn state(ctx: &Context) -> DragState {
     let frame = pass::root_frame_nr(ctx);
     board(ctx, |board| {
+        let ended = board.ended.as_ref().filter(|ended| ended.frame + 1 == frame).map(|ended| ended.frame);
         let payloads = board.session.as_ref().map(|session| {
             (
                 Arc::as_ptr(&session.payload) as *const () as usize,
@@ -516,7 +518,7 @@ pub(crate) fn state(ctx: &Context) -> DragState {
                 session.dropped == Some(frame),
             )
         });
-        (board.started, payloads)
+        (board.started, payloads, ended)
     })
 }
 
@@ -1196,16 +1198,19 @@ pub(crate) fn ended<P: Clone + 'static>(ctx: &Context, source: Id) -> Option<Dra
 }
 
 /// How the drag that carried a payload of type `P` ended at a release in the previous frame, whatever component started
-/// it: the drop's operation (`None` when no target took it) and the payload. `None` after a cancel. For code without the
-/// source's `Cx`, which tells its own drags apart by what the payload carries.
-pub fn ended_with<P: Clone + 'static>(ctx: &Context) -> Option<(Option<DropOperation>, P)> {
+/// it: the drop's operation (`None` when no target took it), the release point in the space of `layer` and the payload.
+/// `None` after a cancel. For code without the source's `Cx`, which tells its own drags apart by what the payload
+/// carries.
+pub fn ended_with<P: Clone + 'static>(ctx: &Context, layer: egui::LayerId) -> Option<(Option<DropOperation>, Pos2, P)> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
     let frame = pass::root_frame_nr(ctx);
-    board(ctx, |board| {
+    let (op, at, payload) = board(ctx, |board| {
         let ended = board.ended.as_ref().filter(|ended| ended.frame + 1 == frame)?;
         let payload = ended.values.iter().find_map(|value| value.downcast_ref::<P>().cloned())?;
-        Some((ended.op, payload))
-    })
+        Some((ended.op, ended.at, payload))
+    })?;
+    let at = areas::layer_map(ctx, layer).map_or(at, |map| map.to_layer(at));
+    Some((op, at, payload))
 }
 
 /// The end hook: resolves this pass's registrations for the next pass, records the mark, requests the cursor,
