@@ -130,11 +130,24 @@ impl Cache {
 }
 
 /// The inset for the running macOS version before a window exists to measure; [`MacInset::default`] elsewhere.
+/// Its [`MacInset::lights_right`] follows the titlebar's layout direction (a right-to-left system language puts the
+/// lights at the right), which a window in full screen, unmeasurable, still reports.
 #[cfg(all(feature = "appkit", target_os = "macos"))]
 pub fn os_default() -> MacInset {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSUserInterfaceLayoutDirection};
     use objc2_foundation::NSProcessInfo;
+
     let major = NSProcessInfo::processInfo().operatingSystemVersion().majorVersion;
-    default_inset(u32::try_from(major).unwrap_or(0))
+    // Off the main thread AppKit is out of reach: the lights' usual left side.
+    let lights_right = MainThreadMarker::new().is_some_and(|mtm| {
+        let app = NSApplication::sharedApplication(mtm);
+        // Before any window, the app's own layout direction is the closest guess.
+        let direction =
+            app.windows().firstObject().map_or_else(|| app.userInterfaceLayoutDirection(), |window| window.windowTitlebarLayoutDirection());
+        direction == NSUserInterfaceLayoutDirection::RightToLeft
+    });
+    default_inset(u32::try_from(major).unwrap_or(0)).with_lights_right(lights_right)
 }
 
 /// The inset for the running macOS version before a window exists to measure; [`MacInset::default`] elsewhere.
