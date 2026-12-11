@@ -933,10 +933,12 @@ fn row_sets_only_defaults(row: &Kv<'_>, v: &View<'_>, radius_scale: f64) -> bool
     let Kv::Object(fields) = row else { return false };
     // Only a number counts: `Kv::f64` also reads a boolean.
     let number = |x: &Kv<'_>| matches!(x, Kv::Float(_) | Kv::Int(_) | Kv::Uint(_)).then(|| x.f64()).flatten();
+    // A scaled instance stores a radius of its own as `f32`: equal up to rounding.
+    let near = |a: f64, b: f64| (a - b).abs() <= 1e-4 * a.abs().max(b.abs()).max(1.0);
     fields.iter().all(|(name, value)| match *name {
         // The row's own id, and an editing hint that draws nothing on a segment.
         "styleID" | "handleMirroring" => true,
-        "cornerRadius" => number(value).and_then(|r| scaled(r, radius_scale)) == Some(v.len(name).unwrap_or(0.0)),
+        "cornerRadius" => number(value).and_then(|r| scaled(r, radius_scale)).is_some_and(|r| near(r, v.len(name).unwrap_or(0.0))),
         // A ratio, not a length: no scale.
         "cornerSmoothing" => number(value) == Some(v.num(name).unwrap_or(0.0)),
         "strokeCap" => matches!(value, Kv::Str(_) | Kv::Enum(_)) && value.str() == Some(v.str("strokeCap").unwrap_or("NONE")),

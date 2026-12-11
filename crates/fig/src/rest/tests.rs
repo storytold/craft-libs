@@ -548,7 +548,7 @@ fn vector_segment_styles_only_warn_when_they_differ_from_the_layer() {
     let wrong_type = mapped_with(styled("MITER", 0.0, 0.0, Kv::Bool(false)));
     assert!(wrong_type.warnings.iter().any(|w| w.contains("vector segments")), "{:?}", wrong_type.warnings);
     // In a scaled instance the row's radius scales like the layer's, and smoothing (a ratio) like neither.
-    let rounded = styled("MITER", 4.0, 0.5, f(0.0));
+    let rounded = styled("MITER", 3.0, 0.5, f(0.0));
     let vd = o(vec![("vectorNetworkBlob", u(0)), ("normalizedSize", xy(1.0, 1.0)), ("styleOverrideTable", arr(vec![rounded]))]);
     let nodes = vec![
         node(0, None, "DOCUMENT", "D", vec![]),
@@ -559,14 +559,25 @@ fn vector_segment_styles_only_warn_when_they_differ_from_the_layer() {
             Some((2, "!")),
             "VECTOR",
             "V",
-            vec![("size", xy(20.0, 10.0)), ("cornerRadius", f(4.0)), ("cornerSmoothing", f(0.5)), ("vectorData", vd)],
+            vec![("size", xy(20.0, 10.0)), ("cornerRadius", f(3.0)), ("cornerSmoothing", f(0.5)), ("vectorData", vd)],
         ),
         node(
             4,
             Some((1, "\"")),
             "INSTANCE",
-            "Twice",
-            vec![("size", xy(40.0, 20.0)), ("symbolData", o(vec![("symbolID", g(2)), ("uniformScaleFactor", f(2.0))]))],
+            "Scaled",
+            vec![
+                ("size", xy(22.0, 11.0)),
+                (
+                    "symbolData",
+                    o(vec![
+                        ("symbolID", g(2)),
+                        ("uniformScaleFactor", f(1.1)),
+                        // The instance stores the radius it already scaled, rounded to `f32`.
+                        ("symbolOverrides", arr(vec![o(vec![("guidPath", o(vec![("guids", arr(vec![g(3)]))])), ("cornerRadius", f(3.3))])])),
+                    ]),
+                ),
+            ],
         ),
     ];
     let scaled = mapped(&o(vec![("nodeChanges", arr(nodes)), ("blobs", arr(vec![o(vec![("bytes", Kv::Bytes(blob.clone()))])]))]));
