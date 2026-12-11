@@ -3171,6 +3171,8 @@ dependencies = [
  "avif-serialize",
  "bytemuck",
  "craft-cms",
+ "craft-color",
+ "craft-color-transform",
  "craft-dds",
  "craft-heif",
  "craft-jpeg",
@@ -3301,6 +3303,7 @@ version = "0.1.0"
 dependencies = [
  "brotli-decompressor 5.0.3",
  "craft-cms",
+ "craft-color",
  "jixel",
  "jxl-oxide",
  "thiserror 2.0.21",
