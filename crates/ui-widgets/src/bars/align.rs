@@ -131,7 +131,7 @@ impl AlignBar {
             .enumerate()
             .flat_map(|(section, row)| row.into_iter().map(move |action| BarItem::new(action).section(section as _)));
         let menu_only = AlignAction::DISTRIBUTE[..6].iter().copied().map(|action| BarItem::new(action).section(2).keep(FitKeep::Menu));
-        let response = BarItems::new(buttons.chain(menu_only).collect()).label(name).more(MoreMenu::Every).glyphs(GlyphRole::Tool).show(ui);
+        let response = BarItems::new(buttons.chain(menu_only).collect()).label(name).more(MoreMenu::Every).glyphs(GlyphRole::Tool).show(ui).response;
         AlignBarOutput { response }
     }
 }
