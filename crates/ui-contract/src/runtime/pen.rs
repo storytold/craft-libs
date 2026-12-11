@@ -23,8 +23,8 @@ struct Readings {
     barrel_press: bool,
 }
 
-/// A shared handle the app's platform tablet hooks write into and the runtime drains in each physical pointer-event
-/// pass. Clones share one queue.
+/// A shared tablet queue drained on a physical pointer move or button event unless the pass uses an injected pen sample.
+/// In that case the physical readings stay queued for the next eligible pass. Clones share one queue.
 #[derive(Clone, Default)]
 pub struct PenSource {
     readings: Arc<Mutex<Readings>>,
@@ -41,7 +41,7 @@ impl PenSource {
         self.set_with_verified_kind(sample, sample.map(|_| PointerKind::Pen));
     }
 
-    /// Records a pen reading and the device origin of the same platform event atomically.
+    /// Atomically records a reading and its origin, using `PointerKind::Pen` for any supplied sample and `kind` otherwise.
     ///
     /// A missing reading never establishes Mouse. Use `Some(Mouse)` only for a positively
     /// identified mouse event; unknown and mixed origins make the batch unknown. A supplied

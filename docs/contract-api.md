@@ -4569,9 +4569,9 @@ The layer stack (15.2): the record of the egui layers shown, their order and the
 
 `PenSource`: the tablet's readings, which the runtime's one pointer feed pairs with each pointer move.
 
-- `craft_ui::runtime::pen::PenSource`: `pub struct PenSource`. A shared handle the app's platform tablet hooks write into and the runtime drains in each physical pointer-event pass.
+- `craft_ui::runtime::pen::PenSource`: `pub struct PenSource`. A shared tablet queue drained on a physical pointer move or button event unless the pass uses an injected pen sample.
   - `pub fn set(&self, sample: Option<PointerSample>)`. Queues one tablet reading in order; `None` says the pen left the tablet.
-  - `pub fn set_with_verified_kind(&self, sample: Option<PointerSample>, kind: Option<PointerKind>)`. Records a pen reading and the device origin of the same platform event atomically.
+  - `pub fn set_with_verified_kind(&self, sample: Option<PointerSample>, kind: Option<PointerKind>)`. Atomically records a reading and its origin, using `PointerKind::Pen` for any supplied sample and `kind` otherwise.
   - `pub fn set_barrel(&self, down: bool)`. Sets whether the barrel button is down.
   - `pub fn current(&self) -> Option<PointerSample>`. The latest reading, if the pen is on the tablet.
 

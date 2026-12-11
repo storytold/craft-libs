@@ -485,8 +485,8 @@ fn verified_pointer_kind(tablet: Option<&PenPass>, injected_step: bool, injected
 /// rerun pass, whose events egui hands only to the frame's first pass) leaves the readings for the pass with the moves.
 /// A pass whose injected step carries a pen reading (`injected::pen`) reads it in place of the tablet, which it leaves
 /// alone. Legacy injected pointer steps keep their numeric tablet snapshot without consuming the physical readings
-/// or verified origin. A mixed pass consumes the batch when its physical pointer events are delivered,
-/// rather than leaving that contact for a later mouse move.
+/// or verified origin. A mixed pass without an injected pen sample consumes the batch when its physical
+/// pointer events are delivered, rather than leaving that contact for a later mouse move.
 pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
     let os = crate::runtime::windows::os_of(ctx);
     let synthesized = crate::runtime::windows::synthesized_releases(ctx);
