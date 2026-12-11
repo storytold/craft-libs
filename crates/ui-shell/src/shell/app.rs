@@ -286,7 +286,7 @@ pub fn restore_position(window: &winit::window::Window, placement: &craft_behavi
     restore_position_with_defaults(window, placement, &defaults);
 }
 
-/// Restores the window's saved placement using the application's minimum size and screen room.
+/// The function restores the window's saved placement using the application's minimum size and screen room.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn restore_position_with_defaults(window: &winit::window::Window, placement: &craft_behavior::placement::Placement, defaults: &Defaults) {
     use craft_behavior::placement::OuterPosition;
