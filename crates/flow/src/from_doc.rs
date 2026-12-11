@@ -314,34 +314,25 @@ fn rich_inlines(doc: &Document, o: &InlineObject, f: &Fmt, opts: FlowOpts) -> Op
                     t.remove(0);
                 }
                 // A custom mark is written as literal text at the start of a note's own story (a
-                // DOCX read has no NoteRef object there), so strip that exact prefix here or the
-                // writer would write it again in the body beside the citation label. A story that
-                // holds its mark in a NoteRef object (ODF) keeps its leading text — the object is
-                // the mark there, and the text is the note's own body — and auto-numbered notes
-                // have an empty mark, so neither is touched. Only a story whose first run is the
-                // mark itself, in the note-reference style, is stripped (a body that merely
-                // starts with the same characters stays), and a run that is only the mark is
-                // dropped rather than emptied.
-                if !custom.is_empty() && !story_holds_a_note_ref(story) && story_starts_with_mark_run(story, custom) {
-                    let drop = match first.inlines.first_mut() {
-                        Some(Inline::Text(t, _)) if t.starts_with(custom.as_str()) => {
-                            if t.len() == custom.len() {
-                                true
-                            } else {
-                                t.replace_range(..custom.len(), "");
-                                false
-                            }
-                        }
-                        _ => false,
-                    };
-                    if drop {
-                        first.inlines.remove(0);
-                    }
+                // DOCX read has no NoteRef object there), so strip that mark here or the writer
+                // would write it again in the body beside the citation label. A story that holds
+                // its mark in a NoteRef object (ODF) keeps its leading text — the object is the
+                // mark there, and the text is the note's own body — and auto-numbered notes have
+                // an empty mark, so neither is touched. Strip only a first run that is exactly
+                // the mark in the note-reference style: a body that starts with the same
+                // characters, even one that is only those characters, stays.
+                if !custom.is_empty()
+                    && !story_holds_a_note_ref(story)
+                    && story_starts_with_mark_run(story, custom)
+                    && matches!(first.inlines.first(), Some(Inline::Text(t, _)) if t.as_str() == custom.as_str())
+                {
+                    first.inlines.remove(0);
                 }
             }
             let endnote = *kind == craft_wordmodel::para::NoteKind::Endnote;
             vec![Inline::Note { endnote, custom: custom.clone(), blocks, fmt: f.clone() }]
-        } // The comment, then the replies in its thread (replies to replies too, each answering the
+        }
+        // The comment, then the replies in its thread (replies to replies too, each answering the
         // comment that starts the thread), which have no place of their own.
         InlineObject::CommentStart { id } if opts.comments => {
             let Some(c) = doc.comments.get(id) else { return Some(Vec::new()) };
@@ -1356,21 +1347,22 @@ mod stacking_tests {
         assert!(super::kept_float(&Float::default()).is_none());
     }
 
-    /// A story that lost its mark run keeps a body that starts with the mark's characters; one
-    /// with the mark run in the note-reference style loses just that run.
+    /// Only a first run that is exactly the custom mark, in the note-reference style, is
+    /// stripped. A story that lost its mark run keeps a body that starts with the mark's
+    /// characters, even when its first run is exactly those characters.
     #[test]
     fn only_a_mark_run_is_stripped_from_a_custom_mark_note() {
         use super::{FBlock, FlowOpts, Inline, from_doc_with};
         use craft_wordmodel::para::{InlineObject, NoteKind};
         use craft_wordmodel::props::CharProps;
         use craft_wordmodel::{Block, Part, PartKind};
-        let first_text = |mark_run: bool| {
+        let mark = || CharProps { style: Some("FootnoteReference".into()), ..Default::default() };
+        let first_text = |runs: Vec<(&str, CharProps)>| {
             let mut d = craft_wordmodel::Document::new();
             let mut story = craft_wordmodel::Paragraph::new();
-            if mark_run {
-                story.push_text("a", &CharProps { style: Some("FootnoteReference".into()), ..Default::default() });
+            for (text, props) in runs {
+                story.push_text(text, &props);
             }
-            story.push_text("and so", &Default::default());
             d.parts.insert(1, Part { kind: PartKind::Footnote, blocks: vec![std::sync::Arc::new(Block::Para(story))], ..Default::default() });
             let mut body = craft_wordmodel::Paragraph::new();
             body.push_object(InlineObject::NoteRef { kind: NoteKind::Footnote, id: 1, custom: "a".into() }, &Default::default());
@@ -1381,8 +1373,21 @@ mod stacking_tests {
             let Some(FBlock::Para(first)) = blocks.first() else { panic!("{blocks:?}") };
             first.inlines.iter().filter_map(|i| if let Inline::Text(t, _) = i { Some(t.as_str()) } else { None }).collect::<String>()
         };
-        assert_eq!(first_text(true), "and so");
-        assert_eq!(first_text(false), "and so");
+        // The mark run, as Word writes it: its own run in the note-reference style.
+        assert_eq!(first_text(vec![("a", mark()), ("and so", CharProps::default())]), "and so");
+        // The mark run is gone: the body's leading characters are the note's own.
+        assert_eq!(first_text(vec![("and so", CharProps::default())]), "and so");
+        // Even a first body run that is exactly the mark stays: it lacks the reference style.
+        assert_eq!(first_text(vec![("a", CharProps::default()), ("nd so", CharProps { italic: Some(true), ..Default::default() })]), "and so");
+        // A mark run the flow leaves out (here a tracked deletion) is not stripped either: the
+        // body's own leading characters stay.
+        assert_eq!(
+            first_text(vec![
+                ("a", CharProps { style: Some("FootnoteReference".into()), del: Some(1), ..Default::default() }),
+                ("and so", CharProps::default())
+            ]),
+            "and so"
+        );
     }
 
     /// An ODF-style note holds its mark in a NoteRef object inside its own story: the story's
