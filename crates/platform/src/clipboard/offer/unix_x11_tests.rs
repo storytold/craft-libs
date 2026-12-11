@@ -259,9 +259,9 @@ fn an_answer_sent_in_pieces_is_lost() {
 fn an_answer_of_the_wrong_type_or_format_names_nothing() {
     let (shared, probe) = probe();
     *shared.property.borrow_mut() = (AtomEnum::CARDINAL.into(), 32, vec![PNG]);
-    assert_eq!(probe.ask(), Asked::Answered(Vec::new(), false));
+    assert_eq!(probe.ask(), Asked::Malformed);
     *shared.property.borrow_mut() = (AtomEnum::ATOM.into(), 16, vec![PNG]);
-    assert_eq!(probe.ask(), Asked::Answered(Vec::new(), false));
+    assert_eq!(probe.ask(), Asked::Malformed);
     assert!(shared.destroyed().is_empty());
 }
 
@@ -421,4 +421,49 @@ fn atom_name_transport_failure_loses_the_request_before_the_next_operation() {
     shared.holds(&[SVG]);
     assert_eq!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(answered(&["image/svg+xml"])));
     assert_eq!(opens.get(), 2);
+}
+
+#[test]
+fn malformed_answers_preserve_the_growing_retirement_wait() {
+    for (type_, format) in [(AtomEnum::CARDINAL.into(), 32), (AtomEnum::ATOM.into(), 16)] {
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        let (shared, opens) = (Shared::new(), Cell::new(0));
+        let mut reopen = Reopen::new(&LOGGED);
+        shared.answers.set(Owner::Silent);
+        for wait in [FIRST_WAIT, FIRST_WAIT * 2] {
+            assert!(matches!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(Asked::Lost(_))));
+            shared.clock.set(shared.clock.get() + wait);
+        }
+        shared.answers.set(Owner::Answers);
+        *shared.property.borrow_mut() = (type_, format, vec![PNG]);
+        assert!(check(&mut reopen, &shared, &opens).expect("the retry opens").offered().is_empty());
+        shared.answers.set(Owner::Silent);
+        assert!(matches!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(Asked::Lost(_))));
+        shared.clock.set(shared.clock.get() + FIRST_WAIT * 2);
+        assert!(check(&mut reopen, &shared, &opens).is_none(), "a malformed answer must not reset the retry wait");
+        shared.clock.set(shared.clock.get() + FIRST_WAIT * 2);
+        shared.answers.set(Owner::Answers);
+        shared.holds(&[SVG]);
+        assert_eq!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(answered(&["image/svg+xml"])));
+    }
+    for answer in [Owner::Answers, Owner::Refuses] {
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        let (shared, opens) = (Shared::new(), Cell::new(0));
+        let mut reopen = Reopen::new(&LOGGED);
+        shared.answers.set(Owner::Silent);
+        for wait in [FIRST_WAIT, FIRST_WAIT * 2] {
+            assert!(matches!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(Asked::Lost(_))));
+            shared.clock.set(shared.clock.get() + wait);
+        }
+        shared.answers.set(answer);
+        shared.holds(&[]);
+        let expected = if answer == Owner::Answers { answered(&[]) } else { Asked::Refused };
+        assert_eq!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(expected));
+        shared.answers.set(Owner::Silent);
+        assert!(matches!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(Asked::Lost(_))));
+        shared.clock.set(shared.clock.get() + FIRST_WAIT);
+        shared.answers.set(Owner::Answers);
+        shared.holds(&[SVG]);
+        assert_eq!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(answered(&["image/svg+xml"])));
+    }
 }

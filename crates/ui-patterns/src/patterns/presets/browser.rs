@@ -468,6 +468,8 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     #[prop]
     label_double_click_rename: bool,
     /// The host's rows of the row menu for a target, after the standard ones (or alone with `PresetRowMenu::Host`).
+    /// Items, separators and headings show only when one of the rows is an item; with `PresetRowMenu::Host`, a
+    /// target with none opens no menu.
     #[prop(func = "Fn(&K) -> Vec<Entry<String>>")]
     row_items: Option<RowItems<'a, K>>,
     /// Presets drag out as `ListDrag<K>`, without reorder or a drop zone.
@@ -1740,9 +1742,16 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         }
     }
 
-    if row_menu != PresetRowMenu::Off
-        && let Some(target) = menu_target.clone().or_else(|| held.lead.clone()).filter(|key| row_of(key).is_some())
-    {
+    let target =
+        (row_menu != PresetRowMenu::Off).then(|| menu_target.clone().or_else(|| held.lead.clone()).filter(|key| row_of(key).is_some())).flatten();
+    // The host's rows show only when one of them is an item: separators and headings alone draw no row to pick. A
+    // host-only menu with no item for its target does not open, since it would show as an empty popup strip.
+    let host_rows = target
+        .as_ref()
+        .and_then(|target| row_items.map(|items| items.items(target)))
+        .filter(|entries| entries.iter().any(|entry| entry.value().is_some()))
+        .unwrap_or_default();
+    if let Some(target) = target.filter(|_| row_menu == PresetRowMenu::Standard || !host_rows.is_empty()) {
         let at = row_of(&target).unwrap_or_default();
         let group = rows[at].is_group();
         let deletable = source.can_delete(&target);
@@ -1751,7 +1760,6 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         let home = rows[..at].iter().rposition(|row| row.is_group() && row.depth < rows[at].depth);
         let destinations: Vec<usize> = (0..rows.len()).filter(|&to| rows[to].is_group() && Some(to) != home).collect();
         let standard = row_menu == PresetRowMenu::Standard;
-        let host_rows = row_items.map(|items| items.items(&target)).unwrap_or_default();
         let mut ran: Vec<PresetEvent<K>> = Vec::new();
         let menu = Menu::context(words.menu.clone(), &response).show(ui, |ui, _| {
             let (rename, delete) = if group {
@@ -1780,6 +1788,8 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             for entry in &host_rows {
                 if entry.is_separator() {
                     Divider::horizontal().show(ui);
+                } else if entry.is_heading() {
+                    MenuItem::heading(entry.label().clone()).show(ui);
                 } else if let Some(value) = entry.value() {
                     let mut row = MenuItem::new(entry.label().clone()).enabled(entry.is_enabled()).entry_checked(entry.is_checked());
                     if let Some(reason) = entry.why_disabled() {

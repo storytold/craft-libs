@@ -882,6 +882,8 @@ mod x11 {
         NoOwner,
         /// The owner answered that it can't convert to `TARGETS`.
         Refused,
+        /// The reply property has an invalid type or format.
+        Malformed,
         /// The target names, and whether the answer held more than [`MAX_TARGETS`].
         Answered(Vec<String>, bool),
         /// No usable answer arrived: the owner didn't answer in time or sent its answer in
@@ -927,7 +929,7 @@ mod x11 {
         pub(super) fn offered_and_cut(&self) -> (Vec<String>, bool) {
             match self.ask() {
                 Asked::Answered(names, cut) => (names, cut),
-                Asked::NoOwner | Asked::Refused | Asked::Lost(_) => (Vec::new(), false),
+                Asked::NoOwner | Asked::Refused | Asked::Malformed | Asked::Lost(_) => (Vec::new(), false),
             }
         }
 
@@ -947,7 +949,7 @@ mod x11 {
             let asked = self.query();
             match asked {
                 Asked::Lost(why) => self.lose(why),
-                Asked::NoOwner => {}
+                Asked::NoOwner | Asked::Malformed => {}
                 Asked::Refused | Asked::Answered(..) => {
                     if self.report.get().is_none() {
                         self.report.set(Some(Report::Healthy));
@@ -1003,7 +1005,7 @@ mod x11 {
                             return Asked::Lost("the owner sent its targets in pieces");
                         }
                         if list.type_ != Atom::from(AtomEnum::ATOM) || list.format != 32 {
-                            return Asked::Answered(Vec::new(), false);
+                            return Asked::Malformed;
                         }
                         let take = list.atoms.len().min(MAX_TARGETS as usize);
                         let cut = list.bytes_after > 0 || list.atoms.len() > take;
