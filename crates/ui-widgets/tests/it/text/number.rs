@@ -4528,3 +4528,17 @@ fn up_at_the_range_end_over_text_that_is_no_number_keeps_the_typed_number() {
     fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
     assert_eq!(*fixture.data().value("value", 51.0_f64), 100.0, "Up at the range's end keeps the typed 100");
 }
+
+/// Two Up presses in one pass over an emptied field step from blank once: the second steps on from the value the first
+/// set, as two presses in two passes do.
+#[trial]
+fn two_ups_in_one_pass_over_an_emptied_field_step_twice() {
+    let emptied_then = |ups: usize| {
+        let (mut fixture, _) = focused_stepping_from_typed();
+        fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+        fixture.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE); ups]).settle();
+        *fixture.data().value("value", 51.0_f64)
+    };
+    let (once, twice) = (emptied_then(1), emptied_then(2));
+    assert!(twice > once, "the second Up of the pass steps on from the first's value: once {once}, twice {twice}");
+}

@@ -980,11 +980,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// typed text: those step from blank over an empty draft, even of a value that holds no blank, and from the applied
     /// value over other text, and drop the draft; each of them selects the whole text.
     fn step_moves(&mut self, cx: &mut Cx<'_, Self>, fine_shows: bool) {
+        // Whether a step of this pass dropped the draft: the text outcome still reports it until the next pass, so the
+        // later moves of the pass step on from the value that step set.
+        let mut dropped = false;
         while let Some((mv, mods, keyed)) = cx.intents().take_keyed_move() {
             // Up and Down only ever come from a key: AccessKit Increment and Decrement arrive as Forward and Back.
             let from_typed = self.step_from_typed && matches!(mv, NavMove::Up | NavMove::Down);
             let (invalid, empty) = cx
                 .text(&text_part::<V>())
+                .filter(|_| !dropped)
                 .map_or((false, false), |outcome| (outcome.invalid, outcome.draft.as_deref().is_some_and(|draft| draft.trim().is_empty())));
             if invalid && !from_typed {
                 continue;
@@ -1011,6 +1015,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 // replaces the draft.
                 if invalid && stepped {
                     cx.set_draft(None);
+                    dropped = true;
                 }
                 cx.select_all_text();
             }
