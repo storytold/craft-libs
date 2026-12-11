@@ -260,16 +260,14 @@ impl<'a> Mapper<'a> {
                 .style_link(&row, "styleIdForFill", "inheritFillStyleID")
                 .and_then(|id| self.nodes.get(&id).copied())
                 .filter(|n| n.get("styleType").and_then(Kv::str) == Some("FILL"));
-            let fills = match (e.get("fillPaints"), style.and_then(|n| n.get("fillPaints"))) {
-                (own, None) => own,
-                (None, Some(style_fills)) => Some(style_fills),
-                (Some(own), Some(style_fills)) => {
-                    let own_list = own.list();
-                    if own_list.iter().any(paint_bound) && paints_alike(own_list, style_fills.list()) { Some(own) } else { Some(style_fills) }
-                }
+            let own = e.get("fillPaints").map(Kv::list);
+            // A linked style that holds no paints is an empty fill, as on layers.
+            let fills = match style.map(|n| n.get("fillPaints").map(Kv::list).unwrap_or_default()) {
+                None => own,
+                Some(style_fills) => Some(own.filter(|own| own.iter().any(paint_bound) && paints_alike(own, style_fills)).unwrap_or(style_fills)),
             };
             if let Some(fills) = fills {
-                s.insert("fills".into(), Value::Array(fills.list().iter().filter_map(|p| paint(p, &mut |w| self.warn(w))).collect()));
+                s.insert("fills".into(), Value::Array(fills.iter().filter_map(|p| paint(p, &mut |w| self.warn(w))).collect()));
             }
             table.insert((sid as u64).to_string(), Value::Object(s));
         }

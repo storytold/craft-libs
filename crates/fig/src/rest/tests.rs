@@ -562,6 +562,7 @@ fn a_linked_style_fills_a_text_range_that_holds_no_paints() {
             node(1, Some((0, "!")), "CANVAS", "Page A", vec![]),
             node(2, Some((0, "~")), "CANVAS", "Internal", vec![("internalOnly", Kv::Bool(true))]),
             node(3, Some((2, "!")), "RECTANGLE", "Brand", vec![("styleType", e("FILL")), ("fillPaints", arr(vec![solid(0.0, 0.0, 1.0)]))]),
+            node(4, Some((2, "\"")), "RECTANGLE", "No paint", vec![("styleType", e("FILL"))]),
             node(
                 10,
                 Some((1, "!")),
@@ -576,8 +577,18 @@ fn a_linked_style_fills_a_text_range_that_holds_no_paints() {
                         "textData",
                         o(vec![
                             ("characters", s("Hi there")),
-                            ("characterStyleIDs", arr(vec![u(0), u(0), u(0), u(1), u(1), u(1)])),
-                            ("styleOverrideTable", arr(vec![o(vec![("styleID", u(1)), ("styleIdForFill", o(vec![("guid", g(3))]))])])),
+                            ("characterStyleIDs", arr(vec![u(0), u(0), u(0), u(1), u(1), u(1), u(2), u(2)])),
+                            (
+                                "styleOverrideTable",
+                                arr(vec![
+                                    o(vec![("styleID", u(1)), ("styleIdForFill", o(vec![("guid", g(3))]))]),
+                                    o(vec![
+                                        ("styleID", u(2)),
+                                        ("styleIdForFill", o(vec![("guid", g(4))])),
+                                        ("fillPaints", arr(vec![solid(1.0, 0.0, 0.0)])),
+                                    ]),
+                                ]),
+                            ),
                         ]),
                     ),
                 ],
@@ -588,6 +599,8 @@ fn a_linked_style_fills_a_text_range_that_holds_no_paints() {
     let title = named(&out.json, "Title");
     // The row holds no paints of its own: the linked style's blue is the range's fill.
     assert_eq!(title["styleOverrideTable"]["1"]["fills"][0]["color"], json!({"r": 0.0, "g": 0.0, "b": 1.0, "a": 1.0}));
+    // A linked style with no paints is an empty fill: the row's own copy is stale.
+    assert_eq!(title["styleOverrideTable"]["2"]["fills"], json!([]));
 }
 
 #[test]

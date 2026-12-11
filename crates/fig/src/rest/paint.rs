@@ -1,6 +1,6 @@
 use super::layer::cap_name;
 use super::variables::alias;
-use super::{Affine, Kv, Mapper, NO_STYLE, Obj, Point, Value, View, copy_len, copy_str, guid, json, matrix, num, rows, scaled, vec2};
+use super::{Affine, BTreeMap, Kv, Mapper, NO_STYLE, Obj, Point, Value, View, copy_len, copy_str, guid, json, matrix, num, rows, scaled, vec2};
 
 fn filter_number(value: &Kv) -> Option<f64> {
     let number = match value {
@@ -155,8 +155,15 @@ fn kv_alike(a: &Kv<'_>, b: &Kv<'_>, skip: &[&str]) -> bool {
     let skipped = |k: &str| k == "colorVar" || k == "stopsVar" || skip.contains(&k);
     match (a, b) {
         (Kv::Object(x), Kv::Object(y)) => {
-            x.iter().all(|(k, av)| skipped(k) || y.iter().any(|(bk, bv)| bk == k && kv_alike(av, bv, skip)))
-                && y.iter().all(|(k, _)| skipped(k) || x.iter().any(|(bk, _)| bk == k))
+            // Indexed by name: a file can repeat a field thousands of times, so no all-pairs search.
+            // The first of a repeated field counts, as in `Kv::get`.
+            let (mut xs, mut ys) = (BTreeMap::new(), BTreeMap::new());
+            for (index, fields) in [(&mut xs, x), (&mut ys, y)] {
+                for (k, v) in fields.iter().filter(|(k, _)| !skipped(k)) {
+                    index.entry(*k).or_insert(v);
+                }
+            }
+            xs.len() == ys.len() && xs.into_iter().zip(ys).all(|((ak, av), (bk, bv))| ak == bk && kv_alike(av, bv, skip))
         }
         (Kv::Array(x), Kv::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| kv_alike(x, y, skip)),
         _ => a == b,
