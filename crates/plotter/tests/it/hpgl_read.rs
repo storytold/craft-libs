@@ -282,6 +282,9 @@ fn printer_escapes_job_lines_and_labels_are_skipped_with_warnings() {
     assert_eq!((d.warnings, d.shapes.len()), (vec!["symbols drawn at plotted points (symbol mode) were left out".to_string()], 1));
     let d = plot("IN;IW0,0,10,10;SP1;PD100,0;PU;PG;PD0,100;PG;");
     assert_eq!(d.warnings, ["the input window doesn't clip the art", "the art of later pages is drawn over the first page"]);
+    // Tick marks are warned about once, however many there are.
+    let d = plot("IN;SP1;PD100,0;XT;YT;PU;XT;");
+    assert_eq!((d.warnings, d.shapes.len()), (vec!["tick marks (XT, YT) were left out".to_string()], 1));
 }
 
 #[test]

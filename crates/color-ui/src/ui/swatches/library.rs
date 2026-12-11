@@ -1,6 +1,7 @@
 //! The swatch library model: keys, state, groups and their editing.
 
-use std::collections::HashSet;
+use std::cell::{Cell, OnceCell};
+use std::collections::{HashMap, HashSet};
 
 use craft_behavior::Selection;
 use craft_cms::convert::CmykConverter;
@@ -87,7 +88,15 @@ impl SwatchAt {
 
 /// The swatch named `name` among `groups`.
 pub(super) fn find_swatch(groups: &[SwatchGroup], name: &str) -> Option<SwatchAt> {
-    groups.iter().enumerate().find_map(|(group, g)| g.entries.iter().position(|e| e.name == name).map(|index| SwatchAt { group, index }))
+    groups.iter().enumerate().find_map(|(group, g)| {
+        g.entries
+            .iter()
+            .position(|e| {
+                name_reads::add(1);
+                e.name == name
+            })
+            .map(|index| SwatchAt { group, index })
+    })
 }
 
 /// The first name of `template` (numbered from 1) no swatch of `groups` has.
@@ -106,13 +115,173 @@ pub(super) fn unique_group_name(groups: &[SwatchGroup], base: &str) -> String {
 pub(super) fn group_of(groups: &[SwatchGroup], key: &SwatchKey) -> Option<usize> {
     match key {
         SwatchKey::Swatch(name) => find_swatch(groups, name).map(|at| at.group),
-        SwatchKey::Group(name) => groups.iter().position(|g| g.name == *name),
+        SwatchKey::Group(name) => find_group(groups, name),
     }
 }
 
-/// Whether `key` names a row of `groups`.
-pub(super) fn has(groups: &[SwatchGroup], key: &SwatchKey) -> bool {
-    group_of(groups, key).is_some()
+/// The index of the first group named `name`.
+fn find_group(groups: &[SwatchGroup], name: &str) -> Option<usize> {
+    groups.iter().position(|g| {
+        name_reads::add(1);
+        g.name == name
+    })
+}
+
+/// Drops selected keys, the lead and the anchor that name no row. Reads each row's name at most once in library
+/// order and stops reading each kind of name as soon as every wanted name of that kind is found.
+pub(super) fn keep_live(groups: &[SwatchGroup], selection: &mut Selection<SwatchKey>) {
+    let (swatches, group_names) = {
+        let mut wanted_swatches = HashSet::new();
+        let mut wanted_groups = HashSet::new();
+        for key in selection.items.iter().chain(selection.lead.iter()).chain(selection.anchor.iter()) {
+            match key {
+                SwatchKey::Swatch(name) => wanted_swatches.insert(name.as_str()),
+                SwatchKey::Group(name) => wanted_groups.insert(name.as_str()),
+            };
+        }
+        if wanted_swatches.is_empty() && wanted_groups.is_empty() {
+            return;
+        }
+        let single_swatch: Option<&str> = if wanted_swatches.len() == 1 { wanted_swatches.iter().next().copied() } else { None };
+        let single_group: Option<&str> = if wanted_groups.len() == 1 { wanted_groups.iter().next().copied() } else { None };
+        let mut swatches = HashSet::new();
+        let mut group_names = HashSet::new();
+        for group in groups {
+            if wanted_swatches.is_empty() && wanted_groups.is_empty() {
+                break;
+            }
+            if !wanted_groups.is_empty() {
+                name_reads::add(1);
+                if single_group == Some(group.name.as_str()) {
+                    wanted_groups.clear();
+                    group_names.insert(group.name.as_str());
+                } else if single_group.is_none() && wanted_groups.remove(group.name.as_str()) {
+                    group_names.insert(group.name.as_str());
+                }
+            }
+            for entry in &group.entries {
+                if wanted_swatches.is_empty() {
+                    break;
+                }
+                name_reads::add(1);
+                if single_swatch == Some(entry.name.as_str()) {
+                    wanted_swatches.clear();
+                    swatches.insert(entry.name.as_str());
+                } else if single_swatch.is_none() && wanted_swatches.remove(entry.name.as_str()) {
+                    swatches.insert(entry.name.as_str());
+                }
+            }
+        }
+        (swatches, group_names)
+    };
+    let live = |key: &SwatchKey| match key {
+        SwatchKey::Swatch(name) => swatches.contains(name.as_str()),
+        SwatchKey::Group(name) => group_names.contains(name.as_str()),
+    };
+    selection.items.retain(live);
+    selection.lead = selection.lead.take().filter(live);
+    selection.anchor = selection.anchor.take().filter(live);
+}
+
+/// Finds the rows of `groups` by name. The first lookup of each kind scans and stops at the row; a second lookup of
+/// that kind reads every name of that kind once into a map, and later lookups read no names. A name that several
+/// swatches or groups have finds the first, as [`find_swatch`] and [`group_of`] do.
+pub(super) struct RowIndex<'a> {
+    groups: &'a [SwatchGroup],
+    swatches: OnceCell<HashMap<&'a str, SwatchAt>>,
+    group_names: OnceCell<HashMap<&'a str, usize>>,
+    swatch_looked_up: Cell<bool>,
+    group_looked_up: Cell<bool>,
+}
+
+impl<'a> RowIndex<'a> {
+    /// An index of `groups`, which reads no names until the first lookup.
+    pub(super) fn new(groups: &'a [SwatchGroup]) -> Self {
+        RowIndex {
+            groups,
+            swatches: OnceCell::new(),
+            group_names: OnceCell::new(),
+            swatch_looked_up: Cell::new(false),
+            group_looked_up: Cell::new(false),
+        }
+    }
+
+    /// The groups the index finds rows in.
+    pub(super) fn groups(&self) -> &'a [SwatchGroup] {
+        self.groups
+    }
+
+    /// The swatch named `name`.
+    pub(super) fn swatch(&self, name: &str) -> Option<SwatchAt> {
+        if !self.swatch_looked_up.replace(true) {
+            return find_swatch(self.groups, name);
+        }
+        let swatches = self.swatches.get_or_init(|| {
+            let mut swatches = HashMap::new();
+            for (group, g) in self.groups.iter().enumerate() {
+                name_reads::add(g.entries.len());
+                for (index, e) in g.entries.iter().enumerate() {
+                    swatches.entry(e.name.as_str()).or_insert(SwatchAt { group, index });
+                }
+            }
+            swatches
+        });
+        swatches.get(name).copied()
+    }
+
+    /// The index of the group named `name`.
+    pub(super) fn group(&self, name: &str) -> Option<usize> {
+        if !self.group_looked_up.replace(true) {
+            return find_group(self.groups, name);
+        }
+        let group_names = self.group_names.get_or_init(|| {
+            name_reads::add(self.groups.len());
+            let mut group_names = HashMap::with_capacity(self.groups.len());
+            for (index, g) in self.groups.iter().enumerate() {
+                group_names.entry(g.name.as_str()).or_insert(index);
+            }
+            group_names
+        });
+        group_names.get(name).copied()
+    }
+
+    /// The index of the group `key` is, or is in.
+    pub(super) fn group_of(&self, key: &SwatchKey) -> Option<usize> {
+        match key {
+            SwatchKey::Swatch(name) => self.swatch(name).map(|at| at.group),
+            SwatchKey::Group(name) => self.group(name),
+        }
+    }
+
+    /// Whether `key` names a row.
+    pub(super) fn has(&self, key: &SwatchKey) -> bool {
+        self.group_of(key).is_some()
+    }
+}
+
+/// Counts the names that swatch and group lookups compare or read, in test builds.
+#[cfg(test)]
+pub(crate) mod name_reads {
+    use std::cell::Cell;
+
+    thread_local! {
+        static READS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn add(n: usize) {
+        READS.with(|reads| reads.set(reads.get() + n));
+    }
+
+    /// The names read since the last call; counting starts again from zero.
+    pub(crate) fn take() -> usize {
+        READS.with(|reads| reads.replace(0))
+    }
+}
+
+#[cfg(not(test))]
+mod name_reads {
+    #[inline(always)]
+    pub(super) fn add(_: usize) {}
 }
 
 /// Whether the groups hold the most swatches a library may.
@@ -154,11 +323,23 @@ fn flat<'a>(groups: impl IntoIterator<Item = &'a SwatchGroup>) -> Vec<SwatchKey>
     rows
 }
 
-/// The group and the slot swatches `names` land in when dropped at flat row `to` (counted over the rows that remain
-/// once they are out). The slot counts the entries that stay, so it survives taking the moved ones out.
-fn resolve_move(groups: &[SwatchGroup], names: &[&str], to: usize, parent: Option<&SwatchKey>) -> Option<(usize, usize)> {
-    let moved = |e: &SwatchEntry| names.contains(&e.name.as_str());
-    let remaining: Vec<SwatchKey> = flat(groups).into_iter().filter(|k| !matches!(k, SwatchKey::Swatch(n) if names.contains(&n.as_str()))).collect();
+/// The names a reorder moves, read once into a set.
+fn name_set<'a>(names: &[&'a str]) -> HashSet<&'a str> {
+    name_reads::add(names.len());
+    names.iter().copied().collect()
+}
+
+/// Whether `name` is one of the names in `set`.
+fn in_set(set: &HashSet<&str>, name: &str) -> bool {
+    name_reads::add(1);
+    set.contains(name)
+}
+
+/// The group and the slot the swatches named in `names` land in when dropped at flat row `to` (counted over the rows
+/// that remain once they are out). The slot counts the entries that stay, so it survives taking the moved ones out.
+fn resolve_move(groups: &[SwatchGroup], names: &HashSet<&str>, to: usize, parent: Option<&SwatchKey>) -> Option<(usize, usize)> {
+    let moved = |e: &SwatchEntry| in_set(names, &e.name);
+    let remaining: Vec<SwatchKey> = flat(groups).into_iter().filter(|k| !matches!(k, SwatchKey::Swatch(n) if in_set(names, n))).collect();
     let before = &remaining[..to.min(remaining.len())];
     let (group, slot) = match before.last() {
         Some(SwatchKey::Swatch(n)) => {
@@ -175,13 +356,13 @@ fn resolve_move(groups: &[SwatchGroup], names: &[&str], to: usize, parent: Optio
     (group < groups.len()).then_some((group, slot))
 }
 
-/// The slot groups `names` land in when dropped at flat row `to`, counted in the groups that stay: each staying group
-/// whose first row (its header, or its first swatch when it has none) is above `to`. Groups never land above the
-/// swatches outside every group when those come first.
-fn group_slot(groups: &[SwatchGroup], names: &[&str], to: usize) -> usize {
+/// The slot the groups named in `names` land in when dropped at flat row `to`, counted in the groups that stay: each
+/// staying group whose first row (its header, or its first swatch when it has none) is above `to`. Groups never land
+/// above the swatches outside every group when those come first.
+fn group_slot(groups: &[SwatchGroup], names: &HashSet<&str>, to: usize) -> usize {
     let mut row = 0;
     let mut slot = 0;
-    let mut staying = groups.iter().filter(|g| !names.contains(&g.name.as_str())).peekable();
+    let mut staying = groups.iter().filter(|g| !in_set(names, &g.name)).peekable();
     let floor = usize::from(staying.peek().is_some_and(|g| !has_header(g)));
     for group in staying {
         if row < to {
@@ -192,32 +373,40 @@ fn group_slot(groups: &[SwatchGroup], names: &[&str], to: usize) -> usize {
     slot.max(floor)
 }
 
-/// The `at` of each edit that moves `moved` (in library order) one by one within `order`, so that they end up together
-/// at `slot` among the names that stay. Edits run in turn, so each index treats the moved names still waiting in the
-/// list as absent: only the staying names and the ones already placed count.
-fn move_slots(order: &[&str], moved: &[&str], slot: usize) -> Vec<usize> {
-    let mut list: Vec<&str> = order.to_vec();
-    let mut slots = Vec::with_capacity(moved.len());
-    for (i, name) in moved.iter().enumerate() {
-        list.retain(|n| n != name);
-        let anchors = slot + i;
-        let mut at = if anchors == 0 { 0 } else { list.len() };
-        let mut seen = 0;
-        if anchors > 0 {
-            for (index, n) in list.iter().enumerate() {
-                if !moved[i + 1..].contains(n) {
-                    seen += 1;
-                    if seen == anchors {
-                        at = index + 1;
-                        break;
-                    }
+/// The `at` of each edit that moves `moved` (in library order, named in `names`) one by one within `order`, so that
+/// they end up together at `slot` among the names that stay. Edits run in turn: the first lands right after the
+/// `slot`th staying name (at the end when fewer names stay), and each later one right after the one before it. Each
+/// index counts the staying names and the placed ones above it, and the moved names of `order` still waiting above
+/// it. Names are unique, as in the library.
+fn move_slots(order: &[&str], moved: &[&str], names: &HashSet<&str>, slot: usize) -> Vec<usize> {
+    let mut slot = slot;
+    let mut anchor = 0;
+    if slot > 0 {
+        let mut staying = 0;
+        anchor = order.len();
+        for (index, name) in order.iter().enumerate() {
+            if !in_set(names, name) {
+                staying += 1;
+                if staying == slot {
+                    anchor = index + 1;
+                    break;
                 }
             }
         }
-        list.insert(at, *name);
-        slots.push(at);
+        slot = slot.min(staying);
     }
-    slots
+    let above: HashSet<&str> = order[..anchor].iter().copied().filter(|name| in_set(names, name)).collect();
+    let mut waiting = moved.iter().filter(|name| in_set(&above, name)).count();
+    moved
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            if in_set(&above, name) {
+                waiting -= 1;
+            }
+            slot + i + waiting
+        })
+        .collect()
 }
 
 /// The edits a reorder of the browser makes, one per moved swatch or group in library order; each `at` counts the
@@ -229,21 +418,27 @@ pub(super) fn reorder_edits(groups: &[SwatchGroup], mv: &ReorderMove<SwatchKey>)
     let swatches: Option<Vec<&str>> = mv.keys.iter().map(|k| if let SwatchKey::Swatch(n) = k { Some(n.as_str()) } else { None }).collect();
     let group_names: Option<Vec<&str>> = mv.keys.iter().map(|k| if let SwatchKey::Group(n) = k { Some(n.as_str()) } else { None }).collect();
     if let Some(names) = swatches {
+        let names = name_set(&names);
         let Some((group, slot)) = resolve_move(groups, &names, mv.to, mv.parent.as_ref()) else { return Vec::new() };
         let target = &groups[group];
         let order: Vec<&str> = target.entries.iter().map(|e| e.name.as_str()).collect();
-        let moved: Vec<&str> = groups.iter().flat_map(|g| g.entries.iter()).map(|e| e.name.as_str()).filter(|n| names.contains(n)).collect();
-        return move_slots(&order, &moved, slot)
+        let moved: Vec<&str> = groups.iter().flat_map(|g| g.entries.iter()).map(|e| e.name.as_str()).filter(|n| in_set(&names, n)).collect();
+        return move_slots(&order, &moved, &names, slot)
             .into_iter()
             .zip(&moved)
             .map(|(at, name)| SwatchEdit::MoveTo { swatch: (*name).to_owned(), group: target.name.clone(), at })
             .collect();
     }
     let Some(names) = group_names else { return Vec::new() };
+    let names = name_set(&names);
     let slot = group_slot(groups, &names, mv.to);
     let order: Vec<&str> = groups.iter().map(|g| g.name.as_str()).collect();
-    let moved: Vec<&str> = order.iter().copied().filter(|n| names.contains(n)).collect();
-    move_slots(&order, &moved, slot).into_iter().zip(&moved).map(|(to, name)| SwatchEdit::MoveGroup { group: (*name).to_owned(), to }).collect()
+    let moved: Vec<&str> = order.iter().copied().filter(|n| in_set(&names, n)).collect();
+    move_slots(&order, &moved, &names, slot)
+        .into_iter()
+        .zip(&moved)
+        .map(|(to, name)| SwatchEdit::MoveGroup { group: (*name).to_owned(), to })
+        .collect()
 }
 
 impl SwatchLibrary {
@@ -380,14 +575,14 @@ impl SwatchLibrary {
         let swatches: Option<Vec<&str>> = mv.keys.iter().map(|k| if let SwatchKey::Swatch(n) = k { Some(n.as_str()) } else { None }).collect();
         let groups: Option<Vec<&str>> = mv.keys.iter().map(|k| if let SwatchKey::Group(n) = k { Some(n.as_str()) } else { None }).collect();
         if let Some(names) = swatches {
-            return self.move_swatches(&names, mv.to, mv.parent.as_ref());
+            return self.move_swatches(&name_set(&names), mv.to, mv.parent.as_ref());
         }
-        groups.is_some_and(|names| self.move_groups(&names, mv.to))
+        groups.is_some_and(|names| self.move_groups(&name_set(&names), mv.to))
     }
 
-    fn move_swatches(&mut self, names: &[&str], to: usize, parent: Option<&SwatchKey>) -> bool {
+    fn move_swatches(&mut self, names: &HashSet<&str>, to: usize, parent: Option<&SwatchKey>) -> bool {
         let Some((group, slot)) = resolve_move(&self.groups, names, to, parent) else { return false };
-        let moved = |e: &SwatchEntry| names.contains(&e.name.as_str());
+        let moved = |e: &SwatchEntry| in_set(names, &e.name);
         let mut taken = Vec::new();
         for g in &mut self.groups {
             let (out, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut g.entries).into_iter().partition(|e| moved(e));
@@ -403,9 +598,9 @@ impl SwatchLibrary {
         true
     }
 
-    fn move_groups(&mut self, names: &[&str], to: usize) -> bool {
+    fn move_groups(&mut self, names: &HashSet<&str>, to: usize) -> bool {
         let slot = group_slot(&self.groups, names, to);
-        let (taken, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.groups).into_iter().partition(|g| names.contains(&g.name.as_str()));
+        let (taken, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.groups).into_iter().partition(|g| in_set(names, &g.name));
         self.groups = keep;
         if taken.is_empty() {
             return false;
@@ -747,5 +942,293 @@ pub(crate) mod tests {
             }
             assert_eq!(applied, expected);
         }
+    }
+
+    /// For every set of swatches or groups and every drop row, with and without a parent group, the edits give the
+    /// order the library's own reorder gives.
+    #[trial]
+    fn every_small_move_applies_as_the_reorder_does() {
+        let library = SwatchLibrary::new(vec![group("", &["A", "B"]), group("G", &["C", "D", "E"]), group("H", &["F"]), group("K", &[])]);
+        let swatches: Vec<_> = ["A", "B", "C", "D", "E", "F"].map(|n| SwatchKey::Swatch(n.to_owned())).to_vec();
+        let groups: Vec<_> = ["G", "H", "K"].map(|n| SwatchKey::Group(n.to_owned())).to_vec();
+        let parents = [None, Some(SwatchKey::Group("G".to_owned())), Some(SwatchKey::Group("K".to_owned()))];
+        let mut checked = 0;
+        for keys in [&swatches, &groups] {
+            for subset in 1..(1_usize << keys.len()) {
+                let moved: Vec<_> = keys.iter().enumerate().filter(|(i, _)| subset & (1 << i) != 0).map(|(_, k)| k.clone()).collect();
+                let rows = flat(&library.groups).len() - moved.len();
+                for to in 0..=rows {
+                    for parent in &parents {
+                        let mv = ReorderMove::new(moved[0].clone(), moved.clone(), to, false).in_group(parent.clone());
+                        let mut expected = library.clone();
+                        expected.apply_reorder(&mv);
+                        let mut applied = library.clone();
+                        for edit in reorder_edits(&library.groups, &mv) {
+                            assert!(applied.apply(&edit), "{edit:?} of {mv:?} applies");
+                        }
+                        assert_eq!(applied, expected, "the edits of {mv:?} give the library's reorder");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 1_000, "moves checked: {checked}");
+    }
+
+    /// Moving every swatch of 20 groups of 100 into the first group, or every other group of 2,000 empty groups to the
+    /// middle of the rest, reads each name a few times, not once per moved name for each row: for the edits and for
+    /// the library's own reorder. Each path reads every moved name into the set and checks every moved row against it,
+    /// so it reads at least two names per moved row.
+    #[trial]
+    fn reordering_many_rows_reads_each_name_a_few_times() {
+        let swatch_library = SwatchLibrary::new(large_library());
+        let swatches: Vec<_> = swatch_library.groups.iter().flat_map(|g| g.entries.iter()).map(|e| SwatchKey::Swatch(e.name.clone())).collect();
+        // With every swatch out, the rows left are the 20 headers, and row 1 is just below the first.
+        let swatch_move = ReorderMove::new(swatches[0].clone(), swatches.clone(), 1, false);
+
+        let group_library = SwatchLibrary::new((0..2_000).map(|g| group(&format!("G{g}"), &[])).collect());
+        let every_other: Vec<_> = (0..2_000).step_by(2).map(|g| SwatchKey::Group(format!("G{g}"))).collect();
+        // The 1,000 groups that stay are the rows left, and row 500 is in the middle of them.
+        let group_move = ReorderMove::new(every_other[0].clone(), every_other.clone(), 500, false);
+
+        for (library, mv) in [(swatch_library, swatch_move), (group_library, group_move)] {
+            let rows = flat(&library.groups).len();
+            let moved = mv.keys.len();
+            name_reads::take();
+            let edits = reorder_edits(&library.groups, &mv);
+            let reads = name_reads::take();
+            assert_eq!(edits.len(), moved, "one edit per moved row");
+            assert!(reads >= 2 * moved, "names read for the edits of {moved} moved rows, at least two per moved row: {reads}");
+            assert!(reads < 5 * rows, "names read for the edits of {moved} moved rows over {rows} rows: {reads}");
+
+            let mut expected = library.clone();
+            name_reads::take();
+            assert!(expected.apply_reorder(&mv));
+            let reads = name_reads::take();
+            assert!(reads >= 2 * moved, "names read to reorder {moved} rows, at least two per moved row: {reads}");
+            assert!(reads < 5 * rows, "names read to reorder {moved} rows over {rows} rows: {reads}");
+
+            let mut applied = library.clone();
+            for edit in &edits {
+                assert!(applied.apply(edit));
+            }
+            assert_eq!(applied, expected, "the edits give the library's reorder");
+        }
+    }
+
+    /// Placing every other name of 2,000 among the rest, at the top or in the middle, gives each edit's index and
+    /// reads each name a few times, not once per moved name for each name in the list. In the middle, each moved name
+    /// is checked against the names above the slot at least once.
+    #[trial]
+    fn placing_many_moved_names_reads_each_name_a_few_times() {
+        let names: Vec<String> = (0..2_000).map(|i| format!("N{i}")).collect();
+        let order: Vec<&str> = names.iter().map(String::as_str).collect();
+        let moved: Vec<&str> = order.iter().copied().step_by(2).collect();
+        let set = name_set(&moved);
+
+        name_reads::take();
+        let slots = move_slots(&order, &moved, &set, 0);
+        let reads = name_reads::take();
+        assert_eq!(slots, (0..1_000).collect::<Vec<_>>(), "at the top, each moved name lands right after the one before it");
+        assert!(reads < 5 * order.len(), "names read to place 1000 moved names at the top of 2000 names: {reads}");
+
+        name_reads::take();
+        let slots = move_slots(&order, &moved, &set, 500);
+        let reads = name_reads::take();
+        // Each of the 500 moved names above the slot lands at index 999, below the moved names above it that are not
+        // placed yet; the 500 moved names below the slot follow at 1,000 to 1,499.
+        let expected: Vec<usize> = std::iter::repeat_n(999, 500).chain(1_000..1_500).collect();
+        assert_eq!(slots, expected, "in the middle, the moved names end up together after the 500th staying name");
+        assert!(reads >= moved.len(), "names read to place 1000 moved names in the middle, at least one per moved name: {reads}");
+        assert!(reads < 5 * order.len(), "names read to place 1000 moved names in the middle of 2000 names: {reads}");
+    }
+
+    /// A slot past the names that stay places the moved names at the end, as the slot of the last staying name does.
+    #[trial]
+    fn a_slot_past_the_staying_names_places_the_moved_names_at_the_end() {
+        let order = ["A", "B", "C", "D"];
+        let moved = ["A", "C"];
+        let names = name_set(&moved);
+        assert_eq!(move_slots(&order, &moved, &names, 2), [3, 3], "slot 2 is after D, the last staying name");
+        for slot in [3, 9] {
+            assert_eq!(move_slots(&order, &moved, &names, slot), [3, 3], "slot {slot} places A and C after D");
+        }
+        assert_eq!(move_slots(&order, &["B"], &name_set(&["B"]), 5), [3], "slot 5 places B after A, C and D");
+    }
+
+    /// 20 groups of 100 swatches each.
+    fn large_library() -> Vec<SwatchGroup> {
+        (0..20)
+            .map(|g| SwatchGroup {
+                name: format!("G{g}"),
+                entries: (0..100).map(|i| SwatchEntry::new(format!("S{g}-{i}"), SwatchColor::Gray(0.5))).collect(),
+            })
+            .collect()
+    }
+
+    /// The row index finds the swatch and the group the scans find, the first one when a name repeats.
+    #[trial]
+    fn the_row_index_finds_the_rows_the_scans_find() {
+        let groups = vec![group("", &["A", "B"]), group("G", &["C", "A"]), group("G", &["D"]), group("H", &[])];
+        let rows = RowIndex::new(&groups);
+        for name in ["A", "B", "C", "D", "", "missing"] {
+            let fresh = RowIndex::new(&groups);
+            for rows in [&fresh, &rows] {
+                assert_eq!(rows.swatch(name), find_swatch(&groups, name), "swatch {name:?}");
+                let key = SwatchKey::Swatch(name.to_owned());
+                assert_eq!(rows.group_of(&key), group_of(&groups, &key), "group of swatch {name:?}");
+            }
+        }
+        for name in ["", "G", "H", "missing"] {
+            let fresh = RowIndex::new(&groups);
+            for rows in [&fresh, &rows] {
+                let key = SwatchKey::Group(name.to_owned());
+                assert_eq!(rows.group_of(&key), group_of(&groups, &key), "group {name:?}");
+                assert_eq!(rows.has(&key), name != "missing", "group {name:?}");
+            }
+        }
+    }
+
+    /// The first lookup of each kind scans to the row, the second builds a map, and later lookups read no names.
+    #[trial]
+    fn a_single_lookup_scans_and_builds_no_map() {
+        let groups = large_library();
+        let rows = RowIndex::new(&groups);
+        name_reads::take();
+        assert_eq!(rows.swatch("S0-0"), Some(SwatchAt::new(0, 0)));
+        assert_eq!(name_reads::take(), 1, "the first swatch lookup scans to the first entry");
+        assert_eq!(rows.swatch("S0-1"), Some(SwatchAt::new(0, 1)));
+        assert_eq!(name_reads::take(), 2_000, "the second swatch lookup reads every entry into the map");
+        assert_eq!(rows.swatch("S19-99"), Some(SwatchAt::new(19, 99)));
+        assert_eq!(name_reads::take(), 0, "later swatch lookups read no names");
+
+        let rows = RowIndex::new(&groups);
+        assert_eq!(rows.group("G0"), Some(0));
+        assert_eq!(name_reads::take(), 1, "the first group lookup scans to the first group");
+        assert_eq!(rows.group("G1"), Some(1));
+        assert_eq!(name_reads::take(), 20, "the second group lookup reads every group into the map");
+        assert_eq!(rows.group("G19"), Some(19));
+        assert_eq!(name_reads::take(), 0, "later group lookups read no names");
+    }
+
+    /// Dropping selected keys that name no row reads each row at most once per call, stops when all wanted names
+    /// are found, and reads only the kinds of names the selection needs.
+    #[trial]
+    fn keeping_the_live_selection_reads_each_row_once() {
+        let groups = large_library();
+        name_reads::take();
+        let mut empty = Selection::default();
+        keep_live(&groups, &mut empty);
+        assert_eq!(name_reads::take(), 0, "an empty selection reads no rows");
+
+        let first = SwatchKey::Swatch("S0-0".to_owned());
+        let mut one = Selection::new(vec![first.clone()], Some(first.clone()), Some(first.clone()));
+        keep_live(&groups, &mut one);
+        assert_eq!(name_reads::take(), 1, "names read to check the first swatch as the selection, its lead and its anchor");
+        assert_eq!(one, Selection::new(vec![first.clone()], Some(first.clone()), Some(first)), "the first swatch stays selected");
+
+        let two_swatches = vec![SwatchKey::Swatch("S0-0".to_owned()), SwatchKey::Swatch("S0-1".to_owned())];
+        let mut two = Selection::new(two_swatches.clone(), None, None);
+        keep_live(&groups, &mut two);
+        assert_eq!(name_reads::take(), 2, "names read to check the first two distinct swatches");
+        assert_eq!(two.items, two_swatches, "both swatches stay selected");
+
+        let first_group_swatches: Vec<_> = (0..100).map(|i| SwatchKey::Swatch(format!("S0-{i}"))).collect();
+        let mut partial = Selection::new(first_group_swatches.iter().cloned().chain([SwatchKey::Swatch("gone".to_owned())]).collect(), None, None);
+        keep_live(&groups, &mut partial);
+        assert_eq!(name_reads::take(), 2_000, "names read to check the first group's swatches and a missing swatch");
+        assert_eq!(partial.items, first_group_swatches, "the first group's swatches stay selected and the missing swatch is dropped");
+
+        let five_groups: Vec<_> = (15..20).map(|g| SwatchKey::Group(format!("G{g}"))).collect();
+        let mut only_groups = Selection::new(five_groups.clone(), None, None);
+        keep_live(&groups, &mut only_groups);
+        assert_eq!(name_reads::take(), 20, "names read to check 5 selected groups among 20 groups of 100 swatches");
+        assert_eq!(only_groups.items, five_groups, "the selected groups stay selected");
+
+        let gone = SwatchKey::Swatch("gone".to_owned());
+        let every_row = flat(&groups);
+        let last = every_row.last().cloned();
+        let mut selection = Selection::new(every_row.iter().cloned().chain([gone.clone()]).collect(), Some(gone), last.clone());
+        keep_live(&groups, &mut selection);
+        assert_eq!(name_reads::take(), 2_020, "names read to check every row of 2,000 swatches in 20 groups");
+        assert_eq!(selection.items, every_row, "every row stays selected and the missing swatch is dropped");
+        assert_eq!((selection.lead.clone(), selection.anchor.clone()), (None, last), "the missing lead is dropped");
+
+        let last_swatch = SwatchKey::Swatch("S19-99".to_owned());
+        let mut one = Selection::new(vec![last_swatch.clone()], None, None);
+        keep_live(&groups, &mut one);
+        assert_eq!(name_reads::take(), 2_000, "names read to check the last swatch without reading group names");
+        assert_eq!(one, Selection::new(vec![last_swatch], None, None), "the last swatch stays selected");
+    }
+
+    /// With every row and a missing key selected, the panel drops the missing key and keeps every live row in order.
+    /// Each pass reads a few names per row, not one name per row for each selected key. The body can run more than
+    /// once a pass, so the bound is ten names per row.
+    #[trial]
+    fn the_panel_checks_every_selected_row_in_one_read_of_the_rows() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        use craft_ui::contract::Bind;
+        use craft_ui::testing::Fixture;
+
+        use super::super::SwatchesPanel;
+
+        let groups = large_library();
+        let rows = flat(&groups).len();
+        let mut selected = flat(&groups);
+        selected.push(SwatchKey::Swatch("gone".to_owned()));
+        let state = Rc::new(RefCell::new(SwatchesState { selection: Selection::new(selected, None, None), ..SwatchesState::default() }));
+        let passes = Rc::new(Cell::new(0_usize));
+        let (held, counted) = (Rc::clone(&state), Rc::clone(&passes));
+        let panel_groups = groups.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = held.borrow().clone();
+            let _ = SwatchesPanel::new(&panel_groups, Bind::bound(&mut current), Srgba::rgb(0.0, 0.0, 0.0)).show(ui);
+            *held.borrow_mut() = current;
+            counted.set(counted.get() + 1);
+        });
+        name_reads::take();
+        fixture.room(egui::vec2(320.0, 400.0)).settle();
+        let reads = name_reads::take();
+        assert!(passes.get() > 0, "the panel was shown");
+        assert_eq!(state.borrow().selection.items, flat(&groups), "every live row stays selected in order and the missing key is dropped");
+        assert!(reads < 10 * rows * passes.get(), "names read in {} passes over {rows} selected rows: {reads}", passes.get());
+    }
+
+    /// Delete events and the footer's Delete each scan once per kind, then build one map per kind.
+    #[trial]
+    fn deleting_every_row_reads_each_row_once() {
+        use craft_ui::patterns::presets::{PresetEvent, PresetFooterEvent};
+
+        use super::super::menu::event_edits;
+
+        let groups = large_library();
+        let words = SwatchesWords::default();
+        let mut st = SwatchesState { selection: Selection::new(flat(&groups), None, None), ..SwatchesState::default() };
+        name_reads::take();
+        let rows = RowIndex::new(&groups);
+        let edits: Vec<_> = flat(&groups)
+            .into_iter()
+            .flat_map(|key| event_edits(&rows, &mut st, PresetEvent::Delete(key), Srgba::rgb(0.0, 0.0, 0.0), &words))
+            .collect();
+        assert_eq!(edits.len(), 2_020, "each row's Delete event deletes it");
+        assert_eq!(name_reads::take(), 2_022, "names read by Delete events: one per first scan, 20 groups and 2,000 swatches for maps");
+
+        let rows = RowIndex::new(&groups);
+        let edits = event_edits(&rows, &mut st, PresetEvent::Footer(PresetFooterEvent::Delete), Srgba::rgb(0.0, 0.0, 0.0), &words);
+        let delete_groups: Vec<_> = (0..20).map(|g| SwatchEdit::DeleteGroup { group: format!("G{g}") }).collect();
+        assert_eq!(edits, delete_groups, "the selected groups are deleted with their swatches");
+        assert_eq!(
+            name_reads::take(),
+            2_022,
+            "names read by footer Delete: group scans and map for delete_edit, swatch scans and map for with_group"
+        );
+
+        let mut st = SwatchesState { selection: Selection::new(vec![SwatchKey::Swatch("S0-0".to_owned())], None, None), ..SwatchesState::default() };
+        let rows = RowIndex::new(&groups);
+        let edits = event_edits(&rows, &mut st, PresetEvent::Footer(PresetFooterEvent::Delete), Srgba::rgb(0.0, 0.0, 0.0), &words);
+        assert_eq!(edits, vec![SwatchEdit::Delete { swatch: "S0-0".to_owned() }]);
+        assert_eq!(name_reads::take(), 1, "footer Delete reads only the first swatch's name when no group is selected");
     }
 }
