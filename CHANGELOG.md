@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### macOS fullscreen changes that never start are undone
+
+- On macOS, a fullscreen change whose transition never starts is undone
+  ([winit#68](https://github.com/storytold/winit/pull/68)).
+- Closing a macOS window in exclusive fullscreen releases its display
+  ([winit#69](https://github.com/storytold/winit/pull/69)).
+- A maximize asked for while a macOS window enters fullscreen is kept when it leaves fullscreen
+  ([winit#70](https://github.com/storytold/winit/pull/70)).
+
 ### craft-pathops adds checked Boolean operations
 
 - `try_boolean_checked` returns an error when winding checks cannot verify the result or precision cleanup removes a contour.
