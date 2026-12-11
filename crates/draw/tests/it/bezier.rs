@@ -2313,19 +2313,47 @@ fn anchors_of(path: &EditPath, subpath: usize) -> Vec<Point> {
     path.subpaths[subpath].knots.iter().map(|knot| knot.anchor).collect()
 }
 
-/// A shape the frame paints as an anchor or a handle end: a square of the handle side.
+/// A shape the frame paints for the anchors and handles: the one mesh of every mark, or a lone square of the handle
+/// side.
 fn is_mark(shape: &egui::Shape) -> bool {
     let bounds = shape.visual_bounding_rect();
-    bounds.width() <= 12.0 && bounds.height() <= 12.0
+    matches!(shape, egui::Shape::Mesh(_)) || (bounds.width() <= 12.0 && bounds.height() <= 12.0)
 }
 
-/// The points of `want` the frame paints an anchor square at, in the order they were asked for.
+/// The corners of every triangle of the marks mesh.
+fn mark_triangles(shapes: &[egui::Shape]) -> Vec<[Pos2; 3]> {
+    shapes
+        .iter()
+        .filter_map(|shape| if let egui::Shape::Mesh(mesh) = shape { Some(mesh) } else { None })
+        .flat_map(|mesh| {
+            mesh.indices.as_chunks::<3>().0.iter().filter_map(|tri| {
+                let corner = |i: u32| mesh.vertices.get(usize::try_from(i).ok()?).map(|v| v.pos);
+                Some([corner(tri[0])?, corner(tri[1])?, corner(tri[2])?])
+            })
+        })
+        .collect()
+}
+
+/// Whether the triangles lying wholly within a mark's reach of `at` reach out from it on every side, as a mark's square
+/// or circle does; an outline or a handle line through `at` reaches out along itself only.
+fn mark_at(triangles: &[[Pos2; 3]], at: Pos2) -> bool {
+    let within = |q: &Pos2| (q.x - at.x).abs() <= 10.0 && (q.y - at.y).abs() <= 10.0;
+    let corners: Vec<Pos2> = triangles.iter().filter(|tri| tri.iter().all(within)).flatten().copied().collect();
+    let reaches = |side: fn(Pos2, Pos2) -> bool| corners.iter().any(|&q| side(q, at));
+    reaches(|q, at| q.x < at.x - 2.5) && reaches(|q, at| q.x > at.x + 2.5) && reaches(|q, at| q.y < at.y - 2.5) && reaches(|q, at| q.y > at.y + 2.5)
+}
+
+/// The points of `want` the frame paints an anchor mark at, in the order they were asked for.
 fn anchors_painted(h: &mut Harness, want: &[Point]) -> Vec<Point> {
     let shapes = h.fixture.frame_shapes();
+    let triangles = mark_triangles(&shapes);
     want.iter()
         .filter(|&&at| {
             let at = h.screen(at);
-            shapes.iter().any(|shape| is_mark(shape) && (shape.visual_bounding_rect().center() - at).length() < 1.0)
+            mark_at(&triangles, at)
+                || shapes.iter().any(|shape| {
+                    !matches!(shape, egui::Shape::Mesh(_)) && is_mark(shape) && (shape.visual_bounding_rect().center() - at).length() < 1.0
+                })
         })
         .copied()
         .collect()
