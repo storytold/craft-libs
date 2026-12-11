@@ -765,10 +765,12 @@ pub(crate) struct PopupRoom {
 
 /// The room of the layers opened in the running viewport when it is a palette window (a dock window or a popup
 /// window, both at [`WindowLevel::Palette`]) that opens OS windows ([`opens_over`]) where the platform places them:
-/// every such layer shows in a popup window of its own. `None` in every other window, whose layers stay in it.
+/// every such layer shows in a popup window of its own. `None` in every other window, whose layers stay in it. A
+/// document window at the palette level (a floating document kept above the main window) is as large as a document
+/// view, so its layers stay in it, as at the normal level.
 pub(crate) fn popup_room(ctx: &Context) -> Option<PopupRoom> {
     let viewport = pass::current_viewport(ctx);
-    if !base_shell(ctx).window_positions() || !opens_over(ctx, viewport) {
+    if !base_shell(ctx).window_positions() || !opens_over(ctx, viewport) || is_document(ctx, viewport) {
         return None;
     }
     let facts = PerViewport::<Record>::with_existing(ctx, viewport, |record| record.facts.filter(|_| record.level == Some(WindowLevel::Palette)))??;
