@@ -37,7 +37,11 @@ struct Shown {
 }
 
 fn shown() -> Shown {
-    let value = Rc::new(RefCell::new(gradient()));
+    shown_with(gradient())
+}
+
+fn shown_with(gradient: LineGradient) -> Shown {
+    let value = Rc::new(RefCell::new(gradient));
     let selected = Rc::new(RefCell::new(None));
     let requested = Rc::new(RefCell::new(0));
     let deleted = Rc::new(RefCell::new(0));
@@ -88,6 +92,21 @@ fn a_click_on_an_end_selects_its_stop_and_delete_then_asks_to_remove_the_gradien
     let end = s.fixture.by_label("End point").expect("the overlay shows its ends as parts");
     s.fixture.drag(&end, egui::vec2(0.0, 30.0)).settle();
     assert_ne!(s.value.borrow().line.end, before.line.end, "a drag of the end moves it");
+}
+
+/// With no colour stops there is no stop at an end to select, so Delete on an end asks for no removal.
+#[trial]
+fn delete_on_an_end_with_no_stops_asks_for_no_removal() {
+    let mut empty = gradient();
+    empty.stops = GradientStops::new(vec![]);
+    let mut s = shown_with(empty);
+    for label in ["Start point", "End point"] {
+        let end = s.fixture.by_label(label).expect("the overlay shows its ends as parts");
+        s.fixture.click(&end).settle();
+        s.fixture.key(Key::Delete, Modifiers::NONE).settle();
+        assert_eq!(*s.deleted.borrow(), 0, "Delete on the {label} with no stops asks for no removal");
+        s.fixture.advance(1.0);
+    }
 }
 
 /// The pointer drifting while the second press of a double click on a stop is held asks for its color and moves

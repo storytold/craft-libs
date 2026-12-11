@@ -81,8 +81,8 @@ impl GradientOverlay<'_> {
                     }
                 }
             }
-            LinePart::Start | LinePart::End if delete && self.end_stop(&value, part).map(StopRef::Color) == selected => {
-                // The stop at an end stays: the host removes the whole gradient.
+            LinePart::Start | LinePart::End if delete && self.end_stop(&value, part).is_some_and(|i| selected == Some(StopRef::Color(i))) => {
+                // The stop at an end stays: the host removes the whole gradient. With no stops there is none to select.
                 self.report.delete_requested = true;
             }
             LinePart::Line | LinePart::Start | LinePart::End => {
