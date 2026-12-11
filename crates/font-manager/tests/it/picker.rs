@@ -881,6 +881,15 @@ fn a_script_filter_keeps_a_served_family() {
 }
 
 #[trial]
+fn an_indic_preset_excludes_a_served_family_with_unknown_script_coverage() {
+    let mut filters = FontFilters::default();
+    filters.indic_preset = Some(IndicFontPreset::NotoSansDevanagari);
+    let (mut fx, _) = rig_with(catalog_of(&[INTER_REGULAR]), vec!["Noto Sans Tamil".to_owned()], FontPickerSettings::default(), Some(filters));
+    open(&mut fx);
+    assert!(!present(&fx, "Noto Sans Tamil"), "unknown coverage must not pass a Devanagari preset");
+}
+
+#[trial]
 fn a_host_set_keeps_only_its_families_and_an_ordered_one_lists_them_in_its_order() {
     let catalog = three_faces();
     let all = listed(&catalog, &FontFilters::default(), &[]);

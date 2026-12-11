@@ -431,7 +431,7 @@ fn indic_preset_label(preset: IndicFontPreset, words: &FontPickerWords) -> Label
 }
 
 fn indic_preset_select(ui: &mut egui::Ui, filters: &mut FontFilters, words: &FontPickerWords) {
-    let entries: Vec<Entry<Option<IndicFontPreset>>> = std::iter::once(Entry::new(None, words.all_indic_fonts.clone()))
+    let entries: Vec<Entry<Option<IndicFontPreset>>> = std::iter::once(Entry::new(None, words.no_indic_preset.clone()))
         .chain(IndicFontPreset::ALL.into_iter().map(|preset| Entry::new(Some(preset), indic_preset_label(preset, words))))
         .collect();
     Select::new(words.indic_fonts.clone(), Bind::bound(&mut filters.indic_preset), &entries).show(ui);
