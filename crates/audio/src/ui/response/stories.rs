@@ -2,6 +2,7 @@
 
 use super::{NODE, PlotAxis, PlotCurve, PlotKind, PlotNode, ResponsePlot};
 use craft_behavior::Mixed;
+use craft_keymap::Mods;
 use craft_ui::contract::Show as _;
 use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
 use egui::Ui;
@@ -47,6 +48,22 @@ fn response_parametric_eq(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .kind(PlotKind::Editor)
         .curve(PlotCurve::new(bump, 0))
         .nodes(nodes)
+        .show(ui)
+        .into()
+}
+
+/// One equaliser band whose Shift+drag scrubs its width (its Q): with Shift held the ring stays put and a drag up
+/// narrows the band, down widens it.
+#[story(ResponsePlot<'static>, covers = [], drive = Drive::DragChild(Grip::new(NODE)))]
+fn response_band_width(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (state, at) = data.value_at("band", (Mixed::each([1_000.0, 6.0]), 0.7_f64));
+    let (point, q) = state;
+    let node = PlotNode::new("band", "Band 1", at.bind(point)).width(at.bind(q), Mods::SHIFT);
+    ResponsePlot::new("Band", PlotAxis::LogFrequency, -24.0..=24.0)
+        .y_step(12.0)
+        .kind(PlotKind::Editor)
+        .curve(PlotCurve::new(bump, 0))
+        .nodes(vec![node])
         .show(ui)
         .into()
 }

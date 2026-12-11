@@ -268,6 +268,49 @@ fn a_double_click_toggles_a_node_without_moving_it_and_the_wheel_over_it_counts_
     assert_eq!(rig.values.get(), before, "the wheel moves nothing");
 }
 
+/// A drag with the width's modifier held scrubs the width and leaves the point: up raises the width from where it stood,
+/// the drag runs on as one width gesture that begins from the start and commits on release, and the point reports no
+/// move and its drag does not end.
+#[trial]
+fn a_shift_drag_scrubs_the_width_and_leaves_the_point() {
+    let point = Rc::new(Cell::new(Mixed::each(PEAK)));
+    let width = Rc::new(Cell::new(1.0_f64));
+    let events: Rc<RefCell<(Vec<EditEvent<Point>>, Vec<EditEvent<f64>>)>> = Rc::default();
+    let (held, wide, seen) = (point.clone(), width.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let (mut now, mut q) = (held.get(), wide.get());
+        let shown = ResponsePlot::new("Equaliser", PlotAxis::LogFrequency, -30.0..=30.0)
+            .nodes(vec![PlotNode::new("peak", "Peak", Bind::bound(&mut now)).width(Bind::bound(&mut q), craft_keymap::Mods::SHIFT)])
+            .show(ui);
+        for node in &shown.nodes {
+            let mut seen = seen.borrow_mut();
+            seen.0.extend(node.edit.events.iter().cloned());
+            seen.1.extend(node.width.iter().flat_map(|width| width.events.iter().cloned()));
+        }
+        held.set(now);
+        wide.set(q);
+    });
+    fixture.room(vec2(700.0, 400.0)).settle();
+    let at = fixture.by_label("Peak").expect("the node").center();
+    fixture.hold(Modifiers::SHIFT);
+    fixture.drag_hold_at(at, vec2(0.0, -60.0));
+    let mid = width.get();
+    assert!(mid > 1.0, "dragging up with Shift raises the width: {mid}");
+    assert_eq!(point.get(), Mixed::each(PEAK), "the point stays where it was");
+    fixture.release_at(at + vec2(0.0, -60.0)).settle();
+    fixture.hold(Modifiers::NONE);
+    let seen = events.borrow();
+    assert!(seen.0.iter().all(|event| !matches!(event, EditEvent::Cancel { .. })), "the point's drag never ends as refused: {:?}", seen.0);
+    let begins = seen.1.iter().filter(|event| matches!(event, EditEvent::Begin { .. })).count();
+    let commit = seen.1.iter().find_map(|event| match event {
+        EditEvent::Commit { before, after, .. } => Some((*before, *after)),
+        _ => None,
+    });
+    assert_eq!(begins, 1, "the scrub is one gesture: {:?}", seen.1);
+    assert!(matches!(commit, Some((Mixed::Same(from), to)) if from == 1.0 && to > from), "it commits from the start: {commit:?}");
+    assert_eq!(point.get(), Mixed::each(PEAK), "the release leaves the point too");
+}
+
 /// A changed plot samples once per device column; a settled plot replays its paint.
 #[trial]
 fn the_curve_is_sampled_once_per_device_pixel_column() {
