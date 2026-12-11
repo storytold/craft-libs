@@ -1424,9 +1424,9 @@ pub(crate) fn class_open_away_from(ctx: &Context, class: OwnerClass, at: Pos2) -
     })
 }
 
-/// Whether the screen point `at` lies in a layer of key class `class` that was shown last frame and is not fading out.
-pub(crate) fn class_open_at(ctx: &Context, class: OwnerClass, at: Pos2) -> bool {
-    with_pass(ctx, |pass| pass.last.iter().any(|entry| !entry.exiting && entry.keys == class && entry.rect.contains(at)))
+/// The result is the screen rect of a layer of key class `class` that contained `at` last frame and is not fading out.
+pub(crate) fn class_rect_at(ctx: &Context, class: OwnerClass, at: Pos2) -> Option<Rect> {
+    with_pass(ctx, |pass| pass.last.iter().find(|entry| !entry.exiting && entry.keys == class && entry.rect.contains(at)).map(|entry| entry.rect))
 }
 
 /// Records that the transformed body's layer `child` is shown in this pass as a sublayer of `parent`.
