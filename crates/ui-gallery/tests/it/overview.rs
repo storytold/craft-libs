@@ -2,11 +2,17 @@
 
 use craft_settings::{Location, OpenOptions, SettingsStore};
 use craft_ui::runtime::access::Role;
-use craft_ui::shell::app::ShellApp;
-use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, last_pass_measuring_runs, last_pass_runs, pointer, trial};
+use craft_ui::testing::{Fixture, MemoRun, app_fixture, last_frame_memo_runs, last_pass_measuring_runs, last_pass_runs, pointer, trial};
 use craft_ui_gallery::chrome::{Gallery, Persisted, region_key};
 use craft_ui_gallery::viewer::{Catalog, GallerySettings, PanelId, by_level};
 use egui::Vec2;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// `gallery` in a fixture driven as the app's driver drives it.
+fn shown(gallery: Gallery) -> Fixture {
+    app_fixture(Rc::new(RefCell::new(gallery)))
+}
 
 fn gallery_at(level: &str) -> Gallery {
     gallery_filtered(level, "")
@@ -15,10 +21,11 @@ fn gallery_at(level: &str) -> Gallery {
 fn gallery_filtered(level: &str, filter: &str) -> Gallery {
     let (mut store, report) = SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Memory));
     let mut settings = store.get().clone();
+    settings.workspace = "components".to_owned();
     settings.level = level.to_owned();
     settings.filter = filter.to_owned();
     store.set(settings);
-    Gallery::new(Catalog::linked(), Persisted::new(store, &report))
+    Gallery::new(Catalog::linked(), Persisted::new(store, &report), craft_theme_store::SuiteClient::memory())
 }
 
 /// Every level opens in the Overview and its first show runs the cards in view: their headers are in the access
@@ -26,8 +33,8 @@ fn gallery_filtered(level: &str, filter: &str) -> Gallery {
 #[trial]
 fn each_level_of_the_overview_first_runs_the_cards_in_view() {
     for level in ["Primitives", "Controls", "Composites", "Patterns", "Shells"] {
-        let mut gallery = gallery_at(level);
-        let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
+        let gallery = gallery_at(level);
+        let mut fixture = shown(gallery);
         fixture.room(Vec2::new(1400.0, 900.0)).settle();
         let window = fixture.shown();
         let opens: Vec<_> = fixture.by_role(Role::BUTTON).into_iter().filter(|button| fixture.tree().name_of(button.node) == Some("Open")).collect();
@@ -45,8 +52,8 @@ fn each_level_of_the_overview_first_runs_the_cards_in_view() {
 /// A settled Overview pass runs each story once: no card or story runs a measuring run while its inputs hold.
 #[trial]
 fn a_settled_overview_pass_runs_no_measuring_run() {
-    let mut gallery = gallery_at("Composites");
-    let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
+    let gallery = gallery_at("Composites");
+    let mut fixture = shown(gallery);
     fixture.room(Vec2::new(1400.0, 900.0)).settle().idle(1);
     let runs = last_pass_measuring_runs(fixture.ctx());
     assert!(runs.is_empty(), "a settled pass measured {} bodies: {runs:?}", runs.len());
@@ -54,8 +61,8 @@ fn a_settled_overview_pass_runs_no_measuring_run() {
 
 /// The `ShellRegion` runs of a settled Overview pass: the regions of the window's and the view's shells.
 fn shell_runs(level: &str, filter: &str) -> u32 {
-    let mut gallery = gallery_filtered(level, filter);
-    let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
+    let gallery = gallery_filtered(level, filter);
+    let mut fixture = shown(gallery);
     fixture.room(Vec2::new(1400.0, 900.0)).settle().idle(1);
     last_pass_runs(fixture.ctx()).iter().filter(|(ty, _)| ty.ends_with("::ShellRegion")).map(|(_, runs)| runs).sum()
 }
@@ -72,8 +79,8 @@ fn a_settled_overview_pass_runs_no_shell_per_story() {
 
 /// The `Grid` runs and the cards run (their `Open` buttons) of a settled Overview pass in a view as tall as `height`.
 fn grid_runs(level: &str, filter: &str, height: f32) -> (u32, usize) {
-    let mut gallery = gallery_filtered(level, filter);
-    let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
+    let gallery = gallery_filtered(level, filter);
+    let mut fixture = shown(gallery);
     fixture.room(Vec2::new(1400.0, height)).settle().idle(1);
     let grids = last_pass_runs(fixture.ctx()).iter().filter(|(ty, _)| ty.ends_with("::Grid")).map(|(_, runs)| runs).sum();
     let opens = fixture.by_role(Role::BUTTON).into_iter().filter(|button| fixture.tree().name_of(button.node) == Some("Open")).count();
@@ -119,8 +126,8 @@ fn a_settled_overview_pass_runs_no_row_out_of_view() {
 /// Slider card, whose bodies take their kept measurements in place of running the stories, runs one pass.
 #[trial]
 fn a_settled_form_rows_card_runs_one_pass_per_frame() {
-    let mut gallery = gallery_filtered("Controls", "Slider");
-    let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
+    let gallery = gallery_filtered("Controls", "Slider");
+    let mut fixture = shown(gallery);
     fixture.room(Vec2::new(1400.0, 900.0)).settle();
     for frame in 0..4 {
         fixture.idle(1);
@@ -133,8 +140,8 @@ fn a_settled_form_rows_card_runs_one_pass_per_frame() {
 /// shows the Maximum story's value text.
 #[trial]
 fn a_settled_overview_card_runs_no_component() {
-    let mut gallery = gallery_filtered("Controls", "Slider");
-    let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
+    let gallery = gallery_filtered("Controls", "Slider");
+    let mut fixture = shown(gallery);
     fixture.room(Vec2::new(1400.0, 900.0)).settle();
     for frame in 0..4 {
         fixture.idle(1);
@@ -175,11 +182,12 @@ fn level_of(name: &str) -> &'static str {
 fn a_storys_dialog_starts_closed_opens_over_the_view_and_closes_back_to_the_opener() {
     let (mut store, report) = SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Memory));
     let mut settings = store.get().clone();
+    settings.workspace = "components".to_owned();
     settings.level = level_of("FindReplaceDialog").to_owned();
     settings.filter = "FindReplaceDialog".to_owned();
     store.set(settings);
-    let mut gallery = Gallery::new(Catalog::linked(), Persisted::new(store, &report));
-    let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
+    let gallery = Gallery::new(Catalog::linked(), Persisted::new(store, &report), craft_theme_store::SuiteClient::memory());
+    let mut fixture = shown(gallery);
     fixture.room(Vec2::new(1400.0, 900.0)).settle();
     // The body shows only while the dialog is open.
     let (closed, inline) = (openers(&fixture), painted_times(&fixture, "Find what:"));
@@ -207,8 +215,8 @@ fn a_storys_dialog_starts_closed_opens_over_the_view_and_closes_back_to_the_open
 /// by name. Regression: the PDF export story kept `open` inside another value, so the opener showed an empty card.
 #[trial]
 fn a_storys_dialog_closed_by_its_own_button_opens_again_by_the_opener() {
-    let mut gallery = gallery_filtered(level_of("PdfExportDialog"), "PdfExportDialog");
-    let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
+    let gallery = gallery_filtered(level_of("PdfExportDialog"), "PdfExportDialog");
+    let mut fixture = shown(gallery);
     fixture.room(Vec2::new(1400.0, 900.0)).settle();
     let closed = painted_times(&fixture, "Save PDF");
     let open_by_the_opener = |fixture: &mut Fixture| {
@@ -236,8 +244,8 @@ fn a_storys_dialog_closed_by_its_own_button_opens_again_by_the_opener() {
 /// story does not run.
 #[trial]
 fn a_story_with_its_dialog_open_replays_in_settled_frames_and_keeps_the_dialog_open() {
-    let mut gallery = gallery_filtered(level_of("FindReplaceDialog"), "FindReplaceDialog");
-    let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
+    let gallery = gallery_filtered(level_of("FindReplaceDialog"), "FindReplaceDialog");
+    let mut fixture = shown(gallery);
     fixture.room(Vec2::new(1400.0, 900.0)).settle();
     let closed = openers(&fixture);
     let opener = fixture
@@ -264,8 +272,8 @@ fn a_story_with_its_dialog_open_replays_in_settled_frames_and_keeps_the_dialog_o
 #[trial]
 fn the_wheel_over_a_card_scrolls_the_overview() {
     // The canvas overlays are Primitives.
-    let mut gallery = gallery_at("Primitives");
-    let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
+    let gallery = gallery_at("Primitives");
+    let mut fixture = shown(gallery);
     fixture.room(Vec2::new(1400.0, 900.0)).settle();
     let visible = fixture.shown();
     let story = fixture
@@ -291,11 +299,12 @@ fn selecting_a_component_glides_its_card_to_the_top() {
     let target = controls[controls.len() / 2];
     let (mut store, report) = SettingsStore::<GallerySettings>::open_with(OpenOptions::new(Location::Memory));
     let mut settings = store.get().clone();
+    settings.workspace = "components".to_owned();
     settings.level = "Primitives".to_owned();
     settings.selected = target.type_name.to_owned();
     store.set(settings);
-    let mut gallery = Gallery::new(Catalog::linked(), Persisted::new(store, &report));
-    let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
+    let gallery = Gallery::new(Catalog::linked(), Persisted::new(store, &report), craft_theme_store::SuiteClient::memory());
+    let mut fixture = shown(gallery);
     fixture.room(Vec2::new(1400.0, 900.0));
     let mut frames = 0;
     let arrived = loop {
@@ -325,8 +334,8 @@ fn selecting_a_component_glides_its_card_to_the_top() {
 #[trial]
 fn a_card_at_rest_shows_no_reset() {
     for name in ["ToggleButton", "TipEllipse", "CompareTile", "CurvesPanel", "Menu"] {
-        let mut gallery = gallery_filtered(level_of(name), name);
-        let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
+        let gallery = gallery_filtered(level_of(name), name);
+        let mut fixture = shown(gallery);
         fixture.room(Vec2::new(1400.0, 900.0)).settle().idle(3).settle();
         assert!(fixture.by_label("Open").is_some(), "{name}'s card shows");
         assert!(fixture.by_label("Reset").is_none(), "{name}'s card shows Reset with no input");
@@ -337,8 +346,8 @@ fn a_card_at_rest_shows_no_reset() {
 /// happened yet, and after a click on a layer row it names the event.
 #[trial]
 fn a_card_shows_its_storys_readout_under_the_story_and_follows_it() {
-    let mut gallery = gallery_filtered(level_of("LayersPanel"), "LayersPanel");
-    let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
+    let gallery = gallery_filtered(level_of("LayersPanel"), "LayersPanel");
+    let mut fixture = shown(gallery);
     fixture.room(Vec2::new(1400.0, 900.0)).settle();
     let readout = |fixture: &Fixture| {
         fixture.texts().iter().find(|run| run.text == "No event yet" || run.text.starts_with("Last event: ")).map(|run| (run.text.clone(), run.rect))
@@ -365,8 +374,8 @@ fn a_card_shows_its_storys_readout_under_the_story_and_follows_it() {
 
 /// The height of the Overview card of the component listed as `name` in a window `height` tall.
 fn card_height(name: &str, height: f32) -> f32 {
-    let mut gallery = gallery_filtered(level_of(name), name);
-    let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
+    let gallery = gallery_filtered(level_of(name), name);
+    let mut fixture = shown(gallery);
     fixture.room(Vec2::new(1400.0, height)).settle();
     let card = fixture
         .by_role(Role::GROUP)
@@ -415,8 +424,8 @@ fn ran(runs: &[(egui::Id, MemoRun)]) -> Vec<egui::Id> {
 #[trial]
 fn an_idle_overview_runs_no_card_or_story() {
     for (level, filter) in [("Primitives", ""), ("Composites", ""), ("Patterns", ""), ("Shells", ""), ("Controls", "Slider")] {
-        let mut gallery = gallery_filtered(level, filter);
-        let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
+        let gallery = gallery_filtered(level, filter);
+        let mut fixture = shown(gallery);
         fixture.room(Vec2::new(1400.0, 900.0)).settle().idle(3);
         let runs = view_runs(&fixture);
         let overview_replayed =
@@ -430,8 +439,8 @@ fn an_idle_overview_runs_no_card_or_story() {
 /// of the changed values after it, run no other card.
 #[trial]
 fn a_story_data_edit_runs_one_card() {
-    let mut gallery = gallery_filtered("Controls", "Checkbox");
-    let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
+    let gallery = gallery_filtered("Controls", "Checkbox");
+    let mut fixture = shown(gallery);
     fixture.room(Vec2::new(1400.0, 900.0)).settle().idle(2);
     let target = *fixture.by_role(Role::CHECK_BOX).first().expect("a checkbox");
     let checked = |fixture: &Fixture| fixture.tree().toggled_of(target.node);
@@ -462,9 +471,11 @@ fn a_story_data_edit_runs_one_card() {
 /// after the scroll ends replays every card.
 #[trial]
 fn scrolling_runs_only_the_cards_entering_the_view() {
-    let mut gallery = gallery_at("Composites");
-    let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
-    fixture.room(Vec2::new(1400.0, 900.0)).settle().idle(2);
+    let gallery = gallery_at("Composites");
+    let mut fixture = shown(gallery);
+    // The window's title bar and status bar take height from the Overview: 1000 leaves it room for two whole rows of
+    // cards, so some card stays wholly in view while the others scroll.
+    fixture.room(Vec2::new(1400.0, 1000.0)).settle().idle(2);
     let header = fixture.by_label("Open").expect("a card header").center();
     fixture.frame(vec![pointer::moved(header)]).settle();
     let listed = listed("Composites", "").len();
@@ -506,8 +517,8 @@ fn scrolling_runs_only_the_cards_entering_the_view() {
 #[trial]
 fn the_inspected_card_replays_with_the_record_of_its_run() {
     const CHECKBOX: &str = "craft_ui_widgets::choice::check::Checkbox<'_>";
-    let mut gallery = gallery_filtered("Controls", "Checkbox");
-    let mut fixture = Fixture::new(move |ui| gallery.ui(ui));
+    let gallery = gallery_filtered("Controls", "Checkbox");
+    let mut fixture = shown(gallery);
     fixture.room(Vec2::new(1400.0, 900.0)).settle();
     let title = fixture.texts().iter().find(|run| run.text == "Checkbox").expect("the card's title").rect;
     fixture.click_at(title.center()).settle();

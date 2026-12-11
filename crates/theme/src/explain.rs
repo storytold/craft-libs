@@ -1,6 +1,8 @@
 //! Why each colour has its value: the steps of [`resolve`] for one theme and appearance, with
 //! every contrast pair the rules measure. The gallery's token browser shows them.
 
+use std::collections::BTreeMap;
+
 use super::app_sizes::{AppSizes, SizeValue, base_path};
 use super::color::Rgba;
 use super::derive::{Anchoring, ContrastCheck, PassMove, Ramps};
@@ -72,6 +74,9 @@ pub struct ColorOrigin {
     pub derived: Rgba,
     /// The layer whose pin the token takes, if it is pinned.
     pub pin: Option<PinLayer>,
+    /// The token it follows, when its pin is a reference to that token. Such a token is also
+    /// [`pin`](Self::pin)ned: resolution replaces the reference with the target's value.
+    pub reference: Option<ColorToken>,
     /// The value before the contrast pass, when the pass changed it. Tokens defined by other
     /// tokens count as changed when they follow a token the pass moved.
     pub contrast_move: Option<Rgba>,
@@ -190,6 +195,8 @@ pub fn explain_sized(theme: &ThemeDef, appearance: Appearance, app: Option<&AppI
     let final_colors = &resolved.tokens.color;
     let changed = |before: Rgba, after: Rgba| (before != after).then_some(before);
 
+    let references: BTreeMap<ColorToken, ColorToken> =
+        resolve::effective_references(theme, appearance, app).unwrap_or_default().into_iter().map(|(_, key, target)| (key, target)).collect();
     let colors: Vec<ColorOrigin> = ColorToken::ALL
         .iter()
         .map(|&token| {
@@ -199,6 +206,7 @@ pub fn explain_sized(theme: &ThemeDef, appearance: Appearance, app: Option<&AppI
                 source: values::ControlDerivation::for_app(theme, app).source(token, mode),
                 derived: steps.color.derived.get(token),
                 pin: steps.color.pins.get(&token).copied(),
+                reference: references.get(&token).copied(),
                 contrast_move: changed(steps.color.before_pass.get(token), value),
                 anchoring: steps.color.anchors.get(&token).copied(),
                 pass_move: steps.color.moves.get(&token).copied(),
@@ -218,20 +226,7 @@ pub fn explain_sized(theme: &ThemeDef, appearance: Appearance, app: Option<&AppI
             fixed_by_pass: ratio_before < pair.minimum && pair.passes(),
         }
     };
-    let mut pairs: Vec<PairReport> = steps.color.pairs.iter().map(report).collect();
-    // The variant table's own fill and ink pairs are measured, not derived: no colour moves for them, and a
-    // shortfall is a finding about the theme.
-    for (fg, bg) in crate::variant::variant_pairs() {
-        if pairs.iter().any(|p| p.pair.fg == fg && p.pair.bg == bg) {
-            continue;
-        }
-        let ratio = crate::contrast::contrast_ratio(final_colors.get(fg), final_colors.get(bg));
-        let minimum = match appearance.contrast {
-            crate::Contrast::Standard => values::TEXT_MIN.0,
-            crate::Contrast::High => values::TEXT_MIN.1,
-        };
-        pairs.push(PairReport { pair: ContrastCheck { fg, bg, ratio, minimum }, ratio_before: ratio, moved_by_pass: false, fixed_by_pass: false });
-    }
+    let pairs: Vec<PairReport> = steps.color.pairs.iter().map(report).collect();
 
     let sizes = size_origins(&resolved, appearance.size, sizes);
     Explained { resolved, ramps: steps.color.ramps, colors, pairs, sizes }

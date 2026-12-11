@@ -265,6 +265,12 @@ impl<'a> StyleCx<'a> {
         crate::runtime::motion::peek_exiting(self.ctx, id, policy, name, spec, &listed)
     }
 
+    /// The same context on the trace set of its tokens (`UiTokens::traced`), with the trace mark folded into its key,
+    /// so the styles it builds are cached beside the real ones.
+    pub(crate) fn traced(&self) -> StyleCx<'a> {
+        StyleCx { tokens: self.tokens.traced(), key: self.key.folded(super::tokens::TRACE_MARK), ..*self }
+    }
+
     /// The same context with another variant.
     #[doc(hidden)]
     pub fn with_variant(&self, variant: Variant) -> StyleCx<'a> {
@@ -407,8 +413,6 @@ impl<'a> StyleCx<'a> {
         TrackLook {
             unfilled: Stateful::new(groove),
             filled: self.track_fill(fill),
-            edge: Stateful::new(self.color(colors.line.control_edge)),
-            edge_width: self.tokens.stroke.thin,
             thickness: self.tokens.size.groove,
             ramp: self.tokens.size.ramp.groove,
             radius: UiTokens::corner(self.tokens.shape.radius.pill),
@@ -526,6 +530,22 @@ impl<'a> StyleCx<'a> {
             .radius(UiTokens::corner(self.tokens.shape.radius.pill))
     }
 
+    /// The state border of a [`SurfaceLook`] of `kind`: `line` while the kind's edge is a line, so the component keeps
+    /// its own colours (usually with [`SurfaceLook::border_replaces_edge`]); clear in its off and on states while the
+    /// kind bevels, so the bevel shows, or has no edge. Flag looks (`when`) draw under every edge style: a focus or
+    /// selection edge shows over a bevel too.
+    pub fn kind_edge(&self, kind: SurfaceKind, line: Stateful<StyleColor>) -> Stateful<StyleColor> {
+        if matches!(self.surface(kind).edge, super::surface::SurfaceEdge::Border(_)) {
+            return line;
+        }
+        let clear = self.color(Rgba::TRANSPARENT);
+        let none = States::new(clear, clear, clear, clear);
+        let mut edge = line;
+        edge.off = none;
+        edge.on = edge.on.map(|_| none);
+        edge
+    }
+
     /// The look of a text well: the well surface with an edge that takes the focus colour while the well holds
     /// focus, in any modality, and the quieter divider colour while it is disabled. The edge replaces the surface's
     /// flat stroke; a bevelled well keeps its bevel and draws an edge only while it holds focus. A component that carries no value, so
@@ -533,10 +553,9 @@ impl<'a> StyleCx<'a> {
     pub fn text_well(&self) -> SurfaceLook {
         let well = self.surface(SurfaceKind::Well);
         let colors = &self.tokens.color;
-        let flat = matches!(well.edge, super::surface::SurfaceEdge::Border(_));
-        let (rest, disabled) = if flat { (colors.line.control_edge, colors.line.divider) } else { (Rgba::TRANSPARENT, Rgba::TRANSPARENT) };
-        let (rest, disabled) = (self.color(rest), self.color(disabled));
-        let edge = Stateful::new(rest).off(States::new(rest, rest, rest, disabled)).when(Flags::FOCUSED, self.color(colors.line.focus));
+        let (rest, disabled) = (self.color(colors.line.control_edge), self.color(colors.line.divider));
+        let line = Stateful::new(rest).off(States::new(rest, rest, rest, disabled));
+        let edge = self.kind_edge(SurfaceKind::Well, line).when(Flags::FOCUSED, self.color(colors.line.focus));
         let (fill, off) = (StyleColor(well.fill), self.color(self.tokens.color.state.disabled_fill));
         SurfaceLook::new(Stateful::new(fill).off(States::new(fill, fill, fill, off)))
             .kind(SurfaceKind::Well)

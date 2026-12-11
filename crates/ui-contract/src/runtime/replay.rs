@@ -187,6 +187,9 @@ pub(crate) struct Facts {
     pub(crate) derived_keeps: Vec<egui::Id>,
     /// The framework inputs the run read outside its props (`runtime::inputs`).
     pub(crate) inputs: Inputs,
+    /// The shared column widths the run read (`layout::ColumnGroup`), the widest read of each: a column with another
+    /// width now runs it (`layout_memory::columns_moved`).
+    pub(crate) columns: Vec<ColumnRead>,
     /// The command scope instances that registered in the run (`commands::register_instance`): a command queued for one
     /// is taken only by a run, so a replay waits until the queue holds none.
     pub(crate) instances: Vec<egui::Id>,
@@ -340,6 +343,9 @@ pub(crate) fn close(ctx: &Context, layer: Layer) -> Record {
             let kept = outer.kept;
             outer.facts.reads.extend(open.facts.reads.iter().copied().filter(|key| !kept || !matches!(key, BindKey::Place(..))));
             outer.facts.inputs.extend(open.facts.inputs);
+            for read in &open.facts.columns {
+                ColumnRead::merge(&mut outer.facts.columns, *read);
+            }
             outer.facts.instances.extend(open.facts.instances.iter().copied());
             outer.facts.overlays.extend(open.facts.overlays.iter().copied());
             outer.facts.layers.extend(open.facts.layers.iter().copied());
@@ -513,6 +519,9 @@ pub(crate) fn replay(ctx: &Context, record: &Record, shift: &RecordShift) {
         facts.derived_keeps.extend(record.facts.derived_keeps.iter().copied());
         facts.reads.extend(record.facts.reads.iter().copied());
         facts.inputs.extend(record.facts.inputs);
+        for read in &record.facts.columns {
+            ColumnRead::merge(&mut facts.columns, *read);
+        }
         facts.wake = min_wake(facts.wake, record.facts.wake);
         facts.opens_bar |= record.facts.opens_bar;
         // The replayed record's holes reach the record around the replay as a close of its run would have passed them.
@@ -623,6 +632,33 @@ pub(crate) fn note_env_input(owner: &pass_state::ContextOwner, input: Input) {
     if any_open() {
         pass_state::with_held_context(owner, |ctx| note_input(ctx, input));
     }
+}
+
+/// A shared column's width a real run read, by the id its group records the column's width under
+/// (`layout_memory::emit_record`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ColumnRead {
+    pub(crate) column: egui::Id,
+    pub(crate) width: f32,
+}
+
+impl ColumnRead {
+    pub(crate) fn new(column: egui::Id, width: f32) -> ColumnRead {
+        ColumnRead { column, width }
+    }
+
+    /// Adds `read` to `reads`, which keep the widest read of each column.
+    fn merge(reads: &mut Vec<ColumnRead>, read: ColumnRead) {
+        match reads.iter_mut().find(|kept| kept.column == read.column) {
+            Some(kept) => kept.width = kept.width.max(read.width),
+            None => reads.push(read),
+        }
+    }
+}
+
+/// Notes that the running code read the shared column width `read` builds.
+pub(crate) fn note_column(ctx: &Context, read: impl FnOnce() -> ColumnRead) {
+    with_open(ctx, |facts| ColumnRead::merge(&mut facts.columns, read()));
 }
 
 /// Notes that the command scope instance `id` registered in the running code.

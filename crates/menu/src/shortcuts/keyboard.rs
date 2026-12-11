@@ -18,7 +18,7 @@ use craft_ui::contract::{
 use craft_ui::display::{Badge, Text};
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun, Wrap};
-use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceKind, TextLook, TypeRole};
+use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceKind, SurfaceStyle, TextLook, TypeRole};
 use egui::{CornerRadius, Rect, Response, Ui, Vec2, vec2};
 
 use super::state::{DialogState, Env};
@@ -348,8 +348,9 @@ pub(crate) struct PaneStyle {
     /// Cap fills by class, and the ink that reads on each: free, application, panel or context, both.
     fills: [StyleColor; 4],
     inks: [StyleColor; 4],
-    /// The thin edge of every cap, so a cap whose fill is the dialog's own still reads as a key.
-    edge: StyleColor,
+    /// The raised plate of every cap, with its edge, so a cap whose fill is the dialog's own still reads as a key.
+    #[style(colors)]
+    plate: SurfaceStyle,
     /// A modifier cap that is on.
     on_fill: StyleColor,
     on_ink: StyleColor,
@@ -421,7 +422,7 @@ impl Component for KeyCaps {
             // held key is the solid fill of its tone, so the classes read at a glance.
             fills: classes.map(|c| if c == Class::Free { StyleColor(cx.surface(SurfaceKind::Raised).fill) } else { solid(c.tone()).0 }),
             inks: classes.map(|c| if c == Class::Free { cx.ink(craft_ui::style::Ink::OnPanel) } else { solid(c.tone()).1 }),
-            edge: cx.color(cx.tokens.color.line.border),
+            plate: cx.surface(SurfaceKind::Raised),
             on_fill: solid(Tone::Info).0,
             on_ink: solid(Tone::Info).1,
         }
@@ -502,8 +503,7 @@ impl Component for KeyCaps {
                 (style.fills[view.class as usize], style.inks[view.class as usize])
             };
             let shape = PaintShape::Rect(cell, style.radius);
-            draw.fill(&shape, fill);
-            draw.stroke(&shape, StrokeWidth::Thin, style.edge);
+            draw.surface_styled(cell, &SurfaceStyle { fill: fill.egui(), ..style.plate });
             if Self::interactive(view) && cx.part(Self::part(at, view)).hovered {
                 draw.stroke(&shape, StrokeWidth::Medium, ink);
             }

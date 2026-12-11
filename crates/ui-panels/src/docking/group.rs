@@ -44,6 +44,7 @@ pub struct GroupGripStyle {
     #[style(focus)]
     focus: FocusLook,
     /// The marks a grip with [`ticks`](GroupGrip::ticks) shows.
+    #[style(colors)]
     marks: GripMarks,
 }
 
@@ -76,7 +77,7 @@ const GRIP_TICK_GAP: f32 = 1.0;
 /// bar and the grip above each icon group of a collapsed column paint the same marks, unless the app separates icon
 /// groups by a rule (`IconGroupSeparator::Rule`), where the groups have no grip strips, or hides them
 /// ([`DockGripMarks::Hidden`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, craft_ui::style::StyleColors)]
 pub(super) struct GripMarks {
     ink: StyleColor,
     look: DockGripMarks,

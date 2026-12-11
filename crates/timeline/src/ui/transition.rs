@@ -542,6 +542,7 @@ pub struct TransitionLaneStyle {
     metrics: Metrics,
     #[style(focus)]
     focus: FocusLook,
+    #[style(colors)]
     clip: ClipLook,
     row_height: f32,
     row_step: f32,

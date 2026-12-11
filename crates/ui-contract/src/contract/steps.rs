@@ -48,7 +48,7 @@ pub(crate) use sense::{part_state, register_wheel};
 pub(crate) use settle::settle;
 pub(crate) use state::{register_reset, shown_bool, state, value_flags};
 pub(crate) use stops::{StopsIn, body_group, parts_group, register_stops, takes_focus};
-pub(crate) use style::{style, style_cx};
+pub(crate) use style::{style, style_cx, style_trace};
 pub(crate) use update::{after_update, edit_intents, gesture_gate, key_activation, record_context, secondary_click, takes_activation, update_inputs};
 pub(crate) use value::{Shown, ShownState, peek_value, value};
 

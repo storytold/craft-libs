@@ -3,7 +3,10 @@
 //! One host (`host`) creates the egui layer through `runtime::egui::areas` and applies rank, backdrop, fit, scroll,
 //! dismissal and the focus scope. `OverlayUi::show` and the tooltip and toast hosts run it.
 
-pub use crate::runtime::egui::areas::{LayerKey, layer_above_background_at};
+/// An egui layer, as a layer kept above another names it ([`Overlay::above`]) and an inspected region's record lists
+/// the layers its content shows on.
+pub use crate::runtime::egui::areas::LayerKey;
+pub use crate::runtime::egui::areas::layer_above_background_at;
 pub use crate::runtime::overlay::{LayerRole, OpenFilter, any_open, close_popups, family, is_open, request_close, top};
 
 pub(crate) mod container_open;

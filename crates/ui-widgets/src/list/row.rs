@@ -1055,7 +1055,10 @@ impl<'a> ListRow<'a> {
     /// The first item added is the outermost.
     #[must_use]
     pub fn trailing(mut self, text: impl Into<Label>) -> Self {
-        self.trailing.push(Trailing { item: TrailingItem::Text { text: text.into(), name: None, strong: false }, optional: false });
+        self.trailing.push(Trailing {
+            item: TrailingItem::Text { text: text.into(), name: None, strong: false, short: None, accent: false },
+            optional: false,
+        });
         self
     }
 
@@ -1063,7 +1066,10 @@ impl<'a> ListRow<'a> {
     /// (a font class's sign for the class): `name` is its tooltip and part of the row's description.
     #[must_use]
     pub fn trailing_named(mut self, text: impl Into<Label>, name: impl Into<Label>) -> Self {
-        self.trailing.push(Trailing { item: TrailingItem::Text { text: text.into(), name: Some(name.into()), strong: false }, optional: false });
+        self.trailing.push(Trailing {
+            item: TrailingItem::Text { text: text.into(), name: Some(name.into()), strong: false, short: None, accent: false },
+            optional: false,
+        });
         self
     }
 
@@ -1071,7 +1077,22 @@ impl<'a> ListRow<'a> {
     /// (a layer's `fx`).
     #[must_use]
     pub fn trailing_strong(mut self, text: impl Into<Label>, name: impl Into<Label>) -> Self {
-        self.trailing.push(Trailing { item: TrailingItem::Text { text: text.into(), name: Some(name.into()), strong: true }, optional: false });
+        self.trailing.push(Trailing {
+            item: TrailingItem::Text { text: text.into(), name: Some(name.into()), strong: true, short: None, accent: false },
+            optional: false,
+        });
+        self
+    }
+
+    /// A text at the trailing end, shown as [`trailing_named`](Self::trailing_named) shows one, with a `short` icon
+    /// (a mode tag's moon for "Dark"), drawn as [`trailing_icon`](Self::trailing_icon) draws one, the row shows
+    /// instead when the label would get narrower than its least width with the full forms; every text of the row that
+    /// has a short form switches together. `accent` paints the text or the icon in the accent's text ink (the tag of
+    /// the mode in effect). `name` is its tooltip and part of the row's description.
+    #[must_use]
+    pub fn trailing_short(mut self, text: impl Into<Label>, short: impl Into<IconSpec<'static>>, name: impl Into<Label>, accent: bool) -> Self {
+        let item = TrailingItem::Text { text: text.into(), name: Some(name.into()), strong: false, short: Some(short.into()), accent };
+        self.trailing.push(Trailing { item, optional: false });
         self
     }
 
@@ -1079,7 +1100,8 @@ impl<'a> ListRow<'a> {
     /// sized to its content makes room for it.
     #[must_use]
     pub fn optional(mut self, text: impl Into<Label>) -> Self {
-        self.trailing.push(Trailing { item: TrailingItem::Text { text: text.into(), name: None, strong: false }, optional: true });
+        self.trailing
+            .push(Trailing { item: TrailingItem::Text { text: text.into(), name: None, strong: false, short: None, accent: false }, optional: true });
         self
     }
 

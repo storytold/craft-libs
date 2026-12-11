@@ -16,6 +16,8 @@
 
 mod words;
 
+pub mod appearance;
+
 // The model, the trait, the search and the settings document.
 mod document;
 mod model;

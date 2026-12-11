@@ -1,8 +1,11 @@
-//! Style parts: surface, text, icon and focus looks, the two colour types `Draw` accepts, and `ComponentStyle`.
+//! Style parts: surface, text, icon and focus looks, the two colour types `Draw` accepts, `ComponentStyle`, and
+//! `StyleColors`, the walk over every colour a style holds.
+
+use std::fmt;
 
 use craft_behavior::Metrics;
 use craft_i18n::Direction;
-use craft_theme::{Mix, Stateful, TypeRole, Variant};
+use craft_theme::{Flags, Mix, State, Stateful, States, TypeRole, Variant};
 use egui::{Color32, CornerRadius, Stroke};
 
 /// A colour a style builder picked from tokens. `Draw` accepts only this or `DataColor`. It has no
@@ -164,6 +167,24 @@ impl SurfaceKind {
         SurfaceKind::Brand,
     ];
 
+    /// The colour role the surface fills with; `None` for a frame, which has no fill.
+    pub const fn fill_token(self) -> Option<craft_theme::ColorToken> {
+        use craft_theme::ColorToken as T;
+        Some(match self {
+            SurfaceKind::Background => T::SurfaceBackground,
+            SurfaceKind::Canvas => T::SurfaceCanvas,
+            SurfaceKind::Chrome => T::SurfaceChrome,
+            SurfaceKind::Panel | SurfaceKind::Popup | SurfaceKind::Dialog | SurfaceKind::Floating | SurfaceKind::ToolPalette => T::SurfacePanel,
+            SurfaceKind::Raised => T::SurfaceRaised,
+            SurfaceKind::Sunken | SurfaceKind::Well => T::SurfaceSunken,
+            SurfaceKind::Pressed => T::StatePressed,
+            SurfaceKind::Knob => T::SurfaceKnob,
+            SurfaceKind::Scrim => T::SurfaceScrim,
+            SurfaceKind::Frame => return None,
+            SurfaceKind::Brand => T::AccentStrong,
+        })
+    }
+
     /// The ink text and icons read on this surface.
     pub const fn ink(self) -> super::Ink {
         match self {
@@ -307,10 +328,45 @@ impl SurfaceLook {
         self.border_width = width;
         self
     }
+
+    /// What the surface kind `kind` draws under this look in `tokens`: the kind's surface with this look's radius when
+    /// it names one, and no flat edge when the border replaces it. The state fill replaces the kind's fill.
+    pub(crate) fn kind_style(&self, tokens: &super::UiTokens, kind: SurfaceKind) -> super::surface::SurfaceStyle {
+        let mut style = super::surface::surface_style(tokens, kind);
+        // A look that names its own radius (a capsule button) shapes the kind's fill and edge too, so no plate with the
+        // kind's corners shows outside it.
+        if self.radius != CornerRadius::ZERO {
+            style.radius = self.radius;
+        }
+        if self.border_replaces_edge && matches!(style.edge, super::surface::SurfaceEdge::Border(_)) {
+            style.edge = super::surface::SurfaceEdge::None;
+        }
+        style
+    }
+}
+
+/// The state colours, then the edge each surface kind draws in the walk's tokens (its fill is the state fill's): the
+/// kind at `kind_edge`, the pressed kind at `kind_down_edge` and the on kind at `kind_on_edge`.
+impl StyleColors for SurfaceLook {
+    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, walk: &mut ColorWalk<'_>) {
+        self.fill.visit_colors_at(&at.field("fill"), state, walk);
+        self.border.visit_colors_at(&at.field("border"), state, walk);
+        self.inner.visit_colors_at(&at.field("inner"), state, walk);
+        let kinds = [
+            (self.kind, "kind_edge", state),
+            (self.kind_down, "kind_down_edge", SlotState::Off(State::Pressed)),
+            (self.kind_on, "kind_on_edge", SlotState::On(State::Rest)),
+        ];
+        for (kind, name, state) in kinds {
+            if let Some(kind) = kind {
+                self.kind_style(walk.tokens(), kind).edge.visit_colors_at(&at.field(name), state, walk);
+            }
+        }
+    }
 }
 
 /// A component's text.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, crate::style::StyleColors)]
 #[non_exhaustive]
 pub struct TextLook {
     /// The type role.
@@ -335,7 +391,7 @@ impl TextLook {
 }
 
 /// A component's icon.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, crate::style::StyleColors)]
 #[non_exhaustive]
 pub struct IconLook {
     /// The side of the icon box.
@@ -436,16 +492,12 @@ pub enum ScrollBarRest {
 
 /// A value track: a groove with the part a value fills over it, and the marks and ticks along it. A slider, a
 /// range slider, a thumb row and a progress bar paint the same track.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, crate::style::StyleColors)]
 pub struct TrackLook {
     /// The groove: the part the value does not fill.
     pub unfilled: Stateful<StyleColor>,
     /// The part of the groove the value fills.
     pub filled: Stateful<StyleColor>,
-    /// The edge around the groove, for a track drawn as a bar.
-    pub edge: Stateful<StyleColor>,
-    /// The width of the edge.
-    pub edge_width: f32,
     /// The thickness of the groove.
     pub thickness: f32,
     /// The thickness of the groove when a gradient ramp is its face.
@@ -470,7 +522,7 @@ impl TrackLook {
 }
 
 /// A component's focus ring.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, crate::style::StyleColors)]
 #[non_exhaustive]
 pub struct FocusLook {
     /// The ring stroke.
@@ -513,6 +565,12 @@ pub trait ComponentStyle: Clone + PartialEq + Send + Sync + 'static {
 
     /// The component's layout metrics.
     fn metrics(&self) -> Metrics;
+
+    /// Every colour the style holds, by slot and state, in field order. The derive walks each field that holds
+    /// colours ([`StyleColors`]); a hand-written style visits nothing.
+    fn visit_colors(&self, walk: &mut ColorWalk<'_>) {
+        let _ = walk;
+    }
 }
 
 /// The part of a `ComponentStyle` the pipeline reads, as a trait object: the pipeline is compiled once for every
@@ -544,5 +602,235 @@ impl<S: ComponentStyle> StyleView for S {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+/// Where a colour sits in a style: the field path from the style down to the colour, as a chain of steps that lives
+/// on the stack while a walk runs. It reads `surface.fill`, `face.muted`, `fills[2]`.
+#[derive(Clone, Copy, Debug)]
+pub struct SlotPath<'a> {
+    parent: Option<&'a SlotPath<'a>>,
+    step: SlotStep,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum SlotStep {
+    Root,
+    Field(&'static str),
+    Index(usize),
+}
+
+impl<'a> SlotPath<'a> {
+    /// The style itself.
+    pub const ROOT: SlotPath<'static> = SlotPath { parent: None, step: SlotStep::Root };
+
+    /// The field `name` under this path.
+    pub fn field(&'a self, name: &'static str) -> SlotPath<'a> {
+        SlotPath { parent: Some(self), step: SlotStep::Field(name) }
+    }
+
+    /// The item `index` of the array or tuple at this path.
+    pub fn index(&'a self, index: usize) -> SlotPath<'a> {
+        SlotPath { parent: Some(self), step: SlotStep::Index(index) }
+    }
+
+    fn is_root(&self) -> bool {
+        matches!(self.step, SlotStep::Root)
+    }
+}
+
+impl fmt::Display for SlotPath<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(parent) = self.parent {
+            fmt::Display::fmt(parent, f)?;
+        }
+        match self.step {
+            SlotStep::Root => Ok(()),
+            SlotStep::Field(name) if self.parent.is_some_and(|parent| !parent.is_root()) => write!(f, ".{name}"),
+            SlotStep::Field(name) => f.write_str(name),
+            SlotStep::Index(index) => write!(f, "[{index}]"),
+        }
+    }
+}
+
+impl PartialEq<str> for SlotPath<'_> {
+    fn eq(&self, other: &str) -> bool {
+        /// Takes each piece written off the front of `rest`, failing at the first piece that differs.
+        struct Rest<'s>(&'s str);
+        impl fmt::Write for Rest<'_> {
+            fn write_str(&mut self, piece: &str) -> fmt::Result {
+                self.0 = self.0.strip_prefix(piece).ok_or(fmt::Error)?;
+                Ok(())
+            }
+        }
+        let mut rest = Rest(other);
+        fmt::write(&mut rest, format_args!("{self}")).is_ok() && rest.0.is_empty()
+    }
+}
+
+impl PartialEq<&str> for SlotPath<'_> {
+    fn eq(&self, other: &&str) -> bool {
+        <Self as PartialEq<str>>::eq(self, other)
+    }
+}
+
+/// The state a colour of a style belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SlotState {
+    /// A plain colour, the same in every state.
+    Any,
+    /// A state of a `Stateful`'s off looks.
+    Off(State),
+    /// A state of a `Stateful`'s on looks (selected or checked).
+    On(State),
+    /// A `Stateful`'s flag look, shown while every one of the flags is set.
+    When(Flags),
+}
+
+impl SlotState {
+    /// The state in short words: `hover`, `on`, `on hover`, or flag names joined by `+` (`selected`, `focus visible`);
+    /// none for a plain colour and the off rest look.
+    pub fn words(self) -> Option<String> {
+        match self {
+            SlotState::Any | SlotState::Off(State::Rest) => None,
+            SlotState::Off(state) => Some(state.name().to_owned()),
+            SlotState::On(State::Rest) => Some("on".to_owned()),
+            SlotState::On(state) => Some(format!("on {}", state.name())),
+            SlotState::When(flags) => Some(flags.iter_names().map(|(name, _)| name.to_lowercase().replace('_', " ")).collect::<Vec<_>>().join("+")),
+        }
+    }
+}
+
+/// One colour of a style: where it sits, the state it belongs to, and its value.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct ColorSlot<'a> {
+    /// The field path, `surface.fill`.
+    pub slot: &'a SlotPath<'a>,
+    /// The state.
+    pub state: SlotState,
+    /// The colour.
+    pub color: StyleColor,
+}
+
+/// A walk over the colours of a style made under the token set `tokens`: a look that names a part the paint resolves
+/// from tokens (a [`SurfaceLook`]'s surface kinds) resolves it in `tokens` and gives its colours too.
+pub struct ColorWalk<'w> {
+    tokens: &'w super::UiTokens,
+    out: &'w mut dyn FnMut(ColorSlot<'_>),
+}
+
+impl<'w> ColorWalk<'w> {
+    /// A walk over a style made under `tokens` that calls `out` with each colour.
+    pub fn new(tokens: &'w super::UiTokens, out: &'w mut dyn FnMut(ColorSlot<'_>)) -> Self {
+        ColorWalk { tokens, out }
+    }
+
+    /// The token set the walked style was made under.
+    pub fn tokens(&self) -> &'w super::UiTokens {
+        self.tokens
+    }
+
+    /// Gives one colour.
+    pub fn color(&mut self, slot: ColorSlot<'_>) {
+        (self.out)(slot);
+    }
+}
+
+/// A type that holds style colours, walked by `ComponentStyle::visit_colors`. `#[derive(ComponentStyle)]` and
+/// `#[derive(StyleColors)]` write it from the fields; a field holding a nested look that implements it is marked
+/// `#[style(colors)]`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not list its style colours",
+    note = "derive `StyleColors` on the nested look, or leave the field unmarked if it holds no colour"
+)]
+pub trait StyleColors {
+    /// Gives `walk` every colour under `at`; `state` is the state of the enclosing `Stateful`, `SlotState::Any`
+    /// outside one.
+    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, walk: &mut ColorWalk<'_>);
+}
+
+impl StyleColors for StyleColor {
+    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, walk: &mut ColorWalk<'_>) {
+        walk.color(ColorSlot { slot: at, state, color: *self });
+    }
+}
+
+/// A raw colour in a style; a token's colour traces like a `StyleColor`.
+impl StyleColors for Color32 {
+    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, walk: &mut ColorWalk<'_>) {
+        walk.color(ColorSlot { slot: at, state, color: StyleColor(*self) });
+    }
+}
+
+/// The stroke's colour, at the stroke's own path.
+impl StyleColors for Stroke {
+    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, walk: &mut ColorWalk<'_>) {
+        walk.color(ColorSlot { slot: at, state, color: StyleColor(self.color) });
+    }
+}
+
+/// The shadow's colour, at the shadow's own path.
+impl StyleColors for egui::Shadow {
+    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, walk: &mut ColorWalk<'_>) {
+        walk.color(ColorSlot { slot: at, state, color: StyleColor(self.color) });
+    }
+}
+
+impl<T: StyleColors> StyleColors for Option<T> {
+    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, walk: &mut ColorWalk<'_>) {
+        if let Some(value) = self {
+            value.visit_colors_at(at, state, walk);
+        }
+    }
+}
+
+impl<T: StyleColors, const N: usize> StyleColors for [T; N] {
+    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, walk: &mut ColorWalk<'_>) {
+        for (index, value) in self.iter().enumerate() {
+            value.visit_colors_at(&at.index(index), state, walk);
+        }
+    }
+}
+
+impl<A: StyleColors, B: StyleColors> StyleColors for (A, B) {
+    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, walk: &mut ColorWalk<'_>) {
+        self.0.visit_colors_at(&at.index(0), state, walk);
+        self.1.visit_colors_at(&at.index(1), state, walk);
+    }
+}
+
+impl<A: StyleColors, B: StyleColors, C: StyleColors> StyleColors for (A, B, C) {
+    fn visit_colors_at(&self, at: &SlotPath<'_>, state: SlotState, walk: &mut ColorWalk<'_>) {
+        self.0.visit_colors_at(&at.index(0), state, walk);
+        self.1.visit_colors_at(&at.index(1), state, walk);
+        self.2.visit_colors_at(&at.index(2), state, walk);
+    }
+}
+
+/// A size beside colours in a tuple (a ring's width) holds none.
+impl StyleColors for f32 {
+    fn visit_colors_at(&self, _: &SlotPath<'_>, _: SlotState, _: &mut ColorWalk<'_>) {}
+}
+
+/// Every state the value holds: the off looks, the on looks when there are any, then the flag looks in order. The
+/// enclosing state is replaced, since a style holds one level of `Stateful`.
+impl<T: StyleColors> StyleColors for Stateful<T> {
+    fn visit_colors_at(&self, at: &SlotPath<'_>, _state: SlotState, walk: &mut ColorWalk<'_>) {
+        let mut states = |looks: &States<T>, of: fn(State) -> SlotState| {
+            for (state, value) in
+                [(State::Rest, &looks.rest), (State::Hover, &looks.hover), (State::Pressed, &looks.pressed), (State::Disabled, &looks.disabled)]
+            {
+                value.visit_colors_at(at, of(state), walk);
+            }
+        };
+        states(&self.off, SlotState::Off);
+        if let Some(on) = &self.on {
+            states(on, SlotState::On);
+        }
+        for (mask, value) in &self.when {
+            value.visit_colors_at(at, SlotState::When(mask.0), walk);
+        }
     }
 }

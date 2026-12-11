@@ -29,6 +29,7 @@ pub struct NodeStyle {
     #[style(surface)]
     surface: SurfaceLook,
     role: TypeRole,
+    #[style(colors)]
     handle: HandleLook,
     /// How far from a port's centre a press or drop still reaches it.
     reach: f32,
@@ -279,7 +280,7 @@ impl<E: 'static> Component for Node<'_, E> {
             SurfaceLook::new(Stateful::new(StyleColor(raised.fill)))
                 .kind(SurfaceKind::Raised)
                 .radius(raised.radius)
-                .border(edge.clone(), cx.tokens.stroke.thin)
+                .border(cx.kind_edge(SurfaceKind::Raised, edge.clone()), cx.tokens.stroke.thin)
         };
         let handle = cx.handle();
         let ring = Stateful::new(cx.color(Rgba::TRANSPARENT)).when(Flags::SELECTED, cx.color(color.accent.solid));

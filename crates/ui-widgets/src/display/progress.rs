@@ -1,8 +1,8 @@
 //! `Progress`: a horizontal bar, filled by a fraction or moving a segment while the extent is unknown.
 
 use crate::contract::{Access, Animate as _, Common, Component, Cx, MeasureCx, Numeric, PaintUi, Role, Styled as _, WordSetCx as _};
-use crate::primitives::{PaintShape, StrokeWidth};
-use crate::style::{ComponentStyle, Flags, StyleColor, StyleCx, TrackLook};
+use crate::primitives::PaintShape;
+use crate::style::{ComponentStyle, Flags, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TrackLook};
 use craft_behavior::{Flow, Metrics, Sense};
 use craft_theme::variant::{Emphasis, Tone};
 use craft_theme::{Stateful, Variant};
@@ -30,8 +30,9 @@ const DASH_GAP: f32 = 1.0;
 pub struct ProgressStyle {
     #[style(metrics)]
     metrics: Metrics,
-    /// The groove and its thickness, as every value track has them.
-    track: TrackLook,
+    /// The track: a sunken surface, its edge the control edge on a flat theme.
+    bar: SurfaceLook,
+    thickness: f32,
     /// The filled part: the solid fill of the variant's tone.
     fill: Stateful<StyleColor>,
     radius: CornerRadius,
@@ -93,7 +94,8 @@ fn dashes(width: f32, thickness: f32) -> Vec<(f32, f32)> {
     spans
 }
 
-/// The track of a bar: a sunken, edged groove two value-track grooves thick.
+/// The groove of a bar: two value-track grooves thick, its unfilled part the sunken colour. The well around it is
+/// [`bar_well`].
 pub fn bar_track(cx: &StyleCx<'_>) -> TrackLook {
     let colors = &cx.tokens.color;
     let mut track = cx.track();
@@ -101,6 +103,18 @@ pub fn bar_track(cx: &StyleCx<'_>) -> TrackLook {
     track.unfilled = Stateful::new(sunken);
     track.thickness = cx.tokens.size.groove * THICKNESS_IN_GROOVES;
     track
+}
+
+/// The well of a bar (a progress bar's track, a level meter's well): the sunken surface with `radius` corners, its edge
+/// the control edge on a flat theme and the bevel on a bevelled one.
+pub fn bar_well(cx: &StyleCx<'_>, radius: CornerRadius) -> SurfaceLook {
+    let colors = &cx.tokens.color;
+    let edge = cx.kind_edge(SurfaceKind::Sunken, Stateful::new(cx.color(colors.line.control_edge)));
+    SurfaceLook::new(Stateful::new(cx.color(colors.surface.sunken)))
+        .kind(SurfaceKind::Sunken)
+        .radius(radius)
+        .border(edge, cx.tokens.stroke.thin)
+        .border_replaces_edge()
 }
 
 impl Component for Progress {
@@ -113,17 +127,19 @@ impl Component for Progress {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: ProgressStyleKey) -> ProgressStyle {
+        let radius = crate::style::UiTokens::corner(cx.tokens.shape.radius.pill);
         ProgressStyle {
             metrics: Metrics::new(),
-            track: bar_track(cx),
+            bar: bar_well(cx, radius),
+            thickness: cx.tokens.size.groove * THICKNESS_IN_GROOVES,
             fill: cx.variant_look().fill,
-            radius: crate::style::UiTokens::corner(cx.tokens.shape.radius.pill),
+            radius,
             length: cx.tokens.size.length.track,
         }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(cx.style.length, cx.style.track.thickness)
+        Vec2::new(cx.style.length, cx.style.thickness)
     }
 
     fn sense(&self) -> Sense {
@@ -148,7 +164,7 @@ impl Component for Progress {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let thickness = cx.style.track.thickness;
+        let thickness = cx.style.thickness;
         let track = Rect::from_center_size(cx.content_rect.center(), Vec2::new(cx.content_rect.width(), thickness));
         let width = track.width();
         let spans = match self.fraction() {
@@ -165,9 +181,7 @@ impl Component for Progress {
         let flow = Flow::new(track, cx.flow.is_rtl());
         let color = cx.resolve(&cx.style.fill);
         let draw = ui.draw();
-        let outline = PaintShape::Rect(track, cx.style.radius);
-        draw.fill(&outline, cx.resolve(&cx.style.track.unfilled));
-        draw.stroke(&outline, StrokeWidth::Thin, cx.resolve(&cx.style.track.edge));
+        draw.surface_look(track, &cx.style.bar, cx.state());
         for (from, to) in spans {
             let span = flow.span(from * width, (to - from) * width);
             if span.width() > 0.0 {

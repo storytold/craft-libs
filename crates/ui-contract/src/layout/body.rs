@@ -689,9 +689,10 @@ enum MainFill {
 }
 
 /// The size the child `id` of `ui`'s body takes along `axis`: one fill rule for leaves, containers and the
-/// collection's fill width. On a bounded axis `Room(least)` gives `least.max(offered)` and `Share(s, least)` gives
-/// `least.max(s)`; on an axis the body scrolls or sizes from its content it is `measured` (`measured.max(share)` in a
-/// scrolled share); a fill child along y in a content-height row line takes `measured.max(line)`.
+/// collection's fill width and height. On a bounded axis `Room(least)` gives `least.max(offered)` and
+/// `Share(s, least)` gives `least.max(s)`; on an axis the body scrolls or sizes from its content it is `measured`
+/// (`measured.max(share)` in a scrolled share); a fill child along y in a content-height row line takes
+/// `measured.max(line)`.
 ///
 /// `given` is the caller's own fact: whether the child is given `axis` (a leaf where its body does not size from its
 /// content, a container given the axis or held across its column, a collection where it fills). `offered` is the room
@@ -2299,6 +2300,23 @@ fn run_grid<R>(
     let ctx = ui.ctx().clone();
     let rtl = env.direction.is_rtl();
     let layout = child::column_layout(rtl);
+    // The grid knows the control height of its scope: `Controls` and `Toggle` columns become fixed widths from it, as
+    // a table's columns do. Columns with neither are used as given.
+    let resolved: Cow<[ColumnWidth]> = if columns.iter().any(|width| matches!(width, ColumnWidth::Controls(_) | ColumnWidth::Toggle)) {
+        let control = env.control(env.size);
+        Cow::Owned(
+            (columns.iter())
+                .map(
+                    |&width| {
+                        if width == ColumnWidth::Toggle { ColumnWidth::Fixed(control.height + control.gap) } else { width.in_unit(control.height) }
+                    },
+                )
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(columns)
+    };
+    let columns = &resolved[..];
     // One sweep of the cells in `ui` over `columns`, with the cursor `make` given the flow of `ui`'s layout and the
     // column groups opened at `seed`; returns what the cursor measured, and from a measuring sweep the groups' widths
     // when they have to settle (`ColumnGroup::grid`).
@@ -2821,6 +2839,10 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
         };
         if lines {
             one_line = close_wraps(&ctx, sizing, id, room.size(), content);
+            // Its lines break at the width it is given: a label step measures it again where that width changes.
+            if sizing {
+                scope::record_control_wraps(&ctx);
+            }
             // A row that wrapped at the line length would take more of a column that settles wider.
             if sizing && wrap_at_line && one_line.is_none() {
                 report_line_break(&ctx);

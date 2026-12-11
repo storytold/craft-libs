@@ -111,6 +111,7 @@ pub enum PathGrab {
 pub struct PathTextMarkersStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(colors)]
     handle: HandleLook,
     line: StyleColor,
     halo: StyleColor,

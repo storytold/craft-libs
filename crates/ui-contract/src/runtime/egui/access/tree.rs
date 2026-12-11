@@ -255,6 +255,12 @@ impl AccessTree {
         Some((node.position_in_set()?, node.size_of_set()?))
     }
 
+    /// [`AccessTree::position`] for a node by key.
+    pub fn position_of(&self, key: NodeKey) -> Option<(usize, usize)> {
+        let node = self.lookup(NodeId(key.0))?;
+        Some((node.position_in_set()?, node.size_of_set()?))
+    }
+
     /// The row and column indexes and counts of a node by key.
     pub fn grid_of(&self, key: NodeKey) -> GridPlace {
         self.lookup(NodeId(key.0)).map_or_else(GridPlace::default, |node| GridPlace {

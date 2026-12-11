@@ -189,6 +189,7 @@ pub struct NumberStyle {
     #[style(text)]
     unit: TextLook,
     /// The field look the adornments are placed by; `surface` and `metrics` are its own.
+    #[style(colors)]
     field: FieldStyle,
     /// The colour of the inside label's glyph, a scrub handle.
     handle: Stateful<StyleColor>,

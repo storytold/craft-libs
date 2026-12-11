@@ -1,8 +1,8 @@
 //! Animated values: state easing at step 12, the motion table, and the one repaint request.
 
 use craft_behavior::{MotionMode, Sense};
-use craft_ui::contract::{Animate as _, Common, Component, Cx, PaintUi, Role, Show as _, Styled as _, spec};
-use craft_ui::runtime::env::RootEnv;
+use craft_ui::contract::{Animate as _, Common, Component, Cx, PaintUi, Props as _, Role, Show as _, Styled as _, spec};
+use craft_ui::runtime::env::{Forced, RootEnv, forced_state};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Frames, trial};
@@ -63,6 +63,25 @@ fn state_easing_reaches_its_end_value_and_stops_requesting_repaints() {
     assert!(values.iter().any(|v| *v > rest && *v < end), "it passed through values between: {values:?}");
     assert!(values.windows(2).all(|pair| pair[0] <= pair[1]), "it rose without stepping back: {values:?}");
     assert_eq!(frames.repaint_delay(), None, "once at its end it requests no repaint");
+}
+
+/// A forced state shows the look the pointer or keyboard would give, only inside its scope, and the component still
+/// reports the real pointer.
+#[trial]
+fn a_forced_state_shows_its_look_inside_its_scope_only() {
+    let (inside, outside) = (Cell::new(0.0), Cell::new(0.0));
+    let (hover_inside, hover_outside) = (Cell::new(false), Cell::new(false));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut egui::Ui| {
+        forced_state(ui, Forced::Hover, |ui| {
+            hover_inside.set(Hovered { common: Common::new(), seen: &inside }.id_salt("in").show(ui).hovered());
+        });
+        hover_outside.set(Hovered { common: Common::new(), seen: &outside }.id_salt("out").show(ui).hovered());
+    };
+    frames.idle(12, &mut show);
+    assert!(inside.get() > 0.99, "the forced hover reached its end: {}", inside.get());
+    assert_eq!(outside.get(), 0.0, "a component outside the scope rests");
+    assert!(!hover_inside.get() && !hover_outside.get(), "the response reports the real pointer");
 }
 
 /// The animated value of a boolean that is on.

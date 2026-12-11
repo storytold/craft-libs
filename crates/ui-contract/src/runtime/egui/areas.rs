@@ -289,6 +289,16 @@ pub(crate) enum Tier {
 }
 
 impl Tier {
+    /// The tier whose order is `order`; `None` for an order no overlay layer shows in.
+    pub(crate) fn of(order: Order) -> Option<Tier> {
+        match order {
+            Order::Middle => Some(Tier::Window),
+            Order::Foreground => Some(Tier::Foreground),
+            Order::Tooltip => Some(Tier::Tooltip),
+            _ => None,
+        }
+    }
+
     fn order(self) -> Order {
         match self {
             Tier::Window => Order::Middle,
@@ -503,6 +513,22 @@ pub(crate) fn safe_rect_raw(ctx: &Context) -> Rect {
         return visible;
     }
     craft_window::desktop::visible_part(content, size, inner, state)
+}
+
+/// Makes each of `layers` click-through for egui's next hit test and every reader of the layers under a point
+/// (`pointer::pass_through`): its area takes no input until its host shows it again.
+pub(crate) fn pass_pointer_through(ctx: &Context, layers: &[LayerId]) {
+    for layer in layers {
+        if let Some(state) = egui::AreaState::load(ctx, layer.id).filter(|state| state.interactable) {
+            ctx.memory_mut(|memory| memory.areas_mut().set_state(*layer, egui::AreaState { interactable: false, ..state }));
+        }
+    }
+}
+
+/// Keeps `child` directly above `parent` in egui's order at the end of the running pass; egui forgets it after the
+/// pass. The two layers are in one order.
+pub(crate) fn set_sublayer(ctx: &Context, parent: LayerId, child: LayerId) {
+    ctx.set_sublayer(parent, child);
 }
 
 /// Hands egui the whole layer order of the running pass, bottom first. egui consumes it by the end of the pass.

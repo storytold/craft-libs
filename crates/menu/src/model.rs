@@ -233,6 +233,9 @@ pub struct Item {
     /// (in-window bar only; the native menu ignores it, as it ignores `tint`).
     // PLAN: mn.M6 gives `Option<FacePaint>`, but the row's cell (mn.M14) needs the aspect too; the sheet follows q182.
     pub sample: Option<(ThumbAspect, FacePaint)>,
+    /// The model's label while [`apply_state`](crate::apply_state) shows a command state's title in `label`; restored
+    /// when the title goes away.
+    pub base_label: Option<String>,
     /// A colour mark shown in the row's mark column by the in-window bar; the native macOS menu
     /// ignores it. Unlike [`Item::tint`] it does not shade the row's background.
     pub swatch: Option<Srgba>,
@@ -411,6 +414,7 @@ impl Item {
             disabled_reason: None,
             alternate: None,
             sample: None,
+            base_label: None,
             swatch: None,
             key: None,
         }

@@ -3,7 +3,8 @@
 //! Selection, the lead, the focus ring and the drag ghost belong to the collection that shows the tab; the tab draws
 //! the look the item step gives it and reports what its own parts do. The strip gives the tab a rect: the tab's
 //! measure is its natural width (`Proposal::Min` the room for the first letters of its title beside its icon and close
-//! button), and a narrower rect cuts the label first, then the detail, and shows the whole text as a tooltip.
+//! button; a panel tab's close button gives way to the letters, `TabKind::close_gives_way`), and a narrower rect cuts
+//! the label first, then the detail, and shows the whole text as a tooltip.
 
 use super::rules::{CloseSide, PanelTabLook, TabCloseLook, TabKind, close_side};
 use super::words::TabWords;
@@ -156,6 +157,15 @@ struct Sizes {
     even: bool,
 }
 
+/// A tab's close glyph: its side and its ink at rest and under the pointer.
+#[derive(Clone, Copy, Debug, PartialEq, crate::style::StyleColors)]
+struct CloseGlyph {
+    side: f32,
+    rest: StyleColor,
+    #[style(shown = "hover")]
+    hover: StyleColor,
+}
+
 /// The look of a tab.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -178,19 +188,22 @@ pub struct TabStyle {
     #[style(icon)]
     icon: IconLook,
     /// Under the selected text tab's label: the text colour, the accent under [`TextTabLook::Accent`](super::TextTabLook).
+    #[style(shown = "selected")]
     underline: StyleColor,
     /// The bar along the selected tab's top edge: the accent in high contrast and on a document tab in
     /// [`DocumentTabLook::Semibold`](super::DocumentTabLook::Semibold), none otherwise and on text tabs.
+    #[style(shown = "selected")]
     indicator: Option<StyleColor>,
     /// A divider at the tab's trailing edge.
     divider: bool,
     /// The pill a panel tab in [`PanelTabLook::Pill`] or [`PanelTabLook::PillCaption`] shows under its label in place
     /// of the surface.
+    #[style(colors)]
     pill: Option<Pill>,
     close_side: CloseSide,
-    /// The close glyph's side and its ink at rest and under the pointer under [`TabCloseLook::Glyph`]; none for the icon
-    /// button.
-    close_glyph: Option<(f32, StyleColor, StyleColor)>,
+    /// The close glyph under [`TabCloseLook::Glyph`]; none for the icon button.
+    #[style(colors)]
+    close_glyph: Option<CloseGlyph>,
     sizes: Sizes,
     /// Document tabs in [`DocumentTabLook::Shrinking`](super::DocumentTabLook::Shrinking): a name capped at
     /// `MAX_NAME_DIGITS` digits' width, a readable prefix at their least, and the marker dot for a modified tab.
@@ -215,7 +228,7 @@ pub struct TabStyle {
 
 /// The pill of a panel tab in [`PanelTabLook::Pill`] or [`PanelTabLook::PillCaption`]: its fill in each state, its
 /// corners and its height, in the middle of the tab's height.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui::style::StyleColors)]
 struct Pill {
     fill: Stateful<StyleColor>,
     radius: egui::CornerRadius,
@@ -405,6 +418,20 @@ impl<'a> Tab<'a> {
         label_text(style, if self.spaced_mark { SPACED_MARK } else { MARK }).role(style.label.role)
     }
 
+    /// The room the close button takes with its gap.
+    fn close_room(&self, style: &TabStyle) -> f32 {
+        style.sizes.gap + style.sizes.close_box
+    }
+
+    /// The least a tab takes beside its close button: the tail, the icon with its gap, and the first
+    /// [`MIN_LETTERS`] letters of `label`, with `natural` the unbounded width of a run.
+    fn least_beside_close(&self, style: &TabStyle, label: &str, natural: impl Fn(&TextRun<'_>) -> f32) -> f32 {
+        let sizes = &style.sizes;
+        let icon = if self.icon.is_some() { sizes.icon + sizes.gap } else { 0.0 };
+        let first: String = label.chars().take(MIN_LETTERS).collect();
+        sizes.tail + icon + natural(&self.label_run(style, &first))
+    }
+
     /// Where the parts lie in `content`, with `natural` the unbounded width of a run and `tolerance` the width under
     /// which a run that misses its room still fits ([`measure_tolerance`]). `parts` registers its parts here and
     /// `paint` paints here, so a tab worn as a face, which runs no `parts`, paints the same.
@@ -412,7 +439,9 @@ impl<'a> Tab<'a> {
         let sizes = style.sizes;
         let mut flow = Flow::new(content, rtl);
         let mut close = None;
-        if self.shows_close() {
+        if self.shows_close()
+            && (!self.kind.close_gives_way() || content.width() >= self.close_room(style) + self.least_beside_close(style, label, &natural))
+        {
             let at_start = self.close_before_title || style.close_side == if rtl { CloseSide::Right } else { CloseSide::Left };
             let (slot, rest) = if at_start { flow.take_start(sizes.close_box) } else { flow.take_end(sizes.close_box) };
             // The glyph takes clicks in a square of the button's width, not the content's whole height.
@@ -621,7 +650,11 @@ impl Component for Tab<'_> {
             divider: key.kind.trailing_divider() && !bare_underlined,
             pill,
             close_side: close_side(cx.os, cx.direction.is_rtl()),
-            close_glyph: (cx.env::<TabCloseLook>() == TabCloseLook::Glyph).then(|| (size.icon.sm, c(colors.text.muted), c(colors.text.normal))),
+            close_glyph: (cx.env::<TabCloseLook>() == TabCloseLook::Glyph).then(|| CloseGlyph {
+                side: size.icon.sm,
+                rest: c(colors.text.muted),
+                hover: c(colors.text.normal),
+            }),
             sizes,
             shrinking,
             clips: key.kind == TabKind::Panel && key.panel_look.clips_label(),
@@ -652,10 +685,14 @@ impl Component for Tab<'_> {
             let first = least_prefix(label, cx.style.least_letters, cx.style.least_ellipsis);
             cx.layout_at(&self.label_run(cx.style, &first), f32::INFINITY).size().x
         };
+        let width = |run: &TextRun<'_>| cx.layout_at(run, f32::INFINITY).size().x;
         if cx.proposal == Proposal::Min && !cx.style.shrinking {
+            // A close button that gives way is not part of the least: the letters stay, the button goes.
+            if self.shows_close() && self.kind.close_gives_way() {
+                return Vec2::new(self.least_beside_close(cx.style, label, width), sizes.label_line);
+            }
             return Vec2::new(parts + letters(), sizes.label_line);
         }
-        let width = |run: &TextRun<'_>| cx.layout_at(run, f32::INFINITY).size().x;
         let label_width = width(&self.label_run(cx.style, label));
         // A document tab never takes more than a name of `MAX_NAME_DIGITS` digits' width, as production's tabs cut a long
         // name short so the other tabs and the Open control keep their room; the label is cut with an ellipsis.
@@ -735,7 +772,8 @@ impl Component for Tab<'_> {
         if let Some(position) = self.position {
             access.position(position);
         }
-        if self.shows_close() {
+        // A close button that gave way to the letters has no node.
+        if self.shows_close() && cx.part_if_declared(CLOSE).is_some() {
             let name = match &self.close_label {
                 Some(name) => name.as_str().to_owned(),
                 None => words.close.fill(&[("tab", label)]),
@@ -801,7 +839,7 @@ impl Component for Tab<'_> {
             }
             ui.draw().icon(at, icon);
         }
-        if let (Some(at), Some((side, rest, hover))) = (placed.close, style.close_glyph) {
+        if let (Some(at), Some(CloseGlyph { side, rest, hover })) = (placed.close, style.close_glyph) {
             let mut glyph = IconSpec::from(IconId::new("close"));
             glyph.color = Some(if cx.part_if_declared(CLOSE).is_some_and(|result| result.hovered) { hover } else { rest });
             ui.draw().icon(Rect::from_center_size(at.center(), Vec2::splat(side)), &glyph);

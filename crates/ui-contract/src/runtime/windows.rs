@@ -8,8 +8,11 @@ use crate::runtime::egui::input::{self as raw_input, RawInput};
 use crate::runtime::egui::{injected, pass, repaint, root, viewports};
 use crate::runtime::frame::PerViewport;
 use crate::runtime::ime;
+use crate::runtime::memory::{self, MemoryStage};
 use crate::runtime::overlay;
 use crate::runtime::pass_state;
+use crate::runtime::pending::{self, Job, Pending};
+use crate::style::AppIconArt;
 use craft_behavior::{Cursor, CursorIcon, CursorPriority};
 use craft_host::target::{Backend, Caps, EdgeInsets, Os, ShellInfo, WindowChrome, WindowKind, WindowState};
 use craft_window::desktop::Desktop;
@@ -18,6 +21,7 @@ use craft_window::policy::{Captions, Decision, Frame, LayoutWatch};
 use craft_window::restore::Store;
 use craft_window::system::{HeldButtons, WindowSystem};
 use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
+use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 
 pub use crate::runtime::egui::injected::{InjectedPointer, Released};
@@ -81,6 +85,13 @@ pub(crate) struct Shared {
     shell: Option<ShellInfo>,
     /// The app id from `InstallSpec::app_id`, which every OS window carries; empty when the app set none.
     app_id: String,
+    /// The app's icon as the root's theme shows it ([`follow_app_icon`]).
+    app_icon: Option<Arc<AppIconArt>>,
+    /// Its window icon, which every OS window carries; `None` on macOS, where the bundle's icon stays. It stays the
+    /// last icon's while [`app_icon`](Self::app_icon)'s is being made.
+    window_icon: Option<Arc<egui::IconData>>,
+    /// Whether `app_icon`'s window icon is still being made on the context's jobs.
+    window_icon_due: bool,
     system: Option<Arc<dyn WindowSystem>>,
     store: Option<Arc<Mutex<Store>>>,
     /// The system pointer read in `set_input`.
@@ -306,6 +317,63 @@ pub(crate) fn cancel_to(ctx: &Context) -> Option<ViewportId> {
 /// Whether the app runs the move of `viewport`'s window (`Overlay::moved_by_app`).
 pub(crate) fn app_moves(ctx: &Context, viewport: ViewportId) -> bool {
     PerViewport::<Record>::with(ctx, viewport, |record| record.moved_by_app)
+}
+
+/// Keeps `icon`, the app's icon as the root's theme shows it (`EnvView::app_icon`), as the icon of the app's windows:
+/// on a change its window icon is made on the context's jobs, so a large master never decodes in a frame, and once it
+/// lands the root window takes it and every child window carries it from its next pass; the windows keep the last
+/// icon meanwhile. Called once per root pass; an unchanged icon whose window icon is made costs one pointer compare.
+/// macOS keeps the bundle's icon, which the system draws in its own style, and a windowless root has no window of its
+/// own.
+pub(crate) fn follow_app_icon(ctx: &Context, icon: Option<Arc<AppIconArt>>) {
+    let (same, due) = shared(ctx, |shared| {
+        let same = match (&shared.app_icon, &icon) {
+            (Some(held), Some(given)) => Arc::ptr_eq(held, given),
+            (None, None) => true,
+            _ => false,
+        };
+        (same, shared.window_icon_due)
+    });
+    if same && !due {
+        return;
+    }
+    if !same {
+        shared(ctx, |shared| shared.app_icon = icon.clone());
+    }
+    let shell = shell::base_shell(ctx);
+    let shown = shell.runtime == craft_host::target::Runtime::Native && shell.os != Os::Mac;
+    let window_icon = match icon.filter(|_| shown) {
+        None => None,
+        Some(art) => match made_window_icon(ctx, art) {
+            Some(made) => made,
+            None => {
+                shared(ctx, |shared| shared.window_icon_due = true);
+                return;
+            }
+        },
+    };
+    shared(ctx, |shared| {
+        shared.window_icon = window_icon.clone();
+        shared.window_icon_due = false;
+    });
+    if shown && !windowless_root(ctx) {
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Icon(window_icon));
+    }
+}
+
+/// The window icon of `art`, made by a job on the context's queue: `None` while the job runs.
+fn made_window_icon(ctx: &Context, art: Arc<AppIconArt>) -> Option<Option<Arc<egui::IconData>>> {
+    let base = memory::global("craft-window-icon", ());
+    let mut stage = MemoryStage::open(ctx, base);
+    let id = memory::sub(base, art.key());
+    let made = match pending::poll(&mut stage, id, || Job::new(move |_, _| Ok::<_, Infallible>(art.window_icon()))) {
+        Pending::Ready(icon) => Some(icon.clone()),
+        Pending::Failed(never) => match *never {},
+        Pending::Lost => Some(None),
+        Pending::Loading { .. } => None,
+    };
+    stage.write_back();
+    made
 }
 
 /// Called by `install`: keeps the shell, the app id, the OS services and the placement store.

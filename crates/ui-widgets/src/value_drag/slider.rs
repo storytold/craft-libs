@@ -43,10 +43,12 @@ pub struct SliderStyle {
     /// The room marks keep.
     space: MarkSpace,
     /// The thumb: the theme's knob.
+    #[style(colors)]
     knob: Stateful<SurfaceStyle>,
     /// The shape of the drawn thumb: the theme's knob, a tab for a cap, round for a dot over a picture.
     shape: KnobShape,
     /// The ring round the thumb while a press at the pointer would move it.
+    #[style(colors)]
     ring: ThumbRing,
     /// The size of the drawn thumb.
     thumb: Vec2,
@@ -56,6 +58,7 @@ pub struct SliderStyle {
     length: f32,
     /// The lines at the ends of a trimmed span.
     trim: StyleColor,
+    #[style(colors)]
     cap: Stateful<SurfaceStyle>,
 }
 

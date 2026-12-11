@@ -1,9 +1,9 @@
 //! The style cache, the env key and app style replacements.
 
-use craft_theme::{Contrast, ContrastChoice, ControlSize, Mode, ModeChoice, SizeValue, Variant};
+use craft_theme::{ColorToken, Contrast, ContrastChoice, ControlSize, Mode, ModeChoice, SizeValue, Variant};
 use craft_ui::runtime::env::{Env, RootEnv, system_appearance, system_text_scale};
-use craft_ui::style::{ComponentStyle, Metrics, StyleCx, StyleKey};
-use craft_ui::testing::style::{report_os_contrast, report_os_text_scale, root_token_resolves, style_of, tokens, with_cx};
+use craft_ui::style::{ColorWalk, ComponentStyle, Metrics, SlotPath, SlotSource, SlotState, StyleColor, StyleColors as _, StyleCx, StyleKey};
+use craft_ui::testing::style::{report_os_contrast, report_os_text_scale, root_token_resolves, style_of, tokens, trace_of, with_cx};
 use craft_ui::testing::{Frames, trial};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -50,6 +50,46 @@ fn two_components_sharing_a_style_type_get_their_own_style() {
         }
     });
     assert_eq!(BUILDS.load(Ordering::SeqCst), 2, "each key built once, every later read hit the cache");
+}
+
+/// A style with one colour, `accent.solid`.
+#[derive(Clone, PartialEq, Debug)]
+struct AccentStyle {
+    fill: StyleColor,
+}
+
+// derive output
+impl ComponentStyle for AccentStyle {
+    fn metrics(&self) -> Metrics {
+        Metrics::new()
+    }
+
+    fn visit_colors(&self, walk: &mut ColorWalk<'_>) {
+        self.fill.visit_colors_at(&SlotPath::ROOT.field("fill"), SlotState::Any, walk);
+    }
+}
+
+/// A trace runs the style once more, under the trace tokens, and is cached beside the style: later requests for the
+/// same key, and the real style itself, build nothing.
+#[trial]
+fn a_trace_costs_one_traced_style_run_per_type_and_key() {
+    static BUILDS: AtomicUsize = AtomicUsize::new(0);
+    fn accent(cx: &StyleCx<'_>, _: FirstKey) -> AccentStyle {
+        BUILDS.fetch_add(1, Ordering::SeqCst);
+        AccentStyle { fill: cx.color(cx.tokens.color.accent.solid) }
+    }
+    let frames = Frames::new();
+    let tokens = tokens(Mode::Light, Contrast::Standard);
+    with_cx(&frames.ctx, &tokens, Variant::SECONDARY, ControlSize::Md, |cx| {
+        let first = trace_of(&frames.ctx, cx, FirstKey, accent).trace;
+        assert_eq!(BUILDS.load(Ordering::SeqCst), 2, "the first trace builds the style and its traced twin");
+        assert_eq!(first.slot("fill", SlotState::Any).map(|slot| slot.source), Some(SlotSource::Role(ColorToken::AccentSolid)));
+        for _ in 0..2 {
+            assert!(Arc::ptr_eq(&trace_of(&frames.ctx, cx, FirstKey, accent).trace, &first), "a later trace is the cached one");
+        }
+        let _ = style_of(&frames.ctx, cx, FirstKey, accent);
+    });
+    assert_eq!(BUILDS.load(Ordering::SeqCst), 2, "later traces and the real style build nothing");
 }
 
 #[trial]

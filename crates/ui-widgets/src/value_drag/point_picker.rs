@@ -61,6 +61,7 @@ pub struct PointPickerStyle {
     /// The length of the cross at the point.
     thumb: f32,
     /// The ring at the point.
+    #[style(colors)]
     marker: MarkerLook,
     /// The fill of the puck: the accent, the colour a value under the hand reads in.
     puck: StyleColor,

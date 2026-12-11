@@ -47,7 +47,6 @@ reads = [
     "crates/text/tests/it",
     "crates/theme-editor/src",
     "crates/theme-store/src",
-    "crates/theme-store/tests/it",
     "crates/timeline/src",
     "crates/timeline/tests/it",
     "crates/ui",

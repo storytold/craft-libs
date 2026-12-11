@@ -8,7 +8,7 @@ use super::sizes::{Leaf, Preset, Slot, leaves};
 use super::theme::{Size, TextSizeSteps};
 
 /// The value of one override: a length in logical pixels; a corner radius of 999 gives pills.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub enum SizeValue {
     /// A length.
     Number(f32),
@@ -20,7 +20,7 @@ pub type SizeMap = BTreeMap<String, SizeValue>;
 /// An app's size overrides. A path is a base value (`size.*`, `space.*`, `radius.*`,
 /// `stroke.*`, `typography.<role>.size` and `.line_height`), which every size derived from it
 /// follows. A size set's own map wins over `all`.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct AppSizes {
     /// For every size set.
     pub all: SizeMap,

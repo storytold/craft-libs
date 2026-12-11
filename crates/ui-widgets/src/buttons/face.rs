@@ -16,7 +16,7 @@ use craft_theme::{
 use egui::{Rect, Vec2, pos2};
 
 /// The parts of a button's look that the face paints besides its text and icon looks.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, crate::style::StyleColors)]
 pub(crate) struct FaceLook {
     /// The gap between icon and label.
     pub gap: f32,
@@ -396,7 +396,12 @@ pub(super) fn surface(cx: &StyleCx<'_>, parts: &VariantParts) -> SurfaceLook {
     }
     // A variant without an edge draws none in any state: the kind's own edge would frame a disabled solid button, and
     // a border in a clear colour would still leave an anti-aliased trace at the corners.
+    // A neutral outline or a filled tile takes the raised kind's edge (its bevel under a bevel theme); a toned outline
+    // keeps its tone ring, which is the variant's identity, and so does every other variant.
+    let kind_edge = matches!(cx.variant, Variant::Look { emphasis: Emphasis::Filled, .. })
+        || matches!(cx.variant, Variant::Look { emphasis: Emphasis::Outline, tone: Tone::Neutral, .. });
     match parts.edge.clone() {
+        Some(edge) if kind_edge && !flat => look.border(cx.kind_edge(SurfaceKind::Raised, edge), cx.tokens.stroke.thin).border_replaces_edge(),
         Some(edge) => look.border(edge, cx.tokens.stroke.thin).border_replaces_edge(),
         None => look.border_replaces_edge(),
     }
@@ -483,14 +488,10 @@ pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
     }
 }
 
-/// The look of a control that is on: the accent's soft fill with the accent's text colour,
-/// inside the soft accent edge.
+/// The look of a control that is on: the soft accent variant, its fill kept in every state.
 pub(super) fn on_parts(cx: &StyleCx<'_>) -> VariantParts {
     let soft = cx.with_variant(Variant::look(Emphasis::Soft, Tone::Accent)).variant_look();
-    let colors = &cx.tokens.color;
-    let fill = cx.color(colors.accent.soft);
-    let ink = cx.color(colors.accent.on_soft);
-    VariantParts { fill: Stateful::new(fill), text: Stateful::new(ink).off(States::new(ink, ink, ink, soft.text.off.disabled)), ..soft }
+    VariantParts { fill: Stateful::new(cx.color(cx.tokens.color.accent.soft)), ..soft }
 }
 
 /// The on look of a switch lit in a status `tone` (`SwitchTones::Status`): the tone's solid fill and the ink the solid

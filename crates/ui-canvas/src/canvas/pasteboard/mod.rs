@@ -171,8 +171,10 @@ pub struct PasteboardStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// The pasteboard unless the canvas sets a colour, before the pattern preference is applied.
+    #[style(colors)]
     surround: SurroundLook,
     /// A page's drop shadow: the floating surface's shadow alone, blurred under a page of an unturned view.
+    #[style(colors)]
     shadow: SurfaceStyle,
     /// The shadow's colour and offset, for the plain offset copy under a page of a turned view.
     turned_shadow: StyleColor,

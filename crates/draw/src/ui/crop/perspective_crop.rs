@@ -47,6 +47,7 @@ pub struct PerspectiveCropStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// The corner squares.
+    #[style(colors)]
     handle: HandleLook,
     /// The outline of a quad that can be committed.
     line: StyleColor,

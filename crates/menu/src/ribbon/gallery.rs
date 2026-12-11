@@ -21,7 +21,7 @@ use craft_ui::primitives::textures::{Revision, ThumbSource, Thumbnails};
 use craft_ui::primitives::{ContentPainterCx, HAlign, PaintShape, TextRun};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, StyleColor, StyleCx, TypeRole};
+use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, StyleColor, StyleCx, SurfaceKind, SurfaceStyle, TypeRole};
 use craft_ui::tile_grid::{CaptionPlace, Tile, TileGrid};
 use egui::{ColorImage, CornerRadius, Rect, Response, Ui, Vec2};
 
@@ -547,7 +547,8 @@ pub struct GalleryStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// A framed gallery's fill, edge and corner radius.
-    frame: (StyleColor, StyleColor, f32),
+    #[style(colors)]
+    frame: SurfaceStyle,
     /// The room inside a frame.
     inset: f32,
     /// The stepper buttons column's track fill and divider.
@@ -575,7 +576,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         let colors = &cx.tokens.color;
         GalleryStyle {
             metrics: Metrics::new().gap(cx.tokens.space.gap.inline),
-            frame: (cx.color(colors.surface.sunken), cx.color(colors.line.control_edge), cx.tokens.shape.radius.control),
+            frame: cx.surface(SurfaceKind::Sunken),
             inset: cx.tokens.space.gap.inline,
             track: cx.color(colors.surface.panel),
             divider: cx.color(colors.line.divider),
@@ -754,11 +755,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         let start = self.start_of(&cx.recall::<State>(), level);
         let current = self.current_at();
         if self.framed {
-            let (fill, edge, radius) = cx.style.frame;
-            let shape = PaintShape::Rect(self.strip, CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8));
-            let draw = ui.draw();
-            draw.fill(&shape, fill);
-            draw.stroke(&shape, craft_ui::primitives::StrokeWidth::Thin, edge);
+            ui.draw().surface_styled(self.strip, &cx.style.frame);
         }
         for at in 0..visible.min(len) {
             if let Some(item) = self.items.get(start + at) {
@@ -778,8 +775,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         }
         if self.framed && self.column.is_positive() {
             let draw = ui.draw();
-            let radius = cx.style.frame.2.round().clamp(0.0, 255.0) as u8;
-            let track_shape = PaintShape::Rect(self.column, CornerRadius::same(radius));
+            let track_shape = PaintShape::Rect(self.column, cx.style.frame.radius);
             draw.fill(&track_shape, cx.style.track);
             draw.stroke(&track_shape, craft_ui::primitives::StrokeWidth::Thin, cx.style.divider);
             let height = self.column.height() / 3.0;

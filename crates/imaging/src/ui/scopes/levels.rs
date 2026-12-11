@@ -140,6 +140,7 @@ pub struct LevelPlotStyle {
     warn: StyleColor,
     tints: [StyleColor; 4],
     /// The histogram's ribbons, for a plot of a histogram.
+    #[style(colors)]
     inks: HistogramInks,
     radius: CornerRadius,
     font: f32,

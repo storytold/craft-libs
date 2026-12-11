@@ -4,12 +4,14 @@ use super::cx::StyleCx;
 use super::key::{EnvKey, StyleKey};
 use super::look::ComponentStyle;
 use super::replacements::Frozen;
+use super::trace::{PropSurfaces, StyleTrace, Traced};
 use crate::runtime::egui::memory::{FastHasher, FastMap};
 use crate::runtime::pass_state;
 use craft_theme::{ControlSize, Variant};
 use std::any::{Any, TypeId};
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 /// The variant a component takes for a requested one.
@@ -56,7 +58,7 @@ struct Entry {
     style: Arc<dyn Any + Send + Sync>,
 }
 
-fn hash_of<K: StyleKey, S: ComponentStyle>(key: &K, env: EnvKey, variant: Variant, size: ControlSize) -> u64 {
+fn hash_of<K: StyleKey, S: 'static>(key: &K, env: EnvKey, variant: Variant, size: ControlSize) -> u64 {
     // Style keys come from component code, not from documents, so the hash need not resist chosen collisions.
     let mut hasher = FastHasher::default();
     TypeId::of::<K>().hash(&mut hasher);
@@ -76,16 +78,33 @@ pub(crate) struct StyleCache {
 }
 
 impl StyleCache {
-    fn get<K: StyleKey, S: ComponentStyle>(&self, hash: u64, key: &K, env: EnvKey, variant: Variant, size: ControlSize) -> Option<Arc<S>> {
+    /// The value of type `V` cached for `K`'s `key` in `env`, `variant` and `size`: a style, or a style's trace.
+    fn get<K: StyleKey, V: Any + Send + Sync>(&self, hash: u64, key: &K, env: EnvKey, variant: Variant, size: ControlSize) -> Option<Arc<V>> {
         let entry = self.buckets.get(&hash)?.iter().find(|e| {
             e.ty == TypeId::of::<K>()
-                && e.style_ty == TypeId::of::<S>()
+                && e.style_ty == TypeId::of::<V>()
                 && e.env == env
                 && e.variant == variant
                 && e.size == size
                 && e.key.eq_dyn(key)
         })?;
-        entry.style.clone().downcast::<S>().ok()
+        entry.style.clone().downcast::<V>().ok()
+    }
+
+    /// Keeps `entry` under `hash`, in place of an entry for the same inputs.
+    fn insert<K: StyleKey>(&mut self, hash: u64, key: &K, entry: Entry) {
+        let bucket = self.buckets.entry(hash).or_default();
+        match bucket.iter_mut().find(|e| {
+            e.ty == entry.ty
+                && e.style_ty == entry.style_ty
+                && e.env == entry.env
+                && e.variant == entry.variant
+                && e.size == entry.size
+                && e.key.eq_dyn(key)
+        }) {
+            Some(slot) => *slot = entry,
+            None => bucket.push(entry),
+        }
     }
 }
 
@@ -113,13 +132,57 @@ pub fn resolve_style<K: StyleKey, S: ComponentStyle>(
         if accepted.fell_back && cache.fallbacks.insert((TypeId::of::<K>(), cx.variant)) {
             log::warn!("{} does not accept the variant {:?}; the default look stands in", std::any::type_name::<K>(), cx.variant);
         }
-        let bucket = cache.buckets.entry(hash).or_default();
-        match bucket.iter_mut().find(|e| {
-            e.ty == entry.ty && e.style_ty == entry.style_ty && e.env == env && e.variant == entry.variant && e.size == size && e.key.eq_dyn(&key)
-        }) {
-            Some(slot) => *slot = entry,
-            None => bucket.push(entry),
-        }
+        cache.insert(hash, &key, entry);
     });
     style
 }
+
+/// The style trace of a component in a traced region: the cached one for the same inputs as its style, else built from
+/// the style (`resolve_style`) and the same style under the trace tokens (`StyleCx::traced`), both cached as well.
+/// The trace costs one extra style run and one decode per type and key.
+pub(crate) fn resolve_trace<K: StyleKey, S: ComponentStyle>(
+    cx: &StyleCx<'_>,
+    key: K,
+    ctx: &egui::Context,
+    default: for<'a> fn(&StyleCx<'a>, K) -> S,
+    component: &'static str,
+    painted: PropSurfaces,
+) -> Traced {
+    let accepted = accepted_variant::<K, S>(cx.variant);
+    let (env, size) = (cx.key, cx.size);
+    let trace_key = TraceKey { key, painted };
+    let hash = hash_of::<TraceKey<K>, TraceOf<S>>(&trace_key, env, accepted.variant, size);
+    if let Some(hit) =
+        pass_state::with::<StyleCache, _>(ctx, |cache| cache.get::<TraceKey<K>, TraceOf<S>>(hash, &trace_key, env, accepted.variant, size))
+    {
+        return hit.0.clone();
+    }
+    let real = resolve_style(cx, key, ctx, default);
+    let traced_cx = cx.traced();
+    let traced = resolve_style(&traced_cx, key, ctx, default);
+    let trace = StyleTrace::of(component, (&*real, cx.tokens), (&*traced, traced_cx.tokens), painted);
+    let entry = Entry {
+        ty: TypeId::of::<TraceKey<K>>(),
+        style_ty: TypeId::of::<TraceOf<S>>(),
+        key: Box::new(trace_key),
+        env,
+        variant: accepted.variant,
+        size,
+        style: Arc::new(TraceOf::<S>(trace.clone(), PhantomData)),
+    };
+    pass_state::with::<StyleCache, _>(ctx, |cache| cache.insert(hash, &trace_key, entry));
+    trace
+}
+
+/// The key a trace is kept under: the style key and what the component paints from its props, which the trace
+/// covers too.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct TraceKey<K> {
+    key: K,
+    painted: PropSurfaces,
+}
+
+impl<K: StyleKey> StyleKey for TraceKey<K> {}
+
+/// The trace of the style type `S`, as the style cache keeps it: two style types under one key type keep their own.
+struct TraceOf<S>(Traced, PhantomData<fn() -> S>);

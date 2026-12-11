@@ -10,7 +10,7 @@ use craft_theme::{
 use craft_ui::contract::{Access, Common, Component, Cx, MeasureCx, Name, Numeric, PaintUi, Props, Role, Styled as _};
 use craft_ui::primitives::{HAlign, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, Ink, StyleColor, StyleCx, TrackLook, TypeRole, UiTokens};
+use craft_ui::style::{ComponentStyle, Ink, StyleColor, StyleCx, SurfaceLook, TrackLook, TypeRole, UiTokens};
 use egui::{CornerRadius, Rect, Response, Vec2, pos2};
 
 #[cfg(feature = "suite")]
@@ -23,6 +23,8 @@ pub struct LevelMeterStyle {
     #[style(metrics)]
     metrics: Metrics,
     track: TrackLook,
+    /// The sunken well a bar stands in, as a progress bar's.
+    well: SurfaceLook,
     good: Stateful<StyleColor>,
     warn: Stateful<StyleColor>,
     bad: Stateful<StyleColor>,
@@ -50,7 +52,7 @@ pub enum MeterLook {
 }
 
 /// A bar over a dBFS range (default −60…0) filled from its start, each stretch in its zone's tone, with a peak line and an
-/// optional clip light at the bar's end. Thickness and well come from `craft_ui::display::bar_track`, so this crate does no
+/// optional clip light at the bar's end. Thickness and groove come from `craft_ui::display::bar_track` and the well from `bar_well`, so this crate does no
 /// token arithmetic; nothing carries between passes; the AccessKit role is `Role::METER`.
 #[must_use = "show the meter"]
 #[derive(Component, Props)]
@@ -92,6 +94,7 @@ impl Component for LevelMeter {
         LevelMeterStyle {
             metrics: Metrics::new(),
             track: craft_ui::display::bar_track(cx),
+            well: craft_ui::display::bar_well(cx, CornerRadius::ZERO),
             good: fill(Tone::Good),
             warn: fill(Tone::Warn),
             bad: fill(Tone::Bad),
@@ -149,9 +152,7 @@ impl Component for LevelMeter {
             draw.fill(&PaintShape::Rect(cell, CornerRadius::ZERO), color);
         }
         if !self.in_well {
-            let outline = PaintShape::Rect(bar, CornerRadius::ZERO);
-            draw.fill(&outline, cx.resolve(&cx.style.track.unfilled));
-            draw.stroke(&outline, StrokeWidth::Thin, cx.resolve(&cx.style.track.edge));
+            draw.surface_look(bar, &cx.style.well, cx.state());
         }
         let lo = *self.range.start();
         let hi = *self.range.end();
@@ -305,6 +306,8 @@ pub struct MeterBridgeStyle {
     #[style(metrics)]
     metrics: Metrics,
     track: TrackLook,
+    /// The sunken well the bars stand in, as a progress bar's.
+    well: SurfaceLook,
     text: Stateful<StyleColor>,
     accent: Stateful<StyleColor>,
     bad: Stateful<StyleColor>,
@@ -507,6 +510,7 @@ impl Component for MeterBridge<'_> {
         MeterBridgeStyle {
             metrics: Metrics::new(),
             track: craft_ui::display::bar_track(cx),
+            well: craft_ui::display::bar_well(cx, CornerRadius::ZERO),
             text: look.text,
             accent: Stateful::new(cx.ink(Ink::Accent)),
             // The readout is text on the panel, so an over-limit value takes the bad tone's text colour, not the text
@@ -593,10 +597,7 @@ impl Component for MeterBridge<'_> {
         if let Some(well) = parts.well {
             ui.draw().fill(&PaintShape::Rect(well, CornerRadius::ZERO), cx.resolve(&cx.style.track.unfilled));
         } else if let Some(well) = parts.bars.iter().copied().reduce(|a, b| a.union(b)) {
-            let well = PaintShape::Rect(well, CornerRadius::ZERO);
-            let draw = ui.draw();
-            draw.fill(&well, cx.resolve(&cx.style.track.unfilled));
-            draw.stroke(&well, StrokeWidth::Thin, cx.resolve(&cx.style.track.edge));
+            ui.draw().surface_look(well, &cx.style.well, cx.state());
         }
         for (i, (channel, rect)) in self.channels.iter().zip(&parts.bars).enumerate() {
             let name = self.names.get(i).map(|n| cx.env.resolve(n).as_str().to_owned()).unwrap_or_else(|| i.to_string());

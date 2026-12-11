@@ -11,7 +11,7 @@ describes the file format, the folder and the protocol.
 ```rust,ignore
 use craft_theme_store::{SelectionChange, Store, StoreError, StoreOptions, SuiteDir};
 
-// Desktop shells only; app constructors, tests and web builds use SuiteDir::memory().
+// The suite folder, or the page's localStorage in web builds; app constructors and tests use SuiteDir::memory().
 let mut store = Store::open(&SuiteDir::resolve(false), StoreOptions::new("pdfcraft 0.15.0"));
 let _ = store.load_selection(); // a problem keeps the last accepted state
 // What the app shows while following the suite: chosen fields, its own defaults for the rest.
@@ -22,7 +22,7 @@ let shown = store.accepted().suite.with_defaults(&app_defaults);
 let base = store.accepted().clone();
 match store.update(&base, SelectionChange::pick_theme(&picked)) {
     Ok(accepted) => { /* show accepted.suite.with_defaults(&app_defaults) */ }
-    Err(StoreError::Conflict { disk, mine }) => { /* "Changed in another Craft app"; "Apply mine" sends `mine` with `disk` as base */ }
+    Err(StoreError::Conflict { disk, mine, .. }) => { /* "Changed in another Craft app"; "Apply mine" sends `mine` with `disk` as base */ }
     Err(e) => { /* back to store.accepted(), show e with Retry */ }
 }
 ```
@@ -38,7 +38,6 @@ match store.update(&base, SelectionChange::pick_theme(&picked)) {
 | `ThemeRecord`, `ThemeEntry`, `format` | a parsed user theme file (`craft-design-theme` v1, craft-theme's `format`) with its stored bytes, unknown keys included; the library skips files in another format, such as the pilot's `craft-theme` |
 | `SuiteClient` | what an app calls: per-frame `sync`, the optimistic `shown` choice, `change`, conflict and failure notices with `apply_mine` and `retry`, the `theme` lookup, `preview` for any theme's picker card, `save_theme` and `take_saved` for a theme editor |
 | `SuiteWatch`, `Snapshot`, `Op`, `OpOutput` | the store on a worker thread: snapshots by generation, queued operations with results |
-| `ui` (feature `ui`) | the Preferences appearance page `AppearancePage` (modes, light and dark theme rows of `ThemeChip`s with favorites, Size, UI Font Size, Contrast and Motion, where an app leaves out favorites and the rows it does not keep; tokens `theme_chip.*`); feature `screen-testing` adds egui_kittest input tests of the page |
 | `FileStamp`, `library_files`, `selection_stamp`, `theme_stamp`, `parse_counts` | cheap change checks for a watcher |
 
 `Store` methods block on file I/O and on the lock (up to 2 s). Apps use `SuiteClient` over a
@@ -52,14 +51,16 @@ let watch = SuiteWatch::open(&SuiteDir::resolve(false), options, move || ctx.req
 let mut client = SuiteClient::new(watch); // SuiteClient::memory() in constructors, tests, web
 
 // Each frame: one atomic load unless something changed.
-if client.sync() || choice_changed {
-    let selection = app_choice.apply(&client.shown().with_defaults(&defaults));
+let app = Scope::App(AppId::parse("pdfcraft")?);
+if client.sync() {
+    let selection = client.shown(&app).with_defaults(&defaults);
     let shown = resolve_selection(&selection, system, fallback, &defaults, Some(&app), &|id| client.theme(id));
     // tokens from `shown.resolved`; save client.accepted() as prefs.last_suite
 }
 
-// The user picks a theme, mode, contrast, size or text size; shown() reflects it at once.
-client.change(SelectionChange::pick_theme(&theme));
+// The user picks a theme, mode, contrast, size or text size in this app; shown() reflects it at once.
+// A theme manager writes Scope::Suite ("All apps"), which also clears those fields from every app's own choice.
+client.change(app.clone(), SelectionChange::pick_theme(&theme));
 // Notices: client.conflict() with client.apply_mine(), client.failure() with client.retry()
 // (StoreError::Lost when more than 16 other results pushed the answer out between two syncs),
 // client.problems() for files the suite can't use.

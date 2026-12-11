@@ -97,3 +97,19 @@ pub struct ChipCorner {
     #[doc(hidden)]
     pub radius: f32,
 }
+
+#[derive(Clone, Debug, PartialEq, StyleColors)]
+struct RingLook {
+    width: f32,
+    color: Stateful<StyleColor>,
+}
+
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+struct DialStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+    #[style(colors)]
+    ring: RingLook,
+    marks: [Option<StyleColor>; 2],
+    swatch: DataColor,
+}

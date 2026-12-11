@@ -1141,6 +1141,7 @@ struct HeaderTextStyle {
     gap: f32,
     ink: StyleColor,
     sorted: StyleColor,
+    #[style(colors)]
     edge: ResizeLineLook,
 }
 

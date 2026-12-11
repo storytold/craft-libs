@@ -80,12 +80,14 @@ fn thumb_of(bar: PartKey) -> PartRef {
 pub struct ScrollbarsStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(colors)]
     look: ScrollBarLook,
+    #[style(colors)]
     document: Option<DocumentLook>,
     margin: f32,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui::style::StyleColors)]
 struct DocumentLook {
     corner: StyleColor,
     arrow: Stateful<StyleColor>,

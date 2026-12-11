@@ -15,7 +15,7 @@ use crate::rules::is_test_attr;
 
 use super::Cx;
 use super::sites::summarize;
-use super::types::{derives, flat_items, self_name};
+use super::types::{derives, flat_items, names_color, self_name, type_idents};
 
 /// A colour chosen with an `if` on response state.
 pub const STATE_PICK: &str = "style/state-pick";
@@ -31,6 +31,8 @@ pub const TOKEN_READ: &str = "style/token-read";
 pub const INSTANCE_SETTER: &str = "style/instance-setter";
 /// `.to_egui()` in a style builder.
 pub const TO_EGUI: &str = "style/to-egui";
+/// A style field holding colours that the style's colour walk does not reach.
+pub const COLORS_VISITED: &str = "style/colors-visited";
 
 /// Response queries a hand-written colour pick branches on: hover, press and focus (not events such as `clicked`).
 const RESPONSE_STATE: [&str; 6] = ["hovered", "is_hovered", "contains_pointer", "highlighted", "is_pointer_button_down_on", "has_focus"];
@@ -67,6 +69,13 @@ const STYLE_PARTS: [&str; 5] = ["SurfaceLook", "TextLook", "IconLook", "FocusLoo
 const STYLE_VALUES: [&str; 7] = ["Color32", "Color", "Rgba", "StyleColor", "Stroke", "CornerRadius", "PathStroke"];
 
 pub(super) fn check(cx: &Cx<'_>, out: &mut Vec<Finding>) {
+    for item in flat_items(&cx.file.items) {
+        match item {
+            Item::Struct(s) => colors_visited(cx, &s.ident, &s.attrs, s.fields.iter(), out),
+            Item::Enum(e) => colors_visited(cx, &e.ident, &e.attrs, e.variants.iter().flat_map(|v| v.fields.iter()), out),
+            _ => {}
+        }
+    }
     if !matches!(cx.scope.layer(cx.path), Some(3..=8)) {
         return;
     }
@@ -114,6 +123,44 @@ fn style_fields(cx: &Cx<'_>, s: &ItemStruct, out: &mut Vec<Finding>) {
                 f.ty.span(),
                 format!("`{}` holds `States<_>`; the one per-state type is `Stateful<_>`", s.ident),
             );
+        }
+    }
+}
+
+/// In every layer: a field of a `ComponentStyle` or `StyleColors` type that the derive does not walk (its type names
+/// no colour or look type and it carries no `#[style(..)]` look mark) but whose type holds colours, or that holds a
+/// theme colour (`Rgba`), which the walk never reads.
+fn colors_visited<'f>(cx: &Cx<'_>, owner: &syn::Ident, attrs: &[Attribute], fields: impl Iterator<Item = &'f syn::Field>, out: &mut Vec<Finding>) {
+    if !derives(attrs).iter().any(|d| d == "ComponentStyle" || d == "StyleColors") {
+        return;
+    }
+    for f in fields {
+        let marked = f.attrs.iter().filter(|a| a.path().is_ident("style")).any(|a| {
+            let mut walked = false;
+            let _ = a.parse_nested_meta(|meta| {
+                walked |= ["colors", "surface", "focus", "text", "icon"].iter().any(|w| meta.path.is_ident(w));
+                // `shown = ".."` declares the state a colour paints in; its value is read past so later marks count.
+                if meta.path.is_ident("shown") {
+                    let _: syn::LitStr = meta.value()?.parse()?;
+                }
+                Ok(())
+            });
+            walked
+        });
+        if marked || names_color(&f.ty) {
+            continue;
+        }
+        if names_type(&f.ty, "Rgba") {
+            let field = f.ident.as_ref().map(ToString::to_string).unwrap_or_else(|| "<variant field>".to_owned());
+            let message = format!("`{owner}::{field}` holds a theme colour (`Rgba`) the colour walk skips; hold a `StyleColor` (`cx.color`)");
+            cx.flag_span(out, COLORS_VISITED, COLORS_VISITED, f.span(), message);
+            continue;
+        }
+        if let Some(held) = type_idents(&f.ty).into_iter().find(|t| cx.types.get(t).is_some_and(|facts| facts.holds_color)) {
+            let field = f.ident.as_ref().map(ToString::to_string).unwrap_or_else(|| "<variant field>".to_owned());
+            let fix = format!("mark it `#[style(colors)]` and derive `StyleColors` on `{held}`");
+            let message = format!("`{owner}::{field}` holds colours (`{held}`) the colour walk skips; {fix}");
+            cx.flag_span(out, COLORS_VISITED, COLORS_VISITED, f.span(), message);
         }
     }
 }

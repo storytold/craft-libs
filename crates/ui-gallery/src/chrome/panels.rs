@@ -2,15 +2,13 @@
 //! and the theme workspace's tokens, problems, detail and app sizes. The dock draws each panel's tab and frame.
 //!
 //! The tree, the stories and the properties are memoized views: each reads only its props, so it runs when a value it
-//! reads changes and otherwise adds its last run again. The theme panels run every pass.
+//! reads changes and otherwise adds its last run again. The theme panels are craft-theme-editor's memoized views.
 
 use super::describe;
 use crate::viewer::{self, Browser, CardState, Catalog, ComponentInfo, PanelId, TreeKey, TreeRow, TreeRows};
 use craft_behavior::IconId;
 use craft_behavior::{Selection, keyed};
-use craft_theme::Explained;
-use craft_theme::report::ContrastReport;
-use craft_theme_editor::{AppLayerEditor, Problems, ThemeSubject, ThemeWorkspace, TokenBrowser, TokenDetail};
+use craft_theme_editor::ThemePanel;
 
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
@@ -27,7 +25,6 @@ use craft_ui::testing::{StoryData, story_props};
 use craft_ui::text::TextField;
 use egui::Ui;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 /// The story each component's card shows, by the component's registered name and the story's name.
 pub(super) type StoryOf = HashMap<&'static str, &'static str>;
@@ -278,76 +275,18 @@ fn properties_view(props: &mut PropertiesProps<'_>, ui: &mut Ui) {
     }
 }
 
-/// The theme workspace's panels: what they read and edit in one pass. They run every pass.
-#[non_exhaustive]
-pub struct ThemePanels<'a> {
-    /// What the theme panels share.
-    pub themes: &'a mut ThemeWorkspace,
-    /// The theme and appearance the theme panels explain.
-    pub subject: ThemeSubject<'a>,
-    /// The row the Problems view picked in this pass, which the token browser brings into view.
-    pub revealed: Option<craft_theme_editor::Pick>,
-}
-
-impl ThemePanels<'_> {
-    /// Shows the body of the theme panel `panel`; other panels show nothing.
-    pub fn show(&mut self, ui: &mut Ui, panel: &PanelId) {
-        match panel {
-            PanelId::Problems => self.problems(ui),
-            PanelId::Tokens => self.tokens(ui),
-            PanelId::Detail => self.detail(ui),
-            PanelId::AppSizes => self.overrides(ui),
-            _ => {}
-        }
-    }
-
-    /// A panel over the explanation and report of the subject.
-    fn theme_panel(&mut self, ui: &mut Ui, mut body: impl FnMut(&mut Self, &mut Ui, &Arc<Explained>, &Arc<ContrastReport>)) {
-        self.themes.refresh(&self.subject);
-        let (Some(explained), Some(report)) = (self.themes.explained().cloned(), self.themes.report().cloned()) else { return };
-        body(self, ui, &explained, &report);
-    }
-
-    fn problems(&mut self, ui: &mut Ui) {
-        self.theme_panel(ui, |panels, ui, explained, report| {
-            let picked = Problems::new(report, explained, &panels.subject).show(ui).picked;
-            if let Some(pick) = picked {
-                panels.themes.pick = Some(pick.clone());
-                panels.revealed = Some(pick);
-            }
-        });
-    }
-
-    fn tokens(&mut self, ui: &mut Ui) {
-        self.theme_panel(ui, |panels, ui, explained, _| {
-            let mut browser = TokenBrowser::new(explained, Bind::bound(&mut panels.themes.pick));
-            if let Some(pick) = &panels.revealed {
-                browser = browser.reveal(pick);
-            }
-            browser.show(ui);
-        });
-    }
-
-    fn detail(&mut self, ui: &mut Ui) {
-        self.theme_panel(ui, |panels, ui, explained, _| {
-            let mut detail = TokenDetail::new(explained);
-            if let Some(pick) = &panels.themes.pick {
-                detail = detail.pick(pick);
-            }
-            detail.show(ui);
-        });
-    }
-
-    fn overrides(&mut self, ui: &mut Ui) {
-        self.theme_panel(ui, |panels, ui, explained, _| {
-            let pick = panels.themes.pick.clone();
-            panels.themes.edit_sizes(|sizes| {
-                let mut editor = AppLayerEditor::new(Bind::bound(sizes), explained);
-                if let Some(pick) = &pick {
-                    editor = editor.pick(pick);
-                }
-                editor.show(ui)
-            });
-        });
+/// The theme panel `panel` names; none for the other panels.
+pub(super) fn theme_panel(panel: &PanelId) -> Option<ThemePanel> {
+    match panel {
+        PanelId::Roles => Some(ThemePanel::Roles),
+        PanelId::Inspector => Some(ThemePanel::Inspector),
+        PanelId::Problems => Some(ThemePanel::Problems),
+        PanelId::AppSizes => Some(ThemePanel::AppSizes),
+        PanelId::Basics => Some(ThemePanel::Basics),
+        PanelId::Changes => Some(ThemePanel::Changes),
+        PanelId::Library => Some(ThemePanel::Library),
+        PanelId::Icons => Some(ThemePanel::Icons),
+        PanelId::AppIcons => Some(ThemePanel::AppIcons),
+        _ => None,
     }
 }

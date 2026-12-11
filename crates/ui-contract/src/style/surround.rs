@@ -5,7 +5,7 @@ use super::paint::color as rgba_color;
 use egui::Color32;
 
 /// How the surround around a canvas looks: its fill and the pattern drawn over it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, crate::style::StyleColors)]
 #[non_exhaustive]
 pub struct SurroundLook {
     /// The surround's fill.

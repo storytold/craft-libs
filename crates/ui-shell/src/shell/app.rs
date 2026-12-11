@@ -3,12 +3,14 @@
 //!
 //! Apps with their own eframe `App` call the hooks of [`embed`] instead, as `run`'s driver does.
 
+use super::SuiteFollow;
 use super::embed::{self, CloseDecision};
 use crate::runtime::InstallSpec;
 use crate::runtime::frame::{FrameInput, FrameOutput, request_repaint_after};
 use craft_behavior::placement::Defaults;
 use craft_host::target::{Backend, ShellInfo};
 use craft_platform::diagnostics::RuntimeDiagnostics;
+use craft_platform::open::Intake;
 use craft_window::policy::Decision;
 use craft_window::restore::Store;
 use craft_window::system::{SystemWindows, WindowSystem};
@@ -16,6 +18,8 @@ use egui::{Context, Ui};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use web_time::Instant;
+#[cfg(not(target_arch = "wasm32"))]
+use {craft_host::Wake, craft_platform::open::FileIntake, std::ffi::OsString, std::path::PathBuf, std::sync::OnceLock};
 
 /// Copies the active adapter and the CPU time of the previous frame from eframe. Call when the user sends a
 /// report with system details enabled, then hand the values to the report's delivery worker.
@@ -191,32 +195,124 @@ pub trait ShellApp {
     /// Receives what the runtime accumulated since the last frame; `embed::before_input` has already run the open
     /// requests, and the driver has logged the ones that failed.
     fn output(&mut self, _output: FrameOutput) {}
+
+    /// The app's follow of the suite's appearance selection, for an app that shows it: before each frame the driver
+    /// hands it the `.crafttheme` files dropped on any window, before [`output`](Self::output) sees the output, and
+    /// runs its frame on the input [`frame_input`](Self::frame_input) returned (`SuiteFollow::frame`). The app builds
+    /// it once (`SuiteFollow::open`), lists `SuiteFollow::themes` in its Appearance menu and writes a pick through
+    /// `SuiteFollow::choose`, and shows its Appearance group over `SuiteFollow::view`, with `SuiteFollow::commit`,
+    /// `preview`, `run` and `take_imported`.
+    fn suite_follow(&mut self) -> Option<&mut SuiteFollow> {
+        None
+    }
+
+    /// Receives what the OS asked the app to open since the last frame, in arrival order: the file arguments of the
+    /// launch, and on macOS the open-documents events (Finder, Open With, a drop on the Dock icon), also the one
+    /// that started the app. Runs in `logic`, before [`logic`](Self::logic).
+    fn opened(&mut self, _ctx: &Context, _requests: Vec<Intake>) {}
+}
+
+/// What the driver gathers of the OS's requests to open files: one [`FileIntake`] fed by the launch arguments and, on
+/// macOS, the Apple events. The context is set once eframe has created it; a request that arrives earlier is taken in
+/// the first frame.
+#[cfg(not(target_arch = "wasm32"))]
+struct OpenRequests {
+    intake: FileIntake,
+    ctx: Arc<OnceLock<Context>>,
+    _listening: craft_platform::open::OsRequests,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl OpenRequests {
+    /// Starts the intake with the file arguments of this launch. Call on the main thread before the event loop starts,
+    /// so the Apple event that launched the app is caught.
+    fn start(args: impl IntoIterator<Item = OsString>) -> Self {
+        let ctx: Arc<OnceLock<Context>> = Arc::new(OnceLock::new());
+        let woken = Arc::clone(&ctx);
+        let (intake, sender) = FileIntake::new(Wake::new(move || {
+            if let Some(ctx) = woken.get() {
+                ctx.request_repaint();
+            }
+        }));
+        sender.open(launch_paths(args));
+        OpenRequests { _listening: craft_platform::open::listen(sender), intake, ctx }
+    }
+}
+
+/// The files a launch's arguments name: every argument that is not an option. LaunchServices passes `-psn_…` on
+/// older macOS versions, and apps keep their own options.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn launch_paths(args: impl IntoIterator<Item = OsString>) -> Vec<PathBuf> {
+    args.into_iter().filter(|arg| !arg.to_string_lossy().starts_with('-')).map(PathBuf::from).collect()
+}
+
+/// What the driver gives the runtime before each frame: `app` takes `output`, what the runtime accumulated since the
+/// last frame, and returns the frame's input, with the suite's appearance selection applied to its root when the app
+/// follows it; the follow takes the dropped theme files before the app reads the output. `run`'s driver and the
+/// testing fixture over an app (`fixture`) both give it.
+fn frame_input_of<A: ShellApp>(app: &mut A, ctx: &Context, mut output: FrameOutput) -> FrameInput {
+    for (request, error) in &output.open_failures {
+        log::warn!("open request {request:?} failed: {error}");
+    }
+    if let Some(follow) = app.suite_follow() {
+        follow.take_dropped(&mut output);
+    }
+    app.output(output);
+    let mut input = app.frame_input();
+    if let Some(follow) = app.suite_follow() {
+        follow.frame(ctx, &mut input);
+    }
+    input
+}
+
+/// What the driver runs before each pass's UI: the app's logic, its tick (a frame at the instant it names) and the
+/// root window's close path.
+fn logic_of<A: ShellApp>(app: &mut A, ctx: &Context) {
+    app.logic(ctx);
+    let now = crate::runtime::motion::now();
+    if let Some(due) = app.tick(now) {
+        request_repaint_after(ctx, due.saturating_duration_since(now).as_secs_f64());
+    }
+    embed::logic(ctx, || app.close_requested());
+}
+
+/// A fixture over `app`, driven as `run` drives it: each frame takes its input from the app ([`ShellApp::output`],
+/// [`ShellApp::frame_input`], the suite follow), and each pass runs the app's logic, tick and close path, then
+/// [`ShellApp::ui`]. The app stays readable from the test.
+#[cfg(feature = "testing")]
+pub fn fixture<A: ShellApp + 'static>(app: std::rc::Rc<std::cell::RefCell<A>>) -> crate::testing::Fixture {
+    let shown = std::rc::Rc::clone(&app);
+    let mut fixture = crate::testing::Fixture::new(move |ui| {
+        let mut app = shown.borrow_mut();
+        logic_of(&mut *app, ui.ctx());
+        app.ui(ui);
+    });
+    fixture.app_input(move |ctx, output| frame_input_of(&mut *app.borrow_mut(), ctx, output));
+    fixture
 }
 
 /// eframe's `App` over a `ShellApp`: an app with its own eframe `App`, calling the hooks of [`embed`] as every such
 /// app does.
 struct Driver<A> {
     app: A,
+    #[cfg(not(target_arch = "wasm32"))]
+    requests: OpenRequests,
 }
 
 impl<A: ShellApp> eframe::App for Driver<A> {
     fn raw_input_hook(&mut self, ctx: &Context, _: &mut crate::runtime::egui::input::RawInput) {
-        embed::before_input(ctx, |output| {
-            for (request, error) in &output.open_failures {
-                log::warn!("open request {request:?} failed: {error}");
-            }
-            self.app.output(output);
-            self.app.frame_input()
-        });
+        embed::before_input(ctx, |output| frame_input_of(&mut self.app, ctx, output));
     }
 
     fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        self.app.logic(ctx);
-        let now = crate::runtime::motion::now();
-        if let Some(due) = self.app.tick(now) {
-            request_repaint_after(ctx, due.saturating_duration_since(now).as_secs_f64());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let requests = self.requests.intake.take();
+            if !requests.is_empty() {
+                self.app.opened(ctx, requests);
+            }
         }
-        embed::logic(ctx, || self.app.close_requested());
+        logic_of(&mut self.app, ctx);
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
@@ -236,14 +332,19 @@ pub fn native_options(spec: &AppSpec) -> eframe::NativeOptions {
     use egui::{Pos2, ViewportBuilder};
     let placed = root_placement(spec);
     let scale = placed.scale.max(f32::EPSILON);
+    // The empty icon, which eframe takes as "leave it alone": macOS keeps the bundle's icon, which the system draws in
+    // its own style, and elsewhere the window shows no icon until the runtime gives it the app's own in the first
+    // frame (the host that holds it is built after the window opens), so eframe's logo never shows.
+    let icon = std::sync::Arc::new(egui::IconData::default());
     if spec.windowless_root {
         // No window is created for the root; the builder only names the app.
-        let viewport = ViewportBuilder::default().with_title(spec.title.clone()).with_app_id(spec.app_id.clone()).with_visible(false);
+        let viewport = ViewportBuilder::default().with_title(spec.title.clone()).with_app_id(spec.app_id.clone()).with_visible(false).with_icon(icon);
         return eframe::NativeOptions { viewport, root_viewport_mode: eframe::RootViewportMode::Windowless, ..eframe::NativeOptions::default() };
     }
     let mut viewport = ViewportBuilder::default()
         .with_title(spec.title.clone())
         .with_app_id(spec.app_id.clone())
+        .with_icon(icon)
         .with_inner_size(placed.normal.size)
         .with_min_inner_size(spec.defaults.min)
         .with_drag_and_drop(true)
@@ -329,6 +430,7 @@ fn event_loop_hook(spec: &AppSpec) -> Option<eframe::EventLoopBuilderHook> {
 /// replacements for one style key) ends the start with it.
 fn create<A: ShellApp + 'static>(
     spec: AppSpec,
+    #[cfg(not(target_arch = "wasm32"))] requests: OpenRequests,
     make: impl FnOnce(&Context) -> A + 'static,
 ) -> impl FnOnce(&eframe::CreationContext<'_>) -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
     move |cc| {
@@ -357,7 +459,13 @@ fn create<A: ShellApp + 'static>(
         // The suite's interface face; an app that installs its own fonts in `make` replaces it.
         let fonts = crate::fonts::UiFonts::new(&crate::fonts::I18nScripts);
         embed::install(&cc.egui_ctx, install, &fonts).map_err(|error| format!("the runtime could not be installed: {error}"))?;
-        Ok(Box::new(Driver { app: make(&cc.egui_ctx) }))
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = requests.ctx.set(cc.egui_ctx.clone());
+        Ok(Box::new(Driver {
+            app: make(&cc.egui_ctx),
+            #[cfg(not(target_arch = "wasm32"))]
+            requests,
+        }))
     }
 }
 
@@ -367,7 +475,8 @@ fn create<A: ShellApp + 'static>(
 pub fn run<A: ShellApp + 'static>(spec: AppSpec, make: impl FnOnce(&Context) -> A + 'static) -> eframe::Result {
     let options = native_options(&spec);
     let title = spec.app_id.clone();
-    eframe::run_native(&title, options, Box::new(create(spec, make)))
+    let requests = OpenRequests::start(std::env::args_os().skip(1));
+    eframe::run_native(&title, options, Box::new(create(spec, requests, make)))
 }
 
 /// Runs `make`'s app on `canvas`. The runtime is installed on eframe's context before `make` runs. The returned

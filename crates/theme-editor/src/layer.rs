@@ -3,7 +3,7 @@
 //!
 //! The file moves as text: it is loaded by pasting it into the field and exported by writing it to the field.
 
-use super::subject::Pick;
+use super::selection::Selection;
 use craft_theme::variant::Tone;
 use craft_theme::{AppSizes, Explained, SizeMap, SizeOrigin, SizeValue};
 use craft_ui::buttons::Button;
@@ -73,7 +73,7 @@ pub struct AppLayerEditor<'a> {
     explained: &'a Explained,
     /// The row the host has picked; a size row shows its override editor.
     #[prop]
-    pick: Option<&'a Pick>,
+    pick: Option<&'a Selection>,
 }
 
 impl<'a> AppLayerEditor<'a> {
@@ -86,7 +86,7 @@ impl<'a> AppLayerEditor<'a> {
     pub fn show(self, ui: &mut Ui) -> bool {
         let AppLayerEditor { mut sizes, explained, pick } = self;
         let size = match pick {
-            Some(Pick::Size(path)) => explained.sizes.iter().find(|origin| origin.path == *path),
+            Some(Selection::Size(path)) => explained.sizes.iter().find(|origin| origin.path == *path),
             _ => None,
         };
         let mut edited = false;

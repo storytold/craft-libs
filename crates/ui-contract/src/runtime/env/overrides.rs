@@ -6,9 +6,10 @@ use super::host_words::overlaid_words;
 use super::tokens::{same_def, tokens_for};
 use super::{Env, Restore, Scoped};
 use crate::runtime::egui::child;
+use crate::style::{AppIconSets, IconPacks};
 use craft_behavior::MotionMode;
 use craft_i18n::{Direction, WordRows, Words};
-use craft_theme::{AccentSeeds, Contrast, ControlSize, Mode, Size, ThemeDef};
+use craft_theme::{AccentSeeds, AppId, Contrast, ControlSize, Mode, Size, ThemeDef};
 use egui::{Context, Rect, Ui, UiBuilder};
 use std::sync::Arc;
 
@@ -21,10 +22,13 @@ use std::sync::Arc;
 #[derive(Clone, Default)]
 pub struct ThemeScope {
     theme: Option<Arc<ThemeDef>>,
-    accent: Option<AccentSeeds>,
+    accent: AccentScope,
     mode: Option<Mode>,
     contrast: Option<Contrast>,
     density: Option<Size>,
+    app: Option<AppId>,
+    icon_packs: Option<Arc<IconPacks>>,
+    app_icon_sets: Option<Arc<AppIconSets>>,
     message: bool,
 }
 
@@ -43,7 +47,14 @@ impl ThemeScope {
     /// Seeds the accent with `seeds` over whichever theme resolves, as the root's accent does: an app's brand colour on
     /// its update prompt.
     pub fn accent(mut self, seeds: AccentSeeds) -> Self {
-        self.accent = Some(seeds);
+        self.accent = AccentScope::Seeds(seeds);
+        self
+    }
+
+    /// Drops the inherited accent, the user's at the root included, so the theme's own shows: a theme editor's preview
+    /// of the theme as its file holds it.
+    pub fn without_accent(mut self) -> Self {
+        self.accent = AccentScope::Clear;
         self
     }
 
@@ -65,6 +76,29 @@ impl ThemeScope {
         self
     }
 
+    /// Resolves with the `[apps.<id>]` pins of `app` over the theme, as the root does for the app it runs: a theme
+    /// editor's preview of one app's values.
+    pub fn app(mut self, app: AppId) -> Self {
+        self.app = Some(app);
+        self
+    }
+
+    /// Draws library icon packs from `packs` in place of the inherited ones: a theme editor's draft of a pack, which
+    /// its preview shows while the root keeps the library's. The token cache keys the packs by their `Arc`, so a
+    /// caller keeps one `Arc` per version of the packs.
+    pub fn icon_packs(mut self, packs: Arc<IconPacks>) -> Self {
+        self.icon_packs = Some(packs);
+        self
+    }
+
+    /// Takes app-icon sets from `sets` in place of the inherited ones: a theme editor's draft of a set, which its
+    /// preview's app icons show while the root keeps the library's. The token cache keys the sets by their `Arc`, so a
+    /// caller keeps one `Arc` per version of the sets.
+    pub fn app_icon_sets(mut self, sets: Arc<AppIconSets>) -> Self {
+        self.app_icon_sets = Some(sets);
+        self
+    }
+
     /// Resolves the set a message box reads in (`UiTokens::message_box`): FilmCraft's message prompts' text, title and
     /// answers (`typography.message_body`, `typography.message_title`, `size.dialog.message_button`).
     pub fn message_box(mut self, on: bool) -> Self {
@@ -79,8 +113,10 @@ impl ThemeScope {
             inputs.theme = def.id.clone();
             inputs.theme_def = Some(def.clone());
         }
-        if let Some(accent) = self.accent {
-            inputs.accent = Some(accent);
+        match self.accent {
+            AccentScope::Inherit => {}
+            AccentScope::Seeds(seeds) => inputs.accent = Some(seeds),
+            AccentScope::Clear => inputs.accent = None,
         }
         if let Some(mode) = self.mode {
             inputs.mode = mode;
@@ -90,6 +126,15 @@ impl ThemeScope {
         }
         if let Some(density) = self.density {
             inputs.density = density;
+        }
+        if let Some(app) = &self.app {
+            inputs.app = Some(app.clone());
+        }
+        if let Some(packs) = &self.icon_packs {
+            inputs.icon_packs = Arc::clone(packs);
+        }
+        if let Some(sets) = &self.app_icon_sets {
+            inputs.app_icon_sets = Arc::clone(sets);
         }
         if self.message {
             inputs.message = true;
@@ -107,6 +152,9 @@ impl PartialEq for ThemeScope {
             && self.mode == other.mode
             && self.contrast == other.contrast
             && self.density == other.density
+            && self.app == other.app
+            && same_arc(&self.icon_packs, &other.icon_packs)
+            && same_arc(&self.app_icon_sets, &other.app_icon_sets)
             && self.message == other.message
     }
 }
@@ -119,9 +167,31 @@ impl std::fmt::Debug for ThemeScope {
             .field("mode", &self.mode)
             .field("contrast", &self.contrast)
             .field("density", &self.density)
+            .field("icon_packs", &self.icon_packs.as_ref().map(|packs| packs.iter().map(|pack| pack.id().as_str()).collect::<Vec<_>>()))
+            .field("app_icon_sets", &self.app_icon_sets.as_ref().map(|sets| sets.iter().map(|set| set.id().as_str()).collect::<Vec<_>>()))
             .field("message", &self.message)
             .finish()
     }
+}
+
+/// Both unset, or both the same `Arc`.
+fn same_arc<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (a, b) => a.is_none() && b.is_none(),
+    }
+}
+
+/// What a [`ThemeScope`] does with the inherited accent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum AccentScope {
+    /// Keeps it.
+    #[default]
+    Inherit,
+    /// Seeds the accent with these over whichever theme resolves.
+    Seeds(AccentSeeds),
+    /// Drops it: the theme's own accent shows.
+    Clear,
 }
 
 /// How the wheel takers of a scope take the wheel.
@@ -151,6 +221,21 @@ pub enum WheelScope {
     Bar,
 }
 
+/// A look state forced on the components of a scope, for previews and specimens that show every state side by side.
+/// Selected, disabled and the value states are the components' own props and are never forced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Forced {
+    /// Each component's root shows its hover look.
+    Hover,
+    /// Each component's root shows its pressed look.
+    Pressed,
+    /// Each component's root shows its keyboard focus ring.
+    Focused,
+    /// The window is inactive: selection and focus looks dim.
+    WindowInactive,
+}
+
 /// Changes to the inherited values for a stretch of code.
 #[derive(Default)]
 #[non_exhaustive]
@@ -177,6 +262,8 @@ pub struct Overrides {
     pub values: AppValues,
     /// The child `Ui`'s id salt, as `ui.push_id` gives it: the ids of what it shows derive from it.
     pub id_salt: Option<egui::Id>,
+    /// A look state forced on every component inside (`forced_state`).
+    pub forced: Option<Forced>,
 }
 
 /// How a scope changes the built-in text: the only override path for words.
@@ -199,6 +286,12 @@ impl Overrides {
         }
         if self.read_only == Some(true) {
             scoped.read_only = true;
+        }
+        if let Some(forced) = self.forced {
+            scoped.forced = Some(forced);
+            if forced == Forced::WindowInactive {
+                scoped.inherited_mut().active = false;
+            }
         }
         if let Some(wheel) = self.wheel
             && scoped.wheel != WheelScope::Gated
@@ -264,6 +357,12 @@ pub fn with_env<R>(ui: &mut Ui, set: impl FnOnce(&mut Overrides), body: impl FnO
         let _restore = Restore { ctx: &ctx, installed: Some(Env::install_for(child, inner)) };
         body(child)
     })
+}
+
+/// Runs `body` with `state` forced on every component inside: the one way to show a look state without the pointer or
+/// the keyboard being there. For previews and specimens (a theme editor's States grid), never for live UI.
+pub fn forced_state<R>(ui: &mut Ui, state: Forced, body: impl FnOnce(&mut Ui) -> R) -> R {
+    with_env(ui, |set| set.forced = Some(state), body)
 }
 
 /// Runs `body` in a child `Ui` held to `rect` and clipped to it, as a layout room of its own: the flow grid, content

@@ -130,6 +130,9 @@ fn places(key: &str) -> Vec<Place> {
         "behavior/pipeline-only" => {
             vec![place("craft-ui-contract", &["contract"]), place("craft-ui-contract", &["primitives"]), place("craft-ui-widgets", &["edit"])]
         }
+        // The style layer builds looks from tokens, which the other `style/*` rules keep out of components; the looks it
+        // defines still list their colours.
+        "style/colors-visited" => Vec::new(),
         k if k.starts_with("style/") => vec![place("craft-ui-contract", &["style"])],
         "test/kit" => vec![place("craft-ui-contract", &["testing"])],
         _ => Vec::new(),

@@ -231,6 +231,7 @@ pub struct CylinderWarpStyle {
     /// Under the lines, so they read over any picture.
     halo: StyleColor,
     /// The five handles.
+    #[style(colors)]
     handle: HandleLook,
     /// How far from a handle a press takes it.
     reach: f32,

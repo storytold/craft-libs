@@ -100,6 +100,14 @@ impl<'a> ContentPainterCx<'a> {
         paint(&faded);
     }
 
+    /// Runs `paint` with a `ContentPainterCx` that paints as under `direction`: a specimen of the other reading
+    /// direction, such as an icon sheet's right-to-left samples, where the content cannot have its own scope.
+    pub fn directed(&self, direction: Direction, paint: impl FnOnce(&ContentPainterCx<'_>)) {
+        let directed =
+            ContentPainterCx { painter: self.painter.clone(), tokens: self.tokens, direction, env: self.env, ink: self.ink, data: self.data };
+        paint(&directed);
+    }
+
     /// Runs `paint` with a `ContentPainterCx` whose painting is clipped to `rect` (inside the clip it already has).
     pub fn clipped(&self, rect: egui::Rect, paint: impl FnOnce(&ContentPainterCx<'_>)) {
         let clipped = ContentPainterCx {

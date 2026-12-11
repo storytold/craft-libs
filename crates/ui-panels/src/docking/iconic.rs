@@ -210,14 +210,17 @@ pub struct IconicColumnStyle {
     /// The room between an icon and its name.
     name_gap: f32,
     /// The marks of a group's grip.
+    #[style(colors)]
     grip: GripMarks,
     /// What marks the icon groups apart.
     separator: IconGroupSeparator,
     /// How far short of the column's sides a [`IconGroupSeparator::Rule`] stops.
     rule_inset: f32,
     /// The card of a column shown as one ([`card`](IconicColumn::card)).
+    #[style(colors)]
     card: SurfaceStyle,
     /// The bar across a card's top beside block tabs.
+    #[style(colors)]
     card_bar: SurfaceStyle,
 }
 

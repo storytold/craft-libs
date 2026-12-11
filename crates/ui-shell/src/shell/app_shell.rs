@@ -724,12 +724,26 @@ impl<'a, S> AppShell<'a, S> {
     /// The options bar, a top slot keyed `"options"` that reveals in body-only mode and hides when the user hides the
     /// editor's chrome in standard screen mode.
     pub fn options_bar(
-        mut self,
+        self,
         visible: bool,
         version: impl Fn(&S) -> Option<u64> + 'a,
         add: impl FnMut(&mut Ui, &mut BodyCx<'_>, &mut S) + 'a,
     ) -> Self {
-        let slot = Slot::new(keys::OPTIONS).visible(visible).reveal();
+        self.options_slot(Slot::new(keys::OPTIONS).visible(visible).reveal(), version, add)
+    }
+
+    /// The options bar as [`options_bar`](Self::options_bar), as tall as its content ([`SlotSize::Content`]): a bar of
+    /// several rows.
+    pub fn options_bar_by_content(
+        self,
+        visible: bool,
+        version: impl Fn(&S) -> Option<u64> + 'a,
+        add: impl FnMut(&mut Ui, &mut BodyCx<'_>, &mut S) + 'a,
+    ) -> Self {
+        self.options_slot(Slot::new(keys::OPTIONS).visible(visible).reveal().size(SlotSize::Content), version, add)
+    }
+
+    fn options_slot(mut self, slot: Slot, version: impl Fn(&S) -> Option<u64> + 'a, add: impl FnMut(&mut Ui, &mut BodyCx<'_>, &mut S) + 'a) -> Self {
         self.slots.push(Placed {
             slot,
             edge: PaneEdge::Top,

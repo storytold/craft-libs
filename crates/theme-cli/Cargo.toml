@@ -1,0 +1,38 @@
+[package]
+name = "craft-theme-cli"
+description = "themecraft-cli: list and run theme commands on the theme library, check theme files, print the theme-file JSON Schema. For agents and scripts."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+autotests = false
+
+[lib]
+name = "craft_theme_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "themecraft-cli"
+path = "src/main.rs"
+
+[[test]]
+name = "cli"
+path = "tests/cli.rs"
+
+[dependencies]
+clap = { workspace = true }
+craft-control = { workspace = true, features = ["agents"] }
+craft-theme = { workspace = true }
+craft-theme-automation = { workspace = true, features = ["mcp"] }
+craft-theme-store = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+craft-testkit = { workspace = true }
+tempfile = "3"
+
+[lints]
+workspace = true

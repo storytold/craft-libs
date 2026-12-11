@@ -1,12 +1,13 @@
 //! `UiTokens`: the runtime's egui-ready view of one resolved token set.
 
+use super::{AppIconSet, AppIconSets, IconPacks, Icons};
 use crate::fonts::{SEMIBOLD, StackFacts, TAB_TITLE};
 use crate::primitives::IconSet;
-use craft_theme::{AppId, AppSizes, Appearance, Contrast, GroupValues, IconPackId, Size, ThemeDef, Tokens, TypeRole, resolve_sized};
+use craft_theme::{AppIconSetId, AppId, AppSizes, Appearance, Contrast, GroupValues, IconPackId, Size, ThemeDef, Tokens, TypeRole, resolve_sized};
 use egui::{CornerRadius, FontFamily, FontId};
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Runs `log` the first time `key` is seen: lookups repeat on every repaint and every resolve.
 pub(crate) fn log_once(key: String, log: impl FnOnce()) {
@@ -17,20 +18,39 @@ pub(crate) fn log_once(key: String, log: impl FnOnce()) {
     }
 }
 
-/// The set SVG icons draw from under a theme that names `pack`: the default set when it names none, and, with a log
-/// line the first time, when it names one that is not installed.
-fn theme_icons(pack: Option<&IconPackId>) -> IconSet {
-    let Some(pack) = pack else { return IconSet::default() };
-    IconSet::of_pack(pack).unwrap_or_else(|| {
-        log_once(format!("pack:{pack}"), || log::warn!("icon pack {pack:?} is not installed; the default icons are drawn"));
-        IconSet::default()
-    })
+/// What SVG icons draw from under a theme that names `pack`, with the library packs `packs`: a built-in pack's set; the
+/// default set with a library pack in `packs` over it; the default set when the theme names none, and, with a log line
+/// the first time, when it names one that is not installed.
+fn theme_icons(pack: Option<&IconPackId>, packs: &IconPacks) -> Icons {
+    let Some(pack) = pack else { return Icons::default() };
+    if let Some(set) = IconSet::of_pack(pack) {
+        return Icons { set, pack: None };
+    }
+    match packs.get(pack) {
+        Some(library) => Icons { set: library.base, pack: Some(Arc::clone(library)) },
+        None => {
+            log_once(format!("pack:{pack}"), || log::warn!("icon pack {pack:?} is not installed; the default icons are drawn"));
+            Icons::default()
+        }
+    }
+}
+
+/// The library app-icon set a theme naming `set` draws its apps' icons from: the one in `sets`; none, so every app
+/// shows its shipped icon, when the theme names none, names a `craft.` id (no built-in sets exist) or, with a log line
+/// the first time, names one that is not loaded.
+fn theme_app_icons(set: Option<&AppIconSetId>, sets: &AppIconSets) -> Option<Arc<AppIconSet>> {
+    let set = set.filter(|set| !set.is_builtin())?;
+    let found = sets.get(set).cloned();
+    if found.is_none() {
+        log_once(format!("app-icons:{set}"), || log::warn!("app-icon set {set:?} is not installed; the apps' shipped icons are drawn"));
+    }
+    found
 }
 
 /// One resolved token set with the theme's token-group values and a key of their content. Each theme scope
 /// (mode, contrast, theme, density, text size) resolves its own; equal sets share a key, so the caches keyed by
 /// it hold one entry per distinct set however often a set is rebuilt. The set remembers the contrast and density it
-/// was resolved under and the icon set its theme draws, and the key covers them. It derefs to the craft-theme tokens, which
+/// was resolved under and the icons its theme draws, and the key covers them. It derefs to the craft-theme tokens, which
 /// only `style` reads.
 #[derive(Clone, Debug)]
 pub struct UiTokens {
@@ -38,8 +58,12 @@ pub struct UiTokens {
     groups: Arc<GroupValues>,
     contrast: Contrast,
     density: Size,
-    icons: IconSet,
+    icons: Icons,
+    /// The library app-icon set the theme names.
+    app_icons: Option<Arc<AppIconSet>>,
     key: u64,
+    /// The trace set of this one, built on first use and shared by the set's clones.
+    traced: Arc<OnceLock<UiTokens>>,
 }
 
 /// Two sets are equal when their content keys are: equal sets share a key.
@@ -55,19 +79,29 @@ impl UiTokens {
     /// A token set resolved under `contrast` and `density`, with no theme values for token groups, drawing the default
     /// icon set.
     pub fn new(tokens: Arc<Tokens>, contrast: Contrast, density: Size) -> Self {
-        Self::with_icons(tokens, contrast, density, IconSet::default())
+        Self::with_icons(tokens, contrast, density, Icons::default(), None)
     }
 
     /// The tokens `theme` resolves to under `appearance` and `sizes`, with the pins of `app` (`None`: no app's), drawing
-    /// the icon pack the theme names.
-    pub fn of_theme(theme: &ThemeDef, appearance: Appearance, app: Option<&AppId>, sizes: &AppSizes) -> Self {
+    /// the icon pack the theme names (a built-in one, or a library one from `packs`) and the apps' icons from the
+    /// app-icon set it names in `app_icons`.
+    pub fn of_theme(
+        theme: &ThemeDef,
+        appearance: Appearance,
+        app: Option<&AppId>,
+        sizes: &AppSizes,
+        packs: &IconPacks,
+        app_icons: &AppIconSets,
+    ) -> Self {
         let tokens = Arc::new(resolve_sized(theme, appearance, app, sizes).tokens);
-        Self::with_icons(tokens, appearance.contrast, appearance.size, theme_icons(theme.icon_pack.as_ref()))
+        let icons = theme_icons(theme.icon_pack.as_ref(), packs);
+        Self::with_icons(tokens, appearance.contrast, appearance.size, icons, theme_app_icons(theme.app_icons.as_ref(), app_icons))
     }
 
-    fn with_icons(tokens: Arc<Tokens>, contrast: Contrast, density: Size, icons: IconSet) -> Self {
+    fn with_icons(tokens: Arc<Tokens>, contrast: Contrast, density: Size, icons: Icons, app_icons: Option<Arc<AppIconSet>>) -> Self {
         let groups = Arc::new(GroupValues::new());
-        UiTokens { key: content_key(&tokens, &groups, contrast, density, icons), tokens, groups, contrast, density, icons }
+        let key = content_key(&tokens, &groups, contrast, density, &icons, app_icons.as_deref());
+        UiTokens { key, tokens, groups, contrast, density, icons, app_icons, traced: Arc::default() }
     }
 
     /// The set a message box reads in (`ThemeScope::message_box`): its body, strong body and label text at the message
@@ -82,12 +116,29 @@ impl UiTokens {
         t.label = craft_theme::TypeStyle { size: body.size, line_height: body.line_height, ..t.label };
         t.heading = t.message_title;
         tokens.size.dialog.button_height = tokens.size.dialog.message_button;
-        Self::with_icons(Arc::new(tokens), self.contrast, self.density, self.icons)
+        Self::with_icons(Arc::new(tokens), self.contrast, self.density, self.icons.clone(), self.app_icons.clone())
     }
 
-    /// The icon set SVG icons are drawn from.
-    pub(crate) fn icons(&self) -> IconSet {
-        self.icons
+    /// The trace set of this one: every colour role holds a sentinel of its own (`style::trace`), everything else is
+    /// this set's. Built once per set. Its key is this key with a trace mark folded in, as the traced style
+    /// context's `EnvKey` is, so the style and token-group caches keep traced entries beside the real ones.
+    pub fn traced(&self) -> &UiTokens {
+        self.traced.get_or_init(|| UiTokens {
+            tokens: Arc::new(super::trace::traced_tokens(&self.tokens)),
+            key: traced_key(self.key),
+            traced: Arc::default(),
+            ..self.clone()
+        })
+    }
+
+    /// What SVG icons are drawn from.
+    pub(crate) fn icons(&self) -> &Icons {
+        &self.icons
+    }
+
+    /// The library app-icon set the theme names, if it is loaded.
+    pub(crate) fn app_icons(&self) -> Option<&Arc<AppIconSet>> {
+        self.app_icons.as_ref()
     }
 
     /// The contrast setting the set was resolved under.
@@ -162,13 +213,25 @@ impl UiTokens {
     }
 }
 
+/// What the keys of a trace set and of a traced style context fold in.
+pub(crate) const TRACE_MARK: u64 = 0x7472_6163_6564;
+
+fn traced_key(key: u64) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    TRACE_MARK.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// The key of a token set: the hash of its resolved values, which are all `f32` and so have no `Hash`.
-fn content_key(tokens: &Tokens, groups: &GroupValues, contrast: Contrast, density: Size, icons: IconSet) -> u64 {
+fn content_key(tokens: &Tokens, groups: &GroupValues, contrast: Contrast, density: Size, icons: &Icons, app_icons: Option<&AppIconSet>) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     format!("{tokens:?}{groups:?}").hash(&mut hasher);
     contrast.hash(&mut hasher);
     density.hash(&mut hasher);
-    icons.hash(&mut hasher);
+    icons.set.hash(&mut hasher);
+    icons.pack.as_ref().map(|pack| pack.key()).hash(&mut hasher);
+    app_icons.map(AppIconSet::key).hash(&mut hasher);
     hasher.finish()
 }
 

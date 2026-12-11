@@ -60,7 +60,7 @@ pub(crate) fn caption_column(
         crate::layout::ambient_width(ui.ctx(), &crate::layout::GLYPHS, reported)
     } else {
         let row = ColumnRow { control_min, bounded: !env.content.0, leaf: true };
-        shared_column(ui.ctx(), label_gap(env), reported, row)
+        shared_column(ui.ctx(), label_gap(env), reported, row).map(|shared| shared.width)
     };
     match column.filter(|width| *width > 0.0) {
         Some(width) => CaptionWidth { width, own, shared: true },

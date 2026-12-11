@@ -41,34 +41,30 @@ pub enum ChoiceLook {
 }
 
 /// The well of a check box, radio button or switch track with `radius` corners: the sunken surface, so a bevelled theme
-/// draws its bevel, filled with the off fill or the on accent. A flat theme draws the outline as its edge, in the failure
-/// colour while the value is invalid.
+/// draws its bevel, filled with the off fill or the on accent. A flat theme draws the outline as its edge. The edge takes
+/// the failure colour while the value is invalid, over a bevel too.
 fn indicator(cx: &crate::style::StyleCx<'_>, radius: egui::CornerRadius) -> crate::style::SurfaceLook {
     use crate::style::{Flags, SurfaceKind, SurfaceLook};
     let well_only = cx.env::<ChoiceLook>() == ChoiceLook::Well;
     let fill = if well_only { well(cx) } else { well(cx).on(on_fill(cx).off) };
-    let mut look = SurfaceLook::new(fill).kind(SurfaceKind::Sunken).radius(radius).border_replaces_edge();
-    if matches!(cx.surface(SurfaceKind::Sunken).edge, crate::style::SurfaceEdge::Border(_)) {
-        // The bare well is edged as a field is, in a field's hairline; the outline beside an on fill is the standard line.
-        let (edge, width) =
-            if well_only { (field_edge(cx), cx.tokens.stroke.thin) } else { (outline(cx).on(on_fill(cx).off), cx.tokens.stroke.medium) };
-        let edge = edge.when(Flags::INVALID, cx.tone(craft_theme::variant::Tone::Bad));
-        look = look.border(edge, width);
-    }
-    look
+    // The bare well is edged as a field is, in a field's hairline; the outline beside an on fill is the standard line.
+    let (line, width) = if well_only { (field_edge(cx), cx.tokens.stroke.thin) } else { (outline(cx).on(on_fill(cx).off), cx.tokens.stroke.medium) };
+    let line = line.when(Flags::INVALID, cx.tone(craft_theme::variant::Tone::Bad));
+    SurfaceLook::new(fill).kind(SurfaceKind::Sunken).radius(radius).border(cx.kind_edge(SurfaceKind::Sunken, line), width).border_replaces_edge()
 }
 
 /// The track of a switch with `radius` corners under [`ChoiceLook::Well`]: the bare well edged as a field while off,
-/// and filled with the mark's ink while on, so the track itself shows the state as production's switches did.
+/// and filled with the mark's ink while on, so the track itself shows the state as production's switches did. The edge
+/// takes the failure colour while the value is invalid, over a bevel too.
 fn lit_track(cx: &crate::style::StyleCx<'_>, radius: egui::CornerRadius) -> crate::style::SurfaceLook {
     use crate::style::{Flags, SurfaceKind, SurfaceLook};
     let ink = mark(cx).off;
-    let mut look = SurfaceLook::new(well(cx).on(ink)).kind(SurfaceKind::Sunken).radius(radius).border_replaces_edge();
-    if matches!(cx.surface(SurfaceKind::Sunken).edge, crate::style::SurfaceEdge::Border(_)) {
-        let edge = field_edge(cx).on(ink).when(Flags::INVALID, cx.tone(craft_theme::variant::Tone::Bad));
-        look = look.border(edge, cx.tokens.stroke.thin);
-    }
-    look
+    let line = field_edge(cx).on(ink).when(Flags::INVALID, cx.tone(craft_theme::variant::Tone::Bad));
+    SurfaceLook::new(well(cx).on(ink))
+        .kind(SurfaceKind::Sunken)
+        .radius(radius)
+        .border(cx.kind_edge(SurfaceKind::Sunken, line), cx.tokens.stroke.thin)
+        .border_replaces_edge()
 }
 
 /// The well of a quiet check box: dark in either state with a thin faint edge, so the box reads over a picture and

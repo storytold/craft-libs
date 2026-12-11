@@ -85,14 +85,9 @@ struct Settled {
     resolution: Option<Core>,
 }
 
-/// Applies each reference as a colour pin holding the value its target has in the final
-/// resolution, and resolves again until no reference's value changes, so a reference to a derived
-/// token reads what is derived from the other references' values. The first round resolves the
-/// theme with the references removed. Every round that changes a value needs the one before it to
-/// have changed another, and a value depends on at most every other reference, so the rounds stop
-/// after one more than the number of references; a reference still changing then is returned
-/// with the pins of the last round. `None` when no reference applies.
-fn settle_references(theme: &ThemeDef, appearance: Appearance, app: Option<&AppId>, sizes: &AppSizes) -> Option<Settled> {
+/// The references `theme` ends with for `appearance`, each with its layer, token and target: a
+/// later layer's pin or reference replaces an earlier one. `None` when a layer is unavailable.
+pub(super) fn effective_references(theme: &ThemeDef, appearance: Appearance, app: Option<&AppId>) -> Option<Vec<(PinLayer, ColorToken, ColorToken)>> {
     let mode = theme.variants.mode_for(appearance.mode);
     let high = appearance.contrast == Contrast::High;
     let has_app = app.is_some_and(|a| theme.apps.contains_key(a));
@@ -113,6 +108,19 @@ fn settle_references(theme: &ThemeDef, appearance: Appearance, app: Option<&AppI
         pending.retain(|p| !pins.colors.contains_key(&p.1) && !pins.refs.contains_key(&p.1));
         pending.extend(pins.refs.iter().map(|(&k, &t)| (layer, k, t)));
     }
+    Some(pending)
+}
+
+/// Applies each reference as a colour pin holding the value its target has in the final
+/// resolution, and resolves again until no reference's value changes, so a reference to a derived
+/// token reads what is derived from the other references' values. The first round resolves the
+/// theme with the references removed. Every round that changes a value needs the one before it to
+/// have changed another, and a value depends on at most every other reference, so the rounds stop
+/// after one more than the number of references; a reference still changing then is returned
+/// with the pins of the last round. `None` when no reference applies.
+fn settle_references(theme: &ThemeDef, appearance: Appearance, app: Option<&AppId>, sizes: &AppSizes) -> Option<Settled> {
+    let mode = theme.variants.mode_for(appearance.mode);
+    let pending = effective_references(theme, appearance, app)?;
     if pending.is_empty() {
         return None;
     }
@@ -180,8 +188,7 @@ fn resolve_concrete(theme: &ThemeDef, appearance: Appearance, app: Option<&AppId
     let mut preset = set.base;
     sizes.apply_base(appearance.size, &mut preset);
 
-    // An app's own shape replaces the theme's for that app.
-    let seed = app.and_then(|id| theme.apps.get(id)).and_then(|own| own.shape).or(theme.shape);
+    let seed = theme.shape_for(app);
     let radius = seed.and_then(|s| s.radius).unwrap_or(preset.radius);
     let radius = seed.and_then(|s| s.radius_offset).map_or(radius, |o| o.apply(radius));
     let radius = RadiusSet { button: seed.and_then(|s| s.button_radius).unwrap_or(radius.button), ..radius };

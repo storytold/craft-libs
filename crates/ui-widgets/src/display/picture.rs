@@ -12,7 +12,7 @@ use crate::primitives::{HAlign, TextRun};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, StyleCx, TypeRole};
 use craft_behavior::{Metrics, Proposal, Sense};
-use egui::{Color32, ColorImage, Id, Rect, Response, Vec2};
+use egui::{ColorImage, Id, Rect, Response, Vec2};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -294,7 +294,7 @@ impl Picture<'_> {
                 let texture = match store.state(&cx.ctx, &key, self.revision) {
                     TextureState::Ready(texture) => texture,
                     TextureState::Empty | TextureState::Failed { .. } => return,
-                    _ => match rasterise_svg(svg, width, height) {
+                    _ => match svg_tree::rasterise(svg, width, height) {
                         Some(image) => store.put(&cx.ctx, key, self.revision, image),
                         None => {
                             log::error!("picture {:?}: the SVG is refused or does not draw at {width}x{height}", cx.resolved.id);
@@ -313,19 +313,14 @@ impl Picture<'_> {
 
 /// The pictures' store of `ctx`: packed, so many small pictures (style tiles, font samples, SVG assets) share a few
 /// page textures; a larger picture takes a texture of its own.
-fn store(ctx: &egui::Context) -> TextureStore<(Id, u64)> {
+pub(super) fn store(ctx: &egui::Context) -> TextureStore<(Id, u64)> {
     TextureStore::in_context(ctx, "picture", TextureStoreOptions::thumbnails().packed_small())
 }
-
-/// The longest side, in physical pixels, an SVG picture rasterises at; past it the picture draws nothing.
-const MAX_SVG_SIDE: u32 = 4096;
-/// Bytes drawing one SVG picture may allocate, its target included.
-const SVG_DRAW_BUDGET: u64 = 96 << 20;
 
 /// The widest and narrowest width-to-height ratio a view box gives a picture.
 const SVG_RATIO_LIMITS: (f32, f32) = (1.0 / 16.0, 16.0);
 
-/// The width-to-height ratio of `svg`'s view box, from the same bounded parse `rasterise_svg` does; `None` for an SVG
+/// The width-to-height ratio of `svg`'s view box, from the same bounded parse `svg_tree::rasterise` does; `None` for an SVG
 /// that is refused or has no usable size.
 fn svg_ratio(svg: &[u8]) -> Option<f32> {
     let size = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| svg_tree::parse(svg).ok().map(|tree| tree.size()))).ok().flatten()?;
@@ -339,31 +334,4 @@ fn svg_key(svg: &'static [u8], width: u32, height: u32) -> u64 {
     let mut hasher = DefaultHasher::new();
     (svg.as_ptr() as usize, svg.len(), width, height).hash(&mut hasher);
     hasher.finish()
-}
-
-/// `svg` at `width` x `height` physical pixels in its own colours, fitted by its larger side and centred; `None` for
-/// a side outside `1..=MAX_SVG_SIDE` or an SVG the bounded parser refuses or the renderer cannot draw.
-fn rasterise_svg(svg: &[u8], width: u32, height: u32) -> Option<ColorImage> {
-    use craft_svg::tree::draw::{self, tiny_skia};
-    if !(1..=MAX_SVG_SIDE).contains(&width) || !(1..=MAX_SVG_SIDE).contains(&height) {
-        return None;
-    }
-    // usvg and resvg panic on some malformed drawings (a filter offset past the pixmap): such an asset draws
-    // nothing, it does not crash the app.
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Option<ColorImage> {
-        let tree = svg_tree::parse(svg).ok()?;
-        let view = tree.size();
-        let (w, h) = (width as f32, height as f32);
-        let scale = (w / view.width()).min(h / view.height());
-        if !scale.is_finite() || scale <= 0.0 {
-            return None;
-        }
-        let (dx, dy) = ((w - view.width() * scale) / 2.0, (h - view.height() * scale) / 2.0);
-        let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(dx, dy);
-        let pixmap = draw::render(&tree, transform, width, height, 0, SVG_DRAW_BUDGET).ok()?;
-        let pixels = pixmap.pixels().iter().map(|p| Color32::from_rgba_premultiplied(p.red(), p.green(), p.blue(), p.alpha())).collect();
-        Some(ColorImage::new([width as usize, height as usize], pixels))
-    }))
-    .ok()
-    .flatten()
 }

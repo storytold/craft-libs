@@ -1,0 +1,49 @@
+[package]
+name = "craft-theme-automation"
+description = "ThemeCraft's command layer for agents and scripts: the command registry, theme.edit ops and their plan through craft-theme's editor functions, refusal codes, and the headless host over the theme library. The `mcp` feature adds the MCP server. No egui."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+autotests = false
+
+[features]
+default = []
+# The MCP server over this command layer.
+mcp = ["dep:base64", "dep:clap", "dep:craft-automation", "dep:craft-control", "dep:craft-settings", "dep:png", "dep:rmcp", "dep:schemars", "dep:serde", "dep:tokio", "dep:toml_edit"]
+
+[dependencies]
+craft-automation = { workspace = true, optional = true }
+craft-control = { workspace = true, optional = true, features = ["agents"] }
+craft-mcp = { workspace = true }
+craft-settings = { workspace = true, optional = true }
+craft-theme = { workspace = true }
+craft-theme-store = { workspace = true }
+serde_json = { workspace = true }
+base64 = { version = "0.23", optional = true }
+clap = { workspace = true, optional = true }
+png = { version = "0.17", optional = true }
+rmcp = { workspace = true, optional = true }
+schemars = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+toml_edit = { version = "0.25", features = ["serde"], optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+rmcp = { workspace = true, features = ["client"] }
+tokio = { workspace = true }
+
+[[test]]
+name = "mcp"
+path = "tests/mcp.rs"
+required-features = ["mcp"]
+
+[[test]]
+name = "mcp_live"
+path = "tests/mcp_live.rs"
+required-features = ["mcp"]
+
+[lints]
+workspace = true

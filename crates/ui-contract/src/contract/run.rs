@@ -19,7 +19,7 @@ use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::reads::{self, BindKey, Sample};
 use crate::runtime::{commands, focus, inspect, keys, memory};
-use crate::style::{Ink, StateSet, StyleCx, StyleView, UiTokens};
+use crate::style::{Ink, StateSet, StyleCx, StyleView, Traced, UiTokens};
 use craft_behavior::{Flow, Input, KeyRole, NavMove, PartRef, PressState, Proposal, Roving, Sense};
 use craft_theme::Variant;
 use egui::{Context, Id, Pos2, Rect, Response, Ui, Vec2};
@@ -280,6 +280,12 @@ pub(crate) trait ShapeHooks<C: Component> {
         None
     }
 
+    /// What the component paints from its props rather than its style (a container's surface and header band), for
+    /// the style trace.
+    fn prop_surfaces(&self, _comp: &C) -> crate::style::PropSurfaces {
+        crate::style::PropSurfaces::default()
+    }
+
     /// The component whose memory holds this one's shown memory, when it is another: a popup body's memory belongs to
     /// the component that shows the popup, so it lasts while that component shows, open or closed.
     fn memory_owner(&self, _comp: &C) -> Option<Id> {
@@ -534,6 +540,8 @@ pub(crate) trait Erased {
     fn command_enabled(&self, command: &ResolvedCommand) -> bool;
     /// Step 2.
     fn style(&mut self, ctx: &Context, scx: &StyleCx<'_>) -> Arc<dyn StyleView>;
+    /// Step 2 in a traced region: where each colour of the style `scx` gives comes from.
+    fn style_trace(&self, ctx: &Context, scx: &StyleCx<'_>) -> Traced;
     /// Step 4: keeps the shown value, and outside a sizing pass the cancels it read. Returns whether the binding is mixed.
     fn value(&mut self, stage: &mut MemoryStage, id: Id, command: Option<&ResolvedCommand>, sizing: bool) -> bool;
     /// Step 4 as a measure reads it: a peek. Returns whether the binding is mixed.
@@ -695,6 +703,8 @@ struct Pass<'p, 'r, 'a> {
     /// The env the parent installed for the parent `Ui`.
     place: &'r Env,
     style: &'r dyn StyleView,
+    /// The style trace, in a traced region.
+    style_trace: Option<&'r Traced>,
     resolved: &'r Resolved<'r>,
     trace: Trace<'r>,
     tip: Option<TipFn<'r>>,
@@ -1139,6 +1149,9 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     }
     p.real = true;
     let inspected = p.trace.recording() && inspect::open_element(ui, id, facts.name);
+    if inspected && let Some(trace) = p.style_trace {
+        inspect::note_trace(&ctx, id, trace.clone());
+    }
     let e = &mut *p.p;
     // An inert run skips the parts step and leaves early, so it declares no parts: its parts read idle.
     e.core().parted = !inert;
@@ -1423,6 +1436,9 @@ fn state_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) {
     let open = (facts.overlays && overlay::popup_shown(&h.ctx, h.id)) || crate::contract::overlay::container_open::shows_open(&h.ctx, h.id);
     let expanded = e.expanded() == Some(true);
     steps::state(e, style, open, expanded, env.ink);
+    if h.inspected {
+        inspect::note_state(&h.ctx, h.id, crate::style::Drawn::of(&e.core_ref().state));
+    }
     if e.core_ref().state.flags.contains(crate::style::Flags::FOCUSED) {
         commands::note_focus(&h.ctx, h.id, &env.commands);
     }
@@ -1737,6 +1753,8 @@ struct Begun {
     common: Common,
     step1: steps::EnvStep,
     style: Arc<dyn StyleView>,
+    /// The style trace, in a traced region.
+    style_trace: Option<Traced>,
     id: Id,
 }
 
@@ -1781,15 +1799,18 @@ fn begin(t: &mut dyn Erased, ui: &Ui, place: Env) -> Box<Begun> {
     // steps 1 to 6 and allocates the size: no id registration, sensing or memory writes.
     // egui's own invisible pass: it allocates and registers nothing, whether or not the framework is measuring.
     let sizing = ui.is_sizing_pass();
-    // The inspector flag is read once per run.
-    let recording = !sizing && inspect::recording(&ctx);
+    // The inspector flags are read once per run.
+    let region = if sizing { inspect::Region::None } else { inspect::region(&ctx) };
+    let recording = region != inspect::Region::None;
     // 1 env: `Common` moves out of the component; `Resolved` borrows it. A themed component resolves its own look in its
     // scope, and everything it shows inherits it.
     let env = scoped_env(&ctx, place.clone(), t.theme_scope());
     let common: Common = t.take_common();
     let step1 = steps::env(&ctx, &env, &common, t.variants(common.variant, &env), |command| t.command_enabled(command));
     // 2 style
-    let style = t.style(&ctx, &steps::style_cx(&ctx, &env, &step1));
+    let scx = steps::style_cx(&ctx, &env, &step1);
+    let style = t.style(&ctx, &scx);
+    let style_trace = (region == inspect::Region::Traced).then(|| t.style_trace(&ctx, &scx));
     // 3 id
     let id = steps::id(ui, &common.id, !sizing, true, facts.style_key, facts.name);
     // The component runs on the pass's run stack until `run_steps` ends, so a press records what it runs inside.
@@ -1805,7 +1826,7 @@ fn begin(t: &mut dyn Erased, ui: &Ui, place: Env) -> Box<Begun> {
     }
     // The command instance the component is, which steps 4 to 17 run under.
     let own_env = t.instance_scope().map(|scope| env.derive_local(|scoped| scoped.inherited_mut().commands = scoped.commands.pushed(scope, id)));
-    Box::new(Begun { ctx, inert, facts, shape, sizing, recording, place, env, own_env, common, step1, style, id })
+    Box::new(Begun { ctx, inert, facts, shape, sizing, recording, place, env, own_env, common, step1, style, style_trace, id })
 }
 
 /// Step 4, value: returns whether the binding holds a mixed value. A sizing pass reads the cancel and ends nothing:
@@ -2122,6 +2143,7 @@ fn passes<'a>(
         env: begun.env(),
         place: &begun.place,
         style: &*begun.style,
+        style_trace: begun.style_trace.as_ref(),
         resolved,
         trace: begun.trace(),
         tip,

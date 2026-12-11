@@ -245,6 +245,8 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     in_view: bool,
     /// The collection shows at most `max_rows` rows: its height is bounded by its rows, whatever its sizing.
     capped: bool,
+    /// The least height of a collection that fills along its rows: its header and `min_rows` rows, with its padding.
+    least_height: f32,
     /// The distance one wheel notch scrolls the rows, from `CollectionProps::notch`.
     notch: craft_behavior::WheelNotch,
     /// The axis the rows overflow along.
@@ -351,6 +353,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             own_wheel: false,
             in_view: false,
             capped: false,
+            least_height: 0.0,
             notch: craft_behavior::WheelNotch::DEFAULT,
             overflow: Axis::Y,
             selection: C::Selection::default(),

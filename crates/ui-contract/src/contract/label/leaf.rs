@@ -22,6 +22,7 @@ const DOT: PartKey = PartKey::new("reset");
 pub(super) struct LabelStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(colors)]
     reset: ResetMarkLook,
     /// The side of the icon before the text.
     icon: f32,

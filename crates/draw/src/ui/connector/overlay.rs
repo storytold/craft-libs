@@ -14,7 +14,7 @@ use crate::geometry::connector::Routing;
 
 /// The colours and diameters the connector paints with, from the theme: the same at every size, as
 /// the connector sits on the document. Look source: FigCraft.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, craft_ui::style::StyleColors)]
 pub(crate) struct ConnectorLook {
     /// The route and the rings.
     pub(crate) line: StyleColor,

@@ -40,6 +40,7 @@ craft_ui::words! {
 pub struct WarpBendStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(colors)]
     handle: HandleLook,
     /// How far from the handle a press takes it.
     reach: f32,

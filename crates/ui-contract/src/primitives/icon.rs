@@ -11,6 +11,7 @@ use craft_theme::{IconPackId, Srgba};
 use egui::emath::GuiRounding as _;
 use egui::{Color32, Painter, Rect, Vec2, pos2, vec2};
 use std::any::Any;
+use std::sync::Arc;
 
 pub use super::svg_set::IconSet;
 
@@ -277,13 +278,19 @@ impl From<IconId> for IconSpec<'_> {
 
 /// Whether the built-in catalog or a registered app icon set has an icon named `id`.
 pub fn has_icon(id: &IconId) -> bool {
-    svg_set::lookup(id.name()).is_some()
+    svg_set::lookup(id.name(), &crate::style::Icons::default()).is_some()
 }
 
 /// The names of the built-in catalog's icons, sorted; app icon sets registered with [`register_app_icons`](super::register_app_icons) are not
 /// listed.
 pub fn icon_names() -> &'static [&'static str] {
     svg_set::names()
+}
+
+/// Whether the catalog marks `id` as directional: it flips under right-to-left, and so does a library pack's drawing
+/// of it. App icons never flip.
+pub fn is_directional(id: &IconId) -> bool {
+    svg_set::is_directional(id.name())
 }
 
 /// Paints `spec` centred in `rect` as components do, so a [`Glyph`] (which gets a raw `Painter`) can draw a set icon
@@ -331,26 +338,32 @@ impl IconSet {
     }
 }
 
-/// A catalog or app icon as it is drawn: its entry and set, whether it is mirrored, and its stroke width in points.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A catalog, app or pack icon as it is drawn: its entry and set, the pack a pack entry comes from, whether it is
+/// mirrored, and its stroke width in points.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SvgIcon {
     entry: svg_set::Entry,
     set: IconSet,
+    /// The pack of a pack entry; `None` for every other entry.
+    pack: Option<Arc<crate::style::IconPack>>,
     mirrored: bool,
     stroke: f32,
 }
 
 impl SvgIcon {
-    /// The icon `id` in the set `tokens`' theme draws, at `side` points under `direction` and `mirror`; `None`, with a
-    /// log line the first time, for a name the catalog and the registered app sets lack.
+    /// The icon `id` as `tokens`' theme draws it (its library pack, then its set), at `side` points under `direction`
+    /// and `mirror`; `None`, with a log line the first time, for a name the pack, the catalog and the registered app
+    /// sets lack.
     pub(crate) fn of(tokens: &UiTokens, direction: Direction, side: f32, id: &IconId, mirror: Mirror) -> Option<SvgIcon> {
-        let Some(entry) = svg_set::lookup(id.name()) else {
+        let icons = tokens.icons();
+        let Some(entry) = svg_set::lookup(id.name(), icons) else {
             let name = id.name();
             log_once(format!("icon:{name}"), || log::error!("icon {name:?} is not in the catalog"));
             return None;
         };
-        let mirrored = direction == Direction::Rtl && svg_set::directional(entry) && mirror == Mirror::Auto;
-        Some(SvgIcon { entry, set: tokens.icons(), mirrored, stroke: stroke(tokens, side) })
+        let mirrored = direction == Direction::Rtl && svg_set::directional(entry, icons) && mirror == Mirror::Auto;
+        let pack = matches!(entry, svg_set::Entry::Pack { .. }).then(|| icons.pack.clone()).flatten();
+        Some(SvgIcon { entry, set: icons.set, pack, mirrored, stroke: stroke(tokens, side) })
     }
 
     /// The drawing's working point (a pen's nib) in the 24-unit icon box, as painted: flipped across the box when the
@@ -373,8 +386,11 @@ impl SvgIcon {
     /// before it was fitted to `px`. The stroke shrinks with the side, so it stays the same share of it.
     fn pixels_of(&self, px: u32, full: u32, ppp: f32) -> (u32, u32) {
         let scale = px as f32 / full.max(1) as f32;
-        let stroke_px =
-            if svg_set::entry_stroke_width(self.entry, self.set).is_some() { (self.stroke * ppp * scale * 64.0).round() as u32 } else { 0 };
+        let stroke_px = if svg_set::entry_stroke_width(self.entry, self.set, self.pack.as_deref()).is_some() {
+            (self.stroke * ppp * scale * 64.0).round() as u32
+        } else {
+            0
+        };
         (px, stroke_px)
     }
 
@@ -386,7 +402,7 @@ impl SvgIcon {
     /// The icon's `layer` for a square of `side` points at `ppp`.
     pub(crate) fn layer(&self, side: f32, ppp: f32, layer: svg_set::Layer) -> egui::ColorImage {
         let (px, stroke_px) = self.pixels(side, ppp);
-        svg_set::rasterise_entry(self.entry, self.set, px, stroke_px as f32 / 64.0, self.mirrored, layer)
+        svg_set::rasterise_entry(self.entry, self.set, self.pack.as_deref(), px, stroke_px as f32 / 64.0, self.mirrored, layer)
     }
 
     /// Paints every layer of the icon in `color` centred in `square`, on whole pixels: a one-ink silhouette (a
@@ -397,7 +413,7 @@ impl SvgIcon {
     }
 
     /// Paints the icon centred in `square`, on whole pixels inside it. Layered app icons paint consecutive colour runs
-    /// in document order; single-ink and catalog icons paint one silhouette. Empty runs paint no quad.
+    /// in document order; single-ink, catalog and pack icons paint one silhouette. Empty runs paint no quad.
     /// An app icon's fill (`AppIcons::with_fills`) paints underneath in its own colour whatever the inks.
     pub(crate) fn paint_layers(&self, painter: &Painter, square: Rect, inks: LayerInks) {
         self.paint_in(painter, square, inks, true);
@@ -422,7 +438,7 @@ impl SvgIcon {
         let paint = |layer, color| {
             let key = (self.entry, self.set, px, stroke_px, self.mirrored, layer);
             let drawn = || {
-                let image = svg_set::rasterise_entry(self.entry, self.set, px, stroke_px as f32 / 64.0, self.mirrored, layer);
+                let image = svg_set::rasterise_entry(self.entry, self.set, self.pack.as_deref(), px, stroke_px as f32 / 64.0, self.mirrored, layer);
                 (!image.pixels.iter().all(|pixel| pixel.a() == 0)).then_some(image)
             };
             let Some(tex) = TextureCache::packed_if(ctx, key, drawn) else {
@@ -432,7 +448,9 @@ impl SvgIcon {
         };
         match inks {
             LayerInks::Single(color) => paint(svg_set::Layer::Silhouette, color),
-            LayerInks::Layered { ink, .. } if matches!(self.entry, svg_set::Entry::Catalog(_)) => paint(svg_set::Layer::Silhouette, ink),
+            LayerInks::Layered { ink, .. } if matches!(self.entry, svg_set::Entry::Catalog(_) | svg_set::Entry::Pack { .. }) => {
+                paint(svg_set::Layer::Silhouette, ink)
+            }
             LayerInks::Layered { ink, accent } => {
                 for &(run, class) in svg_set::runs_of(self.entry).iter() {
                     let color = match class {

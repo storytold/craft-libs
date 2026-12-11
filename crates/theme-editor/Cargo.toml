@@ -1,6 +1,6 @@
 [package]
 name = "craft-theme-editor"
-description = "The theme editor's panels: the token browser, token detail, problems list and app size overrides over an explained theme."
+description = "The theme editor: editing sessions of themes with undo and drafts kept across runs, and the panels (basics, token browser, token detail, problems list, app size overrides) over an explained theme."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,8 +9,14 @@ repository.workspace = true
 autotests = false
 
 [lib]
-# The lib's test target runs the stories registered by the crate.
+# Every test lives in the `it` integration binary, so `cargo test` builds the library once.
+test = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
 harness = false
+required-features = ["suite"]
 
 [features]
 suite = ["screen-testing", "craft-ui/suite"]
@@ -20,12 +26,30 @@ screen-testing = ["craft-ui/testing"]
 
 [dependencies]
 craft-behavior = { workspace = true }
+# The seed wells and their picker.
+craft-color-ui = { workspace = true, features = ["ui"] }
+craft-host = { workspace = true }
+craft-platform = { workspace = true }
+craft-settings = { workspace = true }
 craft-theme = { workspace = true }
+craft-theme-store = { workspace = true }
+craft-tracked = { workspace = true }
 craft-ui = { workspace = true }
 egui = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+web-time = "1.1"
+
+# Agents in the open window (desktop): the control channel, the command layer and the agent folders' confinement.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-automation = { workspace = true, features = ["ui"] }
+craft-mcp = { workspace = true }
+craft-theme-automation = { workspace = true }
+log = { workspace = true }
 
 [dev-dependencies]
 craft-ui = { workspace = true, features = ["suite"] }
+tempfile = "3"
 
 [lints]
 workspace = true

@@ -11,7 +11,7 @@ use Bg::{HaloOver, Token};
 use ColorToken as T;
 
 /// Control derivation selected by an app section, without changing other apps' pinned palettes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
 pub enum ControlDerivation {
     /// Filled controls share the hover fill and standard contrast preserves pins.
     #[default]
@@ -20,7 +20,6 @@ pub enum ControlDerivation {
     Distinct,
 }
 
-// PLAN: unowned crates/theme/src/lib.rs should re-export ControlDerivation for programmatic app overrides.
 impl ControlDerivation {
     /// An absent app section keeps the default derivation.
     pub(super) fn for_app(theme: &crate::ThemeDef, app: Option<&crate::AppId>) -> Self {

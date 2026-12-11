@@ -79,7 +79,9 @@ pub struct WarpGridStyle {
     arm: StyleColor,
     split: StyleColor,
     halo: StyleColor,
+    #[style(colors)]
     anchor: HandleLook,
+    #[style(colors)]
     end: HandleLook,
     /// How far from an anchor or a handle end a press takes it.
     reach: f32,

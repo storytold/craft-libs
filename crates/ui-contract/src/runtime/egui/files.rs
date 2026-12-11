@@ -113,11 +113,33 @@ pub(crate) fn seen(ctx: &Context) -> Seen {
     }
     let (read, reading) = take_read(ctx, viewport);
     at_hand.extend(read);
+    let (hovered, at_hand) = without_claimed(ctx, viewport, hovered, at_hand);
     // The app reads the drop after this pass's components ran: the focused field's typed text commits first.
     if !at_hand.is_empty() {
         crate::runtime::focus::commit_focused(ctx);
     }
     Seen { hovered, dropped: at_hand, reading }
+}
+
+/// `hovered` and `dropped` without the files whose extension the host claimed: the dropped ones go to the frame's
+/// output, with a repaint so the host takes them in the next frame.
+fn without_claimed(ctx: &Context, viewport: ViewportId, hovered: Vec<OsFile>, dropped: Vec<OsFile>) -> (Vec<OsFile>, Vec<OsFile>) {
+    if hovered.is_empty() && dropped.is_empty() {
+        return (hovered, dropped);
+    }
+    let extensions = crate::runtime::frame::claimed_extensions(ctx);
+    if extensions.is_empty() {
+        return (hovered, dropped);
+    }
+    let claimed =
+        |file: &OsFile| Path::new(&file.name).extension().is_some_and(|ext| extensions.iter().any(|claimed| ext.eq_ignore_ascii_case(claimed)));
+    let hovered = hovered.into_iter().filter(|file| !claimed(file)).collect();
+    let (taken, dropped): (Vec<OsFile>, Vec<OsFile>) = dropped.into_iter().partition(claimed);
+    if !taken.is_empty() {
+        crate::runtime::frame::push_claimed(ctx, viewport, taken);
+        super::repaint::request(ctx);
+    }
+    (hovered, dropped)
 }
 
 /// `file` as the drop delivers it at once: its path when that is absolute, or else its bytes. A browser hands a file

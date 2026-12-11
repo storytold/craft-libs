@@ -174,6 +174,9 @@ struct Scope {
     claim: Option<Rect>,
     /// The narrowest width of the first control.
     control_min: Option<f32>,
+    /// A control inside wraps its content at the width it is given (`record_control_wraps`), so its height depends on
+    /// that width.
+    wraps: bool,
 }
 
 /// A node component of a scope whose step 16 has not come yet.
@@ -256,6 +259,7 @@ pub(crate) fn begin(ctx: &Context, container: Id, owner: Id, kind: Kind) {
             reset: None,
             message: None,
             control_min: None,
+            wraps: false,
             scrub: false,
             claim: None,
         })
@@ -452,6 +456,55 @@ impl layout_memory::Contribution for ControlMin {
             });
         })
     }
+}
+
+/// Records, in a measuring run, that content inside the innermost label scope wraps its lines at the width it is given
+/// (a wrapping row, a wrapping paragraph): the controls' height then depends on their width.
+pub(crate) fn record_control_wraps(ctx: &Context) {
+    if !crate::runtime::measure::active(ctx) {
+        return;
+    }
+    if let Some(container) = label_container(ctx) {
+        layout_memory::contribute(ctx, std::sync::Arc::new(ControlWraps { container }));
+    }
+}
+
+/// A wrapping content's report to the label scope of `container`, as a measuring run hands it forward.
+struct ControlWraps {
+    container: Id,
+}
+
+impl layout_memory::Contribution for ControlWraps {
+    fn apply(&self, ctx: &Context) {
+        pass_state::with::<Stack, _>(ctx, |stack| {
+            if let Some(scope) = stack.0.iter_mut().rev().find(|scope| scope.container == self.container && matches!(scope.kind, Kind::Label(_))) {
+                scope.wraps = true;
+            }
+        });
+    }
+
+    fn report(&self) -> Option<(Id, f32)> {
+        None
+    }
+
+    fn undo(&self, ctx: &Context) -> layout_memory::TakeBack {
+        let container = self.container;
+        let label = move |scope: &&mut Scope| scope.container == container && matches!(scope.kind, Kind::Label(_));
+        let was = pass_state::with::<Stack, _>(ctx, |stack| stack.0.iter_mut().rev().find(label).map(|scope| scope.wraps));
+        Box::new(move |ctx| {
+            let Some(was) = was else { return };
+            pass_state::with::<Stack, _>(ctx, |stack| {
+                if let Some(scope) = stack.0.iter_mut().rev().find(label) {
+                    scope.wraps = was;
+                }
+            });
+        })
+    }
+}
+
+/// Whether content inside the open label scope of `container` reported that it wraps at its width.
+pub(crate) fn open_control_wraps(ctx: &Context, container: Id) -> bool {
+    pass_state::with::<Stack, _>(ctx, |stack| stack.0.iter().rev().find(|scope| scope.container == container).is_some_and(|scope| scope.wraps))
 }
 
 /// The narrowest width the first control of the open label scope of `container` has reported so far; 0 before any.

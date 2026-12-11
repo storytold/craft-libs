@@ -8,11 +8,13 @@ use super::inspect::{Inspected, region_key};
 use crate::viewer::{CardState, Cells, DialogState};
 use craft_behavior::{ColumnWidth, IconId};
 use craft_i18n::Direction;
-use craft_theme::{ControlSize, Mode};
+use craft_theme::{Contrast, ControlSize, Mode, Size, ThemeDef, ThemeId};
+use craft_theme_editor::ThemeList;
 use craft_ui::buttons::Button;
 use craft_ui::contract::Show as _;
 use craft_ui::contract::{
     CommandSet, Commands as _, Gap, MemoProps, MemoView, Outbox, Pad, Props as _, ShowContainer as _, Sizing, StoryLayout, Surface, ThemeScope,
+    Tracked,
 };
 use craft_ui::display::{InspectLayers, InspectOverlay, Shade, Text};
 use craft_ui::layout_components::{Grid, Stack};
@@ -27,6 +29,7 @@ use craft_ui::testing::{StoryData, StoryOutput, StoryRegistration, least_stage_w
 /// A story's show function.
 type StoryFn = fn(&mut Ui, &mut StoryData) -> StoryOutput;
 use egui::{Id, Rect, Ui};
+use std::sync::Arc;
 
 /// The header commands of a card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
@@ -45,7 +48,7 @@ pub enum CardCommands {
 }
 
 /// The appearance values a card sets for its story beyond the window's.
-#[derive(Clone, Copy, Debug, Default, PartialEq, MemoProps)]
+#[derive(Clone, Debug, Default, PartialEq, MemoProps)]
 #[non_exhaustive]
 pub struct Look {
     /// The mode the story's tokens resolve in.
@@ -59,6 +62,15 @@ pub struct Look {
     pub size: Option<ControlSize>,
     /// The component set.
     pub set: Option<craft_theme::ComponentSet>,
+    /// The theme the story's tokens resolve from, by its id in the card's theme list; `None` inherits the region's.
+    #[memo_props(hash = "an id of the theme crate")]
+    pub theme: Option<ThemeId>,
+    /// The contrast the story's tokens resolve under.
+    #[memo_props(hash = "a fieldless enum of the theme")]
+    pub contrast: Option<Contrast>,
+    /// The density preset the story's tokens resolve at.
+    #[memo_props(hash = "a fieldless enum of the theme")]
+    pub density: Option<Size>,
 }
 
 /// One story a card shows.
@@ -116,11 +128,19 @@ pub struct Card<'a> {
     pub selected: bool,
     /// The values the card sets for its stories.
     pub look: Look,
+    /// The themes `look.theme` names; set only by a card that shows one.
+    pub themes: Option<&'a Tracked<ThemeList>>,
     /// Whether the stories' wheel takers take the wheel only while focused or armed: a card among others in a
     /// scrolling overview.
     pub gated: bool,
     /// How the card's stories are inspected, while the inspector is on and the card is the selected one.
     pub inspect: Option<Inspected>,
+}
+
+/// The frame of a card: a titled panel with a heading band over `pad`ded content, as every card and the sampler's
+/// specimens show.
+pub fn frame(title: &str, pad: Pad) -> Panel<'static> {
+    Panel::new(title.to_owned()).framed().band(SurfaceKind::Background).strength(HeaderStrength::Heading).pad(pad)
 }
 
 /// What a card reported in a pass.
@@ -194,16 +214,12 @@ impl Card<'_> {
         let pad = if self.surface == Surface::Panel { Pad::Regular } else { Pad::None };
         // Its id comes from its key, not from its place: a change of the column count regroups the cards, and each
         // keeps its state and its stories' ids.
-        let mut panel = Panel::new(self.title.to_owned())
-            .id(craft_ui::testing::memory::global("gallery.card", &self.key))
+        let mut panel = frame(self.title, pad)
             .sizing(Sizing::Fill)
+            .id(craft_ui::testing::memory::global("gallery.card", &self.key))
             .command_scope(CardCommands::SCOPE)
             .selected(self.selected)
-            .pickable()
-            .framed()
-            .band(SurfaceKind::Background)
-            .strength(HeaderStrength::Heading)
-            .pad(pad);
+            .pickable();
         if let Some(note) = self.note {
             panel = panel.note(note.to_owned());
         }
@@ -279,10 +295,11 @@ impl Card<'_> {
     }
 
     /// The body of `story` under `caption` when given.
-    fn story_body(&self, story: &CardStory<'_>, caption: Option<&str>) -> StoryBody {
+    fn story_body(&self, story: &CardStory<'_>, caption: Option<&str>) -> StoryBody<'_> {
         let key = format!("{}/{}", self.key, story.story.story.name);
         StoryBody {
-            look: self.look,
+            look: self.look.clone(),
+            themes: self.themes,
             gated: self.gated,
             caption: caption.map(str::to_owned),
             inspect: self.inspect.as_ref().map(|inspected| (region_key(&inspected.tab, story.index), inspected.layers)),
@@ -293,7 +310,7 @@ impl Card<'_> {
 
 /// A story on its surface, as a card's body shows it, and what showed.
 #[non_exhaustive]
-pub struct StoryBody {
+pub struct StoryBody<'a> {
     /// The id scope of the story: unique among the stories of a pass.
     pub key: String,
     /// The story.
@@ -304,6 +321,8 @@ pub struct StoryBody {
     pub room: f32,
     /// The values the body sets for its story.
     pub look: Look,
+    /// The themes `look.theme` names.
+    pub themes: Option<&'a Tracked<ThemeList>>,
     /// Whether the story's wheel takers take the wheel only while focused or armed.
     pub gated: bool,
     /// The margin of a story on the panel surface: none in a card, whose padding is that margin.
@@ -325,10 +344,21 @@ pub struct BodyShown {
     pub output: Option<StoryOutput>,
 }
 
-impl StoryBody {
+impl StoryBody<'_> {
     /// The body of `story` on `surface`, in the window's look, with ungated wheel takers.
     pub fn new(key: impl Into<String>, story: StoryRegistration, surface: Surface, room: f32, panel_pad: Pad) -> Self {
-        StoryBody { key: key.into(), story, surface, room, look: Look::default(), gated: false, panel_pad, caption: None, inspect: None }
+        StoryBody {
+            key: key.into(),
+            story,
+            surface,
+            room,
+            look: Look::default(),
+            themes: None,
+            gated: false,
+            panel_pad,
+            caption: None,
+            inspect: None,
+        }
     }
 
     /// The story on its surface, in the shell around the body: its dialogs open over the shell's view.
@@ -345,7 +375,7 @@ impl StoryBody {
             caption: self.caption.as_deref(),
             id: craft_ui::testing::memory::global("gallery.card.story", (&self.key, state.resets)),
             room: self.room,
-            look: self.look,
+            look: self.look.clone(),
             surface: self.surface,
             gated: self.gated,
             panel_pad: self.panel_pad,
@@ -364,16 +394,18 @@ impl StoryBody {
         // open would paint otherwise. The next frame's first pass runs it.
         let runs = state.dialog.painted || craft_ui::runtime::frame::discardable(ui.ctx());
         let mut reported = Vec::new();
+        let id = host.id;
         let props = StoryProps {
             show,
             data: &mut state.data,
             host,
+            themes: self.themes,
             runs,
             region: self.inspect.map(|(key, _)| key),
             value_key: self.value_key(),
             reported: Outbox::new(&mut reported),
         };
-        let surface = MemoView::new((host.id, "story"), props, story_view).show(ui);
+        let surface = MemoView::new((id, "story"), props, story_view).show(ui);
         // What a real run of the story in this pass reported; `None` when it did not run for real.
         let run = reported.pop();
         // Whether a dialog of the story showed in that run.
@@ -438,7 +470,7 @@ fn close_at_start(state: &mut CardState) {
 }
 
 /// What a story runs in inside its card.
-#[derive(Clone, Copy, MemoProps)]
+#[derive(Clone, MemoProps)]
 struct Host<'a> {
     caption: Option<&'a str>,
     id: Id,
@@ -452,7 +484,7 @@ struct Host<'a> {
 
 impl Host<'_> {
     /// The story's surface over the card's width, with the card's mode.
-    fn stack(&self) -> Stack<'static> {
+    fn stack(&self, def: Option<Arc<ThemeDef>>) -> Stack<'static> {
         let kind = match self.surface {
             Surface::Panel => SurfaceKind::Panel,
             Surface::Canvas => SurfaceKind::Canvas,
@@ -464,8 +496,22 @@ impl Host<'_> {
         // surface keeps a margin of its own inside it.
         let pad = if kind == SurfaceKind::Panel { self.panel_pad } else { Pad::Regular };
         let mut stack = Stack::new().id(self.id).fill_width().room_height(self.room).surface(kind).pad(pad);
-        if let Some(mode) = self.look.mode {
-            stack = stack.theme(ThemeScope::new().mode(mode));
+        let Look { mode, contrast, density, .. } = self.look;
+        if def.is_some() || mode.is_some() || contrast.is_some() || density.is_some() {
+            let mut scope = ThemeScope::new();
+            if let Some(def) = def {
+                scope = scope.theme(def);
+            }
+            if let Some(mode) = mode {
+                scope = scope.mode(mode);
+            }
+            if let Some(contrast) = contrast {
+                scope = scope.contrast(contrast);
+            }
+            if let Some(density) = density {
+                scope = scope.density(density);
+            }
+            stack = stack.theme(scope);
         }
         stack
     }
@@ -486,6 +532,8 @@ struct StoryProps<'a> {
     show: StoryFn,
     data: &'a mut StoryData,
     host: Host<'a>,
+    /// The themes the look's theme is resolved from.
+    themes: Option<&'a Tracked<ThemeList>>,
     /// Whether the story runs in this pass: the surface shows empty otherwise.
     runs: bool,
     region: Option<Id>,
@@ -496,9 +544,10 @@ struct StoryProps<'a> {
 }
 
 fn story_view(props: &mut StoryProps<'_>, ui: &mut Ui) -> Rect {
-    let StoryProps { show, data, host, runs, region, value_key, reported } = props;
-    let (host, show, region, value_key) = (*host, *show, *region, *value_key);
-    host.stack()
+    let StoryProps { show, data, host, themes, runs, region, value_key, reported } = props;
+    let (host, show, region, value_key) = (host.clone(), *show, *region, *value_key);
+    let def = (*themes).zip(host.look.theme.as_ref()).and_then(|(list, id)| list.get(id)).map(|listed| Arc::clone(&listed.theme));
+    host.stack(def)
         .show(ui, |ui, cx| {
             if !*runs {
                 return;
@@ -508,7 +557,7 @@ fn story_view(props: &mut StoryProps<'_>, ui: &mut Ui) -> Rect {
             if let Some(caption) = host.caption {
                 Text::new(caption.to_owned()).shade(Shade::Muted).show(ui);
             }
-            let look = host.look;
+            let look = host.look.clone();
             let output = with_env(
                 ui,
                 |env| {

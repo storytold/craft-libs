@@ -8,13 +8,13 @@ use super::{FooterBar, FooterEdge};
 use crate::contract::overlay::Popup;
 use crate::contract::{
     Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, FooterRegion, HeaderRegion, LabelScheme, NoValue, Outcome, Pad, PaintUi,
-    Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
+    Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, Styled as _, WordSetCx as _,
 };
 use crate::primitives::{IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::env::Label;
 use crate::runtime::focus::FocusPolicy;
 use crate::runtime::overlay::CloseReason;
-use crate::style::{ComponentStyle, StyleColor, StyleCx, SurfaceKind, UiTokens};
+use crate::style::{ComponentStyle, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook, UiTokens};
 use craft_behavior::{Metrics, Sense};
 use egui::{CornerRadius, Id, Response, Ui};
 
@@ -29,8 +29,8 @@ pub struct PanelStyle {
     metrics: Metrics,
     /// The ring a selected panel shows inside its edge.
     ring: StyleColor,
-    /// The line of a framed panel's outline.
-    edge: StyleColor,
+    /// A framed panel's outline: the frame surface's edge.
+    edge: SurfaceLook,
     corners: CornerRadius,
 }
 
@@ -236,11 +236,17 @@ impl Component for Panel<'_> {
     type Output = PanelOutput;
 
     fn style(cx: &StyleCx<'_>, _: PanelStyleKey) -> PanelStyle {
+        let corners = UiTokens::corner(cx.tokens.shape.radius.panel);
+        let clear = cx.color(craft_theme::Rgba::TRANSPARENT);
         PanelStyle {
             metrics: Metrics::new(),
             ring: cx.color(cx.tokens.color.accent.solid),
-            edge: cx.color(cx.tokens.color.line.border),
-            corners: UiTokens::corner(cx.tokens.shape.radius.panel),
+            edge: SurfaceLook::new(Stateful::new(clear))
+                .kind(SurfaceKind::Frame)
+                .radius(corners)
+                .border(cx.kind_edge(SurfaceKind::Frame, Stateful::new(cx.color(cx.tokens.color.line.border))), cx.tokens.stroke.thin)
+                .border_replaces_edge(),
+            corners,
         }
     }
 
@@ -250,7 +256,7 @@ impl Component for Panel<'_> {
 
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if self.framed {
-            ui.draw().stroke(&PaintShape::Rect(cx.rect, cx.style.corners), StrokeWidth::Thin, cx.style.edge);
+            ui.draw().surface_look(cx.rect, &cx.style.edge, cx.state());
         }
         if cx.resolved.selected == Some(true) {
             ui.draw().stroke(&PaintShape::Rect(cx.rect, cx.style.corners), StrokeWidth::Medium, cx.style.ring);

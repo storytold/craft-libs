@@ -19,7 +19,7 @@ use crate::runtime::egui::memory::{self, FastMap};
 use crate::runtime::egui::{pass, repaint, scale, stack, style};
 use crate::runtime::frame::PerViewport;
 use crate::runtime::windows;
-use crate::style::{EnvKey, GlyphRole, Ink, SurfaceKind, UiTokens};
+use crate::style::{AppIconArt, EnvKey, GlyphRole, Ink, SurfaceKind, UiTokens};
 use craft_behavior::MotionMode;
 use craft_host::target::{Os, ShellInfo};
 use craft_host::{Host, Jobs};
@@ -48,7 +48,7 @@ mod view;
 pub use app_values::{AppValues, EnvValue, StyleValue};
 pub use craft_platform::appearance::SystemReader;
 use host_words::{host_dates, host_format, host_words};
-pub use overrides::{Overrides, ThemeScope, WheelScope, WordsOverride, in_room, with_env};
+pub use overrides::{Forced, Overrides, ThemeScope, WheelScope, WordsOverride, forced_state, in_room, with_env};
 pub use root::{ResolvedRoot, RootEnv};
 pub use scrub::ScrubDrags;
 pub use system::{SystemState, system_appearance, system_text_scale};
@@ -245,6 +245,8 @@ pub struct Scoped {
     pub wheel: WheelScope,
     /// The visible area of the innermost `WheelScope::Bar` scope, where its focused text fields take the wheel.
     pub wheel_area: Option<egui::Rect>,
+    /// The look state a preview forces on the components inside (`forced_state`).
+    pub(crate) forced: Option<Forced>,
     /// The flow direction: layout order, arrow keys and roving. A container whose axis keeps its order
     /// (`Props::ltr_axis`) sets it to left to right for what is inside. A layer opened from inside starts at
     /// `text_direction`.
@@ -446,6 +448,8 @@ pub struct Inherited {
     /// The container instances above that receive scoped commands.
     pub(crate) commands: CommandChain,
     pub(crate) host: Option<Arc<Host>>,
+    /// The app's shipped icon, built once from the host's (`Host::app_icon`).
+    pub(crate) shipped_app_icon: Option<Arc<AppIconArt>>,
     #[doc(hidden)]
     pub values: AppValues,
     /// The context's pass-state identity. Its parked state keeps this env, so the env must not own the context.
@@ -820,7 +824,7 @@ impl Scoped {
         *self.scope_key.get_or_init(|| {
             use crate::contract::{MemoKey, MemoProps as _};
             let mut key = MemoKey::of_view(ctx);
-            key.feed_hash(&(self.enabled, self.read_only, self.size, self.glyphs, self.ink, self.surface, self.wheel));
+            key.feed_hash(&(self.enabled, self.read_only, self.size, self.glyphs, self.ink, self.surface, self.wheel, self.forced));
             // The area a bar scope gives its fields (`wheel_area`): a view under a bar that shrinks runs, so its fields take
             // the wheel only over what shows now.
             key.feed_hash(&self.wheel_area.map(|area| [area.min.x, area.min.y, area.max.x, area.max.y].map(f32::to_bits)));
@@ -998,6 +1002,7 @@ impl Env {
                     cursor_follows_zoom: root.cursor_follows_zoom,
                     tooltips: root.tooltips,
                     canvas_pattern: root.canvas_pattern,
+                    shipped_app_icon: shipped_app_icon(ctx, host.as_ref()),
                     host,
                     values: root.values.clone(),
                     owner: crate::runtime::pass_state::context_owner(ctx),
@@ -1014,6 +1019,7 @@ impl Env {
                 read_only: false,
                 wheel: WheelScope::Plain,
                 wheel_area: None,
+                forced: None,
                 direction: root.direction,
                 text_direction: root.direction,
                 ids_stable: true,
@@ -1303,4 +1309,22 @@ struct InstalledJobs(Option<Arc<dyn Jobs>>);
 /// `craft_host::default_jobs()`.
 pub(crate) fn install_jobs(ctx: &Context, jobs: Option<Arc<dyn Jobs>>) {
     memory::with::<InstalledJobs, _>(ctx, |installed| installed.0 = jobs);
+}
+
+/// The icon `host` ships, built once per icon: the context keeps the last one with the host's source, compared by
+/// address, so a frame with the same host builds nothing.
+fn shipped_app_icon(ctx: &Context, host: Option<&Arc<Host>>) -> Option<Arc<AppIconArt>> {
+    #[derive(Default)]
+    struct Shipped(Option<(craft_host::AppIconSource, Option<Arc<AppIconArt>>)>);
+    let source = *host?.app_icon()?;
+    memory::Service::<Shipped>::run(ctx, |held| {
+        if let Some((kept, art)) = &held.0
+            && kept.same(&source)
+        {
+            return art.clone();
+        }
+        let art = AppIconArt::of_source(&source).map(Arc::new);
+        held.0 = Some((source, art.clone()));
+        art
+    })
 }

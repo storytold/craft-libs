@@ -145,9 +145,11 @@ impl Map {
 
 /// The look of a plot: the frame, the histogram inks, the diagonal and the curves per channel; the quarter grid is
 /// divider rules. The graph, the preview and the contour thumbnails have one.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui::style::StyleColors)]
 pub struct PlotLook {
+    #[style(colors)]
     frame: PlotFrame,
+    #[style(colors)]
     inks: HistogramInks,
     baseline: StyleColor,
     /// The curve in each channel's colour, in `ChannelColor::ALL` order.
@@ -272,6 +274,7 @@ pub struct CurveGraphStyle {
     metrics: Metrics,
     #[style(focus)]
     focus: FocusLook,
+    #[style(colors)]
     look: PlotLook,
     /// The least and the greatest side of the graph, tone bars included; between them it takes the room it is given.
     least: f32,

@@ -304,6 +304,7 @@ struct SegmentStyle {
     text: TextLook,
     #[style(icon)]
     icon: IconLook,
+    #[style(colors)]
     face: FaceLook,
 }
 
@@ -372,12 +373,13 @@ impl Component for Segment {
         };
         let (clear, disabled) = (c(Rgba::TRANSPARENT), c(colors.state.disabled_fill));
         let fill = cx.state_layer().on(States::new(selected, selected_hover, selected_hover, disabled));
-        let edge = Stateful::new(c(colors.line.control_edge)).off(States::new(clear, clear, clear, clear)).on(States::new(
+        let line = Stateful::new(c(colors.line.control_edge)).off(States::new(clear, clear, clear, clear)).on(States::new(
             c(colors.line.control_edge),
             c(colors.line.control_edge),
             c(colors.line.control_edge),
             c(colors.line.divider),
         ));
+        let edge = cx.kind_edge(SurfaceKind::Raised, line);
         let (muted, off) = (c(colors.text.muted), c(colors.text.disabled));
         let ink = Stateful::new(muted).off(States::new(muted, muted, muted, off)).on(States::new(on_ink, on_ink, on_ink, off));
         let control = cx.segment_control();

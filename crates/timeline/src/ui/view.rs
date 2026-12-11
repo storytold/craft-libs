@@ -254,6 +254,7 @@ struct Anim {
 pub struct TimelineViewStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(colors)]
     look: ScrollBarLook,
     /// The playhead's line over the panes.
     playhead: StyleColor,

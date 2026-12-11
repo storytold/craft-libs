@@ -44,8 +44,10 @@ pub struct RangeSliderStyle {
     /// The room marks keep.
     space: MarkSpace,
     /// A thumb: a flat handle.
+    #[style(colors)]
     handle: Stateful<SurfaceStyle>,
     /// The ring round a thumb while a press at the pointer would move it.
+    #[style(colors)]
     ring: ThumbRing,
     /// The width of a drawn thumb.
     thumb_width: f32,

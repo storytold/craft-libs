@@ -35,6 +35,7 @@ pub struct ToggleButtonStyle {
     /// The leading and trailing icons.
     #[style(icon)]
     icon: IconLook,
+    #[style(colors)]
     face: FaceLook,
 }
 

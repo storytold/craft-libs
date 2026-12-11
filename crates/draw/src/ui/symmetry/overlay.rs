@@ -19,6 +19,7 @@ pub struct SymmetryOverlayStyle {
     #[style(metrics)]
     metrics: Metrics,
     line: StyleColor,
+    #[style(colors)]
     handle: HandleLook,
 }
 

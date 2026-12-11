@@ -56,6 +56,7 @@ craft-review = { workspace = true, optional = true }
 craft-table = { workspace = true, optional = true }
 craft-text = { workspace = true, optional = true }
 craft-timeline = { workspace = true, optional = true }
+craft-theme-automation = { workspace = true, optional = true }
 craft-theme-editor = { workspace = true, optional = true }
 craft-theme-store = { workspace = true, optional = true }
 craft-update = { workspace = true, optional = true }
@@ -271,7 +272,6 @@ ui = [
     "craft-review?/ui",
     "craft-table?/ui",
     "craft-text?/ui",
-    "craft-theme-store?/ui",
     "craft-timeline?/ui",
     "craft-update?/ui",
     "craft-window?/ui",
@@ -295,7 +295,6 @@ screen-testing = [
     "craft-table?/screen-testing",
     "craft-text?/screen-testing",
     "craft-theme-editor?/screen-testing",
-    "craft-theme-store?/screen-testing",
     "craft-timeline?/screen-testing",
     "craft-update?/screen-testing",
 ]
@@ -318,7 +317,6 @@ suite = [
     "craft-table?/suite",
     "craft-text?/suite",
     "craft-theme-editor?/suite",
-    "craft-theme-store?/suite",
     "craft-timeline?/suite",
     "craft-update?/suite",
 ]
@@ -986,6 +984,9 @@ texture-png = ["texture", "craft-texture/png"]
 texture-tiff = ["texture", "craft-texture/tiff"]
 
 tga = ["dep:craft-tga"]
+
+theme-automation = ["dep:craft-theme-automation"]
+theme-automation-mcp = ["theme-automation", "craft-theme-automation/mcp"]
 
 theme-editor = ["dep:craft-theme-editor"]
 

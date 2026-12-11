@@ -18,7 +18,7 @@ use crate::runtime::layout_memory::Inputs;
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::reads::{self, BindKey};
-use crate::style::{Flags, StateSet, StyleCx, StyleView, UiTokens};
+use crate::style::{Flags, StateSet, StyleCx, StyleView, Traced, UiTokens};
 use craft_behavior::{EditEvent, Flow, Gesture, ItemSource, KeyRole, PartRef, Proposal, Roving, Sense};
 use craft_theme::Variant;
 use egui::{Context, Id, Rect, Ui, Vec2};
@@ -155,6 +155,10 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
         let style = steps::style::<C>(ctx, scx, self.comp.get_ref().style_key());
         self.style = Some(Arc::clone(&style));
         style
+    }
+
+    fn style_trace(&self, ctx: &Context, scx: &StyleCx<'_>) -> Traced {
+        steps::style_trace::<C>(ctx, scx, self.comp.get_ref().style_key(), self.hooks.prop_surfaces(self.comp.get_ref()))
     }
 
     fn value(&mut self, stage: &mut MemoryStage, id: Id, command: Option<&ResolvedCommand>, sizing: bool) -> bool {

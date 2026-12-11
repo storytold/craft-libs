@@ -31,6 +31,25 @@ pub mod apple_events;
 
 use crate::PlatformText;
 
+/// Keeps the OS's open-request sources listening; hold it until the event loop returns.
+pub struct OsRequests {
+    #[cfg(all(target_os = "macos", feature = "apple-events"))]
+    _events: apple_events::AppleEvents,
+}
+
+/// Starts the sources of OS open requests that need no setup by the caller, feeding `sender`: on macOS with feature
+/// `apple-events`, the open-documents and quit Apple events (call on the main thread before the event loop starts);
+/// elsewhere none, and the launch's file arguments are the caller's to send with [`IntakeSender::open`].
+pub fn listen(sender: IntakeSender) -> OsRequests {
+    #[cfg(all(target_os = "macos", feature = "apple-events"))]
+    return OsRequests { _events: apple_events::install(sender) };
+    #[cfg(not(all(target_os = "macos", feature = "apple-events")))]
+    {
+        let _ = sender;
+        OsRequests {}
+    }
+}
+
 /// "Couldn't open {name}: {error}", shown in the status bar and as an error notice.
 pub const OPEN_FAILED: PlatformText = PlatformText { id: "open.failed", english: "Couldn't open {name}: {error}" };
 /// "Couldn't place {name}: {error}", for a file dropped on the canvas.

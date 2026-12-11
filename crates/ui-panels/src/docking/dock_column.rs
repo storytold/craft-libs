@@ -170,8 +170,10 @@ pub struct DockColumnStyle {
     focus: FocusLook,
     sizes: DockSizes,
     /// The card of a column shown as one ([`card`](DockColumn::card)).
+    #[style(colors)]
     card: SurfaceStyle,
     /// The bar across a card's top beside block tabs ([`card_bar_style`]).
+    #[style(colors)]
     card_bar: SurfaceStyle,
 }
 

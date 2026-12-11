@@ -1,7 +1,7 @@
 //! The choices of the options bar: the named options of each root value, the theme list and the Variants axes.
 
 use craft_i18n::Direction;
-use craft_theme::{ComponentSet, ContrastChoice, ModeChoice, MotionChoice, Size, TextSize, ThemeDef, ThemeId, builtins};
+use craft_theme::{ComponentSet, ContrastChoice, ModeChoice, MotionChoice, Size, TextSize, ThemeId, builtins};
 use craft_ui::contract::Entry;
 use craft_ui::runtime::env::Scale;
 
@@ -132,15 +132,4 @@ impl VariantAxis {
 /// The built-in theme saved as `name`.
 pub fn theme_named(name: &str) -> Option<ThemeId> {
     builtins().iter().find(|theme| theme.id.as_str() == name).map(|theme| theme.id.clone())
-}
-
-/// The built-in theme `id` names; the suite default when `id` names none.
-pub fn theme_of(id: &ThemeId) -> &'static ThemeDef {
-    let themes = builtins();
-    themes.iter().find(|theme| theme.id == *id).or_else(|| themes.iter().find(|theme| theme.id == ThemeId::suite_default())).unwrap_or(&themes[0])
-}
-
-/// The entries of the Theme select: every built-in theme under its name.
-pub fn theme_entries() -> Vec<Entry<ThemeId>> {
-    builtins().iter().map(|theme| Entry::new(theme.id.clone(), theme.name.clone())).collect()
 }

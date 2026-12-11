@@ -7,7 +7,27 @@ use web_time::Instant;
 #[cfg(not(target_arch = "wasm32"))]
 mod store {
     use super::{GallerySettings, Instant};
-    use craft_settings::{LoadReport, Location, SaveStatus, SettingsStore, Source};
+    use craft_settings::migrate::{LegacyFile, LegacyInput};
+    use craft_settings::store::OpenOptions;
+    use craft_settings::{LoadReport, Location, Probe, SaveStatus, SettingsStore, Source};
+
+    /// The app id the gallery's settings were kept under before it became ThemeCraft.
+    const FORMER_APP_ID: &str = "craft-ui-gallery";
+
+    /// The `config.toml` of the former app id in the platform config folder. The store imports it when ThemeCraft's
+    /// own folder has no `config.toml` yet, so once; the old file stays where it is.
+    fn former_settings(platform_config_dir: Option<&std::path::Path>) -> LegacyFile<GallerySettings> {
+        let paths = platform_config_dir.into_iter().map(|base| base.join(FORMER_APP_ID).join("config.toml")).collect();
+        LegacyFile { paths, parse: parse_former }
+    }
+
+    fn parse_former(inputs: &[LegacyInput<'_>]) -> Result<(GallerySettings, Vec<craft_settings::SectionError>), String> {
+        let Some(Ok(Some(bytes))) = inputs.first() else { return Err("no former settings".to_owned()) };
+        let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
+        let mut doc = craft_settings::document::parse(text).map_err(|error| error.to_string())?;
+        craft_settings::migrate::upgrade::<GallerySettings>(&mut doc).map_err(|error| error.to_string())?;
+        Ok(craft_settings::document::deserialize_sections::<GallerySettings>(&doc))
+    }
 
     /// The settings file and what loading and saving it told the user.
     pub struct Persisted {
@@ -19,7 +39,14 @@ mod store {
     impl Persisted {
         /// The settings in the gallery's `config.toml`.
         pub fn open() -> Self {
-            let (store, report) = SettingsStore::<GallerySettings>::open(Location::Auto);
+            Persisted::open_in(Probe::default())
+        }
+
+        /// The settings found by `probe`'s rules, with the former app id's file as the first-run import.
+        pub fn open_in(probe: Probe) -> Self {
+            let legacy = vec![former_settings(probe.platform_config_dir.as_deref())];
+            let options = OpenOptions { probe, ..OpenOptions::new(Location::Auto) }.legacy(legacy);
+            let (store, report) = SettingsStore::<GallerySettings>::open_with(options);
             Persisted::new(store, &report)
         }
 
@@ -31,6 +58,11 @@ mod store {
         /// The settings now.
         pub fn get(&self) -> &GallerySettings {
             self.store.get()
+        }
+
+        /// The settings folder; none while the settings live in memory.
+        pub fn dir(&self) -> Option<&std::path::Path> {
+            self.store.dir()
         }
 
         /// Records `settings`; whether they changed.

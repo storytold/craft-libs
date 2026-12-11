@@ -5,11 +5,11 @@ use craft_ui::shell::app::AppSpec;
 use craft_ui_gallery::WINDOW;
 use craft_ui_gallery::chrome::Gallery;
 
-const TITLE: &str = "craft-ui stories";
+const TITLE: &str = "ThemeCraft";
 const WINDOW_MIN: [f32; 2] = [640.0, 480.0];
 
 fn spec() -> AppSpec {
-    AppSpec::new("craft-ui-gallery", TITLE, Defaults::new(WINDOW, WINDOW_MIN)).stories()
+    AppSpec::new("themecraft", TITLE, Defaults::new(WINDOW, WINDOW_MIN)).stories()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -18,7 +18,7 @@ fn main() {
         eprintln!("the selected story commands are invalid");
         std::process::exit(1);
     }
-    if let Err(error) = craft_ui::shell::app::run(spec(), |_| Gallery::open()) {
+    if let Err(error) = craft_ui::shell::app::run(spec(), Gallery::open) {
         eprintln!("{error}");
         std::process::exit(1);
     }
@@ -47,7 +47,7 @@ fn main() {
             console::error_1(&JsValue::from_str("craft-ui-gallery: the page has no canvas with id gallery_canvas"));
             return;
         };
-        if let Err(error) = craft_ui::shell::app::start_web(canvas, spec(), |_| Gallery::open()).await {
+        if let Err(error) = craft_ui::shell::app::start_web(canvas, spec(), Gallery::open).await {
             console::error_2(&JsValue::from_str("craft-ui-gallery: the app did not start"), &error);
         }
     });

@@ -62,8 +62,10 @@ pub struct GradientOverlayStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// The end handles' look.
+    #[style(colors)]
     handle: HandleLook,
     /// The end rings and the colour stops.
+    #[style(colors)]
     marker: MarkerLook,
     /// The line and the style shape.
     line: StyleColor,

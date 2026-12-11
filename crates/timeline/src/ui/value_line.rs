@@ -93,7 +93,7 @@ const LINE_PRIORITY: HitPriority = HitPriority::new(HitLevel::Body, 3);
 const KEY_PRIORITY: HitPriority = HitPriority::new(HitLevel::Handle, 0);
 
 /// The colours of a value line, built in the style hook of the row that hosts the lane.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui::style::StyleColors)]
 pub struct ValueLineLook {
     /// The line.
     line: StyleColor,

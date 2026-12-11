@@ -5,8 +5,8 @@
 
 use craft_behavior::{IconId, PartKey};
 use craft_host::target::Os;
-use craft_theme::ControlSize;
 use craft_theme::Variant;
+use craft_theme::{ColorToken, ControlSize, State};
 use craft_ui::buttons::{
     Arrangement, Button, ButtonChord, CommandSearch, ControlPlace, GroupLevel, IconButton, PushButtonLook, SplitButton, SplitMenu,
     SplitMenuEnablement, SwitchMeaning, SwitchTones, TextToggleLook, ToggleButton,
@@ -21,6 +21,8 @@ use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Commands as _, Dispatch, Scope};
 use craft_ui::runtime::env::{Env, InBar, in_room, with_env};
 use craft_ui::runtime::frame::take_output;
+use craft_ui::runtime::inspect;
+use craft_ui::style::{SlotSource, SlotState};
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::layout::in_region;
@@ -1710,6 +1712,92 @@ fn a_menu_button_with_a_choice_reads_as_a_combo_box_valued_by_it() {
     assert_eq!(tree.value_of(more.node), None, "and has no value");
     fixture.click_at(align.center()).settle();
     assert_eq!(fixture.tree().expanded_of(align.node), Some(true), "it reports its menu open");
+}
+
+/// A button's style lists its colours by slot and state: the surface fill in every state, and the colours of the face
+/// look nested in it under the face's path.
+#[trial]
+fn a_buttons_style_lists_its_colours_by_slot_and_state() {
+    use craft_theme::{Contrast, Mode, State};
+    use craft_ui::contract::{Component as _, Meta as _};
+    use craft_ui::style::{ComponentStyle as _, SlotState};
+    use craft_ui::testing::style::{tokens, with_cx};
+
+    let set = tokens(Mode::Light, Contrast::Standard);
+    let slots = with_cx(&egui::Context::default(), &set, Variant::PRIMARY, ControlSize::Md, |cx| {
+        let style = Button::style(cx, Button::new("Save").style_key());
+        let mut slots = Vec::new();
+        let mut keep = |slot: craft_ui::style::ColorSlot<'_>| slots.push((slot.slot.to_string(), slot.state));
+        style.visit_colors(&mut craft_ui::style::ColorWalk::new(cx.tokens, &mut keep));
+        slots
+    });
+    for state in [State::Rest, State::Hover, State::Pressed, State::Disabled] {
+        assert!(slots.contains(&("surface.fill".to_owned(), SlotState::Off(state))), "surface.fill in {state:?}: {slots:?}");
+    }
+    assert!(slots.iter().any(|(slot, _)| slot == "face.muted"), "the nested face's colours: {slots:?}");
+    assert!(slots.iter().any(|(slot, _)| slot == "focus.stroke"), "the focus ring's colour: {slots:?}");
+}
+
+/// A primary Button's style traces in a traced region: its fill to `accent.strong` and its disabled fill, the solid
+/// colour dimmed towards the disabled fill, to a computed colour. In a plain region its element carries no trace.
+#[trial]
+fn a_primary_buttons_fill_traces_to_accent_strong_and_its_dimmed_disabled_fill_to_computed() {
+    let mut frames = Frames::new();
+    let key = Id::NULL.with("trial.buttons.trace");
+    let shown = |frames: &mut Frames, traced: bool| {
+        let mut recorded = None;
+        frames.frame(Vec::new(), |ui| {
+            let button = |ui: &mut Ui| {
+                let _ = Button::new("Copy").variant(Variant::PRIMARY).show(ui);
+            };
+            recorded = if traced { inspect::record_traced(ui, key, button).1 } else { inspect::record(ui, key, button).1 };
+        });
+        let recorded = recorded.expect("the region ran");
+        let button = recorded.elements.iter().find(|element| element.component == "Button" && element.part.is_none()).expect("the button");
+        button.trace.clone()
+    };
+    let trace = shown(&mut frames, true).expect("a traced region traces the button's style");
+    let fill = |state| trace.slot("surface.fill", SlotState::Off(state)).map(|slot| slot.source);
+    assert_eq!(fill(State::Rest), Some(SlotSource::Role(ColorToken::AccentStrong)));
+    assert_eq!(fill(State::Disabled), Some(SlotSource::Computed), "the dimmed fill is a mix towards `state.disabled_fill`");
+    assert_eq!(shown(&mut frames, false), None, "a plain region's elements carry no trace");
+}
+
+/// What a container paints from its props and the edge a raised button's surface kind draws trace to their roles: a
+/// stack's panel surface to `surface.panel`, and under a bevel theme the button's bevel to `edge.light` and
+/// `edge.dark`.
+#[trial]
+fn a_containers_surface_and_a_raised_buttons_bevel_trace_to_their_roles() {
+    use craft_theme::ThemeId;
+    use craft_ui::layout_components::Stack;
+    use craft_ui::runtime::inspect::Recorded;
+    use craft_ui::style::SurfaceKind;
+    use std::sync::Arc;
+
+    let traced = |theme: &str| {
+        let kept: Rc<RefCell<Option<Arc<Recorded>>>> = Rc::default();
+        let into = Rc::clone(&kept);
+        let mut fixture = Fixture::new(move |ui| {
+            let (_, recorded) = inspect::record_traced(ui, Id::NULL.with("trial.buttons.trace.surfaces"), |ui| {
+                Stack::new().surface(SurfaceKind::Panel).show(ui, |ui, _| {
+                    let _ = Button::new("Copy").show(ui);
+                });
+            });
+            *into.borrow_mut() = recorded;
+        });
+        fixture.theme_id(ThemeId::parse(theme).expect("a theme id")).settle();
+        let recorded = kept.borrow_mut().take();
+        recorded.expect("the region ran")
+    };
+    let names = |recorded: &Recorded, component: &str, token: ColorToken| {
+        recorded.elements.iter().any(|e| e.component == component && e.part.is_none() && e.trace.as_ref().is_some_and(|trace| trace.names(token)))
+    };
+    let flat = traced("craft.artcraft");
+    assert!(names(&flat, "Stack", ColorToken::SurfacePanel), "the stack's panel surface names `surface.panel`");
+    let classic = traced("craft.classic");
+    for edge in [ColorToken::EdgeLight, ColorToken::EdgeDark] {
+        assert!(names(&classic, "Button", edge), "the raised button's bevel names {edge:?}");
+    }
 }
 
 /// The fill colours painted inside `within`.

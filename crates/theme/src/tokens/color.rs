@@ -3,7 +3,7 @@
 use crate::color::Rgba;
 
 /// One value per status: good, warn, bad, info.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
 pub struct Status<T> {
     /// Success, valid input.
     pub good: T,
@@ -453,7 +453,7 @@ impl ColorTokens {
 macro_rules! color_tokens {
     ($( #[doc = $doc:literal] $var:ident = $path:literal => $($field:ident).+ $([$idx:literal])? ;)*) => {
         /// Names one semantic colour. The theme file addresses tokens by [`ColorToken::path`].
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, craft_ui_macros::PlainData)]
         pub enum ColorToken {
             $( #[doc = $doc] $var, )*
         }

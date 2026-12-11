@@ -18,10 +18,13 @@ pub struct BezierStyle {
     /// rim on a dark one, so the marks show on any colour (photocraft#22332).
     pub(crate) halo_width: f32,
     /// An anchor: a hollow square.
+    #[style(colors)]
     pub(crate) anchor: HandleLook,
     /// The end of a direction handle.
+    #[style(colors)]
     pub(crate) control: HandleLook,
     /// The anchor or handle end under the pointer, which a click would take.
+    #[style(colors)]
     pub(crate) close: HandleLook,
     pub(crate) focus: FocusLook,
     /// The width of an outline.

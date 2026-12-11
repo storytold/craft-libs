@@ -86,6 +86,7 @@ pub struct PinWarpStyle {
     #[style(metrics)]
     metrics: Metrics,
     /// A pin: a yellow marker, its ring in the selected colour while selected.
+    #[style(colors)]
     marker: MarkerLook,
     /// A selected pin's core diameter, in the marker's halo colour.
     core: f32,

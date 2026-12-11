@@ -240,6 +240,9 @@ pub(super) struct ItemWidth {
     pub(super) width: f32,
     pub(super) least: f32,
     pub(super) optional: bool,
+    /// The width of the item's short form (`ListRow::trailing_short`), the width the row gives it when the label lacks
+    /// room for the full forms.
+    pub(super) short: Option<f32>,
 }
 
 /// The measured widths a row is placed by.
@@ -303,6 +306,8 @@ pub(super) struct Placed {
     pub(super) label: Rect,
     pub(super) chip: Option<Rect>,
     pub(super) items: Vec<Option<Rect>>,
+    /// The texts with a short form show it: the label lacked room for the full forms.
+    pub(super) short: bool,
     /// The row's least width: the label at its least, the required items at theirs.
     pub(super) min_width: f32,
     /// The row's least width with every trailing item, optional ones included, at its width where the row has room.
@@ -517,7 +522,11 @@ impl ListRow<'_> {
             .iter()
             .map(|trailing| {
                 let width = width(&trailing.item);
-                ItemWidth { width, least: least(&trailing.item, width), optional: trailing.optional }
+                let short = match &trailing.item {
+                    TrailingItem::Text { short: Some(_), .. } => Some(sizes.icon),
+                    _ => None,
+                };
+                ItemWidth { width, least: least(&trailing.item, width), optional: trailing.optional, short }
             })
             .collect();
         let lead = self.lead.as_ref().map(|column| {
@@ -671,7 +680,7 @@ impl ListRow<'_> {
         } else {
             sizes
         };
-        let items = &widths.items;
+        let full = &widths.items;
         let moved;
         let cells_of = if self.sub_row {
             let toggle = |key: &ColumnKey| self.toggle_columns.contains(key) || self.toggles.iter().any(|toggle| toggle.column == *key);
@@ -706,7 +715,18 @@ impl ListRow<'_> {
         let base = sizes.pad + lead_chip + self.stripe_room(sizes);
         let indent_full = self.indent_full(sizes);
         let end = band_width - sizes.trailing_pad;
-        let required: f32 = items.iter().filter(|item| !item.optional).map(|item| item.width + sizes.gap).sum();
+        let required = |items: &[ItemWidth]| -> f32 { items.iter().filter(|item| !item.optional).map(|item| item.width + sizes.gap).sum() };
+        // The short forms take over together once the full forms leave the label less than its least width.
+        let short =
+            full.iter().any(|item| item.short.is_some()) && end - required(full) - (base + indent_full + column + leading_width) < sizes.min_label;
+        let shortened: Vec<ItemWidth>;
+        let items: &[ItemWidth] = if short {
+            shortened = full.iter().map(|item| item.short.map_or(*item, |width| ItemWidth { width, least: width, ..*item })).collect();
+            &shortened
+        } else {
+            full
+        };
+        let required = required(items);
         let mut used = required;
         let mut kept: Vec<bool> = items.iter().map(|item| !item.optional).collect();
         for (at, item) in items.iter().enumerate() {
@@ -791,10 +811,10 @@ impl ListRow<'_> {
             .filter_map(|(at, ..)| columns.iter().find(|(column, _)| *column == self.toggles[*at].column))
             .map(|(_, cell)| if rtl { cell.left() } else { cell.right() })
             .collect();
-        let least: f32 = widths.items.iter().filter(|item| !item.optional).map(|item| item.least + sizes.gap).sum();
+        let least: f32 = full.iter().filter(|item| !item.optional).map(|item| item.short.unwrap_or(item.least) + sizes.gap).sum();
         let min_width = lead + trail + base + column + leading_width + sizes.min_label + least + sizes.trailing_pad;
         // Every item, optional ones included: at its ideal width the row shows everything.
-        let all: f32 = widths.items.iter().map(|item| item.width + sizes.gap).sum();
+        let all: f32 = full.iter().map(|item| item.width + sizes.gap).sum();
         let ideal_width = min_width - least + all;
         let label = match &self.document {
             // Centred document text centres on the row, not on what the leading parts leave it: the label keeps the same
@@ -821,6 +841,7 @@ impl ListRow<'_> {
             extras,
             label,
             items,
+            short,
             min_width,
             ideal_width,
         }

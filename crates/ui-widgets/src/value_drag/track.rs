@@ -16,7 +16,7 @@ use std::ops::{Range, RangeInclusive};
 pub(crate) const GROOVE: PartKey = PartKey::new("groove");
 
 /// How wide a tab knob is, in its heights: the old Classic slider thumb, 10 by 16.
-const TAB_WIDTH_IN_HEIGHTS: f32 = 0.625;
+pub const TAB_WIDTH_IN_HEIGHTS: f32 = 0.625;
 
 /// The size of a thumb on a value track along `axis`, from the theme's knob shape: a round knob is the control's glyph
 /// across; a tab is the control's icon side long across the track and narrower than that along it, so a vertical
@@ -814,7 +814,7 @@ impl Press {
 
 /// The ring round a thumb that takes the hover look: the thumb a press at the pointer would move, or the one a drag
 /// moves.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, craft_ui::style::StyleColors)]
 pub(crate) struct ThumbRing {
     pub color: Stateful<StyleColor>,
     /// The ring's width.

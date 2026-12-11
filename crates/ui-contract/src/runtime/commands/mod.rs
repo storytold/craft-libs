@@ -376,7 +376,8 @@ impl CommandState {
         self.flags
     }
 
-    pub(crate) fn title_ref(&self) -> Option<&Arc<str>> {
+    /// The title that replaces the command's label while the state is in force ("Undo Typing"), if any.
+    pub fn title_ref(&self) -> Option<&Arc<str>> {
         self.title.as_ref()
     }
 

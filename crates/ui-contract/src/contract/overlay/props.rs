@@ -227,6 +227,9 @@ pub struct Overlay {
     /// them shown, pressed or raised is on top, and the app's own egui windows stack with it. Unset, a `Rank::Popup`
     /// stands above every window instead; a collapsed dock column's flyout sets it.
     pub among_windows: bool,
+    /// The layer egui keeps this one directly above ([`Overlay::above`]): in that layer's order, right after it and
+    /// under anything stacked over it.
+    pub above: Option<crate::runtime::egui::areas::LayerKey>,
     /// Whether an anchored layer stays `space.pad.regular` inside the room it is kept in, except where its anchor
     /// reaches nearer the edge: a dropdown list hung from a control near the window's edge.
     pub off_edge: bool,
@@ -284,6 +287,7 @@ impl Overlay {
             role: LayerRole::default(),
             passive_input: false,
             among_windows: false,
+            above: None,
             off_edge: false,
             most_width: None,
             most_points: None,
@@ -626,10 +630,23 @@ impl Overlay {
         self
     }
 
-    /// The egui tier the layer opened now shows in: its rank's, raised to that of the layer it is opened inside, and
-    /// the floating windows' for a layer that stands among them.
+    /// Keeps the layer directly above `layer` in egui's order, in every pass it shows: in `layer`'s tier, right after
+    /// it and its own sublayers, and under anything stacked over `layer` (a menu over a floating window covers both).
+    /// It moves with `layer` when that is raised. With [`Overlay::tooltip`] it takes no input: a mark drawn over a
+    /// part of a floating window. `layer` is an overlay layer (a floating window, a popup); for any other layer the
+    /// option is ignored and the layer shows in its rank's tier.
+    pub fn above(mut self, layer: crate::runtime::egui::areas::LayerKey) -> Overlay {
+        self.above = Some(layer);
+        self
+    }
+
+    /// The egui tier the layer opened now shows in: that of the layer it is kept above ([`Overlay::above`]); else its
+    /// rank's, raised to that of the layer it is opened inside, and the floating windows' for a layer that stands
+    /// among them.
     pub(crate) fn tier(&self, ctx: &Context) -> crate::runtime::egui::areas::Tier {
-        crate::runtime::overlay::layer_tier(ctx, self.rank, self.among_windows)
+        self.above
+            .and_then(|layer| crate::runtime::egui::areas::Tier::of(layer.order))
+            .unwrap_or_else(|| crate::runtime::overlay::layer_tier(ctx, self.rank, self.among_windows))
     }
 
     /// Sets whether the move band moves the OS window the layer is shown in, in place of the layer.

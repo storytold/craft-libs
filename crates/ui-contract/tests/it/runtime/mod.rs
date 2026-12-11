@@ -16,6 +16,7 @@ pub(crate) mod fork;
 pub(crate) mod frame;
 pub(crate) mod key_releases;
 pub(crate) mod latch;
+pub(crate) mod layer_above;
 pub(crate) mod layout_memory;
 pub(crate) mod leftover_events;
 #[cfg(not(target_arch = "wasm32"))]

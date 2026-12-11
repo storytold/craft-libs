@@ -49,13 +49,13 @@ pub struct ListRowStyle {
     #[style(text)]
     pub(super) cell_muted: TextLook,
 
+    /// `accent.text`: the ink of a lead column's time line ([`LeadColumn::time`](super::LeadColumn::time)), as every
+    /// time value reads, and of an accent trailing text ([`ListRow::trailing_short`](super::ListRow::trailing_short)).
+    pub(super) accent_text: StyleColor,
     /// The edge of an off toggle cell's empty box (`ToggleCell::off_box`): `line.control_edge`, `stroke.thin` wide.
     pub(super) toggle_box: StyleColor,
     /// The inside of that box: `surface.sunken`, a little darker than the row.
     pub(super) toggle_box_fill: StyleColor,
-    /// The ink of a lead column's time line ([`LeadColumn::time`](super::LeadColumn::time)): `accent.text`, as every
-    /// time value reads.
-    pub(super) time: StyleColor,
     /// The frame at the edge of each thumbnail's slot, around its picture: `line.frame`, `stroke.thin` wide.
     pub(super) thumb_frame: StyleColor,
     /// The rule of a separator row and its room, as a menu's separator has.

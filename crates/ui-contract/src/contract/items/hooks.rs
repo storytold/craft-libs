@@ -229,7 +229,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         };
         // A collection that fills the height takes it by the fill rule: in a body that shares its height, its share.
         let height = match (self.scrolls && self.room.y.is_finite(), sizing) {
+            // Rows that scroll in the collection fill its height as any child fills its body's: it takes its share of a
+            // `Stack` beside the other children that fill, never less than its least.
             (true, Sizing::Fill | Sizing::FillHeight | Sizing::RoleWidth(_) | Sizing::RoleWidthAtMost(_)) if !self.from_content.1 && !self.capped => {
+                self.tell_least(ui.ctx(), place, id);
                 crate::layout::body::fill_size(ui, place, id, Axis::Y, size.y, self.room.y, true, weight)
             }
             (true, Sizing::Fill | Sizing::FillHeight | Sizing::RoleWidth(_) | Sizing::RoleWidthAtMost(_)) => size.y.min(self.room.y),
@@ -1580,6 +1583,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let props = comp.items();
         let row = props.row_height.of(scx);
         let floor = rows_height(&layout, self.source.len(), props.min_rows, row);
+        self.least_height = floor + self.header.height + 2.0 * Self::props_pad(comp, scx.tokens);
         let cap = props.max_rows.map(|rows| rows_height(&layout, self.source.len(), rows, row).max(floor));
         self.columns = layout.column_count() as u32;
         self.layout = Some(Arc::new(layout));
@@ -1607,6 +1611,17 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             Sizing::Content | Sizing::FillWidth => Vec2::new(wide, self.whole_rows(height, room.y)),
         }
+    }
+
+    /// Tells the `Stack` body the collection fills along y its least height (`least_height`), as a leaf that fills
+    /// tells its `Proposal::Min` answer: the body's share never cuts the collection below it (`layout::fill_least`).
+    fn tell_least(&self, ctx: &egui::Context, place: &Env, id: Id) {
+        if place.fill_body.is_none_or(|(_, along)| along != Axis::Y) {
+            return;
+        }
+        let least = Vec2::new(0.0, self.least_height);
+        let call = layout_memory::Call { proposal: Proposal::Min, room: None, inputs: layout_memory::Inputs::default(), took: least };
+        layout_memory::leaf_call(ctx, id, &mut [call], |_, _| least);
     }
 
     /// `height` within `room`: where the rows run past the room, the height down to the last row that fits whole, so

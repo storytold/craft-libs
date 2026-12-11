@@ -726,6 +726,27 @@ fn closable_panel_tabs_shrink_and_close_on_a_middle_click() {
     assert_eq!(picked.get(), None, "the middle click does not show the tab first");
 }
 
+// Closable panel tabs keep their first letters before any goes to the overflow menu: in ThemeCraft's 280 pt column
+// the inactive tabs give up their close buttons, and the shown tab keeps its whole name and its close button.
+#[trial]
+fn closable_panel_tabs_keep_their_first_letters_in_a_280_pt_column() {
+    use craft_theme::Size;
+    let names = ["Basics", "Roles", "Icons", "App icons"];
+    let panels: Vec<PanelTitle> =
+        names.iter().enumerate().map(|(at, name)| PanelTitle::new(PanelKey::new(at as u64 + 1), *name).closable(true)).collect();
+    let group_rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(280.0, 200.0));
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).closable().show_at(ui, group_rect, |_, _| ());
+    });
+    fixture.density(Size::Compact).settle();
+    assert!(fixture.by_label("More tabs").is_none(), "no tab goes to the overflow menu while its first letters fit");
+    for name in names {
+        let tab = fixture.by_label(name).unwrap_or_else(|| panic!("the {name} tab stays in the strip"));
+        assert!(group_rect.contains_rect(tab.rect), "the {name} tab {:?} lies inside the group", tab.rect);
+    }
+    assert!(fixture.by_label("Close Basics").is_some(), "the shown tab keeps its close button");
+}
+
 // An AccessKit click on a closable tab's close button closes the tab, as a click on it does, though the tab row has
 // settled and replays its last run.
 #[trial]

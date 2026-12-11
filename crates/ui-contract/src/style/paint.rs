@@ -79,7 +79,7 @@ pub(crate) fn rule_look(tokens: &UiTokens, kind: RuleKind) -> RuleLook {
 }
 
 /// The line of a resize divider: a split handle between panes, a table column's edge.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, crate::style::StyleColors)]
 #[non_exhaustive]
 pub struct ResizeLineLook {
     /// A line drawn at rest too: `line.border`, the accent under the pointer and while dragged.
@@ -110,7 +110,7 @@ pub fn resize_line_look(tokens: &UiTokens) -> ResizeLineLook {
 }
 
 /// A canvas handle's fills and stroke.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, crate::style::StyleColors)]
 #[non_exhaustive]
 pub struct HandleLook {
     /// The side or diameter.
@@ -138,7 +138,7 @@ pub(crate) fn handle_look(tokens: &UiTokens, hover: super::HandleHover) -> Handl
 
 /// A colour marker: the mark on a colour field, wheel, disc or gradient line that shows where a colour sits. Its ring
 /// and the halo just outside it make one of the two read on any colour.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, crate::style::StyleColors)]
 #[non_exhaustive]
 pub struct MarkerLook {
     /// The radius of a marker, out to the inner edge of its ring.
@@ -188,7 +188,7 @@ pub enum ScrollBarKind {
 }
 
 /// A scroll bar's track and thumb, of a [`ScrollBarKind`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, crate::style::StyleColors)]
 #[non_exhaustive]
 pub struct ScrollBarLook {
     /// The track fill per state.
@@ -305,7 +305,7 @@ pub(crate) fn scroll_bar_look_of(tokens: &UiTokens, kind: ScrollBarKind) -> Scro
 }
 
 /// The reset dot's colours and diameter.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, crate::style::StyleColors)]
 #[non_exhaustive]
 pub struct ResetMarkLook {
     /// The dot colour, while the value differs from its reset value.

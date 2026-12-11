@@ -137,7 +137,7 @@ pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks
             let side = if monochrome { ICON_UNITS } else { env.tokens.size.icon.md };
             let icon = SvgIcon::of(&env.tokens, env.direction, side, icon, Mirror::Auto);
             // The set's own drawing of the icon may put its working point elsewhere than the one the tool named.
-            let hotspot = icon.and_then(|icon| icon.tip()).unwrap_or(*hotspot);
+            let hotspot = icon.as_ref().and_then(SvgIcon::tip).unwrap_or(*hotspot);
             tool(&pen, icon, hotspot, *badge, side);
         }
         PaintedCursor::Badged { badge, .. } => badge_beside(&pen, *badge),
@@ -538,7 +538,7 @@ fn icon_on_halo(pen: &Pen, rect: Rect, icon: SvgIcon) {
     for dx in [-1.0, 0.0, 1.0] {
         for dy in [-1.0, 0.0, 1.0] {
             if dx != 0.0 || dy != 0.0 {
-                pen.push(Mark::Icon(rect.translate(Vec2::new(dx, dy) * pen.thin), icon, pen.halo));
+                pen.push(Mark::Icon(rect.translate(Vec2::new(dx, dy) * pen.thin), icon.clone(), pen.halo));
             }
         }
     }

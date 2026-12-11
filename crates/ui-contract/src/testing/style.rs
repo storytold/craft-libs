@@ -120,6 +120,17 @@ pub fn style_of<K: StyleKey, S: ComponentStyle>(ctx: &Context, cx: &StyleCx<'_>,
     resolve_style(cx, key, ctx, default)
 }
 
+/// The cached style trace for `key` in `cx`, as a traced region asks for it, built from the styles `default` gives on
+/// a miss.
+pub fn trace_of<K: StyleKey, S: ComponentStyle>(
+    ctx: &Context,
+    cx: &StyleCx<'_>,
+    key: K,
+    default: for<'a> fn(&StyleCx<'a>, K) -> S,
+) -> crate::style::Traced {
+    crate::style::resolve_trace(cx, key, ctx, default, "Trial", crate::style::PropSurfaces::default())
+}
+
 /// The base id of the face painted for `part` of the composite `id`.
 pub fn face_id(composite: &str, part: craft_behavior::PartRef) -> egui::Id {
     crate::primitives::face_id(crate::runtime::egui::memory::unique(composite), part)

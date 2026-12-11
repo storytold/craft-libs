@@ -49,6 +49,7 @@ pub struct SplitButtonStyle {
     /// The leading icon.
     #[style(icon)]
     icon: IconLook,
+    #[style(colors)]
     face: FaceLook,
     /// What each part adds over the surface: clear at rest, the variant's hover and pressed fills.
     part_fill: Stateful<StyleColor>,

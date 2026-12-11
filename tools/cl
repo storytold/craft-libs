@@ -3,9 +3,9 @@
 
     cl check <crate> [cargo args]                 cargo check of the crate's lib, bins and tests
     cl test <crate> [cargo args] [-- test args]   build the crate's tests (cargo test --no-run), then run each test binary
-    cl build gallery [cargo args]                 the debug gallery binary (target/debug/craft-ui-gallery)
+    cl build gallery [cargo args]                 the debug gallery binary (target/debug/themecraft)
     cl build <crate> [cargo args]                 cargo build of the crate's lib and bins
-    cl render <crate|ui> <Component> [--card] [--story <name>] [--out <dir>] [--threads N] [--theme <id>] [--mode light|dark] [--density compact|comfortable] [--contrast standard|high]
+    cl render <crate|ui> <Component> [--card] [--story <name>] [--out <dir>] [--threads N] [--theme <id> | --theme-file <path>] [--mode light|dark] [--density compact|comfortable] [--contrast standard|high]
                                                   the component's stories (--card: its Overview cards) as PNGs through the story-render bin
     cl features <crate>                           print the --features value cl adds for <crate>
     cl doctor                                     check the manifests for drift from the one feature resolution
@@ -806,7 +806,7 @@ def main():
             fail(f"cl {command} <crate> [args]")
         name, args = rest[0], rest[1:]
         if command == "build" and name == "gallery":
-            run(top, ["build"] + selected("craft-ui-gallery") + ["--bin", "craft-ui-gallery"] + args)
+            run(top, ["build"] + selected("craft-ui-gallery") + ["--bin", "themecraft"] + args)
         pkg, features = canonical(packages, name)
         if command == "check":
             run(top, with_features(["check"] + selected(pkg) + ["--tests"] + own_targets(packages[pkg]), features) + args)
@@ -816,7 +816,7 @@ def main():
         run(top, with_features(["build"] + selected(pkg) + own_targets(packages[pkg]), features) + args)
     if command == "render":
         if len(rest) < 2:
-            fail("cl render <crate|ui> <Component> [--card] [--story <name>] [--out <dir>] [--threads N] [--theme <id>] [--mode light|dark] [--density compact|comfortable] [--contrast standard|high]")
+            fail("cl render <crate|ui> <Component> [--card] [--story <name>] [--out <dir>] [--threads N] [--theme <id> | --theme-file <path>] [--mode light|dark] [--density compact|comfortable] [--contrast standard|high]")
         crate, component, options = rest[0], rest[1], rest[2:]
         short = crate.removeprefix("craft-")
         features = []

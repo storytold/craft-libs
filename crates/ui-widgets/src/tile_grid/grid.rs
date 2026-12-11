@@ -208,6 +208,7 @@ pub struct TileGridStyle {
     /// A header pinned over its group's tiles.
     pinned: StyleColor,
     /// The look of a group header: a heading row, which places the disclosure the grid declares.
+    #[style(colors)]
     header: ListRowStyle,
     /// The line down the middle of an insert gap under the pointer.
     insert: StyleColor,

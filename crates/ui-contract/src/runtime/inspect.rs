@@ -1,12 +1,14 @@
 //! Decision records and findings. Inspected regions ([`record`]) collect pipeline steps. Fixture frames also collect
 //! contract findings. The region's record is what the debug inspector draws: every component shown in it
-//! with its box and access facts, the hit areas the sensing core registered and the focus stops in Tab order.
+//! with its box and access facts, the hit areas the sensing core registered and the focus stops in Tab order. A traced
+//! region ([`record_traced`]) also gives each element the style trace of its component.
 
 use crate::runtime::egui::areas;
 use crate::runtime::egui::areas::Layer;
 use crate::runtime::egui::sizing::{Rerun, request_discard};
 use crate::runtime::reads::{self, BindKey};
 use crate::runtime::{focus, measure, pass_state, pointer};
+use crate::style::{Drawn, StyleColor, StyleTrace, Traced};
 use craft_behavior::PartRef;
 use craft_keymap::CommandRef;
 use egui::{Context, Id, IdMap, IdSet, Rect, Ui};
@@ -38,7 +40,35 @@ pub(crate) struct Log {
 
 /// Whether an explicit inspector region is collecting elements and their pipeline steps.
 pub(crate) fn recording(ctx: &Context) -> bool {
-    pass_state::with::<Log, _>(ctx, |log| !log.open.is_empty())
+    region(ctx) != Region::None
+}
+
+/// The kind of inspected region a component shows in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Region {
+    /// No region is open.
+    None,
+    /// The innermost open region records ([`record`]).
+    Recorded,
+    /// The innermost open region records and traces styles ([`record_traced`]).
+    Traced,
+}
+
+/// The kind of the innermost open region.
+pub(crate) fn region(ctx: &Context) -> Region {
+    pass_state::with::<Log, _>(ctx, |log| match log.open.last() {
+        None => Region::None,
+        Some(open) if open.traced => Region::Traced,
+        Some(_) => Region::Recorded,
+    })
+}
+
+/// The type name of a component without its path or generic arguments: `Select<'_, alloc::string::String>` is
+/// `Select`.
+pub(crate) fn component_name(type_name: &'static str) -> &'static str {
+    // Generic arguments go first: they hold paths of their own.
+    let name = type_name.split('<').next().unwrap_or(type_name);
+    name.rsplit("::").next().unwrap_or(name)
 }
 
 #[cfg(feature = "testing")]
@@ -139,6 +169,8 @@ pub struct Element {
     pub component: &'static str,
     /// The number of components it sits in within the region.
     pub depth: usize,
+    /// The layer it is drawn on: the region's own, or one the region's content shows (a floating window, a popup).
+    pub layer: areas::LayerKey,
     /// Its box, in the points of the region's layer.
     pub rect: Rect,
     /// The box inside its padding.
@@ -149,6 +181,14 @@ pub struct Element {
     pub stop: Option<usize>,
     /// The command bound to the control, when it has one.
     pub command: Option<CommandRef>,
+    /// Where each colour of the component's style comes from: set in a traced region ([`record_traced`]), on the
+    /// component and on each of its parts.
+    pub trace: Option<Arc<StyleTrace>>,
+    /// The colour each slot of `trace` shows, in its order.
+    pub colors: Option<Arc<[StyleColor]>>,
+    /// The state the component is drawn in, which picks the slots of `trace` it paints ([`StyleTrace::shown`]); a
+    /// part has its component's.
+    pub drawn: Option<Drawn>,
 }
 
 impl Element {
@@ -201,6 +241,57 @@ pub struct Recorded {
     pub elements: Vec<Element>,
     /// The hit areas, in the tree order of their components, a component's from the top start.
     pub hits: Vec<HitArea>,
+    traces: Arc<RegionTraces>,
+}
+
+/// Where the colours of a region's components come from: each traced component of the record with its style trace
+/// and the state it is drawn in. It holds no colour value, no box and no pointer state, so a value edit, a new layout
+/// or a hover leaves it equal; a component selected, checked, focused or disabled makes a new one. The region keeps
+/// the same `Arc` while it is equal ([`traces`]).
+#[derive(Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct RegionTraces {
+    /// The traced components (not their parts, which carry the same trace), in tree order.
+    pub elements: Vec<TracedElement>,
+}
+
+/// A traced component of a region.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct TracedElement {
+    /// Its place in the region's record (`Recorded::elements`).
+    pub at: usize,
+    /// The component.
+    pub id: Id,
+    /// Its style trace.
+    pub trace: Arc<StyleTrace>,
+    /// The state it is drawn in.
+    pub drawn: Drawn,
+}
+
+impl RegionTraces {
+    fn of(elements: &[Element]) -> RegionTraces {
+        let traced = elements.iter().enumerate().filter(|(_, element)| element.part.is_none());
+        let elements = traced.filter_map(|(at, element)| {
+            Some(TracedElement { at, id: element.id, trace: Arc::clone(element.trace.as_ref()?), drawn: element.drawn.unwrap_or_default() })
+        });
+        let elements = elements.collect();
+        RegionTraces { elements }
+    }
+
+    /// The traced component `id`.
+    pub fn element(&self, id: Id) -> Option<&TracedElement> {
+        self.elements.iter().find(|element| element.id == id)
+    }
+}
+
+/// By identity: the region keeps one `Arc` while its traces stay equal, and a new one only for different traces. A key
+/// made from it stays sound while its holder keeps the `Arc` (a derived value built from the traces holds them), so no
+/// later value can take its address.
+impl crate::contract::MemoProps for RegionTraces {
+    fn key(&self, key: &mut crate::contract::MemoKey) {
+        key.feed_hash(&std::ptr::from_ref(self).addr());
+    }
 }
 
 /// A replay at another place keeps the record its run made, moved with it.
@@ -210,7 +301,7 @@ impl crate::runtime::Shift for Arc<Recorded> {
             self.elements.iter().map(|element| Element { rect: by.rect(element.rect), content: by.rect(element.content), ..element.clone() });
         let hits =
             self.hits.iter().map(|hit| HitArea { rect: by.rect(hit.rect), bounds: by.rect(hit.bounds), clip: hit.clip.shifted(by), ..hit.clone() });
-        Arc::new(Recorded { layer: self.layer, elements: elements.collect(), hits: hits.collect() })
+        Arc::new(Recorded { layer: self.layer, elements: elements.collect(), hits: hits.collect(), traces: Arc::clone(&self.traces) })
     }
 
     fn snapped(&self, to: &Self, within: f32) -> Self {
@@ -228,11 +319,16 @@ impl crate::runtime::Shift for Arc<Recorded> {
             clip: hit.clip.snapped(&to.clip, within),
             ..hit.clone()
         });
-        Arc::new(Recorded { layer: self.layer, elements: elements.collect(), hits: hits.collect() })
+        Arc::new(Recorded { layer: self.layer, elements: elements.collect(), hits: hits.collect(), traces: Arc::clone(&self.traces) })
     }
 }
 
 impl Recorded {
+    /// Where the colours of the region's components come from.
+    pub fn traces(&self) -> &Arc<RegionTraces> {
+        &self.traces
+    }
+
     /// The clipped hit rectangles of the controls bound to `command`,
     /// in screen points, using the region's current layer transform.
     ///
@@ -263,6 +359,37 @@ impl Recorded {
         Some(hit.map_or(element.rect, |hit| hit.rect))
     }
 
+    /// `rect`, in the points of the region's layer, in screen points.
+    pub fn to_screen(&self, ctx: &Context, rect: Rect) -> Rect {
+        areas::layer_to_screen(ctx, self.layer) * rect
+    }
+
+    /// The innermost component (not a part) whose box holds the screen point `at`, as it shows: the one on the highest
+    /// layer in egui's order (a floating window's control over a docked one under it), then the deepest, and the later
+    /// of equals.
+    pub fn innermost_at(&self, ctx: &Context, at: egui::Pos2) -> Option<usize> {
+        let held = self.elements.iter().enumerate().filter(|(_, element)| element.part.is_none() && self.to_screen(ctx, element.rect).contains(at));
+        held.max_by_key(|(index, element)| (areas::layer_position(ctx, element.layer), element.depth, *index)).map(|(index, _)| index)
+    }
+
+    /// The layers the region's content shows on besides the region's own (its floating windows and popups), each once,
+    /// in tree order.
+    pub fn layers(&self) -> Vec<areas::LayerKey> {
+        let mut layers: Vec<areas::LayerKey> = Vec::new();
+        for element in &self.elements {
+            if element.layer != self.layer && !layers.contains(&element.layer) {
+                layers.push(element.layer);
+            }
+        }
+        layers
+    }
+
+    /// The component the one at `index` sits in; `index` itself at the top.
+    pub fn parent_of(&self, index: usize) -> usize {
+        let depth = self.elements[index].depth;
+        self.elements[..index].iter().rposition(|element| element.part.is_none() && element.depth < depth).unwrap_or(index)
+    }
+
     /// The stop rect of the element at `index` (as [`Recorded::stop_rect`]) mapped into the layer `target`.
     ///
     /// A region on another layer than its reader (a title bar's toolbar read from the ribbon's layer) has rects in
@@ -281,7 +408,7 @@ impl Recorded {
 struct Open {
     /// The layer the region is shown on, which the record's rects are in.
     layer: Layer,
-    elements: Vec<(Element, Layer)>,
+    elements: Vec<Element>,
     parts: Vec<Element>,
     /// The elements whose show has not finished, outermost first.
     stack: Vec<usize>,
@@ -289,6 +416,8 @@ struct Open {
     labels: Vec<(Id, Id)>,
     /// The text value noted for each component, kept for its facts, which may arrive later in the pass.
     text_values: IdMap<String>,
+    /// The region traces the styles of its components ([`record_traced`]).
+    traced: bool,
 }
 
 #[derive(Default)]
@@ -311,12 +440,31 @@ const KEEP_PASSES: u64 = 4;
 /// whether a region is open is part of a memoized view's key (`contract::MemoView`), so a view settled outside a
 /// region runs again in the pass that shows it inside one, and its run records the region's elements.
 pub fn record<R>(ui: &mut Ui, key: Id, body: impl FnOnce(&mut Ui) -> R) -> (R, Option<Arc<Recorded>>) {
+    record_in(ui, key, false, body)
+}
+
+/// [`record`], with each element carrying the style trace of its component ([`Element::trace`]): where each colour
+/// of its style comes from. A component's trace is worked out once per style type and key and cached with its
+/// style, and the region kind is part of a memoized view's key, as the open region is, so a view settled in a plain
+/// region runs once when shown in a traced one and replays its traces after that.
+pub fn record_traced<R>(ui: &mut Ui, key: Id, body: impl FnOnce(&mut Ui) -> R) -> (R, Option<Arc<Recorded>>) {
+    record_in(ui, key, true, body)
+}
+
+fn record_in<R>(ui: &mut Ui, key: Id, traced: bool, body: impl FnOnce(&mut Ui) -> R) -> (R, Option<Arc<Recorded>>) {
     let ctx = ui.ctx().clone();
     if ui.is_sizing_pass() || measure::active(&ctx) {
         return (body(ui), None);
     }
-    let open =
-        Open { layer: ui.layer_id(), elements: Vec::new(), parts: Vec::new(), stack: Vec::new(), labels: Vec::new(), text_values: IdMap::default() };
+    let open = Open {
+        layer: ui.layer_id(),
+        elements: Vec::new(),
+        parts: Vec::new(),
+        stack: Vec::new(),
+        labels: Vec::new(),
+        text_values: IdMap::default(),
+        traced,
+    };
     let noted = crate::runtime::replay::mark(&ctx);
     pass_state::with::<Log, _>(&ctx, |log| log.open.push(open));
     let out = body(ui);
@@ -326,20 +474,44 @@ pub fn record<R>(ui: &mut Ui, key: Id, body: impl FnOnce(&mut Ui) -> R) -> (R, O
     if let Some(noted) = noted {
         crate::runtime::replay::withdraw(&ctx, noted, replay_step);
     }
-    let recorded = Arc::new(finish(&ctx, open));
+    let recorded = settle(&ctx, key, finish(&ctx, open));
     keep(&ctx, key, &recorded);
     // A memoized view that replays this region keeps its record as the run left it.
     crate::runtime::replay::journal(&ctx, || (key, Arc::clone(&recorded)), |ctx, (key, recorded)| keep(ctx, *key, recorded));
     (out, Some(recorded))
 }
 
-/// Keeps `recorded` as the record of the region `key`.
+/// `recorded` as the region `key` keeps it: the kept `Arc` when the record is equal to it, else a new one that keeps
+/// the kept traces' `Arc` when only colours or boxes changed. A reader that keys on either `Arc` sees a change exactly
+/// when the content changed.
+fn settle(ctx: &Context, key: Id, mut recorded: Recorded) -> Arc<Recorded> {
+    let kept = pass_state::with::<Log, _>(ctx, |log| log.kept.get(&key).and_then(|kept| kept.recorded.clone()));
+    let Some(kept) = kept else { return Arc::new(recorded) };
+    if *kept.traces == *recorded.traces {
+        recorded.traces = Arc::clone(&kept.traces);
+    }
+    if *kept == recorded { kept } else { Arc::new(recorded) }
+}
+
+/// Keeps `recorded` as the record of the region `key`: the record's readers see an edit when it is another `Arc`, and
+/// the traces' readers ([`traces`]) when its traces are.
 fn keep(ctx: &Context, key: Id, recorded: &Arc<Recorded>) {
-    write(ctx, key, |kept| {
-        let changed = kept.recorded.as_deref() != Some(&**recorded);
-        kept.recorded = Some(Arc::clone(recorded));
-        changed
+    let pass = ctx.cumulative_pass_nr();
+    let (record, traces) = pass_state::with::<Log, _>(ctx, |log| {
+        log.kept.retain(|_, kept| kept.pass + KEEP_PASSES >= pass);
+        let kept = log.kept.entry(key).or_default();
+        kept.pass = pass;
+        let old = kept.recorded.replace(Arc::clone(recorded));
+        let record = !old.as_ref().is_some_and(|old| Arc::ptr_eq(old, recorded));
+        let traces = !old.as_ref().is_some_and(|old| Arc::ptr_eq(&old.traces, &recorded.traces));
+        (record, traces)
     });
+    if record {
+        edited(ctx, BindKey::Record(key), key);
+    }
+    if traces {
+        edited(ctx, BindKey::Record(traces_key(key)), key);
+    }
 }
 
 /// The latest record of the region `key`, read as a value: when the region shows later in the pass with a different
@@ -347,6 +519,18 @@ fn keep(ctx: &Context, key: Id, recorded: &Arc<Recorded>) {
 pub fn recorded(ctx: &Context, key: Id) -> Option<Arc<Recorded>> {
     note_read(ctx, key);
     pass_state::with::<Log, _>(ctx, |log| log.kept.get(&key).and_then(|kept| kept.recorded.clone()))
+}
+
+/// The traces of the latest record of the region `key`, read as a value: when the region shows later in the pass with
+/// other traces, the pass runs again. A value edit, a new layout or a hover leaves them as they were, so a reader that
+/// needs only where the colours come from reads this instead of [`recorded`].
+pub fn traces(ctx: &Context, key: Id) -> Option<Arc<RegionTraces>> {
+    note_read(ctx, traces_key(key));
+    pass_state::with::<Log, _>(ctx, |log| log.kept.get(&key).and_then(|kept| kept.recorded.as_ref().map(|recorded| Arc::clone(&recorded.traces))))
+}
+
+fn traces_key(key: Id) -> Id {
+    key.with("traces")
 }
 
 /// The element of the region `key` its list points at (the row under the pointer), read as a value.
@@ -378,20 +562,6 @@ fn note_read(ctx: &Context, key: Id) {
     reads::note(ctx, BindKey::Record(key), Id::NULL, measure::active(ctx), &[]);
 }
 
-/// Keeps what `edit` writes under `key`, and reruns the pass when it changed a record read earlier in the pass.
-fn write(ctx: &Context, key: Id, edit: impl FnOnce(&mut Kept) -> bool) {
-    let pass = ctx.cumulative_pass_nr();
-    let changed = pass_state::with::<Log, _>(ctx, |log| {
-        log.kept.retain(|_, kept| kept.pass + KEEP_PASSES >= pass);
-        let kept = log.kept.entry(key).or_default();
-        kept.pass = pass;
-        edit(kept)
-    });
-    if changed {
-        edited(ctx, BindKey::Record(key), key);
-    }
-}
-
 /// Notes an edit of the record `read` that `editor` made: a settled memoized view that read it runs, and so does the
 /// pass when something read it earlier in the pass.
 pub(crate) fn edited(ctx: &Context, read: BindKey, editor: Id) {
@@ -407,11 +577,12 @@ pub(crate) fn edited(ctx: &Context, read: BindKey, editor: Id) {
 fn finish(ctx: &Context, open: Open) -> Recorded {
     let from_screen = areas::layer_to_screen(ctx, open.layer).inverse();
     let to_region = |layer: Layer, rect: Rect| from_screen * (areas::layer_to_screen(ctx, layer) * rect);
-    let ids: IdSet = open.elements.iter().map(|(element, _)| element.id).collect();
+    let ids: IdSet = open.elements.iter().map(|element| element.id).collect();
     let mut elements: Vec<Element> = Vec::with_capacity(open.elements.len() + open.parts.len());
     let mut parts = open.parts;
     let labels = open.labels;
-    for (mut element, layer) in open.elements {
+    for mut element in open.elements {
+        let layer = element.layer;
         element.rect = to_region(layer, element.rect);
         element.content = to_region(layer, element.content);
         let id = element.id;
@@ -458,8 +629,11 @@ fn finish(ctx: &Context, open: Open) -> Recorded {
                 let Some(owner) = index.get(&(id, None)).copied() else { continue };
                 let rect = hits.iter().find(|hit| hit.owner == id && hit.part == part).map_or(elements[owner].rect, |hit| hit.rect);
                 let depth = elements[owner].depth + 1;
+                let (component, trace, colors, drawn) =
+                    (elements[owner].component, elements[owner].trace.clone(), elements[owner].colors.clone(), elements[owner].drawn);
+                let layer = elements[owner].layer;
                 let element =
-                    Element { id, part, component: elements[owner].component, depth, rect, content: rect, facts: None, stop: None, command: None };
+                    Element { id, part, component, depth, layer, rect, content: rect, facts: None, stop: None, command: None, trace, colors, drawn };
                 let at = owner + 1;
                 elements.insert(at, element);
                 for old in index.values_mut() {
@@ -473,7 +647,8 @@ fn finish(ctx: &Context, open: Open) -> Recorded {
         };
         elements[at].stop = Some(stop + 1);
     }
-    Recorded { layer: open.layer, elements, hits }
+    let traces = Arc::new(RegionTraces::of(&elements));
+    Recorded { layer: open.layer, elements, hits, traces }
 }
 
 /// Names each node without a name of its own by the nodes of the region that label it, as a screen reader reads it.
@@ -509,6 +684,10 @@ enum Step {
     Label { node: Id, label: Id },
     /// [`note_text_value`].
     TextValue { id: Id, value: String },
+    /// [`note_trace`].
+    Trace { id: Id, traced: Traced },
+    /// [`note_state`].
+    State { id: Id, drawn: Drawn },
 }
 
 /// A replay at another place moves the boxes the step records.
@@ -545,30 +724,50 @@ fn apply(ctx: &Context, step: &Step) -> bool {
                     part: None,
                     component,
                     depth: open.stack.len(),
+                    layer: *layer,
                     rect: Rect::NOTHING,
                     content: Rect::NOTHING,
                     facts: None,
                     stop: None,
                     command: None,
+                    trace: None,
+                    colors: None,
+                    drawn: None,
                 };
                 open.stack.push(open.elements.len());
-                open.elements.push((element, *layer));
+                open.elements.push(element);
             }
             Step::Close { id, rect, content } => {
-                let Some(at) = open.stack.iter().rposition(|index| open.elements[*index].0.id == *id) else { return true };
+                let Some(at) = open.stack.iter().rposition(|index| open.elements[*index].id == *id) else { return true };
                 let index = open.stack[at];
                 open.stack.truncate(at);
-                let element = &mut open.elements[index].0;
+                let element = &mut open.elements[index];
                 element.rect = *rect;
                 element.content = *content;
             }
             Step::Command { id, command } => {
-                let Some(at) = open.stack.iter().rposition(|index| open.elements[*index].0.id == *id) else { return true };
+                let Some(at) = open.stack.iter().rposition(|index| open.elements[*index].id == *id) else { return true };
                 let index = open.stack[at];
-                open.elements[index].0.command = command.clone();
+                open.elements[index].command = command.clone();
+            }
+            Step::Trace { id, traced } => {
+                if !open.traced {
+                    return false;
+                }
+                let Some(at) = open.stack.iter().rposition(|index| open.elements[*index].id == *id) else { return true };
+                let element = &mut open.elements[open.stack[at]];
+                element.trace = Some(Arc::clone(&traced.trace));
+                element.colors = Some(Arc::clone(&traced.colors));
+            }
+            Step::State { id, drawn } => {
+                if !open.traced {
+                    return false;
+                }
+                let Some(at) = open.stack.iter().rposition(|index| open.elements[*index].id == *id) else { return true };
+                open.elements[open.stack[at]].drawn = Some(*drawn);
             }
             Step::Facts { id, part, rect, facts } => {
-                let Some(owner) = open.elements.iter_mut().rev().find(|(element, _)| element.id == *id) else { return true };
+                let Some(owner) = open.elements.iter_mut().rev().find(|element| element.id == *id) else { return true };
                 match part {
                     None => {
                         let mut facts = facts.clone();
@@ -576,21 +775,26 @@ fn apply(ctx: &Context, step: &Step) -> bool {
                         if facts.value.is_none() {
                             facts.value = open.text_values.get(id).cloned();
                         }
-                        owner.0.facts = Some(facts);
+                        owner.facts = Some(facts);
                     }
                     Some(part) => {
-                        let (component, depth) = (owner.0.component, owner.0.depth + 1);
+                        let (component, depth, layer) = (owner.component, owner.depth + 1, owner.layer);
+                        let (trace, colors, drawn) = (owner.trace.clone(), owner.colors.clone(), owner.drawn);
                         open.parts.retain(|element| !(element.id == *id && element.part == Some(*part)));
                         open.parts.push(Element {
                             id: *id,
                             part: Some(*part),
                             component,
                             depth,
+                            layer,
                             rect: *rect,
                             content: *rect,
                             facts: Some(facts.clone()),
                             stop: None,
                             command: None,
+                            trace,
+                            colors,
+                            drawn,
                         });
                     }
                 }
@@ -600,8 +804,8 @@ fn apply(ctx: &Context, step: &Step) -> bool {
                 // Kept for facts that arrive later in the pass, and written on facts that already did. A value the
                 // node states itself wins over the text the adapter wrote.
                 let value = open.text_values.entry(*id).or_insert_with(|| value.clone());
-                let owner = open.elements.iter_mut().rev().find(|(element, _)| element.id == *id);
-                if let Some(facts) = owner.and_then(|(element, _)| element.facts.as_mut()) {
+                let owner = open.elements.iter_mut().rev().find(|element| element.id == *id);
+                if let Some(facts) = owner.and_then(|element| element.facts.as_mut()) {
                     facts.value.get_or_insert_with(|| value.clone());
                 }
             }
@@ -644,10 +848,19 @@ pub(crate) fn open_element(ui: &Ui, id: Id, component: &'static str) -> bool {
     if measure::active(ctx) {
         return false;
     }
-    // The type's own name: generic arguments go first, so `Select<'_, alloc::string::String>` is `Select`.
-    let component = component.split('<').next().unwrap_or(component);
-    let component = component.rsplit("::").next().unwrap_or(component);
-    run(ctx, Step::Open { id, component, layer: ui.layer_id() })
+    run(ctx, Step::Open { id, component: component_name(component), layer: ui.layer_id() })
+}
+
+/// Gives the open record of the component `id` its style trace, in a traced region; a replay of a memoized view
+/// around it gives it again.
+pub(crate) fn note_trace(ctx: &Context, id: Id, traced: Traced) {
+    run(ctx, Step::Trace { id, traced });
+}
+
+/// Gives the open record of the component `id` the state it is drawn in, in a traced region; a replay of a memoized
+/// view around it gives it again.
+pub(crate) fn note_state(ctx: &Context, id: Id, drawn: Drawn) {
+    run(ctx, Step::State { id, drawn });
 }
 
 /// Ends the record [`open_element`] started for `id`, with the box the component took and the box inside its padding.
@@ -749,5 +962,53 @@ pub(crate) mod trials {
         assert_eq!(value(after).as_deref(), Some("after"), "facts arriving before the text value list it");
         assert_eq!(value(again).as_deref(), Some("again"), "facts reported again keep the text value");
         assert_eq!(value(own).as_deref(), Some("own"), "a value the node states itself wins over the text value");
+    }
+}
+
+/// The slots a trace shows follow `Stateful::resolve`: built from slots, since a style with every kind of look is not
+/// needed to check the choice.
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod shown_trials {
+    use crate::style::{Drawn, SlotSource, SlotState, StyleTrace, TraceSlot};
+    use crate::testing::trial;
+    use craft_theme::{ColorToken, Flags, State};
+
+    fn slot(path: &str, state: SlotState) -> TraceSlot {
+        TraceSlot { slot: path.to_owned(), state, source: SlotSource::Role(ColorToken::TextNormal) }
+    }
+
+    fn shown(trace: &StyleTrace, state: State, flags: Flags) -> Vec<(String, SlotState)> {
+        trace.shown(Drawn::new(state, flags)).map(|slot| (slot.slot.clone(), slot.state)).collect()
+    }
+
+    #[trial]
+    fn the_shown_slots_follow_the_resolve_order() {
+        let fill = [
+            SlotState::Off(State::Rest),
+            SlotState::Off(State::Hover),
+            SlotState::Off(State::Disabled),
+            SlotState::On(State::Rest),
+            SlotState::On(State::Disabled),
+            SlotState::When(Flags::INVALID),
+        ];
+        let mut slots: Vec<TraceSlot> = fill.iter().map(|state| slot("fill", *state)).collect();
+        slots.push(slot("underline", SlotState::When(Flags::SELECTED)));
+        slots.push(slot("label", SlotState::Any));
+        let trace = StyleTrace { component: "Probe", slots };
+        let of = |path: &str, state: SlotState| (path.to_owned(), state);
+        let label = of("label", SlotState::Any);
+        assert_eq!(shown(&trace, State::Rest, Flags::empty()), [of("fill", SlotState::Off(State::Rest)), label.clone()], "at rest");
+        assert_eq!(
+            shown(&trace, State::Rest, Flags::SELECTED),
+            [of("fill", SlotState::On(State::Rest)), of("underline", SlotState::When(Flags::SELECTED)), label.clone()],
+            "selected: the on look, and the underline painted only then"
+        );
+        assert_eq!(shown(&trace, State::Rest, Flags::INVALID), [of("fill", SlotState::When(Flags::INVALID)), label.clone()], "a flag look wins");
+        assert_eq!(shown(&trace, State::Disabled, Flags::INVALID), [of("fill", SlotState::Off(State::Disabled)), label.clone()], "disabled wins");
+        assert_eq!(
+            shown(&trace, State::Disabled, Flags::SELECTED),
+            [of("fill", SlotState::On(State::Disabled)), label],
+            "disabled and on: the on disabled look"
+        );
     }
 }

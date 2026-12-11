@@ -1,4 +1,4 @@
-//! Macros of craft-ui: `#[derive(Component, Pattern, Props, ComponentStyle, TokenGroup, CommandSet, EnvValue, PlainData, MemoProps)]`,
+//! Macros of craft-ui: `#[derive(Component, Pattern, Props, ComponentStyle, StyleColors, TokenGroup, CommandSet, EnvValue, PlainData, MemoProps)]`,
 //! `words!`, `#[story]`, `#[craft_ui::testing::trial]` and `register_contract!`.
 #![warn(missing_docs)]
 
@@ -118,10 +118,25 @@ pub fn derive_memo_props(input: TokenStream) -> TokenStream {
 
 /// Writes `ComponentStyle` from `#[style(surface)]`, `#[style(focus)]` and `#[style(metrics)]` fields (one each),
 /// any number of `#[style(text)]` (`TextLook`) and `#[style(icon)]` (`IconLook`) fields, and
-/// `#[style(variants = [..])]` on the type.
+/// `#[style(variants = [..])]` on the type. It also writes `StyleColors` and `visit_colors`, which walk the fields
+/// that hold colours as `#[derive(StyleColors)]` does.
 #[proc_macro_derive(ComponentStyle, attributes(style))]
 pub fn derive_component_style(input: TokenStream) -> TokenStream {
     expanded(style::derive(input.into()))
+}
+
+/// Writes `StyleColors` for a look nested in a style: it walks every field whose type names a colour or look type
+/// (`StyleColor`, `Color32`, `Stroke`, `Shadow`, `SurfaceLook`, `TextLook`, `IconLook`, `FocusLook`, `TrackLook`) and every field
+/// marked `#[style(colors)]`, a nested look that implements `StyleColors` itself; on an enum, the fields of the
+/// variant the value holds. `ComponentStyle`'s derive walks its fields the same way.
+///
+/// The walk gives each colour the state it shows in. A `Stateful` field states its own; the focus ring shows only
+/// while focus is visible; a plain colour that the component paints only in some state declares it with
+/// `#[style(shown = "selected")]`: `hover`, `pressed`, `disabled`, or flags joined by `+` (`selected`, `checked`,
+/// `open`, `focus_visible`, …). Without it a plain colour counts as shown in every state.
+#[proc_macro_derive(StyleColors, attributes(style))]
+pub fn derive_style_colors(input: TokenStream) -> TokenStream {
+    expanded(style::derive_colors(input.into()))
 }
 
 /// Writes `EnvValue`; `#[env(style)]` also writes `AFFECTS_STYLE`, the style hash and the `StyleValue` marker,

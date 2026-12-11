@@ -134,6 +134,10 @@ The facade's rules and features are in [3.3](#33-the-craft-facade).
 
 An app that has no eframe `App` of its own implements `ShellApp` and starts with `shell::app::run` (`start_web` on the web), which installs the runtime and drives every frame. Both need the facade's `ui-app` feature.
 
+#### Follow the suite's appearance
+
+An app shows the suite's appearance selection (the theme for each mode, mode, contrast, motion, size and text size, library themes included) through one `craft::ui::shell::SuiteFollow`, built once with `SuiteFollow::open(ctx, app_id, AppDefaults)` (the suite folder of [suite-themes.md](suite-themes.md)). On `app::run`, the app returns it from `ShellApp::suite_follow`; before each frame the driver hands it the `.crafttheme` files dropped on any window (`follow.take_dropped(&mut output)`, before the app reads the output) and runs `follow.frame(ctx, &mut input)` on the input `frame_input` returned: it syncs, carries imports and removals on, applies the followed values to the root and claims theme drops for the next frame. An app with its own eframe `App` makes the same two calls in its `embed::before_input` closure. The app's Appearance menu (`ThemeMenu::of(&follow.themes(), follow.selection())`) writes the app's own choice in `selection.json` through `follow.choose`, which wins over the suite's where set, so a pick changes only that app. Its Appearance group (over `follow.view()`) edits an `AppearanceDraft` that the host previews with `follow.preview` and writes with `follow.commit`; its actions go to `follow.run` ([suite-themes.md](suite-themes.md)). The watcher wakes the app when the folder changes, and a frame with nothing new resolves no tokens. The accent, the app's sizes and its component set stay the app's own.
+
 #### Host the runtime from your own eframe `App`
 
 An app with its own eframe `App` calls the hooks in `craft::ui::shell::embed`. `app::run`'s driver calls the same hooks, so both kinds of app run the same code.
@@ -254,7 +258,7 @@ graph TD
 | `craft-ui-widgets` | 5 | Components: buttons, choices, display, forms, lists, menus, notices, text fields, value drags, pickers, tabs, tables, graphs, bars, level meters, and the layout components `Stack`, `Row`, `Grid` | |
 | `craft-ui-panels` | 5 | Sections, dialogs and the dialog host, docking, rails, and the canvas data patterns read without the canvas | `craft-quit` |
 | `craft-ui-canvas` | 5 and 6 | `Canvas` with its tool host, tools, rulers and navigator; the canvas controls; the full-window dialogs that show a canvas | |
-| `craft-ui-patterns` | 6 | Ready-made dialogs (form dialogs, PDF export), presets, preferences, dock areas and panels | `craft-pdf` (the PDF export dialog) |
+| `craft-ui-patterns` | 6 | Ready-made dialogs (form dialogs, PDF export), presets, preferences, dock areas and panels | `craft-pdf` (the PDF export dialog), `craft-theme-store` (the Appearance group) |
 | `craft-ui-shell` | 7 | `AppShell`, the title bar, and with `app` the eframe entry point | `craft-window` |
 | `craft-ui` | | The facade: re-exports the six crates under one root, so `craft_ui::buttons` is `craft_ui_widgets::buttons`. With `testing`, `craft_ui::testing` gathers every crate's test helpers | the six crates |
 
@@ -477,7 +481,18 @@ Use the first step that works.
 
 ### 4.7 Themes
 
-Seventeen built-in themes with 28 mode variants; the suite default is ArtCraft. A two-mode theme is one theme with a variant per mode, and a mode can carry a partial `seeds` override so each mode derives its own colours. Picking a two-variant theme sets both modes. A theme can name an icon pack that replaces the base icons it covers. The gallery is also the base of a theme editor. The themes are listed in [Appendix A](#built-in-themes).
+Seventeen built-in themes with 28 mode variants; the suite default is ArtCraft. A two-mode theme is one theme with a variant per mode, and a mode can carry a partial `seeds` override so each mode derives its own colours. Picking a two-variant theme sets both modes. A theme can name an icon pack that replaces the base icons it covers and an app-icon set that replaces the apps' own icons. The themes are listed in [Appendix A](#built-in-themes).
+
+The theme file is also the document of the theme editor, ThemeCraft, which is the gallery's Theme workspace. Four crates carry it:
+
+| Crate | Role |
+| --- | --- |
+| `craft-theme` | The theme model, file format (including icon pack and app-icon set files), built-in themes, edit operations (`craft_theme::edit`) |
+| `craft-theme-store` | The machine-local library, the suite selection and the watcher; the document commands save through it |
+| `craft-theme-editor` | Editing sessions with undo and drafts, the document commands, and the panels ([README](../crates/theme-editor/README.md)) |
+| `craft-ui-gallery` | Hosts the editor as ThemeCraft: workspace layout, bar, previews and dialogs |
+
+Editing, the library and the companion icon files are described in [suite-themes.md](suite-themes.md#editing-themes-in-themecraft).
 
 ## 5. Foundations
 
@@ -521,7 +536,8 @@ The Text size setting scales the roles only (0.83x, 1x, 1.17x, 1.33x), rounded t
 
 ### 5.3 Iconography
 
-- **Sets.** Phosphor is the base set: it draws every icon. The suite's default set is Lucide, which falls back to Phosphor. A theme picks its set with `icon_pack` ([suite-themes.md](suite-themes.md)): a built-in set (`craft.lucide`, `craft.phosphor`, `craft.carbon`, `craft.tabler`) or a pack in the suite library that replaces the icons it covers. Missing icons fall back to the base set, a library pack's to the default set. The resolved tokens carry the set, so every icon drawn under a theme, a theme scope included, follows it.
+- **Sets.** Phosphor is the base set: it draws every icon. The suite's default set is Lucide, which falls back to Phosphor. A theme picks its set with `icon_pack` ([suite-themes.md](suite-themes.md)): a built-in set (`craft.lucide`, `craft.phosphor`, `craft.carbon`, `craft.tabler`) or a pack in the suite library that replaces the icons it covers. Missing icons fall back to the base set, a library pack's to the built-in set its `base` names (the default set without one). The resolved tokens carry the set and the library pack, so every icon drawn under a theme, a theme scope included, follows it. The host loads library packs into the root (`RootEnv::set_icon_packs`, built with `IconPacks::follow` from the suite snapshot's `active_packs`); every theme scope reads the root's packs, so a draft that names any loaded pack previews it, and a scope can draw from packs of its own (`ThemeScope::icon_packs`: a theme editor's draft of a pack, while the root keeps the library's). A pack draws its icons as one silhouette in the icon's ink, and mirrors a drawing under right-to-left when the catalog marks its id directional.
+- **App icons.** An app's own icon is full colour and apart from the icon sets. The app ships it on its host (`HostBuilder::app_icon(AppIconSource)`: an SVG master and optional drawings for 16, 24 and 32 points). A theme's `app_icons` names a library app-icon set; the resolved tokens carry it as they carry the pack, from the sets the host loaded into the root (`RootEnv::set_app_icon_sets`, built with `AppIconSets::follow`), so a theme scope shows its own theme's set, and a scope can take sets of its own (`ThemeScope::app_icon_sets`: a theme editor's draft of a set, while the root keeps the library's). `EnvView::app_icon` is the set's entry for the host's `AppInfo::id`, else the shipped icon. `AppIcon` draws it (`AppIcon::of` draws another app's), at a token size or, for places that show an icon at its OS size, `AppIconSize::Real`; at 16, 24 and 32 points it draws the icon's own drawing for that size when it has one, rasterised at the physical pixel size. The runtime gives every window of the app the icon on Windows and Linux and follows a change at once; the root opens with the empty icon, so eframe's logo never shows, and macOS keeps the bundle's icon.
 - **Strokes.** 1.25 pt at the small size, 1.5 pt at medium and large.
 
 ### 5.4 Dimensions
@@ -551,7 +567,7 @@ Sizes are runtime tokens. The rule runs from the general to the specific:
 
 Push buttons take the button radius and the pill-shaped parts take the pill radius. Both are fully rounded by default and square in Classic, and each clamps to half the part's height.
 
-Themes never set sizes. The Size preset sets them, and apps may override them within validator limits. Adwaita, Breeze, Soft and Classic define their own corner radii and edge style (flat or bevel; only the Surface primitive reads the edge). These change how a component is drawn, not its geometry, placement or the workspace structure.
+Themes never set sizes. The Size preset sets them, and apps may override them within validator limits. Adwaita, Breeze, Soft and Classic define their own corner radii and edge style (flat or bevel; only the Surface primitive reads the edge). Under a bevel, raised controls, popups, dialogs, floating windows and tool palettes are lit on their top and left sides, and sunken areas, wells and frames on their bottom and right; a component whose own edge outlines one of these surfaces asks for it through `StyleCx::kind_edge`, so it keeps its line on a flat theme and shows the bevel on a bevelled one. These change how a component is drawn, not its geometry, placement or the workspace structure.
 
 ### 5.5 Elevation
 
@@ -584,7 +600,7 @@ app override  ->  suite choice (selection.json)  ->  app default
 
 #### 5.7.3 Contrast
 
-Standard contrast follows each theme's design. Derived colours reach the minimums. Pinned colours that fall short are kept and reported (`craft-theme check`, the gallery token browser, a "Low contrast" label in the theme picker), never rewritten. High contrast fixes every failing pair in the table, pinned or not.
+Standard contrast follows each theme's design. Derived colours reach the minimums. Pinned colours that fall short are kept and reported (`themecraft-cli check`, the gallery token browser, a "Low contrast" label in the theme picker), never rewritten. High contrast fixes every failing pair in the table, pinned or not.
 
 | Class | Pairs | Standard | High |
 | --- | --- | --- | --- |
@@ -705,7 +721,7 @@ New code follows the same rule. A new feature adds tests only for logic with rea
 | API map | `migration/api-map/*.toml` have the shape the migration tools read ([9.8](#98-breaking-changes)) | The facade's `api_map` trial |
 | Token dumps | Text files of resolved tokens per theme-mode variant, contrast (standard, high) and size (Compact, Comfortable). Rewrite with `UPDATE_DUMPS=1`; the dumps of the workspace stay under a line budget | `crates/theme/tests/dumps` |
 | Facade checks | The `craft` features table matches the member crates; no family's `ui` depends on another family's `ui`; the egui fork check | `crates/craft/tests` |
-| Theme check | `craft-theme check <file>`: contrast report, adjustments, invalid fields | The `craft-theme` binary |
+| Theme check | `themecraft-cli check <file>`: contrast report, adjustments, invalid fields | The `themecraft-cli` binary |
 | Design lint | `craft-design-lint check` (syn), `check-clippy` and `structure` (layer map, imports, exceptions, clones) | [8.3](#83-design-lint) |
 
 Text dumps of every token are the regression gate for the theme. The story renderer (`cl render`) writes a component's stories to PNG files for a before-and-after look; no test compares pictures.
@@ -806,7 +822,7 @@ Size: about 185 library tasks, plus about 28 PhotoCraft tasks and about 20 Vecto
 
 **Step 4: files, preferences, text and fonts, colour, previews.**
 
-- Delivers: the file service, New Document, export dialogs, print, file intake; preferences over a settings document with `AppearancePage` and recovery; font picker, canvas text editor, style panels; colour picker dialog, droppers, samplers, screen picker, swatch panel, palettes, CMS additions; preview panes and job progress.
+- Delivers: the file service, New Document, export dialogs, print, file intake; preferences over a settings document with `AppearanceGroup` and recovery; font picker, canvas text editor, style panels; colour picker dialog, droppers, samplers, screen picker, swatch panel, palettes, CMS additions; preview panes and job progress.
 - PhotoCraft deletes: its file dialogs, most preferences code, recovery and path code, family picker, colour panel and picker bodies, job UI.
 - VectorCraft adopts steps 1 to 4 on its port branch in one pass.
 
@@ -900,7 +916,7 @@ The library replaces upstream's `craft-ui` crate, and changes public items in `c
 | UI library as six crates and the `craft-ui` facade, the API map | built |
 | Gallery with Components and Theme workspaces, Variants, app preview; the story renderer | built |
 | `cl` build loop with one feature set, dev and `gallery` profiles ([development.md](development.md)) | built |
-| Design lint, `craft-theme check` | built |
+| Design lint, `themecraft-cli check` | built |
 | PhotoCraft | Builds against the library through step 6a and is moving its dialogs onto it. Most panels, dialogs, canvas overlays and adjustment editors are still its own code, restyled by the theme |
 | macOS | The port builds on macOS; window, title bar and menu bar checks pass |
 | Comparison | Screenshots of 59 screens, current PhotoCraft beside the port, refreshed after each port batch |
@@ -972,12 +988,12 @@ Seventeen themes, 28 mode variants. The suite default is ArtCraft.
 | Breeze | light, dark | Flat; 5 px corners |
 | Soft | light, dark | Low contrast (declared); corners rounder by +1 / +2 / +2 |
 | Classic | light | Square, bevelled; 1 pt bevel, all radii 0 |
-| VectorCraft Modern | light, dark | Cool blue-grey, coral accent; bar grips |
-| VectorCraft Modern Medium | light, dark | VectorCraft Modern with mid-tone panels |
+| VectorCraft Modern | light, dark | Coral accent; blue-black dark, cool near-white light |
+| VectorCraft Modern Medium | light, dark | The same accent; lighter dark, light grey light |
 | Solarized Light | light | Warm cream, the light side of Solarized |
 | Tokyo Night | light, dark | Deep navy with bright blue in dark, light blue-grey with deeper blue in light; from a published palette |
 | Nord | dark | Cool arctic blue-greys, from a published palette |
-| One Dark | dark | Blue-grey with soft syntax colours, from a published palette
+| One Dark | dark | Blue-grey with soft syntax colours, from a published palette |
 | Gruvbox | light, dark | Warm browns and creams, from a published palette |
 
 ### Generic or family placement
@@ -1670,7 +1686,7 @@ Text processing below the composer, and text UI.
 
 #### craft-theme
 
-The theme model: colour, scale and token primitives, semantic tokens, contrast rules, the theme file format, built-in themes, and the `craft-theme check` command. No egui. New on the branch.
+The theme model: colour, scale and token primitives, semantic tokens, contrast rules, the theme file format, built-in themes, and the check run by `themecraft-cli check`. No egui. New on the branch.
 
 | Module | Holds | State |
 | --- | --- | --- |
@@ -1698,7 +1714,6 @@ The suite's theme files, machine-local library and shared selection, with a lock
 | `copy` | Import as copy | exists |
 | `selection`, `store` | `selection.json` and the lock and revision protocol; the theme library | exists |
 | `testing` | Fixtures for adapter tests | exists |
-| `ui::appearance` | `AppearancePage`: the whole appearance settings page | planned, step 4 |
 
 #### craft-timeline
 
@@ -1793,7 +1808,7 @@ The derives and macros of the UI library: `Component`, `Props`, `ComponentStyle`
 | `patterns::blend_keys` | Blend-mode key picker | exists |
 | `patterns::form_dialogs` | Form dialogs, among them `PdfExportDialog` over `craft-pdf`'s settings; `FileListPicker`, `FileList`, `FileListMode`, `FileListPickerOutput`, `FileListWords` | exists |
 | `patterns::panels` | `Inspector`, `CommandPalette`, `Tour`, `HistoryPanel`, `ModifierKeysPanel`, `EventsPanel` | exists |
-| `patterns::preferences` | `PreferencesWindow` and its pages | exists |
+| `patterns::preferences` | `PreferencesWindow` and its pages; `appearance`: `AppearanceGroup`, its theme list and `ThemeThumbnail` over the suite selection | exists |
 | `patterns::presets` | The preset browser over a generic preset library model | exists |
 
 #### craft-ui-shell
