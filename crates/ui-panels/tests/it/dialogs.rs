@@ -1181,6 +1181,45 @@ fn a_dialogs_close_x_stands_in_the_corner_on_the_title_capitals() {
     }
 }
 
+/// Under `DialogHeaderLook::Band` the title band reaches down to the header's rule, across the room the header keeps
+/// under its row, so no unfilled strip shows between the band and the rule.
+#[trial]
+fn a_dialogs_title_band_reaches_its_rule() {
+    use craft_ui::dialog::DialogHeaderLook;
+    let mut fixture = Fixture::new(|ui| {
+        let mut open = true;
+        Dialog::new("Grid").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+            Text::new("Snap to grid").show(ui);
+        });
+    });
+    fixture.root_value(DialogHeaderLook::Band);
+    fixture.settle().record_paint();
+    fixture.frame(Vec::new());
+    let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+    let title = fixture.by_role(craft_ui::contract::Role::HEADING).first().map(|d| d.rect).expect("the title is shown");
+    let body = fixture.by_label("Snap to grid").expect("the body text").rect;
+    let mut painted = Vec::new();
+    for clipped in fixture.take_paint().map(|paint| paint.shapes).unwrap_or_default() {
+        flatten(clipped.clip_rect, clipped.shape, &mut painted);
+    }
+    let between = |rect: Rect| rect.bottom() > title.bottom() - 0.5 && rect.bottom() < body.top();
+    let band = painted
+        .iter()
+        .find_map(|(_, shape)| match shape {
+            egui::Shape::Rect(rect) if rect.fill.a() > 0 && rect.rect.width() >= dialog.width() / 2.0 && between(rect.rect) => Some(rect.rect),
+            _ => None,
+        })
+        .expect("the title band is painted");
+    let rule = painted
+        .iter()
+        .map(|(_, shape)| shape.visual_bounding_rect())
+        .filter(|rect| rect.is_positive() && rect.height() <= 2.5 && rect.width() >= title.width() / 2.0 && rect.top() >= title.bottom() - 0.5)
+        .filter(|rect| rect.bottom() < body.top())
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("the header's rule is painted");
+    assert!(band.bottom() >= rule.top() - 0.5, "the band reaches the rule: band {band:?}, rule {rule:?}");
+}
+
 /// Every shape `shape` holds, each with the clip it is painted under.
 fn flatten(clip: Rect, shape: egui::Shape, out: &mut Vec<(Rect, egui::Shape)>) {
     match shape {
