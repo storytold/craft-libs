@@ -68,6 +68,7 @@ craft_ui::words! {
         kerning: "character.kerning" = "Kerning";
         metrics: "character.metrics" = "Metrics";
         optical: "character.optical" = "Optical";
+        other: "character.other" = "Other";
         tracking: "character.tracking" = "Tracking";
         leading_hint: "character.leadingHint" = "Leading (set to the font size × auto-leading when Auto)";
         kerning_hint: "character.kerningHint" = "Kerning: Metrics, Optical or a value in 1/1000 em (Alt+←/→ at the caret)";
@@ -228,6 +229,10 @@ const AUTO_LEADING: f32 = 1.2;
 /// The kerning menu's number rows.
 const KERNING_PRESETS: [f32; 14] = [0.0, -100.0, -75.0, -50.0, -25.0, -10.0, -5.0, 5.0, 10.0, 25.0, 50.0, 75.0, 100.0, 200.0];
 
+/// The kerning menu's number rows with [`CharacterControls::grouped_presets`]: the negatives, 0 and the positives, in
+/// groups split by separators.
+const KERNING_GROUPS: [&[f32]; 3] = [&[-100.0, -75.0, -50.0, -25.0, -10.0, -5.0], &[0.0], &[5.0, 10.0, 25.0, 50.0, 75.0, 100.0, 200.0]];
+
 /// The most decimals the menus' number rows show.
 const PRESET_DECIMALS: usize = 2;
 
@@ -237,6 +242,8 @@ const AUTO_ROW: u32 = 0;
 const METRICS_ROW: u32 = 0;
 /// The kerning menu's Optical row.
 const OPTICAL_ROW: u32 = 1;
+/// The size menu's Other row, which is never picked.
+const OTHER_ROW: u32 = 0;
 
 /// The range of the size field, points.
 pub(crate) const SIZE_RANGE: RangeInclusive<f64> = 0.1..=1296.0;
@@ -917,6 +924,17 @@ pub struct CharacterControls<'a> {
     /// The methods the Anti-aliasing select offers (with `CharacterRows::ANTI_ALIAS`).
     #[prop]
     anti_alias_methods: &'a [TextAntiAlias],
+    /// Groups the size and kerning menus as PhotoCraft's: the size menu starts with a dimmed Other row that cannot be
+    /// picked and a separator, and the kerning menu puts 0 between separators, after the negatives and before the
+    /// positives. Off by default: the size menu lists the sizes alone and the kerning menu starts its numbers with 0.
+    /// The leading and tracking menus are the same either way.
+    #[prop]
+    grouped_presets: bool,
+    /// Whether the text is being edited (a caret or characters selected in it). `Some(false)`, for a layer that is
+    /// only selected, dims the kerning menu's number rows so they cannot be picked; Metrics and Optical stay
+    /// enabled. `None`, the default, keeps every row enabled.
+    #[prop]
+    text_editing: Option<bool>,
     /// The text the number fields edit; see [`edit_target`](Self::edit_target).
     edit_target: Option<IdSalt>,
 }
@@ -941,6 +959,8 @@ impl<'a> CharacterControls<'a> {
             axes_layout: AxesLayout::default(),
             rows: CharacterRows::default(),
             anti_alias_methods: &TextAntiAlias::BAR,
+            grouped_presets: false,
+            text_editing: None,
             edit_target: None,
         }
     }
@@ -977,14 +997,26 @@ impl<'a> CharacterControls<'a> {
 
         let size_presets = size_menu(&units, unit);
         let leading_presets = leading_menu(&words, values.leading, &size_presets);
+        let size_presets: Vec<Entry<NumberPick>> = if self.grouped_presets {
+            let other = Entry::new(NumberPick::Choice(OTHER_ROW), words.other.clone()).enabled(false).stepped(false);
+            [other, Entry::separator()].into_iter().chain(size_presets).collect()
+        } else {
+            size_presets
+        };
         let tracking_presets = number_presets(&units, TRACKING_PRESETS.iter().copied());
+        let kerning_numbers = if self.grouped_presets {
+            number_presets(&units, KERNING_GROUPS.iter().copied())
+        } else {
+            number_presets(&units, std::iter::once(&KERNING_PRESETS[..]))
+        };
+        let numbers_enabled = self.text_editing != Some(false);
         let kerning_presets: Vec<Entry<NumberPick>> = [
             Entry::new(NumberPick::Choice(METRICS_ROW), words.metrics.clone()).checked(values.kerning == Some(Kerning::Metrics)),
             Entry::new(NumberPick::Choice(OPTICAL_ROW), words.optical.clone()).checked(values.kerning == Some(Kerning::Optical)),
             Entry::separator(),
         ]
         .into_iter()
-        .chain(KERNING_PRESETS.iter().map(|&p| Entry::new(NumberPick::Number(f64::from(p)), units.number(f64::from(p), 0..=PRESET_DECIMALS))))
+        .chain(kerning_numbers.into_iter().map(|entry| entry.enabled(numbers_enabled)))
         .collect();
 
         let style_entries = string_entries(styles.iter().map(|name| (name.clone(), name.clone())));

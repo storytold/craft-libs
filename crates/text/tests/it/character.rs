@@ -321,3 +321,83 @@ fn character_scale_menus_apply_the_selected_percentage() {
         assert!(picked.borrow().contains(&expected), "{label} applies the selected percentage");
     }
 }
+
+/// The rows of the presets list of the field labelled `field`, opened from its arrow, top to bottom: each row's name,
+/// its top edge and whether it is disabled.
+fn preset_rows(fixture: &mut Fixture, field: &str) -> Vec<(String, f32, bool)> {
+    use craft_ui::contract::Role;
+
+    let rect = fixture.by_label(field).unwrap_or_else(|| panic!("the {field} field is shown")).rect;
+    fixture.click_at(egui::pos2(rect.right() - 8.0, rect.center().y)).settle();
+    let mut rows: Vec<(String, f32, bool)> = fixture
+        .by_role(Role::LIST_BOX_OPTION)
+        .into_iter()
+        .map(|row| {
+            let name = fixture.tree().name_of(row.node).unwrap_or_default().to_owned();
+            (name, row.rect.top(), fixture.tree().is_disabled_key(row.node))
+        })
+        .collect();
+    rows.sort_by(|a, b| a.1.total_cmp(&b.1));
+    rows
+}
+
+/// The size menu with grouped presets starts with a dimmed Other row that a click does not pick, set off from the sizes
+/// by a separator, and the sizes follow it as before (photocraft#17961).
+#[trial]
+fn the_grouped_size_menu_starts_with_an_other_row_that_cannot_be_picked() {
+    use craft_text::ui::character::{CharacterChange, SIZE_PRESETS};
+    use std::{cell::RefCell, rc::Rc};
+
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { size: Some(12.0), ..CharacterValues::default() };
+        let out = CharacterControls::new("Character", &values, &[], &[]).grouped_presets(true).show(ui);
+        sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().cloned()));
+    });
+    fixture.room(vec2(402.0, 900.0)).settle();
+    let rows = preset_rows(&mut fixture, "Font size");
+    let (first, top, disabled) = rows.first().cloned().expect("the size menu has rows");
+    assert_eq!(first, "Other", "the size menu starts with Other: {rows:?}");
+    assert!(disabled, "the Other row is disabled");
+    let sizes: Vec<Option<f32>> = rows[1..].iter().map(|row| row.0.split_whitespace().next().and_then(|n| n.parse().ok())).collect();
+    // The list scrolls, so the rows shown are the first sizes.
+    let presets = SIZE_PRESETS.map(Some);
+    assert!(sizes.len() > 1 && presets.starts_with(&sizes), "the sizes follow Other in order: {rows:?}");
+    let pitch = rows[2].1 - rows[1].1;
+    assert!(rows[1].1 - top > pitch, "a separator sets Other off from the sizes: {rows:?}");
+
+    let other = fixture.by_label("Other").expect("the Other row is shown");
+    fixture.click(&other).settle();
+    assert!(!edits.borrow().iter().any(|edit| matches!(edit, CharacterChange::Size(_))), "a click on Other picks no size: {:?}", edits.borrow());
+}
+
+/// The kerning menu with grouped presets lists the negatives, 0 between separators, then the positives; while the
+/// text is only selected its numbers are dimmed and Metrics and Optical are not, and while it is edited every row is
+/// enabled (photocraft#17961).
+#[trial]
+fn the_grouped_kerning_menu_puts_0_between_the_signs_and_dims_its_numbers_outside_editing() {
+    for editing in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            let values = CharacterValues { kerning: Some(Kerning::Metrics), ..CharacterValues::default() };
+            CharacterControls::new("Character", &values, &[], &[]).grouped_presets(true).text_editing(editing).show(ui);
+        });
+        fixture.room(vec2(402.0, 900.0)).settle();
+        let rows = preset_rows(&mut fixture, "Kerning");
+        let at = |name: &str| rows.iter().position(|row| row.0 == name).unwrap_or_else(|| panic!("the kerning menu has {name}: {rows:?}"));
+        let numbers: Vec<f64> = rows.iter().filter_map(|row| row.0.replace('\u{2212}', "-").parse().ok()).collect();
+        let zero = at("0");
+        let (last_negative, first_positive) = (at("-5"), at("5"));
+        assert!(last_negative < zero && zero < first_positive, "0 sits between the negatives and the positives: {rows:?}");
+        assert!(numbers.iter().take_while(|n| **n < 0.0).count() == 6, "the negatives come first among the numbers: {numbers:?}");
+        let pitch = rows[last_negative].1 - rows[last_negative - 1].1;
+        assert!(rows[zero].1 - rows[last_negative].1 > pitch, "a separator comes before 0: {rows:?}");
+        assert!(rows[first_positive].1 - rows[zero].1 > pitch, "and one after it: {rows:?}");
+        for name in ["Metrics", "Optical"] {
+            assert!(!rows[at(name)].2, "{name} stays enabled (editing: {editing})");
+        }
+        for row in rows.iter().filter(|row| row.0.replace('\u{2212}', "-").parse::<f64>().is_ok()) {
+            assert_eq!(row.2, !editing, "the number {} is disabled only outside editing (editing: {editing})", row.0);
+        }
+    }
+}
