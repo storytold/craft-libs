@@ -961,8 +961,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             cx.commit();
         }
         let rule = self.rule();
-        let from = self.shown_number(cx.value()).unwrap_or_else(|| rule.blank());
+        let shown = self.shown_number(cx.value());
+        let from = shown.unwrap_or_else(|| rule.blank());
         let next = match &self.stepper {
+            // A blank field whose range leaves out 0 starts at the end of the range nearest 0: the step lands there
+            // instead of one step past it.
+            _ if shown.is_none() && from != 0.0 => from,
             Some(stepper) => rule.settle(stepper.next(from, notches, scale)),
             None if self.round_trip_f32 => rule.settle(from + f64::from(notches) * rule.step * scale),
             None if self.step_keeps_decimals => rule.offset(from, notches, scale),

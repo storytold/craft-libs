@@ -367,6 +367,25 @@ fn arrows_step_to_the_next_multiple_and_stay_in_range() {
     assert_eq!(rig.value(), Some(0.0), "Shift moves ten steps and stops at the start of the range");
 }
 
+/// A blank field whose range leaves out 0 steps onto the end of the range nearest 0, not one step past it.
+#[trial]
+fn a_step_from_blank_lands_on_the_end_of_a_range_that_leaves_out_zero() {
+    for (range, end) in [(1.0..=500.0, 1.0), (-500.0..=-2.0, -2.0)] {
+        for key in [Key::ArrowUp, Key::ArrowDown] {
+            let mut rig = Rig::new(10.0, Some(range.clone()));
+            *rig.value.borrow_mut() = None;
+            rig.focus();
+            rig.key(key, Modifiers::NONE);
+            assert_eq!(rig.value(), Some(end), "{key:?} from blank in {range:?} lands on {end}");
+        }
+    }
+    let mut rig = Rig::new(10.0, Some(0.0..=7.0));
+    *rig.value.borrow_mut() = None;
+    rig.focus();
+    rig.key(Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(rig.value(), Some(1.0), "a range that holds 0 still steps one from blank");
+}
+
 /// Left and Right move the caret in the text, with or without Shift, and leave the value alone; Up and Down step it.
 #[trial]
 fn horizontal_arrows_move_the_caret_and_leave_the_value() {
