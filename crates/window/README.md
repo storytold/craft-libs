@@ -162,8 +162,11 @@ The platform items include Undo, Redo, Cut, Copy, Paste, Delete and Select All. 
   else the nearest, else the primary; sizes clamp to the monitor's usable area and `min`. Positions
   are physical pixels (negative left of or above the primary). `Defaults::no_position` (Wayland)
   neither reads nor returns a position. Full screen returns only with `Defaults::restore_fullscreen`.
-- `Store::open(app_id)` keeps `window.json` beside `config.toml` (same folder rules as
-  `craft-settings`), `Store::in_memory()` keeps nothing. `get`, `set`, `save`.
+- `Store::for_settings::<T>()` keeps `window.json` beside the `config.toml` of the app's
+  `craft_settings::Settings` type `T`: the same folder name, portable marker and portable folder.
+  An app that opens its settings with its own `Location` or `Probe` passes the same ones to
+  `Store::for_settings_with::<T>(location, probe)`. `Store::open(app_id)` does the same for an app that uses the `craft-settings` defaults.
+  `Store::in_memory()` keeps nothing. `get`, `set`, `save`.
   Format: `{ "schema_version": 1, "windows": { "main": Placement, "<key>": Placement } }`.
   Writes are atomic and private; a damaged file is moved aside as `window.broken-<ts>.json`; a newer
   `schema_version` is read-only; unknown keys are written back unchanged.
