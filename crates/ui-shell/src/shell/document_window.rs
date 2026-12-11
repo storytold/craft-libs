@@ -142,10 +142,13 @@ impl<'a> DocumentWindow<'a> {
             _ => Vec2::ZERO,
         };
         let asked = facts.inner.size() - canvas.size() + wanted;
-        let size = capped(asked * zoom, monitor, frame, min * zoom) / zoom;
+        let zoomed = asked * zoom;
+        let capped_size = capped(zoomed, monitor, frame, min * zoom);
+        let size = capped_size / zoom;
         host.set_outer(viewport, Rect::from_center_size(outer.center(), size + frame / zoom));
-        // A size the minimum raised still shows the whole document: `Fits`.
-        if size.x < asked.x || size.y < asked.y { Some(Wrapped::Capped) } else { Some(Wrapped::Fits) }
+        // A size the minimum raised still shows the whole document: `Fits`. Compared before the division by `zoom`,
+        // so the f32 round trip cannot turn a fitting request into `Capped`.
+        if capped_size.x < zoomed.x || capped_size.y < zoomed.y { Some(Wrapped::Capped) } else { Some(Wrapped::Fits) }
     }
 
     /// A window titled `title`, resizable, with the installed decision's frame.

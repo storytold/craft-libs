@@ -189,6 +189,27 @@ fn a_wrapped_document_window_is_capped_in_the_desktops_points_under_an_interface
     assert!(fits.size.is_some_and(|size| near(size, vec2(800.0, 430.0))), "the wanted size is kept: {:?}", fits.size);
 }
 
+/// A size that fits the work area is `Fits` whatever the zoom: dividing the capped size by a zoom that is not a power of
+/// two moves it by an f32 ulp, which must not read as a cap.
+#[trial]
+fn a_fitting_wrapped_document_window_is_not_capped_by_float_rounding_under_a_zoom() {
+    let zoom = 1.5;
+    let system = FakeSystem::new();
+    system.set_monitors(vec![Monitor::new(MonitorKey::new("DP-1", [1920, 1080]), [0, 0], [1920, 1080], 1.0).with_work_px([0, 0], [1920, 1040])]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(system)));
+    windows.root_env(RootEnv::default().scale(Scale::new(zoom)));
+    let inner = Rect::from_min_size(pos2(100.0, 100.0), vec2(300.0, 200.0));
+    let body_canvas = Rect::from_min_size(pos2(0.0, 30.0), vec2(300.0, 170.0));
+    for _ in 0..3 {
+        wrap_frame(&windows, normal(inner), None);
+    }
+    // The canvas spans the inner width, so the asked inner width is the wanted width.
+    for width in [240.4_f32, 333.3, 517.7, 799.9] {
+        let fits = wrap_frame(&windows, normal(inner), Some((body_canvas, vec2(width, 400.0))));
+        assert_eq!(fits.wrapped, Some(Wrapped::Fits), "a width of {width} fits the work area at zoom {zoom}");
+    }
+}
+
 /// A body that fills its room gets the window's room, not a scroll region's unbounded extent, in the OS window and
 /// on the fallback layer.
 #[trial]
