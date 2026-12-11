@@ -139,6 +139,35 @@ impl Tick {
     pub const fn new(at: f32, rank: TickRank) -> Self {
         Tick { at, rank }
     }
+
+    /// The ends of this tick's line along `edge` of `rect` in `face`, where [`ticks`] paints it: a minor tick
+    /// `TICK_MINOR` long, a mid one `TICK_MID`, a major one across the whole depth of `rect`. The edge face hangs it
+    /// from `edge`; the centred face centres it on `rect`'s middle line.
+    pub fn span(&self, rect: Rect, edge: TickEdge, face: RulerFace) -> (Pos2, Pos2) {
+        let depth = match edge {
+            TickEdge::Bottom | TickEdge::Top => rect.height(),
+            TickEdge::Left | TickEdge::Right => rect.width(),
+        };
+        let length = match self.rank {
+            TickRank::Minor => TICK_MINOR,
+            TickRank::Mid => TICK_MID,
+            TickRank::Major => depth,
+        };
+        match (face, edge) {
+            (RulerFace::Edge, TickEdge::Bottom) => (pos2(rect.left() + self.at, rect.bottom()), pos2(rect.left() + self.at, rect.bottom() - length)),
+            (RulerFace::Edge, TickEdge::Top) => (pos2(rect.left() + self.at, rect.top()), pos2(rect.left() + self.at, rect.top() + length)),
+            (RulerFace::Edge, TickEdge::Left) => (pos2(rect.left(), rect.top() + self.at), pos2(rect.left() + length, rect.top() + self.at)),
+            (RulerFace::Edge, TickEdge::Right) => (pos2(rect.right(), rect.top() + self.at), pos2(rect.right() - length, rect.top() + self.at)),
+            (RulerFace::Centred, TickEdge::Bottom | TickEdge::Top) => {
+                let (x, y) = (rect.left() + self.at, rect.center().y);
+                (pos2(x, y - length / 2.0), pos2(x, y + length / 2.0))
+            }
+            (RulerFace::Centred, TickEdge::Left | TickEdge::Right) => {
+                let (x, y) = (rect.center().x, rect.top() + self.at);
+                (pos2(x - length / 2.0, y), pos2(x + length / 2.0, y))
+            }
+        }
+    }
 }
 
 /// The cells of the transparency checkerboard: their side and the two colours. A field left unset takes the
@@ -478,6 +507,22 @@ pub enum GridCrowding {
     Hide,
     /// Doubles the step, at most 32 times, until the lines fit.
     Thin,
+    /// Draws lines down to 1 screen point apart, a faint wash zoomed out (DeckCraft's slide grid), and
+    /// nothing for an axis whose lines come closer.
+    Dense,
+}
+
+/// The smallest step, in screen points, at which a [`GridCrowding::Dense`] grid axis draws.
+const DENSE_STEP: f64 = 1.0;
+
+impl GridCrowding {
+    /// The smallest step, in screen points, at which an axis draws.
+    fn min_step(self) -> f64 {
+        match self {
+            GridCrowding::Hide | GridCrowding::Thin => MIN_STEP,
+            GridCrowding::Dense => DENSE_STEP,
+        }
+    }
 }
 
 /// The lines of one axis: positions along it, in the grid's space.
@@ -490,34 +535,35 @@ pub struct GridAxis {
     pub major: Vec<f64>,
 }
 
-/// The major step an axis draws at `zoom`: `step` when it is at least [`MIN_STEP`] screen points; else, for `Thin`, the
-/// step doubled (at most 32 times) until it is; `None` when the axis draws nothing. Lines and crossings both read it, so
-/// crossings follow what is drawn.
+/// The major step an axis draws at `zoom`: `step` when it is at least the crowding's minimum step in screen points;
+/// else, for `Thin`, the step doubled (at most 32 times) until it is; `None` when the axis draws nothing. Lines and
+/// crossings both read it, so crossings follow what is drawn.
 fn fitted_step(step: f64, zoom: f64, crowding: GridCrowding) -> Option<f64> {
     if !(step.is_finite() && step > 0.0 && zoom.is_finite() && zoom > 0.0) {
         return None;
     }
+    let min = crowding.min_step();
     let mut step = step;
     if crowding == GridCrowding::Thin {
         for _ in 0..MAX_DOUBLINGS {
-            if step * zoom >= MIN_STEP || !step.is_finite() {
+            if step * zoom >= min || !step.is_finite() {
                 break;
             }
             step *= 2.0;
         }
     }
-    (step.is_finite() && step * zoom >= MIN_STEP).then_some(step)
+    (step.is_finite() && step * zoom >= min).then_some(step)
 }
 
 impl GridAxis {
     /// The lines of one axis between `lo` and `hi`: majors every `step` from `origin`, minors between them when the
-    /// minor step is at least [`MIN_STEP`] screen points at `zoom`. An axis whose major step is under `MIN_STEP`
-    /// draws nothing; at most [`MAX_LINES`] lines are given.
+    /// minor step is at least the crowding's minimum step in screen points at `zoom`. An axis whose major step is under
+    /// it draws nothing; at most [`MAX_LINES`] lines are given.
     fn spaced(step: f64, subdivisions: u32, origin: f64, (lo, hi): (f64, f64), zoom: f64, crowding: GridCrowding) -> GridAxis {
         let Some(step) = fitted_step(step, zoom, crowding) else {
             return GridAxis::default();
         };
-        let subdivided = subdivisions > 1 && step / f64::from(subdivisions) * zoom >= MIN_STEP;
+        let subdivided = subdivisions > 1 && step / f64::from(subdivisions) * zoom >= crowding.min_step();
         let pitch = if subdivided { step / f64::from(subdivisions) } else { step };
         let every = if subdivided { i64::from(subdivisions) } else { 1 };
         let (first, last) = (((lo - origin) / pitch).ceil(), ((hi - origin) / pitch).floor());
@@ -648,6 +694,13 @@ impl GridInk {
         self.stroke = stroke;
         self
     }
+
+    /// The resolved major and minor colours, including the default minor tint.
+    pub fn colors(&self, look: &GridLook) -> (Color32, Color32) {
+        let major = self.major.map_or(look.color, |color| color.0);
+        let minor = self.minor.map_or_else(|| major.gamma_multiply(MINOR_SHARE), |color| color.0);
+        (major, minor)
+    }
 }
 
 /// What the lines of a grid read from the tokens: the line colour and width, and the dash and gap lengths.
@@ -676,8 +729,7 @@ pub fn grid_lines(tokens: &UiTokens, grid: &GridLines, ink: &GridInk, pixels_per
 /// [`grid_lines`] from a look read earlier.
 pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_per_point: f32) -> Vec<Shape> {
     let Some(extent) = grid.extent else { return Vec::new() };
-    let major = ink.major.map_or(look.color, |color| color.0);
-    let minor = ink.minor.map_or_else(|| major.gamma_multiply(MINOR_SHARE), |color| color.0);
+    let (major, minor) = ink.colors(look);
     let screen = |x: f64, y: f64| match &grid.view {
         Some(view) => view.to_screen(kurbo::Point::new(x, y)),
         None => pos2(x as f32, y as f32),
@@ -697,39 +749,14 @@ pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_
     shapes
 }
 
-/// The tick marks of `ticks` along `edge` of `rect` that `clip` shows, `stroke.thin` lines of `text.faint`: minor ones
-/// `TICK_MINOR` long, mid ones `TICK_MID`, major ones across the whole depth of `rect`. The edge
-/// face hangs them from `edge`; the centred face centres them on `rect`'s middle line (`rect` is then the face's bar).
+/// The tick marks of `ticks` along `edge` of `rect` that `clip` shows, `stroke.thin` lines of `text.faint`, each where
+/// [`Tick::span`] puts it (`rect` is the centred face's bar).
 pub fn ticks(tokens: &UiTokens, rect: Rect, edge: TickEdge, face: RulerFace, ticks: &[Tick], clip: Rect, pixels_per_point: f32) -> Vec<Shape> {
     let look = RuleLook { color: rgba_color(tokens.color.text.faint), width: RuleWidth::Points(tokens.stroke.thin) };
-    let depth = match edge {
-        TickEdge::Bottom | TickEdge::Top => rect.height(),
-        TickEdge::Left | TickEdge::Right => rect.width(),
-    };
     ticks
         .iter()
         .filter_map(|tick| {
-            let length = match tick.rank {
-                TickRank::Minor => TICK_MINOR,
-                TickRank::Mid => TICK_MID,
-                TickRank::Major => depth,
-            };
-            let (from, to) = match (face, edge) {
-                (RulerFace::Edge, TickEdge::Bottom) => {
-                    (pos2(rect.left() + tick.at, rect.bottom()), pos2(rect.left() + tick.at, rect.bottom() - length))
-                }
-                (RulerFace::Edge, TickEdge::Top) => (pos2(rect.left() + tick.at, rect.top()), pos2(rect.left() + tick.at, rect.top() + length)),
-                (RulerFace::Edge, TickEdge::Left) => (pos2(rect.left(), rect.top() + tick.at), pos2(rect.left() + length, rect.top() + tick.at)),
-                (RulerFace::Edge, TickEdge::Right) => (pos2(rect.right(), rect.top() + tick.at), pos2(rect.right() - length, rect.top() + tick.at)),
-                (RulerFace::Centred, TickEdge::Bottom | TickEdge::Top) => {
-                    let (x, y) = (rect.left() + tick.at, rect.center().y);
-                    (pos2(x, y - length / 2.0), pos2(x, y + length / 2.0))
-                }
-                (RulerFace::Centred, TickEdge::Left | TickEdge::Right) => {
-                    let (x, y) = (rect.center().x, rect.top() + tick.at);
-                    (pos2(x - length / 2.0, y), pos2(x + length / 2.0, y))
-                }
-            };
+            let (from, to) = tick.span(rect, edge, face);
             clip.intersects(Rect::from_two_pos(from, to)).then(|| Rule::shapes(&look, from, to, pixels_per_point))
         })
         .flatten()
