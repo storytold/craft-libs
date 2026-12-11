@@ -284,6 +284,10 @@ impl Component for HudPick<'_> {
             }
             return;
         }
+        // A HUD that refuses edits picks nothing, its hue included: it keeps showing the hue it was given.
+        if !cx.resolved.enabled || cx.resolved.read_only {
+            return;
+        }
         // Only a pass the pointer moved in picks: a rerun pass of the frame has no move. The press that opened the HUD
         // picks nothing until the pointer leaves `at`, unless a gesture already runs.
         let moved = pointer::with_pass_pointer(&cx.ctx, |pass| pass.stirred.then_some(pass.hover).flatten());

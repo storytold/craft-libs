@@ -385,6 +385,8 @@ struct HudRig {
     color: Rc<Cell<Srgba>>,
     events: Rc<RefCell<Vec<EditEvent<Srgba>>>>,
     closed: Rc<RefCell<Vec<CloseReason>>>,
+    /// The hue the host keeps, when it keeps one.
+    hue: Rc<Cell<Option<f32>>>,
 }
 
 impl HudRig {
@@ -394,11 +396,20 @@ impl HudRig {
 
     /// A rig whose host, given a `hue`, keeps the hue the HUD reports and gives it back each pass.
     fn keeping_hue(start: Srgba, hue: Option<f32>) -> Self {
+        Self::with(start, hue, true)
+    }
+
+    /// A rig as [`HudRig::keeping_hue`], whose HUD shows disabled unless `enabled`.
+    fn with(start: Srgba, hue: Option<f32>, enabled: bool) -> Self {
         let (held, color) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(start)));
         let (events, closed) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
         let (h, c, e, x) = (held.clone(), color.clone(), events.clone(), closed.clone());
-        let kept = Cell::new(hue);
+        let hue = Rc::new(Cell::new(hue));
+        let kept = hue.clone();
         let mut fixture = Fixture::new(move |ui| {
+            if !enabled {
+                ui.disable();
+            }
             let mut hud = ColorHud::new("Color HUD", HUD_AT, Bind::given(c.get())).start(start).held(h.get());
             if let Some(hue) = kept.get() {
                 hud = hud.hue(hue);
@@ -419,7 +430,7 @@ impl HudRig {
         });
         fixture.room(vec2(600.0, 400.0));
         fixture.settle();
-        HudRig { fixture, held, color, events, closed }
+        HudRig { fixture, held, color, events, closed, hue }
     }
 
     fn count(&self, which: impl Fn(&EditEvent<Srgba>) -> bool) -> usize {
@@ -503,6 +514,17 @@ fn color_hud_keeps_the_hue_of_a_grey() {
     rig.move_to(vivid);
     let [hue, ..] = rig.hsb();
     assert!(close(hue, 180.0), "and the hue picked on it stays: {hue}");
+}
+
+/// A disabled HUD over a grey picks no hue: the pointer on the strip leaves the hue its host kept.
+#[trial]
+fn color_hud_disabled_keeps_the_hue_of_a_grey() {
+    let mut rig = HudRig::with(Srgba::rgb(0.5, 0.5, 0.5), Some(247.0), false);
+    let strip = rig.fixture.by_label("Hue").expect("the strip").rect;
+    rig.move_to(strip.center());
+    let kept = rig.hue.get().expect("the host keeps a hue");
+    assert!((kept - 247.0).abs() < 3.0, "the host keeps its hue: {kept}");
+    assert!(rig.events.borrow().is_empty(), "and the colour is not edited");
 }
 
 /// Escape during the gesture keeps what was picked and closes the HUD.
