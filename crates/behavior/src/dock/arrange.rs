@@ -65,32 +65,44 @@ impl Arrangement {
         }
     }
 
-    /// Whether the entry is enabled with `documents` open and `floating` floating windows, with one
-    /// document window per document. A host that can show a document in more than one window
-    /// (New Window for Document) passes its window count to
+    /// Whether the entry is enabled with `documents` documents open, `groups` docked document groups and
+    /// `floating` floating document windows, with one document window per document. A host that can show a
+    /// document in more than one window (New Window for Document) passes its window count to
     /// [`enabled_with_windows`](Self::enabled_with_windows) instead.
     pub fn enabled(self, documents: usize, groups: usize, floating: usize) -> bool {
         self.enabled_with_windows(documents, documents, groups, floating)
     }
 
-    /// Whether the entry is enabled with `documents` open in `windows` document windows (every tab
-    /// of a docked group and of a floating window, so a second window of a document counts again),
-    /// `groups` docked groups and `floating` floating windows: 4-up needs four document windows and
-    /// 6-up six, the other n-up entries at least two documents, Float in Window a docked one,
-    /// Consolidate a second group or a floating window, the Match entries at least two documents.
-    pub fn enabled_with_windows(self, documents: usize, windows: usize, groups: usize, floating: usize) -> bool {
+    /// Whether the entry is enabled with `documents` documents open in `windows` document windows (every tab of a
+    /// docked group and of a floating window, so a second window of a document counts again), `groups` docked
+    /// document groups and `floating` floating document windows: 2-up needs two documents and 3-up three, 4-up needs
+    /// four document windows and 6-up six, Consolidate All to Tabs and Match Zoom, Location and All work from one
+    /// document, Cascade needs a floating document window, Float in Window a docked one. No entry greys because of
+    /// how the documents are split up, so `groups` decides nothing: Consolidate All to Tabs is also enabled with a
+    /// single tab group.
+    pub fn enabled_with_windows(self, documents: usize, windows: usize, _groups: usize, floating: usize) -> bool {
         match self {
-            Self::ConsolidateAllToTabs => groups > 1 || floating > 0,
+            Self::ConsolidateAllToTabs => documents > 0,
             Self::FloatInWindow => documents > floating,
             Self::NewWindowForDocument => documents > 0,
-            Self::TileAllVertically | Self::TileAllHorizontally | Self::Cascade | Self::Tile | Self::FloatAllInWindows => documents > 0,
+            Self::TileAllVertically | Self::TileAllHorizontally | Self::Tile | Self::FloatAllInWindows => documents > 0,
+            // Cascade steps floating windows only: greyed while every document is tabbed or tiled.
+            Self::Cascade => floating > 0,
+            Self::TwoUpVertical | Self::TwoUpHorizontal => documents >= 2,
+            Self::ThreeUpVertical | Self::ThreeUpHorizontal | Self::ThreeUpStacked => documents >= 3,
             // Measured by document windows, not documents: greyed with three, 4-up enabled from four and
             // 6-up from six; three documents plus a second window of one of them enable 4-up only.
             Self::FourUp => windows >= 4,
             Self::SixUp => windows >= 6,
-            _ => documents > 1,
+            // Not measured (a rotated view needs a GPU): Match Rotation keeps its rule of two documents.
+            Self::MatchRotation => documents > 1,
+            Self::MatchZoom | Self::MatchLocation | Self::MatchAll => documents > 0,
         }
     }
+}
+
+pub(super) fn tile_columns(panes: usize) -> usize {
+    (panes.max(1) as f32).sqrt().ceil() as usize
 }
 
 /// The cells of an n-up or Tile All arrangement inside `area`, in reading order. `Tile All
@@ -123,7 +135,7 @@ pub fn arrange_rects(arrangement: Arrangement, area: Rect, n: usize) -> Option<V
         Arrangement::FourUp => grid(2, 2, 4),
         Arrangement::SixUp => grid(3, 2, 6),
         Arrangement::Tile => {
-            let cols = (n as f32).sqrt().ceil() as usize;
+            let cols = tile_columns(n);
             grid(cols, n.div_ceil(cols), n)
         }
         _ => return None,
