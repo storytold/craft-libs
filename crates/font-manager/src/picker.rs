@@ -1348,7 +1348,7 @@ impl<'a> FontPicker<'a> {
         let infos = infos_of(&cx.response.ctx, cx.id, self.catalog);
         let (folder, collator) = (cx.env.folder(), cx.env.collator());
         let language = ui_language(&cx.env);
-        let listing = rank::Listing { query: "", settings, filters, language: &language, served: &[], sets: self.sets, emoji: false };
+        let listing = rank::Listing { query: "", settings, filters, language: &language, served: &[], sets: self.sets, emoji: self.emoji_section };
         let (mut rows, _, pending) = rank::ui_list(self.catalog, &infos, &listing, &rank::Language { folder: &folder, collator: &collator }, cx);
         if pending {
             return None;
