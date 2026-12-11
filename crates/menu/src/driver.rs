@@ -529,7 +529,7 @@ impl NativeMenu {
     fn keep_kinds(&mut self, bar: &mut MenuBar) {
         let checkable = &mut self.checkable;
         bar.for_each_item_mut(|it| match it.kind {
-            ItemKind::Check(_) => {
+            ItemKind::Check(_) | ItemKind::Mixed => {
                 checkable.insert(it.command.key());
             }
             ItemKind::Plain if checkable.contains(&it.command.key()) => it.kind = ItemKind::Check(false),

@@ -13,5 +13,5 @@ name = "dock-rail-footer-icons"
 kind = "marker"
 rule = "contract/allocate"
 path = "crates/ui-patterns/src/patterns/dock/area.rs"
-reason = "A rail with a host footer shows its icons in a panel body: the iconic rail lays its icons out in a rect of its own, so the body claims their height and the footer sits under them."
+reason = "A rail with a host footer, and an iconic column whose icons are taller than it, show the icons in a panel body: the column lays its icons out in a rect of its own, so the body claims their height and scrolls it, and the footer sits under them."
 count = 1

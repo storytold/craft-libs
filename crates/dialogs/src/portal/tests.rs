@@ -78,6 +78,22 @@ fn an_answer_of_another_shape_is_not_read() {
     }
 }
 
+/// X11 windows identify themselves to the desktop portal as `x11:<xid>`, while Wayland (which
+/// would require `unsafe` xdg-foreign handles) and unparented dialogs send an empty identifier.
+#[trial]
+fn x11_windows_are_named_to_the_portal() {
+    use std::num::NonZeroU32;
+    use std::ptr::NonNull;
+
+    use raw_window_handle::{RawWindowHandle, WaylandWindowHandle, XcbWindowHandle, XlibWindowHandle};
+
+    assert_eq!(parent_id(Some(RawWindowHandle::Xlib(XlibWindowHandle::new(0x3a0000f)))), "x11:3a0000f");
+    let xcb_id = NonZeroU32::new(0x420000f).unwrap();
+    assert_eq!(parent_id(Some(RawWindowHandle::Xcb(XcbWindowHandle::new(xcb_id)))), "x11:420000f");
+    assert_eq!(parent_id(Some(RawWindowHandle::Wayland(WaylandWindowHandle::new(NonNull::dangling())))), "");
+    assert_eq!(parent_id(None), "");
+}
+
 /// The Save dialog shows the suggested name's stem and starts on its type; a dialog that keeps the
 /// extension (asked again for a name the document portal did not grant) shows the whole name and
 /// starts on the type picked before, even where an earlier type lists the same extension.

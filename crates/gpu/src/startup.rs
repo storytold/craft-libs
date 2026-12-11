@@ -53,19 +53,23 @@ pub const LADDER: &[Mode] = &[Mode::Default];
 pub const LADDER: &[Mode] = &[Mode::Default, Mode::LowPower, Mode::Software];
 
 /// Applies `mode` to `setup`: `Default` is [`crate::configure`]; the fallback modes restrict to their safe backends and
-/// run the same indirect-validation rule.
+/// run the same indirect-validation rule and DirectX 12 shader compiler.
 pub fn apply(setup: &mut egui_wgpu::WgpuSetupCreateNew, mode: Mode) {
     if mode != Mode::Default {
         crate::device::configure_indirect_validation(setup);
     }
     match mode {
         Mode::Default => crate::device::configure(setup),
-        Mode::Dx12 => setup.instance_descriptor.backends = wgpu::Backends::DX12,
+        Mode::Dx12 => {
+            crate::device::configure_dx12_compiler(setup);
+            setup.instance_descriptor.backends = wgpu::Backends::DX12;
+        }
         Mode::LowPower => {
             setup.power_preference = wgpu::PowerPreference::LowPower;
             setup.native_adapter_selector = None;
         }
         Mode::Software => {
+            crate::device::configure_dx12_compiler(setup);
             setup.instance_descriptor.backends = if cfg!(windows) { wgpu::Backends::DX12 } else { wgpu::Backends::VULKAN | wgpu::Backends::GL };
             setup.native_adapter_selector = Some(Arc::new(software_adapter));
         }

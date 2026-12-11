@@ -3,7 +3,7 @@
 use craft_behavior::geometry::quad::Homography;
 use craft_behavior::kurbo::{Point, Rect as Rect64};
 use craft_behavior::{CanvasView, PixelSize};
-use craft_ui::canvas::{AppPaint, Canvas, Extent, PageBorder, PageFrame, Pasteboard, PixelRect, RasterDisplay, RasterSource};
+use craft_ui::canvas::{AppPaint, Canvas, DetailPlan, Extent, PageBorder, PageFrame, Pasteboard, PixelRect, RasterDisplay, RasterSource};
 use craft_ui::canvas_controls::PixelGrid;
 use craft_ui::contract::{Show as _, ShowContainer as _};
 use craft_ui::primitives::{Checker, MAX_TEXTURE, Revision};
@@ -1077,4 +1077,109 @@ fn a_zoom_into_the_other_sampling_reads_the_texture_again_once() {
     assert_eq!(frame(1.5), (vec![Linear], vec![]), "150 %: the same sampling, kept");
     assert_eq!(frame(2.0), (vec![Nearest], vec![(whole, 1)]), "200 %: read again, sharp");
     assert_eq!(frame(3.0), (vec![Nearest], vec![]), "300 %: the same sampling, kept");
+}
+
+/// photocraft#21699: a pan that moves the detail region by a step reads only what the old region did not hold, not the
+/// whole new region again: the reads lie right of what was in view before and are a small part of what is in view now.
+#[trial]
+fn a_pan_reads_only_the_strip_the_detail_did_not_hold() {
+    let document = Document::new(9000, 6000);
+    let view = Rc::new(Cell::new(view_at(&document, 1.0, 1.0)));
+    let mut fixture = sampling_canvas(Rc::clone(&document), Rc::clone(&view), 1.0);
+    let before = view.get().visible();
+    let moved = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(4800.0, 3000.0), view.get().zoom);
+    view.set(moved);
+    document.reads.borrow_mut().clear();
+    fixture.frame(Vec::new());
+    let reads = document.reads.borrow().clone();
+    let detail: Vec<PixelRect> = reads.iter().filter(|(_, factor)| *factor == 1).map(|(region, _)| *region).collect();
+    assert!(!detail.is_empty(), "the pan moved the detail region past a step: {reads:?}");
+    let area = |r: &PixelRect| i64::from(r.width()) * i64::from(r.height());
+    let shown = moved.visible();
+    let read: i64 = detail.iter().map(area).sum();
+    assert!((read as f64) * 2.0 < shown.area(), "the reads are a small part of the view ({} px): {detail:?}", shown.area());
+    assert!(detail.iter().all(|r| f64::from(r.x0) >= before.x1 - 4.0), "the reads lie right of the old view {before:?}: {detail:?}");
+}
+
+/// A document whose texel at each point is a colour of that point (its first column and row), so a texel reads the
+/// same in any region that holds it.
+struct Gradient {
+    size: PixelSize,
+    /// The pixels read so far.
+    read: Cell<i64>,
+}
+
+impl Gradient {
+    fn texel(x: i32, y: i32) -> Color32 {
+        Color32::from_rgba_premultiplied(x as u8, (x >> 8) as u8, y as u8, (y >> 8) as u8)
+    }
+}
+
+impl RasterSource for Gradient {
+    fn size(&self) -> PixelSize {
+        self.size
+    }
+
+    fn revision(&self) -> Revision {
+        Revision::new(1)
+    }
+
+    fn damage(&self, _since: Revision) -> Option<PixelRect> {
+        Some(PixelRect::default())
+    }
+
+    fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
+        self.read.set(self.read.get() + i64::from(region.width()) * i64::from(region.height()));
+        let (width, f) = (out.width(), factor as i32);
+        for (i, texel) in out.pixels.iter_mut().enumerate() {
+            *texel = Gradient::texel(region.x0 + (i % width) as i32 * f, region.y0 + (i / width) as i32 * f);
+        }
+    }
+}
+
+/// photocraft#21699: the detail texture a pan puts together from the texels it kept and the strip it read has the
+/// texels a whole read of the new region gives, at full resolution and at one texel per two pixels, up to the
+/// document's last, partial texels.
+#[trial]
+fn a_detail_rebuilt_after_a_pan_has_the_texels_of_a_whole_read() {
+    let probe = Fixture::new(|_| {});
+    let side = u32::try_from(probe.ctx().input(|input| input.max_texture_side)).unwrap_or(u32::MAX).clamp(1, MAX_TEXTURE);
+    for (device_zoom, factor) in [(1.0, 1_u32), (0.5, 2)] {
+        let document = Rc::new(Gradient { size: PixelSize::new(9001, 6001), read: Cell::new(0) });
+        let start = Point::new(8400.0, 5550.0);
+        let view = Rc::new(Cell::new(CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), start, device_zoom)));
+        let (shown, seen) = (Rc::clone(&document), Rc::clone(&view));
+        let mut fixture = Fixture::new(move |ui| {
+            Canvas::new("Document").view(seen.get()).show(ui, |ui, body| {
+                RasterDisplay::new("Picture", &*shown).show_at(ui, body.rect);
+            });
+        });
+        fixture.room(CANVAS).record_paint();
+        fixture.settle();
+        if let Some(mut paint) = fixture.take_paint() {
+            paint.textures_delta.clear();
+        }
+        // On to the document's far corner, where the last texels are partial at one texel per two pixels.
+        let moved = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(8700.0, 5800.0), device_zoom);
+        view.set(moved);
+        document.read.set(0);
+        fixture.frame(Vec::new());
+        let read = document.read.get();
+        let plan = DetailPlan::in_view(&moved, PixelRect::of_size(document.size), side, 1.0).expect("a detail plan");
+        assert_eq!(plan.factor, factor, "the detail reads at one texel per {factor} pixels");
+        let extent = [plan.region.width(), plan.region.height()].map(|n| (n as u32).div_ceil(factor) as usize);
+        let mut whole = ColorImage::filled(extent, Color32::TRANSPARENT);
+        document.read(plan.region, factor, &mut whole);
+        let mut paint = fixture.take_paint().expect("paint is recorded");
+        let put = paint.textures_delta.set.values().flatten().find_map(|delta| match &delta.image {
+            egui::ImageData::Color(image) if delta.pos.is_none() && image.size == extent => Some(Arc::clone(image)),
+            _ => None,
+        });
+        // A renderer applies the deltas; the test only reads them.
+        paint.textures_delta.clear();
+        let put = put.unwrap_or_else(|| panic!("the pan puts a detail texture of {extent:?} texels"));
+        let region = i64::from(plan.region.width()) * i64::from(plan.region.height());
+        assert!(read < region, "factor {factor}: the pan read only part of the new region: {read} of {region} pixels");
+        assert!(put.pixels == whole.pixels, "factor {factor}: the rebuilt detail has the texels of a whole read");
+    }
 }

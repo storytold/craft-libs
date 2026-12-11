@@ -37,6 +37,9 @@ pub(crate) struct Reveal {
     shown: Vec<(RevealEdge, Rect)>,
     /// The popups opened from an edge the pointer just hid, for the shell to close.
     closing: Vec<Id>,
+    /// The edges as the last [`track`](Self::track) left them: the ones the open popups were opened from. A request or
+    /// a mode change between two passes may change `edges` first.
+    tracked: [bool; 3],
     /// The edge a reveal request pinned, with the pointer the pinning pass saw: the pin holds while the pointer stays
     /// the same.
     pinned: Option<(RevealEdge, Option<Option<Pos2>>)>,
@@ -233,18 +236,31 @@ impl Reveal {
     /// end strips as body-only mode does; the top strip reveals only where `mode.top` says so. Returns the earliest
     /// pending pointer transition as a delay for the next viewport repaint.
     pub(crate) fn track(&mut self, mode: Tracking, aim: Aim, delay_sides: bool, screen: ScreenMode, now: f64) -> Option<f64> {
+        let next = self.update(mode, aim, delay_sides, screen, now);
+        self.tracked = self.edges;
+        next
+    }
+
+    /// One pass of [`track`](Self::track). The popups belong to the edges the last pass showed, and the ones of an edge
+    /// hidden since then, by this pass or by a request before it, are queued to close.
+    fn update(&mut self, mode: Tracking, aim: Aim, delay_sides: bool, screen: ScreenMode, now: f64) -> Option<f64> {
+        let before = self.tracked;
+        let owners = self.popup_edges(aim.popups, before);
         if !mode.allow_reveal || !(mode.only || self.panels_hidden()) {
             self.end_reveal();
+            self.close_hidden(aim.popups, &owners, before);
             return None;
         }
         if self.tab || (!mode.edge_reveal && self.pinned.is_none()) {
             self.edges = [false; 3];
             self.cancel_dwell();
+            self.close_hidden(aim.popups, &owners, before);
             return None;
         }
-        let owners = self.popup_edges(aim.popups);
         if aim.frozen || owners.iter().any(Option::is_none) {
             self.cancel_dwell();
+            // A request before this pass may have hidden an edge already; its popups close even while frozen.
+            self.close_hidden(aim.popups, &owners, before);
             return None;
         }
         // The pin holds while the pointer is where the pinning pass saw it (a request carries no pointer, so the first
@@ -260,16 +276,17 @@ impl Reveal {
         if let Some((edge, _)) = self.pinned {
             self.edges = [false; 3];
             self.edges[at(edge)] = true;
+            self.close_hidden(aim.popups, &owners, before);
             return None;
         }
         if !mode.edge_reveal {
             self.edges = [false; 3];
             self.cancel_dwell();
+            self.close_hidden(aim.popups, &owners, before);
             return None;
         }
         let pointer = aim.pointer.filter(|point| aim.window.contains(*point));
         let mut next: Option<f64> = None;
-        let before = self.edges;
         for edge in EDGES {
             let index = at(edge);
             // Where the top strip does not reveal, a top reveal a command started still holds while the pointer is
@@ -289,17 +306,23 @@ impl Reveal {
                 next = Some(next.map_or(remaining, |earliest| earliest.min(remaining)));
             }
         }
-        for ((id, _, _), owner) in aim.popups.iter().zip(&owners) {
+        self.close_hidden(aim.popups, &owners, before);
+        next
+    }
+
+    /// Queues the popups opened from an edge that showed in `before` and is hidden now, whatever hid it, for the shell
+    /// to close.
+    fn close_hidden(&mut self, popups: &[(Id, Rect, Rect)], owners: &[Option<RevealEdge>], before: [bool; 3]) {
+        for ((id, _, _), owner) in popups.iter().zip(owners) {
             if owner.is_some_and(|edge| before[at(edge)] && !self.edges[at(edge)]) {
                 self.closing.push(*id);
             }
         }
-        next
     }
 
-    /// The revealed edge each of `popups` was opened from: from a panel of it, or from a popup opened from it; `None`
-    /// for a popup opened from anywhere else.
-    fn popup_edges(&self, popups: &[(Id, Rect, Rect)]) -> Vec<Option<RevealEdge>> {
+    /// The edge, among those `edges` shows, each of `popups` was opened from: from a panel of it, or from a popup opened
+    /// from it; `None` for a popup opened from anywhere else.
+    fn popup_edges(&self, popups: &[(Id, Rect, Rect)], edges: [bool; 3]) -> Vec<Option<RevealEdge>> {
         let mut owners: Vec<Option<RevealEdge>> = vec![None; popups.len()];
         loop {
             let mut found = false;
@@ -308,9 +331,8 @@ impl Reveal {
                     continue;
                 }
                 let from = popups[index].1.center();
-                let panel = EDGES
-                    .into_iter()
-                    .find(|edge| self.edges[at(*edge)] && self.shown.iter().any(|(shown, rect)| shown == edge && rect.contains(from)));
+                let panel =
+                    EDGES.into_iter().find(|edge| edges[at(*edge)] && self.shown.iter().any(|(shown, rect)| shown == edge && rect.contains(from)));
                 let owner = panel.or_else(|| popups.iter().zip(&owners).find_map(|((_, _, rect), owner)| owner.filter(|_| rect.contains(from))));
                 if owner.is_some() {
                     owners[index] = owner;
