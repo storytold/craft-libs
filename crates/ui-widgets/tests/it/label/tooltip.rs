@@ -297,6 +297,72 @@ impl Component for CutAndKeyed {
 }
 
 #[trial]
+fn a_single_parts_explicit_tooltip_blocks_cut_text_on_root_focus() {
+    for face_tip in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            RootCut { common: Common::new(), face_tip }.show_at(ui, Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(96.0, 32.0)));
+        });
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.settle();
+        let (_, part) = fixture.focused_stop().expect("Tab focuses the root");
+        assert!(part.is_none(), "the pointer-only part is not the keyboard stop");
+        fixture.advance(DELAY);
+        fixture.settle();
+        let whole = fixture.texts().iter().any(|run| run.text == CLIP_NAME && !run.elided);
+        assert_eq!(whole, !face_tip, "root focus uses cut text only when its single part has no explicit tooltip");
+        if face_tip {
+            assert!(fixture.by_role(Role::TOOLTIP).is_empty(), "root focus does not take the pointer-only part's tooltip");
+        }
+        fixture.frame(vec![moved(Pos2::new(68.0, 36.0))]);
+        fixture.advance(DELAY);
+        fixture.settle();
+        let expected = if face_tip { "Face action" } else { CLIP_NAME };
+        assert!(fixture.texts().iter().any(|run| run.text == expected && !run.elided), "hover shows the part's explicit tooltip or full cut text");
+    }
+}
+
+#[derive(craft_ui::contract::Component)]
+struct RootCut {
+    #[common]
+    common: Common,
+    face_tip: bool,
+}
+
+impl Component for RootCut {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: RootCutStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(96.0, 32.0)
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::CLICK | Sense::FOCUS
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
+        let part = cx.part(CLIP, rect).sense(Sense::CLICK).pointer_only("The root handles keyboard input.");
+        if self.face_tip {
+            let _ = part.tooltip("Face action");
+        }
+    }
+
+    fn paint(&mut self, ui: &mut craft_ui::contract::PaintUi<'_>, _: &Cx<'_, Self>) {
+        ui.face(CLIP, craft_ui::pickers::SelectFace::new(CLIP_NAME));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+#[trial]
 fn a_hovered_cut_face_precedes_another_parts_keyboard_tooltip() {
     for face_tip in [false, true] {
         let mut fixture = Fixture::new(move |ui| {

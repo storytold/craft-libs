@@ -197,9 +197,9 @@ struct FaceCut {
     text: String,
 }
 
-/// The whole text the face of the hovered part cut, else, with `keyboard` (its focus shown), that of the keyboard's
-/// active part or of the component's one part (`single`), when the component has no tooltip of its own: a select too
-/// narrow for its picked entry shows the entry whole.
+/// The function returns the hovered face's full cut text. With visible focus (`keyboard`), it returns the active
+/// part's cut text. If focus is visible and no part is active, `single` enables the sole part's cut text when that
+/// part has no explicit tooltip. It returns no cut text when the component has its own tooltip.
 fn face_cut(core: &super::CxCore<'_>, keyboard: bool, single: bool) -> Option<FaceCut> {
     if core.resolved.tooltip.is_some() {
         return None;
@@ -235,7 +235,8 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
     };
     let keyboard = core.state.flags.contains(Flags::FOCUS_VISIBLE);
     // A hovered cut face precedes a different part's keyboard tooltip.
-    let cut = if input.rich.is_none() { face_cut(core, keyboard, input.parts.parts().len() == 1) } else { None };
+    let single = input.parts.parts().len() == 1 && input.parts.iter().all(|(_, extras)| extras.tooltip.is_none());
+    let cut = if input.rich.is_none() { face_cut(core, keyboard, single) } else { None };
     let cut = cut.filter(|cut| part.as_ref().is_none_or(|tip| cut.hovered && !tip.hovered && cut.part != tip.part));
     let part = part.filter(|_| cut.is_none());
     let member_pressed =
