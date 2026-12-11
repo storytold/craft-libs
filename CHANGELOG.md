@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-develop: Camera Raw Temperature and Tint as measured
+
+- The Camera Raw Filter's Temperature and Tint follow measured curves per channel, with a measured colour correction
+  on top, instead of fixed channel gains. Mid grey at Temperature −50 becomes about 102 / 146 / 211 (it was
+  118 / 129 / 139). A ProPhoto or Adobe RGB document reads the curves in sRGB's channels, so a colour develops as it
+  does in an sRGB document. Rendered pixels change wherever Temperature or Tint is set; Exposure alone is unchanged.
+- `per_pixel` returns `None` while Temperature or Tint is set, so a GPU preview built on it develops those settings on
+  the CPU. The new `white_balance_steps` (with `BalanceStep`, `BALANCE_STEPS` and `FIX_GRID`) describes the stage for
+  a GPU implementation. `white_balance_gains` is unchanged. Part of storytold/photocraft#12228.
+
 ### craft-ui-widgets, craft-color-ui: a stroke ring's color stays outside its open middle
 
 - A ring well (a `Swatch` with `stroke()`, a `PaintChip` or a `SwatchPair` well with `ring(true)`) is drawn on whole

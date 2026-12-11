@@ -557,7 +557,7 @@ pub(crate) fn apply(px: &mut [[f32; 4]], w: usize, h: usize, shadows: f32, highl
 mod tests {
     use super::*;
 
-    const SRGB: Encoding = Encoding(0.0);
+    const SRGB: Encoding = Encoding::SRGB;
 
     /// The plain blur: a `mirror` per tap over the whole plane, the reference for [`blur_step`].
     fn blur_step_reference(p: &Plane, step: usize) -> Plane {
