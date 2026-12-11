@@ -608,9 +608,12 @@ pub fn take_output(ctx: &Context) -> FrameOutput {
         if fired.phase == commands::FirePhase::Press && commands::QuitCommand::from_ref(&fired.command).is_some() {
             windows::act(ctx, ViewportId::ROOT, windows::WindowAction::Close);
         }
+        // A host that reports no window's focus (one window, a test's frames) has its keys in the root: Ctrl+F6 still
+        // moves there, to a tool window or, with none open, to the next pane.
         if fired.phase == commands::FirePhase::Press
-            && let (Some(command), Some(viewport)) = (commands::ToolWindowCommand::from_ref(&fired.command), focused)
+            && let Some(command) = commands::ToolWindowCommand::from_ref(&fired.command)
         {
+            let viewport = focused.unwrap_or_else(|| crate::runtime::egui::viewports::key_window(ctx));
             windows::cycle_tool_window(ctx, viewport, command == commands::ToolWindowCommand::NextToolWindow);
         }
         if fired.source == commands::FireSource::Key {

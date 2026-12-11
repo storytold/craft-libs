@@ -681,6 +681,8 @@ pub(crate) fn tool_window_focus_target(
     next_tool_window(owner, current, tools, forward).filter(|viewport| !blocked(*viewport))
 }
 
+/// What Ctrl+F6 (`forward`) or Ctrl+Shift+F6 does from `current`: the next or previous of its owner's open tool
+/// windows, or the owner after the last; with no tool window open, the next or previous pane of `current`, as F6 does.
 pub(crate) fn cycle_tool_window(ctx: &Context, current: ViewportId, forward: bool) {
     if overlay::modal_viewport(ctx, current).is_some() {
         return;
@@ -693,6 +695,14 @@ pub(crate) fn cycle_tool_window(ctx: &Context, current: ViewportId, forward: boo
     let (owner, tools) = tool_window_targets(current, &windows, |tool| {
         PerViewport::<Record>::with(ctx, tool, |record| record.hidden) || overlay::modal_viewport(ctx, tool).is_some()
     });
+    if tools.is_empty() {
+        // No tool window is open: the key moves to the next pane, as `window.nextPane` (F6) does, so it still cycles
+        // every panel of a window whose panels are all docked.
+        use crate::runtime::commands::NavCommand;
+        let pane = if forward { NavCommand::NextPane } else { NavCommand::PreviousPane };
+        crate::runtime::keys::queue_nav(ctx, current, pane);
+        return;
+    }
     let blocked = |viewport| overlay::modal_viewport(ctx, viewport).is_some();
     if let Some(viewport) = tool_window_focus_target(owner, current, &tools, forward, blocked) {
         // The user moved the focus: a palette shown again keeps it, and no focus is on its way back.

@@ -122,15 +122,17 @@ pub enum NavCommand {
     FocusMenuBar,
 }
 
-/// The `window` commands that move focus between an owner and its open tool windows.
+/// The `window` commands that move focus between an owner and its open tool windows. When the owner has no tool window
+/// open they move between its panes instead, as `NavCommand::NextPane` and `PreviousPane` do, so the key still cycles
+/// a window whose panels are all docked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, craft_ui_macros::CommandSet)]
 #[command(prefix = "window")]
 #[non_exhaustive]
 pub enum ToolWindowCommand {
-    /// Focus the next tool window or return to its owner.
+    /// Focus the next tool window or return to its owner; with none open, focus the next pane.
     #[command(label = "Next Tool Window", default = "Ctrl+F6", modal = "blocked")]
     NextToolWindow,
-    /// Focus the previous tool window or return to its owner.
+    /// Focus the previous tool window or return to its owner; with none open, focus the previous pane.
     #[command(label = "Previous Tool Window", default = "Ctrl+Shift+F6", modal = "blocked")]
     PreviousToolWindow,
 }
