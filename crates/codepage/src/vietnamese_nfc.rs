@@ -481,6 +481,86 @@ const fn decompose_one_step(c: char) -> Option<(char, char)> {
         'š' => ('s', '\u{030C}'),
         'Ž' => ('Z', '\u{030C}'),
         'ž' => ('z', '\u{030C}'),
+        // Remaining inverse entries for `compose_cp1258_pair` outputs, grouped by mark.
+        // `every_compose_output_has_a_decompose_inverse` fails if a compose pair lacks one.
+        // U+0300 COMBINING GRAVE ACCENT
+        'Ǹ' => ('N', '\u{0300}'),
+        'ǹ' => ('n', '\u{0300}'),
+        'Ẁ' => ('W', '\u{0300}'),
+        'ẁ' => ('w', '\u{0300}'),
+        '῭' => ('\u{00A8}', '\u{0300}'),
+        'Ǜ' => ('Ü', '\u{0300}'),
+        'ǜ' => ('ü', '\u{0300}'),
+        // U+0301 COMBINING ACUTE ACCENT
+        'Ć' => ('C', '\u{0301}'),
+        'ć' => ('c', '\u{0301}'),
+        'Ḉ' => ('Ç', '\u{0301}'),
+        'ḉ' => ('ç', '\u{0301}'),
+        'Ǘ' => ('Ü', '\u{0301}'),
+        'ǘ' => ('ü', '\u{0301}'),
+        '΅' => ('\u{00A8}', '\u{0301}'),
+        'Ǻ' => ('Å', '\u{0301}'),
+        'ǻ' => ('å', '\u{0301}'),
+        'Ǽ' => ('Æ', '\u{0301}'),
+        'ǽ' => ('æ', '\u{0301}'),
+        'Ḯ' => ('Ï', '\u{0301}'),
+        'ḯ' => ('ï', '\u{0301}'),
+        'Ṍ' => ('Õ', '\u{0301}'),
+        'ṍ' => ('õ', '\u{0301}'),
+        'Ǿ' => ('Ø', '\u{0301}'),
+        'ǿ' => ('ø', '\u{0301}'),
+        'Ṹ' => ('Ũ', '\u{0301}'),
+        'ṹ' => ('ũ', '\u{0301}'),
+        'Ǵ' => ('G', '\u{0301}'),
+        'ǵ' => ('g', '\u{0301}'),
+        'Ḱ' => ('K', '\u{0301}'),
+        'ḱ' => ('k', '\u{0301}'),
+        'Ĺ' => ('L', '\u{0301}'),
+        'ĺ' => ('l', '\u{0301}'),
+        'Ḿ' => ('M', '\u{0301}'),
+        'ḿ' => ('m', '\u{0301}'),
+        'Ń' => ('N', '\u{0301}'),
+        'ń' => ('n', '\u{0301}'),
+        'Ṕ' => ('P', '\u{0301}'),
+        'ṕ' => ('p', '\u{0301}'),
+        'Ŕ' => ('R', '\u{0301}'),
+        'ŕ' => ('r', '\u{0301}'),
+        'Ś' => ('S', '\u{0301}'),
+        'ś' => ('s', '\u{0301}'),
+        'Ẃ' => ('W', '\u{0301}'),
+        'ẃ' => ('w', '\u{0301}'),
+        'Ź' => ('Z', '\u{0301}'),
+        'ź' => ('z', '\u{0301}'),
+        // U+0303 COMBINING TILDE
+        'Ṽ' => ('V', '\u{0303}'),
+        'ṽ' => ('v', '\u{0303}'),
+        // U+0323 COMBINING DOT BELOW
+        'Ḅ' => ('B', '\u{0323}'),
+        'ḅ' => ('b', '\u{0323}'),
+        'Ḍ' => ('D', '\u{0323}'),
+        'ḍ' => ('d', '\u{0323}'),
+        'Ḥ' => ('H', '\u{0323}'),
+        'ḥ' => ('h', '\u{0323}'),
+        'Ḳ' => ('K', '\u{0323}'),
+        'ḳ' => ('k', '\u{0323}'),
+        'Ḷ' => ('L', '\u{0323}'),
+        'ḷ' => ('l', '\u{0323}'),
+        'Ṃ' => ('M', '\u{0323}'),
+        'ṃ' => ('m', '\u{0323}'),
+        'Ṇ' => ('N', '\u{0323}'),
+        'ṇ' => ('n', '\u{0323}'),
+        'Ṛ' => ('R', '\u{0323}'),
+        'ṛ' => ('r', '\u{0323}'),
+        'Ṣ' => ('S', '\u{0323}'),
+        'ṣ' => ('s', '\u{0323}'),
+        'Ṭ' => ('T', '\u{0323}'),
+        'ṭ' => ('t', '\u{0323}'),
+        'Ṿ' => ('V', '\u{0323}'),
+        'ṿ' => ('v', '\u{0323}'),
+        'Ẉ' => ('W', '\u{0323}'),
+        'ẉ' => ('w', '\u{0323}'),
+        'Ẓ' => ('Z', '\u{0323}'),
+        'ẓ' => ('z', '\u{0323}'),
         _ => return None,
     })
 }
@@ -766,5 +846,81 @@ mod tests {
         assert_eq!(compose_vietnamese_nfc("à\u{0302}").as_ref(), "à\u{0302}");
         assert_eq!(compose_vietnamese_nfc("Ü\u{0301}").as_ref(), "Ǘ");
         assert_eq!(compose_vietnamese_nfc("Ü\u{0323}").as_ref(), "Ụ\u{0308}");
+    }
+
+    /// Every combining mark the normalizer can bucket, for the compose/decompose symmetry sweep.
+    const ALL_MARKS: [char; 12] = [
+        '\u{0300}', '\u{0301}', '\u{0302}', '\u{0303}', '\u{0306}', '\u{0308}', '\u{0309}', '\u{030A}', '\u{030C}', '\u{031B}', '\u{0323}',
+        '\u{0327}',
+    ];
+
+    /// The eight Vietnamese / Windows-1258 combining marks, for the Unicode oracle sweep.
+    const VIETNAMESE_MARKS: [char; 8] = ['\u{0300}', '\u{0301}', '\u{0302}', '\u{0303}', '\u{0306}', '\u{0309}', '\u{031B}', '\u{0323}'];
+
+    /// Every `(base, mark, composed)` triple a compose path can produce, found by scanning all
+    /// scalar values as bases, so no compose pair can hide from the sweeps below.
+    fn compose_pairs() -> Vec<(char, char, char)> {
+        let mut pairs = Vec::new();
+        for value in 0..=0x10FFFF_u32 {
+            let Some(base) = char::from_u32(value) else { continue };
+            for mark in ALL_MARKS {
+                if let Some(composed) = compose_cp1258_pair(base, mark) {
+                    pairs.push((base, mark, composed));
+                }
+            }
+        }
+        pairs
+    }
+
+    #[test]
+    fn every_compose_output_has_a_decompose_inverse() {
+        let pairs = compose_pairs();
+        assert!(pairs.len() > 200, "sweep found only {} compose pairs", pairs.len());
+        for (base, mark, composed) in pairs {
+            let (decomposed_base, decomposed_mark) = decompose_one_step(composed)
+                .unwrap_or_else(|| panic!("no decompose entry for {composed:?} (U+{:04X} = {base:?} + {mark:?})", composed as u32));
+            assert_eq!(
+                compose_cp1258_pair(decomposed_base, decomposed_mark),
+                Some(composed),
+                "decompose({composed:?}) = ({decomposed_base:?}, {decomposed_mark:?}) must recompose"
+            );
+            // The normalizer drops a mark with no CCC bucket, so every emitted mark needs one,
+            // and it unrolls at most two decompose steps on the starter.
+            let mut current = composed;
+            let mut depth = 0;
+            while let Some((next, emitted)) = decompose_one_step(current) {
+                assert!(ccc_bucket(emitted).is_some(), "mark {emitted:?} from {composed:?} has no CCC bucket");
+                current = next;
+                depth += 1;
+            }
+            assert!(depth <= 2, "{composed:?} needs {depth} decompose steps");
+        }
+    }
+
+    #[test]
+    fn every_compose_output_with_every_mark_matches_unicode_oracle() {
+        let mut outputs = std::collections::BTreeSet::new();
+        for (_, _, composed) in compose_pairs() {
+            outputs.insert(composed);
+        }
+
+        let mut buf = String::with_capacity(8);
+        let mut checked = 0_usize;
+        for composed in outputs {
+            for mark in VIETNAMESE_MARKS {
+                buf.clear();
+                buf.push(composed);
+                buf.push(mark);
+                let oracle: String = buf.nfc().collect();
+                assert_eq!(compose_vietnamese_nfc(&buf).as_ref(), oracle, "composed={composed:?} mark={mark:?}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 1800, "swept only {checked} pairs");
+
+        // A low-CCC mark must reorder under the inner marks of the starter and recompose.
+        assert_eq!(compose_vietnamese_nfc("\u{1E30}\u{0323}").as_ref(), "\u{1E32}\u{0301}");
+        assert_eq!(compose_vietnamese_nfc("\u{01D7}\u{0323}").as_ref(), "\u{1EE4}\u{0308}\u{0301}");
+        assert_eq!(compose_vietnamese_nfc("\u{1E7C}\u{0323}").as_ref(), "\u{1E7E}\u{0303}");
     }
 }
