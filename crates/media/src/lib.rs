@@ -16,6 +16,8 @@
 //! - `vmd` (feature `vmd`): a clean-room Sierra VMD (Video and Music Data) demuxer.
 //! - `interleave` (no feature): a bounded interleaver that merges live streams' packets into
 //!   the time order muxers take.
+//! - `timing` (no feature): back-to-back audio packet start positions from coarse container
+//!   timestamps.
 //! - [`Container`] and [`CodecId`] (no feature): the identifiers the codec crates report a file's
 //!   container and codec with.
 //! - `FileReader` (native): a pooled file `ByteSource` so many clips can be open without holding a
@@ -45,6 +47,7 @@ pub mod mxf;
 #[cfg(feature = "ogg")]
 pub mod ogg;
 pub mod source;
+pub mod timing;
 #[cfg(feature = "vmd")]
 pub mod vmd;
 
