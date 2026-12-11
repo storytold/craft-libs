@@ -5,12 +5,13 @@
 //! plain code, so a host's control channel can read and set the criteria (PhotoCraft's
 //! `ui.set layerFilter {by, kinds, name, effect, mode, attribute, color, smart}`) without the panel.
 
+mod kind_button;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
 use craft_behavior::{EditEvent, IconId, Mixed, SelectionChange};
 use craft_theme::{ControlSize, LabelColor};
-use craft_ui::buttons::{Button, IconButton, ToggleButton};
+use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Entry, MemoProps, NoValue, Outcome, PlainData, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Shade, Text};
@@ -796,6 +797,9 @@ pub struct LayerFilterBar<'a> {
     /// text selected, so typing replaces it.
     #[prop]
     focus_name: bool,
+    /// Whether the bar accepts input while its criteria remain visible. Defaults to true.
+    #[prop]
+    enabled: bool,
     /// The filter types the type select offers, in [`FilterBy::ALL`] order.
     types: Vec<FilterBy>,
 }
@@ -807,10 +811,19 @@ pub struct LayerFilterBar<'a> {
 pub struct LayerFilterOutput {
     /// The bar's row.
     pub response: Response,
+    /// Key focus is in the Name or Objects search field this pass.
+    pub(crate) search_focused: bool,
     /// The criteria changed this pass (a toggle, a typed letter, a pick, the type select).
     pub changed: bool,
     /// The change as an edit, for a binding that does not write through.
     pub edit: Option<EditEvent<LayerFilter>>,
+}
+
+impl LayerFilterOutput {
+    /// Whether the Name or Objects search field has keyboard focus on this pass.
+    pub fn search_focused(&self) -> bool {
+        self.search_focused
+    }
 }
 
 impl Outcome for LayerFilterOutput {
@@ -851,7 +864,7 @@ struct FindName {
 impl<'a> LayerFilterBar<'a> {
     /// The bar editing `filter`.
     pub fn new(filter: Bind<'a, LayerFilter>) -> Self {
-        Self { filter, blend_modes: &[], focus_name: false, types: FilterBy::ALL.to_vec() }
+        Self { filter, blend_modes: &[], focus_name: false, enabled: true, types: FilterBy::ALL.to_vec() }
     }
 
     /// The filter types the type select offers (default: all of [`FilterBy::ALL`]), listed in the
@@ -866,16 +879,18 @@ impl<'a> LayerFilterBar<'a> {
 
     /// Draws the bar on one row of the available width.
     pub fn show(self, ui: &mut Ui) -> LayerFilterOutput {
-        let Self { mut filter, blend_modes, focus_name, types: offered } = self;
+        let Self { mut filter, blend_modes, focus_name, enabled, types: offered } = self;
         if offered.is_empty() {
-            return LayerFilterOutput { response: Row::new().show(ui, |_, _| {}).output, changed: false, edit: None };
+            return LayerFilterOutput { response: Row::new().show(ui, |_, _| {}).output, search_focused: false, changed: false, edit: None };
         }
         let words = Env::of(ui).words::<LayerFilterWords>();
         let mut edit = None;
+        let mut search_focused = false;
         // A filling search field needs a row as wide as the bar to fill.
         let fill = Env::of(ui).get::<ObjectsSearch>() == ObjectsSearch::Fill;
         let row = if fill { Row::new().fill_width() } else { Row::new() };
-        let row = row.show(ui, |ui, cx| {
+        let focus_name = enabled && focus_name;
+        let row = row.enabled(enabled).show(ui, |ui, cx| {
             let select_name = std::mem::replace(&mut cx.memory::<FindName>().select, focus_name);
             let Some(Mixed::Same(current)) = filter.reborrow().read(cx) else { return };
             let stored = current;
@@ -919,6 +934,7 @@ impl<'a> LayerFilterBar<'a> {
                     if focus_name {
                         focus::request(ui.ctx(), FocusTarget::Id(typed.response.id));
                     }
+                    search_focused = focus::is_focused(ui.ctx(), typed.response.id);
                 }
                 FilterBy::Effect => {
                     let effects: Vec<Entry<EffectKind>> =
@@ -970,6 +986,7 @@ impl<'a> LayerFilterBar<'a> {
                         field = field.sizing(Sizing::FillWidth);
                     }
                     let typed = field.show(ui);
+                    search_focused = focus::is_focused(ui.ctx(), typed.response.id);
                     if let Some(text) = typed.value() {
                         next.name.clone_from(text);
                     }
@@ -979,7 +996,7 @@ impl<'a> LayerFilterBar<'a> {
                         .selected(ticked)
                         .popup(PopupKind::Menu)
                         .show(ui);
-                    let mut open = cx.memory::<FilterPopup>().open;
+                    let mut open = enabled && cx.memory::<FilterPopup>().open;
                     if craft_ui::contract::clicked(&button) {
                         open = !open;
                     }
@@ -1006,14 +1023,14 @@ impl<'a> LayerFilterBar<'a> {
                     cx.memory::<FilterPopup>().open = open;
                 }
             }
-            if next != stored {
+            if enabled && next != stored {
                 let name: std::sync::Arc<str> = std::sync::Arc::from(words.filter_type.as_str());
                 let event = EditEvent::set(Mixed::Same(stored), next, name, None);
                 filter.reborrow().write(cx, &event);
                 edit = Some(event);
             }
         });
-        LayerFilterOutput { response: row.output, changed: edit.is_some(), edit }
+        LayerFilterOutput { response: row.output, search_focused: enabled && search_focused, changed: edit.is_some(), edit }
     }
 }
 
@@ -1044,17 +1061,17 @@ const fn smart_salt(kind: SmartKind) -> &'static str {
 /// adds the value to `on` or takes it out.
 fn toggles<K: Copy + PartialEq>(ui: &mut Ui, buttons: &[(K, &'static str, &Label)], salt: fn(K) -> &'static str, on: &mut Vec<K>) {
     let shown = on.clone();
-    for &(value, icon, name) in buttons {
-        let toggled = ToggleButton::new(name.clone(), Bind::given(shown.contains(&value)))
-            .icon(IconId::new(icon))
-            .icon_only()
-            .size(ControlSize::Sm)
-            .id_salt(salt(value))
-            .show(ui);
-        if let Some(ticked) = toggled.value() {
-            tick(on, value, *ticked);
+    Row::new().gap(craft_ui::contract::Gap::None).show(ui, |ui, _| {
+        for &(value, icon, name) in buttons {
+            let toggled = kind_button::KindButton::new(name.clone(), Bind::given(shown.contains(&value)), IconId::new(icon))
+                .size(ControlSize::Sm)
+                .id_salt(salt(value))
+                .show(ui);
+            if let Some(ticked) = toggled.value() {
+                tick(on, value, *ticked);
+            }
         }
-    }
+    });
 }
 
 /// Puts `value` in `on` or takes it out, so each value is held at most once and a new one comes last.

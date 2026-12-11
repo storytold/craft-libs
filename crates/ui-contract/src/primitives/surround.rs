@@ -21,10 +21,8 @@ pub fn paint_surround(painter: &egui::Painter, area: CheckerArea, look: &Surroun
             painter.add(Shape::Rect(RectShape::filled(rect, radius, look.fill)));
         }
         CheckerArea::Quad(corners) => {
-            let feather = painter.ctx().tessellation_options(|options| {
-                if options.feathering { options.feathering_size_in_pixels / painter.pixels_per_point() } else { 0.0 }
-            });
-            let mesh = fill_polygon(&corners, look.fill, feather);
+            // Adjacent pasteboard quads share their edges. Feathering each exposes the canvas underneath.
+            let mesh = fill_polygon(&corners, look.fill, 0.0);
             if !mesh.is_empty() {
                 painter.add(Shape::mesh(mesh));
             }

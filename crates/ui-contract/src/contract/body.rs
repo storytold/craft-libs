@@ -23,20 +23,21 @@ mod reorder;
 pub(crate) mod scroll;
 mod size;
 pub(crate) use size::EnvFacts;
+mod view;
 mod window;
 
 pub(crate) use open::unshown;
+pub(crate) use pane::holds_pane_grip;
 pub(crate) use placement::shown_placement;
 #[doc(hidden)]
-pub(crate) use regions::HeaderSlots;
+pub(crate) use regions::PartSlots;
 pub use regions::pad_of;
 #[doc(hidden)]
 pub use reorder::REORDER_BAND;
 pub use scroll::{STRIP_BACK, STRIP_FORWARD};
 pub(crate) use window::MOVE_BAND;
 use window::WindowMode;
-pub use window::grip_band;
-pub use window::keep_inside;
+pub use window::{WindowKeys, grip_band, keep_inside};
 
 /// The scroll region's view in the last pass that showed it.
 #[derive(Clone, Default)]
@@ -53,11 +54,14 @@ pub(super) struct BodyHooks<'b> {
     /// The header's size from this pass's measuring run; `None` without a header or inside the measuring run.
     measured_header: Option<Vec2>,
     measured_footer: Vec2,
+    /// The height of the band under the body that the container's own parts take this run
+    /// (`Container::footer_parts`); zero without one.
+    footer_band: f32,
     /// The end region's size from this pass's measuring run; `None` without one or inside the measuring run.
     measured_end: Option<Vec2>,
     /// The trailing controls box as the measuring run found it; `None` in the measuring run and without a record this pass.
     measured_controls: Option<Vec2>,
-    /// The measuring run measures a closed layer whose exit fade still shows it as if it were open.
+    /// A closed layer still uses its full body extent while the overlay fades out.
     shown_closed: bool,
     /// A record of this pass may serve instead of a measuring run: in a real pass's step 5 and in a sizing pass, not
     /// in `measure_in`, which measures the content it is given.
@@ -71,14 +75,21 @@ pub(super) struct BodyHooks<'b> {
     end_gap: f32,
     /// The space between a stacked header and the body (`HeaderRegion::gap`), zero without one.
     header_gap: f32,
+    /// Where a ruled stacked header stands against the padding (`HeaderRoom`), nothing for any other.
+    header_room: regions::HeaderPlace,
     /// The bands the rules between the regions take.
     rules: regions::RuleBands,
     /// The least width of the content, from `ContainerProps::least_width`.
     least_width: f32,
+    /// The most width of the content, from `ContainerProps::most_width`; unbounded without one.
+    most_width: f32,
     /// How far the widest region wants to exceed the width the room allows, from this pass's measure.
     overflow: f32,
     /// The room the mount offers, in which a content-sized body runs.
     room: Vec2,
+    /// A footer placed in the end region lays its buttons out in a row this pass: the end region's column with the
+    /// footer in it is taller than the room, so its last buttons would lie outside it (`BodyHooks::decide_squeezed`).
+    squeezed: bool,
     /// What the view of a scroll area around the container shows along x from the container's start
     /// (`layout::view_room`), where that view scrolls along x and leaves the container's width unbounded: the rows of
     /// its body shrink to it.
@@ -139,6 +150,10 @@ pub(super) struct BodyHooks<'b> {
     /// The content extent a measuring run found that leaves another view than the one the run laid the content out
     /// for: the run lays it out again at that view.
     view_moves: Option<(f32, f32)>,
+    /// The content extent a measuring run found when it laid the content out beside the vertical bar's lane and the
+    /// content overflowed the view by less than the view's height: the run tries the content once more at the full
+    /// width, where content whose height follows its width (wrapped text) may fit without the bar.
+    lane_overflows: Option<(f32, f32)>,
     view: Option<Rect>,
     save: Option<SaveKey>,
     layer: bool,
@@ -170,9 +185,15 @@ pub(super) struct BodyHooks<'b> {
     /// The height the container is given is a fixed extent (`fixed_height`): a rect it is shown at, a pane's, or the
     /// row line it fills.
     fixed_height: bool,
+    /// The container's regions see their room height as a y-scrolling view's share (`passes_scroll_room`,
+    /// `Scoped::room_from_scroll_y`).
+    scroll_room: bool,
     /// A content-sized container that passes the width its column gives it on to its own body (`passes`): it is not
     /// given the width, but its body is laid out as if it were.
     passes: bool,
+    /// A content-sized container shown inline at a rect its parent laid out (`framed`): its body spans that rect, as
+    /// a frame over a split does, instead of its content's width.
+    framed: bool,
     /// A fill-width container held in the content-sized column it sits in (`held`): it shows across the width the
     /// column settles on, so its body is offered the room.
     held: bool,
@@ -207,6 +228,7 @@ impl<'b> BodyHooks<'b> {
             measured_body: None,
             measured_header: None,
             measured_footer: Vec2::ZERO,
+            footer_band: 0.0,
             measured_end: None,
             measured_controls: None,
             shown_closed: false,
@@ -215,10 +237,13 @@ impl<'b> BodyHooks<'b> {
             region_gap: 0.0,
             end_gap: 0.0,
             header_gap: 0.0,
+            header_room: regions::HeaderPlace::default(),
             rules: regions::RuleBands::default(),
             least_width: 0.0,
+            most_width: f32::INFINITY,
             overflow: 0.0,
             room: Vec2::ZERO,
+            squeezed: false,
             view_room: None,
             open: true,
             open_at_read: true,
@@ -254,6 +279,7 @@ impl<'b> BodyHooks<'b> {
             end_unfit: None,
             extent: None,
             view_moves: None,
+            lane_overflows: None,
             view: None,
             save: None,
             layer: false,
@@ -269,7 +295,9 @@ impl<'b> BodyHooks<'b> {
             content_capped: false,
             fills_share: false,
             fixed_height: false,
+            scroll_room: false,
             passes: false,
+            framed: false,
             held: false,
             across: false,
             in_column: true,

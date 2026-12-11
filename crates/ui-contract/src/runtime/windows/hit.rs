@@ -106,8 +106,13 @@ pub struct HitSink {
     published: Arc<Mutex<Option<Published>>>,
     /// The caption events the window procedure reported since the last pass.
     events: Arc<Mutex<Vec<CaptionEvent>>>,
+    /// The caption button the window procedure last reported the pointer over, until it reports it left.
+    over: Arc<Mutex<Option<Button>>>,
     /// The window to repaint when an event arrives from the window procedure.
     wake: Option<(Context, ViewportId)>,
+    /// The window's background as of its last pass (egui's panel fill, which the theme sets), for the window
+    /// procedure to fill a growing window's new area with until the next frame reaches it.
+    background: Arc<Mutex<Option<[u8; 3]>>>,
 }
 
 impl HitSink {
@@ -128,8 +133,16 @@ impl HitSink {
         *self.published.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = published;
     }
 
+    fn set_background(&self, color: egui::Color32) {
+        *self.background.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some([color.r(), color.g(), color.b()]);
+    }
+
     fn take_events(&self) -> Vec<CaptionEvent> {
         std::mem::take(&mut *self.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    fn over(&self) -> Option<Button> {
+        *self.over.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -143,10 +156,21 @@ impl Hits for HitSink {
     }
 
     fn caption(&self, event: CaptionEvent) {
+        {
+            let mut over = self.over.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match event {
+                CaptionEvent::Hover(button) => *over = Some(button),
+                CaptionEvent::Leave | CaptionEvent::Cancel => *over = None,
+                _ => {}
+            }
+        }
         self.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(event);
         if let Some((ctx, viewport)) = &self.wake {
             ctx.request_repaint_of(*viewport);
         }
+    }
+    fn background(&self) -> Option<[u8; 3]> {
+        *self.background.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -168,10 +192,17 @@ fn edge_of(edge: ResizeEdge) -> Edge {
 /// would have had, so the button looks and acts as on the other platforms: a hover moves the pointer onto it, a press
 /// presses the primary button, a release releases it there (a click), and a leave or a cancelled press moves the
 /// pointer away first so the release is no click.
+///
+/// A pointer that reaches the button from the client area also leaves the client area, so winit reports the pointer
+/// gone in the same frame as the hover or a later one. While the procedure holds the pointer over the button, that
+/// leave is the pointer moving onto the button, not away from the window: it moves the pointer onto the button
+/// instead, so the button keeps its hover (photocraft#21947).
 pub(super) fn replay_caption_events(ctx: &Context, viewport: ViewportId, input: &mut RawInput) {
     let Some(sink) = PerViewport::<Record>::with(ctx, viewport, |record| record.sink.clone()) else { return };
     let events = sink.take_events();
-    if events.is_empty() {
+    let over = sink.over();
+    let client_left = over.is_some() && input.events.iter().any(|event| matches!(event, egui::Event::PointerGone));
+    if events.is_empty() && !client_left {
         return;
     }
     let (buttons, moves) =
@@ -213,6 +244,13 @@ pub(super) fn replay_caption_events(ctx: &Context, viewport: ViewportId, input: 
                 }
             }
             _ => {}
+        }
+    }
+    if let Some(at) = over.and_then(center) {
+        for event in &mut input.events {
+            if matches!(event, egui::Event::PointerGone) {
+                *event = egui::Event::PointerMoved(at);
+            }
         }
     }
     // Before the events winit delivered in the same frame: a pointer that moved on from the button to the client
@@ -274,6 +312,7 @@ pub(super) fn publish_regions(ctx: &Context, viewport: ViewportId) {
     if let Some(sink) = PerViewport::<Record>::with(ctx, viewport, |record| record.sink.clone()) {
         let pixels_per_point = scale::pixels_per_point(ctx);
         sink.publish(regions.map(|regions| Published { regions, pixels_per_point }));
+        sink.set_background(ctx.global_style().visuals.panel_fill);
     }
 }
 
