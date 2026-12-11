@@ -268,12 +268,22 @@ fn inline_shape(buf: &[u8], data: &[u8], pics: &mut Pictures) -> Option<(Option<
 fn sniff(body: &[u8]) -> Option<usize> {
     for at in [0usize, 8, 12, 16, 20, 22, 24, 32] {
         if let Some(b) = body.get(at..)
-            && (b.starts_with(b"\x89PNG") || b.starts_with(b"\xFF\xD8\xFF") || b.starts_with(b"GIF8") || b.starts_with(b"BM"))
+            && (b.starts_with(b"\x89PNG") || b.starts_with(b"\xFF\xD8\xFF") || b.starts_with(b"GIF8") || is_bmp(b))
         {
             return Some(at);
         }
     }
     None
+}
+
+/// A bitmap file: `BM`, a size that fits in `b`, zero reserved fields and pixel data inside the
+/// file. Two bytes alone are not enough: a standard metafile can have `BM` at offset 24 (its
+/// first record's parameter), so a raster is taken over a metafile only when the whole header
+/// reads as a bitmap's.
+fn is_bmp(b: &[u8]) -> bool {
+    let Some(h) = b.get(..14) else { return false };
+    let word = |at: usize| u32::from_le_bytes([h[at], h[at + 1], h[at + 2], h[at + 3]]) as usize;
+    h.starts_with(b"BM") && word(2) <= b.len() && word(6) == 0 && (14..=word(2)).contains(&word(10))
 }
 
 /// A Windows metafile: the placeable header's key, or a standard header (memory or disk type,
@@ -293,5 +303,39 @@ fn ext_of(b: &[u8]) -> &'static str {
         "gif"
     } else {
         "bmp"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A standard metafile header, then `META_SETWINDOWORG` with `y` and `x`, then `META_EOF`.
+    fn wmf_with_window_org(y: u16, x: u16) -> Vec<u8> {
+        let mut b = vec![1, 0, 9, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        b.extend_from_slice(&[5, 0, 0, 0, 0x0B, 0x02]);
+        b.extend_from_slice(&y.to_le_bytes());
+        b.extend_from_slice(&x.to_le_bytes());
+        b.extend_from_slice(&[3, 0, 0, 0, 0, 0]);
+        b
+    }
+
+    /// `BM` where a metafile has a record parameter is not a bitmap (the whole metafile was stored
+    /// as a truncated bitmap), while a bitmap behind a small header is still found.
+    #[test]
+    fn bm_inside_a_metafile_is_not_a_bitmap() {
+        let wmf = wmf_with_window_org(0x4D42, 7);
+        assert!(is_wmf(&wmf));
+        assert_eq!(wmf.get(24..26), Some(&b"BM"[..]));
+        assert_eq!(sniff(&wmf), None, "the metafile is kept whole");
+        let mut bmp = b"BM".to_vec();
+        bmp.extend_from_slice(&26u32.to_le_bytes());
+        bmp.extend_from_slice(&[0; 4]);
+        bmp.extend_from_slice(&26u32.to_le_bytes());
+        bmp.resize(26, 0);
+        assert_eq!(sniff(&bmp), Some(0));
+        let mut behind_header = vec![0xAA; 8];
+        behind_header.extend_from_slice(&bmp);
+        assert_eq!(sniff(&behind_header), Some(8));
     }
 }
