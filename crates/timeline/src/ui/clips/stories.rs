@@ -6,12 +6,13 @@ use craft_ui::style::DataColor;
 use craft_ui::testing::{StoryData, StoryOutput, story};
 use egui::{Ui, pos2};
 
-use super::{ClipContent, ClipFill, ClipLane, ClipMenu};
+use super::{ClipContent, ClipFill, ClipLane, ClipMenu, TimelineTool};
 use crate::model::{ClipHandles, ClipId, ClipInfo, TrackId};
 use crate::rates::FrameRate;
 use crate::time::{Tick, TimeRange, TimeView};
 use crate::timecode::TimeFormat;
 use crate::ui::TimelineView;
+use craft_keymap::Mods;
 
 /// A clip named `name` on track 1, from `from` to `to` seconds.
 fn clip(id: u64, name: &'static str, from: f64, to: f64) -> ClipInfo<'static> {
@@ -31,7 +32,13 @@ fn clip(id: u64, name: &'static str, from: f64, to: f64) -> ClipInfo<'static> {
 ///
 /// A `tall` lane fills a plain view, the room's whole height, so its clips have a name band over a picture; else it is
 /// a control's height.
-fn show_lane<'a>(ui: &mut Ui, data: &mut StoryData, clips: &'a [ClipInfo<'a>], tall: bool, build: impl Fn(ClipLane<'a>) -> ClipLane<'a>) -> StoryOutput {
+fn show_lane<'a>(
+    ui: &mut Ui,
+    data: &mut StoryData,
+    clips: &'a [ClipInfo<'a>],
+    tall: bool,
+    build: impl Fn(ClipLane<'a>) -> ClipLane<'a>,
+) -> StoryOutput {
     let view = data.value("view", TimeView::new(Tick::ZERO, 40.0));
     let timeline = TimelineView::new("Timeline", Bind::bound(view), TimeFormat::timecode(FrameRate::FPS_24), Tick::from_seconds_f64(10.0));
     let timeline = if tall { timeline.plain() } else { timeline.strip() };
@@ -85,6 +92,16 @@ fn clip_lane_handles(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         painter.clipped(body, |painter| painter.with_draw(|draw| draw.stroke(&ramp, StrokeWidth::Thin, ink)));
     });
     show_lane(ui, data, std::slice::from_ref(&audio), false, |lane| lane.content(ramps.clone()))
+}
+
+/// A Selection lane whose tool swaps while modifiers are held, as a music editor's pointer tool has Stretch and Slip
+/// as modifiers: Shift drags an edge as a rate stretch, Cmd/Ctrl+Alt slips a clip's media, and the cursor follows.
+#[story(ClipLane<'static>, covers = [], title = "Modifier tools")]
+fn clip_lane_modifier_tools(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let clips = [clip(1, "Verse", 0.5, 4.5), clip(2, "Chorus", 5.0, 8.0)];
+    show_lane(ui, data, &clips, false, |lane| {
+        lane.modifier_tool(Mods { cmd: true, alt: true, ..Mods::NONE }, TimelineTool::Slip).modifier_tool(Mods::SHIFT, TimelineTool::RateStretch)
+    })
 }
 
 /// A lane whose clips carry the menu arrow in their name band: a wide clip shows it at its band's end, and a clip too

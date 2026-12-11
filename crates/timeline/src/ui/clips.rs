@@ -16,11 +16,11 @@ use craft_behavior::{
     PointerButton, PressCancel, PressPhase, PressState, SelectionChange, Sense,
 };
 use craft_theme::Opacity;
-use craft_ui::controls::disclosure::{DisclosureGlyph, DropdownArrow};
 use craft_ui::contract::{
     Access, Common, Component, ContentPainter, Cx, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _,
     Role, Styled as _, WordSetCx as _,
 };
+use craft_ui::controls::disclosure::{DisclosureGlyph, DropdownArrow};
 use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::access::Numeric;
 use craft_ui::runtime::edit::next_gesture_id;
@@ -657,6 +657,10 @@ struct Pressed {
     held: Vec<Held>,
 }
 
+/// The tool a press on a lane with [`ClipLane::modifier_tool`]s took when it went down, kept to the press's end.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct LatchedTool(TimelineTool);
+
 /// A clip of the lane as it stood when the press began.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Held {
@@ -852,6 +856,8 @@ pub enum ClipFill {
 ///   [`ClipLaneEvents::handle`] (see [`ClipHandleEdit`]), and their squares are in [`ClipFace::handles`] for the host's
 ///   ramps.
 /// - Under [`ClipMenu::NameBand`] each clip whose name band is shown has a menu arrow, the part `<clip key>.menu`.
+/// - A [`modifier_tool`](Self::modifier_tool) swaps the tool while its modifiers are held: the cursor follows them,
+///   and a press keeps the tool it went down with.
 ///
 /// A track row hosts the lane and runs its drags as the row's own gesture. Shown on its own in a `TimelineView`, the
 /// lane reports its drag in [`ClipLaneOutput::edit`] and binds no value. It reads the view's time axis, which runs left
@@ -936,6 +942,11 @@ pub struct ClipLane<'a> {
     clip_menu: ClipMenu,
     /// A tool is set: with none (`tool(None)`) the lane only shows its clips.
     editing: bool,
+    /// The tool [`tool`](Self::tool) set: the lane's tool while none of [`modifier_tools`](Self::modifier_tool)'s
+    /// modifiers are held. `tool` is the one this pass runs.
+    base_tool: TimelineTool,
+    /// The tools a press takes while their modifiers are held, the first match winning ([`modifier_tool`](Self::modifier_tool)).
+    modifier_tools: Vec<(craft_keymap::Mods, TimelineTool)>,
     /// What the lane on its own reported in its pass.
     events: ClipLaneEvents,
     /// The lane on its own's gesture event of the pass.
@@ -974,6 +985,8 @@ impl<'a> ClipLane<'a> {
             line_tool: ValueTool::Edit,
             clip_menu: ClipMenu::None,
             editing: true,
+            base_tool: TimelineTool::Selection,
+            modifier_tools: Vec::new(),
             events: ClipLaneEvents::default(),
             edit: None,
         }
@@ -985,10 +998,35 @@ impl<'a> ClipLane<'a> {
     /// editing: the lane declares no parts and takes no press (a clip bar above an editor's own rows).
     pub fn tool(mut self, tool: impl Into<Option<TimelineTool>>) -> Self {
         match tool.into() {
-            Some(tool) => (self.tool, self.editing) = (tool, true),
+            Some(tool) => (self.tool, self.base_tool, self.editing) = (tool, tool, true),
             None => self.editing = false,
         }
         self
+    }
+
+    /// While `mods` are held (others may be held too), the lane works as `tool` instead of its
+    /// [`tool`](Self::tool): its cursor over the clips is that tool's, and a press takes it, as a pointer tool's
+    /// Stretch or Slip modifier does. The lane latches the tool at its press, so modifiers pressed or let go during
+    /// the drag leave the drag's tool. Called once per tool; the first whose modifiers are all held wins.
+    #[must_use]
+    pub fn modifier_tool(mut self, mods: craft_keymap::Mods, tool: TimelineTool) -> Self {
+        self.modifier_tools.push((mods, tool));
+        self
+    }
+
+    /// The tool a press with `held` modifiers takes: the first [`modifier_tool`](Self::modifier_tool) whose
+    /// modifiers are all held, else the lane's own.
+    fn tool_for(&self, held: craft_keymap::Mods) -> TimelineTool {
+        let holds =
+            |mods: craft_keymap::Mods| (!mods.cmd || held.cmd) && (!mods.ctrl || held.ctrl) && (!mods.alt || held.alt) && (!mods.shift || held.shift);
+        self.modifier_tools.iter().find(|(mods, _)| holds(*mods)).map_or(self.base_tool, |(_, tool)| *tool)
+    }
+
+    /// Sets the tool this pass runs: the one the running press latched, else the one the `held` modifiers give.
+    fn follow_modifiers(&mut self, latched: Option<LatchedTool>, held: impl FnOnce() -> craft_keymap::Mods) {
+        if !self.modifier_tools.is_empty() {
+            self.tool = latched.map_or_else(|| self.tool_for(held()), |latched| latched.0);
+        }
     }
 
     /// The value lines the host gives: one per clip, and the track's own, which hides the clip lines.
@@ -1065,10 +1103,12 @@ impl<'a> ClipLane<'a> {
     /// Registers the clips as parts of the lane cell: each visible body, and its two edges above it when the tool
     /// trims; the value lines and the transition spans above them. A locked track registers the bodies only, which a
     /// click picks and a drag is refused on.
-    pub(super) fn lane_parts<C: Component>(&self, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut PartsCx<'_, C>) {
+    pub(super) fn lane_parts<C: Component>(&mut self, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut PartsCx<'_, C>) {
         if !self.editing {
             return;
         }
+        // The parts and their cursors are the tool's that a press now would take.
+        self.follow_modifiers(cx.press_slot::<LatchedTool>(), || craft_ui::runtime::pointer::mods(cx.ui.ctx()));
         let geometry = self.geometry(axis, lane, look);
         // Under `LockedClips::Pickable` a locked clip still takes clicks and menus (picks are no edits), and its drags,
         // which the lane refuses; an inert one takes hover alone.
@@ -1277,7 +1317,6 @@ impl<'a> ClipLane<'a> {
         if !self.editing {
             return events;
         }
-        let geometry = self.geometry(axis, lane, look);
         // The press of this pass: on a clip's parts, else on the empty lane space.
         let mut pressing = None;
         for clip in &self.clips {
@@ -1297,6 +1336,19 @@ impl<'a> ClipLane<'a> {
         {
             pressing = Some((None, result.press));
         }
+        // A press takes the tool of the modifiers it went down with and keeps it to its end; with none, the tool follows
+        // the held modifiers.
+        if !self.modifier_tools.is_empty() {
+            let slot = cx.press_slot::<LatchedTool>();
+            match pressing {
+                None => *slot = None,
+                Some((_, press)) if slot.is_none() && press.phase.button_down() => *slot = Some(LatchedTool(self.tool_for(press.mods))),
+                Some(_) => {}
+            }
+            let latched = *slot;
+            self.follow_modifiers(latched, || cx.modifiers());
+        }
+        let geometry = self.geometry(axis, lane, look);
         match pressing {
             Some((clip, press)) => self.run_press(cx, &geometry, clip, press, &mut events),
             None => *cx.press_slot::<Pressed>() = None,
@@ -1363,7 +1415,8 @@ impl<'a> ClipLane<'a> {
             let rect = geometry.handle_rects(clip)?[handle.slot()];
             let rest = handle.rest(handles, press.mods.alt);
             let id = next_gesture_id(&cx.response.ctx);
-            let drag = HandleDrag { clip: clip.id, handle, id, grab: start.origin - rect.min, origin: start.origin, rest: rest.clone(), now: rest.clone() };
+            let drag =
+                HandleDrag { clip: clip.id, handle, id, grab: start.origin - rect.min, origin: start.origin, rest: rest.clone(), now: rest.clone() };
             *cx.press_slot::<HandleDrag>() = Some(drag);
             return Some(EditEvent::begin(id, Mixed::Same(rest), label, None));
         }
@@ -2028,17 +2081,6 @@ impl Component for ClipLane<'_> {
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
-        if self.clip_menu == ClipMenu::NameBand {
-            let look = &cx.style.clip;
-            eprintln!(
-                "DIAG the_clip_menu_arrow_reports_the_clip_and_is_absent_on_a_clip_too_narrow_for_its_name_band: lane {:?} splits at {} (name band {} + picture {}), menu live {}",
-                cx.rect,
-                split_height(look.name_band, look.zones.edge),
-                look.name_band,
-                look.zones.edge,
-                self.menu_live(look)
-            );
-        }
         if let Some(axis) = time_axis(&cx.env) {
             self.lane_access(access, cx.rect, &axis, &cx.style.clip, &cx.words::<TimelineWords>());
         }

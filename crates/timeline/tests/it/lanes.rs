@@ -276,6 +276,55 @@ enum Stop {
     Disabled,
 }
 
+/// A lane with a modifier tool takes the tool of the modifiers a press went down with and keeps it to the press's end:
+/// a body drag begun with Shift slips (Shift's tool) even after Shift is let go, and one begun without it moves. The
+/// cursor over a clip follows the held modifiers while no press runs.
+#[trial]
+fn a_lane_latches_its_modifier_tool_at_the_press() {
+    use craft_timeline::ui::{ClipLane, TimelineTool};
+    use craft_timeline::{ClipEdit, ClipId, ClipInfo, TrackId};
+    let seen: Rc<RefCell<Vec<EditEvent<ClipEdit>>>> = Rc::new(RefCell::new(Vec::new()));
+    let captured = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let clip = ClipInfo {
+            id: ClipId(4),
+            track: TrackId(1),
+            range: TimeRange::from_bounds(seconds(1.0), seconds(4.0)),
+            name: "Standalone",
+            enabled: true,
+            ..Default::default()
+        };
+        let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
+        TimelineView::new("Timeline", view, format(), seconds(10.0)).strip().show(ui, |ui, _| {
+            let lane =
+                ClipLane::new(std::slice::from_ref(&clip)).tool(TimelineTool::Selection).modifier_tool(craft_keymap::Mods::SHIFT, TimelineTool::Slip);
+            captured.borrow_mut().extend(lane.show(ui).edit);
+        });
+    });
+    fixture.room(vec2(900.0, 160.0)).settle();
+    let from = fixture.by_label("Standalone").expect("the clip").rect.center();
+    fixture.frame(vec![craft_ui::testing::pointer::moved(from)]);
+    let plain = fixture.cursor_icon();
+    fixture.hold(Modifiers::SHIFT).frame(vec![craft_ui::testing::pointer::moved(from)]);
+    assert_ne!(fixture.cursor_icon(), plain, "the cursor over the clip follows Shift to its tool's");
+    fixture.drag_hold_at(from, vec2(40.0, 0.0));
+    fixture.hold(Modifiers::NONE).frame(vec![craft_ui::testing::pointer::moved(from + vec2(60.0, 0.0))]);
+    fixture.release_at(from + vec2(60.0, 0.0)).settle();
+    let slipped = |events: &[EditEvent<ClipEdit>]| {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                EditEvent::Commit { after, .. } => Some(matches!(after, ClipEdit::Slip { .. })),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(slipped(&seen.borrow()), [true], "the drag begun with Shift slips to its end: {:?}", seen.borrow());
+    seen.borrow_mut().clear();
+    fixture.drag_at(from, vec2(40.0, 0.0)).settle();
+    assert_eq!(slipped(&seen.borrow()), [false], "a drag begun without Shift moves: {:?}", seen.borrow());
+}
+
 /// A clip drag on a lane on its own that locks, turns read-only or turns disabled mid-drag still ends its gesture, as
 /// cancelled: the host never holds a begun drag open.
 #[trial]
