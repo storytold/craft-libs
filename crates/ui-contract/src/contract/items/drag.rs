@@ -273,6 +273,20 @@ impl SweepApply {
     }
 }
 
+/// Placement used for the last painted marker of a drag that did not start in the collection.
+#[derive(Clone, Copy)]
+struct FileHover {
+    session: u64,
+    point: Pos2,
+    rect: Rect,
+    rtl: bool,
+    rows: usize,
+    /// The first and last rows' rects at the start of the content: a relayout that moves or resizes rows changes them.
+    geometry: Option<(Rect, Rect)>,
+    offset: ScrollPos,
+    scrolled_y: f64,
+}
+
 /// What a collection keeps of the drags it runs, in session memory.
 #[derive(Clone)]
 pub(super) struct Drags<K> {
@@ -283,6 +297,7 @@ pub(super) struct Drags<K> {
     pub(super) names: Vec<(K, Rect, Option<crate::runtime::egui::areas::LayerMap>)>,
     sweep: Option<Sweep<K>>,
     moving: Option<GestureId>,
+    file_hover: Option<FileHover>,
     /// The drop a release would make this pass.
     pub(super) pending: Option<PendingDrop<K>>,
     /// The selected row a plain press landed on: a click on it narrows the selection to it, a drag keeps it.
@@ -346,6 +361,7 @@ impl<K> Default for Drags<K> {
             names: Vec::new(),
             sweep: None,
             moving: None,
+            file_hover: None,
             pending: None,
             collapse: None,
             pick: None,
@@ -445,6 +461,18 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let dt = crate::runtime::frame::facts(&cx.core.ctx).elapsed.clamp(0.0, 0.1) as f32;
         self.follows_end = false;
         self.offset = (self.offset + f64::from(rate * dt)).clamp(self.min_offset(view), self.max_offset(view));
+    }
+
+    /// Takes the edge step without moving when `y` is in an edge band: a release keeps the gap it painted, and
+    /// the body around must not step in its place while the session ends.
+    fn edge_hold(&self, cx: &Cx<'_, C>, layout: &C::ItemLayout, view: f32, y: f32) {
+        if !self.scrolls || self.source.is_empty() {
+            return;
+        }
+        let row = layout.rect(0, ScrollPos::default()).height();
+        if reorder::edge_step(view, row, y, 1.0) != 0.0 {
+            reorder::mark_edge_step(&cx.core.ctx);
+        }
     }
 
     /// `at` in the layout's logical coordinates, relative to the rows' rect.
@@ -775,28 +803,65 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let (rect, _, rtl) = place;
         let spot_side = cx.core.env.shared_tokens().size.handle.sm;
         let drops = comp.drops();
+        let phase = if own { None } else { drag::drop_phase(&cx.core.ctx) };
+        let previous = self.drags.file_hover.take();
+        let rows = self.source.len();
+        let geometry = rows.checked_sub(1).map(|last| (layout.rect(0, ScrollPos::default()), layout.rect(last, ScrollPos::default())));
         for kind in drops {
             if own && !matches!(kind.place(), DropPlace::Onto) {
                 continue;
             }
             let Some((payload, at)) = cx.core.dragging_of(kind.payload()) else { continue };
             let point = xf.map_or(at, |map| map.to_layer(at));
+            let placement = match (phase, previous) {
+                (Some((session, true)), Some(shown))
+                    if shown.session == session
+                        && shown.point == point
+                        && shown.rect == rect
+                        && shown.rtl == rtl
+                        && shown.rows == rows
+                        && shown.geometry == geometry
+                        && shown.offset.x == place.1.x
+                        && shown.scrolled_y == place.1.y =>
+                {
+                    (rect, shown.offset, rtl)
+                }
+                _ => place,
+            };
             let onto_too = || drops.iter().any(|other| matches!(other.place(), DropPlace::Onto) && other.payload() == kind.payload());
-            if matches!(kind.place(), DropPlace::Between) && onto_too() && self.over_middle(layout, place, (at, point)) {
+            if matches!(kind.place(), DropPlace::Between) && onto_too() && self.over_middle(layout, placement, (at, point)) {
                 continue;
             }
-            let Some((at, mark)) = self.kind_spot(layout, place, kind.place(), (at, point), spot_side).filter(|(at, _)| kind.accepts(&*payload, at))
+            let Some((at, mark)) =
+                self.kind_spot(layout, placement, kind.place(), (at, point), spot_side).filter(|(at, _)| kind.accepts(&*payload, at))
             else {
                 continue;
             };
             if !own {
-                self.edge_scroll(cx, layout, rect.height(), Self::logical(layout, rect, rtl, point).y);
+                let y = Self::logical(layout, rect, rtl, point).y;
+                if phase.is_some_and(|(_, dropped)| dropped) {
+                    self.edge_hold(cx, layout, rect.height(), y);
+                } else {
+                    self.edge_scroll(cx, layout, rect.height(), y);
+                }
             }
             let ordinal = drag::next_ordinal(&cx.core.ctx, cx.core.id);
             if let Some(op) = cx.core.drop_target_of(kind.payload(), &KindDrop { mark }) {
                 self.events.push(CollectionEvent::Dropped { at, op, payload: DropPayload::new(payload) });
-            } else if drag::winning(&cx.core.ctx, cx.core.id, ordinal) {
-                self.drags.pending = Some(PendingDrop::Drop(at));
+            } else {
+                if drag::winning(&cx.core.ctx, cx.core.id, ordinal) {
+                    self.drags.pending = Some(PendingDrop::Drop(at));
+                }
+                // Saved for every registration, not only last pass's winner: the runtime paints this pass's winner's
+                // marker at the end of the pass, so a first hover's marker has a snapshot too. Reuse still needs the
+                // same session, pointer and geometry, and only the target the release resolves delivers.
+                if let Some((session, dropped)) = phase {
+                    self.drags.file_hover = if dropped {
+                        previous
+                    } else {
+                        Some(FileHover { session, point, rect, rtl, rows, geometry, offset: place.1, scrolled_y: self.offset })
+                    };
+                }
             }
             return;
         }

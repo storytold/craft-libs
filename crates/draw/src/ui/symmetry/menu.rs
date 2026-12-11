@@ -151,7 +151,8 @@ impl<'a> SymmetryMenu<'a> {
         self
     }
 
-    /// The paths a symmetry can come from.
+    /// The paths a symmetry can come from. The button names the path the current symmetry comes from by its row here,
+    /// so pass them even with [`selected_path`](Self::selected_path); without a matching row it shows the path's key.
     pub fn paths(mut self, rows: &'a [SymmetryPathRow]) -> Self {
         self.paths = rows;
         self
@@ -165,6 +166,7 @@ impl<'a> SymmetryMenu<'a> {
 
     /// Replace individual path rows with one Selected Path command. `available` means a path is targeted;
     /// the row also requires an active symmetry and `can_set`. Omit this option to retain individual rows.
+    /// [`paths`](Self::paths) is still needed for the button's description of a path symmetry.
     pub fn selected_path(mut self, available: bool) -> Self {
         self.selected_path = Some(available);
         self

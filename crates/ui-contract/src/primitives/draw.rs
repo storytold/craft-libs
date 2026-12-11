@@ -422,6 +422,12 @@ impl<'a> Draw<'a> {
         super::text::line_baseline(self.painter.ctx(), &self.text_env(), role, centre)
     }
 
+    /// Records the screen y `center` as the component's line, which a row label beside it lines up with. The text the
+    /// component paints then sets no baseline: a slider's captions stand under its track.
+    pub fn line_center(&self, center: f32) {
+        self.record.borrow_mut().line_center = Some(center);
+    }
+
     /// Lays `text` out in `rect`'s width and paints it top aligned, its block placed in `rect` by `text.align` (Start
     /// and End swap sides under right-to-left). Each run keeps its own font, size and colour; a disabled component's
     /// runs paint at `Opacity::DISABLED`, as `data_fill` does.

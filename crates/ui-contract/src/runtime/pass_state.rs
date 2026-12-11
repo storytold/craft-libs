@@ -103,6 +103,7 @@ pass_state! {
         fill_leasts: crate::layout::body::FillLeasts,
         row_shortfalls: crate::layout::body::RowShortfalls,
         surface_frames: crate::primitives::SurfaceFrames,
+        surface_limits: crate::primitives::SurfaceLimits,
         held_over: crate::primitives::sensing::HeldOver,
         fill_counts: crate::layout::body::FillCounts,
         content_fills: crate::layout::body::ContentFills,

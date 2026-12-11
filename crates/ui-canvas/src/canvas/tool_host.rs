@@ -438,6 +438,8 @@ struct HostState {
     detached_session: Option<u64>,
     /// How many eases the canvas's tools asked for: the next one's number, which tells it from every earlier one.
     eases: u64,
+    /// The viewport and pass number in which `ToolHost::run` last ran for this canvas (pass numbers count per viewport).
+    last_pass: Option<(ViewportId, u64)>,
 }
 
 /// The rows a gesture's press or drag asked to show beside the pointer, and the snap lines and measures it marked.
@@ -479,6 +481,12 @@ fn keep_gesture_box(state: &mut HostState, requests: &mut ToolRequests, answered
 
 fn state_id(canvas: Id) -> Id {
     global("craft-ui tool host", canvas)
+}
+
+/// Whether [`ToolHost::run`] ran for `canvas` in the current pass.
+pub(super) fn ran_in_pass(ctx: &Context, canvas: Id) -> bool {
+    let Some(pass) = frame::running(ctx) else { return false };
+    with_session(ctx, state_id(canvas), |slot: &mut HostState| slot.last_pass == Some((pass.viewport, pass.pass_nr)))
 }
 
 /// Whether the key of a stand-in is held in `mods`.
@@ -593,9 +601,12 @@ impl<'m> ToolHost<'m> {
     /// with Cmd or Alt: Zoom). A gesture keeps the tool it began with, and a flick released with the momentary Hand
     /// keeps gliding after the key comes up. `run` feeds the set the [`MomentaryCommands`](super::MomentaryCommands)s fired
     /// for the canvas (the canvas, or the instance of the `canvasView` scope around it, such as a full-window
-    /// dialog); the app passes the set and nothing else. Without a set, `run` still takes and drops those commands;
-    /// under [`MomentaryKeys::PassedOn`](super::MomentaryKeys::PassedOn) it publishes them disabled at the canvas, so
-    /// their keys reach the next binding (Space an app's Play), and drops any fired for it.
+    /// dialog); the app passes the set and nothing else. Without a momentary set (`momentary` not called), `run` still
+    /// takes and drops [`MomentaryCommands`](super::MomentaryCommands) under [`MomentaryKeys::Taken`](super::MomentaryKeys::Taken).
+    /// To let Space and the other momentary keys reach the next binding instead, set
+    /// [`MomentaryKeys::PassedOn`](super::MomentaryKeys::PassedOn) on the canvas
+    /// ([`Canvas::momentary_keys`](super::Canvas::momentary_keys)), around a subtree (`with_env`), or app-wide
+    /// (`RootEnv::values`).
     #[must_use]
     pub fn momentary(mut self, momentary: &'m mut Momentary) -> Self {
         self.momentary = Some(momentary);
@@ -656,7 +667,7 @@ impl<'m> ToolHost<'m> {
         let input = pointer::frame(&ctx);
         // Under `MomentaryKeys::PassedOn` the momentary keys are the canvas's only while the host runs a momentary set;
         // elsewhere they are disabled, so the board passes their keys on to the next binding (a monitor's Space plays).
-        if env.view().get::<super::MomentaryKeys>() == super::MomentaryKeys::PassedOn {
+        if pass.momentary_keys == super::MomentaryKeys::PassedOn {
             for command in MomentaryCommands::ALL {
                 let state = commands::CommandState::new().enabled(momentary.is_some());
                 commands::publish_around(&ctx, pass.id, env.view().command_chain(), &command.into(), state);
@@ -851,6 +862,7 @@ impl<'m> ToolHost<'m> {
         state.rect = Some(rect);
         state.space = space;
         state.viewport = viewport;
+        state.last_pass = frame::running(&ctx).map(|pass| (pass.viewport, pass.pass_nr));
         with_session(&ctx, key, |slot: &mut HostState| *slot = state);
         response
     }

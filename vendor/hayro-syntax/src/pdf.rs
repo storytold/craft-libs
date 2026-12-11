@@ -1,12 +1,13 @@
 //! The starting point for reading PDF files.
 
 use crate::PdfData;
-use crate::object::Object;
+use crate::object::{Object, ObjectIdentifier};
 use crate::page::Pages;
 use crate::page::cached::CachedPages;
 use crate::reader::Reader;
 use crate::sync::Arc;
 use crate::xref::{XRef, XRefError, cut_off_update_follows, fallback_controlled, root_xref_controlled};
+use alloc::vec::Vec;
 
 pub use crate::crypto::DecryptionError;
 use crate::metadata::Metadata;
@@ -247,6 +248,22 @@ impl Pdf {
     /// Return an iterator over all objects defined in the PDF file.
     pub fn objects(&self) -> impl IntoIterator<Item = Object<'_>> {
         self.xref.objects()
+    }
+
+    /// Read every in-use object from a small, single-revision PDF with a classic xref table.
+    ///
+    /// Returns `None` for unsupported storage, malformed object framing, exceeded limits or
+    /// cancellation. The entry limit counts parsed xref entries. The byte limit covers the
+    /// whole file. Objects are read without resolving references, repairing the table or decoding
+    /// streams. Consumers must check nested values and references for their own proof.
+    /// Cancellation is checked between object reads and before returning the complete list.
+    pub fn bounded_direct_objects(
+        &self,
+        max_entries: usize,
+        max_bytes: usize,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Vec<(ObjectIdentifier, Object<'_>)>> {
+        self.xref.bounded_direct_objects(max_entries, max_bytes, cancelled)
     }
 
     /// Return the version of the PDF file.

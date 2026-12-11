@@ -385,7 +385,10 @@ fn toc_complex_field_spanning_paragraphs() {
     let p = paras(&d);
     assert_eq!(p.len(), 5);
     assert_eq!(p[0].text, "\u{FFFC}Intro\t\u{FFFC}");
-    assert_eq!(p[0].objects[0], InlineObject::FieldStart { instr: r#"TOC \o "1-3" \h \z \u"#.into(), locked: false, dirty: false });
+    assert_eq!(
+        p[0].objects[0],
+        InlineObject::FieldStart { instr: r#"TOC \o "1-3" \h \z \u"#.into(), locked: false, dirty: false, form: String::new() }
+    );
     assert_eq!(
         p[0].objects[1],
         InlineObject::Field {
@@ -508,6 +511,19 @@ fn a_sym_character_round_trips_as_w_sym() {
     let again = craft_docx::read(&bytes).unwrap();
     assert_eq!(paras(&again)[0].shown_text(), "Done \u{2713}\u{3B1}");
     assert_eq!(sym_elements(&craft_docx::write(&again).unwrap()), sym_elements(&bytes));
+}
+
+#[test]
+fn a_symbol_at_a_hyphen_code_keeps_its_font_through_a_save() {
+    for code in ["2011", "00AD"] {
+        let body = format!(r#"<w:p><w:r><w:t>a</w:t></w:r><w:r><w:sym w:font="Synthetic Symbols" w:char="{code}"/></w:r></w:p>"#);
+        let d = craft_docx::read(&docx(&body, &[], &[])).unwrap();
+        let again = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+        let (p, q) = (paras(&d)[0], paras(&again)[0]);
+        assert_eq!(q.plain_text(), p.plain_text(), "{code}");
+        assert!(p.props_of_char(1).sym_font.is_some(), "{code}");
+        assert_eq!(q.props_of_char(1).sym_font, p.props_of_char(1).sym_font, "{code}");
+    }
 }
 
 #[test]
@@ -2991,7 +3007,10 @@ fn includepicture_keeps_its_embedded_picture() {
             let p = paras(d);
             let objs = &p[0].objects;
             assert_eq!(objs.len(), 3, "{objs:?}");
-            assert_eq!(objs[0], InlineObject::FieldStart { instr: "INCLUDEPICTURE \"picture.png\"".into(), locked, dirty: false });
+            assert_eq!(
+                objs[0],
+                InlineObject::FieldStart { instr: "INCLUDEPICTURE \"picture.png\"".into(), locked, dirty: false, form: String::new() }
+            );
             let InlineObject::Image { media, .. } = &objs[1] else { panic!("{objs:?}") };
             assert_eq!(d.media.get(media).unwrap().as_slice(), png);
             assert_eq!(objs[2], InlineObject::FieldEnd);
