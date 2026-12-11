@@ -1,0 +1,17 @@
+config_version = 1
+
+[[exception]]
+name = "stack-story-stage-allocate"
+kind = "marker"
+rule = "contract/allocate"
+path = "crates/ui-widgets/src/layout_components/stories.rs"
+reason = "The stories give a stack, row or strips a fixed stage box: fill height, a role width, a role width at most in a stage too short for four strips, a weighted split and a most height."
+count = 5
+
+[[exception]]
+name = "stack-story-stage-size"
+kind = "marker"
+rule = "literal-size/vec2"
+path = "crates/ui-widgets/src/layout_components/stories.rs"
+reason = "The stories give a stack, row or strips a fixed stage box: fill height, a role width, a role width at most in a stage too short for four strips, a weighted split and a most height."
+count = 5

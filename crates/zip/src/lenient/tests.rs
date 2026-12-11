@@ -39,7 +39,7 @@ pub(crate) fn build(files: &[(&str, &[u8])]) -> Vec<u8> {
     out
 }
 
-#[cfg(all(feature = "lenient-bzip2", feature = "lenient-lzma"))]
+#[cfg(feature = "lenient-bzip2")]
 fn build_codec_entry(method: u16, compressed: &[u8], plain: &[u8]) -> Vec<u8> {
     let mut file = build(&[("entry", compressed)]);
     let central = 30 + "entry".len() + compressed.len();
@@ -53,6 +53,59 @@ fn build_codec_entry(method: u16, compressed: &[u8], plain: &[u8]) -> Vec<u8> {
     file[central + 16..central + 20].copy_from_slice(&crc32(plain).to_le_bytes());
     file[central + 24..central + 28].copy_from_slice(&(plain.len() as u32).to_le_bytes());
     file
+}
+
+#[cfg(feature = "lenient-bzip2")]
+pub(super) fn full_block_plain(length: usize) -> Vec<u8> {
+    // Matches the committed fixture generator; low xorshift bytes have enough
+    // local correlation to compress below the faulty decoder's input bound.
+    let mut state = 0x2721_u64.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    (0..length)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 56) as u8
+        })
+        .collect()
+}
+
+#[cfg(feature = "lenient-bzip2")]
+#[test]
+fn full_incompressible_bzip2_level_one_keeps_zip_validation() {
+    check_full_bzip2_entry(include_bytes!("../../tests/fixtures/bzip2/full-block-1.bz2"), 100_000);
+}
+
+#[cfg(feature = "lenient-bzip2")]
+#[test]
+fn full_incompressible_bzip2_level_nine_keeps_zip_validation() {
+    check_full_bzip2_entry(include_bytes!("../../tests/fixtures/bzip2/full-block-9.bz2"), 900_000);
+}
+
+#[cfg(feature = "lenient-bzip2")]
+fn check_full_bzip2_entry(compressed: &[u8], length: usize) {
+    let plain = full_block_plain(length);
+    assert!(compressed.len() > plain.len(), "the fixture must exercise compressed-block expansion");
+    let file = build_codec_entry(12, compressed, &plain);
+    let original = parse(&file, 1).unwrap().entries.remove(0);
+    assert_eq!(read_entry(&file, &original, length as u64).unwrap(), plain);
+    assert!(matches!(read_entry(&file, &original, length as u64 - 1), Err(ZipError::TooLarge(_))));
+
+    let mut entry = original.clone();
+    entry.crc32 ^= 1;
+    assert!(matches!(read_entry(&file, &entry, length as u64), Err(ZipError::CrcMismatch { .. })));
+    assert_eq!(read_entry_unverified(&file, &entry, length as u64).unwrap(), plain);
+    entry = original.clone();
+    entry.uncompressed_size -= 1;
+    assert!(matches!(read_entry(&file, &entry, length as u64), Err(ZipError::Corrupt(_))));
+
+    // Byte 10 starts the first block CRC after BZhN and the six-byte block magic.
+    let mut damaged = file.clone();
+    damaged[30 + "entry".len() + 10] ^= 1;
+    assert!(matches!(read_entry(&damaged, &original, length as u64), Err(ZipError::Corrupt(_))));
+    entry = original;
+    entry.compressed_size -= 1;
+    assert!(matches!(read_entry(&file, &entry, length as u64), Err(ZipError::Corrupt(_))));
 }
 
 #[cfg(all(feature = "lenient-bzip2", feature = "lenient-lzma"))]
@@ -390,4 +443,41 @@ fn a_method_left_out_of_the_build_is_unsupported() {
     entry.method = 93;
     data[8..10].copy_from_slice(&93u16.to_le_bytes());
     assert!(matches!(read_entry_unverified(&data, &entry, 100), Err(ZipError::Unsupported(m)) if m.contains("not built in")));
+}
+
+// RRFZ, Craft Anything 29badae7: deprecated ZIP method 20 is Zstandard.
+#[cfg(feature = "lenient-zstd")]
+mod legacy_zstandard {
+    use crate::lenient as zip;
+    use crate::lenient::testkit::zip_stored;
+
+    const BODY: &[u8] = b"zstandard payload";
+
+    /// Build a ZIP with one single-segment Zstandard frame containing a raw final block.
+    fn sample(method: u16) -> Vec<u8> {
+        let size = BODY.len() as u8;
+        let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0x20, size, (size << 3) | 1, 0, 0];
+        frame.extend_from_slice(BODY);
+        let mut data = zip_stored(&[("a.txt", &frame)]);
+        let cd = 30 + "a.txt".len() + frame.len();
+        data[8..10].copy_from_slice(&method.to_le_bytes());
+        data[14..18].copy_from_slice(&zip::crc32(BODY).to_le_bytes());
+        data[22..26].copy_from_slice(&u32::from(size).to_le_bytes());
+        data[cd + 10..cd + 12].copy_from_slice(&method.to_le_bytes());
+        data[cd + 16..cd + 20].copy_from_slice(&zip::crc32(BODY).to_le_bytes());
+        data[cd + 24..cd + 28].copy_from_slice(&u32::from(size).to_le_bytes());
+        data
+    }
+
+    /// The deprecated and current method IDs both decode through the bounded ZIP reader.
+    #[test]
+    fn reads_zstandard_members_under_both_method_ids() {
+        for method in [93, 20] {
+            let data = sample(method);
+            let entry = zip::parse(&data, 1).unwrap().entries.remove(0);
+            assert_eq!(entry.method_name(), "zstd", "method {method}");
+            assert_eq!(zip::read_entry(&data, &entry, 100).unwrap(), BODY);
+            assert!(matches!(zip::read_entry(&data, &entry, 2), Err(zip::ZipError::TooLarge(2))));
+        }
+    }
 }

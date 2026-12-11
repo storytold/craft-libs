@@ -7,16 +7,20 @@
 //! }
 //! ```
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast as _, JsValue};
 use web_sys::js_sys;
 
-use crate::{Inbox, Incoming, Mode, Outgoing, VERSION, file_name, message_type};
+use crate::{
+    FontIndex, FontsProblem, Inbox, Incoming, MAX_FONT_INDEX_URL_BYTES, MAX_FONT_INDEXES, Mode, Outgoing, VERSION, check_font_index_len,
+    check_font_index_url, cleaned_name, file_name, message_type,
+};
 
-/// A file the host passes in, not yet copied into the app's memory: check its size first.
+/// A file the host passes in, not yet copied into the app's memory: [`FileData::bytes`] measures
+/// and copies it.
 pub enum FileData {
     /// `bytes`: an `ArrayBuffer` or `Uint8Array`, viewed in place.
     Bytes(js_sys::Uint8Array),
@@ -25,24 +29,194 @@ pub enum FileData {
 }
 
 impl FileData {
-    /// The file's length in bytes, from the data itself (a host's `size` field is not trusted).
+    /// The file's length in bytes, from the data itself (a host's `size` field is not trusted):
+    /// [`byte_count`] for bytes, the `Blob`'s own size for a file, read by `Blob.prototype`'s
+    /// getter. Infinite when it can't be read, so every size limit refuses it. A view whose buffer
+    /// was detached measures 0: [`FileData::bytes`] refuses it.
     pub fn size(&self) -> f64 {
         match self {
-            Self::Bytes(array) => f64::from(array.length()),
-            Self::Blob(blob) => blob.size(),
+            Self::Bytes(array) => byte_count(array),
+            Self::Blob(blob) => blob_size(blob),
         }
     }
+
+    /// The bytes, copied into the app's memory: at most `limit` of them, else
+    /// [`BytesRefused::TooLarge`] before anything is copied. A `Blob` is
+    /// [`BytesRefused::NotBytes`]: it is read in slices, not copied whole. See [`copy_bytes`].
+    pub fn bytes(&self, limit: usize) -> Result<Vec<u8>, BytesRefused> {
+        match self {
+            Self::Bytes(array) => copy_bytes(array, limit),
+            Self::Blob(_) => Err(BytesRefused::NotBytes),
+        }
+    }
+}
+
+/// Why bytes a host passed in weren't copied into the app.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum BytesRefused {
+    /// More than the app's limit: `size` bytes, as the page counts them.
+    TooLarge { size: f64 },
+    /// Not readable as bytes: not a typed array, its buffer detached (transferred away), or the
+    /// view out of its buffer's bounds (a resizable buffer that shrank).
+    Unreadable,
+    /// The app's memory can't hold `size` bytes.
+    NoMemory { size: usize },
+    /// A `File` or `Blob`, for the app to read in slices.
+    NotBytes,
+}
+
+/// Copies bytes a host passed in (a `Uint8Array`, as [`Message::Open`] and
+/// [`Message::AttachPdf`] carry them) into the app's memory, with every failure an error rather
+/// than a throw or an abort, which would end the app's message handler midway:
+///
+/// - the length is read once, by [`byte_count`], and more than `limit` is refused uncopied;
+/// - the memory is reserved without aborting ([`BytesRefused::NoMemory`]);
+/// - the bytes come through a view of exactly that length, built on the array's own buffer and
+///   offset (read by the typed arrays' own getters, not the page's object) by this module's own
+///   `Uint8Array` constructor, so a host's subclass or a property the page defined plays no part,
+///   and a buffer that grew since is copied only up to the length measured;
+/// - a view whose buffer was detached or shrank past it, which measures as empty, is
+///   [`BytesRefused::Unreadable`], not an empty file.
+pub fn copy_bytes(bytes: &js_sys::Uint8Array, limit: usize) -> Result<Vec<u8>, BytesRefused> {
+    if !viewable(bytes) {
+        return Err(BytesRefused::Unreadable);
+    }
+    let size = byte_count(bytes);
+    if !size.is_finite() {
+        return Err(BytesRefused::Unreadable);
+    }
+    if size > limit as f64 {
+        return Err(BytesRefused::TooLarge { size });
+    }
+    copied(size as usize, |into| copy_view(bytes, into))
+}
+
+/// `len` bytes, reserved without aborting and filled by `copy`, which is called even for none (so
+/// a detached view is still found unreadable).
+fn copied(len: usize, copy: impl FnOnce(&mut [u8]) -> Result<(), BytesRefused>) -> Result<Vec<u8>, BytesRefused> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len).map_err(|_| BytesRefused::NoMemory { size: len })?;
+    // Zeroed first: without `unsafe` (forbidden here) a `Vec`'s spare room can't be written by JS.
+    bytes.resize(len, 0);
+    copy(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Fills `into` from `array`'s bytes through a view of exactly `into`'s length on its buffer.
+fn copy_view(array: &js_sys::Uint8Array, into: &mut [u8]) -> Result<(), BytesRefused> {
+    let buffer = typed_array_field(array, "buffer").ok_or(BytesRefused::Unreadable)?;
+    let offset = typed_array_field(array, "byteOffset").ok_or(BytesRefused::Unreadable)?;
+    let view = new_view(&js_sys::Array::of3(&buffer, &offset, &JsValue::from_f64(into.len() as f64))).ok_or(BytesRefused::Unreadable)?;
+    if view.length() as usize != into.len() {
+        return Err(BytesRefused::Unreadable);
+    }
+    view.copy_to(into);
+    Ok(())
+}
+
+/// Whether `array` is a typed array whose bytes can be read: `%TypedArray%.prototype.at`, which
+/// runs no page code, throws for anything else, and for a view whose buffer was detached or
+/// shrank past it, which the getters read as empty.
+fn viewable(array: &js_sys::Uint8Array) -> bool {
+    let typed_array = js_sys::Object::get_prototype_of(&js_sys::Object::get_prototype_of(&js_sys::Uint8Array::new_with_length(0)));
+    js_sys::Reflect::get(&typed_array, &JsValue::from_str("at"))
+        .ok()
+        .and_then(|at| at.dyn_into::<js_sys::Function>().ok())
+        .is_some_and(|at| at.call1(array, &JsValue::from_f64(0.0)).is_ok())
+}
+
+/// A `Uint8Array` built by this module's own constructor from `args`, or `None` when the
+/// constructor throws, as it does for a detached buffer.
+fn new_view(args: &js_sys::Array) -> Option<js_sys::Uint8Array> {
+    js_sys::Reflect::construct(&js_sys::Uint8Array::new_with_length(0).constructor(), args).ok()?.dyn_into().ok()
+}
+
+/// A `Blob`'s size, read by `Blob.prototype`'s getter (a `File`'s too), so an object the page
+/// made to pass as one, or a `size` it defined, is not what is read. Infinite when it throws.
+fn blob_size(blob: &web_sys::Blob) -> f64 {
+    let Ok(fresh) = web_sys::Blob::new() else { return f64::INFINITY };
+    prototype_getter(&js_sys::Object::get_prototype_of(&fresh), "size", blob)
+        .and_then(|size| size.as_f64())
+        .filter(|size| *size >= 0.0)
+        .unwrap_or(f64::INFINITY)
+}
+
+/// A font index a host gives, checked for shape only, its `bytes` still a view: the bridge copies
+/// no index's bytes into wasm memory until the app takes the set ([`FontIndexView::copy`]), so an app
+/// that ignores `fonts` holds only the `url` and `sha256` strings (at most 1024 and 64 bytes). In
+/// parent mode a queued message still keeps the browser's structured clone of each whole buffer
+/// alive. In page mode the buffers must come from the app page's own realm. Mirrors [`FontIndex`].
+#[derive(Debug, Clone)]
+pub enum FontIndexView {
+    /// `bytes`, 1 to [`crate::MAX_FONT_INDEX_BYTES`] of them, viewed in place.
+    Bytes(js_sys::Uint8Array),
+    /// An `https` URL and the sha256 of the index file there: copied, at most
+    /// [`MAX_FONT_INDEX_URL_BYTES`] and 64 bytes once read. (Before the URL is judged it is copied
+    /// from a string of at most that many UTF-16 units, so at most 3 times as many bytes.)
+    Url { url: String, sha256: String },
+}
+
+impl FontIndexView {
+    /// The contract's [`FontIndex`]. The bytes are copied by [`copy_bytes`], which measures them
+    /// again (a view's buffer may have been transferred or resized since the message was read):
+    /// at most [`crate::MAX_FONT_INDEX_BYTES`] per index and 16 times that for a set. Bytes that
+    /// can no longer be read are [`FontsProblem::NoBytes`]; more than the limit, or than the
+    /// app's memory can hold, [`FontsProblem::TooLarge`].
+    pub fn copy(&self) -> Result<FontIndex, FontsProblem> {
+        match self {
+            Self::Bytes(view) => FontIndex::from_bytes(copy_bytes(view, crate::MAX_FONT_INDEX_BYTES).map_err(|refused| match refused {
+                BytesRefused::TooLarge { .. } | BytesRefused::NoMemory { .. } => FontsProblem::TooLarge,
+                BytesRefused::Unreadable | BytesRefused::NotBytes => FontsProblem::NoBytes,
+            })?),
+            Self::Url { url, sha256 } => FontIndex::from_url(url, sha256),
+        }
+    }
+}
+
+/// The length in bytes of bytes a host passed in, to check against a size limit before copying
+/// them. Read as the page's own number: `Uint8Array::length` and `Uint8Array::byte_length` are
+/// `u32`s, so a buffer past 4 GiB would wrap to a small length. Read by the typed arrays' own
+/// `byteLength` getter, so a `byteLength` the page defined on its object is not what is measured.
+/// Infinite when the length can't be read (the object isn't a typed array), so every size limit
+/// refuses it.
+pub fn byte_count(bytes: &js_sys::Uint8Array) -> f64 {
+    typed_array_field(bytes, "byteLength").and_then(|length| length.as_f64()).filter(|length| *length >= 0.0).unwrap_or(f64::INFINITY)
+}
+
+/// A field of a typed array as the array itself holds it, read by `%TypedArray%.prototype`'s
+/// getter for it: an own property or a subclass's getter of the same name is not consulted.
+/// `None` when the getter throws, which it does for any object that isn't a typed array.
+fn typed_array_field(array: &JsValue, field: &str) -> Option<JsValue> {
+    let typed_array = js_sys::Object::get_prototype_of(&js_sys::Object::get_prototype_of(&js_sys::Uint8Array::new_with_length(0)));
+    prototype_getter(&typed_array, field, array)
+}
+
+/// `object`'s `field`, read by the getter `prototype` itself defines for it; `None` when there is
+/// none or it throws (as a built-in getter does for an object it doesn't belong to).
+fn prototype_getter(prototype: &js_sys::Object, field: &str, object: &JsValue) -> Option<JsValue> {
+    let descriptor = js_sys::Object::get_own_property_descriptor(prototype, &JsValue::from_str(field));
+    let getter: js_sys::Function = js_sys::Reflect::get(&descriptor, &JsValue::from_str("get")).ok()?.dyn_into().ok()?;
+    getter.call0(object).ok()
 }
 
 /// A message from the host.
 pub enum Message {
     /// What the host supports; `handoff`: it routes files the app hands off.
     Host { version: String, handoff: bool },
-    /// Open a document as File › Open would. `name` is already cleaned ([`crate::file_name`]).
-    Open { name: String, data: FileData },
+    /// Open a document as File › Open would. `name` is already cleaned ([`crate::cleaned_name`]); `None` when the page
+    /// sent no name or one that cleans to nothing.
+    Open { name: Option<String>, data: FileData },
     /// Attach one PDF page to the current drawing without opening another document.
-    /// Bytes stay a view until the app checks their length. Page numbers start at one.
+    /// Bytes stay a view until the app copies them with [`copy_bytes`], which checks their length
+    /// first. Page numbers start at one.
     AttachPdf { name: String, bytes: js_sys::Uint8Array, page: u32, insertion: [f64; 3], width: f64, height: f64 },
+    /// Font indexes the host supplies (RFC-0034), each checked for shape only and its bytes still a
+    /// view ([`FontIndexView::copy`] copies them): the app checks the indexes' contents itself and
+    /// takes the list whole or not at all. A list the bridge refuses arrives as its problem, for the
+    /// app to report with `failed` (no `id`, the text starting `fonts:`). The host's sending it is
+    /// its consent; a script able to run in the host page or the app's frame can send it too.
+    Fonts { indexes: Result<Vec<FontIndexView>, FontsProblem> },
     /// The save with this `id` is stored.
     Saved { id: String },
     /// The host gave a handed-off file to the app that edits it.
@@ -56,11 +230,25 @@ enum Transport {
     Page { canvas: web_sys::EventTarget },
 }
 
-/// The connection to the page hosting the app.
-pub struct Host {
+struct Inner {
     app: &'static str,
     transport: Transport,
     dirty: Cell<Option<bool>>,
+}
+
+/// The connection to the page hosting the app. Clones share the one connection.
+#[derive(Clone)]
+pub struct Host(Rc<Inner>);
+
+thread_local! {
+    /// The connection [`Host::connect`] made, for the services that deliver through the page
+    /// ([`crate::files::BrowserFiles`]).
+    static CONNECTED: RefCell<Option<Host>> = const { RefCell::new(None) };
+}
+
+/// The connection to the hosting page, once [`Host::connect`] found one.
+pub(crate) fn connected() -> Option<Host> {
+    CONNECTED.with(|connected| connected.borrow().clone())
 }
 
 impl Host {
@@ -77,6 +265,10 @@ impl Host {
                     return None;
                 }
                 let origin = window.location().origin().ok()?;
+                // An opaque origin cannot be a postMessage target.
+                if origin == "null" {
+                    return None;
+                }
                 // Reading another origin's location throws, which is `None` too.
                 if parent.location().origin().ok()? != origin {
                     return None;
@@ -85,11 +277,13 @@ impl Host {
             }
             Mode::Page => Transport::Page { canvas: canvas.clone().into() },
         };
-        Some(Self { app, transport, dirty: Cell::new(None) })
+        let host = Self(Rc::new(Inner { app, transport, dirty: Cell::new(None) }));
+        CONNECTED.with(|connected| *connected.borrow_mut() = Some(host.clone()));
+        Some(host)
     }
 
     pub fn mode(&self) -> Mode {
-        match self.transport {
+        match self.0.transport {
             Transport::Parent { .. } => Mode::Parent,
             Transport::Page { .. } => Mode::Page,
         }
@@ -100,13 +294,13 @@ impl Host {
     /// `saved` for the `save` the handler just posted), and wasm-bindgen refuses to re-enter an
     /// `FnMut` closure before its body runs, so the message would never reach the queue.
     pub fn listen(&self, handler: impl FnMut(Message) + 'static) {
-        let app = self.app;
+        let app = self.0.app;
         let inbox = Rc::new(Inbox::new(handler));
-        match &self.transport {
+        match &self.0.transport {
             Transport::Parent { window, parent, origin } => {
                 let (parent, origin, inbox) = (parent.clone(), origin.clone(), inbox.clone());
                 let on_message = Closure::<dyn Fn(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
-                    if event.origin() != origin || !event.source().is_some_and(|s| js_sys::Object::is(&s, &parent)) {
+                    if !same_source(&event, &parent, &origin) {
                         return;
                     }
                     let data = event.data();
@@ -146,7 +340,7 @@ impl Host {
     /// The new state is recorded before the send: a page host can report another state while the
     /// event is still dispatching, and that later report wins. A failed send is forgotten.
     pub fn post_dirty(&self, dirty: bool) {
-        crate::note_dirty(&self.dirty, dirty, || self.post(Outgoing::Dirty, &[("dirty", dirty.into())], None).is_ok());
+        crate::note_dirty(&self.0.dirty, dirty, || self.post(Outgoing::Dirty, &[("dirty", dirty.into())], None).is_ok());
     }
 
     /// Hand the host a file the app would otherwise download: Save, Save As, Export. With an
@@ -162,7 +356,8 @@ impl Host {
         self.post(Outgoing::Save, &fields, Some(&buffer))
     }
 
-    /// The app couldn't start, couldn't take a document, or a save went unconfirmed (`id`).
+    /// The app couldn't start, couldn't take a document, a save went unconfirmed (`id`), or the
+    /// bridge refused a `fonts` list ([`Message::Fonts`]: no `id`, and the error starts `fonts:`).
     pub fn post_failed(&self, error: &str, id: Option<&str>) -> Result<(), String> {
         let mut fields = vec![("error", JsValue::from(error))];
         if let Some(id) = id {
@@ -180,9 +375,9 @@ impl Host {
     }
 
     fn post(&self, kind: Outgoing, fields: &[(&str, JsValue)], transfer: Option<&js_sys::ArrayBuffer>) -> Result<(), String> {
-        let message_type = message_type(self.app, kind.kind());
+        let message_type = message_type(self.0.app, kind.kind());
         let error = |e: JsValue| e.as_string().unwrap_or_else(|| format!("{e:?}"));
-        match &self.transport {
+        match &self.0.transport {
             Transport::Parent { parent, origin, .. } => {
                 let message = object(&[("type", message_type.as_str().into())], fields)?;
                 match transfer {
@@ -201,7 +396,14 @@ impl Host {
     }
 }
 
-/// The message a host's object describes, or `None` when a required field is missing.
+/// Whether `event` came from `source` at `origin`.
+pub(crate) fn same_source(event: &web_sys::MessageEvent, source: &web_sys::Window, origin: &str) -> bool {
+    event.origin() == origin && event.source().is_some_and(|sender| js_sys::Object::is(&sender, source))
+}
+
+/// The message a host's object describes, or `None` when a required field is missing. `fonts` is
+/// the exception: it always reaches the app, with its [`FontsProblem`] in place of the indexes, even
+/// when `indexes` is missing.
 fn read(kind: Incoming, data: &JsValue) -> Option<Message> {
     Some(match kind {
         Incoming::Host => Message::Host {
@@ -209,7 +411,7 @@ fn read(kind: Incoming, data: &JsValue) -> Option<Message> {
             handoff: get(data, "handoff").as_bool() == Some(true),
         },
         Incoming::Open => {
-            let name = file_name(string(data, "name").as_deref(), "document");
+            let name = cleaned_name(string(data, "name").as_deref());
             Message::Open { name, data: file_data(data)? }
         }
         Incoming::AttachPdf => {
@@ -237,6 +439,7 @@ fn read(kind: Incoming, data: &JsValue) -> Option<Message> {
                 height,
             }
         }
+        Incoming::Fonts => Message::Fonts { indexes: font_indexes(&get(data, "indexes")) },
         Incoming::Saved => Message::Saved { id: string(data, "id")? },
         Incoming::HandoffDone => {
             Message::HandoffDone { name: string(data, "name").unwrap_or_default(), app: string(data, "app").unwrap_or_default() }
@@ -244,7 +447,78 @@ fn read(kind: Incoming, data: &JsValue) -> Option<Message> {
     })
 }
 
+/// The `indexes` of a `fonts` message: all of them (one or more), or the problem with the first one
+/// refused. The host is trusted and its message is plain data (see the crate's `fonts` notes), so
+/// this reads it as `open` does.
+fn font_indexes(list: &JsValue) -> Result<Vec<FontIndexView>, FontsProblem> {
+    let list = list.dyn_ref::<js_sys::Array>().ok_or(FontsProblem::NotAList)?;
+    let count = list.length();
+    if count == 0 {
+        return Err(FontsProblem::NoIndexes);
+    }
+    if count as usize > MAX_FONT_INDEXES {
+        return Err(FontsProblem::TooMany);
+    }
+    (0..count).map(|i| font_index(&list.get(i))).collect()
+}
+
+/// One entry: exactly `{bytes}` or `{url, sha256}`, where `undefined` and `null` count as absent.
+fn font_index(entry: &JsValue) -> Result<FontIndexView, FontsProblem> {
+    if !entry.is_object() {
+        return Err(FontsProblem::BadEntry);
+    }
+    let (bytes, url, sha256) = (get(entry, "bytes"), get(entry, "url"), get(entry, "sha256"));
+    let absent = |v: &JsValue| v.is_undefined() || v.is_null();
+    match (absent(&bytes), absent(&url)) {
+        (false, true) if absent(&sha256) => font_bytes(&bytes).map(FontIndexView::Bytes),
+        (true, false) => {
+            // `length()` counts UTF-16 units, so the URL is copied from at most 1024 units: at most
+            // 3072 bytes, and `check_font_index_url` refuses one over 1024 bytes. A sha256 is copied only at 64.
+            let Some(url) = url.dyn_ref::<js_sys::JsString>().filter(|u| u.length() as usize <= MAX_FONT_INDEX_URL_BYTES) else {
+                return Err(FontsProblem::BadUrl);
+            };
+            let sha256 = sha256.dyn_ref::<js_sys::JsString>().filter(|s| s.length() == 64).map(String::from).unwrap_or_default();
+            let url = String::from(url);
+            // The URL is judged before the sha256, as `FontIndex::from_url` judges them.
+            check_font_index_url(&url, &sha256)?;
+            Ok(FontIndexView::Url { url, sha256 })
+        }
+        _ => Err(FontsProblem::BadEntry),
+    }
+}
+
+/// `bytes` as a view, not copied: a `Uint8Array` as it is, an `ArrayBuffer` viewed by this module's
+/// own constructor, each after its length is checked (a detached one reads 0, so it is
+/// [`FontsProblem::NoBytes`]). The length is read by the built-in `byteLength` getter, not the
+/// page's object, and an object that only claims one of the two prototypes is a
+/// [`FontsProblem::BadEntry`].
+fn font_bytes(bytes: &JsValue) -> Result<js_sys::Uint8Array, FontsProblem> {
+    if bytes.is_instance_of::<js_sys::Uint8Array>() {
+        font_index_len(typed_array_field(bytes, "byteLength"))?;
+        Ok(bytes.clone().unchecked_into())
+    } else if bytes.is_instance_of::<js_sys::ArrayBuffer>() {
+        let array_buffer = js_sys::Object::get_prototype_of(&js_sys::ArrayBuffer::new(0));
+        font_index_len(prototype_getter(&array_buffer, "byteLength", bytes))?;
+        new_view(&js_sys::Array::of1(bytes)).ok_or(FontsProblem::NoBytes)
+    } else {
+        Err(FontsProblem::BadEntry)
+    }
+}
+
+/// A font index's length in bytes (`None`: unreadable), checked: read as a float, since the `u32`
+/// getters wrap a buffer of 4 GiB or more to a small length.
+fn font_index_len(length: Option<JsValue>) -> Result<usize, FontsProblem> {
+    let length = length.and_then(|length| length.as_f64()).ok_or(FontsProblem::BadEntry)?;
+    if length > crate::MAX_FONT_INDEX_BYTES as f64 {
+        return Err(FontsProblem::TooLarge);
+    }
+    let length = length as usize;
+    check_font_index_len(length)?;
+    Ok(length)
+}
+
 /// `file` (a `Blob`; its `size` field is ignored for the Blob's own) or `bytes` (an `ArrayBuffer` or `Uint8Array`), not copied.
+/// An `ArrayBuffer` the page detached (transferred away) can't be viewed, so it is `None` too.
 fn file_data(data: &JsValue) -> Option<FileData> {
     let file = get(data, "file");
     if let Some(blob) = file.dyn_ref::<web_sys::Blob>() {
@@ -254,13 +528,14 @@ fn file_data(data: &JsValue) -> Option<FileData> {
     if let Some(array) = bytes.dyn_ref::<js_sys::Uint8Array>() {
         Some(FileData::Bytes(array.clone()))
     } else if bytes.is_instance_of::<js_sys::ArrayBuffer>() {
-        Some(FileData::Bytes(js_sys::Uint8Array::new(&bytes)))
+        new_view(&js_sys::Array::of1(&bytes)).map(FileData::Bytes)
     } else {
         None
     }
 }
 
-fn object(head: &[(&str, JsValue)], fields: &[(&str, JsValue)]) -> Result<js_sys::Object, String> {
+/// Builds one message object so both window transports use the same field encoding.
+pub(crate) fn object(head: &[(&str, JsValue)], fields: &[(&str, JsValue)]) -> Result<js_sys::Object, String> {
     let m = js_sys::Object::new();
     for (key, value) in head.iter().chain(fields) {
         js_sys::Reflect::set(&m, &JsValue::from_str(key), value).map_err(|_| "couldn't build the message".to_string())?;
@@ -272,7 +547,8 @@ fn get(data: &JsValue, key: &str) -> JsValue {
     js_sys::Reflect::get(data, &JsValue::from_str(key)).unwrap_or(JsValue::UNDEFINED)
 }
 
-fn string(data: &JsValue, key: &str) -> Option<String> {
+/// Reads a string field without coercing malformed message data.
+pub(crate) fn string(data: &JsValue, key: &str) -> Option<String> {
     get(data, key).as_string()
 }
 
@@ -288,11 +564,11 @@ mod tests {
     fn test_attach_pdf_rejects_foreign_origin() {
         let window = web_sys::window().unwrap();
         let origin = window.location().origin().unwrap();
-        let host = Host {
+        let host = Host(Rc::new(Inner {
             app: "pdf-attach-test",
             transport: Transport::Parent { window: window.clone(), parent: window.clone(), origin: origin.clone() },
             dirty: Cell::new(None),
-        };
+        }));
         let received = Rc::new(Cell::new(0));
         let counter = received.clone();
         host.listen(move |_| counter.set(counter.get() + 1));
@@ -345,6 +621,7 @@ mod tests {
         assert_eq!((page, insertion, width, height), (2, [10.0, 20.0, 3.0], 100.0, 80.0));
         for (key, value) in [
             ("bytes", JsValue::NULL),
+            ("bytes", detached().into()),
             ("page", 0.into()),
             ("page", 1.5.into()),
             ("page", f64::INFINITY.into()),
@@ -361,97 +638,226 @@ mod tests {
         }
     }
 
+    fn index_list(entries: &[JsValue]) -> JsValue {
+        let list = js_sys::Array::new();
+        for entry in entries {
+            list.push(entry);
+        }
+        obj(&[("indexes", list.into())])
+    }
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// What the app is handed for a `fonts` message: the indexes, or why the bridge refused the list.
+    fn fonts(data: &JsValue) -> Result<Vec<FontIndex>, FontsProblem> {
+        match read(Incoming::Fonts, data) {
+            // A list the bridge took must copy; one it refuses is the bridge's problem, not the copy's.
+            Some(Message::Fonts { indexes }) => Ok(indexes?.iter().map(|index| index.copy().expect("a list the bridge took copies")).collect()),
+            _ => panic!("a fonts message always reaches the app"),
+        }
+    }
+
+    /// `buffer` with its contents transferred away: it reads 0 bytes, and `Uint8Array::new` on it throws.
+    fn detach(buffer: &js_sys::ArrayBuffer) {
+        let global = js_sys::global();
+        let clone = js_sys::Reflect::get(&global, &JsValue::from_str("structuredClone")).and_then(|f| f.dyn_into::<js_sys::Function>());
+        let options = obj(&[("transfer", js_sys::Array::of1(buffer).into())]);
+        assert!(matches!(clone, Ok(f) if f.call2(&global, buffer, &options).is_ok()), "structuredClone transfers it away");
+    }
+
+    fn good_url() -> JsValue {
+        obj(&[("url", "https://fonts.example/i.json".into()), ("sha256", SHA.into())])
+    }
+
+    #[wasm_bindgen_test]
+    fn fonts_take_both_forms_of_index() {
+        let array = js_sys::Uint8Array::from(&[1u8, 2, 3][..]);
+        let source = js_sys::Uint8Array::from(&[0u8, 1, 2, 3, 4, 5, 6, 7][..]);
+        let window = js_sys::Uint8Array::new_with_byte_offset_and_length(&source.buffer(), 2, 3);
+        let data = index_list(&[good_url(), obj(&[("bytes", array.into())]), obj(&[("bytes", buffer(2).into())]), obj(&[("bytes", window.into())])]);
+        assert_eq!(
+            fonts(&data),
+            Ok(vec![
+                FontIndex::Url { url: "https://fonts.example/i.json".into(), sha256: SHA.into() },
+                FontIndex::Bytes(vec![1, 2, 3]),
+                FontIndex::Bytes(vec![0, 0]),
+                FontIndex::Bytes(vec![2, 3, 4]),
+            ])
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn a_fonts_list_has_one_to_sixteen_entries() {
+        for data in [obj(&[]), obj(&[("indexes", "https://fonts.example/i.json".into())]), obj(&[("indexes", obj(&[]))]), JsValue::NULL] {
+            assert_eq!(fonts(&data), Err(FontsProblem::NotAList));
+        }
+        assert_eq!(fonts(&index_list(&[])), Err(FontsProblem::NoIndexes));
+        let many: Vec<JsValue> = (0..=MAX_FONT_INDEXES).map(|_| good_url()).collect();
+        assert_eq!(fonts(&index_list(&many)), Err(FontsProblem::TooMany));
+        assert_eq!(fonts(&index_list(&many[1..])).map(|i| i.len()), Ok(MAX_FONT_INDEXES));
+    }
+
+    #[wasm_bindgen_test]
+    fn a_fonts_message_with_one_bad_entry_is_refused_whole_with_its_problem() {
+        let a = "https://a.example/i";
+        let detached = buffer(8);
+        detach(&detached);
+        for (entry, problem) in [
+            (JsValue::from_str("a string"), FontsProblem::BadEntry),
+            (obj(&[]), FontsProblem::BadEntry),
+            (obj(&[("bytes", buffer(1).into()), ("url", a.into()), ("sha256", SHA.into())]), FontsProblem::BadEntry),
+            (obj(&[("bytes", buffer(1).into()), ("sha256", SHA.into())]), FontsProblem::BadEntry),
+            (obj(&[("bytes", "text".into())]), FontsProblem::BadEntry),
+            (obj(&[("bytes", buffer(0).into())]), FontsProblem::NoBytes),
+            (obj(&[("bytes", js_sys::Uint8Array::new_with_length(0).into())]), FontsProblem::NoBytes),
+            (obj(&[("bytes", js_sys::Uint8Array::new_with_length(crate::MAX_FONT_INDEX_BYTES as u32 + 1).into())]), FontsProblem::TooLarge),
+            (obj(&[("bytes", detached.into())]), FontsProblem::NoBytes),
+            (obj(&[("bytes", buffer(crate::MAX_FONT_INDEX_BYTES as u32 + 1).into())]), FontsProblem::TooLarge),
+            (obj(&[("url", 3.into()), ("sha256", SHA.into())]), FontsProblem::BadUrl),
+            (obj(&[("url", "http://a.example/i".into()), ("sha256", SHA.into())]), FontsProblem::BadUrl),
+            (obj(&[("url", a.into())]), FontsProblem::BadSha256),
+            (obj(&[("url", a.into()), ("sha256", SHA.to_uppercase().into())]), FontsProblem::BadSha256),
+        ] {
+            assert_eq!(fonts(&index_list(&[good_url(), entry])), Err(problem));
+        }
+    }
+
+    #[wasm_bindgen_test]
+    fn the_bytes_are_copied_only_when_the_app_takes_them() {
+        let buffer = buffer(4);
+        let Some(Message::Fonts { indexes: Ok(indexes) }) = read(Incoming::Fonts, &index_list(&[obj(&[("bytes", buffer.clone().into())])])) else {
+            panic!("a valid list is read");
+        };
+        // Written after the message was read: the app's copy sees it, so nothing was copied before.
+        js_sys::Uint8Array::new(&buffer).fill(7, 0, 4);
+        assert_eq!(indexes[0].copy(), Ok(FontIndex::Bytes(vec![7; 4])));
+        detach(&buffer);
+        assert_eq!(indexes[0].copy(), Err(FontsProblem::NoBytes), "transferred away before the app took it");
+    }
+
+    #[wasm_bindgen_test]
+    fn font_bytes_are_measured_and_copied_as_the_view_holds_them() {
+        let view = js_sys::Uint8Array::new_with_byte_offset_and_length(&counting(8), 2, 3);
+        define(&view, "byteLength", (crate::MAX_FONT_INDEX_BYTES as f64 + 1.0).into());
+        define(&view, "buffer", buffer(8).into());
+        define(&view, "subarray", js_sys::Function::new_no_args("throw new Error('subarray')").into());
+        assert_eq!(fonts(&index_list(&[obj(&[("bytes", view.into())])])), Ok(vec![FontIndex::Bytes(vec![2, 3, 4])]));
+    }
+
+    #[wasm_bindgen_test]
+    fn an_object_posing_as_font_bytes_is_a_bad_entry() {
+        for prototype in [js_sys::Object::get_prototype_of(&js_sys::Uint8Array::new_with_length(0)), js_sys::Object::get_prototype_of(&buffer(0))] {
+            let posing: JsValue = js_sys::Object::create(&prototype).into();
+            assert_eq!(fonts(&index_list(&[obj(&[("bytes", posing)])])), Err(FontsProblem::BadEntry));
+        }
+    }
+
+    #[wasm_bindgen_test]
+    fn a_buffer_past_4_gib_keeps_its_size() {
+        // A buffer's pages are committed only when written, so a 4 GiB + 10 byte one costs little.
+        let past = 4_294_967_306.0;
+        // Safari caps a buffer at 4 GiB: a browser that can't make one can't be handed one either.
+        match js_sys::Reflect::construct(&js_sys::ArrayBuffer::new(0).constructor(), &js_sys::Array::of1(&past.into())) {
+            Ok(big) => assert_eq!(FileData::Bytes(js_sys::Uint8Array::new(&big)).size(), past, "not wrapped to a small length"),
+            Err(_) => web_sys::console::log_1(&"skipped: this browser can't make a 4 GiB + 10 byte ArrayBuffer".into()),
+        }
+        let unreadable: js_sys::Uint8Array = obj(&[]).unchecked_into();
+        assert_eq!(FileData::Bytes(unreadable).size(), f64::INFINITY, "an unreadable length is over every limit");
+        assert_eq!(FileData::Bytes(js_sys::Uint8Array::new(&buffer(3))).size(), 3.0);
+    }
+
+    #[wasm_bindgen_test]
+    fn a_length_the_page_defined_on_its_array_is_not_the_size() {
+        let array = js_sys::Uint8Array::new(&buffer(3));
+        let shadow = obj(&[("value", 2.0.into())]);
+        js_sys::Reflect::define_property(&array, &JsValue::from_str("byteLength"), &shadow.unchecked_into()).unwrap();
+        assert_eq!(js_sys::Reflect::get(&array, &JsValue::from_str("byteLength")).unwrap().as_f64(), Some(2.0), "the shadow is in place");
+        assert_eq!(FileData::Bytes(array).size(), 3.0);
+    }
+
+    /// A buffer of `len` bytes counting up from 0.
+    fn counting(len: u8) -> js_sys::ArrayBuffer {
+        let buffer = buffer(len.into());
+        js_sys::Uint8Array::new(&buffer).copy_from(&(0..len).collect::<Vec<_>>());
+        buffer
+    }
+
+    fn define(object: &JsValue, field: &str, value: JsValue) {
+        let descriptor: js_sys::Object = obj(&[("value", value)]).unchecked_into();
+        js_sys::Reflect::define_property(object.unchecked_ref::<js_sys::Object>(), &JsValue::from_str(field), &descriptor).unwrap();
+    }
+
+    #[wasm_bindgen_test]
+    fn an_empty_view_copies_as_empty() {
+        assert_eq!(copy_bytes(&js_sys::Uint8Array::new(&buffer(0)), 0), Ok(Vec::new()));
+    }
+
+    #[wasm_bindgen_test]
+    fn fields_the_page_defined_on_its_array_play_no_part() {
+        let view = js_sys::Uint8Array::new_with_byte_offset_and_length(&counting(8), 4, 3);
+        define(&view, "byteLength", 8.into());
+        define(&view, "byteOffset", 0.into());
+        define(&view, "buffer", buffer(8).into());
+        define(&view, "subarray", js_sys::Function::new_no_args("throw new Error('subarray')").into());
+        define(&view, "constructor", js_sys::Function::new_no_args("throw new Error('constructor')").into());
+        assert_eq!(copy_bytes(&view, 3), Ok(vec![4, 5, 6]));
+    }
+
+    #[wasm_bindgen_test]
+    fn a_detached_view_is_unreadable_not_empty() {
+        let buffer = counting(4);
+        let view = js_sys::Uint8Array::new(&buffer);
+        buffer.transfer().expect("ArrayBuffer.prototype.transfer");
+        assert_eq!(byte_count(&view), 0.0, "a detached view measures as empty");
+        assert_eq!(copy_bytes(&view, 4), Err(BytesRefused::Unreadable));
+    }
+
+    #[wasm_bindgen_test]
+    fn a_view_its_resizable_buffer_shrank_past_is_unreadable_not_empty() {
+        let options = obj(&[("maxByteLength", 8.into())]);
+        let buffer: js_sys::ArrayBuffer =
+            js_sys::Reflect::construct(&js_sys::ArrayBuffer::new(0).constructor(), &js_sys::Array::of2(&8.into(), &options))
+                .unwrap()
+                .unchecked_into();
+        let view = js_sys::Uint8Array::new_with_byte_offset_and_length(&buffer, 4, 4);
+        let resize: js_sys::Function = js_sys::Reflect::get(&buffer, &JsValue::from_str("resize")).unwrap().unchecked_into();
+        resize.call1(&buffer, &2.into()).unwrap();
+        assert_eq!(byte_count(&view), 0.0, "out of bounds, it measures as empty");
+        assert_eq!(copy_bytes(&view, 4), Err(BytesRefused::Unreadable));
+    }
+
+    #[wasm_bindgen_test]
+    fn what_isnt_a_typed_array_is_unreadable() {
+        let posing: js_sys::Uint8Array =
+            js_sys::Object::create(&js_sys::Object::get_prototype_of(&js_sys::Uint8Array::new_with_length(0))).unchecked_into();
+        assert_eq!(copy_bytes(&posing, 3), Err(BytesRefused::Unreadable), "an object with Uint8Array's prototype");
+    }
+
+    /// Past what any allocator gives, so the reservation fails as a real one would: an infallible
+    /// `Vec::with_capacity` or `to_vec` aborts here instead.
+    #[wasm_bindgen_test]
+    fn bytes_the_memory_cant_hold_are_refused_uncopied() {
+        let refused = copied(usize::MAX, |_: &mut [u8]| panic!("copied with no room"));
+        assert_eq!(refused, Err(BytesRefused::NoMemory { size: usize::MAX }));
+    }
+
+    #[wasm_bindgen_test]
+    fn a_blob_is_measured_by_its_own_getter_and_never_copied() {
+        let blob = web_sys::Blob::new_with_u8_array_sequence(&js_sys::Array::of1(&js_sys::Uint8Array::new(&counting(3)))).unwrap();
+        define(&blob, "size", 1.into());
+        assert_eq!(FileData::Blob(blob.clone()).size(), 3.0, "not the size the page defined");
+        let posing: web_sys::Blob = js_sys::Object::create(&js_sys::Object::get_prototype_of(&web_sys::Blob::new().unwrap())).unchecked_into();
+        assert_eq!(FileData::Blob(posing).size(), f64::INFINITY, "an object with Blob's prototype doesn't throw");
+    }
+
     fn buffer(len: u32) -> js_sys::ArrayBuffer {
         js_sys::ArrayBuffer::new(len)
     }
 
-    #[wasm_bindgen_test]
-    fn an_open_without_bytes_or_a_blob_is_dropped() {
-        for data in [
-            obj(&[("name", "a.pdf".into())]),
-            obj(&[("name", "a.pdf".into()), ("bytes", "text".into())]),
-            obj(&[("name", "a.pdf".into()), ("bytes", 42.into())]),
-            obj(&[("name", "a.pdf".into()), ("file", "not a blob".into())]),
-            JsValue::NULL,
-            JsValue::UNDEFINED,
-            JsValue::from_str("a string"),
-            JsValue::from_f64(7.0),
-        ] {
-            assert!(read(Incoming::Open, &data).is_none());
-        }
-    }
-
-    #[wasm_bindgen_test]
-    fn an_open_takes_bytes_as_an_array_buffer_or_a_uint8_array() {
-        let ab = buffer(3);
-        let array = js_sys::Uint8Array::new_with_length(5);
-        for (bytes, len) in [(JsValue::from(ab), 3.0), (JsValue::from(array), 5.0)] {
-            let Some(Message::Open { data, .. }) = read(Incoming::Open, &obj(&[("name", "a.pdf".into()), ("bytes", bytes)])) else {
-                panic!("an open with bytes is read");
-            };
-            assert_eq!(data.size(), len);
-        }
-    }
-
-    #[wasm_bindgen_test]
-    fn an_open_without_a_name_or_with_a_hostile_one_gets_a_clean_name() {
-        let named = |name: Option<&str>| {
-            let mut fields = vec![("bytes", JsValue::from(buffer(1)))];
-            if let Some(n) = name {
-                fields.push(("name", n.into()));
-            }
-            match read(Incoming::Open, &obj(&fields)) {
-                Some(Message::Open { name, .. }) => name,
-                _ => panic!("an open with bytes is read"),
-            }
-        };
-        assert_eq!(named(None), "document");
-        assert_eq!(named(Some("../../etc/passwd")), "passwd");
-        assert_eq!(named(Some("a\u{0}b.txt")), "ab.txt");
-        assert_eq!(named(Some(&"x".repeat(300))).chars().count(), crate::MAX_NAME_CHARS);
-    }
-
-    #[wasm_bindgen_test]
-    fn the_size_is_the_data_s_own_not_the_hosts_claim() {
-        // An ArrayBuffer of 64 MiB with a `size` field of 1: the bytes are viewed in place, not
-        // copied, and the app sees their real length before it decides to read them.
-        let ab = buffer(64 << 20);
-        let Some(Message::Open { data, .. }) = read(Incoming::Open, &obj(&[("bytes", ab.clone().into()), ("size", 1.into())])) else {
-            panic!("an open with bytes is read");
-        };
-        assert_eq!(data.size(), f64::from(64u32 << 20));
-        let FileData::Bytes(view) = &data else { panic!("bytes stay bytes") };
-        assert!(js_sys::Object::is(&view.buffer(), &ab), "a view of the host's buffer, not a copy");
-
-        // A Blob of 5 bytes with a `size` field of a terabyte.
-        let blob = web_sys::Blob::new_with_str_sequence(&js_sys::Array::of1(&"hello".into())).expect("a Blob");
-        let Some(Message::Open { data, .. }) = read(Incoming::Open, &obj(&[("file", blob.into()), ("size", 1e12.into())])) else {
-            panic!("an open with a Blob is read");
-        };
-        assert_eq!(data.size(), 5.0);
-    }
-
-    #[wasm_bindgen_test]
-    fn a_saved_needs_a_string_id() {
-        assert!(matches!(read(Incoming::Saved, &obj(&[("id", "s1".into())])), Some(Message::Saved { id }) if id == "s1"));
-        for data in [obj(&[]), obj(&[("id", 3.into())]), JsValue::NULL, JsValue::from_str("s1")] {
-            assert!(read(Incoming::Saved, &data).is_none());
-        }
-    }
-
-    #[wasm_bindgen_test]
-    fn a_host_message_and_a_handoff_done_read_whatever_fields_exist() {
-        // Nothing required: a missing version is the contract's, `handoff` is true only for `true`.
-        for data in [JsValue::NULL, obj(&[]), obj(&[("handoff", "yes".into())]), obj(&[("handoff", 1.into())])] {
-            let Some(Message::Host { version, handoff }) = read(Incoming::Host, &data) else { panic!("a host message is read") };
-            assert_eq!(version, crate::VERSION);
-            assert!(!handoff);
-        }
-        assert!(matches!(read(Incoming::Host, &obj(&[("handoff", true.into())])), Some(Message::Host { handoff: true, .. })));
-        assert!(matches!(
-            read(Incoming::HandoffDone, &obj(&[("name", "a.pdf".into()), ("app", "pdfcraft".into())])),
-            Some(Message::HandoffDone { name, app }) if name == "a.pdf" && app == "pdfcraft"
-        ));
-        assert!(matches!(read(Incoming::HandoffDone, &JsValue::NULL), Some(Message::HandoffDone { name, app }) if name.is_empty() && app.is_empty()));
+    /// A buffer the page transferred away, so no view can be built on it.
+    fn detached() -> js_sys::ArrayBuffer {
+        let detached = buffer(3);
+        detached.transfer().expect("ArrayBuffer.prototype.transfer");
+        detached
     }
 }
