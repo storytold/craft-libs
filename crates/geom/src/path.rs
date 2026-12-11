@@ -246,7 +246,7 @@ impl Anchor {
 fn handle_directions(c: &CubicBez) -> (kurbo::Vec2, kurbo::Vec2) {
     let direction = |anchor: Point, handle: Point, other: Point| {
         let dir = if handle.distance(anchor) > EPS { handle - anchor } else { other - anchor };
-        let len = dir.hypot();
+        let len = dir.x.hypot(dir.y);
         if len > EPS { dir / len } else { kurbo::Vec2::ZERO }
     };
     (direction(c.p0, c.p1, c.p2), direction(c.p3, c.p2, c.p1))
@@ -1760,6 +1760,28 @@ mod tests {
             let moves = handle_moves(&arch(0.0), &sp);
             assert!(moves.iter().all(|m| *m < 10.0 * dv.hypot()), "t {t}: {moves:?}");
         }
+    }
+
+    #[test]
+    fn bending_keeping_angles_moves_very_long_finite_handles() {
+        let mut sp = SubPath::polyline(&[Point::ZERO, Point::new(300.0, 0.0)], false);
+        sp.anchors[0].h_out = Point::new(0.0, 1e200);
+        sp.anchors[1].h_in = Point::new(300.0, 1e200);
+        let original = sp.clone();
+        let before = sp.segment(0).eval(0.5);
+        let dv = kurbo::Vec2::new(0.0, -1e190);
+        assert!(sp.bend_segment_keeping_angles(0, 0.5, dv));
+        let moved = sp.segment(0).eval(0.5) - before;
+        assert!(moved.y / dv.y > 0.99 && moved.y / dv.y < 1.01, "the grabbed point follows the finite drag: {moved:?}");
+        assert_eq!(sp.anchors[0].h_out.x, original.anchors[0].h_out.x);
+        assert_eq!(sp.anchors[1].h_in.x, original.anchors[1].h_in.x);
+        assert!(sp.anchors[0].h_out.y.is_finite() && sp.anchors[1].h_in.y.is_finite());
+        assert!(sp.bend_segment_keeping_angles(0, 0.5, -dv));
+        let restored = sp.segment(0).eval(0.5) - before;
+        assert!(restored.y.abs() < dv.y.abs() * 1e-5, "the following opposite drag restores the curve: {restored:?}");
+        let (out, input) = original.nudged_handles(0, dv).unwrap();
+        assert!(out.y < original.anchors[0].h_out.y && input.y < original.anchors[1].h_in.y);
+        assert!(out.y.is_finite() && input.y.is_finite());
     }
 
     /// Handles 0.1° from parallel can barely move the point sideways: a sideways drag changes
