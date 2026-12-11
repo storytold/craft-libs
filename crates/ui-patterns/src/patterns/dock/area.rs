@@ -2693,26 +2693,35 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 };
                 shown.show_flyouts_at(ui, rect, |group, at, ui, body| pass.borrow_mut().group_of(ui, body, group, at, in_window, true))
             };
-            if let Some(panel) = footer {
-                let height = IconicSizes::of(ui.ctx()).icons_height(column) + scene.sizes.bar;
-                Panel::new(name.clone())
-                    .id(dock.with(("rail footer", panel)))
-                    .pad(Pad::None)
-                    .footer(|ui, _| {
+            let icons = IconicSizes::of(ui.ctx()).icons_height(column);
+            let shown = match footer {
+                Some(panel) => {
+                    let shown = Panel::new(name.clone()).id(dock.with(("rail footer", panel))).pad(Pad::None).footer(|ui, _| {
                         // Compact rail controls leave room for the scrolling panel icons in short windows.
                         Stack::new().fill_width().gap(Gap::None).show(ui, |ui, body| {
                             scene.hosted(panel, HostPart::RailFooter, ui, |ui| pass.borrow_mut().panels.borrow_mut().rail_footer(panel, ui, body))
                         });
-                    })
-                    .show_at(ui, cell, |ui, _| {
-                        // design: allow[contract/allocate](the rail lays its icons out in a rect of its own: the panel body claims their height, so the host's footer sits under them)
-                        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), egui::Sense::hover());
-                        draw(ui, rect, open.clone())
-                    })
-                    .inner
-            } else {
-                Some(draw(ui, cell, open))
-            }
+                    });
+                    (shown, icons + scene.sizes.bar)
+                }
+                None => {
+                    let bar_height = if bar == ColumnBar::Own { scene.sizes.bar } else { 0.0 };
+                    let height = icons + bar_height + card.map_or(0.0, |_| 2.0 * scene.sizes.card);
+                    if height <= cell.height() {
+                        return Some(draw(ui, cell, open));
+                    }
+                    // Icons taller than the column scroll, so every panel's icon stays reachable in a short window.
+                    (Panel::new(name.clone()).id(dock.with(("icon scroll", column.panels().next()))).pad(Pad::None), height)
+                }
+            };
+            let (shown, height) = shown;
+            shown
+                .show_at(ui, cell, |ui, _| {
+                    // design: allow[contract/allocate](the column lays its icons out in a rect of their own: the panel body claims their height and scrolls it, and a host's footer sits under them)
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), egui::Sense::hover());
+                    draw(ui, rect, open.clone())
+                })
+                .inner
         };
         let work = if column.iconic {
             let Some(output) = icons(cell, open, card) else { return };
