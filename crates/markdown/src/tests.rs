@@ -670,7 +670,8 @@ fn ordered_list_keeps_start_number() {
 
 #[test]
 fn explicit_list_start_overrides_the_base_start_in_markdown() {
-    use craft_wordmodel::{Block, NumRef};
+    use craft_wordmodel::Block;
+    use craft_wordmodel::props::NumRef;
 
     let base = import("7. First\n8. Second");
     let default = import("1. First\n2. Second");
@@ -694,7 +695,8 @@ fn explicit_list_start_overrides_the_base_start_in_markdown() {
 
 #[test]
 fn adjacent_ordered_lists_keep_semantic_identity_through_reopen() {
-    use craft_wordmodel::{Block, NumRef};
+    use craft_wordmodel::Block;
+    use craft_wordmodel::props::NumRef;
 
     fn starts(doc: &Document) -> Vec<(u32, u32)> {
         doc.body
