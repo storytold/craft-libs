@@ -854,3 +854,39 @@ fn optional_report_limit_bounds_distinct_fcp7_diagnostics() {
     assert!(craft_timeline::fcp7::import(&doc, &opts, &mut ordinary).is_ok());
     assert_eq!(ordinary.entries.len(), 10);
 }
+
+/// A still `width`x`height` placed with `center` horiz -0.1 in a 1280x720 sequence, and its imported
+/// position.
+fn still_at_center(width: u32, height: u32) -> (Imported, f64) {
+    let doc = format!(
+        r#"<?xml version="1.0"?><xmeml version="4"><sequence id="s"><name>S</name><rate><timebase>25</timebase><ntsc>FALSE</ntsc></rate>
+<media><video><format><samplecharacteristics><width>1280</width><height>720</height></samplecharacteristics></format>
+<track><clipitem id="c"><name>still.png</name><start>0</start><end>50</end><in>0</in><out>50</out>
+<file id="f"><name>still.png</name><pathurl>file:///tmp/still.png</pathurl><rate><timebase>25</timebase><ntsc>FALSE</ntsc></rate>
+<media><video><samplecharacteristics><width>{width}</width><height>{height}</height></samplecharacteristics></video></media></file>
+<filter><effect><name>Basic Motion</name><effectid>basic</effectid><effectcategory>motion</effectcategory><effecttype>motion</effecttype><mediatype>video</mediatype>
+<parameter><parameterid>center</parameterid><name>Center</name><value><horiz>-0.1</horiz><vert>0</vert></value></parameter></effect></filter>
+</clipitem></track></video></media></sequence></xmeml>"#
+    );
+    let (imp, _) = fcp7_import(&doc, None);
+    let s = imp.project.sequence(only_seq(&imp)).unwrap();
+    let pos = s.video_tracks[0].items[0].effect("motion").unwrap().param("position").unwrap().value.as_vec2().unwrap();
+    let x = pos.x;
+    (imp, x)
+}
+
+/// Basic Motion `center` is a fraction of the clip's source size, as Premiere Pro writes it: the same
+/// value moves a still twice the sequence width twice as far from the centre, and it survives a
+/// round trip.
+#[trial]
+fn center_offset_scales_with_the_source_size() {
+    let (_, frame_sized) = still_at_center(1280, 720);
+    let (imp, twice) = still_at_center(2560, 1440);
+    let (from_frame, from_twice) = (640.0 - frame_sized, 640.0 - twice);
+    assert!(from_frame > 0.0 && (from_twice - 2.0 * from_frame).abs() < 1e-6, "{frame_sized} {twice}");
+    let s = only_seq(&imp);
+    let (back, _, _) = fcp7_roundtrip(&imp.project, s, &xopts());
+    let bs = back.project.sequence(only_seq(&back)).unwrap();
+    let again = bs.video_tracks[0].items[0].effect("motion").unwrap().param("position").unwrap().value.as_vec2().unwrap();
+    assert!((again.x - twice).abs() < 1e-6, "{twice} -> {}", again.x);
+}
