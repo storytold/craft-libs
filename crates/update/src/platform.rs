@@ -105,7 +105,7 @@ pub struct Platform {
 }
 
 impl Platform {
-    /// The platform this binary was built for, or `None` for wasm and unsupported targets.
+    /// The native update platform, including Apple silicon when running through Rosetta, or `None` for wasm and unsupported targets.
     pub fn current() -> Option<Self> {
         let os = if cfg!(target_os = "windows") {
             Os::Windows
@@ -129,18 +129,24 @@ impl Platform {
         } else {
             return None;
         };
+        // A translated Intel process on Apple silicon can install the native ARM build.
+        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+        let arch = {
+            static HOST_ARCH: std::sync::OnceLock<Arch> = std::sync::OnceLock::new();
+            *HOST_ARCH.get_or_init(|| match std::process::Command::new("/usr/sbin/sysctl").args(["-in", "sysctl.proc_translated"]).output() {
+                Ok(output) if output.status.success() && output.stdout.trim_ascii() == b"1" => Arch::Arm64,
+                _ => arch,
+            })
+        };
         Some(Self { os, arch })
     }
 
     pub fn label(self) -> String {
-        match self.os {
-            Os::MacOs => "macOS".into(),
-            os => format!("{} {}", os.label(), self.arch.label()),
-        }
+        format!("{} {}", self.os.label(), self.arch.label())
     }
 
     /// Asset platform tokens to try, best first. Windows on ARM and 64-bit Windows can fall back
-    /// to emulated builds; macOS prefers universal, then native builds. Apple silicon can fall
+    /// to emulated builds; macOS prefers native, then universal builds. Apple silicon can fall
     /// back to Intel builds, but Intel Macs cannot run ARM builds.
     fn tokens(self) -> &'static [&'static str] {
         match (self.os, self.arch) {
@@ -148,8 +154,8 @@ impl Platform {
             (Os::Windows, Arch::X86) => &["windows-x86"],
             (Os::Windows, Arch::Arm64) => &["windows-arm64", "windows-x64", "windows-x86"],
             (Os::Windows, _) => &[],
-            (Os::MacOs, Arch::X64) => &["macos-universal", "macos-x86_64"],
-            (Os::MacOs, Arch::Arm64) => &["macos-universal", "macos-aarch64", "macos-arm64", "macos-x86_64"],
+            (Os::MacOs, Arch::X64) => &["macos-x86_64", "macos-universal"],
+            (Os::MacOs, Arch::Arm64) => &["macos-aarch64", "macos-arm64", "macos-universal", "macos-x86_64"],
             (Os::MacOs, _) => &[],
             (Os::Linux, Arch::X64) => &["linux-x86_64"],
             (Os::Linux, Arch::Arm64) => &["linux-aarch64"],
@@ -419,5 +425,10 @@ mod tests {
         for kind in [PackageKind::AppImage, PackageKind::Deb, PackageKind::Rpm, PackageKind::ArchPkg, PackageKind::Flatpak, PackageKind::TarGz] {
             assert_eq!(pick_asset(&arm_only_release, &["photocraft"], p_x64, &[kind]), None, "x86_64 must never match an aarch64 asset for {kind:?}");
         }
+    }
+    #[test]
+    fn macos_prefers_the_native_architecture_before_the_universal_fallback() {
+        assert_eq!(Platform { os: Os::MacOs, arch: Arch::X64 }.tokens(), &["macos-x86_64", "macos-universal"]);
+        assert_eq!(Platform { os: Os::MacOs, arch: Arch::Arm64 }.tokens(), &["macos-aarch64", "macos-arm64", "macos-universal", "macos-x86_64"]);
     }
 }
