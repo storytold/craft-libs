@@ -450,7 +450,7 @@ impl Component for ListRow<'_> {
                 Some(RowEvent::LeadClicked { mods: part_mods(cx, LEAD.into(), source), clicks: part_clicks(source, cx.part(LEAD).press.phase) });
         }
         for trailing in &self.trailing {
-            let TrailingItem::Part { part, .. } = &trailing.item else { continue };
+            let TrailingItem::Part { part, enabled, .. } = &trailing.item else { continue };
             let key = part.part();
             if let Some(payload) = self.drag_at(RowDragSpot::Trailing(*part)) {
                 // A handle's click is the row's: only its drag is its own.
@@ -461,6 +461,11 @@ impl Component for ListRow<'_> {
                     crate::runtime::drag::start(&cx.ctx, cx.id, &cx.env, payload.clone(), Vec::new(), preview);
                     self.event = Some(RowEvent::PartDrag(RowDragSpot::Trailing(*part)));
                 }
+                continue;
+            }
+            // A part disabled while it held the focus is still the active part until the pass ends: an Enter in this
+            // pass must not press it.
+            if !*enabled {
                 continue;
             }
             if let Some(source) = cx.part_activated(key) {
@@ -946,10 +951,11 @@ impl ListRow<'_> {
                     }
                 }
                 TrailingItem::Part { part, revealed, .. } if !Self::part_shown(cx, part.part(), *revealed, selected, self.menu_open) => {}
-                TrailingItem::Part { part, face, name, .. } => {
+                TrailingItem::Part { part, face, name, enabled, .. } => {
                     let name = self.part_name(*part, name, words, label);
                     let node = access.node(part.part(), Role::BUTTON);
                     node.name = Name::Text(name.as_str().to_owned());
+                    node.enabled = *enabled;
                     if let Some(key) = trailing_key(at) {
                         node.full_key(key);
                     }

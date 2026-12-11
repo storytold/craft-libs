@@ -1226,8 +1226,13 @@ impl<'a> ListRow<'a> {
         self
     }
 
-    /// The payload of the drag that starts on `spot`, if it drags.
+    /// The payload of the drag that starts on `spot`, if it drags. A disabled trailing part is no drag handle.
     pub(super) fn drag_at(&self, spot: RowDragSpot) -> Option<&ThumbPayload> {
+        if let RowDragSpot::Trailing(part) = spot
+            && self.trailing.iter().any(|held| matches!(&held.item, TrailingItem::Part { part: have, enabled: false, .. } if *have == part))
+        {
+            return None;
+        }
         self.drags.iter().find(|(held, _)| *held == spot).map(|(_, payload)| payload)
     }
 }
