@@ -275,6 +275,11 @@ struct LastSolid(Option<Srgba>);
 #[derive(Clone, Default)]
 struct LastPickerColor(Option<PickedColor>);
 
+/// Whether a host that stores the paint's colour to 8 bits per channel (hex, alpha included) holds `stored` for `kept`.
+fn same_stored(kept: Srgba, stored: Srgba) -> bool {
+    kept.to_rgba() == stored.to_rgba()
+}
+
 /// What the popover's body reported this pass.
 #[derive(Default)]
 struct Shown {
@@ -690,6 +695,15 @@ impl Component for PaintChip<'_> {
         Some(self.paint.reborrow())
     }
 
+    /// A host that stores a solid paint to 8 bits per channel gives the picker's colour back rounded: that is the
+    /// value the gesture proposed, not a change of the host's.
+    fn same_value(&self, proposed: &Paint, host: &Paint) -> bool {
+        match (proposed, host) {
+            (Paint::Solid(proposed), Paint::Solid(host)) => same_stored(*proposed, *host),
+            _ => proposed == host,
+        }
+    }
+
     /// A click, Enter or Space toggles the popover; the last solid colour is kept for a switch back to Solid.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if let Some(Paint::Solid(color)) = cx.value() {
@@ -716,7 +730,7 @@ impl Component for PaintChip<'_> {
         };
         let last = &mut cx.memory::<LastPickerColor>().0;
         // A paint of another colour ends the saved value, so it does not come back when that colour does.
-        if !open || activation.is_some() || last.is_some_and(|last| Some(last.color) != solid) {
+        if !open || activation.is_some() || last.is_some_and(|last| !solid.is_some_and(|solid| same_stored(last.color, solid))) {
             *last = None;
         }
         if activation.is_some() {
@@ -768,7 +782,7 @@ impl Component for PaintChip<'_> {
                     Paint::Solid(color) => {
                         // The host stores the sRGB paint. Keep the picker's model coordinates when the
                         // host echoes that paint so a round trip through sRGB cannot interrupt a drag.
-                        let value = last_picker_color.filter(|last| last.color == *color).unwrap_or_else(|| PickedColor::rgb(*color));
+                        let value = last_picker_color.filter(|last| same_stored(last.color, *color)).unwrap_or_else(|| PickedColor::rgb(*color));
                         let picked = compact_picker(name.clone(), Bind::given(value), sampled).alpha(true).eyedropper(true).show(ui);
                         shown.edit = picked.events;
                         shown.screen_pick = picked.screen_pick;
