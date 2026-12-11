@@ -148,7 +148,8 @@ fn level_scale_under_a_ruler(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let (playhead, playhead_at) = data.value_at("playhead", seconds(3.0));
     let shown = *playhead;
     let overlay = Overlay::default();
-    let out = TimelineView::new("Automation", Bind::given(TimeView::new(Tick::ZERO, 40.0)), format(), seconds(10.0))
+    // The curve's key and line events are the lane's, so the story reports the lane's output.
+    TimelineView::new("Automation", Bind::given(TimeView::new(Tick::ZERO, 40.0)), format(), seconds(10.0))
         .plain()
         .level_scale(&levels)
         .follow(FollowMode::None, false, shown)
@@ -158,8 +159,11 @@ fn level_scale_under_a_ruler(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             let line = ValueLineInfo::new(&points, &keys, "automation.curve").name("Volume");
             let lane = ClipLane::new(&[]).track(TrackId(1)).lines(&|_| None, Some(line)).sizing(Sizing::Fill).show(ui);
             overlay.panes(lane.time_area, lane.time_area.left());
-        });
-    out.output.into()
+            lane
+        })
+        .inner
+        .map(StoryOutput::from)
+        .unwrap_or_default()
 }
 
 /// A ruler in the time area shows the times the wheel scrolled to.
