@@ -971,6 +971,27 @@ fn a_standalone_macos_program_needs_a_release_with_a_tarball() {
         // the bundle installs from the disk image
         assert!(installs_from(app, &Install::MacApp(PathBuf::from("/Applications/SoundCraft.app")), &release, mac), "{arch:?}");
     }
+    let split = release_with(&[
+        "soundcraft-0.20.0-macos-aarch64.dmg",
+        "soundcraft-0.20.0-macos-x86_64.dmg",
+        "soundcraft-cli-0.20.0-macos-aarch64.zip",
+        "soundcraft-cli-0.20.0-macos-x86_64.zip",
+    ]);
+    let split_with_tarball = release_with(&[
+        "soundcraft-0.20.0-macos-aarch64.dmg",
+        "soundcraft-0.20.0-macos-x86_64.dmg",
+        "soundcraft-0.20.0-macos-aarch64.tar.gz",
+        "soundcraft-0.20.0-macos-x86_64.tar.gz",
+    ]);
+    let arm_tarball_only = release_with(&["soundcraft-0.20.0-macos-aarch64.tar.gz"]);
+    for arch in [crate::Arch::Arm64, crate::Arch::X64] {
+        let mac = Some(Platform { os: crate::Os::MacOs, arch });
+        assert!(!installs_from(app, &standalone, &split, mac), "{arch:?}");
+        assert!(installs_from(app, &standalone, &split_with_tarball, mac), "{arch:?}");
+        assert!(installs_from(app, &Install::MacApp(PathBuf::from("/Applications/SoundCraft.app")), &split, mac), "{arch:?}");
+    }
+    assert!(installs_from(app, &standalone, &arm_tarball_only, Some(Platform { os: crate::Os::MacOs, arch: crate::Arch::Arm64 })));
+    assert!(!installs_from(app, &standalone, &arm_tarball_only, Some(Platform { os: crate::Os::MacOs, arch: crate::Arch::X64 })));
 }
 
 /// A helper whose wait ends with the old app still running installs nothing, starts no

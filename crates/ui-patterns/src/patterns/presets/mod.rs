@@ -21,7 +21,9 @@ pub(crate) mod named;
 pub(crate) mod picker;
 
 pub use crate::tile_grid::GroupHeads;
-pub use browser::{BrowserAfter, BrowserBand, BrowserTools, PresetBrowser, PresetDrop, PresetItemCommands, PresetMark, PresetReorder, RowBodyFn};
+pub use browser::{
+    BrowserAfter, BrowserBand, BrowserTools, PresetBrowser, PresetDrop, PresetItemCommands, PresetMark, PresetReorder, RowBodyFn, RowItems,
+};
 pub use event::{PresetEvent, PresetOutput};
 pub use files::{PresetExport, PresetFileEvent, PresetFileFailure, PresetFileRequest, PresetFiles};
 pub use footer::{PresetFooter, PresetFooterEvent, PresetFooterOptions, PresetFooterOutput};

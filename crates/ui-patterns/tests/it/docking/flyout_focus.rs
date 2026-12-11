@@ -1,5 +1,6 @@
-//! A collapsed column's flyout takes the key focus only when the keyboard opens it: a pointer that opens it leaves the
-//! focus where its press put it, so a bare Tab after the click is not a move inside the flyout.
+//! With `DockConfig::flyout_pointer_keeps_focus`, a collapsed column's flyout takes the key focus only when the keyboard
+//! opens it: a pointer that opens it leaves the focus where its press put it, so a bare Tab after the click is not a
+//! move inside the flyout.
 
 use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, Workspace};
 use craft_ui::buttons::Button;
@@ -30,8 +31,8 @@ impl DockPanels<usize> for Body {
     }
 }
 
-/// A dock whose end column, collapsed to icons, holds one panel, settled with its flyout closed; and the centre of the
-/// panel's icon.
+/// A dock whose end column, collapsed to icons, holds one panel, settled with its flyout closed, its flyouts opted in to
+/// `DockConfig::flyout_pointer_keeps_focus`; and the centre of the panel's icon.
 fn dock() -> (Fixture, Pos2) {
     let mut iconic = Column::new(vec![Group::new(vec![PANEL], 0)]).with_width(240.0);
     iconic.iconic = true;
@@ -39,7 +40,8 @@ fn dock() -> (Fixture, Pos2) {
     let specs = Tracked::new(Named);
     let mut panels = Body;
     let mut fixture = Fixture::new(move |ui| {
-        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, DockConfig::default()).show(ui);
+        let config = DockConfig::default().flyout_pointer_keeps_focus(true);
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut panels, config).show(ui);
     });
     fixture.room(Vec2::new(1200.0, 600.0)).settle();
     let icon = fixture.by_label(&format!("Panel {PANEL}")).expect("the iconic column's icon").rect.center();

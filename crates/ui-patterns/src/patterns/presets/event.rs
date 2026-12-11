@@ -89,6 +89,14 @@ pub enum PresetEvent<K> {
         /// The asked state.
         on: bool,
     },
+    /// A row the host added to the context menu (`PresetBrowser::row_items`) was chosen for `target`.
+    #[non_exhaustive]
+    Menu {
+        /// The preset or group the menu was opened on.
+        target: K,
+        /// The command the host gave the row.
+        command: String,
+    },
 }
 
 /// `at` with its keys mapped through `f`; `None` when one does not map, or for a place the browser never reports.
@@ -145,6 +153,7 @@ impl<K> PresetEvent<K> {
             }),
             PresetEvent::Action(at) => PresetEvent::Action(at),
             PresetEvent::Mark { target, on } => PresetEvent::Mark { target: f(target)?, on },
+            PresetEvent::Menu { target, command } => PresetEvent::Menu { target: f(target)?, command },
         })
     }
 

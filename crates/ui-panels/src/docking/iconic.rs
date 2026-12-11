@@ -303,6 +303,8 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     /// columns do ([`Flyout::docked`], [`DockConfig::flush_docks`](super::DockConfig::flush_docks)).
     #[prop]
     framed: bool,
+    /// A pointer that opens a flyout leaves the key focus where it was ([`Flyout::pointer_keeps_focus`]).
+    pointer_keeps_focus: bool,
     open: Bind<'a, Option<P>>,
     view: Option<FlyoutView<'a, P>>,
     /// The bar's rect this pass.
@@ -374,6 +376,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             tab_look: PanelTabLook::Plain,
             active_look: None,
             framed: false,
+            pointer_keeps_focus: false,
             open,
             view: None,
             bar_rect: Rect::NOTHING,
@@ -389,6 +392,14 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             icon_picked: None,
         }
         .label(label)
+    }
+
+    /// Whether a pointer that opens a flyout leaves the key focus where it was, on the icon, instead of moving it to the
+    /// flyout's first control ([`Flyout::pointer_keeps_focus`]). Off by default.
+    #[must_use]
+    pub fn pointer_keeps_focus(mut self, on: bool) -> Self {
+        self.pointer_keeps_focus = on;
+        self
     }
 
     /// The rows of the menu of `panel`'s icon: the host's rows, then Expand Panels (Collapse to Icons beside a rail's
@@ -895,16 +906,16 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let mut resized = None;
         for (at, plan) in plans.into_iter().enumerate() {
             let Some(FlyoutPlan { group, top_left, size, fixed, icons_top }) = plan else { continue };
-            let shown = Flyout::new(opens, size, auto_collapse).within(bounds).least(least).docked(self.framed).show_popup(
-                ui,
-                popup.at(at),
-                Anchor::Point(top_left),
-                |ui, body, place| match place {
+            let shown = Flyout::new(opens, size, auto_collapse)
+                .within(bounds)
+                .least(least)
+                .docked(self.framed)
+                .pointer_keeps_focus(self.pointer_keeps_focus)
+                .show_popup(ui, popup.at(at), Anchor::Point(top_left), |ui, body, place| match place {
                     // A height the user gave the group is the flyout's: its body's measure leaves it.
                     GroupAt::Measure(_) if fixed => None,
                     _ => view(&group, place, ui, body),
-                },
-            );
+                });
             let Some(shown) = shown else { continue };
             dismissed |= shown.dismissed;
             if let Some(change) = shown.placed

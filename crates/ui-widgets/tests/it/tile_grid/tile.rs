@@ -141,6 +141,30 @@ fn a_cut_caption_shows_its_full_name_on_hover() {
     }
 }
 
+/// A two-line caption cuts a one-word name too wide for a line with an ellipsis and shows the whole name on hover,
+/// instead of breaking the word onto the second line; a two-word name that fits two lines wraps between its words.
+#[trial]
+fn a_two_line_caption_cuts_a_word_too_wide_for_a_line_and_shows_it_on_hover() {
+    use craft_ui::testing::{Fixture, pointer};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    for (name, cut) in [("Underpaintingwatercolorgouache", true), ("Dry Brush", false)] {
+        let caption = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = caption.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let region = Rect::from_min_size(pos2(0.0, 0.0), vec2(96.0, 400.0));
+            seen.set(in_region(ui, region, |ui| Tile::new(name).name_lines(2).show(ui).caption.expect("caption")));
+        });
+        fixture.settle();
+        let elided = fixture.texts().iter().any(|run| run.text == name && run.elided);
+        assert_eq!(elided, cut, "{name:?}: only a name with a word too wide for a line is cut");
+        let before = fixture.texts().iter().filter(|run| run.text == name && !run.elided).count();
+        fixture.frame(vec![pointer::moved(caption.get().center())]).advance(craft_ui::contract::tooltip::DELAY).settle();
+        let after = fixture.texts().iter().filter(|run| run.text == name && !run.elided).count();
+        assert_eq!(after > before, cut, "{name:?}: only a cut caption shows its whole name on hover");
+    }
+}
+
 /// The tile's rect and the bounds of the glyphs (stars and flag) and colour dots it paints in a region `width` wide.
 fn badges(width: f32) -> (Rect, Vec<Rect>, Vec<Rect>) {
     let mut frames = Frames::new();

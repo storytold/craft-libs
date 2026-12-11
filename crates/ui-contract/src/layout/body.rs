@@ -2283,8 +2283,10 @@ const STACKED: &[ColumnWidth] = &[ColumnWidth::fill(1.0)];
 /// each column keeps at least its least, a `Content` column measuring in the room the others leave at theirs. When
 /// the leasts do not fit beside each other, that last sweep lays the cells out one under another across the room
 /// instead, so no column is cut. A `GridFit::Fixed` grid sweeps its cells once at their own sizes in unbounded room,
-/// whatever the room and the probe, and overflows the room. The real run places the cells from the widths, leasts and
-/// layout the measuring run recorded.
+/// whatever the room and the probe, and overflows the room. Under a body sized from its content, a grid whose width
+/// shared by weight would lay a fill column out narrower than its cells took (`squeezes`) sweeps the probe and the last
+/// sweep as a short grid does, so the real run keeps each column at its least. The real run places the cells from the
+/// widths, leasts and layout the measuring run recorded.
 fn run_grid<R>(
     ui: &mut Ui,
     env: &Env,
@@ -2389,7 +2391,7 @@ fn run_grid<R>(
     let mut alone = |ui: &mut Ui, seed: Option<Vec<Columns>>| {
         let seeded = seed.is_some();
         crate::contract::keeping_ids(&ctx, || {
-            let (out, kept) = layout_memory::draft(
+            let (mut out, kept) = layout_memory::draft(
                 &ctx,
                 || {
                     let mut first = laid_out_child(ui, layout);
@@ -2399,6 +2401,10 @@ fn run_grid<R>(
                 },
                 |out| seeded || out.4.is_none(),
             );
+            // Under a body sized from its content, a grid whose width shared by weight would lay a fill column out
+            // narrower than its cells took asks its columns for their least as a short grid does, unless every leaf
+            // already measures at its least inside an enclosing probe.
+            out.3 = out.3 || (content_run && !env.least && craft_behavior::grid::squeezes(columns, &out.1.columns));
             let restore = !kept || out.3;
             (out, restore)
         })

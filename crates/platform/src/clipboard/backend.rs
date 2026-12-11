@@ -153,6 +153,12 @@ pub trait ClipboardBackend: Send {
     fn owns(&mut self) -> Option<bool> {
         None
     }
+    /// If the last [`write`](Self::write) wrote a bitmap's pixels rather than a caller-supplied
+    /// encoded flavor (so reading that flavor back may return the platform's own encoding), the
+    /// [`image_signature`](crate::clipboard::image_signature) of those pixels.
+    fn written_image_signature(&self) -> Option<u64> {
+        None
+    }
     /// Whether a late paste arrived since the last call.
     fn take_arrived(&mut self) -> bool {
         false
@@ -201,6 +207,9 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
     fn owns(&mut self) -> Option<bool> {
         (**self).owns()
     }
+    fn written_image_signature(&self) -> Option<u64> {
+        (**self).written_image_signature()
+    }
     fn take_arrived(&mut self) -> bool {
         (**self).take_arrived()
     }
@@ -227,6 +236,7 @@ pub struct SystemClipboard {
     decode: Option<Decode>,
     offer: offer::Offer,
     owner: [u8; 16],
+    written_image: Option<u64>,
 }
 
 /// The app's decoder for encoded bitmaps ([`SystemClipboard::decoder`]).
@@ -254,7 +264,7 @@ fn owner_token() -> [u8; 16] {
 impl SystemClipboard {
     /// A clipboard that connects to the system clipboard on first use.
     pub fn new() -> Self {
-        Self { handle: Reopen::new(&UNAVAILABLE_LOGGED), decode: None, offer: offer::Offer::new(), owner: owner_token() }
+        Self { handle: Reopen::new(&UNAVAILABLE_LOGGED), decode: None, offer: offer::Offer::new(), owner: owner_token(), written_image: None }
     }
 
     /// Decodes a `image/png` flavor to pixels for [`ClipboardBackend::write`](crate::clipboard::ClipboardBackend::write), which hands the
@@ -404,13 +414,19 @@ impl ClipboardBackend for SystemClipboard {
         if let Some(result) = offer::try_wayland_write(&mut self.offer, flavors, self.decode.as_ref(), &self.owner) {
             match result {
                 Err(ClipboardError::Unavailable) => {}
-                other => return other,
+                Ok(written) => {
+                    self.written_image = written.image_signature;
+                    return Ok(written.index);
+                }
+                Err(error) => return Err(error),
             }
         }
         self.open()?;
-        let Self { handle, offer, decode, owner } = self;
+        let Self { handle, offer, decode, owner, written_image } = self;
         let handle = handle.opened().ok_or(ClipboardError::Unavailable)?;
-        offer::write(handle, offer, flavors, decode.as_ref(), owner)
+        let written = offer::write(handle, offer, flavors, decode.as_ref(), owner)?;
+        *written_image = written.image_signature;
+        Ok(written.index)
     }
 
     // vectorcraft: crates/ui-egui/src/sysclip.rs:27 SystemClipboard::read
@@ -530,6 +546,7 @@ impl ClipboardBackend for SystemClipboard {
             },
             move || {
                 let mut clipboard = SystemClipboard::new();
+                clipboard.offer.set_deferred(true);
                 if let Some(client) = wayland_client {
                     clipboard.offer.attach_wayland_client(client);
                 }
@@ -555,5 +572,9 @@ impl ClipboardBackend for SystemClipboard {
 
     fn owns(&mut self) -> Option<bool> {
         offer::owns(&mut self.offer, &self.owner)
+    }
+
+    fn written_image_signature(&self) -> Option<u64> {
+        self.written_image
     }
 }

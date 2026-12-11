@@ -166,6 +166,24 @@ mod native {
         }))
         .map_err(|_| "the DWG→DXF conversion failed on this file".to_string())?;
         if out.exceeded {
+            // A drawing whose ASCII DXF passes the limit (a site plan held in huge
+            // block definitions) is tried again as binary DXF, which holds the same data in far
+            // fewer bytes and which the DXF reader reads as well. Drawings under the limit never
+            // take this path, so they read exactly as before.
+            out = CappedWriter { buf: Vec::new(), limit: limits.max_dxf_bytes, exceeded: false };
+            let written = std::panic::catch_unwind(AssertUnwindSafe(|| acadrust::DxfWriter::new_binary(&doc).write_to_writer(&mut out)))
+                .map_err(|_| "the DWG→DXF conversion failed on this file".to_string())?;
+            if !out.exceeded {
+                written.map_err(|e| format!("DWG→DXF: {e}"))?;
+                notes.push(format!(
+                    "DWG: read through binary DXF ({}), its text form being larger than the {} limit",
+                    mb(out.buf.len() as u64),
+                    mb(limits.max_dxf_bytes as u64)
+                ));
+                return Ok((add_header_vars_binary(out.buf, &doc.header), notes));
+            }
+        }
+        if out.exceeded {
             return Err(format!(
                 "DWG: converting this {} file produced more than {} of drawing data (the limit); \
                  the file is probably damaged, or uses objects the DWG reader misreads",
@@ -673,14 +691,30 @@ mod native {
     /// acadrust's DXF writer writes a cell style's height (group 140) whenever the cell has a
     /// style record, even a default 0.18 with no override flag, and CADCraft reads a 140 as an
     /// override (#2501). The override is the cell style's TEXT_HEIGHT property flag or the
-    /// content's format override bit 128; without either the height is cleared (0 is no
-    /// override), so the table style's height applies.
+    /// content's format override bit 128; without either the row style's override is used, and
+    /// with none at all the height is cleared (0 is no override), so the table style's applies.
     fn table_cell_heights(doc: &mut acadrust::CadDocument) {
-        use acadrust::entities::table::CellStylePropertyFlags;
+        use acadrust::entities::table::{CellStyle, CellStylePropertyFlags};
         const CONTENT_TEXT_HEIGHT: i32 = 128;
+        // The DXF writer's own numbering: with any override flag set, it writes group 140 only
+        // when this one is set too (#4579).
+        const DXF_TEXT_HEIGHT: i32 = 0x20;
+        let write_height = |style: &mut CellStyle| {
+            if style.override_flags != 0 {
+                style.override_flags |= DXF_TEXT_HEIGHT;
+            }
+        };
         for e in doc.entities_mut() {
             let acadrust::entities::EntityType::Table(t) = e else { continue };
-            for cell in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
+            for (row_height, cell) in t.rows.iter_mut().flat_map(|r| {
+                let height = r
+                    .style
+                    .as_ref()
+                    .filter(|s| s.sets(CellStylePropertyFlags::TEXT_HEIGHT))
+                    .map(|s| s.text_height)
+                    .filter(|h| h.is_finite() && *h > 0.0);
+                r.cells.iter_mut().map(move |c| (height, c))
+            }) {
                 // The first content's own height (group 144) when its format override sets bit 128.
                 // CADCraft keeps one height for the cell's text, so a later content's override
                 // must not stand in for the first content's.
@@ -692,16 +726,25 @@ mod native {
                     .filter(|h| h.is_finite() && *h > 0.0);
                 if let Some(h) = content_height {
                     // CADCraft reads only the style's height (group 140), so carry it there.
-                    cell.style.get_or_insert_with(acadrust::entities::table::CellStyle::new).text_height = h;
+                    let style = cell.style.get_or_insert_with(CellStyle::new);
+                    style.text_height = h;
+                    write_height(style);
                     continue;
                 }
                 // A style overrides through its property flags or, in newer files, its override
                 // flags; anything else is the writer's default and is cleared.
-                if let Some(style) = cell.style.as_mut()
-                    && !style.property_flags.contains(CellStylePropertyFlags::TEXT_HEIGHT)
-                    && style.override_flags & CellStylePropertyFlags::TEXT_HEIGHT.bits() as i32 == 0
-                {
-                    style.text_height = 0.0;
+                match (cell.style.as_mut(), row_height) {
+                    (Some(style), _) if style.sets(CellStylePropertyFlags::TEXT_HEIGHT) => write_height(style),
+                    (Some(style), Some(h)) => {
+                        style.text_height = h;
+                        write_height(style);
+                    }
+                    (Some(style), None) => style.text_height = 0.0,
+                    (None, Some(h)) => {
+                        // Only the height, so the new style overrides nothing else.
+                        cell.style = Some(CellStyle { text_height: h, override_flags: DXF_TEXT_HEIGHT, ..CellStyle::new() });
+                    }
+                    (None, None) => {}
                 }
             }
         }
@@ -1430,6 +1473,45 @@ mod native {
             }
         }
         dxf.splice(end..end, add.into_bytes());
+        dxf
+    }
+
+    /// [`add_header_vars`] for acadrust's binary DXF: the same variables, added before the
+    /// HEADER section's ENDSEC with two-byte group codes, values as 8-byte doubles (codes 40, 50)
+    /// or 2-byte integers (code 70), little-endian; a variable already written is left alone.
+    /// Data of another layout (no sentinel, or a HEADER section not first) is returned unchanged.
+    fn add_header_vars_binary(mut dxf: Vec<u8>, h: &acadrust::document::HeaderVariables) -> Vec<u8> {
+        const START: &[u8] = b"AutoCAD Binary DXF\r\n\x1a\0\0\0SECTION\0\x02\0HEADER\0";
+        const END: &[u8] = b"\0\0ENDSEC\0";
+        if !dxf.starts_with(START) {
+            return dxf;
+        }
+        let Some(end) = dxf.windows(END.len()).position(|w| w == END) else { return dxf };
+        let section = dxf.get(..end).unwrap_or_default();
+        let mut add = Vec::new();
+        for (name, code, value) in unwritten_header_vars(h) {
+            let mut key = vec![9u8, 0];
+            key.extend_from_slice(name.as_bytes());
+            key.push(0);
+            if section.windows(key.len()).any(|w| w == key.as_slice()) {
+                continue;
+            }
+            let Ok(v) = value.parse::<f64>() else { continue };
+            let bytes = match code {
+                // Integer codes hold whole values in range; anything else is not written.
+                70 if v.fract() == 0.0 && (f64::from(i16::MIN)..=f64::from(i16::MAX)).contains(&v) => {
+                    i16::try_from(v as i64).ok().map(|n| n.to_le_bytes().to_vec())
+                }
+                70 => None,
+                _ if v.is_finite() => Some(v.to_le_bytes().to_vec()),
+                _ => None,
+            };
+            let (Some(bytes), Ok(code)) = (bytes, u16::try_from(code)) else { continue };
+            add.extend_from_slice(&key);
+            add.extend_from_slice(&code.to_le_bytes());
+            add.extend_from_slice(&bytes);
+        }
+        dxf.splice(end..end, add);
         dxf
     }
 
@@ -2408,6 +2490,37 @@ mod native {
             doc
         }
 
+        /// The binary DXF acadrust writes starts with the sentinel (which ends in a null) and the
+        /// two-byte group code 0 before `SECTION`, three nulls after the Ctrl-Z byte, which is the
+        /// pattern `add_header_vars_binary` looks for: a header variable missing from the HEADER
+        /// section of the writer's real bytes is added back there, once (review on #4975).
+        #[test]
+        fn binary_dxf_gets_a_missing_header_variable_back() {
+            let mut doc = acadrust::CadDocument::new();
+            doc.header.fillet_radius = 2.5;
+            let mut written = Vec::new();
+            acadrust::DxfWriter::new_binary(&doc).write_to_writer(&mut written).unwrap();
+            assert!(written.starts_with(b"AutoCAD Binary DXF\r\n\x1a\0\0\0SECTION\0\x02\0HEADER\0"), "the writer's own start");
+            // The variable as the writer writes it: group 9, name, code 40, a double.
+            let mut var = vec![9u8, 0];
+            var.extend_from_slice(b"$FILLETRAD\0");
+            var.extend_from_slice(&40u16.to_le_bytes());
+            var.extend_from_slice(&2.5f64.to_le_bytes());
+            let at = written.windows(var.len()).position(|w| w == var.as_slice()).expect("the writer writes $FILLETRAD");
+            let mut without = written.clone();
+            without.drain(at..at + var.len());
+            assert!(!without.windows(var.len()).any(|w| w == var.as_slice()));
+            let back = add_header_vars_binary(without, &doc.header);
+            assert_eq!(back.windows(var.len()).filter(|w| *w == var.as_slice()).count(), 1, "added back once");
+            let endsec = back.windows(9).position(|w| w == b"\0\0ENDSEC\0".as_slice()).unwrap();
+            let added = back.windows(var.len()).position(|w| w == var.as_slice()).unwrap();
+            assert!(added < endsec, "inside the HEADER section");
+            assert_eq!(back.len(), written.len(), "the same bytes, the variable at the section's end");
+            // Nothing is added again, to the writer's own output either.
+            assert_eq!(add_header_vars_binary(back.clone(), &doc.header), back);
+            assert_eq!(add_header_vars_binary(written.clone(), &doc.header), written);
+        }
+
         /// Overlapping whole-table ranges can't make the merge pass visit more than its budget (#1934).
         #[test]
         fn merge_work_is_bounded_by_the_cell_budget() {
@@ -3027,6 +3140,65 @@ mod native {
             };
             assert_eq!(height(CellStylePropertyFlags::TEXT_HEIGHT.bits() as i32), Some(0.5));
             assert_eq!(height(0), Some(0.0));
+        }
+
+        /// A cell's height reaches the DXF from its content, its style or its row, whatever other
+        /// overrides the cell has, and a cell with no height of its own writes none (#4579).
+        #[test]
+        fn cell_heights_reach_the_dxf() {
+            use acadrust::entities::table::{CellContent, CellStyle, CellStylePropertyFlags, TableCell};
+            const HEIGHT: i32 = CellStylePropertyFlags::TEXT_HEIGHT.bits() as i32;
+            let style = |text_height: f64, override_flags: i32| CellStyle { text_height, override_flags, ..CellStyle::new() };
+            // The heights (group 140) above zero written for a one-cell table.
+            let written = |row: Option<CellStyle>, cell: Option<CellStyle>, content: Option<f64>| {
+                let mut doc = doc_with_table(1, 1, 0);
+                for e in doc.entities_mut() {
+                    let EntityType::Table(t) = e else { continue };
+                    for r in &mut t.rows {
+                        r.style = row.clone();
+                        for c in &mut r.cells {
+                            let contents = content.map(|h| CellContent { text_height: h, format_override_flags: HEIGHT, ..CellContent::new() });
+                            *c = TableCell { style: cell.clone(), contents: contents.into_iter().collect(), ..TableCell::new() };
+                        }
+                    }
+                }
+                table_cell_heights(&mut doc);
+                let dxf = acadrust::DxfWriter::new(&doc).write_to_vec().unwrap();
+                let text = String::from_utf8(dxf).unwrap();
+                let lines: Vec<&str> = text.lines().map(str::trim).collect();
+                let pairs = lines.as_chunks::<2>().0.iter().map(|p| (p[0], p[1]));
+                pairs
+                    .skip_while(|p| *p != ("0", "ACAD_TABLE"))
+                    .skip(1)
+                    .take_while(|p| p.0 != "0")
+                    .filter(|p| p.0 == "140")
+                    .map(|p| p.1.parse::<f64>().unwrap())
+                    .filter(|h| *h > 0.0)
+                    .collect::<Vec<_>>()
+            };
+            const OTHER: i32 = 1; // an override that is not the height
+            let cases = [
+                ("content", None, Some(style(0.18, OTHER)), Some(0.5), vec![0.5]),
+                ("cell style", None, Some(style(0.5, HEIGHT)), None, vec![0.5]),
+                ("row", Some(style(0.5, HEIGHT)), None, None, vec![0.5]),
+                ("row, styled cell", Some(style(0.5, HEIGHT)), Some(style(0.18, OTHER)), None, vec![0.5]),
+                ("cell over row", Some(style(0.5, HEIGHT)), Some(style(0.7, HEIGHT)), None, vec![0.7]),
+                ("content over row", Some(style(0.5, HEIGHT)), None, Some(0.7), vec![0.7]),
+                ("no override", Some(style(0.5, OTHER)), Some(style(0.18, OTHER)), None, vec![]),
+                (
+                    "older layout, where the same bit is a border colour",
+                    None,
+                    Some(CellStyle { legacy_override_bits: true, ..style(0.18, HEIGHT) }),
+                    None,
+                    vec![],
+                ),
+            ];
+            let wrong: Vec<_> = cases
+                .into_iter()
+                .map(|(name, row, cell, content, want)| (name, written(row, cell, content), want))
+                .filter(|(_, got, want)| got != want)
+                .collect();
+            assert!(wrong.is_empty(), "(case, written, expected): {wrong:?}");
         }
 
         /// A panic in the post-read fix-ups is an error, not a crash (#1934).

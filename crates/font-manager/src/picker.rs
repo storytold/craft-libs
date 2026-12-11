@@ -72,6 +72,8 @@ craft_ui::words! {
         filtering_variable: "fontPicker.filteringVariable" = "Variable fonts";
         filtering_favorites: "fontPicker.filteringFavorites" = "Favorites";
         filtering_similar: "fontPicker.filteringSimilar" = "Similar fonts";
+        /// A chosen Appearance property in the active filters, as `{property}: {value}`.
+        filtering_property: template "fontPicker.filteringProperty" = "{property}: {value}";
         sample: "fontPicker.sample" = "Sample";
         /// The name of the preview banner, with `{family}` for the family it shows.
         preview_of: template "fontPicker.previewOf" = "Font preview: {family}";
@@ -1053,6 +1055,10 @@ pub struct FontPicker<'a> {
     #[style_key]
     #[prop]
     compact: bool,
+    /// The width the field asks for, in characters ([`width_chars`](Self::width_chars)); `None` keeps the bar or form
+    /// width.
+    #[style_key]
+    width_chars: Option<u16>,
 }
 
 /// How many times a closed [`FontPicker`] built its stop list on `ctx`, for regression trials.
@@ -1104,10 +1110,22 @@ impl<'a> FontPicker<'a> {
             current_host: None,
             host_picked: None,
             compact: false,
+            width_chars: None,
         }
         .label(label)
         .tooltip(Word::keyed("fontPicker.search", "Search and select fonts"))
         .enabled(catalog.is_ready())
+    }
+
+    /// The width the closed field asks for, in characters: `chars` times the width of a `0` in the body face, plus the
+    /// field's padding (`FieldStyle::chars_width`), so it follows the text size and the face. Its adornments sit within
+    /// that width. It is the width the field asks for, not a fixed one: a row that lacks room still narrows it, never
+    /// below the theme's shortest field length (`size.length.short`), and a request below that length holds the field at
+    /// it. Without it, bars keep their compact width and forms keep their usual width. `0` clears the request.
+    #[must_use]
+    pub fn width_chars(mut self, chars: u16) -> Self {
+        self.width_chars = (chars > 0).then_some(chars);
+        self
     }
 
     /// The adornments at the end of the field: the missing mark when `missing`, then the chevron. The mark is a glyph
@@ -1397,7 +1415,13 @@ impl Component for FontPicker<'_> {
         let field = FieldStyle::at(cx);
         let in_bar = cx.env::<InBar>().0;
         let ribbon = cx.env::<ControlPlace>() == ControlPlace::Ribbon;
-        let field = if key.compact || ribbon || in_bar { field.held_at(cx.tokens.size.length.field.sm) } else { field };
+        let field = if let Some(chars) = key.width_chars {
+            field.held_at(FieldStyle::chars_width(cx, chars))
+        } else if key.compact || ribbon || in_bar {
+            field.held_at(cx.tokens.size.length.field.sm)
+        } else {
+            field
+        };
         // The solid warning ink, pushed to the non-text minimum on the field: light themes' solids are paler than 3:1.
         let well = craft_theme::Rgba::from(cx.surface(SurfaceKind::Well).fill);
         let warn = cx.color(craft_theme::ensure_contrast(cx.tokens.color.status.warn.solid, well, craft_theme::non_text_contrast_min(cx.contrast())));
@@ -1433,7 +1457,7 @@ impl Component for FontPicker<'_> {
         // box at theirs: only its adornments count, and it shows the start of the name in the room it is given, so a
         // row keeps its label beside it and a property row keeps it in its value column.
         let least = cx.proposal == craft_behavior::Proposal::Min;
-        let widest = if compact {
+        let widest = if compact || self.width_chars.is_some() {
             let height = cx.field_text(&TextRun::new(if current.is_empty() { " " } else { current })).y;
             Vec2::new(cx.tokens.size.length.short, height)
         } else {
@@ -1442,7 +1466,18 @@ impl Component for FontPicker<'_> {
         };
         let name = cx.words::<FontPickerWords>().list.clone();
         let has_note = self.missing_face(current).is_some();
-        Vec2::new(widest.x + reserve(&cx.style.field, &[], &Self::trailing(name, has_note, cx.env.get())), widest.y)
+        let reserved = reserve(&cx.style.field, &[], &Self::trailing(name, has_note, cx.env.get()));
+        let text_width = if self.width_chars.is_some() {
+            // The held width includes the adornments and padding that the layout adds.
+            // Keep at least one glyph of text, even if the request is very narrow.
+            let width = cx.style.field.metrics().ideal_width;
+            let padding = cx.style.field.metrics().padding;
+            let glyph = cx.field_text(&TextRun::new("0")).x;
+            widest.x.min((width - padding.start - padding.end - reserved).max(glyph))
+        } else {
+            widest.x
+        };
+        Vec2::new(text_width + reserved, widest.y)
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
@@ -1468,9 +1503,33 @@ impl Component for FontPicker<'_> {
         options.holds_drafts = cx.recall::<ListOpen>().0;
         options.holds_as_typed = true;
         if !self.catalog.is_ready() {
-            // The first scan runs on a background thread; the field asks again until it ends.
+            // Keep any enclosing MemoView unsettled so the one-shot ready wakeup reruns it instead of replaying "Loading".
+            craft_ui::runtime::frame::note_unsettled(cx.ui.ctx());
+            let viewport = cx.ui.ctx().viewport_id();
+            // The first scan runs on a background thread; register one wakeup per viewport instead of polling every frame.
+            // `Catalog::notify_when_ready` retains its waiter across failed scans, so one registration per viewport suffices.
+            let wake_id = craft_ui::runtime::memory::global("craft_font_picker_scan_wake", (self.catalog.id(), viewport));
+            let should_register = craft_ui::runtime::memory::with_session::<bool, _>(cx.ui.ctx(), wake_id, |registered| {
+                let first = !*registered;
+                *registered = true;
+                first
+            });
+            if should_register {
+                let notify_ctx = cx.ui.ctx().clone();
+                self.catalog.notify_when_ready(move || notify_ctx.request_repaint_of(viewport));
+            }
+            let retry_id = craft_ui::runtime::memory::global("craft_font_picker_scan_retry", (self.catalog.id(), viewport));
+            let retry_flag =
+                craft_ui::runtime::memory::with_session::<Arc<std::sync::atomic::AtomicBool>, _>(cx.ui.ctx(), retry_id, |flag| Arc::clone(flag));
+            if !retry_flag.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                let retry_ctx = cx.ui.ctx().clone();
+                let flag = Arc::clone(&retry_flag);
+                self.catalog.notify_scan_failure(move || {
+                    flag.store(false, std::sync::atomic::Ordering::Release);
+                    retry_ctx.request_repaint_after_for(std::time::Duration::from_secs_f64(SCAN_POLL_SECONDS), viewport);
+                });
+            }
             self.catalog.scan_in_background();
-            craft_ui::runtime::frame::request_repaint_after(cx.ui.ctx(), SCAN_POLL_SECONDS);
             let loading = Loading(cx.words::<FontPickerWords>().loading.clone());
             cx.text(text_key(), placed.text, &loading, &family, &options);
             return;

@@ -84,6 +84,8 @@ pub struct Flyout {
     least: Vec2,
     /// The flyout stands as a docked column does: [`docked`](Flyout::docked).
     docked: bool,
+    /// A pointer that opens the flyout leaves the key focus where it was: [`pointer_keeps_focus`](Flyout::pointer_keeps_focus).
+    pointer_keeps_focus: bool,
     placed: Option<PlacementChange>,
 }
 
@@ -92,8 +94,32 @@ impl Flyout {
     /// `Side::End`), closing on a press outside it and when the focus leaves it if `auto_collapse`. The primary press
     /// that closes it reaches nothing below; without `auto_collapse` a press outside goes on to the widget there.
     pub fn new(opens: Side, size: Vec2, auto_collapse: bool) -> Self {
-        let props = ContainerProps::new().surface(SurfaceKind::Popup).pad(Pad::None).sizing(Sizing::Content);
-        Flyout { common: Common::new(), props, opens, size, auto_collapse, within: Rect::EVERYTHING, least: Vec2::ZERO, docked: false, placed: None }
+        // The group inside marks the body, so the flyout's first focus goes to the panel's body, not to a button in the
+        // group's header.
+        let props = ContainerProps::new().surface(SurfaceKind::Popup).pad(Pad::None).sizing(Sizing::Content).passes_body(true);
+        Flyout {
+            common: Common::new(),
+            props,
+            opens,
+            size,
+            auto_collapse,
+            within: Rect::EVERYTHING,
+            least: Vec2::ZERO,
+            docked: false,
+            pointer_keeps_focus: false,
+            placed: None,
+        }
+    }
+
+    /// Where the key focus goes when a pointer opens the flyout. Off (the default): every opening moves the focus to
+    /// the first control of the panel's body, not a text field, so the app's shortcuts keep working. On: a press or
+    /// click on the icon that opens it leaves the focus where it was (on the icon), so the flyout stands beside what
+    /// the user works on and a bare Tab is not a move inside it; the keyboard, an accessibility action and the app
+    /// opening it still move the focus to the body's first control ([`Initial::FirstUnlessPointed`]).
+    #[must_use]
+    pub fn pointer_keeps_focus(mut self, on: bool) -> Self {
+        self.pointer_keeps_focus = on;
+        self
     }
 
     /// The flyout stands as a docked column does, in place of a popup's raised surface: square on `surface.panel`, with
@@ -115,10 +141,12 @@ impl Flyout {
         let bounded = self.within.is_finite();
         let least = if bounded { self.least.min(self.within.size().max(Vec2::ZERO)) } else { self.least };
         // A float place as well as the caller's position: the placement pins no edge, so the edge set alone decides
-        // the grips. The host's binding opens and closes the flyout, so a command leaves it open. A flyout a pointer opens
-        // stands beside what the user works on and leaves the key focus there; the keyboard opens it with the focus in it.
+        // the grips. The host's binding opens and closes the flyout, so a command leaves it open. The flyout opens with
+        // the focus on its panel's first control, not in a text field, so the app's shortcuts keep working; with
+        // `pointer_keeps_focus` a pointer that opens it leaves the focus where it was.
+        let initial = if self.pointer_keeps_focus { Initial::FirstUnlessPointed } else { Initial::Control };
         let overlay = Overlay::popover()
-            .focus(FocusPolicy::POPUP.initial(Initial::FirstUnlessPointed))
+            .focus(FocusPolicy::POPUP.initial(initial))
             .place(Place::Float(FloatPlace::at(top_left)))
             .placed_at(top_left)
             .size_limits(SizeLimits::at_least(least))
@@ -131,7 +159,8 @@ impl Flyout {
             )
             .body_scroll(false)
             .among_windows(true);
-        if bounded { overlay.bounds(self.within) } else { overlay }
+        // Nothing the flyout paints, its shadow included, shows past its bounds: a bar below a dock keeps its pixels.
+        if bounded { overlay.bounds(self.within).clip_to_bounds(true) } else { overlay }
     }
 
     /// Shows the flyout as the layer of `popup` while it is open, its top left at `anchor` (a point, or a rect's top

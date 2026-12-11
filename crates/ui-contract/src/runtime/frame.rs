@@ -531,6 +531,14 @@ pub(crate) fn root_input(ctx: &Context) -> RootInput {
         .unwrap_or_else(|| RootInput::of(&RootEnv::default()))
 }
 
+/// The command repeat override for the viewport receiving this pass's shortcuts.
+pub(crate) fn shortcut_repeat_ids(ctx: &Context, viewport: ViewportId) -> Option<Arc<[String]>> {
+    pass_state::with::<FrameState, _>(ctx, |state| {
+        let (target, ids) = state.input.as_ref()?.commands.shortcut_repeats.as_ref()?;
+        (*target == viewport).then(|| Arc::clone(ids))
+    })
+}
+
 /// The window in which the app's own egui code shows a modal this frame (`FrameInput::app_modal`), and the root frame
 /// that modal first showed in.
 pub(crate) fn app_modal(ctx: &Context) -> Option<(ViewportId, u64)> {
@@ -642,6 +650,13 @@ pub fn note_outer_edit(ctx: &Context, edit: OuterEdit) {
 /// Adds text to the next `FrameOutput`'s announcements.
 pub(crate) fn announce(ctx: &Context, text: String) {
     pass_state::with::<FrameState, _>(ctx, |state| state.output.announcements.push(text));
+}
+
+/// Notes that something in the running pass is still waiting on background work, so any enclosing `MemoView`
+/// reruns on the next pass without requesting a repaint itself.
+#[doc(hidden)]
+pub fn note_unsettled(ctx: &Context) {
+    crate::runtime::replay::note_unsettled(ctx);
 }
 
 /// Asks for another pass of the viewport the running pass belongs to. Asked in a memoized view's run, that view runs in

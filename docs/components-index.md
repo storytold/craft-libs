@@ -230,7 +230,7 @@ Grouped by gallery level, then shape, then name.
 | `ReorderableSections` | Pattern | `craft_ui_panels::sections::reorderable` | Sidebar sections the user folds, hides, pins and reorders, over the host's [`SectionLayout`] |
 | `ReportDialog` | Pattern | `craft_ui_patterns::patterns::form_dialogs::report` | A report: the title, one summary line, the count of notes, the notes with their tone icons and, in the footer, Copy and OK |
 | `SaveForWebDialog` | Pattern | `craft_ui_patterns::patterns::form_dialogs::save_for_web` | The Save for Web dialog: the view tabs over a row of preview panes that share one view, the zoom row, the animation row, and the settings column |
-| `SectionList` | Pattern | `craft_ui_patterns::patterns::form_dialogs::section_list` | A single-select, click-activated, content-sized list at its natural height without a header and a vertical divider at the start edge, and the body of the shown section in a filling, vertically scrolled stack beside them; the list stays put while the body scrolls |
+| `SectionList` | Pattern | `craft_ui_patterns::patterns::form_dialogs::section_list` | A single-select, click-activated list beside the body of the shown section |
 | `SettingsNotices` | Pattern | `craft_ui_widgets::notices::settings` | The notices a `SettingsNoticeState` calls for, newest problem first: an error notice when saving keeps failing and a warning when stored settings were reset |
 | `StandardPrompt` | Pattern | `craft_ui_panels::dialog::prompts` | A standard confirmation on the dialog host: a prompt with the platform's button order, a letter on every answer and, with `dont_show_again`, a check box under the message |
 | `StatusMessage` | Pattern | `craft_ui_widgets::bars::status` | A message for the status bar and its tone |

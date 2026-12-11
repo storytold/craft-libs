@@ -12,9 +12,10 @@ pub enum Initial {
     Keep,
     /// The scope's first stop.
     First,
-    /// A layer's first stop, as `First`, unless a pointer press or click on the part that toggles it opened it: then
-    /// focus stays where it is, so the user works on where they pointed from with the layer beside it (a collapsed
-    /// column's flyout). The keyboard, an accessibility action and the app opening it move focus in.
+    /// A layer's first control, as `Control`, unless a pointer press or click on the part that toggles it opened it:
+    /// then focus stays where it is, so the user works on where they pointed from with the layer beside it (a collapsed
+    /// column's flyout with `Flyout::pointer_keeps_focus`). The keyboard, an accessibility action and the app opening it
+    /// move focus in.
     FirstUnlessPointed,
     /// The scope's first editable text or number field (read-only text is passed over), else its default stop, else the
     /// first stop of its body, else nothing: a dialog's default. A footer's or a header's buttons are not taken by the
@@ -24,6 +25,10 @@ pub enum Initial {
     /// The scope's first editable text or number field, by `FirstField`'s rules, whatever the root's
     /// [`DialogFocus`]: a dialog that opens to be typed in (a rename) asks for it.
     Field,
+    /// The first Tab entry of the scope's body that is not a text or number field, else nothing: a flyout that opens
+    /// on a panel focuses its first control, so the app's shortcuts keep working, and a button in the header of the
+    /// group it shows does not take the focus.
+    Control,
     /// The stop registered as the default.
     Default,
     /// The stop registered under this name.

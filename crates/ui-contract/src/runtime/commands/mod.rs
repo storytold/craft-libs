@@ -34,11 +34,11 @@ pub(crate) use board::observe_fired;
 pub(crate) use board::publish as publish_for;
 pub(crate) use board::take as take_for_instance;
 pub use board::take_key_fired;
+pub(crate) use board::{app_runs_now, binds_now, runs_now};
 pub(crate) use board::{
     begin, binds_scoped, edit_chords, end, install, note_focus, register_instance, set_input, take_declined, take_delivered, take_dimmed, take_fired,
     window_shortcuts,
 };
-pub(crate) use board::{binds_now, runs_now};
 #[doc(hidden)]
 pub use board::{bound_around, held_down, keymap_generation, publish_around, take_around};
 #[cfg(feature = "testing")]
@@ -282,7 +282,7 @@ pub enum FireSource {
 pub enum FirePhase {
     /// The press.
     Press,
-    /// A repeat of a held key, with `RootEnv::shortcuts_repeat` on.
+    /// A repeat of a held key allowed by the receiving viewport's command repeat policy.
     Repeat,
     /// The release of a momentary command's or a tool's key: a momentary command ends here, and a spring-loaded tool
     /// gives back the previous one.
@@ -577,6 +577,7 @@ pub struct CommandInput {
     pub(crate) gate: Option<CommandGate>,
     pub(crate) catalog: Option<AppCatalog>,
     pub(crate) holds: Option<f64>,
+    pub(crate) shortcut_repeats: Option<(ViewportId, Arc<[String]>)>,
     pub(crate) paste_reads_clipboard: bool,
 }
 
@@ -606,6 +607,18 @@ impl CommandInput {
     #[must_use]
     pub fn holds(mut self, delay: Option<f64>) -> Self {
         self.holds = delay;
+        self
+    }
+
+    /// Overrides the root shortcut-repeat setting for one viewport for the coming frame.
+    ///
+    /// A non-empty list enables repeats of the winning command when its id is listed, even when
+    /// the root setting is off. An empty list disables repeats in that viewport. A viewport with
+    /// no override uses the root setting. Calling this method again replaces the prior viewport
+    /// and list on this input.
+    #[must_use]
+    pub fn shortcut_repeats(mut self, viewport: ViewportId, command_ids: Arc<[String]>) -> Self {
+        self.shortcut_repeats = Some((viewport, command_ids));
         self
     }
 

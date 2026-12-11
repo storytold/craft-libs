@@ -111,11 +111,12 @@ fn remember(layer: &Layer<'_>, ctx: &Context, memory: LayerMemory) {
 }
 
 /// The focus rules of a layer's scope for this appearance: `Initial::FirstUnlessPointed` keeps the focus where it is
-/// when a pointer on the layer's toggling part opened it (`pointed`), else takes the first stop.
+/// when a pointer on the layer's toggling part opened it (`pointed`), else takes the first control of its body, as
+/// `Initial::Control` does.
 fn scope_focus(policy: FocusPolicy, pointed: bool) -> FocusPolicy {
     match policy.initial {
         focus::Initial::FirstUnlessPointed if pointed => policy.initial(focus::Initial::Keep),
-        focus::Initial::FirstUnlessPointed => policy.initial(focus::Initial::First),
+        focus::Initial::FirstUnlessPointed => policy.initial(focus::Initial::Control),
         _ => policy,
     }
 }
@@ -261,6 +262,12 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         if let Some(region) = layer.region {
             ui.set_clip_rect(ui.clip_rect().intersect(region));
         }
+        // A layer clipped to its bounds keeps everything it paints inside them, its surface's shadow included.
+        let limit = overlay.bounds.filter(|_| overlay.clip_to_bounds);
+        if let Some(own) = limit {
+            ui.set_clip_rect(ui.clip_rect().intersect(own));
+        }
+        let _surface_limit = crate::primitives::limit_surfaces(ctx, ui.layer_id(), limit);
         areas::fade(ui, layer.fade * overlay.opacity);
         // The layer is not inside its opener's arena, roving group, scroll, row or label scope: its content starts
         // from the opener's inherited env with the layer-local fields fresh, and outside the opener's scopes.
@@ -478,6 +485,12 @@ fn show_in_popup(
         crate::runtime::pointer::passive_layer(&ctx, areas::layer_of(tier, area));
     }
     let shown = areas::show_layer(&ctx, &spec, |ui| {
+        // The bounds, in the opener's space, moved into the popup window, whose top left is the layer's place.
+        let limit = overlay.bounds.filter(|_| overlay.clip_to_bounds).map(|own| own.translate(window.min - placed.at));
+        if let Some(own) = limit {
+            ui.set_clip_rect(ui.clip_rect().intersect(own));
+        }
+        let _surface_limit = crate::primitives::limit_surfaces(&ctx, ui.layer_id(), limit);
         areas::fade(ui, layer.fade * overlay.opacity);
         let installed = Env::install_for(ui, env.clone());
         let real = !ui.is_sizing_pass();

@@ -408,7 +408,12 @@ impl PaintUi<'_> {
             own.baseline.get_or_insert(baseline);
         }
         if let Some(cut) = cut {
-            own.elided.get_or_insert(cut);
+            // A face with no node of its own (unreported, or a look with no role) leaves its cut text to the host's
+            // node; the face's part shows the whole text on hover either way.
+            if !source.reported || !matches!(C::ROLE, crate::contract::Role::Node(_)) {
+                own.elided.get_or_insert_with(|| cut.clone());
+            }
+            own.cut_faces.push((part, cut));
         }
         own.faces.extend(record);
     }

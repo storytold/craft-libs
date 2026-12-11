@@ -7,7 +7,7 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{CommandSet, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::list::{CommandHighlight, ThumbAspect};
-use craft_ui::menu::{ContextMenuShortcuts, Menu, MenuIcons, MenuItem, MenuRow, MenuShortcutType, ValueMark, menu_rows};
+use craft_ui::menu::{ContextMenuShortcuts, Menu, MenuIcon, MenuIconRow, MenuIcons, MenuItem, MenuRow, MenuShortcutType, ValueMark, menu_rows};
 use craft_ui::primitives::FacePaint;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Scope};
 use craft_ui::runtime::env::{Scale, with_env};
@@ -30,6 +30,15 @@ fn other_runs(fixture: &Fixture, row: Rect, label: &str) -> Vec<(String, Rect)> 
 /// The painted run `text`.
 fn run(fixture: &Fixture, text: &str) -> Option<Rect> {
     fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect)
+}
+
+fn tip_card(fixture: &Fixture, text: &str) -> Rect {
+    let text = run(fixture, text).expect("the tooltip text is painted");
+    craft_ui::testing::snapshot::layer_rects(fixture.ctx())
+        .into_iter()
+        .filter(|rect| rect.contains(text.center()))
+        .min_by(|a, b| a.area().total_cmp(&b.area()))
+        .expect("the tooltip layer contains its text")
 }
 
 #[trial]
@@ -243,6 +252,39 @@ fn a_command_rows_shortcut_part_is_named_by_its_chord_spoken() {
     assert_ne!(shortcut.node, row.node, "the chord names the shortcut part's sub-node, not the row");
 }
 
+/// A command row shows an `&` in its command's label as written, names itself with it and takes no letter from it;
+/// a label the row was given, a command row's included, still marks its letter with `&`.
+#[trial]
+fn a_command_rows_label_shows_its_ampersand_and_marks_no_letter() {
+    let commands = [("demo.mirrorCut", "Mirror & Cut Tool"), ("demo.notes", "R&D Notes"), ("demo.bound", "Bend & Bind")];
+    let defs = commands.iter().map(|(id, label)| CommandDef::new(CommandRef::new(*id), *label, Scope::app())).collect();
+    let catalog = AppCatalog::new(defs, 1).expect("the trial's catalog is valid");
+    let mut fixture = Fixture::new(move |ui| {
+        Menu::inline("m").show(ui, |ui, _| {
+            MenuItem::command(CommandRef::new("demo.mirrorCut")).show(ui);
+            MenuItem::command(CommandRef::new("demo.notes")).show(ui);
+            let unlabeled = MenuItem::new(craft_ui::runtime::env::Label::Empty);
+            craft_ui::contract::Props::command(unlabeled, CommandRef::new("demo.bound")).show(ui);
+            MenuItem::new("Own Ro&w").show(ui);
+            MenuItem::command(CommandRef::new("demo.notes")).label("Gi&ven Name").id_salt("given").show(ui);
+        });
+    });
+    // A Mac menu has no letters.
+    fixture.os(Os::Linux).commands(CommandInput::new().catalog(catalog));
+    fixture.settle();
+    for (_, label) in commands {
+        assert!(run(&fixture, label).is_some(), "the row paints {label:?} as written: {:?}", fixture.texts());
+        assert!(fixture.by_label(label).is_some(), "and is named {label:?}");
+    }
+    let notes = fixture.by_label("R&D Notes").expect("the row is named by its command's label");
+    assert_eq!(fixture.tree().access_key_of(notes.node), Some('R'), "the label's `&` marks no letter: the row takes its first");
+    for (label, letter) in [("Own Row", 'W'), ("Given Name", 'V')] {
+        let row = fixture.by_label(label).unwrap_or_else(|| panic!("a label the row was given drops its marker: {label:?}"));
+        assert_eq!(fixture.tree().access_key_of(row.node), Some(letter), "{label:?} takes the letter it marks");
+        assert!(run(&fixture, label).is_some(), "{label:?} paints without its marker");
+    }
+}
+
 #[trial]
 fn a_detail_shows_as_a_second_line_under_the_label() {
     let mut fixture = Fixture::new(|ui| {
@@ -277,6 +319,108 @@ fn a_row_shows_its_tooltip_when_the_pointer_rests_on_it_in_an_open_menu() {
     fixture.advance(DELAY);
     fixture.settle();
     assert!(fixture.texts().iter().any(|run| run.text == "Take back the last change"), "the row's tooltip shows");
+}
+
+#[trial]
+fn a_disabled_row_shows_its_tooltip_beside_the_row_clear_of_the_row_under_it() {
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Color Effects").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::new("Find Nearest Swatch").tooltip("Nothing selected".to_owned()).enabled(false).show(ui);
+            MenuItem::new("Create Swatch Legend").show(ui);
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let row = fixture.by_label("Find Nearest Swatch").expect("the menu is open").rect;
+    let next = fixture.by_label("Create Swatch Legend").expect("the row under it").rect;
+    fixture.frame(vec![pointer::moved(row.center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    let tip = tip_card(&fixture, "Nothing selected");
+    assert!(!tip.intersects(next), "the tooltip {tip:?} covers none of the row under it {next:?}");
+    assert!(tip.min.x >= row.max.x - 0.5, "the tooltip {tip:?} stands beside the row {row:?}");
+}
+
+#[trial]
+fn a_row_of_a_menu_as_wide_as_its_window_shows_its_tooltip_whole_and_clear_of_the_row_under_it() {
+    const LABEL: &str = "Find the Nearest Swatch of the Fill and the Stroke of Every Object";
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Color Effects").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::new("Recolor Artwork").show(ui);
+            MenuItem::new(LABEL).tooltip("Nothing selected".to_owned()).enabled(false).show(ui);
+            MenuItem::new("Create Swatch Legend").show(ui);
+        });
+    });
+    fixture.window(egui::vec2(460.0, 300.0));
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let row = fixture.by_label(LABEL).expect("the menu is open").rect;
+    assert!(row.width() > 380.0, "the row {row:?} leaves little room beside it");
+    let next = fixture.by_label("Create Swatch Legend").expect("the row under it").rect;
+    fixture.frame(vec![pointer::moved(row.center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    let text = run(&fixture, "Nothing selected").expect("the disabled row's tooltip shows");
+    let tip = tip_card(&fixture, "Nothing selected");
+    assert!(text.height() < row.height(), "the tooltip text {text:?} takes one line");
+    assert!(!tip.intersects(next), "the tooltip {tip:?} covers none of the row under it {next:?}");
+}
+
+#[trial]
+fn an_icon_tooltip_stays_outside_the_other_icons_in_its_menu_row() {
+    let mut fixture = Fixture::new(|ui| {
+        let icons = [
+            MenuIcon::new(craft_behavior::IconId::new("align_edge_left"), "Align Left Edges"),
+            MenuIcon::new(craft_behavior::IconId::new("align_edge_right"), "Align Right Edges"),
+        ];
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Arrange").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            MenuIconRow::new("Align", &icons).show(ui);
+            MenuItem::new("Ungroup").show(ui);
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let left = fixture.by_label("Align Left Edges").expect("the first icon").rect;
+    let right = fixture.by_label("Align Right Edges").expect("the second icon").rect;
+    fixture.frame(vec![pointer::moved(left.center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    let tip = tip_card(&fixture, "Align Left Edges");
+    assert!(!tip.intersects(right), "the tooltip {tip:?} covers the next icon {right:?}");
+}
+
+#[trial]
+fn a_tall_tooltip_of_a_wide_first_menu_row_stays_clear_of_following_rows() {
+    const LABEL: &str = "Find the Nearest Swatch of the Fill and the Stroke of Every Object";
+    const TIP: &str = "Nothing selected\nSelect an object\nUse its fill\nOr use its stroke\nThen try again";
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Color Effects").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::new(LABEL).tooltip(TIP.to_owned()).enabled(false).show(ui);
+            MenuItem::new("Create Swatch Legend").show(ui);
+        });
+    });
+    fixture.window(egui::vec2(460.0, 300.0));
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let row = fixture.by_label(LABEL).expect("the first row").rect;
+    let next = fixture.by_label("Create Swatch Legend").expect("the following row").rect;
+    fixture.frame(vec![pointer::moved(row.center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    for _ in 0..3 {
+        let card = tip_card(&fixture, TIP);
+        assert!(!card.intersects(next), "the tooltip card {card:?} covers the following row {next:?}");
+        fixture.frame(Vec::new());
+        fixture.settle();
+    }
 }
 
 #[trial]

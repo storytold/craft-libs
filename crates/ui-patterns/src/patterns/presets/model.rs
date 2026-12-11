@@ -174,10 +174,12 @@ pub struct PresetRow<K> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum PresetRowMenu {
-    /// Rename, Move to, Delete, then a divider and the host's `row_body` when one is set.
+    /// Rename, Move to, Delete, a divider, then the host's `row_items` and its `row_body`. The divider and the host's
+    /// rows show only when one of those rows is an item or a `row_body` is set.
     #[default]
     Standard,
-    /// Only the host's `row_body`.
+    /// Only the host's `row_items` and `row_body`. A row whose host rows hold no item (none, or only separators and
+    /// headings) and that has no `row_body` opens no menu.
     Host,
     /// No row menu.
     Off,

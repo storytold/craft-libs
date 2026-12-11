@@ -23,7 +23,7 @@ use crate::choice::Segmented;
 use crate::contract::{
     Bind, BodyCx, CollectionEvent, ColumnSpec, DragPayload, DragPicture, DropAt, DropKind, DropMark, DropPayload, DropPlace, DropTarget, DropZone,
     Entry, ListDrag, MemoProps, MemoView, OpenChange, Outbox, Pattern, Props, Rename, ReorderMove, ReorderRule, RowHeight, RowPreview, SelectMode,
-    Show as _, ShowCollection as _, ShowContainer as _, ToggleColumn, ToggleEdit, request_rename,
+    Show as _, ShowCollection as _, ShowContainer as _, ToggleColumn, ToggleEdit, TooltipSpec, request_rename,
 };
 use crate::display::Divider;
 use crate::layout_components::Stack;
@@ -204,6 +204,23 @@ fn app_move<K: Clone + 'static>(mv: ReorderMove<BrowserKey>) -> Option<ReorderMo
 /// The host's part of the row menu: a body drawn for the target row.
 pub type RowBodyFn<'a, K> = Box<dyn Fn(&mut Ui, &K) + 'a>;
 
+type RowItemsFn<'a, K> = Box<dyn Fn(&K) -> Vec<Entry<String>> + 'a>;
+
+/// The host's rows of the row menu for a target ([`PresetBrowser::row_items`]).
+pub struct RowItems<'a, K>(RowItemsFn<'a, K>);
+
+impl<'a, K> RowItems<'a, K> {
+    /// The rows that `items` gives for a target.
+    pub fn new(items: impl Fn(&K) -> Vec<Entry<String>> + 'a) -> Self {
+        RowItems(Box::new(items))
+    }
+
+    /// The rows for `key`: how the browser builds its row menu.
+    pub(super) fn items(&self, key: &K) -> Vec<Entry<String>> {
+        (self.0)(key)
+    }
+}
+
 /// Paints the tip of a tile or row on hover ([`PresetBrowser::tip`]).
 pub(super) type TipFn<'a, K> = Box<dyn Fn(&mut Ui, &K) + 'a>;
 
@@ -373,8 +390,8 @@ impl<'a, K> BrowserBand<'a, K> {
 /// - **Selection.** The host's `selection`, in the collection's modes (`select`): `Single` by default, `Multi` for
 ///   Shift ranges and Cmd/Ctrl toggles. `PresetEvent::Select` reports a plain pick only.
 /// - **Marks.** A list view can show a toggle for each marked row; pressing it reports `PresetEvent::Mark` without selecting.
-/// - **Row menu.** Rename, Move to, Delete and the host's `row_body` (`row_menu`) act on the row the menu was asked
-///   for, which the browser keeps until the menu closes, else on the selection's lead.
+/// - **Row menu.** Rename, Move to, Delete, the host's `row_items` and its `row_body` (`row_menu`) act on the row the
+///   menu was asked for, which the browser keeps until the menu closes, else on the selection's lead.
 /// - **Actions.** Rows after the presets, below a divider (`actions`): Down from the last preset reaches them, and a
 ///   click or Enter reports `PresetEvent::Action`. They are never selected, dragged or renamed.
 ///
@@ -454,8 +471,8 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// `host_version`.
     #[prop(func = "FnMut(&mut Ui)")]
     after: Option<BrowserAfter<'a>>,
-    /// What a secondary click or the context-menu key opens: the standard row menu, the host's `row_body` alone, or
-    /// nothing.
+    /// What a secondary click or the context-menu key opens: the standard row menu, the host's `row_items` and
+    /// `row_body` alone, or nothing.
     #[prop]
     row_menu: PresetRowMenu,
     /// Accepts an exactly empty inline name for preset items. Off by default; groups and whitespace-only input
@@ -472,10 +489,17 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// default.
     #[prop]
     label_double_click_rename: bool,
-    /// The host's part of the row menu, drawn for the target row: after the standard rows (or alone with
-    /// `PresetRowMenu::Host`).
+    /// The host's part of the row menu, drawn for the target row: after the standard rows and the `row_items` rows
+    /// (or after the `row_items` rows alone with `PresetRowMenu::Host`). `row_items` supplies rows as data, which the
+    /// browser draws and reports as `PresetEvent::Menu`; `row_body` draws whatever it likes and reports nothing. With
+    /// both set, the `row_items` rows come first and the body follows them, with no divider between.
     #[prop(boxed = "Fn(&mut Ui, &K) + 'a")]
     row_body: Option<RowBodyFn<'a, K>>,
+    /// The host's rows of the row menu for a target, after the standard ones (or alone with `PresetRowMenu::Host`),
+    /// before any `row_body`. Items, separators and headings show only when one of the rows is an item; with
+    /// `PresetRowMenu::Host`, a target with none (and no `row_body`) opens no menu.
+    #[prop(func = "Fn(&K) -> Vec<Entry<String>>")]
+    row_items: Option<RowItems<'a, K>>,
     /// The grid's caption place; `None` keeps the rule of captions below when a row has one.
     #[prop]
     caption_place: Option<CaptionPlace>,
@@ -508,10 +532,9 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     payloads: Vec<DragPayload>,
     /// The picture an item drag of a preset shows by the pointer.
     drag_picture: Option<DragPicture>,
-    /// The version of everything the host's closures read: the tip painter (`tip`), the row menu's body (`row_body`),
-    /// the body after the presets (`after`), the drop rules (`takes_drop`), the payload maps (`drag_payload`) and the
-    /// drag picture (`drag_picture`). The
-    /// host gives a new version whenever one of them would answer differently. While the version holds and nothing
+    /// The version of everything the host's closures read: the tip painter (`tip`), the row menu's body (`row_body`)
+    /// and rows (`row_items`), the body after the presets (`after`), the drop rules (`takes_drop`), the payload maps
+    /// (`drag_payload`) and the drag picture (`drag_picture`). The host gives a new version whenever one of them would answer differently. While the version holds and nothing
     /// reaches the presets, their view repaints its last run; without a version a browser with any of those closures
     /// runs its view in every pass.
     #[prop]
@@ -588,6 +611,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             delete_keys: true,
             label_double_click_rename: false,
             row_body: None,
+            row_items: None,
             caption_place: None,
             current: Vec::new(),
             drags: false,
@@ -984,6 +1008,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             delete_keys,
             label_double_click_rename,
             row_body,
+            row_items,
             after,
             caption_place,
             current,
@@ -1134,6 +1159,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 current: current.clone(),
                 host: (tip_painter.is_some()
                     || row_body.is_some()
+                    || row_items.is_some()
                     || after.is_some()
                     || drag_picture.is_some()
                     || !drops.is_empty()
@@ -1142,6 +1168,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                     let fns = HostFns {
                         tip: tip_painter.as_ref(),
                         row_body: row_body.as_ref(),
+                        row_items: row_items.as_ref(),
                         after: after.as_ref(),
                         drag_picture: drag_picture.as_ref(),
                         drops: &drops,
@@ -1225,6 +1252,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
 struct HostFns<'p, 'a, K> {
     tip: Option<&'p TipFn<'a, K>>,
     row_body: Option<&'p RowBodyFn<'a, K>>,
+    row_items: Option<&'p RowItems<'a, K>>,
     after: Option<&'p RefCell<BrowserAfter<'a>>>,
     drag_picture: Option<&'p DragPicture>,
     drops: &'p [PresetDrop<'a, K>],
@@ -1362,11 +1390,10 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     let label = label.clone();
     let actions = props.actions;
     let after = props.host.as_ref().and_then(|host| host.fns().after);
-    let (tip_painter, row_body, drag_picture, drops, payloads) = props
-        .host
-        .as_ref()
-        .map(Host::fns)
-        .map_or((None, None, None, &[][..], &[][..]), |host| (host.tip, host.row_body, host.drag_picture, host.drops, host.payloads));
+    let (tip_painter, row_body, row_items, drag_picture, drops, payloads) =
+        props.host.as_ref().map(Host::fns).map_or((None, None, None, None, &[][..], &[][..]), |host| {
+            (host.tip, host.row_body, host.row_items, host.drag_picture, host.drops, host.payloads)
+        });
     let caption_place = props.caption_place;
     let current: Vec<BrowserKey> = props.current.iter().cloned().map(BrowserKey::of).collect();
     let reveal = props.reveal.clone();
@@ -1834,9 +1861,17 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         }
     }
 
-    if row_menu != PresetRowMenu::Off
-        && let Some(target) = menu_target.clone().or_else(|| held.lead.clone()).filter(|key| row_of(key).is_some())
-    {
+    let target =
+        (row_menu != PresetRowMenu::Off).then(|| menu_target.clone().or_else(|| held.lead.clone()).filter(|key| row_of(key).is_some())).flatten();
+    // The host's rows show only when one of them is an item: separators and headings alone draw no row to pick. A
+    // host-only menu with no item and no `row_body` for its target does not open, since it would show as an empty
+    // popup strip.
+    let host_rows = target
+        .as_ref()
+        .and_then(|target| row_items.map(|items| items.items(target)))
+        .filter(|entries| entries.iter().any(|entry| entry.value().is_some()))
+        .unwrap_or_default();
+    if let Some(target) = target.filter(|_| row_menu == PresetRowMenu::Standard || !host_rows.is_empty() || row_body.is_some()) {
         let at = row_of(&target).unwrap_or_default();
         let group = rows[at].is_group();
         let deletable = source.can_delete(&target);
@@ -1867,10 +1902,25 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             if standard && MenuItem::command(delete).enabled(deletable).show(ui).ran {
                 ran.push(PresetEvent::Delete(target.clone()));
             }
-            if let Some(body) = row_body {
-                if standard {
+            if standard && (!host_rows.is_empty() || row_body.is_some()) {
+                Divider::horizontal().show(ui);
+            }
+            for entry in &host_rows {
+                if entry.is_separator() {
                     Divider::horizontal().show(ui);
+                } else if entry.is_heading() {
+                    MenuItem::heading(entry.label().clone()).show(ui);
+                } else if let Some(value) = entry.value() {
+                    let mut row = MenuItem::new(entry.label().clone()).enabled(entry.is_enabled()).entry_checked(entry.is_checked());
+                    if let Some(reason) = entry.why_disabled() {
+                        row = row.tooltip(TooltipSpec::new(reason.clone()).disabled_text(reason.clone()));
+                    }
+                    if row.show(ui).ran {
+                        ran.push(PresetEvent::Menu { target: target.clone(), command: value.clone() });
+                    }
                 }
+            }
+            if let Some(body) = row_body {
                 body(ui, &target);
             }
         });

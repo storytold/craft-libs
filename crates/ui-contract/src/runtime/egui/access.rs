@@ -19,8 +19,8 @@ pub use accesskit::TreeUpdate;
 pub(crate) use node::{NodeAction, NodeSpec, Toggle, write_node};
 pub(crate) use patch::{write_label_patch, write_merge_patch, write_set_position, write_status};
 pub(crate) use text::{
-    NodeEnd, RunNode, TextNode, fold_widget, is_text_request, requested_insert, requested_selection, requested_value, write_run, write_selection,
-    write_text,
+    NodeEnd, RunNode, TextNode, fold_widget, from_leading_edge, is_text_request, requested_insert, requested_selection, requested_value, write_run,
+    write_selection, write_text,
 };
 pub use tree::{AccessTree, Declared, NodeKey, is_interactive, name};
 
@@ -129,7 +129,7 @@ pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
 }
 
 /// Clamps the bounds of each node of `update` that `clips` names into its clip. A text run's character positions count
-/// from the edge its text starts at, as AccessKit reads them and as [`text::directional`] writes them, so they move by
+/// from the edge its text starts at, as AccessKit reads them and as [`text::from_leading_edge`] writes them, so they move by
 /// as much as that edge does and keep each character where it was. Each character's span is then cut to the clipped
 /// run, so a character the clip cuts keeps only its part in view. A node whose bounds and spans the clip leaves as they
 /// are is not written.

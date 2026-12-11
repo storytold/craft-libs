@@ -1,6 +1,6 @@
 [package]
 name = "craft-avid-media-composer"
-description = "Read-only reader for Media Composer bins (.avb): object indexing and decoding of the supported identity, attribute, descriptor, location, timeline and effect objects."
+description = "Read-only reader for Media Composer bins (.avb): object indexing, decoding of the supported identity, attribute, descriptor, location, timeline and effect objects, and import of a bin's clips onto craft-timeline's shared project."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,8 +13,10 @@ autobins = false
 workspace = true
 
 [dependencies]
+craft-timeline = { workspace = true }
 encoding_rs = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

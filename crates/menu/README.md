@@ -201,6 +201,10 @@ egui::Panel::top("menu-bar").show(ui, |ui| {
   chord, else the item's own shortcut, in the shell's names (⌘ glyphs on a Mac). `.target(..)`
   chooses the platform that names the keys of a web build.
 - **Tint and tooltip:** an item's tint shades its row, and its tooltip is the row's tooltip.
+- **Disabled reason:** `Item::disabled_reason(text)` says why a row can't be chosen. While the row is disabled, whether by
+  the item, by its command (the alternate's while its modifiers are held) or by the scope around it, the in-window bar shows
+  `text` as the row's tooltip and its accessible description, and the row stays a keyboard stop so the reason can be read.
+  An enabled row ignores it, and the native macOS menu does too.
 - **Context menus:** `Menu::context(label, &response).show(ui, |ui, _| craft_menu::context::rows(ui, &nodes))`
   shows model rows as command rows.
 - **Quit and Minimize:** without an app Quit item, the Windows and Linux layouts add

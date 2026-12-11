@@ -196,6 +196,123 @@ fn fontconfig_dirs_follow_includes_prefixes_and_skip_the_rest() {
     );
 }
 
+// The fontconfig search tests use Unix paths, which Windows doesn't treat as absolute (#619).
+#[cfg(unix)]
+#[test]
+fn fontconfig_path_selects_the_first_existing_config_in_search_order() {
+    let root = temp("config-search");
+    let _remove = RemoveOnDrop(root.clone());
+    let first = root.join("first");
+    let second = root.join("second");
+    write(&first.join("fonts.conf"), "<fontconfig><dir>/first/fonts</dir></fontconfig>");
+    write(&second.join("fonts.conf"), "<fontconfig><dir>/second/fonts</dir></fontconfig>");
+    let mut env = linux_env(&root);
+    env.fontconfig_path = Some(std::env::join_paths([root.join("missing"), first.clone(), second.clone()]).unwrap());
+    assert_eq!(fontconfig_dirs(&env), [root.join("first/fonts")]);
+    env.fontconfig_path = Some(std::env::join_paths([second, first]).unwrap());
+    assert_eq!(fontconfig_dirs(&env), [root.join("second/fonts")]);
+    // An empty last item is ignored; an empty first or middle item names `/`, which a relative
+    // file name reaches through its full path.
+    write(&root.join("from-root.conf"), "<fontconfig><dir>/from-root/fonts</dir></fontconfig>");
+    env.fontconfig_file = Some(root.strip_prefix("/").unwrap().join("from-root.conf"));
+    let (missing, empty) = (root.join("missing"), Path::new(""));
+    for (items, expected) in [
+        ([missing.as_path(), empty].as_slice(), None),
+        ([empty, missing.as_path()].as_slice(), Some("from-root/fonts")),
+        ([missing.as_path(), empty, missing.as_path()].as_slice(), Some("from-root/fonts")),
+    ] {
+        env.fontconfig_path = Some(std::env::join_paths(items).unwrap());
+        assert_eq!(fontconfig_dirs(&env), expected.map(|dir| root.join(dir)).into_iter().collect::<Vec<_>>(), "{items:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_relative_selected_config_uses_the_search_path_and_keeps_relative_includes() {
+    let root = temp("selected-config");
+    let _remove = RemoveOnDrop(root.clone());
+    let config = root.join("config");
+    write(&config.join("chosen.conf"), "<fontconfig><include>conf.d</include></fontconfig>");
+    write(&config.join("conf.d/10-fonts.conf"), "<fontconfig><dir prefix=\"relative\">../../fonts</dir></fontconfig>");
+    let mut env = linux_env(&root);
+    env.fontconfig_path = Some(config.clone().into_os_string());
+    env.fontconfig_file = Some(PathBuf::from("chosen.conf"));
+    assert_eq!(fontconfig_dirs(&env), [config.join("conf.d/../../fonts")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_absolute_selected_config_bypasses_the_search_path() {
+    let root = temp("absolute-config");
+    let _remove = RemoveOnDrop(root.clone());
+    write(&root.join("search/fonts.conf"), "<fontconfig><dir>/wrong/fonts</dir></fontconfig>");
+    write(&root.join("selected.conf"), "<fontconfig><dir>/selected/fonts</dir></fontconfig>");
+    let mut env = linux_env(&root);
+    env.fontconfig_path = Some(root.join("search").into_os_string());
+    env.fontconfig_file = Some(root.join("selected.conf"));
+    assert_eq!(fontconfig_dirs(&env), [root.join("selected/fonts")]);
+    env.fontconfig_file = Some(root.join("missing.conf"));
+    assert!(fontconfig_dirs(&env).is_empty(), "an explicit missing file does not pick another config");
+}
+
+#[cfg(unix)]
+#[test]
+fn configuration_search_falls_back_to_standard_folders() {
+    let root = temp("default-config");
+    let _remove = RemoveOnDrop(root.clone());
+    let config = root.join("etc/fonts");
+    write(&config.join("fonts.conf"), "<fontconfig><dir>/default/fonts</dir></fontconfig>");
+    write(&config.join("selected.conf"), "<fontconfig><dir>/selected/fonts</dir></fontconfig>");
+    let mut env = linux_env(&root);
+    env.fontconfig_path = Some(root.join("missing").into_os_string());
+    assert_eq!(fontconfig_dirs(&env), [root.join("default/fonts")]);
+    env.fontconfig_file = Some(PathBuf::from("selected.conf"));
+    assert_eq!(fontconfig_dirs(&env), [root.join("selected/fonts")]);
+    env.fontconfig_path = None;
+    assert_eq!(fontconfig_dirs(&env), [root.join("selected/fonts")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn configuration_search_preserves_non_unicode_folder_names() {
+    use std::os::unix::ffi::OsStrExt;
+    let root = temp("non-unicode-config");
+    let _remove = RemoveOnDrop(root.clone());
+    let config = root.join(std::ffi::OsStr::from_bytes(b"config-\xff"));
+    write(&config.join("fonts.conf"), "<fontconfig><dir>/configured/fonts</dir></fontconfig>");
+    let mut env = linux_env(&root);
+    env.fontconfig_path = Some(config.into_os_string());
+    assert_eq!(fontconfig_dirs(&env), [root.join("configured/fonts")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn configuration_search_skips_unreadable_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp("unreadable-config");
+    let _remove = RemoveOnDrop(root.clone());
+    let first = root.join("first/fonts.conf");
+    let second = root.join("second/fonts.conf");
+    write(&first, "<fontconfig><dir>/unreadable/fonts</dir></fontconfig>");
+    write(&second, "<fontconfig><dir>/readable/fonts</dir></fontconfig>");
+    std::fs::set_permissions(&first, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&first).is_ok() {
+        eprintln!("skipped: this process can read mode-000 files");
+        return;
+    }
+    let mut env = linux_env(&root);
+    env.fontconfig_path = Some(std::env::join_paths([first.parent().unwrap(), second.parent().unwrap()]).unwrap());
+    assert_eq!(fontconfig_dirs(&env), [root.join("readable/fonts")]);
+    // Without FONTCONFIG_PATH: the standard folders, the unreadable system file is passed over.
+    let system = root.join("etc/fonts/fonts.conf");
+    let local = root.join("usr/local/etc/fonts/fonts.conf");
+    write(&system, "<fontconfig><dir>/system/fonts</dir></fontconfig>");
+    write(&local, "<fontconfig><dir>/local/fonts</dir></fontconfig>");
+    std::fs::set_permissions(&system, std::fs::Permissions::from_mode(0o000)).unwrap();
+    env.fontconfig_path = None;
+    assert_eq!(fontconfig_dirs(&env), [root.join("local/fonts")]);
+}
+
 /// A Linux system with fonts in a system folder, the Flatpak host folder, the user's folder and
 /// the font store, plus a collection, a lister's file without an extension, and files that aren't
 /// fonts.
@@ -1303,6 +1420,89 @@ fn adding_fonts_does_not_wait_for_the_installed_fonts() {
     assert_eq!(cat.remove_added(Source::Bundled), 2);
     assert_eq!(cat.rescan(), with_added - 1, "only the added face no installed file has was counted");
     assert!(cat.versions(&bold[0]).is_empty());
+}
+
+#[test]
+fn notify_when_ready_fires_once_scan_completes_and_immediately_afterward() {
+    let root = temp("notify_ready");
+    drop(system(&root));
+    let (entered, scan_entered) = mpsc::channel();
+    let (release, scan_released) = mpsc::channel::<()>();
+    let scan_released = std::sync::Mutex::new(scan_released);
+    let lister: Lister = Arc::new(move || {
+        let _ = entered.send(());
+        let _ = scan_released.lock().unwrap().recv();
+        Vec::new()
+    });
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(lister));
+    let (woke_tx, woke_rx) = mpsc::channel();
+    cat.notify_when_ready(move || {
+        let _ = woke_tx.send(1u32);
+    });
+    let handle = cat.start_background_scan().expect("starts scan");
+    scan_entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(woke_rx.try_recv().is_err(), "callback waits until scan completes");
+
+    release.send(()).unwrap();
+    drop(release);
+    handle.join().unwrap();
+    assert_eq!(woke_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+
+    let immediate = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&immediate);
+    cat.notify_when_ready(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    });
+    assert_eq!(immediate.load(Ordering::Relaxed), 1, "ready catalog invokes callback immediately");
+}
+
+#[test]
+fn notify_when_ready_drains_on_sync_ensure_and_survives_panic_until_retry_succeeds() {
+    let root = temp("notify_ready_sync_and_panic");
+    drop(system(&root));
+    let sync_cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(Arc::new(Vec::new)));
+    let sync_ran = Arc::new(AtomicUsize::new(0));
+    let sync_flag = Arc::clone(&sync_ran);
+    sync_cat.notify_when_ready(move || {
+        sync_flag.fetch_add(1, Ordering::Relaxed);
+    });
+    assert_eq!(sync_ran.load(Ordering::Relaxed), 0);
+    sync_cat.rescan();
+    assert!(sync_cat.is_ready());
+    assert_eq!(sync_ran.load(Ordering::Relaxed), 1, "rescan completing initial scan drains queued waiter");
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let panic_lister: Lister = Arc::new(move || {
+        assert!(counted.fetch_add(1, Ordering::Relaxed) > 0, "first attempt panics");
+        Vec::new()
+    });
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(panic_lister));
+    let ready_calls = Arc::new(AtomicUsize::new(0));
+    let ready_seen_during_call = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let failed_calls = Arc::new(AtomicUsize::new(0));
+    let cat_for_cb = Arc::clone(&cat);
+    let r_calls = Arc::clone(&ready_calls);
+    let r_flag = Arc::clone(&ready_seen_during_call);
+    let f_calls = Arc::clone(&failed_calls);
+    cat.notify_when_ready(move || {
+        r_calls.fetch_add(1, Ordering::Relaxed);
+        r_flag.store(cat_for_cb.is_ready(), Ordering::Relaxed);
+    });
+    cat.notify_scan_failure(move || {
+        f_calls.fetch_add(1, Ordering::Relaxed);
+    });
+    let first = cat.start_background_scan().expect("starts panicking scan");
+    assert!(first.join().is_err());
+    assert!(!cat.is_ready());
+    assert_eq!(failed_calls.load(Ordering::Relaxed), 1, "failure wakeup notifies on panic");
+    assert_eq!(ready_calls.load(Ordering::Relaxed), 0, "readiness callback stays pending after panic");
+
+    let retry = cat.start_background_scan().expect("starts retry scan");
+    retry.join().unwrap();
+    assert!(cat.is_ready());
+    assert_eq!(ready_calls.load(Ordering::Relaxed), 1, "pending readiness callback fires after successful retry");
+    assert!(ready_seen_during_call.load(Ordering::Relaxed), "catalog is ready when readiness callback runs");
 }
 
 /// An app's own fonts are in its binary: the catalog lists them from those bytes without a copy, and reads their faces

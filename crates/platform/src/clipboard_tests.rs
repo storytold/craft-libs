@@ -423,6 +423,66 @@ fn copied_files_without_a_display_are_unavailable() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn holds_ours_recognizes_a_png_first_bitmap_reencoded_by_the_backend() {
+    struct ReencodingPngBackend {
+        held_image: Option<ClipboardImage>,
+        held_png: Option<Vec<u8>>,
+        written_image: Option<u64>,
+    }
+
+    impl ClipboardBackend for ReencodingPngBackend {
+        fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+            if flavors.iter().any(|flavor| flavor.mime == PNG) {
+                let pixels = image(1);
+                self.written_image = Some(image_signature(pixels.width, pixels.height, &pixels.rgba));
+                self.held_image = Some(pixels);
+                // Simulates X11/Windows arboard offering its own PNG encoding instead of the caller's bytes.
+                self.held_png = Some(b"backend-reencoded-png".to_vec());
+                return Ok(0);
+            }
+            self.written_image = None;
+            self.held_image = None;
+            self.held_png = None;
+            Ok(0)
+        }
+        fn read(&mut self, mimes: &[&str], _limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+            if mimes.contains(&PNG)
+                && let Some(png) = &self.held_png
+            {
+                return Ok(Some(Flavor::new(PNG, png.clone())));
+            }
+            Ok(None)
+        }
+        fn read_image(&mut self, _limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+            Ok(self.held_image.clone())
+        }
+        fn read_files(&mut self, _limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+            Ok(None)
+        }
+        fn has(&mut self, mimes: &[&str]) -> bool {
+            mimes.contains(&PNG) && self.held_png.is_some()
+        }
+        fn written_image_signature(&self) -> Option<u64> {
+            self.written_image
+        }
+    }
+
+    let mut clipboard = Clipboard::new(ReencodingPngBackend { held_image: None, held_png: None, written_image: None });
+    assert_eq!(clipboard.write(&[Flavor::new(PNG, b"caller-png".to_vec())]).unwrap(), Written::Written);
+    assert!(clipboard.holds_ours(), "PNG-first bitmap copy is recognized via pixels when ownership cannot be told");
+    assert!(clipboard.is_ours(&image(1)));
+
+    // Another app replacing the clipboard with a different bitmap or text invalidates holds_ours.
+    clipboard.backend_mut().write(&[Flavor::text("other")]).unwrap();
+    assert!(!clipboard.holds_ours());
+
+    let mut memory = Clipboard::new(MemoryClipboard::default());
+    assert_eq!(memory.write(&[Flavor::new(PNG, b"caller-png".to_vec())]).unwrap(), Written::Written);
+    assert!(memory.holds_ours(), "backends that store the caller's PNG verbatim still compare the PNG flavor");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 mod reopen {
     use std::cell::Cell;
     use std::sync::atomic::{AtomicBool, Ordering};

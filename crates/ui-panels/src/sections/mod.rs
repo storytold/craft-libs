@@ -25,7 +25,8 @@ pub use stack::{SectionStack, SectionStackOutput, SectionStackStyle, StackRows, 
 #[doc(hidden)]
 pub use title_row::MenuRows;
 pub use title_row::{
-    GateLook, HeaderAction, HeaderCommand, HeaderStrength, QuietTitleRow, SectionHeaderLook, TitleAlign, TitleOutput, TitleRow, TitleRowStyle,
+    GateLook, HeaderAction, HeaderCommand, HeaderStrength, QuietTitleRow, SectionHeaderLook, TitleActionLook, TitleAlign, TitleOutput, TitleRow,
+    TitleRowStyle,
 };
 pub use words::SectionWords;
 

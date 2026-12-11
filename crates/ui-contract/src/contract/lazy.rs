@@ -154,6 +154,7 @@ impl Lazy {
             access,
             access_map: access.then(|| crate::runtime::egui::areas::to_parent(&ctx, ui.layer_id())).flatten(),
             opacity: ui.opacity(),
+            overlay_exiting: real && memo && crate::runtime::overlay::drawing_exiting(&ctx),
             env: env.key,
             flow: flow_around(&ctx, &env, memo, id, sizing).on_wrap_line(wrap_line),
         };

@@ -26,3 +26,5 @@ pub(crate) mod smart_guide_label;
 pub(crate) mod source_marker;
 
 pub(crate) mod task_bar;
+
+pub(crate) mod task_bar_more_menu;

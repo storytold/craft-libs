@@ -77,6 +77,7 @@ pub(super) struct State {
     #[cfg(target_os = "linux")]
     wayland: Option<Arc<WaylandClipboard>>,
     data_control: Option<bool>,
+    deferred: bool,
 }
 
 impl State {
@@ -87,7 +88,16 @@ impl State {
             #[cfg(target_os = "linux")]
             wayland: None,
             data_control: None,
+            deferred: false,
         }
+    }
+
+    pub(super) fn set_deferred(&mut self, deferred: bool) {
+        self.deferred = deferred;
+    }
+
+    pub(super) fn pieces_wait(&self) -> std::time::Duration {
+        if self.deferred { x11::PIECES_WAIT } else { x11::SYNC_PIECES_WAIT }
     }
 
     #[cfg(target_os = "linux")]
@@ -631,9 +641,10 @@ pub(super) fn rtf(state: &mut State, limit: u64) -> Result<Option<Vec<u8>>, Clip
             None => Ok(None),
         };
     }
+    let pieces_wait = state.pieces_wait();
     let offered = state.targets().map(x11::Targets::offered).unwrap_or_default();
     match rtf_target(&offered) {
-        Some(target) => x11::read(target, limit),
+        Some(target) => x11::read(target, limit, pieces_wait),
         None => Ok(None),
     }
 }
@@ -665,9 +676,10 @@ pub(super) fn file_list(state: &mut State, mime: &str, limit: u64) -> Result<Opt
             None => Ok(None),
         };
     }
+    let pieces_wait = state.pieces_wait();
     let (offered, cut) = state.targets().map(x11::Targets::offered_and_cut).unwrap_or_default();
     match x11_file_list_target(&offered, cut, mime) {
-        Some(target) => x11::read(target, limit),
+        Some(target) => x11::read(target, limit, pieces_wait),
         None => Ok(None),
     }
 }
@@ -681,9 +693,10 @@ pub(super) fn encoded(state: &mut State, mime: &str, limit: u64) -> Result<Optio
             None => Ok(None),
         };
     }
+    let pieces_wait = state.pieces_wait();
     let offered = state.targets().map(x11::Targets::offered).unwrap_or_default();
     match offered_name(&offered, mime) {
-        Some(target) => x11::read(target, limit),
+        Some(target) => x11::read(target, limit, pieces_wait),
         None => Ok(None),
     }
 }
@@ -774,8 +787,10 @@ mod x11 {
     /// How long a content read waits for the selection's owner to answer, and for each piece of a
     /// transfer sent in pieces.
     const READ_WAIT: Duration = Duration::from_secs(1);
-    /// How long a transfer sent in pieces may take in all.
-    const PIECES_WAIT: Duration = Duration::from_secs(30);
+    /// How long a synchronous transfer sent in pieces may take in all (on the calling thread).
+    pub(super) const SYNC_PIECES_WAIT: Duration = Duration::from_secs(2);
+    /// How long a deferred transfer sent in pieces may take in all (off the UI thread).
+    pub(super) const PIECES_WAIT: Duration = Duration::from_secs(30);
     /// Most targets looked at: a longer list is cut short, not refused.
     const MAX_TARGETS: u32 = super::MAX_TYPES as u32;
 
@@ -925,11 +940,15 @@ mod x11 {
         /// The pieces of an INCR transfer, at most `cap` bytes in all. Deleting the INCR property
         /// ([`convert`](Self::convert) reads it with delete) asks the owner for the first piece, and
         /// deleting each piece asks for the next; an empty piece ends the transfer. `Ok(None)` when
-        /// the owner stops sending.
-        fn pieces(&self, cap: usize, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+        /// the owner stops sending or exceeds `pieces_wait`.
+        fn pieces(&self, cap: usize, limit: u64, pieces_wait: Duration) -> Result<Option<Vec<u8>>, ClipboardError> {
             let mut out = Vec::new();
-            let end = Instant::now() + PIECES_WAIT;
+            let end = Instant::now() + pieces_wait;
             loop {
+                if Instant::now() >= end {
+                    log::debug!("the clipboard owner took too long sending its content in pieces");
+                    return Ok(None);
+                }
                 let wait = end.min(Instant::now() + READ_WAIT);
                 loop {
                     if Instant::now() >= wait {
@@ -971,14 +990,14 @@ mod x11 {
     }
 
     /// The CLIPBOARD selection as `target`, at most `limit` bytes. Copies too large to send at
-    /// once arrive in pieces (INCR), read as [`Reader::pieces`] says.
-    pub(super) fn read(target: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    /// once arrive in pieces (INCR), read as [`Reader::pieces`] says within `pieces_wait`.
+    pub(super) fn read(target: &str, limit: u64, pieces_wait: Duration) -> Result<Option<Vec<u8>>, ClipboardError> {
         let cap = usize::try_from(limit).unwrap_or(usize::MAX);
         let Some(reader) = Reader::new() else { return Ok(None) };
         let (Some(target), Some(incr)) = (atom(&reader.conn, target.as_bytes()), atom(&reader.conn, b"INCR")) else { return Ok(None) };
         let Some(reply) = reader.convert(target, cap) else { return Ok(None) };
         if reply.type_ == incr {
-            return reader.pieces(cap, limit);
+            return reader.pieces(cap, limit, pieces_wait);
         }
         if !super::complete(reply.value.len(), usize::try_from(reply.bytes_after).unwrap_or(usize::MAX), cap) {
             return Err(ClipboardError::TooLarge { limit });

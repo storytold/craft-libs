@@ -1,5 +1,8 @@
 //! The menu bar: what the help search finds, and the width its titles take.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use craft_host::target::Os;
 use craft_i18n::Direction;
 use craft_ui::contract::Show as _;
@@ -8,7 +11,7 @@ use craft_ui::menu::bar::{MenuBar, MenuHelp, MenuTitle};
 use craft_ui::menu::search::HelpEntry;
 use craft_ui::runtime::commands::EditCommands;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers};
+use egui::{Id, Key, Modifiers};
 
 /// A menu bar with File, Edit and Help.
 struct Rig {
@@ -378,6 +381,153 @@ fn a_bound_alt_letter_runs_its_command_instead_of_the_mnemonic() {
     assert!(rig.open("New"), "unbound, Alt+F opens File");
 }
 
+/// An Alt+letter that an enabled command the app runs itself (`Dispatch::App`) binds opens no menu: the press stays in
+/// egui's input for the app's own key handling, as a shortcut comes before a mnemonic. While that command is disabled,
+/// or with no such binding, the same chord opens the menu.
+#[trial]
+fn an_alt_letter_the_app_runs_itself_comes_before_the_mnemonic() {
+    use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandState, Dispatch, Scope};
+    use craft_ui::runtime::frame::take_output;
+    const LOOP: &str = "barTrial.loopRecord";
+    let pressed = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&pressed);
+    let mut fixture = Fixture::new(move |ui| {
+        let titles = vec![MenuTitle::new("&File", |ui| {
+            MenuItem::new("&New").show(ui);
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+        if ui.input(|input| input.key_pressed(Key::F) && input.modifiers.alt) {
+            seen.set(true);
+        }
+    });
+    fixture.os(Os::Linux).settle();
+    let binding = Binding::parse("Alt+F").expect("the trial's chord parses");
+    let def = CommandDef::new(LOOP, "Loop Record", Scope::app()).with_default(binding).with_dispatch(Dispatch::App);
+    let catalog = AppCatalog::new(vec![def], 1).expect("the trial's catalog");
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    take_output(fixture.ctx());
+    fixture.key(Key::F, Modifiers::ALT).settle();
+    let fired: Vec<String> = take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command.id).collect();
+    assert!(fired.is_empty(), "the board runs nothing for the app's command: {fired:?}");
+    assert!(pressed.get(), "Alt+F stays in egui's input, which the app reads");
+    assert!(fixture.by_label("New").is_none(), "and opens no menu");
+    assert!(fixture.focused_stop().is_none(), "nor takes the focus to the bar");
+
+    fixture.command_state(LOOP, CommandState::new().enabled(false)).settle();
+    fixture.key(Key::F, Modifiers::ALT).settle();
+    assert!(fixture.by_label("New").is_some(), "with the app's command disabled, Alt+F opens File");
+}
+
+/// A menu bar with File, and below it panel A (with a panel inside it) and the unrelated panel B, each holding one button.
+/// Panel A binds an app-run Alt+F. Returns the fixture and the ids of the buttons in A, inside A and in B, once shown.
+fn panel_rig() -> (Fixture, Rc<[Cell<Option<Id>>; 3]>) {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::layout_components::Stack;
+    use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandScope, Dispatch};
+    const PANEL_A: CommandScope = CommandScope::new("barTrial.panelA");
+    const PANEL_B: CommandScope = CommandScope::new("barTrial.panelB");
+    const LOOP: &str = "barTrial.panelLoop";
+
+    let ids: Rc<[Cell<Option<Id>>; 3]> = Rc::new([Cell::new(None), Cell::new(None), Cell::new(None)]);
+    let shown = Rc::clone(&ids);
+    let mut fixture = Fixture::new(move |ui| {
+        let titles = vec![MenuTitle::new("&File", |ui| {
+            MenuItem::new("&New").show(ui);
+        })];
+        MenuBar::new("Main menu", titles).show(ui);
+        Stack::new().command_scope(PANEL_A).show(ui, |ui, _| {
+            shown[0].set(Some(Button::new("In A").show(ui).id));
+            Stack::new().command_scope(CommandScope::new("barTrial.innerA")).show(ui, |ui, _| {
+                shown[1].set(Some(Button::new("Inside A").show(ui).id));
+            });
+        });
+        Stack::new().command_scope(PANEL_B).show(ui, |ui, _| {
+            shown[2].set(Some(Button::new("In B").show(ui).id));
+        });
+    });
+    fixture.os(Os::Linux).settle();
+    let scope = PANEL_A.scope().expect("the trial's scope name is valid");
+    let binding = Binding::parse("Alt+F").expect("the trial's chord parses");
+    let def = CommandDef::new(LOOP, "Loop Record", scope).with_default(binding).with_dispatch(Dispatch::App);
+    let catalog = AppCatalog::new(vec![def], 1).expect("the trial's catalog");
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    (fixture, ids)
+}
+
+/// Panel A binds an app-run Alt+F. With the focus in an unrelated panel B the binding does not apply, though panel
+/// fallthrough would run a keymap command there, so Alt+F opens the File menu by its access key. With the focus in A, or
+/// in a panel inside A, the key stays for the app and no menu opens.
+#[trial]
+fn an_app_run_alt_letter_of_a_panel_loses_to_the_access_key_outside_that_panel() {
+    use craft_ui::runtime::focus::{FocusTarget, request};
+
+    // The control that holds the focus (0 in A, 1 inside A, 2 in B), and whether File opened for Alt+F.
+    let run = |index: usize| {
+        let (mut fixture, ids) = panel_rig();
+        let id = ids[index].get().expect("the control showed");
+        request(fixture.ctx(), FocusTarget::Id(id));
+        fixture.settle();
+        let focused = fixture.ctx().memory(|memory| memory.focused()) == Some(id);
+        fixture.key(Key::F, Modifiers::ALT).settle();
+        (fixture.by_label("New").is_some(), focused)
+    };
+
+    let (opened, focused) = run(2);
+    assert!(focused, "the control in B has the focus");
+    assert!(opened, "in the unrelated panel B, Alt+F opens File by its access key");
+
+    let (opened, focused) = run(0);
+    assert!(focused, "the control in A has the focus");
+    assert!(!opened, "in panel A, the app's Alt+F comes before the access key");
+
+    let (opened, focused) = run(1);
+    assert!(focused, "the control inside A has the focus");
+    assert!(!opened, "in a panel inside A, the app's Alt+F comes before the access key");
+}
+
+/// The input hook runs before the pass that follows it, so it must read the focus the last pass ended with, not the one
+/// that pass began with: a key pressed in the frame right after the pass that moved the focus belongs to the new panel.
+#[trial]
+fn an_app_run_alt_letter_follows_a_focus_move_the_last_pass_made() {
+    use craft_ui::runtime::focus::{FocusTarget, request};
+
+    // Focus starts in `from`, moves to `to` in one frame, and Alt+F comes in the next frame, with no settling between.
+    let opened = |from: usize, to: usize| {
+        let (mut fixture, ids) = panel_rig();
+        request(fixture.ctx(), FocusTarget::Id(ids[from].get().expect("the control showed")));
+        fixture.settle();
+        request(fixture.ctx(), FocusTarget::Id(ids[to].get().expect("the control showed")));
+        fixture.frame(Vec::new());
+        fixture.key(Key::F, Modifiers::ALT).settle();
+        fixture.by_label("New").is_some()
+    };
+
+    assert!(opened(0, 2), "the focus just left panel A for B: Alt+F opens File");
+    assert!(!opened(2, 0), "the focus just left B for panel A: the app's Alt+F comes before the access key");
+}
+
+/// F10 takes the focus to the bar from the stop it held. A shortcut then belongs to the panel that stop is in, as it does with
+/// the menus closed, so the app's Alt+F of that panel still comes before the access key, and that of an unrelated panel
+/// does not.
+#[trial]
+fn an_app_run_alt_letter_of_the_panel_the_bar_took_the_focus_from_stays_the_apps() {
+    use craft_ui::runtime::focus::{FocusTarget, request};
+
+    // Focus starts in the control `index`, F10 takes it to the bar, and Alt+F comes after an idle pass.
+    let opened = |index: usize| {
+        let (mut fixture, ids) = panel_rig();
+        request(fixture.ctx(), FocusTarget::Id(ids[index].get().expect("the control showed")));
+        fixture.settle();
+        fixture.key(Key::F10, Modifiers::NONE).settle();
+        fixture.key(Key::F, Modifiers::ALT).settle();
+        fixture.by_label("New").is_some()
+    };
+
+    assert!(!opened(0), "the bar took the focus from panel A: the app's Alt+F comes before the access key");
+    assert!(opened(2), "the bar took the focus from the unrelated panel B: Alt+F opens File");
+}
+
 /// `MenuBarOutput::opened` is true in the one pass where a menu opened while none was open: a held menu, a switch from
 /// one title to another and the passes a frame reruns report false.
 #[trial]
@@ -447,7 +597,11 @@ fn switching_sibling_submenus_paints_only_the_new_submenu() {
     use craft_ui::menu::Menu;
     use craft_ui::runtime::env::Scale;
     use craft_ui::testing::{MemoRun, last_frame_memo_runs, pointer};
-    use egui::Shape;
+    use egui::{Rect, Shape};
+
+    fn row_has_fill(shapes: &[Shape], target: Rect) -> bool {
+        shapes.iter().any(|shape| matches!(shape, Shape::Rect(row) if row.rect == target && row.fill.a() > 0))
+    }
 
     for motion in [MotionMode::Full, MotionMode::Off] {
         let mut fixture = Fixture::new(move |ui| {
@@ -479,8 +633,7 @@ fn switching_sibling_submenus_paints_only_the_new_submenu() {
             let painted = |label: &str| fixture.texts().iter().any(|run| run.text == label);
             assert!(painted(shown), "the switch frame paints {shown}");
             assert!(!painted(hidden), "the switch frame no longer paints {hidden}");
-            let highlighted = |target| shapes.iter().any(|shape| matches!(shape, Shape::Rect(row) if row.rect == target && row.fill.a() > 0));
-            assert!(highlighted(next.rect) && !highlighted(previous.rect), "only the new parent row is highlighted");
+            assert!(row_has_fill(&shapes, next.rect) && !row_has_fill(&shapes, previous.rect), "only the new parent row is highlighted");
             let child_surfaces = shapes.iter().filter(|shape| {
                 matches!(shape, Shape::Rect(surface)
                     if surface.rect.left() >= next.rect.right() && surface.corner_radius != egui::CornerRadius::ZERO && surface.fill.a() == 255
@@ -492,10 +645,16 @@ fn switching_sibling_submenus_paints_only_the_new_submenu() {
 
         // Moving diagonally across Sharpen toward the open Blur menu keeps Blur open.
         let toward_blur = egui::pos2(sharpen.rect.right() - 2.0, sharpen.center().y);
-        fixture.frame(vec![pointer::moved(toward_blur)]);
+        let crossed = fixture.frame_shapes_with(vec![pointer::moved(toward_blur)]);
         assert!(!fixture.texts().iter().any(|run| run.text == "Unsharp Mask"), "aiming into Blur does not switch menus");
+        assert!(row_has_fill(&crossed, sharpen.rect), "the crossed sibling can light while aiming");
         let blur_item = fixture.by_label("Gaussian Blur").expect("the Blur submenu is still open");
-        fixture.frame(vec![pointer::moved(blur_item.center())]);
+        let entered = fixture.frame_shapes_with(vec![pointer::moved(blur_item.center())]);
+        assert!(row_has_fill(&entered, blur.rect), "the open parent stays highlighted");
+        assert!(!row_has_fill(&entered, sharpen.rect), "entering the submenu clears the crossed sibling's fill");
+        fixture.advance(0.25);
+        let idle = fixture.frame_shapes();
+        assert!(row_has_fill(&idle, blur.rect) && !row_has_fill(&idle, sharpen.rect), "a stationary pointer keeps only the open parent lit");
 
         fixture.key(Key::Escape, Modifiers::NONE);
         assert_eq!(
@@ -508,6 +667,109 @@ fn switching_sibling_submenus_paints_only_the_new_submenu() {
         assert!(!fixture.texts().iter().any(|run| run.text == "Gaussian Blur"), "Escape finishes closing the submenu");
         assert!(fixture.by_label("Blur").is_some(), "Escape leaves the parent menu open");
     }
+}
+
+#[trial]
+fn leaving_a_submenu_fades_its_text_with_its_surface() {
+    use craft_behavior::MotionMode;
+    use craft_ui::display::Divider;
+    use craft_ui::menu::Menu;
+    use craft_ui::runtime::env::Scale;
+    use craft_ui::testing::pointer;
+    use egui::Shape;
+    use egui::epaint::{Mesh, TessellationOptions, Tessellator};
+
+    let mut mismatched = Vec::new();
+    let cases = [(MotionMode::Full, false), (MotionMode::Full, true), (MotionMode::Off, false), (MotionMode::Off, true)];
+    for (motion, from_child) in cases {
+        let mut fixture = Fixture::new(|ui| {
+            let titles = vec![MenuTitle::new("File", |ui| {
+                Menu::submenu_row(ui, "Open Recent", |ui, _| {
+                    MenuItem::new("Preferences review.pdf").show(ui);
+                    Divider::horizontal().show(ui);
+                    MenuItem::new("Clear Recent Files").show(ui);
+                });
+                MenuItem::new("Pin folder to Home…").show(ui);
+            })];
+            MenuBar::new("Main menu", titles).show(ui);
+        });
+        fixture.os(Os::Windows).room(egui::vec2(480.0, 320.0)).scale(Scale::new(1.25)).motion(motion).settle();
+        let file = fixture.by_label("File").expect("the File title");
+        fixture.click(&file).settle();
+        let recent = fixture.by_label("Open Recent").expect("the submenu row");
+        let pin = fixture.by_label("Pin folder to Home…").expect("the plain row below it");
+        fixture.frame(vec![pointer::moved(recent.center())]).advance(0.25).idle(1);
+        let report = fixture.by_label("Preferences review.pdf").expect("the submenu is open");
+        if from_child {
+            fixture.frame(vec![pointer::moved(report.center())]);
+        }
+        let open_shapes = fixture.frame_shapes();
+        let popup = open_shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Rect(surface)
+                    if surface.rect.left() >= pin.rect.right()
+                        && surface.rect.contains(report.center())
+                        && surface.corner_radius != egui::CornerRadius::ZERO
+                        && surface.blur_width == 0.0 =>
+                {
+                    Some(surface.rect)
+                }
+                _ => None,
+            })
+            .expect("the open submenu paints its surface");
+        let paint = |shapes: &[Shape]| {
+            let surface = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    Shape::Rect(surface)
+                        if surface.rect.left() >= pin.rect.right()
+                            && surface.rect.intersects(popup)
+                            && surface.corner_radius != egui::CornerRadius::ZERO
+                            && surface.blur_width == 0.0 =>
+                    {
+                        Some((surface.fill.a(), surface.rect))
+                    }
+                    _ => None,
+                })
+                .max_by_key(|(alpha, _)| *alpha)
+                .unwrap_or((0, egui::Rect::NOTHING));
+            let text = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    Shape::Text(text) if text.galley.text() == "Preferences review.pdf" => {
+                        let mut mesh = Mesh::default();
+                        let mut tessellator = Tessellator::new(text.galley.pixels_per_point, TessellationOptions::default(), [1, 1], Vec::new());
+                        tessellator.tessellate_shape(shape.clone(), &mut mesh);
+                        mesh.vertices.iter().map(|vertex| vertex.color.a()).max()
+                    }
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(0);
+            (f32::from(surface.0), f32::from(text), surface.1)
+        };
+        let (open_surface, open_text, open_rect) = paint(&open_shapes);
+        assert!(open_surface > 0.0 && open_text > 0.0, "the open submenu paints its contents and surface");
+
+        let mut shapes = fixture.frame_shapes_with(vec![pointer::moved(pin.center())]);
+        let mut faded = false;
+        for frame in 0..10 {
+            let (surface, text, rect) = paint(&shapes);
+            if (surface / open_surface - text / open_text).abs() > 0.04 {
+                mismatched.push((motion, from_child, frame, surface / open_surface, text / open_text));
+            }
+            if surface > 0.0 {
+                assert_eq!(rect, open_rect, "the submenu keeps its frame while fading");
+            }
+            faded |= surface > 0.0 && surface < open_surface;
+            fixture.advance(0.035);
+            shapes = fixture.frame_shapes();
+        }
+        assert_eq!(faded, motion == MotionMode::Full, "the submenu respects the motion preference");
+        assert_eq!(paint(&shapes), (0.0, 0.0, egui::Rect::NOTHING), "the submenu is gone after the transition");
+    }
+    assert!(mismatched.is_empty(), "submenu text and surface fade together (motion, from child, frame, surface, text): {mismatched:?}");
 }
 
 /// A menu bar in a memoized view underlines its mnemonics while Alt is held: the modifiers it paints by are a tracked

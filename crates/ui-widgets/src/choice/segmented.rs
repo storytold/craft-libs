@@ -84,8 +84,9 @@ pub enum SegmentedLayout {
 
 impl<'a, T: Value + 'static> Segmented<'a, T> {
     /// A row over `value` named `label`, one segment per entry. An entry's label is its text, or its tooltip and name
-    /// when it has an icon; separators are not segments, nor are [menu-only](Entry::menu_only) entries, which only
-    /// a `Fold` strip's menu lists.
+    /// when it has an icon. An enabled entry's description supplies its tooltip and accessible description.
+    /// Separators are not segments, nor are [menu-only](Entry::menu_only) entries, which only a `Fold` strip's menu
+    /// lists.
     pub fn new(label: impl Into<Label>, value: Bind<'a, T>, entries: &'a [Entry<T>]) -> Self {
         debug_assert!(entries.iter().all(|entry| !entry.is_separator()), "a `Segmented` has no separators");
         Segmented { common: Common::new(), value, entries, layout: SegmentedLayout::default(), none: None, folded: None }.label(label)
@@ -292,8 +293,8 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
 
     /// A part per segment, flowed into the lines of `rect`. A `rect` with room for one line only keeps the segments on
     /// that line. A segment's tooltip is the reason it is disabled, else its description, else, for a segment with an
-    /// icon or one cut to its line, its label. A `Fold` strip whose line `rect` does not hold is one button that
-    /// toggles the menu of the entries.
+    /// icon or one cut to its line, its label as the fallback. A `Fold` strip whose line `rect` does not hold is one
+    /// button that toggles the menu of the entries.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let (gap, between, rtl) = (cx.style.gap, self.segment_gap(&cx.style), cx.flow.is_rtl());
         let wants = self.widths(cx);
@@ -381,6 +382,9 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
         for (slot, (at, entry)) in self.segments().enumerate() {
             let node = access.node(Self::part(at), Role::RADIO_BUTTON);
             node.name = Name::Text(cx.env.resolve(entry.label()).as_str().to_owned());
+            if let Some(description) = entry.description_text().filter(|_| entry.is_enabled()) {
+                node.description = Some(cx.env.resolve(description).as_str().to_owned());
+            }
             node.position = Some(SetPosition::new(slot).of(count));
             // A whole key stands as given; an entry key joins the component's key when the node is reported.
             if let Some(key) = entry.full_key_text() {
@@ -527,7 +531,7 @@ impl Component for Segment {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        face::measure(cx, &self.spec(cx.resolved.label))
+        face::measure(cx, &self.spec(cx.resolved.label), cx.style.icon.side)
     }
 
     /// A hued segment's word reads in its hue at rest, under the pointer and pressed while it is not picked; the picked
