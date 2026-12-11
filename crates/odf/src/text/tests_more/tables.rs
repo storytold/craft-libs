@@ -405,3 +405,45 @@ fn repeated_spanning_cells_respect_the_column_cap() {
     assert_eq!(occupied, max_cols);
     assert!(row.last().is_some_and(|c| c.covered));
 }
+
+/// Cells in `blocks`, the tables nested in them counted too.
+fn all_cells(blocks: &[FBlock]) -> usize {
+    blocks
+        .iter()
+        .map(|b| match b {
+            FBlock::Table(t) => t.rows.iter().flatten().map(|c| 1 + all_cells(&c.blocks)).sum(),
+            FBlock::Para(_) => 0,
+        })
+        .sum()
+}
+
+#[test]
+fn nested_repeats_do_not_multiply_into_millions_of_cells() {
+    // A few hundred bytes: a row repeated 32767 times holding a cell repeated 63 times holding a
+    // table that repeats the same way. Every repeat is within the table's own caps; only the
+    // document-wide limit on repeated copies bounds the whole.
+    let inner = r#"<table:table><table:table-row table:number-rows-repeated="32767"><table:table-cell table:number-columns-repeated="63"><text:p>i</text:p></table:table-cell></table:table-row></table:table>"#;
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><table:table><table:table-row table:number-rows-repeated="32767"><table:table-cell table:number-columns-repeated="63">{inner}</table:table-cell></table:table-row></table:table></office:text></office:body></office:document-content>"#
+    );
+    let f = parse(&package(&content, None)).unwrap();
+    assert!(all_cells(&f.blocks) <= super::super::limits::MAX_REPEAT_WEIGHT, "the repeats built {} cells", all_cells(&f.blocks));
+    // What fits is still expanded: the innermost table, read first, has its repeats.
+    let Some(FBlock::Table(t)) = f.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no table") };
+    let Some(FBlock::Table(inner)) = t.rows[0][0].blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no nested table") };
+    assert!(inner.rows.len() > 1 && inner.rows[0].len() > 1);
+}
+
+#[test]
+fn repeats_past_the_budget_are_kept_once() {
+    // Rows and cells with content, repeated beyond what the document's budget pays for, come in
+    // once; the rows after them are still read.
+    let rows = r#"<table:table-row table:number-rows-repeated="32767"><table:table-cell table:number-columns-repeated="63"><text:p>x</text:p></table:table-cell></table:table-row>"#.repeat(4);
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><table:table>{rows}<table:table-row><table:table-cell><text:p>last</text:p></table:table-cell></table:table-row></table:table></office:text></office:body></office:document-content>"#
+    );
+    let f = parse(&package(&content, None)).unwrap();
+    let Some(FBlock::Table(t)) = f.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no table") };
+    assert!(all_cells(&f.blocks) <= super::super::limits::MAX_REPEAT_WEIGHT);
+    assert_eq!(t.rows.last().map(|r| r[0].text()), Some("last".to_string()));
+}

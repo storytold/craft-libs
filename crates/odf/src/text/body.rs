@@ -1,6 +1,7 @@
 use super::import::Pages;
 use super::limits::{
-    MAX_COMMENTS, MAX_EXTRA_SPACES, MAX_FIELD_RESULT, MAX_INFO_CHARS, MAX_OPEN_INSERTIONS, MAX_REGIONS, MAX_SECTIONS, MAX_XML_DEPTH,
+    MAX_COMMENTS, MAX_EXTRA_SPACES, MAX_FIELD_RESULT, MAX_INFO_CHARS, MAX_OPEN_INSERTIONS, MAX_REGIONS, MAX_REPEAT_WEIGHT, MAX_SECTIONS,
+    MAX_XML_DEPTH,
 };
 use super::styles::Styles;
 use super::xml::{Attrs, Ev, events, get, length, local};
@@ -34,6 +35,21 @@ const MAX_OPEN_MARKS: usize = 64;
 /// §19.678): 1 when absent or unreadable, never zero, at most `max`.
 fn repeat_count(a: &Attrs, key: &str, max: usize) -> usize {
     get(a, key).and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(1).max(1).min(max as u64) as usize
+}
+
+/// What copying a cell costs: one for the cell, one for each of its paragraphs and their inlines,
+/// one more for each 256 bytes of text, and what the tables inside it weigh.
+fn cell_weight(c: &Cell) -> usize {
+    c.blocks.iter().fold(1usize, |w, b| {
+        let more = match b {
+            FBlock::Para(p) => p.inlines.iter().fold(1usize, |n, i| {
+                let text = if let Inline::Text(t, _) = i { t.len() / 256 } else { 0 };
+                n.saturating_add(1).saturating_add(text)
+            }),
+            FBlock::Table(t) => t.rows.iter().flatten().fold(0usize, |n, c| n.saturating_add(cell_weight(c))),
+        };
+        w.saturating_add(more)
+    })
 }
 
 /// An open frame: its size, picture, alt text, equation, chart and other embedded object.
@@ -104,6 +120,8 @@ pub(super) struct Body<'a> {
     cells: Vec<Cell>,
     /// The open cells' `table:number-columns-repeated`, in step with `cells`.
     cell_repeat: Vec<usize>,
+    /// What the extra copies of repeated rows and cells may still weigh, in the whole document.
+    repeat_budget: usize,
     /// How many containers each open cell's content makes open (its top level, where sections
     /// are kept around the blocks as in the body's).
     cell_tops: Vec<usize>,
@@ -274,6 +292,7 @@ impl<'a> Body<'a> {
             tables: Vec::new(),
             cells: Vec::new(),
             cell_repeat: Vec::new(),
+            repeat_budget: MAX_REPEAT_WEIGHT,
             cell_tops: Vec::new(),
             formulas: Vec::new(),
             in_text: false,
@@ -1983,7 +2002,14 @@ impl Body<'_> {
         if let Some(t) = self.tables.last_mut() {
             let span = cell.colspan.max(1) as usize;
             let occupied = t.row.iter().fold(0usize, |n, c| n.saturating_add(c.colspan.max(1) as usize));
-            let copies = repeat.min(craft_wordmodel::table::MAX_COLS.saturating_sub(occupied) / span);
+            let mut copies = repeat.min(craft_wordmodel::table::MAX_COLS.saturating_sub(occupied) / span);
+            if copies > 1 {
+                // The copies after the first are paid from the document's budget; once it is
+                // spent the cell stays single.
+                let weight = cell_weight(&cell);
+                copies = copies.min(1 + self.repeat_budget / weight);
+                self.repeat_budget -= weight * (copies - 1);
+            }
             // Every retained copy of a spanning cell is owed its own covered columns.
             t.hcover = span.saturating_sub(1).saturating_mul(copies);
             for _ in 0..copies {
@@ -1999,7 +2025,15 @@ impl Body<'_> {
             let r = std::mem::take(&mut t.row);
             if !r.is_empty() {
                 let room = craft_wordmodel::table::MAX_ROWS.saturating_sub(t.rows.len());
-                let copies = t.row_repeat.min(room);
+                let mut copies = t.row_repeat.min(room);
+                if copies > 1 {
+                    // The copies after the first are paid from the document's budget (the nested
+                    // tables in the cells weigh in), so no depth of repeats multiplies a few
+                    // bytes into millions of cells; once it is spent the row stays single.
+                    let weight = r.iter().fold(0usize, |n, c| n.saturating_add(cell_weight(c))).max(1);
+                    copies = copies.min(1 + self.repeat_budget / weight);
+                    self.repeat_budget -= weight * (copies - 1);
+                }
                 for _ in 0..copies {
                     t.rows.push(r.clone());
                 }

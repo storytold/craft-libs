@@ -23,3 +23,9 @@ pub(super) const MAX_OPEN_INSERTIONS: usize = 64;
 pub(super) const MAX_INFO_CHARS: usize = 256;
 /// Most spaces the document's `text:s` elements add beyond the one each stands for (hostile input).
 pub(super) const MAX_EXTRA_SPACES: usize = 4 << 20;
+
+/// Most weight (a cell, a paragraph or an inline each weigh one, text adds one per 256 bytes) the
+/// extra copies of the document's repeated table rows and cells may add up to (hostile input: a
+/// repeated row holding a repeated cell, nested, would build millions of cells from a few bytes).
+/// Once it is spent, a repeated row or cell is kept once.
+pub(super) const MAX_REPEAT_WEIGHT: usize = 512 << 10;
