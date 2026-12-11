@@ -291,3 +291,68 @@ fn the_curves_dialog_shows_the_tone_bar_the_point_fields_and_the_hint() {
     let point = host.borrow().get::<CurvesDialog>().and_then(|dialog| dialog.value().0.curves[0].points().map(|points| points[1]));
     assert_eq!(point, Some([96.0, 160.0]), "setting Input moves the point");
 }
+
+// In the Curves dialog Smooth is a worded footer button beside OK and Cancel, as Photoshop's dialog places it, not the
+// mode row's icon (#9220): disabled while the curve has points, and in pencil mode a press smooths the drawn curve.
+#[trial]
+fn the_curves_dialog_smooths_from_a_footer_button() {
+    use craft_imaging::ui::adjust::CurvesMode;
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    let dialog = CurvesDialog::new("image.adjustments.curves", "Curves", Curves::default(), |ui, value, cx| {
+        let _ = CurvesPanel::new("Curves", craft_ui::contract::Bind::bound(&mut value.0), ToneChannels::of(ToneSpace::Rgb, false))
+            .context(cx.context)
+            .footer_smooth(cx.pressed == Some(0))
+            .show(ui);
+        None
+    })
+    .footer_button(|ui, value, channel| CurvesPanel::smooth_button(ui, &value.0, channel));
+    host.borrow_mut().open(dialog);
+    fixture.idle(10);
+    let smooth = fixture.by_label("Smooth").expect("the footer's Smooth button");
+    let ok = fixture.by_label("OK").expect("the OK button").rect;
+    assert!((smooth.rect.center().y - ok.center().y).abs() < 1.0, "Smooth sits in the footer row with OK: {:?} {ok:?}", smooth.rect);
+    assert!(fixture.texts().iter().any(|text| text.text == "Smooth"), "the footer's Smooth is a worded button");
+    assert!(fixture.tree().is_disabled_key(smooth.node), "Smooth waits for a drawn curve");
+
+    let bumpy: Vec<f32> = (0..=255).map(|level| (level as f32 + if level % 2 == 0 { 12.0 } else { -12.0 }).clamp(0.0, 255.0)).collect();
+    if let Some(dialog) = host.borrow_mut().get_mut::<CurvesDialog>() {
+        let value = &mut dialog.value_mut().0;
+        value.mode = CurvesMode::Pencil;
+        value.curves[0] = Curve::Map(bumpy.clone());
+    }
+    fixture.settle();
+    let tree = fixture.tree();
+    let named = tree.keys().into_iter().filter(|&key| tree.name_of(key) == Some("Smooth")).count();
+    assert_eq!(named, 1, "the dialog has one Smooth, in its footer");
+    let smooth = fixture.by_label("Smooth").expect("the footer's Smooth button");
+    assert!(!fixture.tree().is_disabled_key(smooth.node), "a drawn curve enables Smooth");
+    fixture.click(&smooth).settle();
+    let roughness = |map: &[f32]| map.windows(2).map(|pair| (pair[1] - pair[0]).abs()).sum::<f32>();
+    let smoothed = host.borrow().get::<CurvesDialog>().and_then(|dialog| match &dialog.value().0.curves[0] {
+        Curve::Map(map) => Some(roughness(map)),
+        _ => None,
+    });
+    assert!(smoothed.is_some_and(|after| after < roughness(&bumpy)), "a press on Smooth smooths the drawn curve");
+}
+
+// An editor's footer button reports its press to the editor and keeps the dialog open, whatever role it was built with.
+#[trial]
+fn an_editor_footer_button_keeps_the_dialog_open() {
+    use craft_ui::sections::{DialogRole, FooterButton};
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host);
+    let dialog = CurvesDialog::new("image.adjustments.curves", "Curves", Curves::default(), |ui, value, cx| {
+        let _ = CurvesPanel::new("Curves", craft_ui::contract::Bind::bound(&mut value.0), ToneChannels::of(ToneSpace::Rgb, false))
+            .context(cx.context)
+            .footer_smooth(cx.pressed == Some(0))
+            .show(ui);
+        None
+    })
+    .footer_button(|_, _, _| FooterButton::new("Apply", DialogRole::Alternative));
+    host.borrow_mut().open(dialog);
+    fixture.idle(10);
+    let apply = fixture.by_label("Apply").expect("the editor's footer button");
+    fixture.click(&apply).settle();
+    assert!(host.borrow().is_open::<CurvesDialog>(), "a footer button the editor added keeps the dialog open");
+}

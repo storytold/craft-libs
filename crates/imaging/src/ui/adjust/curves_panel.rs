@@ -11,7 +11,7 @@ use std::sync::Arc;
 use craft_behavior::{EditEvent, EditEvents, IconId, Mixed};
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Srgba;
-use craft_ui::buttons::{Button, ToggleButton};
+use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::contract::{
     Bind, CanvasGesture, CommandSet as _, Commands as _, Entry, NoValue, Outcome, Pattern, Props, Remember as _, Sampler as _, Show as _,
     ShowContainer as _, clicked,
@@ -20,6 +20,7 @@ use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::style::TypeRole;
 use egui::{Id, Response, Ui};
 
@@ -72,6 +73,11 @@ pub enum CurvesMode {
     Points,
     /// Draw to modify the curve; every channel is a [`Curve::Map`].
     Pencil,
+}
+
+/// Whether Smooth applies to `channel` of `curves`: a curve drawn in pencil mode.
+fn can_smooth(curves: &ToneCurves, channel: usize) -> bool {
+    curves.mode == CurvesMode::Pencil && matches!(curves.curves.get(channel), Some(Curve::Map(_)))
 }
 
 /// A Curves value: one curve per channel of the panel's [`ToneChannels`] (same index), all in
@@ -144,7 +150,8 @@ type SamplerFn<'a> = Box<dyn Fn(&[[f32; 2]]) -> Vec<f32> + 'a>;
 /// 2. The Channel select ([`ToneChannels`]); an isolated channel is the only entry, its name shown exactly as the
 ///    host gave it.
 /// 3. The mode row: two icon-only toggle buttons ("Edit points to modify the curve", "Draw to modify the curve", the
-///    current one pressed) and Smooth (enabled in pencil mode only).
+///    current one pressed) and the Smooth icon (enabled in pencil mode only), unless a host dialog's footer has Smooth
+///    ([`footer_smooth`](CurvesPanel::footer_smooth)).
 /// 4. The [`CurveEditor`] for the shown channel: in its colour, over its histogram, in pencil mode for a drawn curve,
 ///    and, on a composite only, the other channels' curves as overlays (Photoshop; none for an isolated channel).
 /// 5. The hint line, with the key names from the platform's shortcut words.
@@ -196,6 +203,10 @@ pub struct CurvesPanel<'a> {
     /// Delete on an end point deselects it ([`CurveEditor::end_delete_deselects`]).
     #[prop(flag)]
     end_delete_deselects: bool,
+    /// Smooth is the host dialog's footer button ([`CurvesPanel::smooth_button`]), where Photoshop's Curves dialog
+    /// keeps it: the mode row shows no Smooth icon, and `pressed` is the button's press from the last pass.
+    #[prop]
+    footer_smooth: Option<bool>,
 }
 
 impl<'a> CurvesPanel<'a> {
@@ -217,7 +228,20 @@ impl<'a> CurvesPanel<'a> {
             enabled: true,
             tab_steps: false,
             end_delete_deselects: false,
+            footer_smooth: None,
         }
+    }
+
+    /// The Smooth button for a host dialog's footer, worded as Photoshop's Curves dialog has it, over `curves` with
+    /// `channel` shown: enabled while that channel's curve is drawn in pencil mode. Its press goes back to the panel
+    /// with [`footer_smooth`](CurvesPanel::footer_smooth).
+    pub fn smooth_button(ui: &Ui, curves: &ToneCurves, channel: usize) -> FooterButton {
+        let words = Env::of(ui).words::<AdjustWords>();
+        FooterButton::new(words.smooth.clone(), DialogRole::Other)
+            .tooltip(words.smooth_tip.clone())
+            .key("smooth")
+            .stays_open(true)
+            .enabled(can_smooth(curves, channel))
     }
 
     /// Enables or disables one picker.
@@ -309,6 +333,7 @@ impl<'a> CurvesPanel<'a> {
             enabled,
             tab_steps,
             end_delete_deselects,
+            footer_smooth,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<AdjustWords>();
@@ -390,8 +415,17 @@ impl<'a> CurvesPanel<'a> {
                         mode = Some(target);
                     }
                 }
-                let can_smooth = pencil && matches!(curve, Curve::Map(_));
-                smooth = clicked(&Button::new(words.smooth.clone()).enabled(can_smooth).tooltip(words.smooth_tip.clone()).show(ui));
+                smooth = match footer_smooth {
+                    // A disabled panel takes no press, as its own icon would not.
+                    Some(pressed) => pressed && enabled && ui.is_enabled() && can_smooth(&value, channel),
+                    None => clicked(
+                        &IconButton::new(IconId::new("curve_smooth"))
+                            .label(words.smooth.clone())
+                            .tooltip(words.smooth_tip.clone())
+                            .enabled(can_smooth(&value, channel))
+                            .show(ui),
+                    ),
+                };
             });
 
             let selection = if picked == channel { select.or(kept_selection) } else { None };

@@ -8,6 +8,7 @@ use craft_ui::dialog::{
 use craft_ui::patterns::form_dialogs::FormDialog;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::memory::SaveKey;
+use craft_ui::sections::FooterButton;
 use egui::{Context, Ui};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -49,13 +50,15 @@ pub struct AdjustDialogCx<'a> {
     pub clipping: &'a mut Option<LevelsClip>,
     /// The editor's edit phase and its gesture this pass.
     pub edit: Option<(EditPhase, GestureId)>,
+    /// The [footer button](HostedAdjustDialog::footer_button) pressed in the last pass, by the order they were added.
+    pub pressed: Option<usize>,
 }
 
 impl<'a> AdjustDialogCx<'a> {
     /// The context for an editor shown in `context` over the dialog's own `picker`, `channel` and `clipping` state, with
     /// no canvas, no curve point to select and no edit phase; the fields set the rest.
     pub fn new(context: AdjustContext, picker: &'a mut Option<TonePicker>, channel: &'a mut usize, clipping: &'a mut Option<LevelsClip>) -> Self {
-        Self { context, canvas: None, picker, channel, select_point: None, clipping, edit: None }
+        Self { context, canvas: None, picker, channel, select_point: None, clipping, edit: None, pressed: None }
     }
 }
 
@@ -80,6 +83,9 @@ fn clipping_from_json(json: &serde_json::Value) -> Option<Option<LevelsClip>> {
 
 /// Shows the editor over the dialog's value for one pass; `Some` carries what the editor asks of the app this pass.
 type Editor<V, E> = dyn for<'b> Fn(&mut Ui, &mut V, &mut AdjustDialogCx<'b>) -> Option<E> + Send;
+
+/// Builds a footer button from the value and the shown channel for one pass.
+type FooterFn<V> = dyn Fn(&Ui, &V, usize) -> FooterButton + Send;
 
 type JsonForm<V> = dyn Fn(&V, bool) -> serde_json::Map<String, serde_json::Value> + Send;
 
@@ -120,6 +126,9 @@ pub struct HostedAdjustDialog<V, E = ()> {
     clipping: Option<LevelsClip>,
     select_point: Option<usize>,
     editor: Box<Editor<V, E>>,
+    /// The editor's own footer buttons after OK and Cancel, and the one pressed in the last pass.
+    footer: Vec<Box<FooterFn<V>>>,
+    pressed: Option<usize>,
     /// The app's form of the value's automation fields; without one the value's serde fields list.
     json_form: Option<Box<JsonForm<V>>>,
     asks: Vec<E>,
@@ -162,6 +171,8 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Hoste
             clipping: None,
             select_point: None,
             editor: Box::new(editor),
+            footer: Vec::new(),
+            pressed: None,
             json_form: None,
             asks: Vec::new(),
             hold: false,
@@ -223,6 +234,16 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Hoste
     #[must_use]
     pub fn reset_with(mut self, target: impl Fn(&V, &V) -> V + Send + 'static) -> Self {
         self.reset_with = Some(Box::new(target));
+        self
+    }
+
+    /// Adds a footer button after OK and Cancel for the editor (Curves' Smooth, [`CurvesPanel::smooth_button`](super::CurvesPanel::smooth_button)):
+    /// `button(ui, value, channel)` builds it each pass, so its enabled state follows the value and the shown channel.
+    /// It keeps the dialog open, whatever its role (a `Cancel` role still closes: use OK and Cancel's own); its press
+    /// reaches the editor in the next pass as [`AdjustDialogCx::pressed`].
+    #[must_use]
+    pub fn footer_button(mut self, button: impl Fn(&Ui, &V, usize) -> FooterButton + Send + 'static) -> Self {
+        self.footer.push(Box::new(button));
         self
     }
 
@@ -343,10 +364,14 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
             reset_with,
             hold,
             held,
+            footer,
+            pressed,
             ..
         } = self;
         // The request to select a point is this pass's alone: a rerun of the pass in the frame finds none.
-        let (canvas, select_point) = (*canvas, select_point.take());
+        let (canvas, select_point, pressed_last) = (*canvas, select_point.take(), pressed.take());
+        // The editor's buttons stay open whatever they were built as, so their press reaches the editor.
+        let buttons: Vec<FooterButton> = footer.iter().map(|button| button(ui, value, *channel).stays_open(true)).collect();
         let (context, resizable, remember) = (*context, *resizable, remember.clone());
         // What the editor, Reset and the form's undo change in this pass is the dialog's edit.
         let before = value.clone();
@@ -365,18 +390,32 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
             Some(target) => form.reset_with(|current, opened, _| target(current, opened)),
             None => form,
         };
+        let form = if buttons.is_empty() { form } else { form.extra_buttons(buttons) };
         // A held OK files the value for the app; the form shows the app's refusal and closes with the accepted value.
         let form = if *hold { form.held(&mut *held) } else { form };
         let shown = form.show(ui, |ui, form, value| {
             if let Some(canvas) = canvas {
                 form.keep_view_open(canvas);
             }
-            let mut cx =
-                AdjustDialogCx { context, canvas, picker: &mut *picker, channel: &mut *channel, select_point, clipping: &mut *clipping, edit: None };
+            let mut cx = AdjustDialogCx {
+                context,
+                canvas,
+                picker: &mut *picker,
+                channel: &mut *channel,
+                select_point,
+                clipping: &mut *clipping,
+                edit: None,
+                pressed: pressed_last,
+            };
             asks.extend(editor(ui, value, &mut cx));
             true
         });
         *comparing = shown.comparing;
+        // The form's extras pick from 2 on; the press reaches the editor in the next pass, which it asks for.
+        *pressed = shown.picked.and_then(|picked| picked.checked_sub(2)).filter(|at| *at < footer.len());
+        if pressed.is_some() {
+            ui.ctx().request_repaint();
+        }
         *edited |= *value != before;
         #[cfg(feature = "screen-testing")]
         {

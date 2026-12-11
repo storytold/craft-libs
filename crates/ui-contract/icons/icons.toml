@@ -39,7 +39,7 @@ stroke_drawings = [
     "adjustment-photo-filter", "adjustment-posterize", "adjustment-selective-color", "adjustment-threshold",
     "adjustment-vibrance", "ambience", "automate", "bandage-sparkle", "brush-replace", "bug", "clip-below",
     "clip-release", "convert-point", "crop-overlay-diagonal", "crop-overlay-golden-ratio",
-    "crop-overlay-golden-spiral", "crop-overlay-grid", "crop-overlay-thirds", "crop-overlay-triangle",
+    "crop-overlay-golden-spiral", "crop-overlay-grid", "crop-overlay-thirds", "crop-overlay-triangle", "curve-smooth",
     "dash-align-corners", "dash-align-exact", "direct-select", "distribute-bottom", "distribute-hcenter",
     "distribute-horizontal", "distribute-left", "distribute-right", "distribute-top", "distribute-vcenter",
     "distribute-vertical", "eraser-background", "eraser-magic", "extract-clip", "extract-clip-box", "eye-outline", "film-audio",
@@ -1517,6 +1517,11 @@ lucide = "spline"
 phosphor = "bezier-curve"
 carbon = "curved-line--solid"  # near: plain curve without nodes
 tabler = "vector-spline"
+
+[[icon]]
+name = "curve_smooth"  # a jagged line easing into a wave: the Curves Smooth button
+directional = false
+phosphor = "curve-smooth"
 
 [[icon]]
 name = "zigzag"
