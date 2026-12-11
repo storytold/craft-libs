@@ -47,7 +47,7 @@ enum Slot {
 }
 
 /// The last pass's bounds of the stops, by stop key (`pointer::stop_bounds`).
-type StopBounds =std::collections::HashMap<StopKey, egui::Rect>;
+type StopBounds = std::collections::HashMap<StopKey, egui::Rect>;
 
 /// A roving group's members as a flat outline of enabled positions, with each member's bounds for a spatial move.
 struct Members {
@@ -196,9 +196,10 @@ impl Lists<'_> {
     /// may sit in a nested group of the row, else the row's first member. `None` for a row with no member.
     fn row_member(&self, group: &super::Group, slots: &[Slot], row: usize) -> Option<Slot> {
         let in_row = |index: usize| group.roving.row_of(index) == Some(row);
-        let noted = self.rows.get(&(group.id, row)).and_then(|key| {
-            self.stops.iter().find(|rec| rec.stop.key() == *key && self.slot_index(slots, rec, group.id).is_some_and(in_row))
-        });
+        let noted = self
+            .rows
+            .get(&(group.id, row))
+            .and_then(|key| self.stops.iter().find(|rec| rec.stop.key() == *key && self.slot_index(slots, rec, group.id).is_some_and(in_row)));
         if let Some(rec) = noted {
             return Some(Slot::Stop(rec.clone()));
         }

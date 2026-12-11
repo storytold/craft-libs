@@ -18,7 +18,14 @@ fn seconds(at: f64) -> Tick {
 }
 
 fn clip(id: u64, name: &'static str, from: f64, to: f64) -> ClipInfo<'static> {
-    ClipInfo { id: ClipId(id), track: TrackId(1), range: TimeRange::from_bounds(seconds(from), seconds(to)), name, enabled: true, ..Default::default() }
+    ClipInfo {
+        id: ClipId(id),
+        track: TrackId(1),
+        range: TimeRange::from_bounds(seconds(from), seconds(to)),
+        name,
+        enabled: true,
+        ..Default::default()
+    }
 }
 
 /// What the lane reported, in order.
@@ -102,7 +109,10 @@ fn fade_length_and_bend_are_separate_edits_and_gain_resets_alone() {
         })
         .collect();
     assert_eq!(committed, vec![target - seconds(1.0)], "the fade-in's end is on the snap target: {events:?}");
-    assert!(!events.iter().any(|(_, event)| matches!(edit_of(event), Some(ClipHandleEdit::FadeBend { .. }))), "a plain drag leaves the bend: {events:?}");
+    assert!(
+        !events.iter().any(|(_, event)| matches!(edit_of(event), Some(ClipHandleEdit::FadeBend { .. }))),
+        "a plain drag leaves the bend: {events:?}"
+    );
     assert_eq!(events.iter().filter(|(_, event)| matches!(event, EditEvent::Begin { .. })).count(), 1, "one gesture: {events:?}");
 
     let fade_out = keyed(&fixture, "timeline.clip.1.fadeOut").expect("the fade-out handle is shown");
@@ -110,7 +120,10 @@ fn fade_length_and_bend_are_separate_edits_and_gain_resets_alone() {
     fixture.drag_at(fade_out.center(), vec2(-30.0, -100.0));
     fixture.hold(Modifiers::NONE);
     let events = take(&seen);
-    assert!(!events.iter().any(|(_, event)| matches!(edit_of(event), Some(ClipHandleEdit::FadeLength { .. }))), "an Alt-drag leaves the length: {events:?}");
+    assert!(
+        !events.iter().any(|(_, event)| matches!(edit_of(event), Some(ClipHandleEdit::FadeLength { .. }))),
+        "an Alt-drag leaves the length: {events:?}"
+    );
     let bend = events.iter().find_map(|(_, event)| match event {
         EditEvent::Commit { after: ClipHandleEdit::FadeBend { edge: ClipEdge::Out, bend, .. }, .. } => Some(*bend),
         _ => None,

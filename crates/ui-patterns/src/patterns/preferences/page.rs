@@ -8,7 +8,9 @@ use super::rows::{RowsOut, ShownRow, reset_button, show_row};
 use super::search::{self, Listed};
 use super::window::PreferencesState;
 use super::words::PreferencesWords;
-use crate::contract::{Bind, CollectionEvent, Gap, NoValue, Outcome, Pad, Pattern, Props, Scroll, Show as _, ShowCollection as _, ShowContainer as _};
+use crate::contract::{
+    Bind, CollectionEvent, Gap, NoValue, Outcome, Pad, Pattern, Props, Scroll, Show as _, ShowCollection as _, ShowContainer as _,
+};
 use crate::display::{Shade, Text};
 use crate::form::FieldGroup;
 use crate::layout::{CellAlign, GridFit};

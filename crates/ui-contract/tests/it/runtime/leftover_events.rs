@@ -95,7 +95,11 @@ fn an_unclaimed_event_reaches_the_host_whatever_has_focus_and_a_claimed_one_does
 
     input(vec![key_press(Key::F4, Modifiers::NONE)]);
     input(vec![key_release(Key::F4, Modifiers::NONE)]);
-    assert_eq!(key_events(unclaimed.take()), [(Key::F4, true), (Key::F4, false)], "a key nothing took reaches the host once, though a field has the focus");
+    assert_eq!(
+        key_events(unclaimed.take()),
+        [(Key::F4, true), (Key::F4, false)],
+        "a key nothing took reaches the host once, though a field has the focus"
+    );
     assert!(key_events(left.take()).is_empty(), "the leftover events stay empty while a component has the focus");
 
     input(vec![key_press(Key::Z, Modifiers::NONE), text("z")]);
