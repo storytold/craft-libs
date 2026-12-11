@@ -625,6 +625,15 @@ fn a_turned_frame_levels_when_its_document_turns_upright() {
         assert_eq!(commit.frame, CropBox::upright(frame.rect), "the commit is upright");
     }
 
+    // Leaving the tool before the next pass commits the upright frame too.
+    let (rig, frame) = turned();
+    {
+        let mut host = rig.host.borrow_mut();
+        let Host { tool, settings, document, .. } = &mut *host;
+        let Some(CropEvent::Apply(commit)) = tool.leave(settings, document, &units(), false) else { panic!("leaving applies the frame") };
+        assert_eq!(commit.frame, CropBox::upright(frame.rect), "the commit on leave is upright");
+    }
+
     // The next pass levels the frame as one box step.
     let (mut rig, frame) = turned();
     rig.host.borrow_mut().events.clear();
