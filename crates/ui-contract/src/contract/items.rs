@@ -268,6 +268,8 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     /// The empty room before the first row, inside the scroll range (`CollectionProps::lead_room`): the rows' offset
     /// runs from minus it.
     lead_room: f32,
+    /// The ends of the scroll bar's thumb zoom the rows, so the bar always shows (`CollectionProps::bar_zooms`).
+    bar_zooms: bool,
     /// The offset follows the end of the rows while they change (`CollectionProps::scroll_anchor`).
     end_anchor: bool,
     /// Rows shorter than the view sit against its end (`CollectionProps::content_align`).
@@ -366,6 +368,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             offset_x: 0.0,
             offset_x_at_read: 0.0,
             lead_room: 0.0,
+            bar_zooms: false,
             end_anchor: false,
             end_align: false,
             from_end: None,

@@ -754,6 +754,13 @@ impl<'a> TrackStack<'a> {
         self
     }
 
+    /// Dragging an end of the docked bar's thumb makes the tracks taller or shorter, as the zoom bar's ends zoom time.
+    #[must_use]
+    pub fn bar_zooms(mut self) -> Self {
+        self.items = self.items.bar_zooms(true);
+        self
+    }
+
     /// The tracks the rows show: their heights follow the kind and the own height of each.
     #[must_use]
     pub fn tracks(mut self, tracks: &[TrackInfo<'_>]) -> Self {

@@ -370,6 +370,9 @@ pub struct CollectionProps {
     ///
     /// [`ScrollBarKind::Docked`]: crate::style::ScrollBarKind::Docked
     pub docked_bar: bool,
+    /// The docked scroll bar always shows, and dragging an end of its thumb zooms the rows: the collection reports
+    /// [`CollectionEvent::BarZoom`](super::CollectionEvent::BarZoom), and the app makes its rows taller or shorter by it.
+    pub bar_zooms: bool,
 }
 
 type Payload = Arc<dyn Any + Send + Sync>;
@@ -489,6 +492,7 @@ impl CollectionProps {
             content_align: ContentAlign::Start,
             lead_room: false,
             docked_bar: false,
+            bar_zooms: false,
         }
     }
 
@@ -517,6 +521,13 @@ impl CollectionProps {
     #[must_use]
     pub const fn docked_bar(mut self, on: bool) -> Self {
         self.docked_bar = on;
+        self
+    }
+
+    /// Whether the ends of the docked scroll bar's thumb zoom the rows (`bar_zooms`).
+    #[must_use]
+    pub const fn bar_zooms(mut self, on: bool) -> Self {
+        self.bar_zooms = on;
         self
     }
 

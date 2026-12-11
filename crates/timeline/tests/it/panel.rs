@@ -832,6 +832,8 @@ const TALL_ROOM: Vec2 = Vec2::new(900.0, 1000.0);
 const TALL_SCROLLED_TRACKS: u64 = 4 * SCROLLED_TRACKS;
 /// A point this far in from a pane's end edge is inside a docked scroll bar and past a thin one.
 const WIDE_BAR_REACH: f32 = 9.0;
+/// How far in from a pane's end edge, and from an end of its thumb, a grip of that bar is.
+const BAR_MIDDLE: f32 = 6.0;
 /// Track heights the panel clamps to its least and its most.
 const SHORTEST: f32 = 1.0;
 const TALLEST: f32 = 10_000.0;
@@ -1253,6 +1255,51 @@ fn the_video_look_gives_the_panes_a_wide_scroll_bar() {
         assert_eq!(up > SLACK, scrolls, "{look:?}: the drag moved the rows up by {up}");
         assert_eq!(panel.clip_events().is_empty(), scrolls, "{look:?}: the bar, not the clip, takes the press only where it shows");
     }
+}
+
+/// Under `TimelineLook::Video` dragging an end of a pane's scroll bar toward its middle makes that pane's tracks taller,
+/// and away from it shorter; Escape puts them back, and the other pane's tracks stay as they are.
+#[trial]
+fn an_end_of_a_panes_scroll_bar_zooms_its_tracks() {
+    let mut panel = panel_with(many(2, TALL_SCROLLED_TRACKS), None);
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video).settle();
+    let a1 = panel.shown_row(A1).rect;
+    // The pane is scrolled to its start, so the thumb's first end is at the pane's top.
+    let end = Pos2::new(a1.right() - BAR_MIDDLE, a1.top() + BAR_MIDDLE);
+    let drag = |panel: &mut Panel, by: f32| {
+        panel.clear();
+        panel.fixture.drag_hold_at(end, Vec2::new(0.0, by));
+        panel.heights()
+    };
+    let taller = drag(&mut panel, DRAG_TRAVEL);
+    let is_audio =
+        |panel: &Panel, track: TrackId| panel.sequence.borrow().tracks.iter().any(|(id, kind, _)| *id == track && *kind == TrackKind::Audio);
+    assert!(
+        !taller.is_empty() && taller.iter().all(|(track, height)| is_audio(&panel, *track) && *height > a1.height()),
+        "{taller:?} from {}",
+        a1.height()
+    );
+
+    // The host shows the height it was told, and the tracks go on from the press rather than from there.
+    let shown = taller.last().map(|(_, height)| *height);
+    panel.set(|sequence| sequence.height = shown);
+    // The thumb's other end held the pane's bottom where it was, so the tracks grew up out of it.
+    let rows = panel.sequence.borrow().rows.clone();
+    let audio_rows: Vec<_> = rows.iter().filter(|row| is_audio(&panel, row.track)).collect();
+    assert!(!audio_rows.is_empty() && audio_rows.iter().all(|row| (row.rect.height() - shown.unwrap_or(0.0)).abs() < SLACK), "{audio_rows:?}");
+    assert!(!audio_rows.iter().any(|row| row.track == A1), "the first track went up out of view");
+    panel.clear();
+    panel.escape();
+    let back: Vec<f32> = panel
+        .edits()
+        .into_iter()
+        .filter_map(|edit| match edit {
+            TimelineEdit::TrackHeight { height: craft_timeline::ui::DragEvent::Cancel, from, .. } => Some(from),
+            _ => None,
+        })
+        .collect();
+    assert!(!back.is_empty() && back.iter().all(|from| (from - a1.height()).abs() < SLACK), "Escape goes back to {}: {back:?}", a1.height());
+    panel.fixture.release_at(end);
 }
 
 /// A marquee's fixed corner stays on the content it began on while its pane scrolls under it, so the clip of the row
