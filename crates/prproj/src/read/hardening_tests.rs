@@ -25,10 +25,10 @@ fn a_comment_inside_a_value_does_not_cut_it_short() {
 }
 
 #[test]
-fn an_empty_actual_media_path_falls_back_to_the_file_path() {
+fn an_empty_file_path_falls_back_to_the_actual_media_path() {
     let xml = fixture().replace(
         "<ActualMediaFilePath>/missing/camera.mov</ActualMediaFilePath>",
-        "<ActualMediaFilePath></ActualMediaFilePath><FilePath>/missing/camera.mov</FilePath>",
+        "<FilePath></FilePath><ActualMediaFilePath>/missing/camera.mov</ActualMediaFilePath>",
     );
     let (doc, _) = read_test(xml.as_bytes()).unwrap();
     let (plain, _) = read_test(fixture().as_bytes()).unwrap();
