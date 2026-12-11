@@ -253,6 +253,17 @@ mod tests {
     }
 
     #[test]
+    fn quoted_parameter_values_handle_backslash_escapes() {
+        // A backslash in a quoted value is an ordinary character (RFC 5545); quotes use RFC 6868 `^'`.
+        let l = ContentLine::parse("ORG;CN=\"DOMAIN\\\":x").unwrap();
+        assert_eq!(l.param("CN"), Some("DOMAIN\\"));
+        assert_eq!(l.value, "x");
+        let l = ContentLine::parse("ORG;CN=\"He said ^'hi^'\":x").unwrap();
+        assert_eq!(l.param("CN"), Some("He said \"hi\""));
+        assert_eq!(l.value, "x");
+    }
+
+    #[test]
     fn broken_lines_are_refused() {
         for bad in ["no colon here", ":value without a name", ";CN=x:y", "ATTENDEE;CN=\"never closed:mailto:a@example.org", "ATTENDEE;CN=x", "   "] {
             assert_eq!(ContentLine::parse(bad), None, "{bad}");

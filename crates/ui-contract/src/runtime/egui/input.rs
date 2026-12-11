@@ -427,7 +427,7 @@ pub(crate) struct PointerRelease {
     pub synthesized: bool,
 }
 
-const ALL_BUTTONS: [egui::PointerButton; 5] = [
+pub(crate) const ALL_BUTTONS: [egui::PointerButton; 5] = [
     egui::PointerButton::Primary,
     egui::PointerButton::Secondary,
     egui::PointerButton::Middle,

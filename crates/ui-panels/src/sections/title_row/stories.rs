@@ -1,6 +1,6 @@
 //! Stories of `TitleRow`.
 
-use super::{HeaderAction, HeaderStrength, TitleRow};
+use super::{HeaderAction, HeaderStrength, TitleActionLook, TitleRow};
 use crate::contract::{Pad, Show as _, ShowContainer as _, Validity};
 use crate::display::{Divider, Text};
 use crate::layout_components::Stack;
@@ -29,6 +29,19 @@ fn title_row(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             .into();
     });
     output
+}
+
+/// The framed action look: each action an outlined square, as an app's dialogs show their close x under
+/// `DialogCloseLook::Framed`.
+#[story(TitleRow<'static>, covers = [], drive = Drive::Never)]
+fn title_row_framed_actions(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    TitleRow::new("Grid options")
+        .strength(HeaderStrength::Heading)
+        .action_look(TitleActionLook::Framed)
+        .actions([HeaderAction::Close])
+        .show(ui)
+        .edit
+        .into()
 }
 
 #[story(TitleRow<'static>, covers = [Default])]

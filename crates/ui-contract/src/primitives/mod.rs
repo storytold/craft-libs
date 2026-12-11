@@ -63,7 +63,9 @@ pub use rule::{RectSide, Rule, RuleKind};
 pub use scroll_bar::{HiddenContent, ScrollBar};
 pub use sensing::{PartResult, TextOutcome, cancel_press_of, member_gesture_running};
 pub use state_layer::{StateLayer, StateLayerKind};
-pub(crate) use surface::{Frames as SurfaceFrames, SurfaceSlot, fit_to_frame};
+#[cfg(feature = "suite")]
+pub(crate) use surface::surface_limit;
+pub(crate) use surface::{Frames as SurfaceFrames, Limits as SurfaceLimits, SurfaceSlot, fit_to_frame, limit_surfaces};
 pub use surface::{Surface, frame_surfaces};
 pub use surround::paint_surround;
 #[cfg(feature = "suite")]
