@@ -27,17 +27,17 @@ use craft_ui::list::{List, ListRow};
 use craft_ui::notices::{Notice, NoticeAction, NoticeLayout};
 use craft_ui::pickers::Select;
 use craft_ui::primitives::TextRun;
-use craft_ui::runtime::env::{Label, UnitKind};
+use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::sections::Section;
 use craft_ui::style::{ComponentStyle, Ink, RuleKind, Stateful, StyleCx, TextLook, TypeRole, Variant};
-use craft_ui::tabs::{Tab as TabItem, TabKind, TabStrip};
+use craft_ui::tabs::{DialogTabLook, Tab as TabItem, TabStrip};
 use craft_ui::text::TextField;
 use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
 
 use crate::Source;
 use crate::index::{Category, Family, Index, source_label};
 use crate::panel::app::{
-    Detail, FontsPanel, FontsPanelWords, Origin, Pending, Preset, Show, Tab, category_label, family_key, regular, source_name, style_count,
+    Detail, FontsPanel, FontsPanelWords, Origin, Pending, Preset, ShowFilter, Tab, category_label, family_key, regular, source_name, style_count,
 };
 use crate::panel::faces::Owner;
 use crate::panel::jobs::Kind;
@@ -179,13 +179,17 @@ impl FontsPanel {
     pub(crate) fn top_bar(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, format: &Format, search: Id) {
         Grid::new(&TOP_BAR).fill_width().show(ui, |ui, _| {
             let counts = [self.catalogue.as_ref().map_or(0, |c| c.index.families().len()), self.installed.len()];
-            let out = TabStrip::new(browse.tabs.clone()).kind(TabKind::Text).shown(self.tab).show_items(ui, &Tabs, &mut |tab, _| {
-                let (label, count) = match tab {
-                    Tab::Catalogue => (&browse.tab_browse, counts[0]),
-                    Tab::Installed => (&browse.tab_installed, counts[1]),
-                };
-                TabItem::new(label.clone()).detail(Label::from(format.integer(count as u64)))
-            });
+            let out = TabStrip::new(browse.tabs.clone()).kind(Env::of(ui).get::<DialogTabLook>().kind()).shown(self.tab).show_items(
+                ui,
+                &Tabs,
+                &mut |tab, _| {
+                    let (label, count) = match tab {
+                        Tab::Catalogue => (&browse.tab_browse, counts[0]),
+                        Tab::Installed => (&browse.tab_installed, counts[1]),
+                    };
+                    TabItem::new(label.clone()).detail(Label::from(format.integer(count as u64)))
+                },
+            );
             for event in out.response.events {
                 if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                     && let Some(tab) = keys.into_iter().last()
@@ -301,9 +305,9 @@ impl FontsPanel {
         }
 
         let rows = [
-            (Show::All, browse.all_fonts.clone(), self.show_counts[0]),
-            (Show::Installed, browse.installed.clone(), self.show_counts[1]),
-            (Show::NotInstalled, browse.not_installed.clone(), self.show_counts[2]),
+            (ShowFilter::All, browse.all_fonts.clone(), self.show_counts[0]),
+            (ShowFilter::Installed, browse.installed.clone(), self.show_counts[1]),
+            (ShowFilter::NotInstalled, browse.not_installed.clone(), self.show_counts[2]),
         ];
         Section::fixed(browse.show.clone()).id_salt("show").show(ui, |ui, _| {
             radio_column(ui, browse.show.clone(), texts.format, &mut self.show, &rows);
@@ -312,7 +316,7 @@ impl FontsPanel {
         let filtered = self.query.category.is_some()
             || self.query.language.is_some()
             || self.query.script.is_some()
-            || self.show != Show::All
+            || self.show != ShowFilter::All
             || self.source.is_some();
         if filtered && clicked(&Link::new(browse.clear_filters.clone()).show(ui)) {
             self.clear_filters();
@@ -324,7 +328,7 @@ impl FontsPanel {
         self.query.language = None;
         self.query.script = None;
         self.source = None;
-        self.show = Show::All;
+        self.show = ShowFilter::All;
     }
 
     fn installed_filters(&mut self, ui: &mut Ui, texts: &Texts<'_>) {

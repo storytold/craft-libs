@@ -773,6 +773,56 @@ fn hdiutil_busy_replies_are_recognized() {
     assert!(!busy(b""));
 }
 
+/// How many times [`ask_until_not_busy`] asks before it gives up on a helper that stays busy.
+const BUSY_ASKS: usize = 240;
+
+/// Calls `ask` until `is_busy` says its answer is not a busy reply, and calls `pause` after each
+/// busy reply. After [`BUSY_ASKS`] busy replies it returns the last one as the error.
+fn ask_until_not_busy<T>(mut ask: impl FnMut() -> T, is_busy: impl Fn(&T) -> bool, mut pause: impl FnMut()) -> Result<T, T> {
+    let mut answer = ask();
+    for _ in 1..BUSY_ASKS {
+        if !is_busy(&answer) {
+            return Ok(answer);
+        }
+        pause();
+        answer = ask();
+    }
+    if is_busy(&answer) { Err(answer) } else { Ok(answer) }
+}
+
+#[trial]
+fn a_helper_that_stays_busy_is_asked_a_fixed_number_of_times() {
+    let mut asks = 0;
+    let mut pauses = 0;
+    let answer = ask_until_not_busy(
+        || {
+            asks += 1;
+            asks
+        },
+        |_| true,
+        || pauses += 1,
+    );
+    assert_eq!(answer, Err(BUSY_ASKS), "the last busy reply is the error");
+    assert_eq!(asks, BUSY_ASKS);
+    assert_eq!(pauses, BUSY_ASKS - 1, "every busy reply but the last is followed by a pause");
+}
+
+#[trial]
+fn the_first_answer_that_is_not_busy_ends_the_asks() {
+    let mut asks = 0;
+    let mut pauses = 0;
+    let answer = ask_until_not_busy(
+        || {
+            asks += 1;
+            asks
+        },
+        |&n| n < 3,
+        || pauses += 1,
+    );
+    assert_eq!(answer, Ok(3));
+    assert_eq!(pauses, 2);
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_checks {
     use craft_ui::testing::trial;
@@ -806,21 +856,22 @@ pub(crate) mod macos_checks {
 
     /// Runs `hdiutil` with `args` (the caller holds its [`macos::disk_image_turn`]). The disk-image
     /// helper can turn a request away with EAGAIN ("Resource temporarily unavailable") while it
-    /// is busy elsewhere, as on shared CI runners; that reply alone is retried, until the helper
-    /// gives another answer. A helper that stays busy for a minute fails the test.
+    /// is busy elsewhere, as on shared CI runners; that reply alone is asked again, after a
+    /// [`BUSY_PAUSE`], until the helper gives another answer. A helper that is still busy after
+    /// [`BUSY_ASKS`] asks, about a minute of pauses, fails the test.
     fn hdiutil(args: &[&std::ffi::OsStr]) -> std::process::Output {
-        // Only stops a test that a busy helper holds up. The retries stop with it, on this thread,
+        // Only stops a test that a busy helper holds up. The asks stop with it, on this thread,
         // before the caller's turn and folders are released.
-        let hang_guard = std::time::Instant::now();
-        loop {
-            let output = std::process::Command::new("hdiutil").args(args).output().unwrap();
-            if output.status.success() || !busy(&output.stderr) {
-                return output;
-            }
-            let reason = String::from_utf8_lossy(&output.stderr);
-            assert!(hang_guard.elapsed() < std::time::Duration::from_secs(60), "the disk-image helper stayed busy for a minute: {}", reason.trim());
-        }
+        ask_until_not_busy(
+            || std::process::Command::new("hdiutil").args(args).output().unwrap(),
+            |output| !output.status.success() && busy(&output.stderr),
+            || std::thread::sleep(BUSY_PAUSE),
+        )
+        .unwrap_or_else(|output| panic!("the disk-image helper stayed busy for {BUSY_ASKS} asks: {}", String::from_utf8_lossy(&output.stderr).trim()))
     }
+
+    /// The pause after each busy reply in [`hdiutil`]: with [`BUSY_ASKS`] asks, about a minute.
+    const BUSY_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
 
     /// A release-style disk image holding a `PhotoCraft.app` that reports `version`. The tests,
     /// in this process and in others, ask the disk-image helper one at a time; while a program
