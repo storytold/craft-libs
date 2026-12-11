@@ -192,7 +192,7 @@ mod native {
             ));
         }
         written.map_err(|e| format!("DWG→DXF: {e}"))?;
-        Ok((add_header_vars(out.buf, &doc.header), notes))
+        Ok((add_summary_var(add_header_vars(out.buf, &doc.header), &doc.summary_info), notes))
     }
 
     /// The xdata application CADCraft keeps its own data under (DXF APPID `CADCRAFT`).
@@ -1515,6 +1515,109 @@ mod native {
         dxf
     }
 
+    /// Percent-encode a string for the bridge summary payload: every byte outside
+    /// `[A-Za-z0-9._-]` becomes `%XX`, so the payload is plain ASCII and survives any
+    /// codepage handling on either side of the bridge.
+    fn pct_encode(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        for &b in s.as_bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-') {
+                out.push(b as char);
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        out
+    }
+
+    fn pct_decode(s: &str) -> String {
+        let bytes = s.as_bytes();
+        let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            let hex = |at: usize| -> Option<u8> {
+                let pair = bytes.get(at..at + 2)?;
+                let txt = std::str::from_utf8(pair).ok()?;
+                u8::from_str_radix(txt, 16).ok()
+            };
+            if bytes[i] == b'%' {
+                if let Some(b) = hex(i + 1) {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// The bridge payload for a DWG SummaryInfo, or `None` when it is empty (nothing to
+    /// carry): the eight fixed fields then the custom properties, `|`-joined, each
+    /// percent-encoded; a property is `name=value` after its own encoding.
+    fn summary_payload(info: &acadrust::document::SummaryInfo) -> Option<String> {
+        let fields = [
+            &info.title,
+            &info.subject,
+            &info.author,
+            &info.keywords,
+            &info.comments,
+            &info.last_saved_by,
+            &info.revision_number,
+            &info.hyperlink_base,
+        ];
+        if fields.iter().all(|f| f.is_empty()) && info.custom_properties.is_empty() {
+            return None;
+        }
+        let mut parts: Vec<String> = fields.iter().map(|f| pct_encode(f)).collect();
+        for (name, value) in &info.custom_properties {
+            parts.push(format!("{}={}", pct_encode(name), pct_encode(value)));
+        }
+        let payload = parts.join("|");
+        (payload.len() <= 100_000).then_some(payload)
+    }
+
+    fn parse_summary_payload(payload: &str) -> Option<acadrust::document::SummaryInfo> {
+        if payload.len() > 200_000 {
+            return None;
+        }
+        let mut it = payload.split('|');
+        let field = |it: &mut std::str::Split<'_, char>| pct_decode(it.next().unwrap_or_default());
+        let mut info = acadrust::document::SummaryInfo {
+            title: field(&mut it),
+            subject: field(&mut it),
+            author: field(&mut it),
+            keywords: field(&mut it),
+            comments: field(&mut it),
+            last_saved_by: field(&mut it),
+            revision_number: field(&mut it),
+            hyperlink_base: field(&mut it),
+            custom_properties: Vec::new(),
+        };
+        for part in it.by_ref().take(4096) {
+            if let Some((name, value)) = part.split_once('=') {
+                info.custom_properties.push((pct_decode(name), pct_decode(value)));
+            }
+        }
+        Some(info)
+    }
+
+    /// Add the `$CADCRAFT_SUMMARY` header variable carrying `info` to the HEADER section of
+    /// a bridge DXF, before its ENDSEC (the same splice as [`add_header_vars`]); unchanged
+    /// when the summary is empty, already present, or the text is of another layout.
+    fn add_summary_var(mut dxf: Vec<u8>, info: &acadrust::document::SummaryInfo) -> Vec<u8> {
+        let Some(payload) = summary_payload(info) else { return dxf };
+        const START: &[u8] = b"  0\r\nSECTION\r\n  2\r\nHEADER\r\n";
+        const END: &[u8] = b"\r\n  0\r\nENDSEC\r\n";
+        if !dxf.starts_with(START) || dxf.windows(b"$CADCRAFT_SUMMARY".len()).any(|w| w == b"$CADCRAFT_SUMMARY") {
+            return dxf;
+        }
+        let Some(end) = dxf.windows(END.len()).position(|w| w == END).map(|p| p + 2) else { return dxf };
+        dxf.splice(end..end, format!("  9\r\n$CADCRAFT_SUMMARY\r\n  1\r\n{payload}\r\n").into_bytes());
+        dxf
+    }
+
     /// Collects the DXF text and fails the write once it would grow past `limit`.
     struct CappedWriter {
         buf: Vec<u8>,
@@ -2237,6 +2340,9 @@ mod native {
         let older = header_value(dxf, b"$ACADVER")
             .and_then(|(_, v)| std::str::from_utf8(v).ok())
             .is_some_and(|v| acadrust::DxfVersion::from_version_string(v) < acadrust::DxfVersion::AC1021);
+        // The bridge summary payload (ASCII percent-encoded, so it survives the legacy
+        // codepage handling below untouched); restored onto the document before writing.
+        let summary = header_value(dxf, b"$CADCRAFT_SUMMARY").and_then(|(_, v)| std::str::from_utf8(v).ok()).and_then(parse_summary_payload);
         // Decoding a code page to UTF-8 can grow the text, so the limit applies again.
         let (data, legacy) = match kept.and_then(|k| declare_version(dxf, k).map(|d| (k, d))) {
             Some((_, d)) if d.len() > Limits::DEFAULT.max_dxf_bytes => {
@@ -2312,6 +2418,9 @@ mod native {
         .map_err(|()| "the DXF to DWG conversion failed on this file".to_string())??;
         if let Some(e) = margin_error {
             return Err(e);
+        }
+        if let Some(info) = summary {
+            doc.summary_info = info;
         }
         let dwg = std::panic::catch_unwind(AssertUnwindSafe(|| acadrust::DwgWriter::write_to_vec(&doc)))
             .map_err(|_| "the DWG writer failed on this drawing".to_string())?
@@ -3586,6 +3695,38 @@ mod tests {
         assert!(is_dwg(b"AC1032\0\0\0\0"));
         assert!(!is_dwg(b"  0\r\nSECTION"));
         assert_eq!(version(b"AC1018xxxx").as_deref(), Some("AC1018"));
+    }
+
+    /// The DWG SummaryInfo (DWGPROPS: title and custom properties) has no DXF section, so
+    /// the bridge DXF carries it in a `$CADCRAFT_SUMMARY` header variable (percent-encoded)
+    /// and the way back restores it: a DWG->DXF->DWG cycle keeps the custom properties.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn summary_info_rides_the_bridge_dxf_and_back() {
+        let mut doc = acadrust::CadDocument::with_version(acadrust::DxfVersion::AC1032);
+        doc.summary_info.title = "Base Sheet".to_string();
+        doc.summary_info.custom_properties = vec![
+            ("template".to_string(), "A-Base-Sheet.dwt - v1.5 - 03 April 2009".to_string()),
+            ("weird |=%\nname".to_string(), "v|=%\u{1}w".to_string()),
+        ];
+        let dwg = acadrust::DwgWriter::write_to_vec(&doc).unwrap();
+        let dxf = dwg_to_dxf(&dwg).unwrap();
+        let text = String::from_utf8_lossy(&dxf);
+        assert!(text.contains("$CADCRAFT_SUMMARY"), "the summary rides the bridge DXF");
+        let back_dwg = dxf_to_dwg(&dxf).unwrap();
+        let back = acadrust::DwgReader::from_stream(std::io::Cursor::new(&back_dwg)).read().unwrap();
+        assert_eq!(back.summary_info.title, "Base Sheet");
+        assert_eq!(
+            back.summary_info.custom_properties,
+            vec![
+                ("template".to_string(), "A-Base-Sheet.dwt - v1.5 - 03 April 2009".to_string()),
+                ("weird |=%\nname".to_string(), "v|=%\u{1}w".to_string()),
+            ]
+        );
+        // An empty summary injects nothing.
+        let plain = acadrust::CadDocument::with_version(acadrust::DxfVersion::AC1032);
+        let dxf = dwg_to_dxf(&acadrust::DwgWriter::write_to_vec(&plain).unwrap()).unwrap();
+        assert!(!String::from_utf8_lossy(&dxf).contains("$CADCRAFT_SUMMARY"), "no var for an empty summary");
     }
 
     /// A DXF with ROMANS as `$TEXTSTYLE` gives a DWG whose current text style is ROMANS, not
