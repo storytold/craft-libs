@@ -338,8 +338,7 @@ fn a_hovered_cut_face_precedes_another_parts_keyboard_tooltip() {
 #[trial]
 fn a_pressed_parts_explicit_tooltip_stays_dismissed() {
     let mut fixture = Fixture::new(|ui| {
-        CutAndKeyed { common: Common::new(), face_tip: true }
-            .show_at(ui, Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(192.0, 32.0)));
+        CutAndKeyed { common: Common::new(), face_tip: true }.show_at(ui, Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(192.0, 32.0)));
     });
     fixture.settle();
     let at = Pos2::new(164.0, 36.0);
