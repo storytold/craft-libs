@@ -2274,3 +2274,37 @@ fn a_style_numbered_heading_keeps_its_number() {
     assert!(html.contains("<ol>"), "the numbered heading renders as a list item: {html}");
     assert!(html.contains("Chapter"), "{html}");
 }
+
+/// Items on different nums of one abstract list, with no start override, are one continuing
+/// sequence (the model counts per abstract list): one `<ol>`; a num that restarts the level
+/// opens another.
+#[test]
+fn nums_of_one_abstract_list_stay_one_list_unless_restarted() {
+    use craft_wordmodel::numbering::{AbstractNum, ListKind, Num, levels_for};
+    use craft_wordmodel::props::NumRef;
+    let mut d = craft_wordmodel::Document::new();
+    let numbering = std::sync::Arc::make_mut(&mut d.numbering);
+    numbering.abstracts = vec![AbstractNum {
+        id: 0,
+        name: None,
+        levels: levels_for(ListKind::Numbered),
+        explicit_levels: None,
+        nsid: None,
+        tmpl: None,
+        multi_level_type: None,
+    }];
+    numbering.nums = vec![
+        Num { id: 1, abstract_id: 0, ..Default::default() },
+        Num { id: 2, abstract_id: 0, ..Default::default() },
+        Num { id: 3, abstract_id: 0, start_overrides: vec![(0, 1)], ..Default::default() },
+    ];
+    let item = |num: u32, text: &str| {
+        let mut p = craft_wordmodel::Paragraph::with_text(text, Default::default());
+        p.props.numbering = Some(NumRef { num, level: 0 });
+        craft_wordmodel::para_block(p)
+    };
+    d.body = vec![item(1, "a"), item(1, "b"), item(2, "c"), item(2, "d")];
+    assert_eq!(export(&d).matches("<ol").count(), 1, "{}", export(&d));
+    d.body.push(item(3, "e"));
+    assert_eq!(export(&d).matches("<ol").count(), 2, "{}", export(&d));
+}
