@@ -294,8 +294,10 @@ impl Xcf<'_> {
         let order = self.source_order(options)?;
         let mut cursor = self.c.at(ptr);
         let dimensions = (cursor.u32()?, cursor.u32()?);
-        if owner.is_some_and(|owner| owner != dimensions) {
-            return Err(invalid("mask dimensions do not match their owner"));
+        match owner {
+            Some(size) if size != dimensions => return Err(invalid("mask dimensions do not match the owning layer")),
+            None if dimensions != (self.image.width, self.image.height) => return Err(invalid("channel dimensions do not match the canvas")),
+            _ => {}
         }
         let name = cursor.string()?;
         self.meta_budget.set(self.meta_budget.get().checked_sub(name.len()).ok_or_else(|| invalid("channel metadata exceeds the budget"))?);
@@ -344,8 +346,7 @@ impl Xcf<'_> {
         }
         let count =
             (head.width.div_ceil(TILE) as usize).checked_mul(head.height.div_ceil(TILE) as usize).ok_or_else(|| invalid("tile count overflow"))?;
-        let pointer_bytes = if level.wide { 8 } else { 4 };
-        crate::tile_framing::read(self.c.b, head.header.clone(), head.level, pointer_bytes, count, keep_going).map(Some)
+        self.tile_frames(head.header.clone(), head.level, count, keep_going).map(Some)
     }
 
     fn visit_hierarchy(

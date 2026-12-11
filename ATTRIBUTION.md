@@ -6,6 +6,7 @@ author, source and license. Library code and original assets are under the repos
 
 | File | Author | Source | License |
 |---|---|---|---|
+| [XCF precision observations](crates/xcf/PROVENANCE.md) | PhotoCraft contributors | [GIMP 3.2.6 RGB and gray float fixtures in the PhotoCraft corpus](https://github.com/storytold/photocraft-corpus/blob/c08e9b5af6d2d222d8c76582e9549b434fd5932c/README.md#gimp-gimp-xcf-oracles) | MIT OR Apache-2.0 |
 | `craft-xcf` dependency `crabz2` 0.7.0 (unmodified) | John Murray | [crates.io release](https://crates.io/crates/crabz2/0.7.0), [upstream](https://github.com/jwmurray/crabz2); package `LICENSE-MIT` checked | MIT; copyright notice in `NOTICE`, terms in `LICENSE-MIT` |
 | `craft-xcf` dependency `lzma-rust2` 0.23.0 (unmodified) | lzma-rust2 contributors | [crates.io release](https://crates.io/crates/lzma-rust2/0.23.0), [upstream](https://github.com/hasenbanck/lzma-rust2); package `LICENSE` checked | Apache-2.0; terms in `LICENSE-APACHE` |
 | `licenses/jpeg-encoder-0.6.1/`, `crates/image-codecs/NOTICE` | jpeg-encoder contributors and the IJG, libjpeg-turbo and SIMD authors named in the retained notices | [jpeg-encoder 0.6.1](https://crates.io/crates/jpeg-encoder/0.6.1), used unmodified; source checksums in `SOURCE.json` | (MIT OR Apache-2.0) AND IJG |

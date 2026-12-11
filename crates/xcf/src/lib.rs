@@ -576,6 +576,7 @@ impl Image {
 /// A parsed XCF file: its [`Image`] and the pixels behind it.
 pub struct Xcf<'a> {
     precision_code: u32,
+    /// Positioned at the end of the image header, the lower bound for tile data.
     c: Cursor<'a>,
     image: Image,
     channels: Vec<usize>,
@@ -664,7 +665,6 @@ impl<'a> Xcf<'a> {
             image.path_count += n;
         }
         image.channel_count = channels.len();
-        let c = c.at(0);
         let mut meta_budget = MAX_METADATA_BYTES;
         let mut gray_attachment = None;
         for ptr in layer_ptrs {
@@ -679,7 +679,9 @@ impl<'a> Xcf<'a> {
         }
         // A mask can belong to a later layer, so validate after reading the stack.
         if let Some(target) = gray_attachment
-            && (target == 0 || target >= c.b.len() || !(channels.contains(&target) || image.layers.iter().any(|layer| layer.mask == target)))
+            && (target == 0
+                || target >= c.b.len()
+                || !(channels.contains(&target) || image.layers.iter().skip(1).any(|layer| !layer.floating_selection && layer.mask == target)))
         {
             return Err(invalid("grayscale floating selection needs a channel or mask"));
         }
@@ -741,6 +743,22 @@ impl<'a> Xcf<'a> {
         Ok((Channel { name, selection }, px))
     }
 
+    fn tile_frames(
+        &self,
+        header: std::ops::Range<usize>,
+        level: usize,
+        count: usize,
+        keep_going: &dyn Fn() -> bool,
+    ) -> Result<tile_framing::TileFrames> {
+        let pointer_bytes = if self.c.wide { 8 } else { 4 };
+        let frames = tile_framing::read(self.c.b, header, level, pointer_bytes, count, keep_going)?;
+        // Framing guarantees increasing offsets, so only the first can be the minimum.
+        if frames.ranges().next().is_some_and(|range| range.start < self.c.pos) {
+            return Err(invalid("tile starts inside the image header"));
+        }
+        Ok(frames)
+    }
+
     /// Reads a hierarchy: the first level's tiles into floats, `source_channels` as stored
     /// (indexed pixels expand to RGB here).
     fn hierarchy(&self, hptr: usize, source_channels: usize, indexed: bool, budget: &mut usize, keep_going: &dyn Fn() -> bool) -> Result<Pixels> {
@@ -771,8 +789,7 @@ impl<'a> Xcf<'a> {
         }
         let across = w.div_ceil(TILE) as usize;
         let down = h.div_ceil(TILE) as usize;
-        let pointer_bytes = if c.wide { 8 } else { 4 };
-        let tiles = tile_framing::read(self.c.b, hptr..c.pos, lptr, pointer_bytes, across * down, keep_going)?;
+        let tiles = self.tile_frames(hptr..c.pos, lptr, across * down, keep_going)?;
         if !keep_going() {
             return Err(Error::Cancelled);
         }
@@ -888,12 +905,18 @@ fn layer(mut c: Cursor<'_>, image: &Image, meta_budget: &mut usize) -> Result<(L
         k => return Err(invalid(format!("unknown layer type {k} on '{name}'"))),
     };
     let mut gray_attachment = None;
-    if type_rgb != (image.base_type != BaseType::Gray) && image.base_type != BaseType::Indexed {
-        // Only a leading floating selection on a channel or mask may be GrayA in RGB.
-        let floating = lprops.iter().find(|p| p.kind == 5);
-        if image.base_type == BaseType::Rgb
-            && layer_type == 3
-            && image.layers.is_empty()
+    // Reject ambiguous attachments instead of choosing between conflicting targets.
+    let mut attachments = lprops.iter().filter(|p| p.kind == 5);
+    let floating = attachments.next();
+    if attachments.next().is_some() {
+        return Err(invalid("duplicate floating selection attachment"));
+    }
+    if floating.is_some() && mask != 0 {
+        return Err(invalid("a floating selection cannot own a mask"));
+    }
+    if layer_type == 3 && image.base_type != BaseType::Gray {
+        // GrayA in RGB or indexed images requires a channel or another layer's mask.
+        if image.layers.is_empty()
             && let Some(prop) = floating
             && prop.data.len() == if c.wide { 8 } else { 4 }
         {
@@ -901,6 +924,8 @@ fn layer(mut c: Cursor<'_>, image: &Image, meta_budget: &mut usize) -> Result<(L
         } else {
             return Err(invalid(format!("layer '{name}' does not match the image's colour model")));
         }
+    } else if type_rgb != (image.base_type != BaseType::Gray) && image.base_type != BaseType::Indexed {
+        return Err(invalid(format!("layer '{name}' does not match the image's colour model")));
     }
     let mut l = Layer {
         width,
