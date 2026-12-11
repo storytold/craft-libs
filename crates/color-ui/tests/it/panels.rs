@@ -1181,6 +1181,31 @@ fn a_fill_stroke_recent_pick_keeps_the_chips_model() {
     assert!(edits.is_empty(), "the chip's own values set nothing: {edits:?}");
 }
 
+/// A Recent Colors chip in the FillStroke layout has the host's name in its tooltip and in the accessibility tree; a
+/// chip the host gives no name, or past the end of the host's names, has the hex of its sRGB.
+#[trial]
+fn a_fill_stroke_recent_chip_is_named_as_the_host_asks() {
+    let recent = [RECENT[0], Srgba::rgb(0.1, 0.2, 0.3), Srgba::rgb(0.9, 0.8, 0.7)];
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = ColorPanelState::default();
+        let _ = ColorPanel::new(Bind::bound(&mut state), [RED, BLUE])
+            .layout(ColorPanelLayout::FillStroke)
+            .recent(&recent)
+            .recent_labels(&[Some("C=60 M=90 Y=0 K=0".into()), None])
+            .show(ui);
+    });
+    fixture.room(COLOR_ROOM).settle();
+    assert!(fixture.by_label(&recent[0].to_hex()).is_none(), "the host's name replaces the hex");
+    for color in &recent[1..] {
+        assert!(fixture.by_label(&color.to_hex()).is_some(), "{} keeps its hex", color.to_hex());
+    }
+    let named = fixture.by_label("C=60 M=90 Y=0 K=0").expect("the chip has the host's name");
+    fixture.frame(vec![moved(named.center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "C=60 M=90 Y=0 K=0"), "the tooltip is the host's name");
+}
+
 /// A Recent Colors pick drops the HSB values the rows kept for a grey: after a host that keeps only sRGB applies a grey
 /// chip with HSB values, the Hue row reads the grey afresh instead of the hue of the earlier row edits.
 #[trial]
