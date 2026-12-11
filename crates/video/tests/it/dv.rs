@@ -205,3 +205,15 @@ fn the_interlace_and_field_flags_set_the_field_order() {
     assert_eq!(order(&[[0x61, 0x3F, 0xC8, 0xBC, 0xFF]]), FieldOrder::TopFieldFirst);
     assert_eq!(order(&[]), FieldOrder::BottomFieldFirst);
 }
+
+/// The packs of a DIF sequence whose header DIF block marks its VAUX and video data invalid (TF2, BT.1618-1 §1.3.2)
+/// are not read.
+#[test]
+fn the_packs_of_a_sequence_marked_invalid_are_not_read() {
+    let mut frame = frame_with_packs(&[[0x61, 0x3F, 0xCA, 0xEC, 0xFF]]);
+    let header = dv::header(&frame).expect("a header");
+    assert_eq!((header.wide, header.field_order), (true, FieldOrder::Progressive));
+    frame[6] |= 0x80;
+    let header = dv::header(&frame).expect("a header");
+    assert_eq!((header.wide, header.field_order), (false, FieldOrder::BottomFieldFirst));
+}

@@ -244,13 +244,16 @@ struct Block {
     next: usize,
     /// Its EOB was read (or its data is broken).
     done: bool,
+    /// Its data is broken: 16 bits that start no code, or a coefficient past the last of the block. Where its data
+    /// ends is then unknown, and so is where the bits after it (other blocks' overflow) start.
+    broken: bool,
     /// The start of a code that did not fit where the block's data broke off, value and length.
     pending: (u32, usize),
 }
 
 impl Block {
     fn new() -> Self {
-        Block { coefficients: [0; 64], dc: 0, mode: 0, class: 0, next: 1, done: false, pending: (0, 0) }
+        Block { coefficients: [0; 64], dc: 0, mode: 0, class: 0, next: 1, done: false, broken: false, pending: (0, 0) }
     }
 }
 
@@ -289,21 +292,23 @@ impl Source<'_> {
     }
 }
 
-/// Reads `block`'s codes from `source` until its EOB, or until the bits run out in the middle of a code.
+/// Reads `block`'s codes from `source` until its EOB, until the bits run out in the middle of a code, or until its
+/// data turns out broken ([`Block::broken`]).
 fn read_codes(block: &mut Block, source: &mut Source<'_>) {
     let table = vlc::table();
     while !block.done {
         let Some(entry) = table.get(source.peek() as usize) else {
             block.done = true;
+            block.broken = true;
             break;
         };
         let length = usize::from(entry.length);
         if length == 0 {
             // With fewer than 16 bits left, the zeros after them can make the start of a code look like none: it
-            // goes on where the block's data goes on. With 16, no code starts here: broken data, the rest of the
-            // block is left as zeros.
+            // goes on where the block's data goes on. With 16, no code starts here: broken data.
             if source.available() >= vlc::LONGEST as usize {
                 block.done = true;
+                block.broken = true;
             }
             break;
         }
@@ -312,20 +317,25 @@ fn read_codes(block: &mut Block, source: &mut Source<'_>) {
         }
         source.at += length;
         match entry.code {
-            Code::Invalid => block.done = true,
+            Code::Invalid => {
+                block.done = true;
+                block.broken = true;
+            }
             Code::Eob => block.done = true,
             Code::Pair { run, amplitude } => {
                 let place = block.next + usize::from(run);
+                // The last coefficient is place 63, followed only by the EOB.
+                let Some(&index) = SCAN[block.mode].get(place) else {
+                    block.done = true;
+                    block.broken = true;
+                    break;
+                };
                 if amplitude != 0
-                    && let Some(&index) = SCAN[block.mode].get(place)
                     && let Some(slot) = block.coefficients.get_mut(usize::from(index))
                 {
                     *slot = i32::from(amplitude);
                 }
                 block.next = place + 1;
-                if block.next > 64 {
-                    block.done = true;
-                }
             }
         }
     }
@@ -491,10 +501,14 @@ fn decode_segment(frame: &[u8], header: &Header, (channel, sequence): (usize, us
         qno[m] = usize::from(bytes[0] & 0x0F);
         sta[m] = bytes[0] >> 4;
     }
+    // TF2 in the header DIF block of the DIF sequence (§1.3.2, Table 6): 1 says its VAUX and video DIF blocks are not
+    // valid, so every macro block of the sequence is left grey.
+    let header_block = (channel * n + sequence) * SEQUENCE;
+    let invalid = frame.get(header_block + 6).is_some_and(|&byte| byte & 0x80 != 0);
     // STA (Table 26): 0111 and 1111 say the macro block has errors, so it is left grey. Only the macro blocks whose
     // STA has s3 = 0 and s0 = 0 keep the data continuous with each other (type a): pass 3 runs over those alone, and
     // the others neither give it their unused space nor take from it.
-    let damaged = sta.map(|status| matches!(status, 0b0111 | 0b1111));
+    let mut damaged = sta.map(|status| invalid || matches!(status, 0b0111 | 0b1111));
     let continuous = sta.map(|status| status & 0b1001 == 0);
     // Six DCT blocks a macro block, four at 50 Mb/s (the rest marked done, so no pass reads into them).
     let mut blocks: [[Block; 6]; 5] = std::array::from_fn(|_| {
@@ -531,33 +545,58 @@ fn decode_segment(frame: &[u8], header: &Header, (channel, sequence): (usize, us
         }
     }
 
+    // A block whose data is broken (a pass reads 16 bits that start no code, or a coefficient past the last) leaves
+    // unknown where its data ends, so the bits after it cannot be given to anyone: its macro block is left grey, as
+    // one whose STA says it has errors, and gives none of its space to passes 2 and 3. Pass 3 puts the overflow of
+    // the continuous macro blocks in order into the space they left in order, so once one of them is broken, where
+    // the overflow and the space of the ones after it start is unknown too: pass 3 stops there.
+    let mut cut = blocks.len();
+
     // Pass 2: what each macro block's blocks left over, from the unused space of the same macro block.
     let mut leftover: Vec<u8> = Vec::new();
     for (m, macro_blocks) in blocks.iter_mut().enumerate() {
-        // Each block's unused end, and after a 50 Mb/s Y block its additional AC area.
-        let base = m * MACRO_BITS;
-        let space: Vec<u8> = unused[m]
-            .iter()
-            .enumerate()
-            .flat_map(|(l, &(from, to))| {
-                let more = extra.get(l).map_or((0, 0), |&(start, end)| (base + start, base + end));
-                bits[from..to].iter().chain(&bits[more.0..more.1]).copied()
-            })
-            .collect();
-        let mut used = 0;
-        for block in macro_blocks.iter_mut().filter(|b| !b.done) {
-            used = continue_block(block, &space, used);
+        if !macro_blocks.iter().any(|b| b.broken) {
+            // Each block's unused end, and after a 50 Mb/s Y block its additional AC area.
+            let base = m * MACRO_BITS;
+            let space: Vec<u8> = unused[m]
+                .iter()
+                .enumerate()
+                .flat_map(|(l, &(from, to))| {
+                    let more = extra.get(l).map_or((0, 0), |&(start, end)| (base + start, base + end));
+                    bits[from..to].iter().chain(&bits[more.0..more.1]).copied()
+                })
+                .collect();
+            let mut used = 0;
+            for block in macro_blocks.iter_mut().filter(|b| !b.done) {
+                used = continue_block(block, &space, used);
+                if block.broken {
+                    break;
+                }
+            }
+            if m < cut && continuous[m] && macro_blocks.iter().all(|b| b.done && !b.broken) {
+                leftover.extend_from_slice(&space[used.min(space.len())..]);
+            }
         }
-        if continuous[m] && macro_blocks.iter().all(|b| b.done) {
-            leftover.extend_from_slice(&space[used.min(space.len())..]);
+        if macro_blocks.iter().any(|b| b.broken) {
+            damaged[m] = true;
+            if continuous[m] {
+                cut = cut.min(m);
+            }
         }
     }
 
-    // Pass 3: what is still left over, from the space no macro block used, in order.
+    // Pass 3: what is still left over, from the space no macro block used, in order (up to a broken macro block).
     let mut used = 0;
-    for (macro_blocks, _) in blocks.iter_mut().zip(continuous).filter(|&(_, continuous)| continuous) {
+    'pass3: for (m, macro_blocks) in blocks.iter_mut().enumerate().take(cut) {
+        if !continuous[m] {
+            continue;
+        }
         for block in macro_blocks.iter_mut().filter(|b| !b.done) {
             used = continue_block(block, &leftover, used);
+            if block.broken {
+                damaged[m] = true;
+                break 'pass3;
+            }
         }
     }
 
@@ -930,5 +969,82 @@ mod tests {
         let marked = segment([0, 0b0111, 0b1111, 0b1010, 0]);
         assert!(flat(&marked[1], 128) && flat(&marked[2], 128));
         assert!(flat(&marked[0], 148) && flat(&marked[3], 148) && flat(&marked[4], 148));
+    }
+
+    /// Writes `bits` (a string of 0 and 1) into `frame` from bit `at` of the byte at `start`.
+    fn put_bits(frame: &mut [u8], start: usize, at: usize, bits: &str) {
+        for (i, bit) in bits.bytes().enumerate() {
+            let at = at + i;
+            frame[start + at / 8] |= (bit - b'0') << (7 - at % 8);
+        }
+    }
+
+    /// The first byte of compressed macro block `m` of the first video segment of DIF sequence `sequence`.
+    fn macro_block(sequence: usize, m: usize) -> usize {
+        sequence * SEQUENCE + (7 + m) * BLOCK + ID
+    }
+
+    /// A 525/60 4:1:1 frame whose first video segments are five macro blocks of blocks with a DC of 40 and an EOB
+    /// (flat at 148), STA 0000 and QNO 15.
+    fn flat_segments() -> (Header, Vec<u8>) {
+        let header = Header { system: crate::dv::System::Lines525, sampling: Sampling::C411, wide: false, field_order: FieldOrder::BottomFieldFirst };
+        let mut frame = vec![0u8; header.frame_bytes()];
+        for sequence in 0..header.system.sequences() {
+            for m in 0..5 {
+                let start = macro_block(sequence, m);
+                frame[start] = 15;
+                for &(area, _) in &AREAS {
+                    put_bits(&mut frame, start, area, "0001010000000110");
+                }
+            }
+        }
+        (header, frame)
+    }
+
+    #[test]
+    fn the_bits_after_an_invalid_code_reach_no_other_block() {
+        // Macro block 0's first block breaks off at 16 bits that start no code (an escape for a run under 6), with
+        // `after` behind them. Macro block 1's blocks fill their areas, and its first block needs more (the rest of
+        // its last code, then its EOB), so pass 3 would go on with it from the space macro block 0 left, which starts
+        // at the invalid code.
+        let decode = |after: &str| {
+            let (header, mut frame) = flat_segments();
+            let first = macro_block(0, 0);
+            frame[first + 1..first + MACRO_BITS / 8].fill(0);
+            put_bits(&mut frame, first, AREAS[0].0, &format!("0001010000001111110000101{after}"));
+            for &(area, _) in &AREAS[1..] {
+                put_bits(&mut frame, first, area, "0001010000000110");
+            }
+            // A DC of 40, then 33 codes of (0, 1) + and the first bit of one more; then the other blocks filled with
+            // codes of (0, 0) (11 bits) and (0, 1) + up to their EOB.
+            let second = macro_block(0, 1);
+            frame[second + 1..second + MACRO_BITS / 8].fill(0);
+            put_bits(&mut frame, second, AREAS[0].0, &format!("000101000000{}0", "000".repeat(33)));
+            for (l, &(area, _)) in AREAS.iter().enumerate().skip(1) {
+                let (zeros, ones) = if l < 4 { (6, 10) } else { (5, 3) };
+                put_bits(&mut frame, second, area, &format!("000101000000{}{}0110", "11111001110".repeat(zeros), "000".repeat(ones)));
+            }
+            decode_segment(&frame, &header, (0, 0), 0).expect("a whole segment")
+        };
+        let zeros = decode(&"0".repeat(87));
+        let other = decode(&format!("{}110", "1101".repeat(21)));
+        let flat = |decoded: &Decoded, value: u8| decoded.3.iter().flatten().all(|&p| p == value);
+        // The broken macro block is grey, and what follows its invalid code changes no other.
+        assert!(flat(&zeros[0], 128) && flat(&other[0], 128));
+        assert_eq!(zeros[1..], other[1..]);
+        assert!(!flat(&zeros[1], 128), "macro block 1 keeps what passes 1 and 2 gave it");
+        assert!(zeros[2..].iter().all(|decoded| flat(decoded, 148)));
+    }
+
+    #[test]
+    fn a_dif_sequence_whose_video_is_marked_invalid_is_grey() {
+        // TF2 (the top bit of byte 6 of the header DIF block, §1.3.2) set in the first DIF sequence alone.
+        let (header, mut frame) = flat_segments();
+        frame[6] |= 0x80;
+        let flat = |decoded: &Decoded, value: u8| decoded.3.iter().flatten().all(|&p| p == value);
+        let first = decode_segment(&frame, &header, (0, 0), 0).expect("a whole segment");
+        assert!(first.iter().all(|decoded| flat(decoded, 128)));
+        let second = decode_segment(&frame, &header, (0, 1), 0).expect("a whole segment");
+        assert!(second.iter().all(|decoded| flat(decoded, 148)));
     }
 }

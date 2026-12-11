@@ -112,6 +112,10 @@ impl Header {
     }
 
     /// Bytes in a frame: 120 000 / 144 000, or twice that at 50 Mb/s.
+    ///
+    /// Only as sure as the VAUX source pack [`header`] found: when the bytes it read hold none (a 50 Mb/s frame whose
+    /// first DIF sequence lost its VAUX, read from that sequence alone), the frame is taken for 25 Mb/s, and this is
+    /// half the length that more of the same frame would give.
     pub fn frame_bytes(&self) -> usize {
         self.system.frame_bytes() * self.channels()
     }
@@ -137,6 +141,11 @@ pub fn sniff(bytes: &[u8]) -> bool {
 
 /// Reads the header of the DV frame `frame` (its first DIF sequence is enough; [`Header::frame_bytes`] says how long
 /// the whole frame is).
+///
+/// The VAUX packs are looked for in every DIF sequence of `frame`, skipping those whose header DIF block marks its
+/// VAUX and video data invalid (TF2, BT.1618-1 §1.3.2). Without a VAUX source pack the frame is taken for the
+/// 25 Mb/s structure, so a frame size read from a first DIF sequence without one is provisional: a later sequence
+/// of the same frame can still show the 50 Mb/s structure, twice as long.
 ///
 /// # Errors
 /// When the bytes do not start with a header DIF block, or are shorter than a DIF sequence; and
@@ -166,8 +175,10 @@ pub fn header(frame: &[u8]) -> Result<Header> {
         Some(0b00100) => Sampling::C422,
         Some(signal) => return Err(Error::Unsupported(format!("signal type {signal:05b}, not the 25 or 50 Mb/s structure"))),
     };
-    // The VAUX source control pack (Table 14): the display select mode, 010 is 16:9; the interlace flag, 0 is
-    // noninterlaced; the first/second field flag, 1 when field 1 comes first (the lower line of each pair, Fig. 15).
+    // The VAUX source control pack (Table 14): the display select mode, 010 is 16:9 full format (000 is 4:3, the
+    // others reserved; Table 28 leaves the pack of an IEC 61834 frame, APT 000, to IEC 61834, which is not public, so
+    // those are read by Table 14 too); the interlace flag, 0 is noninterlaced; the first/second field flag, 1 when
+    // field 1 comes first (the lower line of each pair, Fig. 15).
     let control = vaux_pack(frame, system, 0x61);
     let wide = control.is_some_and(|pack| pack[2] & 0x07 == 0b010);
     let field_order = match control.map(|pack| pack[3]) {
@@ -178,9 +189,13 @@ pub fn header(frame: &[u8]) -> Result<Header> {
     Ok(Header { system, sampling, wide, field_order })
 }
 
-/// The first VAUX pack whose header is `id` (fifteen 5-byte packs in each VAUX DIF block, BT.1618-1 Fig. 7).
+/// The first VAUX pack whose header is `id` (fifteen 5-byte packs in each VAUX DIF block, BT.1618-1 Fig. 7), in the
+/// DIF sequences whose VAUX is valid: TF2, the top bit of byte 6 of the header DIF block, is 0 (§1.3.2, Table 6).
 fn vaux_pack(frame: &[u8], system: System, id: u8) -> Option<[u8; 5]> {
     for sequence in 0..system.sequences() {
+        if frame.get(sequence * SEQUENCE + 6).is_none_or(|&byte| byte & 0x80 != 0) {
+            continue;
+        }
         for block in 3..6 {
             let start = sequence * SEQUENCE + block * DIF_BLOCK + 3;
             for pack in 0..15 {

@@ -17,8 +17,10 @@ Clean-room, pure-Rust (no `unsafe`) decoder of DV video pictures. Part of `craft
 
 ## Sources
 
-- ITU-R BT.1618-1 (2011-03; withdrawn, still published by the ITU): the DIF structure (Fig. 4, Tables 1–5), the VAUX
-  packs (Fig. 7, Tables 13 and 14, with Fig. 15 for the field of each line), the macro block and super block order
+- ITU-R BT.1618-1 (2011-03; withdrawn, still published by the ITU): the DIF structure (Fig. 4, Tables 1–5), the
+  header DIF block's transmitting flags (§1.3.2, Table 6), the VAUX packs (Fig. 7, Tables 13 and 14, with Fig. 15 for
+  the field of each line; Table 28 leaves an IEC 61834 frame's packs to IEC 61834, which is not public, so they are
+  read by Tables 13 and 14 too: only display select mode 010 is 16:9), the macro block and super block order
   (§1.7.2.1 and Table 19, §2.1, Figs 16, 20, 22, 24 and 26), the DCT and weighting (§2.2, Fig. 27), classes and
   quantisation (§2.3, Fig. 28, Table 23), the variable-length codes (§2.4, Tables 24 and 25), the three passes over a
   video segment (§2.6), the status of a compressed macro block (Table 26) and the error codes (§2.6, Fig. 33). The
@@ -45,10 +47,20 @@ No other DV implementation was read. ffmpeg is used only as an external fixture 
 
 Every length and number read from a frame is checked. A frame shorter than its DIF sequences is an error, and so is
 one whose VAUX source pack signals a type other than the 25 and 50 Mb/s structures (DVCPRO HD). Damaged blocks inside
-a whole frame decode grey: a block with the DC error code of §2.6, and every block of a macro block whose status
-(Table 26) says it has errors. Pass 3 runs only over the macro blocks whose status keeps their data continuous with
-each other (s3 = 0 and s0 = 0), so a damaged one, or one concealed without that guarantee, neither gives nor takes
-bits there.
+a whole frame decode grey: a block with the DC error code of §2.6, every block of a macro block whose status
+(Table 26) says it has errors, and every macro block of a DIF sequence whose header DIF block marks its VAUX and video
+data invalid (TF2, §1.3.2; that sequence's VAUX packs are not read either). Pass 3 runs only over the macro blocks
+whose status keeps their data continuous with each other (s3 = 0 and s0 = 0), so a damaged one, or one concealed
+without that guarantee, neither gives nor takes bits there.
+
+A block whose data is broken (16 bits that start no code of Table 25, or a coefficient past the 63rd) leaves unknown
+where its data ends, and so where the overflow placed after it starts. Its macro block decodes grey and gives no bits
+to passes 2 and 3; if it is one of the continuous macro blocks, pass 3 stops before it, since the overflow and the
+unused space of the macro blocks after it in the segment can no longer be lined up. Their blocks keep what passes 1
+and 2 gave them.
+
+The frame size that `header` gives is only as sure as the VAUX source pack it found: without one in the bytes it
+read, the frame is taken for the 25 Mb/s structure.
 
 ## Tests
 
@@ -58,6 +70,7 @@ decoding in the same sampling (`yuv411p`, `yuv420p`, `yuv422p`). DV leaves the i
 decoder, so planes are compared by PSNR (above 45 dB each; about 61–64 dB in practice). The unit tests check the
 code table, the scan orders, the quantisation table, that the super block layouts cover the picture exactly once,
 that the inverse DCT undoes §2.2.1's forward transform, the three-pass reading, the EOB after a block whose last
-coefficient is coded, and the macro block status. Synthetic frames check that other signal types are refused and that
-the interlace and first/second field flags set the field order. Damaged and truncated frames go through
+coefficient is coded, the macro block status, TF2, and that the bits after an invalid code reach no other block.
+Synthetic frames check that other signal types are refused, that the interlace and first/second field flags set the
+field order, and that the packs of a sequence marked invalid are not read. Damaged and truncated frames go through
 `craft_media_testkit::hostile::hammer`.
