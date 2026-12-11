@@ -586,7 +586,7 @@ fn a_slow_owner_lookup_shares_the_targets_deadline() {
     shared.owner_delay.set(ANSWER_WAIT * 2 / 3);
     shared.answers.set(Owner::Silent);
     assert!(matches!(probe.ask(), Asked::Lost(_)));
-    assert!(shared.clock.get().duration_since(start) <= ANSWER_WAIT);
+    assert_eq!(shared.clock.get(), start + ANSWER_WAIT);
     shared.owner_delay.set(Duration::ZERO);
     shared.answers.set(Owner::Answers);
     shared.holds(&[SVG]);
