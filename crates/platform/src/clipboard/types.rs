@@ -37,6 +37,25 @@ pub const BITMAP: &str = "image/*";
 /// the straight RGBA8 pixels. The form an `RGBA8` flavour carries.
 pub const RGBA8: &str = "image/x-rgba8";
 
+/// The most bytes one custom flavour may hold, read or written, unless [`Clipboard::custom_limit`](crate::clipboard::Clipboard::custom_limit)
+/// says otherwise: 128 MiB, room for an app's own 64 MiB fragment format with its encoding overhead.
+pub const CUSTOM_BYTES: u64 = 128 << 20;
+/// Longest custom MIME type: Windows registered clipboard format names are at most 255 characters.
+const MAX_CUSTOM_MIME: usize = 255;
+
+/// Whether `mime` is a custom type: an app's own format that none of this module's names stands for. A custom flavour is
+/// carried on the system clipboard as the format of that name (an X11 target, a Wayland MIME type, a macOS pasteboard
+/// type, a registered Windows format named by [`SystemClipboard::custom_format`](crate::clipboard::SystemClipboard::custom_format)
+/// or else the MIME type itself) and is capped by [`CUSTOM_BYTES`]. A name that is empty, longer than 255 bytes or holds
+/// a control character is not a custom type.
+pub fn is_custom(mime: &str) -> bool {
+    const KNOWN: [&str; 14] = [TEXT, HTML, RTF, MATHML, PNG, SVG, PDF, EMF, EPS, URI_LIST, GNOME_COPIED_FILES, PORTAL_FILE_TRANSFER, BITMAP, RGBA8];
+    !mime.is_empty()
+        && mime.len() <= MAX_CUSTOM_MIME
+        && !mime.chars().any(char::is_control)
+        && !KNOWN.iter().any(|known| known.eq_ignore_ascii_case(mime))
+}
+
 /// One representation of the clipboard's contents: its MIME type and bytes. A copy offers
 /// several, best first (VectorCraft: SVG, PDF, PNG, then text).
 #[derive(Clone, Debug, PartialEq, Eq)]

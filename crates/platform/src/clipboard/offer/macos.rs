@@ -9,7 +9,7 @@ use objc2_foundation::{NSData, NSString};
 
 use super::pasteboard::{MATHML_TYPES, PNG_TYPE, RTF_TYPE, mime, pasteboard_type};
 use super::{Plan, Primary, arboard_write};
-use crate::clipboard::types::{ClipboardError, RTF};
+use crate::clipboard::types::{ClipboardError, RTF, is_custom};
 
 /// Most types looked at.
 const MAX_TYPES: usize = 128;
@@ -71,6 +71,10 @@ pub(super) fn write(handle: &mut arboard::Clipboard, state: &mut State, plan: &P
             data(pasteboard_type(encoded.mime).unwrap_or(encoded.mime), encoded.data);
         }
     }
+    // An app's own types go under their MIME type as the pasteboard type, beside everything else.
+    for custom in &plan.custom {
+        data(custom.mime, custom.data);
+    }
     state.change = Some(board.changeCount());
     Ok(index)
 }
@@ -82,6 +86,11 @@ fn read_type(name: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> 
         return Err(ClipboardError::TooLarge { limit });
     }
     Ok(Some(data.to_vec()))
+}
+
+/// The pasteboard's data of the custom type `mime`, at most `limit` bytes of it.
+pub(super) fn custom(_state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    read_type(mime, limit)
 }
 
 pub(super) fn rtf(_state: &mut State, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
@@ -116,7 +125,13 @@ pub(super) fn formats(_state: &mut State) -> Vec<String> {
 /// Whether the pasteboard holds the type [`encoded`] (or [`rtf`]) reads `mime` from, looked for among all of its types,
 /// so a type past the first [`MAX_TYPES`] that [`formats`] lists is still found. `None` for any other type.
 pub(super) fn holds_encoded(_state: &mut State, mime: &str) -> Option<bool> {
-    let name = if mime == RTF { RTF_TYPE } else { pasteboard_type(mime)? };
+    let name = if mime == RTF {
+        RTF_TYPE
+    } else if is_custom(mime) {
+        mime
+    } else {
+        pasteboard_type(mime)?
+    };
     let Some(types) = NSPasteboard::generalPasteboard().types() else { return Some(false) };
     Some(types.iter().any(|offered| offered.to_string() == name))
 }

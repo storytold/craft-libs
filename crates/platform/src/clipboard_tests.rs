@@ -635,3 +635,51 @@ mod reopen {
         assert!(!LOGGED.load(Ordering::Relaxed));
     }
 }
+
+const FRAGMENT: &str = "application/x-wordcraft-fragment";
+
+// An app's own type is written with the other flavours of the copy and read back by its MIME type; the copy's text
+// stays readable.
+#[test]
+fn a_custom_flavour_round_trips_beside_the_text() {
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    let written = clipboard.write(&[Flavor::text("hi"), Flavor::new(FRAGMENT, b"{\"v\":1}".to_vec())]).unwrap();
+    assert_eq!(written, Written::Written);
+    assert_eq!(clipboard.read(&[FRAGMENT]).unwrap().map(|flavor| flavor.data), Some(b"{\"v\":1}".to_vec()));
+    assert_eq!(clipboard.read_text().unwrap().as_deref(), Some("hi"));
+    assert!(clipboard.has(&[FRAGMENT]));
+}
+
+// A custom flavour over the custom limit is refused on a write, so no reader of this crate meets it, and on a read, so a
+// hostile owner's block is never handed on; the limit is its own, not the text or image one.
+#[test]
+fn a_custom_flavour_over_its_limit_is_refused() {
+    let mut clipboard = Clipboard::new(MemoryClipboard::default()).custom_limit(8);
+    assert!(matches!(clipboard.write(&[Flavor::text("hi"), Flavor::new(FRAGMENT, vec![b'x'; 9])]), Err(ClipboardError::TooLarge { limit: 8 })));
+    assert!(clipboard.read(&[FRAGMENT]).unwrap().is_none(), "a refused write put nothing on the clipboard");
+    assert_eq!(clipboard.write(&[Flavor::new(FRAGMENT, vec![b'x'; 8])]).unwrap(), Written::Written);
+    assert_eq!(clipboard.read(&[FRAGMENT]).unwrap().map(|flavor| flavor.data.len()), Some(8));
+
+    // Another app's copy, past the backend: the read still stops it.
+    clipboard.backend_mut().write(&[Flavor::new(FRAGMENT, vec![b'x'; 9])]).unwrap();
+    assert!(matches!(clipboard.read(&[FRAGMENT]), Err(ClipboardError::TooLarge { limit: 8 })));
+    let make = clipboard.try_read_later(&[FRAGMENT]).unwrap().unwrap();
+    assert!(matches!(make(), Err(ClipboardError::TooLarge { limit: 8 })));
+}
+
+// What counts as custom: no type the crate reads itself, and no name a platform could not carry. A custom flavour has
+// its own limit, apart from the text and image ones.
+#[test]
+fn only_an_unknown_well_formed_name_is_custom() {
+    for known in [TEXT, HTML, RTF, MATHML, PNG, SVG, PDF, EMF, EPS, URI_LIST, BITMAP, RGBA8] {
+        assert!(!is_custom(known), "{known}");
+    }
+    assert!(is_custom(FRAGMENT));
+    assert!(!is_custom(""), "an empty name is no type");
+    assert!(!is_custom("bad\nname"), "a control character is no type");
+
+    let limits = ClipboardLimits { text_bytes: 4, image_bytes: 4, ..ClipboardLimits::DEFAULT };
+    let mut clipboard = Clipboard::new(MemoryClipboard::default()).limits(limits);
+    assert_eq!(clipboard.write(&[Flavor::new(FRAGMENT, vec![b'x'; 64])]).unwrap(), Written::Written);
+    assert_eq!(clipboard.read(&[FRAGMENT]).unwrap().map(|flavor| flavor.data.len()), Some(64), "the text and image limits don't apply");
+}
