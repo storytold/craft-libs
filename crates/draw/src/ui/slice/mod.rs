@@ -36,7 +36,7 @@ use craft_keymap::Mods;
 use std::sync::Arc;
 
 pub(crate) mod bar;
-mod dialogs;
+pub(crate) mod dialogs;
 pub(crate) mod overlay;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -44,7 +44,9 @@ mod tool;
 mod words;
 
 pub use bar::{SliceBar, SliceBarOutput};
-pub use dialogs::{DivideBy, DivideSlices, DivideSlicesDialog, SliceKind, SliceOptions, SliceOptionsDialog};
+pub use dialogs::{
+    DivideBy, DivideSlices, DivideSlicesDialog, SliceBackground, SliceCellAlign, SliceCellVAlign, SliceKind, SliceOptions, SliceOptionsDialog,
+};
 pub use overlay::{SliceOverlay, SliceOverlayOutput};
 pub use tool::SliceTool;
 pub use words::{SliceToolWords, SliceWords};
@@ -342,13 +344,4 @@ pub(crate) fn snapped_move(rect: Rect, by: Vec2, snap: &dyn Fn(Axis, f64) -> f64
         by + if da.abs() <= db.abs() { da } else { db }
     };
     Vec2::new(nearest(Axis::Y, rect.x0, rect.x1, by.x), nearest(Axis::X, rect.y0, rect.y1, by.y))
-}
-
-/// The reason a gesture ends for the press cancel that ended its press.
-pub(crate) fn cancel_reason(cancel: craft_behavior::PressCancel) -> CancelReason {
-    match cancel {
-        craft_behavior::PressCancel::Escape => CancelReason::Escape,
-        craft_behavior::PressCancel::FocusLost => CancelReason::Blur,
-        _ => CancelReason::Removed,
-    }
 }

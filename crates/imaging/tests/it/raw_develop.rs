@@ -19,7 +19,7 @@ use craft_imaging::ui::wide_angle::PreviewDone;
 use craft_imaging::ui::{ChannelColor, HistogramSet, ScopeChannel};
 use craft_ui::InstallSpec;
 use craft_ui::canvas::{PixelRect, RasterSource};
-use craft_ui::dialog::{DialogHost, DialogResult, FullWindowWorkspace as _, HostedWorkspace};
+use craft_ui::dialog::{DialogHost, DialogResult, FullWindowWorkspace as _, HostedWorkspace, OWN_WINDOW_MIN_SIZE};
 use craft_ui::primitives::Revision;
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::pending::Job;
@@ -63,7 +63,7 @@ impl RasterSource for Grey {
 }
 
 /// The app's side: two pictures, a count of the develops asked for, and whether the scope gets a histogram.
-struct Source {
+pub(crate) struct Source {
     after: Grey,
     before: Grey,
     develops: AtomicUsize,
@@ -72,7 +72,7 @@ struct Source {
 
 impl Source {
     /// A source whose scope shows no frame.
-    fn new() -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Arc::new(Source { after: Grey::new(0x80), before: Grey::new(0x40), develops: AtomicUsize::new(0), histogram: false })
     }
 
@@ -123,9 +123,9 @@ impl RawDevelopSource for Source {
     }
 }
 
-type Hosted = HostedWorkspace<RawDevelopWorkspace>;
+pub(crate) type Hosted = HostedWorkspace<RawDevelopWorkspace>;
 
-fn open(target: RawTarget) -> RawDevelopOpen {
+pub(crate) fn open(target: RawTarget) -> RawDevelopOpen {
     let items = ["IMG_0001.CR3", "IMG_0002.CR3"].into_iter().map(RawFilmItem::new).collect();
     RawDevelopOpen::new("IMG_0001.CR3", PixelSize::new(IMAGE[0], IMAGE[1]), target, RawDevelopSettings::default())
         .demosaic(Demosaic::Ahd)
@@ -133,7 +133,7 @@ fn open(target: RawTarget) -> RawDevelopOpen {
 }
 
 /// A host the fixture runs every pass; `rerun` asks the next pass to run twice inside its frame.
-fn fixture(host: &Rc<RefCell<DialogHost>>, rerun: &Rc<Cell<bool>>) -> Fixture {
+pub(crate) fn fixture(host: &Rc<RefCell<DialogHost>>, rerun: &Rc<Cell<bool>>) -> Fixture {
     let (host, rerun) = (Rc::clone(host), Rc::clone(rerun));
     let mut fixture = Fixture::new(move |ui| {
         if rerun.replace(false) {
@@ -172,7 +172,7 @@ fn nudge(fixture: &mut Fixture, name: &str) {
 }
 
 /// A click on the canvas, which takes the focus: the workspace's keys reach it only with the focus inside.
-fn focus_canvas(fixture: &mut Fixture) -> Target {
+pub(crate) fn focus_canvas(fixture: &mut Fixture) -> Target {
     let canvas = fixture.by_role(Role::CANVAS).into_iter().next().expect("the workspace shows a canvas");
     fixture.click(&canvas).idle(2);
     canvas
@@ -249,6 +249,26 @@ fn raw_develop_window_keeps_its_size_when_the_saved_screen_is_gone() {
     assert_eq!(builder.inner_size, Some(Vec2::new(1040.0, 760.0)));
     let pos = builder.position.expect("the recovered position is on the attached screen");
     assert!((0.0..=880.0).contains(&pos.x) && (0.0..=320.0).contains(&pos.y), "restored position is in reach: {pos:?}");
+}
+
+/// photocraft#16595: while the window shrank each frame, the placement store saved its size, 1 pt wide at 100 %
+/// scaling. Restored, the window opens no smaller than a full-window dialog's own window may be, and the OS keeps it
+/// there.
+#[trial]
+fn raw_develop_window_saved_while_shrinking_opens_at_its_minimum() {
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    store.lock().unwrap().set("craft_imaging.raw_develop.window", &Placement::new([1.0, 500.0], 1.0));
+    let system = Arc::new(FakeSystem::new());
+    system.set_monitors(vec![Monitor::new(MonitorKey::new("Attached", [1920, 1080]), [0, 0], [1920, 1080], 1.0)]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system).placement(store));
+    let mut host = DialogHost::new();
+    host.open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::OpenRaw)), Source::new()));
+    let output = windows.frame(vec![], vec![], |ui| {
+        host.run(ui);
+    });
+    let (_, builder) = output.builders.iter().find(|(id, _)| *id != ViewportId::ROOT).expect("Raw Develop opens a child window");
+    assert_eq!(builder.inner_size, Some(Vec2::new(OWN_WINDOW_MIN_SIZE.x, 500.0)), "the saved width is raised to the minimum");
+    assert_eq!(builder.min_inner_size, Some(OWN_WINDOW_MIN_SIZE), "the OS keeps the window at least that big");
 }
 
 #[trial]
@@ -381,6 +401,30 @@ fn readout_shown(fixture: &Fixture) -> bool {
 fn scope_json(host: &Rc<RefCell<DialogHost>>) -> serde_json::Value {
     let fields = host.borrow_mut().get_mut::<Hosted>().and_then(|hosted| hosted.workspace().json_fields(&**hosted.source()));
     fields.and_then(|fields| fields.get("scope").cloned()).unwrap_or_default()
+}
+
+#[trial]
+fn the_docked_histogram_stays_above_the_scrolling_settings() {
+    for target in [RawTarget::Filter, RawTarget::OpenRaw] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+        fixture.room(Vec2::new(1100.0, 600.0));
+        host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(target)), Source::with_histogram()));
+        fixture.idle(10);
+        let pane = fixture.by_label("Settings").expect("the named settings pane").rect;
+        let float = fixture.by_label("Float").expect("the docked histogram").rect;
+        let contrast_row = slider(&fixture, "Contrast").rect;
+        assert!(pane.contains_rect(float) && float.bottom() < contrast_row.top());
+        assert!(fixture.texts().iter().all(|text| text.text != "Settings"), "the pane name consumes no visible row");
+
+        // Use the Light section header, away from the sliders that can also take wheel input.
+        let light = fixture.texts().iter().find(|text| text.text == "Light").expect("the Light settings section").rect.center();
+        let before = contrast(&host);
+        fixture.frame(vec![pointer::moved(light)]).frame(vec![pointer::wheel(-160.0)]).idle(8);
+        assert!(slider(&fixture, "Contrast").rect.top() < contrast_row.top(), "the controls scroll");
+        assert_eq!(fixture.by_label("Float").expect("histogram remains available").rect, float);
+        assert_eq!(contrast(&host), before, "scrolling does not edit the settings");
+    }
 }
 
 #[trial]

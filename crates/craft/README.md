@@ -17,9 +17,10 @@ craft = { workspace = true, features = ["ui", "color-ui", "draw", "imaging", "ke
 ## Features
 
 - One feature per crate, named after the crate without `craft-`: `color-ui` turns on `craft-color-ui` and re-exports it as `craft::color_ui`.
+- `gpu-yuv` enables the GPU YUV provider through `craft::gpu_yuv`.
 - `ui` turns on `craft-ui` (`craft::ui`), re-exports `egui` (`craft::egui`, the egui the library is built with) and forwards `ui` to every enabled crate.
 - `screen-testing` implies `ui` and forwards to every enabled crate.
-- Each crate feature is forwarded as `<crate>-<feature>` (`platform-appearance`, `text-hyphen`, `ui-window-frame`).
+- Each crate feature is forwarded as `<crate>-<feature>` (`platform-appearance`, `text-find`, `ui-window-frame`).
 - A crate whose `ui` needs another family's `ui` turns that family's feature on (`draw` turns on `color-ui`).
 
 The `[features]` table in `Cargo.toml` is written by `tests/features.rs` from the member crates' manifests. After changing a member's features or adding a crate, run `UPDATE_FACADE=1 cargo test -p craft -- integration::features` and commit the result. A comment on a feature line marks a crate that does not build for `wasm32-unknown-unknown`.
@@ -34,4 +35,4 @@ Not in the facade, because they are tools or test harnesses: `craft-ui-gallery`,
 
 ## egui fork
 
-`craft::egui_fork::{GIT, REV}` name the egui fork the library is built with, and `check_lockfile(lock)` checks that an app's `Cargo.lock` takes every egui package from it. An app's xtask calls it in its `ci` and `check` commands. The app's workspace must also patch egui to this fork, since `[patch]` applies only at the workspace root.
+`craft::egui_fork::{GIT, REV}` name the egui fork the library is built with, and `check_lockfile(lock)` checks that an app's `Cargo.lock` takes every egui package from it. `WINIT_GIT` and `WINIT_REV` name the winit fork that this egui revision needs (its egui-winit calls `with_tool_window`), and `check_lockfile` also checks that winit comes from it. An app's xtask calls it in its `ci` and `check` commands. The app's workspace must also patch egui and winit to these forks, since `[patch]` applies only at the workspace root. An app that moves its egui pin without moving its winit pin fails to compile on Windows. For the same reason it patches skrifa to `vendor/skrifa` with `skrifa = { git = "https://github.com/storytold/craft-libs", rev = "<rev>" }` at its craft-libs `rev`: epaint draws hinted text with skrifa 0.44, and without the entry the first draw of a tall narrow letter in a face without hinting instructions can fail to return.

@@ -76,8 +76,14 @@ craft_ui::words! {
         freeform: "shape.freeform" = "Freeform";
         /// The Freeform Radius field's accessible name.
         freeform_radius: "shape.freeformRadius" = "Freeform Radius";
-        /// The gear's radio that draws a box of a fixed width and height.
+        /// The gear's fixed-size choice: box dimensions or independent Star radii.
         fixed_size: "shape.fixedSize" = "Fixed Size";
+        /// The Star gear's outer radius (not a corner radius).
+        star_outer_radius: "shape.starOuterRadius" = "Outer Radius";
+        /// The Star gear's inner radius (not a corner radius).
+        star_inner_radius: "shape.starInnerRadius" = "Inner Radius";
+        /// Shown only when the host has not opted into preview styling.
+        star_path_options_unavailable: "shape.starPathOptionsUnavailable" = "Path preview options are not available for Star yet.";
         /// The gear's radio that draws a box of a fixed width to height ratio.
         proportional: "shape.proportional" = "Proportional";
         /// The gear's check box that draws from the press as the centre.

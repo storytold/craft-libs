@@ -3,18 +3,18 @@
 use super::words::BarWords;
 use crate::buttons::{Button, IconButton, ToggleButton};
 use crate::contract::{
-    Access, Common, Component, Cx, MeasureCx, Name, OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _, Role, Show as _, ShowContainer as _,
-    WordSetCx as _,
+    Access, Common, Component, ContextMenuRequest, Cx, MeasureCx, Name, OverlayUi, Overlays as _, PaintUi, PartsCx, Props as _, Remember as _, Role,
+    Show as _, ShowContainer as _, WordSetCx as _,
 };
 use crate::display::Divider;
 use crate::menu::{Menu, MenuItem};
 use crate::primitives::IconSpec;
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, GlyphRole, StyleCx};
+use crate::style::{ComponentStyle, FocusLook, GlyphRole, StyleCx};
 use craft_behavior::fit::{FitItem, FitKeep, fit_items};
 use craft_behavior::{Axis, IconId, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense};
-use craft_theme::Variant;
+use craft_theme::{Flags, Variant};
 use egui::{Rect, Response, Vec2, pos2};
 
 const ITEM: PartKey = PartKey::new("item");
@@ -31,6 +31,9 @@ pub enum ItemDisplay {
     Text,
     /// The command's icon before its label. A command with no icon shows `Text`.
     IconText,
+    /// The command's label on a framed button, for a strip of actions that read as buttons (a dialog's set row);
+    /// `Text` is the label alone.
+    Button,
 }
 
 /// What the "More" menu of a `BarItems` strip lists.
@@ -50,6 +53,10 @@ pub enum MoreMenu {
 pub struct BarItem {
     /// The command the item shows and runs.
     pub command: CommandRef,
+    /// The item's name in place of its command's label.
+    pub label: Option<Label>,
+    /// The item's icon in place of its command's icon.
+    pub icon: Option<IconId>,
     /// The section: neighbouring items of one section are a group, which the strip shows or moves into "More" whole.
     /// A rule separates the groups of a horizontal strip, extra space those of a vertical one.
     pub section: u16,
@@ -57,12 +64,41 @@ pub struct BarItem {
     pub display: ItemDisplay,
     /// Whether the item may overflow.
     pub keep: FitKeep,
+    /// The item's own automation key.
+    pub automation_key: Option<std::sync::Arc<str>>,
+    /// Whether this item can run its command.
+    pub enabled: bool,
+    /// Short text a text face paints in place of the command's label (a node's "F1"), which stays the item's tooltip
+    /// and accessible name.
+    pub painted: Option<Label>,
 }
 
 impl BarItem {
+    /// Uses the item's own name in place of its command's.
+    pub fn label(mut self, label: impl Into<Label>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// Uses the item's own icon in place of its command's.
+    pub fn icon(mut self, icon: IconId) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
     /// An item for `command` in section 0, shown as its icon.
     pub fn new(command: impl Into<CommandRef>) -> Self {
-        BarItem { command: command.into(), section: 0, display: ItemDisplay::Icon, keep: FitKeep::Free }
+        BarItem {
+            command: command.into(),
+            label: None,
+            icon: None,
+            section: 0,
+            display: ItemDisplay::Icon,
+            keep: FitKeep::Free,
+            automation_key: None,
+            enabled: true,
+            painted: None,
+        }
     }
 
     /// Puts the item in `section`.
@@ -85,15 +121,38 @@ impl BarItem {
         self.keep = keep;
         self
     }
+
+    /// Names this item for automation.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
+    }
+
+    /// Enables or disables this item independently of its command.
+    #[must_use]
+    pub const fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Paints `text` on a text face in place of the command's label, which stays the tooltip and accessible name.
+    #[must_use]
+    pub fn painted(mut self, text: impl Into<Label>) -> Self {
+        self.painted = Some(text.into());
+        self
+    }
 }
 
 /// The style of a bar item strip: the gap between items, the space around the rule of a section change and the
 /// space between the groups of a vertical strip.
-#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct BarItemsStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
     /// Between an item and the rule of a section change.
     joint: f32,
     /// The clear space of a section change, on both sides of its rule together.
@@ -165,26 +224,65 @@ fn icon_of(resolved: &ResolvedCommand) -> Option<IconSpec<'static>> {
     resolved.icon.clone().map(|name| IconSpec::svg(IconId::from(name)))
 }
 
+fn item_icon(present: &Present) -> Option<IconSpec<'static>> {
+    present.item.icon.clone().map(IconSpec::svg).or_else(|| icon_of(&present.resolved))
+}
+
+fn item_label(present: &Present) -> Label {
+    present.item.label.clone().unwrap_or_else(|| Label::Shared(present.resolved.label.clone()))
+}
+
 /// What the item shows: its display, or its label when the command has no icon for it.
 fn display_of(present: &Present) -> ItemDisplay {
-    if present.item.display != ItemDisplay::Text && icon_of(&present.resolved).is_none() { ItemDisplay::Text } else { present.item.display }
+    match present.item.display {
+        ItemDisplay::Icon | ItemDisplay::IconText if item_icon(present).is_none() => ItemDisplay::Text,
+        display => display,
+    }
 }
 
 /// The face of an item: an icon button, a toggle for a command with a checked state, or a text button. Icon-only faces
 /// take the strip's glyph role.
 fn face_of(present: &Present, glyphs: GlyphRole) -> Face {
     let (item, resolved) = (&present.item, &present.resolved);
-    let icon = icon_of(resolved);
+    let icon = item_icon(present);
     let toggle = resolved.checked.is_some();
-    match (display_of(present), icon) {
+    let face = match (display_of(present), icon) {
         (ItemDisplay::Icon, Some(icon)) if toggle => {
-            Face::Toggle(Box::new(ToggleButton::command(item.command.clone()).icon(icon).icon_only().glyphs(glyphs)))
+            Face::Toggle(Box::new(ToggleButton::command(item.command.clone()).icon(icon).icon_only().glyphs(glyphs).enabled(item.enabled)))
         }
-        (ItemDisplay::Icon, Some(icon)) => Face::Action(Box::new(IconButton::command(icon, item.command.clone()).glyphs(glyphs))),
-        (ItemDisplay::IconText, Some(icon)) if toggle => Face::Toggle(Box::new(ToggleButton::command(item.command.clone()).icon(icon))),
-        (ItemDisplay::IconText, Some(icon)) => Face::Text(Box::new(Button::command(item.command.clone()).variant(Variant::GHOST).icon(icon))),
-        (_, _) if toggle => Face::Toggle(Box::new(ToggleButton::command(item.command.clone()))),
-        (_, _) => Face::Text(Box::new(Button::command(item.command.clone()).variant(Variant::GHOST))),
+        (ItemDisplay::Icon, Some(icon)) => {
+            Face::Action(Box::new(IconButton::command(icon, item.command.clone()).glyphs(glyphs).enabled(item.enabled)))
+        }
+        (ItemDisplay::IconText, Some(icon)) if toggle => {
+            Face::Toggle(Box::new(painted_toggle(ToggleButton::command(item.command.clone()).icon(icon).enabled(item.enabled), item)))
+        }
+        (ItemDisplay::IconText, Some(icon)) => {
+            Face::Text(Box::new(painted(Button::command(item.command.clone()).variant(Variant::GHOST).icon(icon).enabled(item.enabled), item)))
+        }
+        (_, _) if toggle => Face::Toggle(Box::new(painted_toggle(ToggleButton::command(item.command.clone()).enabled(item.enabled), item))),
+        (ItemDisplay::Button, _) => Face::Text(Box::new(painted(Button::command(item.command.clone()).enabled(item.enabled), item))),
+        (_, _) => Face::Text(Box::new(painted(Button::command(item.command.clone()).variant(Variant::GHOST).enabled(item.enabled), item))),
+    };
+    let Some(label) = &item.label else { return face };
+    match face {
+        Face::Action(face) => Face::Action(Box::new((*face).label(label.clone()))),
+        Face::Toggle(face) => Face::Toggle(Box::new((*face).label(label.clone()))),
+        Face::Text(face) => Face::Text(Box::new((*face).label(label.clone()))),
+    }
+}
+
+fn painted_toggle(button: ToggleButton<'static>, item: &BarItem) -> ToggleButton<'static> {
+    match &item.painted {
+        Some(text) => button.painted(text.clone()),
+        None => button,
+    }
+}
+
+/// A short painted label preserves the accessible command name.
+fn painted(button: Button<'static>, item: &BarItem) -> Button<'static> {
+    match &item.painted {
+        Some(text) => button.painted(text.clone()).tight(),
+        None => button,
     }
 }
 
@@ -299,12 +397,13 @@ impl BarItems {
 impl Component for BarItems {
     const ROLE: Role = Role::GROUP;
     type Style = BarItemsStyle;
-    type Output = Response;
+    type Output = BarItemsOutput;
 
     fn style(cx: &StyleCx<'_>, _: BarItemsStyleKey) -> BarItemsStyle {
         let gap = cx.tokens.space.gap.inline;
         BarItemsStyle {
             metrics: Metrics::new().gap(gap),
+            focus: cx.focus_look(),
             joint: gap,
             section_gap: gap * 2.0,
             stack_gap: gap + cx.tokens.space.gap.stack,
@@ -387,14 +486,35 @@ impl Component for BarItems {
         });
         for &(index, cell) in &shown {
             // An edit command's item keeps the focus where it is, so the edit reaches the focused component.
-            let sense = if present[index].resolved.edit { Sense::CLICK | Sense::FOCUS | Sense::KEEP_FOCUS } else { Sense::CLICK | Sense::FOCUS };
-            let part = cx.part(ITEM.at(index as u64), cell).sense(sense).focusable();
-            if display_of(&present[index]) == ItemDisplay::Icon {
+            let enabled = present[index].item.enabled && present[index].resolved.enabled;
+            let sense = Sense::CLICK | Sense::FOCUS | Sense::CONTEXT_CLICK;
+            let sense = if !enabled {
+                Sense::HOVER
+            } else if present[index].resolved.edit {
+                sense | Sense::KEEP_FOCUS
+            } else {
+                sense
+            };
+            let tooltip = if display_of(&present[index]) == ItemDisplay::Icon || present[index].item.painted.is_some() {
                 let resolved = &present[index].resolved;
-                part.tooltip(match &resolved.chord {
-                    Some(chord) => Label::from(crate::contract::tooltip::with_chord(&resolved.label, chord, os)),
-                    None => Label::Shared(resolved.label.clone()),
-                });
+                let label = cx.env.resolve(&item_label(&present[index]));
+                Some(match &resolved.chord {
+                    Some(chord) => Label::from(crate::contract::tooltip::with_chord(label.as_str(), chord, os)),
+                    None => label,
+                })
+            } else {
+                None
+            };
+            let mut part = cx.part(ITEM.at(index as u64), cell).sense(sense).inactive(!enabled);
+            if enabled {
+                part = part.focusable();
+            }
+            // A toggle item's face paints on, and its node reads on, from the part's state.
+            if present[index].resolved.checked == Some(true) {
+                part = part.flags(Flags::CHECKED);
+            }
+            if let Some(tooltip) = tooltip {
+                part.tooltip(tooltip);
             }
         }
         if let Some(more) = more {
@@ -409,7 +529,9 @@ impl Component for BarItems {
         cx.join_roving();
         let Some(laid) = &self.laid else { return };
         for &(index, _) in &laid.shown {
-            if let Some(source) = cx.part_activated(ITEM.at(index as u64)) {
+            if laid.present[index].item.enabled
+                && let Some(source) = cx.part_activated(ITEM.at(index as u64))
+            {
                 cx.fire(laid.present[index].item.command.clone(), source);
             }
         }
@@ -429,7 +551,19 @@ impl Component for BarItems {
                     if previous.is_some_and(|section| section != item.section) {
                         Divider::horizontal().show(ui);
                     }
-                    MenuItem::command(item.command.clone()).show(ui);
+                    let mut row = MenuItem::command(item.command.clone()).enabled(item.enabled);
+                    if !laid.shown.iter().any(|(shown, _)| *shown == index)
+                        && let Some(key) = &item.automation_key
+                    {
+                        row = row.automation_key(key.clone());
+                    }
+                    if let Some(label) = &item.label {
+                        row = row.label(label.clone());
+                    }
+                    if let Some(icon) = &item.icon {
+                        row = row.icon(IconSpec::svg(icon.clone()));
+                    }
+                    row.show(ui);
                     previous = Some(item.section);
                 }
             });
@@ -440,6 +574,16 @@ impl Component for BarItems {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         if cx.resolved.label.is_empty() {
             access.name(Name::Text(cx.words::<BarWords>().items_actions.as_str().to_owned()));
+        }
+        if self.laid.as_ref().is_some_and(|laid| laid.more.is_some()) {
+            access.node(MORE, Role::BUTTON).name = Name::Text(cx.words::<BarWords>().items_more.as_str().to_owned());
+        }
+        if let Some(laid) = &self.laid {
+            for &(index, _) in &laid.shown {
+                if let Some(key) = &laid.present[index].item.automation_key {
+                    access.node(ITEM.at(index as u64), Role::BUTTON).full_key(key.clone());
+                }
+            }
         }
     }
 
@@ -460,7 +604,42 @@ impl Component for BarItems {
         }
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> Response {
-        cx.response.clone()
+    fn finish(self, mut cx: Cx<'_, Self>) -> BarItemsOutput {
+        let request = cx.context_part().and_then(|part| {
+            let laid = self.laid.as_ref()?;
+            let &(index, rect) = laid.shown.iter().find(|&&(index, _)| ITEM.at(index as u64) == part)?;
+            Some(ContextMenuRequest::new(laid.present[index].item.command.clone(), rect.left_bottom()))
+        });
+        let open = crate::contract::overlay::opened_from(&cx.ctx, cx.response.id);
+        let held = cx.memory::<Option<ContextMenuRequest<CommandRef>>>();
+        // A pass reports only its own request; an open menu keeps its request between passes.
+        if request.is_some() || !open {
+            *held = request;
+        }
+        if held
+            .as_ref()
+            .is_some_and(|request| !self.laid.as_ref().is_some_and(|laid| laid.present.iter().any(|present| present.item.command == request.key)))
+        {
+            *held = None;
+        }
+        let menu = held.clone();
+        BarItemsOutput { response: cx.response.clone(), menu }
+    }
+}
+
+/// The strip's response and the item whose context menu is open.
+#[non_exhaustive]
+pub struct BarItemsOutput {
+    /// The strip's response.
+    pub response: Response,
+    /// The item whose context menu is open, held while its menu stays open.
+    pub menu: Option<ContextMenuRequest<CommandRef>>,
+}
+
+impl crate::contract::Outcome for BarItemsOutput {
+    type Value = crate::contract::NoValue;
+
+    fn response(&self) -> &Response {
+        &self.response
     }
 }
