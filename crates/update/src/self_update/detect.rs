@@ -154,10 +154,56 @@ pub(super) fn can_self_update_at(app: &App, exe: &Path, opted_in: bool) -> bool 
     current_at(app, exe, opted_in).is_some() && (opted_in || is_signed(exe))
 }
 
-/// Whether `exe` carries a valid Authenticode signature.
+/// Whether `exe` carries an Authenticode signature. It reads only the program's headers and
+/// signature entry: verifying the signature hashes the whole program, which takes about a second
+/// for a 300 MB program. The update helper verifies the signature in full before it installs
+/// anything (`helper::signed_like`), and refuses a copy whose signature does not verify.
 #[cfg(windows)]
 pub(super) fn is_signed(exe: &Path) -> bool {
-    verifysign::verify_file(exe).is_ok()
+    std::fs::File::open(exe).is_ok_and(|mut file| has_signature_entry(&mut file))
+}
+
+/// Whether the Windows program read by `file` has a certificate table whose first entry is a
+/// PKCS #7 signature (`WIN_CERT_TYPE_PKCS_SIGNED_DATA`), as Authenticode stores it. Reads the
+/// DOS header, the PE headers and the entry's 8-byte header, and nothing else.
+#[cfg(any(windows, test))]
+pub(super) fn has_signature_entry<R: std::io::Read + std::io::Seek>(file: &mut R) -> bool {
+    use std::io::SeekFrom;
+    let mut read_at = |offset: u64, buf: &mut [u8]| file.seek(SeekFrom::Start(offset)).and_then(|_| file.read_exact(buf)).is_ok();
+    let u16_at = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+    let u32_at = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let mut dos = [0u8; 64];
+    if !read_at(0, &mut dos) || &dos[..2] != b"MZ" {
+        return false;
+    }
+    let pe = u64::from(u32_at(&dos, 0x3c));
+    // The PE signature (4 bytes), the file header (20) and the optional header's magic (2).
+    let mut head = [0u8; 26];
+    if !read_at(pe, &mut head) || &head[..4] != b"PE\0\0" {
+        return false;
+    }
+    // The data directories follow the optional header's fixed fields; the certificate table is
+    // the fifth directory.
+    let directories = match u16_at(&head, 24) {
+        0x10b => 96,
+        0x20b => 112,
+        _ => return false,
+    };
+    let optional = pe + 24;
+    let mut count = [0u8; 4];
+    if !read_at(optional + directories - 4, &mut count) || u32_at(&count, 0) < 5 {
+        return false;
+    }
+    let mut entry = [0u8; 8];
+    if !read_at(optional + directories + 4 * 8, &mut entry) {
+        return false;
+    }
+    let (offset, size) = (u32_at(&entry, 0), u32_at(&entry, 4));
+    if offset == 0 || size < 8 {
+        return false;
+    }
+    let mut cert = [0u8; 8];
+    read_at(u64::from(offset), &mut cert) && u32_at(&cert, 0) >= 8 && u16_at(&cert, 6) == 0x0002
 }
 
 /// Only Windows refuses an unsigned copy's update.

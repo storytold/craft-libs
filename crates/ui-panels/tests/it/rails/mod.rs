@@ -3,16 +3,18 @@
 
 pub(crate) mod drawer;
 pub(crate) mod extras;
+pub(crate) mod flyout_hold_threshold;
 pub(crate) mod locate;
 pub(crate) mod work;
 
 use craft_behavior::{GesturePhase, Mixed, PartKey};
 use craft_ui::contract::overlay::{PlacementChange, PlacementKind};
-use craft_ui::contract::{Props as _, Role, Show as _};
+use craft_ui::contract::{Props as _, Role, Show as _, Tracked};
 use craft_ui::docking::{FloatingGroup, GroupDrag};
-use craft_ui::rails::{FlyoutButton, RailTool};
+use craft_ui::rails::{FlyoutButton, FlyoutReleaseAway, LastUsed, RailTool, ToolRail, ToolSlot};
 use craft_ui::runtime::commands::EditCommands;
 use craft_ui::runtime::drag;
+use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{moved, press, secondary};
@@ -24,7 +26,7 @@ use std::rc::Rc;
 const UNDO: u8 = 1;
 const REDO: u8 = 2;
 const CUT: u8 = 3;
-/// More than the 0.5 s a press must be held to open the flyout.
+/// More than the 0.15 s a press must be held to open the flyout.
 const HELD: f64 = 0.7;
 
 fn tools(ids: &[u8]) -> Vec<RailTool<u8>> {
@@ -82,6 +84,30 @@ fn button(rig: &Rig) -> craft_ui::testing::Target {
 }
 
 #[trial]
+fn a_host_title_names_only_the_button_and_keeps_its_command_shortcut() {
+    let mut fixture = Fixture::new(|ui| {
+        let all = tools(&[UNDO]);
+        FlyoutButton::new(&all, &UNDO).button_title(craft_ui::runtime::env::Label::from("Reverse the last edit")).show(ui);
+    });
+    fixture.settle();
+    let button = fixture.by_label("Reverse the last edit").expect("the face uses the supplied name");
+    let command = craft_ui::runtime::commands::resolve(fixture.ctx(), EditCommands::Undo);
+    assert_eq!(command.label.as_ref(), "Undo", "the command keeps its own title");
+    let chord = command.chord_text.as_deref().expect("Undo has a shortcut");
+    let tip = format!("Reverse the last edit ({chord})");
+    fixture.frame(vec![moved(button.center())]);
+    fixture.advance(craft_ui::contract::tooltip::DELAY);
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text == tip), "the button shows the new title and its command's shortcut");
+
+    fixture.click(&button);
+    fixture.idle(2);
+    let fired = take_output(fixture.ctx()).fired;
+    assert_eq!(fired.len(), 1);
+    assert_eq!(fired[0].command, EditCommands::Undo.into(), "the same command still fires");
+}
+
+#[trial]
 fn a_click_selects_the_shown_tool_and_holding_opens_the_flyout() {
     let mut clicked_rig = rig(true);
     let target = button(&clicked_rig);
@@ -111,6 +137,72 @@ fn dragging_a_press_away_opens_the_flyout_and_releasing_over_a_row_picks_it() {
     dragged.fixture.frame(vec![craft_ui::testing::pointer::moved(row.center())]);
     dragged.fixture.release_at(row.center()).idle(2);
     assert_eq!(*dragged.selected.borrow(), [REDO], "releasing over Redo picks it and nothing else");
+}
+
+/// Under `FlyoutReleaseAway::StaysOpen` (FilmCraft's) a flyout opened by dragging the press away stays open when that
+/// press is released over neither the flyout nor the button: only a release over the bar or a row ends it, and the
+/// release picks and fires nothing. The default closes it (photocraft#17831; `rails::extras`).
+#[trial]
+fn a_dragged_open_flyout_released_elsewhere_stays_open() {
+    let mut dragged = rig(true);
+    let mut root = RootEnv::default();
+    root.values.set(FlyoutReleaseAway::StaysOpen);
+    dragged.fixture.root(root);
+    let target = button(&dragged);
+    let away = Vec2::new(target.rect.width() * 1.5, 0.0);
+    dragged.fixture.drag_hold_at(target.center(), away);
+    dragged.fixture.idle(2);
+    let flyout = dragged.fixture.by_role(Role::MENU).first().expect("a press dragged off the button opens the flyout").rect;
+    let _ = fired(&dragged);
+    // Under the button and past the flyout's bottom: over no row, no bar and not the button.
+    let elsewhere = Pos2::new(target.rect.center().x, flyout.bottom().max(target.rect.bottom()) + target.rect.height());
+    assert!(!flyout.contains(elsewhere) && !target.rect.contains(elsewhere), "{elsewhere:?} is off the flyout {flyout:?} and the button");
+    dragged.fixture.frame(vec![moved(elsewhere)]);
+    dragged.fixture.release_at(elsewhere).idle(2);
+    assert!(!dragged.fixture.by_role(Role::MENU).is_empty(), "a release elsewhere leaves the flyout open");
+    assert_eq!(fired(&dragged), 0, "a release elsewhere fires nothing");
+    assert!(dragged.selected.borrow().is_empty(), "a release elsewhere selects no tool");
+}
+
+/// A rail keyed `tools` names each slot's button by the tool it shows, `tools.<tool>`, and with a flyout open each of
+/// its rows `tools.select.<tool>`; a group's tool the button does not show has no key on the rail.
+#[trial]
+fn a_keyed_rail_names_its_slots_and_flyout_rows() {
+    // The rail's keys need a `ToolRail`, which `rig` (a lone `FlyoutButton`) does not show; built as `locate.rs` does.
+    let keyed = |ids: &[u8]| -> Vec<RailTool<u8>> {
+        tools(ids)
+            .into_iter()
+            .map(|tool| {
+                let name = match tool.id {
+                    UNDO => "Undo",
+                    REDO => "Redo",
+                    _ => "Cut",
+                };
+                tool.key(name)
+            })
+            .collect()
+    };
+    let slots = Tracked::new(vec![ToolSlot::new(0, keyed(&[UNDO, REDO])), ToolSlot::new(1, keyed(&[CUT]))]);
+    let last = Tracked::new(LastUsed::default());
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ToolRail::new("Tools", &slots, &UNDO, &last).automation_key("tools").show_rail(ui, |_, _| {});
+    });
+    fixture.settle();
+    let undo = fixture.by_label("Undo").expect("the first slot shows Undo");
+    let cut = fixture.by_label("Cut").expect("the second slot shows Cut");
+    assert_eq!(fixture.tree().find_key("tools.Undo"), vec![undo.node], "a slot's button is keyed by the tool it shows");
+    assert_eq!(fixture.tree().find_key("tools.Cut"), vec![cut.node], "every slot's button is keyed");
+    assert!(fixture.tree().find_key("tools.Redo").is_empty(), "a group's tool the button does not show has no key on the rail");
+
+    fixture.press(&undo);
+    fixture.advance(HELD);
+    fixture.idle(3);
+    assert!(!fixture.by_role(Role::MENU).is_empty(), "a held press opens the flyout");
+    let redo = fixture.by_label("Redo").expect("the flyout lists Redo");
+    assert_eq!(fixture.tree().find_key("tools.select.Redo"), vec![redo.node], "the hidden tool's row is keyed under `select`");
+    let undo_row = fixture.tree().find_key("tools.select.Undo");
+    assert_eq!(undo_row.len(), 1, "the shown tool's row is keyed under `select` too");
+    assert_ne!(undo_row[0], undo.node, "the shown tool's row is its own node, apart from the slot's button");
 }
 
 /// The flyout marks only the shown tool, with a check, as the reference application's tool flyouts do: the other
@@ -201,6 +293,101 @@ fn a_tool_groups_button_is_one_node_that_reports_and_opens_the_flyout() {
     fixture.frame(vec![press(mark.center())]).idle(2);
     assert!(!fixture.by_role(Role::MENU).is_empty(), "a press on the mark opens the flyout without a hold");
     assert_eq!(named(&fixture).len(), 1, "the open flyout leaves one node named after the tool");
+}
+
+/// A tool group's corner triangle is drawn with sides of at least 4 points in every density, and the corner a press
+/// opens the flyout from holds the whole triangle.
+#[trial]
+fn a_tool_groups_corner_triangle_is_large_enough_to_see_and_press() {
+    for density in [craft_theme::Size::Compact, craft_theme::Size::Comfortable] {
+        let owner = Rc::new(Cell::new(None));
+        let seen = owner.clone();
+        let all = tools(&[UNDO, REDO]);
+        let mut fixture = Fixture::new(move |ui| {
+            let out = FlyoutButton::new(&all, &UNDO).show(ui);
+            seen.set(Some(out.response.id));
+        });
+        fixture.density(density).settle();
+        let button = fixture.by_label("Undo").expect("the rail button").rect;
+        let shapes = fixture.frame_shapes();
+        // Antialiasing moves the opaque vertices inward and the transparent fringe outward by the same amount, so the
+        // triangle's own outline lies halfway between the two.
+        let triangles: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id == egui::TextureId::default() => {
+                    let opaque =
+                        Rect::from_points(&mesh.vertices.iter().filter(|vertex| vertex.color.a() > 0).map(|vertex| vertex.pos).collect::<Vec<_>>());
+                    let fringe = mesh.calc_bounds();
+                    Some(Rect::from_min_max(opaque.min.lerp(fringe.min, 0.5), opaque.max.lerp(fringe.max, 0.5)))
+                }
+                _ => None,
+            })
+            .filter(|bounds| button.contains_rect(*bounds) && bounds.width() < button.width() / 2.0 && bounds.min.x > button.center().x)
+            .collect();
+        let [triangle] = triangles[..] else { panic!("{density:?}: one corner triangle, not {triangles:?}") };
+        assert!(triangle.width() >= 3.9 && triangle.height() >= 3.9, "{density:?}: the triangle {triangle:?} is too small to see");
+        let mark = fixture.part_rect(owner.get().expect("the flyout button shows"), PartKey::new("mark")).expect("the corner mark");
+        assert!(mark.expand(0.5).contains_rect(triangle), "{density:?}: the press area {mark:?} does not hold the triangle {triangle:?}");
+        assert!(!mark.contains(button.center()), "{density:?}: the press area {mark:?} covers the middle of the button {button:?}");
+        let glyph = glyph_bounds(&shapes, button);
+        assert!(!mark.intersects(glyph.shrink(0.5)), "{density:?}: the press area {mark:?} overlaps the glyph {glyph:?}");
+    }
+}
+
+/// The bounds of the textured glyph mesh drawn on `button`.
+fn glyph_bounds(shapes: &[egui::Shape], button: Rect) -> Rect {
+    let glyphs: Vec<Rect> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => Some(mesh.calc_bounds()),
+            _ => None,
+        })
+        .filter(|bounds| button.contains_rect(*bounds))
+        .collect();
+    let [glyph] = glyphs[..] else { panic!("one glyph on the button, not {glyphs:?}") };
+    glyph
+}
+
+/// The color of the opaque vertices of the corner triangle and of the glyph drawn on `button`.
+fn corner_and_glyph_colors(shapes: &[egui::Shape], button: Rect) -> (egui::Color32, egui::Color32) {
+    let mut corner = None;
+    let mut glyph = None;
+    for shape in shapes {
+        let egui::Shape::Mesh(mesh) = shape else { continue };
+        let bounds = mesh.calc_bounds();
+        if !button.contains_rect(bounds) {
+            continue;
+        }
+        let Some(vertex) = mesh.vertices.iter().find(|vertex| vertex.color.a() > 0) else { continue };
+        if mesh.texture_id != egui::TextureId::default() {
+            glyph = Some(vertex.color);
+        } else if bounds.width() < button.width() / 2.0 && bounds.min.x > button.center().x {
+            corner = Some(vertex.color);
+        }
+    }
+    (corner.expect("a corner triangle"), glyph.expect("a glyph"))
+}
+
+/// A tool group's corner triangle is drawn in the glyph's resting ink, selected or not, and keeps that ink while the
+/// face is drawn unavailable.
+#[trial]
+fn a_tool_groups_corner_triangle_is_drawn_in_the_glyphs_ink() {
+    for selected in [false, true] {
+        let colors = |enabled: bool| {
+            let all = tools(&[UNDO, REDO, CUT]);
+            let mut fixture = Fixture::new(move |ui| {
+                FlyoutButton::new(&all, &UNDO).selected(selected).enabled(enabled).show(ui);
+            });
+            fixture.settle();
+            let button = fixture.by_role(Role::BUTTON).first().map(|node| node.rect).expect("the rail button");
+            corner_and_glyph_colors(&fixture.frame_shapes(), button)
+        };
+        let (corner, glyph) = colors(true);
+        assert_eq!(corner, glyph, "selected {selected}: the triangle is drawn in {corner:?}, the glyph in {glyph:?}");
+        let (dimmed, _) = colors(false);
+        assert_eq!(dimmed, glyph, "selected {selected}: the unavailable triangle is drawn in {dimmed:?}, not the glyph's ink {glyph:?}");
+    }
 }
 
 /// A rail button tells assistive technology which tool is the current one: the current tool's button is pressed and

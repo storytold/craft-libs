@@ -6,9 +6,10 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::display::Text;
 use craft_ui::runtime::env::{Env, RootEnv};
+use craft_ui::runtime::open::OpenRequest;
 use craft_ui::shell::{
-    FolderListing, PINNED_FILES_SHOWN, PinnedFile, PinnedFolder, RecentFile, RecentList, RecentRemove, RecentSort, RecentView, ShellWords,
-    StartAction, StartLayout, StartLink, StartPlace, StartScreen, Template,
+    FolderListing, PINNED_FILES_SHOWN, PinnedFile, PinnedFolder, RecentFile, RecentList, RecentRemove, RecentRows, RecentSort, RecentView,
+    ShellWords, StartAction, StartLayout, StartLink, StartPlace, StartScreen, Template,
 };
 use craft_ui::testing::pointer::{moved, secondary};
 use craft_ui::testing::{Fixture, Target, trial};
@@ -647,6 +648,306 @@ fn the_pinned_section_takes_the_apps_title() {
     assert!(!fixture.texts().iter().any(|run| run.text == "Pinned Folders"), "the built-in word is replaced");
 }
 
+/// An app may name the recent files itself (`recent_title`), in place of the built-in "Recent", on a Column page and
+/// over the list view; the title also names the list.
+#[trial]
+fn the_recent_section_takes_the_apps_title() {
+    for layout in [StartLayout::Column, StartLayout::default()] {
+        let files = vec![RecentFile::new("/tmp/work/Poster.psd", "Poster.psd")];
+        let (mut view, mut sort) = (RecentView::List, RecentSort::Opened);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files).layout(layout).recent_title("Recent Files").show(ui);
+        });
+        fixture.room(egui::Vec2::new(1100.0, 700.0)).settle();
+        assert!(fixture.texts().iter().any(|run| run.text == "Recent Files"), "the app's title heads the section in {layout:?}");
+        assert!(!fixture.texts().iter().any(|run| run.text == "Recent"), "the built-in word is replaced in {layout:?}");
+        let list = fixture
+            .by_role(Role::LIST_BOX)
+            .into_iter()
+            .chain(fixture.by_role(Role::LIST))
+            .find(|list| fixture.tree().name_of(list.node) == Some("Recent Files"));
+        assert!(list.is_some(), "the app's title names the list in {layout:?}");
+    }
+}
+
+/// The painted recent rows of `files` on a Column page with `rows`, the accent text color of the page's theme, and the
+/// fixture, in a 1600 by 900 room.
+fn column_rows(files: Vec<RecentFile>, rows: RecentRows) -> (Fixture, Rc<RefCell<egui::Color32>>, Log) {
+    let accent = Rc::new(RefCell::new(egui::Color32::TRANSPARENT));
+    let seen_accent = Rc::clone(&accent);
+    let log: Log = Rc::default();
+    let seen = Rc::clone(&log);
+    let mut fixture = Fixture::new(move |ui| {
+        *seen_accent.borrow_mut() = egui::Color32::from(craft_theme::Srgba::from(Env::of(ui).tokens.color.accent.text));
+        let (mut view, mut sort) = (RecentView::Grid, RecentSort::Opened);
+        let out = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files)
+            .layout(StartLayout::Column)
+            .title("Welcome")
+            .recent_rows(rows)
+            .show(ui);
+        seen.borrow_mut().extend(out.actions);
+    });
+    fixture.room(egui::Vec2::new(1600.0, 900.0)).settle();
+    log.borrow_mut().clear();
+    (fixture, accent, log)
+}
+
+/// The color of the run `text` the frame draws inside `within`.
+fn ink_in(fixture: &mut Fixture, text: &str, within: egui::Rect) -> Option<egui::Color32> {
+    fixture.frame_shapes().iter().find_map(|shape| match shape {
+        egui::Shape::Text(shown) if shown.galley.text() == text && within.contains(shown.pos) => {
+            shown.galley.job.sections.first().map(|section| section.format.color)
+        }
+        _ => None,
+    })
+}
+
+/// `RecentRows::OneLine` draws each recent file on one line: a row shorter than the two-line row, the folder after the
+/// name on the name's line, the name in the accent ink and the folder in the two-line row's detail ink, at rest and
+/// once the row is selected. The row keeps the two-line row's name and still opens its file on a click.
+#[trial]
+fn one_line_recent_rows_put_the_folder_beside_the_accent_name() {
+    let files = || vec![RecentFile::new("/tmp/work/Poster.psd", "Poster.psd"), RecentFile::new("/tmp/work/Flyer.psd", "Flyer.psd")];
+    let (mut two, _, _) = column_rows(files(), RecentRows::TwoLines);
+    let (mut one, accent, log) = column_rows(files(), RecentRows::OneLine);
+    let (tall, short) = (target(&two, "Poster.psd, /tmp/work").rect, target(&one, "Poster.psd, /tmp/work").rect);
+    assert!(short.height() < tall.height(), "a one-line row ({short:?}) is shorter than a two-line row ({tall:?})");
+    let flyer = target(&one, "Flyer.psd, /tmp/work").rect;
+    assert!(flyer.top() >= short.bottom() - 0.5, "the rows do not overlap: {short:?} {flyer:?}");
+    let runs = one.texts();
+    let in_row = |text: &str| runs.iter().find(|run| run.text == text && short.contains(run.rect.center())).map(|run| run.rect);
+    let (name, folder) = (in_row("Poster.psd").expect("the name shows"), in_row("/tmp/work").expect("the folder shows in the row"));
+    assert!(folder.left() > name.right(), "the folder follows the name: {name:?} {folder:?}");
+    assert!(folder.center().y > name.top() && folder.center().y < name.bottom(), "the folder is on the name's line: {name:?} {folder:?}");
+
+    let accent = *accent.borrow();
+    assert_eq!(ink_in(&mut one, "Poster.psd", short), Some(accent), "the name is in the accent ink");
+    let detail = ink_in(&mut two, "/tmp/work", tall).expect("the two-line row draws its folder");
+    assert_eq!(ink_in(&mut one, "/tmp/work", short), Some(detail), "at rest the folder is in the detail ink");
+
+    // A click selects the row: its folder takes the selected row's detail ink, as the two-line row's does.
+    let row = target(&one, "Poster.psd, /tmp/work");
+    one.click(&row).idle(2);
+    assert!(log.borrow().contains(&StartAction::OpenRecent(PathBuf::from("/tmp/work/Poster.psd"))), "a click opens the file: {:?}", log.borrow());
+    let row = target(&two, "Poster.psd, /tmp/work");
+    two.click(&row).idle(2);
+    let selected = ink_in(&mut two, "/tmp/work", tall).expect("the selected two-line row draws its folder");
+    assert_eq!(ink_in(&mut one, "/tmp/work", short), Some(selected), "a selected row's folder is in the selected detail ink");
+}
+
+/// The time the column tables count ages from.
+const NOW: i64 = 1_800_000_000;
+
+/// A start screen's list view of two recent files in `RecentRows::Columns`, in `sort` order: Zebra.psd, opened an hour
+/// ago, with no format of its own; and Apple.tif, opened three days ago, a "TIFF" of 77 KB. Every action goes to the log.
+fn column_table(sort: RecentSort) -> (Fixture, Log) {
+    let log: Log = Rc::default();
+    let seen = Rc::clone(&log);
+    let files = vec![
+        RecentFile::new("/tmp/work/Zebra.psd", "Zebra.psd").opened(NOW - 3_600).size(5 * 1024 * 1024),
+        RecentFile::new("/tmp/work/Apple.tif", "Apple.tif").opened(NOW - 3 * 86_400).kind("TIFF").size(77 * 1024),
+    ];
+    let (mut view, mut sort) = (RecentView::List, sort);
+    let mut fixture = Fixture::new(move |ui| {
+        let out = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files).recent_rows(RecentRows::Columns).now(NOW).show(ui);
+        seen.borrow_mut().extend(out.actions);
+    });
+    fixture.room(egui::Vec2::new(1100.0, 700.0)).settle();
+    log.borrow_mut().clear();
+    (fixture, log)
+}
+
+/// The column headers, left to right, with their names.
+fn column_headers(fixture: &Fixture) -> Vec<(String, Target)> {
+    let mut headers: Vec<(String, Target)> = fixture
+        .by_role(Role::COLUMN_HEADER)
+        .into_iter()
+        .filter_map(|header| fixture.tree().name_of(header.node).map(|name| (name.to_owned(), header)))
+        .collect();
+    headers.sort_by(|a, b| a.1.rect.left().total_cmp(&b.1.rect.left()));
+    headers
+}
+
+/// The painted run `text`.
+fn run(fixture: &Fixture, text: &str) -> egui::Rect {
+    fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect).unwrap_or_else(|| panic!("{text} is drawn"))
+}
+
+/// `RecentRows::Columns` heads the list with Name, Type, Recent and Size, and puts each file's format, age and size
+/// under their headers on its name's line: the name without its extension, the app's format or else the extension in
+/// capitals, how long ago it opened, and its size. Last Opened puts the newest first and marks the Recent header
+/// descending; Name marks the Name header instead. A click still opens a file and its revealed remove part removes it.
+#[trial]
+fn column_rows_show_type_recent_and_size_under_their_headers() {
+    let (mut fixture, log) = column_table(RecentSort::Opened);
+    let headers = column_headers(&fixture);
+    let names: Vec<&str> = headers.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["Name", "Type", "Recent", "Size"], "the header names the columns in reading order");
+    let header = |name: &str| headers.iter().find(|(held, _)| held == name).map(|(_, header)| header.rect).expect("the header shows");
+
+    let (zebra, apple) = (run(&fixture, "Zebra"), run(&fixture, "Apple"));
+    assert!(zebra.bottom() <= apple.top(), "the file opened last comes first: {zebra:?} {apple:?}");
+    assert!(!fixture.texts().iter().any(|run| run.text == "Zebra.psd"), "the name shows without its extension");
+    let under = |column: &str, row: egui::Rect| {
+        let span = header(column);
+        fixture
+            .texts()
+            .iter()
+            .filter(|run| run.rect.center().x > span.left() && run.rect.center().x < span.right())
+            .filter(|run| run.rect.center().y > row.top() && run.rect.center().y < row.bottom())
+            .map(|run| run.text.clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(under("Type", apple).contains(&"TIFF".to_owned()), "the app's format names the type: {:?}", under("Type", apple));
+    assert!(under("Type", zebra).contains(&"PSD".to_owned()), "without one the extension does: {:?}", under("Type", zebra));
+    for column in ["Recent", "Size"] {
+        for row in [zebra, apple] {
+            assert!(!under(column, row).is_empty(), "{column} has a value on the row at {row:?}");
+        }
+    }
+    assert_ne!(under("Recent", zebra), under("Recent", apple), "the ages differ with the times the files opened");
+    assert_ne!(under("Size", zebra), under("Size", apple), "the sizes differ with the files'");
+
+    let sort_of = |fixture: &Fixture, name: &str| {
+        column_headers(fixture).into_iter().find(|(held, _)| held == name).and_then(|(_, header)| fixture.tree().sort_of(header.node))
+    };
+    assert_eq!(sort_of(&fixture, "Recent"), Some(true), "Last Opened marks the Recent header newest first");
+    assert_eq!(sort_of(&fixture, "Name"), None, "only the sorted column is marked");
+
+    fixture.click_at(apple.center()).idle(2);
+    assert!(log.borrow().contains(&StartAction::OpenRecent(PathBuf::from("/tmp/work/Apple.tif"))), "a click opens the file: {:?}", log.borrow());
+    log.borrow_mut().clear();
+    fixture.frame(vec![moved(zebra.center())]).idle(2);
+    let remove = target(&fixture, "Remove Zebra.psd from Recent");
+    fixture.click(&remove).idle(2);
+    assert!(log.borrow().contains(&StartAction::RemoveRecent(PathBuf::from("/tmp/work/Zebra.psd"))), "the remove part removes: {:?}", log.borrow());
+
+    let (by_name, _) = column_table(RecentSort::Name);
+    assert!(run(&by_name, "Apple").bottom() <= run(&by_name, "Zebra").top(), "Name sorts by name");
+    assert_eq!(sort_of(&by_name, "Name"), Some(false), "Name marks the Name header");
+    assert_eq!(sort_of(&by_name, "Recent"), None, "and not the Recent header");
+}
+
+/// The column table's header has no menu of its own, and a right-click on it opens no file's menu even after a row has
+/// had one.
+#[trial]
+fn a_right_click_on_a_column_header_opens_no_menu() {
+    let (mut fixture, _) = column_table(RecentSort::Opened);
+    let right_click = |fixture: &mut Fixture, at: egui::Pos2| {
+        fixture.frame(vec![moved(at)]).frame(vec![secondary(at, true)]).frame(vec![secondary(at, false)]).idle(2);
+    };
+    let row = run(&fixture, "Apple").center();
+    right_click(&mut fixture, row);
+    assert!(fixture.by_label("Clear Recent Files").is_some(), "a row has the recent menu");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    let header = column_headers(&fixture).into_iter().find(|(name, _)| name == "Type").expect("the header shows").1.rect;
+    right_click(&mut fixture, header.center());
+    assert!(fixture.by_label("Clear Recent Files").is_none(), "no recent menu on the header");
+    assert!(fixture.by_label("Reset Columns").is_none(), "and no header menu");
+}
+
+/// The column table orders Name by the names it shows, takes the extension as the type where the app's is blank, takes
+/// no type from a dot that starts no extension, and keeps the Name column wide in a narrow room.
+#[trial]
+fn column_rows_order_and_split_names_as_shown() {
+    let files: Vec<RecentFile> = ["Report 2.psd", "Report.psd", "Dr. Smith notes"]
+        .into_iter()
+        .map(|name| RecentFile::new(format!("/tmp/work/{name}"), name).kind(" "))
+        .collect();
+    let (mut view, mut sort) = (RecentView::List, RecentSort::Name);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files).recent_rows(RecentRows::Columns).show(ui);
+    });
+    fixture.room(egui::Vec2::new(1100.0, 700.0)).settle();
+    assert!(run(&fixture, "Report").bottom() <= run(&fixture, "Report 2").top(), "ascending by the name shown");
+    assert_eq!(fixture.texts().iter().filter(|run| run.text == "PSD").count(), 4, "a blank format gives way to the extension");
+    let _ = run(&fixture, "Dr. Smith notes");
+
+    let name_width =
+        |fixture: &Fixture| column_headers(fixture).into_iter().find(|(name, _)| name == "Name").expect("the header shows").1.rect.width();
+    fixture.room(egui::Vec2::new(360.0, 700.0)).settle();
+    let headers = column_headers(&fixture);
+    let recent = headers.iter().find(|(name, _)| name == "Recent").expect("the header shows").1.rect.width();
+    assert!(name_width(&fixture) > recent, "Name is not squeezed below the other columns: {} {recent}", name_width(&fixture));
+}
+
+/// `StartScreen::recent_type_badges` shows a recent card's name without its extension and the extension in capitals on
+/// a badge that names the file type to assistive technology. Without it the card shows the whole name and no badge.
+#[trial]
+fn recent_cards_can_badge_the_extension() {
+    for badges in [false, true] {
+        let files = vec![RecentFile::new("/tmp/work/Poster.psd", "Poster.psd")];
+        let (mut view, mut sort) = (RecentView::Grid, RecentSort::Opened);
+        let mut fixture = Fixture::new(move |ui| {
+            let screen = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files);
+            let _ = if badges { screen.recent_type_badges() } else { screen }.show(ui);
+        });
+        fixture.room(egui::Vec2::new(1100.0, 700.0)).settle();
+        let drawn = |text: &str| fixture.texts().iter().any(|run| run.text == text);
+        assert_eq!(drawn("Poster"), badges, "the name without its extension shows with badges ({badges})");
+        assert_eq!(drawn("Poster.psd"), !badges, "the whole name shows without badges ({badges})");
+        assert_eq!(drawn("PSD"), badges, "the badge shows the extension in capitals ({badges})");
+        let named = fixture.tree().keys().into_iter().any(|key| fixture.tree().name_of(key).is_some_and(|name| name.contains("File type: PSD")));
+        assert_eq!(named, badges, "the badge's file type is part of the card's accessible name ({badges})");
+    }
+}
+
+/// Badged cards drop the extension from the name, so Name orders them by what they show.
+#[trial]
+fn badged_cards_order_by_the_name_shown() {
+    let files: Vec<RecentFile> = ["Report 2.psd", "Report.psd"].into_iter().map(|name| RecentFile::new(format!("/tmp/work/{name}"), name)).collect();
+    let (mut view, mut sort) = (RecentView::Grid, RecentSort::Name);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &files).recent_type_badges().show(ui);
+    });
+    fixture.room(egui::Vec2::new(1100.0, 700.0)).settle();
+    let (report, second) = (run(&fixture, "Report"), run(&fixture, "Report 2"));
+    assert!(report.right() <= second.left(), "ascending by the name shown: {report:?} {second:?}");
+}
+
+/// The textured meshes a frame paints inside `within`: each one's texture and texture coordinates.
+fn textures_in(shapes: &[egui::Shape], within: egui::Rect, out: &mut Vec<(egui::TextureId, Vec<[u32; 2]>)>) {
+    for shape in shapes {
+        match shape {
+            egui::Shape::Vec(inner) => textures_in(inner, within, out),
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() && within.contains(mesh.calc_bounds().center()) => {
+                out.push((mesh.texture_id, mesh.vertices.iter().map(|vertex| [vertex.uv.x.to_bits(), vertex.uv.y.to_bits()]).collect()));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A two-line recent row whose file has no picture draws the list's `icon` on its thumbnail tile, and the `file` icon
+/// when the list names none.
+#[trial]
+fn a_recent_row_without_a_picture_draws_the_lists_icon_on_its_tile() {
+    use craft_behavior::IconId;
+    use craft_ui::primitives::textures::{FakeThumbSource, ThumbnailOptions, Thumbnails};
+    use craft_ui::shell::ThumbKey;
+    let files = |name: &str| vec![RecentFile::new(format!("/tmp/{name}/{name}.psd"), format!("{name}.psd"))];
+    let (clock, plain) = (files("clock"), files("plain"));
+    let source = FakeThumbSource::<ThumbKey>::new()
+        .blank([ThumbKey::Recent(PathBuf::from("/tmp/clock/clock.psd")), ThumbKey::Recent(PathBuf::from("/tmp/plain/plain.psd"))]);
+    let mut fixture = Fixture::new(move |ui| {
+        let thumbnails = Thumbnails::<ThumbKey>::in_context(ui.ctx(), "recent-icon", ThumbnailOptions::new());
+        ui.push_id("clock", |ui| {
+            let _ = RecentList::new(&clock).heading("Clock").icon(IconId::new("clock")).thumbnails(&thumbnails, &source).show(ui);
+        });
+        ui.push_id("plain", |ui| {
+            let _ = RecentList::new(&plain).heading("Plain").thumbnails(&thumbnails, &source).show(ui);
+        });
+    });
+    fixture.room(egui::Vec2::new(700.0, 700.0)).settle();
+    let (clock, plain) = (target(&fixture, "clock.psd, /tmp/clock").rect, target(&fixture, "plain.psd, /tmp/plain").rect);
+    let shapes = fixture.frame_shapes();
+    let (mut drawn_clock, mut drawn_plain) = (Vec::new(), Vec::new());
+    textures_in(&shapes, clock, &mut drawn_clock);
+    textures_in(&shapes, plain, &mut drawn_plain);
+    assert!(!drawn_clock.is_empty() && !drawn_plain.is_empty(), "both tiles draw an icon: {drawn_clock:?} {drawn_plain:?}");
+    assert_ne!(drawn_clock, drawn_plain, "the list's icon replaces the file icon on the tile");
+}
+
 fn home_screen(has_recent: bool) -> (Fixture, Log) {
     let log: Log = Rc::default();
     let seen = Rc::clone(&log);
@@ -1092,7 +1393,8 @@ fn a_column_call_to_action_is_a_pill_that_opens_its_url() {
     assert!(fixture.by_role(Role::LINK).iter().any(|plain| plain.node == link.node), "the other links are links");
     assert!(pill.rect.height() > link.rect.height(), "the pill stands taller than a link: {:?} {:?}", pill.rect, link.rect);
     fixture.click(&pill).idle(2);
-    assert!(fixture.opened().iter().any(|(url, _)| url == "https://example.com/chat"), "the pill opens its URL: {:?}", fixture.opened());
+    let opens = fixture.opened().iter().any(|request| matches!(request, OpenRequest::Url { url, .. } if url == "https://example.com/chat"));
+    assert!(opens, "the pill opens its URL: {:?}", fixture.opened());
 }
 
 /// The fill under `link` in the painted frame of a start page in `layout` and a `room`, under `root`: the last filled
@@ -1206,6 +1508,39 @@ fn a_column_page_follows_its_page_sizes() {
     assert!(high.0 > low.0 && high.1 > low.1, "a larger margin lowers the column and a larger action height raises the pill: {low:?} {high:?}");
 }
 
+/// A Column page whose column fits its view does not scroll, even when the margin under the column does not fit: a
+/// wheel leaves the page where it is. A column taller than its view scrolls to its end with the whole margin under its
+/// last link.
+#[trial]
+fn a_column_page_scrolls_only_when_its_column_overflows() {
+    let margin = 60.0;
+    let mut sizes = AppSizes::default();
+    sizes.all.insert("size.page.margin".to_owned(), SizeValue::Number(margin));
+    let mut root = RootEnv::default();
+    root.sizes = Arc::new(sizes);
+    let (mut fixture, _) = column_page_in(Vec::new(), root);
+    fixture.room(egui::vec2(1600.0, 3000.0)).settle();
+    let end = fixture.by_label("Source").expect("the last link").rect.bottom();
+    // The title's move under a wheel to the end in a room `height` high, and the last link's rect after it.
+    let wheeled = |fixture: &mut Fixture, height: f32| {
+        fixture.room(egui::vec2(1600.0, height)).settle();
+        let title = fixture.by_label("Welcome").expect("the title").rect;
+        fixture.frame(vec![moved(title.center())]).frame(vec![craft_ui::testing::pointer::wheel(-2000.0)]).settle();
+        let after = fixture.by_label("Welcome").expect("the title stays known").rect;
+        (after.top() - title.top(), fixture.by_label("Source").expect("the last link").rect)
+    };
+    let (moved_by, _) = wheeled(&mut fixture, end + margin / 2.0);
+    assert!(moved_by.abs() < 0.5, "a column that fits does not scroll for the margin under it: moved {moved_by}");
+    // A column that ends less than an item gap above the view's bottom still fits. The column's own bottom edge stands a
+    // little under its last link, so the view ends 8 points under the link.
+    let (moved_by, _) = wheeled(&mut fixture, end + 8.0);
+    assert!(moved_by.abs() < 0.5, "a column that ends just above the view's bottom does not scroll: moved {moved_by}");
+    let height = end - margin;
+    let (moved_by, source) = wheeled(&mut fixture, height);
+    assert!(moved_by < -1.0, "a column taller than the view scrolls: moved {moved_by}");
+    assert!(height - source.bottom() >= margin - 0.5, "the whole margin stands under the last link at the end: {source:?} in {height}");
+}
+
 /// A Column page takes its rhythm from the page sizes, which an app sets (VectorCraft's roomier Home): the subtitle
 /// under the title, New and Open under them and beside each other, the sections, a heading over its body and the links
 /// each stand further apart, and New and Open stand taller and wider.
@@ -1249,4 +1584,60 @@ fn a_column_page_takes_its_rhythm_from_the_page_sizes() {
     for ((what, standard), (_, roomy)) in shown(false).into_iter().zip(shown(true)) {
         assert!(roomy > standard + 1.0, "{what} grows with the page sizes: {standard} → {roomy}");
     }
+}
+
+/// With `RecentRows::Inline` a recent file's folder follows its name on the name's line; with the default two lines,
+/// it takes a line of its own under the name.
+#[trial]
+fn an_inline_recent_row_sets_the_folder_on_the_names_line() {
+    let rows = |inline: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let files = [RecentFile::new("/srv/projects/Projects/Travel.fcproj", "Travel.fcproj")];
+            let list = RecentList::new(&files);
+            let _ = if inline { list.rows(RecentRows::Inline) } else { list }.show(ui);
+        });
+        fixture.room(egui::Vec2::new(800.0, 400.0)).settle();
+        let texts = fixture.texts();
+        let name = texts.iter().find(|painted| painted.text.starts_with("Travel.fcproj")).map(|painted| painted.rect).expect("the name");
+        let folder = texts.iter().find(|painted| painted.text.contains("/srv/projects/Projects")).map(|painted| painted.rect).expect("the folder");
+        (name, folder)
+    };
+    let (name, folder) = rows(true);
+    assert!((folder.center().y - name.center().y).abs() < name.height() / 2.0, "inline, the folder is on the name's line: {folder:?}, {name:?}");
+    assert!(folder.left() > name.right(), "inline, the folder follows the name: {name:?} {folder:?}");
+    assert!(folder.height() < name.height(), "inline, the folder is set smaller than the name: {folder:?}, {name:?}");
+    let (name, folder) = rows(false);
+    assert!(folder.top() >= name.bottom() - 0.5, "stacked, the folder is under the name: {folder:?}, {name:?}");
+}
+
+/// Where the title of a greeting page lands under the app's greeting inset `inset` (`None`: the default).
+fn greeting_title(inset: Option<craft_ui::shell::GreetingInset>) -> egui::Rect {
+    let mut fixture = Fixture::new(move |ui| {
+        let (mut view, mut sort) = (RecentView::List, RecentSort::Opened);
+        craft_ui::runtime::env::with_env(
+            ui,
+            |overrides| {
+                if let Some(inset) = inset {
+                    overrides.values.set(inset);
+                }
+            },
+            |ui| {
+                let _ = StartScreen::new(Bind::bound(&mut view), Bind::bound(&mut sort), &[]).layout(StartLayout::Greeting).title("Import").show(ui);
+            },
+        );
+    });
+    fixture.room(egui::Vec2::new(800.0, 600.0)).settle();
+    fixture.texts().iter().find(|painted| painted.text == "Import").map(|painted| painted.rect).expect("the page title")
+}
+
+/// By default a greeting page stands the regular padding from the room's edges; `GreetingInset::Roomy` stands it
+/// further in, and `GreetingInset::PageMargin` (FilmCraft's) further still.
+#[trial]
+fn a_greeting_page_at_the_page_margin_stands_further_in() {
+    use craft_ui::shell::GreetingInset;
+    let (default, regular) = (greeting_title(None), greeting_title(Some(GreetingInset::Regular)));
+    let (roomy, margin) = (greeting_title(Some(GreetingInset::Roomy)), greeting_title(Some(GreetingInset::PageMargin)));
+    assert!((default.left() - regular.left()).abs() < 0.5, "the default is the regular padding: {default:?} against {regular:?}");
+    assert!(roomy.left() > regular.left() && roomy.top() > regular.top(), "roomy moves the title in: {roomy:?} against {regular:?}");
+    assert!(margin.left() > roomy.left() && margin.top() > roomy.top(), "the page margin moves the title in: {margin:?} against {roomy:?}");
 }
