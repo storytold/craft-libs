@@ -379,8 +379,7 @@ pub(super) fn shape_name(kind: ShapeKind, freeform: Option<&craft_wordmodel::fre
     }
 }
 
-/// A freeform's geometry as DrawingML custom geometry (`a:custGeom`): each path in EMUs of its
-/// own coordinate space (the shape's size when it has none), from `a:moveTo` along `a:lnTo`.
+/// A text box's shape style (`wps:style`) carrying its resolved text colour in `a:fontRef`.
 fn text_box_style(w: &mut W, color: Option<Rgb>) {
     let Some(color) = color else { return };
     // Only the resolved text colour is known. Neutral style references and `none` retain
@@ -397,6 +396,8 @@ fn text_box_style(w: &mut W, color: Option<Rgb>) {
     w.close("wps:style");
 }
 
+/// A freeform's geometry as DrawingML custom geometry (`a:custGeom`): each path in EMUs of its
+/// own coordinate space (the shape's size when it has none), from `a:moveTo` along `a:lnTo`.
 fn cust_geom(w: &mut W, f: &craft_wordmodel::freeform::Freeform, sw: f32, sh: f32) {
     let (pw, ph) = (if f.w > 0.0 { f.w } else { sw.max(0.0) }, if f.h > 0.0 { f.h } else { sh.max(0.0) });
     w.open("a:custGeom", &[]);
