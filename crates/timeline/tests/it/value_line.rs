@@ -455,3 +455,25 @@ fn a_clip_over_another_hides_its_line() {
     assert!(under.is_some(), "premise: the line runs under the clip");
     assert!(under < on_top, "the line is painted before the clip that lies on it: {under:?} {on_top:?}");
 }
+
+/// A key at a clip's end shows whole over a clip that only starts there.
+#[trial]
+fn a_key_at_a_clips_end_shows_over_the_next_clip() {
+    let (mut fixture, model, _) = panel();
+    model.borrow_mut().keys.push(ValueKey::new(seconds(CLIP_END), LEVEL));
+    model.borrow_mut().redraw();
+    model.borrow_mut().over = Some((CLIP_END, CLIP_END + 2.0));
+    fixture.settle();
+    let next = fixture.by_label("beta").expect("the next clip is in view").rect;
+    let shapes = painted(&fixture.frame_shapes());
+    let face = shapes
+        .iter()
+        .rposition(|shape| matches!(shape, Shape::Rect(face) if face.fill != Color32::TRANSPARENT && face.rect.contains_rect(next.shrink(1.0))));
+    let key = shapes.iter().rposition(|shape| {
+        let rect = shape.visual_bounding_rect();
+        let (width, middle) = (rect.width(), (rect.center().x - next.left()).abs());
+        middle < 1.0 && width > 4.0 && width < next.width() / 2.0
+    });
+    assert!(key.is_some() && face.is_some(), "premise: the key and the next clip are painted: {key:?} {face:?}");
+    assert!(key > face, "the key is painted after the clip it reaches over: {key:?} {face:?}");
+}

@@ -4,6 +4,7 @@
 //! its `update`, and paints the lane in its `paint`. The row's value is the [`ClipEdit`] the lane's drags edit, so a
 //! drag is the row's one gesture.
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use std::sync::Arc;
@@ -576,6 +577,34 @@ struct Pressed {
 }
 
 /// A clip of the lane as it stood when the press began.
+/// The value lines of the clips painted so far that none painted after them lies over, by their clips' times: those
+/// never overlap, as a clip takes the ones it covers out.
+#[derive(Default)]
+struct LinesOnTop<'a>(BTreeMap<Tick, (Tick, &'a ValueLine<'a>)>);
+
+impl<'a> LinesOnTop<'a> {
+    /// Takes out the lines of the clips a clip over `range` lies on, each to `paint` before it.
+    fn covered_by(&mut self, range: TimeRange, paint: impl Fn(&ValueLine<'a>)) {
+        while let Some((&start, &(_, line))) = self.0.range(..Self::end(range)).next_back().filter(|(_, (end, _))| *end > range.start) {
+            paint(line);
+            self.0.remove(&start);
+        }
+    }
+
+    fn add(&mut self, range: TimeRange, line: &'a ValueLine<'a>) {
+        self.0.insert(range.start, (Self::end(range), line));
+    }
+
+    /// A clip of no length still takes its own time, so it covers one that starts where it does.
+    fn end(range: TimeRange) -> Tick {
+        range.end().max(range.start + Tick(1))
+    }
+
+    fn lines(&self) -> impl Iterator<Item = &'a ValueLine<'a>> + '_ {
+        self.0.values().map(|(_, line)| *line)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Held {
     id: ClipId,
@@ -1338,11 +1367,13 @@ impl<'a> ClipLane<'a> {
         let lines: Vec<(LineOwner, ValueLine<'_>)> =
             self.value_lines(&geometry).into_iter().map(|(owner, info, band)| (owner, ValueLine::new(owner, info, band))).collect();
         let mut clip_lines = lines.iter().filter(|(owner, _)| matches!(owner, LineOwner::Clip(_))).peekable();
+        let mut on_top = LinesOnTop::default();
         {
             let draw = ui.draw();
-            // Each clip paints whole, its line with it, in the model's order, so a later clip covers an earlier one where
-            // they meet: a clip a drag carries over another, which the model lists last, hides the one under it.
+            // Each clip paints whole, in the model's order, so a later clip covers an earlier one where they meet: a
+            // clip a drag carries over another, which the model lists last, hides the one under it and that one's line.
             for (clip, ghost, body, face) in &faces {
+                on_top.covered_by(clip.range, |line| line.paint(ui, axis, &look.lines, cx));
                 // A ghost shares its clip's id, so it paints in no part's state: the clip's hover is not its own.
                 let face_draw = if *ghost { ui.draw() } else { ui.draw_part(CLIP.at(clip.id.0)) };
                 face_draw.data_fill(&PaintShape::Rect(*body, CornerRadius::ZERO), fill_of(clip));
@@ -1374,7 +1405,7 @@ impl<'a> ClipLane<'a> {
                 }
                 // The lines are in the clips' order, a clip without one left out.
                 if let Some((_, line)) = clip_lines.next_if(|(owner, _)| !*ghost && *owner == LineOwner::Clip(clip.id)) {
-                    line.paint(ui, axis, &look.lines, cx);
+                    on_top.add(clip.range, line);
                 }
                 // A ghost is outlined as a selected clip is, as production drew the copy a drag will make.
                 if *ghost || self.selection.contains(&clip.id) {
@@ -1399,8 +1430,9 @@ impl<'a> ClipLane<'a> {
             }
             self.paint_through_edits(&draw, &geometry, look);
         }
-        // Last the track's own line, over all its clips.
-        for (_, line) in lines.iter().filter(|(owner, _)| matches!(owner, LineOwner::Track(_))) {
+        // Last the lines no clip covers, over all the clips: a key at a clip's end reaches past it, over the next one.
+        let track_lines = lines.iter().filter(|(owner, _)| matches!(owner, LineOwner::Track(_))).map(|(_, line)| line);
+        for line in on_top.lines().chain(track_lines) {
             line.paint(ui, axis, &look.lines, cx);
         }
         // The selected edit points' brackets lie under the transitions, which shade them, as production painted them
