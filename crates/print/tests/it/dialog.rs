@@ -453,6 +453,21 @@ fn done_on_a_held_dialog_files_its_answer_for_the_app() {
     assert!(answered.settings.grayscale, "the dialog closes with the held answer");
 }
 
+/// A Done press in the pass that closes the dialog with an accepted answer does not keep the dialog open.
+#[trial]
+fn done_in_the_pass_that_accepts_a_held_print_closes_with_print() {
+    let twice = Rc::new(Cell::new(false));
+    let (mut fixture, host) = held_print(&twice);
+    let print = fixture.by_label("Print").expect("the Print button");
+    fixture.click(&print).idle(4);
+    let done = fixture.by_label("Done").expect("the Done button");
+    fixture.press(&done);
+    on_print(&host, |dialog| dialog.answer_ok(Ok(())));
+    fixture.release(&done);
+    let answered = host.borrow_mut().take::<HostedPrint>().and_then(DialogResult::ok).expect("the accepted Print closes the dialog");
+    assert_eq!(answered.finish, PrintFinish::Print);
+}
+
 /// Letter paper in points.
 const LETTER: Vec2 = Vec2::new(612.0, 792.0);
 
