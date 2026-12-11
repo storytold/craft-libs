@@ -2,13 +2,14 @@
 //! layer closes before the command runs, so it blocks none of them. A palette without a `recents` binding still
 //! remembers what it ran.
 
+use craft_host::target::Os;
 use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::layer_room;
 use craft_ui::contract::{Bind, CommandSet, LeastWidth, Overlay, Role, Show as _, ShowContainer as _, clicked};
 use craft_ui::menu::search::{HelpEntry, SearchIndex, SearchWords, Synonyms};
 use craft_ui::patterns::panels::{CommandPalette, PaletteFace, PaletteState};
 use craft_ui::popover::Popover;
-use craft_ui::runtime::commands::{self, CommandRef, CommandState, EditCommands, FireSource};
+use craft_ui::runtime::commands::{self, AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, EditCommands, FireSource, Scope};
 use craft_ui::runtime::env::{Label, WordTemplate};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::{Fixture, Registry, trial};
@@ -566,6 +567,34 @@ fn the_in_place_field_is_named_by_the_palettes_label_closed_and_open() {
         open.set(true);
         fixture.settle();
     }
+}
+
+/// A screen reader hears a row's chord and menu path: the chord is the node's keyboard shortcut, in its spoken form (not
+/// the symbols the row paints), and the path is part of its description, though the line drops the path when narrow.
+#[trial]
+fn a_row_gives_a_screen_reader_its_chord_and_menu_path() {
+    let save = CommandDef::new(CommandRef::new("paletteTrial.save"), "Save", Scope::app())
+        .with_default(Binding::parse("Cmd+Shift+S").expect("the trial's chord parses"));
+    let catalog = AppCatalog::new(vec![save], 1).expect("the trial's catalog is valid");
+    let entries = vec![entry("save", "Save").with_path(["File"]), entry("plain", "Plain")];
+    let (mut fixture, ..) = palette(entries, false);
+    fixture.os(Os::Linux).commands(CommandInput::new().catalog(catalog));
+    fixture.settle();
+    let row = |fixture: &Fixture, label: &str| {
+        let found = fixture
+            .by_role(Role::LIST_BOX_OPTION)
+            .into_iter()
+            .find(|row| fixture.tree().name_of(row.node).is_some_and(|name| name.starts_with(label)));
+        found.unwrap_or_else(|| panic!("no row {label}"))
+    };
+    let (save, plain) = (row(&fixture, "Save"), row(&fixture, "Plain"));
+    assert_eq!(fixture.tree().shortcut_of(save.node), Some("Ctrl+Shift+S"), "the row's shortcut is the chord's spoken form");
+    assert!(
+        fixture.tree().description_of(save.node).is_some_and(|description| description.contains("File")),
+        "the row's description carries its menu path: {:?}",
+        fixture.tree().description_of(save.node)
+    );
+    assert_eq!(fixture.tree().shortcut_of(plain.node), None, "a command with no chord announces none");
 }
 
 /// The names of the listed rows.

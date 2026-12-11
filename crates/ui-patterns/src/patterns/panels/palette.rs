@@ -753,6 +753,8 @@ struct RowData {
     /// The entry's home, else its menu path.
     path: Option<String>,
     chord: Option<String>,
+    /// The chord as a screen reader reads it.
+    spoken: Option<String>,
     enabled: bool,
     icon: Option<IconSpec<'static>>,
     /// Why the command does not run now, when the app says.
@@ -766,7 +768,7 @@ struct RowData {
 impl RowData {
     /// A row of `label` alone: the heading, the separator or the fallback row.
     fn plain(label: &str, heading: bool, separator: bool) -> RowData {
-        RowData { label: label.to_owned(), path: None, chord: None, enabled: true, icon: None, hint: None, heading, separator }
+        RowData { label: label.to_owned(), path: None, chord: None, spoken: None, enabled: true, icon: None, hint: None, heading, separator }
     }
 
     /// One line: the icon, the label, then the home or menu path, which drops out when the label would get too
@@ -779,6 +781,15 @@ impl RowData {
             return ListRow::separator();
         }
         let row = ListRow::new(self.label.clone()).option().command_row().enabled(self.enabled);
+        // The row's path drops out of the line when it is narrow, but a screen reader still hears it, with the chord.
+        let row = match &self.path {
+            Some(path) => row.description(path.clone()),
+            None => row,
+        };
+        let row = match &self.spoken {
+            Some(spoken) => row.shortcut(spoken.clone()),
+            None => row,
+        };
         let row = match &self.icon {
             Some(icon) => row.icon(icon.clone()),
             None => row,
@@ -829,6 +840,7 @@ fn row_data(
                     label: env.resolve(entry.label()).as_str().to_owned(),
                     path: Some(path).filter(|path| !path.is_empty()),
                     chord: resolved.chord.as_ref().map(|chord| chord.display_for(os, layout)),
+                    spoken: resolved.chord.as_ref().map(|chord| chord.spoken(os)),
                     enabled: resolved.enabled,
                     icon: entry.icon().cloned().or_else(|| command_icon(&resolved)),
                     hint: resolved.hint.clone(),
