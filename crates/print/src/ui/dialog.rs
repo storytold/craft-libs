@@ -187,6 +187,10 @@ pub struct PrintSheet {
     pub cuts: Vec<[Pos2; 2]>,
     /// The notes under the readout.
     pub notes: Vec<Label>,
+    /// The label's text, which the page prints above the image box while [`PrintMarks::labels`] is on.
+    pub label_text: Option<String>,
+    /// The description's text, which the page prints below the image box while [`PrintMarks::description`] is on.
+    pub description_text: Option<String>,
 }
 
 impl PrintSheet {
@@ -220,6 +224,8 @@ impl PrintSheet {
             borders: Vec::new(),
             cuts: Vec::new(),
             notes: Vec::new(),
+            label_text: None,
+            description_text: None,
         }
     }
 
@@ -263,6 +269,16 @@ impl PrintSheet {
     #[must_use]
     pub fn marks(mut self, marks: PrintMarks) -> Self {
         self.marks = marks;
+        self
+    }
+
+    /// The text the page prints for its label and its description. While their marks are on, the preview shows the
+    /// label above the image box and the description below it, as the printed page has them; without a text it marks
+    /// where that text stands.
+    #[must_use]
+    pub fn page_text(mut self, label: Option<String>, description: Option<String>) -> Self {
+        self.label_text = label;
+        self.description_text = description;
         self
     }
 
@@ -734,16 +750,37 @@ impl Component for PrintPreview<'_> {
                 rule(RuleKind::Edge, at - vec2(0.0, half), at + vec2(0.0, half));
             }
         }
-        // The description and the labels are text of the printed page; the preview shows where each stands.
+        // The description and the labels are text of the printed page. With their text the preview shows it where the
+        // page prints it: the label above the image box, the description below, past the marks around the box. It reads
+        // left to right even on a mirrored (emulsion down) page. Without a text the preview marks where each stands.
+        let page_text = |text: &str, above: bool| {
+            let marked_room = if marks.corner_crop || marks.center_crop || marks.registration { 2.0 * (MARK_GAP + MARK_LEN) } else { 0.0 };
+            let gap = (MARK_GAP + marked_room) * place.scale;
+            // design: allow[raw-colour/const](printed text is black ink on white paper in every theme)
+            let run = TextRun::new(text).role(TypeRole::Caption).color(StyleColor(Color32::BLACK));
+            painter.with_draw(|draw| {
+                let layout = draw.layout(&run, f32::INFINITY);
+                let top = if above { image.top() - gap - layout.size().y } else { image.bottom() + gap };
+                draw.galley(pos2(image.left(), top), &layout);
+            });
+        };
         if marks.description {
-            let from = paper.left_bottom() + vec2(MARK_GAP, -MARK_GAP);
-            // design: allow[literal-size/vec2](printer's marks are page geometry in points, not UI sizes)
-            rule(RuleKind::Edge, from, from + vec2(MARK_LEN * 3.0, 0.0));
+            if let Some(text) = sheet.description_text.as_deref().filter(|text| !text.is_empty()) {
+                page_text(text, false);
+            } else {
+                let from = paper.left_bottom() + vec2(MARK_GAP, -MARK_GAP);
+                // design: allow[literal-size/vec2](printer's marks are page geometry in points, not UI sizes)
+                rule(RuleKind::Edge, from, from + vec2(MARK_LEN * 3.0, 0.0));
+            }
         }
         if marks.labels {
-            let from = paper.left_top() + vec2(MARK_GAP, MARK_GAP);
-            // design: allow[literal-size/vec2](printer's marks are page geometry in points, not UI sizes)
-            rule(RuleKind::Edge, from, from + vec2(MARK_LEN * 3.0, 0.0));
+            if let Some(text) = sheet.label_text.as_deref().filter(|text| !text.is_empty()) {
+                page_text(text, true);
+            } else {
+                let from = paper.left_top() + vec2(MARK_GAP, MARK_GAP);
+                // design: allow[literal-size/vec2](printer's marks are page geometry in points, not UI sizes)
+                rule(RuleKind::Edge, from, from + vec2(MARK_LEN * 3.0, 0.0));
+            }
         }
     }
 

@@ -6,7 +6,8 @@ use std::sync::mpsc::channel;
 
 use craft_behavior::EditEvent;
 use craft_print::ui::{
-    Destination, DriverControls, HostedPrint, PrintDialog, PrintFinish, PrintLayout, PrintSection, PrintSheet, Printer, Settings, SheetPage, State,
+    Destination, DriverControls, HostedPrint, PrintDialog, PrintFinish, PrintLayout, PrintMarks, PrintSection, PrintSheet, Printer, Settings,
+    SheetPage, State,
 };
 use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, HeldOk, StackDialog as _, dialog_id};
@@ -566,6 +567,42 @@ fn a_sheet_of_pages_places_each_page_inside_the_paper() {
     assert!((number.rect.center() - screen(pos2(550.0, 600.0))).length() < 1.0, "the number is centred on the page: {:?}", number.rect);
     assert!(paper.expand(0.5).contains_rect(number.clip), "the page is cut at the paper's edge: clip {:?}, paper {paper:?}", number.clip);
     assert!(!number.clip.contains(reach), "the overhang past the paper is not shown");
+}
+
+/// The screen rect of the text shape that reads `text` in the last frame.
+fn text_rect(shapes: &[Shape], text: &str) -> Option<Rect> {
+    shapes.iter().find_map(|shape| match shape {
+        Shape::Text(run) if run.galley.text() == text => Some(run.visual_bounding_rect()),
+        _ => None,
+    })
+}
+
+/// With Labels and Description on, the preview shows their text where the printed page has it: the label above the
+/// image box and the description below it, both starting at the box's left edge and clear of the crop marks.
+#[trial]
+fn the_preview_shows_the_label_above_the_image_and_the_description_below() {
+    let mut settings = Settings::default();
+    let mut fields = DialogFields::default();
+    let printers = vec![Printer::new("Office")];
+    let mut fixture = Fixture::new(move |ui| {
+        let marks = PrintMarks { labels: true, description: true, corner_crop: true, ..PrintMarks::default() };
+        let image = Rect::from_min_size(IMAGE_AT + vec2(100.0, 150.0), IMAGE_SIZE);
+        let sheet = PrintSheet::new(LETTER, image, picture(ui), "200 × 300 pt".into())
+            .marks(marks)
+            .page_text(Some("Sunset.psd @ 100% (RGB/8)".into()), Some("Taken at the coast".into()));
+        let _ = PrintDialog::new(Bind::bound(&mut settings), &printers, Bind::bound(&mut fields)).sheet(&sheet).ready(true).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    fixture.settle();
+    let image = fixture.by_label("Image box").expect("the image box is in the access tree").rect;
+    let shapes = fixture.frame_shapes();
+    let label = text_rect(&shapes, "Sunset.psd @ 100% (RGB/8)").expect("the preview shows the label's text");
+    let description = text_rect(&shapes, "Taken at the coast").expect("the preview shows the description's text");
+    assert!(label.bottom() < image.top(), "the label {label:?} stands above the image box {image:?}");
+    assert!(description.top() > image.bottom(), "the description {description:?} stands below the image box {image:?}");
+    for text in [label, description] {
+        assert!((text.left() - image.left()).abs() < 2.0, "the text {text:?} starts at the image box's left edge {image:?}");
+    }
 }
 
 /// The paper of a sheet of pages is one white sheet in every theme, so the gaps between its pages are paper, not the
