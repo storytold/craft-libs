@@ -515,7 +515,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                         if cx.in_wheel_run() {
                             cx.commit();
                         }
-                        cx.propose(value.clone());
+                        // The list proposes it once it knows the search query leaves the entry shown.
                         self.wheeled = Some(at);
                     }
                 }
@@ -611,6 +611,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             // Under command rows as wide as the list's widest row, each option spans the list too, its pick filling
             // the row (a workspace menu's longest command is wider than its names).
             let options = if list_actions.is_some() { options.sizing(Sizing::FillWidth) } else { options };
+            // A search query that hides the wheel's entry leaves no row to lead with: that notch is dropped.
+            let wheeled = wheeled.filter(|&at| query.trim().is_empty() || kept(at) || matcher.score(labels[at].as_str()).is_some());
             // The reveal is a one-shot request: made on the opening pass and on a wheel step only, it does not fight
             // the keys after; the wheel's entry leads, so Enter picks it.
             let options = match held.filter(|_| Popup::opening(popup, cx)).or(wheeled) {
@@ -638,16 +640,21 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                 Divider::horizontal().show(ui);
                 acted = (actions.0)(ui, body);
             }
-            (shown.events, lead)
+            (shown.events, (lead, wheeled))
         });
-        let (events, lead) = events.unzip();
+        let (events, state) = events.unzip();
+        // A list that did not show this pass has no query to hide the entry.
+        let (lead, wheeled) = state.unwrap_or((None, wheeled));
         if acted {
             popup.close(cx);
         }
         // On a pass the wheel stepped, the list's lead moves come both before its reveal (arrows) and after it
         // (type-ahead), so the preview is the entry the lead ends the pass on, which Enter picks.
+        if let Some(value) = wheeled.and_then(|at| entries.get(at)).and_then(Entry::value).filter(|value| cx.value() != Some(*value)) {
+            cx.propose(value.clone());
+        }
         if wheeled.is_some()
-            && let Some(value) = lead.flatten().and_then(|at| entries.get(at)).and_then(Entry::value).filter(|value| cx.value() != Some(*value))
+            && let Some(value) = lead.and_then(|at| entries.get(at)).and_then(Entry::value).filter(|value| cx.value() != Some(*value))
         {
             cx.propose(value.clone());
         }

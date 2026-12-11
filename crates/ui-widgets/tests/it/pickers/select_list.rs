@@ -442,6 +442,41 @@ fn a_wheel_turn_and_typed_text_in_one_pass_preview_the_entry_enter_picks() {
     assert_eq!(*value.borrow(), previewed, "Enter picks the entry the field previewed");
 }
 
+/// A search query that hides the entry the wheel reached drops that notch: the field keeps showing the entry the
+/// list leads with, so Enter picks what the field shows.
+#[trial]
+fn a_wheel_turn_to_an_entry_the_query_hides_leaves_the_preview_to_the_lead() {
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    use std::cell::RefCell;
+    let value = Rc::new(RefCell::new(1u8));
+    let held = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Three"), Entry::new(4u8, "Four"), Entry::new(5u8, "Five")];
+        let mut guard = held.borrow_mut();
+        Select::new("Pick", Bind::bound(&mut *guard), &entries).searchable().show(ui);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    assert!(list_open(&mut fixture), "Alt+Down opens the list");
+    let face = fixture.by_role(Role::COMBO_BOX).first().expect("the field").rect;
+    fixture.frame(vec![egui::Event::Text("thr".into())]);
+    fixture.settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE);
+    fixture.settle();
+    assert_eq!(*value.borrow(), 3, "the keys preview Three, the one match");
+    fixture.frame(vec![moved(face.center())]);
+    fixture.frame(vec![wheel_lines(-1.0)]);
+    fixture.settle();
+    let shown = *value.borrow();
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    assert!(!list_open(&mut fixture), "Enter closes the list");
+    assert_eq!(*value.borrow(), shown, "Enter picks the entry the field showed");
+    assert_eq!(shown, 3, "the hidden entry was not stepped to");
+}
+
 /// What an open list shows: the window, the select's field, the popup, the list, its option rows and
 /// `space.pad.regular`.
 struct OpenList {
