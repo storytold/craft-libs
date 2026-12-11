@@ -461,6 +461,46 @@ fn a_level_scale_keeps_its_names_clear_of_the_line_and_the_ruler_in_line() {
     assert!(at >= seconds(1.0) - frame && at <= seconds(1.0) + frame, "the ruler's time there is the lane's: {at:?}");
 }
 
+/// The view's axis publishes the times it shows in the same pass: from the view's start to the time at the end of the
+/// lane's time area, and a level scale's gutter, which leaves the time area less room, shows less time.
+#[trial]
+fn the_axis_publishes_the_times_its_time_area_shows() {
+    use craft_timeline::ui::{ClipLane, TimeAxis, time_axis};
+    use craft_ui::contract::{Props as _, Sizing};
+    use craft_ui::runtime::env::{Env, Label};
+    let shown = |scaled: bool| {
+        let seen: Rc<RefCell<Vec<(TimeAxis, Rect)>>> = Rc::default();
+        let read = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let levels: [(f32, Label); 2] = [(0.0, "-inf dB".into()), (1.0, "+6 dB".into())];
+            let view = Bind::given(TimeView::new(seconds(2.0), 80.0));
+            let timeline = TimelineView::new("Timeline", view, format(), seconds(30.0)).plain();
+            let timeline = if scaled { timeline.level_scale(&levels) } else { timeline };
+            timeline.show(ui, |ui, _| {
+                let axis = time_axis(&Env::of(ui).view());
+                let out = ClipLane::new(&[]).sizing(Sizing::Fill).show(ui);
+                if let Some(axis) = axis {
+                    read.borrow_mut().push((axis, out.time_area));
+                }
+            });
+        });
+        fixture.room(vec2(600.0, 200.0)).settle();
+        let last = *seen.borrow().last().expect("the lane showed in the view");
+        last
+    };
+    let frame = format().rate.tick_of(1);
+    let (plain, time) = shown(false);
+    let end = plain.tick_at(time.right(), time.left());
+    assert_eq!(plain.visible.start, plain.view.start, "the shown times start at the view's start");
+    assert!(
+        plain.visible.end() >= end - frame && plain.visible.end() <= end + frame,
+        "and end at the time at the time area's end edge: {:?} {end:?}",
+        plain.visible
+    );
+    let (scaled, _) = shown(true);
+    assert!(scaled.visible.duration < plain.visible.duration, "a gutter leaves less time shown: {:?} {:?}", scaled.visible, plain.visible);
+}
+
 /// A lane on its own reports where the pointer is over its time area, for an editor's readout: the time under it, and
 /// on a track line a level that is higher for a pointer higher up; off the lane it reports nothing.
 #[trial]

@@ -137,12 +137,19 @@ pub struct TimeAxis {
     /// [`level_scale`](TimelineView::level_scale), else 0. The ruler and the clip lane honour it
     /// ([`time_rect`](Self::time_rect)), so their time origins line up.
     pub inset: f32,
+    /// The times the view shows across its time area this pass: from the shown view's start to the time at the
+    /// area's end edge, the area being the view's width after the headers and the [`inset`](Self::inset). A part
+    /// that computes per shown time (spectrum chunks, a sampled trace) bounds its work by it. Empty, at the view's
+    /// start, on an axis no [`TimelineView`] set ([`new`](Self::new)).
+    pub visible: TimeRange,
 }
 
 impl TimeAxis {
-    /// The axis of `view`, settled at its zoom, writing times in `format`, over content that ends at `end`.
+    /// The axis of `view`, settled at its zoom, writing times in `format`, over content that ends at `end`. It knows no
+    /// width, so its [`visible`](Self::visible) range is empty.
     pub fn new(view: TimeView, format: TimeFormat, end: Tick) -> Self {
-        TimeAxis { view, format, end, settled_points_per_second: view.points_per_second, inset: 0.0 }
+        let visible = TimeRange::new(view.start, Tick::ZERO);
+        TimeAxis { view, format, end, settled_points_per_second: view.points_per_second, inset: 0.0, visible }
     }
 
     /// The part of a pane's `rect` its time runs in: the part after the start-edge [`inset`](Self::inset).
@@ -933,7 +940,8 @@ impl<'a> TimelineView<'a> {
     fn axis(&self, cx: &Cx<'_, Self>) -> TimeAxis {
         let view = self.shown(cx);
         let settled = self.anim.settled.unwrap_or(view.points_per_second);
-        TimeAxis { settled_points_per_second: settled, inset: self.gutter, ..TimeAxis::new(view, self.format, self.end) }
+        let visible = TimeRange::from_bounds(view.start, view.time_at(self.width(cx.rect), 0.0).max(view.start));
+        TimeAxis { settled_points_per_second: settled, inset: self.gutter, visible, ..TimeAxis::new(view, self.format, self.end) }
     }
 
     /// The view the user sees: the bound view with its zoom eased.
@@ -1019,7 +1027,7 @@ impl<'a> TimelineView<'a> {
             return;
         }
         let left = area.left();
-        let visible = TimeRange::from_bounds(axis.view.start, axis.tick_at(area.right(), left));
+        let visible = axis.visible;
         if self.division_look == DivisionLook::Phrases {
             let draw = ui.draw();
             for phrase in divisions.phrases(visible).into_iter().filter(|phrase| phrase.shaded) {

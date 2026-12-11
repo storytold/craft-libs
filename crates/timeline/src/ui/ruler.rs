@@ -779,13 +779,14 @@ impl<'a> TimelineRuler<'a> {
 }
 
 impl TimelineRuler<'_> {
-    /// The ruler's ticks over `rect`, one path for every look: the lines of the divisions of the `TimelineView` around
-    /// it, else of the timecode divisions of the axis. A level-0 line is a major tick and carries its label, level 1 a
-    /// mid tick and finer levels minor ones. Also the times at which a phrase starts, under the view's
-    /// [`DivisionLook::Phrases`]; none under [`DivisionLook::Lines`] or for divisions that group no phrases.
-    fn ticks(&self, cx: &Cx<'_, Self>, axis: &TimeAxis, rect: Rect) -> ShownTicks {
+    /// The ruler's ticks over the view's shown times ([`TimeAxis::visible`]), one path for every look: the lines of the
+    /// divisions of the `TimelineView` around it, else of the timecode divisions of the axis. A level-0 line is a major
+    /// tick and carries its label, level 1 a mid tick and finer levels minor ones. Also the times at which a phrase
+    /// starts, under the view's [`DivisionLook::Phrases`]; none under [`DivisionLook::Lines`] or for divisions that
+    /// group no phrases.
+    fn ticks(&self, cx: &Cx<'_, Self>, axis: &TimeAxis) -> ShownTicks {
         let style = cx.style;
-        let visible = TimeRange::from_bounds(axis.view.start, axis.tick_at(rect.right(), rect.left()));
+        let visible = axis.visible;
         let set = time_divisions(&cx.env);
         let timecode = TimecodeDivisions { format: axis.format };
         let divisions: &dyn TimeDivisions = set.as_deref().unwrap_or(&timecode);
@@ -844,7 +845,7 @@ impl TimelineRuler<'_> {
         // the ruler's whole depth up through the marker lane, is the mid length here and the rest are minor, all
         // standing in the In/Out band under the markers.
         let marks: Vec<TickMark> = self
-            .ticks(cx, axis, rect)
+            .ticks(cx, axis)
             .ticks
             .iter()
             .map(|tick| {
@@ -1179,7 +1180,7 @@ impl Component for TimelineRuler<'_> {
                     && press.phase.start().is_some_and(|start| start.button == PointerButton::Primary)
                     && press.double_pressed()
                 {
-                    self.work = Some(DragEvent::Set(TimeRange::from_bounds(axis.view.start, axis.tick_at(rect.right(), left))));
+                    self.work = Some(DragEvent::Set(axis.visible));
                     continue;
                 }
                 if let Some((_, event)) = self.range_drag(cx, key, grab, area, &axis, Moving::WorkArea) {
@@ -1315,7 +1316,7 @@ impl Component for TimelineRuler<'_> {
             }
         }
 
-        let shown_ticks = self.ticks(cx, &axis, rect);
+        let shown_ticks = self.ticks(cx, &axis);
         if video_rows {
             self.paint_video_ticks(ui, cx, &axis, &shown_ticks, rect, body);
         } else {
