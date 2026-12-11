@@ -17,6 +17,10 @@ use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
+/// Identity of one context's pass state, without a reference back to egui's context.
+#[derive(Clone, Default)]
+pub(crate) struct ContextOwner(Arc<()>);
+
 /// A service the pipeline touches on every run: a field of [`PassState`].
 pub(crate) trait PassLocal: Sized + 'static {
     fn cell(state: &PassState) -> &RefCell<Self>;
@@ -31,6 +35,7 @@ macro_rules! pass_state {
         /// The pass-local services of one context, one cell each, so two of them may be borrowed at once.
         #[derive(Default)]
         pub(crate) struct PassState {
+            owner: ContextOwner,
             $($(#[$service_attr])* $service: RefCell<$service_ty>,)*
             $($record: RefCell<PerViewport<$record_ty>>,)*
             $($stamped: RefCell<PerViewport<Stamped<$stamped_ty>>>,)*
@@ -100,8 +105,14 @@ pass_state! {
         surface_frames: crate::primitives::SurfaceFrames,
         held_over: crate::primitives::sensing::HeldOver,
         fill_counts: crate::layout::body::FillCounts,
+        content_fills: crate::layout::body::ContentFills,
         view_fills: crate::layout::body::ViewFills,
+        view_content_fills: crate::layout::body::ViewContentFills,
+        view_children: crate::layout::body::ViewChildren,
         held_widths: crate::layout::body::HeldWidths,
+        line_breaks: crate::layout::body::LineBreaks,
+        counted_rows: crate::layout::body::CountedRows,
+        rows_extents: crate::layout::body::RowsExtents,
         first_lines: crate::layout::body::FirstLines,
         row_lines: crate::layout::body::RowLines,
         wrap_rows: crate::layout::body::WrapRows,
@@ -110,6 +121,7 @@ pass_state! {
         cursors: crate::layout::body::Cursors,
         footer_slots: crate::contract::footer_slot::Slots,
         column_groups: crate::layout::column_group::Open,
+        section_groups: crate::layout::section_group::Open,
         popups: crate::contract::overlay::popups::Popups,
         access_reported: crate::runtime::egui::access::Reported,
         windows: crate::runtime::windows::Shared,
@@ -119,6 +131,7 @@ pass_state! {
         inspect: crate::runtime::inspect::Log,
         recorder: crate::runtime::replay::Recorder,
         pen: crate::runtime::pen::InstalledPen,
+        links: crate::runtime::egui::output::InstalledLinks,
         clipboard: crate::runtime::egui::clipboard::Installed,
         #[cfg(feature = "testing")]
         noted: crate::runtime::egui::widgets::noted::Noted,
@@ -218,13 +231,33 @@ fn bound(ctx: &Context) -> bool {
     RUNNING.is_set() && RUNNING.with(|entry| entry.ctx == *ctx)
 }
 
+/// Gives an environment its context's identity, not ownership of the context.
+pub(crate) fn context_owner(ctx: &Context) -> ContextOwner {
+    with_state(ctx, |state| state.owner.clone())
+}
+
+/// Routes a detached environment's read to its context on this thread, if held here. An unrelated nested context
+/// is never a substitute. The caller only records the read; it must not start or end a pass here.
+pub(crate) fn with_held_context(owner: &ContextOwner, read: impl FnOnce(&Context)) {
+    let ours = |entry: &Held| Arc::ptr_eq(&owner.0, &entry.state.owner.0);
+    if RUNNING.is_set() && RUNNING.with(ours) {
+        RUNNING.with(|entry| read(&entry.ctx));
+    } else {
+        HELD.with(|held| {
+            if let Some(entry) = held.borrow().entries.iter().find(|entry| ours(entry)) {
+                read(&entry.ctx);
+            }
+        });
+    }
+}
+
 /// Whether a pass of `ctx` runs on this thread: only such a thread may touch the context's pass state. A control
 /// server or agent link thread never may.
 pub(crate) fn in_pass_here(ctx: &Context) -> bool {
     bound(ctx) || crate::runtime::frame::running(ctx).is_some()
 }
 
-pub(crate) fn with_component_tree(ctx: &Context, run: impl FnOnce()) {
+pub(crate) fn with_component_tree<R>(ctx: &Context, run: impl FnOnce() -> R) -> R {
     let entry = HELD.with(|held| held.try_borrow_mut().ok()?.take(ctx));
     let Some(entry) = entry else { return run() };
 
@@ -242,9 +275,16 @@ pub(crate) fn with_component_tree(ctx: &Context, run: impl FnOnce()) {
         }
     }
     let restore = Restore(Some(entry));
-    if let Some(entry) = &restore.0 {
-        RUNNING.set(entry, run);
+    match &restore.0 {
+        Some(entry) => RUNNING.set(entry, run),
+        None => run(),
     }
+}
+
+/// Runs `run` inside a component tree, as a component's run does: a memoized view or a `Lazy` child shown outside
+/// every component reads its services from the binding instead of looking up the thread's held states on every read.
+pub(crate) fn in_tree<R>(ctx: &Context, run: impl FnOnce() -> R) -> R {
+    if in_component_tree() { run() } else { with_component_tree(ctx, run) }
 }
 
 fn keep(entry: Held) {
@@ -295,6 +335,21 @@ pub(crate) fn running(ctx: &Context) -> Option<PassFacts> {
     }
     note_unbound();
     HELD.with(|held| held.borrow().get(ctx).and_then(|entry| entry.passes.borrow().last().copied()))
+}
+
+/// Whether a pass of `viewport` is on the running stack of `ctx` under the innermost one: an outer pass waiting for
+/// the immediate child viewport it opened.
+pub(crate) fn outer_running(ctx: &Context, viewport: egui::ViewportId) -> bool {
+    let outer = |entry: &Held| {
+        let passes = entry.passes.borrow();
+        passes.split_last().is_some_and(|(_, below)| below.iter().any(|pass| pass.viewport == viewport))
+    };
+    if RUNNING.is_set()
+        && let Some(found) = RUNNING.with(|entry| (entry.ctx == *ctx).then(|| outer(entry)))
+    {
+        return found;
+    }
+    HELD.with(|held| held.borrow().get(ctx).is_some_and(outer))
 }
 
 /// Puts the pass the begin hook starts on the running stack of `ctx`, whose state this thread holds: a pass of the
