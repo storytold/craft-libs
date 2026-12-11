@@ -1,0 +1,322 @@
+//! Trials of the fader's scale labels.
+
+use craft_audio::ui::controls::Fader;
+use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, trial};
+use egui::{Rect, Ui, Vec2};
+
+const MARKS: &[f64] = &[-96.0, -60.0, -30.0, -18.0, -12.0, -6.0, 0.0, 6.0, 15.0];
+const THIN: &[f64] = &[-96.0, -30.0, -12.0, 0.0, 15.0];
+
+fn fader(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    Fader::new("Volume", data.bind("volume", 0.0), -96.0..=15.0)
+        .marks(MARKS.to_vec())
+        .thin_marks(THIN.to_vec())
+        .floor_text("-∞".into())
+        .show(ui)
+        .into()
+}
+
+fn fader_with_unit(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    Fader::new("Volume", data.bind("volume", 0.0), -96.0..=15.0)
+        .marks(MARKS.to_vec())
+        .thin_marks(THIN.to_vec())
+        .floor_text("-∞".into())
+        .unit("dB".into())
+        .show(ui)
+        .into()
+}
+
+fn labels(height: f32) -> Vec<Rect> {
+    labels_of(Story::new("fader", fader), height)
+}
+
+fn labels_of(story: Story, height: f32) -> Vec<Rect> {
+    let mut fixture = Fixture::story(&story);
+    fixture.room(Vec2::new(300.0, height)).settle();
+    fixture.texts().iter().filter(|text| text.text == "-∞" || text.text.parse::<i32>().is_ok()).map(|text| text.rect).collect()
+}
+
+/// The unit caption over the scale leaves the scale as wide as without it, and the scale takes only the height under
+/// the caption: no label is cut, dropped or pushed out of the room.
+#[trial]
+fn a_fader_unit_caption_keeps_the_scale_whole() {
+    let plain = labels(400.0);
+    let captioned = labels_of(Story::new("fader unit", fader_with_unit), 400.0);
+    assert_eq!(captioned.len(), plain.len(), "the captioned fader shows the same labels");
+    for (with, without) in captioned.iter().zip(&plain) {
+        assert!(with.width() >= without.width() - 0.5, "a label is narrowed by the caption: {with:?} against {without:?}");
+    }
+    for height in [130.0, 400.0] {
+        for label in labels_of(Story::new("fader unit", fader_with_unit), height) {
+            assert!(label.max.y <= height + 0.5, "a label stands below the {height} room: the slider took the caption's height too: {label:?}");
+        }
+    }
+}
+
+/// The painted glyphs of the scale labels of a fader `height` tall: where their ink stands, not their lines.
+fn label_glyphs(height: f32) -> Vec<Rect> {
+    let mut fixture = Fixture::story(&Story::new("fader", fader));
+    fixture.room(Vec2::new(300.0, height)).settle();
+    fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Text(text) => {
+                let label = text.galley.text();
+                (label == "-∞" || label.parse::<i32>().is_ok()).then(|| text.galley.mesh_bounds.translate(text.pos.to_vec2()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A short fader thins its marks until no two labels' glyphs overlap; their lines' leading may (a printed scale's
+/// labels stand that close, as production's did).
+#[trial]
+fn a_short_fader_thins_its_marks_so_no_labels_overlap() {
+    let tall = label_glyphs(900.0);
+    let short = label_glyphs(180.0);
+    assert!(short.len() < tall.len(), "the shorter track has fewer labels");
+    for labels in [&tall, &short] {
+        for (index, rect) in labels.iter().enumerate() {
+            for other in &labels[index + 1..] {
+                assert!(!rect.intersects(*other), "scale labels overlap: {rect:?} and {other:?}");
+            }
+        }
+    }
+}
+
+/// At every height a fader's kept labels stand clear of each other: no two labels' glyphs touch, as production's
+/// printed scale spaced them.
+#[trial]
+fn a_fader_scale_keeps_its_labels_clear_at_every_height() {
+    for height in (120..=600).step_by(10) {
+        let labels = label_glyphs(height as f32);
+        for (index, rect) in labels.iter().enumerate() {
+            for other in &labels[index + 1..] {
+                assert!(!rect.intersects(*other), "at {height} two scale labels touch: {rect:?} and {other:?}");
+            }
+        }
+    }
+}
+
+/// Two labels whose lines overlap only in their leading both stand: the fader keeps a label production's scale shows
+/// where the lines, but not the glyphs, meet.
+#[trial]
+fn a_fader_keeps_labels_whose_lines_overlap_only_in_their_leading() {
+    let close = (120..=600).step_by(10).find(|&height| {
+        let lines = labels(height as f32);
+        lines.iter().enumerate().any(|(index, rect)| lines[index + 1..].iter().any(|other| rect.intersects(*other)))
+    });
+    assert!(close.is_some(), "at some height two kept labels' lines overlap in their leading");
+}
+
+/// Where only some labels collide, the fader drops just those: it keeps the thin list and the other labels that still
+/// fit, as production's scale showed its full list on a tall fader with one tight pair.
+#[trial]
+fn a_fader_thinned_by_overlap_keeps_the_thin_list_and_every_label_that_fits() {
+    let all = labels(900.0).len();
+    let partly = (120..=600).step_by(20).map(|height| labels(height as f32).len()).find(|count| *count < all);
+    assert!(partly.is_some(), "some height in the sweep is too short for every label");
+    assert!(
+        (120..=600).step_by(20).any(|height| (THIN.len() + 1..all).contains(&labels(height as f32).len())),
+        "some height keeps more labels than the thin list without keeping them all"
+    );
+    let short = labels(180.0);
+    assert!(short.len() >= THIN.len(), "the thin list's labels are kept first");
+}
+
+/// Center and LFE keep their bound values and report the committed edits.
+#[trial]
+fn surround_fields_write_their_bindings_and_report_commits() {
+    use craft_audio::ui::panner::SurroundPanner;
+    use craft_behavior::Mixed;
+    use craft_ui::contract::{Bind, Validity};
+    use craft_ui::runtime::env::Message;
+    use egui::{Key, Modifiers};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
+    let center = Rc::new(RefCell::new(50.0));
+    let lfe = Rc::new(RefCell::new(-20.0));
+    let center_commit = Rc::new(Cell::new(None));
+    let lfe_commit = Rc::new(Cell::new(None));
+    let (c, l, cc, lc) = (center.clone(), lfe.clone(), center_commit.clone(), lfe_commit.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let (mut c, mut l) = (c.borrow_mut(), l.borrow_mut());
+        let out = SurroundPanner::new("Surround", Bind::given(Mixed::each([0.0, 0.0])))
+            .center(Bind::bound(&mut *c).check(|value| if *value > 80.0 { Validity::Refuse(Message::new("Too high")) } else { Validity::Ok }))
+            .lfe(Bind::bound(&mut *l))
+            .show(ui);
+        if out.center.is_some() {
+            cc.set(out.center);
+        }
+        if out.lfe.is_some() {
+            lc.set(out.lfe);
+        }
+    });
+    fixture.settle();
+    for (label, text) in [("Center", "30"), ("LFE", "-12")] {
+        let target = fixture.by_label(label).expect("the field");
+        fixture.click(&target).settle().key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
+    }
+    assert_eq!(center_commit.get(), Some(*center.borrow()));
+    assert_eq!(lfe_commit.get(), Some(*lfe.borrow()));
+    assert!(*center.borrow() < 50.0 && *lfe.borrow() > -20.0);
+    let before = *center.borrow();
+    let target = fixture.by_label("Center").expect("the field");
+    fixture.click(&target).settle().key(Key::A, Modifiers::COMMAND).type_text("99").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*center.borrow(), before, "the binding's check still refuses the edit");
+}
+
+/// In a strip's width both fields stand beside the square, each a text line high rather than a control high, so the
+/// column stays near the square's height instead of pushing the strip's controls below down.
+#[trial]
+fn surround_fields_both_stand_beside_the_square_in_a_strip() {
+    use craft_audio::ui::panner::SurroundPanner;
+    use craft_behavior::Mixed;
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{Bind, Show as _};
+    let mut fixture = Fixture::new(|ui| {
+        SurroundPanner::new("Surround", Bind::given(Mixed::each([0.0, 100.0]))).center(Bind::given(100.0)).lfe(Bind::given(-96.0)).show(ui);
+        Button::new("Control").show(ui);
+    });
+    let room = 96.0;
+    fixture.room(egui::vec2(room, 300.0)).settle();
+    let square = fixture.by_label("Surround").expect("the square").rect;
+    let control = fixture.by_label("Control").expect("the button").rect.height();
+    // The square is at least a short plot, two control heights a side, as production's pad stood beside its fields.
+    assert!(square.width() >= 2.0 * control - 0.5, "the square keeps a short plot's side, two controls of {control}: {square:?}");
+    for label in ["Center", "LFE"] {
+        let field = fixture.by_label(label).expect("the field").rect;
+        assert!(field.left() >= square.right(), "{label} stands beside the square: {field:?}, square {square:?}");
+        assert!(field.right() <= room + 0.5, "{label} keeps its room inside the strip's {room}: {field:?}");
+        assert!(field.height() < control, "{label} stands a text line high, under a control's {control}: {field:?}");
+    }
+}
+
+/// A panner with both fields in a strip `room` wide.
+fn strip_panner(room: f32) -> Fixture {
+    use craft_audio::ui::panner::SurroundPanner;
+    use craft_behavior::Mixed;
+    use craft_ui::contract::Bind;
+    let mut fixture = Fixture::new(|ui| {
+        SurroundPanner::new("Surround", Bind::given(Mixed::each([0.0, 100.0]))).center(Bind::given(100.0)).lfe(Bind::given(-96.0)).show(ui);
+    });
+    fixture.room(egui::vec2(room, 300.0)).settle();
+    fixture
+}
+
+/// Each name sits on its field and the two pairs touch, as production's column stood: a rack row's height already
+/// holds its tight gap, so the column ends near the square's foot instead of a gap per row below it.
+#[trial]
+fn surround_field_rows_touch_so_the_column_ends_near_the_square() {
+    let fixture = strip_panner(96.0);
+    let text = |label: &str| fixture.texts().iter().find(|text| text.text == label).expect("the name").rect;
+    let field = |label: &str| fixture.by_label(label).expect("the field").rect;
+    let rows = [text("Center"), field("Center"), text("LFE"), field("LFE")];
+    for pair in rows.windows(2) {
+        assert!(pair[1].top() <= pair[0].bottom() + 0.5, "a row stands a gap below the one over it: {:?} under {:?}", pair[1], pair[0]);
+    }
+}
+
+/// The speakers are dots in the names' dim ink, not squares in the text's: production's room marks stood back from
+/// the puck.
+#[trial]
+fn surround_speakers_are_dim_dots() {
+    let mut fixture = strip_panner(96.0);
+    let square = fixture.by_label("Surround").expect("the square").rect;
+    let shapes = fixture.frame_shapes();
+    let name_ink = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text() == "Center" => {
+                let color = text.galley.job.sections.first()?.format.color;
+                Some(if color == egui::Color32::PLACEHOLDER { text.fallback_color } else { color })
+            }
+            _ => None,
+        })
+        .expect("the Center name");
+    let dots = shapes
+        .iter()
+        .filter(|shape| matches!(shape, egui::Shape::Circle(circle) if square.contains(circle.center) && circle.fill == name_ink))
+        .count();
+    assert!(dots >= 5, "the five speakers are dots in the names' dim ink {name_ink:?}: {dots} found");
+}
+
+/// A script drags a fader from the middle of its keyed node, as production keyed the cap: the node is the part a press
+/// grabs, not the slider with its scale labels beside the track.
+#[trial]
+fn a_drag_from_the_keyed_fader_node_moves_the_fader() {
+    use craft_ui::contract::Bind;
+    use std::{cell::RefCell, rc::Rc};
+    let volume = Rc::new(RefCell::new(0.0));
+    let bound = Rc::clone(&volume);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut volume = bound.borrow_mut();
+        Fader::new("Volume", Bind::bound(&mut *volume), -96.0..=15.0)
+            .marks(MARKS.to_vec())
+            .thin_marks(THIN.to_vec())
+            .floor_text("-∞".into())
+            .automation_key("volume")
+            .show(ui);
+    });
+    fixture.room(Vec2::new(300.0, 400.0)).settle();
+    let node = *fixture.tree().find_key("volume").first().expect("the keyed fader");
+    let target = fixture.target(node).expect("the keyed fader's bounds");
+    fixture.drag(&target, Vec2::new(0.0, 60.0)).settle();
+    assert!(*volume.borrow() < 0.0, "a drag down from the keyed node lowers the fader");
+}
+
+/// The pan readout opens for typing with its value selected, by a click or a script's activation, so what is typed
+/// replaces it; Enter applies the typed pan to the knob and ends the edit, as production's readout did.
+#[trial]
+fn enter_applies_a_typed_pan_that_replaced_the_selected_value() {
+    use craft_audio::ui::controls::PanKnob;
+    use craft_ui::contract::Bind;
+    use craft_ui::testing::focus::AccessActionKind;
+    use egui::{Key, Modifiers};
+    use std::{cell::Cell, rc::Rc};
+    for by_script in [false, true] {
+        let pan = Rc::new(Cell::new(30.0));
+        let model = Rc::clone(&pan);
+        let mut fixture = Fixture::new(move |ui| {
+            let typed = PanKnob::new("Pan", Bind::given(model.get())).automation_key("pan").value_key("panValue").show(ui).typed;
+            if let Some(value) = typed {
+                model.set(value);
+            }
+        });
+        fixture.settle();
+        let node = *fixture.tree().find_key("panValue").first().expect("the keyed readout");
+        let readout = fixture.target(node).expect("the readout's bounds");
+        if by_script {
+            fixture.access(AccessActionKind::Click, &readout).settle();
+        } else {
+            fixture.click(&readout).settle();
+        }
+        fixture.type_text("7").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(pan.get(), 7.0, "the typed pan replaced the selected value and Enter applied it (script: {by_script})");
+        assert!(fixture.focused_stop().is_none(), "Enter ended the edit (script: {by_script})");
+    }
+}
+
+#[trial]
+fn audio_controls_expose_their_own_automation_nodes() {
+    use craft_audio::ui::{controls::PanKnob, panner::SurroundPanner};
+    use craft_behavior::Mixed;
+    use craft_ui::contract::Bind;
+    let mut fixture = Fixture::new(|ui| {
+        Fader::new("Volume", Bind::given(0.0), -96.0..=15.0).automation_key("volume").show(ui);
+        PanKnob::new("Pan", Bind::given(0.0)).automation_key("pan").show(ui);
+        SurroundPanner::new("Surround", Bind::given(Mixed::each([0.0, 0.0])))
+            .center(Bind::given(50.0))
+            .lfe(Bind::given(-20.0))
+            .automation_key("surround")
+            .show(ui);
+    });
+    fixture.settle();
+    for key in ["volume", "pan", "surround", "surround.center", "surround.lfe"] {
+        assert_eq!(fixture.tree().find_key(key).len(), 1, "{key}");
+    }
+}

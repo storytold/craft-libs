@@ -248,6 +248,34 @@ fn a_request_past_its_deadline_times_out() {
     }
 }
 
+/// A screenshot settled at a given time counts its settle delay and its deadline from that time, on the clock the app
+/// also passes to `issue` and `drain`, not from the wall clock.
+#[trial]
+fn a_screenshot_settled_at_a_time_counts_from_that_time() {
+    use craft_automation::control::{ControlChannel, ControlRequest, Reply};
+    use craft_automation::screenshot::ScreenshotParams;
+    use serde_json::json;
+
+    let ctx = Context::default();
+    // An app clock ahead of the wall clock.
+    let arrived = motion::now() + Duration::from_secs(60);
+    let (_transport, requests) = channel();
+    let mut control = ControlChannel::new(requests);
+    control.captures.note_geometry(ViewportId::ROOT, geometry(800.0, 600.0));
+    let (request, rx) = ControlRequest::new("ui.screenshot", json!({}));
+    let params = ScreenshotParams::from_params(&json!({})).expect("no params");
+    control.settle_at(request, Reply::screenshot(1, params, ViewportId::ROOT), None, 500.0, arrived);
+    assert!(rx.try_recv().is_err(), "the reply waits for the capture");
+
+    let (finished, callbacks) = settle_and_issue(&mut control.captures, &ctx, arrived + Duration::from_millis(400), None);
+    assert!(finished.is_empty(), "inside its deadline: {:?}", finished.iter().map(error).collect::<Vec<_>>());
+    assert!(callbacks.is_empty(), "not issued inside its settle delay");
+    assert!(control.captures.drain(arrived + DEADLINE - Duration::from_millis(1), None).is_empty(), "inside its deadline");
+    let finished = control.captures.drain(arrived + DEADLINE, None);
+    assert_eq!(finished.len(), 1);
+    assert!(error(&finished[0]).contains("timed out"), "{}", error(&finished[0]));
+}
+
 /// Cancelling releases the budget at once; an image that arrives afterwards is dropped.
 #[trial]
 fn cancellation_releases_the_budget_and_drops_a_late_image() {
@@ -607,4 +635,45 @@ fn a_window_listed_without_a_size_keeps_its_request_waiting() {
     captures.note_windows(&host, None);
     assert_eq!(captures.last_geometry(child()).map(|g| g.size_points), Some([CHILD_SIZE.x, CHILD_SIZE.y]));
     assert!(captures.drain(now, None).is_empty());
+}
+
+/// A hidden viewport gets one bounded paint with its screenshot, including when egui reruns the issuing pass.
+#[trial]
+fn a_hidden_window_screenshot_asks_for_a_paint_once_with_its_issue() {
+    let ctx = Context::default();
+    let now = motion::now();
+    let mut captures = Captures::default();
+    captures.note_geometry(ViewportId::ROOT, geometry(800.0, 600.0));
+    let _reply = admit(&mut captures, 101, now).expect("admitted");
+    for _ in 0..SETTLE_PASSES {
+        captures.note_pass();
+    }
+    assert!(captures.any_unissued(), "the queued request needs a paint");
+    let mut passes = 0;
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        assert!(captures.issue(&WindowHost::of(ui.ctx()), now, None).is_empty());
+        if passes == 0 {
+            ui.ctx().request_discard("rerun the issuing pass within this frame");
+        }
+        passes += 1;
+    });
+    output.textures_delta.clear();
+    let commands = &output.viewport_output[&ViewportId::ROOT].commands;
+    let paints = commands.iter().filter(|command| matches!(command, ViewportCommand::RequestPaintWhileHidden)).count();
+    let shots = screenshots(&output, ViewportId::ROOT).len();
+    assert_eq!(shots, 1, "the issuing frame sends one screenshot despite its rerun");
+    // WindowHost::screenshot emits both commands in runtime/egui/screenshot.rs::issue.
+    assert_eq!(paints, shots, "each screenshot asks for its one bounded hidden paint");
+    assert!(!captures.any_unissued(), "the screenshot callback owns the issued request");
+
+    let mut later = ctx.run_ui(Default::default(), |ui| {
+        captures.note_pass();
+        assert!(captures.issue(&WindowHost::of(ui.ctx()), now, None).is_empty());
+    });
+    later.textures_delta.clear();
+    assert!(screenshots(&later, ViewportId::ROOT).is_empty(), "an issued request is not reissued");
+    assert!(
+        later.viewport_output[&ViewportId::ROOT].commands.iter().all(|command| !matches!(command, ViewportCommand::RequestPaintWhileHidden)),
+        "waiting for completion does not force another hidden paint"
+    );
 }

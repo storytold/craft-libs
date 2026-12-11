@@ -139,6 +139,8 @@ pub struct LinkedSize {
     /// Whether the width shows Columns while the height keeps `unit`. Only ever on with `columns` set.
     width_in_columns: bool,
     typed: Option<Typed>,
+    /// The paper's width and height in inches that the pixel size was rounded from.
+    paper: Option<[f64; 2]>,
 }
 
 impl LinkedSize {
@@ -203,7 +205,32 @@ impl LinkedSize {
             columns: None,
             width_in_columns: false,
             typed: None,
+            paper: None,
         }
+    }
+
+    /// The paper, `[width, height]` in inches, that the pixel size was rounded from (an ISO page given in
+    /// millimetres). While a side's pixels are its paper side rounded at the current resolution, its field shows the
+    /// paper side in a physical unit, so A3 at 300 ppi reads 297 mm rather than its 3508 pixels' 297.01 mm.
+    #[must_use]
+    pub fn paper(mut self, inches: Option<[f64; 2]>) -> Self {
+        self.paper = inches;
+        self
+    }
+
+    /// The paper the pixel size was rounded from, while a side still rounds from it at the current resolution.
+    pub fn paper_size(&self) -> Option<[f64; 2]> {
+        self.paper.filter(|_| self.paper_side(Side::Width).is_some() || self.paper_side(Side::Height).is_some())
+    }
+
+    /// The paper's length along `side` in inches, when the pixels along it are that length rounded.
+    fn paper_side(&self, side: Side) -> Option<f64> {
+        let [width, height] = self.paper?;
+        let inches = match side {
+            Side::Width => width,
+            Side::Height => height,
+        };
+        ((inches * self.ppi).round() == pixels_along(self.current, side)).then_some(inches)
     }
 
     /// The resolution the document opens with, in pixels per inch, limited to `PPI_RANGE`. A value that is not a
@@ -402,7 +429,8 @@ impl LinkedSize {
     }
 
     /// Sets the resolution as typing `value` in its field does, in the current resolution unit. With Resample on and
-    /// a physical unit the print size stays and the pixels follow the resolution; otherwise the pixel count stays.
+    /// a physical unit the print size stays and the pixels follow the resolution (a side still on its paper is rounded
+    /// from the paper); otherwise the pixel count stays.
     pub fn set_resolution(&mut self, value: f64) {
         if !value.is_finite() {
             return;
@@ -410,8 +438,10 @@ impl LinkedSize {
         let ppi = (value * self.resolution_factor()).clamp(*PPI_RANGE.start(), *PPI_RANGE.end());
         let old = self.ppi;
         if self.resampling && !is_pixel_unit(self.unit) && old > 0.0 {
-            self.current.width = clamp_pixels(f64::from(self.current.width) * ppi / old, self.current.width);
-            self.current.height = clamp_pixels(f64::from(self.current.height) * ppi / old, self.current.height);
+            let pixels = |side: Side| self.paper_side(side).map_or(pixels_along(self.current, side) * ppi / old, |inches| inches * ppi);
+            let (width, height) = (pixels(Side::Width), pixels(Side::Height));
+            self.current.width = clamp_pixels(width, self.current.width);
+            self.current.height = clamp_pixels(height, self.current.height);
         }
         self.ppi = ppi;
     }
@@ -460,6 +490,13 @@ impl LinkedSize {
             && typed.ppi == self.ppi
         {
             return typed.value;
+        }
+        if !self.relative
+            && self.column_conversion(side).is_none()
+            && let Some(inches) = self.paper_side(side)
+            && let Some(per_inch) = self.unit.per_inch(self.points_per_inch)
+        {
+            return inches * per_inch;
         }
         let (current, original) = (pixels_along(self.current, side), pixels_along(self.original, side));
         self.unit_value(side, if self.relative { current - original } else { current }, original, self.relative)
