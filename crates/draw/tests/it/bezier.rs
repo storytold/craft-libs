@@ -800,10 +800,11 @@ fn a_wide_handle_end_of_another_path_just_off_the_overlay_draws() {
 fn a_wide_or_crossing_handle_of_the_edited_path_off_the_overlay_draws_without_taking_hits() {
     let sizes = br#"{"all":{"size.handle.sm":32,"size.handle.md":32}}"#;
     let wide_vertices = |selected: bool, revision: Option<u64>| {
-        let mut edited = path_a();
+        let mut edited = path_b();
         edited.subpaths[0].knots[0] = Knot::smooth(p(-60.0, 200.0), p(-10.0, 200.0));
+        edited.subpaths[1].knots[0] = Knot::corner(p(-60.0, 240.0));
         let mut h = harness(vec![edited]);
-        let selection = if selected { sel(1, &[(0, 0)]) } else { sel(1, &[(0, 3)]) };
+        let selection = if selected { sel(2, &[(0, 0)]) } else { sel(2, &[(1, 0)]) };
         h.update(|st| (st.selection, st.revision) = (selection, revision));
         h.fixture.frame_shapes();
         let mut root = craft_ui::runtime::env::RootEnv::default();
@@ -827,10 +828,11 @@ fn a_wide_or_crossing_handle_of_the_edited_path_off_the_overlay_draws_without_ta
     }
 
     let line_vertices = |anchor: Point, out: Point, selected: bool| {
-        let mut edited = path_a();
+        let mut edited = path_b();
         edited.subpaths[0].knots[0] = Knot::smooth(anchor, out);
+        edited.subpaths[1].knots[0] = Knot::corner(p(-60.0, 240.0));
         let mut h = harness(vec![edited]);
-        h.update(|st| st.selection = if selected { sel(1, &[(0, 0)]) } else { sel(1, &[(0, 3)]) });
+        h.update(|st| st.selection = if selected { sel(2, &[(0, 0)]) } else { sel(2, &[(1, 0)]) });
         let shapes = h.fixture.frame_shapes();
         shapes.iter().map(|shape| if let egui::Shape::Mesh(mesh) = shape { mesh.vertices.len() } else { 0 }).sum::<usize>()
     };
