@@ -155,7 +155,7 @@ fn detect_ftyp_caps_its_compatible_brand_probe() {
     let mut prefix = [0; 4100];
     prefix[..4].copy_from_slice(&4100u32.to_be_bytes());
     prefix[4..12].copy_from_slice(b"ftypmif1");
-    for brand in prefix[16..].chunks_exact_mut(4) {
+    for brand in prefix[16..].as_chunks_mut::<4>().0 {
         brand.copy_from_slice(b"mif1");
     }
     prefix[4096..].copy_from_slice(b"avif");
