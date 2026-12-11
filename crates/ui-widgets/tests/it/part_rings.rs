@@ -125,7 +125,9 @@ fn an_app_commands_keys_do_not_ring_a_collection_the_pointer_focused() {
         for (key, mods, events) in [
             (Key::Z, Modifiers::COMMAND, vec![undo]),
             (Key::V, Modifiers::NONE, vec![tool.clone(), text("v")]),
-            (Key::V, Modifiers::NONE, vec![text("v"), tool]),
+            (Key::V, Modifiers::NONE, vec![text("v"), tool.clone()]),
+            (Key::V, Modifiers::NONE, vec![tool, key_release(Key::X, Modifiers::NONE), text("v")]),
+            (Key::V, Modifiers::NONE, vec![text("v")]),
         ] {
             take_output(fixture.ctx());
             fixture.frame(events);
@@ -155,6 +157,32 @@ fn an_app_commands_keys_do_not_ring_a_collection_the_pointer_focused() {
     }
 }
 
+#[trial]
+fn independent_text_after_a_command_rings_the_pointer_focused_collection() {
+    use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
+    use craft_ui::runtime::frame::take_output;
+    use craft_ui::testing::focus::key_release;
+    use craft_ui::testing::input::{key_press, text};
+
+    for events in [
+        vec![key_press(Key::V, Modifiers::NONE), key_release(Key::V, Modifiers::NONE), text("x")],
+        vec![key_press(Key::V, Modifiers::NONE), text("v"), text("x")],
+    ] {
+        let mut fixture = story("swatch_table");
+        let command = CommandDef::new("ringTrial.tool", "Tool", Scope::app()).with_default(Binding::parse("V").expect("the trial's chord parses"));
+        let catalog = AppCatalog::new(vec![command], 1).expect("the trial's catalog is taken");
+        fixture.commands(CommandInput::new().catalog(catalog)).settle();
+        let rect = tab_to(&mut fixture, None).unwrap_or_else(|| panic!("Tab reaches the collection"));
+        fixture.click_at(rect.center()).settle();
+        assert!(!ringed(&mut fixture, rect), "the pointer hides the ring");
+        take_output(fixture.ctx());
+        fixture.frame(events);
+        assert!(!take_output(fixture.ctx()).fired.is_empty(), "the tool command runs");
+        fixture.frame(vec![key_release(Key::V, Modifiers::NONE)]).settle();
+        assert!(ringed(&mut fixture, rect), "independent text shows the ring");
+    }
+}
+
 /// A letter a focused list reads as type-ahead rings the list, though the app binds the letter to a command.
 #[trial]
 fn type_ahead_rings_a_list_though_a_command_has_the_letter() {
@@ -177,6 +205,10 @@ fn type_ahead_rings_a_list_though_a_command_has_the_letter() {
     assert!(!ringed(&mut fixture, list.rect), "the press rings nothing");
     fixture.type_key(Key::S, "s").settle();
     assert!(ringed(&mut fixture, list.rect), "the letter goes to the list");
+    fixture.click(&row).settle();
+    assert!(!ringed(&mut fixture, list.rect), "the pointer hides the ring again");
+    fixture.frame(vec![craft_ui::testing::input::text("s")]).settle();
+    assert!(ringed(&mut fixture, list.rect), "standalone text goes to the list");
 }
 
 /// An app command's key rings the stop the command moves the focus to, though the pointer was used last before it.

@@ -939,7 +939,15 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
                     quiet_text = quiet && !command_mod;
                     quiet
                 }
-                KeyEvent::Text(_) => quiet_text || press_next,
+                KeyEvent::Text(text) => {
+                    let lone = batch.last_press.is_none() && !press_next;
+                    let mods = stage.alt.last.unwrap_or(Mods::NONE);
+                    let synthesized = lone && !mods.cmd && !mods.ctrl;
+                    quiet_text
+                        || press_next
+                        || (synthesized
+                            && text_key(text).is_some_and(|key| !strip.shows_ring(key, &KeyInput::new(Mods { alt: false, ..mods }).with_typed(key))))
+                }
                 _ => false,
             };
             // Text before a press leaves the ring decision to that press. A following Cmd or Ctrl chord signals AltGr typing.
@@ -994,6 +1002,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
                 focus_gained,
             };
             let kept = strip.event(&mut batch, &mut stage.alt, &mut stage.consumed, &down, read, arrival);
+            quiet_text &= batch.last_press.is_some();
             batch.egui_events += usize::from(kept);
             kept
         });
