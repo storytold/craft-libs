@@ -38,6 +38,8 @@ use egui::{Rect, Ui, Vec2};
 pub const DELAY: f64 = 0.6;
 /// Seconds after a tooltip hides during which the next one shows at once.
 pub const GRACE: f64 = 0.3;
+/// The room beside a menu row, in points, under which the row's tooltip stands above the row instead of beside it.
+const MIN_BESIDE: f32 = 120.0;
 
 #[derive(Clone, Copy, Default)]
 struct TipState {
@@ -371,8 +373,12 @@ fn show_tip(call: TipCall<'_>) {
     let place = if at_pointer {
         Place::anchored(Anchor::Pointer, Side::Below, Align::Start)
     } else if in_menu(ctx, screen.center()) {
-        // A menu row's tooltip stands beside the row, as a submenu does, so it covers none of the rows under it.
-        Place::anchored(Anchor::Rect(rect), Side::End, Align::Start)
+        // A menu row's tooltip stands beside the row, as a submenu does, or above a row with too little room on both
+        // sides, so it covers none of the rows under it.
+        let room = overlay::layer_room(ctx);
+        let beside = (screen.left() - room.left()).max(room.right() - screen.right());
+        let side = if beside < MIN_BESIDE { Side::Above } else { Side::End };
+        Place::anchored(Anchor::Rect(rect), side, Align::Start)
     } else {
         Place::anchored(Anchor::Rect(rect), Side::Below, Align::Start)
     };

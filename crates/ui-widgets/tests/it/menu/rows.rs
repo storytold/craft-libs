@@ -302,6 +302,32 @@ fn a_disabled_row_shows_its_tooltip_beside_the_row_clear_of_the_row_under_it() {
 }
 
 #[trial]
+fn a_row_of_a_menu_as_wide_as_its_window_shows_its_tooltip_whole_and_clear_of_the_row_under_it() {
+    const LABEL: &str = "Find the Nearest Swatch of the Fill and the Stroke of Every Object";
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Color Effects").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::new("Recolor Artwork").show(ui);
+            MenuItem::new(LABEL).tooltip("Nothing selected".to_owned()).enabled(false).show(ui);
+            MenuItem::new("Create Swatch Legend").show(ui);
+        });
+    });
+    fixture.window(egui::vec2(460.0, 300.0));
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let row = fixture.by_label(LABEL).expect("the menu is open").rect;
+    assert!(row.width() > 380.0, "the row {row:?} leaves little room beside it");
+    let next = fixture.by_label("Create Swatch Legend").expect("the row under it").rect;
+    fixture.frame(vec![pointer::moved(row.center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    let tip = run(&fixture, "Nothing selected").expect("the disabled row's tooltip shows");
+    assert!(tip.height() < row.height(), "the tooltip {tip:?} takes one line");
+    assert!(!tip.intersects(next), "the tooltip {tip:?} covers none of the row under it {next:?}");
+}
+
+#[trial]
 fn a_letter_no_row_takes_while_a_menu_is_open_does_not_reach_the_text_field_under_it() {
     let text = std::rc::Rc::new(std::cell::RefCell::new("hello".to_owned()));
     let held = text.clone();
