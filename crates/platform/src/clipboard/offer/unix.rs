@@ -163,11 +163,11 @@ impl State {
         self.mark = Mark::Nothing;
     }
 
-    /// The connection, opened again after a failure only once its wait is over: the paste probe
-    /// ([`probe_formats`]) waits the growing wait, a Copy or Paste a second at most.
+    /// The connection, opened again after a failure, or after a `TARGETS` request on it was lost,
+    /// only once its wait is over: the paste probe ([`probe_formats`]) waits the growing wait, a
+    /// Copy or Paste a second at most.
     fn targets_for(&mut self, asker: Asker) -> Option<&x11::Targets> {
-        let open = || x11::Targets::connect().ok_or_else(|| "no X11 display".to_string());
-        self.x11.get(asker, Instant::now, open, |_| "X11").map(|targets| &*targets)
+        x11::reopened(&mut self.x11, asker, Instant::now, x11::Targets::connect)
     }
 
     fn targets(&mut self) -> Option<&x11::Targets> {
@@ -772,6 +772,7 @@ pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
 /// The X11 CLIPBOARD selection: its owner's `TARGETS` on a cached connection, and its content
 /// read into a property of a hidden window, neither of which arboard offers.
 mod x11 {
+    use std::cell::Cell;
     use std::time::{Duration, Instant};
 
     use x11rb::connection::Connection;
@@ -780,6 +781,7 @@ mod x11 {
     use x11rb::rust_connection::RustConnection;
     use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME, NONE};
 
+    use crate::clipboard::reopen::{Asker, Reopen};
     use crate::clipboard::types::ClipboardError;
 
     /// How long a `TARGETS` request waits for the owner. The probe's worker waits, not the UI.
@@ -798,36 +800,115 @@ mod x11 {
         conn.intern_atom(false, name).ok()?.reply().ok().map(|reply| reply.atom)
     }
 
-    /// A connection and a window that receive the clipboard owner's `TARGETS` answer.
-    pub(super) struct Targets {
-        conn: RustConnection,
-        window: Window,
-        clipboard: Atom,
-        targets: Atom,
-        property: Atom,
+    /// Why a `TARGETS` request failed because of the connection.
+    const BROKEN: &str = "the X11 connection failed";
+
+    /// The atoms a `TARGETS` request names: the selection, the target, the property the answer
+    /// goes into, and the type of an answer sent in pieces.
+    #[derive(Clone, Copy, Debug)]
+    pub(super) struct Names {
+        pub(super) clipboard: Atom,
+        pub(super) targets: Atom,
+        pub(super) property: Atom,
+        pub(super) incr: Atom,
     }
 
-    impl Targets {
-        pub(super) fn connect() -> Option<Self> {
-            let (conn, screen) = RustConnection::connect(None).ok()?;
-            let root = conn.setup().roots.get(screen)?.root;
-            let window = conn.generate_id().ok()?;
-            conn.create_window(
-                COPY_DEPTH_FROM_PARENT,
-                window,
-                root,
-                0,
-                0,
-                1,
-                1,
-                0,
-                WindowClass::INPUT_OUTPUT,
-                0,
-                &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
-            )
-            .ok()?;
-            let (clipboard, targets, property) = (atom(&conn, b"CLIPBOARD")?, atom(&conn, b"TARGETS")?, atom(&conn, b"CRAFT_CLIPBOARD_TARGETS")?);
-            Some(Self { conn, window, clipboard, targets, property })
+    /// The fields of a `SelectionNotify` event that say which request it answers.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(super) struct Notify {
+        pub(super) requestor: Window,
+        pub(super) selection: Atom,
+        pub(super) target: Atom,
+        pub(super) property: Atom,
+    }
+
+    /// The next event on the connection.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(super) enum Polled {
+        Notify(Notify),
+        Other,
+        Empty,
+    }
+
+    /// The answer property as read: its type, format, atoms, and the bytes left unread.
+    #[derive(Clone, Debug)]
+    pub(super) struct AtomList {
+        pub(super) type_: Atom,
+        pub(super) format: u8,
+        pub(super) atoms: Vec<Atom>,
+        pub(super) bytes_after: u32,
+    }
+
+    /// The connection failed: a request could not be sent or its reply could not be read.
+    #[derive(Debug)]
+    pub(super) struct Broken;
+
+    /// The calls a [`Probe`] makes on an X11 connection.
+    pub(super) trait Wire {
+        /// The atoms the requests name.
+        fn names(&self) -> Names;
+        /// The window that owns the CLIPBOARD selection; `None` when nobody does.
+        fn owner(&self) -> Result<Option<Window>, Broken>;
+        /// A new hidden window to receive answers in.
+        fn create_requestor(&self) -> Result<Window, Broken>;
+        /// Destroys a window [`create_requestor`](Self::create_requestor) made.
+        fn destroy_requestor(&self, window: Window);
+        /// Deletes the answer property on `window` and asks the CLIPBOARD owner for its
+        /// `TARGETS` there.
+        fn request(&self, window: Window) -> Result<(), Broken>;
+        /// The next queued event, without waiting.
+        fn poll(&self) -> Result<Polled, Broken>;
+        /// The answer property on `window`, at most `max` 32-bit units of it, deleted when it was
+        /// read whole.
+        fn read(&self, window: Window, max: u32) -> Result<AtomList, Broken>;
+        /// The names of `atoms`, leaving out any the server can't name.
+        fn atom_names(&self, atoms: &[Atom]) -> Vec<String>;
+        /// The current time.
+        fn now(&self) -> Instant;
+        /// A short wait before the next [`poll`](Self::poll) when none was queued.
+        fn pause(&self);
+    }
+
+    /// How a `TARGETS` request ended.
+    #[derive(Clone, PartialEq, Eq, Debug)]
+    pub(super) enum Asked {
+        /// Nobody owns CLIPBOARD; no request was sent.
+        NoOwner,
+        /// The owner answered that it can't convert to `TARGETS`.
+        Refused,
+        /// The target names, and whether the answer held more than [`MAX_TARGETS`].
+        Answered(Vec<String>, bool),
+        /// No usable answer arrived: the owner didn't answer in time or sent its answer in
+        /// pieces, or the connection failed. The window the request named was destroyed.
+        Lost(&'static str),
+    }
+
+    /// How the last request on a [`Probe`] ended, for [`reopened`] to act on.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(super) enum Report {
+        /// The connection and the owner's answer worked as they should.
+        Healthy,
+        /// A request was lost at `at`, for the reason `why`. `healthy_first` is true when an
+        /// earlier request since the last report worked as it should.
+        Lost { at: Instant, why: &'static str, healthy_first: bool },
+    }
+
+    /// Asks the CLIPBOARD owner for its `TARGETS` on one connection. A hidden window receives the
+    /// answers: made at the first request that has an owner to ask, kept while answers arrive or
+    /// the owner refuses, and destroyed when a request is lost, so a late answer to that request
+    /// names a window no later request uses.
+    pub(super) struct Probe<W: Wire> {
+        wire: W,
+        requestor: Cell<Option<Window>>,
+        report: Cell<Option<Report>>,
+    }
+
+    /// The probe on a real X11 connection.
+    pub(super) type Targets = Probe<X11>;
+
+    impl<W: Wire> Probe<W> {
+        pub(super) fn new(wire: W) -> Self {
+            Self { wire, requestor: Cell::new(None), report: Cell::new(None) }
         }
 
         /// The target names the CLIPBOARD owner offers; none when nobody owns it or answers.
@@ -838,42 +919,231 @@ mod x11 {
         /// [`offered`](Self::offered), and whether the owner's reply held more targets than
         /// [`MAX_TARGETS`] (the property's `bytes_after`).
         pub(super) fn offered_and_cut(&self) -> (Vec<String>, bool) {
-            self.ask().unwrap_or_default()
+            match self.ask() {
+                Asked::Answered(names, cut) => (names, cut),
+                Asked::NoOwner | Asked::Refused | Asked::Lost(_) => (Vec::new(), false),
+            }
         }
 
         /// The window that owns the CLIPBOARD selection; `None` when nobody does.
         pub(super) fn owner(&self) -> Option<Window> {
-            let reply = self.conn.get_selection_owner(self.clipboard).ok()?.reply().ok()?;
-            (reply.owner != NONE).then_some(reply.owner)
-        }
-
-        fn ask(&self) -> Option<(Vec<String>, bool)> {
-            self.conn.delete_property(self.window, self.property).ok()?;
-            self.conn.convert_selection(self.window, self.clipboard, self.targets, self.property, CURRENT_TIME).ok()?;
-            self.conn.flush().ok()?;
-            let end = Instant::now() + ANSWER_WAIT;
-            while Instant::now() < end {
-                match self.conn.poll_for_event().ok()? {
-                    Some(Event::SelectionNotify(event)) if event.requestor == self.window && event.selection == self.clipboard => {
-                        if event.property == NONE {
-                            return None;
-                        }
-                        let reply = self.conn.get_property(true, self.window, self.property, AtomEnum::ATOM, 0, MAX_TARGETS).ok()?.reply().ok()?;
-                        // The name requests go out together; their answers are collected after.
-                        let cookies: Vec<_> =
-                            reply.value32()?.take(MAX_TARGETS as usize).filter_map(|atom| self.conn.get_atom_name(atom).ok()).collect();
-                        let names = cookies
-                            .into_iter()
-                            .filter_map(|cookie| cookie.reply().ok())
-                            .filter_map(|name| String::from_utf8(name.name).ok())
-                            .collect();
-                        return Some((names, reply.bytes_after > 0));
-                    }
-                    Some(_) => {}
-                    None => std::thread::sleep(Duration::from_millis(1)),
+            match self.wire.owner() {
+                Ok(owner) => owner,
+                Err(Broken) => {
+                    self.lose(BROKEN);
+                    None
                 }
             }
-            None
+        }
+
+        /// Asks the owner for its `TARGETS` once, and records how it ended for [`reopened`].
+        pub(super) fn ask(&self) -> Asked {
+            let asked = self.query();
+            match asked {
+                Asked::Lost(why) => self.lose(why),
+                Asked::NoOwner | Asked::Refused | Asked::Answered(..) => {
+                    if self.report.get().is_none() {
+                        self.report.set(Some(Report::Healthy));
+                    }
+                }
+            }
+            asked
+        }
+
+        /// How the requests since the last call ended: [`Report::Lost`] when any was lost.
+        pub(super) fn take_report(&self) -> Option<Report> {
+            self.report.take()
+        }
+
+        /// The window answers are received in, made when there is none.
+        fn requestor(&self) -> Result<Window, Broken> {
+            if let Some(window) = self.requestor.get() {
+                return Ok(window);
+            }
+            let window = self.wire.create_requestor()?;
+            self.requestor.set(Some(window));
+            Ok(window)
+        }
+
+        fn query(&self) -> Asked {
+            let names = self.wire.names();
+            match self.wire.owner() {
+                Ok(Some(_)) => {}
+                Ok(None) => return Asked::NoOwner,
+                Err(Broken) => return Asked::Lost(BROKEN),
+            }
+            let Ok(window) = self.requestor() else { return Asked::Lost(BROKEN) };
+            if self.wire.request(window).is_err() {
+                return Asked::Lost(BROKEN);
+            }
+            let end = self.wire.now() + ANSWER_WAIT;
+            while self.wire.now() < end {
+                match self.wire.poll() {
+                    Err(Broken) => return Asked::Lost(BROKEN),
+                    Ok(Polled::Notify(notify))
+                        if notify.requestor == window && notify.selection == names.clipboard && notify.target == names.targets =>
+                    {
+                        if notify.property == NONE {
+                            return Asked::Refused;
+                        }
+                        if notify.property != names.property {
+                            continue;
+                        }
+                        let Ok(list) = self.wire.read(window, MAX_TARGETS) else { return Asked::Lost(BROKEN) };
+                        if list.type_ == names.incr {
+                            // The owner goes on writing pieces into the property: stop using the window.
+                            return Asked::Lost("the owner sent its targets in pieces");
+                        }
+                        if list.type_ != Atom::from(AtomEnum::ATOM) || list.format != 32 {
+                            return Asked::Answered(Vec::new(), false);
+                        }
+                        let take = list.atoms.len().min(MAX_TARGETS as usize);
+                        let cut = list.bytes_after > 0 || list.atoms.len() > take;
+                        return Asked::Answered(self.wire.atom_names(&list.atoms[..take]), cut);
+                    }
+                    Ok(Polled::Empty) => self.wire.pause(),
+                    Ok(Polled::Notify(_) | Polled::Other) => {}
+                }
+            }
+            Asked::Lost("the owner did not answer in time")
+        }
+
+        /// Destroys the window a lost request named and records the loss.
+        fn lose(&self, why: &'static str) {
+            if let Some(window) = self.requestor.take() {
+                self.wire.destroy_requestor(window);
+            }
+            let healthy_first = match self.report.get() {
+                Some(Report::Healthy) => true,
+                Some(Report::Lost { healthy_first, .. }) => healthy_first,
+                None => false,
+            };
+            self.report.set(Some(Report::Lost { at: self.wire.now(), why, healthy_first }));
+        }
+    }
+
+    impl<W: Wire> Drop for Probe<W> {
+        fn drop(&mut self) {
+            if let Some(window) = self.requestor.take() {
+                self.wire.destroy_requestor(window);
+            }
+        }
+    }
+
+    /// The probe in `reopen`, opened with `open` as [`Reopen::get`] allows. A probe whose last
+    /// request was lost is dropped first, closing its connection, and opened again only after
+    /// the wait [`Reopen::retire`] sets; one that answered resets that wait.
+    pub(super) fn reopened<W: Wire>(
+        reopen: &mut Reopen<Probe<W>>,
+        asker: Asker,
+        now: impl Fn() -> Instant,
+        open: impl FnOnce() -> Option<Probe<W>>,
+    ) -> Option<&Probe<W>> {
+        match reopen.opened().and_then(|probe| probe.take_report()) {
+            Some(Report::Lost { at, why, healthy_first }) => {
+                if healthy_first {
+                    reopen.healthy();
+                }
+                reopen.retire(at, why);
+            }
+            Some(Report::Healthy) => reopen.healthy(),
+            None => {}
+        }
+        reopen.get(asker, now, || open().ok_or_else(|| "no X11 display".to_string()), |_| "X11").map(|probe| &*probe)
+    }
+
+    /// An X11 connection for [`Probe`].
+    pub(super) struct X11 {
+        conn: RustConnection,
+        root: Window,
+        names: Names,
+    }
+
+    impl Probe<X11> {
+        /// A probe on a new connection to the display; no window is made until a request needs one.
+        pub(super) fn connect() -> Option<Self> {
+            let (conn, screen) = RustConnection::connect(None).ok()?;
+            let root = conn.setup().roots.get(screen)?.root;
+            let names = Names {
+                clipboard: atom(&conn, b"CLIPBOARD")?,
+                targets: atom(&conn, b"TARGETS")?,
+                property: atom(&conn, b"CRAFT_CLIPBOARD_TARGETS")?,
+                incr: atom(&conn, b"INCR")?,
+            };
+            Some(Self::new(X11 { conn, root, names }))
+        }
+    }
+
+    impl Wire for X11 {
+        fn names(&self) -> Names {
+            self.names
+        }
+
+        fn owner(&self) -> Result<Option<Window>, Broken> {
+            let reply = self.conn.get_selection_owner(self.names.clipboard).map_err(|_| Broken)?.reply().map_err(|_| Broken)?;
+            Ok((reply.owner != NONE).then_some(reply.owner))
+        }
+
+        fn create_requestor(&self) -> Result<Window, Broken> {
+            let window = self.conn.generate_id().map_err(|_| Broken)?;
+            self.conn
+                .create_window(
+                    COPY_DEPTH_FROM_PARENT,
+                    window,
+                    self.root,
+                    0,
+                    0,
+                    1,
+                    1,
+                    0,
+                    WindowClass::INPUT_OUTPUT,
+                    0,
+                    &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+                )
+                .map_err(|_| Broken)?;
+            Ok(window)
+        }
+
+        fn destroy_requestor(&self, window: Window) {
+            let _ = self.conn.destroy_window(window);
+            let _ = self.conn.flush();
+        }
+
+        fn request(&self, window: Window) -> Result<(), Broken> {
+            self.conn.delete_property(window, self.names.property).map_err(|_| Broken)?;
+            self.conn.convert_selection(window, self.names.clipboard, self.names.targets, self.names.property, CURRENT_TIME).map_err(|_| Broken)?;
+            self.conn.flush().map_err(|_| Broken)
+        }
+
+        fn poll(&self) -> Result<Polled, Broken> {
+            Ok(match self.conn.poll_for_event().map_err(|_| Broken)? {
+                Some(Event::SelectionNotify(event)) => {
+                    Polled::Notify(Notify { requestor: event.requestor, selection: event.selection, target: event.target, property: event.property })
+                }
+                Some(_) => Polled::Other,
+                None => Polled::Empty,
+            })
+        }
+
+        fn read(&self, window: Window, max: u32) -> Result<AtomList, Broken> {
+            let reply =
+                self.conn.get_property(true, window, self.names.property, AtomEnum::ANY, 0, max).map_err(|_| Broken)?.reply().map_err(|_| Broken)?;
+            let atoms = reply.value32().map(Iterator::collect).unwrap_or_default();
+            Ok(AtomList { type_: reply.type_, format: reply.format, atoms, bytes_after: reply.bytes_after })
+        }
+
+        fn atom_names(&self, atoms: &[Atom]) -> Vec<String> {
+            // The name requests go out together; their answers are collected after.
+            let cookies: Vec<_> = atoms.iter().filter_map(|&atom| self.conn.get_atom_name(atom).ok()).collect();
+            cookies.into_iter().filter_map(|cookie| cookie.reply().ok()).filter_map(|name| String::from_utf8(name.name).ok()).collect()
+        }
+
+        fn now(&self) -> Instant {
+            Instant::now()
+        }
+
+        fn pause(&self) {
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -1005,3 +1275,7 @@ mod x11 {
         Ok(Some(reply.value))
     }
 }
+
+#[cfg(test)]
+#[path = "unix_x11_tests.rs"]
+mod x11_tests;
