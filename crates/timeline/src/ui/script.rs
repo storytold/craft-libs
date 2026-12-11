@@ -1639,14 +1639,16 @@ impl<'a> LinedScript<'a> {
             } else {
                 sizes.cap.min(height(span.first)).min(height(span.last))
             };
+            // A selected candle's outline runs around the whole candle, so no line crosses it where rows meet.
+            if selected && let (Some((top, _)), Some((_, bottom))) = (geometry.row_span(span.first), geometry.row_span(span.last)) {
+                let whole = Rect::from_min_max(pos2(x - sizes.halo / 2.0, top + dy), pos2(x + sizes.halo / 2.0, bottom + dy));
+                draw.stroke_placed(&PaintShape::Rect(whole, CornerRadius::ZERO), StrokePlace::Outside, StrokeWidth::Thin, muted);
+            }
             for row in visible.start.max(span.first)..visible.end.min(span.last + 1) {
                 let Some((top, bottom)) = geometry.row_span(row) else { continue };
                 let (top, bottom) = (top + dy, bottom + dy);
                 let halo = Rect::from_min_max(pos2(x - sizes.halo / 2.0, top), pos2(x + sizes.halo / 2.0, bottom));
                 draw.fill(&PaintShape::Rect(halo, CornerRadius::ZERO), muted);
-                if selected {
-                    draw.stroke_placed(&PaintShape::Rect(halo, CornerRadius::ZERO), StrokePlace::Outside, StrokeWidth::Thin, muted);
-                }
                 let candle =
                     PaintShape::Rect(Rect::from_min_max(pos2(x - sizes.candle / 2.0, top), pos2(x + sizes.candle / 2.0, bottom)), CornerRadius::ZERO);
                 let color = take.row_colors.iter().find(|(at, _)| *at == row).map_or(take.color, |(_, color)| *color);
