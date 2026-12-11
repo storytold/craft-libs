@@ -282,6 +282,13 @@ fn root_placement(spec: &AppSpec) -> craft_behavior::placement::Placement {
 /// [`Placement::outer_position`]: craft_behavior::placement::Placement::outer_position
 #[cfg(not(target_arch = "wasm32"))]
 pub fn restore_position(window: &winit::window::Window, placement: &craft_behavior::placement::Placement) {
+    let defaults = Defaults::new(placement.normal.size, [0.0; 2]);
+    restore_position_with_defaults(window, placement, &defaults);
+}
+
+/// Restores the window's saved placement using the application's minimum size and screen room.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn restore_position_with_defaults(window: &winit::window::Window, placement: &craft_behavior::placement::Placement, defaults: &Defaults) {
     use craft_behavior::placement::OuterPosition;
     use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
     if placement.fullscreen {
@@ -289,8 +296,7 @@ pub fn restore_position(window: &winit::window::Window, placement: &craft_behavi
     }
     let listed = embed::window_monitors(window);
     let monitors = craft_window::system::ListingWindows::new(move || listed.clone()).monitors();
-    let defaults = Defaults::new(placement.normal.size, [0.0; 2]);
-    let placement = craft_behavior::placement::place(Some(placement), &monitors, None, &defaults);
+    let placement = craft_behavior::placement::place(Some(placement), &monitors, None, defaults);
     match placement.outer_position(craft_host::target::Os::current()) {
         Some(OuterPosition::Points([x, y])) => window.set_outer_position(LogicalPosition::new(x, y)),
         Some(OuterPosition::Pixels([x, y])) => window.set_outer_position(PhysicalPosition::new(x, y)),
@@ -330,7 +336,7 @@ fn create<A: ShellApp + 'static>(
         if !spec.windowless_root
             && let Some(window) = cc.winit_window()
         {
-            restore_position(window, &root_placement(&spec));
+            restore_position_with_defaults(window, &root_placement(&spec), &spec.defaults);
         }
         let ctx = cc.egui_ctx.clone();
         let system = crate::runtime::env::SystemReader::start(move || ctx.request_repaint());
