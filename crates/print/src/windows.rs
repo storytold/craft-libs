@@ -727,6 +727,9 @@ pub(crate) fn submit_observing(
             // first progress report (on the GDI route, before its ticket hook), which releases
             // the guard.
             let mut provider = first.take().or_else(|| Some(print_ticket_provider()));
+            // Again after waiting for another job's hold on the provider: a cancel meanwhile
+            // stops this copy too.
+            crate::next_copy(copy, jobs, cancel, accepted.as_ref())?;
             let printer = match &printer {
                 RoutePrinter::Xps(printer) => printer,
                 RoutePrinter::Gdi(printer) => {
