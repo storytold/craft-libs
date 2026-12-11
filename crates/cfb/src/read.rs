@@ -1,6 +1,9 @@
 //! Reading compound files ([MS-CFB] §2.2–2.6).
 
+use crate::input::{Input, io_error};
 use crate::{ENDOFCHAIN, Error, MAXREGSECT, MINI_SECTOR_SIZE, NOSTREAM, Result, compare_names, sniff};
+use std::borrow::Cow;
+use std::io::{Read, Seek, Write};
 
 /// Caps on what a file may ask the reader to allocate.
 ///
@@ -62,10 +65,10 @@ pub struct Entry {
     child: u32,
 }
 
-/// A parsed compound file over borrowed bytes.
+/// A parsed compound file over borrowed bytes or an owned seekable input.
 #[derive(Clone, Debug)]
 pub struct CompoundFile<'a> {
-    data: &'a [u8],
+    data: Input<'a>,
     limits: Limits,
     /// Major version: 3 (512-byte sectors) or 4 (4096-byte sectors).
     pub version: u16,
@@ -75,10 +78,9 @@ pub struct CompoundFile<'a> {
     mini_cutoff: u64,
     fat: Vec<u32>,
     minifat: Vec<u32>,
-    mini_stream: Vec<u8>,
-    /// Why the mini stream could not be read. The file still opens (streams in regular sectors
-    /// stay readable); reading a stream held in the mini stream returns this error.
-    mini_error: Option<Error>,
+    /// Regular sectors backing the root mini stream. A damaged chain only prevents
+    /// reads of small streams; regular streams remain accessible.
+    mini_sectors: Result<Vec<u32>>,
     /// The directory entries. Read-only after open (see [`Entry::children`]): the by-name index
     /// behind [`CompoundFile::child`] is built once when the file is parsed.
     pub entries: Vec<Entry>,
@@ -118,7 +120,7 @@ fn invalid(s: impl Into<String>) -> Error {
 }
 
 impl<'a> CompoundFile<'a> {
-    /// Parse the header, FAT, mini FAT, directory and mini stream of `data` with the default
+    /// Index the header, FAT, mini FAT, directory and mini stream of `data` with the default
     /// [`Limits`].
     pub fn open(data: &'a [u8]) -> Result<CompoundFile<'a>> {
         Self::open_with(data, Limits::default())
@@ -126,41 +128,58 @@ impl<'a> CompoundFile<'a> {
 
     /// [`CompoundFile::open`] with caller-set limits.
     pub fn open_with(data: &'a [u8], limits: Limits) -> Result<CompoundFile<'a>> {
-        if data.len() < 512 || !sniff(data) || u16_at(data, 28) != 0xFFFE {
+        Self::parse(Input::Bytes(data), limits)
+    }
+
+    /// Open a seekable source without buffering its stream payloads. Sector tables and the
+    /// directory are indexed up front. The FAT and mini FAT may occupy up to 64 MiB each.
+    /// Mini-stream data is fetched only when requested.
+    pub fn open_reader<R: Read + Seek + Send + 'static>(reader: R, limits: Limits) -> Result<Self> {
+        Self::parse(Input::reader(reader)?, limits)
+    }
+
+    fn parse(data: Input<'a>, limits: Limits) -> Result<Self> {
+        if data.len() < 512 {
             return Err(Error::NotCfb);
         }
-        let version = u16_at(data, 26);
-        let shift = u16_at(data, 30);
+        let header = data.range(0, 512)?.into_owned();
+        if !sniff(&header) || u16_at(&header, 28) != 0xFFFE {
+            return Err(Error::NotCfb);
+        }
+        let version = u16_at(&header, 26);
+        let shift = u16_at(&header, 30);
         // §2.2: 9 in version 3 and 12 in version 4, nothing else. The version field itself is not
         // checked: the shift is what decides where every sector lies.
         if shift != 9 && shift != 12 {
             return Err(invalid(format!("sector shift {shift}")));
         }
-        let mini_shift = u16_at(data, 32);
+        let mini_shift = u16_at(&header, 32);
         if 1usize.checked_shl(mini_shift as u32) != Some(MINI_SECTOR_SIZE) {
             return Err(invalid(format!("mini sector shift {mini_shift}")));
         }
         let sector_size = 1usize << shift;
-        let n_fat = u32_at(data, 44) as usize;
-        let first_dir = u32_at(data, 48);
-        let first_minifat = u32_at(data, 60);
-        let first_difat = u32_at(data, 68);
+        let n_fat = u32_at(&header, 44) as usize;
+        let first_dir = u32_at(&header, 48);
+        let first_minifat = u32_at(&header, 60);
+        let first_difat = u32_at(&header, 68);
         let mut cf = CompoundFile {
             data,
             limits,
             version,
-            header_clsid: clsid_at(data, 8),
+            header_clsid: clsid_at(&header, 8),
             sector_size,
-            mini_cutoff: u32_at(data, 56) as u64,
+            mini_cutoff: u32_at(&header, 56) as u64,
             fat: Vec::new(),
             minifat: Vec::new(),
-            mini_stream: Vec::new(),
-            mini_error: None,
+            mini_sectors: Ok(Vec::new()),
             entries: Vec::new(),
         };
-        cf.load_fat(n_fat, first_difat)?;
+        if matches!(cf.data, Input::Reader { .. }) && cf.mini_cutoff != u64::from(crate::MINI_STREAM_CUTOFF) {
+            return Err(invalid("nonstandard mini stream cutoff"));
+        }
+        cf.load_fat(&header, n_fat, first_difat)?;
         // Directory.
-        let dir = cf.read_chain(first_dir, None)?;
+        let dir = cf.read_table(first_dir, limits.max_dir_entries.saturating_mul(128))?;
         let (raw_entries, _) = dir.as_chunks::<128>();
         if raw_entries.len() > limits.max_dir_entries {
             return Err(Error::LimitExceeded(format!("{} directory entries, the limit is {}", raw_entries.len(), limits.max_dir_entries)));
@@ -173,17 +192,22 @@ impl<'a> CompoundFile<'a> {
         };
         // Mini FAT and mini stream.
         if first_minifat <= MAXREGSECT {
-            let mf = cf.read_chain(first_minifat, None)?;
+            let mf = cf.read_table(first_minifat, cf.table_limit())?;
             cf.minifat = mf.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
         }
         if root_start <= MAXREGSECT && root_size > 0 {
             // A mini stream that is damaged or shorter than the root entry says does not stop the
             // file from opening: only reads that need the missing part fail.
-            let size = root_size.min(data.len() as u64) as usize;
-            match cf.read_chain(root_start, Some(size)) {
-                Ok(m) => cf.mini_stream = m,
-                Err(e) => cf.mini_error = Some(e),
-            }
+            let size = root_size.min(cf.data.len() as u64) as usize;
+            cf.mini_sectors = cf.chain_ids(root_start, Some(size.div_ceil(sector_size))).and_then(|ids| {
+                for (i, &id) in ids.iter().enumerate() {
+                    let (start, end) = span(id as usize, 1, sector_size).ok_or_else(|| invalid("mini stream sector overflow"))?;
+                    if start >= cf.data.len() || (end > cf.data.len() && i + 1 != ids.len()) {
+                        return Err(invalid(format!("sector {id} is outside the file")));
+                    }
+                }
+                Ok(ids)
+            });
         }
         cf.build_tree()?;
         Ok(cf)
@@ -197,13 +221,16 @@ impl<'a> CompoundFile<'a> {
 
     /// Read the FAT: its sector numbers are the first `n_fat` of the 109 header slots followed by
     /// the DIFAT chain.
-    fn load_fat(&mut self, n_fat: usize, first_difat: u32) -> Result<()> {
-        let (data, sector_size) = (self.data, self.sector_size);
+    fn load_fat(&mut self, header: &[u8], n_fat: usize, first_difat: u32) -> Result<()> {
+        let sector_size = self.sector_size;
+        if n_fat.saturating_mul(sector_size) > self.table_limit() {
+            return Err(Error::LimitExceeded("FAT exceeds table budget".into()));
+        }
         let max_sectors = self.max_sectors();
         if n_fat > max_sectors {
-            return Err(invalid(format!("{n_fat} FAT sectors in a {}-byte file", data.len())));
+            return Err(invalid(format!("{n_fat} FAT sectors in a {}-byte file", self.data.len())));
         }
-        let mut fat_sectors: Vec<u32> = (0..109).map(|i| u32_at(data, 76 + i * 4)).filter(|&s| s <= MAXREGSECT).collect();
+        let mut fat_sectors: Vec<u32> = (0..109).map(|i| u32_at(header, 76 + i * 4)).filter(|&s| s <= MAXREGSECT).collect();
         let mut d = first_difat;
         let mut seen = 0;
         while d <= MAXREGSECT && fat_sectors.len() < n_fat {
@@ -211,12 +238,12 @@ impl<'a> CompoundFile<'a> {
             // a DIFAT chain cannot have more sectors than the file holds; the header's DIFAT sector
             // count (up to 2^32 - 1) is not trusted, or a self-pointing sector loops that often
             if seen > max_sectors {
-                return Err(invalid(format!("DIFAT chain loops: more than {max_sectors} sectors in a {}-byte file", data.len())));
+                return Err(invalid(format!("DIFAT chain loops: more than {max_sectors} sectors in a {}-byte file", self.data.len())));
             }
             let s = self.sector(d)?;
             let per = sector_size / 4 - 1;
-            fat_sectors.extend((0..per).map(|i| u32_at(s, i * 4)).filter(|&v| v <= MAXREGSECT));
-            d = u32_at(s, per * 4);
+            fat_sectors.extend((0..per).map(|i| u32_at(&s, i * 4)).filter(|&v| v <= MAXREGSECT));
+            d = u32_at(&s, per * 4);
         }
         // Slots past the header's count are padding (free, or zero from some writers).
         fat_sectors.truncate(n_fat);
@@ -235,7 +262,7 @@ impl<'a> CompoundFile<'a> {
     }
 
     /// Sector `n`, whole (FAT and DIFAT sectors: a truncated one is an error).
-    fn sector(&self, n: u32) -> Result<&'a [u8]> {
+    fn sector(&self, n: u32) -> Result<Cow<'_, [u8]>> {
         let s = self.sector_tail(n)?;
         if s.len() < self.sector_size {
             return Err(invalid(format!("sector {n} is outside the file")));
@@ -245,21 +272,24 @@ impl<'a> CompoundFile<'a> {
 
     /// Sector `n`, or the part of it the file holds when the file ends inside it (some writers do
     /// not pad the last sector). Never empty.
-    fn sector_tail(&self, n: u32) -> Result<&'a [u8]> {
+    fn sector_tail(&self, n: u32) -> Result<Cow<'_, [u8]>> {
         let outside = || invalid(format!("sector {n} is outside the file"));
         if n > MAXREGSECT {
             return Err(outside());
         }
         // sector 0 follows the header sector
         let (start, end) = usize::try_from(n).ok().and_then(|i| span(i, 1, self.sector_size)).ok_or_else(|| invalid("sector number overflow"))?;
-        self.data.get(start..end.min(self.data.len())).filter(|s| !s.is_empty()).ok_or_else(outside)
+        if start >= self.data.len() {
+            return Err(outside());
+        }
+        self.data.range(start, end.min(self.data.len()))
     }
 
     /// The sector numbers of the chain from `start`: all of it, or its first `want` sectors.
     fn chain_ids(&self, start: u32, want: Option<usize>) -> Result<Vec<u32>> {
         // A chain cannot visit more sectors than the file holds. Not `self.fat.len()`: the FAT can
         // be longer than the file has sectors.
-        let max_steps = self.max_sectors();
+        let max_steps = self.max_sectors().min(self.fat.len().saturating_add(1));
         let want = want.unwrap_or(usize::MAX);
         let mut ids = Vec::new();
         let mut s = start;
@@ -289,6 +319,10 @@ impl<'a> CompoundFile<'a> {
     /// short anywhere else in the chain is an error.
     fn read_chain(&self, start: u32, limit: Option<usize>) -> Result<Vec<u8>> {
         let ids = self.chain_ids(start, limit.map(|l| l.div_ceil(self.sector_size)))?;
+        self.read_sectors(&ids, limit)
+    }
+
+    fn read_sectors(&self, ids: &[u32], limit: Option<usize>) -> Result<Vec<u8>> {
         // `limit` is at most the file length (callers check) and the chain holds distinct sectors
         // of the file, so this capacity is bounded by the file's own size.
         let mut out = Vec::with_capacity(limit.unwrap_or(ids.len().saturating_mul(self.sector_size)).min(self.data.len()));
@@ -297,7 +331,7 @@ impl<'a> CompoundFile<'a> {
             if b.len() < self.sector_size && i + 1 != ids.len() {
                 return Err(invalid(format!("sector {s} is cut short inside a chain (the file may be truncated)")));
             }
-            out.extend_from_slice(b);
+            out.extend_from_slice(&b);
         }
         if let Some(l) = limit {
             out.truncate(l);
@@ -305,14 +339,45 @@ impl<'a> CompoundFile<'a> {
         Ok(out)
     }
 
-    /// The `size` bytes of a stream held in the mini stream. As in [`Self::read_chain`], the mini
-    /// stream may end inside the chain's last mini sector.
-    fn read_mini_chain(&self, start: u32, size: usize) -> Result<Vec<u8>> {
-        if let Some(e) = &self.mini_error {
-            return Err(e.clone());
+    // A seekable input can be arbitrarily large. Bound allocation tables separately from
+    // the payload they address; 64 MiB of FAT addresses 64 GiB with 4096-byte sectors.
+    fn table_limit(&self) -> usize {
+        if matches!(self.data, Input::Reader { .. }) { 64 << 20 } else { usize::MAX }
+    }
+
+    fn read_table(&self, start: u32, cap: usize) -> Result<Vec<u8>> {
+        let count = cap.div_ceil(self.sector_size);
+        let ids = self.chain_ids(start, Some(count.saturating_add(1)))?;
+        if ids.len() > count {
+            return Err(Error::LimitExceeded("directory or allocation table exceeds limit".into()));
         }
-        // `size` is at most the file length (the caller checks), which bounds the walk.
-        let want = size.div_ceil(MINI_SECTOR_SIZE);
+        self.read_sectors(&ids, None)
+    }
+
+    fn mini_bytes(&self, id: u32, within: usize, count: usize) -> Result<Cow<'_, [u8]>> {
+        let start = (id as usize).checked_mul(MINI_SECTOR_SIZE).and_then(|s| s.checked_add(within)).ok_or_else(|| invalid("mini sector overflow"))?;
+        let end = start.checked_add(count).ok_or_else(|| invalid("mini sector overflow"))?;
+        let outside = || invalid("mini sector outside the mini stream");
+        let sectors = self.mini_sectors.as_ref().map_err(Clone::clone)?;
+        let end = end.min(usize::try_from(self.root().size).unwrap_or(usize::MAX));
+        if start >= end {
+            return Err(outside());
+        }
+        let sector = sectors.get(start / self.sector_size).ok_or_else(outside)?;
+        let (base, _) = span(*sector as usize, 1, self.sector_size).ok_or_else(outside)?;
+        let offset = base + start % self.sector_size;
+        self.data.range(offset, (offset + (end - start)).min(self.data.len()))
+    }
+
+    fn read_mini_chain(&self, start: u32, size: usize) -> Result<Vec<u8>> {
+        let mut out = Vec::with_capacity(size.min(crate::MINI_STREAM_CUTOFF as usize));
+        self.copy_mini_range(start, 0, size, &mut out)?;
+        Ok(out)
+    }
+
+    fn copy_mini_range(&self, start: u32, offset: usize, end: usize, mut sink: impl Write) -> Result<()> {
+        self.mini_sectors.as_ref().map_err(Clone::clone)?;
+        let want = end.div_ceil(MINI_SECTOR_SIZE);
         let mut ids = Vec::new();
         let mut s = start;
         while ids.len() < want {
@@ -325,24 +390,17 @@ impl<'a> CompoundFile<'a> {
         if repeated(&ids).is_some() {
             return Err(invalid("mini sector chain loops"));
         }
-        let mut out = Vec::with_capacity(size);
-        for (i, &s) in ids.iter().enumerate() {
-            let b = usize::try_from(s)
-                .ok()
-                .and_then(|i| span(i, 0, MINI_SECTOR_SIZE))
-                .and_then(|(start, end)| self.mini_stream.get(start..end.min(self.mini_stream.len())))
-                .filter(|b| !b.is_empty())
-                .ok_or_else(|| invalid("mini sector outside the mini stream"))?;
-            if b.len() < MINI_SECTOR_SIZE && i + 1 != ids.len() {
-                return Err(invalid("mini sector is cut short inside a chain (the file may be truncated)"));
+        for (i, &s) in ids.iter().enumerate().skip(offset / MINI_SECTOR_SIZE) {
+            let logical = i * MINI_SECTOR_SIZE;
+            let lo = offset.saturating_sub(logical);
+            let hi = (end - logical).min(MINI_SECTOR_SIZE);
+            let bytes = self.mini_bytes(s, lo, hi - lo)?;
+            if bytes.len() != hi - lo {
+                return Err(invalid(if i + 1 != ids.len() { "mini sector is cut short inside a chain" } else { "stream is truncated" }));
             }
-            out.extend_from_slice(b);
+            sink.write_all(&bytes).map_err(io_error)?;
         }
-        if out.len() < size {
-            return Err(invalid("stream is truncated"));
-        }
-        out.truncate(size);
-        Ok(out)
+        Ok(())
     }
 
     /// Fill in `children`, `parent` and the by-name index of every storage the root reaches.
@@ -530,6 +588,38 @@ impl<'a> CompoundFile<'a> {
             return Err(invalid("stream is truncated"));
         }
         Ok(out)
+    }
+
+    /// Copy an exact byte range to a sink. Regular streams read only the requested
+    /// physical bytes, in chunks of one sector or less. Small streams occupy under 4 KiB.
+    pub fn copy_stream_range(&self, id: usize, offset: u64, length: u64, mut sink: impl Write) -> Result<()> {
+        let entry = self.entry(id).ok_or_else(|| Error::NotFound(format!("entry {id}")))?;
+        if entry.kind != EntryKind::Stream {
+            return Err(invalid("entry is not a stream"));
+        }
+        let end =
+            offset.checked_add(length).filter(|&n| n <= entry.size && n <= self.data.len() as u64).ok_or_else(|| invalid("range outside stream"))?;
+        if length == 0 {
+            return Ok(());
+        }
+        if entry.size < self.mini_cutoff {
+            return self.copy_mini_range(entry.start, offset as usize, end as usize, sink);
+        }
+        let start = offset as usize;
+        let end = end as usize;
+        let ids = self.chain_ids(entry.start, Some(end.div_ceil(self.sector_size)))?;
+        if ids.len() != end.div_ceil(self.sector_size) {
+            return Err(invalid("truncated stream chain"));
+        }
+        for (i, &sector) in ids.iter().enumerate().skip(start / self.sector_size) {
+            let (base, _) = span(sector as usize, 1, self.sector_size).ok_or_else(|| invalid("sector offset overflow"))?;
+            let logical = i * self.sector_size;
+            let lo = start.saturating_sub(logical);
+            let hi = (end - logical).min(self.sector_size);
+            let bytes = self.data.range(base + lo, base + hi)?;
+            sink.write_all(&bytes).map_err(io_error)?;
+        }
+        Ok(())
     }
 
     /// Contents of the stream at `path`.

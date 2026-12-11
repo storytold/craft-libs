@@ -143,12 +143,13 @@ things that do not belong in `config.toml`.
 
 | File state | Result |
 |---|---|
-| Missing | Defaults, or the first `LegacyFile` that parses. The old file is left in place so a rollback still works. |
+| Missing | Defaults, or the first legacy import that parses, read from its files. The old files are left in place so a rollback still works. |
 | Not valid TOML | Moved aside; defaults; `report.broken_moved_to`. If it cannot be moved, read-only. |
 | Valid TOML, a section does not fit | That section's defaults; the rest kept; `report.section_errors`. |
 | Older `schema_version` | `Settings::migrate` once per step, then saved; `report.migrated_from`. |
 | Newer `schema_version` | Values shown, store read-only, so an older build never overwrites a newer file. |
 | Migration step fails | Store read-only, file untouched. |
+| Larger than `store::MAX_CONFIG_BYTES` (16 MiB) | Not read into memory; defaults; store read-only, file untouched; `report.read_only` is `Unreadable` with `ErrorKind::FileTooLarge`. |
 
 ## What happens when saving
 
@@ -189,7 +190,11 @@ which can stay the same on FAT, HFS+ or network shares) with what it last read o
 | Changed, parses | Adopts it so its comments and unknown keys survive, backs it up, then writes this store's values over its known keys. |
 | Changed, does not parse | Moves it to `config.broken-<ts>.toml` (the edit is kept; `take_moved_aside()` returns the path to show), leaves the previous backup alone, then writes. |
 | Blank | Leaves the previous backup alone, then writes. |
-| From a newer build, or its migration fails | Writes nothing; the store becomes read-only and the save returns `SettingsError::ReadOnly`, the same as at startup. |
+| From a newer build, its migration fails, or larger than `store::MAX_CONFIG_BYTES` | Writes nothing; the store becomes read-only and the save returns `SettingsError::ReadOnly`, the same as at startup. |
+
+When the settings would render to more than `store::MAX_CONFIG_BYTES`, the save writes nothing
+and returns `SettingsError::Io` with `ErrorKind::FileTooLarge`. The file on disk stays as it was,
+and the store keeps the changes and tries again after the retry delay.
 
 ### Concurrency contract
 
@@ -229,5 +234,9 @@ In a browser `OpenOptions::default()` stores files in localStorage through
 browser has no folders. A stored item over the cap reads as absent (the store uses defaults and
 the next save replaces it); a write over the cap fails and leaves the old item. A damaged item is
 moved aside to `config.aside-<n>.toml`, as `std::time::SystemTime` does not work in a browser
-to give the native timestamp name. A `LegacyFile` is read through the same files, so an app's old localStorage item imports
-into a fresh store.
+to give the native timestamp name. A fresh store uses the first legacy import that parses, read from its files
+through the same storage. Legacy paths are literal, including localStorage keys; native apps supply absolute paths.
+`LegacyFile { paths, parse }` is a breaking change for callers constructing the former single-path literal.
+The parser receives one ordered `LegacyInput` per path: raw bytes (including invalid UTF-8), absence, or an I/O error.
+It decodes sections independently, keeping successful siblings and reporting defaults through `SectionError`.
+Failed imports also contribute diagnostics to `LoadReport::section_errors`; legacy files are never renamed or removed.

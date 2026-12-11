@@ -13,8 +13,8 @@ use craft_ui::pickers::Select;
 use craft_ui::primitives::{Glyph, IconSpec};
 use craft_ui::runtime::env::{Label, UnitKind, Units};
 use craft_ui::style::UiTokens;
-use craft_ui::text::{NamedOr, NumberField, NumberPick, RangeAlert};
-use egui::{Color32, Painter, Rect, Shape, Stroke, Ui, vec2};
+use craft_ui::text::{NamedOr, NumberField, NumberPick, NumberValue, RangeAlert};
+use egui::{Color32, IdSalt, Painter, Rect, Shape, Stroke, Ui, vec2};
 
 #[cfg(feature = "font-picker")]
 use super::FontPickerSource;
@@ -29,6 +29,8 @@ use craft_font_manager::picker::FontPicker;
 pub(crate) struct Lengths<'u> {
     pub(crate) units: &'u Units,
     pub(crate) unit: DocUnit,
+    /// The edit target of every number field the rows draw ([`NumberField::edit_target`]); `None` sets none.
+    pub(crate) target: Option<IdSalt>,
 }
 
 /// A length field of a row: its label, side label, value in points and range in points.
@@ -80,6 +82,14 @@ pub(crate) fn disabled_for<P: Props>(component: P, name: &Label, reason: Option<
 }
 
 impl Lengths<'_> {
+    /// `field` with the rows' edit target, when one is set.
+    fn targeted<'a, V: NumberValue + 'static>(&self, field: NumberField<'a, V>) -> NumberField<'a, V> {
+        match self.target {
+            Some(target) => field.edit_target(target),
+            None => field,
+        }
+    }
+
     /// A field over a length in points, shown in the unit: its event in points, the preset row picked, and the
     /// report of a typed value that committed outside the range and was clamped (the field's `out_of_range`,
     /// never for an arrow, wheel or scrub step). The row itself shows nothing for the clamp: it hands the report
@@ -118,6 +128,7 @@ impl Lengths<'_> {
                 .scrub_by_label()
                 .mixed_word(true)
                 .sizing(Sizing::FillWidth);
+            let field = self.targeted(field);
             let field = match key {
                 Some(key) => field.doc_key(key),
                 None => field,
@@ -155,7 +166,7 @@ impl Lengths<'_> {
                 .presets(presets)
                 .scrub_by_label()
                 .sizing(Sizing::FillWidth);
-            let field = field.codec(NumberCodec::new(units.reader(None), 0));
+            let field = self.targeted(field.codec(NumberCodec::new(units.reader(None), 0)));
             match key {
                 Some(key) => field.doc_key(key),
                 None => field,
@@ -184,6 +195,7 @@ impl Lengths<'_> {
             } else {
                 field.codec(NumberCodec::new(units.reader(None), 0))
             };
+            let field = self.targeted(field);
             let field = match key {
                 Some(key) => field.doc_key(key),
                 None => field,
@@ -371,7 +383,7 @@ pub(crate) fn toggle_row<C>(ui: &mut Ui, label: Option<&Label>, toggles: &[Toggl
             let bind = Bind::given(mixed(toggle.on));
             let button = ToggleButton::new(toggle.name.clone(), bind).icon(IconId::new(toggle.icon)).icon_only();
             let out = disabled_for(button, &toggle.name, toggle.disabled.as_ref()).show(ui);
-            edits.extend(out.events.map(&toggle.change));
+            edits.extend(out.edit.events.map(&toggle.change));
         }
     });
     edits
@@ -384,6 +396,8 @@ pub(crate) struct FamilyField {
     pub edits: Vec<EditEvent<CharacterChange>>,
     /// What this pass did to the live preview: the family under the pointer or keyboard row in the open list.
     pub preview: Preview<String>,
+    /// The style the preview shows while the lead is on a style row of an expanded family.
+    pub preview_style: Option<String>,
     /// The family the pointer or keyboard rested on in the open list.
     pub rested: Option<String>,
     /// The picker's id this pass; `None` without a picker.
@@ -466,7 +480,14 @@ pub(crate) fn family_field_keyed(
         if let Some(style) = out.picked_style {
             edits.push(picked_event(CharacterChange::Style(style), words.style.as_str()));
         }
-        return FamilyField { edits, preview: out.preview, rested: out.rested, picker: Some(id), host_picked: out.host_picked };
+        return FamilyField {
+            edits,
+            preview: out.preview,
+            preview_style: out.preview_style,
+            rested: out.rested,
+            picker: Some(id),
+            host_picked: out.host_picked,
+        };
     }
     let entries = string_entries(families.iter().map(|name| (name.clone(), name.clone())));
     let shown = Field::new(words.family.clone()).side(hidden_side()).show(ui, |ui, _| {
