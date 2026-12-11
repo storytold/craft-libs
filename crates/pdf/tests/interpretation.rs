@@ -71,7 +71,8 @@ mod device {
                 content.push_str(&format!("q BT 7 Tr /F1 12 Tf 4 4 Td <{code:04X}> Tj ET 0 0 40 20 re f Q\n"));
             }
         }
-        let cmap = format!("begincmap /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange 10 beginbfchar\n{mappings}endbfchar endcmap");
+        let cmap =
+            format!("begincmap /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange 10 beginbfchar\n{mappings}endbfchar endcmap");
         let pdf = format!(
             "%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj

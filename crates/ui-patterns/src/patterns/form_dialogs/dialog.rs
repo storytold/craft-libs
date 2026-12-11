@@ -779,7 +779,8 @@ impl<'a> ParamDialog<'a> {
                 (Some(state), ParamLayout::Document) => {
                     Stack::new().show(ui, |ui, _| {
                         show_rows(ui, values);
-                        shown_preview = show_thumbnail_preview(ui, &preview_label, state, &mut extras, click_centres, &host_notes, document_preview_width);
+                        shown_preview =
+                            show_thumbnail_preview(ui, &preview_label, state, &mut extras, click_centres, &host_notes, document_preview_width);
                     });
                 }
                 (Some(state), layout) => {
