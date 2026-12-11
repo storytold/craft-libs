@@ -378,15 +378,12 @@ fn decode_slice(ctx: &Ctx, d: &[u8], mb_x: usize, mbs: usize, band: &mut Band, i
     // Alpha
     if let Some(a) = band.a.as_deref_mut() {
         let w = mbs * 16;
-        let buf = &mut s.alpha[..w * 16];
-        // RDD 36:2022 §5.3 (slice syntax) codes `16 * slice_size_in_mb * sliceVerticalSize` alpha
-        // values, where `sliceVerticalSize` is 16 except in the last macroblock row, which stops
-        // at the picture's last line (§7.5.2: the array "does not include alpha values for the
-        // excess row(s) of pixels at the bottom"). So the count this slice must supply is its
-        // lines inside the picture, not always 16: Apple-encoded files carry 8 lines of alpha in
-        // the last row of a 1080-line picture.
-        let lines = band.rows.saturating_sub(parity).div_ceil(step).min(16);
-        decode_alpha(adata, ctx.alpha, buf, w * lines)?;
+        let n = w * 16;
+        let buf = &mut s.alpha[..n];
+        // RDD 36:2022 §§5.3, 7.5.3 omit excess bottom rows from the alpha array.
+        // Count visible lines in this picture, including field stepping and parity.
+        let visible = (0..16).take_while(|py| py * step + parity < band.rows).count();
+        decode_alpha(adata, ctx.alpha, buf, visible * w)?;
         let depth = ctx.depth as u32;
         let conv = |v: u16| -> u16 {
             let v = v as u32;
@@ -402,8 +399,11 @@ fn decode_slice(ctx: &Ctx, d: &[u8], mb_x: usize, mbs: usize, band: &mut Band, i
                 _ => v >> (16 - depth),
             }) as u16
         };
-        for py in 0..lines {
+        for py in 0..16 {
             let line = py * step + parity;
+            if line >= band.rows {
+                break;
+            }
             let row = &mut a[line * ctx.width..(line + 1) * ctx.width];
             let xe = (x0 + w).min(ctx.width);
             if x0 >= xe {
@@ -475,15 +475,25 @@ fn decode_component(data: &[u8], log2_blocks: u32, scan: &[u8; 64], q: &[f32; 64
     Ok(())
 }
 
-/// Decode a slice's alpha plane (raster order) into `out` (native 8- or 16-bit values).
-///
-/// `out` holds the slice's full 16 lines; `required` is the number of leading values the stream
-/// must supply (RDD 36's `numAlphaValues`: the slice's lines inside the picture). The data has to
-/// reach `required` and every run has to fit in `out`. A run may pass `required`, because some
-/// encoders (FFmpeg's `prores_ks`) code all 16 lines of a last macroblock row; the excess lines
-/// are ignored by the caller.
+/// The alpha stream ended before `out` was full: complete when its first `done` values (each
+/// with its continuation bit or run) include every `required` visible value. Repeat the last
+/// completed value through the hidden tail, overwriting any speculative padding difference.
+/// The separate terminal-difference compatibility path applies only at physical capacity.
+fn alpha_ended(out: &mut [u16], done: usize, required: usize) -> std::result::Result<(), ()> {
+    if done == 0 || done < required {
+        return Err(());
+    }
+    let last = out[done - 1];
+    out[done..].fill(last);
+    Ok(())
+}
+
+/// Decode a slice's alpha plane (raster order over the slice's 16 lines) into `out`
+/// (native 8- or 16-bit values). On EOF, the first `required` visible values must have complete
+/// continuation bits or runs. For compatibility, a difference filling `out` needs no final run;
+/// reaching only the visible boundary does not get that exception.
 fn decode_alpha(data: &[u8], ty: AlphaType, out: &mut [u16], required: usize) -> std::result::Result<(), ()> {
-    if data.is_empty() || required == 0 || required > out.len() {
+    if data.is_empty() || out.is_empty() {
         return Err(());
     }
     let bits = if ty == AlphaType::Bits16 { 16 } else { 8 };
@@ -494,13 +504,16 @@ fn decode_alpha(data: &[u8], ty: AlphaType, out: &mut [u16], required: usize) ->
     let n = out.len();
     let mut idx = 0;
     loop {
+        // Every value before `done` ended with its continuation bit or run. Byte-alignment
+        // padding can decode as an unterminated difference; it does not count toward `required`.
+        let done = idx;
         if r.bits_left() < 1 {
-            return Err(());
+            return alpha_ended(out, done, required);
         }
         let full = r.read_bit();
         let delta_bits = if full { bits } else { short_bits };
         if r.bits_left() < delta_bits as isize {
-            return Err(());
+            return alpha_ended(out, done, required);
         }
         let d = if full {
             r.read(bits)
@@ -513,24 +526,24 @@ fn decode_alpha(data: &[u8], ty: AlphaType, out: &mut [u16], required: usize) ->
         out[idx] = val as u16;
         idx += 1;
 
-        // FFmpeg's prores_ks may end after the last difference. Reading a run here
-        // would mistake byte-alignment padding for another run or reject exact EOF.
-        if idx >= required {
+        // Preserve the terminal-difference compatibility exception only at physical capacity,
+        // never at `required`: otherwise byte padding could supply a missing visible value.
+        if idx == n {
             break;
         }
         if r.bits_left() < 1 {
-            return Err(());
+            return alpha_ended(out, done, required);
         }
         if r.read_bit() {
             continue;
         }
         if r.bits_left() < 4 {
-            return Err(());
+            return alpha_ended(out, done, required);
         }
         let short_run = r.read(4) as usize;
         let run = if short_run == 0 {
             if r.bits_left() < 11 {
-                return Err(());
+                return alpha_ended(out, done, required);
             }
             let long_run = r.read(11) as usize;
             if long_run < 16 {
@@ -545,7 +558,7 @@ fn decode_alpha(data: &[u8], ty: AlphaType, out: &mut [u16], required: usize) ->
         }
         out[idx..idx + run].fill(val as u16);
         idx += run;
-        if idx >= required {
+        if idx == n {
             break;
         }
     }
@@ -593,7 +606,6 @@ mod alpha_decode_tests {
     use super::*;
     use crate::prores::bits::{Sink, Writer};
     use crate::prores::encode::encode_alpha;
-    use crate::prores::{Encoder, EncoderConfig, Profile};
 
     #[test]
     fn custom_limits_preserve_large_4444_geometry_before_allocating() {
@@ -686,79 +698,179 @@ mod alpha_decode_tests {
         assert_eq!(out, [u16::MAX; 2]);
     }
 
-    /// Rewrites `sample` (a progressive 16-bit-alpha frame of `frame`) so that the slices of its
-    /// last macroblock row code `lines` lines of alpha.
-    fn with_last_row_alpha_lines(sample: &[u8], frame: &Frame, lines: usize) -> Vec<u8> {
-        let (hdr, start, _) = FrameHeader::parse(sample).unwrap();
-        let ph = PictureHeader::parse(&sample[start..]).unwrap();
-        let (width, height) = (hdr.width as usize, hdr.height as usize);
-        let widths = row_slice_widths(width.div_ceil(16), ph.log2_slice_mbs);
-        let last_row = height.div_ceil(16) - 1;
-        let table = start + ph.header_size;
-        let mut pos = table + 2 * ph.num_slices;
-        let mut slices = Vec::with_capacity(ph.num_slices);
-        for i in 0..ph.num_slices {
-            let size = be16(sample, table + 2 * i);
-            let mut slice = sample[pos..pos + size].to_vec();
-            pos += size;
-            if i / widths.len() == last_row {
-                let k = i % widths.len();
-                let x0 = 16 * widths[..k].iter().sum::<usize>();
-                let alpha = frame.alpha.as_ref().unwrap();
-                let vals: Vec<u32> = (0..lines)
-                    .flat_map(|y| (x0..x0 + 16 * widths[k]).map(move |x| alpha[(16 * last_row + y).min(height - 1) * width + x] as u32))
-                    .collect();
-                let mut w = Writer::new();
-                encode_alpha(&mut w, &vals, 16);
-                slice.truncate((slice[0] >> 3) as usize + be16(&slice, 2) + be16(&slice, 4) + be16(&slice, 6));
-                slice.extend_from_slice(&w.finish());
-            }
-            slices.push(slice);
+    #[test]
+    fn alpha_decoder_accepts_a_terminal_difference_at_full_capacity_in_a_partial_row() {
+        let mut full_no_run = Writer::new();
+        for _ in 0..255 {
+            full_no_run.put(0, 1);
+            full_no_run.put(0, 7);
+            full_no_run.put(1, 1);
         }
-        let mut out = sample[..start].to_vec();
-        let picture_size = 8 + slices.iter().map(|s| 2 + s.len()).sum::<usize>();
-        PictureHeader { header_size: 8, picture_size, ..ph }.write(&mut out);
-        for s in &slices {
-            out.extend_from_slice(&(s.len() as u16).to_be_bytes());
-        }
-        for s in &slices {
-            out.extend_from_slice(s);
-        }
-        let frame_size = out.len() as u32;
-        out[..4].copy_from_slice(&frame_size.to_be_bytes());
-        out
+        full_no_run.put(0, 1);
+        full_no_run.put(0, 7);
+        let mut full = [0u16; 256];
+        assert!(decode_alpha(&full_no_run.finish(), AlphaType::Bits16, &mut full, 128).is_ok());
+        assert!(full.iter().copied().eq(0..256));
     }
 
     #[test]
-    fn last_row_alpha_stops_at_the_picture_height() {
-        // 24 lines: the second macroblock row has 8 lines inside the picture, and RDD 36 codes
-        // alpha for those 8 only. Apple-encoded files are written that way.
-        let (width, height) = (48, 24);
-        let mut frame = Frame::new(width, height, ChromaFormat::Yuv444, 16, true).unwrap();
-        frame.y.fill(32768);
-        frame.cb.fill(32768);
-        frame.cr.fill(32768);
-        for (i, a) in frame.alpha.as_mut().unwrap().iter_mut().enumerate() {
-            // Runs of five, and a different value on every run.
-            *a = ((i / 5) as u16).wrapping_mul(4099);
-        }
-        let mut cfg = EncoderConfig::new(Profile::P4444, width, height);
-        cfg.log2_slice_mbs = 1;
-        // This crate's encoder codes only the 8 lines inside the picture per RDD 36 §5.3 / §7.5.2;
-        // FFmpeg-style streams that pad the last row to 16 lines must still decode too.
-        let exact = Encoder::with_config(cfg).encode(&frame).unwrap();
-        let padded = with_last_row_alpha_lines(&exact, &frame, 16);
-        assert!(exact.len() < padded.len());
+    fn alpha_decoder_accepts_complete_visible_8bit_alpha() {
+        // Original synthetic values, encoded by this crate from RDD 36:2022 syntax.
+        let visible = [0x80; 128];
+        let mut compact = Writer::new();
+        encode_alpha(&mut compact, &visible, 8);
+        let mut out = [0u16; 256];
+        assert!(decode_alpha(&compact.finish(), AlphaType::Bits8, &mut out, visible.len()).is_ok());
+        assert!(out.iter().all(|&v| u32::from(v) == visible[0]));
+    }
 
-        for sample in [&exact, &padded] {
-            for threads in [false, true] {
-                let decoded = decode_frame_with(sample, &DecodeOptions { bit_depth: Some(16), threads }).unwrap();
-                assert_eq!(decoded.alpha, frame.alpha);
+    /// A partial bottom macroblock row may code only its 8 visible alpha lines.
+    /// Hidden scratch lines repeat the last completed value.
+    #[test]
+    fn alpha_may_end_after_the_visible_lines_of_a_partial_row() {
+        let width = 16;
+        let visible: Vec<u32> = (0..width * 8).map(|i| [0, 0xffff, 0x8000, 0x8000, 0x1234][i % 5]).collect();
+        let mut compact = Writer::new();
+        encode_alpha(&mut compact, &visible, 16);
+        let compact = compact.finish();
+
+        let mut out = vec![0u16; width * 16];
+        assert!(decode_alpha(&compact, AlphaType::Bits16, &mut out, width * 8).is_ok());
+        assert!(out[..width * 8].iter().zip(&visible).all(|(&o, &v)| u32::from(o) == v));
+        assert!(out[width * 8..].iter().all(|&o| u32::from(o) == visible[width * 8 - 1]));
+
+        // Byte padding after a stream one value short must not supply the last visible value.
+        let mut short8 = Writer::new();
+        encode_alpha(&mut short8, &vec![0x80; width * 8 - 1], 8);
+        let short8 = short8.finish();
+        assert!(decode_alpha(&short8, AlphaType::Bits8, &mut out, width * 8).is_err());
+
+        // A stream that stops inside the visible lines is still corrupt.
+        assert!(decode_alpha(&compact, AlphaType::Bits16, &mut out, width * 8 + 1).is_err());
+        assert!(decode_alpha(&compact, AlphaType::Bits16, &mut out, width * 16).is_err());
+    }
+
+    /// Whole frame: a 4444 frame whose height is not a multiple of 16 decodes identically whether
+    /// the bottom row's alpha is coded for its visible lines only (RDD 36 §5.3, as produced by
+    /// `Encoder`) or padded out to all 16 macroblock lines.
+    #[test]
+    fn bottom_row_alpha_coded_for_visible_lines_only_decodes() {
+        use crate::prores::header::row_slice_widths;
+        use crate::prores::{Encoder, EncoderConfig, Profile};
+        let (w, h) = (48usize, 40usize);
+        let mut src = Frame::new(w as u32, h as u32, ChromaFormat::Yuv444, 16, true).unwrap();
+        for (i, v) in src.y.iter_mut().enumerate() {
+            *v = (4096 + (i * 37) % 50000) as u16;
+        }
+        for (i, a) in src.alpha.as_mut().unwrap().iter_mut().enumerate() {
+            let (x, y) = (i % w, i / w);
+            *a = if x < 20 { 0xffff } else { (y * 1600 + x * 7) as u16 };
+        }
+        let cfg = EncoderConfig { threads: false, ..EncoderConfig::new(Profile::P4444, w as u32, h as u32) };
+        let frame = Encoder::with_config(cfg).encode(&src).unwrap();
+        let opts = DecodeOptions { bit_depth: Some(16), threads: false };
+        let compact = decode_frame_with(&frame, &opts).unwrap();
+        assert_eq!(compact.alpha, src.alpha);
+
+        // Rebuild the frame with the bottom row's alpha padded out to all 16 macroblock lines.
+        let (hdr, off, _) = FrameHeader::parse(&frame).unwrap();
+        assert_eq!((hdr.width as usize, hdr.height as usize), (w, h));
+        let ph = PictureHeader::parse(&frame[off..]).unwrap();
+        let widths = row_slice_widths(w.div_ceil(16), ph.log2_slice_mbs);
+        let rows = h.div_ceil(16);
+        let n = widths.len() * rows;
+        let table = off + ph.header_size;
+        let mut pos = table + 2 * n;
+        let mut slices = Vec::new();
+        for i in 0..n {
+            let size = be16(&frame, table + 2 * i);
+            slices.push(frame[pos..pos + size].to_vec());
+            pos += size;
+        }
+        let alpha = compact.alpha.as_ref().unwrap();
+        let mut mb_x = 0;
+        for (k, &mbs) in widths.iter().enumerate() {
+            let s = &mut slices[(rows - 1) * widths.len() + k];
+            let keep = (s[0] >> 3) as usize + be16(s, 2) + be16(s, 4) + be16(s, 6);
+            let mut vals = Vec::new();
+            for y in 0..16 {
+                let sy = ((rows - 1) * 16 + y).min(h - 1);
+                for x in mb_x * 16..(mb_x + mbs) * 16 {
+                    vals.push(u32::from(alpha[sy * w + x.min(w - 1)]));
+                }
+            }
+            s.truncate(keep);
+            let mut coded = Writer::new();
+            encode_alpha(&mut coded, &vals, 16);
+            s.extend(coded.finish());
+            mb_x += mbs;
+        }
+        let mut padded = frame[..off + ph.header_size].to_vec();
+        let picture_size = ph.header_size + 2 * n + slices.iter().map(Vec::len).sum::<usize>();
+        padded[off + 1..off + 5].copy_from_slice(&(picture_size as u32).to_be_bytes());
+        for s in &slices {
+            padded.extend_from_slice(&(s.len() as u16).to_be_bytes());
+        }
+        for s in &slices {
+            padded.extend_from_slice(s);
+        }
+        let total = padded.len() as u32;
+        padded[..4].copy_from_slice(&total.to_be_bytes());
+        assert_ne!(padded, frame, "the bottom row is coded differently");
+
+        let full = decode_frame_with(&padded, &opts).unwrap();
+        assert_eq!(compact.alpha, full.alpha);
+        assert_eq!(compact.y, full.y);
+    }
+
+    #[test]
+    fn bottom_row_alpha_visible_count_respects_field_parity() {
+        use crate::prores::{Encoder, EncoderConfig, Profile};
+
+        // Original synthetic slice from this crate; only alpha is recoded for field geometry.
+        let src = Frame::new(16, 16, ChromaFormat::Yuv444, 16, true).unwrap();
+        let cfg = EncoderConfig { threads: false, ..EncoderConfig::new(Profile::P4444, 16, 16) };
+        let frame = Encoder::with_config(cfg).encode(&src).unwrap();
+        let (hdr, off, _) = FrameHeader::parse(&frame).unwrap();
+        let ph = PictureHeader::parse(&frame[off..]).unwrap();
+        let table = off + ph.header_size;
+        let start = table + 2;
+        let slice = &frame[start..start + be16(&frame, table)];
+        let keep = (slice[0] >> 3) as usize + be16(slice, 2) + be16(slice, 4) + be16(slice, 6);
+        let ctx = Ctx {
+            width: 16,
+            cwidth: 16,
+            chroma444: true,
+            qmat_luma: hdr.qmat_luma,
+            qmat_chroma: hdr.qmat_chroma,
+            scan: &SCAN_INTERLACED,
+            alpha: AlphaType::Bits16,
+            conv: OutConv::new(16),
+            depth: 16,
+        };
+        for rows in [15usize, 16, 17] {
+            for parity in [0, 1] {
+                let visible = (rows - parity).div_ceil(2);
+                for missing in [0, 1] {
+                    let mut coded = Writer::new();
+                    encode_alpha(&mut coded, &vec![0x8000; visible * 16 - missing], 16);
+                    let mut data = slice[..keep].to_vec();
+                    data.extend(coded.finish());
+                    let mut y = vec![0; rows * 16];
+                    let mut cb = y.clone();
+                    let mut cr = y.clone();
+                    let mut alpha = y.clone();
+                    let mut band = Band { y: &mut y, cb: &mut cb, cr: &mut cr, a: Some(&mut alpha), rows };
+                    let result = decode_slice(&ctx, &data, 0, 1, &mut band, Lines { step: 2, parity }, &mut Scratch::new());
+                    assert_eq!(result.is_ok(), missing == 0, "rows={rows}, parity={parity}, missing={missing}");
+                    if missing == 0 {
+                        for line in 0..rows {
+                            let expected = if line % 2 == parity { 0x8000 } else { 0 };
+                            assert!(alpha[line * 16..(line + 1) * 16].iter().all(|&v| v == expected));
+                        }
+                    }
+                }
             }
         }
-
-        // A last row that stops short of the picture height is still corrupt.
-        let short = with_last_row_alpha_lines(&exact, &frame, 7);
-        assert!(matches!(decode_frame(&short), Err(Error::Slice { .. })));
     }
 }

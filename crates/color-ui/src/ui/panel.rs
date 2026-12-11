@@ -452,10 +452,11 @@ fn row_rule(model: &dyn ColorModel, ch: &Channel, web: bool) -> ChannelRule {
 /// `anchor` with channel `channel` at `x` and the others moved with it: scaled by the ratio the channel moved, or, for a
 /// channel that was at zero or when the dragged one was, shifted by the same amount. Each stays in its range and, for
 /// Web Color, on the web levels. Back at its start, the dragged channel gives back `anchor` itself, so a channel that
-/// was off the web levels returns where it was.
+/// was off the web levels returns where it was. The start is compared at the f32 precision `anchor` holds, as a level the
+/// slider gives in f64 (3/5, say) is not the f32 it was read from.
 fn tandem_values(model: &dyn ColorModel, anchor: ModelValues, channel: usize, x: f64, web: bool) -> ModelValues {
     let from = f64::from(anchor.values[channel]);
-    if (x - from).abs() <= f64::EPSILON {
+    if x as f32 == anchor.values[channel] {
         return anchor;
     }
     let mut values = anchor;
@@ -477,7 +478,8 @@ fn tandem_values(model: &dyn ColorModel, anchor: ModelValues, channel: usize, x:
 
 /// The Color panel.
 ///
-/// - Wells: the foreground over the background (`SwatchPair`), the edited one framed; a click on the other well makes
+/// - Wells: the foreground and background (`SwatchPair`); `ForegroundBackground` keeps the foreground in front and
+///   frames the edited one, `FillStroke` draws the edited one in front; a click on the other well makes
 ///   it the edited one ([`ColorPanelState::background`]); a click on the edited one asks for the picker. The swap and default buttons
 ///   are the pair's.
 /// - Views: Hue Cube and Brightness Cube are `ColorArea` and `ColorStrip` (hue or brightness in the strip); Color
@@ -996,7 +998,7 @@ impl ColorPanelMenu {
 struct Body<'a> {
     /// The colour the panel edits.
     target: PanelTarget,
-    /// The well in front, which `target` follows.
+    /// The edited well, which `target` follows.
     active: Well,
     layout: ColorPanelLayout,
     colors: [Srgba; 2],
@@ -1140,18 +1142,19 @@ impl Body<'_> {
         });
     }
 
-    /// The foreground over the background (the host's wells when it gave them): a click on the other well edits it, a
-    /// click on the edited one asks for the picker. `FillStroke` adds the pair's swap and default buttons, named by the
-    /// host's [`ColorPanel::buttons`] when it gave them.
+    /// The foreground and background wells (the host's wells when it gave them): a click on the other well edits it, a
+    /// click on the edited one asks for the picker. `ForegroundBackground` keeps the foreground in front and frames the
+    /// edited chip; `FillStroke` draws the edited well in front and adds the pair's swap and default buttons, named by
+    /// the host's [`ColorPanel::buttons`] when it gave them.
     fn wells(&mut self, ui: &mut Ui) {
         let was = self.active;
         let mut active = was;
         let wells = self.inputs.wells.cloned().unwrap_or_else(|| {
             [PairWell::new(self.words.foreground.clone(), self.colors[0]), PairWell::new(self.words.background.clone(), self.colors[1])]
         });
-        let pair = SwatchPair::<()>::new(self.words.wells.clone(), wells, Bind::bound(&mut active)).popover(false).frame_active(true);
+        let pair = SwatchPair::<()>::new(self.words.wells.clone(), wells, Bind::bound(&mut active)).popover(false);
         let pair = match self.layout {
-            ColorPanelLayout::ForegroundBackground => pair,
+            ColorPanelLayout::ForegroundBackground => pair.frame_active(true),
             ColorPanelLayout::FillStroke => {
                 let [swap, default] =
                     self.inputs.buttons.cloned().unwrap_or_else(|| [self.words.swap_colors.clone(), self.words.default_colors.clone()]);
@@ -1174,6 +1177,8 @@ impl Body<'_> {
     }
 
     /// The out-of-gamut chip and, for Web Color, the web-colour chip under the wells, each its icon beside a small swatch.
+    /// With neither, the room of one chip stays empty, so the rows beside the wells do not move while a drag takes the
+    /// color in and out of gamut.
     fn warnings(&mut self, ui: &mut Ui, web: bool) {
         let color = self.color();
         let rgb = [color.r, color.g, color.b];
@@ -1186,6 +1191,9 @@ impl Body<'_> {
             warnings.push(ColorWarning::web_colors(self.dialog.not_web_color.clone(), nearest(near)));
         }
         Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+            if warnings.is_empty() {
+                let _ = ColorWarningChip::space().arrangement(ColorWarningArrangement::Beside).show(ui);
+            }
             for warning in warnings.clone() {
                 if ColorWarningChip::new(&warning).arrangement(ColorWarningArrangement::Beside).show(ui).clicked {
                     let picked = PickedColor { color: warning.nearest().with_alpha(color.a), model: None };
@@ -1625,16 +1633,23 @@ pub(crate) mod tests {
         for percent in [false, true] {
             let opening = Srgba::new(0.25, 2.000001, -0.125, 0.37);
             let (mut fixture, host) = float_rgb_panel(percent, opening);
-            type_rgb_channel(&mut fixture, 0, "0.12345679");
+            let typed = "0.12345679";
+            type_rgb_channel(&mut fixture, 0, typed);
             fixture.key(Key::Tab, Modifiers::NONE).settle();
             let after = host.get();
-            // design: allow[test/literal-size](a colour component value, not a size)
-            assert_eq!(after.r, 0.12345679_f32, "native component precision is independent of the stored percent setting");
+            assert_eq!(Some(after.r), typed.parse::<f32>().ok(), "native component precision is independent of the stored percent setting");
             assert_eq!([after.g, after.b, after.a], [opening.g, opening.b, opening.a]);
-            let tracks = fixture.by_role(craft_ui::contract::Role::SLIDER);
-            fixture.click_at(tracks[0].rect.center()).settle();
-            // design: allow[test/literal-size](a colour component range, not a size)
-            assert!((0.45..=0.55).contains(&host.get().r), "the Float RGB track still selects SDR components");
+            // The Float RGB track spans the SDR components, black to white, though the row holds an HDR value.
+            let track = fixture.by_role(craft_ui::contract::Role::SLIDER)[0].rect;
+            let inside = egui::vec2(1.0, 0.0);
+            fixture.click_at(track.left_center() + inside).settle();
+            let low = host.get().r;
+            fixture.click_at(track.right_center() - inside).settle();
+            let high = host.get().r;
+            fixture.click_at(track.center()).settle();
+            let middle = host.get().r;
+            assert_eq!([low, high], [Srgba::BLACK.r, Srgba::WHITE.r], "the Float RGB track's ends are SDR black and white");
+            assert!(low < middle && middle < high, "the track's middle selects an SDR component between its ends: {middle}");
             assert_eq!([host.get().g, host.get().b, host.get().a], [opening.g, opening.b, opening.a]);
         }
         for bounded in [false, true] {

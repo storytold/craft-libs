@@ -474,7 +474,7 @@ fn encode_alpha_slice(src: &Source, x0: usize, y0: usize, mbs: usize) -> Vec<u8>
     let lines = src.h.saturating_sub(y0).min(16);
     let mut vals = Vec::with_capacity(sw * lines);
     for yy in 0..lines {
-        let y = (y0 + yy).min(src.h - 1);
+        let y = y0 + yy;
         for xx in 0..sw {
             let x = (x0 + xx).min(src.w - 1);
             vals.push(to16(a[y * src.w + x]));
@@ -644,7 +644,7 @@ mod alpha_conformance_tests {
     fn encoded_alpha_slices_have_complete_final_runs() {
         for profile in [Profile::P4444, Profile::P4444Xq] {
             for log2_slice_mbs in 0..=3 {
-                let (width, height) = (128, 24);
+                let (width, height) = (128, 32);
                 let mut frame = Frame::new(width, height, ChromaFormat::Yuv444, 16, true).unwrap();
                 frame.y.fill(32768);
                 frame.cb.fill(32768);
@@ -668,16 +668,67 @@ mod alpha_conformance_tests {
                     offset += size;
                     let color_bytes: usize = slice[2..8].as_chunks::<2>().0.iter().map(|b| u16::from_be_bytes([b[0], b[1]]) as usize).sum();
                     let payload = &slice[(slice[0] >> 3) as usize + color_bytes..];
+                    let actual = read_alpha(payload, 16, sw * 16);
                     let x0 = i % (width as usize / sw) * sw;
                     let y0 = i / (width as usize / sw) * 16;
-                    let lines = (height as usize).saturating_sub(y0).min(16);
-                    let actual = read_alpha(payload, 16, sw * lines);
                     let alpha = frame.alpha.as_ref().unwrap();
-                    let expected: Vec<u32> =
-                        (y0..y0 + lines).flat_map(|y| (x0..x0 + sw).map(move |x| alpha[y * width as usize + x] as u32)).collect();
+                    let expected: Vec<u32> = (y0..y0 + 16).flat_map(|y| (x0..x0 + sw).map(move |x| alpha[y * width as usize + x] as u32)).collect();
                     assert_eq!(actual, expected, "{profile:?}, slice {i}, log2={log2_slice_mbs}");
                 }
                 assert_eq!(offset, picture.len());
+            }
+        }
+    }
+
+    /// RDD 36:2022 §5.3 / §7.5.2 (#4913): when picture height is not a multiple of 16, slices in
+    /// the last macroblock row code only the visible lines inside the picture, and round-trip
+    /// losslessly through the decoder.
+    #[test]
+    fn partial_last_row_alpha_codes_only_visible_lines_and_round_trips() {
+        for profile in [Profile::P4444, Profile::P4444Xq] {
+            for height in [17u32, 24, 31] {
+                for log2_slice_mbs in [0u8, 3] {
+                    let width = 128u32;
+                    let mut frame = Frame::new(width, height, ChromaFormat::Yuv444, 16, true).unwrap();
+                    frame.y.fill(32768);
+                    frame.cb.fill(32768);
+                    frame.cr.fill(32768);
+                    let alpha = frame.alpha.as_mut().unwrap();
+                    for (i, a) in alpha.iter_mut().enumerate() {
+                        *a = (i as u16).wrapping_mul(257).wrapping_add(13);
+                    }
+                    let mut cfg = EncoderConfig::new(profile, width, height);
+                    cfg.log2_slice_mbs = log2_slice_mbs;
+                    let bytes = Encoder::with_config(cfg).encode(&frame).unwrap();
+
+                    let (_, start, _) = FrameHeader::parse(&bytes).unwrap();
+                    let picture = &bytes[start..];
+                    let header = PictureHeader::parse(picture).unwrap();
+                    let table = &picture[header.header_size..][..2 * header.num_slices];
+                    let mut offset = header.header_size + table.len();
+                    let sw = 16 << log2_slice_mbs;
+                    for (i, size) in table.as_chunks::<2>().0.iter().enumerate() {
+                        let size = u16::from_be_bytes([size[0], size[1]]) as usize;
+                        let slice = &picture[offset..offset + size];
+                        offset += size;
+                        let color_bytes: usize = slice[2..8].as_chunks::<2>().0.iter().map(|b| u16::from_be_bytes([b[0], b[1]]) as usize).sum();
+                        let payload = &slice[(slice[0] >> 3) as usize + color_bytes..];
+                        let x0 = i % (width as usize / sw) * sw;
+                        let y0 = i / (width as usize / sw) * 16;
+                        let lines = (height as usize).saturating_sub(y0).min(16);
+                        let actual = read_alpha(payload, 16, sw * lines);
+                        let alpha = frame.alpha.as_ref().unwrap();
+                        let expected: Vec<u32> =
+                            (y0..y0 + lines).flat_map(|y| (x0..x0 + sw).map(move |x| alpha[y * width as usize + x] as u32)).collect();
+                        assert_eq!(actual, expected, "{profile:?}, h={height}, slice {i}, log2={log2_slice_mbs}");
+                    }
+                    assert_eq!(offset, picture.len());
+
+                    let decoded =
+                        crate::prores::decode_frame_with(&bytes, &crate::prores::DecodeOptions { bit_depth: Some(16), ..Default::default() })
+                            .unwrap();
+                    assert_eq!(decoded.alpha.as_deref(), frame.alpha.as_deref(), "{profile:?}, h={height}, log2={log2_slice_mbs}");
+                }
             }
         }
     }

@@ -18,6 +18,7 @@ use craft_host::target::{Caps, ShellInfo, WindowKind, WindowState};
 use craft_keymap::{Chord, Key, Mods};
 use craft_window::desktop::Desktop;
 use craft_window::policy::{Decision, Frame, LayoutWatch};
+use craft_window::system::HeldButtons;
 use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
 
 /// What the OS tells about a window, in desktop points.
@@ -101,9 +102,14 @@ impl WindowHost {
         viewports::current(&self.ctx).visible
     }
 
-    /// Runs and paints the next pass even while the window is hidden; holds for one frame.
+    /// Runs and paints the next pass even while the window is hidden; holds for one frame. On macOS it also orders
+    /// the app's windows to the front without activating the app, so the painted window is on screen while the
+    /// focus stays with the app the user is in.
     pub fn paint_while_hidden(&self) {
         viewports::paint_while_hidden(&self.ctx, crate::runtime::egui::pass::current_viewport(&self.ctx));
+        // Whether the windows came forward changes nothing here: the pass runs either way. The function does nothing
+        // off macOS, as craft-window's other `mac` calls.
+        let _ = craft_window::mac::order_front_without_activating();
     }
 
     /// Issues one screenshot of `viewport`: a fresh slot bounded to `max_image_bytes` for its one image, and a pass of
@@ -164,9 +170,15 @@ impl WindowHost {
             .map(|update| std::sync::Arc::new(crate::runtime::egui::access::AccessTree::new(update)))
     }
 
-    /// Queues the release of what `released` names, at `at` or where the injected pointer is.
+    /// Queues the release of what `released` names, at `at` or where the injected pointer is: a button, a key,
+    /// `Released::Files` (the held file hover ends with no drop) or `Released::All` (everything, the hover too).
     pub fn inject_release(&self, viewport: ViewportId, at: Option<Pos2>, released: Released) {
         injected::inject_release(&self.ctx, viewport, at, released);
+    }
+
+    /// The paths of the file hover `viewport` holds, as of its running pass (empty when none).
+    pub fn injected_files(&self, viewport: ViewportId) -> Vec<std::path::PathBuf> {
+        injected::injected_files(&self.ctx, viewport)
     }
 
     /// Queues one pointer step in `viewport` as a device would send it, one pass per event, with the pen's reading
@@ -236,7 +248,10 @@ impl WindowHost {
     }
 
     /// Hovers the files over `at` and, with `drop`, drops them in the following injected step, through the same
-    /// hovered and dropped file input a window's drag session fills.
+    /// hovered and dropped file input a window's drag session fills. Without `drop` the hover is held: every pass of
+    /// `viewport` reads the paths as hovered files until a drop, [`inject_release`](Self::inject_release) of
+    /// `Released::Files` or `Released::All`, a focus loss or the end of injection. `drop` with no path drops the held
+    /// hover; with nothing held, no path queues nothing.
     pub fn inject_files(&self, viewport: ViewportId, at: Option<Pos2>, paths: Vec<std::path::PathBuf>, drop: bool) {
         injected::inject_files(&self.ctx, viewport, at, paths, drop);
     }
@@ -359,6 +374,18 @@ impl WindowHost {
         PerViewport::<Record>::with(&self.ctx, ViewportId::ROOT, |record| record.native.clone())?.raw_handle()
     }
 
+    /// The Win32 HWND of the given viewport's window, for owning a native dialog. Returns
+    /// `None` if the viewport has no native window handle.
+    pub fn native_window_handle(&self, viewport: ViewportId) -> Option<std::num::NonZeroIsize> {
+        if viewport == ViewportId::ROOT {
+            return self.main_window_handle();
+        }
+        if !self.is_open(viewport) {
+            return None;
+        }
+        super::native::native_of(&self.ctx, viewport)?.raw_handle()
+    }
+
     /// Moves the system pointer to `to` in desktop points; false where the platform cannot.
     pub fn warp_pointer(&self, to: Pos2) -> bool {
         let system = shared(&self.ctx, |shared| shared.system.clone());
@@ -396,8 +423,9 @@ impl WindowHost {
     }
 
     /// `previous` (or a new record) updated to where `viewport`'s window is, recorded as an app window's saved
-    /// placement is: where it last reported itself, or where the app last sent it. A caller that places the window at
-    /// this placement sends it nothing. `None` before the window has reported its rect and scale.
+    /// placement is: where it last reported itself, or where the app last sent it. Its sizes and points are egui's, at
+    /// the interface zoom, where the placement store keeps an app window's at zoom 1. A caller that places the window
+    /// at this placement sends it nothing. `None` before the window has reported its rect and scale.
     #[doc(hidden)]
     pub fn placement(&self, viewport: ViewportId, previous: Option<Placement>) -> Option<Placement> {
         let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
@@ -605,8 +633,6 @@ pub(crate) fn note_source_pointer(ctx: &Context, viewport: ViewportId, local: Op
     }
 }
 
-/// Records the desktop pointer of a move the app runs of `viewport`'s window: the pressed point of the window where the
-/// move last put it. `None` once the move ends.
 /// The system's pointer in desktop points as the pass began, `None` where the platform does not tell it. Unlike
 /// [`WindowHost::desktop_pointer`] it never falls back to a drag's own pointer, so a window moved after it does not
 /// feed its own place back into the move.
@@ -614,6 +640,13 @@ pub(crate) fn system_pointer(ctx: &Context) -> Option<Pos2> {
     shared(ctx, |shared| shared.system_pointer)
 }
 
+/// Whether the system reported the primary button down as the pass began; `false` where the platform does not tell.
+pub(crate) fn system_primary_held(ctx: &Context) -> bool {
+    shared(ctx, |shared| shared.system_buttons.is_some_and(|held| held.contains(HeldButtons::PRIMARY)))
+}
+
+/// Records the desktop pointer of a move the app runs of `viewport`'s window: the pressed point of the window where the
+/// move last put it. `None` once the move ends.
 pub(crate) fn note_moved_pointer(ctx: &Context, viewport: ViewportId, desktop: Option<Pos2>) {
     PerViewport::<Record>::with(ctx, viewport, |record| record.moved_pointer = desktop);
 }

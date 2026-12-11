@@ -5,7 +5,7 @@
 use craft_behavior::Mixed;
 use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::testing::{EditKind, Fixture, Story, StoryData, StoryOutput, trial};
-use craft_ui::value_drag::{AngleDial, PointMark, PointPicker};
+use craft_ui::value_drag::{AngleDial, DialDrag, PointDrag, PointMark, PointPicker, PointPickerLeast};
 use egui::{Key, Modifiers, Ui, Vec2};
 
 fn at_turn_end(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
@@ -144,4 +144,175 @@ fn page_keys_move_the_point_a_tenth_up_and_down_and_home_and_end_reach_the_side_
     assert_eq!(at(&fixture), [Mixed::Same(100.0), start[1]]);
     key(&mut fixture, Key::Home, Modifiers::NONE);
     assert_eq!(at(&fixture), [Mixed::Same(0.0), start[1]]);
+}
+
+fn relative_dial(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let output = AngleDial::new(data.bind("angle", 0.0)).label("Angle").range(-100.0..=100.0).drag(DialDrag::Relative).show(ui);
+    if *data.value("twice", false) && ui.ctx().current_pass_index() == 0 {
+        ui.ctx().request_discard("the trial runs the frame twice");
+    }
+    output.into()
+}
+
+fn relative_dial_text(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    AngleDial::new(data.bind("angle", 0.0)).label("Angle").range(-100.0..=100.0).drag(DialDrag::Relative).value_text("Center").show(ui).into()
+}
+
+#[trial]
+fn a_relative_dial_ignores_the_press_and_follows_the_drag() {
+    let mut fixture = shown(relative_dial);
+    let at = fixture.by_label("Angle").expect("the dial").rect.center();
+    edits(&mut fixture);
+    fixture.drag_hold_at(at, Vec2::ZERO);
+    assert!(edits(&mut fixture).is_empty());
+    assert_eq!(angle(&fixture), 0.0);
+    fixture.release_at(at);
+    fixture.idle(30);
+    *fixture.data().value("twice", false) = true;
+    fixture.drag_hold_at(at, Vec2::new(20.0, -10.0));
+    assert!(fixture.passes() > 1);
+    let held = edits(&mut fixture);
+    assert_eq!(held.iter().filter(|kind| **kind == EditKind::Begin).count(), 1);
+    assert!(held.contains(&EditKind::Update));
+    assert!(angle(&fixture) > 0.0);
+    let next = at + Vec2::new(24.0, -10.0);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(next)]);
+    assert!(fixture.passes() > 1);
+    assert_eq!(edits(&mut fixture).iter().filter(|kind| **kind == EditKind::Update).count(), 1);
+    fixture.release_at(next);
+    assert!(edits(&mut fixture).contains(&EditKind::Commit));
+    *fixture.data().value("twice", false) = false;
+
+    let before = angle(&fixture);
+    fixture.idle(30);
+    fixture.drag_hold_at(at, Vec2::new(-15.0, 10.0));
+    assert!(angle(&fixture) < before);
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.release_at(at + Vec2::new(-15.0, 10.0));
+    assert_eq!(angle(&fixture), before);
+
+    let travel = |mods: Modifiers| {
+        let mut trial = shown(relative_dial);
+        let at = trial.by_label("Angle").expect("the dial").rect.center();
+        trial.hold(mods).drag_at(at, Vec2::new(8.0, 0.0));
+        angle(&trial)
+    };
+    let ordinary = travel(Modifiers::NONE);
+    assert!(travel(Modifiers::SHIFT) > ordinary);
+    assert!(travel(Modifiers::ALT) < ordinary);
+
+    let labelled = shown(relative_dial_text);
+    let node = labelled.by_label("Angle").expect("the dial").node;
+    assert_eq!(labelled.tree().value_of(node), Some("Center"));
+    let degrees = shown(relative_dial);
+    let node = degrees.by_label("Angle").expect("the dial").node;
+    assert!(degrees.tree().value_of(node).is_some_and(|value| value.contains('°')));
+}
+
+fn relative_point(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let output = PointPicker::new(data.bind("point", Mixed::each([0.0, 0.0])), -100.0..=100.0, -100.0..=100.0)
+        .y_up()
+        .label("Point")
+        .drag(PointDrag::Relative)
+        .show(ui);
+    if *data.value("twice", false) && ui.ctx().current_pass_index() == 0 {
+        ui.ctx().request_discard("the trial runs the frame twice");
+    }
+    output.into()
+}
+
+#[trial]
+fn a_relative_picker_moves_by_the_drag_and_not_to_the_press() {
+    let mut fixture = shown(relative_point);
+    let well = fixture.by_label("Point").expect("the picker").rect;
+    let at = well.min + well.size() * 0.25;
+    let start = *fixture.data().value("point", [Mixed::<f64>::Mixed; 2]);
+    edits(&mut fixture);
+    fixture.drag_hold_at(at, Vec2::ZERO);
+    assert!(edits(&mut fixture).is_empty());
+    assert_eq!(*fixture.data().value("point", [Mixed::Mixed; 2]), start);
+    fixture.release_at(at);
+    fixture.idle(30);
+    *fixture.data().value("twice", false) = true;
+    fixture.drag_hold_at(at, Vec2::new(20.0, -10.0));
+    assert!(fixture.passes() > 1);
+    let moved = *fixture.data().value("point", [Mixed::Mixed; 2]);
+    assert!(moved[0].same() > start[0].same() && moved[1].same() > start[1].same());
+    let held = edits(&mut fixture);
+    assert_eq!(held.iter().filter(|kind| **kind == EditKind::Begin).count(), 1);
+    assert!(held.contains(&EditKind::Update));
+    let next = at + Vec2::new(24.0, -10.0);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(next)]);
+    assert!(fixture.passes() > 1);
+    assert_eq!(edits(&mut fixture).iter().filter(|kind| **kind == EditKind::Update).count(), 1);
+    fixture.release_at(next);
+    assert!(edits(&mut fixture).contains(&EditKind::Commit));
+}
+
+/// Under `DialSize::Small` a dial is a header action's square (`size.icon.md` with `space.pad.control` round it),
+/// smaller than the standard dial, as FilmCraft's Clip Mixer drew its pan knobs.
+#[trial]
+fn a_small_dial_is_a_header_actions_square() {
+    let side = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
+    let seen = side.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let tokens = &craft_ui::runtime::env::Env::of(ui).tokens;
+        seen.set(tokens.size.icon.md + 2.0 * tokens.space.pad.control);
+        let _ = AngleDial::new(craft_ui::contract::Bind::given(0.0)).label("Standard").id_salt("standard").show(ui);
+        craft_ui::runtime::env::with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(craft_ui::value_drag::DialSize::Small);
+            },
+            |ui| {
+                let _ = AngleDial::new(craft_ui::contract::Bind::given(0.0)).label("Small").id_salt("small").show(ui);
+            },
+        );
+    });
+    fixture.room(Vec2::new(300.0, 300.0)).settle();
+    let standard = fixture.by_label("Standard").expect("the standard dial").rect;
+    let small = fixture.by_label("Small").expect("the small dial").rect;
+    let side = side.get();
+    assert!((small.width() - side).abs() < 0.5 && (small.height() - side).abs() < 0.5, "a small dial is {side} square: {small:?}");
+    assert!(small.width() < standard.width(), "smaller than the standard dial: {small:?} {standard:?}");
+}
+
+/// The well of a picker shown in a field's row beside two number fields, in a window `width` wide, under the app's
+/// `PointPickerLeast` when `least` names one, and the plot's size.
+fn well_beside_fields(width: f32, least: Option<PointPickerLeast>) -> (egui::Rect, Vec2) {
+    use craft_ui::contract::{Bind, ShowContainer as _};
+    use craft_ui::layout_components::{Row, Stack};
+    use craft_ui::text::NumberField;
+    let plot = std::rc::Rc::new(std::cell::Cell::new(Vec2::ZERO));
+    let seen = std::rc::Rc::clone(&plot);
+    let mut fixture = Fixture::new(move |ui| {
+        let tokens = &craft_ui::runtime::env::Env::of(ui).tokens;
+        seen.set(Vec2::new(tokens.size.plot.width, tokens.size.plot.height));
+        craft_ui::form::Field::new("Center").show(ui, |ui, _| {
+            Row::new().show(ui, |ui, _| {
+                let point = [Mixed::Same(50.0), Mixed::Same(50.0)];
+                PointPicker::new(Bind::given(point), 0.0..=100.0, 0.0..=100.0).label("Point").show(ui);
+                Stack::new().show(ui, |ui, _| {
+                    NumberField::new("Horizontal", Bind::given(Some(50.0))).show(ui);
+                    NumberField::new("Vertical", Bind::given(Some(50.0))).show(ui);
+                });
+            });
+        });
+    });
+    if let Some(least) = least {
+        fixture.root_value(least);
+    }
+    fixture.room(Vec2::new(width, 600.0)).settle();
+    (fixture.by_label("Point").expect("the picker").rect, plot.get())
+}
+
+/// By default a picker beside fields in a field's row too short for both stays a plot wide and high, so a press at the
+/// centre of its row lands on it, as before apps could let it narrow; under `PointPickerLeast::Grab` it takes the width the
+/// fields leave, down to the square that grabs the point.
+#[trial]
+fn a_point_picker_beside_fields_stays_a_plot_unless_the_app_lets_it_narrow() {
+    let (well, plot) = well_beside_fields(260.0, None);
+    assert!(well.width() >= plot.x - 0.5 && well.height() >= plot.y - 0.5, "the well stays a plot {plot:?}: {well:?}");
+    let (narrow, _) = well_beside_fields(260.0, Some(PointPickerLeast::Grab));
+    assert!(narrow.width() < plot.x - 0.5, "under Grab the well narrows below a plot {plot:?}: {narrow:?}");
 }

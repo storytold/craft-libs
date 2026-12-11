@@ -1,13 +1,51 @@
-//! `SliderField`: Tab visits its slider and its number field in the order a reader meets them on the row.
+//! `SliderField`: Tab visits its slider and its number field in the order a reader meets them on the row. `Field`: a
+//! readout fits its text by default and can match an editable row's pitch.
 
 use craft_ui::contract::{Bind, Props as _, Role, Show as _, ShowContainer as _, TooltipSpec};
-use craft_ui::form::{Field, SliderField, SliderFieldLayout};
+use craft_ui::display::Text;
+use craft_ui::form::{Field, ReadoutHeight, SliderField, SliderFieldLayout};
 use craft_ui::layout_components::Row;
-use craft_ui::runtime::env::Direction;
+use craft_ui::runtime::env::{Direction, RootEnv};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Target, trial};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, TextField};
 use egui::{Key, Modifiers};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+fn readout_fields(root: RootEnv) -> (egui::Rect, egui::Rect) {
+    let rows: Rc<RefCell<Vec<egui::Rect>>> = Rc::default();
+    let seen = rows.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut rows = seen.borrow_mut();
+        rows.clear();
+        let mut name = String::from("Main Edit");
+        rows.push(Field::new("Name").show(ui, |ui, _| TextField::new("Name", Bind::bound(&mut name)).show(ui)).output.rect);
+        rows.push(Field::new("Profile").value("Main").show(ui, |ui, _| Text::new("Main").show(ui)).output.rect);
+    });
+    fixture.root(root).settle();
+    let rows = rows.borrow();
+    (rows[0], rows[1])
+}
+
+/// Read-only panels keep the height of their text so successive readouts leave room for content below them.
+#[trial]
+fn a_readout_field_uses_its_text_height_by_default() {
+    let (editable, readout) = readout_fields(RootEnv::default());
+    assert!(
+        readout.height() > 0.0 && readout.height() < editable.height(),
+        "the default readout should fit its text below the editable field's height: {readout:?}, {editable:?}"
+    );
+}
+
+/// A form that mixes readouts and editable fields can keep one row pitch.
+#[trial]
+fn a_readout_field_is_as_tall_as_an_editable_one() {
+    let mut root = RootEnv::default();
+    root.values.set(ReadoutHeight::Control);
+    let (editable, readout) = readout_fields(root);
+    assert!(readout.height() >= editable.height(), "the readout row is {} high, the editable row {}", readout.height(), editable.height());
+}
 
 /// A focused control: its role and its name.
 type Stop = (Option<Role>, Option<String>);
@@ -151,12 +189,85 @@ fn a_disabled_slider_fields_reason_is_on_the_part_read_first() {
     }
 }
 
+/// A keyed slider field gives its key to its slider, the node that holds the value, and the slider's track composes
+/// from it; the number field takes the key's `field` part.
+#[trial]
+fn a_slider_fields_key_names_its_slider_and_its_parts_compose_from_it() {
+    for layout in [SliderFieldLayout::Inline, SliderFieldLayout::Stacked] {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut size = 20.0;
+            SliderField::new("Size", Bind::bound(&mut size), 0.0..=100.0).layout(layout).automation_key("fx.size").show(ui);
+        });
+        fixture.settle();
+        let one = |fixture: &Fixture, key: &str| {
+            let keyed = fixture.tree().find_key(key);
+            let [node] = keyed.as_slice() else { panic!("{key} names one node in a {layout:?} slider field, not {}", keyed.len()) };
+            *node
+        };
+        let slider = one(&fixture, "fx.size");
+        assert_eq!(fixture.tree().role_of(slider), Some(Role::SLIDER), "the key names the slider of a {layout:?} field");
+        assert!(fixture.tree().numeric_of(slider).is_some_and(|numeric| numeric.value.is_some()), "the keyed node has the value");
+        let track = fixture.target(one(&fixture, "fx.size.track")).expect("the track is on screen");
+        let whole = fixture.target(slider).expect("the slider is on screen");
+        assert!(whole.rect.expand(1.0).contains_rect(track.rect), "the track is the keyed slider's");
+        let field = one(&fixture, "fx.size.field");
+        assert_eq!(fixture.tree().role_of(field), Some(Role::SPIN_BUTTON), "the number field is the key's field part");
+    }
+}
+
+/// The bounds of the node named `name` in `role`.
+fn bounds_named(fixture: &Fixture, name: &str, role: Role) -> egui::Rect {
+    let tree = fixture.tree();
+    let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some(name) && tree.role_of(*key) == Some(role));
+    key.and_then(|key| tree.bounds_of(key)).unwrap_or_else(|| panic!("no {role:?} named {name}"))
+}
+
+/// A field's lead control stands before its label, and the labels of its group keep one column whether or not their
+/// field has a lead; a group with no lead reserves no slot, so its label starts where the lead does: an inspector's
+/// keyframe toggle column, in both directions.
+#[trial]
+fn a_fields_lead_stands_before_its_label_and_the_groups_labels_line_up() {
+    use craft_behavior::IconId;
+    use craft_ui::buttons::IconButton;
+    use craft_ui::contract::LabelScheme;
+    use craft_ui::form::FieldGroup;
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut fixture = Fixture::new(move |ui| {
+            let (mut scale, mut tracking, mut opacity) = (Some(1.0), Some(2.0), Some(3.0));
+            FieldGroup::new("Transform").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                Field::new("Scale")
+                    .leading(|ui, _| {
+                        IconButton::new(IconId::new("list")).label("Animate").show(ui);
+                    })
+                    .show(ui, |ui, _| NumberField::new("Scale", Bind::bound(&mut scale)).show(ui));
+                Field::new("Tracking").show(ui, |ui, _| NumberField::new("Tracking", Bind::bound(&mut tracking)).show(ui));
+            });
+            FieldGroup::new("Layout").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                Field::new("Opacity").show(ui, |ui, _| NumberField::new("Opacity", Bind::bound(&mut opacity)).show(ui));
+            });
+        });
+        fixture.direction(direction).settle();
+        let lead = bounds_named(&fixture, "Animate", Role::BUTTON);
+        let label = |name: &str| bounds_named(&fixture, name, Role::LABEL);
+        let (scale, tracking, opacity) = (label("Scale"), label("Tracking"), label("Opacity"));
+        let rtl = matches!(direction, Direction::Rtl);
+        // Positions along the reading direction: the start edge and the end edge of a rect.
+        let start = |rect: egui::Rect| if rtl { -rect.max.x } else { rect.min.x };
+        let end = |rect: egui::Rect| if rtl { -rect.min.x } else { rect.max.x };
+        assert!(end(lead) <= start(scale), "the lead stands before its label under {direction:?}: {lead:?} {scale:?}");
+        assert!((start(scale) - start(tracking)).abs() < 0.5, "the labels start at one edge under {direction:?}: {scale:?} {tracking:?}");
+        assert!(
+            (start(opacity) - start(lead)).abs() < 0.5 && start(opacity) < start(tracking),
+            "a group with no lead keeps its labels at the row's start under {direction:?}: {opacity:?} {lead:?} {tracking:?}"
+        );
+    }
+}
+
 /// A slider field whose edit target changes drops the value typed into its number field, even when the new target has
 /// the same value, and keeps the focus: a later Enter commits nothing, and the next value typed goes to the new target.
 #[trial]
 fn changing_a_slider_fields_edit_target_clears_the_old_draft_with_equal_values() {
     use std::cell::Cell;
-    use std::rc::Rc;
 
     for layout in [SliderFieldLayout::Inline, SliderFieldLayout::Stacked] {
         let target = Rc::new(Cell::new(0));

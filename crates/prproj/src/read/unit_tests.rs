@@ -1,7 +1,7 @@
 use super::*;
 use std::io::Write;
 const TPS: i64 = TICKS_PER_SECOND;
-fn fixture() -> String {
+pub(super) fn fixture() -> String {
     format!(
         r#"<PremiereData Version="3">
 <Sequence ObjectUID="sequence"><Name>Sequence 01</Name><Node><Properties><MZ.Sequence.PreviewFrameSizeWidth>1080</MZ.Sequence.PreviewFrameSizeWidth><MZ.Sequence.PreviewFrameSizeHeight>1920</MZ.Sequence.PreviewFrameSizeHeight></Properties></Node><TrackGroups><TrackGroup><Second ObjectRef="10"/></TrackGroup></TrackGroups></Sequence>
@@ -143,6 +143,8 @@ fn unsupported_clips_are_skipped_without_losing_supported_neighbors() {
         mixed_support_fixture(4 * TPS, "-5", "<OutPoint>-10</OutPoint>", "1"),
         mixed_support_fixture(4 * TPS, &Tick::MAX.0.to_string(), "", "1"),
         mixed_support_fixture(4 * TPS, &(Tick::MAX.0 - TPS).to_string(), "", "1000"),
+        // one tick ending a tick past the limit: a floating-point sum would lose that tick
+        mixed_support_fixture(3 * TPS + 1, &Tick::MAX.0.to_string(), &format!("<OutPoint>{}</OutPoint>", Tick::MAX.0), "1"),
     ];
     for (index, xml) in cases.iter().enumerate() {
         let result = std::panic::catch_unwind(|| read_test(xml.as_bytes())).unwrap();
@@ -375,6 +377,7 @@ fn nesting_depth_is_checked_even_with_shortcuts_to_shared_sequences() {
         graphic: false,
         disabled: false,
         label: name.clone(),
+        color_label: None,
         start: Tick::ZERO,
         end: Tick(TPS),
         source_in: Tick::ZERO,
@@ -678,7 +681,9 @@ fn master_clip_markers_are_read_once_however_often_the_media_is_cut() {
     let (tree, report) = read_test(xml.as_bytes()).unwrap();
     let items = &tree.sequences[0].tracks[0].items;
     assert_eq!(items.iter().map(|i| i.media_markers.len()).collect::<Vec<_>>(), [2, 0]);
-    assert_eq!(report.entries.iter().filter(|e| e.message.contains("camera.mov: a marker could not be read")).count(), 1, "{report:?}");
+    // identical warnings merge into one entry with a count: sum the counts
+    let unreadable: u32 = report.entries.iter().filter(|e| e.message.contains("camera.mov: a marker could not be read")).map(|e| e.count).sum();
+    assert_eq!(unreadable, 1, "{report:?}");
     assert!(items[0].media_markers.iter().any(|m| m.url == "https://example.com"));
 }
 #[test]
@@ -733,6 +738,35 @@ fn more_markers_than_the_limit_are_truncated_with_a_warning() {
     let (tree, report) = read_test(xml.as_bytes()).unwrap();
     assert_eq!(tree.sequences[0].markers.len(), 10_000);
     assert!(report.mentions("more than 10000 markers"), "{report:?}");
+}
+#[test]
+fn a_marker_whose_stored_time_cannot_be_read_is_skipped_and_reported() {
+    // m-chapter's start and m-comment's duration are stored but unreadable; m-web and the
+    // rest stay. An absent time (m-web's duration) is still zero.
+    let xml = marker_fixture()
+        .replace(r#"mStartTime&quot;:{&quot;ticks&quot;:0}"#, r#"mStartTime&quot;:{&quot;ticks&quot;:&quot;bad&quot;}"#)
+        .replace(r#"mDuration&quot;:{&quot;ticks&quot;:254016000000}"#, r#"mDuration&quot;:{&quot;ticks&quot;:1.5}"#);
+    let (tree, report) = read_test(xml.as_bytes()).unwrap();
+    let names: Vec<&str> = tree.sequences[0].markers.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["web"], "{report:?}");
+    let unreadable: u32 = report.entries.iter().filter(|e| e.message.contains("a marker could not be read")).map(|e| e.count).sum();
+    assert_eq!(unreadable, 3, "the two unreadable times and the record that is not JSON: {report:?}");
+    assert_eq!(tree.sequences[0].markers[0].duration, Tick::ZERO);
+}
+#[test]
+fn a_marker_record_whose_marker_is_not_an_object_is_skipped_not_placed_at_zero() {
+    let chapter = r#"{&quot;DVAMarker&quot;:{&quot;mName&quot;:&quot;chapter&quot;,&quot;mStartTime&quot;:{&quot;ticks&quot;:0},&quot;mType&quot;:&quot;Chapter&quot;}}"#;
+    let (plain, plain_report) = read_test(marker_fixture().as_bytes()).unwrap();
+    let skipped = |r: &Report| -> u32 { r.entries.iter().filter(|e| e.message.contains("a marker could not be read")).map(|e| e.count).sum() };
+    for bad in ["null", "&quot;x&quot;", "[]", "7"] {
+        let xml = marker_fixture().replace(chapter, &format!("{{&quot;DVAMarker&quot;:{bad}}}"));
+        assert_ne!(xml, marker_fixture(), "the chapter record is in the fixture");
+        let (tree, report) = read_test(xml.as_bytes()).unwrap();
+        let markers = &tree.sequences[0].markers;
+        assert_eq!(markers.len() + 1, plain.sequences[0].markers.len(), "{bad}: {markers:?}");
+        assert!(!markers.iter().any(|m| m.name.is_empty() && m.start == Tick::ZERO), "{bad}: {markers:?}");
+        assert_eq!(skipped(&report), skipped(&plain_report) + 1, "{bad}: {report:?}");
+    }
 }
 #[test]
 fn hostile_marker_records_never_panic_or_escape_bounds() {
@@ -837,7 +871,7 @@ fn adjustment_layers_are_read_as_adjustment_layers() {
 }
 // Hand-written project panel: Project → RootProjectItem → ClipProjectItem → MasterClip, whose
 // clip's media source carries the subclip boundaries.
-fn subclip_fixture(boundaries: &str) -> String {
+pub(super) fn subclip_fixture(boundaries: &str) -> String {
     fixture().replace(
         "</PremiereData>",
         &format!(
@@ -872,9 +906,38 @@ fn subclips_are_read_as_project_items() {
         assert!(report.mentions("Answer") && report.mentions("subclip"), "{bad}: {report:?}");
     }
 }
+/// Old projects store a value that means "no boundary" where later ones store none.
+#[test]
+fn the_no_boundary_value_is_not_a_subclips_boundary() {
+    const NONE: i64 = -101_606_400_000_000_000;
+    let bounds = |start: i64, end: i64| format!("<StartBoundary>{start}</StartBoundary><EndBoundary>{end}</EndBoundary>");
+    let (tree, report) =
+        read_test(subclip_fixture(&format!("{}<BoundariesAreHard>true</BoundariesAreHard>", bounds(NONE, NONE))).as_bytes()).unwrap();
+    assert!(tree.items.iter().any(|e| e.media_path.is_some() && e.subclip.is_none()), "{report:?}");
+    assert!(!report.mentions("subclip"), "{report:?}");
+    // Beside one real boundary it is the missing end of a range, not a whole clip.
+    for one in [bounds(NONE, TPS), bounds(TPS, NONE)] {
+        let (tree, report) = read_test(subclip_fixture(&one).as_bytes()).unwrap();
+        assert!(tree.items.is_empty(), "{one}: {:?}", tree.items);
+        assert!(report.mentions("one boundary"), "{one}: {report:?}");
+    }
+    // Another source of the master clip that stores a real range still makes it a subclip.
+    let xml = subclip_fixture(&bounds(TPS, 3 * TPS))
+        .replace(r#"<Clips><Clip Index="0""#, r#"<Clips><Clip Index="1" ObjectRef="unset-clip"/><Clip Index="0""#)
+        .replace(
+            "</PremiereData>",
+            &format!(
+                r#"<AudioClip ObjectID="unset-clip"><Clip><Source ObjectRef="unset-source"/></Clip></AudioClip>
+<AudioMediaSource ObjectID="unset-source"><MediaSource><Content>{}</Content><Media ObjectURef="interview"/></MediaSource></AudioMediaSource></PremiereData>"#,
+                bounds(NONE, NONE)
+            ),
+        );
+    let (tree, report) = read_test(xml.as_bytes()).unwrap();
+    assert!(tree.items.iter().any(|e| e.subclip.is_some()), "{report:?}");
+}
 // Hand-written project panel: nested bins, a timeline clip's media filed in a sub-bin, the
 // sequence at the root, bin-only black video, and a search bin.
-fn bins_fixture() -> String {
+pub(super) fn bins_fixture() -> String {
     let black = u32::from_be_bytes(*b"BLAK");
     let ten_seconds = 10 * TPS;
     fixture().replace(

@@ -35,7 +35,7 @@ pub use hit::{CaptionRegions, HitSink, ResizeEdge, WindowHit};
 pub(crate) use hit::{hit_sink_installed, note_exclusive};
 use hit::{publish_regions, replay_caption_events};
 pub use host::{KeyEquivalent, WindowFacts, WindowHost};
-pub(crate) use host::{clear_source_pointer, note_moved_pointer, note_source_pointer, system_pointer};
+pub(crate) use host::{clear_source_pointer, note_moved_pointer, note_source_pointer, system_pointer, system_primary_held};
 #[cfg(windows)]
 #[doc(hidden)]
 pub use native::route_root;
@@ -191,6 +191,8 @@ pub(crate) struct Record {
     /// The touch contact egui turns into the pointer and its primary press, while it is down. The system's mouse
     /// button state does not show that press.
     touch: Option<egui::TouchId>,
+    /// The contact before this input's events, when the modal path followed them before the key stage.
+    touch_before: Option<Option<egui::TouchId>>,
     /// Whether the user can resize the window; unknown for a window not opened by `show_viewport`.
     resizable: Option<bool>,
     /// Whether the window was opened hidden and its first pass has not run yet.
@@ -228,7 +230,8 @@ pub(crate) struct Record {
     /// now; the facts the root's input lists for it can be passes older (wordcraft#8838), so a known place taken from a
     /// maximized window is never read as a normal window that moved.
     known_held: bool,
-    /// The place the window's own pass last saw.
+    /// The place the window's own pass last saw. Where the platform tells no window position (Wayland) its corner is
+    /// the origin and its size is the pass's content rect's.
     seen: Option<Rect>,
     /// The smallest inner size its caller asks for, as the window's builder carries it.
     min_size: Option<Vec2>,
@@ -270,6 +273,8 @@ struct Geometry {
     inner: Rect,
     outer: Option<Rect>,
     scale: Option<f32>,
+    /// The interface zoom the rects are recorded at.
+    zoom: f32,
     maximized: bool,
     fullscreen: bool,
 }
@@ -319,6 +324,7 @@ pub(crate) fn install(
         shared.app_id = app_id;
         shared.system = Some(system);
         shared.store = store;
+        shared.input_zoom = None;
         match frame.zip(layouts) {
             Some((decision, layouts)) => keep_root_frame(shared, decision, layouts),
             None => {
@@ -345,7 +351,7 @@ fn keep_root_frame(shared: &mut Shared, decision: Decision, layouts: LayoutWatch
 
 /// Before the pass, from `set_input`, outside every egui lock: reads the OS services and refreshes the window
 /// info of every viewport the last root input reported. The system tells the pointer in its own points; egui's are
-/// those divided by the interface zoom.
+/// those divided by the interface zoom, the one the coming frame's window facts were measured at.
 pub(crate) fn set_input(ctx: &Context) {
     let system = shared(ctx, |shared| shared.system.clone());
     let zoom = ctx.zoom_factor();
@@ -366,6 +372,40 @@ pub(crate) fn set_input(ctx: &Context) {
     if discard && let Some(system) = &system {
         system.discard_marked_text();
     }
+}
+
+/// Whether the system reports `button` up in `viewport` while egui may still hold it, so H4 adds its release: the
+/// system reports the buttons it holds, a test or script does not hold the button, and the button is not the primary
+/// press of a touch contact (`touching`), which the system does not report.
+fn let_go_by_system(ctx: &Context, viewport: ViewportId, held: Option<HeldButtons>, button: egui::PointerButton, touching: bool) -> bool {
+    held.is_some_and(|held| !held.contains(held_of(button)))
+        && !injected::held_button(ctx, viewport, button)
+        && !(touching && button == egui::PointerButton::Primary)
+}
+
+/// The buttons in `buttons` that the system reports up in `viewport`, whose releases H4 adds after the key stage when
+/// the input has no button event of its own. The key stage reads them as let go before such an input's events.
+pub(crate) fn let_go_before_input(ctx: &Context, viewport: ViewportId, buttons: &[egui::PointerButton]) -> Vec<egui::PointerButton> {
+    let held = shared(ctx, |shared| shared.system_buttons);
+    let touching = PerViewport::<Record>::with(ctx, viewport, |record| record.touch_before.unwrap_or(record.touch).is_some());
+    buttons.iter().copied().filter(|button| let_go_by_system(ctx, viewport, held, *button, touching)).collect()
+}
+
+/// The place among `events` of the event that ends the pointer contact, unless the system reports the primary button
+/// held or a test or script holds it. An unknown system snapshot does not keep the contact held. The key stage stops
+/// counting the contact's press at that event, even if egui still holds it, so an Alt pressed and released before it
+/// in the same input still modifies the drag.
+pub(crate) fn let_go_at_touch_end(ctx: &Context, viewport: ViewportId, events: &[raw_input::Arrived]) -> Option<usize> {
+    let mut contact = PerViewport::<Record>::with(ctx, viewport, |record| record.touch_before.take().unwrap_or(record.touch));
+    let held = shared(ctx, |shared| shared.system_buttons);
+    if held.is_some_and(|held| held.contains(HeldButtons::PRIMARY)) || injected::held_button(ctx, viewport, egui::PointerButton::Primary) {
+        return None;
+    }
+    events.iter().position(|arrived| {
+        let touching = contact.is_some();
+        let still_touching = follow_touch([&arrived.event], &mut contact);
+        touching && !still_touching
+    })
 }
 
 /// The system's bit of an egui pointer button.
@@ -404,7 +444,10 @@ fn follow_touch<'a>(events: impl IntoIterator<Item = &'a egui::Event>, contact: 
 /// started before the modal opened would otherwise keep the primary press from being released (H4). A contact that
 /// starts under the modal is kept only when the canvas the modal leaves open admits its press ([`input_hook`]).
 pub(crate) fn follow_contact_under_modal(ctx: &Context, viewport: ViewportId, events: &[crate::runtime::egui::input::Arrived]) {
-    PerViewport::<Record>::with(ctx, viewport, |record| follow_touch(events.iter().map(|arrived| &arrived.event), &mut record.touch));
+    PerViewport::<Record>::with(ctx, viewport, |record| {
+        record.touch_before = Some(record.touch);
+        follow_touch(events.iter().map(|arrived| &arrived.event), &mut record.touch);
+    });
 }
 
 /// The least change of an inner size, in points, that counts as a resize: far under one physical pixel at any scale
@@ -460,10 +503,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
     let lost: Vec<egui::PointerButton> = match buttons {
         Some(held) if no_button_event => {
             let down = PerViewport::<Record>::with(ctx, viewport, |record| record.buttons_down.clone());
-            down.into_iter()
-                .filter(|button| !held.contains(held_of(*button)) && !injected::held_button(ctx, viewport, *button))
-                .filter(|button| !(touching && *button == egui::PointerButton::Primary))
-                .collect()
+            down.into_iter().filter(|button| let_go_by_system(ctx, viewport, Some(held), *button, touching)).collect()
         }
         _ => Vec::new(),
     };

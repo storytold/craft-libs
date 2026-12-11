@@ -56,8 +56,8 @@ pub enum ScrollBounds {
     /// Up to the document's edges.
     #[default]
     Document,
-    /// Image pasteboard bounds: an upright image larger on both axes may move until 100 screen points remain visible.
-    /// Fitting and single-axis images retain document-edge bounds. Select the same policy on the scroll bars.
+    /// Image pasteboard bounds: an upright image overflowing either axis may pan on both axes until
+    /// 100 screen points (or the whole shorter image) remain visible. Select the same policy on the scroll bars.
     Image,
     /// Up to the room editor fitting leaves past each edge, as a slide or page editor's, so a zoomed-in document's
     /// edge can still show with that room beside it, and a zoom out about a point near an edge keeps the point.
@@ -608,7 +608,9 @@ impl CanvasTool for HandTool {
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         self.flick.stop();
-        self.start = cx.space().map(|space| (space.view, pointer.pos));
+        // Use the retained center so a zero-distance pan cannot report display pixel alignment as movement.
+        // During a zoom ease, a real drag still takes over from the currently displayed view.
+        self.start = cx.space().map(|space| (if space.easing() { space.view } else { space.target() }, pointer.pos));
         self.last = pointer.pos;
         self.birds_eye = if pointer.button == PointerButton::Primary && pointer.kind == PointerKind::Mouse && cx.held(Key::H) {
             cx.space().zip(cx.fit_view()).and_then(|(space, fitted)| BirdsEyeView::new(space.target(), fitted, pointer.pos))
@@ -1126,7 +1128,7 @@ impl CanvasTool for RotateViewTool {
     }
 
     fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {
-        PaintedCursor::Hand.into()
+        PaintedCursor::RotateView.into()
     }
 
     fn autoscrolls(&self) -> bool {

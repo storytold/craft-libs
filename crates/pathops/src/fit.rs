@@ -41,14 +41,37 @@ pub(crate) fn end_tangent(c: &CubicBez) -> Vec2 {
 /// `t0` is the unit tangent leaving `pts[0]`; `t1` is the unit tangent arriving at the last point
 /// (forward direction). Consecutive output cubics are G1 continuous.
 pub fn fit_cubics(pts: &[Point], t0: Vec2, t1: Vec2, tol: f64) -> Vec<CubicBez> {
-    let pts = dedup(pts);
-    if pts.len() < 2 {
+    fit_cubics_with_origin(pts, t0, t1, tol, None)
+}
+
+/// Fit cubics and optionally record each curve's ending sample index in `pts`.
+/// Consecutive coincident samples use the first sample's index.
+pub(crate) fn fit_cubics_with_origin(pts: &[Point], t0: Vec2, t1: Vec2, tol: f64, mut ends: Option<&mut Vec<usize>>) -> Vec<CubicBez> {
+    let mut samples: Vec<Point> = Vec::with_capacity(pts.len());
+    let mut origins = if ends.is_some() { Vec::with_capacity(pts.len()) } else { Vec::new() };
+    for (index, &p) in pts.iter().enumerate() {
+        if samples.last().is_none_or(|q| q.distance(p) > 1e-12) {
+            samples.push(p);
+            if ends.is_some() {
+                origins.push(index);
+            }
+        }
+    }
+    if samples.len() < 2 {
         return Vec::new();
     }
     let tol = tol.max(1e-9);
     let mut pieces = Vec::new();
-    fit_rec(&pts, 0, pts.len() - 1, t0, t1, tol, &mut pieces);
-    join_pieces(&pts, &pieces, t0, tol)
+    fit_rec(&samples, 0, samples.len() - 1, t0, t1, tol, &mut pieces);
+    let curves = join_pieces_with_origin(&samples, &pieces, t0, tol, ends.as_deref_mut());
+    if let Some(ends) = ends {
+        for end in ends {
+            if let Some(&index) = origins.get(*end) {
+                *end = index;
+            }
+        }
+    }
+    curves
 }
 
 /// Fit a chain of cubics through `pts`, sampled from a smooth curve, with maximum error `tol` at
@@ -91,7 +114,7 @@ fn fit_through_rec(pts: &[Point], t0: Vec2, t1: Vec2, tol: f64, out: &mut Vec<Cu
 /// The curves of `pieces`, which follow each other along `pts` from its first point, leaving it
 /// along `t0`. Each curve takes up to [`MAX_JOINS`] of the pieces after its first one, as long as
 /// the fit of them together is within `tol`.
-fn join_pieces(pts: &[Point], pieces: &[Piece], t0: Vec2, tol: f64) -> Vec<CubicBez> {
+fn join_pieces_with_origin(pts: &[Point], pieces: &[Piece], t0: Vec2, tol: f64, mut ends: Option<&mut Vec<usize>>) -> Vec<CubicBez> {
     let mut out = Vec::new();
     let (mut start, mut leaving, mut next) = (0, t0, 0);
     while let Some(first) = pieces.get(next) {
@@ -103,9 +126,17 @@ fn join_pieces(pts: &[Point], pieces: &[Piece], t0: Vec2, tol: f64) -> Vec<Cubic
             next += 1;
         }
         out.push(curve);
+        if let Some(ends) = ends.as_deref_mut() {
+            ends.push(end);
+        }
         (start, leaving) = (end, arriving);
     }
     out
+}
+
+#[cfg(test)]
+fn join_pieces(pts: &[Point], pieces: &[Piece], t0: Vec2, tol: f64) -> Vec<CubicBez> {
+    join_pieces_with_origin(pts, pieces, t0, tol, None)
 }
 
 /// A fitted piece: its curve, the index of the point it ends on and its tangent there.

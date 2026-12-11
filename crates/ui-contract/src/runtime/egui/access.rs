@@ -19,8 +19,8 @@ pub use accesskit::TreeUpdate;
 pub(crate) use node::{NodeAction, NodeSpec, Toggle, write_node};
 pub(crate) use patch::{write_label_patch, write_merge_patch, write_set_position, write_status};
 pub(crate) use text::{
-    NodeEnd, RunNode, TextNode, fold_widget, is_text_request, requested_insert, requested_selection, requested_value, write_run, write_selection,
-    write_text,
+    NodeEnd, RunNode, TextNode, fold_widget, from_leading_edge, is_text_request, requested_insert, requested_selection, requested_value, write_run,
+    write_selection, write_text,
 };
 pub use tree::{AccessTree, Declared, NodeKey, is_interactive, name};
 
@@ -48,7 +48,10 @@ fn behind_modal(ctx: &Context, viewport: ViewportId, layer: egui::LayerId) -> bo
 /// Whether a modal is open in `viewport`, the running one: a framework modal layer, or a modal egui alone shows. The
 /// access tree ([`hide_behind_modal`]) and [`bounds`] both ask this.
 fn modal_open(ctx: &Context, viewport: ViewportId) -> bool {
-    crate::runtime::commands::modal_root(ctx, viewport).is_some() || ctx.memory(|memory| memory.top_modal_layer()).is_some()
+    // egui's modal is the last pass's: an overlay modal that closed in this pass no longer counts, so the pass a
+    // dialog closes in reports the window behind it.
+    crate::runtime::commands::modal_root(ctx, viewport).is_some()
+        || ctx.memory(|memory| memory.top_modal_layer()).is_some_and(|layer| !crate::runtime::overlay::modal_closed_this_pass(ctx, layer))
 }
 
 /// The AccessKit id of a node, as a host test holds it.
@@ -126,7 +129,7 @@ pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
 }
 
 /// Clamps the bounds of each node of `update` that `clips` names into its clip. A text run's character positions count
-/// from the edge its text starts at, as AccessKit reads them and as [`text::directional`] writes them, so they move by
+/// from the edge its text starts at, as AccessKit reads them and as [`text::from_leading_edge`] writes them, so they move by
 /// as much as that edge does and keep each character where it was. Each character's span is then cut to the clipped
 /// run, so a character the clip cuts keeps only its part in view. A node whose bounds and spans the clip leaves as they
 /// are is not written.

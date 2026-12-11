@@ -158,13 +158,18 @@ fn show_slot<S>(ui: &mut Ui, place: &SlotPlace, add: &mut SlotFn<'_, S>, app: &m
 }
 
 /// Shows a slot at `place`, held to its room: as a memoized view while the host's `version` is given, else run in
-/// this pass.
-fn shown_slot<S>(ui: &mut Ui, place: SlotPlace, version: Option<u64>, add: &mut SlotFn<'_, S>, app: &mut S) -> (Rect, bool) {
+/// this pass. The view's content measures under the host's `layout` version when it gives one.
+fn shown_slot<S>(ui: &mut Ui, place: SlotPlace, (version, layout): (Option<u64>, Option<u64>), add: &mut SlotFn<'_, S>, app: &mut S) -> (Rect, bool) {
     let room = place.room;
     ui.scope_builder(UiBuilder::new().max_rect(room), |ui| match version {
         Some(version) => {
             let key = place.key;
-            MemoView::new(("slot", key), SlotView { version, place, add, app }, slot_view::<S>).show(ui).unwrap_or((room, false))
+            let view = MemoView::new(("slot", key), SlotView { version, place, add, app }, slot_view::<S>);
+            let view = match layout {
+                Some(layout) => view.layout_version(layout),
+                None => view,
+            };
+            view.show(ui).unwrap_or((room, false))
         }
         None => show_slot(ui, &place, add, app),
     })
@@ -348,6 +353,9 @@ struct Placed<'a, S> {
     /// The slot's name in the shell's words, for a slot of the canvas preset.
     named: Option<fn(&ShellWords) -> Label>,
     version: VersionFn<'a, S>,
+    /// The version of what decides the slot's layout, when the host gives one apart from `version`
+    /// ([`AppShell::options_bar_layout`]).
+    layout: Option<VersionFn<'a, S>>,
     add: SlotFn<'a, S>,
 }
 
@@ -624,6 +632,10 @@ pub struct AppShell<'a, S> {
     /// call the bar is the top slot, as [`options_bar`](Self::options_bar) shows it.
     #[prop(name = "options_place")]
     place: Bind<'a, OptionsBarPlace>,
+    /// Whether a drop of the options bar in the bottom band docks it at the bottom. Off, only the top band docks it and a
+    /// drop anywhere else floats it.
+    #[prop(name = "options_bottom_dock")]
+    bottom_dock: bool,
     /// The body, shown in what the slots leave.
     #[prop(func = "FnMut(&mut Ui, &mut BodyCx<'_>, &mut S)")]
     body: Option<SlotBody<'a, S>>,
@@ -656,6 +668,7 @@ impl<'a, S> AppShell<'a, S> {
             title: None,
             slots: Vec::new(),
             place: Bind::kept(),
+            bottom_dock: true,
             body: None,
             page: None,
             page_kind: PageKind::default(),
@@ -691,6 +704,7 @@ impl<'a, S> AppShell<'a, S> {
             bars: false,
             named: None,
             version: Box::new(version),
+            layout: None,
             add: Box::new(add),
         });
         self
@@ -724,8 +738,20 @@ impl<'a, S> AppShell<'a, S> {
             bars: true,
             named: Some(|words| words.options.clone()),
             version: Box::new(version),
+            layout: None,
             add: Box::new(add),
         });
+        self
+    }
+
+    /// The options bar's layout version, beside the version of everything it shows: what decides which controls the bar
+    /// shows and how they lay out, not their values. While it holds, a run of the bar for new values (a transform's live
+    /// position and size fields during a drag) takes the measures of its last run instead of measuring the bar again
+    /// first. Call it after [`options_bar`](Self::options_bar).
+    pub fn options_bar_layout(mut self, layout: impl Fn(&S) -> Option<u64> + 'a) -> Self {
+        if let Some(placed) = self.slots.iter_mut().rev().find(|placed| placed.options) {
+            placed.layout = Some(Box::new(layout));
+        }
         self
     }
 
@@ -741,6 +767,7 @@ impl<'a, S> AppShell<'a, S> {
             bars: false,
             named: Some(|words| words.status.clone()),
             version: Box::new(version),
+            layout: None,
             add: Box::new(add),
         });
         self
@@ -789,7 +816,17 @@ impl<'a, S> AppShell<'a, S> {
         version: impl Fn(&S) -> Option<u64> + 'a,
         add: impl FnMut(&mut Ui, &mut BodyCx<'_>, &mut S) + 'a,
     ) -> Self {
-        self.slots.push(Placed { slot, edge, title: false, options: false, bars: true, named: None, version: Box::new(version), add: Box::new(add) });
+        self.slots.push(Placed {
+            slot,
+            edge,
+            title: false,
+            options: false,
+            bars: true,
+            named: None,
+            version: Box::new(version),
+            layout: None,
+            add: Box::new(add),
+        });
         self
     }
 
@@ -814,6 +851,7 @@ impl<'a, S> AppShell<'a, S> {
             content_room,
             mut screen_mode,
             mut place,
+            bottom_dock,
             mode_set,
             mut dropped,
             toast_alignment,
@@ -1081,7 +1119,8 @@ impl<'a, S> AppShell<'a, S> {
                         };
                         // Read at the slot's turn, so it holds what the slots before it changed in this pass.
                         let version = (placed.version)(&*app);
-                        let (rect, real) = shown_slot(ui, place, version, &mut placed.add, app);
+                        let layout = placed.layout.as_ref().and_then(|layout| layout(&*app));
+                        let (rect, real) = shown_slot(ui, place, (version, layout), &mut placed.add, app);
                         if floats {
                             floated.extend(placed.edge.reveal_edge().map(|edge| (edge, rect)));
                             continue;
@@ -1139,7 +1178,7 @@ impl<'a, S> AppShell<'a, S> {
                     crate::runtime::egui::alloc::reach_down_to(ui, shown.output.response.rect.max.y + bottom);
                 }
                 if let Some(bar) = bar_extent.filter(|_| !bare) {
-                    let target = PlaceTarget { body: regions.body, bar, held };
+                    let target = PlaceTarget { body: regions.body, bar, held, bottom_dock };
                     let zone = DropZone::new(ui.layer_id(), regions.body);
                     landed = zone_target::<OptionsBarDrag, _>(ui, ui.scope_id().with("options_place"), zone, &target);
                 }
