@@ -6,8 +6,10 @@
 //! `{"id": 1, "method": "auth", "params": {"token": "<64 hex>"}}`. Until then nothing else is
 //! answered. Before authentication, a request line stays capped at [`MAX_REQUEST_BYTES`]; afterwards
 //! `ServerLimits::max_request` sets the cap, with the same default. A transport serves at most [`MAX_CONNECTIONS`] at once; a connection
-//! idle for [`IO_TIMEOUT`] is closed. Tokens are 64 hex characters in either case, kept
-//! lower-cased by the server and compared in constant time with hex letters folded. None of this depends on the transport: the TCP server and a test channel share it.
+//! idle for [`IO_TIMEOUT`] is closed. The tokens this module makes and reads are 64 hex characters in either case,
+//! kept lower-cased, and compared with hex letters folded; an app may serve any other token it accepts, which is
+//! compared exactly as given ([`token_matches`]). Every comparison runs in constant time. None of this depends on the
+//! transport: the TCP server and a test channel share it.
 
 #[cfg(not(windows))]
 use std::fs::OpenOptions;
@@ -148,15 +150,19 @@ pub fn validate_token(token: &str) -> Result<(), AutomationError> {
     Ok(())
 }
 
-/// Constant-time comparison (no early exit on a mismatching byte); false unless both are
-/// [`TOKEN_HEX_LEN`] long. Only `A`–`Z` fold to lower case, so a client sending the token as it
-/// was configured authenticates against the server's lower-cased copy, and a non-hex byte never
-/// matches a hex digit.
+/// Constant-time comparison (no early exit on a mismatching byte) of a supplied token with the server's, which is
+/// never empty; false unless both are as long. The bytes compare exactly as given, so a token an app accepts in
+/// another form (TextureCraft takes any 16 to 1024 printable characters) authenticates only as configured. Two
+/// tokens of the framework's form, [`TOKEN_HEX_LEN`] hex digits each, name the same bytes in either case: their
+/// letters fold to lower case, so a client sending the token as it was configured authenticates against the server's
+/// lower-cased copy.
 pub fn token_matches(expected: &str, supplied: &str) -> bool {
-    if expected.len() != TOKEN_HEX_LEN || supplied.len() != TOKEN_HEX_LEN {
+    if expected.is_empty() || expected.len() != supplied.len() {
         return false;
     }
-    expected.bytes().zip(supplied.bytes()).fold(0u8, |different, (a, b)| different | (a.to_ascii_lowercase() ^ b.to_ascii_lowercase())) == 0
+    let fold = is_hex256(expected) && is_hex256(supplied);
+    let byte = |b: u8| if fold { b.to_ascii_lowercase() } else { b };
+    expected.bytes().zip(supplied.bytes()).fold(0u8, |different, (a, b)| different | (byte(a) ^ byte(b))) == 0
 }
 
 /// Which side of the challenge handshake a proof comes from. Each side's proof is keyed by the
@@ -169,9 +175,10 @@ pub enum ProofRole {
     Client,
 }
 
-/// HMAC-SHA256 keyed by the lower-cased token over `<label>\n<client nonce>\n<server nonce>`
-/// (nonces lower-cased), as 64 lower-case hex characters. The labels are
-/// `photocraft-control-v1 server` and `photocraft-control-v1 client`.
+/// HMAC-SHA256 keyed by the token over `<label>\n<client nonce>\n<server nonce>` (nonces
+/// lower-cased), as 64 lower-case hex characters. A token of [`TOKEN_HEX_LEN`] hex digits keys it
+/// lower-cased; any other token an app accepts keys it as given, so its case counts as it does in
+/// [`token_matches`]. The labels are `photocraft-control-v1 server` and `photocraft-control-v1 client`.
 pub fn handshake_proof(token: &str, role: ProofRole, client_nonce: &str, server_nonce: &str) -> Result<String, AutomationError> {
     // The wire label of protocol version 1, which PhotoCraft's clients and scripts already speak:
     // changing these bytes is a protocol version change.
@@ -179,17 +186,19 @@ pub fn handshake_proof(token: &str, role: ProofRole, client_nonce: &str, server_
         ProofRole::Server => b"photocraft-control-v1 server",
         ProofRole::Client => b"photocraft-control-v1 client",
     };
-    let mut mac = Hmac::<Sha256>::new_from_slice(token.to_ascii_lowercase().as_bytes())
-        .map_err(|e| AutomationError::Io(format!("cannot key the authentication proof: {e}")))?;
+    let key = if is_hex256(token) { token.to_ascii_lowercase() } else { token.to_owned() };
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(key.as_bytes()).map_err(|e| AutomationError::Io(format!("cannot key the authentication proof: {e}")))?;
     for part in [label, b"\n", client_nonce.to_ascii_lowercase().as_bytes(), b"\n", server_nonce.to_ascii_lowercase().as_bytes()] {
         mac.update(part);
     }
     Ok(hex(&mac.finalize().into_bytes()))
 }
 
-/// Whether `supplied` is `role`'s proof for these nonces, compared without an early exit.
+/// Whether `supplied` is `role`'s proof for these nonces, compared without an early exit. A proof is
+/// [`TOKEN_HEX_LEN`] hex digits in either case; anything else never matches.
 pub fn proof_matches(token: &str, role: ProofRole, client_nonce: &str, server_nonce: &str, supplied: &str) -> bool {
-    handshake_proof(token, role, client_nonce, server_nonce).is_ok_and(|expected| token_matches(&expected, supplied))
+    is_hex256(supplied) && handshake_proof(token, role, client_nonce, server_nonce).is_ok_and(|expected| token_matches(&expected, supplied))
 }
 
 /// Where a connection's authentication stands after one frame.
