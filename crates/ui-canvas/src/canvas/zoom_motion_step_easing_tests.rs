@@ -390,6 +390,40 @@ fn an_alt_click_during_a_step_to_the_minimum_lets_the_step_land_there() {
 }
 
 #[trial]
+fn a_no_op_alt_click_keeps_only_the_original_steps_alt_release_tracking() {
+    for replace in [false, true] {
+        let probe = Rig::new(1.0, MotionMode::Full, true);
+        let ppp = f64::from(probe.fixture.ctx().pixels_per_point());
+        let size = Size::new(4000.0, 4000.0);
+        let scheme = probe.space().zoom_scheme();
+        let minimum = scheme.min(size);
+        let above = scheme.step(minimum, 1, size);
+        let mut rig = Rig::new(above / ppp, MotionMode::Full, true);
+        let at = rig.space().view.rect.center();
+        rig.alt_click_at(at);
+        rig.fixture.hold(Modifiers::ALT).frame_held(vec![]);
+        rig.fixture.frame_held(vec![pointer::press(at)]);
+        let original = rig.space().ease_token();
+        assert!(original.is_some(), "the Alt step has an ease token");
+        if replace {
+            // Replace the tracked step after the press with a command ease to the same minimum.
+            rig.queued.borrow_mut().extend([ViewRequest::Command(ViewCommands::ZoomIn), ViewRequest::Command(ViewCommands::ZoomOut)]);
+            rig.fixture.frame_held(vec![]);
+        }
+        rig.fixture.frame_held(vec![pointer::release(at)]);
+        rig.fixture.frame_held(vec![]);
+        let before = rig.space();
+        assert_eq!(before.ease_token() != original, replace, "only a command replaces the step's token");
+        assert!(before.easing() && before.view.zoom > before.target().zoom, "the minimum ease still runs: {before:?}");
+        rig.fixture.hold(Modifiers::NONE).frame(vec![]);
+        rig.fixture.frame(vec![]);
+        let after = rig.space();
+        assert_eq!(after.easing(), replace, "Alt release ends only the original step: {after:?}");
+        assert_eq!(after.target(), before.target(), "the no-op keeps the ease's target");
+    }
+}
+
+#[trial]
 fn with_the_minimum_toggle_an_alt_click_during_a_step_to_the_minimum_steps_back_up() {
     let probe = Rig::new(1.0, MotionMode::Full, true);
     let (ppp, size) = (probe.fixture.ctx().pixels_per_point(), Size::new(4000.0, 4000.0));
