@@ -3,14 +3,14 @@
 #![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
 
 use super::{CELL, GRIP};
-use crate::buttons::Button;
+use crate::buttons::{Button, IconButton};
 use crate::contract::overlay::{self, OpenFilter};
-use crate::contract::{Bind, Show as _, ShowContainer as _, clicked};
+use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _, clicked};
 use crate::dialog::{DialogHost, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use crate::docking::group::GRIP_ABOVE;
 use crate::docking::{
-    DockColumn, DockGripMarks, DockHeights, DockSizes, DockSpot, DockTargets, DragUnit, FlyoutHeight, FlyoutResize, GroupAt, GroupDrag, GroupGrip,
-    IconGroupSeparator, IconicColumn, PanelKey, PanelSpec,
+    DockColumn, DockGripMarks, DockGroup, DockHeights, DockSizes, DockSpot, DockTargets, DragUnit, FlyoutHeight, FlyoutResize, GroupAt, GroupDrag,
+    GroupGrip, HeaderPlace, IconGroupSeparator, IconicColumn, PanelKey, PanelSpec, PanelTitle, Titles,
 };
 use crate::popover::Popover;
 use crate::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
@@ -24,9 +24,10 @@ use crate::tabs::PanelTabLook;
 use crate::testing::memory::global;
 use crate::testing::relations::{equals_token, grows_with};
 use crate::testing::{Fixture, trial};
-use craft_behavior::DockSide;
+use crate::text::TextField;
 use craft_behavior::dock::{Action, Column, DockEdge, Group, Layout, Node};
 use craft_behavior::overlay::Side;
+use craft_behavior::{DockSide, IconId};
 use egui::{Id, Key, Modifiers, Pos2, Rect, UiBuilder, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -292,6 +293,62 @@ fn a_key_command_leaves_the_open_flyout_and_the_focus_in_it() {
         assert!(!faded.get(), "auto-collapse {auto_collapse}: and never plays its exit");
         assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(button), "auto-collapse {auto_collapse}: and its stop keeps the focus");
     }
+}
+
+/// A group at `rect` with a host button in its header at `header_place` (as an app's Cycle Display Sizes button shows
+/// there), and a search field and a button in its body; it reports the two buttons' ids.
+fn host_group(ui: &mut egui::Ui, rect: Rect, header_place: HeaderPlace, header: &Cell<Option<Id>>, body: &Cell<Option<Id>>) {
+    let titles = Titles::from_content(vec![PanelTitle::new(PanelKey::new(1), "Swatches")]);
+    let group = DockGroup::new(1usize, titles, PanelKey::new(1))
+        .header_place(header_place)
+        .extra(|ui, _| header.set(Some(IconButton::new(IconId::new("settings")).label("Cycle").show(ui).id)));
+    group.show_at(ui, rect, |ui, _| {
+        let mut search = String::new();
+        TextField::new("Search", Bind::bound(&mut search)).show(ui);
+        body.set(Some(Button::new("Snap").show(ui).id));
+    });
+}
+
+/// A click on an icon opens its flyout with the focus on the first control of the group's body: not on a host button
+/// before the tab strip in the group's header, and not in a field a key would type into.
+#[trial]
+fn an_opened_flyout_focuses_its_panels_body_not_the_groups_header() {
+    assert_opened_flyout_focuses_body(HeaderPlace::Start);
+}
+
+/// The same with the host button after the tabs, where the header shows it in rows of its own.
+#[trial]
+fn an_opened_flyout_focuses_its_panels_body_with_end_placed_header_items() {
+    assert_opened_flyout_focuses_body(HeaderPlace::end(0.5));
+}
+
+/// Opens the flyout of a [`host_group`] with its host button at `header_place` and checks where the focus goes.
+fn assert_opened_flyout_focuses_body(header_place: HeaderPlace) {
+    let (open, header, body) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(None)), Rc::new(Cell::new(None)));
+    let (seen, in_header, in_body) = (Rc::clone(&open), Rc::clone(&header), Rc::clone(&body));
+    let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
+    let mut fixture =
+        Fixture::new(move |ui| {
+            let column = Column::new(vec![Group::new(vec![0, 1], 0)]);
+            let mut now = seen.get();
+            IconicColumn::new("Panels", global("iconic column", "first focus"), &column, Bind::bound(&mut now), &spec)
+                .within(screen())
+                .show_flyouts_at(ui, place, |_, at, ui, _| {
+                    if let GroupAt::Show(rect) = at {
+                        host_group(ui, rect, header_place, &in_header, &in_body);
+                    }
+                    None
+                });
+            seen.set(now);
+        });
+    fixture.room(SCREEN).settle();
+    let icon = fixture.by_label("Swatches").expect("the Swatches icon").rect.center();
+    fixture.click_at(icon).settle();
+    assert_eq!(open.get(), Some(1), "the icon opens its flyout");
+    let (header, body) = (header.get().expect("the group's header shows its host button"), body.get().expect("the body shows its stop"));
+    let focused = fixture.focused_stop().map(|(id, _)| id);
+    assert_ne!(focused, Some(header), "the header's host button does not take the focus");
+    assert_eq!(focused, Some(body), "the body's first control after its search field takes the focus");
 }
 
 /// The button inside the popover the flyout's panel opens on the dialog host.
