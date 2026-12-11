@@ -91,6 +91,41 @@ fn panel_routes_unused_arrow_from_button_to_its_collection() {
     assert!(events.borrow().iter().any(|event| matches!(event, CollectionEvent::LeadMoved { .. })), "the list receives the move");
 }
 
+/// Left and Right in a focused number field move its caret, so the region's collection receives neither key.
+#[trial]
+fn panel_keeps_horizontal_arrows_in_a_focused_number_field() {
+    use craft_behavior::keyed;
+    use craft_ui::contract::{Bind, Props as _, Show as _, ShowCollection as _};
+    use craft_ui::list::{List, ListRow};
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::text::NumberField;
+    use egui::{Id, Key, Modifiers};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&events);
+    let list_id = Id::unique("panel fallback list");
+    let field_id = Id::unique("panel number field");
+    let mut fixture = Fixture::new(move |ui| {
+        Panel::new("Region").fallback_collection(list_id).show(ui, |ui, _| {
+            let mut value = Some(10.0);
+            NumberField::new("Size", Bind::bound(&mut value)).id(field_id).show(ui);
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key);
+            let out = List::new("Items").id(list_id).natural_height(true).show_items(ui, &source, &mut |key, _| ListRow::new(format!("Item {key}")));
+            seen.borrow_mut().extend(out.events);
+        });
+    });
+    fixture.settle();
+    request(fixture.ctx(), FocusTarget::Id(field_id));
+    fixture.settle();
+    events.borrow_mut().clear();
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowLeft, Modifiers::NONE).settle();
+    let events = events.borrow();
+    assert!(events.is_empty(), "the list receives no horizontal arrow: {events:?}");
+}
+
 /// An app whose quiet title heads its body (`QuietHeader::Heads`, VectorCraft's kind line) draws no rule between the
 /// title and the first section, where the default keeps the section's rule; a second section still stands under its
 /// rule.

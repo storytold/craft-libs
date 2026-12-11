@@ -16,17 +16,6 @@
       "warn": "#f0a330"
     }
   },
-  "shape": {
-    "grip": {
-      "mark": "bar",
-      "length": 18,
-      "width": 3
-    },
-    "locator": {
-      "cell": 9,
-      "square": 5
-    }
-  },
   "light": {
     "accent.solid": "#d9472f",
     "caption.close_hover": "#c42b1c",

@@ -20,20 +20,21 @@ pub use kind::{
 pub use node::{Node, NodeOutput, NodeStyle};
 
 use crate::contract::{
-    Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DropKind, NoValue, Outcome, PaintUi,
-    PartsCx, Pointer as _, Role, RowState, SelectMode, Sizing, Styled as _,
+    Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DropKind, LeadSource,
+    NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Remember as _, Role, RowState, SelectMode, Sizing,
 };
-use crate::primitives::{DataWidth, PaintShape, StrokeWidth};
+use crate::primitives::{DataWidth, HAlign, PaintShape, StrokeWidth, TextRun};
 use crate::runtime::focus::{KeepKeys, KeyUse};
 use crate::style::{ComponentStyle, Flags, Stateful, States, StyleColor, StyleCx, TypeRole, UiTokens};
 use annotation::Layers;
 use craft_behavior::{
-    CanvasTransform, EditEvent, FreeLayout, HitLevel, HitPriority, HitShape, ItemSource, Metrics, Mixed, PartKey, PartRef, PointerButton, PressPhase,
-    Selection, SelectionChange, SelectionModel, Sense, Value,
+    CanvasTransform, EditEvent, FreeLayout, GestureId, HitLevel, HitPriority, HitShape, ItemSource, Metrics, Mixed, PartKey, PartRef, PointerButton,
+    PressPhase, PressState, Selection, SelectionChange, SelectionModel, Sense, Value,
 };
 use craft_keymap::Mods;
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 use node::port_center;
+use std::cell::Cell;
 
 const WIRE: PartKey = PartKey::new("wire");
 
@@ -69,6 +70,39 @@ fn opposite(side: PortSide) -> PortSide {
 }
 
 /// The cubic of `controls` cut into `CURVE_SEGMENTS` straight segments: the wire's hit shape and its paint.
+/// Whether a primary press of the graph's own landed on a node, held for the press (`NodeGraph::sweep_marquee`).
+#[derive(Clone, Copy, Default)]
+struct MarqueeFrom {
+    gesture: Option<GestureId>,
+    on_node: bool,
+}
+
+/// Whether the polyline through `points` touches `rect`: a point inside it or a segment through it.
+fn crosses(points: &[Pos2], rect: Rect) -> bool {
+    points.iter().any(|point| rect.contains(*point)) || points.windows(2).any(|pair| segment_crosses(pair[0], pair[1], rect))
+}
+
+/// Whether the segment from `a` to `b` passes through `rect` (Liang-Barsky clipping).
+fn segment_crosses(a: Pos2, b: Pos2, rect: Rect) -> bool {
+    let d = b - a;
+    let (mut low, mut high) = (0.0_f32, 1.0_f32);
+    for (p, q) in [(-d.x, a.x - rect.min.x), (d.x, rect.max.x - a.x), (-d.y, a.y - rect.min.y), (d.y, rect.max.y - a.y)] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return false;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                low = low.max(t);
+            } else {
+                high = high.min(t);
+            }
+        }
+    }
+    low <= high
+}
+
 fn sampled([from, c1, c2, to]: [Pos2; 4]) -> Vec<Pos2> {
     (0..=CURVE_SEGMENTS)
         .map(|at| {
@@ -92,6 +126,34 @@ fn edit_selection<T: Value + Clone + Default + PartialEq, C: Component>(mut bind
     if after != before {
         let label = cx.label_arc();
         let _ = bind.write(cx, &EditEvent::set(Mixed::Same(before), after, label, None));
+    }
+}
+
+/// The one value `bind` holds, read through `cx` so a kept binding reads what its memory holds; `None` without a
+/// binding, for a mixed value, and for a kept binding that holds nothing yet.
+fn read_held<T: Value + Clone, C: Component>(bind: Option<&mut Bind<'_, T>>, cx: &mut Cx<'_, C>) -> Option<T> {
+    match bind?.reborrow().read(cx) {
+        Some(Mixed::Same(held)) => Some(held),
+        _ => None,
+    }
+}
+
+/// The selections the graph's bindings hold this pass. `update` reads them, kept bindings included, and leaves a copy
+/// in the graph's shown slot, where `parts`, which runs before `update` and cannot read a kept binding, finds them.
+/// The node selection is not among them: the collection reads and writes it only where the caller holds it.
+#[derive(Clone, Debug, Default)]
+struct Held {
+    wires: Option<Selection<u64>>,
+    annotation: Option<AnnotationKey>,
+}
+
+/// The one value `bind` holds when the caller holds it, else `kept`: what `update` last read from a kept binding.
+/// `None` without a binding and for a mixed value.
+fn shown<T: Value + Clone>(bind: Option<&mut Bind<'_, T>>, kept: Option<T>) -> Option<T> {
+    match bind?.reborrow().get() {
+        Some(Mixed::Same(held)) => Some(held),
+        Some(Mixed::Mixed) => None,
+        None => kept,
     }
 }
 
@@ -125,6 +187,13 @@ pub struct NodeGraphStyle {
     grip_side: f32,
     /// The ink of a wire that touches a selected node and is not itself selected.
     hot: StyleColor,
+    /// How far an outside port name stands from its port, and the plate's margin around it.
+    label_gap: f32,
+    label_pad: f32,
+    /// The size of a footer's caption role, which `NodeTextBounds` keeps on screen.
+    caption_size: f32,
+    /// The ink of a footer's caption.
+    caption: StyleColor,
 }
 
 /// A graph of nodes at stored positions, joined by wires. `positions` and `kinds` are indexed by `NodeId`.
@@ -178,6 +247,13 @@ pub struct NodeGraph<'a, E: 'static = ()> {
     annotation_events: Vec<AnnotationEvent>,
     /// Where the annotations' parts lie this pass, as `parts` declared them.
     annotation_rects: Vec<AnnotationRect>,
+    /// The selections the bindings hold, as `parts` and then `update` read them this pass.
+    held: Held,
+    /// The marquee a drag from empty space sweeps this pass, on screen, and the nodes it selects with the drag's
+    /// modifiers: `finish` reports them as the pointer's selection.
+    marquee: Option<(Rect, Option<Vec<NodeId>>, Mods)>,
+    /// The node the pointer is over this pass, as `dress` saw it: its outside port names show.
+    hovered: Cell<Option<NodeId>>,
 }
 
 /// What a `NodeGraph` reports: each family's events, in order.
@@ -277,6 +353,9 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
             wire_events: Vec::new(),
             annotation_events: Vec::new(),
             annotation_rects: Vec::new(),
+            held: Held::default(),
+            marquee: None,
+            hovered: Cell::new(None),
         }
     }
 
@@ -322,6 +401,66 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
         Some(sampled(wire_controls(from, from_side, to, to_side)))
     }
 
+    /// A primary drag from empty space sweeps a marquee: the nodes it touches and the wires it crosses become the
+    /// selection, or join it with Shift or Cmd held. The collection's own press reads on screen; the nodes and wires lie
+    /// in the rows' space, through the zoom. A drag that starts on a node moves it and sweeps nothing.
+    fn sweep_marquee(&mut self, cx: &mut Cx<'_, Self>, own: PressState) {
+        let (PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. }) = own.phase else { return };
+        let origin = cx.rect.min;
+        let to_rows = |at: Pos2| origin + ((at - origin - self.zoom.offset) / self.zoom.scale.max(f32::EPSILON));
+        let (from, to) = (to_rows(start.origin), to_rows(pos));
+        let rows = |node: &Rect| node.translate(origin.to_vec2());
+        if start.button != PointerButton::Primary {
+            return;
+        }
+        // Whether the press landed on a node is read where the nodes lay at the drag's start and held for the press:
+        // the app moves a dragged node under the pointer, so a later pass may find its start point outside it.
+        let gesture = GestureId::new(start.time.to_bits());
+        let on_node = self.positions.iter().any(|node| rows(node).contains(from));
+        let held = cx.press_slot::<MarqueeFrom>();
+        if matches!(own.phase, PressPhase::DragStart { .. }) || held.is_none_or(|kept| kept.gesture != Some(gesture)) {
+            *held = Some(MarqueeFrom { gesture: Some(gesture), on_node });
+        }
+        if held.is_some_and(|kept| kept.on_node) {
+            return;
+        }
+        let swept = Rect::from_two_pos(from, to);
+        let keep = own.mods.shift || own.mods.cmd;
+        let mut nodes: Vec<NodeId> =
+            if keep { self.selection.as_ref().and_then(Bind::value).map(|held| held.items.clone()).unwrap_or_default() } else { Vec::new() };
+        for (at, node) in self.positions.iter().enumerate() {
+            let id = NodeId::new(at as u32);
+            if rows(node).intersects(swept) && !nodes.contains(&id) {
+                nodes.push(id);
+            }
+        }
+        let held = self.selection.as_ref().and_then(Bind::value).map(|held| held.items.clone()).unwrap_or_default();
+        let changed = (held != nodes).then(|| nodes.clone());
+        if let Some(bind) = self.selection.as_mut() {
+            let picked = nodes.clone();
+            edit_selection(bind.reborrow(), cx, |all: &mut Selection<NodeId>| *all = Selection::new(picked, None, None));
+        }
+        self.marquee = Some((Rect::from_two_pos(start.origin, pos), changed, own.mods));
+        let crossed: Vec<u64> = self
+            .wires
+            .iter()
+            .filter(|wire| self.wire_curve(origin, wire).is_some_and(|points| crosses(&points, swept)))
+            .map(|wire| wire.id)
+            .collect();
+        // A kept wire selection reads what its memory holds, as `press_wire` reads it.
+        let before = read_held(self.wire_selection.as_mut(), cx).unwrap_or_default();
+        let Some(bind) = self.wire_selection.as_mut() else { return };
+        let mut wires = if keep { before.clone() } else { Selection::default() };
+        for id in crossed {
+            if !wires.contains(&id) {
+                wires.items.push(id);
+            }
+        }
+        if before != wires {
+            edit_selection(bind.reborrow(), cx, |all: &mut Selection<u64>| *all = wires);
+        }
+    }
+
     /// The annotation layers, handed the graph's own slices.
     fn layers(&self) -> Layers<'a> {
         Layers::of(self)
@@ -331,7 +470,7 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
     /// secondary press selects an unselected wire alone and keeps a selected one's selection. The nodes are cleared
     /// unless Shift or Cmd is held or the secondary press keeps the selection.
     fn press_wire(&mut self, cx: &mut Cx<'_, Self>, id: u64, mods: Mods, secondary: bool) {
-        let held = self.wire_selection.as_ref().and_then(Bind::value).is_some_and(|wires| wires.contains(&id));
+        let held = read_held(self.wire_selection.as_mut(), cx).is_some_and(|wires| wires.contains(&id));
         let (adds, toggles) = (!secondary && mods.shift, !secondary && mods.cmd);
         if let Some(bind) = self.wire_selection.as_mut() {
             edit_selection(bind.reborrow(), cx, |wires: &mut Selection<u64>| {
@@ -377,6 +516,10 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
             backdrop_min: Vec2::splat(2.0 * cx.tokens.size.hit.target),
             grip_side: cx.tokens.size.handle.md,
             hot: accent,
+            label_gap: cx.handle().side / 2.0 + cx.control().pad_x,
+            label_pad: cx.control().pad_x / 2.0,
+            caption_size: cx.tokens.typography.get(TypeRole::Caption).size,
+            caption: cx.color(color.text.muted),
         }
     }
 
@@ -386,6 +529,11 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
     /// on look.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let origin = rect.min;
+        let kept = cx.recall::<Held>();
+        self.held = Held {
+            wires: shown(self.wire_selection.as_mut(), kept.wires),
+            annotation: shown(self.annotation_selection.as_mut(), Some(kept.annotation)).flatten(),
+        };
         let shown = self.layers().parts(origin, cx);
         self.annotation_rects = shown
             .into_iter()
@@ -395,7 +543,7 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
                 screen: Rect::from_two_pos(self.to_layer(origin, body.min), self.to_layer(origin, body.max)),
             })
             .collect();
-        let selected = self.wire_selection.as_ref().and_then(Bind::value);
+        let selected = self.held.wires.as_ref();
         for wire in self.wires {
             let Some(points) = self.wire_curve(rect.min, wire) else { continue };
             let flags = if selected.is_some_and(|wires| wires.contains(&wire.id)) { Flags::SELECTED } else { Flags::empty() };
@@ -446,13 +594,22 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
         {
             edit_selection(bind.reborrow(), cx, |wires: &mut Selection<u64>| *wires = Selection::default());
         }
+        self.sweep_marquee(cx, own);
         let layers = self.layers();
         self.annotation_events = layers.update(self.zoom, origin, cx, self.annotation_selection.as_mut(), self.selection.as_mut());
+        self.held =
+            Held { wires: read_held(self.wire_selection.as_mut(), cx), annotation: read_held(self.annotation_selection.as_mut(), cx).flatten() };
+        *cx.memory::<Held>() = self.held.clone();
     }
 
     /// The loose wire from the port a drag started on to the pointer, in the graph's layer. Its free end enters by the
     /// side facing the start port's.
     fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if let Some((rect, ..)) = &self.marquee {
+            let draw = ui.draw();
+            let outline = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()];
+            draw.dashed(&outline, draw.dashes(), StrokeWidth::Thin, cx.style.loose);
+        }
         let Some((wire, at)) = cx.dragging::<WireDrag>() else { return };
         let origin = cx.rect.min;
         let from = self.port_in_body(origin, wire.from).map(|port| self.to_layer(origin, port));
@@ -463,12 +620,13 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> NodeGraphResponse<E> {
-        NodeGraphResponse {
-            collection: cx.collection_response(),
-            wires: self.wire_events,
-            annotations: self.annotation_events,
-            annotation_rects: self.annotation_rects,
+        let mut collection = cx.collection_response();
+        // A marquee's selection reaches a host that gives the selection (`Bind::given`) as a pick of the pointer's.
+        if let Some((_, Some(nodes), mods)) = self.marquee {
+            let change = if nodes.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(nodes) };
+            collection.events.push(CollectionEvent::Selection { change, by: LeadSource::Pointer, mods });
         }
+        NodeGraphResponse { collection, wires: self.wire_events, annotations: self.annotation_events, annotation_rects: self.annotation_rects }
     }
 }
 
@@ -489,8 +647,13 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
 
     /// Hands each node the wires that feed its inputs, by id and source port, and when its ports' names show. The
     /// node owns what it is given, since the graph's `wires` cannot be lent for the item's `'r`.
-    fn dress<'r>(&self, node: Self::Item<'r>, _: &RowState) -> Self::Item<'r> {
+    fn dress<'r>(&self, node: Self::Item<'r>, state: &RowState) -> Self::Item<'r> {
         let id = node.id();
+        if state.pointer_over {
+            self.hovered.set(Some(id));
+        } else if self.hovered.get() == Some(id) {
+            self.hovered.set(None);
+        }
         let place = self.positions.get(id.0 as usize).map_or(Pos2::ZERO, |rect| rect.min);
         let mut fed = vec![None; self.kinds.get(id.0 as usize).map_or(0, |kind| kind.port_count())];
         for wire in self.wires.iter().filter(|wire| wire.to.node == id) {
@@ -512,7 +675,7 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
     fn paint_body_under(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         self.layers().paint_under(cx.rect.min, ui, cx);
         let detached = cx.dragging::<WireDrag>().and_then(|(drag, _)| drag.detached);
-        let selected = self.wire_selection.as_ref().and_then(Bind::value);
+        let selected = self.held.wires.as_ref();
         let nodes = self.selection.as_ref().and_then(Bind::value);
         let draw = ui.draw();
         for wire in self.wires.iter().filter(|wire| Some(wire.id) != detached) {
@@ -521,15 +684,37 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
             let hovered = cx.part(WIRE.at(wire.id)).hovered;
             let hot = !picked && !hovered && nodes.is_some_and(|nodes| nodes.contains(&wire.from.node) || nodes.contains(&wire.to.node));
             let width = draw.width(if picked || hovered { StrokeWidth::Thick } else { StrokeWidth::Medium });
-            let color = if hot { cx.style.hot } else { cx.resolve_part(WIRE.at(wire.id), &cx.style.wire) };
+            // `parts` declared the wire's flags before `update` changed the selection, so the look reads it as it is now.
+            let mut state = cx.part_state(WIRE.at(wire.id));
+            state.flags.set(Flags::SELECTED, picked);
+            let color = if hot { cx.style.hot } else { state.resolve(&cx.style.wire) };
             // The zoom scales the stroke with the nodes; zoomed out, a wire still keeps one device pixel.
             let width = width.max(draw.width(StrokeWidth::Hairline) / self.zoom.scale.max(f32::EPSILON));
             draw.stroke(&PaintShape::Path(points), DataWidth::points(width), color);
         }
     }
 
-    /// The notes and markers, over the nodes and through the zoom with them.
+    /// The footers below their cards and the hovered node's outside port names, then the notes and markers, over the
+    /// nodes and through the zoom with them: outside a card, where the node's own paint is clipped away.
     fn paint_body_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let origin = cx.rect.min.to_vec2();
+        let style = cx.style;
+        {
+            let draw = ui.draw();
+            let scale = NodeTextBounds::scale(self.text_bounds.footer, style.caption_size, self.zoom.scale);
+            for (kind, rect) in self.kinds.iter().zip(self.positions) {
+                let Some(footer) = kind.footer().filter(|footer| footer.below) else { continue };
+                let band = Rect::from_min_size(rect.left_bottom() + origin, Vec2::new(rect.width(), footer.height));
+                let caption = TextRun::new(footer.text).role(TypeRole::Caption).size_scale(scale).color(style.caption).align(HAlign::Center);
+                draw.text(band, &caption.elide());
+            }
+            if self.port_labels == PortLabels::Outside
+                && let Some(id) = self.hovered.get()
+                && let (Some(kind), Some(rect)) = (self.kinds.get(id.0 as usize), self.positions.get(id.0 as usize))
+            {
+                node::paint_port_names(*kind, &draw, rect.translate(origin), (style.label_gap, style.label_pad), true);
+            }
+        }
         self.layers().paint_over(cx.rect.min, ui, cx);
     }
 
