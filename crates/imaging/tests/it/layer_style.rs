@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_behavior::EditEvent;
+use craft_behavior::{EditEvent, Mixed};
 use craft_imaging::layer_style::{
     EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, FieldUnit, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams,
     StyleValue,
@@ -204,6 +204,45 @@ fn bevel_style_offers_stroke_emboss_in_menu_order() {
     let (fixture, _host) = page_rig(EffectKind::BevelEmboss, Some(params));
     let style = one(&fixture, Role::COMBO_BOX, "Style");
     assert_eq!(fixture.tree().value_of(style.node), Some("Stroke Emboss"));
+}
+
+/// photocraft#14917: the Inner Glow page draws its rows in three titled sections, Structure, Elements and Quality, top
+/// to bottom, with Noise right under Opacity and Source as a Center / Edge radio pair; a click on Center writes it.
+#[trial]
+fn inner_glow_groups_its_rows_and_offers_source_as_a_radio_pair() {
+    let (mut fixture, host) = page_rig(EffectKind::InnerGlow, None);
+    let section = |fixture: &Fixture, title: &str| {
+        named(fixture, Role::GROUP, title).into_iter().map(|t| t.rect).reduce(|a, b| a.union(b)).unwrap_or_else(|| panic!("a {title} group"))
+    };
+    let [structure, elements, quality] = ["Structure", "Elements", "Quality"].map(|title| section(&fixture, title));
+    assert!(structure.bottom() <= elements.top() && elements.bottom() <= quality.top(), "the groups stack Structure, Elements, Quality");
+    let rows: [(&str, Role, &str); 9] = [
+        ("Structure", Role::COMBO_BOX, "Blend Mode"),
+        ("Structure", Role::SLIDER, "Opacity"),
+        ("Structure", Role::SLIDER, "Noise"),
+        ("Elements", Role::COMBO_BOX, "Technique"),
+        ("Elements", Role::RADIO_BUTTON, "Center"),
+        ("Elements", Role::RADIO_BUTTON, "Edge"),
+        ("Elements", Role::SLIDER, "Choke"),
+        ("Elements", Role::SLIDER, "Size"),
+        ("Quality", Role::SLIDER, "Range"),
+    ];
+    for (title, role, label) in rows {
+        let group = section(&fixture, title);
+        assert!(group.contains_rect(one(&fixture, role, label).rect), "{label} sits in the {title} group");
+    }
+    let (opacity, noise) = (one(&fixture, Role::SLIDER, "Opacity"), one(&fixture, Role::SLIDER, "Noise"));
+    assert!(opacity.rect.top() < noise.rect.top(), "Noise is under Opacity");
+    assert!(named(&fixture, Role::COMBO_BOX, "Source").is_empty(), "Source is no longer a dropdown");
+
+    let picked = |fixture: &Fixture, label: &str| fixture.tree().toggled_of(one(fixture, Role::RADIO_BUTTON, label).node) == Some(Mixed::Same(true));
+    assert!(picked(&fixture, "Edge") && !picked(&fixture, "Center"), "Edge, the default, is the selected radio");
+    let center = one(&fixture, Role::RADIO_BUTTON, "Center");
+    fixture.click(&center).settle();
+    assert!(picked(&fixture, "Center") && !picked(&fixture, "Edge"), "a click selects Center");
+    let host = host.borrow();
+    let written = host.draft.style.effect(EffectId(1)).and_then(|effect| effect.params.get("source").cloned());
+    assert_eq!(written, Some(StyleValue::Text("center".into())), "the click writes Center to the instance");
 }
 
 /// A page shows the spec's defaults for keys the instance lacks without writing them; editing one field writes only

@@ -49,6 +49,13 @@ pub enum FieldKind {
     Blend,
     /// A select over `options`; the first is the fallback for a missing value.
     Choice(Cow<'static, [ChoiceOption]>),
+    /// Radio buttons over `options`, side by side in one row; the first is the fallback for a
+    /// missing value. Stored as `Choice` is.
+    Radio(Cow<'static, [ChoiceOption]>),
+    /// The title of a group: the rows under it, up to the next `Group` row, sit in a section with
+    /// this row's label as its title. It holds no value; its key names the title for the dialog's
+    /// words (`"structure"`).
+    Group,
     /// Gradient Overlay's Method: Smooth, Perceptual, Linear, Classic, and Custom first while the
     /// stored value names none of them (an imported curve kept until the user picks).
     GradientMethod,
@@ -128,9 +135,10 @@ impl EffectSpec {
     ///   color; technique Technique (softer Softer, precise Precise); spread 0..100 %; size
     ///   0..250 px; contour; range Range 1..100 %. Defaults: Screen, 75, noise 0, #ffffbe, softer,
     ///   0, 5, Linear, false, range 50.
-    /// - Inner Glow (Noise right under Opacity, photocraft#14917): blend; opacity; noise 0..100 %;
-    ///   color; technique; source Source (edge Edge, center Center); choke 0..100 %; size 0..250
-    ///   px; contour; range 1..100 %. Defaults: Screen, 75, noise 0, #ffffbe, softer, edge, 0, 5,
+    /// - Inner Glow (Noise right under Opacity, in Photoshop's three groups, photocraft#14917):
+    ///   structure Structure (Group); blend; opacity; noise 0..100 %; color; elements Elements
+    ///   (Group); technique; source Source (Radio: center Center, edge Edge); choke 0..100 %; size
+    ///   0..250 px; quality Quality (Group); contour; range 1..100 %. Defaults: Screen, 75, noise 0, #ffffbe, softer, edge, 0, 5,
     ///   Linear, false, 50.
     /// - Stroke: size Size 1..250 px; position Position (outside Outside, inside Inside, center
     ///   Center); blend; opacity 0..100 %; overprint Overprint; color. Defaults: 1, inside,
@@ -256,14 +264,17 @@ impl EffectSpec {
             EffectKind::InnerGlow => (
                 "Inner Glow",
                 vec![
+                    field("structure", "Structure", FieldKind::Group),
                     field("blend", "Blend Mode", FieldKind::Blend),
                     field("opacity", "Opacity", percent()),
                     field("noise", "Noise", percent()),
                     field("color", "Color", FieldKind::Color),
+                    field("elements", "Elements", FieldKind::Group),
                     field("technique", "Technique", glow_technique()),
-                    field("source", "Source", choice(&[("edge", "Edge"), ("center", "Center")])),
+                    field("source", "Source", radio(&[("center", "Center"), ("edge", "Edge")])),
                     field("choke", "Choke", percent()),
                     field("size", "Size", slider(0.0, 250.0, Pixels)),
+                    field("quality", "Quality", FieldKind::Group),
                     field("contour", "Contour", contour("antiAlias")),
                     field("range", "Range", slider(1.0, 100.0, Percent)),
                 ],
@@ -456,9 +467,16 @@ fn slider(min: f64, max: f64, unit: FieldUnit) -> FieldKind {
     FieldKind::Slider { min, max, unit }
 }
 
-fn choice(options: &[(&'static str, &'static str)]) -> FieldKind {
-    let options = options.iter().map(|&(value, label)| ChoiceOption { value: Cow::Borrowed(value), label: Cow::Borrowed(label) }).collect();
-    FieldKind::Choice(Cow::Owned(options))
+fn options(options: &[(&'static str, &'static str)]) -> Cow<'static, [ChoiceOption]> {
+    Cow::Owned(options.iter().map(|&(value, label)| ChoiceOption { value: Cow::Borrowed(value), label: Cow::Borrowed(label) }).collect())
+}
+
+fn choice(entries: &[(&'static str, &'static str)]) -> FieldKind {
+    FieldKind::Choice(options(entries))
+}
+
+fn radio(entries: &[(&'static str, &'static str)]) -> FieldKind {
+    FieldKind::Radio(options(entries))
 }
 
 fn num(n: f64) -> StyleValue {
