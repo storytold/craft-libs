@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### X11 tool windows stay off the taskbar
+
+- Repinned egui at `131f0f905fe8836407e92f2d7a3628133e2bcb6e`, the head of egui's `next` branch and
+  `craft::egui_fork::REV`, and winit at `60d49bec0ab21a0f085dd0f89587771d42fdeda4`, the head of winit's
+  `craft/0.30.13` branch and `craft::egui_fork::WINIT_REV`. On X11, egui-winit now passes
+  `ViewportBuilder::with_taskbar(false)` to winit's new `WindowAttributesExtX11::with_skip_taskbar`, which sets
+  `_NET_WM_STATE_SKIP_TASKBAR` (storytold/egui#117, storytold/winit#72). A window from `WindowSpec::tool()`, or one
+  with `WindowSpec::taskbar(false)`, no longer shows on taskbars that read that state, such as the Xfce and MATE
+  panels. The winit pin also brings storytold/winit#73 (CI only).
+
 ### craft-ui-widgets, craft-ui-patterns: refuse a typed decimal separator
 
 - `NumberField::refuse_typed_decimal` and `Param::refuse_typed_decimal` make a number field ignore a typed ".", "," or
@@ -89,6 +99,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
   end.
 - Hosts must pass the Out mark itself, not the span's end. A host that passes the span's end gets the lanes' wash and
   a waveform strip's shade one frame too long, as the ruler's band already was, and Out's snap one frame late.
+
+### craft-media-source: a video stream's Dolby Vision configuration
+
+- `VideoStreamInfo::dolby_vision`, an `Option<craft_media::dolby_vision::DolbyVisionSummary>`, is the Dolby Vision
+  configuration a source read from the video track it decodes. `None` says only that none was read, not that the
+  track has none (the field's documentation lists why), so a caller that must know reads the track again.
+  `DolbyVisionSummary::base_layer` says what its base layer shows as without the Dolby Vision metadata, and
+  `base_layer_compatible` is true only for a base layer known to display without it. False means unknown only for
+  a base layer whose compatibility ID is reserved or unlisted; for ID 0 (as in profile 5) or a stream with no base
+  layer, it means none displays without the metadata. Saved stream information leaves the key out when it is
+  `None` and reads a missing key as `None`, so information saved earlier loads unchanged, its configuration unknown.
+  craft-media-source turns on craft-media's `serde` feature (storytold/craft-libs#7109).
+- **Breaking:** a `VideoStreamInfo` written as a struct literal adds `dolby_vision`: the configuration the source
+  reads from the track it decodes, or `None` when it reads none, as craft-libs' Y4M and offline test sources do
+  (their formats can't carry one). Of the apps, only EffectCraft builds one, in `crates/media/src/craft_source.rs`
+  and `crates/media/src/craft_source/raw_avi.rs`. FilmCraft and craft-libs' `timeline` crate have
+  `VideoStreamInfo` types of their own.
 
 ### craft-naming: file-name templates (new crate)
 
@@ -329,7 +356,8 @@ Breaking (migrate as shown):
 - The egui pin also brings storytold/egui#104 (serde_json 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650), #105
   (a mesh whose GPU upload fails is skipped instead of panicking), #109 (opt-in native key tokens and a Windows
   clipboard publisher), and #110 (a failed Cut keeps the selected text). Apps that patch egui and winit set `rev`
-  to these full revisions and update their lockfiles to select `serde_json` `1.0.157` or later.
+  to the full revisions in `craft::egui_fork::REV` and `craft::egui_fork::WINIT_REV`, which later moved again (see
+  "X11 tool windows stay off the taskbar"), and update their lockfiles to select `serde_json` `1.0.157` or later.
 
 ### egui paste with copied files
 
