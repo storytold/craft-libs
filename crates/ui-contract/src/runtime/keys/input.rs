@@ -85,7 +85,7 @@ struct Arrival {
     at: Option<f64>,
     /// An input method's commit follows the event: a press it follows typed through the input method.
     ime_next: bool,
-    /// A key press follows the event: a text before it is that press's (the web sends a press's text first).
+    /// A press that can type text follows the event: text before it is that press's (the web sends a press's text first).
     press_next: bool,
     /// The window loses the focus later in the frame.
     focus_lost_next: bool,
@@ -889,7 +889,12 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         let mut pointer = stage.pointer.or(latest_pointer);
         let ime_presses = std::mem::take(&mut stage.ime_presses);
         let press_next: Vec<bool> = (0..events.len())
-            .map(|at| matches!(events.get(at + 1).map(|arrived| &arrived.event), Some(egui::Event::Key { pressed: true, .. })))
+            .map(|at| {
+                events.get(at + 1).is_some_and(|arrived| {
+                    matches!(raw_input::key_event(&arrived.event, os, latin, Mods::NONE), KeyEvent::Press { key, .. }
+                        if key.is_letter() || key.is_digit() || key.is_symbol() || key == Key::Space)
+                })
+            })
             .collect();
         let focus_loss = events.iter().rposition(|arrived| matches!(arrived.event, egui::Event::WindowFocused(false)));
         let focus_gained = events.iter().any(|arrived| matches!(arrived.event, egui::Event::WindowFocused(true)));
@@ -931,11 +936,12 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             stage.stirred |= matches!(arrived.event, egui::Event::Key { repeat: false, .. });
             stage.textless_paste |=
                 matches!(&read, KeyEvent::Clip { command: EditCommand::Paste, pasted, .. } if pasted.as_ref().is_none_or(|c| c.text.is_none()));
+            let ime_next = ime_presses.contains(&arrived.event);
             let press_next = press_next.get(batch.place).copied().unwrap_or(false);
             let quiet = match &read {
                 KeyEvent::Press { key, input, .. } => {
                     let command_mod = input.mods.cmd || input.mods.ctrl;
-                    let quiet = !(deferred_text && command_mod || strip.shows_ring(*key, input));
+                    let quiet = !(ime_next && strip.typed || deferred_text && command_mod || strip.shows_ring(*key, input));
                     quiet_text = quiet && !command_mod;
                     quiet
                 }
@@ -994,13 +1000,8 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
                     stage.alt.down = false;
                 }
             }
-            let arrival = Arrival {
-                at: arrived.at,
-                ime_next: ime_presses.contains(&arrived.event),
-                press_next,
-                focus_lost_next: focus_loss.is_some_and(|loss| loss > batch.place),
-                focus_gained,
-            };
+            let arrival =
+                Arrival { at: arrived.at, ime_next, press_next, focus_lost_next: focus_loss.is_some_and(|loss| loss > batch.place), focus_gained };
             let kept = strip.event(&mut batch, &mut stage.alt, &mut stage.consumed, &down, read, arrival);
             quiet_text &= batch.last_press.is_some();
             batch.egui_events += usize::from(kept);

@@ -123,11 +123,13 @@ fn an_app_commands_keys_do_not_ring_a_collection_the_pointer_focused() {
         // A platform sends a key's text after its press or before it.
         let (undo, tool) = (key_press(Key::Z, Modifiers::COMMAND), key_press(Key::V, Modifiers::NONE));
         for (key, mods, events) in [
-            (Key::Z, Modifiers::COMMAND, vec![undo]),
+            (Key::Z, Modifiers::COMMAND, vec![undo.clone()]),
+            (Key::Z, Modifiers::COMMAND, vec![undo, egui::Event::Ime(egui::ImeEvent::Commit("{".into()))]),
             (Key::V, Modifiers::NONE, vec![tool.clone(), text("v")]),
             (Key::V, Modifiers::NONE, vec![text("v"), tool.clone()]),
             (Key::V, Modifiers::NONE, vec![tool, key_release(Key::X, Modifiers::NONE), text("v")]),
             (Key::V, Modifiers::NONE, vec![text("v")]),
+            (Key::V, Modifiers::NONE, vec![text("v"), key_press(Key::Escape, Modifiers::NONE), key_release(Key::Escape, Modifiers::NONE)]),
         ] {
             take_output(fixture.ctx());
             fixture.frame(events);
@@ -209,6 +211,42 @@ fn type_ahead_rings_a_list_though_a_command_has_the_letter() {
     assert!(!ringed(&mut fixture, list.rect), "the pointer hides the ring again");
     fixture.frame(vec![craft_ui::testing::input::text("s")]).settle();
     assert!(ringed(&mut fixture, list.rect), "standalone text goes to the list");
+}
+
+#[trial]
+fn independent_text_before_a_non_typing_key_shows_focus_in_its_own_pass() {
+    use craft_behavior::keyed;
+    use craft_ui::contract::ShowCollection as _;
+    use craft_ui::list::{List, ListRow};
+    use craft_ui::testing::focus::focus_visible;
+    use craft_ui::testing::input::{key_press, text};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    for key in [Key::Escape, Key::Tab] {
+        let owner = Rc::new(Cell::new(None));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let recording = Rc::new(Cell::new(false));
+        let (show_owner, show_seen, show_recording) = (owner.clone(), seen.clone(), recording.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let names = ["First file", "Second file"];
+            let source = keyed(&names, |name: &&str| *name);
+            List::new("Files").type_ahead(true).show_items(ui, &source, &mut |name, _| ListRow::new(*name));
+            if show_recording.get() {
+                show_seen.borrow_mut().push(focus_visible(ui.ctx(), show_owner.get().expect("the list's focused owner")));
+            }
+        });
+        fixture.settle();
+        let row = fixture.by_label("First file").unwrap_or_else(|| panic!("the first row"));
+        fixture.click(&row).settle();
+        let focused = fixture.focused_stop().expect("the list is focused").0;
+        owner.set(Some(focused));
+        assert!(!focus_visible(fixture.ctx(), focused), "the pointer hides the ring");
+        recording.set(true);
+        fixture.frame(vec![text("s"), key_press(key, Modifiers::NONE)]);
+        assert_eq!(seen.borrow().first().copied(), Some(true), "text before {key:?} shows focus before a later key is replayed");
+        fixture.settle();
+    }
 }
 
 /// An app command's key rings the stop the command moves the focus to, though the pointer was used last before it.
