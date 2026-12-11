@@ -277,6 +277,12 @@ Breaking (migrate as shown):
   `InstallSpec::windowless_root` run eframe's windowless root: it is never shown, every document window is a child,
   and the app ends with its last document window. See `docs/craft-framework.md` 2.2.
 
+### UI API compatibility (next minor release only)
+
+- **Breaking:** `craft_ui::tabs::UnderlineFrame` is now non-exhaustive. Obtain frames from
+  `SlidingUnderline::update` instead of constructing struct literals; for destructuring, include
+  `..` or read the fields directly. This change is for the next minor release, not a `0.1.x` patch.
+
 ### Transparent popup windows
 
 - Repinned egui at `430deab94d2b6c1826783bfbe4556eda9a36eb0b`, which brings storytold/egui#97, #75 and #49 on top

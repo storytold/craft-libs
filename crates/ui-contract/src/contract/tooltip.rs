@@ -40,6 +40,8 @@ use egui::{Rect, Ui, Vec2};
 pub const DELAY: f64 = 0.6;
 /// Seconds after a tooltip hides during which the next one shows at once.
 pub const GRACE: f64 = 0.3;
+/// A menu needs this much room on one side, in points, for a tooltip to appear beside it.
+const MIN_BESIDE: f32 = 120.0;
 
 #[derive(Clone, Copy, Default)]
 struct TipState {
@@ -422,23 +424,27 @@ fn show_tip(call: TipCall<'_>) {
         return;
     }
     let at_pointer = at_pointer || spec.is_some_and(|spec| spec.at == TooltipAt::Pointer);
+    let mut anchor = screen;
     let place = if at_pointer {
         Place::anchored(Anchor::Pointer, Side::Below, Align::Start)
+    } else if let Some(menu) = menu_at(ctx, screen.center()) {
+        // Menu tooltips sit outside the menu, including tooltips for individual icons.
+        let room = overlay::layer_room(ctx);
+        let beside = (menu.left() - room.left()).max(room.right() - menu.right());
+        let side = if beside < MIN_BESIDE {
+            anchor = menu;
+            Side::Above
+        } else {
+            anchor.min.x = menu.left();
+            anchor.max.x = menu.right();
+            Side::End
+        };
+        Place::anchored(Anchor::Rect(anchor), side, Align::Start)
     } else {
         Place::anchored(Anchor::Rect(rect), Side::Below, Align::Start)
     };
     let tooltip = Overlay::tooltip().place(place);
-    let layer = Layer {
-        id: tip_id,
-        owner,
-        overlay: &tooltip,
-        anchor: areas::layer_to_screen(ctx, rect_layer) * rect,
-        env,
-        exiting: !show,
-        fade: presence.t,
-        size: None,
-        region: None,
-    };
+    let layer = Layer { id: tip_id, owner, overlay: &tooltip, anchor, env, exiting: !show, fade: presence.t, size: None, region: None };
     let mut rich = rich;
     overlay::host(ctx, &layer, &mut |ui| match rich.take() {
         Some(content) => content(ui),
@@ -463,6 +469,11 @@ fn overlay_motion() -> motion::MotionSpec {
 /// An open menu blocks the tooltips of what lies outside it; its own rows keep theirs.
 fn overlay_blocks(ctx: &egui::Context, at: egui::Pos2) -> bool {
     crate::runtime::overlay::class_open_away_from(ctx, OwnerClass::Menu, at)
+}
+
+/// This returns the screen rect of an open menu that contains `at`.
+fn menu_at(ctx: &egui::Context, at: egui::Pos2) -> Option<Rect> {
+    crate::runtime::overlay::class_rect_at(ctx, OwnerClass::Menu, at)
 }
 
 /// The look of a tooltip card.
