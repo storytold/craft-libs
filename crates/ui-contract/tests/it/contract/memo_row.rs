@@ -450,9 +450,10 @@ fn plain_view_when_the_share_changes() -> (Vec<MemoRun>, [f32; 2]) {
 }
 
 /// A memoized view whose content fills nothing does not read the share of the body around it, so a new share replays
-/// it in every call of the frame. The fill panel's width shrinks by the 50 the probe grew, so the share did change.
+/// it in every call of the frame. Here the share changes because a fixed sibling grows wider (the weight case is in
+/// `layout::fill`): the fill panel's width shrinks by the 50 the probe grew.
 #[trial]
-fn a_memoized_view_that_fills_nothing_replays_when_the_share_changes() {
+fn a_memoized_view_that_fills_nothing_replays_when_a_fixed_sibling_grows() {
     let (runs, [before, after]) = plain_view_when_the_share_changes();
     assert!((before - after - 50.0).abs() < 0.5, "the panel's share shrinks by 50: {before} then {after}");
     assert!(!runs.is_empty() && runs.iter().all(|run| *run == MemoRun::Replayed), "the view replays in every call: {runs:?}");
