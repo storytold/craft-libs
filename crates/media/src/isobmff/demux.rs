@@ -121,6 +121,10 @@ pub struct Track {
     pub handler: FourCc,
     /// Handler name string from `hdlr`.
     pub handler_name: String,
+    /// Track title from `trak/udta/name` (the stream `title` ffmpeg/OBS write), when the
+    /// file carries one: distinct from the handler name, which is usually a stock string
+    /// like `SoundHandler` on every track.
+    pub name: Option<String>,
     /// Media timescale (`mdhd`).
     pub timescale: u32,
     /// Media duration in the media timescale (`mdhd`; for fragmented files, at least that of the
@@ -533,7 +537,7 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
     }
     let mut budget = SampleBudget::new(len);
     for p in trak_payloads {
-        let t = parse_trak(p, &file, len, &mut budget)?;
+        let t = parse_trak(p, &file, len, &mut budget, &mut meta_left)?;
         file.tracks.push(t);
     }
     // Movie fragments.
@@ -654,12 +658,48 @@ fn rescale(v: i128, from: u32, to: u32) -> i64 {
     (v * to as i128 / from as i128).clamp(i64::MIN as i128, i64::MAX as i128) as i64
 }
 
-fn parse_trak(p: &[u8], file: &Mp4File, file_len: u64, budget: &mut SampleBudget) -> Result<Track> {
+/// Decode a track-title text: UTF-16BE when it carries the FE FF BOM, plain UTF-8 lossy
+/// otherwise (the same reading the structured-string atoms elsewhere in this crate get).
+fn decode_title_text(s: &[u8]) -> String {
+    if let Some(rest) = s.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|bytes| u16::from_be_bytes(*bytes)).collect();
+        char::decode_utf16(units).map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER)).collect()
+    } else {
+        String::from_utf8_lossy(s).into_owned()
+    }
+}
+
+/// A `trak/udta/name` title, charged against the metadata budget like other text metadata.
+/// Two shapes exist: the plain bytes ffmpeg writes (no header, optionally NUL-terminated)
+/// and the QuickTime string-atom form `[u16 length][u16 locale][text]` used for `©nam`
+/// and timecode names elsewhere in this crate.
+fn track_title(payload: &[u8], left: &mut usize) -> Option<String> {
+    let text = if payload.len() >= 4 {
+        let n = u16::from_be_bytes([payload[0], payload[1]]) as usize;
+        match payload.get(4..4 + n) {
+            Some(s) if n > 0 => decode_title_text(s),
+            _ => decode_title_text(payload.split(|&b| b == 0).next().unwrap_or(&[])),
+        }
+    } else {
+        decode_title_text(payload.split(|&b| b == 0).next().unwrap_or(&[]))
+    };
+    (!text.is_empty() && metadata::charge_metadata(left, 0, text.len())).then_some(text)
+}
+
+/// A 3GP title atom (`tnam`/`titl`, as current ffmpeg writes track titles):
+/// version/flags + language + NUL-terminated text.
+fn track_title_3gp(payload: &[u8], left: &mut usize) -> Option<String> {
+    let text = decode_title_text(payload.get(6..)?.split(|&b| b == 0).next().unwrap_or(&[]));
+    (!text.is_empty() && metadata::charge_metadata(left, 0, text.len())).then_some(text)
+}
+
+fn parse_trak(p: &[u8], file: &Mp4File, file_len: u64, budget: &mut SampleBudget, meta_left: &mut usize) -> Result<Track> {
     let mut t = Track {
         id: 0,
         kind: TrackKind::Other,
         handler: FourCc::default(),
         handler_name: String::new(),
+        name: None,
         timescale: 0,
         duration: 0,
         tkhd_duration: 0,
@@ -727,6 +767,13 @@ fn parse_trak(p: &[u8], file: &Mp4File, file_len: u64, budget: &mut SampleBudget
                 for r in boxes(b.payload).map_while(|b| b.ok()) {
                     let ids = r.payload.as_chunks::<4>().0.iter().map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]])).collect();
                     t.references.push((r.kind, ids));
+                }
+            }
+            b"udta" => {
+                if t.name.is_none() {
+                    t.name = find(b.payload, b"name")
+                        .and_then(|p| track_title(p, meta_left))
+                        .or_else(|| find(b.payload, b"tnam").or_else(|| find(b.payload, b"titl")).and_then(|p| track_title_3gp(p, meta_left)));
                 }
             }
             b"mdia" => mdia = Some(b.payload),
@@ -801,3 +848,35 @@ mod stbl;
 use metadata::{parse_meta, parse_udta};
 use moof::{Moof, parse_moof};
 use stbl::parse_stbl;
+
+#[cfg(test)]
+mod track_title_tests {
+    use super::{track_title, track_title_3gp};
+
+    #[test]
+    fn plain_and_structured_titles_decode() {
+        let mut left = 1 << 20;
+        // ffmpeg's plain form, with and without the terminating NUL
+        assert_eq!(track_title(b"Game", &mut left).as_deref(), Some("Game"));
+        assert_eq!(track_title(b"Game\0ignored", &mut left).as_deref(), Some("Game"));
+        // QuickTime string atom: [u16 length][u16 locale][text]
+        assert_eq!(track_title(b"\x00\x04\x55\xc4Game", &mut left).as_deref(), Some("Game"));
+        // structured form with UTF-16BE text behind a BOM
+        let mut utf16 = vec![0x00, 0x0A, 0x00, 0x00, 0xFE, 0xFF];
+        utf16.extend("Game".encode_utf16().flat_map(|u| u.to_be_bytes()));
+        assert_eq!(track_title(&utf16, &mut left).as_deref(), Some("Game"));
+        // empty stays absent, and an exhausted budget refuses the title
+        assert_eq!(track_title(b"", &mut left), None);
+        assert_eq!(track_title(b"\0", &mut left), None);
+        assert_eq!(track_title(b"Game", &mut 0), None);
+    }
+
+    #[test]
+    fn three_gp_titles_decode() {
+        let mut left = 1 << 20;
+        let mut payload = vec![0x00, 0x00, 0x00, 0x00, 0x55, 0xC4];
+        payload.extend_from_slice(b"Mic\0rest");
+        assert_eq!(track_title_3gp(&payload, &mut left).as_deref(), Some("Mic"));
+        assert_eq!(track_title_3gp(&payload[..5], &mut left), None);
+    }
+}

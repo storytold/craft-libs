@@ -261,6 +261,18 @@ pub(super) fn write_trak(b: &mut BoxBuf, t: &WTrack, movie_ts: u32, qt: bool, sh
     write_stbl(b, t, qt, shift, force_co64)?;
     b.end(minf);
     b.end(mdia);
+    if let Some(name) = &t.cfg.name {
+        // control characters (an embedded NUL above all) cannot round-trip through the
+        // NUL-terminated reading, so they are dropped here rather than silently truncating
+        let cleaned: String = name.chars().filter(|c| !c.is_control()).collect();
+        if !cleaned.is_empty() {
+            let u = b.start(b"udta");
+            let n = b.start(b"name");
+            b.bytes(cleaned.as_bytes());
+            b.end(n);
+            b.end(u);
+        }
+    }
     b.end(trak);
     Ok(())
 }
