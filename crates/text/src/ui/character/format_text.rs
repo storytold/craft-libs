@@ -24,8 +24,8 @@ use egui::{Response, Ui};
 use super::FontPickerSource;
 use super::paragraph::SPACE_RANGE;
 use super::rows::{
-    LengthRow, Lengths, PlainRow, Toggle, disabled_for, family_field, length_menu, mark, mixed, number_change, number_presets, picked_event, plain,
-    toggle_row,
+    LengthRow, Lengths, PlainRow, Toggle, disabled_for, family_field_keyed, length_menu, mark, mixed, number_change, number_presets, picked_event,
+    plain, toggle_row,
 };
 use super::{
     BaselinePosition, COLOR_KEY, CharacterChange, CharacterValues, CharacterWords, LineSpacing, PRESET_DECIMALS, ParagraphChange,
@@ -339,9 +339,10 @@ impl<'a> FormatText<'a> {
         let panel = Stack::new().fill_width().label(self.label).show(ui, |ui, _| {
             // The font, across the panel.
             #[cfg(feature = "font-picker")]
-            let family = family_field(ui, &cw, character, families, reason(FormatControl::Font), Some(Sizing::FillWidth), picker.as_mut());
+            let family =
+                family_field_keyed(ui, &cw, character, families, None, true, reason(FormatControl::Font), Some(Sizing::FillWidth), picker.as_mut());
             #[cfg(not(feature = "font-picker"))]
-            let family = family_field(ui, &cw, character, families, reason(FormatControl::Font), Some(Sizing::FillWidth));
+            let family = family_field_keyed(ui, &cw, character, families, None, true, reason(FormatControl::Font), Some(Sizing::FillWidth));
             edits.extend(character_edits(family.edits));
             if let Some(key) = family.host_picked {
                 edits.push(picked_event(FormatTextChange::HostFont(key), cw.family.as_str()));

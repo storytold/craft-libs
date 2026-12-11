@@ -1013,9 +1013,9 @@ impl<'a> CharacterControls<'a> {
         // The controls are as wide as the room their fill-width fields lay out in.
         let shown = Stack::new().fill_width().label(self.label).show(ui, |ui, _| {
             #[cfg(feature = "font-picker")]
-            let family = family_field_keyed(ui, &words, values, families, Some(keys::FAMILY), None, Some(Sizing::FillWidth), picker.as_mut());
+            let family = family_field_keyed(ui, &words, values, families, Some(keys::FAMILY), true, None, Some(Sizing::FillWidth), picker.as_mut());
             #[cfg(not(feature = "font-picker"))]
-            let family = family_field_keyed(ui, &words, values, families, Some(keys::FAMILY), None, Some(Sizing::FillWidth));
+            let family = family_field_keyed(ui, &words, values, families, Some(keys::FAMILY), true, None, Some(Sizing::FillWidth));
             preview_family = family.preview;
             preview_style = family.preview_style;
             rested_family = family.rested;

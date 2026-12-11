@@ -388,15 +388,16 @@ pub(crate) fn family_field(
 ) -> FamilyField {
     #[cfg(feature = "font-picker")]
     {
-        family_field_keyed(ui, words, values, families, None, disabled, sizing, picker)
+        family_field_keyed(ui, words, values, families, None, false, disabled, sizing, picker)
     }
     #[cfg(not(feature = "font-picker"))]
     {
-        family_field_keyed(ui, words, values, families, None, disabled, sizing)
+        family_field_keyed(ui, words, values, families, None, false, disabled, sizing)
     }
 }
 
-/// As [`family_field`], the picker carrying the document `key` a host focuses it by (the plain select has none).
+/// As [`family_field`], the picker carrying the document `key` a host focuses it by (the plain select has none),
+/// and reading "Mixed" for a mixed family when `mixed_word` is set (else the field stays empty, as in the type bar).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn family_field_keyed(
     ui: &mut Ui,
@@ -405,6 +406,8 @@ pub(crate) fn family_field_keyed(
     families: &[String],
     #[cfg(feature = "font-picker")] key: Option<DocKey>,
     #[cfg(not(feature = "font-picker"))] _key: Option<DocKey>,
+    #[cfg(feature = "font-picker")] mixed_word: bool,
+    #[cfg(not(feature = "font-picker"))] _mixed_word: bool,
     disabled: Option<&Label>,
     sizing: Option<Sizing>,
     #[cfg(feature = "font-picker")] picker: Option<&mut FontPickerSource<'_>>,
@@ -419,9 +422,9 @@ pub(crate) fn family_field_keyed(
                 .scripts(source.scripts)
                 .filter_layout(source.filter_layout)
                 .host(source.host)
-                // A mixed family reads "Mixed" here, as the panel's mixed size field does, on screen and to
-                // assistive technology; the plain select below does the same for its unset value.
-                .mixed_word(true);
+                // In the Character panels a mixed family reads "Mixed", as the panel's mixed size field does, on
+                // screen and to assistive technology; the plain select below does the same for its unset value.
+                .mixed_word(mixed_word);
             if let Some(key) = source.current_host.clone() {
                 field = field.current_host(key);
             }

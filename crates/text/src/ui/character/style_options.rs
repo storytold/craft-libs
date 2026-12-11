@@ -18,8 +18,8 @@ use egui::{Response, Ui};
 
 use super::paragraph::{INDENT_RANGE, SPACE_RANGE};
 use super::rows::{
-    LengthRow, Lengths, PlainRow, Toggle, family_field, hidden_side, leading_menu, leading_row, mark, mixed, number_change, number_presets, plain,
-    select_row, size_menu, string_entries, toggle_row,
+    LengthRow, Lengths, PlainRow, Toggle, family_field_keyed, hidden_side, leading_menu, leading_row, mark, mixed, number_change, number_presets,
+    plain, select_row, size_menu, string_entries, toggle_row,
 };
 use super::{
     CharacterChange, CharacterValues, CharacterWords, ParagraphChange, ParagraphValues, ParagraphWords, SHIFT_RANGE, SIZE_RANGE, TRACKING_PRESETS,
@@ -308,9 +308,9 @@ impl<'a> TextStyleOptions<'a> {
                 let found = match attribute {
                     StyleAttribute::Font => include_row(ui, &words.include, attribute, on, |ui| {
                         #[cfg(feature = "font-picker")]
-                        let family = family_field(ui, &cw, c, families, None, Some(Sizing::FillWidth), picker.as_mut());
+                        let family = family_field_keyed(ui, &cw, c, families, None, true, None, Some(Sizing::FillWidth), picker.as_mut());
                         #[cfg(not(feature = "font-picker"))]
-                        let family = family_field(ui, &cw, c, families, None, Some(Sizing::FillWidth));
+                        let family = family_field_keyed(ui, &cw, c, families, None, true, None, Some(Sizing::FillWidth));
                         let mut found = character(family.edits);
                         found.extend(character(select_row(
                             ui,
