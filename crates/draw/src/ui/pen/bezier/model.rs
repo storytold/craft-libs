@@ -281,7 +281,7 @@ impl PathSelection {
         let named = self.shown.as_ref().is_none_or(|shown| shown.contains(&subpath));
         match self.subpath_anchors {
             SubpathAnchors::Shown => self.path != Some(path) || named,
-            SubpathAnchors::Selected => self.has_selection_on(path, subpath) && named,
+            SubpathAnchors::Selected => self.has_selection_on(path, subpath) && (self.path != Some(path) || named),
         }
     }
 

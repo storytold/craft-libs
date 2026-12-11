@@ -1640,3 +1640,15 @@ fn shows_names_the_subpaths_that_have_a_selection_under_the_rule() {
     assert!(host.shows(1, 0) && host.shows(1, 1) && host.shows(2, 0), "the default rule keeps today's answer");
     assert!(!host.shown(Some(vec![0])).shows(1, 1), "and its `shown` list narrows the edited path only");
 }
+
+// The `shown` list narrows the path the selection edits only: a selected anchor another path names in `others` still
+// draws its subpath, even when the edited path's `shown` list leaves that subpath out (review: the `Selected` arm of
+// `shows` must not gate other paths with the edited path's list).
+#[trial]
+fn the_shown_list_of_the_edited_path_does_not_gate_a_selected_anchor_of_another_path() {
+    let cross = per_subpath(sel(1, &[(0, 0)]).shown(Some(vec![0])).also(2, vec![KnotRef::new(1, 0)]));
+    assert!(cross.shows(2, 1), "the other path's selected subpath draws");
+    assert!(!cross.shows(2, 0), "and its unlisted subpath draws none");
+    assert!(cross.shows(1, 0), "the edited path's selected subpath draws");
+    assert!(!cross.shows(1, 1), "the shown list still narrows the edited path");
+}
