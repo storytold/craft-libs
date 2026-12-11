@@ -1615,7 +1615,8 @@ impl BodyHooks<'_> {
         if footer_in_end(props) || footer_in_body(props) || !self.wide() {
             plan.footer_env = plan.region_env.derive_local(|scoped| scoped.content_column = true);
         }
-        if plan.real {
+        // A container that passes its body on leaves the mark to the container it wraps.
+        if plan.real && !props.passes_body {
             crate::runtime::focus::begin_body(&plan.ctx, plan.id);
         }
         // A stack is a content column where its width comes from its content: a content-sized stack in flow, or a
