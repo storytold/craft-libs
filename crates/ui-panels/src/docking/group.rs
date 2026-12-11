@@ -1167,7 +1167,8 @@ struct StripTab<'t> {
     document: bool,
 }
 
-/// The tabs of a group's strip: the panels' tabs, then every panel's documents in panel order.
+/// The tabs of a group's strip: the panels' tabs, less that of a panel alone in its group that hides it, then every
+/// panel's documents in panel order.
 fn strip_tabs(panels: &[PanelTitle], closable: bool) -> Vec<StripTab<'_>> {
     let documents = panels.iter().flat_map(|panel| {
         panel.documents.iter().map(move |document| StripTab {
@@ -1179,8 +1180,10 @@ fn strip_tabs(panels: &[PanelTitle], closable: bool) -> Vec<StripTab<'_>> {
             document: true,
         })
     });
+    let alone = panels.len() == 1;
     panels
         .iter()
+        .filter(|panel| !(alone && panel.hide_lone_tab))
         .map(|panel| StripTab {
             key: panel.key,
             title: &panel.title,

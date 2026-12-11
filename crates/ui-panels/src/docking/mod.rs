@@ -140,6 +140,8 @@ pub struct PanelTitle {
     pub swatch: Option<Option<craft_theme::Srgba>>,
     /// The panel's documents, as tabs after the group's panel tabs ([`PanelSpec::documents`]).
     pub documents: Vec<PanelDocument>,
+    /// The panel shows no tab while it is alone in its group ([`PanelSpec::hide_lone_tab`]).
+    pub hide_lone_tab: bool,
 }
 
 /// The tab titles of one group with their content key, taken once when they are made: a memoized view that holds them
@@ -180,7 +182,17 @@ impl Hash for Titles {
 impl PanelTitle {
     /// A panel `key` titled `title`, not closable from its tab.
     pub fn new(key: PanelKey, title: impl Into<Label>) -> Self {
-        PanelTitle { key, title: title.into(), closable: false, command: None, count: None, caption: None, swatch: None, documents: Vec::new() }
+        PanelTitle {
+            key,
+            title: title.into(),
+            closable: false,
+            command: None,
+            count: None,
+            caption: None,
+            swatch: None,
+            documents: Vec::new(),
+            hide_lone_tab: false,
+        }
     }
 
     /// The key of the tab of the panel's document `id`.
@@ -199,6 +211,13 @@ impl PanelTitle {
     #[must_use]
     pub fn documents(mut self, documents: Vec<PanelDocument>) -> Self {
         self.documents = documents;
+        self
+    }
+
+    /// Whether the panel shows no tab while it is alone in its group.
+    #[must_use]
+    pub fn hide_lone_tab(mut self, hide: bool) -> Self {
+        self.hide_lone_tab = hide;
         self
     }
 
