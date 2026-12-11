@@ -202,6 +202,13 @@ pub fn render_node(node: &usvg::Node, ts: Transform, target: &mut tiny_skia::Pix
 /// Refuse a tree whose filters would exceed `max_work` pixel reads, or whose referenced roots
 /// exceed `max_visits` and `max_depth`.
 pub fn check_filter_cost(tree: &usvg::Tree, ts: Transform, max_work: u64, max_visits: usize, max_depth: usize) -> Result<(), Refusal> {
+    filter_work(tree, ts, max_work, max_visits, max_depth).map(|_| ())
+}
+
+/// Returns the estimated filter work after applying the same limits as [`check_filter_cost`].
+/// Pass the remaining work allowance when drawing several trees so each accepted draw can
+/// debit its estimate from one cumulative budget. The estimate depends on the draw transform.
+pub fn filter_work(tree: &usvg::Tree, ts: Transform, max_work: u64, max_visits: usize, max_depth: usize) -> Result<u64, Refusal> {
     let mut visits = max_visits;
     let cost = filter_cost(tree.root(), ts, 0, &mut visits, max_depth);
     if cost > max_work {
@@ -211,7 +218,7 @@ pub fn check_filter_cost(tree: &usvg::Tree, ts: Transform, max_work: u64, max_vi
             message: "the drawing's filters are too costly to render (a large morphology radius, convolution kernel or turbulence octave count, or patterns nested too deep)".into(),
         })
     } else {
-        Ok(())
+        Ok(cost)
     }
 }
 
@@ -556,3 +563,32 @@ fn deeper(cx: Cx) -> Result<(), Refusal> {
 
 #[cfg(all(test, feature = "tree-render"))]
 mod decoder_edges;
+
+#[cfg(test)]
+mod filter_work_tests {
+    use super::*;
+
+    #[test]
+    fn accepted_filter_work_can_be_debited_across_draws() {
+        let tree = usvg::Tree::from_str(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256">
+              <defs><filter id="soft" filterUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
+                <feMorphology operator="dilate" radius="20"/>
+              </filter></defs>
+              <rect width="256" height="256" filter="url(#soft)"/>
+            </svg>"#,
+            &usvg::Options::default(),
+        )
+        .unwrap();
+        let ts = Transform::default();
+        let visits = 100;
+        let depth = 10;
+        let once = filter_work(&tree, ts, u64::MAX / 2, visits, depth).unwrap();
+        assert!(once > 0);
+        let mut remaining = 2 * once - 1;
+        remaining -= filter_work(&tree, ts, remaining, visits, depth).unwrap();
+        assert!(filter_work(&tree, ts, remaining, visits, depth).is_err());
+        assert!(check_filter_cost(&tree, ts, remaining, visits, depth).is_err());
+        assert!(check_filter_cost(&tree, ts, once, visits, depth).is_ok());
+    }
+}
