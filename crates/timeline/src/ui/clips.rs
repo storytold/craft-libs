@@ -1885,13 +1885,12 @@ impl Lane<'_> {
     }
 
     /// [`snapped`](Self::snapped) for an edge dragged from `rest`: no target there, as it would hold the edge back at the
-    /// start of its drag.
-    fn edge_snapped(&self, t: Tick, rest: Tick, except: &[ClipId]) -> (Tick, Option<Tick>) {
+    /// start of its drag. With no target near `t`, `landed` says where it goes: the target is looked for from under the
+    /// pointer, so the drag lands on the one it shows.
+    fn edge_snapped(&self, t: Tick, rest: Tick, landed: impl Fn(Tick) -> Tick, except: &[ClipId]) -> (Tick, Option<Tick>) {
         let free = |owner: Option<ClipId>, time: Tick| time != rest && owner.is_none_or(|owner| !except.contains(&owner));
-        match self.snap {
-            Some(targets) => snap_time_where(targets, t, &self.axis.view, self.tolerance, free),
-            None => (t, None),
-        }
+        let hit = self.snap.and_then(|targets| snap_time_where(targets, t, &self.axis.view, self.tolerance, free).1);
+        (hit.unwrap_or_else(|| landed(t)), hit)
     }
 
     /// The selection change of a click on `clip` and whether the linked partners stay out: Shift and Cmd/Ctrl toggle,
@@ -1968,14 +1967,14 @@ impl Lane<'_> {
                     let dragged: Vec<Held> = pressed.moving.iter().filter_map(|id| held(*id)).collect();
                     let first = dragged.iter().map(|info| info.range.start).min()?;
                     let last = dragged.iter().map(|info| info.range.end()).max()?;
-                    let raw = landed(moved);
-                    // The moved clips' own edges are no targets: they move with the drag.
-                    let (start, start_hit) = self.snapped(first + raw, &pressed.moving);
-                    let (offset, hit) = if start != first + raw {
-                        (start - first, start_hit)
-                    } else {
-                        let (end, end_hit) = self.snapped(last + raw, &pressed.moving);
-                        (end - last, end_hit)
+                    // The moved clips' own edges are no targets: they move with the drag. A target is looked for from
+                    // under the pointer, so the drag lands on the one it shows.
+                    let (start, start_hit) = self.snapped(first + moved, &pressed.moving);
+                    let (end, end_hit) = self.snapped(last + moved, &pressed.moving);
+                    let (offset, hit) = match (start_hit, end_hit) {
+                        (Some(_), _) => (start - first, start_hit),
+                        (None, Some(_)) => (end - last, end_hit),
+                        (None, None) => (landed(moved), None),
                     };
                     let delta = offset.max(-first);
                     let edit =
@@ -1987,7 +1986,7 @@ impl Lane<'_> {
             Grab::Edge { clip, edge, kind: TrimKind::Roll, partner: Some(other) } => {
                 let (left, right) = if edge == ClipEdge::Out { (held(clip)?, held(other)?) } else { (held(other)?, held(clip)?) };
                 let cut = left.range.end();
-                let (target, hit) = self.edge_snapped(landed(cut + moved), cut, &[left.id, right.id]);
+                let (target, hit) = self.edge_snapped(cut + moved, cut, landed, &[left.id, right.id]);
                 let mut lowest = -(left.range.duration - frame);
                 let mut highest = right.range.duration - frame;
                 if let Some(source) = left.source {
@@ -2006,7 +2005,7 @@ impl Lane<'_> {
                     ClipEdge::In => info.range.start,
                     ClipEdge::Out => info.range.end(),
                 };
-                let (target, hit) = self.edge_snapped(landed(base + moved), base, &[clip]);
+                let (target, hit) = self.edge_snapped(base + moved, base, landed, &[clip]);
                 // A clip keeps one frame, and a trim stops at the media's ends (a stretch changes the speed and a remix
                 // re-plans the music, so neither has one).
                 let shortest = info.range.duration - frame;

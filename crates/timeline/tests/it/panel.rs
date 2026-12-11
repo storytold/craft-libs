@@ -1347,10 +1347,15 @@ const GLIDE_SETTLES: usize = 40;
 
 /// The panel over V1's clips from 2 s to 6 s and on to 10 s, zoomed in on the cut between them.
 fn zoomed_on_a_cut() -> Panel {
+    zoomed_on_a_cut_at(FRAME_POINTS)
+}
+
+/// [`zoomed_on_a_cut`] with a frame `points` wide.
+fn zoomed_on_a_cut_at(points: f32) -> Panel {
     let mut panel = panel();
     panel.set(|sequence| {
         sequence.clips = vec![(ClipId(1), V1, span(2.0, 6.0)), (ClipId(3), V1, span(6.0, 10.0))];
-        sequence.view = TimeView::new(secs(5.5), 30.0 * f64::from(FRAME_POINTS));
+        sequence.view = TimeView::new(secs(5.5), 30.0 * f64::from(points));
     });
     // The zoom glides to its place.
     let arrived = |panel: &Panel| panel.sequence.borrow().axis.is_some_and(|axis| axis.view == panel.sequence.borrow().view);
@@ -1390,6 +1395,42 @@ fn a_smooth_drag_follows_the_pointer_and_lands_on_a_frame() {
                 "smooth {smooth}: the drag from {seconds} s lands on the frame beside where it showed"
             );
         }
+    }
+}
+
+/// A smooth drag lands on the target it shows, also where the frame beside the pointer is out of the target's reach.
+#[trial]
+fn a_smooth_drag_lands_on_the_target_it_shows() {
+    // A frame is wider than the snap reach, and the pointer ends past the middle of it.
+    let (points, past) = (12.0, 0.6);
+    for (tool, seconds, inset) in
+        [(TimelineTool::Selection, 7.0, 0.0), (TimelineTool::Selection, 6.0, EDGE_INSET), (TimelineTool::Rolling, 6.0, EDGE_INSET)]
+    {
+        let target = RATE.snap_nearest(secs(6.2));
+        let mut panel = zoomed_on_a_cut_at(points);
+        panel.set(|sequence| {
+            (sequence.snap, sequence.smooth, sequence.tool) = (true, true, tool);
+            sequence.clips.push((ClipId(9), V2, TimeRange::from_bounds(target, secs(9.0))));
+        });
+        let from = panel.at(V1, seconds) + Vec2::new(inset, 0.0);
+        let by = Vec2::new(panel.at(V1, target.seconds()).x - panel.at(V1, 6.0).x + past * points, 0.0);
+        panel.fixture.drag_hold_at(from, by);
+        panel.fixture.release_at(from + by);
+        // The delta of each edit: the last one shown, then the one the release left.
+        let (mut shown, mut left) = (None, None);
+        for event in panel.clip_events() {
+            let delta = |edit: &ClipEdit| match edit {
+                ClipEdit::Move { delta, .. } | ClipEdit::Trim { delta, .. } | ClipEdit::Roll { delta, .. } => Some(*delta),
+                _ => None,
+            };
+            match event {
+                EditEvent::Update { .. } => shown = event.value().and_then(delta),
+                EditEvent::Commit { ref after, .. } => left = delta(after),
+                _ => {}
+            }
+        }
+        assert_eq!(shown, Some(target - secs(6.0)), "premise: the {tool:?} drag from {seconds} s shows the target");
+        assert_eq!(left, shown, "the {tool:?} drag from {seconds} s lands on it");
     }
 }
 
