@@ -38,6 +38,8 @@ enum TransitionType INSTANT_TRANSITION DISSOLVE SMART_ANIMATE
 enum EasingType IN_CUBIC OUT_CUBIC
 enum ConstraintType MIN CENTER MAX STRETCH SCALE
 enum LeadingTrim NONE CAP_HEIGHT
+enum TextCase NONE ORIGINAL UPPER LOWER TITLE SMALL_CAPS SMALL_CAPS_FORCED
+enum TextDecoration NONE UNDERLINE STRIKETHROUGH
 struct GUID uint sessionID, uint localID
 struct Color float r, float g, float b, float a
 struct Vector float x, float y
@@ -78,7 +80,7 @@ message Event InteractionType interactionType
 message Action GUID transitionNodeID, TransitionType transitionType, float transitionDuration, EasingType easingType, ConnectionType connectionType, NavigationType navigationType, VariableTarget targetVariable, VariableData targetVariableData, VariableSetID targetVariableSetID, GUID targetVariableModeID, ConditionalActions[] conditionalActions
 message Interaction Event event, Action[] actions
 message StartingPoint string name, string position
-message NodeChange GUID guid, ParentIndex parentIndex, NodeType type, string name, bool visible, float opacity, Vector size, Matrix transform, Paint[] fillPaints, Paint[] strokePaints, float strokeWeight, float cornerRadius, bool resizeToFit, bool internalOnly, float fontSize, FontName fontName, TextData textData, uint styleID, Path[] fillGeometry, Path[] strokeGeometry, StyleType styleType, StyleId styleIdForFill, SymbolData symbolData, PropDef[] componentPropDefs, PropAssignment[] componentPropAssignments, VariableDataMap parameterConsumptionMap, SetMode[] variableSetModes, VariableID variableSetID, ResolvedType variableResolvedType, Values variableDataValues, ModeMap variableModeBySetMap, Interaction[] prototypeInteractions, StartingPoint prototypeStartingPoint, GUIDPath guidPath, StackMode stackMode, float stackSpacing, float stackHorizontalPadding, float stackVerticalPadding, uint count, float starInnerScale, VectorData vectorData, StrokeCap strokeCap, StrokeJoin strokeJoin, VectorMirror handleMirroring, ShapeWithTextType shapeWithTextType, ConnectorEndpoint connectorStart, ConnectorEndpoint connectorEnd, StrokeCap connectorStartCap, StrokeCap connectorEndCap, ConnectorLineStyle connectorLineStyle, ConstraintType horizontalConstraint, ConstraintType verticalConstraint, NodeChange[] derivedSymbolData, string key, string version, LeadingTrim leadingTrim, float[] dashPattern, ConnectorControlPoint[] connectorControlPoints, NodePhase phase, GUID overriddenSymbolID
+message NodeChange GUID guid, ParentIndex parentIndex, NodeType type, string name, bool visible, float opacity, Vector size, Matrix transform, Paint[] fillPaints, Paint[] strokePaints, float strokeWeight, float cornerRadius, bool resizeToFit, bool internalOnly, float fontSize, FontName fontName, TextData textData, uint styleID, Path[] fillGeometry, Path[] strokeGeometry, StyleType styleType, StyleId styleIdForFill, SymbolData symbolData, PropDef[] componentPropDefs, PropAssignment[] componentPropAssignments, VariableDataMap parameterConsumptionMap, SetMode[] variableSetModes, VariableID variableSetID, ResolvedType variableResolvedType, Values variableDataValues, ModeMap variableModeBySetMap, Interaction[] prototypeInteractions, StartingPoint prototypeStartingPoint, GUIDPath guidPath, StackMode stackMode, float stackSpacing, float stackHorizontalPadding, float stackVerticalPadding, uint count, float starInnerScale, VectorData vectorData, StrokeCap strokeCap, StrokeJoin strokeJoin, VectorMirror handleMirroring, ShapeWithTextType shapeWithTextType, ConnectorEndpoint connectorStart, ConnectorEndpoint connectorEnd, StrokeCap connectorStartCap, StrokeCap connectorEndCap, ConnectorLineStyle connectorLineStyle, ConstraintType horizontalConstraint, ConstraintType verticalConstraint, NodeChange[] derivedSymbolData, string key, string version, LeadingTrim leadingTrim, float[] dashPattern, ConnectorControlPoint[] connectorControlPoints, NodePhase phase, GUID overriddenSymbolID, uint maxLines
 message Blob byte[] bytes
 message Message NodeChange[] nodeChanges, Blob[] blobs
 ";
@@ -416,6 +418,152 @@ fn the_fixture_maps_onto_the_rest_shape() {
     assert_eq!(pages[0]["flowStartingPoints"][0]["nodeId"], "1:10");
     assert_eq!(named(json, "Note")["type"], "FRAME");
     assert!(out.warnings.iter().any(|w| w.contains("sticky layers import as frames")), "{:?}", out.warnings);
+}
+
+/// The font of the text tests: Inter in `style`.
+fn inter(style: &str) -> Kv<'static> {
+    o(vec![("family", s("Inter")), ("style", s(style)), ("postscript", s(""))])
+}
+
+/// A row that only links a text style takes the style's typography: the range draws in the linked
+/// style's font, not the layer's own stale copy (storytold/craft-libs#7788).
+#[test]
+fn a_linked_text_style_sets_a_text_ranges_typography() {
+    let msg = o(vec![(
+        "nodeChanges",
+        arr(vec![
+            node(0, None, "DOCUMENT", "Document", vec![]),
+            node(1, Some((0, "!")), "CANVAS", "Page A", vec![]),
+            node(2, Some((0, "~")), "CANVAS", "Internal", vec![("internalOnly", Kv::Bool(true))]),
+            node(3, Some((2, "!")), "RECTANGLE", "Body", vec![("styleType", e("TEXT")), ("fontName", inter("Regular"))]),
+            node(
+                10,
+                Some((1, "!")),
+                "TEXT",
+                "Title",
+                vec![
+                    ("size", xy(120.0, 20.0)),
+                    ("fontSize", f(16.0)),
+                    ("fontName", inter("Semi Bold")),
+                    (
+                        "textData",
+                        o(vec![
+                            ("characters", s("Hi there")),
+                            ("characterStyleIDs", arr(vec![u(0), u(0), u(0), u(1), u(1), u(1)])),
+                            ("styleOverrideTable", arr(vec![o(vec![("styleID", u(1)), ("styleIdForText", o(vec![("guid", g(3))]))])])),
+                        ]),
+                    ),
+                ],
+            ),
+        ]),
+    )]);
+    let out = to_rest(&msg, "Fixture", &Options::default());
+    let title = named(&out.json, "Title");
+    // The layer keeps its own font; the linked range takes the style's Regular.
+    assert_eq!(title["style"]["fontStyle"], "Semi Bold");
+    assert_eq!(title["styleOverrideTable"]["1"]["fontFamily"], "Inter");
+    assert_eq!(title["styleOverrideTable"]["1"]["fontStyle"], "Regular");
+}
+
+/// A row that sets textDecoration or textCase itself next to a style link keeps its own value:
+/// those are taken as deliberate, while the rest of the typography comes from the style.
+#[test]
+fn a_row_keeps_the_decoration_and_case_it_sets_itself() {
+    let msg = o(vec![(
+        "nodeChanges",
+        arr(vec![
+            node(0, None, "DOCUMENT", "Document", vec![]),
+            node(1, Some((0, "!")), "CANVAS", "Page A", vec![]),
+            node(2, Some((0, "~")), "CANVAS", "Internal", vec![("internalOnly", Kv::Bool(true))]),
+            node(
+                3,
+                Some((2, "!")),
+                "RECTANGLE",
+                "Body",
+                vec![("styleType", e("TEXT")), ("fontName", inter("Regular")), ("textDecoration", e("NONE")), ("textCase", e("UPPER"))],
+            ),
+            node(
+                10,
+                Some((1, "!")),
+                "TEXT",
+                "Title",
+                vec![
+                    ("size", xy(120.0, 20.0)),
+                    ("fontSize", f(16.0)),
+                    ("fontName", inter("Semi Bold")),
+                    (
+                        "textData",
+                        o(vec![
+                            ("characters", s("Hi there")),
+                            ("characterStyleIDs", arr(vec![u(0), u(0), u(0), u(1), u(1), u(1)])),
+                            (
+                                "styleOverrideTable",
+                                arr(vec![o(vec![
+                                    ("styleID", u(1)),
+                                    ("styleIdForText", o(vec![("guid", g(3))])),
+                                    ("textDecoration", e("UNDERLINE")),
+                                    ("textCase", e("LOWER")),
+                                ])]),
+                            ),
+                        ]),
+                    ),
+                ],
+            ),
+        ]),
+    )]);
+    let out = to_rest(&msg, "Fixture", &Options::default());
+    let row = &named(&out.json, "Title")["styleOverrideTable"]["1"];
+    assert_eq!(row["fontStyle"], "Regular");
+    assert_eq!(row["textDecoration"], "UNDERLINE");
+    assert_eq!(row["textCase"], "LOWER");
+}
+
+/// A row that links a style the file doesn't hold, or one that is not a text style, keeps its own
+/// typography.
+#[test]
+fn a_text_style_link_that_resolves_to_nothing_changes_nothing() {
+    let msg = o(vec![(
+        "nodeChanges",
+        arr(vec![
+            node(0, None, "DOCUMENT", "Document", vec![]),
+            node(1, Some((0, "!")), "CANVAS", "Page A", vec![]),
+            node(2, Some((0, "~")), "CANVAS", "Internal", vec![("internalOnly", Kv::Bool(true))]),
+            node(3, Some((2, "!")), "RECTANGLE", "Brand", vec![("styleType", e("FILL"))]),
+            node(
+                10,
+                Some((1, "!")),
+                "TEXT",
+                "Title",
+                vec![
+                    ("size", xy(120.0, 20.0)),
+                    ("fontSize", f(16.0)),
+                    ("fontName", inter("Semi Bold")),
+                    (
+                        "textData",
+                        o(vec![
+                            ("characters", s("Hi there")),
+                            ("characterStyleIDs", arr(vec![u(0), u(0), u(3), u(1), u(1), u(1), u(2), u(2)])),
+                            (
+                                "styleOverrideTable",
+                                arr(vec![
+                                    o(vec![("styleID", u(1)), ("fontName", inter("Bold")), ("styleIdForText", o(vec![("guid", g(42))]))]),
+                                    o(vec![("styleID", u(2)), ("fontName", inter("Bold")), ("styleIdForText", o(vec![("guid", g(3))]))]),
+                                    o(vec![("styleID", u(3)), ("fontName", inter("Bold")), ("maxLines", u(2))]),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ],
+            ),
+        ]),
+    )]);
+    let out = to_rest(&msg, "Fixture", &Options::default());
+    let title = named(&out.json, "Title");
+    // A link to a style the file lacks (guid 42) and to a non-text style (3) both leave the row.
+    assert_eq!(title["styleOverrideTable"]["1"]["fontStyle"], "Bold");
+    assert_eq!(title["styleOverrideTable"]["2"]["fontStyle"], "Bold");
+    // A row without a link maps as before: only its typography.
+    assert!(title["styleOverrideTable"]["3"].get("maxLines").is_none());
 }
 
 #[test]
