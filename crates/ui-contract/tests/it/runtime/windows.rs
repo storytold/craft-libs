@@ -1229,6 +1229,31 @@ fn a_full_window_viewports_first_window_fits_the_work_area_of_its_openers_monito
     assert_eq!(placed, Vec::<ViewportCommand>::new(), "a window the user moved is not put back");
 }
 
+/// #3580 on Wayland: the opener reports no rect there and the platform gives no window positions, so a full-window
+/// container's first window is fitted in size alone, to the work area of the monitor of the opener's scale, and is
+/// sent to no place.
+#[trial]
+fn a_full_window_viewports_first_window_without_an_opener_rect_fits_the_work_area_in_size() {
+    use craft_behavior::{Monitor, MonitorKey};
+    let work = Vec2::new(800.0, 500.0);
+    let system = Arc::new(FakeSystem::new());
+    let monitor = Monitor::new(MonitorKey::new("only", [800, 600]), [0, 0], [800, 600], 1.0).with_work_px([0, 0], [800, 500]);
+    system.set_monitors(vec![monitor]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Linux).backend(Backend::Wayland), system));
+    windows.root_info(ViewportInfo { native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::full_window("Workspace").show(ui, |_, _| {});
+        })
+    };
+    frame();
+    let out = frame();
+    let (_, builder) = builder_titled(&out, "Workspace");
+    let size = builder.inner_size.expect("the window opens at a size");
+    assert!(size.x <= work.x && size.y <= work.y, "the window opens inside the work area {work:?}: {size:?}");
+    assert_eq!(builder.position, None, "no place is asked of a platform that keeps window positions to itself");
+}
+
 /// The OS windows the runtime opens carry the app id the app installed, as its main window does: docks and Wayland
 /// compositors find the app's icon and rules by it.
 #[trial]

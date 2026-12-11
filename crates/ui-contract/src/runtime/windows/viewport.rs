@@ -226,8 +226,9 @@ fn saved_geometry(ctx: &Context, open: &ViewportOpen<'_>, opened: bool) -> Optio
 /// the caller gives no position: its opening size at the opener's outer position, fitted to the opener's monitor as a
 /// saved placement is (`place`), so a window as large as a maximized opener does not run off the screen. The fit is
 /// of the outer rect: a window with a native frame counts the opener's frame around its size, the one frame known
-/// before it opens. `None` (the system places the window) where the opener has not reported its place or the
-/// platform lists no monitor.
+/// before it opens. Where the platform gives no window positions (Wayland) the opener reports no rect: only the size
+/// is fitted then, to the monitor of the opener's scale (else the primary one), with no frame counted. `None` (the
+/// system places the window) where the opener has not reported its place or the platform lists no monitor.
 fn opening_geometry(ctx: &Context, open: &ViewportOpen<'_>, chrome: WindowChrome) -> Option<(Vec2, Option<Pos2>)> {
     if !open.fits_opener || open.position.is_some() {
         return None;
@@ -235,17 +236,34 @@ fn opening_geometry(ctx: &Context, open: &ViewportOpen<'_>, chrome: WindowChrome
     let size = open.size?;
     let opener = crate::runtime::egui::pass::current_viewport(ctx);
     let facts = PerViewport::<Record>::with(ctx, opener, |record| record.facts)?;
-    let inner = facts.inner?;
-    let outer = facts.outer.unwrap_or(inner);
-    let scale = scale_of(ctx, &facts)?;
-    let monitors = monitors(ctx);
-    let outer_px = Rect::from_min_max(outer.min * scale, outer.max * scale);
-    let monitor = monitor_of(&monitors, outer_px)?;
-    let frame = if chrome == WindowChrome::Native { (outer.size() - inner.size()).max(Vec2::ZERO) } else { Vec2::ZERO };
-    let mut opening = Placement::new((size + frame).into(), scale);
-    opening.position_px = Some([(outer.min.x * scale).round() as i32, (outer.min.y * scale).round() as i32]);
-    opening.monitor = Some(monitor.key.clone());
     let positions = base_shell(ctx).window_positions();
+    let monitors = monitors(ctx);
+    if monitors.is_empty() {
+        return None;
+    }
+    let (opening, frame) = match facts.inner {
+        Some(inner) => {
+            let outer = facts.outer.unwrap_or(inner);
+            let scale = scale_of(ctx, &facts)?;
+            let outer_px = Rect::from_min_max(outer.min * scale, outer.max * scale);
+            let monitor = monitor_of(&monitors, outer_px)?;
+            let frame = if chrome == WindowChrome::Native { (outer.size() - inner.size()).max(Vec2::ZERO) } else { Vec2::ZERO };
+            let mut opening = Placement::new((size + frame).into(), scale);
+            opening.position_px = Some([(outer.min.x * scale).round() as i32, (outer.min.y * scale).round() as i32]);
+            opening.monitor = Some(monitor.key.clone());
+            (opening, frame)
+        }
+        // A platform that gives positions and whose opener has not reported a rect yet is not fitted: the opener's
+        // place is not known, so nothing says which monitor the window belongs on.
+        None if positions => return None,
+        None => {
+            let monitor = facts.native_scale.and_then(|scale| monitors.iter().find(|monitor| (monitor.scale - scale).abs() < 1e-3));
+            let scale = facts.native_scale.or_else(|| monitor.map(|monitor| monitor.scale)).unwrap_or(1.0);
+            let mut opening = Placement::new(size.into(), scale);
+            opening.monitor = monitor.map(|monitor| monitor.key.clone());
+            (opening, Vec2::ZERO)
+        }
+    };
     let min = open.limits.0.unwrap_or(Vec2::splat(1.0)) + frame;
     let defaults = Defaults::new(opening.normal.size, min.into()).with_no_position(!positions);
     let placed = place(Some(&opening), &monitors, None, &defaults);
