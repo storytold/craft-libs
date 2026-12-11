@@ -103,16 +103,29 @@ fn alt_p_wraps_to_the_last_page_and_the_page_list_follows() {
     assert!(fixture.by_label("Type").is_some(), "the page list still names the shown page");
 }
 
-/// A disabled Prev or Next ignores its letter too: with the search hiding every page there is nothing to step to.
-#[trial]
-fn alt_letters_do_nothing_when_the_search_lists_no_page() {
-    let (mut fixture, state) = classic("general", Os::Windows);
+/// A classic window on `page` whose search hides every page.
+fn classic_listing_nothing(page: &str) -> (Fixture, Rc<RefCell<PreferencesState>>) {
+    let (mut fixture, state) = classic(page, Os::Windows);
     state.borrow_mut().search = "zzz".to_string();
     fixture.settle();
-    focus_search(&mut fixture);
-    for key in [Key::N, Key::P] {
+    (fixture, state)
+}
+
+/// With the search hiding every page, Alt+N and Alt+P act as a Next and Prev press do: the search clears and the
+/// window leaves the page it was on for the one the button picks. The letter reaches the button, never the field.
+#[trial]
+fn alt_letters_clear_the_search_and_step_like_prev_and_next_when_the_search_lists_no_page() {
+    for (key, button) in [(Key::N, "Next"), (Key::P, "Prev")] {
+        let (mut pressed, by_button) = classic_listing_nothing("type");
+        let step = pressed.by_label(button).expect("the step button");
+        pressed.click(&step).settle();
+
+        let (mut fixture, state) = classic_listing_nothing("type");
+        focus_search(&mut fixture);
         fixture.key(key, Modifiers::ALT).settle();
-        assert_eq!(state.borrow().search, "zzz", "Alt+{key:?} types nothing into the search field");
+        assert!(state.borrow().search.is_empty(), "Alt+{key:?} clears the search and types nothing into it");
+        assert_ne!(state.borrow().selected, "type", "Alt+{key:?} leaves the page the window was on");
+        assert_eq!(state.borrow().selected, by_button.borrow().selected, "Alt+{key:?} picks the page {button} picks");
     }
 }
 
