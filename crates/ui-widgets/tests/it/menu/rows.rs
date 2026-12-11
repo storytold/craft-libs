@@ -280,6 +280,28 @@ fn a_row_shows_its_tooltip_when_the_pointer_rests_on_it_in_an_open_menu() {
 }
 
 #[trial]
+fn a_disabled_row_shows_its_tooltip_beside_the_row_clear_of_the_row_under_it() {
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Color Effects").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::new("Find Nearest Swatch").tooltip("Nothing selected".to_owned()).enabled(false).show(ui);
+            MenuItem::new("Create Swatch Legend").show(ui);
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let row = fixture.by_label("Find Nearest Swatch").expect("the menu is open").rect;
+    let next = fixture.by_label("Create Swatch Legend").expect("the row under it").rect;
+    fixture.frame(vec![pointer::moved(row.center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    let tip = run(&fixture, "Nothing selected").expect("the disabled row's tooltip shows");
+    assert!(!tip.intersects(next), "the tooltip {tip:?} covers none of the row under it {next:?}");
+    assert!(tip.min.x >= row.max.x - 0.5, "the tooltip {tip:?} stands beside the row {row:?}");
+}
+
+#[trial]
 fn a_letter_no_row_takes_while_a_menu_is_open_does_not_reach_the_text_field_under_it() {
     let text = std::rc::Rc::new(std::cell::RefCell::new("hello".to_owned()));
     let held = text.clone();

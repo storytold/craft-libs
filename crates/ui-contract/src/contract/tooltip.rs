@@ -370,6 +370,9 @@ fn show_tip(call: TipCall<'_>) {
     let at_pointer = at_pointer || spec.is_some_and(|spec| spec.at == TooltipAt::Pointer);
     let place = if at_pointer {
         Place::anchored(Anchor::Pointer, Side::Below, Align::Start)
+    } else if in_menu(ctx, screen.center()) {
+        // A menu row's tooltip stands beside the row, as a submenu does, so it covers none of the rows under it.
+        Place::anchored(Anchor::Rect(rect), Side::End, Align::Start)
     } else {
         Place::anchored(Anchor::Rect(rect), Side::Below, Align::Start)
     };
@@ -409,6 +412,11 @@ fn overlay_motion() -> motion::MotionSpec {
 /// An open menu blocks the tooltips of what lies outside it; its own rows keep theirs.
 fn overlay_blocks(ctx: &egui::Context, at: egui::Pos2) -> bool {
     crate::runtime::overlay::class_open_away_from(ctx, OwnerClass::Menu, at)
+}
+
+/// Whether the screen point `at` lies in an open menu: a tooltip hung there belongs to one of the menu's rows.
+fn in_menu(ctx: &egui::Context, at: egui::Pos2) -> bool {
+    crate::runtime::overlay::class_open_at(ctx, OwnerClass::Menu, at)
 }
 
 /// The look of a tooltip card.

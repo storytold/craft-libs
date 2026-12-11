@@ -1424,6 +1424,11 @@ pub(crate) fn class_open_away_from(ctx: &Context, class: OwnerClass, at: Pos2) -
     })
 }
 
+/// Whether the screen point `at` lies in a layer of key class `class` that was shown last frame and is not fading out.
+pub(crate) fn class_open_at(ctx: &Context, class: OwnerClass, at: Pos2) -> bool {
+    with_pass(ctx, |pass| pass.last.iter().any(|entry| !entry.exiting && entry.keys == class && entry.rect.contains(at)))
+}
+
 /// Records that the transformed body's layer `child` is shown in this pass as a sublayer of `parent`.
 pub(crate) fn note_sublayer(ctx: &Context, child: Layer, parent: Layer) {
     crate::runtime::replay::journal(ctx, || (child, parent), |ctx, &(child, parent)| note_sublayer(ctx, child, parent));
