@@ -697,7 +697,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts) -> Vec<Para> {
                 (li.list, li.label) = (0, None);
             }
             // Direction resolved like the current paragraph's: the old properties' own `w:bidi`, else
-            // the style's.
+            // the style's. Widow control is carried the same way, so a rejected change restores it.
             let rtl = doc.styles.resolve_para(&c.old).bidi;
             let old = Para {
                 kind,
@@ -707,6 +707,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts) -> Vec<Para> {
                 page_break: c.old.page_break_before.unwrap_or(false),
                 spacing: direct_spacing(&c.old),
                 borders: c.old.borders,
+                extra: flow_para_extra(doc, &c.old, opts),
                 ..Default::default()
             };
             Box::new(FmtChange { mark: rev_mark(doc, c.rev), old })

@@ -1119,6 +1119,29 @@ fn paragraph_formatting_change_round_trips() {
     assert_eq!(change.old.align, Some(Align::Right));
 }
 
+/// A tracked paragraph formatting change keeps the old formatting's widow control: a paragraph
+/// that had it off keeps it off when the change is rejected, rather than the writer putting
+/// `\widctlpar` in `\oldpprops` and turning it on.
+#[test]
+fn old_paragraph_formatting_keeps_its_widow_control() {
+    use craft_wordmodel::props::{CharProps, ParaProps, PropChange};
+    use craft_wordmodel::{Align, Revision, RevisionKind};
+    // Bob centred a paragraph whose widow control was off before and after.
+    let mut p = craft_wordmodel::Paragraph::with_text("Centred", CharProps::default());
+    p.props.align = Some(Align::Center);
+    p.props.widow_control = Some(false);
+    p.props.fmt_change = PropChange::boxed(0, ParaProps { align: Some(Align::Right), widow_control: Some(false), ..Default::default() });
+    let doc = doc_with(vec![p], vec![Revision::new(RevisionKind::Format, "Bob", "2025-01-02T08:05:00Z")]);
+    let rtf = export(&doc);
+    assert!(rtf.contains("{\\*\\oldpprops"), "{rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let p = doc_paras(&back)[0];
+    assert_eq!(p.props.widow_control, Some(false), "the paragraph keeps widow control off");
+    let change = p.props.fmt_change.as_deref().expect("paragraph formatting change read back");
+    assert_eq!(change.old.widow_control, Some(false), "the old formatting keeps widow control off");
+    assert_eq!(change.old.formatting().widow_control, Some(false), "Reject does not turn it on");
+}
+
 #[test]
 fn paragraph_mark_revisions_round_trip() {
     use craft_wordmodel::props::CharProps;
