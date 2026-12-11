@@ -130,6 +130,8 @@ pub(crate) struct Memory {
     /// Where the press of the held button went down, kept past slop until its release: the start `held_press_in`
     /// reports.
     press_origin: Option<Pos2>,
+    /// Where egui's held button press began and the top layer there when it went down (`egui_held_press`).
+    egui_held_press: Option<(Pos2, Option<Layer>)>,
     /// The component the press of the held button went down on and the components it ran inside in the pass the press
     /// resolved over, innermost first, recorded where the press was captured and kept until its release: what
     /// `held_press_in` tells a descendant by.
@@ -386,9 +388,19 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     }
     let wheel = input::wheel_read(ctx, WHEEL_LINE_POINTS, WHEEL_PAGE_POINTS);
     let hits = input::hit_targets(ctx);
+    let (any_pressed, egui_origin) = input::held_press_read(ctx);
+    let egui_press_layer = egui_origin.and_then(|origin| ctx.layer_id_at(origin));
     let other_pressed =
         read.events.iter().any(|event| matches!(event, PointerEvent::Pressed { button: PointerButton::Middle | PointerButton::Secondary, .. }));
     let (events, targets, touched, moved) = PerViewport::<Memory>::with(ctx, viewport, |memory| {
+        match egui_origin {
+            Some(origin) => {
+                if any_pressed || memory.egui_held_press.map(|(at, _)| at) != Some(origin) {
+                    memory.egui_held_press = Some((origin, egui_press_layer));
+                }
+            }
+            None => memory.egui_held_press = None,
+        }
         // A move stirs the pass when it goes somewhere other than the last move, or carries a pen or touch reading. A
         // move that repeats the pointer's position does not.
         let mut moved = false;
@@ -1165,25 +1177,26 @@ pub(crate) fn press_shapes_of_widget(ctx: &Context, viewport: ViewportId, widget
 }
 
 /// The hit areas the running pass has registered so far for the components `of` takes, in screen points: each shape's
-/// bounds before and after growing to its least size across, with its component and part.
-pub(crate) fn hit_areas(ctx: &Context, of: impl Fn(Id) -> bool) -> Vec<(Id, Option<PartRef>, egui::Rect, egui::Rect)> {
+/// bounds before and after growing to its least size across, and the clip it is registered under,
+/// with its component and part.
+pub(crate) fn hit_areas(ctx: &Context, of: impl Fn(Id) -> bool) -> Vec<(Id, Option<PartRef>, egui::Rect, egui::Rect, egui::Rect)> {
     let viewport = pass::current_viewport(ctx);
-    let found: Vec<(Layer, Id, Option<PartRef>, egui::Rect, egui::Rect)> = PerViewport::<Shapes>::with(ctx, viewport, |record| {
+    let found: Vec<(Layer, Id, Option<PartRef>, egui::Rect, egui::Rect, egui::Rect)> = PerViewport::<Shapes>::with(ctx, viewport, |record| {
         let mut found = Vec::new();
         for (layer, roots) in &record.this {
-            for shape in roots.values().flat_map(|root| root.shapes.iter()).filter(|shape| of(shape.owner)) {
+            for (shape, placed) in roots.values().flat_map(|root| root.shapes.iter().zip(&root.placed)).filter(|(shape, _)| of(shape.owner)) {
                 let bounds = shape.shape.bounds();
                 let grow = (egui::Vec2::splat(shape.min_across) - bounds.size()).max(egui::Vec2::ZERO) / 2.0;
-                found.push((*layer, shape.owner, shape.part, bounds, bounds.expand2(grow)));
+                found.push((*layer, shape.owner, shape.part, bounds, bounds.expand2(grow), placed.clip));
             }
         }
         found
     });
     found
         .into_iter()
-        .map(|(layer, owner, part, bounds, rect)| {
+        .map(|(layer, owner, part, bounds, rect, clip)| {
             let to_screen = areas::layer_to_screen(ctx, layer);
-            (owner, part, to_screen * bounds, to_screen * rect)
+            (owner, part, to_screen * bounds, to_screen * rect, to_screen * clip)
         })
         .collect()
 }
@@ -1835,6 +1848,11 @@ pub fn held_press_in(ctx: &Context, owner: Id) -> Option<HeldPress> {
 /// Where the press of the held button went down, whatever it went down on; `None` while no button is held.
 pub(crate) fn held_press_origin(ctx: &Context) -> Option<Pos2> {
     PerViewport::<Memory>::with(ctx, pass::current_viewport(ctx), |memory| memory.press_origin.filter(|_| memory.held))
+}
+
+/// Where egui's held button press began and the top layer there when it went down; `None` while no button is down.
+pub(crate) fn egui_held_press(ctx: &Context) -> Option<(Pos2, Option<Layer>)> {
+    PerViewport::<Memory>::with(ctx, pass::current_viewport(ctx), |memory| memory.egui_held_press)
 }
 
 /// The part of `owner` holding a press in this viewport, in the pass that ends the press and in none after it.

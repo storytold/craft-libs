@@ -184,6 +184,8 @@ pub(super) struct Ruled<V> {
     /// A typed number with a fraction is held like one past the range (`NumberField::whole_only`).
     pub(super) whole_only: bool,
     pub(super) reject_fractional_typing: bool,
+    /// A typed decimal separator never reaches the text (`NumberField::refuse_typed_decimal`).
+    pub(super) refuse_typed_decimal: bool,
     pub(super) clamp_display: bool,
     pub(super) numeric_only: bool,
     pub(super) mixed: bool,
@@ -213,6 +215,7 @@ impl<V> Clone for Ruled<V> {
             decimals: self.decimals,
             whole_only: self.whole_only,
             reject_fractional_typing: self.reject_fractional_typing,
+            refuse_typed_decimal: self.refuse_typed_decimal,
             clamp_display: self.clamp_display,
             numeric_only: self.numeric_only,
             mixed: self.mixed,
@@ -440,8 +443,10 @@ impl<V: NumberValue> Codec for Ruled<V> {
         filtered
     }
 
+    /// A field that refuses a typed decimal separator takes none of ".", "," and U+066B (the Arabic one), whatever the
+    /// locale writes; a pasted fraction keeps its separator.
     fn key_rule(&self, c: char) -> bool {
-        self.inner.key_rule(c)
+        !(self.refuse_typed_decimal && matches!(c, '.' | ',' | '\u{66b}')) && self.inner.key_rule(c)
     }
 
     fn normalise(&self, text: &str, v: &V) -> String {

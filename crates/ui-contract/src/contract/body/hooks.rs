@@ -5,8 +5,8 @@ use super::open::open_now;
 use super::placement::{Placement, measure_layer, overlay_of, shown_placement};
 use super::regions::{
     LabelColumns, LabelsFound, PartSlots, RegionFrame, RegionSizes, Regions, RuleBands, end_full_height, footer_in_body, footer_in_end,
-    footer_rule_under, gap_of, header_gap_of, label_extra_of, least_of, most_of, pad_of, paint_bracket, paint_edge_rule, paint_rules, rect_of,
-    shared_labels, shared_line,
+    footer_rule_under, gap_of, header_gap_of, header_room_of, label_extra_of, least_of, most_of, pad_of, paint_bracket, paint_edge_rule, paint_rules,
+    rect_of, shared_labels, shared_line,
 };
 use super::reorder::REORDER_BAND;
 use super::scroll::{
@@ -331,9 +331,16 @@ impl BodyHooks<'_> {
         self.egui_cell = env.egui_cell;
         self.content_capped = self.capped(props, env, at);
         self.given.1 |= self.given_room(props, env, at, ui.ctx(), id);
+        self.header_room = header_room_of(props, self.pads(props, scx.tokens).y);
         let frame = self.frame_size(props, scx.tokens, top_band(props, ui.ctx(), id, scx.tokens));
         let measured = self.measured_body.unwrap_or(Vec2::ZERO);
-        let body = if self.presence.visible { Vec2::new(measured.x, measured.y * self.presence.t) } else { Vec2::ZERO };
+        let body = if self.shown_closed {
+            measured
+        } else if self.presence.visible {
+            Vec2::new(measured.x, measured.y * self.presence.t)
+        } else {
+            Vec2::ZERO
+        };
         let room = self.room.x - 2.0 * self.pads(props, scx.tokens).x;
         // A role-wide body is as wide as its room; one the row narrows, in the row's least measure, is what its content
         // took there (its room is unbounded).
@@ -390,6 +397,7 @@ impl BodyHooks<'_> {
         let (ctx, id) = (at.ui.ctx().clone(), at.resolved.id);
         let layer = matches!(props.mount, Mount::Layer(_) | Mount::FullWindow | Mount::Viewport { .. });
         let fading = layer && !self.open && crate::runtime::motion::layer_fading(&ctx, sub(id, "presence"));
+        self.shown_closed = fading;
         self.takes_room = false;
         self.flow_unbounded = false;
         let fit_id = sub(id, "footer fit");
@@ -861,6 +869,9 @@ impl BodyHooks<'_> {
         self.region_gap = gap_of(&env.tokens, Gap::Tight);
         self.end_gap = gap_of(&env.tokens, props.end.map_or(Gap::Tight, |end| end.gap));
         self.header_gap = header_gap_of(props, &env.tokens);
+        // The padding edges are the ones the last extent or measuring run set (`given`, `fixed_height`), which the real
+        // run's frame keeps too.
+        self.header_room = header_room_of(props, self.pads(props, &env.tokens).y);
         let start = layout::flow_start(&ctx, env);
         self.after_rule = start == Some(true);
         self.rules = RuleBands::of(props, env, crate::runtime::egui::scale::pixels_per_point(&ctx), start);
@@ -970,12 +981,13 @@ impl BodyHooks<'_> {
             }
         }
         // A move of the area's own ends a glide; a child reveal starts one. A running glide moves the offset toward
-        // its aim.
-        self.glide = if self.moved { None } else { stage.session::<ScrollState>(sub(id, "scroll")).glide };
+        // its aim. What was stored is what the write-back compares with, so a glide a move ended is cleared there.
+        let stored = stage.session::<ScrollState>(sub(id, "scroll")).glide;
+        self.glide = if self.moved { None } else { stored };
         if let Some(child) = crate::contract::child_reveal(&ctx, id, quiet) {
             self.glide = Some(Glide { child, to: None, running: false });
         }
-        self.glide_at_read = self.glide;
+        self.glide_at_read = stored;
         if let Some(glide) = self.glide.as_mut()
             && let Some(to) = glide.to
             && (glide.running || !quiet)
@@ -1576,7 +1588,12 @@ impl BodyHooks<'_> {
             })
         });
         let frame = RegionFrame { id: plan.id, rtl: plan.rtl, node: plan.node, env: header_env.as_ref().unwrap_or(&plan.region_env), gap: plan.gap };
+        // A container the header shows marks no body in the scope: only the body below the header is one.
+        let clear_header_mark = plan.real && !crate::runtime::focus::has_body_mark(&plan.ctx);
         let closed = self.header_region(comp, ui, &mut bcx, &frame, plan.regions.header, (trailing, inset, header_parts));
+        if clear_header_mark {
+            crate::runtime::focus::clear_body_mark(&plan.ctx);
+        }
         plan.close = plan.close.or(closed);
         for stop in after_header {
             crate::runtime::focus::register_stop(&plan.ctx, stop);
@@ -1607,7 +1624,8 @@ impl BodyHooks<'_> {
         if footer_in_end(props) || footer_in_body(props) || !self.wide() {
             plan.footer_env = plan.region_env.derive_local(|scoped| scoped.content_column = true);
         }
-        if plan.real {
+        // A container that passes its body on leaves the mark to the container it wraps.
+        if plan.real && !props.passes_body {
             crate::runtime::focus::begin_body(&plan.ctx, plan.id);
         }
         // A stack is a content column where its width comes from its content: a content-sized stack in flow, or a
@@ -2329,6 +2347,9 @@ impl BodyHooks<'_> {
         self.given.1 |= self.given_room(&props, at.env, at.at, at.ui.ctx(), id);
         self.fixed_height = self.fixed_height(&props, at.at);
         self.scroll_room = self.passes_scroll_room(&props, (at.ui, at.place), at.at);
+        // The room round a ruled header comes from the padding above the regions, which depends on the padding edges
+        // `given` and `fixed_height` set.
+        self.header_room = header_room_of(&props, self.pads(&props, at.scx.tokens).y);
         // A body at most `most_width` wide measures its content in that width, as the real run places it: a child that
         // wraps to its width (a swatch table) takes as many rows here as it shows. A body that fills the width it is
         // given lays its content across that room instead (`regions`). Its frame's padding edges depend on `given` and

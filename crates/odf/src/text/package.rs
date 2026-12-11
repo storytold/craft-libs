@@ -1095,7 +1095,17 @@ pub fn export_template(doc: &Document) -> Result<Vec<u8>, String> {
 fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     let flow = model::from_doc_with(
         doc,
-        model::FlowOpts { tracked: true, fields: true, notes: true, comments: true, lists: true, chars: true, paras: true, boxes: true },
+        model::FlowOpts {
+            tracked: true,
+            fields: true,
+            notes: true,
+            comments: true,
+            lists: true,
+            chars: true,
+            paras: true,
+            boxes: true,
+            numbering: false,
+        },
     );
     let accents = doc.settings.theme_colors.get(4..10).map(<[_]>::to_vec).unwrap_or_default();
     // Paragraphs kept as read name their own automatic styles: WordCraft's take another prefix.
@@ -1464,8 +1474,17 @@ fn variables(doc: &Document) -> std::collections::BTreeSet<String> {
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times [`fill_image_of`] has read a definition on this thread (tests: naming the
+    /// page background's fill image reads each definition a bounded number of times).
+    pub(super) static FILL_IMAGES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A `draw:fill-image` definition's name and picture path, when `xml` starts with one.
 fn fill_image_of(xml: &str) -> Option<(String, String)> {
+    #[cfg(test)]
+    FILL_IMAGES_READ.with(|n| n.set(n.get().saturating_add(1)));
     let tag = xml.split('>').next()?;
     if !tag.trim_start_matches('<').starts_with("draw:fill-image") {
         return None;

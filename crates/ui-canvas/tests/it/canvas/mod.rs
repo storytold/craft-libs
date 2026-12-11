@@ -15,6 +15,7 @@ pub(crate) mod navigate;
 
 #[path = "../../../src/canvas/navigate/bar_scrubby_tooltip_tests.rs"]
 pub(crate) mod bar_scrubby_tooltip_tests;
+pub(crate) mod home_end_keys;
 
 pub(crate) mod navigator;
 

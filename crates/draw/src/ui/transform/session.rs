@@ -274,6 +274,12 @@ impl<W: TransformWarp> TransformSession<W> {
         &self.draft.state
     }
 
+    /// The box without the running gesture's preview. During a drag or field edit it stays
+    /// where that gesture began. Otherwise it is the current draft box.
+    pub fn applied_state(&self) -> &BoxState {
+        &self.before.as_ref().unwrap_or(&self.draft).state
+    }
+
     /// The box's corners, clockwise from the source frame's top left.
     pub fn quad(&self) -> [Point; 4] {
         self.draft.state.quad

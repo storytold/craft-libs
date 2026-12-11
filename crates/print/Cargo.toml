@@ -68,7 +68,9 @@ craft-jpeg = { workspace = true }
 # The consolidated backend (winprint.rs#34) preserves driver-default ticket fields and reports
 # a native XPS job receipt. Drivers that cannot render XPS get per-page font subsets and a
 # 300 dpi raster limit by default; the rendering options can override those defaults.
-winprint = { git = "https://github.com/storytold/winprint.rs", rev = "96e4a323c54622a05e907c27cb90feb36fb380c7", default-features = false }
+# `GdiPdfPrinter` (winprint.rs#36) prints a PDF as bitmaps on a GDI printer DC and follows the
+# job to its final status in the spooler.
+winprint = { git = "https://github.com/storytold/winprint.rs", rev = "ec99944368d268c88e65fa9372312e7d89b3db2a", default-features = false }
 # GetDefaultPrinter (MIT).
 winsafe = { version = "0.0.29", default-features = false, features = ["winspool"] }
 # The job file's private folder.

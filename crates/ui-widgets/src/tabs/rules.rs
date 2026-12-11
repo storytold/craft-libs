@@ -118,7 +118,7 @@ pub enum PanelTabLook {
     PillCaption,
     /// VectorCraft 0.24's tabs: the shown tab a square `surface.control` block as tall as the strip, a tab under the
     /// pointer `state.hover`. A dock group's strip lies on `surface.canvas`, and its panel menu button stands in the
-    /// strip's middle.
+    /// strip's middle. Short of room, the tabs shrink as plain tabs do, and a cut label ends in an ellipsis.
     Block,
     /// FilmCraft's tabs: labels on the panel surface with no fill, the shown tab's label in the text colour and
     /// underlined, as a text tab's is. A dock group's strip lies on `surface.panel`, and its panel menu button stands
@@ -128,9 +128,16 @@ pub enum PanelTabLook {
 
 impl PanelTabLook {
     /// Whether a label too long for its tab is clipped at the tab's edge, where the tab shrinks to its first letters,
-    /// instead of ending in an ellipsis: every look but [`Underline`](Self::Underline).
+    /// instead of ending in an ellipsis: every look but [`Block`](Self::Block) and [`Underline`](Self::Underline).
     pub fn clips_label(self) -> bool {
-        self != Self::Underline
+        !matches!(self, Self::Block | Self::Underline)
+    }
+
+    /// Whether a tab shrunk to its least letters keeps room for an ellipsis after them: only under
+    /// [`Underline`](Self::Underline). A [`Block`](Self::Block) tab ends a cut label in an ellipsis too, but shrinks to
+    /// the least width of the plain look, so its strip lays out as a plain strip does.
+    pub fn least_ellipsis(self) -> bool {
+        self == Self::Underline
     }
 
     /// Whether the shown tab keeps its whole title while the other tabs shrink: every look but

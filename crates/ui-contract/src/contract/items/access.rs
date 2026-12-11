@@ -95,8 +95,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// AccessKit requests on an item or section row's collection node (`report_section_node`), while the collection
     /// and row are enabled: Focus moves the lead to the row and key focus to the collection; Click also picks an item
     /// and activates it when the collection activates on click, or activates a section it does not select. Expand and
-    /// Collapse open and close rows with children. Scroll Into View brings the row into view without moving the lead or
-    /// focus. If the collection scrolls itself, the outer scroll owner then shows the row's visible piece.
+    /// Collapse open and close rows with children. Scroll Into View, which a disabled row takes too so a screen reader
+    /// can still reach it, brings the row into view without moving the lead or focus. If the collection scrolls itself, the outer scroll owner then shows the row's visible piece.
     pub(super) fn node_by_access(
         &mut self,
         comp: &C,
@@ -106,7 +106,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         place: Placement,
     ) {
         use craft_behavior::AccessAction;
-        if !cx.core.resolved.enabled || !cx.core.intents.has_targeted_access() {
+        let enabled = cx.core.resolved.enabled;
+        if !cx.core.intents.has_targeted_access() {
             return;
         }
         let (_, built) = self.built(layout, place.rect, place.offset, self.xf);
@@ -135,7 +136,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let Some(at) = request.target.and_then(|part| rows.iter().find(|(held, _)| *held == part)).map(|(_, at)| *at) else {
                 continue;
             };
-            if !self.source.enabled(at) {
+            if request.action != AccessAction::ScrollIntoView && !(enabled && self.source.enabled(at)) {
                 continue;
             }
             let key = self.source.key(at);

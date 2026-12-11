@@ -205,7 +205,7 @@ impl<'a> ImageSize<'a> {
                 } else {
                     words.size_was.fill(&[("size", size.as_str()), ("old", kit.file_size(original, bytes_per_pixel).as_str())])
                 };
-                kit.readout(ui, &words.image_size, shown, tone);
+                show_image_size_options(ui, words, shown, tone, &mut state.scale_styles);
                 kit.readout(ui, &words.dimensions, kit.dimensions(now), tone);
                 kit.refusal(ui, now);
                 kit.sides(ui, &mut state.size);
@@ -237,18 +237,41 @@ impl<'a> ImageSize<'a> {
                         }
                     }
                 });
-                let styles = Checkbox::new(Bind::given(state.scale_styles))
-                    .label(words.scale_styles.clone())
-                    .id_salt("scale-styles")
-                    .enabled(state.size.is_linked())
-                    .show(ui);
-                if let Some(on) = styles.value().copied() {
-                    state.scale_styles = on;
-                }
             },
             ImageSizeValues::result,
         )
     }
+}
+
+fn show_image_size_options(ui: &mut Ui, words: &super::SizingWords, size: String, tone: Option<craft_theme::variant::Tone>, scale_styles: &mut bool) {
+    use crate::buttons::IconButton;
+    use crate::contract::{PopupKind, Trigger};
+    use crate::display::Text;
+    use crate::form::Field;
+    use crate::menu::{Menu, MenuItem};
+    use craft_behavior::IconId;
+
+    Field::new(words.image_size.clone()).show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            let text = Text::new(size.clone());
+            match tone {
+                Some(tone) => text.tone(tone).show(ui),
+                None => text.show(ui),
+            };
+            let label = words.image_size_options.clone();
+            let gear = IconButton::new(IconId::new("settings"))
+                .label(label.clone())
+                .tooltip(label.clone())
+                .id_salt("image-size-options")
+                .popup(PopupKind::Menu)
+                .show(ui);
+            let _ = Menu::new(label).opened_by(&gear, Trigger::Click).show(ui, |ui, _| {
+                if MenuItem::new(words.scale_styles.clone()).check(*scale_styles).show(ui).ran {
+                    *scale_styles = !*scale_styles;
+                }
+            });
+        });
+    });
 }
 
 /// Builds the dialog over the host-owned values of a [`HostedImageSize`] for one pass.
@@ -401,9 +424,6 @@ impl StackDialog for HostedImageSize {
             }
             "scaleStyles" => {
                 let on = value.as_bool().ok_or_else(rejects)?;
-                if !values.size.is_linked() {
-                    return Err(FieldRefusal::Inactive.message(field));
-                }
                 values.scale_styles = on;
             }
             _ => return Err(FieldRefusal::Unknown.message(field)),
