@@ -22,7 +22,11 @@ pub struct DolbyVisionConfig {
 impl DolbyVisionConfig {
     /// The box types that hold the record: `dvcC` (Dolby Vision Configuration), `dvvC` (Extended
     /// Configuration) and `dvwC` (Extended Configuration 2), as registered at mp4ra.org.
-    pub const BOX_KINDS: [FourCc; 3] = [FourCc(*b"dvcC"), FourCc(*b"dvvC"), FourCc(*b"dvwC")];
+    pub const BOX_KINDS: [FourCc; 3] = [
+        FourCc::new(&crate::dolby_vision::RECORD_TYPES[0]),
+        FourCc::new(&crate::dolby_vision::RECORD_TYPES[1]),
+        FourCc::new(&crate::dolby_vision::RECORD_TYPES[2]),
+    ];
     /// The shortest record read: the bytes up to and including the compatibility ID.
     pub const MIN_RECORD_LEN: usize = DolbyVisionSummary::MIN_RECORD_LEN;
     /// The longest record read, and the size of a new one: 24 bytes, the record's size in every

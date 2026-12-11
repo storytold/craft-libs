@@ -259,8 +259,8 @@ specification of Dolby Vision in ISO BMFF was not publicly readable, so the fiel
 ones confirmed by real files: an iPhone recording's 24-byte `dvvC` (profile 8, level 4, RPU and
 base layer present, compatibility ID 4) and the records ffmpeg writes. ffmpeg puts profiles 4, 5
 and 7 in `dvcC`, 8, 9 and 10 in `dvvC` and 11 and 20 in `dvwC`, and `DolbyVisionConfig::new`
-follows that split. Matroska's Dolby Vision mapping, RPU parsing and enhancement layers are not
-supported.
+follows that split. RPU parsing and enhancement layers are not supported. Matroska keeps the same
+record in a block addition mapping, which the Matroska reader reads (see [`matroska`](#matroska)).
 
 #### Robustness
 The parser does not panic on malformed input; every error comes back as an `Error`. Table counts are
@@ -455,7 +455,28 @@ while let Some(p) = d.next_packet()? {        // file order, all tracks
   CodecPrivate, CodecName, `CodecDelay`, `SeekPreRoll`; `VideoInfo` (pixel and display size, crop,
   interlacing, stereo, alpha mode, `pixel_aspect()`, `display_rotation()`), `Color` (matrix,
   range, transfer, primaries, subsampling and siting, MaxCLL/MaxFALL, SMPTE 2086 mastering
-  metadata); `AudioInfo` (rate, output rate, channels, bit depth); `ContentEncoding`s.
+  metadata); `AudioInfo` (rate, output rate, channels, bit depth); `ContentEncoding`s; the Dolby
+  Vision configuration.
+- **Dolby Vision:** `Track::dolby_vision` is a video track's Dolby Vision configuration, as a
+  `craft_media::dolby_vision::DolbyVisionSummary` (see [Dolby Vision summary](#dolby-vision-summary)).
+  It is read from the `BlockAddIDExtraData` of the track's `BlockAdditionMapping` whose
+  `BlockAddIDType` is `dvcC`, `dvvC` or `dvwC` (an unsigned integer, so at most 8 bytes), a record
+  of 5 to 24 bytes as in ISO BMFF. It reads only when the track states one such configuration
+  unambiguously: the track entry and the one mapping that could be a Dolby Vision one are each
+  whole — they state a size and hold every byte they state — as is every child of that mapping,
+  all of which decode and state a size, with its type and record each stated once; a sibling
+  mapping is set aside as not a Dolby Vision one only when it is whole with children that all decode
+  and state a size and a type that is whole and not one, or is cut short after holding 8 bytes — its
+  whole then declares more than an unsigned integer holds (RFC 8794 §7.2). An element cut short, or
+  stating no size (which EBML allows only for a master its schema marks for streaming, RFC 8794
+  §6.2), doesn't say which bytes after it are its own, so what it lacks or takes in could be a
+  second mapping, type or record; a header that doesn't decode hides what follows it for the same
+  reason. Otherwise the track reads as without a Dolby Vision configuration.
+  `MkvWriter` writes no block addition mappings (`TrackSpec` has none), so a file it writes has
+  no Dolby Vision configuration.
+  Sources: RFC 9559 §5.1.4.1.17 for the elements, and the Block Additional Mappings of the
+  Matroska codec specifications (draft-ietf-cellar-codec §6.2.7 to §6.2.9, and matroska.org) for
+  the three types.
 - **Content encodings:** header stripping is undone in every packet and in `read_sample`. zlib,
   bzlib and lzo compression and encryption are reported (`Track::frames_readable() == false`);
   packets are then returned as stored and `read_sample` fails with `Unsupported`.
@@ -1152,10 +1173,11 @@ container feature:
 
 - `DolbyVisionSummary::from_record(bytes)` gives the profile, level, the RPU, EL and BL present
   flags and the base layer's signal compatibility ID from a record of 5 to 24 bytes, the limits
-  `isobmff::DolbyVisionConfig` reads with; a shorter or longer record gives `None`.
-  `isobmff::DolbyVisionConfig::summary()` gives the summary of a sample entry's record. It is
-  `Copy`, with `Serialize`/`Deserialize` behind `serde`; craft-media-source's
-  `VideoStreamInfo::dolby_vision` carries it.
+  both container readers read with; a shorter or longer record gives `None`.
+  `isobmff::DolbyVisionConfig::summary()` gives the summary of a sample entry's record, and
+  `matroska::Track::dolby_vision` is that of a Matroska video track's block addition mapping (see
+  [Matroska](#matroska)). It is `Copy`, with `Serialize`/`Deserialize` behind `serde`;
+  craft-media-source's `VideoStreamInfo::dolby_vision` carries it.
 - `base_layer()` says what the base layer shows as without the Dolby Vision metadata, as a
   `BaseLayer`: `None` (ID 0, as in profile 5, or no base layer), `Hdr10` (1), `Sdr` (2), `Hlg` (4),
   `UltraHdBlurayHdr` (6), `Reserved(id)` (3, 5, 7, 15) or `Unlisted(id)` (8 to 14).
