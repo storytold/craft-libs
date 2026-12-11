@@ -1,5 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::io::{self, IoSlice, Read};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -131,7 +133,10 @@ fn connect_direct(end: Instant) -> Option<(Connection, usize)> {
     let screen = usize::from(display.screen);
     for address in display.connect_instruction() {
         if let Ok((stream, (family, address))) = DefaultStream::connect(&address) {
-            let (name, data) = xauth::get_auth(family, &address, display.display).ok().flatten().unwrap_or_default();
+            let path = std::env::var_os("XAUTHORITY")
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".Xauthority")));
+            let (name, data) = path.and_then(|path| authority(&path, family, &address, display.display)).unwrap_or_default();
             let stream = DeadlineStream { io: RefCell::new(Some(Async::new_nonblocking(stream).ok()?)), end: Cell::new(end) };
             return Connection::connect_to_stream_with_auth_info(stream, screen, name, data).ok().map(|conn| (conn, screen));
         }
@@ -141,8 +146,49 @@ fn connect_direct(end: Instant) -> Option<(Connection, usize)> {
 
 fn new_property() -> Option<String> {
     let mut nonce = [0; 16];
-    std::fs::File::open("/dev/urandom").ok()?.read_exact(&mut nonce).ok()?;
+    getrandom::fill(&mut nonce).ok()?;
     Some(format!("CRAFT_CLIPBOARD_TARGETS_{:032x}", u128::from_ne_bytes(nonce)))
+}
+
+pub(super) fn authority(path: &Path, family: xauth::Family, address: &[u8], display: u16) -> Option<(Vec<u8>, Vec<u8>)> {
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take((1 << 20) + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > 1 << 20 {
+        return None;
+    }
+    authority_bytes(&bytes, family, address, display)
+}
+
+pub(super) fn authority_bytes(mut bytes: &[u8], family: xauth::Family, address: &[u8], display: u16) -> Option<(Vec<u8>, Vec<u8>)> {
+    fn number(bytes: &mut &[u8]) -> Option<u16> {
+        let (value, rest) = bytes.split_at_checked(2)?;
+        *bytes = rest;
+        Some(u16::from_be_bytes(value.try_into().ok()?))
+    }
+    fn field<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
+        let len = usize::from(number(bytes)?);
+        let (value, rest) = bytes.split_at_checked(len)?;
+        *bytes = rest;
+        Some(value)
+    }
+    let display = display.to_string();
+    while !bytes.is_empty() {
+        let entry_family = xauth::Family::from(number(&mut bytes)?);
+        let entry_address = field(&mut bytes)?;
+        let entry_display = field(&mut bytes)?;
+        let name = field(&mut bytes)?;
+        let data = field(&mut bytes)?;
+        let matches_address =
+            family == xauth::Family::WILD || entry_family == xauth::Family::WILD || (family == entry_family && address == entry_address);
+        if matches_address && (entry_display.is_empty() || entry_display == display.as_bytes()) && name == b"MIT-MAGIC-COOKIE-1" {
+            return Some((name.to_vec(), data.to_vec()));
+        }
+    }
+    None
 }
 
 pub(super) fn answer_property() -> Option<String> {

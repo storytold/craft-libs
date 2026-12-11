@@ -4,7 +4,7 @@
 //! native Wayland `wl_data_device` when a Wayland display was attached (GNOME, KDE KWin, Niri,
 //! Flatpak), else X11: the order arboard picks its own backend in. On Wayland a write is one offer
 //! with SVG, PDF, the PNG of a bitmap, files and the owner marker in it; on X11 arboard owns the
-//! selection, and ownership is the selection owner being the window arboard set.
+//! selection, and the caller compares content to identify an unmarked write.
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -61,20 +61,16 @@ enum Mark {
     Nothing,
     /// A write that carries no marker and recorded no selection owner, so ownership can't be told.
     Unmarked,
-    /// An X11 write; the window that owned the selection after it.
-    X11(u32),
 }
 
 /// Whether an outage of the X11 connection for `TARGETS` has been logged and not yet followed by
 /// "available again".
 static X11_LOGGED: AtomicBool = AtomicBool::new(false);
-static X11_OWNER_LOGGED: AtomicBool = AtomicBool::new(false);
 
-/// This keeps X11 connections for `TARGETS` and selection ownership, the optional Wayland
+/// This keeps the X11 connection for `TARGETS`, the optional Wayland
 /// `wl_data_device` client, whether `data-control` was available, and the last write's owner mark.
 pub(super) struct State {
     x11: Reopen<x11::Targets>,
-    owner_x11: Reopen<x11::Targets>,
     mark: Mark,
     #[cfg(target_os = "linux")]
     wayland: Option<Arc<WaylandClipboard>>,
@@ -86,7 +82,6 @@ impl State {
     pub(super) fn new() -> Self {
         Self {
             x11: Reopen::new(&X11_LOGGED).named("the X11 connection for the clipboard's formats"),
-            owner_x11: Reopen::new(&X11_OWNER_LOGGED).named("the X11 connection for the clipboard's owner"),
             mark: Mark::Nothing,
             #[cfg(target_os = "linux")]
             wayland: None,
@@ -175,10 +170,6 @@ impl State {
 
     fn targets(&mut self) -> Option<&x11::Targets> {
         self.targets_for(Asker::User)
-    }
-
-    fn owner(&mut self) -> Result<Option<u32>, x11::Broken> {
-        x11::owner_for_copy(&mut self.owner_x11, Instant::now, x11::Targets::connect)
     }
 }
 
@@ -479,12 +470,8 @@ pub(super) fn try_wayland_write(state: &mut State, plan: &Plan<'_>, owner: &[u8]
 }
 
 pub(super) fn write_arboard(handle: &mut arboard::Clipboard, state: &mut State, plan: &Plan<'_>) -> Result<usize, ClipboardError> {
-    let wayland_data_control = data_control_types(state).is_some();
     let (index, _) = arboard_write(handle, plan)?;
-    // On Wayland data-control arboard's offer carries no marker, and on X11 the owner may be
-    // unreadable: `owns` can't tell then, and the caller compares content.
-    let recorded = if wayland_data_control { None } else { state.owner().ok().flatten() };
-    state.mark = recorded.map_or(Mark::Unmarked, Mark::X11);
+    state.mark = Mark::Unmarked;
     Ok(index)
 }
 
@@ -749,9 +736,6 @@ fn holds_encoded_for(state: &mut State, mime: &str, asker: Asker) -> Option<bool
 }
 
 pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
-    if let Mark::X11(recorded) = state.mark {
-        return x11::owner_matches(recorded, state.owner());
-    }
     if let Some(types) = wayland_types(state) {
         if matches!(state.mark, Mark::Unmarked) {
             return None;
@@ -766,12 +750,10 @@ pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
             Err(_) => None,
         };
     }
-    let recorded = match state.mark {
-        Mark::Nothing => return Some(false),
-        Mark::Unmarked => return None,
-        Mark::X11(recorded) => recorded,
-    };
-    x11::owner_matches(recorded, state.owner())
+    match state.mark {
+        Mark::Nothing => Some(false),
+        Mark::Unmarked => None,
+    }
 }
 
 #[path = "unix_x11_wire.rs"]
@@ -913,12 +895,13 @@ mod x11 {
     }
 
     /// This asks the CLIPBOARD owner for its `TARGETS` on one connection. A hidden window receives
-    /// replies after the first request that has an owner. A refusal permits one `CURRENT_TIME`
-    /// fallback on a new window. The probe retains the final window after an answer or refusal,
-    /// and a lost request destroys it. Each reply must match the request's timestamp.
+    /// replies after the first request that has an owner. A refusal allows one `CURRENT_TIME`
+    /// fallback on a separate window. Completed conversions retain both windows, and a lost
+    /// request destroys both. Each reply must match the request's timestamp.
     pub(super) struct Probe<W: Wire> {
         wire: W,
         requestor: Cell<Option<Window>>,
+        fallback: Cell<Option<Window>>,
         report: Cell<Option<Report>>,
     }
 
@@ -927,7 +910,7 @@ mod x11 {
 
     impl<W: Wire> Probe<W> {
         pub(super) fn new(wire: W) -> Self {
-            Self { wire, requestor: Cell::new(None), report: Cell::new(None) }
+            Self { wire, requestor: Cell::new(None), fallback: Cell::new(None), report: Cell::new(None) }
         }
 
         /// The target names the CLIPBOARD owner offers; none when nobody owns it or answers.
@@ -941,17 +924,6 @@ mod x11 {
             match self.ask() {
                 Asked::Answered(names, cut) => (names, cut),
                 Asked::NoOwner | Asked::Refused | Asked::Malformed | Asked::Lost(_) => (Vec::new(), false),
-            }
-        }
-
-        /// The window that owns the CLIPBOARD selection; `None` when nobody does.
-        pub(super) fn owner(&self) -> Result<Option<Window>, Broken> {
-            match self.wire.owner(self.wire.now() + ANSWER_WAIT) {
-                Ok(owner) => Ok(owner),
-                Err(Broken) => {
-                    self.lose(BROKEN);
-                    Err(Broken)
-                }
             }
         }
 
@@ -976,12 +948,13 @@ mod x11 {
         }
 
         /// The window answers are received in, made when there is none.
-        fn requestor(&self) -> Result<Window, Broken> {
-            if let Some(window) = self.requestor.get() {
+        fn requestor(&self, fallback: bool) -> Result<Window, Broken> {
+            let slot = if fallback { &self.fallback } else { &self.requestor };
+            if let Some(window) = slot.get() {
                 return Ok(window);
             }
             let window = self.wire.create_requestor()?;
-            self.requestor.set(Some(window));
+            slot.set(Some(window));
             Ok(window)
         }
 
@@ -998,7 +971,7 @@ mod x11 {
                 if self.wire.now() >= end {
                     return Asked::Lost("the owner did not answer in time");
                 }
-                let Ok(window) = self.requestor() else { return Asked::Lost(BROKEN) };
+                let Ok(window) = self.requestor(retried) else { return Asked::Lost(BROKEN) };
                 let Ok(time) = self.wire.request(window, end, retried) else { return Asked::Lost(BROKEN) };
                 while self.wire.now() < end {
                     match self.wire.poll() {
@@ -1017,8 +990,6 @@ mod x11 {
                                     self.report.set(Some(Report::Healthy));
                                 }
                                 if !retried && self.wire.now() < end {
-                                    self.wire.destroy_requestor(window);
-                                    self.requestor.set(None);
                                     retried = true;
                                     continue 'request;
                                 }
@@ -1055,6 +1026,9 @@ mod x11 {
             if let Some(window) = self.requestor.take() {
                 self.wire.destroy_requestor(window);
             }
+            if let Some(window) = self.fallback.take() {
+                self.wire.destroy_requestor(window);
+            }
             self.wire.close();
             let healthy_first = match self.report.get() {
                 Some(Report::Healthy) => true,
@@ -1068,6 +1042,9 @@ mod x11 {
     impl<W: Wire> Drop for Probe<W> {
         fn drop(&mut self) {
             if let Some(window) = self.requestor.take() {
+                self.wire.destroy_requestor(window);
+            }
+            if let Some(window) = self.fallback.take() {
                 self.wire.destroy_requestor(window);
             }
         }
@@ -1093,27 +1070,6 @@ mod x11 {
             None => {}
         }
         reopen.get(asker, now, || open().ok_or_else(|| "no X11 display".to_string()), |_| "X11").map(|probe| &*probe)
-    }
-
-    pub(super) fn owner_for_copy<W: Wire>(
-        reopen: &mut Reopen<Probe<W>>,
-        now: impl Fn() -> Instant,
-        open: impl FnOnce() -> Option<Probe<W>>,
-    ) -> Result<Option<Window>, Broken> {
-        let result = match reopen.get(Asker::User, &now, || open().ok_or_else(|| "no X11 display".to_string()), |_| "X11") {
-            Some(probe) => probe.owner(),
-            None => return Err(Broken),
-        };
-        if result.is_err() {
-            reopen.retire(now(), BROKEN);
-        } else {
-            reopen.healthy();
-        }
-        result
-    }
-
-    pub(super) fn owner_matches(recorded: Window, current: Result<Option<Window>, Broken>) -> Option<bool> {
-        current.ok().map(|owner| owner == Some(recorded))
     }
 
     /// An X11 connection for [`Probe`].

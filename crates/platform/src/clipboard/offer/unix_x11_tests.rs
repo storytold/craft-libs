@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use x11rb::NONE;
 use x11rb::protocol::xproto::{Atom, AtomEnum, Window};
 
-use super::x11::{ANSWER_WAIT, Asked, AtomList, Broken, Names, Notify, Polled, Probe, Wire, owner_for_copy, owner_matches, reopened};
+use super::x11::{ANSWER_WAIT, Asked, AtomList, Broken, Names, Notify, Polled, Probe, Wire, reopened};
 use crate::clipboard::reopen::{Asker, FIRST_WAIT, Reopen};
 
 /// Atoms past the predefined ones, as the server interns them.
@@ -254,14 +254,14 @@ fn every_check_asks_afresh_on_one_window() {
 }
 
 #[test]
-fn a_refusal_keeps_the_replacement_window() {
+fn a_refusal_keeps_the_two_request_windows() {
     let (shared, probe) = probe();
     shared.answers.set(Owner::Refuses);
     assert_eq!(probe.ask(), Asked::Refused);
     shared.answers.set(Owner::Answers);
     assert_eq!(probe.ask(), answered(&["image/png"]));
     assert_eq!(shared.created().len(), 2);
-    assert_eq!(shared.destroyed(), vec![shared.created()[0]]);
+    assert!(shared.destroyed().is_empty());
 }
 
 #[test]
@@ -293,30 +293,6 @@ fn an_answer_to_another_requestor_with_the_current_time_is_not_taken() {
 }
 
 #[test]
-fn copy_reads_the_owner_during_a_targets_retry_wait() {
-    static LOGGED: AtomicBool = AtomicBool::new(false);
-    let shared = Shared::new();
-    let opens = Cell::new(0);
-    let mut reopen = Reopen::new(&LOGGED);
-    shared.answers.set(Owner::Silent);
-    assert!(matches!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(Asked::Lost(_))));
-    assert!(check(&mut reopen, &shared, &opens).is_none());
-    let requests = shared.requests();
-    let mut owner_cache = Reopen::new(&LOGGED);
-    let read_owner = || Some(Probe::new(Fake::new(Rc::clone(&shared))));
-    let owner = owner_for_copy(&mut owner_cache, || shared.clock.get(), read_owner);
-    assert_eq!(owner.ok(), Some(Some(OWNER)));
-    shared.owner.set(Some(OWNER + 1));
-    assert_eq!(owner_for_copy(&mut owner_cache, || shared.clock.get(), read_owner).ok(), Some(Some(OWNER + 1)));
-    assert_eq!(shared.requests(), requests);
-    assert!(check(&mut reopen, &shared, &opens).is_none());
-    shared.clock.set(shared.clock.get() + FIRST_WAIT);
-    shared.answers.set(Owner::Answers);
-    shared.holds(&[SVG]);
-    assert_eq!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(answered(&["image/svg+xml"])));
-}
-
-#[test]
 fn an_answer_to_another_selection_target_or_property_is_not_taken() {
     let (shared, probe) = probe();
     // The refusal leaves a replacement window for the stray answers.
@@ -340,33 +316,6 @@ fn an_answer_sent_in_pieces_is_lost() {
     assert!(matches!(probe.ask(), Asked::Lost(_)));
     assert_eq!(shared.deleted_properties.get(), 0, "abandoning INCR must not acknowledge its header");
     assert_eq!(shared.destroyed(), shared.created(), "the owner may still write pieces to that window");
-}
-
-#[test]
-fn a_failed_owner_lookup_during_retry_keeps_ownership_unknown() {
-    static LOGGED: AtomicBool = AtomicBool::new(false);
-    let shared = Shared::new();
-    let opens = Cell::new(0);
-    let mut reopen = Reopen::new(&LOGGED);
-    shared.answers.set(Owner::Silent);
-    assert!(matches!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(Asked::Lost(_))));
-    assert!(check(&mut reopen, &shared, &opens).is_none());
-    let mut owner_cache = Reopen::new(&LOGGED);
-    let lookup = || Some(Probe::new(Fake::new(Rc::clone(&shared))));
-    shared.broken.set(true);
-    let current = owner_for_copy(&mut owner_cache, || shared.clock.get(), lookup);
-    assert_eq!(owner_matches(OWNER, current), None);
-    shared.broken.set(false);
-    shared.clock.set(shared.clock.get() + FIRST_WAIT);
-    for (owner, expected) in [(None, false), (Some(OWNER + 1), false), (Some(OWNER), true)] {
-        shared.owner.set(owner);
-        let current = owner_for_copy(&mut owner_cache, || shared.clock.get(), lookup);
-        assert_eq!(owner_matches(OWNER, current), Some(expected));
-    }
-    shared.clock.set(shared.clock.get() + FIRST_WAIT);
-    shared.answers.set(Owner::Answers);
-    shared.holds(&[SVG]);
-    assert_eq!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(answered(&["image/svg+xml"])));
 }
 
 #[test]
@@ -622,38 +571,6 @@ fn a_slow_owner_lookup_shares_the_targets_deadline() {
 }
 
 #[test]
-fn owner_connections_are_reused_and_failed_opens_wait_before_retry() {
-    static LOGGED: AtomicBool = AtomicBool::new(false);
-    let shared = Shared::new();
-    let mut cache = Reopen::new(&LOGGED);
-    let opens = Cell::new(0);
-    let unavailable = Cell::new(true);
-    let open = || {
-        opens.set(opens.get() + 1);
-        (!unavailable.get()).then(|| Probe::new(Fake::new(Rc::clone(&shared))))
-    };
-    for _ in 0..3 {
-        assert!(owner_for_copy(&mut cache, || shared.clock.get(), open).is_err());
-    }
-    assert_eq!(opens.get(), 1);
-    shared.clock.set(shared.clock.get() + FIRST_WAIT);
-    unavailable.set(false);
-    assert_eq!(owner_for_copy(&mut cache, || shared.clock.get(), open).ok(), Some(Some(OWNER)));
-    shared.owner.set(Some(OWNER + 1));
-    assert_eq!(owner_for_copy(&mut cache, || shared.clock.get(), open).ok(), Some(Some(OWNER + 1)));
-    assert_eq!(opens.get(), 2);
-    shared.broken.set(true);
-    assert!(owner_for_copy(&mut cache, || shared.clock.get(), open).is_err());
-    shared.broken.set(false);
-    assert!(owner_for_copy(&mut cache, || shared.clock.get(), open).is_err());
-    assert_eq!(opens.get(), 2);
-    shared.clock.set(shared.clock.get() + FIRST_WAIT);
-    assert_eq!(owner_for_copy(&mut cache, || shared.clock.get(), open).ok(), Some(Some(OWNER + 1)));
-    assert_eq!(opens.get(), 3);
-    assert!(shared.requests().is_empty());
-}
-
-#[test]
 fn an_owner_change_retries_a_refusal_only_once() {
     let (shared, probe) = probe();
     shared.holds(&[SVG]);
@@ -664,7 +581,7 @@ fn an_owner_change_retries_a_refusal_only_once() {
     assert_eq!(probe.ask(), Asked::Refused);
     assert_eq!(shared.requests().len(), 4);
     assert_eq!(probe.ask(), answered(&["image/svg+xml"]));
-    assert_eq!(shared.created().len(), 3);
+    assert_eq!(shared.created().len(), 2);
 }
 
 #[test]
@@ -673,6 +590,61 @@ fn reconnects_reuse_one_answer_property() {
     for _ in 0..32 {
         assert_eq!(super::x11_wire::answer_property().as_deref(), Some(property.as_str()));
     }
+}
+
+fn authority_entry(family: u16, address: &[u8], display: &[u8], name: &[u8], cookie: &[u8]) -> Vec<u8> {
+    let mut bytes = family.to_be_bytes().to_vec();
+    for field in [address, display, name, cookie] {
+        bytes.extend_from_slice(&(field.len() as u16).to_be_bytes());
+        bytes.extend_from_slice(field);
+    }
+    bytes
+}
+
+#[test]
+fn authority_records_match_the_transport_display_and_cookie_protocol() {
+    use super::x11_wire::authority_bytes;
+    use x11rb::reexports::x11rb_protocol::xauth::Family;
+
+    let expected = Some((b"MIT-MAGIC-COOKIE-1".to_vec(), b"cookie".to_vec()));
+    let entry = authority_entry(256, b"host", b"3", b"MIT-MAGIC-COOKIE-1", b"cookie");
+    assert_eq!(authority_bytes(&entry, Family::LOCAL, b"host", 3), expected);
+    for (family, address, display) in [(Family::INTERNET, b"host".as_slice(), 3), (Family::LOCAL, b"elsewhere", 3), (Family::LOCAL, b"host", 4)] {
+        assert_eq!(authority_bytes(&entry, family, address, display), None);
+    }
+    for len in 0..entry.len() {
+        assert_eq!(authority_bytes(&entry[..len], Family::LOCAL, b"host", 3), None);
+    }
+    let mut entries = authority_entry(256, b"host", b"3", b"OTHER-PROTOCOL", b"wrong");
+    entries.extend_from_slice(&entry);
+    assert_eq!(authority_bytes(&entries, Family::LOCAL, b"host", 3), expected);
+    assert_eq!(authority_bytes(&entry, Family::WILD, b"elsewhere", 3), expected);
+    let wildcard = authority_entry(65535, b"elsewhere", b"", b"MIT-MAGIC-COOKIE-1", b"cookie");
+    assert_eq!(authority_bytes(&wildcard, Family::LOCAL, b"host", 99), expected);
+}
+
+#[test]
+fn authority_files_accept_regular_symlinks_and_reject_missing_nonfiles_and_oversize() {
+    use super::x11_wire::authority;
+    use x11rb::reexports::x11rb_protocol::xauth::Family;
+
+    let dir = crate::temp::TempDir::new("craft-x11-authority-files").unwrap();
+    let path = dir.path().join("authority");
+    assert_eq!(authority(&path, Family::LOCAL, b"host", 3), None);
+    assert_eq!(authority(dir.path(), Family::LOCAL, b"host", 3), None);
+    std::fs::write(&path, []).unwrap();
+    assert_eq!(authority(&path, Family::LOCAL, b"host", 3), None);
+    let mut bytes = authority_entry(256, b"host", b"3", b"MIT-MAGIC-COOKIE-1", b"cookie");
+    bytes.resize(1 << 20, 0);
+    std::fs::write(&path, &bytes).unwrap();
+    let expected = Some((b"MIT-MAGIC-COOKIE-1".to_vec(), b"cookie".to_vec()));
+    assert_eq!(authority(&path, Family::LOCAL, b"host", 3), expected);
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    assert_eq!(authority(&link, Family::LOCAL, b"host", 3), expected);
+    bytes.push(0);
+    std::fs::write(&path, &bytes).unwrap();
+    assert_eq!(authority(&path, Family::LOCAL, b"host", 3), None);
 }
 
 #[test]
@@ -695,6 +667,30 @@ fn a_wrapped_timestamp_uses_current_time_on_a_fresh_requestor() {
     assert_eq!(shared.request_time.get(), x11rb::CURRENT_TIME);
     assert_eq!(shared.requests().len(), 2);
     assert_ne!(shared.requests()[0], shared.requests()[1]);
+}
+
+#[test]
+fn completed_fallbacks_reuse_two_distinct_requestors() {
+    let (shared, probe) = probe();
+    shared.holds(&[SVG]);
+    shared.minimum_time.set(Some(0xffff_fff0));
+    for _ in 0..32 {
+        assert_eq!(probe.ask(), answered(&["image/svg+xml"]));
+    }
+    let windows = shared.created();
+    assert_eq!(windows.len(), 2);
+    assert_ne!(windows[0], windows[1]);
+    assert!(shared.destroyed().is_empty());
+    let requests = shared.requests();
+    let (pairs, remainder) = requests.as_chunks::<2>();
+    assert_eq!(pairs.len(), 32);
+    assert!(remainder.is_empty());
+    for pair in pairs {
+        assert_eq!(pair, windows.as_slice());
+    }
+    shared.answers.set(Owner::Silent);
+    assert!(matches!(probe.ask(), Asked::Lost(_)));
+    assert_eq!(shared.destroyed(), windows);
 }
 
 #[test]
@@ -938,14 +934,42 @@ fn native_x11_formats_and_grab_recovery() {
             "requestor IDs must not repeat"
         );
     }
-    let mut clipboard = SystemClipboard::new();
-    assert!(clipboard.formats().iter().any(|mime| mime == SVG));
+    let admission = Instant::now();
+    let mut cached = super::State::new();
+    assert!(cached.targets().unwrap().offered().iter().any(|mime| mime == SVG));
     conn.grab_server().unwrap().check().unwrap();
-    assert!(clipboard.formats().is_empty(), "a grabbed server must yield an unavailable result");
+    assert!(cached.targets().unwrap().offered().is_empty(), "a grabbed server must yield an unavailable result");
     conn.ungrab_server().unwrap().check().unwrap();
-    drop(clipboard);
-    let mut recovered = SystemClipboard::new();
-    assert!(recovered.formats().iter().any(|mime| mime == SVG), "a later native operation must recover");
+    assert!(
+        reopened(&mut cached.x11, Asker::User, || admission, super::x11::Targets::connect).is_none(),
+        "the same cache must retire the timed-out connection"
+    );
+    let mut handle = arboard::Clipboard::new().unwrap();
+    let flavors = [crate::clipboard::Flavor::new(crate::clipboard::TEXT, b"our text".to_vec())];
+    let plan = super::Plan::new(&flavors, None);
+    assert_eq!(super::write_arboard(&mut handle, &mut cached, &plan), Ok(0));
+    assert_eq!(super::owns(&mut cached, b"our marker"), None);
+    let selection = conn.intern_atom(false, b"CLIPBOARD").unwrap().reply().unwrap().atom;
+    conn.set_selection_owner(window, selection, x11rb::CURRENT_TIME).unwrap().check().unwrap();
+    assert_eq!(super::owns(&mut cached, b"our marker"), None, "arboard writes require content comparison, including after another owner takes over");
+    assert!(
+        reopened(&mut cached.x11, Asker::User, || admission, super::x11::Targets::connect).is_none(),
+        "copy must preserve the formats retry wait"
+    );
+    let retry = Instant::now() + FIRST_WAIT;
+    let recovered = reopened(&mut cached.x11, Asker::User, || retry, super::x11::Targets::connect).unwrap();
+    assert!(recovered.offered().iter().any(|mime| mime == SVG), "the same cache must recover after its controlled retry wait");
+    assert!(cached.targets().unwrap().offered().iter().any(|mime| mime == SVG));
+    let dir = crate::temp::TempDir::new("craft-x11-authority").unwrap();
+    let path = dir.path().join("authority");
+    assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
+    use x11rb::reexports::x11rb_protocol::xauth::Family;
+    for _ in 0..4 {
+        assert_eq!(super::x11_wire::authority(&path, Family::LOCAL, b"host", 3), None);
+    }
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, authority_entry(256, b"host", b"3", b"MIT-MAGIC-COOKIE-1", b"cookie")).unwrap();
+    assert_eq!(super::x11_wire::authority(&path, Family::LOCAL, b"host", 3), Some((b"MIT-MAGIC-COOKIE-1".to_vec(), b"cookie".to_vec())));
     conn.send_event(false, window, EventMask::NO_EVENT, ClientMessageEvent::new(32, window, quit, [0; 5])).unwrap().check().unwrap();
     worker.join().unwrap();
 }
