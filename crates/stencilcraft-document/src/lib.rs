@@ -299,7 +299,8 @@ pub struct RasterImage {
     pub y_mm: f64,
     pub width_mm: f64,
     pub height_mm: f64,
-    /// Clockwise rotation about the image's centre, in degrees (0 upright). Kept in
+    /// Rotation about the image's centre, in degrees (0 upright). A positive angle turns the
+    /// +x axis toward +y: clockwise where y grows downward, as the app draws it. Kept in
     /// (-180, 180] so a turned image stays stable across saves.
     #[serde(default, skip_serializing_if = "rotation_is_zero")]
     pub rotation_deg: f64,
@@ -318,7 +319,8 @@ impl RasterImage {
         kurbo::Point::new(self.x_mm + self.width_mm / 2.0, self.y_mm + self.height_mm / 2.0)
     }
 
-    /// The four corners in millimetres, clockwise from the top left, after the turn.
+    /// The four corners in millimetres, in the order top left, top right, bottom right, bottom
+    /// left before the turn, then turned by `rotation_deg`.
     pub fn corners(&self) -> [kurbo::Point; 4] {
         let turn = kurbo::Affine::rotate_about(self.rotation_deg.to_radians(), self.centre());
         [
@@ -556,13 +558,14 @@ impl Document {
         Ok(self.layers.remove(layer_index))
     }
 
-    /// Drops member ids that reference no shape or image and deduplicates repeats,
-    /// keeping first-seen order within each layer and operation.
+    /// Drops member ids that reference no shape (layers) or no shape or image (operations)
+    /// and deduplicates repeats, keeping first-seen order within each layer and operation.
     pub fn prune_members(&mut self) {
-        let live: std::collections::BTreeSet<u64> = self.shapes.iter().map(|s| s.id).chain(self.images.iter().map(|i| i.id)).collect();
+        let shape_ids: std::collections::BTreeSet<u64> = self.shapes.iter().map(|s| s.id).collect();
+        let live: std::collections::BTreeSet<u64> = shape_ids.iter().copied().chain(self.images.iter().map(|i| i.id)).collect();
         for layer in &mut self.layers {
             let mut seen = std::collections::BTreeSet::new();
-            layer.members.retain(|id| live.contains(id) && seen.insert(*id));
+            layer.members.retain(|id| shape_ids.contains(id) && seen.insert(*id));
         }
         for op in &mut self.operations {
             let mut seen = std::collections::BTreeSet::new();
@@ -1028,6 +1031,9 @@ mod tests {
         let mut member = doc.clone();
         member.layers[0].members.push(id);
         assert!(member.validate_model().is_err(), "an image cannot satisfy a shape membership");
+        member.prune_members();
+        assert!(member.validate_model().is_ok(), "pruning leaves a layer a model check accepts");
+        assert!(!member.layers[0].members.contains(&id), "a layer keeps shapes only");
     }
 
     #[test]

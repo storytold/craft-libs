@@ -76,8 +76,14 @@ pub fn path_to_polylines(path: &BezPath, steps: usize) -> Vec<Polyline> {
     let mut current: Option<Polyline> = None;
     let mut start = Point::ZERO;
     let mut cursor = Point::ZERO;
+    // After a close, a drawing command with no new move continues from the subpath start.
+    let mut reopen = false;
 
     for elem in path.elements() {
+        if reopen && current.is_none() && !matches!(*elem, kurbo::PathEl::MoveTo(_) | kurbo::PathEl::ClosePath) {
+            current = Some(Polyline { points: vec![start], closed: false });
+        }
+        reopen = false;
         match *elem {
             kurbo::PathEl::MoveTo(p) => {
                 if let Some(done) = current.take() {
@@ -101,6 +107,10 @@ pub fn path_to_polylines(path: &BezPath, steps: usize) -> Vec<Polyline> {
                         pl.points.pop();
                     }
                 }
+                if let Some(done) = current.take() {
+                    out.push(done);
+                }
+                reopen = true;
                 cursor = start;
             }
             kurbo::PathEl::QuadTo(c, p) => {
@@ -301,6 +311,24 @@ mod tests {
         // repeat the start point because the endpoint differs from it.
         assert_eq!(lines[0].points.len(), 9);
         assert_eq!(lines[0].points.last(), Some(&Point::new(0.0, 20.0)));
+    }
+
+    #[test]
+    fn a_line_after_a_close_starts_a_new_subpath_at_the_start() {
+        let a = Point::new(0.0, 0.0);
+        let mut p = BezPath::new();
+        p.move_to(a);
+        p.line_to(Point::new(10.0, 0.0));
+        p.line_to(Point::new(10.0, 10.0));
+        p.line_to(a);
+        p.close_path();
+        p.line_to(Point::new(0.0, 5.0));
+        let lines = path_to_polylines(&p, 4);
+        assert_eq!(lines.len(), 2, "the close ends the first polyline");
+        assert!(lines[0].closed);
+        assert!(!lines[1].closed);
+        assert_eq!(lines[1].points.first(), Some(&a), "the next subpath starts where the closed one began");
+        assert_eq!(lines[1].points.last(), Some(&Point::new(0.0, 5.0)));
     }
 
     #[test]
