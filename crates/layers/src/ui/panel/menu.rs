@@ -237,17 +237,36 @@ fn label_rows<T: LayerTree>(tree: &T, target: &MenuTarget<T::Id>, selected: &[T:
 /// Shows the menu the last context request chose, hanging from `opener` (the list). A right-click
 /// on a row opens it at the pointer; a layer row's menu ends with the Label Color submenu where the tree asks for it,
 /// under the tree's title for it ([`LayerTree::label_color_menu_title`]).
+///
+/// A menu that closes forgets its target: a right-click the list asks no menu for (one that moved past the click slop)
+/// still opens the context menu, and must not bring back the menu of the row asked for before, whose items would act
+/// on that row's layers (photocraft#23501).
 pub(super) fn show_row_menus<T: LayerTree>(
     ui: &mut Ui,
     cx: &PanelContext<'_, T>,
     opener: &Response,
     row_menu: Option<&RowMenu<'_, T::Id>>,
-    session: &Session<T::Id>,
+    session: &mut Session<T::Id>,
 ) -> Vec<LayersEvent<T::Id>> {
+    let (events, closed) = show_open_menu(ui, cx, opener, row_menu, session);
+    if closed {
+        session.menu = None;
+    }
+    events
+}
+
+/// Shows the menu of `session`'s target, with whether it closed this pass.
+fn show_open_menu<T: LayerTree>(
+    ui: &mut Ui,
+    cx: &PanelContext<'_, T>,
+    opener: &Response,
+    row_menu: Option<&RowMenu<'_, T::Id>>,
+    session: &Session<T::Id>,
+) -> (Vec<LayersEvent<T::Id>>, bool) {
     let words = cx.words;
     match session.menu.clone() {
         Some(OpenMenu::Row(target)) => {
-            let Some(menu) = row_menu else { return Vec::new() };
+            let Some(menu) = row_menu else { return (Vec::new(), false) };
             let rows = menu(&target);
             let colored = label_rows(cx.tree, &target, &cx.selection.layers);
             let current = colored.as_deref().and_then(|rows| shared_label(cx.tree, rows));
@@ -264,19 +283,19 @@ pub(super) fn show_row_menus<T: LayerTree>(
                 }
                 ran.map(RowPick::Command).or(color.map(RowPick::Color))
             });
-            match shown.inner.flatten() {
+            let closed = shown.output.closed.is_some();
+            let events = match shown.inner.flatten() {
                 Some(RowPick::Command(command)) => vec![LayersEvent::Menu { target, command }],
                 Some(RowPick::Color(color)) => colored.map(|rows| LayersEvent::LabelColor { rows, color }).into_iter().collect(),
                 None => Vec::new(),
-            }
+            };
+            (events, closed)
         }
         Some(OpenMenu::Eye { layer, rows, current }) => {
             let visible = cx.tree.info(&layer).visible;
-            let picked = Menu::context(words.label_color_menu.clone(), opener)
-                .show(ui, |ui, _| eye_rows(ui, words, cx.list_words, visible, current))
-                .inner
-                .flatten();
-            match picked {
+            let shown = Menu::context(words.label_color_menu.clone(), opener).show(ui, |ui, _| eye_rows(ui, words, cx.list_words, visible, current));
+            let closed = shown.output.closed.is_some();
+            let events = match shown.inner.flatten() {
                 Some(EyePick::Visibility) => {
                     let label = if visible { &words.hide_this_layer } else { &words.show_this_layer };
                     let edit = EditEvent::set(Mixed::Same(visible), !visible, Arc::from(label.as_str()), None);
@@ -285,8 +304,9 @@ pub(super) fn show_row_menus<T: LayerTree>(
                 Some(EyePick::Others) => vec![LayersEvent::ShowOnly(LayerRowKey::Layer(layer))],
                 Some(EyePick::Color(color)) => vec![LayersEvent::LabelColor { rows, color }],
                 None => Vec::new(),
-            }
+            };
+            (events, closed)
         }
-        None => Vec::new(),
+        None => (Vec::new(), false),
     }
 }
