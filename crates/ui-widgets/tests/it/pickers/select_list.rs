@@ -329,41 +329,54 @@ fn step_name<V>(event: &craft_behavior::EditEvent<V>) -> &'static str {
     }
 }
 
-/// The wheel over the field steps the pick with the list open too, one entry per line a turn carries, and takes over
-/// the row the keys previewed: the run commits once when the wheel stops, with nothing put back.
+/// The wheel over the field steps the pick with the list open too, one entry per line a turn carries, on from the row
+/// the keys previewed. It only previews: the wheel's end leaves the list open and adds no history step, Enter then
+/// commits the stepped entry once, and Escape puts the value back.
 #[trial]
-fn the_wheel_steps_the_open_select_a_line_an_entry_and_commits_when_it_stops() {
+fn the_wheel_previews_the_open_select_a_line_an_entry_and_leaves_the_commit_to_a_pick() {
     use craft_behavior::GESTURE_GAP;
     use craft_ui::testing::pointer::{moved, wheel_lines};
     use std::cell::RefCell;
     use std::rc::Rc;
-    let value = Rc::new(RefCell::new(1u8));
-    let steps: Rc<RefCell<Vec<&'static str>>> = Rc::default();
-    let (held, seen) = (value.clone(), steps.clone());
-    let mut fixture = Fixture::new(move |ui| {
-        let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Three"), Entry::new(4u8, "Four"), Entry::new(5u8, "Five")];
-        let mut guard = held.borrow_mut();
-        let out = Select::new("Pick", Bind::bound(&mut *guard), &entries).show(ui);
-        seen.borrow_mut().extend(out.events.iter().map(step_name));
-    });
-    fixture.settle();
-    fixture.key(Key::Tab, Modifiers::NONE);
-    fixture.key(Key::ArrowDown, Modifiers::ALT);
-    fixture.settle();
-    assert!(list_open(&mut fixture), "Alt+Down opens the list");
-    let face = fixture.by_role(Role::COMBO_BOX).first().expect("the field").rect;
-    fixture.key(Key::ArrowDown, Modifiers::NONE);
-    fixture.settle();
-    assert_eq!(*value.borrow(), 2, "the keys preview Two");
-    fixture.frame(vec![moved(face.center())]);
-    fixture.frame(vec![wheel_lines(-2.0)]);
-    assert_eq!(*value.borrow(), 4, "a turn of two lines down steps two entries on from the previewed one");
-    assert!(!steps.borrow().contains(&"commit"), "nothing commits while the wheel turns: {:?}", steps.borrow());
-    fixture.advance(GESTURE_GAP * 2.0).idle(3);
-    let steps = steps.borrow();
-    assert_eq!(steps.iter().filter(|step| **step == "commit").count(), 1, "the wheel's end commits the run once: {steps:?}");
-    assert!(!steps.contains(&"cancel"), "and puts nothing back: {steps:?}");
-    assert_eq!(*value.borrow(), 4);
+    for (close, kept) in [(Key::Enter, true), (Key::Escape, false)] {
+        let value = Rc::new(RefCell::new(1u8));
+        let steps: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+        let (held, seen) = (value.clone(), steps.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let entries =
+                [Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Three"), Entry::new(4u8, "Four"), Entry::new(5u8, "Five")];
+            let mut guard = held.borrow_mut();
+            let out = Select::new("Pick", Bind::bound(&mut *guard), &entries).show(ui);
+            seen.borrow_mut().extend(out.events.iter().map(step_name));
+        });
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.key(Key::ArrowDown, Modifiers::ALT);
+        fixture.settle();
+        assert!(list_open(&mut fixture), "Alt+Down opens the list");
+        let face = fixture.by_role(Role::COMBO_BOX).first().expect("the field").rect;
+        fixture.key(Key::ArrowDown, Modifiers::NONE);
+        fixture.settle();
+        assert_eq!(*value.borrow(), 2, "the keys preview Two");
+        fixture.frame(vec![moved(face.center())]);
+        fixture.frame(vec![wheel_lines(-2.0)]);
+        assert_eq!(*value.borrow(), 4, "a turn of two lines down steps two entries on from the previewed one");
+        fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        assert!(list_open(&mut fixture), "the wheel's end leaves the list open");
+        assert!(!steps.borrow().iter().any(|step| *step == "commit" || *step == "cancel"), "nor ends the preview: {:?}", steps.borrow());
+        fixture.key(close, Modifiers::NONE);
+        fixture.settle();
+        assert!(!list_open(&mut fixture), "{close:?} closes the list");
+        let steps = steps.borrow();
+        let commits = steps.iter().filter(|step| **step == "commit").count();
+        if kept {
+            assert_eq!(commits, 1, "Enter commits the stepped entry once: {steps:?}");
+            assert_eq!(*value.borrow(), 4);
+        } else {
+            assert_eq!(commits, 0, "Escape commits nothing: {steps:?}");
+            assert_eq!(*value.borrow(), 1, "and puts the value back");
+        }
+    }
 }
 
 /// What an open list shows: the window, the select's field, the popup, the list, its option rows and

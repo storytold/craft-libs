@@ -154,8 +154,8 @@ impl<'a> ListActions<'a> {
 /// has no focus and its list is closed. The field is as wide as its widest entry, placeholder or mixed word, at least a
 /// field length, so it keeps its width whichever is shown. A content-sized select fits that widest face, up to a field
 /// length; a longer one elides. A [`number_cell`](Select::number_cell) select is one number cell wide, as a number
-/// field is. A wheel run is one edit gesture, committed when the wheel gesture ends; over the open list it takes over
-/// the entry the keys previewed.
+/// field is. A wheel run over the closed field is one edit gesture, committed when the wheel gesture ends; over the
+/// open list the wheel previews as the keys do, from the entry they previewed, and a pick commits.
 ///
 /// The face shows the picked entry's [closed label](Entry::closed_label) where it has one; the list, type-ahead and
 /// the accessible value keep the full label. A [`picture`](Select::picture) draws each entry's thumbnail in its row
@@ -239,6 +239,8 @@ pub struct Select<'a, T: Value + 'static> {
     /// The glyph a [`SelectLook::Mark`] face shows after its text, in place of the chevron.
     #[prop]
     mark: Option<IconSpec<'static>>,
+    /// The entry the wheel stepped the open list to this pass, whose row the list then leads with.
+    wheeled: Option<usize>,
 }
 
 impl<'a, T: Value + 'static> Select<'a, T> {
@@ -268,6 +270,7 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             no_wheel_when_focused: false,
             look: SelectLook::Field,
             mark: None,
+            wheeled: None,
         }
         .label(label)
     }
@@ -488,9 +491,10 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             self.closed_keys(cx, list, &stops);
         }
         // The wheel steps the pick over the field with the list open or closed, one stop a notch, down for a step
-        // forward (as a combo box and a tab strip step); a run over the open list takes over the rows the keys
-        // previewed. The end share of the gesture has no scroll and commits the run. A select that keeps the wheel out
-        // while it has focus takes the notches and drops them; a new gesture's start still commits a run left open.
+        // forward (as a combo box and a tab strip step). Closed, the notches are a run the gesture's end share, which
+        // has no scroll, commits. Open, they only preview, as the keys do, and the list's pick, Tab, Escape or a press
+        // outside ends the gesture; a run left from the closed field is committed first. A select that keeps the wheel
+        // out while it has focus takes the notches and drops them; a new gesture's start still commits a run left open.
         let wheel_held = self.no_wheel_when_focused && (cx.is_focused() || list.is_open(cx));
         if let Some(wheel) = cx.take_wheel() {
             if matches!(wheel.phase, WheelPhase::End) || (wheel_held && matches!(wheel.phase, WheelPhase::Start)) {
@@ -504,8 +508,16 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                 for _ in 0..along.abs().round() as usize {
                     to = step_stop(&stops, to, along < 0.0);
                 }
-                if let Some(value) = to.and_then(|to| self.entries[to].value()) {
-                    cx.wheel_run(wheel.phase, Some(value.clone()));
+                if let Some((at, value)) = to.and_then(|to| Some(to).zip(self.entries[to].value())) {
+                    if !list.is_open(cx) {
+                        cx.wheel_run(wheel.phase, Some(value.clone()));
+                    } else {
+                        if cx.in_wheel_run() {
+                            cx.commit();
+                        }
+                        cx.propose(value.clone());
+                        self.wheeled = Some(at);
+                    }
                 }
             }
         }
@@ -548,6 +560,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let name = cx.label();
         let words = cx.words::<PickerWords>();
         let held = self.position(cx.value());
+        let wheeled = self.wheeled.take();
         let (searchable, dress, picture) =
             (self.searchable, self.decorate.as_ref(), self.picture.as_ref().map(|picture| (picture, self.picture_aspect)));
         let kept =
@@ -598,8 +611,9 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             // Under command rows as wide as the list's widest row, each option spans the list too, its pick filling
             // the row (a workspace menu's longest command is wider than its names).
             let options = if list_actions.is_some() { options.sizing(Sizing::FillWidth) } else { options };
-            // The reveal is a one-shot request: made on the opening pass only, it does not fight the keys after.
-            let options = match held.filter(|_| Popup::opening(popup, cx)) {
+            // The reveal is a one-shot request: made on the opening pass and on a wheel step only, it does not fight
+            // the keys after; the wheel's entry leads, so Enter picks it.
+            let options = match held.filter(|_| Popup::opening(popup, cx)).or(wheeled) {
                 Some(at) => options.reveal(at),
                 None => options,
             };
