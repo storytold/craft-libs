@@ -255,6 +255,8 @@ pub(super) struct Writer {
     table_breaks: Vec<bool>,
     /// Each table's own space above and below, points.
     table_spaces: Vec<[Option<f32>; 2]>,
+    /// Whether each table's columns run right to left (`style:writing-mode`, §20.404.7).
+    table_dirs: Vec<bool>,
     /// Row styles: their `style:table-row-properties` attributes.
     row_styles: Vec<String>,
     /// The master page (and page-number restart) each table in `tables` starts.
@@ -328,6 +330,8 @@ pub(super) struct Writer {
     /// Form controls written (`form:*` elements for `office:forms`), and whether this writer's
     /// text may hold them (the body's; not headers and footers).
     pub(super) forms: Vec<String>,
+    /// Rewritten radio control id → original containing form identity.
+    pub(super) radio_forms: HashMap<String, u32>,
     pub(super) forms_allowed: bool,
     /// The theme's accent colours, which charts' series are drawn in.
     pub(super) accents: Vec<craft_wordmodel::Rgb>,
@@ -655,6 +659,9 @@ impl Writer {
                             // its own text fields), not its sunken 3D one.
                             let flat = if xml.starts_with("<form:text ") || xml.starts_with("<form:textarea") { " fo:border=\"solid\"" } else { "" };
                             self.forms.push(xml);
+                            if let Some(radio) = control.radio_state() {
+                                self.radio_forms.insert(id.clone(), radio.form);
+                            }
                             // Placed by a style, standing on the baseline or raised as it was read
                             // (LibreOffice puts a control with no placement at the line's top).
                             let raise = control.form_raise.filter(|r| r.is_finite()).map(|r| r.clamp(-1584.0, 1584.0)).unwrap_or(0.0);
@@ -1198,21 +1205,19 @@ impl Writer {
             // Aligned, or narrower than the text: as wide as its columns, with its relative width.
             let (align, pct) = self.table_looks.get(i).copied().unwrap_or_default();
             let brk = if self.table_breaks.get(i).copied().unwrap_or(false) { " fo:break-before=\"page\"" } else { "" };
-            let align = match align {
-                Some(Align::Left) => "left",
-                Some(Align::Center) => "center",
-                Some(Align::Right) => "right",
-                _ if pct.is_some() => "left",
-                _ => "margins",
-            };
+            let rtl = self.table_dirs.get(i).copied().unwrap_or(false);
+            let align = tables::odf_align(align, pct.is_some(), rtl);
             let rel = pct.map(|p| format!(" style:rel-width=\"{}%\"", (p * 100.0).round() / 100.0)).unwrap_or_default();
             let space: String = ["fo:margin-top", "fo:margin-bottom"]
                 .iter()
                 .zip(self.table_spaces.get(i).copied().unwrap_or_default())
                 .filter_map(|(k, v)| v.filter(|v| v.is_finite() && *v > 0.0).map(|v| format!(" {k}=\"{}\"", pt(v.min(1584.0)))))
                 .collect();
+            // Stated either way, so a file's default table direction kept as read (§16.4) can't
+            // turn a table written left to right.
+            let dir = if rtl { " style:writing-mode=\"rl-tb\"" } else { " style:writing-mode=\"lr-tb\"" };
             s.push_str(&format!(
-                "<style:style style:name=\"Table{tn}\" style:family=\"table\"{master}><style:table-properties style:width=\"{}\"{rel} table:align=\"{align}\"{space}{number}{brk}/></style:style>",
+                "<style:style style:name=\"Table{tn}\" style:family=\"table\"{master}><style:table-properties style:width=\"{}\"{rel} table:align=\"{align}\"{space}{number}{brk}{dir}/></style:style>",
                 pt(total)
             ));
             for (c, w) in widths.iter().enumerate() {

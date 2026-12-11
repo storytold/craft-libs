@@ -230,6 +230,15 @@ pub fn move_actions<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, unit: &DragU
     let moved = moving_panels(layout, unit);
     let one = |action: Action<P>| Ok(vec![action]);
     match to {
+        // A panel docked as a tab of the group it is already in, at no tab in particular, keeps its place there.
+        DockTo::Tabs { ref anchor, before: None }
+            if matches!(unit, DragUnit::Panel(_))
+                && anchor != panel
+                && layout.place(panel).is_some()
+                && layout.place(panel) == layout.place(anchor) =>
+        {
+            Ok(Vec::new())
+        }
         DockTo::Tabs { anchor, before } => one(beside(unit, anchor, DockPlacement::tab(before))),
         DockTo::Beside { anchor, side } => {
             let placement = DockPlacement::for_zone(layout, &anchor, side)?;
@@ -290,6 +299,49 @@ fn minimized<P: Clone + Eq + Hash>(layout: &Layout<P>, panel: &P) -> bool {
 /// Whether `column` may collapse to icons: every panel in it collapses ([`Permissions::collapses`]).
 fn collapses<P: Clone + Eq + Hash>(scene: &DockScene<'_, P>, column: &Column<P>) -> bool {
     column.panels().all(|panel| scene.policy(panel).collapses)
+}
+
+/// How the panel commands name themselves in a panel's menu. An app sets it once at its root (`RootEnv::values`);
+/// `DockArea` reads it when it publishes the commands' states ([`DockCommandNames::retitle`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum DockCommandNames {
+    /// The commands' own labels: Float, Float Tab Group, Close and Close Tab Group.
+    #[default]
+    Short,
+    /// Each names what it acts on: Undock Panel, Undock Panel Group, Close Panel and Close Panel Group, so a panel
+    /// menu that also closes a document never shows two bare Close rows. FilmCraft's.
+    Panel,
+}
+
+craft_ui::words! {
+    /// The panel commands' names under [`DockCommandNames::Panel`].
+    pub struct DockCommandWords {
+        undock_panel: "dockCommands.undockPanel" = "Undock Panel";
+        undock_group: "dockCommands.undockGroup" = "Undock Panel Group";
+        close_panel: "dockCommands.closePanel" = "Close Panel";
+        close_group: "dockCommands.closeGroup" = "Close Panel Group";
+    }
+}
+
+impl DockCommandNames {
+    /// Titles the states of [`dock_states`] as this naming reads: `Short` leaves them as they are, so the commands
+    /// show their own labels; `Panel` gives Float, Float Tab Group, Close and Close Tab Group the names in `words`.
+    pub fn retitle(self, states: &mut [(DockCommands, CommandState)], words: &DockCommandWords) {
+        if self == DockCommandNames::Short {
+            return;
+        }
+        for (command, state) in states.iter_mut() {
+            let title = match command {
+                DockCommands::FloatPanel => &words.undock_panel,
+                DockCommands::FloatGroup => &words.undock_group,
+                DockCommands::ClosePanel => &words.close_panel,
+                DockCommands::CloseGroup => &words.close_group,
+                _ => continue,
+            };
+            *state = std::mem::take(state).title(title.as_str());
+        }
+    }
 }
 
 /// The state of each panel command for `panel`: enabled as its permissions and place allow. Collapse to Icons applies

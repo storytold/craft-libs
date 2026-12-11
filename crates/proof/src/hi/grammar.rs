@@ -12,6 +12,7 @@ pub fn check(text: &str) -> Vec<Issue> {
 const RULES: Rules = Rules {
     lang: ProofLang::Hi,
     script: &crate::devanagari::SCRIPT,
+    in_parts: None,
     repeated_word: "दोहराया गया शब्द",
     space_before_punctuation: "विराम चिह्न से पहले रिक्त स्थान",
     double_space: "दोहरा रिक्त स्थान",
