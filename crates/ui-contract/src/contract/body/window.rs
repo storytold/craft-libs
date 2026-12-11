@@ -78,7 +78,7 @@ impl WindowParts {
         let window = windows::shell_of(ctx, viewport).window;
         let framed_by_app = window.chrome != WindowChrome::Native;
         let sized_by_os = matches!(window.state, WindowState::Maximized | WindowState::Fullscreen) || windows::os_resizes(ctx, viewport);
-        WindowParts { band: framed_by_app && window.state != WindowState::Fullscreen, grips: framed_by_app && !sized_by_os }
+        WindowParts { band: windows::band_stands_in(ctx, viewport), grips: framed_by_app && !sized_by_os }
     }
 }
 
@@ -106,14 +106,6 @@ pub(super) fn top_band(props: &ContainerProps, ctx: &Context, id: Id, tokens: &U
 /// `size.handle.sm`. A corner grip reaches twice as far along each of its edges.
 pub fn grip_band(tokens: &UiTokens) -> f32 {
     tokens.tokens().size.handle.sm
-}
-
-/// Whether the platform answers the hit test of `viewport`'s undecorated window itself, as it does for a window whose
-/// hit-test sink is installed (`WindowHost::install_hit_sink`): it takes the move, edge and caption hits from the
-/// window's exclusive parts, so a press on the move band or a grip never reaches the app as a move.
-fn answered_by_platform(ctx: &Context, viewport: ViewportId) -> bool {
-    let shell = windows::shell_of(ctx, viewport);
-    shell.caps.contains(Caps::OS_RESIZES_UNDECORATED) && shell.window.chrome == WindowChrome::Integrated && windows::hit_sink_installed(ctx, viewport)
 }
 
 /// The viewport of the OS window a container's move and resize parts act on: a viewport mount's own window, the
@@ -612,7 +604,7 @@ impl BodyHooks<'_> {
                 self.window_resize(viewport, &limits, core);
             }
         }
-        if answered_by_platform(&core.ctx, viewport) {
+        if windows::answered_by_platform(&core.ctx, viewport) {
             return;
         }
         let app_moves = windows::app_moves(&core.ctx, viewport);

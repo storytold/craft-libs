@@ -20,8 +20,8 @@ use super::{Tab, TabPartEvent, TabRole};
 use crate::buttons::IconButton;
 use crate::contract::{
     Access, Animate as _, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps,
-    ContextMenuRequest, Cx, DropKind, DropMark, Entry, ListDrag, Meta, Name, NoValue, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
-    Pointer as _, PopupKind, Props as _, Remember as _, Role, RowState, SelectMode, Show as _, ShowContainer as _, ShowShape, Sizing,
+    ContextMenuRequest, Cx, DropKind, DropMark, Entry, ListDrag, Meta, MoveBandCursor, Name, NoValue, Outcome, OverlayUi, Overlays as _, PaintUi,
+    PartsCx, Pointer as _, PopupKind, Props as _, Remember as _, Role, RowState, SelectMode, Show as _, ShowContainer as _, ShowShape, Sizing,
     WindowDropTarget, WordSetCx as _, spec,
 };
 use crate::list::{DropTest, RowTest};
@@ -29,10 +29,11 @@ use crate::menu::Menu;
 use crate::primitives::{PaintShape, StrokeWidth};
 use crate::runtime::commands::FireSource;
 use crate::runtime::env::Label;
+use crate::runtime::windows::{self, OnMoveBand, WindowHit};
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx};
 use craft_behavior::fit::{FitItem, fit_items};
 use craft_behavior::{
-    Flow, HitLevel, HitPriority, IconId, Insets, ItemLayout, ItemSource, Metrics, NavShape, PartKey, PressPhase, ScrollPos, Selection,
+    CursorIcon, Flow, HitLevel, HitPriority, IconId, Insets, ItemLayout, ItemSource, Metrics, NavShape, PartKey, PressPhase, ScrollPos, Selection,
     SelectionChange, Sense,
 };
 use egui::{Id, Pos2, Rect, Response, Vec2};
@@ -51,6 +52,9 @@ const ENDS: &str = "ends";
 /// One contextual tab fading out: `GHOST.at(position among the tabs fading out)`, a part with no sense that its face
 /// is painted on.
 const GHOST: PartKey = PartKey::new("ghost");
+
+/// The strip's empty room on the move band of a window's title bar (`OnMoveBand`): a press there moves the window.
+const BAND: PartKey = PartKey::new("band");
 
 /// A tab dragged away from every strip and released: the tabs the drag carried and where the pointer was. A tool rail
 /// reports a group torn off a flyout as one too, its slot as both `keys` and `grabbed`.
@@ -95,9 +99,11 @@ pub struct TabStripOutput<K> {
     /// tabs resolves its insertion index.
     pub tab_rects: Vec<(K, Rect)>,
     /// A drag started this pass on the strip's empty room, the part of its row no tab and no overflow button takes.
-    /// A host makes the room a handle of its own, such as the room a dock group is dragged by.
+    /// A host makes the room a handle of its own, such as the room a dock group is dragged by. Never on the move band of
+    /// a title bar, where the room moves the window.
     pub empty_drag: bool,
-    /// The second press of a double click went down on the strip's empty room this pass.
+    /// The second press of a double click went down on the strip's empty room this pass. Never on the move band of a
+    /// title bar, where the double click acts on the window as the band's does.
     pub empty_double: bool,
     /// The overflow button, when some tabs do not fit: its rect in screen space and the id of its accessibility node.
     pub overflow: Option<(Rect, Id)>,
@@ -603,6 +609,10 @@ impl<K> TabEntryKeys<'_, K> {
 /// every tab; panel tabs shrink before they overflow and the menu lists the hidden ones. The shown tab is always
 /// visible. A tab dragged out of the strip and released where no other strip, dock or drop target takes it is
 /// reported as `torn_off`.
+///
+/// In a window's title bar (`OnMoveBand`) the strip's empty room is part of the bar's move band: a drag there moves the
+/// window, a double click acts on it as on the rest of the bar, and the window's hit test answers the room as a drag
+/// area.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(collection, overlay, probe(TabStrip<'static, usize>))]
 pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> {
@@ -894,6 +904,26 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
         rest.rect()
     }
 
+    /// Declares the empty room as the part that moves the window ([`BAND`]) when the strip stands on the move band of
+    /// a title bar that acts on its window (`OnMoveBand`) and the band stands (`windows::band_stands`): the room is a
+    /// drag area of the window's hit test, and [`Component::update`] moves the window from it elsewhere. Its hit area
+    /// is the room as it is, never grown over a tab.
+    fn band_part(&self, cx: &mut PartsCx<'_, Self>) {
+        let ctx = cx.ui.ctx().clone();
+        if !cx.env.get::<OnMoveBand>().0 || !windows::band_stands(&ctx) {
+            return;
+        }
+        let room = self.empty_room(cx.content_rect, cx.flow.is_rtl());
+        if !room.is_positive() {
+            return;
+        }
+        // As the band's: the hand unless the app asks for the arrow, and the arrow on a bar the OS frames (macOS).
+        let hand = cx.env.get::<MoveBandCursor>() == MoveBandCursor::Hand && !windows::band_keeps_arrow(&ctx);
+        let part = cx.part(BAND, room).sense(Sense::DRAG).exact_hit().pointer_only("the Move command of the window command set does the same");
+        let part = if hand { part.cursor(CursorIcon::Grab).drag_cursor(CursorIcon::Grabbing) } else { part };
+        part.exclusive(WindowHit::Move);
+    }
+
     /// The shown tabs' rects in screen space, mirrored under right-to-left.
     fn tab_rects(&self, cx: &Cx<'_, Self>) -> Vec<(K, Rect)> {
         let flow = craft_behavior::Flow::new(cx.core.content_rect, cx.flow.is_rtl());
@@ -1085,17 +1115,20 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
                 let _ = cx.part(GHOST.at(at as u64), flow.span(start, width));
             }
         }
+        self.band_part(cx);
     }
 
-    /// A drag or a double click that starts on the empty room is reported; a drag of this strip's tabs that no target
-    /// takes is a tear-off.
+    /// A drag or a double click that starts on the empty room is reported, except on a title bar's move band, where it
+    /// acts on the window ([`windows::follow_band`]); a drag of this strip's tabs that no target takes is a tear-off.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let press = *cx.press();
         let origin = match press.phase {
             PressPhase::Down { start, .. } | PressPhase::DragStart { start, .. } => Some(start.origin),
             _ => None,
         };
-        if let Some(origin) = origin
+        if let Some(band) = cx.part_if_declared(BAND) {
+            windows::follow_band(&cx.core.ctx, &band.press, band.hovered);
+        } else if let Some(origin) = origin
             && self.empty_room(cx.core.content_rect, cx.flow.is_rtl()).contains(origin)
         {
             self.empty_drag = matches!(press.phase, PressPhase::DragStart { .. });
