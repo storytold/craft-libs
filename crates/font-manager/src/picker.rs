@@ -8,7 +8,7 @@ pub(crate) mod banner;
 #[path = "picker/empty_text_tests.rs"]
 pub(crate) mod empty_text_tests;
 pub(crate) mod rank;
-mod rows;
+pub(crate) mod rows;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
@@ -31,6 +31,7 @@ use craft_ui::primitives::{IconSpec, TextKey, TextOptions, TextRun};
 use craft_ui::runtime::edit::PreviewWatch;
 use craft_ui::runtime::env::{EnvView, Label, Word};
 use craft_ui::runtime::memory::StageAccess;
+use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::style::{ComponentStyle, Metrics, Stateful, States, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_ui::text::{Adornment, FieldStyle, place, reserve};
 use egui::{Rect, Response, Vec2};
@@ -66,6 +67,13 @@ craft_ui::words! {
         classes: "fontPicker.classes" = "Filter by class";
         all_classes: "fontPicker.allClasses" = "All Classes";
         clear_all: "fontPicker.clearAll" = "Clear All";
+        /// The active filters, in toolbar order, under the filter controls.
+        filtering: template "fontPicker.filtering" = "Filtering {filters}";
+        filtering_variable: "fontPicker.filteringVariable" = "Variable fonts";
+        filtering_favorites: "fontPicker.filteringFavorites" = "Favorites";
+        filtering_similar: "fontPicker.filteringSimilar" = "Similar fonts";
+        /// A chosen Appearance property in the active filters, as `{property}: {value}`.
+        filtering_property: template "fontPicker.filteringProperty" = "{property}: {value}";
         sample: "fontPicker.sample" = "Sample";
         /// The name of the preview banner, with `{family}` for the family it shows.
         preview_of: template "fontPicker.previewOf" = "Font preview: {family}";
@@ -844,6 +852,8 @@ struct Typing {
     expanded: Vec<String>,
     rested: Vec<String>,
     focused: bool,
+    /// The closed field's arrow and wheel input that waits to replay in a later pass, at most [`MAX_QUEUED_INPUTS`]. While
+    /// the filtered order waits on font reads, it holds the input of every pass until the reads finish.
     steps: Vec<ClosedInput>,
     /// `steps` were deferred with the stops ready, only to keep two edits apart, so they replay after the focus leaves;
     /// steps that wait on font information do not.
@@ -855,6 +865,11 @@ struct Typing {
     /// The open list waited on font information in the last pass, so its loading and its result are announced once.
     loading: bool,
 }
+
+/// How many passes of closed-field input [`Typing::steps`] holds. A human cannot enter more before the next pass replays
+/// them, and while the filtered order waits on font reads nothing replays, so the cap bounds the queue and the work of
+/// replaying it.
+const MAX_QUEUED_INPUTS: usize = 64;
 
 #[derive(Clone)]
 struct ClosedInput {
@@ -1416,11 +1431,16 @@ impl Component for FontPicker<'_> {
         let host = self.host_name();
         let current = host.as_deref().or(cx.value().map(String::as_str)).unwrap_or("");
         let compact = self.compact || cx.env.get::<ControlPlace>() == ControlPlace::Ribbon || cx.env.get::<InBar>().0;
+        // At its least (a row or a value column too narrow for the whole name), the field is as a text field and a combo
+        // box at theirs: only its adornments count, and it shows the start of the name in the room it is given, so a
+        // row keeps its label beside it and a property row keeps it in its value column.
+        let least = cx.proposal == craft_behavior::Proposal::Min;
         let widest = if compact {
             let height = cx.field_text(&TextRun::new(if current.is_empty() { " " } else { current })).y;
             Vec2::new(cx.tokens.size.length.short, height)
         } else {
-            [NAME_SAMPLE, current].into_iter().map(|text| cx.field_text(&TextRun::new(text))).fold(Vec2::ZERO, Vec2::max)
+            let widest = [NAME_SAMPLE, current].into_iter().map(|text| cx.field_text(&TextRun::new(text))).fold(Vec2::ZERO, Vec2::max);
+            if least { Vec2::new(0.0, widest.y) } else { widest }
         };
         let name = cx.words::<FontPickerWords>().list.clone();
         let has_note = self.missing_face(current).is_some();
@@ -1450,9 +1470,33 @@ impl Component for FontPicker<'_> {
         options.holds_drafts = cx.recall::<ListOpen>().0;
         options.holds_as_typed = true;
         if !self.catalog.is_ready() {
-            // The first scan runs on a background thread; the field asks again until it ends.
+            // Keep any enclosing MemoView unsettled so the one-shot ready wakeup reruns it instead of replaying "Loading".
+            craft_ui::runtime::frame::note_unsettled(cx.ui.ctx());
+            let viewport = cx.ui.ctx().viewport_id();
+            // The first scan runs on a background thread; register one wakeup per viewport instead of polling every frame.
+            // `Catalog::notify_when_ready` retains its waiter across failed scans, so one registration per viewport suffices.
+            let wake_id = craft_ui::runtime::memory::global("craft_font_picker_scan_wake", (self.catalog.id(), viewport));
+            let should_register = craft_ui::runtime::memory::with_session::<bool, _>(cx.ui.ctx(), wake_id, |registered| {
+                let first = !*registered;
+                *registered = true;
+                first
+            });
+            if should_register {
+                let notify_ctx = cx.ui.ctx().clone();
+                self.catalog.notify_when_ready(move || notify_ctx.request_repaint_of(viewport));
+            }
+            let retry_id = craft_ui::runtime::memory::global("craft_font_picker_scan_retry", (self.catalog.id(), viewport));
+            let retry_flag =
+                craft_ui::runtime::memory::with_session::<Arc<std::sync::atomic::AtomicBool>, _>(cx.ui.ctx(), retry_id, |flag| Arc::clone(flag));
+            if !retry_flag.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                let retry_ctx = cx.ui.ctx().clone();
+                let flag = Arc::clone(&retry_flag);
+                self.catalog.notify_scan_failure(move || {
+                    flag.store(false, std::sync::atomic::Ordering::Release);
+                    retry_ctx.request_repaint_after_for(std::time::Duration::from_secs_f64(SCAN_POLL_SECONDS), viewport);
+                });
+            }
             self.catalog.scan_in_background();
-            craft_ui::runtime::frame::request_repaint_after(cx.ui.ctx(), SCAN_POLL_SECONDS);
             let loading = Loading(cx.words::<FontPickerWords>().loading.clone());
             cx.text(text_key(), placed.text, &loading, &family, &options);
             return;
@@ -1596,7 +1640,10 @@ impl Component for FontPicker<'_> {
             }
             return;
         }
-        if !moves.is_empty() || wheel_along.is_some() || wheel_ended {
+        // The queue holds [`MAX_QUEUED_INPUTS`] passes' input: a pass past that is dropped, newest first, so a held key
+        // or a spinning wheel cannot grow it while the passes before it wait. A dropped pass is not replayed, a wheel end
+        // among them.
+        if (!moves.is_empty() || wheel_along.is_some() || wheel_ended) && inputs.len() < MAX_QUEUED_INPUTS {
             inputs.push(ClosedInput { moves, wheel_along, wheel_ended, replay_alone: false });
         }
         let settings = read(&mut self.settings, cx);
@@ -1616,6 +1663,13 @@ impl Component for FontPicker<'_> {
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
         if self.catalog.is_ready() {
             rows::popup(self, ui, cx);
+            // The Library list takes Escape before the text adapter can restore the selected family.
+            if self.kind == FontPickerKind::Library
+                && ui.closing(cx.popup(POPUP)) == Some(CloseReason::Escape)
+                && cx.text(&text_key()).is_some_and(|text| text.draft.is_some() && !text.composing)
+            {
+                cx.set_draft(None);
+            }
         }
     }
 

@@ -8,12 +8,30 @@ use crate::runtime::InstallSpec;
 use crate::runtime::frame::{FrameInput, FrameOutput, request_repaint_after};
 use craft_behavior::placement::Defaults;
 use craft_host::target::{Backend, ShellInfo};
+use craft_platform::diagnostics::RuntimeDiagnostics;
 use craft_window::policy::Decision;
 use craft_window::restore::Store;
 use craft_window::system::{SystemWindows, WindowSystem};
 use egui::{Context, Ui};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use web_time::Instant;
+
+/// Copies the active adapter and the CPU time of the previous frame from eframe. Call when the user sends a
+/// report with system details enabled, then hand the values to the report's delivery worker.
+pub fn runtime_diagnostics(frame: &eframe::Frame) -> RuntimeDiagnostics {
+    let mut diagnostics = RuntimeDiagnostics::default();
+    if let Some(state) = frame.wgpu_render_state() {
+        let adapter = state.adapter.get_info();
+        if !adapter.name.trim().is_empty() {
+            diagnostics.graphics_adapter = Some(adapter.name);
+        }
+        diagnostics.graphics_backend = Some(adapter.backend.to_str().to_owned());
+    }
+    diagnostics.previous_frame_cpu_ms =
+        frame.info().cpu_usage.and_then(|seconds| Duration::try_from_secs_f32(seconds).ok()).and_then(|time| u64::try_from(time.as_millis()).ok());
+    diagnostics
+}
 
 /// What `run` needs of the app.
 #[non_exhaustive]
@@ -34,6 +52,12 @@ pub struct AppSpec {
     pub frame: Option<Decision>,
     /// Whether the stories' command sets load ([`InstallSpec::stories`]): the gallery's spec sets it.
     pub stories: bool,
+    /// The window icon, decoded by [`AppSpec::icon`]. Unset: the platform's default icon.
+    pub icon: Option<Arc<egui::IconData>>,
+    /// Whether the window opens without taking focus ([`AppSpec::automated`]).
+    pub automated: bool,
+    /// Whether the window opens on X11 where it can ([`AppSpec::prefer_x11_for_drops`]).
+    pub prefer_x11: bool,
     /// Whether the root is eframe's windowless root: never shown, with every window of the app a child
     /// ([`AppSpec::windowless_root`]). Native only; the web's one canvas stays the root.
     pub windowless_root: bool,
@@ -52,8 +76,49 @@ impl AppSpec {
             window_system: Arc::new(SystemWindows),
             frame: None,
             stories: false,
+            icon: None,
+            automated: false,
+            prefer_x11: false,
             windowless_root: false,
         }
+    }
+
+    /// Decodes the PNG into the window icon with `eframe::icon_data::from_png_bytes`; a bad PNG logs a warning and
+    /// leaves no icon.
+    pub fn icon(mut self, png: &[u8]) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.icon = match eframe::icon_data::from_png_bytes(png) {
+                Ok(icon) => Some(Arc::new(icon)),
+                Err(error) => {
+                    log::warn!("window icon could not be decoded: {error}");
+                    None
+                }
+            };
+        }
+        // eframe exposes its PNG icon decoder only on native targets.
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = png;
+            self.icon = None;
+        }
+        self
+    }
+
+    /// Opens the window without taking focus (`with_active(false)`); on macOS the app does not activate.
+    pub fn automated(mut self) -> Self {
+        self.automated = true;
+        self
+    }
+
+    /// On Linux and the BSDs, when `DISPLAY` is set and `CRAFT_WAYLAND` is not, opens the window on X11 so file drops
+    /// work. Not a default for other apps.
+    pub fn prefer_x11_for_drops(mut self) -> Self {
+        self.prefer_x11 = prefer_x11();
+        if self.prefer_x11 {
+            self.shell_info.backend = Backend::X11;
+        }
+        self
     }
 
     /// Loads the stories' command sets too, for an app that shows stories (the gallery).
@@ -123,7 +188,8 @@ pub trait ShellApp {
         CloseDecision::Close
     }
 
-    /// Receives what the runtime accumulated since the last frame: fired commands, announcements, the chrome toggle.
+    /// Receives what the runtime accumulated since the last frame; `embed::before_input` has already run the open
+    /// requests, and the driver has logged the ones that failed.
     fn output(&mut self, _output: FrameOutput) {}
 }
 
@@ -136,6 +202,9 @@ struct Driver<A> {
 impl<A: ShellApp> eframe::App for Driver<A> {
     fn raw_input_hook(&mut self, ctx: &Context, _: &mut crate::runtime::egui::input::RawInput) {
         embed::before_input(ctx, |output| {
+            for (request, error) in &output.open_failures {
+                log::warn!("open request {request:?} failed: {error}");
+            }
             self.app.output(output);
             self.app.frame_input()
         });
@@ -181,6 +250,8 @@ pub fn native_options(spec: &AppSpec) -> eframe::NativeOptions {
         .with_app_id(spec.app_id.clone())
         .with_inner_size(placed.normal.size)
         .with_min_inner_size(spec.defaults.min)
+        .with_drag_and_drop(true)
+        .with_active(!spec.automated)
         .with_maximized(placed.maximized)
         .with_fullscreen(placed.fullscreen);
     if let Some([x, y]) = placed.position_px {
@@ -189,7 +260,24 @@ pub fn native_options(spec: &AppSpec) -> eframe::NativeOptions {
     if let Some(decision) = &spec.frame {
         viewport = apply(viewport, &decision.frame);
     }
-    eframe::NativeOptions { viewport, ..eframe::NativeOptions::default() }
+    if let Some(icon) = &spec.icon {
+        viewport = viewport.with_icon(Arc::clone(icon));
+    }
+    eframe::NativeOptions { viewport, event_loop_builder: event_loop_hook(spec), ..eframe::NativeOptions::default() }
+}
+
+fn prefer_x11() -> bool {
+    craft_host::target::prefer_x11()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn event_loop_hook(spec: &AppSpec) -> Option<eframe::EventLoopBuilderHook> {
+    let automated = spec.automated;
+    let prefer_x11 = spec.prefer_x11;
+    if !automated && !prefer_x11 {
+        return None;
+    }
+    Some(Box::new(move |builder| craft_host::target::configure_event_loop(builder, automated, prefer_x11)))
 }
 
 /// Installs the runtime on eframe's context, then builds the app with `make`. An install error (two style

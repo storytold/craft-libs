@@ -1,7 +1,7 @@
 //! Chord claims and captures, and the held Escape of an edit run.
 
 use super::current;
-use craft_keymap::Chord;
+use craft_keymap::{Chord, Key};
 
 crate::stays!(Chord);
 use egui::{Context, Id};
@@ -55,6 +55,17 @@ pub(crate) fn hold_escape(ctx: &Context, owner: Id) {
 pub fn claim(ctx: &Context, owner: Id, chord: Chord) {
     crate::runtime::replay::journal(ctx, || (owner, chord), |ctx, &(owner, chord)| claim(ctx, owner, chord));
     current(ctx, |stage| stage.claims.push((owner, chord)));
+}
+
+/// Claims bare Escape for a focused component's ongoing primary pointer edit. A later Escape in the same input
+/// batch as that press's release waits until the release has ended the edit, just like an unclaimed Escape.
+#[doc(hidden)]
+pub fn claim_primary_drag_escape(ctx: &Context, owner: Id) {
+    crate::runtime::replay::journal(ctx, || owner, |ctx, &owner| claim_primary_drag_escape(ctx, owner));
+    current(ctx, |stage| {
+        stage.primary_drag_escape = Some(owner);
+        stage.claims.push((owner, Chord::plain(Key::Escape)));
+    });
 }
 
 /// The tool host claims the next pass's lone Alt tap for `owner` at the end of a pass, as it claims chords.
