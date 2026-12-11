@@ -108,8 +108,8 @@ pub(super) struct PageOutput {
 ///
 /// - `Slider`: a `SliderField` over the range with the unit, whole numbers; a drag is a gesture, a typed value or an
 ///   arrow a `Set`.
-/// - `Angle`: an `AngleDial` (−180..=180) beside a number field that holds a typed value to the field's `min..=max` and
-///   writes it as typed; with the instance's `useGlobalLight` on its edits go to the shared light angle.
+/// - `Angle`: an `AngleDial` beside a number field, both over the field's `min..=max`; the field holds a typed value to
+///   that range and writes it as typed; with the instance's `useGlobalLight` on its edits go to the shared light angle.
 /// - `Color`: a `Swatch`; a click or Space reports `pick_color`.
 /// - `Blend`: a `Select` over `blend_modes`; a value missing from the list shows as its key.
 /// - `Choice`: a `Select` over the options; a missing value shows the first.
