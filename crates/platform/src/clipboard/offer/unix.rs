@@ -776,9 +776,13 @@ mod x11 {
     use std::time::{Duration, Instant};
 
     use x11rb::connection::Connection;
-    use x11rb::protocol::Event;
-    use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt, CreateWindowAux, EventMask, GetPropertyReply, Property, Window, WindowClass};
+    use x11rb::errors::ReplyError;
+    use x11rb::protocol::xproto::{
+        Atom, AtomEnum, ConnectionExt, CreateWindowAux, EventMask, GetPropertyReply, PropMode, Property, Timestamp, Window, WindowClass,
+    };
+    use x11rb::protocol::{ErrorKind, Event};
     use x11rb::rust_connection::RustConnection;
+    use x11rb::wrapper::ConnectionExt as _;
     use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME, NONE};
 
     use crate::clipboard::reopen::{Asker, Reopen};
@@ -820,6 +824,7 @@ mod x11 {
         pub(super) selection: Atom,
         pub(super) target: Atom,
         pub(super) property: Atom,
+        pub(super) time: Timestamp,
     }
 
     /// The next event on the connection.
@@ -853,16 +858,17 @@ mod x11 {
         fn create_requestor(&self) -> Result<Window, Broken>;
         /// Destroys a window [`create_requestor`](Self::create_requestor) made.
         fn destroy_requestor(&self, window: Window);
-        /// Deletes the answer property on `window` and asks the CLIPBOARD owner for its
-        /// `TARGETS` there.
-        fn request(&self, window: Window) -> Result<(), Broken>;
+        /// This deletes the answer property on `window` and asks the CLIPBOARD owner for its
+        /// `TARGETS` there. The result is the server timestamp supplied with the request.
+        fn request(&self, window: Window) -> Result<Timestamp, Broken>;
         /// The next queued event, without waiting.
         fn poll(&self) -> Result<Polled, Broken>;
         /// The answer property on `window`, at most `max` 32-bit units of it, deleted when it was
         /// read whole.
         fn read(&self, window: Window, max: u32) -> Result<AtomList, Broken>;
-        /// The names of `atoms`, leaving out any the server can't name.
-        fn atom_names(&self, atoms: &[Atom]) -> Vec<String>;
+        /// This returns the names of `atoms`, omitting invalid atoms and names that are not
+        /// UTF-8. Send and transport failures return [`Broken`].
+        fn atom_names(&self, atoms: &[Atom]) -> Result<Vec<String>, Broken>;
         /// The current time.
         fn now(&self) -> Instant;
         /// A short wait before the next [`poll`](Self::poll) when none was queued.
@@ -893,10 +899,10 @@ mod x11 {
         Lost { at: Instant, why: &'static str, healthy_first: bool },
     }
 
-    /// Asks the CLIPBOARD owner for its `TARGETS` on one connection. A hidden window receives the
-    /// answers: made at the first request that has an owner to ask, kept while answers arrive or
-    /// the owner refuses, and destroyed when a request is lost, so a late answer to that request
-    /// names a window no later request uses.
+    /// This asks the CLIPBOARD owner for its `TARGETS` on one connection. A hidden window receives
+    /// replies after the first request that has an owner. It stays open while answers arrive or
+    /// the owner refuses, and a lost request destroys it. Each reply must match the request's
+    /// server timestamp.
     pub(super) struct Probe<W: Wire> {
         wire: W,
         requestor: Cell<Option<Window>>,
@@ -941,7 +947,8 @@ mod x11 {
             let asked = self.query();
             match asked {
                 Asked::Lost(why) => self.lose(why),
-                Asked::NoOwner | Asked::Refused | Asked::Answered(..) => {
+                Asked::NoOwner => {}
+                Asked::Refused | Asked::Answered(..) => {
                     if self.report.get().is_none() {
                         self.report.set(Some(Report::Healthy));
                     }
@@ -973,15 +980,16 @@ mod x11 {
                 Err(Broken) => return Asked::Lost(BROKEN),
             }
             let Ok(window) = self.requestor() else { return Asked::Lost(BROKEN) };
-            if self.wire.request(window).is_err() {
-                return Asked::Lost(BROKEN);
-            }
+            let Ok(time) = self.wire.request(window) else { return Asked::Lost(BROKEN) };
             let end = self.wire.now() + ANSWER_WAIT;
             while self.wire.now() < end {
                 match self.wire.poll() {
                     Err(Broken) => return Asked::Lost(BROKEN),
                     Ok(Polled::Notify(notify))
-                        if notify.requestor == window && notify.selection == names.clipboard && notify.target == names.targets =>
+                        if notify.requestor == window
+                            && notify.selection == names.clipboard
+                            && notify.target == names.targets
+                            && notify.time == time =>
                     {
                         if notify.property == NONE {
                             return Asked::Refused;
@@ -999,7 +1007,10 @@ mod x11 {
                         }
                         let take = list.atoms.len().min(MAX_TARGETS as usize);
                         let cut = list.bytes_after > 0 || list.atoms.len() > take;
-                        return Asked::Answered(self.wire.atom_names(&list.atoms[..take]), cut);
+                        return match self.wire.atom_names(&list.atoms[..take]) {
+                            Ok(names) => Asked::Answered(names, cut),
+                            Err(Broken) => Asked::Lost(BROKEN),
+                        };
                     }
                     Ok(Polled::Empty) => self.wire.pause(),
                     Ok(Polled::Notify(_) | Polled::Other) => {}
@@ -1057,6 +1068,7 @@ mod x11 {
         conn: RustConnection,
         root: Window,
         names: Names,
+        last_time: Cell<Option<Timestamp>>,
     }
 
     impl Probe<X11> {
@@ -1070,7 +1082,42 @@ mod x11 {
                 property: atom(&conn, b"CRAFT_CLIPBOARD_TARGETS")?,
                 incr: atom(&conn, b"INCR")?,
             };
-            Some(Self::new(X11 { conn, root, names }))
+            Some(Self::new(X11 { conn, root, names, last_time: Cell::new(None) }))
+        }
+    }
+
+    impl X11 {
+        fn request_time(&self, window: Window) -> Result<Timestamp, Broken> {
+            let end = Instant::now() + ANSWER_WAIT;
+            while Instant::now() < end {
+                let cookie =
+                    self.conn.change_property8(PropMode::REPLACE, window, self.names.property, AtomEnum::INTEGER, &[0]).map_err(|_| Broken)?;
+                let sequence = cookie.sequence_number() as u16;
+                cookie.check().map_err(|_| Broken)?;
+                loop {
+                    if Instant::now() >= end {
+                        return Err(Broken);
+                    }
+                    match self.conn.poll_for_event().map_err(|_| Broken)? {
+                        Some(Event::PropertyNotify(event))
+                            if event.window == window
+                                && event.atom == self.names.property
+                                && event.state == Property::NEW_VALUE
+                                && event.sequence == sequence =>
+                        {
+                            if event.time != CURRENT_TIME && self.last_time.get() != Some(event.time) {
+                                self.last_time.set(Some(event.time));
+                                return Ok(event.time);
+                            }
+                            self.pause();
+                            break;
+                        }
+                        Some(_) => {}
+                        None => self.pause(),
+                    }
+                }
+            }
+            Err(Broken)
         }
     }
 
@@ -1109,17 +1156,23 @@ mod x11 {
             let _ = self.conn.flush();
         }
 
-        fn request(&self, window: Window) -> Result<(), Broken> {
+        fn request(&self, window: Window) -> Result<Timestamp, Broken> {
+            let time = self.request_time(window)?;
             self.conn.delete_property(window, self.names.property).map_err(|_| Broken)?;
-            self.conn.convert_selection(window, self.names.clipboard, self.names.targets, self.names.property, CURRENT_TIME).map_err(|_| Broken)?;
-            self.conn.flush().map_err(|_| Broken)
+            self.conn.convert_selection(window, self.names.clipboard, self.names.targets, self.names.property, time).map_err(|_| Broken)?;
+            self.conn.flush().map_err(|_| Broken)?;
+            Ok(time)
         }
 
         fn poll(&self) -> Result<Polled, Broken> {
             Ok(match self.conn.poll_for_event().map_err(|_| Broken)? {
-                Some(Event::SelectionNotify(event)) => {
-                    Polled::Notify(Notify { requestor: event.requestor, selection: event.selection, target: event.target, property: event.property })
-                }
+                Some(Event::SelectionNotify(event)) => Polled::Notify(Notify {
+                    requestor: event.requestor,
+                    selection: event.selection,
+                    target: event.target,
+                    property: event.property,
+                    time: event.time,
+                }),
                 Some(_) => Polled::Other,
                 None => Polled::Empty,
             })
@@ -1132,10 +1185,21 @@ mod x11 {
             Ok(AtomList { type_: reply.type_, format: reply.format, atoms, bytes_after: reply.bytes_after })
         }
 
-        fn atom_names(&self, atoms: &[Atom]) -> Vec<String> {
+        fn atom_names(&self, atoms: &[Atom]) -> Result<Vec<String>, Broken> {
             // The name requests go out together; their answers are collected after.
-            let cookies: Vec<_> = atoms.iter().filter_map(|&atom| self.conn.get_atom_name(atom).ok()).collect();
-            cookies.into_iter().filter_map(|cookie| cookie.reply().ok()).filter_map(|name| String::from_utf8(name.name).ok()).collect()
+            let cookies = atoms.iter().map(|&atom| self.conn.get_atom_name(atom)).collect::<Result<Vec<_>, _>>().map_err(|_| Broken)?;
+            let mut names = Vec::new();
+            for cookie in cookies {
+                let reply = match cookie.reply() {
+                    Ok(reply) => reply,
+                    Err(ReplyError::X11Error(error)) if error.error_kind == ErrorKind::Atom => continue,
+                    Err(_) => return Err(Broken),
+                };
+                if let Ok(name) = String::from_utf8(reply.name) {
+                    names.push(name);
+                }
+            }
+            Ok(names)
         }
 
         fn now(&self) -> Instant {

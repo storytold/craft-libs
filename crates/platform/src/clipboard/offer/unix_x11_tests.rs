@@ -36,12 +36,15 @@ struct Shared {
     owner: Cell<Option<Window>>,
     answers: Cell<Owner>,
     broken: Cell<bool>,
+    reuse_window: Cell<bool>,
+    broken_names: Cell<bool>,
     /// What the answer property holds: its type, format and atoms.
     property: RefCell<(Atom, u8, Vec<Atom>)>,
     events: RefCell<VecDeque<Polled>>,
     created: RefCell<Vec<Window>>,
     destroyed: RefCell<Vec<Window>>,
     requests: RefCell<Vec<Window>>,
+    request_time: Cell<u32>,
 }
 
 impl Shared {
@@ -51,11 +54,14 @@ impl Shared {
             owner: Cell::new(Some(OWNER)),
             answers: Cell::new(Owner::Answers),
             broken: Cell::new(false),
+            reuse_window: Cell::new(false),
+            broken_names: Cell::new(false),
             property: RefCell::new((AtomEnum::ATOM.into(), 32, vec![PNG])),
             events: RefCell::new(VecDeque::new()),
             created: RefCell::new(Vec::new()),
             destroyed: RefCell::new(Vec::new()),
             requests: RefCell::new(Vec::new()),
+            request_time: Cell::new(0),
         })
     }
 
@@ -81,8 +87,8 @@ impl Shared {
 }
 
 /// A notification answering a request on `requestor` with `property`.
-fn notify(requestor: Window, property: Atom) -> Notify {
-    Notify { requestor, selection: NAMES.clipboard, target: NAMES.targets, property }
+fn notify(requestor: Window, property: Atom, time: u32) -> Notify {
+    Notify { requestor, selection: NAMES.clipboard, target: NAMES.targets, property, time }
 }
 
 struct Fake(Rc<Shared>);
@@ -106,7 +112,7 @@ impl Wire for Fake {
     fn create_requestor(&self) -> Result<Window, Broken> {
         self.check()?;
         let mut created = self.0.created.borrow_mut();
-        let window = 0x0040_0001 + created.len() as Window;
+        let window = 0x0040_0001 + if self.0.reuse_window.get() { 0 } else { created.len() as Window };
         created.push(window);
         Ok(window)
     }
@@ -115,15 +121,17 @@ impl Wire for Fake {
         self.0.destroyed.borrow_mut().push(window);
     }
 
-    fn request(&self, window: Window) -> Result<(), Broken> {
+    fn request(&self, window: Window) -> Result<u32, Broken> {
         self.check()?;
         self.0.requests.borrow_mut().push(window);
+        let time = self.0.request_time.get() + 1;
+        self.0.request_time.set(time);
         match self.0.answers.get() {
-            Owner::Answers => self.0.queue(notify(window, NAMES.property)),
-            Owner::Refuses => self.0.queue(notify(window, NONE)),
+            Owner::Answers => self.0.queue(notify(window, NAMES.property, time)),
+            Owner::Refuses => self.0.queue(notify(window, NONE, time)),
             Owner::Silent => {}
         }
-        Ok(())
+        Ok(time)
     }
 
     fn poll(&self) -> Result<Polled, Broken> {
@@ -139,15 +147,19 @@ impl Wire for Fake {
         Ok(AtomList { type_, format, atoms: atoms[..take].to_vec(), bytes_after })
     }
 
-    fn atom_names(&self, atoms: &[Atom]) -> Vec<String> {
-        atoms
+    fn atom_names(&self, atoms: &[Atom]) -> Result<Vec<String>, Broken> {
+        if self.0.broken_names.get() {
+            self.0.broken.set(true);
+            return Err(Broken);
+        }
+        Ok(atoms
             .iter()
             .map(|&atom| match atom {
                 PNG => "image/png".to_string(),
                 SVG => "image/svg+xml".to_string(),
                 other => format!("x-target-{other}"),
             })
-            .collect()
+            .collect())
     }
 
     fn now(&self) -> Instant {
@@ -211,7 +223,7 @@ fn a_late_answer_to_a_lost_request_is_not_taken() {
     let first = shared.created()[0];
     assert_eq!(shared.destroyed(), vec![first], "the window a lost request named is destroyed");
     // The slow owner answers the old request now, after writing the property it was asked for.
-    shared.queue(notify(first, NAMES.property));
+    shared.queue(notify(first, NAMES.property, shared.request_time.get()));
     assert!(matches!(probe.ask(), Asked::Lost(_)), "the late answer does not answer the new request");
     let created = shared.created();
     assert_eq!(created.len(), 2);
@@ -227,9 +239,10 @@ fn an_answer_to_another_selection_target_or_property_is_not_taken() {
     assert_eq!(probe.ask(), Asked::Refused);
     shared.answers.set(Owner::Silent);
     let window = shared.created()[0];
-    shared.queue(Notify { selection: 99, ..notify(window, NAMES.property) });
-    shared.queue(Notify { target: 99, ..notify(window, NAMES.property) });
-    shared.queue(notify(window, 99));
+    let time = shared.request_time.get() + 1;
+    shared.queue(Notify { selection: 99, ..notify(window, NAMES.property, time) });
+    shared.queue(Notify { target: 99, ..notify(window, NAMES.property, time) });
+    shared.queue(notify(window, 99, time));
     assert!(matches!(probe.ask(), Asked::Lost(_)));
     assert_eq!(shared.created(), vec![window]);
 }
@@ -245,7 +258,7 @@ fn an_answer_sent_in_pieces_is_lost() {
 #[test]
 fn an_answer_of_the_wrong_type_or_format_names_nothing() {
     let (shared, probe) = probe();
-    *shared.property.borrow_mut() = (AtomEnum::STRING.into(), 8, vec![PNG]);
+    *shared.property.borrow_mut() = (AtomEnum::CARDINAL.into(), 32, vec![PNG]);
     assert_eq!(probe.ask(), Asked::Answered(Vec::new(), false));
     *shared.property.borrow_mut() = (AtomEnum::ATOM.into(), 16, vec![PNG]);
     assert_eq!(probe.ask(), Asked::Answered(Vec::new(), false));
@@ -339,4 +352,73 @@ fn a_dropped_probe_destroys_its_window() {
     assert_eq!(probe.ask(), answered(&["image/png"]));
     drop(probe);
     assert_eq!(shared.destroyed(), shared.created());
+}
+
+fn late_reply_after_reconnect(property: Atom) {
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let (shared, opens) = (Shared::new(), Cell::new(0));
+    let mut reopen = Reopen::new(&LOGGED);
+    shared.reuse_window.set(true);
+    shared.answers.set(Owner::Silent);
+    assert!(matches!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(Asked::Lost(_))));
+    let window = shared.created()[0];
+    shared.clock.set(shared.clock.get() + FIRST_WAIT);
+    shared.queue(notify(window, property, shared.request_time.get()));
+    assert!(matches!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(Asked::Lost(_))));
+    assert_eq!(shared.created(), vec![window, window]);
+    assert!(check(&mut reopen, &shared, &opens).is_none());
+    shared.clock.set(shared.clock.get() + FIRST_WAIT * 2);
+    shared.answers.set(Owner::Answers);
+    shared.holds(&[SVG]);
+    assert_eq!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(answered(&["image/svg+xml"])));
+    assert_eq!(opens.get(), 3);
+}
+
+#[test]
+fn a_late_property_reply_does_not_answer_a_reused_window_after_reconnect() {
+    late_reply_after_reconnect(NAMES.property);
+}
+
+#[test]
+fn a_late_refusal_does_not_answer_a_reused_window_after_reconnect() {
+    late_reply_after_reconnect(NONE);
+}
+
+#[test]
+fn no_owner_between_losses_preserves_the_growing_retirement_wait() {
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let (shared, opens) = (Shared::new(), Cell::new(0));
+    let mut reopen = Reopen::new(&LOGGED);
+    shared.answers.set(Owner::Silent);
+    assert!(matches!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(Asked::Lost(_))));
+    shared.clock.set(shared.clock.get() + FIRST_WAIT);
+    shared.owner.set(None);
+    assert_eq!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(Asked::NoOwner));
+    shared.owner.set(Some(OWNER));
+    assert!(matches!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(Asked::Lost(_))));
+    assert!(check(&mut reopen, &shared, &opens).is_none());
+    shared.clock.set(shared.clock.get() + FIRST_WAIT);
+    assert!(check(&mut reopen, &shared, &opens).is_none());
+    assert_eq!(opens.get(), 2);
+    shared.clock.set(shared.clock.get() + FIRST_WAIT);
+    shared.answers.set(Owner::Answers);
+    assert_eq!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(answered(&["image/png"])));
+    assert_eq!(opens.get(), 3);
+}
+
+#[test]
+fn atom_name_transport_failure_loses_the_request_before_the_next_operation() {
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let (shared, opens) = (Shared::new(), Cell::new(0));
+    let mut reopen = Reopen::new(&LOGGED);
+    shared.broken_names.set(true);
+    assert!(matches!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(Asked::Lost(_))));
+    assert!(check(&mut reopen, &shared, &opens).is_none());
+    assert_eq!(opens.get(), 1);
+    shared.broken_names.set(false);
+    shared.broken.set(false);
+    shared.clock.set(shared.clock.get() + FIRST_WAIT);
+    shared.holds(&[SVG]);
+    assert_eq!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(answered(&["image/svg+xml"])));
+    assert_eq!(opens.get(), 2);
 }

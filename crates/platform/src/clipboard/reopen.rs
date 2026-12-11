@@ -106,7 +106,7 @@ impl<B> Reopen<B> {
         self.handle.as_mut()
     }
 
-    /// True when the last attempt to open failed and no handle is open.
+    /// This returns `true` when no handle is open after an open failure or retirement.
     pub fn failed(&self) -> bool {
         self.handle.is_none() && self.failed.is_some()
     }
