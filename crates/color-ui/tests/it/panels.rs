@@ -2283,6 +2283,38 @@ fn the_info_panel_shows_the_rulers_measure_while_it_has_one() {
     }
 }
 
+/// While a transform box is open its scale, angle and skew take the CMYK half's place, beside the RGB names that keep
+/// no values; without it the colour values come back.
+#[trial]
+fn the_info_panel_shows_a_transforms_scale_angle_and_skew_in_place_of_cmyk() {
+    use craft_color_ui::ui::{InfoColor, InfoMeasure, InfoPanel, InfoReadings};
+
+    let painted = |measure: Option<InfoMeasure>| {
+        let mut fixture = Fixture::new(move |ui| {
+            let color = InfoColor::from_parts([10, 200, 30], [1, 22, 33, 44]);
+            let readings = InfoReadings::new().color(Some(color)).measure(measure.clone()).document(Some([640, 480]));
+            let _ = InfoPanel::new("Info", &readings).show(ui);
+        });
+        fixture.room(COLOR_ROOM).settle();
+        fixture.texts().iter().map(|run| (run.text.trim_end_matches(':').to_owned(), run.rect)).collect::<Vec<_>>()
+    };
+    let find = |runs: &[(String, egui::Rect)], text: &str| runs.iter().find(|(run, _)| run == text).map(|(_, rect)| *rect);
+
+    let runs = painted(Some(InfoMeasure::transform(["109.4%", "108.3%"], "10.9°", "-2.5°")));
+    let values: Vec<_> =
+        ["109.4%", "108.3%", "10.9°", "-2.5°"].iter().map(|text| find(&runs, text).unwrap_or_else(|| panic!("{text} shows"))).collect();
+    let r = find(&runs, "R").expect("the RGB names stay");
+    assert!(values.iter().all(|value| value.left() > r.right()), "the transform sits right of the RGB names: {values:?} {r:?}");
+    assert!(values[2].top() >= values[0].bottom(), "the angle sits below the scale: {values:?}");
+    assert!(runs.iter().filter(|(text, _)| text == "H").count() >= 2, "the scale's H and the skew's H both show");
+    for hidden in ["10", "200", "30", "1%", "22%", "33%", "44%"] {
+        assert!(find(&runs, hidden).is_none(), "{hidden} gives way to the transform");
+    }
+    let idle = painted(None);
+    assert!(find(&idle, "22%").is_some() && find(&idle, "200").is_some(), "without a transform the colour values come back");
+    assert!(find(&idle, "10.9°").is_none(), "without a transform no angle shows");
+}
+
 /// A click on a harmony wheel's marker reports that marker, as the disc under it does.
 #[trial]
 fn a_click_on_a_harmony_wheel_marker_reports_it() {
