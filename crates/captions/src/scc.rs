@@ -15,7 +15,9 @@
 //! same text stay separate cues. **Writing** produces pop-on captions: for each cue the
 //! load (RCL, ENM, PAC + tab offset per row, text) is scheduled into free frames before the cue so
 //! its End of Caption lands exactly on the cue start; an Erase Displayed Memory clears it at the
-//! cue end (omitted when the next caption replaces it). Rows are bottom-aligned (row 15 last),
+//! cue end (omitted when the next caption replaces it). A caption that cannot be loaded before it
+//! starts shows once loaded; an MCC with a packet on every frame paints such a first caption on
+//! instead. Text painted on reads as one caption from its first characters. Rows are bottom-aligned (row 15 last),
 //! centred, wrapped at 32 columns; characters outside the 608 sets are dropped (see
 //! [`crate::charset_warnings`]).
 
@@ -110,11 +112,21 @@ impl Decoder {
         self.col = (self.col + 1).min(COLS - 1);
     }
 
-    /// Displayed memory may have changed at frame `f`: close/open cues.
+    /// Displayed memory may have changed at frame `f`: close/open cues. Text painted on after
+    /// the text already shown is the same caption arriving, so it stays one cue from its first
+    /// characters.
     fn sync(&mut self, f: i64) {
         let now = memory_text(&self.displayed);
         let cur = self.open.as_ref().map(|o| o.1.clone()).unwrap_or_default();
         if now == cur {
+            return;
+        }
+        if self.mode == Mode::PaintOn
+            && !cur.is_empty()
+            && now.starts_with(&cur)
+            && let Some(open) = self.open.as_mut()
+        {
+            open.1 = now;
             return;
         }
         self.close(f);
@@ -426,6 +438,15 @@ fn word((a, b): (u8, u8)) -> u16 {
 /// Schedule pop-on CEA-608 byte pairs (without parity) for `doc`, one pair per 29.97 fps frame,
 /// so each caption's End of Caption lands on its start frame (see the module docs).
 pub fn schedule(doc: &Document) -> BTreeMap<i64, (u8, u8)> {
+    schedule_with(doc, false)
+}
+
+/// [`schedule`], and with `paint_at_start` a first caption that starts too soon after frame 0 to
+/// be loaded before it is painted on from its start frame (Resume Direct Captioning), when that
+/// shows its first characters sooner than loading it and showing it whole. For a stream with no
+/// frames before frame 0, such as an MCC with a packet on every frame of a range: a pop-on
+/// caption there shows only once its load (two characters a frame) is done.
+pub(crate) fn schedule_with(doc: &Document, paint_at_start: bool) -> BTreeMap<i64, (u8, u8)> {
     let mut occ: BTreeMap<i64, (u8, u8)> = BTreeMap::new();
     let mut cursor = 0i64; // first frame this cue's load may use
     let mut prev_end: Option<i64> = None;
@@ -454,6 +475,21 @@ pub fn schedule(doc: &Document) -> BTreeMap<i64, (u8, u8)> {
         }
         let load = load_pairs(&c.text);
         let n = load.len() as i64;
+        if paint_at_start && cursor == 0 && occ.is_empty() && s < n {
+            // RDC, EDM (whatever a decoder still shows), then the load's rows and text
+            let mut paint = vec![(0x14, misc::RDC), (0x14, misc::RDC), edm, edm];
+            paint.extend_from_slice(&load[4..]);
+            let first_text = paint.iter().position(|p| !(0x10..=0x1f).contains(&p.0)).map_or(n, |k| k as i64);
+            // the pop-on load from frame 0 shows the caption on its last frame's End of Caption
+            if s + first_text < n {
+                for (k, p) in paint.iter().enumerate() {
+                    occ.insert(s + k as i64, *p);
+                }
+                cursor = s + paint.len() as i64;
+                prev_end = Some(e.max(cursor));
+                continue;
+            }
+        }
         // Erasing displayed memory can interrupt loading non-displayed memory. Keep each
         // doubled control/character code adjacent, but allow pauses between those groups.
         let plan_load = |mut f: i64| {
@@ -621,6 +657,17 @@ mod tests {
         let d = parse(scc).unwrap();
         let texts: Vec<&str> = d.cues.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts, vec!["AB", "AB\nCD"]);
+    }
+
+    /// A paint-on caption arrives two characters a frame; it reads as one caption from its
+    /// first characters, not one per frame.
+    #[test]
+    fn decode_painton_as_one_caption() {
+        // RDC, PAC row 15, "AB", "CD"; cleared at 2 s
+        let scc = "Scenarist_SCC V1.0\n\n00:00:00;00\t9429 9429 94d0 94d0 c1c2 43c4\n\n00:00:02;00\t942c 942c\n";
+        let d = parse(scc).unwrap();
+        let got: Vec<(i64, i64, &str)> = d.cues.iter().map(|c| (RATE.frame_at(c.start), RATE.frame_at(c.end), c.text.as_str())).collect();
+        assert_eq!(got, vec![(4, 60, "ABCD")]);
     }
 
     #[test]
