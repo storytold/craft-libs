@@ -92,6 +92,13 @@ impl From<crate::h263::DecodeError> for VideoError {
     }
 }
 
+#[cfg(feature = "h263-encode")]
+impl From<crate::h263::EncodeError> for VideoError {
+    fn from(e: crate::h263::EncodeError) -> Self {
+        VideoError::Malformed(format!("H.263 encoder: {e}"))
+    }
+}
+
 #[cfg(feature = "prores")]
 impl From<crate::prores::Error> for VideoError {
     fn from(e: crate::prores::Error) -> Self {
