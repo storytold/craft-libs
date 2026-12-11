@@ -12,6 +12,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::runtime::focus::{self, FocusTarget};
+use craft_ui::style::GlyphRole;
 use craft_ui::text::NumberField;
 use egui::{Id, Response, Ui};
 
@@ -179,7 +180,7 @@ impl<'a> BlendRows<'a> {
                     // Small buttons that touch, as Photoshop's: the five fit beside Fill in a panel's width.
                     Row::new().gap(Gap::None).show(ui, |ui, _| {
                         let names = [&words.lock_transparency, &words.lock_pixels, &words.lock_position, &words.lock_artboard, &words.lock_all];
-                        let icons = ["grid", "brush", "move", "scan", "lock"];
+                        let icons = ["lock_transparency", "brush", "move", "artboard", "lock"];
                         for ((kind, name), icon) in LockKind::ALL.into_iter().zip(names).zip(icons) {
                             let held = props.locks;
                             let included = kind != LockKind::All && held.all;
@@ -198,6 +199,7 @@ impl<'a> BlendRows<'a> {
                                 .icon(IconId::new(icon))
                                 .icon_only()
                                 .size(ControlSize::Sm)
+                                .glyphs(GlyphRole::Tool)
                                 .enabled(live && reason.is_none())
                                 .tooltip(TooltipSpec::new(name).disabled_text(reason.map_or_else(|| no_layer.clone(), |reason| reason.clone())));
                             // Where the document takes no locks a screen reader hears why, not only the tooltip.

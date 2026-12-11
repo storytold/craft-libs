@@ -242,3 +242,46 @@ fn locks_grey_out_and_send_nothing_where_the_document_takes_none() {
     assert!(disabled, "Lock all is reported disabled, its description saying why");
     assert!(edits.is_empty(), "a click on a disabled lock sends nothing: {edits:?}");
 }
+
+#[trial]
+fn lock_buttons_paint_tool_scale_glyphs_inside_their_bounds() {
+    use craft_ui::runtime::env::Env;
+    use egui::Shape;
+
+    fn painted_glyph(shapes: &[Shape], rect: Rect) -> Option<Rect> {
+        fn walk(shape: &Shape, rect: Rect, best: &mut Option<Rect>) {
+            match shape {
+                Shape::Vec(list) => list.iter().for_each(|s| walk(s, rect, best)),
+                Shape::Rect(shape) if shape.fill_texture_id() != egui::TextureId::default() && rect.contains_rect(shape.rect) => {
+                    if best.is_none_or(|b| shape.rect.width() > b.width()) {
+                        *best = Some(shape.rect);
+                    }
+                }
+                Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                    let bounds = mesh.calc_bounds();
+                    if rect.contains_rect(bounds) && best.is_none_or(|b| bounds.width() > b.width()) {
+                        *best = Some(bounds);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut best = None;
+        for shape in shapes {
+            walk(shape, rect, &mut best);
+        }
+        best
+    }
+
+    let (mut fixture, _) = editable_rows();
+    let small_glyph = Env::of_root(fixture.ctx()).tokens.size.icon.glyph_sm;
+    let shapes = fixture.frame_shapes();
+    for name in
+        ["Lock transparent pixels", "Lock image pixels", "Lock position", "Prevent auto-nesting in and out of Artboards and Frames", "Lock all"]
+    {
+        let button = fixture.by_label(name).unwrap_or_else(|| panic!("lock button {name}")).rect;
+        let glyph = painted_glyph(&shapes, button).unwrap_or_else(|| panic!("{name} painted a glyph inside {button:?}"));
+        assert!(glyph.width() > small_glyph, "{name}: glyph width {} must exceed small control mark {small_glyph}", glyph.width());
+        assert!(button.contains_rect(glyph), "{name}: glyph {glyph:?} must stay inside button {button:?}");
+    }
+}

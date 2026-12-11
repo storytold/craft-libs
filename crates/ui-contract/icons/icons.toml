@@ -48,7 +48,7 @@ stroke_drawings = [
     "insert-clip", "insert-clip-box", "key-auto-bezier", "key-bezier", "key-continuous-bezier", "key-ease-in", "key-ease-out",
     "key-hold", "key-linear", "key-linear-filled", "key-next", "key-previous", "keyframe-auto-bezier", "keyframe-bezier",
     "keyframe-ease-in", "keyframe-ease-out", "keyframe-easy-ease", "keyframe-hold", "keyframe-linear",
-    "lasso", "lasso-magnetic", "lasso-select", "layer-mask", "layer-template", "lift-clip", "lift-clip-box", "lollipop",
+    "lasso", "lasso-magnetic", "lasso-select", "layer-mask", "layer-template", "lift-clip", "lift-clip-box", "lock-transparency", "lollipop",
     "mark-in", "mark-in-brace", "mark-out", "mark-out-brace", "marker", "marquee-column", "marquee-row", "nest", "next-edit", "offline",
     "overwrite-clip", "overwrite-clip-box", "padding-bottom", "padding-left", "padding-right", "padding-top", "painting-symmetry",
     "pen-add-anchor", "pen-curvature", "pen-delete-anchor", "pen-freeform", "previous-edit", "protractor",
@@ -579,6 +579,11 @@ lucide = "lock-open"
 phosphor = "lock-open"
 carbon = "unlocked"
 tabler = "lock-open"
+
+[[icon]]
+name = "lock_transparency"
+directional = false
+phosphor = "lock-transparency"  # drawn in Phosphor's style: a 3x3 transparency checkerboard in a rounded square
 
 [[icon]]
 name = "layers"
