@@ -63,6 +63,9 @@ pub fn point_count(c: &Chart) -> usize {
 /// Most slots one cache may hold.
 pub(crate) const MAX_CACHE_POINTS: usize = 100_000;
 
+/// Most series one plot group may hold.
+const MAX_GROUP_SERIES: usize = 1000;
+
 struct Budget {
     left: usize,
     cut: bool,
@@ -189,7 +192,8 @@ fn chart_within(root: &El, budget: usize) -> Option<Chart> {
         kinds.push(kind);
         let val_axis = group_value_axis(&val_map, g);
         let secondary = val_axis.is_some() && val_axis != primary_val;
-        for s in g.children(Local("ser")).take(1000) {
+        let mut sers = g.children(Local("ser"));
+        for s in sers.by_ref().take(MAX_GROUP_SERIES) {
             let needs_categories = c.categories.is_empty();
             let ser = read_series(s, g, (kind, secondary, group_labels), &mut c.categories, &mut budget);
             if needs_categories && !c.categories.is_empty() {
@@ -197,6 +201,8 @@ fn chart_within(root: &El, budget: usize) -> Option<Chart> {
             }
             c.series.push(ser);
         }
+        // A series past the limit is dropped, so the chart is kept as read like a cut cache.
+        budget.cut |= sers.next().is_some();
     }
     // `autoTitleDeleted val="0"` without `c:title`: PowerPoint and LibreOffice draw the series name as the title of a single-series chart.
     if ch.child(Local("title")).is_none()
@@ -209,7 +215,9 @@ fn chart_within(root: &El, budget: usize) -> Option<Chart> {
     c.kind = if kinds.iter().any(|k| *k != first) { ChartType::Combo } else { first };
     if budget.cut {
         c.verbatim = true;
-        log::warn!("chart data is past the point limits ({MAX_CACHE_POINTS} per cache, {MAX_CHART_POINTS} per chart); the chart is kept as read");
+        log::warn!(
+            "chart data is past the limits ({MAX_CACHE_POINTS} points per cache, {MAX_CHART_POINTS} per chart, {MAX_GROUP_SERIES} series per plot group); the chart is kept as read"
+        );
     }
     if c.kind != ChartType::Combo {
         for s in &mut c.series {
@@ -735,6 +743,19 @@ mod tests {
         let edited = crate::chart::write::chart_xml(&back).0;
         let points = |xml: &[u8]| String::from_utf8_lossy(xml).matches("<c:pt ").count();
         assert_eq!(points(&edited), points(&written), "the edited save writes every point the first save wrote");
+    }
+
+    #[test]
+    fn series_past_the_group_limit_keep_the_original_when_edited() {
+        let mut chart = Chart { kind: ChartType::Bar, ..Default::default() };
+        chart.series = vec![crate::chart::Series { values: vec![Some(1.0)], ..Default::default() }; MAX_GROUP_SERIES + 5];
+        let written = crate::chart::write::chart_xml(&chart).0;
+        let sers = |xml: &[u8]| String::from_utf8_lossy(xml).matches("<c:ser>").count();
+        let mut back = read_chart_xml(&written).unwrap();
+        assert!(back.verbatim, "dropped series flag the chart as kept as read");
+        back.title = Some("Edited".into());
+        let edited = crate::chart::write::chart_xml(&back).0;
+        assert_eq!(sers(&edited), sers(&written), "the edited save keeps every series");
     }
 
     #[test]

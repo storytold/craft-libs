@@ -175,7 +175,7 @@ const MAX_CACHE_POINTS: usize = super::read::MAX_CACHE_POINTS;
 /// `vals` cut to [`MAX_CACHE_POINTS`].
 fn capped<T>(vals: &[T]) -> &[T] {
     if vals.len() > MAX_CACHE_POINTS {
-        log::warn!("pptx: chart data cache cut from {} to {MAX_CACHE_POINTS} points", vals.len());
+        log::warn!("chart: data cache cut on save from {} to {MAX_CACHE_POINTS} points; the points past the cap are not written", vals.len());
     }
     &vals[..vals.len().min(MAX_CACHE_POINTS)]
 }
