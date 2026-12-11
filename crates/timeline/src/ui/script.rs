@@ -1618,7 +1618,6 @@ impl<'a> LinedScript<'a> {
         let draw = ui.draw();
         let sizes = geometry.sizes;
         let muted = draw.role(|c| c.text.muted);
-        let visible = geometry.visible_rows();
         let dragged = match &self.pass.grab {
             Some(Grab::Mark { take, mark, row }) => Some((*take, *mark, *row)),
             _ => None,
@@ -1631,6 +1630,7 @@ impl<'a> LinedScript<'a> {
             }
             let (shift, group) = self.shift_of(place, geometry);
             let dy = if group { shift } else { 0.0 };
+            let visible = geometry.visible_rows_moved(dy);
             let x = column.x;
             let selected = self.selection.take == Some(span.take);
             let height = |row: usize| geometry.row_span(row).map_or(0.0, |(top, bottom)| (bottom - top).max(0.0));
