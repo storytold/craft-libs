@@ -442,10 +442,11 @@ fn a_wheel_turn_and_typed_text_in_one_pass_preview_the_entry_enter_picks() {
     assert_eq!(*value.borrow(), previewed, "Enter picks the entry the field previewed");
 }
 
-/// A search query that hides the entry the wheel reached drops that notch: the field keeps showing the entry the
-/// list leads with, so Enter picks what the field shows.
+/// Over a list a search query narrows, the wheel steps over the entries the query leaves shown: a notch passes the
+/// hidden ones, so the wheel keeps moving, and Enter picks the entry the field shows.
 #[trial]
-fn a_wheel_turn_to_an_entry_the_query_hides_leaves_the_preview_to_the_lead() {
+fn the_wheel_over_a_narrowed_list_steps_over_the_entries_the_query_hides() {
+    use craft_ui::runtime::env::{WheelScope, with_env};
     use craft_ui::testing::pointer::{moved, wheel_lines};
     use std::cell::RefCell;
     let value = Rc::new(RefCell::new(1u8));
@@ -453,7 +454,15 @@ fn a_wheel_turn_to_an_entry_the_query_hides_leaves_the_preview_to_the_lead() {
     let mut fixture = Fixture::new(move |ui| {
         let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Three"), Entry::new(4u8, "Four"), Entry::new(5u8, "Five")];
         let mut guard = held.borrow_mut();
-        Select::new("Pick", Bind::bound(&mut *guard), &entries).searchable().show(ui);
+        let select = Select::new("Pick", Bind::bound(&mut *guard), &entries).searchable();
+        // The search field holds focus; a free wheel scope still routes the notches over the field to the select.
+        with_env(
+            ui,
+            |set| set.wheel = Some(WheelScope::Free),
+            |ui| {
+                let _ = select.show(ui);
+            },
+        );
     });
     fixture.settle();
     fixture.key(Key::Tab, Modifiers::NONE);
@@ -461,20 +470,54 @@ fn a_wheel_turn_to_an_entry_the_query_hides_leaves_the_preview_to_the_lead() {
     fixture.settle();
     assert!(list_open(&mut fixture), "Alt+Down opens the list");
     let face = fixture.by_role(Role::COMBO_BOX).first().expect("the field").rect;
-    fixture.frame(vec![egui::Event::Text("thr".into())]);
+    // "e" leaves One, Three and Five shown and hides Two and Four.
+    fixture.frame(vec![egui::Event::Text("e".into())]);
     fixture.settle();
     fixture.key(Key::ArrowDown, Modifiers::NONE);
     fixture.settle();
-    assert_eq!(*value.borrow(), 3, "the keys preview Three, the one match");
+    assert_eq!(*value.borrow(), 1, "the keys preview One, the first match");
     fixture.frame(vec![moved(face.center())]);
     fixture.frame(vec![wheel_lines(-1.0)]);
     fixture.settle();
+    assert_eq!(*value.borrow(), 3, "a notch down passes the hidden Two and previews Three");
+    fixture.frame(vec![wheel_lines(-1.0)]);
+    fixture.settle();
     let shown = *value.borrow();
+    assert_eq!(shown, 5, "the next notch passes the hidden Four too");
     fixture.key(Key::Enter, Modifiers::NONE);
     fixture.settle();
     assert!(!list_open(&mut fixture), "Enter closes the list");
     assert_eq!(*value.borrow(), shown, "Enter picks the entry the field showed");
-    assert_eq!(shown, 3, "the hidden entry was not stepped to");
+}
+
+/// A wheel notch on the pass Alt+Down opens the list steps on from the held entry, and the list leads with the
+/// entry it reached, so Enter picks it.
+#[trial]
+fn a_wheel_notch_on_the_pass_that_opens_the_list_previews_the_entry_enter_picks() {
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    use std::cell::RefCell;
+    let value = Rc::new(RefCell::new(2u8));
+    let held = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Three"), Entry::new(4u8, "Four"), Entry::new(5u8, "Five")];
+        let mut guard = held.borrow_mut();
+        Select::new("Pick", Bind::bound(&mut *guard), &entries).show(ui);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+    let face = fixture.by_role(Role::COMBO_BOX).first().expect("the field").rect;
+    fixture.frame(vec![moved(face.center())]);
+    fixture.frame(vec![key_press(Key::ArrowDown, Modifiers::ALT), wheel_lines(-1.0)]);
+    fixture.frame(vec![key_release(Key::ArrowDown, Modifiers::ALT)]);
+    fixture.settle();
+    assert!(list_open(&mut fixture), "Alt+Down opens the list");
+    let previewed = *value.borrow();
+    assert!(previewed > 2, "the notch steps on from Two: {previewed}");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    assert!(!list_open(&mut fixture), "Enter closes the list");
+    assert_eq!(*value.borrow(), previewed, "Enter picks the entry the field previewed");
 }
 
 /// What an open list shows: the window, the select's field, the popup, the list, its option rows and

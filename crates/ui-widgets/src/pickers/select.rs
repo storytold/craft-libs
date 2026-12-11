@@ -239,8 +239,9 @@ pub struct Select<'a, T: Value + 'static> {
     /// The glyph a [`SelectLook::Mark`] face shows after its text, in place of the chevron.
     #[prop]
     mark: Option<IconSpec<'static>>,
-    /// The entry the wheel stepped the open list to this pass, whose row the list then leads with.
-    wheeled: Option<usize>,
+    /// The notches the wheel turned over the open list this pass, as a count and whether forward; the list steps them
+    /// over the entries its search query leaves shown and leads with the entry they reach.
+    wheeled: Option<(usize, bool)>,
 }
 
 impl<'a, T: Value + 'static> Select<'a, T> {
@@ -397,6 +398,13 @@ fn step(stops: &[usize], from: Option<usize>, mv: NavMove) -> Option<usize> {
     }
 }
 
+/// The stop the wheel's `notches` (a count and whether forward) reach from the entry at `from`, stepping only over the
+/// stops `shown` keeps; none when that is a stop `shown` drops (the start, hidden, with nowhere to step to).
+fn wheel_target(stops: &[usize], from: Option<usize>, (count, forward): (usize, bool), shown: impl Fn(usize) -> bool) -> Option<usize> {
+    let stops: Vec<usize> = stops.iter().copied().filter(|&at| Some(at) == from || shown(at)).collect();
+    (0..count).fold(from, |to, _| step_stop(&stops, to, forward)).filter(|&at| shown(at))
+}
+
 impl<T: Value + 'static> Component for Select<'_, T> {
     const ROLE: Role = Role::COMBO_BOX;
     const KEYS: crate::runtime::focus::KeyUse = crate::runtime::focus::KeyUse::of(crate::contract::Input::Pointer).with_moves().with_type_ahead();
@@ -504,19 +512,17 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                     wheel_step(&ValueSteps::new(0.0, -f64::MAX, f64::MAX, 1.0, 1.0).fine(1.0), ValueAxes::Both, &wheel, cx.env.direction().is_rtl())
                 && along != 0.0
             {
-                let mut to = self.position(cx.value());
-                for _ in 0..along.abs().round() as usize {
-                    to = step_stop(&stops, to, along < 0.0);
-                }
-                if let Some((at, value)) = to.and_then(|to| Some(to).zip(self.entries[to].value())) {
-                    if !list.is_open(cx) {
+                let notches = (along.abs().round() as usize, along < 0.0);
+                if list.is_open(cx) {
+                    if cx.in_wheel_run() {
+                        cx.commit();
+                    }
+                    // The list steps them once it knows which entries its search query leaves shown.
+                    self.wheeled = Some(notches);
+                } else {
+                    let to = wheel_target(&stops, self.position(cx.value()), notches, |_| true);
+                    if let Some(value) = to.and_then(|to| self.entries[to].value()) {
                         cx.wheel_run(wheel.phase, Some(value.clone()));
-                    } else {
-                        if cx.in_wheel_run() {
-                            cx.commit();
-                        }
-                        // The list proposes it once it knows the search query leaves the entry shown.
-                        self.wheeled = Some(at);
                     }
                 }
             }
@@ -560,7 +566,8 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         let name = cx.label();
         let words = cx.words::<PickerWords>();
         let held = self.position(cx.value());
-        let wheeled = self.wheeled.take();
+        let notches = self.wheeled.take();
+        let stops = step_stops(entries);
         let (searchable, dress, picture) =
             (self.searchable, self.decorate.as_ref(), self.picture.as_ref().map(|picture| (picture, self.picture_aspect)));
         let kept =
@@ -611,11 +618,13 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             // Under command rows as wide as the list's widest row, each option spans the list too, its pick filling
             // the row (a workspace menu's longest command is wider than its names).
             let options = if list_actions.is_some() { options.sizing(Sizing::FillWidth) } else { options };
-            // A search query that hides the wheel's entry leaves no row to lead with: that notch is dropped.
-            let wheeled = wheeled.filter(|&at| query.trim().is_empty() || kept(at) || matcher.score(labels[at].as_str()).is_some());
+            // The wheel steps over the entries the search query leaves shown, so each notch reaches a row to lead with.
+            let wheeled = notches.and_then(|notches| {
+                wheel_target(&stops, held, notches, |at| query.trim().is_empty() || kept(at) || matcher.score(labels[at].as_str()).is_some())
+            });
             // The reveal is a one-shot request: made on the opening pass and on a wheel step only, it does not fight
-            // the keys after; the wheel's entry leads, so Enter picks it.
-            let options = match held.filter(|_| Popup::opening(popup, cx)).or(wheeled) {
+            // the keys after; the wheel's entry leads, so Enter picks it, also on the pass that opens the list.
+            let options = match wheeled.or(held.filter(|_| Popup::opening(popup, cx))) {
                 Some(at) => options.reveal(at),
                 None => options,
             };
@@ -644,7 +653,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         });
         let (events, state) = events.unzip();
         // A list that did not show this pass has no query to hide the entry.
-        let (lead, wheeled) = state.unwrap_or((None, wheeled));
+        let (lead, wheeled) = state.unwrap_or_else(|| (None, notches.and_then(|notches| wheel_target(&stops, held, notches, |_| true))));
         if acted {
             popup.close(cx);
         }
