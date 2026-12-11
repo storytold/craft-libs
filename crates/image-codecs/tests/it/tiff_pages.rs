@@ -222,6 +222,20 @@ fn a_fourth_sample_without_extra_samples_is_not_alpha() {
     assert_eq!(img.meta.extra_samples, vec![ExtraSample { kind: 0, data: ne16(&pick(2, 1..2)) }]);
 }
 
+/// Our own plain RGBA16 writer marks its fourth sample ExtraSamples = 2 (unassociated alpha), so
+/// under the TIFF 6.0 rule above its files still reopen with that sample as transparency.
+#[test]
+fn the_plain_rgba16_writer_reopens_with_alpha() {
+    let (w, h) = (5u32, 3u32);
+    let t = truth((w * h * 4) as usize, 11);
+    let bytes = encode_tiff_plain_rgba16(w, h, &t.u16s).unwrap();
+    let img = decode_ok(&bytes);
+    assert_eq!(img.layout(), ChannelLayout::Rgba);
+    assert_eq!(img.sample_type(), SampleType::U16);
+    assert_eq!(img.data(), &ne16(&t.u16s)[..]);
+    assert!(img.meta.extra_samples.is_empty());
+}
+
 /// A file may hold more extra samples than the `MAX_EXTRA_SAMPLES` a decode keeps (up to 64
 /// samples a pixel open): the first ones open, and a warning counts those left out, so nothing
 /// is lost without notice.
