@@ -367,6 +367,57 @@ fn arrows_step_to_the_next_multiple_and_stay_in_range() {
     assert_eq!(rig.value(), Some(0.0), "Shift moves ten steps and stops at the start of the range");
 }
 
+/// A blank field whose range leaves out 0 steps onto the end of the range nearest 0, not one step past it.
+#[trial]
+fn a_step_from_blank_lands_on_the_end_of_a_range_that_leaves_out_zero() {
+    for (range, end) in [(1.0..=500.0, 1.0), (-500.0..=-2.0, -2.0)] {
+        for key in [Key::ArrowUp, Key::ArrowDown] {
+            let mut rig = Rig::new(10.0, Some(range.clone()));
+            *rig.value.borrow_mut() = None;
+            rig.focus();
+            rig.key(key, Modifiers::NONE);
+            assert_eq!(rig.value(), Some(end), "{key:?} from blank in {range:?} lands on {end}");
+        }
+    }
+    let mut rig = Rig::new(10.0, Some(0.0..=7.0));
+    *rig.value.borrow_mut() = None;
+    rig.focus();
+    rig.key(Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(rig.value(), Some(1.0), "a range that holds 0 still steps one from blank");
+}
+
+/// The first step from blank lands on the range end only for the default stepping: a configured stepper still decides,
+/// and a named value is not blank.
+#[trial]
+fn a_step_from_blank_keeps_a_configured_stepper_and_a_named_value_steps_as_before() {
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::NamedOr;
+    use std::rc::Rc;
+
+    let value = Rc::new(RefCell::new(None::<f64>));
+    let shown = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown.borrow_mut();
+        NumberField::new("Size", Bind::bound(&mut *now)).range(1.0..=500.0).stepper(|_, _, _| 10.0).show(ui);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the number field");
+    fixture.click(&field).key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), Some(10.0), "the stepper's value is written, not the range end");
+
+    let named = Rc::new(RefCell::new(NamedOr::Named(Metrics)));
+    let held = named.clone();
+    let presets = vec![Entry::new(NumberPick::Choice(METRICS_ROW), "Metrics")];
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.borrow_mut();
+        NumberField::named("Kerning", Bind::bound(&mut *now)).range(1.0..=500.0).presets(&presets).show(ui);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Kerning").expect("the named number");
+    fixture.click(&field).key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(*named.borrow(), NamedOr::Number(2.0), "a name steps from 0 kept in the range, one step past the end");
+}
+
 /// Left and Right move the caret in the text, with or without Shift, and leave the value alone; Up and Down step it.
 #[trial]
 fn horizontal_arrows_move_the_caret_and_leave_the_value() {
