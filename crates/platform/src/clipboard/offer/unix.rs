@@ -20,7 +20,7 @@ use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use wl_clipboard_rs::copy::{self, MimeSource, Options, Source};
 use wl_clipboard_rs::paste::{self, ClipboardType, Seat, get_contents, get_mime_types_ordered};
 
-use super::{Plan, Primary, arboard_write};
+use super::{Plan, Primary, arboard_write, arboard_write_prepared};
 use crate::clipboard::convert::{FILE_LIST_BYTES, parse_uri_list, uri_list};
 use crate::clipboard::facade::hash_bytes;
 use crate::clipboard::reopen::{Asker, Reopen};
@@ -72,7 +72,7 @@ enum X11Content {
 }
 
 impl X11Content {
-    fn written(plan: &Plan<'_>, primary: Primary) -> Option<Self> {
+    fn written(plan: &Plan<'_>, primary: Primary, published_files: Option<Vec<PathBuf>>) -> Option<Self> {
         match primary {
             Primary::Rich => {
                 let (target, part) = match (&plan.html, &plan.text) {
@@ -82,7 +82,7 @@ impl X11Content {
                 };
                 Some(Self::Bytes { target, hash: hash_bytes(part.text.as_bytes()), limit: part.text.len() as u64 })
             }
-            Primary::Files => Some(Self::Files(plan.files.as_ref()?.paths.clone())),
+            Primary::Files => Some(Self::Files(published_files?)),
             Primary::Picture => {
                 let pixels = &plan.picture.as_ref()?.pixels;
                 Some(Self::Image { hash: hash_bytes(&pixels.rgba), width: pixels.width, height: pixels.height, limit: pixels.rgba.len() as u64 })
@@ -96,7 +96,7 @@ impl X11Content {
             Self::Files(paths) => (URI_LIST, FILE_LIST_BYTES.max(uri_list(paths, false).len() as u64)),
             Self::Image { limit, .. } => (PNG, limit.saturating_mul(2).saturating_add(4096)),
         };
-        let Ok(Some(bytes)) = x11::read_cached(cache, target, limit) else { return false };
+        let Ok(Some(bytes)) = x11::read(cache, target, limit, x11::SYNC_PIECES_WAIT) else { return false };
         self.accepts(&bytes)
     }
 
@@ -104,10 +104,27 @@ impl X11Content {
         match self {
             Self::Bytes { hash, .. } => hash_bytes(bytes) == *hash,
             Self::Files(paths) => parse_uri_list(bytes, paths.len()) == *paths,
-            Self::Image { hash, width, height, limit } => decode_image_bytes(bytes, image::ImageFormat::Png, *limit)
-                .is_ok_and(|pixels| pixels.width == *width && pixels.height == *height && hash_bytes(&pixels.rgba) == *hash),
+            Self::Image { hash, width, height, limit } => image_matches(bytes, *hash, *width, *height, *limit),
         }
     }
+}
+
+fn image_matches(bytes: &[u8], hash: u64, width: u32, height: u32, rgba_bytes: u64) -> bool {
+    use image::ImageDecoder;
+
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(width);
+    limits.max_image_height = Some(height);
+    limits.max_alloc = Some(rgba_bytes.saturating_mul(3).saturating_add(64 * 1024));
+    reader.limits(limits);
+    let Ok(decoder) = reader.into_decoder() else { return false };
+    if decoder.dimensions() != (width, height) {
+        return false;
+    }
+    let Ok(decoded) = image::DynamicImage::from_decoder(decoder) else { return false };
+    let pixels = decoded.into_rgba8();
+    pixels.width() == width && pixels.height() == height && pixels.as_raw().len() as u64 == rgba_bytes && hash_bytes(pixels.as_raw()) == hash
 }
 
 /// Whether an outage of the X11 connection for `TARGETS` has been logged and not yet followed by
@@ -115,11 +132,11 @@ impl X11Content {
 static X11_LOGGED: AtomicBool = AtomicBool::new(false);
 static X11_CONTENT_LOGGED: AtomicBool = AtomicBool::new(false);
 
-/// This keeps the X11 connections for `TARGETS` and content comparison, the optional Wayland
+/// This keeps the X11 connections for `TARGETS` and content, the optional Wayland
 /// `wl_data_device` client, whether `data-control` was available, and the last write's owner mark.
 pub(super) struct State {
     x11: Reopen<x11::Targets>,
-    comparison: Reopen<x11::Reader>,
+    content: Reopen<x11::Reader>,
     mark: Mark,
     #[cfg(target_os = "linux")]
     wayland: Option<Arc<WaylandClipboard>>,
@@ -131,7 +148,7 @@ impl State {
     pub(super) fn new() -> Self {
         Self {
             x11: Reopen::new(&X11_LOGGED).named("the X11 connection for the clipboard's formats"),
-            comparison: Reopen::new(&X11_CONTENT_LOGGED).named("the X11 connection for clipboard content comparison"),
+            content: Reopen::new(&X11_CONTENT_LOGGED).named("the X11 connection for clipboard content"),
             mark: Mark::Nothing,
             #[cfg(target_os = "linux")]
             wayland: None,
@@ -521,10 +538,19 @@ pub(super) fn try_wayland_write(state: &mut State, plan: &Plan<'_>, owner: &[u8]
 
 pub(super) fn write_arboard(handle: &mut arboard::Clipboard, state: &mut State, plan: &Plan<'_>) -> Result<usize, ClipboardError> {
     let data_control = data_control_types(state).is_some();
-    let (index, primary) = arboard_write(handle, plan)?;
-    state.mark = if data_control { Mark::Unmarked } else { X11Content::written(plan, primary).map_or(Mark::Unmarked, Mark::Content) };
-    if state.comparison.failed() {
-        state.comparison = Reopen::new(&X11_CONTENT_LOGGED).named("the X11 connection for clipboard content comparison");
+    let published_files = if matches!(plan.primary(), Some(Primary::Files)) {
+        Some(plan.files.as_ref().ok_or(ClipboardError::NoFormat)?.paths.iter().filter_map(|path| path.canonicalize().ok()).collect::<Vec<_>>())
+    } else {
+        None
+    };
+    let (index, primary) = match published_files.as_deref() {
+        Some(paths) => arboard_write_prepared(handle, plan, Some(paths))?,
+        None => arboard_write(handle, plan)?,
+    };
+    state.mark =
+        if data_control { Mark::Unmarked } else { X11Content::written(plan, primary, published_files).map_or(Mark::Unmarked, Mark::Content) };
+    if state.content.failed() {
+        state.content = Reopen::new(&X11_CONTENT_LOGGED).named("the X11 connection for clipboard content");
     }
     Ok(index)
 }
@@ -691,7 +717,7 @@ pub(super) fn rtf(state: &mut State, limit: u64) -> Result<Option<Vec<u8>>, Clip
     let pieces_wait = state.pieces_wait();
     let offered = state.targets().map(x11::Targets::offered).unwrap_or_default();
     match rtf_target(&offered) {
-        Some(target) => x11::read(target, limit, pieces_wait),
+        Some(target) => x11::read(&mut state.content, target, limit, pieces_wait),
         None => Ok(None),
     }
 }
@@ -726,7 +752,7 @@ pub(super) fn file_list(state: &mut State, mime: &str, limit: u64) -> Result<Opt
     let pieces_wait = state.pieces_wait();
     let (offered, cut) = state.targets().map(x11::Targets::offered_and_cut).unwrap_or_default();
     match x11_file_list_target(&offered, cut, mime) {
-        Some(target) => x11::read(target, limit, pieces_wait),
+        Some(target) => x11::read(&mut state.content, target, limit, pieces_wait),
         None => Ok(None),
     }
 }
@@ -743,7 +769,7 @@ pub(super) fn encoded(state: &mut State, mime: &str, limit: u64) -> Result<Optio
     let pieces_wait = state.pieces_wait();
     let offered = state.targets().map(x11::Targets::offered).unwrap_or_default();
     match offered_name(&offered, mime) {
-        Some(target) => x11::read(target, limit, pieces_wait),
+        Some(target) => x11::read(&mut state.content, target, limit, pieces_wait),
         None => Ok(None),
     }
 }
@@ -808,7 +834,7 @@ pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
     match &state.mark {
         Mark::Nothing => Some(false),
         Mark::Unmarked => None,
-        Mark::Content(content) => Some(content.matches(&mut state.comparison)),
+        Mark::Content(content) => Some(content.matches(&mut state.content)),
     }
 }
 
@@ -1291,6 +1317,7 @@ mod x11 {
         clipboard: Atom,
         property: Atom,
         deadline: Instant,
+        completed: bool,
     }
 
     impl Reader {
@@ -1316,13 +1343,13 @@ mod x11 {
             .ok()?;
             let property = x11_wire::answer_property()?;
             let (clipboard, property) = (atom(&conn, b"CLIPBOARD")?, atom(&conn, property.as_bytes())?);
-            Some(Self { conn, window, clipboard, property, deadline: end })
+            Some(Self { conn, window, clipboard, property, deadline: end, completed: false })
         }
 
         /// The selection converted to `target`, read as at most one unit past `cap` bytes so a
         /// larger value shows in its length or `bytes_after`; `None` when the owner refuses or
         /// doesn't answer in time.
-        fn convert(&self, target: Atom, cap: usize) -> Option<GetPropertyReply> {
+        fn convert(&mut self, target: Atom, cap: usize) -> Option<GetPropertyReply> {
             let end = self.deadline.min(Instant::now() + READ_WAIT);
             self.conn.stream().deadline(end);
             self.conn.convert_selection(self.window, self.clipboard, target, self.property, CURRENT_TIME).ok()?;
@@ -1340,6 +1367,7 @@ mod x11 {
                             && event.time == CURRENT_TIME =>
                     {
                         if event.property == NONE {
+                            self.completed = true;
                             return None;
                         }
                         if event.property != self.property {
@@ -1387,6 +1415,7 @@ mod x11 {
         }
 
         fn read(&mut self, target: &str, limit: u64, end: Instant) -> Result<Option<Vec<u8>>, ClipboardError> {
+            self.completed = false;
             self.deadline = end;
             self.conn.stream().deadline(end);
             let cap = usize::try_from(limit).unwrap_or(usize::MAX);
@@ -1399,11 +1428,14 @@ mod x11 {
                 if reply.format != 32 {
                     return Ok(None);
                 }
-                return self.pieces(cap, limit);
+                let result = self.pieces(cap, limit);
+                self.completed = matches!(result, Ok(Some(_)));
+                return result;
             }
             if reply.format != 8 {
                 return Ok(None);
             }
+            self.completed = reply.bytes_after == 0;
             if !super::complete(reply.value.len(), usize::try_from(reply.bytes_after).unwrap_or(usize::MAX), cap) {
                 return Err(ClipboardError::TooLarge { limit });
             }
@@ -1447,22 +1479,20 @@ mod x11 {
 
     /// The CLIPBOARD selection as `target`, at most `limit` bytes. Copies too large to send at
     /// once arrive in pieces (INCR), read as [`Reader::pieces`] says within `pieces_wait`.
-    pub(super) fn read(target: &str, limit: u64, pieces_wait: Duration) -> Result<Option<Vec<u8>>, ClipboardError> {
+    pub(super) fn read(cache: &mut Reopen<Reader>, target: &str, limit: u64, pieces_wait: Duration) -> Result<Option<Vec<u8>>, ClipboardError> {
         let end = Instant::now() + pieces_wait;
-        let Some(mut reader) = Reader::new(end) else { return Ok(None) };
-        reader.read(target, limit, end)
-    }
-
-    pub(super) fn read_cached(cache: &mut Reopen<Reader>, target: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
-        let end = Instant::now() + SYNC_PIECES_WAIT;
-        let result = match cache.get(Asker::User, Instant::now, || Reader::new(end).ok_or_else(|| "no X11 display".to_string()), |_| "X11") {
-            Some(reader) => reader.read(target, limit, end),
-            None => return Ok(None),
-        };
-        if matches!(result, Ok(Some(_))) {
+        let (result, completed) =
+            match cache.get(Asker::User, Instant::now, || Reader::new(end).ok_or_else(|| "no X11 display".to_string()), |_| "X11") {
+                Some(reader) => {
+                    let result = reader.read(target, limit, end);
+                    (result, reader.completed)
+                }
+                None => return Ok(None),
+            };
+        if completed {
             cache.healthy();
         } else {
-            cache.retire(Instant::now(), "the content comparison did not complete");
+            cache.retire(Instant::now(), "the content read did not complete");
         }
         result
     }

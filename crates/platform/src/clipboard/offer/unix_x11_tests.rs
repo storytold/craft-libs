@@ -374,6 +374,24 @@ fn copied_paths_ignore_uri_comments_and_line_endings_but_preserve_order_and_dupl
 }
 
 #[test]
+fn image_comparison_accepts_rgba16_with_a_separate_decoder_budget() {
+    let rgba = vec![255; 256 * 256 * 4];
+    let copy = super::X11Content::Image { hash: super::hash_bytes(&rgba), width: 256, height: 256, limit: rgba.len() as u64 };
+    let pixels = image::ImageBuffer::from_pixel(256, 256, image::Rgba([u16::MAX; 4]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba16(pixels).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    assert!(copy.accepts(png.get_ref()));
+    assert_eq!(
+        super::decode_image_bytes(png.get_ref(), image::ImageFormat::Png, rgba.len() as u64),
+        Err(crate::clipboard::ClipboardError::TooLarge { limit: rgba.len() as u64 })
+    );
+    let different = image::ImageBuffer::from_pixel(128, 512, image::Rgba([u16::MAX; 4]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba16(different).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    assert!(!copy.accepts(png.get_ref()));
+}
+
+#[test]
 fn an_answer_sent_in_pieces_is_lost() {
     let (shared, probe) = probe();
     *shared.property.borrow_mut() = (NAMES.incr, 32, vec![4096]);
@@ -780,38 +798,59 @@ fn a_late_primary_answer_does_not_answer_the_current_time_fallback() {
 
 #[test]
 fn expired_connection_setup_does_not_start_work() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
     let connector = super::x11_wire::Connector::default();
-    let (executed, observed) = std::sync::mpsc::channel();
-    assert_eq!(
-        connector.run(Instant::now() - Duration::from_secs(1), move || {
-            executed.send(()).unwrap();
+    let start = Instant::now();
+    let clock = Arc::new(Mutex::new(start));
+    let executed = Arc::new(AtomicBool::new(false));
+    let tasks = RefCell::new(Vec::<super::x11_wire::ConnectTask>::new());
+    let spawn = |task| {
+        tasks.borrow_mut().push(task);
+        Ok(())
+    };
+    let now = || {
+        let clock = Arc::clone(&clock);
+        move || *clock.lock().unwrap()
+    };
+    let work = || {
+        let executed = Arc::clone(&executed);
+        move || {
+            executed.store(true, Ordering::Relaxed);
             Some(7)
-        }),
-        None
-    );
-    assert!(observed.recv().is_err(), "the expired closure is dropped without running");
+        }
+    };
+    assert!(connector.start_with(start, work(), now(), spawn).is_none());
+    assert!(tasks.borrow().is_empty());
+    let end = start + Duration::from_secs(1);
+    let queued = connector.start_with(end, work(), now(), spawn).unwrap();
+    *clock.lock().unwrap() = end;
+    tasks.borrow_mut().pop().unwrap()();
+    assert_eq!(queued.ready(), None);
+    assert!(!executed.load(Ordering::Relaxed), "expired queued work must not execute");
 }
 
 #[test]
 fn a_stalled_setup_does_not_block_later_attempts() {
     let connector = super::x11_wire::Connector::default();
-    let end = Instant::now() + Duration::from_secs(30);
-    let caller = std::thread::current().id();
-    let (entered, started) = std::sync::mpsc::channel();
-    let (release, resume) = std::sync::mpsc::channel();
-    let blocked = connector
-        .start(end, move || {
-            assert_ne!(std::thread::current().id(), caller, "inline setup must fail before waiting for the handshake");
-            entered.send(()).unwrap();
-            resume.recv().unwrap();
-            Some(7)
-        })
-        .unwrap();
-    started.recv().unwrap();
-    assert_eq!(connector.run(end, || Some(8)), Some(8));
-    assert_eq!(blocked.finish(Instant::now()), None);
-    release.send(()).unwrap();
-    assert_eq!(connector.run(end, || Some(9)), Some(9));
+    let now = Instant::now();
+    let end = now + Duration::from_secs(1);
+    let tasks = RefCell::new(Vec::<super::x11_wire::ConnectTask>::new());
+    let spawn = |task| {
+        tasks.borrow_mut().push(task);
+        Ok(())
+    };
+    let blocked = connector.start_with(end, || Some(7), move || now, spawn).unwrap();
+    let later = connector.start_with(end, || Some(8), move || now, spawn).unwrap();
+    assert_eq!(tasks.borrow().len(), 2, "both attempts must be scheduled before either completes");
+    tasks.borrow_mut().remove(1)();
+    assert_eq!(later.ready(), Some(8));
+    assert_eq!(blocked.ready(), None);
+    tasks.borrow_mut().pop().unwrap()();
+    let recovered = connector.start_with(end, || Some(9), move || now, spawn).unwrap();
+    tasks.borrow_mut().pop().unwrap()();
+    assert_eq!(recovered.ready(), Some(9));
 }
 
 fn refusal_before_fallback_preserves_health(fallback: Owner) {
@@ -863,34 +902,31 @@ fn a_refusal_does_not_overwrite_an_earlier_unreported_loss() {
 #[test]
 fn a_full_connector_returns_unavailable_and_recovers() {
     let connector = super::x11_wire::Connector::default();
-    let end = Instant::now() + Duration::from_secs(30);
-    let caller = std::thread::current().id();
-    let mut releases = Vec::new();
+    let now = Instant::now();
+    let end = now + Duration::from_secs(1);
+    let tasks = RefCell::new(Vec::<super::x11_wire::ConnectTask>::new());
+    let spawn = |task| {
+        tasks.borrow_mut().push(task);
+        Ok(())
+    };
     let mut pending = Vec::new();
     for _ in 0..4 {
-        let (entered, started) = std::sync::mpsc::channel();
-        let (release, resume) = std::sync::mpsc::channel();
-        pending.push(
-            connector
-                .start(end, move || {
-                    assert_ne!(std::thread::current().id(), caller, "inline setup must fail before waiting for the handshake");
-                    entered.send(()).unwrap();
-                    resume.recv().ok()?;
-                    Some(7)
-                })
-                .unwrap(),
-        );
-        releases.push(release);
-        started.recv().unwrap();
+        pending.push(connector.start_with(end, || Some(7), move || now, spawn).unwrap());
     }
-    assert_eq!(connector.run(end, || Some(99)), None);
-    for release in releases {
-        release.send(()).unwrap();
+    assert_eq!(tasks.borrow().len(), 4);
+    assert!(connector.start_with(end, || Some(99), move || now, spawn).is_none());
+    for task in tasks.borrow_mut().drain(..) {
+        task();
     }
     for request in pending {
-        assert_eq!(request.finish(end), Some(7));
+        assert_eq!(request.ready(), Some(7));
     }
-    assert_eq!(connector.run(end, || Some(9)), Some(9));
+    for _ in 0..4 {
+        assert!(connector.start_with(end, || Some(99), move || now, |_| Err(std::io::ErrorKind::Other.into())).is_none());
+    }
+    let recovered = connector.start_with(end, || Some(9), move || now, spawn).unwrap();
+    tasks.borrow_mut().pop().unwrap()();
+    assert_eq!(recovered.ready(), Some(9));
 }
 
 #[test]
@@ -938,6 +974,9 @@ fn native_owner_loop(
                 recorded.lock().unwrap().push((request.requestor, request.property));
                 let property = if request.target == targets {
                     owner.change_property32(PropMode::REPLACE, request.requestor, request.property, AtomEnum::ATOM, &[svg]).unwrap();
+                    request.property
+                } else if request.target == svg {
+                    owner.change_property8(PropMode::REPLACE, request.requestor, request.property, svg, b"<svg/>").unwrap();
                     request.property
                 } else if request.target == utf8 && response.load(Ordering::Acquire) != 0 {
                     let last = if response.load(Ordering::Acquire) == 1 { b"b".to_vec() } else { b"c".to_vec() };
@@ -1082,8 +1121,66 @@ fn native_x11_formats_and_grab_recovery() {
     std::fs::write(&path, authority_entry(256, b"host", b"3", b"MIT-MAGIC-COOKIE-1", b"cookie")).unwrap();
     assert_eq!(super::x11_wire::authority(&path, Family::LOCAL, b"host", 3), Some((b"MIT-MAGIC-COOKIE-1".to_vec(), b"cookie".to_vec())));
     native_content_comparison(&conn, window, selection, &mode, &requests);
+    native_prepared_paths_and_complete_mismatch();
+    conn.set_selection_owner(window, selection, x11rb::CURRENT_TIME).unwrap().check().unwrap();
+    native_ordinary_reader_reuse(&requests);
     conn.send_event(false, window, EventMask::NO_EVENT, ClientMessageEvent::new(32, window, quit, [0; 5])).unwrap().check().unwrap();
     worker.join().unwrap();
+}
+
+fn native_ordinary_reader_reuse(requests: &std::sync::Mutex<Vec<(Window, Atom)>>) {
+    use crate::clipboard::{ClipboardBackend, SVG, SystemClipboard};
+
+    let mut clipboard = SystemClipboard::new();
+    let first = requests.lock().unwrap().len();
+    for _ in 0..32 {
+        let flavor = clipboard.read(&[SVG], 100).unwrap().unwrap();
+        assert_eq!(flavor.data, b"<svg/>");
+    }
+    let requests = requests.lock().unwrap();
+    let read = &requests[first..];
+    assert_eq!(read.len(), 64);
+    let (pairs, remainder) = read.as_chunks::<2>();
+    assert!(remainder.is_empty());
+    assert!(pairs.iter().all(|pair| pair == &pairs[0]), "completed ordinary reads must reuse both probe and content requestors");
+}
+
+fn native_prepared_paths_and_complete_mismatch() {
+    use crate::clipboard::{Clipboard, Flavor, SystemClipboard, Written};
+
+    let dir = crate::temp::TempDir::new("craft-x11-published-paths").unwrap();
+    let first = dir.path().join("first");
+    let second = dir.path().join("second #;%.txt");
+    let link = dir.path().join("link");
+    let missing = dir.path().join("missing");
+    std::fs::write(&first, []).unwrap();
+    std::fs::write(&second, []).unwrap();
+    std::os::unix::fs::symlink(&first, &link).unwrap();
+    let mut app = Clipboard::new(SystemClipboard::new());
+    assert_eq!(app.write(&[Flavor::files(&[missing.clone(), link.clone(), second.clone(), link.clone()])]).unwrap(), Written::Written);
+    let canonical_before = app.holds_ours();
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&second, &link).unwrap();
+    let canonical_after = app.holds_ours();
+    assert!(app.write(&[Flavor::files(&[missing])]).is_err());
+    assert!(app.holds_ours(), "a failed file write must preserve the earlier fingerprint");
+
+    let mut state = super::State::new();
+    let mut writer = arboard::Clipboard::new().unwrap();
+    let text = [Flavor::text("ab")];
+    assert_eq!(super::write_arboard(&mut writer, &mut state, &super::Plan::new(&text, None)), Ok(0));
+    assert_eq!(super::owns(&mut state, b"marker"), Some(true));
+    let mut foreign = arboard::Clipboard::new().unwrap();
+    foreign.set_text("abc").unwrap();
+    assert_eq!(super::owns(&mut state, b"marker"), Some(false));
+    let complete_kept = state.content.opened().is_some();
+    foreign.set_text("ab").unwrap();
+    let restored = super::owns(&mut state, b"marker") == Some(true);
+    eprintln!("published paths before={canonical_before}, after={canonical_after}; complete mismatch kept={complete_kept}, restored={restored}");
+    assert!(canonical_before, "the fingerprint must contain the paths the writer publishes");
+    assert!(canonical_after, "comparison must not resolve a changed symlink again");
+    assert!(complete_kept, "a fully consumed direct mismatch must retain its reader");
+    assert!(restored, "the next complete comparison must not wait after a size mismatch");
 }
 
 fn native_content_comparison(

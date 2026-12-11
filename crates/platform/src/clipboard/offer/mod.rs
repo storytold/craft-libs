@@ -28,6 +28,7 @@ use self::unix as platform;
 use self::windows as platform;
 
 use std::borrow::Cow;
+use std::path::PathBuf;
 
 use super::backend::{Decode, system_error};
 use super::convert::{parse_uri_list, rgba8_image};
@@ -184,6 +185,14 @@ impl<'a> Plan<'a> {
 /// arboard's part of a write: the bitmap, else the HTML with its text, else the text. Answers
 /// the index of the flavour it wrote and the shape it took.
 fn arboard_write(handle: &mut arboard::Clipboard, plan: &Plan<'_>) -> Result<(usize, Primary), ClipboardError> {
+    arboard_write_prepared(handle, plan, None)
+}
+
+fn arboard_write_prepared(
+    handle: &mut arboard::Clipboard,
+    plan: &Plan<'_>,
+    prepared_files: Option<&[PathBuf]>,
+) -> Result<(usize, Primary), ClipboardError> {
     match plan.primary().ok_or(ClipboardError::NoFormat)? {
         Primary::Picture => {
             let picture = plan.picture.as_ref().ok_or(ClipboardError::NoFormat)?;
@@ -206,7 +215,7 @@ fn arboard_write(handle: &mut arboard::Clipboard, plan: &Plan<'_>) -> Result<(us
         },
         Primary::Files => {
             let files = plan.files.as_ref().ok_or(ClipboardError::NoFormat)?;
-            handle.set().file_list(&files.paths).map_err(system_error)?;
+            handle.set().file_list(prepared_files.unwrap_or(&files.paths)).map_err(system_error)?;
             Ok((files.index, Primary::Files))
         }
     }

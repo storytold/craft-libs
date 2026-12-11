@@ -81,6 +81,8 @@ pub(super) struct Connector {
     active: Arc<AtomicUsize>,
 }
 
+pub(super) type ConnectTask = Box<dyn FnOnce() + Send>;
+
 struct ConnectingPermit(Arc<AtomicUsize>);
 
 impl Drop for ConnectingPermit {
@@ -95,9 +97,19 @@ impl Connector {
     }
 
     pub(super) fn start<T: Send + 'static>(&self, end: Instant, work: impl FnOnce() -> Option<T> + Send + 'static) -> Option<Connecting<T>> {
+        self.start_with(end, work, Instant::now, |task| std::thread::Builder::new().name("craft-x11-connect".to_string()).spawn(task).map(drop))
+    }
+
+    pub(super) fn start_with<T: Send + 'static>(
+        &self,
+        end: Instant,
+        work: impl FnOnce() -> Option<T> + Send + 'static,
+        now: impl Fn() -> Instant + Send + 'static,
+        spawn: impl FnOnce(ConnectTask) -> io::Result<()>,
+    ) -> Option<Connecting<T>> {
         let mut active = self.active.load(Ordering::Acquire);
         loop {
-            if active >= 4 || Instant::now() >= end {
+            if active >= 4 || now() >= end {
                 return None;
             }
             match self.active.compare_exchange_weak(active, active + 1, Ordering::AcqRel, Ordering::Acquire) {
@@ -107,14 +119,12 @@ impl Connector {
         }
         let permit = ConnectingPermit(Arc::clone(&self.active));
         let (answer, receive) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
-            .name("craft-x11-connect".to_string())
-            .spawn(move || {
-                let result = if Instant::now() < end { work() } else { None };
-                drop(permit);
-                let _ = answer.try_send(result);
-            })
-            .ok()?;
+        spawn(Box::new(move || {
+            let result = if now() < end { work() } else { None };
+            drop(permit);
+            let _ = answer.try_send(result);
+        }))
+        .ok()?;
         Some(Connecting(receive))
     }
 }
@@ -122,6 +132,11 @@ impl Connector {
 pub(super) struct Connecting<T>(Receiver<Option<T>>);
 
 impl<T> Connecting<T> {
+    #[cfg(test)]
+    pub(super) fn ready(self) -> Option<T> {
+        self.0.try_recv().ok().flatten()
+    }
+
     pub(super) fn finish(self, end: Instant) -> Option<T> {
         let result = self.0.recv_timeout(end.saturating_duration_since(Instant::now())).ok().flatten();
         if Instant::now() < end { result } else { None }
