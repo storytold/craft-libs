@@ -258,7 +258,7 @@ struct Batch {
     events: Vec<(usize, Event)>,
     presses: Vec<Press>,
     pointer_presses: Vec<(usize, egui::Pos2)>,
-    /// How many key presses the strip left in egui's input.
+    /// How many raw key presses (modifier keys' too) the strip left in egui's input.
     egui_presses: usize,
     shortcuts: Vec<Shortcut>,
     /// The content of the paste the focused component takes.
