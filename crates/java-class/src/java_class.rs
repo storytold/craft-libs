@@ -806,12 +806,26 @@ fn const_display(pool: &[Const], idx: u16) -> String {
 }
 
 /// The key under which `Names` keeps the length of `const_display(pool, idx)`: the Utf8 a
-/// `String`, `Class` or `MethodType` constant copies, otherwise the constant itself.
+/// `String`, `Class` or `MethodType` constant copies, the kind and member reference a
+/// `MethodHandle` constant resolves, otherwise the constant itself.
 fn const_text_key(pool: &[Const], idx: u16) -> (&'static str, u16) {
     match pool.get(idx as usize) {
         Some(Const::String(s)) => ("const-string", *s),
         Some(Const::Class(n)) => ("const-class", *n),
         Some(Const::MethodType(d)) => ("const-method-type", *d),
+        // A resolved handle's text depends only on its kind and the member reference it names.
+        Some(Const::MethodHandle(k, target)) => match k {
+            1 => ("const-mh-1", *target),
+            2 => ("const-mh-2", *target),
+            3 => ("const-mh-3", *target),
+            4 => ("const-mh-4", *target),
+            5 => ("const-mh-5", *target),
+            6 => ("const-mh-6", *target),
+            7 => ("const-mh-7", *target),
+            8 => ("const-mh-8", *target),
+            9 => ("const-mh-9", *target),
+            _ => ("const", idx),
+        },
         _ => ("const", idx),
     }
 }
