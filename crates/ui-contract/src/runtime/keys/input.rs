@@ -25,6 +25,8 @@ struct Strip<'a> {
     pages: bool,
     /// The focused component reads every press as a chord (`OwnerClass::Recorder`).
     records: bool,
+    /// The focused stop reads what is typed (`FocusedRecord::typed`).
+    typed: bool,
     /// A press or a drag session is open: an Escape cancels it whatever the modifiers.
     press_captured: bool,
     claims: &'a Claims,
@@ -83,7 +85,7 @@ struct Arrival {
     at: Option<f64>,
     /// An input method's commit follows the event: a press it follows typed through the input method.
     ime_next: bool,
-    /// A key press follows the event: a text before it is that press's (the web sends a press's text first).
+    /// A press that can type text follows the event: text before it is that press's (the web sends a press's text first).
     press_next: bool,
     /// The window loses the focus later in the frame.
     focus_lost_next: bool,
@@ -460,6 +462,25 @@ impl Strip<'_> {
         }
     }
 
+    /// Whether a press of `key` with `input` shows the focus ring of the stop that has the focus. The app's commands and
+    /// Escape act elsewhere and leave it as it is: a Cmd or Ctrl chord, and a key an enabled command is bound to
+    /// when the stop reads no typing. The keys that move within a stop or activate it show it whatever is bound to them.
+    /// A chord read by a shortcut recorder shows the ring.
+    fn shows_ring(&self, key: Key, input: &KeyInput) -> bool {
+        let stop_key = matches!(
+            key,
+            Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End | Key::PageUp | Key::PageDown | Key::Enter | Key::Space
+        );
+        match self.use_of(key, input) {
+            PressUse::Escape => false,
+            PressUse::Press if !stop_key && !self.records => {
+                let bound = || self.layout.candidates(input).iter().any(|chord| (self.bound)(chord) || (self.app_bound)(chord));
+                !(input.mods.cmd || input.mods.ctrl || (!self.typed && bound()))
+            }
+            _ => true,
+        }
+    }
+
     fn press(&self, batch: &mut Batch, key: Key, input: &KeyInput, repeat: bool, at: Option<f64>) -> bool {
         let mods = input.mods;
         match self.use_of(key, input) {
@@ -808,7 +829,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
     let press_captured = crate::runtime::pointer::press_captured_in(ctx, viewport) || crate::runtime::drag::running(ctx);
     let tab_in_egui = record.tab_in_egui || focus::tab_has_no_stop(ctx, viewport);
     let latest_pointer = ctx.input_for(viewport, |state| state.pointer.latest_pos());
-    let (batch, visible, later, split) = with(ctx, viewport, |stage| {
+    let (batch, (keyed, visible), later, split) = with(ctx, viewport, |stage| {
         let primary_drag_escape = stage
             .primary_drag_escape
             .take()
@@ -823,6 +844,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             shift_tab_leaves: keys.is_some_and(|keys| keys.shift_tab_leaves),
             pages: record.pages,
             records: keys.is_some_and(|keys| matches!(keys.owner, OwnerClass::Recorder)),
+            typed: record.typed,
             press_captured,
             claims: &claims,
             edits: &edits,
@@ -846,7 +868,12 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             app_bound: &app_bound,
         };
         let mut batch = Batch::default();
+        let mut keyed = None;
         let mut visible = None;
+        // The last press ran a command's single key, so the text that key typed shows no ring. Text after a Cmd or Ctrl
+        // chord is AltGr's, which is typing.
+        let mut quiet_text = false;
+        let mut deferred_text = false;
         let mut later = Vec::new();
         let mut split = None;
         let mut released = false;
@@ -862,7 +889,12 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         let mut pointer = stage.pointer.or(latest_pointer);
         let ime_presses = std::mem::take(&mut stage.ime_presses);
         let press_next: Vec<bool> = (0..events.len())
-            .map(|at| matches!(events.get(at + 1).map(|arrived| &arrived.event), Some(egui::Event::Key { pressed: true, .. })))
+            .map(|at| {
+                events.get(at + 1).is_some_and(|arrived| {
+                    matches!(raw_input::key_event(&arrived.event, os, latin, Mods::NONE), KeyEvent::Press { key, .. }
+                        if key.is_letter() || key.is_digit() || key.is_symbol() || key == Key::Space)
+                })
+            })
             .collect();
         let focus_loss = events.iter().rposition(|arrived| matches!(arrived.event, egui::Event::WindowFocused(false)));
         let focus_gained = events.iter().any(|arrived| matches!(arrived.event, egui::Event::WindowFocused(true)));
@@ -904,15 +936,43 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             stage.stirred |= matches!(arrived.event, egui::Event::Key { repeat: false, .. });
             stage.textless_paste |=
                 matches!(&read, KeyEvent::Clip { command: EditCommand::Paste, pasted, .. } if pasted.as_ref().is_none_or(|c| c.text.is_none()));
-            visible = match &read {
+            let ime_next = ime_presses.contains(&arrived.event);
+            let press_next = press_next.get(batch.place).copied().unwrap_or(false);
+            let quiet = match &read {
+                KeyEvent::Press { key, input, .. } => {
+                    let command_mod = input.mods.cmd || input.mods.ctrl;
+                    let quiet = !(ime_next && strip.typed || deferred_text && command_mod || strip.shows_ring(*key, input));
+                    quiet_text = quiet && !command_mod;
+                    quiet
+                }
+                KeyEvent::Text(text) => {
+                    let lone = batch.last_press.is_none() && !press_next;
+                    let mods = stage.alt.last.unwrap_or(Mods::NONE);
+                    let synthesized = lone && !mods.cmd && !mods.ctrl;
+                    quiet_text
+                        || press_next
+                        || (synthesized
+                            && text_key(text).is_some_and(|key| !strip.shows_ring(key, &KeyInput::new(Mods { alt: false, ..mods }).with_typed(key))))
+                }
+                _ => false,
+            };
+            // Text before a press leaves the ring decision to that press. A following Cmd or Ctrl chord signals AltGr typing.
+            deferred_text = press_next && matches!(&read, KeyEvent::Text(_));
+            let by_keys = match &read {
                 KeyEvent::PointerPress => Some(false),
                 // An accessibility activation is not the preceding key: a menu it opens must wait for its own navigation.
                 KeyEvent::Access(action) if matches!(action.kind(), raw_input::ActionKind::Click | raw_input::ActionKind::ShowContextMenu) => {
                     Some(false)
                 }
                 KeyEvent::Press { .. } | KeyEvent::Text(_) => Some(true),
-                _ => visible,
+                _ => None,
             };
+            if by_keys.is_some() {
+                keyed = by_keys;
+                if !quiet {
+                    visible = by_keys;
+                }
+            }
             let down = stage.down.clone();
             if let egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } = arrived.event {
                 pointer = Some(at);
@@ -940,14 +1000,10 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
                     stage.alt.down = false;
                 }
             }
-            let arrival = Arrival {
-                at: arrived.at,
-                ime_next: ime_presses.contains(&arrived.event),
-                press_next: press_next.get(batch.place).copied().unwrap_or(false),
-                focus_lost_next: focus_loss.is_some_and(|loss| loss > batch.place),
-                focus_gained,
-            };
+            let arrival =
+                Arrival { at: arrived.at, ime_next, press_next, focus_lost_next: focus_loss.is_some_and(|loss| loss > batch.place), focus_gained };
             let kept = strip.event(&mut batch, &mut stage.alt, &mut stage.consumed, &down, read, arrival);
+            quiet_text &= batch.last_press.is_some();
             batch.egui_events += usize::from(kept);
             kept
         });
@@ -960,13 +1016,13 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         for (physical, mods, text) in std::mem::take(&mut batch.learned) {
             stage.layout.observe(physical, mods, &text);
         }
-        (batch, visible, later, split)
+        (batch, (keyed, visible), later, split)
     });
     if let Some(content) = requested_content {
         commands::board::deliver_requested_paste(ctx, viewport, content);
     }
-    if let Some(visible) = visible {
-        focus::set_visible(ctx, viewport, visible);
+    if let Some(keyed) = keyed {
+        focus::set_modality(ctx, viewport, keyed, visible);
     }
     if batch.refused {
         crate::runtime::frame::refuse(ctx);
