@@ -160,6 +160,11 @@ fn the_tree_budget_scales_with_the_byte_limit() {
     let limits = Limits { max_bytes: 4_096, ..Limits::default() };
     assert!(body.len() <= limits.max_bytes);
     assert!(matches!(read(body.as_bytes(), &limits), Err(InkmlError::Xml(_))), "{:?}", read(body.as_bytes(), &limits));
+    // The same bytes at a higher byte limit: the node budget scales with it, so the tree parses
+    // and the reader refuses the unknown root child instead. A fixed node budget would still
+    // answer `Xml` here.
+    let raised = Limits { max_bytes: 65_536, ..Limits::default() };
+    assert!(matches!(read(body.as_bytes(), &raised), Err(InkmlError::Unsupported(_))), "{:?}", read(body.as_bytes(), &raised));
 }
 
 fn brush_part(properties: &str, traces: &str) -> String {

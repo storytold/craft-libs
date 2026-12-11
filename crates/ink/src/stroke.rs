@@ -664,7 +664,6 @@ mod tests {
         assert!(stroke.is_valid());
         stroke.points[1].pressure = Some(MAX_PRESSURE + 1);
         assert!(!stroke.is_valid());
-        stroke.points[1].pressure = None;
         stroke.points[1].pressure = Some(0);
         stroke.points[0].pressure = None;
         assert!(!stroke.is_valid(), "pressure on a later point only");
