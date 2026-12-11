@@ -12,14 +12,14 @@ use craft_color_ui::ui::{
     SwatchesState, SwatchesWords, Well, swatch_rows,
 };
 use craft_host::target::Os;
-use craft_theme::{ColorModel as _, HsbModel, ModelValues, RgbModel, Srgba};
+use craft_theme::{ColorModel as _, FloatRgbModel, HsbModel, ModelValues, RgbModel, Srgba};
 use craft_ui::buttons::Button;
 use craft_ui::choice::SwatchTable;
 use craft_ui::contract::Role;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::runtime::env::{Label, Scale};
+use craft_ui::runtime::env::{Direction, Label, Scale};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{self, moved};
@@ -62,6 +62,11 @@ impl PanelRig {
     /// The panel from `start`, with the RGB units cells where `units` is set, and the foreground taking each value the
     /// panel reports where `apply` is set.
     fn with_state(start: ColorPanelState, room: Vec2, units: bool, apply: bool) -> Self {
+        Self::with_model(start, room, units, apply, None)
+    }
+
+    /// As [`PanelRig::with_state`], with `working` as the host's working-RGB model where it is set.
+    fn with_model(start: ColorPanelState, room: Vec2, units: bool, apply: bool, working: Option<FloatRgbModel>) -> Self {
         let state = Rc::new(RefCell::new(start));
         let colors = Rc::new(Cell::new([RED, BLUE]));
         type Shared = (Edits, Rc<RefCell<Vec<ColorRequest>>>, Rc<RefCell<Vec<PanelTarget>>>);
@@ -69,7 +74,11 @@ impl PanelRig {
         let (s, c, e, o, a) = (state.clone(), colors.clone(), edits.clone(), opened, added);
         let mut fixture = Fixture::new(move |ui| {
             let mut current = *s.borrow();
-            let shown = ColorPanel::new(Bind::bound(&mut current), c.get()).rgb_units_cell(units).show(ui);
+            let panel = ColorPanel::new(Bind::bound(&mut current), c.get()).rgb_units_cell(units);
+            let shown = match &working {
+                Some(model) => panel.working_rgb(model).show(ui),
+                None => panel.show(ui),
+            };
             *s.borrow_mut() = current;
             let taken = shown.edits.iter().rev().find_map(|(target, edit)| edit.value().filter(|_| *target == PanelTarget::Foreground));
             if let Some(picked) = taken.filter(|_| apply) {
@@ -322,6 +331,25 @@ fn a_web_color_drag_back_to_its_start_keeps_an_off_level_channel() {
     rig.fixture.release_at(from).settle();
     let (before, after) = committed(&rig);
     assert_eq!(after, before, "red is back where it began, and so is green ({before:?}, {after:?})");
+}
+
+/// The same with a Float32 working RGB model, whose channels the slider reads back at f32 precision: green, off the
+/// web levels, is back where it began.
+#[trial]
+fn a_web_color_drag_back_to_its_start_keeps_an_off_level_channel_of_a_float_model() {
+    let state = ColorPanelState { mode: ColorPanelMode::WebColorSliders, ..Default::default() };
+    let mut rig = PanelRig::with_model(state, COLOR_ROOM, true, true, Some(FloatRgbModel::bounded()));
+    let start = Srgba::rgb(0.6, 200.0 / 255.0, 0.0);
+    rig.set_colors([start, BLUE]);
+    let red = slider(&rig, 0);
+    let from = red.center();
+    rig.fixture.hold(Modifiers::COMMAND).drag_hold_at(from, Vec2::new(-400.0, 0.0));
+    rig.fixture.frame(vec![moved(from)]);
+    rig.fixture.release_at(from).settle();
+    let moved_to = rig.edits.borrow().iter().filter_map(|(_, e)| e.value().map(|v| v.color)).collect::<Vec<_>>();
+    assert!(moved_to.iter().any(|c| c.r < start.r), "the drag moved red away first ({moved_to:?})");
+    let end = rig.colors.get()[0];
+    assert_eq!(end, start, "red is back where it began, and so is green");
 }
 
 /// Dragged up with Shift held, an RGB slider lifts a channel at zero by as much as it moved, and scales the others.
@@ -967,6 +995,95 @@ fn flat(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
 fn a_fill_stroke_panels_warnings_keep_their_room_so_the_spectrum_holds_still() {
     let (clean, warned) = (spectrum_rect(Srgba::rgb(0.0, 0.0, 0.0)), spectrum_rect(Srgba::rgb(0.07, 0.85, 0.58)));
     assert_eq!(clean, warned, "the spectrum with no warning and with both");
+}
+
+/// The out-of-gamut and web-color chips a panel shows, by their tips.
+fn shown_chips(fixture: &Fixture) -> (bool, bool) {
+    let gamut = fixture.by_label("Out of gamut for printing: click for the nearest printable color").is_some();
+    let web = fixture.by_label("Not a web color: click for the nearest web color").is_some();
+    (gamut, web)
+}
+
+/// The rect of the first row's slider in `mode` and `layout`, laid out in `direction`, for a foreground that the host
+/// sets to `start` and then to `end` in one fixture, with the chips each color shows.
+fn first_slider_rects(
+    layout: ColorPanelLayout,
+    mode: ColorPanelMode,
+    direction: Direction,
+    start: Srgba,
+    end: Srgba,
+) -> ([egui::Rect; 2], [(bool, bool); 2]) {
+    let color = Rc::new(Cell::new(start));
+    let shown = Rc::clone(&color);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = ColorPanelState { mode, ..Default::default() };
+        let _ = ColorPanel::new(Bind::bound(&mut state), [shown.get(), BLUE]).layout(layout).shown(ColorPanelShown::Mode(mode)).show(ui);
+    });
+    fixture.direction(direction).room(COLOR_ROOM).settle();
+    let slider = |fixture: &Fixture| fixture.by_role(Role::SLIDER).into_iter().next().expect("the first row's slider").rect;
+    let (before, before_chips) = (slider(&fixture), shown_chips(&fixture));
+    color.set(end);
+    fixture.settle();
+    ([before, slider(&fixture)], [before_chips, shown_chips(&fixture)])
+}
+
+/// The rows beside the wells hold still while a warning chip comes and goes. The host turns the color from one with no
+/// warning (black) to one with a warning in one panel, and from that color to black in another, and the first row's
+/// slider stays where it was: in both layouts and both directions, for the out-of-gamut chip in CMYK, and in Web
+/// Color for both chips (a teal) and for the web-color chip alone (a mid gray).
+#[trial]
+fn the_rows_beside_the_wells_hold_still_when_a_warning_chip_comes_and_goes() {
+    let black = Srgba::rgb(0.0, 0.0, 0.0);
+    let (teal, gray) = (Srgba::rgb(0.07, 0.85, 0.58), Srgba::rgb(0.5, 0.5, 0.5));
+    let cases = [
+        (ColorPanelMode::CmykSliders, teal, (true, false)),
+        (ColorPanelMode::WebColorSliders, teal, (true, true)),
+        (ColorPanelMode::WebColorSliders, gray, (false, true)),
+    ];
+    for layout in [ColorPanelLayout::FillStroke, ColorPanelLayout::ForegroundBackground] {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            for (mode, color, warned) in cases {
+                let case = format!("{layout:?} {direction:?} {mode:?} {color:?}");
+                for (start, end) in [(black, color), (color, black)] {
+                    let ([before, after], chips) = first_slider_rects(layout, mode, direction, start, end);
+                    let expected = if start == black { [(false, false), warned] } else { [warned, (false, false)] };
+                    assert_eq!(chips, expected, "{case}: the chips each color shows");
+                    assert_eq!(before, after, "{case}: the first row's slider before and after the chips change");
+                }
+            }
+        }
+    }
+}
+
+/// A chip's space is as large as the chip in each arrangement, has no node in the accessibility tree, and a click on
+/// it reports nothing.
+#[trial]
+fn a_warning_chips_space_matches_the_chip_and_takes_no_click() {
+    use craft_color_ui::ui::{ColorWarning, ColorWarningArrangement, ColorWarningChip};
+    for arrangement in [ColorWarningArrangement::Stacked, ColorWarningArrangement::Beside] {
+        let seen = Rc::new(RefCell::new((egui::Rect::NOTHING, egui::Rect::NOTHING, false)));
+        let held = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            Row::new().show(ui, |ui, _| {
+                let warning = ColorWarning::new("Out of gamut for printing", Srgba::rgb(0.2, 0.4, 0.5));
+                let chip = ColorWarningChip::new(&warning).arrangement(arrangement).show(ui);
+                let space = ColorWarningChip::space().arrangement(arrangement).show(ui);
+                let mut seen = held.borrow_mut();
+                seen.0 = chip.response.rect;
+                seen.1 = space.response.rect;
+                seen.2 |= space.clicked;
+            });
+        });
+        fixture.room(COLOR_ROOM).settle();
+        let (chip, space, _) = *seen.borrow();
+        assert_eq!(chip.size(), space.size(), "{arrangement:?}: the space is the chip's size");
+        assert!(chip.right() <= space.left(), "{arrangement:?}: the space stands after the chip");
+        let groups: Vec<egui::Rect> = fixture.by_role(Role::GROUP).into_iter().map(|group| group.rect).collect();
+        assert!(groups.contains(&chip), "{arrangement:?}: the chip is a group: {groups:?}");
+        assert!(!groups.contains(&space), "{arrangement:?}: the space has no node: {groups:?}");
+        fixture.click_at(space.center()).settle();
+        assert!(!seen.borrow().2, "{arrangement:?}: a click on the space reports nothing");
+    }
 }
 
 /// A host's names for the FillStroke layout's swap and default buttons replace the panel's words, so a host can name

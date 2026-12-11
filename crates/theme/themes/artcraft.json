@@ -210,6 +210,20 @@
       "dark": {
         "overlay.cursor": "#ffffff"
       }
+    },
+    "vectorcraft": {
+      "light": {
+        "state.text_selection": "#378ef08c"
+      },
+      "dark": {
+        "state.text_selection": "#378ef08c"
+      },
+      "high_contrast": {
+        "dark": {
+          "state.text_selection": "#0a2540",
+          "state.text_selection_ink": "#ffffff"
+        }
+      }
     }
   }
 }

@@ -4,6 +4,69 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets, craft-ui-patterns: refuse a typed decimal separator
+
+- `NumberField::refuse_typed_decimal` and `Param::refuse_typed_decimal` make a number field ignore a typed ".", "," or
+  Arabic decimal separator, whatever the locale writes. Pasted text keeps its separator, so with `whole_only` a pasted
+  "33,6" under a German locale still rounds to 34 with the range alert. It is opt-in and not implied by `whole_only`,
+  which still takes a typed fraction and rounds it on commit.
+- `UnitSelect::refuse_typed_decimal` passes the option to the number field beside the unit menu, and a
+  `Param::number_with_units` row, whose menu is its own, now takes `Param::refuse_typed_decimal`. Such a row still
+  ignores `whole_only`, so a pasted fraction there is not rounded.
+
+### craft-tablet: the Wayland pen shows the UI's cursor image (breaking)
+
+- On native Wayland at display scale 1, the pen shows the cursor image the UI sets
+  (`egui::Context::set_cursor_image`) in place of its cursor icon, as the window's own cursor does. At other scales
+  the pen shows the icon. craft-wayland's `Cursor` gains `Image(CursorImage)`, shown on a cursor surface of the tool's
+  own where the compositor offers `wl_compositor` and `wl_shm`. Where it does not, the pen shows what
+  `Cursor::Shape(Shape::Crosshair)` shows. Without cursor shapes, the crosshair bitmap comes back after an image.
+- `Tablet::wayland_reader_started` tells whether `Tablet::start` started the native Wayland reader, so a host can embed
+  its viewports only when the reader started. It stays true after the reader stops.
+- Breaking: `Cursor` (craft-tablet's `WaylandCursor`) is no longer `Copy`. `compositor_offers_tablet` returns
+  `Option<bool>`: `None` when `WAYLAND_SOCKET` is set and not empty, since the app's own connection takes that socket
+  and the probe cannot ask that compositor. Before, it returned `false` for such a session, and with `WAYLAND_DISPLAY`
+  also set it asked that compositor, which may not be the one the window connects to.
+
+### macOS fullscreen changes that never start are undone
+
+- On macOS, a fullscreen change whose transition never starts is undone
+  ([winit#68](https://github.com/storytold/winit/pull/68)).
+- Closing a macOS window in exclusive fullscreen releases its display
+  ([winit#69](https://github.com/storytold/winit/pull/69)).
+- A maximize asked for while a macOS window enters fullscreen is kept when it leaves fullscreen
+  ([winit#70](https://github.com/storytold/winit/pull/70)).
+
+### craft-pathops adds checked Boolean operations
+
+- `try_boolean_checked` returns an error when winding checks cannot verify the result or precision cleanup removes a contour.
+
+### Opening Windows menus releases held keys
+
+- Opening a Windows menu sends release events for held keys ([winit#67](https://github.com/storytold/winit/pull/67)).
+
+### craft-scraft-format: recording identity on session sources (breaking)
+
+- `Source` gains three optional fields, absent in existing sessions and not written when empty: `media_identity`
+  (the new `MediaIdentity`: a managed WAV's Broadcast Wave UMID, or an MXF file package with its AAF slot, MXF track
+  and material package), `original_media_identity` (provenance kept when a new file is written: bundle export keeps
+  one that is already there, and otherwise copies `media_identity` to it), and `reference` (the new `SourceReference`:
+  linked in place, the content digest of the last verified file, and a resolved location that is never saved). Bundle
+  export clears `reference`, since the bundle's WAV is a new managed file.
+- `FileFormat` gains `Mxf`, set by hosts for audio read from an MXF file. A session holding one declares format
+  version 3 (`Session::FORMAT_VERSION` is now 3), so older readers refuse it by version. So does a session with a
+  source linked in place (`reference.external`), which an older build would otherwise save as managed media.
+- Breaking: code that builds a `Source` with a struct literal must add the three fields (SoundCraft, about eight places,
+  at its next pin). No exhaustive `match` on `FileFormat` breaks there. Part of storytold/soundcraft#1946.
+
+### craft-avid-media-composer: import a bin's clips
+
+- New `import` and `import_with_checkpoint` map a bin's listed master clips and subclips onto craft-timeline's shared
+  `interchange::Project`, ported from FilmCraft's Avid bin import (storytold/filmcraft#1056). Masters are offline media
+  found by identity, never by a guessed path. Their mob and source identities, and each subclip's track routing, are
+  kept under the `"avid"` key of the item's `ext`. A master only a subclip uses goes in a "Referenced Sources" sub-bin.
+  Sequences, effect templates, group clips and motion effects are reported, not imported. See the crate README.
+
 ### craft-audio: waveform overviews saved to disk
 
 - `peak_file` (feature `peaks`): a versioned file of a source's waveform overview at several zoom levels (min, max
@@ -116,6 +179,10 @@ Breaking (migrate as shown):
   frame's content cell is a plain white placeholder, and a filled one carries `LayerInfo::thumb_badge`. A frame
   targeted as a whole is marked on its shape cell (storytold/photocraft#20356).
 
+### craft-video
+
+- Decode ProRes alpha coded only for the visible lines of a partial bottom row, preserving full-buffer terminal-difference compatibility.
+
 ### craft-win32: displays and their colour profiles
 
 - `display::displays()` lists the displays attached to the desktop, the primary one first, with their device name,
@@ -156,6 +223,21 @@ Breaking (migrate as shown):
   glyph outlines it draws (about 56), not by time, and a family whose read fails is cached as unreadable for the catalog
   generation (a rescan reads it again). Both are documented on `Typing::steps` and `read_shape`; the panic wrapper around
   a read now says why it stays.
+
+### craft-prproj: panel colour labels and the media path order (part of storytold/craft-libs#6756)
+
+- `ProjectEntry::color_label` holds a project panel item's colour label index (0 to 15) and `import` sets the
+  matching `Label` on panel items (media, generated media, adjustment layers, subclips and sequences), so each
+  keeps the label Premiere shows instead of the importer's default. `Item::color_label` does the same for a
+  timeline clip, which keeps the label it had when placed. When the stored label is absent or not one of the
+  sixteen labels, the item or clip keeps the importer's default, so do not expect every imported item and clip
+  to carry a stored label. `ProjectEntry` and `Item` gain a field: code that builds one by hand adds
+  `color_label: None`. When two non-subclip panel entries resolve to one item only the first entry's label
+  applies: file media match by resolved path, generated media by generated code and Media object UID, and
+  adjustment layers by master clip UID. A subclip always keeps its own label.
+- A media path is `FilePath`, else `ActualMediaFilePath` (it was the other way round). Premiere opens the
+  `FilePath` copy when that file exists; when it is missing its choice follows its own media cache, so the
+  reader keeps a static `FilePath`-first order.
 
 ### craft-prproj (new)
 
@@ -205,12 +287,25 @@ Breaking (migrate as shown):
 - Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the
   unmodified upstream 0.6.9 revision. Adapted bridge conversions to preserve DWG compatibility,
   including table styles, proxy objects and text across DXF round trips.
+- A hatch's elliptic boundary edge angles (DXF groups 50 and 51) are circular angles in degrees
+  in the DXF, and acadrust converts them to and from the ellipse parameter the DWG keeps (0.6.7
+  and 0.6.8). Callers that converted these angles themselves for 0.6.6 must remove that
+  conversion, or the angles are converted twice.
+- DWG 2004, 2010, 2013 and 2018 output includes acadrust's AC18 section map fix
+  (hakanaktt/acadrust#280, commit `9338f744`: the named sections are numbered from 1 after an
+  empty descriptor), which 0.6.6 to 0.6.8 lack. It is relevant to storytold/cadcraft#3688.
 
 ### Windowless root
 
 - Repinned egui at storytold/egui#91 (`399fc6e0`) and winit at `3fd7ae64`. `AppSpec::windowless_root` and
   `InstallSpec::windowless_root` run eframe's windowless root: it is never shown, every document window is a child,
   and the app ends with its last document window. See `docs/craft-framework.md` 2.2.
+
+### UI API compatibility (next minor release only)
+
+- **Breaking:** `craft_ui::tabs::UnderlineFrame` is now non-exhaustive. Obtain frames from
+  `SlidingUnderline::update` instead of constructing struct literals; for destructuring, include
+  `..` or read the fields directly. This change is for the next minor release, not a `0.1.x` patch.
 
 ### Transparent popup windows
 
@@ -220,6 +315,21 @@ Breaking (migrate as shown):
 - `WindowSpec::transparent` and its builder set whether a window is transparent where its content draws nothing.
   `WindowSpec::popup` sets it, so a popup's rounded corners show the windows behind it. On X11 without a compositing
   window manager the corners stay opaque.
+
+### macOS live resize of immediate viewports
+
+- Repinned egui at `c81dc5608eb54a4c3ab3894ac1bc4401a1c1befe`, the head of egui's `next` branch and
+  `craft::egui_fork::REV`, and winit at `af79913e39d1d2dba01352646c7b4780cc7e7f31`, the head of winit's
+  `craft/0.30.13` branch and `craft::egui_fork::WINIT_REV`. On macOS, winit now delivers queued events while the
+  user drags a window edge (storytold/winit#65), and eframe paints an immediate viewport at its new size during the
+  drag (storytold/egui#111), so a floating panel no longer stays at its old size until the mouse button is released
+  (storytold/vectorcraft#11571).
+- eframe's wgpu renderer skips redundant paints of unchanged immediate viewports (storytold/egui#112). Viewports containing
+  paint callbacks or user textures repaint on every pass, including nested shapes (storytold/egui#115).
+- The egui pin also brings storytold/egui#104 (serde_json 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650), #105
+  (a mesh whose GPU upload fails is skipped instead of panicking), #109 (opt-in native key tokens and a Windows
+  clipboard publisher), and #110 (a failed Cut keeps the selected text). Apps that patch egui and winit set `rev`
+  to these full revisions and update their lockfiles to select `serde_json` `1.0.157` or later.
 
 ### egui paste with copied files
 

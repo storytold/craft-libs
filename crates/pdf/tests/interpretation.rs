@@ -14,7 +14,7 @@ mod device {
         BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
         TransformExt, font::Glyph,
     };
-    use kurbo::{Affine, BezPath, Rect};
+    use kurbo::{Affine, BezPath, Rect, Shape as _};
 
     /// Records the clips the interpreter applies, alongside the paths painted under them.
     #[derive(Default)]
@@ -122,6 +122,55 @@ trailer << /Root 1 0 R >>
             assert!(accented.elements().starts_with(plain.elements()), "{letters:?}: keeps the base outline");
             assert!(accented.elements().len() > plain.elements().len(), "{letters:?}: adds the caron");
         }
+    }
+
+    #[test]
+    fn unembedded_italic_arial_cid_slants_composed_caron_without_descriptor_flag() {
+        let clip_pair = |font_name: &str, descriptor: Option<u32>| {
+            let mappings = "<0200> <010C>\n<0201> <0043>\n";
+            let content = "q BT 7 Tr /F1 12 Tf 4 4 Td <0200> Tj ET 0 0 40 20 re f Q\n\
+                           q BT 7 Tr /F1 12 Tf 4 4 Td <0201> Tj ET 0 0 40 20 re f Q\n";
+            let cmap =
+                format!("begincmap /CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange 2 beginbfchar\n{mappings}endbfchar endcmap");
+            let descriptor_ref = if descriptor.is_some() { " /FontDescriptor 8 0 R" } else { "" };
+            let descriptor_obj = descriptor
+                .map_or_else(String::new, |flags| format!("8 0 obj << /Type /FontDescriptor /FontName /{font_name} /Flags {flags} >> endobj\n"));
+            let pdf = format!(
+                "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >> endobj
+4 0 obj << /Length {} >> stream
+{content}endstream endobj
+5 0 obj << /Type /Font /Subtype /Type0 /BaseFont /{font_name} /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 7 0 R >> endobj
+6 0 obj << /Type /Font /Subtype /CIDFontType2 /BaseFont /{font_name} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>{descriptor_ref} >> endobj
+7 0 obj << /Length {} >> stream
+{cmap}
+endstream endobj
+{descriptor_obj}trailer << /Root 1 0 R >>
+%%EOF",
+                content.len(),
+                cmap.len()
+            );
+            let device = interpret_clips(&pdf);
+            assert_eq!(device.clips.len(), 2);
+            (device.clips[0].clone(), device.clips[1].clone())
+        };
+
+        let (italic_no_flag, italic_base) = clip_pair("Arial,Italic", None);
+        let (italic_with_flag, _) = clip_pair("Arial,Italic", Some(64));
+        let (upright_accented, upright_base) = clip_pair("Arial", None);
+
+        assert_eq!(italic_no_flag, italic_with_flag, "name-selected italic CID substitute matches flagged italic");
+
+        let accent_shift = |accented: &BezPath, plain: &BezPath| {
+            let accent = BezPath::from_iter(accented.elements()[plain.elements().len()..].iter().copied());
+            accent.bounding_box().center().x - plain.bounding_box().center().x
+        };
+        assert!(
+            accent_shift(&italic_no_flag, &italic_base) > accent_shift(&upright_accented, &upright_base),
+            "composed caron over C in Arial,Italic without Flags sits further right than in upright Arial"
+        );
     }
 
     /// A text object's glyph outlines are accumulated into a clip at `ET`. When no glyph is
