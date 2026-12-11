@@ -58,6 +58,7 @@ craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "<
 | Cineon | yes | yes | U16 (10-bit code values read and written exactly through U16) | Gray, RGB | no | no | no | no | no | no | no | built in |
 | DICOM | yes | **no** | U8, U16 | Gray, RGB | no | no | no | no | no | no | n/a | built in |
 | Amiga IFF (ILBM/PBM) | yes | yes (24-bit ILBM) | U8 | RGB, RGBA | yes (1-bit mask plane on write) | no | no | no | no | no | no | built in |
+| MacPaint (raw data fork) | yes | no | U8 | Gray (one-bit source) | no | no | no | no | yes (72 ppi) | no | no | `macpaint` |
 | JPEG 2000 (`.jp2`, `.j2k`) | with feature `jp2` (default) | **no** | U8 | Gray, GrayA, RGB, RGBA, CMYK | yes | yes | no | no | no | no | no | `hayro-jpeg2000` |
 | Sun Raster (`.ras`) | with feature `sunraster` (incl. RLE and colour maps) | with feature `sunraster` (uncompressed) | U8 | Gray, RGB, RGBA | yes | no | no | no | no | no | no | `sunraster` (off by default) |
 | SGI (`.sgi`, `.rgb`, `.bw`) | with feature `sgi` | with feature `sgi` (RLE) | U8, U16 | Gray, Gray+A, RGB, RGBA | yes | no | no | no | no | no | no | `sgi` (off by default) |
@@ -84,6 +85,7 @@ retains the default codec set for existing facade consumers.
 | `exr` | OpenEXR, with deep data, Cryptomatte and `exr_stream` (the `exr` dependency) |
 | `fits` | FITS |
 | `iff` | Amiga IFF |
+| `macpaint` | Raw MacPaint data forks |
 | `jp2` | JPEG 2000 decode (`hayro-jpeg2000`) |
 | `jpegls` | JPEG-LS |
 | `jxl-encode` | JPEG XL export (the `zune-jpegxl` dependency); decode is the separate `jxl` feature |
@@ -213,6 +215,16 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   Compressed transfer syntaxes, sequences over the pixel data and other photometric
   interpretations return `Unsupported`/`Malformed`. There is no DICOM writer
   (`ASYMMETRIC_EXCEPTIONS`).
+
+* **MacPaint (read-only).** Raw data forks with a 512-byte version 0 or 2 header
+  decode to a 576 × 720 monochrome page at 72 ppi. Each PackBits packet stays within
+  its 72-byte scanline; literals, repeats and no-op controls are supported. Header
+  patterns and reserved bytes do not alter the page. MacBinary and other wrappers
+  are unsupported. This reader requires exactly 720 rows with no trailing bytes.
+  Because there is no strong magic signature, automatic detection requires the
+  complete file and Apple's canonical encoded-size bound of 53,072 bytes. Explicit
+  `decode_as` can read larger, inefficient encodings. Short prefixes are not
+  recognized; filename extensions alone are not proof of MacPaint contents.
 
 * **Amiga IFF.** `FORM ... ILBM` stores interleaved 1–8 bitplanes;
   `FORM ... PBM ` stores 8-bit chunky palette indices with even-padded rows. Both support

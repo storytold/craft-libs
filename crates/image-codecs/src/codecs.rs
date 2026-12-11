@@ -27,6 +27,7 @@ pub(crate) mod jpeg;
 #[cfg(feature = "jpegls")]
 pub(crate) mod jpegls;
 pub(crate) mod jxl;
+pub(crate) mod macpaint;
 pub(crate) mod pcx;
 pub(crate) mod png;
 #[cfg(feature = "pnm")]

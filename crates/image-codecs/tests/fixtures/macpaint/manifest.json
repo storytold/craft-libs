@@ -1,0 +1,23 @@
+{
+  "author": "PhotoCraft historical import contribution (Codex-assisted)",
+  "license": "MIT OR Apache-2.0",
+  "generator": "generate.py",
+  "width": 576,
+  "height": 720,
+  "expected": "page.bitmap",
+  "expected_sha256": "50eea190bb25752632290b3f62c5dc47fe6431bde06edc0b45f297d1718bd713",
+  "files": [
+    {
+      "file": "literal.mac",
+      "sha256": "70b0c0aa905e08e1cbdb84fc4ba3c95461233f0c0de21b975bfa9226198e67e9",
+      "bytes": 53072,
+      "version": 0
+    },
+    {
+      "file": "mixed.pntg",
+      "sha256": "09cc2ccb67a7c0a4ae2e586f499e695ba2d318841a4f050f339ddf8fe861df96",
+      "bytes": 34802,
+      "version": 2
+    }
+  ]
+}

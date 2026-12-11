@@ -1,5 +1,15 @@
 # Attribution
 
+## Original MacPaint test pages
+
+`crates/image-codecs/tests/fixtures/macpaint/` contains original monochrome pages
+and their Python generator, by the PhotoCraft historical import contribution
+(Codex-assisted), licensed MIT OR Apache-2.0. The generator uses original geometric
+byte patterns, with the raw MacPaint layout from Apple PT24 (1988-10-01) and
+PackBits from TN1023. Its README records primary specifications; its manifest
+records generated inputs and expected bitmap hashes. No external artwork,
+application presets or decoder implementation was copied.
+
 ## Vendored bzip2 decoder
 
 `vendor/bzip2-rs` contains the production Rust modules and licence texts of
