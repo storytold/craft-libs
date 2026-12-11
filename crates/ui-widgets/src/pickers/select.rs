@@ -14,7 +14,7 @@ use crate::contract::overlay::{Popup, Trigger};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, CollectionEvent, Common, Component, Cx, Edit as _, EditResponse, Entry, Focus as _, InBar, LeadOnOpen, LeadSource,
     MeasureCx, Numeric, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, PopupHandle, PopupKind, Props as _, Role, Show as _,
-    ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _, step_stop, step_stops,
+    ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _, lead_position, step_stop, step_stops,
 };
 use crate::display::{Divider, Shade, Text};
 use crate::layout_components::Row;
@@ -617,7 +617,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                 Some(at) => options.reveal(at),
                 None => options,
             };
-            let events = options
+            let shown = options
                 // A kept option matches any query by carrying the query among its texts.
                 .filter(
                     &query,
@@ -631,19 +631,26 @@ impl<T: Value + 'static> Component for Select<'_, T> {
                         (None, Some(owner), Some(key)) => row.automation_key(crate::runtime::access::part_key(owner, key)),
                         _ => row,
                     }
-                })
-                .events;
+                });
+            // Where the lead ends the pass, as a row of the unnarrowed list: an entry.
+            let lead = lead_position(ui.ctx(), shown.response.id).filter(|_| query.trim().is_empty());
             if let Some(actions) = list_actions.as_mut() {
                 Divider::horizontal().show(ui);
                 acted = (actions.0)(ui, body);
             }
-            events
+            (shown.events, lead)
         });
+        let (events, lead) = events.unzip();
         if acted {
             popup.close(cx);
         }
-        // A wheel step's reveal moves the lead last in the pass, so the lead the keys or the pointer moved this pass
-        // gives way and the wheel's entry stays the preview.
+        // On a pass the wheel stepped, the list's lead moves come both before its reveal (arrows) and after it
+        // (type-ahead), so the preview is the entry the lead ends the pass on, which Enter picks.
+        if wheeled.is_some()
+            && let Some(value) = lead.flatten().and_then(|at| entries.get(at)).and_then(Entry::value).filter(|value| cx.value() != Some(*value))
+        {
+            cx.propose(value.clone());
+        }
         let mut picked = None;
         for event in events.into_iter().flatten() {
             match event {
