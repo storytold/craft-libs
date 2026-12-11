@@ -198,10 +198,10 @@ fn fixed_ratio_fixed_size_a_released_shift_and_a_square_between_pixels_keep_thei
     // #5472: a square pressed between pixels has equal sides.
     let (rect, _) = drag(&mut marquee, (10.3, 10.7), (50.6, 30.2), NONE, SHIFT);
     assert!(rect.width() > 0.0 && rect.width() == rect.height(), "{rect:?}");
-    // Fixed Ratio keeps the larger drag extent.
+    // Fixed Ratio selects the largest box of the ratio inside the drag (photocraft#18142).
     marquee.tool_mut().tool.get_mut().constraint(Constraint::Ratio(1.0, 1.0));
     let (rect, _) = drag(&mut marquee, (100.0, 100.0), (300.0, 150.0), NONE, NONE);
-    assert_eq!(size(rect), (200.0, 200.0));
+    assert_eq!(size(rect), (50.0, 50.0));
     // Fixed Size ignores Shift.
     marquee.tool_mut().tool.get_mut().constraint(Constraint::Size(64.0, 32.0));
     let (rect, _) = drag(&mut marquee, (100.0, 100.0), (300.0, 150.0), NONE, SHIFT);
