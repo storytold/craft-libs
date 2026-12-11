@@ -43,6 +43,20 @@ const BARE_NAMES: &[&str] = &[
     "sect", "shy", "sup1", "sup2", "sup3", "szlig", "times", "uacute", "ucirc", "ugrave", "uuml", "yacute", "yen", "yuml",
 ];
 
+// Each byte read while finding and reading character references on this thread.
+#[cfg(test)]
+std::thread_local! {
+    static REFERENCE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` bytes read while finding and reading references (tests check that they stay linear).
+fn reference_reads(n: usize) {
+    #[cfg(test)]
+    REFERENCE_READS.with(|reads| reads.set(reads.get().saturating_add(n)));
+    #[cfg(not(test))]
+    let _ = n;
+}
+
 /// Text as HTML, for content and for attribute values in either kind of quote: `&`, `<`, `>`,
 /// `"` and `'` become character references.
 pub fn escape(text: &str) -> String {
@@ -99,6 +113,7 @@ fn unescape_in(text: &str, attr: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(i) = rest.find('&') {
+        reference_reads(i + 1);
         out.push_str(rest.get(..i).unwrap_or(""));
         let after = rest.get(i + 1..).unwrap_or("");
         match reference(after, attr) {
@@ -117,7 +132,7 @@ fn unescape_in(text: &str, attr: bool) -> String {
 }
 
 /// The character a reference names and the bytes it takes, given the text after its `&`
-/// (`attr`: inside an attribute value, see [`unescape_attr`]). At most [`MAX_NAME`] bytes are
+/// (`attr`: inside an attribute value, see [`unescape_attr`]). At most `MAX_NAME` bytes are
 /// looked at for a name, so a text of stray `&`s is read in linear time.
 pub fn reference(s: &str, attr: bool) -> Option<(char, usize)> {
     if let Some(num) = s.strip_prefix('#') {
@@ -125,7 +140,8 @@ pub fn reference(s: &str, attr: bool) -> Option<(char, usize)> {
             Some(hex) => (hex, 16, 2),
             None => (num, 10, 1),
         };
-        let len = digits.bytes().take_while(|b| char::from(*b).is_digit(radix)).count();
+        reference_reads(skip);
+        let len = digits.bytes().inspect(|_| reference_reads(1)).take_while(|b| char::from(*b).is_digit(radix)).count();
         if len == 0 {
             return None;
         }
@@ -138,7 +154,7 @@ pub fn reference(s: &str, attr: bool) -> Option<(char, usize)> {
         let semicolon = usize::from(digits.as_bytes().get(len) == Some(&b';'));
         return Some((numeric(code), skip + len + semicolon));
     }
-    let len = s.bytes().take(MAX_NAME).take_while(u8::is_ascii_alphanumeric).count();
+    let len = s.bytes().take(MAX_NAME).inspect(|_| reference_reads(1)).take_while(u8::is_ascii_alphanumeric).count();
     if s.as_bytes().get(len) == Some(&b';')
         && let Some(c) = s.get(..len).and_then(named)
     {

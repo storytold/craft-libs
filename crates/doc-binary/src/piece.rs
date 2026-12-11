@@ -228,12 +228,22 @@ impl PieceTable {
             }
             PrmRef::Sprm0 { isprm, val: (p.prm >> 8) as u8 }
         } else {
-            PrmRef::Grpprl(self.prc_grpprls.get((p.prm >> 1) as usize).map(Vec::as_slice))
+            let index = p.prm >> 1;
+            PrmRef::Grpprl { index, grpprl: self.prc_grpprls.get(usize::from(index)).map(Vec::as_slice) }
         }
     }
 
+    /// How many piece boundaries lie at or below `cp`, by binary search over the CPs.
+    fn bounds_at_or_below(&self, cp: u32) -> usize {
+        self.cps.partition_point(|&c| {
+            #[cfg(test)]
+            PROBED.with(|n| n.set(n.get() + 1));
+            c <= cp
+        })
+    }
+
     fn piece_of(&self, cp: u32) -> Option<&Pcd> {
-        let i = self.cps.partition_point(|&c| c <= cp).checked_sub(1)?;
+        let i = self.bounds_at_or_below(cp).checked_sub(1)?;
         if i >= self.pieces.len() {
             return None;
         }
@@ -246,7 +256,7 @@ impl PieceTable {
     /// already is its byte offset and each character covers two bytes.
     pub(crate) fn fc_of_cp(&self, cp: u32) -> Option<u32> {
         let p = self.piece_of(cp)?;
-        let i = self.cps.partition_point(|&c| c <= cp).checked_sub(1)?;
+        let i = self.bounds_at_or_below(cp).checked_sub(1)?;
         let cp0 = *self.cps.get(i)?;
         p.fc_at(cp.checked_sub(cp0)?.checked_mul(2)?)
     }
@@ -255,7 +265,7 @@ impl PieceTable {
     /// answers of [`PieceTable::fc_of_cp`] and the piece's Prm come from this span alone,
     /// so a sequential walk searches the piece table once per piece.
     pub(crate) fn span(&self, cp: u32) -> Option<PieceSpan<'_>> {
-        let i = self.cps.partition_point(|&c| c <= cp).checked_sub(1)?;
+        let i = self.bounds_at_or_below(cp).checked_sub(1)?;
         let pcd = self.pieces.get(i)?;
         let cp_lo = *self.cps.get(i)?;
         let cp_hi = *self.cps.get(i + 1)?;
@@ -274,7 +284,7 @@ impl PieceTable {
     /// resume at, always greater than `cp` (`u32::MAX` past the last piece), so callers
     /// skip an unreadable range in one step instead of one CP at a time.
     pub(crate) fn char_at(&self, word: &[u8], cp: u32) -> Result<(char, u32), u32> {
-        let i = self.cps.partition_point(|&c| c <= cp);
+        let i = self.bounds_at_or_below(cp);
         // The next piece boundary above `cp`, or the end of the CP space.
         let next = self.cps.get(i).copied().filter(|&n| n > cp).unwrap_or(u32::MAX);
         let Some(i) = i.checked_sub(1) else { return Err(next) };
@@ -317,6 +327,13 @@ impl PieceTable {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many piece boundaries searches of the piece table have compared on this thread, for
+    /// tests that bound the reader's work.
+    pub(crate) static PROBED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// One piece and the CPs `[cp_lo, cp_hi)` it covers ([`PieceTable::span`]).
 #[derive(Clone, Copy)]
 pub(crate) struct PieceSpan<'a> {
@@ -342,6 +359,7 @@ impl PieceSpan<'_> {
 }
 
 /// What a piece's `Prm` refers to.
+#[derive(Clone, Copy)]
 pub(crate) enum PrmRef<'a> {
     None,
     /// Prm0: a short sprm index into the isprm table, with a 1-byte operand.
@@ -349,8 +367,11 @@ pub(crate) enum PrmRef<'a> {
         isprm: u8,
         val: u8,
     },
-    /// Prm1: a grpprl from a Prc (absent if out of range).
-    Grpprl(Option<&'a [u8]>),
+    /// Prm1: the Prc at `index` and its grpprl (absent if out of range).
+    Grpprl {
+        index: u16,
+        grpprl: Option<&'a [u8]>,
+    },
 }
 
 /// Windows' code page number for symbol fonts (CP_SYMBOL).

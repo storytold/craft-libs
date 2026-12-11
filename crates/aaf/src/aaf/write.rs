@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 
-use craft_timeline::time::{FrameRate, Tick};
+use craft_timeline::{FrameRate, Tick};
 
-use super::ids::{META_DICTIONARY, ROOT, cls, ddef, def, path, pid};
+use super::ids::{ROOT, cls, ddef, def, path, pid};
 use super::store::{self, Auid, Obj, Value, rational, utf16z};
 use crate::model::{CItem, CKind, CMarker, Composition, Document, Gain, Source, ticks_to_units};
 use crate::{Error, Identity, Report, Result};
@@ -75,6 +75,7 @@ fn definition(class: Auid, id: Auid, name: &str) -> Obj {
 struct W<'a> {
     report: &'a mut Report,
     inexact: bool,
+    references: super::ReferenceOptions,
 }
 
 struct IdGen {
@@ -350,9 +351,15 @@ fn add_tape_mob(first: &Source, tape_id: [u8; 32], timecode: Option<(i64, FrameR
 }
 
 /// Serialise a composition document.
-pub(crate) fn write(doc: &Document, version: craft_cfb::Version, identity: &Identity<'_>, report: &mut Report) -> Result<Vec<u8>> {
+pub(crate) fn write(
+    doc: &Document,
+    version: craft_cfb::Version,
+    identity: &Identity<'_>,
+    references: &super::ReferenceOptions,
+    report: &mut Report,
+) -> Result<Vec<u8>> {
     let comp = doc.compositions.first().ok_or(Error::Empty)?;
-    let mut w = W { report, inexact: false };
+    let mut w = W { report, inexact: false, references: *references };
     let mut ids = IdGen::for_document(doc, comp);
     let MediaOutput { mut mobs, essence, master_ref } = write_media(doc, &mut w, &mut ids);
     let mut used_ops: Vec<Auid> = Vec::new();
@@ -360,7 +367,8 @@ pub(crate) fn write(doc: &Document, version: craft_cfb::Version, identity: &Iden
 
     // ---- nested compositions: a clip refers to one as it does to a master mob, through the
     // composition's first track of the clip's kind (a broken-out channel: that channel's track)
-    let mut refs = Refs { mobs: master_ref, rates: doc.sources.iter().enumerate().map(|(i, s)| (i, source_rate(s))).collect() };
+    let rates = if references.source_slot_rate { doc.sources.iter().enumerate().map(|(i, s)| (i, source_rate(s))).collect() } else { HashMap::new() };
+    let mut refs = Refs { mobs: master_ref, rates };
     let nested_ids: Vec<[u8; 32]> = doc.nested.iter().map(|_| ids.next()).collect();
     for (si, s) in doc.sources.iter().enumerate() {
         let Some((comp, id)) = s.nested.and_then(|n| Some((doc.nested.get(n)?, nested_ids.get(n)?))) else { continue };
@@ -420,9 +428,16 @@ pub(crate) fn write(doc: &Document, version: craft_cfb::Version, identity: &Iden
         opdefs.push(o);
     }
     let pdefs = vec![
-        definition(cls::PARAMETER_DEFINITION, def::PARAM_LEVEL, "Level").data_prop(pid::PARAMDEF_DISPLAY_UNITS, utf16z("")),
-        definition(cls::PARAMETER_DEFINITION, def::PARAM_AMPLITUDE, "Amplitude").data_prop(pid::PARAMDEF_DISPLAY_UNITS, utf16z("")),
-    ];
+        definition(cls::PARAMETER_DEFINITION, def::PARAM_LEVEL, "Level"),
+        definition(cls::PARAMETER_DEFINITION, def::PARAM_AMPLITUDE, "Amplitude"),
+    ]
+    .into_iter()
+    // both values are written as indirect Rationals; Type names that type in the meta-dictionary
+    .map(|d| {
+        d.with(pid::PARAMDEF_TYPE, Value::Weak(path::META_TYPES.to_vec(), pid::META_IDENTIFICATION, def::TYPE_RATIONAL.to_vec()))
+            .data_prop(pid::PARAMDEF_DISPLAY_UNITS, utf16z(""))
+    })
+    .collect();
     let idefs = if uses_varying || !used_ops.is_empty() {
         vec![
             definition(cls::INTERPOLATION_DEFINITION, def::INTERP_LINEAR, "Linear"),
@@ -467,13 +482,9 @@ pub(crate) fn write(doc: &Document, version: craft_cfb::Version, identity: &Iden
         .with(pid::CONTENT, Value::Strong(Box::new(content)))
         .with(pid::DICTIONARY, Value::Strong(Box::new(dict)))
         .with(pid::IDENTIFICATION_LIST, Value::StrongVec(vec![ident]));
-    // The meta-dictionary holds only extensions to the baseline object model, and everything written
-    // here is baseline, so its class and type definition sets are empty; readers that load them
-    // (pyaaf2) still need the sets to be there (filmcraft#323).
-    let meta = Obj::new(META_DICTIONARY)
-        .with(pid::META_CLASS_DEFINITIONS, Value::StrongSet(Vec::new(), pid::META_IDENTIFICATION))
-        .with(pid::META_TYPE_DEFINITIONS, Value::StrongSet(Vec::new(), pid::META_IDENTIFICATION));
-    let root = Obj::new(ROOT).with(pid::ROOT_META_DICTIONARY, Value::Strong(Box::new(meta))).with(pid::ROOT_HEADER, Value::Strong(Box::new(header)));
+    let root = Obj::new(ROOT)
+        .with(pid::ROOT_META_DICTIONARY, Value::Strong(Box::new(super::meta::dictionary())))
+        .with(pid::ROOT_HEADER, Value::Strong(Box::new(header)));
     store::write(&root, version).map_err(Error::Other)
 }
 
@@ -795,8 +806,10 @@ fn descriptor(w: &mut W, s: &Source) -> Obj {
     if let Some(p) = &s.path {
         let url = if craft_timeline::path::is_absolute(p) {
             craft_timeline::path::path_to_file_url(p, false)
-        } else {
+        } else if w.references.encode_relative_locator {
             craft_timeline::path::encode_uri_path(p)
+        } else {
+            p.clone()
         };
         d.set(pid::LOCATOR, Value::StrongVec(vec![Obj::new(cls::NETWORK_LOCATOR).data_prop(pid::URL_STRING, utf16z(&url))]));
     }

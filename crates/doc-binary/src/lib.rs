@@ -1,11 +1,12 @@
-//! Reader for the Word 97-2003 binary file format (`.doc`, [MS-DOC]), WordCraft's.
+//! Reader and writer for the Word 97-2003 binary file format (`.doc`, [MS-DOC]), WordCraft's.
 //!
-//! [`read`] turns the bytes of a `.doc` file into a [`craft_wordmodel::Document`]. There is no
-//! writer: saving always goes through the other formats. The reader is written from the public
-//! specification ([MS-DOC], Word (.doc) Binary File Format, Microsoft Open Specifications) and,
-//! like the other Craft parsers, is lenient by design (unknown structures are skipped, bad numbers
-//! fall back to defaults) and bounded (stream sizes, piece counts and property counts are
-//! capped), so hostile input yields an error or a best-effort document, never a panic.
+//! [`read`] turns the bytes of a `.doc` file into a [`craft_wordmodel::Document`], and [`write()`]
+//! turns a document into a Word 97-2003 `.doc` file (the `write` module lists what it keeps).
+//! Both follow the public specification ([MS-DOC], Word (.doc) Binary File Format, Microsoft Open
+//! Specifications). The reader, like the other Craft parsers, is lenient by design (unknown
+//! structures are skipped, bad numbers fall back to defaults) and bounded (stream sizes, piece
+//! counts and property counts are capped), so hostile input yields an error or a best-effort
+//! document, never a panic.
 //!
 //! Word 6.0/95 files, which that specification does not cover, are read by `word6` from their
 //! observed layout: their text, formatting and tables so far.
@@ -28,11 +29,15 @@ mod metadata;
 mod notes;
 mod officeart;
 mod piece;
+mod rmark;
 mod sections;
 mod sprm;
 mod stsh;
 mod table;
 mod word6;
+mod write;
+
+pub use write::write;
 
 use std::sync::Arc;
 
@@ -278,7 +283,7 @@ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> 
     let mut doc = Document::new();
     // Word opens Word 97-2003 files in compatibility mode 11 (Word 2003); the model's default
     // 15 would apply Word 2013+ justification and line-breaking rules to them.
-    doc.settings.compat_mode = 11;
+    doc.settings.compat_mode = Some(11);
     if let Some(core) = metadata::read(&comp) {
         doc.core = core;
     }
@@ -286,7 +291,8 @@ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> 
     doc.styles = Arc::new(fmt::stylesheet(&raw_styles, &fonts, standard_fonts));
     doc.numbering = Arc::new(list::parse(&table, &fib, &fonts));
     let sheet: StyleSheet = StyleSheet::clone(&doc.styles);
-    let sects = sections::parse(&word, &table, &fib);
+    let revs = rmark::Revisions::new(&table, &fib);
+    let sects = sections::parse(&word, &table, &fib, &revs);
     let stories = sections::header_stories(&table, &fib);
     // Subdocument layout in the CP space: main document, footnotes, headers, comments,
     // endnotes, text boxes, header text boxes.
@@ -321,6 +327,7 @@ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> 
         budget: &budget,
         paragraphs: &paragraphs,
         work: &work,
+        revs: &revs,
     };
 
     // Drawings: text box stories become parts first, then the floating shapes and pictures
@@ -432,6 +439,7 @@ fn read_limited(bytes: &[u8], password: Option<&str>, max_paragraphs: usize) -> 
         return Err(paragraph_limit(max_paragraphs));
     }
     doc.media.extend(pics.media);
+    doc.revisions = revs.take();
     doc.body = table::assemble(paras);
     doc.ensure_nonempty();
     work.log();
@@ -447,7 +455,7 @@ fn read_word6(comp: &craft_cfb::CompoundFile<'_>, word: &[u8], max_paragraphs: u
     let content = word6::content(word, &fib)?;
     let mut doc = Document::new();
     // Word opens these files in compatibility mode 11 too.
-    doc.settings.compat_mode = 11;
+    doc.settings.compat_mode = Some(11);
     if let Some(core) = metadata::read(comp) {
         doc.core = core;
     }
@@ -460,6 +468,7 @@ fn read_word6(comp: &craft_cfb::CompoundFile<'_>, word: &[u8], max_paragraphs: u
     let work = Work::new(MAX_WORK);
     let paragraphs = ParaBudget { left: std::cell::Cell::new(max_paragraphs), exceeded: std::cell::Cell::new(false) };
     let mut pics = media::Pictures::for_input(word.len());
+    let revs = rmark::Revisions::none();
     let ctx = WalkCtx {
         word,
         data: &[],
@@ -476,6 +485,7 @@ fn read_word6(comp: &craft_cfb::CompoundFile<'_>, word: &[u8], max_paragraphs: u
         budget: &budget,
         paragraphs: &paragraphs,
         work: &work,
+        revs: &revs,
     };
     let paras = walk(&ctx, 0, fib.ccp_text, &mut pics);
     if paragraphs.exceeded.get() {
@@ -574,6 +584,8 @@ struct WalkCtx<'a> {
     paragraphs: &'a ParaBudget,
     /// Repeated-work bytes left ([`MAX_WORK`]), and what they left out.
     work: &'a Work,
+    /// Tracked insertions and deletions met so far.
+    revs: &'a rmark::Revisions,
 }
 
 /// The paragraph and cell marks still allowed in this document, and whether a walk ran into
@@ -721,34 +733,15 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                 if let Some(st) = ctx.raw_styles.get(istd as usize).filter(|s| !s.name.is_empty()) {
                     pb.props.style = Some(fmt::style_id(&st.name));
                 }
-                let mut row = table::decode(papx);
+                let mut row = table::decode_with_revs(papx, Some(ctx.revs));
                 row.cell_mark = c == '\u{7}';
                 // Only table marks keep their table context; a plain paragraph would carry
                 // a `RowInfo` (about 300 bytes) it never uses.
                 let row = row.is_table().then(|| Box::new(row));
-                let mut ilvl = 0u8;
-                let mut ilfo = 0i32;
-                for prl in sprm::iter(papx) {
-                    if prl.op == P_ILVL {
-                        ilvl = prl.operand.first().copied().unwrap_or(0).min(8);
-                        continue;
-                    }
-                    if prl.op == P_ILFO {
-                        ilfo = match prl.operand {
-                            [b0, b1, ..] => i16::from_le_bytes([*b0, *b1]) as i32,
-                            _ => 0,
-                        };
-                        continue;
-                    }
-                    if prl.sgc() == 1 {
-                        fmt::apply_para(&mut pb.props, &prl);
-                    }
-                }
-                if let Some(num) = num_of(ilfo) {
-                    pb.props.numbering = Some(NumRef { num, level: ilvl });
-                }
+                apply_para_sprms(&mut pb.props, papx, ctx.revs);
                 let fc = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
-                pb.mark = char_props(ctx.chpx_bins.chpx(ctx.word, fc), ctx.fonts, &CharProps::default());
+                let chpx = ctx.chpx_bins.chpx(ctx.word, fc);
+                pb.mark = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);
                 let done = std::mem::take(&mut pb);
                 out.push(ParaOut {
                     para: Paragraph {
@@ -769,7 +762,7 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                     Some(f) => {
                         f.depth = f.depth.saturating_add(1);
                     }
-                    None => field = Some(FieldBuild { depth: 1, instr: String::new(), sep: None }),
+                    None => field = Some(FieldBuild { depth: 1, instr: String::new(), sep: None, anchor: anchor_props(ctx, cp) }),
                 }
                 cp = cp.saturating_add(1);
                 continue;
@@ -799,13 +792,15 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
             '\u{1}' => {
                 // Inline picture: the CHPX of the anchor carries sprmCPicLocation.
                 let fc = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
-                let fc_pic = pic_location(ctx.chpx_bins.chpx(ctx.word, fc));
+                let chpx = ctx.chpx_bins.chpx(ctx.word, fc);
+                let fc_pic = pic_location(chpx);
                 match fc_pic.and_then(|at| pics.get(ctx.data, at)) {
                     Some(p) => {
                         // Every anchor of a picture gets its own copy of the alt text; the
                         // copies are charged to the work budget (#3709).
                         let alt = if ctx.work.charge(p.alt.len() as u64, Cost::AltText) { p.alt.clone() } else { String::new() };
-                        pb.push('\u{FFFC}', CharProps::default());
+                        let props = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);
+                        pb.push('\u{FFFC}', props);
                         pb.objects.push(InlineObject::Image {
                             media: p.key.clone(),
                             w: p.w,
@@ -829,7 +824,7 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                     if !ctx.work.charge(object_cost(obj), Cost::FloatingObject) {
                         continue;
                     }
-                    pb.push('\u{FFFC}', CharProps::default());
+                    pb.push('\u{FFFC}', anchor_props(ctx, cp));
                     pb.objects.push(obj.clone());
                 }
             }
@@ -837,7 +832,7 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                 // Footnote or endnote reference; custom symbols share the same character.
                 let at = ctx.notes.partition_point(|(c, _, _)| *c < cp);
                 if let Some((_, kind, id)) = ctx.notes.get(at).filter(|(c, _, _)| *c == cp) {
-                    pb.push('\u{FFFC}', CharProps::default());
+                    pb.push('\u{FFFC}', anchor_props(ctx, cp));
                     pb.objects.push(InlineObject::NoteRef { kind: *kind, id: *id, custom: String::new() });
                 }
             }
@@ -871,6 +866,8 @@ struct FieldBuild {
     depth: u32,
     instr: String,
     sep: Option<FieldResult>,
+    /// The begin character's revision marks, for the field object's anchor.
+    anchor: CharProps,
 }
 
 /// A field's cached result: its text and, as runs, the formatting of that text. A run is added
@@ -905,6 +902,15 @@ fn object_cost(obj: &InlineObject) -> u64 {
     }
 }
 
+/// The properties of an object anchor at `cp`: only its revision marks, so a tracked
+/// insertion or deletion of a picture, note reference or field survives.
+fn anchor_props(ctx: &WalkCtx<'_>, cp: u32) -> CharProps {
+    let fc = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
+    let mut props = CharProps::default();
+    ctx.revs.mark(&mut props, ctx.chpx_bins.chpx(ctx.word, fc), ctx.pieces.piece_prm(cp));
+    props
+}
+
 /// Emit a finished field: HYPERLINK keeps its result text as a linked run; every other
 /// field becomes one inline object with its cached result.
 ///
@@ -934,7 +940,7 @@ fn finish_field(pb: &mut ParaBuild, f: FieldBuild, work: &Work) {
         }
         return;
     }
-    pb.push('\u{FFFC}', CharProps::default());
+    pb.push('\u{FFFC}', f.anchor);
     pb.objects.push(InlineObject::Field { instr, result: result.text, locked: false, dirty: false, code: false, form: String::new() });
 }
 
@@ -1011,8 +1017,8 @@ fn push_formatted<'a>(pb: &mut ParaBuild, cp: u32, c: char, ctx: &WalkCtx<'a>, f
                 &default
             }
         };
-        let mut props = char_props(grpprl, ctx.fonts, base);
-        apply_prm(&mut props, ctx.pieces.piece_prm(cp), ctx.fonts, base, ctx.work);
+        let piece_prm = ctx.pieces.piece_prm(cp);
+        let props = char_props_with_revs(grpprl, piece_prm, ctx.fonts, base, ctx.work, ctx.revs);
         st.memo = Some(FmtMemo { chpx: grpprl, prm, style: style.map(str::to_owned), props });
         st.generation += 1;
     }
@@ -1083,7 +1089,7 @@ fn prm_paragraph_sprms(prm: PrmRef<'_>, work: &Work) -> Vec<u8> {
                 out.push(val);
             }
         }
-        PrmRef::Grpprl(Some(g)) => {
+        PrmRef::Grpprl { grpprl: Some(g), .. } => {
             if !work.charge(g.len() as u64, Cost::Formatting) {
                 return out;
             }
@@ -1092,46 +1098,99 @@ fn prm_paragraph_sprms(prm: PrmRef<'_>, work: &Work) -> Vec<u8> {
                 out.extend_from_slice(prl.operand);
             }
         }
-        PrmRef::None | PrmRef::Grpprl(None) => {}
+        PrmRef::None | PrmRef::Grpprl { grpprl: None, .. } => {}
     }
     out
 }
 
-/// Apply a piece's Prm (Prm0 short sprm or Prm1 grpprl) to character properties. A Prm1
-/// grpprl is charged to `work`; once that is spent the grpprl is skipped.
-fn apply_prm(props: &mut CharProps, prm: PrmRef<'_>, fonts: &[String], base: &CharProps, work: &Work) {
-    match prm {
-        PrmRef::None => {}
-        PrmRef::Sprm0 { isprm, val } => {
-            if let Some(op) = sprm::from_prm0(isprm) {
-                let operand = [val];
-                let prl = Prl { op, operand: &operand };
-                if prl.sgc() == 2 {
-                    fmt::apply_char(props, &prl, base, fonts);
-                }
+/// Apply paragraph sprms from `papx`, including numbering and tracked formatting revisions
+/// (`sprmPWall` + `sprmPPropRMark`).
+fn apply_para_sprms(props: &mut craft_wordmodel::props::ParaProps, papx: &[u8], revs: &rmark::Revisions) {
+    let mut ilvl = 0u8;
+    let mut ilfo = 0i32;
+    let mut old_para: Option<craft_wordmodel::props::ParaProps> = None;
+    let mut para_rmark = rmark::PropRMark::default();
+    for prl in sprm::iter(papx) {
+        match prl.op {
+            P_ILVL => ilvl = prl.operand.first().copied().unwrap_or(0).min(8),
+            P_ILFO => {
+                ilfo = match prl.operand {
+                    [b0, b1, ..] => i16::from_le_bytes([*b0, *b1]) as i32,
+                    _ => 0,
+                };
             }
+            rmark::P_WALL => {
+                old_para = if rmark::wall_on(prl.operand) {
+                    let mut snap = props.clone();
+                    if let Some(num) = num_of(ilfo) {
+                        snap.numbering = Some(NumRef { num, level: ilvl });
+                    }
+                    Some(snap)
+                } else {
+                    None
+                };
+            }
+            rmark::P_PROP_RMARK | rmark::P_PROP_RMARK_90 => para_rmark.apply(prl.operand),
+            _ if prl.sgc() == 1 => fmt::apply_para(props, &prl),
+            _ => {}
         }
-        PrmRef::Grpprl(Some(g)) => {
-            if !work.charge(g.len() as u64, Cost::Formatting) {
-                return;
-            }
-            for prl in sprm::iter(g) {
-                if prl.sgc() == 2 {
-                    fmt::apply_char(props, &prl, base, fonts);
-                }
-            }
-        }
-        PrmRef::Grpprl(None) => {}
+    }
+    if let Some(num) = num_of(ilfo) {
+        props.numbering = Some(NumRef { num, level: ilvl });
+    }
+    if let Some(mut prev) = old_para
+        && let Some(rev) = para_rmark.revision(revs)
+    {
+        prev.num_change = None;
+        prev.fmt_change = None;
+        props.fmt_change = craft_wordmodel::props::PropChange::boxed(rev, prev);
     }
 }
 
-/// Character props from a CHPX grpprl applied over `base`.
-fn char_props(grpprl: &[u8], fonts: &[String], base: &CharProps) -> CharProps {
+/// Character props from a CHPX grpprl and a piece's Prm, including tracked insertions,
+/// deletions, and formatting revisions (`sprmCWall` + `sprmCPropRMark`).
+fn char_props_with_revs(grpprl: &[u8], prm: PrmRef<'_>, fonts: &[String], base: &CharProps, work: &Work, revs: &rmark::Revisions) -> CharProps {
     let mut p = base.clone();
-    for prl in sprm::iter(grpprl) {
-        if prl.sgc() == 2 {
-            fmt::apply_char(&mut p, &prl, base, fonts);
+    let mut old: Option<CharProps> = None;
+    let mut prop_rmark = rmark::PropRMark::default();
+    let mut apply = |prl: &Prl<'_>| {
+        if prl.sgc() != 2 {
+            return;
         }
+        match prl.op {
+            rmark::C_WALL => old = if rmark::wall_on(prl.operand) { Some(p.clone()) } else { None },
+            rmark::C_PROP_RMARK90 | rmark::C_PROP_RMARK => prop_rmark.apply(prl.operand),
+            _ => fmt::apply_char(&mut p, prl, base, fonts),
+        }
+    };
+    for prl in sprm::iter(grpprl) {
+        apply(&prl);
+    }
+    match prm {
+        PrmRef::None | PrmRef::Grpprl { grpprl: None, .. } => {}
+        PrmRef::Sprm0 { isprm, val } => {
+            if let Some(op) = sprm::from_prm0(isprm) {
+                let operand = [val];
+                apply(&Prl { op, operand: &operand });
+            }
+        }
+        PrmRef::Grpprl { grpprl: Some(g), .. } => {
+            if work.charge(g.len() as u64, Cost::Formatting) {
+                for prl in sprm::iter(g) {
+                    apply(&prl);
+                }
+            }
+        }
+    }
+    revs.mark(&mut p, grpprl, prm);
+    if let Some(mut prev) = old
+        && let Some(rev) = prop_rmark.revision(revs)
+    {
+        prev.ins = None;
+        prev.del = None;
+        prev.link = None;
+        prev.fmt_change = None;
+        p.fmt_change = craft_wordmodel::props::PropChange::boxed(rev, prev);
     }
     p
 }

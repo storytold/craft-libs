@@ -4,6 +4,13 @@ fn inl(s: &str) -> Vec<Inline> {
     parse_inlines(s, &Fmt::default(), 0, &Refs::new())
 }
 
+/// What `f` returns, and the inline parsing work it did on this thread.
+fn with_work<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    inlines::INLINE_WORK.with(|w| w.set(0));
+    let out = f();
+    (out, inlines::INLINE_WORK.with(std::cell::Cell::get))
+}
+
 fn spans(s: &str) -> Vec<(String, bool, bool)> {
     inl(s).into_iter().filter_map(|i| if let Inline::Text(t, f) = i { Some((t, f.bold, f.italic)) } else { None }).collect()
 }
@@ -21,6 +28,30 @@ fn emphasis() {
     assert!(matches!(&s[0], Inline::Text(t, f) if t == "gone" && f.strike));
 }
 
+/// An empty `<a id>` or `<a name>` is an anchor whatever the case of its `</a>` (wordcraft#3715).
+#[test]
+fn empty_html_anchor() {
+    let anchors = |s: &str| inl(s).into_iter().filter_map(|i| if let Inline::Anchor(a) = i { Some(a) } else { None }).collect::<Vec<_>>();
+    assert_eq!(anchors(r#"x <a id="n"></a> y"#), vec!["n"]);
+    assert_eq!(anchors(r#"x <a name="m"></A> y"#), vec!["m"]);
+    assert_eq!(anchors(r#"<A id="p"></a>"#), vec!["p"]);
+    assert!(anchors(r#"<a id="n">text</a>"#).is_empty());
+    assert!(anchors(r#"<a id="n"></"#).is_empty());
+    assert!(anchors(r#"<a id="n"></aé"#).is_empty());
+}
+
+/// Every `<a …>` tag lower-cased a copy of the rest of its paragraph to look for `</a>`
+/// (wordcraft#3715): quadratic on a paragraph of tags.
+#[test]
+fn a_paragraph_of_anchor_tags_parses_in_linear_time() {
+    let src = "<a x>".repeat(1_000_000);
+    let (out, work) = with_work(|| inl(&src));
+    let text: String = out.iter().filter_map(|i| if let Inline::Text(t, _) = i { Some(t.as_str()) } else { None }).collect();
+    assert_eq!(text, src, "no tag here is an anchor");
+    // Each tag reads its own few bytes; a per-tag copy of the rest of the text reads about 2.5e12.
+    assert!(work <= 2 * src.len(), "{work} bytes read for {} bytes of tags", src.len());
+}
+
 #[test]
 fn links_code_escapes() {
     let s = inl("see [the *site*](http://x.org \"T\") and `a*b*` \\*lit\\* &amp; <https://y.com>");
@@ -34,6 +65,28 @@ fn links_code_escapes() {
     assert!(s.iter().any(|i| matches!(i, Inline::Text(t, f) if t == "a*b*" && f.code)));
     let text: String = s.iter().filter_map(|i| if let Inline::Text(t, _) = i { Some(t.as_str()) } else { None }).collect();
     assert!(text.contains("*lit* & "), "{text}");
+}
+
+#[test]
+fn numeric_references_respect_commonmark_digit_limits() {
+    for (input, expected) in [
+        ("&#4294967296;", "&#4294967296;"),
+        ("&#x100000000;", "&#x100000000;"),
+        ("&#87654321;", "&#87654321;"),
+        ("&#xabcdef0;", "&#xabcdef0;"),
+        ("&#X0000041;", "&#X0000041;"),
+        ("&#00000065;", "&#00000065;"),
+        ("&#0000065;", "A"),
+        ("&#x000041;", "A"),
+        ("&#X000041;", "A"),
+        ("&#9999999;", "\u{FFFD}"),
+        ("&#x10FFFF;", "\u{10FFFF}"),
+        ("&#0;", "\u{FFFD}"),
+        ("&#xD800;", "\u{FFFD}"),
+        ("&amp;", "&"),
+    ] {
+        assert_eq!(spans(input), vec![(expected.into(), false, false)], "{input}");
+    }
 }
 
 /// Reference links: `[text][label]`, `[text][]` and `[text]` take their destination from a
@@ -85,11 +138,11 @@ fn reference_links_resolve_and_their_definitions_leave_the_body() {
 fn nested_undefined_reference_labels_have_bounded_work() {
     let literal = format!("prefix {}x{} suffix", "[".repeat(128_000), "]".repeat(128_000));
     let src = format!("{literal}\n\n[other]: https://example.com/other\n");
-    let started = std::time::Instant::now();
-    let doc = import(&src);
-    let elapsed = started.elapsed();
+    let (doc, work) = with_work(|| import(&src));
     assert_eq!(doc.plain_text(craft_wordmodel::StoryRef::Body), literal);
-    assert!(elapsed < std::time::Duration::from_secs(10), "nested undefined references took {elapsed:?}");
+    // The scans and label lookups stop at the budget of eight bytes per byte of text; looking
+    // up every nested label reads about 1.6e10.
+    assert!(work <= 9 * src.len() + 8192, "{work} bytes read for {} bytes of text", src.len());
 }
 
 #[test]
@@ -731,10 +784,9 @@ fn a_paragraph_of_delimiters_parses_in_linear_time() {
     // #3714: each delimiter's literal looked back for the text before it, to the start of
     // the paragraph when there was none (quadratic).
     let src = "*_".repeat(200_000);
-    let t = std::time::Instant::now();
-    let out = inl(&src);
-    // Under a second on a loaded machine; the backwards search ran past 6 minutes.
-    assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+    let (out, work) = with_work(|| inl(&src));
+    // A few stack entries and nodes per delimiter; a backwards search looks at about 2.7e10.
+    assert!(work <= 4 * src.len(), "{work} stack entries and nodes looked at for {} delimiters", src.len());
     let text: String = out.iter().filter_map(|i| if let Inline::Text(t, _) = i { Some(t.as_str()) } else { None }).collect();
     assert!(text.chars().all(|c| matches!(c, '*' | '_')), "only delimiters come out");
     // Literal delimiters still take the link of the text before them.
@@ -792,4 +844,91 @@ fn heading_trailing_hash_survives_round_trip() {
         assert_eq!(heading(&md), text, "md was {md:?}");
         assert_eq!(export(&import(&md)), want, "second export of {src:?}");
     }
+}
+
+/// A list item's further paragraph is read as a paragraph of its own in the item, with no number:
+/// written and read again, it stays one, and the list goes on after it.
+#[test]
+fn an_items_further_paragraph_round_trips() {
+    let src = "1. One\n\n   Cont\n\n2. Two\n    - Sub\n\n   More\n";
+    let shape = |d: &Document| {
+        d.body.iter().filter_map(|b| b.as_para()).map(|p| (p.text.clone(), p.props.numbering.map(|n| n.num), p.props.indent_left)).collect::<Vec<_>>()
+    };
+    let d = import(src);
+    let rows = shape(&d);
+    assert_eq!(rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["One", "Cont", "Two", "Sub", "More"], "{rows:?}");
+    for (t, at) in [("Cont", 36.0), ("More", 36.0)] {
+        let r = rows.iter().find(|r| r.0 == t).unwrap();
+        assert_eq!((r.1, r.2), (None, Some(at)), "{t}: no number, at the item's text: {rows:?}");
+    }
+    assert_eq!(rows[0].1, rows[2].1, "one list: {rows:?}");
+    let md = export(&d);
+    assert!(md.starts_with("1. One\n\n   Cont\n\n2. Two\n"), "{md}");
+    assert!(md.contains("\n\n   More"), "{md}");
+    assert_eq!(shape(&import(&md)), rows, "{md}");
+    // A numbered sublist after an item's further paragraph starts again.
+    let md = export(&import("1. One\n    1. a\n    2. b\n\n   More\n\n    1. c\n"));
+    assert!(md.contains("\n    1. c"), "{md}");
+}
+
+/// A code block, quote or heading inside a list item is no item of its own: it gets no number,
+/// and the list's next item keeps its number (#5723 review).
+#[test]
+fn a_block_inside_an_item_gets_no_number() {
+    let numbered =
+        |d: &Document| d.body.iter().filter_map(|b| b.as_para()).filter(|p| p.props.numbering.is_some()).map(|p| p.text.clone()).collect::<Vec<_>>();
+    for (src, last) in [
+        ("1. Install:\n\n   ```\n   cargo build\n   cargo test\n   ```\n\n2. Run\n", "2. Run"),
+        ("1. Install:\n\n   > quoted\n\n2. Run\n", "2. Run"),
+        ("1. Install:\n\n   # Heading\n\n2. Run\n", "2. Run"),
+        ("1. Install:\n\n   Cont\n\n   ```\n   cargo build\n   ```\n\n2. Run\n", "2. Run"),
+    ] {
+        let d = import(src);
+        let rows = numbered(&d);
+        assert_eq!(rows.len(), 2, "{src:?}: two numbered items: {rows:?}");
+        assert!(rows[0].starts_with("Install:"), "{src:?}: {rows:?}");
+        assert_eq!(rows[1], "Run", "{src:?}: {rows:?}");
+        let md = export(&d);
+        assert!(md.contains(&format!("\n{last}")), "{src:?}: {md}");
+        assert!(!md.contains("3."), "{src:?}: {md}");
+    }
+    let d = import("1. Install:\n\n   ```\n   cargo build\n   cargo test\n   ```\n\n2. Run\n");
+    assert!(numbered(&d)[0].contains("cargo build") && numbered(&d)[0].contains("cargo test"), "the code stays in its item: {:?}", numbered(&d));
+}
+
+/// A code block, quote or heading after a sublist in an item stays in the list: the list's next
+/// item keeps its number in Markdown and HTML (#5723 review).
+#[test]
+fn a_block_after_a_sublist_keeps_the_next_items_number() {
+    for src in
+        ["1. a\n   - sub\n\n   ```\n   code\n   ```\n2. b\n", "1. a\n   - sub\n\n   > quoted\n\n2. b\n", "1. a\n   - sub\n\n   # Heading\n\n2. b\n"]
+    {
+        let d = import(src);
+        let text: String = d.body.iter().filter_map(|b| b.as_para()).map(|p| p.text.clone()).collect::<Vec<_>>().join("|");
+        for w in ["code", "quoted", "Heading"] {
+            if src.contains(w) {
+                assert!(text.contains(w), "{src:?}: the block's text stays: {text}");
+            }
+        }
+        let md = export(&d);
+        assert!(md.contains("\n2. b"), "{src:?}: {md}");
+        let html = craft_html::doc::export(&d);
+        assert_eq!(html.matches("<ol").count(), 1, "{src:?}: one list: {html}");
+    }
+}
+
+/// A quoted list item's further paragraph stays in its item: the list goes on after it, in the
+/// quote, and keeps its numbers.
+#[test]
+fn a_quoted_items_further_paragraph_keeps_the_list() {
+    let d = import("> 1. One\n>\n>    Cont\n>\n> 2. Two\n");
+    let nums: Vec<u32> = d.body.iter().filter_map(|b| b.as_para()).filter_map(|p| p.props.numbering.map(|n| n.num)).collect();
+    assert_eq!(nums.len(), 2, "{nums:?}");
+    assert_eq!(nums[0], nums[1], "one list: {nums:?}");
+    let text: String = d.body.iter().filter_map(|b| b.as_para()).map(|p| p.text.clone()).collect::<Vec<_>>().join("|");
+    assert!(text.contains("Cont"), "{text}");
+    let md = export(&d);
+    assert!(md.contains("> 2. Two") && !md.contains("> 1. Two"), "{md}");
+    let html = craft_html::doc::export(&d);
+    assert_eq!(html.matches("<ol").count(), 1, "one list: {html}");
 }
