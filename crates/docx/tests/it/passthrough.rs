@@ -711,13 +711,23 @@ fn an_english_normal_alone_stays_the_only_default_through_a_save() {
     assert_eq!(flagged_paragraph_styles(&s), ["Normal"], "{s}");
 }
 
-/// The paragraph styles flagged as the default after a save of a `styles.xml` holding `styles`.
+/// The names of the paragraph styles flagged as the default after a save of a `styles.xml`
+/// holding `styles`.
 fn flagged_after_save(styles: &str) -> Vec<String> {
     let styles = format!(r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{styles}</w:styles>"#);
     let bytes =
         package("<w:p><w:r><w:t>x</w:t></w:r></w:p>", &[("rId1", &format!("{REL}/styles"), "styles.xml")], &[], &[("word/styles.xml", &styles)]);
     let s = text(&save(&craft_docx::read(&bytes).unwrap()), "word/styles.xml");
-    flagged_paragraph_styles(&s).into_iter().map(String::from).collect()
+    // By name: the reader may give the styles other ids (the default paragraph style is `Normal`).
+    s.split("<w:style ")
+        .skip(1)
+        .filter(|st| {
+            let open = &st[..st.find('>').unwrap_or(st.len())];
+            open.contains(r#"w:type="paragraph""#) && open.contains(r#"w:default="1""#)
+        })
+        .filter_map(|st| st.split(r#"<w:name w:val=""#).nth(1)?.split('"').next())
+        .map(String::from)
+        .collect()
 }
 
 /// An English `Normal` keeps its flag only as its kind's last flagged definition in the file: not
