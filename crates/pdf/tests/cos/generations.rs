@@ -385,6 +385,26 @@ fn an_edited_compressed_object_keeps_the_generation_it_was_reached_by() {
     }
 }
 
+/// Plain `set` through `5 1 R` or, after that reference was followed, through `5 0 R` keeps both
+/// generations as `set_existing` does, so `5 0 R` links to the page survive an incremental request
+/// by forcing a full save.
+#[test]
+fn a_plain_set_of_a_compressed_object_keeps_the_generation_it_was_reached_by() {
+    for through in [1, 0] {
+        let doc = Document::open(packed_page_file(1)).unwrap();
+        assert_eq!(kids(&doc).len(), 2);
+        let mut edited = doc.clone();
+        let mut page = (*edited.get(ObjRef::new(5, 1))).clone();
+        page.as_dict_mut().unwrap().set(b"Rotate".to_vec(), Object::Int(90));
+        edited.set(ObjRef::new(5, through), page);
+        assert!(edited.full_save_required(), "through {through}");
+        for generation in [0, 1] {
+            let page = edited.get(ObjRef::new(5, generation));
+            assert_eq!(page.as_dict().and_then(|d| d.int(b"Rotate")), Some(90), "through {through}, read as 5 {generation} R");
+        }
+    }
+}
+
 #[test]
 fn indirect_stream_lengths_require_the_referenced_generation() {
     for generation in [0, 1] {

@@ -950,10 +950,20 @@ impl Document {
         }
     }
 
-    /// Replace an object (keeping its generation).
+    /// Replace an object (keeping its generation). A member of an object stream edited through
+    /// a generation other than 0, or through `n 0 R` after such a reference was followed to it,
+    /// keeps both generations like [`Self::set_existing`] does, so the next save must be a full one.
     pub fn set(&mut self, r: ObjRef, obj: impl Into<Object>) {
         let obj = self.adopt(obj.into());
-        self.overlay.insert(r.num, Slot::Set(r.generation, Arc::new(obj)));
+        // Only a member of an object stream, unedited or already edited with both generations
+        // kept: any other `set` stays the explicit replacement with the one generation it names.
+        let keeps_alias = matches!(self.overlay.get(&r.num), None | Some(Slot::RepairedSet(..)))
+            && matches!(self.entries.lookup(r.num, &self.data), Some(XrefEntry::InStream { .. }));
+        let alias = if keeps_alias { self.alternate_generation(r) } else { None };
+        match alias {
+            Some(alias) => self.overlay.insert(r.num, Slot::RepairedSet(r.generation, alias, Arc::new(obj))),
+            None => self.overlay.insert(r.num, Slot::Set(r.generation, Arc::new(obj))),
+        };
         if r.num >= self.next_num {
             self.next_num = r.num.saturating_add(1);
         }
