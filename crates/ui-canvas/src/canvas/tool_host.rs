@@ -415,6 +415,9 @@ struct HostState {
     /// The canvas of the last pass, for [`ToolHost::cancel`] outside a pass.
     rect: Option<Rect>,
     space: Option<CanvasSpace>,
+    /// The view on screen at the end of the last pass (including a non-eased view the tool itself set): a different
+    /// view in this pass updates a held drag under a still pointer.
+    drawn_view: Option<CanvasView>,
     /// The view a tool set while [`ToolHost::cancel`] ended its gesture outside a pass: the next pass reports it.
     cancelled_view: Option<CanvasView>,
     /// The viewport the canvas last ran in: where [`ToolHost::inject`] sends its input.
@@ -645,6 +648,7 @@ impl<'m> ToolHost<'m> {
         let mut state = with_session(&ctx, key, |slot: &mut HostState| slot.clone());
         let cancelled_view = state.cancelled_view.take();
         let space = pass.space;
+        let view_moved = state.drawn_view.is_some() && space.map(|space| space.view) != state.drawn_view;
         let viewport = WindowHost::of(&ctx).current();
         // The keys injected input holds with no key event are down for the pass, and run their momentary command
         // through the keymap as the window's keys fire it.
@@ -696,6 +700,8 @@ impl<'m> ToolHost<'m> {
             stand_ins: momentary_tool.is_none(),
             momentary: momentary_tool,
             space,
+            view_moved,
+            tool_moved_view: false,
             view_target: pass.scroll_bounds,
             navigation: pass.navigation,
             canvas: pass.id,
@@ -743,7 +749,7 @@ impl<'m> ToolHost<'m> {
             run.keys(&ctx, pass.id, env.direction.is_rtl());
             run.menu_key();
         }
-        let Run { mut response, mut requests, momentary: momentary_tool, lent, hovered, answered, gesture_lines, .. } = run;
+        let Run { mut response, mut requests, momentary: momentary_tool, lent, hovered, answered, gesture_lines, tool_moved_view, .. } = run;
         keep_gesture_box(&mut state, &mut requests, answered, gesture_lines);
         let before = space.map(|space| space.target());
         if let Some(past) = response.past_edge {
@@ -754,6 +760,7 @@ impl<'m> ToolHost<'m> {
         if response.view.is_none() {
             response.view = cancelled_view;
         }
+        let mut drawn_view = space.map(|space| space.view);
         // A tool's view goes through the canvas's clamp, and its ease through the canvas's one zoom ease; a view that
         // jumps stops that ease.
         if let Some(view) = response.view.as_mut() {
@@ -767,6 +774,13 @@ impl<'m> ToolHost<'m> {
                 _ => Steer::Stop,
             };
             zoom_motion::steer(&ctx, pass.id, steer);
+            if tool_moved_view
+                && requests.ease.is_none()
+                && let Some(mut next) = space
+            {
+                next.set_view(*view);
+                drawn_view = Some(next.view);
+            }
         }
         // The canvas's own view, when no tool moved the view: the app copies one view from the host.
         if response.view.is_none() {
@@ -850,6 +864,7 @@ impl<'m> ToolHost<'m> {
         }
         state.rect = Some(rect);
         state.space = space;
+        state.drawn_view = drawn_view;
         state.viewport = viewport;
         with_session(&ctx, key, |slot: &mut HostState| *slot = state);
         response
@@ -1176,6 +1191,11 @@ struct Run<'a, 't> {
     /// The momentary set: its tool in `momentary` runs in place of the selected one.
     set: Option<&'a mut Momentary>,
     space: Option<CanvasSpace>,
+    /// The view on screen changed since the last pass, other than by the tool itself: a held drag updates at the
+    /// still pointer.
+    view_moved: bool,
+    /// A call on the tool itself (not a finished momentary Hand's glide) set a view in this pass.
+    tool_moved_view: bool,
     view_target: Option<ViewTarget>,
     /// The canvas's navigation choices, for the clamp a tool applies to a view it sets itself.
     navigation: NavigationOptions,
@@ -1313,6 +1333,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
             }
             self.response.view = Some(view);
             self.requests.ease = asked.ease;
+            self.tool_moved_view = true;
         }
     }
 
@@ -1425,7 +1446,9 @@ impl<'a, 't: 'a> Run<'a, 't> {
         let mut cx = self.context(None);
         let Some(hand) = self.set.as_deref_mut().and_then(Momentary::gliding_hand) else { return };
         hand.each_pass(&mut cx);
+        let moved = self.tool_moved_view;
         self.absorb(cx, false);
+        self.tool_moved_view = moved;
     }
 
     fn report(&mut self, phase: GesturePhase) {
@@ -1518,12 +1541,12 @@ impl<'a, 't: 'a> Run<'a, 't> {
         }
         // A tool that takes every move gets each move of the pass, a move to the last move's position included. A pass
         // delivers only the moves it was handed: a rerun pass has none. A held pointer resting in the edge band or past
-        // it keeps one drag per pass, since the view scrolls under it.
+        // it, or over a view that moved under it, keeps one drag per pass.
         if self.every_move(start, press) {
             return;
         }
         let stirred = pointer::with_pass_pointer(self.ctx, |pass| pass.stirred);
-        if stirred || self.edge_depth(pos).is_some() {
+        if stirred || self.view_moved || self.edge_depth(pos).is_some() {
             self.drag(press_pointer(start, pos, self.time, press, self.kind));
         }
     }

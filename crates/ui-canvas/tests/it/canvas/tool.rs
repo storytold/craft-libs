@@ -1245,6 +1245,123 @@ fn a_pass_with_only_a_key_or_modifier_change_re_hovers_a_still_pointer_and_re_dr
     rig.fixture.frame(vec![pointer::release(at + BY)]);
 }
 
+/// Scrolling the view under a still held drag — by the wheel or by the app advancing its view (autoscroll) — delivers
+/// one `drag` at the new document point, not again in a rerun pass or an idle pass; a tool that moves the view itself
+/// gets no second `drag` when the next pass shows the view it set.
+#[trial]
+fn a_view_scroll_under_a_still_pointer_updates_a_held_drag_once() {
+    #[derive(Default)]
+    struct ViewDragProbe {
+        doc_points: Vec<Point>,
+        pans_own_view: bool,
+    }
+
+    impl CanvasTool for ViewDragProbe {
+        fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+            ToolAction::Claimed
+        }
+
+        fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+            if let Some(space) = cx.space() {
+                self.doc_points.push(space.view.to_doc(pointer.pos));
+                if self.pans_own_view {
+                    let mut next = space.target();
+                    next.center.x += 25.0;
+                    cx.pan_view(next, false);
+                }
+            }
+        }
+
+        fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+        fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+        fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+        fn command_form(&self) -> ToolPath {
+            ToolPath::Command("the Select Area... command")
+        }
+    }
+
+    let probe = Rc::new(RefCell::new(ViewDragProbe::default()));
+    let view = Rc::new(Cell::new(None::<CanvasView>));
+    let rerun = Rc::new(Cell::new(false));
+    let (shown_probe, shown_view, shown_rerun) = (Rc::clone(&probe), Rc::clone(&view), Rc::clone(&rerun));
+    let mut navigation = NavigationOptions::default();
+    navigation.eased_wheel = false;
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let current = shown_view.get().unwrap_or_else(|| CanvasView::new(room, Point::new(600.0, 450.0), 4.0));
+        let mut reply = None;
+        let shown = Canvas::new("Document").document(DOCUMENT).navigation(navigation).view(current).show(ui, |ui, cx| {
+            if let Some(pass) = tool_pass(&cx.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut *shown_probe.borrow_mut()));
+            }
+        });
+        let reply = reply.unwrap_or_default();
+        shown_view.set(Some(reply.view.or(shown.output.view).unwrap_or(current)));
+        if shown_rerun.replace(false) && frame::discardable(ui.ctx()) {
+            frame::discard_pass(ui.ctx(), "a trial reruns the pass");
+        }
+    });
+    fixture.settle();
+
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    let held = at + Vec2::new(20.0, 12.0);
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]).frame(vec![pointer::moved(held)]);
+    let start_doc = *probe.borrow().doc_points.last().expect("the initial drag ran");
+    probe.borrow_mut().doc_points.clear();
+    fixture.idle(1);
+    assert!(probe.borrow().doc_points.is_empty(), "an idle pass with an unmoved view delivers no drag");
+
+    rerun.set(true);
+    fixture.frame(vec![
+        pointer::moved(held),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -80.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        },
+    ]);
+    let wheeled = probe.borrow().doc_points.clone();
+    assert_eq!(wheeled.len(), 1, "a wheel scroll under a still pointer drags once, the rerun pass not again: {wheeled:?}");
+    assert!(wheeled[0].y > start_doc.y, "scrolling down moves the document point under the still pointer down: {start_doc:?} -> {:?}", wheeled[0]);
+
+    probe.borrow_mut().doc_points.clear();
+    let mut scrolled = view.get().expect("the canvas ran");
+    scrolled.center.y += 40.0;
+    view.set(Some(scrolled));
+    rerun.set(true);
+    fixture.frame(Vec::new());
+    let app_scrolled = probe.borrow().doc_points.clone();
+    assert_eq!(app_scrolled.len(), 1, "an app-driven view scroll under a still pointer drags once: {app_scrolled:?}");
+    assert!(
+        app_scrolled[0].y > wheeled[0].y,
+        "advancing the view center moves the dragged document point further: {:?} -> {:?}",
+        wheeled[0],
+        app_scrolled[0]
+    );
+
+    probe.borrow_mut().doc_points.clear();
+    fixture.idle(1);
+    assert!(probe.borrow().doc_points.is_empty(), "resting after the scroll delivers no more drags");
+    fixture.frame(vec![pointer::release(held)]);
+
+    // A tool that pans the view itself gets no extra drag when the next pass shows the view it asked for.
+    probe.borrow_mut().pans_own_view = true;
+    probe.borrow_mut().doc_points.clear();
+    let before_pan = view.get().expect("the canvas ran").center;
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]).frame(vec![pointer::moved(held)]);
+    assert_ne!(view.get().expect("the canvas ran").center, before_pan, "the tool panned the view");
+    assert_eq!(probe.borrow().doc_points.len(), 1, "the pointer move dragged once");
+    probe.borrow_mut().doc_points.clear();
+    fixture.idle(2);
+    assert!(probe.borrow().doc_points.is_empty(), "showing the tool's own panned view on resting passes delivers no extra drag");
+    fixture.frame(vec![pointer::release(held)]);
+}
+
 /// A pointer move to the position of the last move does not hover the still pointer again, in any number of passes. A
 /// move somewhere else hovers once, and so does a move back in after the pointer left the window.
 #[trial]
