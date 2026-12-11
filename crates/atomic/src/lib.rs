@@ -14,16 +14,19 @@
 //!   file retains its previous bytes, or it is replaced completely with the new contents. If an error occurs
 //!   during staging or rename, the target remains unmodified and the staging file is removed in user space.
 //!   An abnormal process termination (e.g. `SIGKILL`, crash, power loss) bypasses user-space cleanup and
-//!   leaves the temporary staging file on disk. Sweeping orphaned staging files is the responsibility of the
-//!   consuming application; the library does not perform background sweeping. The destination file itself is
-//!   never corrupted.
+//!   leaves the temporary staging file on disk. The library does not sweep in the background; the consuming
+//!   application calls [`sweep_temp_files`] for a folder, for example at startup, to remove orphaned staging
+//!   files. The destination file itself is never corrupted. The one exception is the opt-in copy
+//!   for folders that refuse the stage or the rename, described under Platform Characteristics.
 //! - **Durability & Ordering Boundaries**:
 //!   Data persistence across power failures involves two sync points:
 //!   1. **Content Flush (`sync_file`)**: The staging file's payload is forced to non-volatile storage
 //!      (`F_FULLFSYNC` on macOS, `sync_all` on Windows/Linux) *before* the atomic rename.
 //!   2. **Directory Flush (`sync_dir`, Unix only)**: On Unix, flushing the parent directory table is
-//!      attempted *after* the rename on a best-effort basis. If directory sync fails, the error is ignored
-//!      because the rename has already committed and the destination has already been replaced.
+//!      done *after* the rename. If directory sync fails, the call returns an error that says the file
+//!      was saved but may not survive a power loss; the destination has already been replaced. A file
+//!      system that can't sync directories (`Unsupported` or `InvalidInput`) counts as success, and
+//!      so does a folder that can't be opened because it lacks read permission.
 //!   3. **Hardware Durability Limits**: While this enforces strict kernel dispatch order
 //!      (`sync_file < rename < sync_dir`), software flushes cannot guarantee data survival across
 //!      unbuffered drive controller write-caching or physical power cutoffs.
@@ -34,17 +37,36 @@
 //! Existing destinations always stage privately and retain their original Unix mode. Restoring
 //! an already-matching mode needs no chmod, including on fixed-mode network filesystems.
 //!
+//! ### Attributes
+//! A replaced file is the same document: its stage gets the file's extended attributes (macOS),
+//! its hidden and system attributes (Windows, at creation) and its creation date (macOS,
+//! Windows) before it is flushed. An extended attribute that cannot be read or copied whole, or
+//! passes a bound, refuses the save and leaves the original as it was. Saving through a symbolic
+//! link keeps the link and replaces the file it names, so the attributes kept are that file's.
+//!
 //! ### Platform Characteristics
 //! - **Windows**: Antivirus scanners, search indexers, and backup utilities briefly hold files
 //!   open with sharing violations. The rename is retried with exponential backoff (`RenameRetry`).
-//! - **Cross-Device (`EXDEV`)**: Staging files are always created beside the destination in the
-//!   same folder, guaranteeing same-filesystem replace semantics.
+//! - **Cross-Device (`EXDEV`)**: Staging files are created beside the destination in the same
+//!   folder, guaranteeing same-filesystem replace semantics, except as described next.
+//! - **Folders that refuse the stage or the rename** (some network shares, a file another program
+//!   holds open): off by default. With [`WriteOptions::with_copy_when_refused`], the replacement is
+//!   staged in the system's temporary folder (owner-only) when the destination's folder refuses
+//!   it, and the content is copied into the destination itself when the folder refuses the stage
+//!   or the rename. That copy is not atomic, so the destination as it was is first copied and
+//!   flushed beside the stage (extension `old`; on Windows in the system's temporary folder). If
+//!   that copy cannot be made, the destination is left as it was and the save fails. If the copy
+//!   into the destination fails, both copies stay and the error names them. A missing folder or a
+//!   full volume is still an error. On Windows the copies in the system's temporary folder take
+//!   that folder's access rules, which by default admit only the user.
+//!   [`read_only_location`] tells a location that cannot be written from such a recovery error.
 //! - **Apple Network Shares (macOS)**: `sync_all` issues `F_FULLFSYNC`. Where SMB shares or
 //!   virtual filesystems reject this with `ENOTSUP` or `ENOTTY`, [`sync_file`] falls back to standard
 //!   `fsync`.
 //! - **Web / WASM**: On `wasm32`, returns standard unsupported `io::Error` rather than panicking.
 //! - **Failure Injection**: [`atomic_write_custom`] accepts an [`AtomicFs`] implementation so
 //!   callers and test suites can inject disk-full, lock-contention, or permission errors at each stage.
+#![warn(missing_docs)]
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -58,6 +80,15 @@ pub trait AtomicFs {
     /// request mode `0600` for `Private` or `0666` for `PlatformDefault`; the OS applies its
     /// umask/default ACL. Other platforms keep their native creation behavior.
     fn create_new(&self, path: &Path, permissions: NewFilePermissions) -> io::Result<File>;
+    /// Create the stage like [`AtomicFs::create_new`], carrying over the attributes of the file it
+    /// replaces that can only be given at creation (Windows: hidden and system). `keep` is the
+    /// `metadata` of the regular file being replaced: a save through a symbolic link keeps the
+    /// link and replaces the file it names, so `keep` describes that file, never the link. `None`
+    /// for a new file. The default ignores `keep` and calls `create_new`.
+    fn create_new_keeping(&self, path: &Path, permissions: NewFilePermissions, keep: Option<&std::fs::Metadata>) -> io::Result<File> {
+        let _ = keep;
+        self.create_new(path, permissions)
+    }
     /// Flush a written file to durable storage.
     fn sync(&self, file: &File) -> io::Result<()>;
     /// Rename `from` over `to`, replacing it atomically.
@@ -98,6 +129,21 @@ impl AtomicFs for RealFs {
         options.open(path)
     }
 
+    fn create_new_keeping(&self, path: &Path, permissions: NewFilePermissions, keep: Option<&std::fs::Metadata>) -> io::Result<File> {
+        // Given as the file is created, so a hidden file's stage is never visible: Windows has no
+        // safe call that sets them on an open file afterwards.
+        #[cfg(windows)]
+        if let Some(keep) = keep {
+            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true).attributes(keep.file_attributes() & KEPT_ATTRIBUTES);
+            return options.open(path);
+        }
+        #[cfg(not(windows))]
+        let _ = keep;
+        self.create_new(path, permissions)
+    }
+
     fn sync(&self, file: &File) -> io::Result<()> {
         sync_file(file)
     }
@@ -117,7 +163,16 @@ impl AtomicFs for RealFs {
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
         #[cfg(unix)]
         {
-            sync_file(&File::open(dir)?)
+            // A folder that can be searched and written but not read (mode 0o300) can't be opened
+            // to flush it, so it counts as a folder this file system can't flush. Looking up `.`
+            // inside it needs search permission on the folder and on every folder above it, so a
+            // folder whose access was taken away after the rename is still a failed flush.
+            let searchable = || std::fs::metadata(dir.join(".")).is_ok_and(|m| m.is_dir());
+            let folder = File::open(dir).map_err(|e| match e.kind() {
+                io::ErrorKind::PermissionDenied if searchable() => io::Error::new(io::ErrorKind::Unsupported, e),
+                _ => e,
+            })?;
+            sync_file(&folder)
         }
         #[cfg(not(unix))]
         {
@@ -211,12 +266,28 @@ pub enum NewFilePermissions {
 pub struct WriteOptions {
     /// Final permissions for new files; ignored when replacing an existing Unix file.
     pub new_file_permissions: NewFilePermissions,
+    /// Where the destination's folder refuses the staging file or the rename, copy the content
+    /// into the destination itself instead of failing (see the crate docs). Off by default:
+    /// that copy is not atomic. Applies to the `atomic_write*` methods only.
+    pub copy_when_refused: bool,
 }
 
 impl WriteOptions {
     /// Select creation permissions without depending on the complete set of options.
     pub const fn with_new_file_permissions(mut self, permissions: NewFilePermissions) -> Self {
         self.new_file_permissions = permissions;
+        self
+    }
+
+    /// Select whether a refused staging file or rename falls back to copying into the destination.
+    ///
+    /// ```
+    /// use craft_atomic::WriteOptions;
+    /// let shares = WriteOptions::default().with_copy_when_refused(true);
+    /// # let _ = shares;
+    /// ```
+    pub const fn with_copy_when_refused(mut self, copy: bool) -> Self {
+        self.copy_when_refused = copy;
         self
     }
 
@@ -233,7 +304,7 @@ impl WriteOptions {
 
     /// [`atomic_write_custom`] with this policy, an injected filesystem and caller-selected retries.
     pub fn atomic_write_custom(self, fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        self.atomic_write_with_custom(fs, retry, path, |f| f.write_all(bytes))
+        self.atomic_write_with_custom(fs, retry, path, |f| write_bytes(f, bytes))
     }
 
     /// Stream an atomic replacement through an injected filesystem with this policy.
@@ -244,7 +315,7 @@ impl WriteOptions {
         path: &Path,
         write_fn: impl FnOnce(&mut File) -> io::Result<()>,
     ) -> io::Result<()> {
-        replace_with_options(fs, retry, path, self.new_file_permissions, write_fn)
+        replace_with_options(fs, retry, path, self, write_fn, None)
     }
 
     /// [`write_new`] with this new-file permission policy; never replaces an existing file.
@@ -259,12 +330,12 @@ impl WriteOptions {
 
     /// [`write_new_custom`] with this policy and an injected filesystem.
     pub fn write_new_custom(self, fs: &dyn AtomicFs, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        self.write_new_with_custom(fs, path, |f| f.write_all(bytes))
+        self.write_new_with_custom(fs, path, |f| write_bytes(f, bytes))
     }
 
     /// Stream exclusive creation through an injected filesystem with this policy.
     pub fn write_new_with_custom(self, fs: &dyn AtomicFs, path: &Path, write_fn: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-        create_with_options(fs, path, self.new_file_permissions, write_fn)
+        create_with_options(fs, path, self.new_file_permissions, write_fn, None)
     }
 }
 
@@ -272,6 +343,8 @@ impl WriteOptions {
 ///
 /// New files use normal OS creation permissions. Use [`WriteOptions`] for private data.
 /// If write or rename fails, the target file is untouched and any temporary staging file is removed.
+/// [`WriteOptions::with_copy_when_refused`] copies the content into the target instead where the
+/// folder refuses the stage or the rename.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     atomic_write_custom(&RealFs, RenameRetry::platform(), path, bytes)
 }
@@ -290,41 +363,144 @@ where
 
 /// Atomically writes `bytes` to `path` through custom [`AtomicFs`] and [`RenameRetry`].
 pub fn atomic_write_custom(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, bytes: &[u8]) -> io::Result<()> {
-    replace(fs, retry, path, |f| f.write_all(bytes))
+    replace(fs, retry, path, |f| write_bytes(f, bytes))
 }
 
+/// [`atomic_write_with`] with `check`, which is called with the file that will be written (the
+/// file a symbolic link names, in its folder with the folder's links resolved once, before the
+/// first call; the write uses that path throughout. Where the folder is not opened (below), the
+/// write fails with "the folder moved" when the folder no longer resolves to itself or its Unix
+/// device and inode change at a later call, and on Windows the folder is held open without delete
+/// sharing so it cannot be moved. A folder that cannot be resolved, a path
+/// written as a folder, and on Windows a file name that ends with a dot or a space, contains
+/// `:`, or uses a reserved device name (case-insensitive, including extensions and spaces before
+/// the extension), are returned as errors) before the
+/// temporary file is created, and again after the temporary file is filled and flushed, right
+/// before each attempt to rename it over that file (a held file retries the rename on Windows).
+/// An error from `check` is returned as it is (except for a folder that moved, below) and `path`
+/// is left unchanged. Removing the temporary file is best effort: if that removal fails, the
+/// temporary file stays in the staging folder. Use it to stop a save that was canceled while it
+/// was written, or to ask again whether the file may still be written.
+///
+/// On Linux, Android, FreeBSD and Apple platforms the folder that holds the file is opened once,
+/// and `check` gets the path that open folder has. The temporary file, the rename and the folder
+/// flush go through that open folder and never look its path up again: a folder replaced (or
+/// swapped for a link) after it is opened does not receive the file, and a link put at the file's
+/// name meanwhile is replaced, not followed. A folder that moved while the file was written is
+/// checked at its new path; when that check fails, or the system does not report the new path,
+/// the save fails with an error saying the folder moved, in place of the check's error. A move
+/// between that last check and the rename is not caught. A path written as a folder (`name/`,
+/// `name/.`), or a link that leads to one, is refused with [`io::ErrorKind::InvalidInput`].
+pub fn atomic_write_checked(
+    path: &Path,
+    write_fn: impl FnOnce(&mut File) -> io::Result<()>,
+    check: impl Fn(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+    {
+        anchored::replace_checked(path, write_fn, &check)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple")))]
+    {
+        replace_with_options(&RealFs, RenameRetry::platform(), path, WriteOptions::default(), write_fn, Some(&check))
+    }
+}
 /// The replace path behind every `atomic_write*` function: stage the new content beside the
 /// target, then rename it over the target.
 fn replace(fs: &dyn AtomicFs, retry: RenameRetry, path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-    replace_with_options(fs, retry, path, NewFilePermissions::default(), fill)
+    replace_with_options(fs, retry, path, WriteOptions::default(), fill, None)
 }
 
+/// `check`, when given, is called with the resolved target before staging and again after the
+/// stage is flushed, right before the rename (see [`atomic_write_checked`]).
 fn replace_with_options(
     fs: &dyn AtomicFs,
     retry: RenameRetry,
     path: &Path,
-    new_permissions: NewFilePermissions,
+    options: WriteOptions,
     fill: impl FnOnce(&mut File) -> io::Result<()>,
+    check: Option<Check<'_>>,
 ) -> io::Result<()> {
+    let new_permissions = options.new_file_permissions;
     let target = resolve_links(path)?;
     let (dir, name) = split(&target, path)?;
+    let (dir, target, identity) = checked_target(check, dir, target, path)?;
+    let pin = pin_folder(check, &dir)?;
+    run_check(check, &dir, &target, identity)?;
     let existing = std::fs::metadata(&target).ok();
     let existed = existing.is_some();
     if existing.as_ref().is_some_and(|m| m.is_file()) {
         check_writable(&target).map_err(|e| read_only_error(e, path))?;
     }
 
-    let tmp = stage(fs, &dir, &name, path, existing.as_ref(), new_permissions, fill)?;
+    let tmp = match stage(fs, (&dir, identity), &name, path, existing.as_ref().map(|m| (target.as_path(), m)), options, fill)? {
+        (tmp, None) => tmp,
+        (tmp, Some(refused)) => {
+            // The stage is in the system's temporary folder, outside `dir`.
+            if let Err(e) = run_check(check, &dir, &target, identity) {
+                remove_stage(fs, &dir, &tmp, None);
+                return Err(e);
+            }
+            let dest = Destination { target: &target, dir: &dir, path, before: existing.as_ref() };
+            return write_over(fs, &tmp.path, dest, NewFilePermissions::Private, refused);
+        }
+    };
 
-    if let Err(e) = retry_rename(retry, || fs.rename(&tmp, &target)) {
-        let _ = fs.remove(&tmp);
+    // Checked before every rename attempt, retries included; a refusal is never retried.
+    let refused = std::cell::Cell::new(None);
+    let renamed = retry_rename(retry, || match run_check(check, &dir, &target, identity) {
+        Ok(()) => fs.rename(&tmp.path, &target),
+        Err(e) => {
+            refused.set(Some(e));
+            Ok(())
+        }
+    });
+    if let Some(e) = refused.take() {
+        remove_stage(fs, &dir, &tmp, identity);
+        return Err(e);
+    }
+    if let Err(e) = renamed {
+        if options.copy_when_refused && copy_may_follow(&e) {
+            if let Err(e) = run_check(check, &dir, &target, identity) {
+                remove_stage(fs, &dir, &tmp, identity);
+                return Err(e);
+            }
+            let dest = Destination { target: &target, dir: &dir, path, before: existing.as_ref() };
+            return write_over(fs, &tmp.path, dest, new_permissions, rename_error(e, path, existed));
+        }
+        remove_stage(fs, &dir, &tmp, identity);
         return Err(rename_error(e, path, existed));
     }
+    #[cfg(windows)]
+    if let Some(replaced) = existing.as_ref().filter(|m| m.is_file()) {
+        restore_kept_attributes(&target, replaced);
+    }
 
-    // The new bytes are in place; a failed directory fsync can't be undone and must not report
-    // the save as failed, so it is best effort.
-    let _ = fs.sync_dir(&dir);
-    Ok(())
+    // A checked write reports the file it wrote, which a moved folder link no longer names.
+    sync_written_dir(fs, &dir, if check.is_some() { &target } else { path }, pin.as_ref().map(|p| (p, identity)))
+}
+
+/// Flush `dir` after `path` was put in place in it. A folder that can't be flushed on this file
+/// system (`Unsupported`, `InvalidInput`) counts as flushed; any other failure is reported, with
+/// the file already written. With `pinned` (a checked write's [`pin_folder`] handle and the
+/// folder's identity), a Unix `dir` that no longer names the folder the file was put in (moved,
+/// removed or replaced) is flushed through the handle instead, so a folder moved after the
+/// placement is still flushed.
+fn sync_written_dir(fs: &dyn AtomicFs, dir: &Path, path: &Path, pinned: Option<(&File, Option<FolderIdentity>)>) -> io::Result<()> {
+    #[cfg(unix)]
+    let flushed = match pinned {
+        Some((folder, identity)) if folder_identity(dir).ok() != identity => sync_file(folder),
+        _ => fs.sync_dir(dir),
+    };
+    #[cfg(not(unix))]
+    let flushed = {
+        let _ = pinned;
+        fs.sync_dir(dir)
+    };
+    match flushed {
+        Err(e) if !matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput) => Err(written_error(e, path)),
+        _ => Ok(()),
+    }
 }
 
 /// A rename replaces a file the user can't write (Unix only needs the folder to be writable), so
@@ -350,6 +526,129 @@ fn split(target: &Path, path: &Path) -> io::Result<(PathBuf, String)> {
     Ok((dir, name.to_string_lossy().into_owned()))
 }
 
+/// A caller's check on the file about to be put in place.
+type Check<'a> = &'a dyn Fn(&Path) -> io::Result<()>;
+
+#[cfg(unix)]
+type FolderIdentity = (u64, u64);
+#[cfg(not(unix))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FolderIdentity;
+
+/// The device and inode of `_dir` on Unix; elsewhere a placeholder that always compares equal.
+fn folder_identity(_dir: &Path) -> io::Result<FolderIdentity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = std::fs::metadata(_dir)?;
+        Ok((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(FolderIdentity)
+    }
+}
+
+/// For a checked write, an open handle to the resolved `dir`, held until the write returns. On
+/// Windows it is opened without delete sharing, so the folder cannot be renamed, moved or removed
+/// while the file is written: no replacement folder takes its path, and the placement and the
+/// cleanup act on the folder the check approved. A Windows folder that cannot be opened this way
+/// is an error. On Unix the folder flush goes through the handle when `dir` no longer names the
+/// folder ([`sync_written_dir`]); a folder that cannot be opened there (no read permission) gives
+/// `None`, as an unchecked write does.
+fn pin_folder(check: Option<Check<'_>>, dir: &Path) -> io::Result<Option<File>> {
+    if check.is_none() {
+        return Ok(None);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ | FILE_SHARE_WRITE without FILE_SHARE_DELETE; FILE_FLAG_BACKUP_SEMANTICS
+        // opens a folder.
+        // Read access: a handle without data access does not enforce its share mode.
+        OpenOptions::new().read(true).share_mode(0x1 | 0x2).custom_flags(0x0200_0000).open(dir).map(Some)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(File::open(dir).ok())
+    }
+}
+
+/// For a checked write, the folder with its links resolved and the target in it, so the stage,
+/// the rename, the cleanup and the folder flush use the path the check gets. The target's file
+/// name is kept as it is, never in its lossy UTF-8 form. A folder that cannot be resolved is an
+/// error. An unchecked write keeps `dir` and `target` as they are.
+fn checked_target(check: Option<Check<'_>>, dir: PathBuf, target: PathBuf, given: &Path) -> io::Result<(PathBuf, PathBuf, Option<FolderIdentity>)> {
+    if check.is_none() {
+        return Ok((dir, target, None));
+    }
+    // `file_name` drops a trailing `/` or `/.`, which would turn a folder path into a file path.
+    let spelled = target.as_os_str().as_encoded_bytes();
+    let folder_form = |sep: &[u8]| spelled.ends_with(sep) || spelled.ends_with(&[sep, b"."].concat());
+    if folder_form(b"/") || (cfg!(windows) && folder_form(b"\\")) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file path", target.display())));
+    }
+    let name = target.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file path", target.display())))?;
+    refuse_unsaveable(&target, given, cfg!(windows))?;
+    let dir = std::fs::canonicalize(&dir)?;
+    let identity = folder_identity(&dir)?;
+    let target = dir.join(name);
+    Ok((dir, target, Some(identity)))
+}
+
+/// With `windows` set, refuses a file name that a verbatim path would keep as it is, in the
+/// resolved `target` and in the caller's `given` path: a trailing dot or space, `:` and reserved
+/// device names. Windows drops a trailing dot or space when it resolves the given path, so the
+/// given name can reach a link whose resolved name passes. A folder name in either path that
+/// ends with a dot or a space is refused too, since resolving it would name a different folder.
+fn refuse_unsaveable(target: &Path, given: &Path, windows: bool) -> io::Result<()> {
+    if !windows {
+        return Ok(());
+    }
+    let trimmed = |p: &Path| {
+        p.parent().into_iter().flat_map(Path::components).any(|c| match c {
+            std::path::Component::Normal(n) => n.as_encoded_bytes().ends_with(b".") || n.as_encoded_bytes().ends_with(b" "),
+            _ => false,
+        })
+    };
+    if trimmed(target) || trimmed(given) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a folder name Windows can save in", given.display())));
+    }
+    for name in [target.file_name(), given.file_name()].into_iter().flatten() {
+        // `:` starts a stream or a drive-relative path.
+        let bytes = name.as_encoded_bytes();
+        let upper = name.to_string_lossy().to_ascii_uppercase();
+        let stem = upper.split('.').next().unwrap_or_default().trim_end_matches(' ');
+        let device = matches!(stem, "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+            || matches!(
+                stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")),
+                Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+            );
+        if bytes.ends_with(b".") || bytes.ends_with(b" ") || bytes.contains(&b':') || device {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: not a file name Windows can save", given.display())));
+        }
+    }
+    Ok(())
+}
+
+/// Calls a caller's check, when there is one, with `target` from [`checked_target`]. When `dir`
+/// no longer resolves to itself or its Unix device and inode change, the write is refused. A
+/// folder that is gone is reported as moved; any other error resolving it (a folder that can no
+/// longer be searched) is returned with its kind.
+fn run_check(check: Option<Check<'_>>, dir: &Path, target: &Path, identity: Option<FolderIdentity>) -> io::Result<()> {
+    let Some(check) = check else {
+        return Ok(());
+    };
+    let resolved = match std::fs::canonicalize(dir) {
+        Err(e) if !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Err(e),
+        resolved => resolved.ok(),
+    };
+    if resolved.as_deref() != Some(dir) || folder_identity(dir).ok() != identity {
+        return Err(io::Error::other(format!("{}: the folder moved", dir.display())));
+    }
+    check(target)
+}
+
 /// Give `perms` the replaced file's group, or drop its group bits when the stage cannot join
 /// that group. A stage already in the group needs no fchown, which some filesystems reject even
 /// as a no-op, and dropping the bits there would narrow a mode the replaced file granted.
@@ -367,76 +666,846 @@ fn adopt_group(fs: &dyn AtomicFs, file: &File, stage_gid: u32, replaced_gid: u32
     Ok(narrowed)
 }
 
-/// Create a temporary file in `dir`, fill it with `fill`, give it the permissions and group of
-/// the file it replaces (`replaced`, Unix) and flush it. Permission restoration is skipped when
-/// the mode already matches after `fill`; the group bits are dropped when the file cannot be put
+mod acl;
+
+/// Create a temporary file in `dir` (with its `folder` identity from [`checked_target`]), fill it with `fill`, give it the permissions and group of
+/// the file it replaces (`replaced`: its resolved path and `metadata`, Unix), install its Linux
+/// access ACL before restoring its mode, keep its other attributes ([`keep_attributes`]) and
+/// flush it. Permission restoration is skipped when the mode already matches after `fill`; the
+/// group bits are dropped when the file cannot be put
 /// in the replaced file's group, so they never open the file to a group that was not granted
-/// them. A leftover file with the same name is skipped. When any step fails, the temporary file
-/// is removed.
+/// them. A name something already has (a leftover file, a link, a folder) is skipped, never
+/// opened, so nothing planted there receives or redirects the write. When any step fails, the
+/// temporary file is removed as [`remove_stage`] removes it.
+///
+/// With `options.copy_when_refused`, a `dir` that refuses the temporary file for a reason other
+/// than a missing folder or a full volume gets it in the system's temporary folder instead. That
+/// stage stays owner-only: it never takes the replaced file's mode or group. The second value is
+/// then the error `dir` gave, and the caller copies the stage into the file.
 fn stage(
     fs: &dyn AtomicFs,
-    dir: &Path,
+    (dir, folder): (&Path, Option<FolderIdentity>),
     name: &str,
     path: &Path,
-    replaced: Option<&std::fs::Metadata>,
-    new_permissions: NewFilePermissions,
+    replaced: Option<(&Path, &std::fs::Metadata)>,
+    options: WriteOptions,
     fill: impl FnOnce(&mut File) -> io::Result<()>,
-) -> io::Result<PathBuf> {
+) -> io::Result<(Stage, Option<io::Error>)> {
+    let new_permissions = options.new_file_permissions;
     let existed = replaced.is_some();
     // Windows files carry only a read-only flag, and a read-only file can't be replaced.
-    let perms = replaced.filter(|_| cfg!(unix)).map(|m| m.permissions());
+    let perms = replaced.filter(|_| cfg!(unix)).map(|(_, m)| m.permissions());
+    // A folder or other non-file at the target has no attributes a stage could carry.
+    let keep = replaced.map(|(_, m)| m).filter(|m| m.is_file());
     // New documents inherit the directory's policy directly: no probe or chmod is needed.
     // Existing destinations still stage privately, including when their final mode is shared.
     let creation = if existed { NewFilePermissions::Private } else { new_permissions };
     for _ in 0..8 {
-        let tmp = dir.join(temp_name(name));
-        let mut file = match fs.create_new(&tmp, creation) {
+        let mut tmp = dir.join(temp_name(name));
+        let mut refused = None;
+        let mut file = match fs.create_new_keeping(&tmp, creation, keep) {
             Ok(f) => f,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(write_error(e, path, dir, existed)),
+            Err(e) if name_taken(&e, &tmp) => continue,
+            Err(e) => match stage_elsewhere(fs, options.copy_when_refused, &e, name, keep) {
+                Some((other, f)) => {
+                    tmp = other;
+                    refused = Some(write_error(e, path, dir, existed));
+                    f
+                }
+                None => return Err(write_error(e, path, dir, existed)),
+            },
         };
+        let staged = file_identity(file.metadata().ok().as_ref());
+        // A stage in the system's folder is never renamed into place: it keeps its owner-only mode,
+        // and when it replaces a file, one the callback widened is made owner-only again.
+        let private_again = refused.is_some() && existed;
+        let perms = if refused.is_some() { None } else { perms.clone() };
         let written = fill(&mut file)
-            .map_err(|e| write_error(e, path, dir, existed))
-            .and_then(|()| {
-                perms
-                    .map_or(Ok(()), |p| {
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt;
-                            // GVfs/SMB and document portals can expose a fixed mode but reject
-                            // chmod, even when the requested mode is already in effect. Check
-                            // after fill: a streaming callback may have changed the stage's mode.
-                            // Compare permission and special bits, not file-type bits.
-                            if (file.metadata()?.permissions().mode() & 0o7777) == (p.mode() & 0o7777) {
-                                return Ok(());
-                            }
-                            // The group bits belong to the replaced file's group, which a new
-                            // inode need not be in (setgid directory, another primary group).
-                            if let Some(replaced) = replaced {
-                                let stage_gid = std::os::unix::fs::MetadataExt::gid(&file.metadata()?);
-                                let replaced_gid = std::os::unix::fs::MetadataExt::gid(replaced);
-                                let perms = adopt_group(fs, &file, stage_gid, replaced_gid, p)?;
-                                return fs.set_permissions(&file, perms);
-                            }
-                        }
-                        fs.set_permissions(&file, p)
-                    })
-                    .map_err(|e| permissions_error(e, path))
+            .map_err(|e| {
+                if e.get_ref().is_some_and(|inner| inner.is::<BytesError>()) {
+                    write_error(e, path, dir, existed)
+                } else {
+                    fill_error(e, path, existed)
+                }
             })
+            .and_then(|()| acl::drop_inherited_acl(&file, existed).map_err(|e| attributes_error(e, path)))
+            .and_then(|()| {
+                perms.map_or(Ok(()), |p| {
+                    #[cfg(unix)]
+                    let p = if let Some((_, replaced)) = replaced {
+                        let stage_gid = std::os::unix::fs::MetadataExt::gid(&file.metadata().map_err(|e| permissions_error(e, path))?);
+                        let replaced_gid = std::os::unix::fs::MetadataExt::gid(replaced);
+                        adopt_group(fs, &file, stage_gid, replaced_gid, p).map_err(|e| permissions_error(e, path))?
+                    } else {
+                        p
+                    };
+                    acl::keep_access_acl(&file, replaced.filter(|(_, m)| m.is_file())).map_err(|e| attributes_error(e, path))?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        // GVfs/SMB and document portals can expose a fixed mode but reject
+                        // chmod, even when the requested mode is already in effect. Check
+                        // after fill: a streaming callback may have changed the stage's mode.
+                        // Compare permission and special bits, not file-type bits.
+                        let current = file.metadata().map_err(|e| permissions_error(e, path))?;
+                        if (current.permissions().mode() & 0o7777) == (p.mode() & 0o7777) {
+                            return Ok(());
+                        }
+                    }
+                    fs.set_permissions(&file, p).map_err(|e| permissions_error(e, path))
+                })
+            })
+            .and_then(|()| if private_again { owner_only(fs, &file).map_err(|e| permissions_error(e, path)) } else { Ok(()) })
+            .and_then(|()| keep_attributes(&file, replaced.filter(|(_, m)| m.is_file())).map_err(|e| attributes_error(e, path)))
             .and_then(|()| fs.sync(&file).map_err(|e| write_error(e, path, dir, existed)));
+        #[allow(
+            clippy::drop_non_drop,
+            reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes it before the next step"
+        )]
         drop(file);
+        let stage = Stage { path: tmp, identity: staged };
         if written.is_err() {
-            let _ = fs.remove(&tmp);
+            // A stage in the system's temporary folder is not in `dir`.
+            remove_stage(fs, dir, &stage, if refused.is_some() { None } else { folder });
         }
-        return written.map(|()| tmp);
+        return written.map(|()| (stage, refused));
     }
     Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{}: could not create a temporary file", dir.display())))
+}
+
+/// A flushed temporary file: its path and, on Unix, its device and inode.
+struct Stage {
+    path: PathBuf,
+    identity: Option<FolderIdentity>,
+}
+
+/// The device and inode in `metadata` on Unix; elsewhere the placeholder, when there is metadata.
+fn file_identity(metadata: Option<&std::fs::Metadata>) -> Option<FolderIdentity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        metadata.map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        metadata.map(|_| FolderIdentity)
+    }
+}
+
+/// Removes `stage` only while its path still names the file [`stage`] created: on Unix the same
+/// device and inode, and for a checked write (`folder` set) only while `dir` still resolves to
+/// itself with the same identity. A stage in a folder that was moved or replaced stays where it
+/// is, so a file of the same name in the replacement folder is never removed. Windows has no
+/// identity here; there a checked write holds the folder with [`pin_folder`], so it cannot be
+/// replaced.
+fn remove_stage(fs: &dyn AtomicFs, dir: &Path, stage: &Stage, folder: Option<FolderIdentity>) {
+    if file_identity(std::fs::symlink_metadata(&stage.path).ok().as_ref()) != stage.identity {
+        return;
+    }
+    if folder.is_some() && (std::fs::canonicalize(dir).ok().as_deref() != Some(dir) || folder_identity(dir).ok() != folder) {
+        return;
+    }
+    let _ = fs.remove(&stage.path);
+}
+
+/// Clear the group and other permission bits of `file` (Unix), when it has any. Elsewhere nothing
+/// to do.
+fn owner_only(fs: &dyn AtomicFs, file: &File) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = file.metadata()?.permissions().mode();
+        if mode & 0o077 != 0 {
+            fs.set_permissions(file, std::fs::Permissions::from_mode(mode & 0o700))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (fs, file);
+    Ok(())
+}
+
+/// Whether a refused stage or rename may fall back to copying: not for a missing folder or file,
+/// or a full volume, where nothing can be saved.
+fn copy_may_follow(refused: &io::Error) -> bool {
+    !matches!(refused.kind(), io::ErrorKind::NotFound | io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded)
+}
+
+/// The destination of a save that falls back to copying: `target` with links resolved, the folder
+/// `dir` that holds it, the `path` the caller gave, and `before`, `target` as it was when the save
+/// started (`None` when it was missing).
+#[derive(Clone, Copy)]
+struct Destination<'a> {
+    target: &'a Path,
+    dir: &'a Path,
+    path: &'a Path,
+    before: Option<&'a std::fs::Metadata>,
+}
+
+/// The stage in the system's temporary folder, for a folder that refused it with `refused`. `None`
+/// without `elsewhere`, for a folder that is missing or a volume that is full (nothing can be saved
+/// there), on `wasm32`, or when the system's folder refuses it too.
+fn stage_elsewhere(fs: &dyn AtomicFs, elsewhere: bool, refused: &io::Error, name: &str, keep: Option<&std::fs::Metadata>) -> Option<(PathBuf, File)> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (fs, elsewhere, refused, name, keep);
+        None
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if !elsewhere || !copy_may_follow(refused) {
+            return None;
+        }
+        let tmp = std::env::temp_dir().join(temp_name(name));
+        fs.create_new_keeping(&tmp, NewFilePermissions::Private, keep).ok().map(|f| (tmp, f))
+    }
+}
+
+/// Copy the whole, flushed stage at `tmp` into `target` itself and remove `tmp`: for a folder
+/// that refused the stage or the rename with `refused` (some network shares, a file another
+/// program holds open). This copy is not atomic, so a non-empty `target` is first copied and
+/// flushed at [`old_path`]. Before `target` is created or truncated, the folder holding the new
+/// content is flushed (Unix), and `target` is checked again to be the file at its name
+/// ([`still_at_name`]).
+///
+/// - When `target` cannot be opened as the regular file at its name, it is unchanged: `tmp` is
+///   removed and `refused` returned.
+/// - When the copy of `target` cannot be made and flushed with its folder (a file already has its
+///   name, a failed flush), `target` is unchanged and the new content stays; the error names it.
+/// - When the copy into `target` fails, the new content and the copy of the old content stay, and
+///   the error names both.
+///
+/// The new content that stays is given the extension `new`, so [`sweep_temp_files`] does not
+/// remove it. If that name cannot be secured, the destination is left unchanged. A file with more
+/// than one hard link (Unix) is not overwritten, since every name it has would change. Writers that use this fallback for the same file take turns
+/// through file locks; a file another writer keeps locked, or one on a volume without file locks,
+/// is left unchanged.
+///
+/// `before` is the destination as it was when the save started. A destination that was missing
+/// then and has a file now is left as it is, and (Unix) so is a file other than the one `before`
+/// describes. When another file has the name once the copy is flushed, the save fails and the
+/// recovery files stay. A failed copy into a created `target` is removed only while it is still
+/// the file at that name.
+///
+/// A missing `target` is created as [`write_new`] creates a file where hard links fail, never
+/// replacing a file that appeared in the meantime, and locked like an existing one before the copy. It takes the stage's mode where that differs,
+/// so a file staged in the system's folder starts owner-only. When a file appeared in the meantime,
+/// or another writer wrote into the created file first, the new content stays and the error names
+/// it; it also stays until the folder holding `target` is flushed. When the created file cannot be
+/// locked (a volume without file locks), it stays at the name, empty or as another writer left it.
+///
+/// For an existing `target`, a copy of the new content that stays is owner-only (Unix); a hard
+/// link keeps the stage's mode and group.
+fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissions: NewFilePermissions, refused: io::Error) -> io::Result<()> {
+    use std::io::{Seek as _, SeekFrom};
+    let Destination { target, dir, path, before } = dest;
+    let lookup = std::fs::symlink_metadata(target);
+    let missing = matches!(&lookup, Err(e) if e.kind() == io::ErrorKind::NotFound);
+    // A destination that was missing when the save started and has a file now got it from another
+    // writer: that file stays as it is, and so does the new content.
+    if before.is_none() && lookup.is_ok() {
+        let new = keep_new(fs, tmp, false);
+        let _ = sync_recovery_folder(fs, &new);
+        let why = format!("cannot save {}: the file already exists (the new content is kept in {})", path.display(), new.display());
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, RecoveryError(why)));
+    }
+    if missing {
+        // The stage's mode becomes the new file's: it stays as the caller chose it.
+        let new = keep_new(fs, tmp, false);
+        if new == tmp {
+            let why = format!("{refused}; cannot keep a recovery copy before creating the file; the new content is kept in {}", tmp.display());
+            return Err(io::Error::new(refused.kind(), RecoveryError(why)));
+        }
+        if let Err(e) = sync_recovery_folder(fs, &new) {
+            let why = format!("{refused}, and the folder of the new content cannot be flushed ({e}); the new content is kept in {}", new.display());
+            return Err(io::Error::new(refused.kind(), RecoveryError(why)));
+        }
+        let to = match fs.create_new(target, new_permissions) {
+            Ok(to) => to,
+            // A file that appeared in the meantime is someone else's: it stays as it is, and so
+            // does the new content.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let why = format!("cannot save {}: the file already exists (the new content is kept in {})", path.display(), new.display());
+                return Err(io::Error::new(e.kind(), RecoveryError(why)));
+            }
+            Err(e) => {
+                let _ = fs.remove(&new);
+                return Err(write_error(e, path, dir, false));
+            }
+        };
+        // Another writer that finds the file now opens and locks it before copying: take the lock
+        // first. A file another writer locked already is theirs, and is left as it is. One that
+        // another writer locked, wrote and unlocked while this one waited is theirs too.
+        if let Err(e) = lock_for_copy(&to).and_then(|()| still_empty(target, &to)) {
+            // The created file stays at the name: without a lock, another writer can fill it
+            // between any check and a removal, and removing it would delete that content.
+            #[allow(
+                clippy::drop_non_drop,
+                reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes it before the next step"
+            )]
+            drop(to);
+            let why = format!(
+                "cannot save {}: {e} (the file created at that name stays as it is; the new content is kept in {})",
+                path.display(),
+                new.display()
+            );
+            return Err(io::Error::new(e.kind(), RecoveryError(why)));
+        }
+        return match fill_new(fs, &new, to, target, new_permissions, true, None) {
+            // The new content stays until the name of the file is flushed.
+            Ok(()) => match sync_recovery_folder(fs, target) {
+                Ok(()) => {
+                    let _ = fs.remove(&new);
+                    Ok(())
+                }
+                // The folder is no longer at its path: the file was written into it, but it is not
+                // where the caller looks for it. New content staged in another folder stays there.
+                // A file put where a folder above it was gives `NotADirectory`. A flush that fails
+                // for another reason after the folder moved is checked by looking `target` up.
+                Err(e) if not_there(&e) || std::fs::symlink_metadata(target).is_err_and(|l| not_there(&l)) => {
+                    let lookup = std::fs::symlink_metadata(&new).map(drop);
+                    let why = if lookup.is_ok() {
+                        // Only the file left its path, or the new content was staged elsewhere.
+                        format!(
+                            "cannot save {}: its folder or the file was moved or removed after the file was written ({e}); the new content is kept in {}",
+                            path.display(),
+                            new.display()
+                        )
+                    } else if new.parent() == target.parent() {
+                        let kept = new.file_name().map_or_else(|| new.display().to_string(), |n| n.to_string_lossy().into_owned());
+                        format!(
+                            "cannot save {}: its folder was moved or removed after the file was written ({e}); the file and the new content ({kept}) went with the folder",
+                            path.display()
+                        )
+                    } else {
+                        format!(
+                            "cannot save {}: its folder was moved or removed after the file was written ({e}); the file went with the folder, and {}",
+                            path.display(),
+                            staged_elsewhere(lookup, &new)
+                        )
+                    };
+                    Err(io::Error::new(e.kind(), RecoveryError(why)))
+                }
+                // The file is written; only its name may not survive a power loss.
+                Err(e) => {
+                    let why = format!("{e}; the new content is also kept in {}", new.display());
+                    Err(written_error(io::Error::new(e.kind(), RecoveryError(why)), path))
+                }
+            },
+            Err(e) => {
+                let why = format!("cannot save {}: {e} (the new content is kept in {})", path.display(), new.display());
+                Err(io::Error::new(e.kind(), RecoveryError(why)))
+            }
+        };
+    }
+    let Ok((mut from, mut to)) = File::open(tmp).and_then(|from| Ok((from, open_in_place(target)?))).and_then(|(from, to)| {
+        lock_for_copy(&to)?;
+        Ok((from, to))
+    }) else {
+        let _ = fs.remove(tmp);
+        return Err(refused);
+    };
+    let old = old_path(tmp);
+    // The file keeps its own mode, so the kept content can be owner-only.
+    let new = keep_new(fs, tmp, true);
+    if new == tmp {
+        let why = format!("{refused}; cannot keep a recovery copy before overwriting the file; the new content is kept in {}", tmp.display());
+        return Err(io::Error::new(refused.kind(), RecoveryError(why)));
+    }
+    if let Err(e) = sync_recovery_folder(fs, &new) {
+        let why = format!("{refused}, and the folder of the new content cannot be flushed ({e}); the new content is kept in {}", new.display());
+        return Err(io::Error::new(refused.kind(), RecoveryError(why)));
+    }
+    // The file at the name may not be the one that was there when the save started.
+    if let Some(e) = before.and_then(|b| same_as_before(&to, b).err()) {
+        #[allow(
+            clippy::drop_non_drop,
+            reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes both before the next step"
+        )]
+        drop((from, to));
+        let why = format!("{refused}, and the file changed before it was overwritten ({e}); the new content is kept in {}", new.display());
+        return Err(io::Error::new(refused.kind(), RecoveryError(why)));
+    }
+    // An empty file has nothing to keep.
+    let kept = to.metadata().map_or(true, |m| m.len() > 0);
+    if kept && let Err(e) = keep_old(fs, &mut to, &old) {
+        #[allow(
+            clippy::drop_non_drop,
+            reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes both before the next step"
+        )]
+        drop((from, to));
+        let why =
+            format!("{refused}, and the file cannot be copied aside before it is overwritten ({e}); the new content is kept in {}", new.display());
+        return Err(io::Error::new(refused.kind(), RecoveryError(why)));
+    }
+    // The name may have been given to another file while the lock and the copy aside were made.
+    if let Err(e) = still_at_name(target, &to) {
+        #[allow(
+            clippy::drop_non_drop,
+            reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes both before the next step"
+        )]
+        drop((from, to));
+        if kept {
+            let _ = fs.remove(&old);
+        }
+        let why = format!("{refused}, and the file changed before it was overwritten ({e}); the new content is kept in {}", new.display());
+        return Err(io::Error::new(refused.kind(), RecoveryError(why)));
+    }
+    // A file put at the name during the copy did not get the new content: the recovery files stay.
+    let copied = to
+        .seek(SeekFrom::Start(0))
+        .and_then(|_| to.set_len(0))
+        .and_then(|()| io::copy(&mut from, &mut to))
+        .and_then(|_| fs.sync(&to))
+        .and_then(|()| still_at_name(target, &to));
+    #[allow(
+        clippy::drop_non_drop,
+        reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes both before the next step"
+    )]
+    drop((from, to));
+    match copied {
+        Ok(()) => {
+            // Best effort: the file is saved, so neither copy is needed.
+            let _ = fs.remove(tmp);
+            let _ = fs.remove(&new);
+            if kept {
+                let _ = fs.remove(&old);
+            }
+            sync_written_dir(fs, dir, path, None)
+        }
+        Err(e) => {
+            let was = if kept { format!(", the file as it was in {}", old.display()) } else { String::new() };
+            let why = format!("cannot save {}: {e} (the new content is kept in {}{was})", path.display(), new.display());
+            Err(io::Error::new(e.kind(), RecoveryError(why)))
+        }
+    }
+}
+
+/// `target` opened for reading and writing, when it is still the regular file at its name: not a
+/// link put there since its path was resolved, and (Unix) the same file the name holds.
+fn open_in_place(target: &Path) -> io::Result<File> {
+    let to = OpenOptions::new().read(true).write(true).open(target)?;
+    still_at_name(target, &to)?;
+    Ok(to)
+}
+
+/// `Ok` when `to` is still the regular file at `target`'s name: not a link put there, and (Unix)
+/// the same file the name holds (on Windows, the same volume serial number and file index), with
+/// no other name.
+fn still_at_name(target: &Path, to: &File) -> io::Result<()> {
+    let at_name = std::fs::symlink_metadata(target)?;
+    let opened = to.metadata()?;
+    #[cfg(unix)]
+    let same = {
+        use std::os::unix::fs::MetadataExt;
+        (at_name.dev(), at_name.ino()) == (opened.dev(), opened.ino())
+    };
+    #[cfg(windows)]
+    let (same, links) = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS: a link put at the name is
+        // opened itself, not the file it points to. No access right is needed to read the identity.
+        let name = OpenOptions::new().access_mode(0).custom_flags(0x0020_0000 | 0x0200_0000).open(target)?;
+        let name = winapi_util::file::information(winapi_util::HandleRef::from_file(&name))?;
+        let file = winapi_util::file::information(winapi_util::HandleRef::from_file(to))?;
+        let id = |i: &winapi_util::file::Information| (i.volume_serial_number(), i.file_index());
+        (same_file_id(id(&name), id(&file)), file.number_of_links())
+    };
+    #[cfg(not(any(unix, windows)))]
+    let same = true;
+    if !at_name.is_file() || !opened.is_file() || !same {
+        return Err(io::Error::other("the file changed while it was opened"));
+    }
+    #[cfg(windows)]
+    if links > 1 {
+        return Err(io::Error::other("the file has more than one name"));
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&opened) > 1 {
+        return Err(io::Error::other("the file has more than one name"));
+    }
+    Ok(())
+}
+
+/// Whether two (volume serial number, file index) pairs name the same file: both parts must match,
+/// since file indexes are numbered per volume.
+#[cfg_attr(not(windows), allow(dead_code, reason = "used on Windows and by the tests"))]
+fn same_file_id(at_name: (u64, u64), opened: (u64, u64)) -> bool {
+    at_name == opened
+}
+
+/// `Ok` when `to` is the file that was at the destination's name when the save started (Unix).
+/// Windows has no file identity to compare here.
+fn same_as_before(to: &File, before: &std::fs::Metadata) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let opened = to.metadata()?;
+        if (opened.dev(), opened.ino()) != (before.dev(), before.ino()) {
+            return Err(io::Error::other("another file took the name after the save started"));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (to, before);
+    Ok(())
+}
+
+/// `Ok` when `to`, a file this save created at `target`, is still the file at that name and still
+/// empty.
+fn still_empty(target: &Path, to: &File) -> io::Result<()> {
+    still_at_name(target, to)?;
+    if to.metadata()?.len() > 0 {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "another program wrote the file first"));
+    }
+    Ok(())
+}
+
+/// Whether `e` says a path no longer reaches anything: nothing is at it, or a file is where one of
+/// its folders was.
+fn not_there(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
+}
+
+/// Where the new content staged at `new`, outside the destination's moved folder, is now, from
+/// `lookup`, the result of looking `new` up. Only `NotFound` means it is gone: the stage's folder
+/// was inside the moved folder, so the new content moved too.
+fn staged_elsewhere(lookup: io::Result<()>, new: &Path) -> String {
+    match lookup {
+        Ok(()) => format!("the new content is kept in {}", new.display()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => format!("the new content is no longer at {}", new.display()),
+        Err(e) => format!("its location could not be checked ({e}); the new content may still be in {}", new.display()),
+    }
+}
+
+/// Flush the folder that holds the new content at `new` before the destination is written. A
+/// folder whose volume cannot flush folders (`Unsupported`, `InvalidInput`) is not an error, as
+/// before the destination is written without a copy aside; any other failure is.
+fn sync_recovery_folder(fs: &dyn AtomicFs, new: &Path) -> io::Result<()> {
+    match sync_parent(fs, new) {
+        Err(e) if matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput) => Ok(()),
+        other => other,
+    }
+}
+
+/// Flush the folder that holds `file`, so its name survives a power loss.
+fn sync_parent(fs: &dyn AtomicFs, file: &Path) -> io::Result<()> {
+    match file.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => fs.sync_dir(folder),
+        _ => fs.sync_dir(Path::new(".")),
+    }
+}
+
+/// Where the copy of the file as it was goes for the stage at `tmp`: beside it, with the extension
+/// `old`. On Windows a file created beside the destination takes its folder's access rules, which
+/// can admit more users than the file did, so the copy goes in the system's temporary folder,
+/// which by default admits only the user.
+fn old_path(tmp: &Path) -> PathBuf {
+    let old = tmp.with_extension("old");
+    #[cfg(windows)]
+    if let Some(name) = old.file_name() {
+        return std::env::temp_dir().join(name);
+    }
+    old
+}
+
+/// Lock `to` for the copy, waiting up to about a second for another writer. A lock still held, a
+/// volume without file locks (two copies could mix their bytes), or any other failure is an error.
+fn lock_for_copy(to: &File) -> io::Result<()> {
+    let mut delay = 10;
+    for _ in 0..8 {
+        match to.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::Error(e)) if e.kind() == io::ErrorKind::Unsupported => {
+                return Err(io::Error::new(io::ErrorKind::Unsupported, "the volume cannot lock the file against other writers"));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                sleep_ms(delay);
+                delay = delay.saturating_mul(2).min(MAX_RETRY_DELAY_MS);
+            }
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::WouldBlock, "another program is writing the file"))
+}
+
+/// Where the new content at `tmp` stays after a failed copy: `tmp` with the extension `new`, given
+/// by a hard link or a flushed copy into a newly created file, whichever works first, so
+/// [`sweep_temp_files`] does not remove it. Neither replaces a file that already has the name.
+/// `tmp` itself when neither works.
+///
+/// With `private`, the copy stays owner-only instead of taking the stage's mode, since it need not
+/// be in the stage's group. A hard link is the stage itself, with the stage's mode and group.
+fn keep_new(fs: &dyn AtomicFs, tmp: &Path, private: bool) -> PathBuf {
+    let new = tmp.with_extension("new");
+    if fs.hard_link(tmp, &new).is_ok() {
+        let _ = fs.remove(tmp);
+        return new;
+    }
+    let copied = if private {
+        File::open(tmp).and_then(|mut from| keep_old(fs, &mut from, &new))
+    } else {
+        fs.create_new(&new, NewFilePermissions::Private).and_then(|to| fill_new(fs, tmp, to, &new, NewFilePermissions::Private, false, None))
+    };
+    if copied.is_ok() {
+        let _ = fs.remove(tmp);
+        return new;
+    }
+    tmp.to_path_buf()
+}
+
+/// A flushed copy of what `target` holds in the new file `old`, for its owner only, with the
+/// folder that holds it flushed too, so the copy survives a power loss before `target` is
+/// overwritten. A folder that cannot be flushed (`Unsupported`, `InvalidInput`) is not an error,
+/// as in [`sync_recovery_folder`]. A copy this call made and could not finish is removed; a file
+/// already at `old` is left as it is.
+fn keep_old(fs: &dyn AtomicFs, target: &mut File, old: &Path) -> io::Result<()> {
+    let mut to = fs.create_new(old, NewFilePermissions::Private)?;
+    let copied = io::copy(target, &mut to).and_then(|_| fs.sync(&to));
+    #[allow(
+        clippy::drop_non_drop,
+        reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes it before the next step"
+    )]
+    drop(to);
+    let copied = copied.and_then(|()| sync_recovery_folder(fs, old));
+    if copied.is_err() {
+        let _ = fs.remove(old);
+    }
+    copied
+}
+
+/// An error that names where the new content (and the file as it was) were kept after the file
+/// could not be written whole. Its text and kind are the message and kind of the returned error.
+#[derive(Debug)]
+struct RecoveryError(String);
+
+impl std::fmt::Display for RecoveryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RecoveryError {}
+
+/// An error the write callback returned. Its text and kind are the message and kind of the
+/// returned error.
+#[derive(Debug)]
+struct CallbackError(String);
+
+impl std::fmt::Display for CallbackError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CallbackError {}
+
+/// An error writing the bytes of [`atomic_write`] or [`write_new`] into the stage: an error of the
+/// save itself, not of a caller's callback.
+#[derive(Debug)]
+struct BytesError(io::Error);
+
+impl std::fmt::Display for BytesError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for BytesError {}
+
+/// Write `bytes` into the stage `f`, marking a failure as the save's own ([`BytesError`]).
+fn write_bytes(f: &mut File, bytes: &[u8]) -> io::Result<()> {
+    f.write_all(bytes).map_err(|e| io::Error::new(e.kind(), BytesError(e)))
+}
+
+/// Whether a failed save means the location cannot be written: the file, its folder or the
+/// volume is read-only, or the system denied the write (`ReadOnlyFilesystem`, `PermissionDenied`).
+/// An error that names where the new content was kept is never one, whatever its kind: the file
+/// could be opened for writing, and the user needs the kept copies to recover it. Neither is an
+/// error the write callback returned, which may come from something it reads, or a write whose
+/// file is in place and only its folder flush failed ([`written_but_not_flushed`]).
+pub fn read_only_location(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::ReadOnlyFilesystem | io::ErrorKind::PermissionDenied)
+        && !error.get_ref().is_some_and(|e| e.is::<RecoveryError>() || e.is::<CallbackError>() || e.is::<NotFlushed>())
+}
+
+/// Whether creating the stage failed because something already has its name: a file, a link
+/// (even a dangling one) or a folder. Windows reports a folder there as access denied.
+fn name_taken(e: &io::Error, tmp: &Path) -> bool {
+    match e.kind() {
+        io::ErrorKind::AlreadyExists => true,
+        io::ErrorKind::PermissionDenied => cfg!(windows) && std::fs::symlink_metadata(tmp).is_ok(),
+        _ => false,
+    }
+}
+
+/// The Windows attributes a replaced file passes on to its stage: hidden and system, the two that
+/// say who should see the file. A read-only file is never replaced, the archive bit is the
+/// system's to set on a changed file, and the others describe how the volume stores it.
+#[cfg(windows)]
+const KEPT_ATTRIBUTES: u32 = 0x2 | 0x4;
+
+/// A server that hides dot-named files (Samba, NAS) marks the stage hidden and keeps the mark
+/// through the rename: the saved file then gets the replaced file's attributes back. Only when the
+/// kept bits differ, since restoring the whole attribute word on a local disk would clear the
+/// archive bit backup tools read. Best effort: the new bytes are already in place.
+#[cfg(windows)]
+fn restore_kept_attributes(target: &Path, replaced: &std::fs::Metadata) {
+    use std::os::windows::fs::MetadataExt;
+    let saved = std::fs::symlink_metadata(target).map(|m| m.file_attributes() & KEPT_ATTRIBUTES);
+    if saved.is_ok_and(|bits| bits != replaced.file_attributes() & KEPT_ATTRIBUTES) {
+        let _ = std::fs::set_permissions(target, replaced.permissions());
+    }
+}
+
+/// Give the stage what the replaced regular file (`replaced`: its resolved path and `metadata`)
+/// carries besides its bytes and mode, before the stage is flushed: on macOS its extended
+/// attributes (`copy_xattrs`; an attribute that cannot be kept refuses the save), on macOS and
+/// Windows its creation date (best effort: a volume that stores none keeps the stage's own). A
+/// saved document is the same document. A new file has nothing to keep.
+fn keep_attributes(stage: &File, replaced: Option<(&Path, &std::fs::Metadata)>) -> io::Result<()> {
+    let Some((target, meta)) = replaced else { return Ok(()) };
+    #[cfg(target_os = "macos")]
+    copy_xattrs(target, stage)?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = target;
+    #[cfg(any(target_os = "macos", windows))]
+    if let Ok(created) = meta.created() {
+        #[cfg(target_os = "macos")]
+        use std::os::macos::fs::FileTimesExt;
+        #[cfg(windows)]
+        use std::os::windows::fs::FileTimesExt;
+        let _ = stage.set_times(std::fs::FileTimes::new().set_created(created));
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = (stage, meta);
+    Ok(())
+}
+
+/// The longest list of extended attribute names read from a replaced file.
+#[cfg(target_os = "macos")]
+const MAX_XATTR_NAMES_BYTES: usize = 64 * 1024;
+/// The most extended attributes copied from a replaced file.
+#[cfg(target_os = "macos")]
+const MAX_XATTRS: usize = 1024;
+/// The largest extended attribute value copied (a resource fork can be larger than ordinary ones).
+#[cfg(target_os = "macos")]
+const MAX_XATTR_VALUE_BYTES: usize = 16 * 1024 * 1024;
+/// The most extended attribute bytes copied from one file in all.
+#[cfg(target_os = "macos")]
+const MAX_XATTR_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+
+/// Copy the extended attributes of the regular file at `target` (Finder tags, the "Open with"
+/// binding, quarantine, resource forks) to the stage. The attributes are as untrusted as the
+/// bytes, so the reads are bounded; one that cannot be read or written whole, or passes a bound,
+/// refuses the save rather than dropping the user's metadata unnoticed. Only a volume without
+/// extended attributes (`ENOTSUP`) is skipped. So is a file whose data the user may not read when
+/// its attribute names can't be listed either, as with mode 0200: its attributes are dropped, as
+/// before attributes were kept, since the user can't read them (or its bytes) at all. One whose
+/// data is denied but whose names can be listed (an ACL that denies reading) refuses the save.
+/// `com.apple.provenance` belongs to macOS, which gives the new file its own. Compression
+/// bookkeeping stays hidden (no `XATTR_SHOWCOMPRESSION`).
+#[cfg(target_os = "macos")]
+fn copy_xattrs(target: &Path, stage: &File) -> io::Result<()> {
+    use rustix::fs::{Mode, OFlags, open};
+    use rustix::io::Errno;
+
+    // Never read through a link: the target is already resolved, and a link swapped in since
+    // names another file. NONBLOCK keeps a FIFO put at the name from hanging the open.
+    let source = match open(target, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK, Mode::empty()) {
+        Ok(fd) => File::from(fd),
+        Err(Errno::NOENT | Errno::LOOP) => return Ok(()),
+        Err(Errno::ACCESS) => return unreadable_has_no_attributes(target),
+        Err(e) => return Err(e.into()),
+    };
+    if !source.metadata()?.is_file() {
+        return Ok(());
+    }
+    copy_xattrs_from(&source, stage)
+}
+
+/// The stage receives bounded extended attributes from the open source file.
+#[cfg(target_os = "macos")]
+fn copy_xattrs_from(source: &File, stage: &File) -> io::Result<()> {
+    use rustix::fs::{XattrFlags, fgetxattr, fgetxattr_query, flistxattr, fsetxattr};
+    use rustix::io::Errno;
+
+    let names_too_long = || io::Error::other("the extended attribute names exceed 64 KiB");
+    let mut names = vec![0u8; MAX_XATTR_NAMES_BYTES];
+    let len = match flistxattr(source, names.as_mut_slice()) {
+        Ok(len) => len,
+        Err(Errno::NOTSUP) => return Ok(()),
+        Err(Errno::RANGE) => return Err(names_too_long()),
+        Err(e) => return Err(e.into()),
+    };
+    let names = names.get(..len).ok_or_else(names_too_long)?;
+    let mut total = 0usize;
+    for (index, name) in names.split(|b| *b == 0).filter(|name| !name.is_empty()).enumerate() {
+        if index >= MAX_XATTRS {
+            return Err(io::Error::other("more than 1024 extended attributes"));
+        }
+        if name == b"com.apple.provenance" {
+            continue;
+        }
+        let name = std::ffi::CString::new(name).map_err(|_| io::Error::other("an extended attribute name is not valid"))?;
+        // An empty read buffer reads zero bytes in rustix, not the size: query it explicitly.
+        let size = fgetxattr_query(source, &name)?;
+        if size > MAX_XATTR_VALUE_BYTES || size > MAX_XATTR_TOTAL_BYTES.saturating_sub(total) {
+            return Err(io::Error::other("the extended attributes exceed 16 MiB per value or 64 MiB in total"));
+        }
+        let value = read_xattr_value(size, |buffer| Ok(fgetxattr(source, &name, buffer)?), || Ok(fgetxattr_query(source, &name)?))?;
+        fsetxattr(stage, &name, &value, XattrFlags::empty())?;
+        total = total.saturating_add(value.len());
+    }
+    Ok(())
+}
+
+/// For a target whose data can't be opened for reading: `Ok` when the user can list no extended
+/// attribute names on it (none, only `com.apple.provenance`, none supported, or listing is denied too,
+/// as for mode 0200, whose attributes are then dropped); otherwise refuse the save, as the attributes
+/// can't be copied without opening the file. The names are read without following a link, by path.
+#[cfg(target_os = "macos")]
+fn unreadable_has_no_attributes(target: &Path) -> io::Result<()> {
+    unreadable_attributes(|names| rustix::fs::llistxattr(target, names))
+}
+
+#[cfg(target_os = "macos")]
+fn unreadable_attributes(list: impl FnOnce(&mut [u8]) -> rustix::io::Result<usize>) -> io::Result<()> {
+    use rustix::io::Errno;
+    let mut names = vec![0u8; MAX_XATTR_NAMES_BYTES];
+    match list(names.as_mut_slice()) {
+        Ok(0) | Err(Errno::NOTSUP | Errno::ACCESS | Errno::NOENT) => Ok(()),
+        Ok(len) if names.get(..len).is_some_and(|names| names.split(|b| *b == 0).all(|name| name.is_empty() || name == b"com.apple.provenance")) => {
+            Ok(())
+        }
+        Ok(_) | Err(Errno::RANGE) => {
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "the file can't be read, so its extended attributes can't be copied"))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Read one attribute value of `size` bytes (already within the bounds) with `read`, then ask
+/// its size again with `query_size`. A read that does not fill `size`, or a size that changed,
+/// is refused: a growing resource fork returns the prefix that fits instead of an error.
+#[cfg(target_os = "macos")]
+fn read_xattr_value(
+    size: usize,
+    read: impl FnOnce(&mut [u8]) -> io::Result<usize>,
+    query_size: impl FnOnce() -> io::Result<usize>,
+) -> io::Result<Vec<u8>> {
+    let mut value = vec![0u8; size.max(1)];
+    let len = read(value.as_mut_slice())?;
+    let after = query_size()?;
+    if len != size || after != size {
+        return Err(io::Error::other("an extended attribute changed size while saving"));
+    }
+    value.truncate(len);
+    Ok(value)
 }
 
 /// Exclusively creates and writes `path` with normal OS permissions, without replacing existing files.
 /// Use [`WriteOptions`] for private data.
 pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_new_with(path, |f| f.write_all(bytes))
+    write_new_with(path, |f| write_bytes(f, bytes))
 }
 
 /// Exclusively creates and writes `path` with a streaming writer callback `F`.
@@ -451,50 +1520,110 @@ where
 
 /// Exclusively creates and writes `bytes` to `path` through a custom [`AtomicFs`].
 pub fn write_new_custom(fs: &dyn AtomicFs, path: &Path, bytes: &[u8]) -> io::Result<()> {
-    create(fs, path, |f| f.write_all(bytes))
+    create(fs, path, |f| write_bytes(f, bytes))
+}
+
+/// [`write_new_with`] with `check`, called before creating the temporary file and, after filling
+/// and flushing it, right before creating the hard link. On volumes without hard links, `check`
+/// is called again right before creating the destination for the copy. Once the copy starts,
+/// `check` does not stop it. A check error removes any temporary file, leaves the destination
+/// unchanged, and is returned unchanged. As in [`atomic_write_checked`], `check` gets the target
+/// with its folder's links resolved, and removing the temporary file is best effort.
+pub fn write_new_checked(path: &Path, write_fn: impl FnOnce(&mut File) -> io::Result<()>, check: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
+    create_with_options(&RealFs, path, NewFilePermissions::default(), write_fn, Some(&check))
 }
 
 /// The create path behind every `write_new*` function: stage the content beside the target,
 /// then give it the target's name with a hard link, which fails rather than replace a file that
 /// appeared in the meantime. Volumes without hard links get a copy into a newly created file.
 fn create(fs: &dyn AtomicFs, path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-    create_with_options(fs, path, NewFilePermissions::default(), fill)
+    create_with_options(fs, path, NewFilePermissions::default(), fill, None)
 }
 
+/// `check` is called as in [`replace_with_options`], the second time right before the link.
 fn create_with_options(
     fs: &dyn AtomicFs,
     path: &Path,
     new_permissions: NewFilePermissions,
     fill: impl FnOnce(&mut File) -> io::Result<()>,
+    check: Option<Check<'_>>,
 ) -> io::Result<()> {
     let target = resolve_links(path)?;
     let (dir, name) = split(&target, path)?;
+    let (dir, target, identity) = checked_target(check, dir, target, path)?;
+    let pin = pin_folder(check, &dir)?;
+    run_check(check, &dir, &target, identity)?;
     if target.exists() {
         return Err(write_error(io::Error::from(io::ErrorKind::AlreadyExists), path, &dir, true));
     }
 
-    let tmp = stage(fs, &dir, &name, path, None, new_permissions, fill)?;
+    let options = WriteOptions::default().with_new_file_permissions(new_permissions);
+    let (tmp, _) = stage(fs, (&dir, identity), &name, path, None, options, fill)?;
+    if let Err(e) = run_check(check, &dir, &target, identity) {
+        remove_stage(fs, &dir, &tmp, identity);
+        return Err(e);
+    }
 
-    let placed = match fs.hard_link(&tmp, &target) {
-        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => copy_new(fs, &tmp, &target, new_permissions),
+    // Where hard links fail, the copy creates the file: checked again right before it.
+    let mut refused = None;
+    let placed = match fs.hard_link(&tmp.path, &target) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => match run_check(check, &dir, &target, identity) {
+            Ok(()) => copy_new(fs, &tmp.path, &dir, &target, new_permissions, identity),
+            Err(e) => {
+                refused = Some(e);
+                Ok(())
+            }
+        },
         linked => linked,
     };
-    let _ = fs.remove(&tmp);
+    remove_stage(fs, &dir, &tmp, identity);
+    if let Some(e) = refused {
+        return Err(e);
+    }
     if let Err(e) = placed {
         // A file that appeared in the meantime is someone else's and stays as it is.
         let existed = e.kind() == io::ErrorKind::AlreadyExists;
         return Err(write_error(e, path, &dir, existed));
     }
 
-    // The new file is in place; a failed directory fsync can't be undone and is best effort.
-    let _ = fs.sync_dir(&dir);
-    Ok(())
+    // As in `replace_with_options`, a checked write reports the file it wrote.
+    sync_written_dir(fs, &dir, if check.is_some() { &target } else { path }, pin.as_ref().map(|p| (p, identity)))
 }
 
 /// Copy `tmp` into `target`, which must not exist yet, and flush it. A partly written `target` is
-/// removed.
-fn copy_new(fs: &dyn AtomicFs, tmp: &Path, target: &Path, permissions: NewFilePermissions) -> io::Result<()> {
-    let mut to = fs.create_new(target, permissions)?;
+/// removed as [`remove_stage`] removes a stage, so a file at `target` in a replacement of `dir`
+/// stays.
+fn copy_new(
+    fs: &dyn AtomicFs,
+    tmp: &Path,
+    dir: &Path,
+    target: &Path,
+    permissions: NewFilePermissions,
+    folder: Option<FolderIdentity>,
+) -> io::Result<()> {
+    let to = fs.create_new(target, permissions)?;
+    fill_new(fs, tmp, to, target, permissions, false, Some((dir, folder)))
+}
+
+/// The rest of [`copy_new`]: copy `tmp` into `to`, the file just created at `target`, and flush
+/// it. A partly written `target` is removed; with `guard` (the folder holding `target` and its
+/// identity from [`checked_target`]) only as [`remove_stage`] removes a stage.
+///
+/// With `shared`, other programs may give `target`'s name to another file meanwhile: after the
+/// flush `to` must still be the file at that name, and a failed `target` is removed only while it
+/// still is. Another file at the name is left as it is.
+fn fill_new(
+    fs: &dyn AtomicFs,
+    tmp: &Path,
+    mut to: File,
+    target: &Path,
+    permissions: NewFilePermissions,
+    shared: bool,
+    guard: Option<(&Path, Option<FolderIdentity>)>,
+) -> io::Result<()> {
+    #[cfg(not(unix))]
+    let _ = permissions;
+    let created = Stage { path: target.to_path_buf(), identity: file_identity(to.metadata().ok().as_ref()) };
     let copied = File::open(tmp).and_then(|mut from| {
         #[cfg(unix)]
         let final_permissions = {
@@ -523,11 +1652,35 @@ fn copy_new(fs: &dyn AtomicFs, tmp: &Path, target: &Path, permissions: NewFilePe
         }
         fs.sync(&to)
     });
+    let copied = copied.and_then(|()| if shared { still_at_name(target, &to) } else { Ok(()) });
+    // A failed copy is checked again just before it is removed; a successful one is not.
+    let ours = copied.is_ok() || !shared || still_at_name(target, &to).is_ok();
+    // With `shared`, a failed `target` is removed while `to` is still open: `to` holds the lock
+    // other writers take before they copy, so none of them can fill the file before it is removed.
+    // Without it there is no lock, and `to` is closed first.
+    let left_partly_written = copied.is_err() && shared && ours && fs.remove(target).is_err();
+    #[allow(
+        clippy::drop_non_drop,
+        reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes it before the next step"
+    )]
     drop(to);
-    if copied.is_err() {
-        let _ = fs.remove(target);
+    match copied {
+        Err(e) if !ours => Err(io::Error::new(e.kind(), format!("{e}; another file now has the name and is left as it is"))),
+        // Some file systems refuse to remove an open file.
+        Err(e) if left_partly_written => Err(io::Error::new(e.kind(), format!("{e}; the partly written file stays at {}", target.display()))),
+        Err(e) => {
+            // A shared `target` was removed above, while `to` still held the lock.
+            match guard {
+                Some((dir, folder)) => remove_stage(fs, dir, &created, folder),
+                None if !shared => {
+                    let _ = fs.remove(target);
+                }
+                None => {}
+            }
+            Err(e)
+        }
+        Ok(()) => Ok(()),
     }
-    copied
 }
 
 /// The longest pause between two rename attempts.
@@ -588,16 +1741,74 @@ fn resolve_links(path: &Path) -> io::Result<PathBuf> {
     Err(io::Error::new(io::ErrorKind::InvalidInput, format!("cannot save {}: too many levels of symbolic links", path.display())))
 }
 
-/// Generates a unique, hidden temporary file name beside `file`.
+/// The most bytes of the target's name a temporary name keeps: with the leading `.`, the pid, the
+/// counter and `.craft_tmp` the name stays within the 255-byte (Linux, macOS) and 255-unit
+/// (Windows) limits however long the target's name is.
+const TEMP_STEM_BYTES: usize = 128;
+
+/// Generates a unique, hidden temporary file name beside `file`: `.{file}.{pid}-{n}.craft_tmp`,
+/// with `file` cut to its first 128 bytes between characters.
 pub fn temp_name(file: &str) -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let stem: String = file.chars().take(64).collect();
+    let end = file.char_indices().map(|(i, c)| i + c.len_utf8()).take_while(|&end| end <= TEMP_STEM_BYTES).last().unwrap_or(0);
+    let stem = file.get(..end).unwrap_or_default();
     #[cfg(not(target_arch = "wasm32"))]
     let pid = std::process::id();
     #[cfg(target_arch = "wasm32")]
     let pid = 0;
     format!(".{stem}.{pid}-{n}.craft_tmp")
+}
+
+/// Removes staging files that interrupted writes left in `dir`, and returns how many it removed.
+///
+/// A file is removed when its name has the form [`temp_name`] gives, it is a regular file (a
+/// symbolic link is not followed), and it was last modified at least `min_age` ago. The process
+/// id in the name is not used to decide, since the system reuses process ids. A save updates its
+/// staging file's modification time only while it writes bytes, not while it flushes or renames,
+/// and removing the staging file makes that save fail. Pass a `min_age` longer than the longest
+/// time any save into `dir`, by any process including the calling one, may go without writing,
+/// counting the final flush and rename. On Windows, a write may not update the modification time
+/// until the staging file's handle closes, so pass a `min_age` longer than the longest whole save,
+/// from the staging file's creation through the rename. Entries that cannot be read or removed are
+/// left in place. Subfolders are not searched.
+/// On `wasm32` this returns an `Unsupported` error.
+pub fn sweep_temp_files(dir: &Path, min_age: std::time::Duration) -> io::Result<usize> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (dir, min_age);
+        Err(io::Error::new(io::ErrorKind::Unsupported, "staging files cannot be swept on this platform"))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let now = std::time::SystemTime::now();
+        let entries = std::fs::read_dir(dir).map_err(|e| io::Error::new(e.kind(), format!("cannot read {}: {e}", dir.display())))?;
+        let mut removed = 0;
+        for entry in entries.flatten() {
+            if !entry.file_name().to_str().is_some_and(is_temp_name) {
+                continue;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
+            let old = meta.modified().ok().and_then(|m| now.duration_since(m).ok()).is_some_and(|age| age >= min_age);
+            if meta.is_file() && old && std::fs::remove_file(entry.path()).is_ok() {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+}
+
+/// Whether `name` has the form [`temp_name`] gives (`.{stem}.{pid}-{n}.craft_tmp`), with a stem
+/// of at most [`TEMP_STEM_BYTES`] bytes.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_temp_name(name: &str) -> bool {
+    // Decimal digits with no leading zero, as `format!` writes an integer; a lone `0` is allowed.
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && (s == "0" || !s.starts_with('0'));
+    let Some((stem, tail)) = name.strip_prefix('.').and_then(|rest| rest.strip_suffix(".craft_tmp")).and_then(|rest| rest.rsplit_once('.')) else {
+        return false;
+    };
+    let Some((pid, n)) = tail.split_once('-') else { return false };
+    stem.len() <= TEMP_STEM_BYTES && digits(pid) && digits(n) && pid.parse::<u32>().is_ok() && n.parse::<u64>().is_ok()
 }
 
 /// The end of an error message: whether an original file was left as it was.
@@ -619,9 +1830,64 @@ fn write_error(e: io::Error, path: &Path, dir: &Path, existed: bool) -> io::Erro
     io::Error::new(e.kind(), msg)
 }
 
+/// The error of a write callback: its kind, and a message that does not blame the folder, since
+/// the callback may have failed on something else (an input file it reads).
+fn fill_error(e: io::Error, path: &Path, existed: bool) -> io::Error {
+    let msg = format!("cannot save {}: {e}{}", path.display(), unchanged(existed));
+    io::Error::new(e.kind(), CallbackError(msg))
+}
+
 fn permissions_error(e: io::Error, path: &Path) -> io::Error {
     let msg = format!("cannot save {}: the new file cannot be given the original's permissions ({e}){}", path.display(), unchanged(true));
     io::Error::new(e.kind(), msg)
+}
+
+fn attributes_error(e: io::Error, path: &Path) -> io::Error {
+    let msg = format!("cannot save {}: the original's extended attributes cannot be kept ({e}){}", path.display(), unchanged(true));
+    io::Error::new(e.kind(), msg)
+}
+
+fn written_error(e: io::Error, path: &Path) -> io::Error {
+    io::Error::new(e.kind(), NotFlushed { path: path.to_path_buf(), source: e })
+}
+
+/// The error inside an [`io::Error`] for a write whose file is in place but whose folder could not
+/// be flushed afterwards. The error keeps the flush failure's kind; [`written_but_not_flushed`]
+/// tells it apart from a write that did not happen.
+#[derive(Debug)]
+pub struct NotFlushed {
+    path: PathBuf,
+    source: io::Error,
+}
+
+impl NotFlushed {
+    /// The file that was written.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl std::fmt::Display for NotFlushed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} was saved, but its folder could not be flushed, so the save may not survive a power loss ({})",
+            self.path.display(),
+            self.source
+        )
+    }
+}
+
+impl std::error::Error for NotFlushed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+/// Whether `e` reports a file that was written and put in place, with only the folder flush after
+/// it failed ([`NotFlushed`]).
+pub fn written_but_not_flushed(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<NotFlushed>())
 }
 
 fn read_only_error(e: io::Error, path: &Path) -> io::Error {
@@ -651,699 +1917,15 @@ fn is_cross_device(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::CrossesDevices || (cfg!(unix) && e.raw_os_error() == Some(18)) || (cfg!(windows) && e.raw_os_error() == Some(17))
 }
 
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
+mod anchored;
+
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::cell::Cell;
+mod tests;
 
-    struct TempDir(PathBuf);
-    impl TempDir {
-        fn new(tag: &str) -> Self {
-            static N: AtomicU64 = AtomicU64::new(0);
-            #[cfg(not(target_arch = "wasm32"))]
-            let pid = std::process::id();
-            #[cfg(target_arch = "wasm32")]
-            let pid = 0;
-            let d = std::env::temp_dir().join(format!("craft-atomic-{tag}-{pid}-{}", N.fetch_add(1, Ordering::Relaxed)));
-            let _ = std::fs::remove_dir_all(&d);
-            std::fs::create_dir_all(&d).ok();
-            Self(d)
-        }
-    }
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
-            }
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+#[cfg(test)]
+extern crate self as craft_atomic;
 
-    fn assert_no_temp(dir: &Path) {
-        let leftovers: Vec<_> = std::fs::read_dir(dir)
-            .ok()
-            .map(|entries| entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".craft_tmp")).collect())
-            .unwrap_or_default();
-        assert!(leftovers.is_empty(), "temporary files left behind: {leftovers:?}");
-    }
-
-    const ORIGINAL: &[u8] = b"the user's precious original document";
-
-    #[derive(Default)]
-    struct Faulty {
-        events: std::cell::RefCell<Vec<&'static str>>,
-        #[cfg(unix)]
-        created_modes: std::cell::RefCell<Vec<u32>>,
-        #[cfg(unix)]
-        permission_lengths: std::cell::RefCell<Vec<u64>>,
-        fail_sync: bool,
-        /// Syncs fail once this many have succeeded.
-        syncs_before_failure: Option<u32>,
-        syncs: Cell<u32>,
-        fail_rename: Option<io::ErrorKind>,
-        locked_renames: Cell<u32>,
-        renames: Cell<u32>,
-        no_hard_links: bool,
-        fail_permissions: bool,
-        permission_error: Option<io::ErrorKind>,
-        /// Simulate a network filesystem exposing the same fixed mode on every new file.
-        #[cfg(unix)]
-        fixed_mode: Option<u32>,
-        fail_sync_dir: bool,
-        fail_normal_create: bool,
-        /// Simulate a filesystem that refuses the stage's group change.
-        #[cfg(unix)]
-        fail_set_group: bool,
-        normal_collisions: Cell<u32>,
-        /// Another process creates the target just before the hard link.
-        created_meanwhile: Option<&'static [u8]>,
-    }
-
-    impl AtomicFs for Faulty {
-        /// Create a real stage with injected failures or a simulated fixed network mode,
-        /// recording the creation policy and the Unix mode exposed by the filesystem.
-        fn create_new(&self, path: &Path, permissions: NewFilePermissions) -> io::Result<File> {
-            let normal = permissions == NewFilePermissions::PlatformDefault;
-            self.events.borrow_mut().push(if normal { "create_new_normal" } else { "create_new" });
-            if normal && self.fail_normal_create {
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected: normal creation failed"));
-            }
-            if normal && self.normal_collisions.get() > 0 {
-                self.normal_collisions.set(self.normal_collisions.get() - 1);
-                return Err(io::Error::from(io::ErrorKind::AlreadyExists));
-            }
-            let file = RealFs.create_new(path, permissions)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if let Some(mode) = self.fixed_mode {
-                    file.set_permissions(std::fs::Permissions::from_mode(mode))?;
-                }
-                self.created_modes.borrow_mut().push(file.metadata()?.permissions().mode() & 0o777);
-            }
-            Ok(file)
-        }
-        fn sync(&self, file: &File) -> io::Result<()> {
-            self.events.borrow_mut().push("sync_file");
-            let done = self.syncs.replace(self.syncs.get() + 1);
-            if self.fail_sync || self.syncs_before_failure.is_some_and(|n| done >= n) {
-                return Err(io::Error::new(io::ErrorKind::StorageFull, "injected: no space left on device"));
-            }
-            RealFs.sync(file)
-        }
-        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-            self.events.borrow_mut().push("rename");
-            self.renames.set(self.renames.get() + 1);
-            if let Some(kind) = self.fail_rename {
-                return Err(io::Error::new(kind, "injected rename failure"));
-            }
-            if self.locked_renames.get() > 0 {
-                self.locked_renames.set(self.locked_renames.get() - 1);
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected: sharing violation"));
-            }
-            RealFs.rename(from, to)
-        }
-        fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
-            self.events.borrow_mut().push("hard_link");
-            if let Some(bytes) = self.created_meanwhile {
-                std::fs::write(to, bytes)?;
-            }
-            if self.no_hard_links {
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected: hard links not supported"));
-            }
-            RealFs.hard_link(from, to)
-        }
-        fn remove(&self, path: &Path) -> io::Result<()> {
-            self.events.borrow_mut().push("remove");
-            RealFs.remove(path)
-        }
-        fn sync_dir(&self, dir: &Path) -> io::Result<()> {
-            self.events.borrow_mut().push("sync_dir");
-            if self.fail_sync_dir {
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected: directory sync failed"));
-            }
-            RealFs.sync_dir(dir)
-        }
-        /// Record permission restoration and payload length, then inject a configured error
-        /// or delegate the mode change to the real filesystem.
-        #[cfg(unix)]
-        fn set_group(&self, file: &File, gid: u32) -> io::Result<()> {
-            self.events.borrow_mut().push("set_group");
-            if self.fail_set_group {
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected: set_group failed"));
-            }
-            RealFs.set_group(file, gid)
-        }
-
-        fn set_permissions(&self, file: &File, perms: std::fs::Permissions) -> io::Result<()> {
-            self.events.borrow_mut().push("set_permissions");
-            #[cfg(unix)]
-            self.permission_lengths.borrow_mut().push(file.metadata()?.len());
-            if let Some(kind) = self.permission_error {
-                return Err(io::Error::new(kind, "injected permission failure"));
-            }
-            if self.fail_permissions {
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "injected: operation not permitted"));
-            }
-            RealFs.set_permissions(file, perms)
-        }
-    }
-
-    const NO_RETRY: RenameRetry = RenameRetry { attempts: 0, first_delay_ms: 0 };
-
-    #[test]
-    fn replaces_and_creates() {
-        let d = TempDir::new("ok");
-        let p = d.0.join("doc.craft");
-        atomic_write(&p, b"first").ok();
-        assert_eq!(std::fs::read(&p).ok(), Some(b"first".to_vec()));
-        atomic_write(&p, b"second, longer").ok();
-        assert_eq!(std::fs::read(&p).ok(), Some(b"second, longer".to_vec()));
-        assert_no_temp(&d.0);
-    }
-
-    #[test]
-    fn a_missing_folder_is_an_error_naming_it() {
-        let d = TempDir::new("parent");
-        let folder = d.0.join("a");
-        let p = folder.join("b/out.png");
-        for r in [atomic_write(&p, b"x"), write_new(&p, b"x")] {
-            let msg = r.err().map(|e| e.to_string()).unwrap_or_default();
-            assert!(msg.contains(&folder.join("b").display().to_string()), "{msg}");
-        }
-        assert!(!folder.exists(), "no folder is created");
-    }
-
-    #[test]
-    fn failed_flush_keeps_original() {
-        let d = TempDir::new("write");
-        let p = d.0.join("doc.craft");
-        std::fs::write(&p, ORIGINAL).ok();
-        let fs = Faulty { fail_sync: true, ..Default::default() };
-        let e = atomic_write_custom(&fs, NO_RETRY, &p, &[7u8; 4096]);
-        assert_eq!(e.map_err(|e| e.kind()), Err(io::ErrorKind::StorageFull));
-        assert_eq!(std::fs::read(&p).ok(), Some(ORIGINAL.to_vec()));
-        assert_eq!(fs.renames.get(), 0);
-        assert_no_temp(&d.0);
-    }
-
-    #[test]
-    fn streaming_writes_go_through_the_injected_fs() {
-        let d = TempDir::new("stream");
-        let p = d.0.join("doc.craft");
-        std::fs::write(&p, ORIGINAL).ok();
-        let chunks = |f: &mut File| {
-            f.write_all(b"chunk1 ")?;
-            f.write_all(b"chunk2")
-        };
-        let fs = Faulty { fail_sync: true, ..Default::default() };
-        assert!(replace(&fs, NO_RETRY, &p, chunks).is_err());
-        let fs = Faulty { fail_rename: Some(io::ErrorKind::Other), ..Default::default() };
-        assert!(replace(&fs, NO_RETRY, &p, chunks).is_err());
-        assert_eq!(fs.renames.get(), 1);
-        assert_eq!(std::fs::read(&p).ok(), Some(ORIGINAL.to_vec()));
-        assert_no_temp(&d.0);
-        let fs = Faulty::default();
-        assert!(replace(&fs, NO_RETRY, &p, chunks).is_ok());
-        assert_eq!(std::fs::read(&p).ok(), Some(b"chunk1 chunk2".to_vec()));
-    }
-
-    #[test]
-    fn rename_failure_keeps_original() {
-        let d = TempDir::new("rename");
-        let p = d.0.join("doc.craft");
-        std::fs::write(&p, ORIGINAL).ok();
-        let fs = Faulty { fail_rename: Some(io::ErrorKind::Other), ..Default::default() };
-        assert!(atomic_write_custom(&fs, NO_RETRY, &p, b"new").is_err());
-        assert_eq!(std::fs::read(&p).ok(), Some(ORIGINAL.to_vec()));
-        assert_no_temp(&d.0);
-    }
-
-    #[test]
-    fn locked_target_rename_is_retried() {
-        let d = TempDir::new("locked");
-        let p = d.0.join("doc.craft");
-        std::fs::write(&p, ORIGINAL).ok();
-        let fs = Faulty { locked_renames: Cell::new(2), ..Default::default() };
-        atomic_write_custom(&fs, RenameRetry { attempts: 3, first_delay_ms: 1 }, &p, b"new").ok();
-        assert_eq!(std::fs::read(&p).ok(), Some(b"new".to_vec()));
-        assert_eq!(fs.renames.get(), 3);
-        assert_no_temp(&d.0);
-    }
-
-    #[test]
-    fn options_inject_policy_failures_and_retry_budget() -> io::Result<()> {
-        let d = TempDir::new("options-injection");
-        for policy in [NewFilePermissions::Private, NewFilePermissions::PlatformDefault] {
-            let options = WriteOptions::default().with_new_file_permissions(policy);
-            for streaming in [false, true] {
-                let path = d.0.join(format!("{policy:?}-{streaming}"));
-                let fs = Faulty { locked_renames: Cell::new(1), ..Default::default() };
-                let retry = RenameRetry { attempts: 1, first_delay_ms: 0 };
-                if streaming {
-                    options.atomic_write_with_custom(&fs, retry, &path, |f| f.write_all(b"payload"))?;
-                } else {
-                    options.atomic_write_custom(&fs, retry, &path, b"payload")?;
-                }
-                assert_eq!(fs.renames.get(), 2);
-                assert_eq!(std::fs::read(&path)?, b"payload");
-                let event = if policy == NewFilePermissions::Private { "create_new" } else { "create_new_normal" };
-                assert_eq!(fs.events.borrow()[0], event);
-                std::fs::remove_file(&path)?;
-                let fs = Faulty { fail_sync: true, ..Default::default() };
-                let result = if streaming {
-                    options.write_new_with_custom(&fs, &path, |f| f.write_all(b"payload"))
-                } else {
-                    options.write_new_custom(&fs, &path, b"payload")
-                };
-                assert_eq!(result.err().map(|e| e.kind()), Some(io::ErrorKind::StorageFull));
-                assert_eq!(fs.events.borrow()[0], event);
-                assert!(!path.exists());
-                assert_no_temp(&d.0);
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn write_new_never_overwrites_existing() {
-        let d = TempDir::new("new");
-        let p = d.0.join("file.craft");
-        write_new(&p, b"first").ok();
-        assert_eq!(std::fs::read(&p).ok(), Some(b"first".to_vec()));
-        let res = write_new(&p, b"second");
-        assert!(res.is_err());
-        assert_eq!(std::fs::read(&p).ok(), Some(b"first".to_vec()));
-        assert_no_temp(&d.0);
-    }
-
-    #[test]
-    fn write_new_copies_where_hard_links_fail_and_never_replaces() {
-        let d = TempDir::new("new-copy");
-        let p = d.0.join("export.png");
-        let fs = Faulty { no_hard_links: true, ..Default::default() };
-        assert!(create(&fs, &p, |f| f.write_all(b"copied")).is_ok());
-        assert_eq!(std::fs::read(&p).ok(), Some(b"copied".to_vec()));
-        assert_no_temp(&d.0);
-
-        // A file that appears after the existence check is kept, whether the copy or the hard
-        // link finds it.
-        for no_hard_links in [true, false] {
-            let p = d.0.join(format!("raced-{no_hard_links}.png"));
-            let fs = Faulty { no_hard_links, created_meanwhile: Some(ORIGINAL), ..Default::default() };
-            let e = create(&fs, &p, |f| f.write_all(b"mine"));
-            assert_eq!(e.map_err(|e| e.kind()), Err(io::ErrorKind::AlreadyExists));
-            assert_eq!(std::fs::read(&p).ok(), Some(ORIGINAL.to_vec()));
-            assert_eq!(fs.renames.get(), 0);
-        }
-        assert_no_temp(&d.0);
-
-        // A failed new file has no original to speak of.
-        let p = d.0.join("full.png");
-        let fs = Faulty { fail_sync: true, ..Default::default() };
-        let msg = create(&fs, &p, |f| f.write_all(b"x")).err().map(|e| e.to_string()).unwrap_or_default();
-        assert!(msg.contains("disk is full") && !msg.contains("original"), "{msg}");
-        assert!(!p.exists());
-        assert_no_temp(&d.0);
-    }
-
-    #[test]
-    fn a_failed_copy_leaves_no_partial_file() {
-        let d = TempDir::new("new-copy-fails");
-        let p = d.0.join("export.png");
-        // The temporary file flushes; the copy made in its place does not.
-        let fs = Faulty { no_hard_links: true, syncs_before_failure: Some(1), ..Default::default() };
-        let e = write_new_custom(&fs, &p, b"copied");
-        assert_eq!(e.map_err(|e| e.kind()), Err(io::ErrorKind::StorageFull));
-        assert_eq!(fs.syncs.get(), 2);
-        assert!(!p.exists());
-        assert_no_temp(&d.0);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn exclusive_copy_starts_private_and_keeps_callback_mode() -> io::Result<()> {
-        use std::fs::Permissions;
-        use std::os::unix::fs::PermissionsExt;
-
-        let d = TempDir::new("private-copy");
-        for mode in [0o600, 0o640] {
-            let p = d.0.join(format!("export-{mode:o}.craft"));
-            let fs = Faulty { no_hard_links: true, ..Default::default() };
-            create_with_options(&fs, &p, NewFilePermissions::Private, |f| {
-                f.write_all(b"private export")?;
-                f.set_permissions(Permissions::from_mode(mode))
-            })?;
-            // Check both the staging file and the exclusive-copy destination at creation.
-            assert_eq!(*fs.created_modes.borrow(), [0o600, 0o600]);
-            assert_eq!(std::fs::metadata(&p)?.permissions().mode() & 0o777, mode);
-            assert_eq!(std::fs::read(&p)?, b"private export");
-        }
-        assert_no_temp(&d.0);
-        Ok(())
-    }
-
-    /// Matching fixed modes permit byte and streaming replacements under both creation
-    /// policies without calling a permission operation that the mount rejects.
-    #[cfg(unix)]
-    #[test]
-    fn unchanged_replacement_modes_need_no_chmod() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-        let d = TempDir::new("fixed-replacement-mode");
-        // GVfs SMB reports 0700 regardless of the requested creation mode; also cover a
-        // private stage whose normal 0600 mode already matches the original.
-        for mode in [0o600, 0o700] {
-            for policy in [NewFilePermissions::Private, NewFilePermissions::PlatformDefault] {
-                for streaming in [false, true] {
-                    let p = d.0.join(format!("{mode:o}-{policy:?}-{streaming}"));
-                    std::fs::write(&p, ORIGINAL)?;
-                    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode))?;
-                    let fs = Faulty { fixed_mode: Some(mode), permission_error: Some(io::ErrorKind::Unsupported), ..Default::default() };
-                    let options = WriteOptions::default().with_new_file_permissions(policy);
-                    if streaming {
-                        options.atomic_write_with_custom(&fs, NO_RETRY, &p, |f| f.write_all(b"replacement"))?;
-                    } else {
-                        options.atomic_write_custom(&fs, NO_RETRY, &p, b"replacement")?;
-                    }
-                    assert_eq!(std::fs::read(&p)?, b"replacement");
-                    assert_eq!(std::fs::metadata(&p)?.permissions().mode() & 0o7777, mode);
-                    assert!(!fs.events.borrow().contains(&"set_permissions"));
-                    assert_eq!(fs.renames.get(), 1);
-                    assert_no_temp(&d.0);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// A required mode change that fails must preserve the original bytes and mode,
-    /// report the error, and remove the stage without publishing it.
-    #[cfg(unix)]
-    #[test]
-    fn failing_to_keep_permissions_fails_the_save() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-        let d = TempDir::new("perms");
-        for kind in [io::ErrorKind::Unsupported, io::ErrorKind::PermissionDenied, io::ErrorKind::Other] {
-            let p = d.0.join(format!("{kind:?}.craft"));
-            std::fs::write(&p, ORIGINAL)?;
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o640))?;
-            let fs = Faulty { permission_error: Some(kind), ..Default::default() };
-            let error =
-                atomic_write_custom(&fs, NO_RETRY, &p, b"new").err().ok_or_else(|| io::Error::other("a required mode change must succeed"))?;
-            assert_eq!(error.kind(), kind);
-            assert!(error.to_string().contains("permissions"), "{error}");
-            assert_eq!(std::fs::read(&p)?, ORIGINAL);
-            assert_eq!(std::fs::metadata(&p)?.permissions().mode() & 0o7777, 0o640);
-            assert_eq!(fs.renames.get(), 0);
-            assert_no_temp(&d.0);
-        }
-        Ok(())
-    }
-
-    /// A streaming callback that changes permissions or setuid/setgid/sticky bits must not
-    /// bypass restoration of the original mode, even when the modes matched at creation.
-    #[cfg(unix)]
-    #[test]
-    fn replacement_checks_mode_after_streaming_callback() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-        let d = TempDir::new("callback-mode-change");
-        for callback_mode in [0o640, 0o1600, 0o2600, 0o4600] {
-            let p = d.0.join(format!("doc-{callback_mode:o}.craft"));
-            std::fs::write(&p, ORIGINAL)?;
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))?;
-            let fs = Faulty::default();
-            WriteOptions::default().atomic_write_with_custom(&fs, NO_RETRY, &p, |f| {
-                f.write_all(b"replacement")?;
-                f.set_permissions(std::fs::Permissions::from_mode(callback_mode))?;
-                assert_eq!(f.metadata()?.permissions().mode() & 0o7777, callback_mode);
-                Ok(())
-            })?;
-            assert_eq!(std::fs::read(&p)?, b"replacement");
-            assert_eq!(std::fs::metadata(&p)?.permissions().mode() & 0o7777, 0o600);
-            assert!(fs.events.borrow().contains(&"set_permissions"));
-            assert_no_temp(&d.0);
-        }
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn normal_creation_needs_no_chmod_even_when_hard_links_fail() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-        use std::process::Command;
-        if std::env::var_os("CRAFT_ATOMIC_COPY_CHILD").is_none() {
-            // Test both publication paths under real umasks without changing the test runner's
-            // process-global mask. In particular, 002 must produce a shared 0664 final file.
-            for mask in ["000", "002", "022", "027", "077"] {
-                let output = Command::new("sh")
-                    .args([
-                        "-c",
-                        "umask \"$1\"; exec \"$2\" --exact tests::normal_creation_needs_no_chmod_even_when_hard_links_fail --nocapture",
-                        "copy-permissions",
-                        mask,
-                    ])
-                    .arg(std::env::current_exe()?)
-                    .env("CRAFT_ATOMIC_COPY_CHILD", "1")
-                    .output()?;
-                assert!(output.status.success(), "umask {mask}: {}", String::from_utf8_lossy(&output.stdout));
-                assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
-            }
-            return Ok(());
-        }
-        let d = TempDir::new("normal-copy");
-        let reference = d.0.join("reference");
-        std::fs::write(&reference, b"normal creation")?;
-        let expected = std::fs::metadata(reference)?.permissions().mode() & 0o777;
-        for no_hard_links in [false, true] {
-            let p = d.0.join(format!("export-{no_hard_links}"));
-            let fs = Faulty { no_hard_links, normal_collisions: Cell::new(2), fail_permissions: true, ..Default::default() };
-            create_with_options(&fs, &p, NewFilePermissions::PlatformDefault, |f| {
-                assert_eq!(f.metadata()?.permissions().mode() & 0o777, expected);
-                f.write_all(b"document payload")
-            })?;
-            assert_eq!(std::fs::metadata(&p)?.permissions().mode() & 0o777, expected);
-            assert_eq!(std::fs::read(&p)?, b"document payload");
-            assert!(fs.created_modes.borrow().iter().all(|m| *m == expected), "stage and copy match ordinary creation");
-            assert!(!fs.events.borrow().contains(&"set_permissions"));
-        }
-        let p = d.0.join("new-document");
-        let fs = Faulty { fail_permissions: true, ..Default::default() };
-        atomic_write_custom(&fs, NO_RETRY, &p, b"document")?;
-        assert_eq!(std::fs::metadata(&p)?.permissions().mode() & 0o777, expected);
-        assert!(!fs.events.borrow().contains(&"set_permissions"));
-        assert_no_temp(&d.0);
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn group_bits_are_dropped_when_the_stage_cannot_join_the_replaced_group() -> io::Result<()> {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let d = TempDir::new("group-fallback");
-        let file = File::create(d.0.join("stage"))?;
-        let gid = file.metadata()?.gid();
-        let elsewhere = gid.wrapping_add(1);
-
-        let fs = Faulty { fail_set_group: true, ..Default::default() };
-        let mode = adopt_group(&fs, &file, gid, elsewhere, std::fs::Permissions::from_mode(0o640))?.mode();
-        assert_eq!(mode & 0o777, 0o600, "group bits are dropped when the group cannot be joined");
-        assert!(fs.events.borrow().contains(&"set_group"));
-
-        // No group bits: the group change is never attempted.
-        let fs = Faulty { fail_set_group: true, ..Default::default() };
-        let mode = adopt_group(&fs, &file, gid, elsewhere, std::fs::Permissions::from_mode(0o600))?.mode();
-        assert_eq!(mode & 0o777, 0o600);
-        assert!(!fs.events.borrow().contains(&"set_group"));
-
-        // A stage already in the replaced file's group keeps its bits untouched.
-        let fs = Faulty { fail_set_group: true, ..Default::default() };
-        let mode = adopt_group(&fs, &file, gid, gid, std::fs::Permissions::from_mode(0o640))?.mode();
-        assert_eq!(mode & 0o777, 0o640);
-        assert!(!fs.events.borrow().contains(&"set_group"));
-
-        assert_no_temp(&d.0);
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn normal_policy_preserves_existing_modes_with_private_staging() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-        let d = TempDir::new("normal-existing");
-        for mode in [0o600, 0o640, 0o664] {
-            let p = d.0.join(format!("existing-{mode:o}"));
-            std::fs::write(&p, ORIGINAL)?;
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode))?;
-            let fs = Faulty { fail_normal_create: true, ..Default::default() };
-            replace_with_options(&fs, NO_RETRY, &p, NewFilePermissions::PlatformDefault, |f| f.write_all(b"replacement"))?;
-            assert_eq!(std::fs::metadata(&p)?.permissions().mode() & 0o777, mode);
-            assert_eq!(
-                std::os::unix::fs::MetadataExt::gid(&std::fs::metadata(&p)?),
-                std::os::unix::fs::MetadataExt::gid(&d.0.metadata()?),
-                "kept in the directory's group"
-            );
-            assert!(!fs.events.borrow().contains(&"create_new_normal"));
-            assert_eq!(*fs.created_modes.borrow(), [0o600]);
-        }
-        assert_no_temp(&d.0);
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn normal_permission_failures_abort_before_publication() -> io::Result<()> {
-        let d = TempDir::new("normal-failures");
-        for exclusive in [false, true] {
-            for (tag, fs, kind, callback_runs) in [
-                ("create", Faulty { fail_normal_create: true, ..Default::default() }, io::ErrorKind::PermissionDenied, false),
-                ("collisions", Faulty { normal_collisions: Cell::new(8), ..Default::default() }, io::ErrorKind::AlreadyExists, false),
-                ("sync", Faulty { fail_sync: true, ..Default::default() }, io::ErrorKind::StorageFull, true),
-            ] {
-                let p = d.0.join(format!("{tag}-{exclusive}"));
-                let called = Cell::new(false);
-                let fill = |f: &mut File| {
-                    called.set(true);
-                    f.write_all(b"payload")
-                };
-                let result = if exclusive {
-                    create_with_options(&fs, &p, NewFilePermissions::PlatformDefault, fill)
-                } else {
-                    replace_with_options(&fs, NO_RETRY, &p, NewFilePermissions::PlatformDefault, fill)
-                };
-                assert_eq!(result.map_err(|e| e.kind()), Err(kind), "{tag}");
-                assert_eq!(called.get(), callback_runs, "{tag}");
-                assert!(!p.exists(), "{tag}");
-                assert_no_temp(&d.0);
-            }
-        }
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn normal_copy_preserves_callback_modes_and_refuses_permission_failures() -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-        let d = TempDir::new("normal-callback-copy");
-        for mode in [0o600, 0o640, 0o660] {
-            for no_hard_links in [false, true] {
-                let p = d.0.join(format!("{mode:o}-{no_hard_links}"));
-                let fs = Faulty { no_hard_links, ..Default::default() };
-                create(&fs, &p, |f| {
-                    f.set_permissions(std::fs::Permissions::from_mode(mode))?;
-                    f.write_all(b"callback payload")
-                })?;
-                assert_eq!(std::fs::metadata(&p)?.permissions().mode() & 0o777, mode);
-                assert_eq!(std::fs::read(&p)?, b"callback payload");
-                assert!(fs.permission_lengths.borrow().iter().all(|len| *len == 0), "adjust normal copies before exposing any payload");
-            }
-        }
-        let p = d.0.join("permission-failure");
-        let fs = Faulty { no_hard_links: true, fail_permissions: true, ..Default::default() };
-        let result = create(&fs, &p, |f| {
-            // Toggle a bit from ordinary creation so the fallback really needs a mode change,
-            // independently of the test runner's umask.
-            let mode = f.metadata()?.permissions().mode() ^ 0o040;
-            f.set_permissions(std::fs::Permissions::from_mode(mode))?;
-            f.write_all(b"must not survive")
-        });
-        assert_eq!(result.map_err(|e| e.kind()), Err(io::ErrorKind::PermissionDenied));
-        assert_eq!(*fs.permission_lengths.borrow(), [0], "refuse before copying payload");
-        assert!(!p.exists());
-        assert_no_temp(&d.0);
-        Ok(())
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    #[ignore = "requires setfacl/getfacl and a filesystem with POSIX ACL support"]
-    fn normal_permissions_follow_inherited_acl_with_hard_links_and_copy() -> io::Result<()> {
-        use std::process::Command;
-        let d = TempDir::new("normal-acl");
-        let output = Command::new("setfacl").args(["-m", "d:u::rwx,d:u:12345:r--,d:g::r-x,d:m::r-x,d:o::---"]).arg(&d.0).output()?;
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        let acl = |path: &Path| -> io::Result<Vec<u8>> {
-            let output = Command::new("getfacl").args(["-c", "-n"]).arg(path).output()?;
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-            Ok(output.stdout)
-        };
-        let reference = d.0.join("reference");
-        std::fs::write(&reference, b"normal creation")?;
-        let expected = acl(&reference)?;
-        for no_hard_links in [false, true] {
-            let fs = Faulty { no_hard_links, fail_permissions: true, ..Default::default() };
-            let p = d.0.join(format!("export-{no_hard_links}"));
-            create_with_options(&fs, &p, NewFilePermissions::PlatformDefault, |f| f.write_all(b"export"))?;
-            assert_eq!(acl(&p)?, expected, "same inherited ACL as ordinary creation");
-            assert_eq!(std::fs::read(&p)?, b"export");
-        }
-        assert_no_temp(&d.0);
-        Ok(())
-    }
-
-    #[test]
-    fn retry_delays_are_capped() {
-        let d = TempDir::new("cap");
-        let p = d.0.join("doc.craft");
-        let fs = Faulty { locked_renames: Cell::new(2), ..Default::default() };
-        let started = std::time::Instant::now();
-        assert!(atomic_write_custom(&fs, RenameRetry { attempts: 2, first_delay_ms: 60_000 }, &p, b"new").is_ok());
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
-        assert_eq!(fs.renames.get(), 3);
-    }
-
-    #[test]
-    fn distinguishes_atomicity_and_durability_order() {
-        let d = TempDir::new("durability_order");
-        let p = d.0.join("doc.craft");
-        std::fs::write(&p, ORIGINAL).ok();
-
-        let fs = Faulty::default();
-        atomic_write_custom(&fs, NO_RETRY, &p, b"durable payload").expect("successful atomic write");
-
-        let events = fs.events.into_inner();
-        let sync_file_idx = events.iter().position(|&e| e == "sync_file").expect("file content must be flushed");
-        let rename_idx = events.iter().position(|&e| e == "rename").expect("atomic rename must be performed");
-
-        // 1. Content Durability: staging file must be synced to stable media BEFORE pointer switch (rename)
-        assert!(
-            sync_file_idx < rename_idx,
-            "Durability invariant violated: file content must be flushed to stable storage before rename (sync={sync_file_idx}, rename={rename_idx})"
-        );
-
-        // 2. Directory Durability: on Unix, parent directory must be synced AFTER rename to commit directory entry
-        #[cfg(unix)]
-        {
-            let sync_dir_idx = events.iter().position(|&e| e == "sync_dir").expect("directory must be flushed on Unix");
-            assert!(
-                rename_idx < sync_dir_idx,
-                "Durability invariant violated: parent directory must be flushed after rename (rename={rename_idx}, sync_dir={sync_dir_idx})"
-            );
-        }
-    }
-
-    #[test]
-    fn sync_dir_failure_is_best_effort() {
-        let d = TempDir::new("best_effort_sync_dir");
-        let p = d.0.join("doc.craft");
-        let fs = Faulty { fail_sync_dir: true, ..Default::default() };
-        assert!(atomic_write_custom(&fs, NO_RETRY, &p, b"best effort data").is_ok());
-        assert_eq!(std::fs::read(&p).ok(), Some(b"best effort data".to_vec()));
-        assert_no_temp(&d.0);
-    }
-
-    #[test]
-    fn temp_name_format_is_valid() {
-        let name = temp_name("document.craft");
-        assert!(name.starts_with(".document.craft."));
-        assert!(name.ends_with(".craft_tmp"));
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    #[test]
-    fn wasm_atomic_write_returns_unsupported() {
-        let err = atomic_write(Path::new("dummy.craft"), b"data").unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
-    }
-}
+#[cfg(test)]
+#[path = "../tests/main.rs"]
+mod integration;

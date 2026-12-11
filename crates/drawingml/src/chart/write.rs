@@ -101,10 +101,17 @@ fn tx_pr(w: &mut Writer, c: &Chart) {
     w.close();
 }
 
-/// `c:legendEntry` with the entry's own text size, weight and colour.
+/// `c:legendEntry`: left out of the legend (`c:delete`), or with the entry's own text size,
+/// weight and colour.
 fn legend_entry(w: &mut Writer, e: &crate::chart::LegendEntry) {
     w.open("c:legendEntry", &[]);
     w.tag("c:idx").attr("val", e.idx).empty();
+    if e.deleted {
+        // `c:delete` and `c:txPr` are a choice (CT_LegendEntry).
+        w.tag("c:delete").attr("val", 1).empty();
+        w.close();
+        return;
+    }
     w.open("c:txPr", &[]);
     w.empty("a:bodyPr", &[]);
     w.empty("a:lstStyle", &[]);
@@ -195,11 +202,16 @@ fn str_cache(w: &mut Writer, f: &str, vals: &[String]) {
 }
 
 fn num_cache(w: &mut Writer, f: &str, vals: &[Option<f64>]) {
+    num_cache_fmt(w, f, vals, "General");
+}
+
+/// [`num_cache`] with the cells' number format (the date format of date categories).
+fn num_cache_fmt(w: &mut Writer, f: &str, vals: &[Option<f64>], format_code: &str) {
     let vals = capped(vals);
     w.open("c:numRef", &[]);
     w.leaf("c:f", &[], f);
     w.open("c:numCache", &[]);
-    w.leaf("c:formatCode", &[], "General");
+    w.leaf("c:formatCode", &[], format_code);
     w.tag("c:ptCount").attr("val", vals.len()).empty();
     for (i, v) in vals.iter().enumerate() {
         if let Some(v) = v.filter(|v| v.is_finite()) {
@@ -368,7 +380,7 @@ fn series(w: &mut Writer, c: &Chart, s: &Series, i: usize, kind: ChartType, g: G
     if matches!(g, Group::Scatter | Group::Bubble) {
         let xs: Vec<Option<f64>> = if s.x_values.is_empty() { (1..=s.values.len()).map(|v| Some(v as f64)).collect() } else { s.x_values.clone() };
         w.open("c:xVal", &[]);
-        num_cache(w, &or(&r.categories, format!("Sheet1!$A$2:$A${last}")), &xs);
+        num_cache_fmt(w, &or(&r.categories, format!("Sheet1!$A$2:$A${last}")), &xs, c.category_format.as_deref().unwrap_or("General"));
         w.close();
         w.open("c:yVal", &[]);
         num_cache(w, &or(&r.values, format!("Sheet1!${0}$2:${0}${last}", col(i + 1))), &s.values);
@@ -384,7 +396,22 @@ fn series(w: &mut Writer, c: &Chart, s: &Series, i: usize, kind: ChartType, g: G
         }
     } else {
         w.open("c:cat", &[]);
-        str_cache(w, &or(&r.categories, format!("Sheet1!$A$2:$A${last}")), &c.categories);
+        // Number or date categories keep their cell format; text ones are strings.
+        let nums: Option<Vec<Option<f64>>> = c.category_format.as_ref().and_then(|_| {
+            c.categories
+                .iter()
+                .map(|t| if t.trim().is_empty() { Some(None) } else { t.trim().parse::<f64>().ok().filter(|v| v.is_finite()).map(Some) })
+                .collect()
+        });
+        match (&c.category_format, nums) {
+            (Some(code), Some(nums)) => num_cache_fmt(w, &or(&r.categories, format!("Sheet1!$A$2:$A${last}")), &nums, code),
+            // Mixed number and text categories are strings, as Excel writes them: the numbers as
+            // their formatted labels, which a reload could not rebuild from the raw serials.
+            _ => {
+                let labels: Vec<String> = (0..c.categories.len()).map(|i| c.category_label(i)).collect();
+                str_cache(w, &or(&r.categories, format!("Sheet1!$A$2:$A${last}")), &labels)
+            }
+        }
         w.close();
         w.open("c:val", &[]);
         num_cache(w, &or(&r.values, format!("Sheet1!${0}$2:${0}${last}", col(i + 1))), &s.values);
@@ -460,6 +487,12 @@ fn data_labels(w: &mut Writer, c: &Chart, show: bool) {
 const AX_CAT: u32 = 50_001;
 const AX_VAL: u32 = 50_002;
 
+/// `c:tickLblPos` for an axis: `none` when only its labels are hidden; a deleted axis says so
+/// with `c:delete` instead.
+fn tick_labels(hidden: bool, deleted: bool) -> &'static str {
+    if hidden && !deleted { "none" } else { "nextTo" }
+}
+
 fn axes(w: &mut Writer, c: &Chart, g: Group) {
     let horizontal = c.kind.horizontal() && g == Group::Bar;
     let (cat_pos, val_pos) = if horizontal { ("l", "b") } else { ("b", "l") };
@@ -469,15 +502,18 @@ fn axes(w: &mut Writer, c: &Chart, g: Group) {
         w.open("c:scaling", &[]);
         w.tag("c:orientation").attr("val", "minMax").empty();
         w.close();
-        w.tag("c:delete").attr("val", 0).empty();
+        w.tag("c:delete").attr("val", u8::from(c.cat_deleted)).empty();
         w.tag("c:axPos").attr("val", "b").empty();
         if let Some(t) = &c.axis_titles.0 {
             title(w, t, c);
         }
-        w.tag("c:numFmt").attr("formatCode", "General").attr("sourceLinked", 1).empty();
+        w.tag("c:numFmt")
+            .attr("formatCode", c.category_format.as_deref().unwrap_or("General"))
+            .attr("sourceLinked", u8::from(c.category_format.is_none()))
+            .empty();
         w.tag("c:majorTickMark").attr("val", "out").empty();
         w.tag("c:minorTickMark").attr("val", "none").empty();
-        w.tag("c:tickLblPos").attr("val", "nextTo").empty();
+        w.tag("c:tickLblPos").attr("val", tick_labels(c.cat_hidden, c.cat_deleted)).empty();
         tx_pr(w, c);
         w.tag("c:crossAx").attr("val", AX_VAL).empty();
         w.tag("c:crosses").attr("val", "autoZero").empty();
@@ -489,15 +525,18 @@ fn axes(w: &mut Writer, c: &Chart, g: Group) {
         w.open("c:scaling", &[]);
         w.tag("c:orientation").attr("val", if c.cat_reversed { "maxMin" } else { "minMax" }).empty();
         w.close();
-        w.tag("c:delete").attr("val", 0).empty();
+        w.tag("c:delete").attr("val", u8::from(c.cat_deleted)).empty();
         w.tag("c:axPos").attr("val", cat_pos).empty();
         if let Some(t) = &c.axis_titles.0 {
             title(w, t, c);
         }
-        w.tag("c:numFmt").attr("formatCode", "General").attr("sourceLinked", 1).empty();
+        w.tag("c:numFmt")
+            .attr("formatCode", c.category_format.as_deref().unwrap_or("General"))
+            .attr("sourceLinked", u8::from(c.category_format.is_none()))
+            .empty();
         w.tag("c:majorTickMark").attr("val", "none").empty();
         w.tag("c:minorTickMark").attr("val", "none").empty();
-        w.tag("c:tickLblPos").attr("val", "nextTo").empty();
+        w.tag("c:tickLblPos").attr("val", tick_labels(c.cat_hidden, c.cat_deleted)).empty();
         tx_pr(w, c);
         w.tag("c:crossAx").attr("val", AX_VAL).empty();
         w.tag("c:crosses").attr("val", "autoZero").empty();
@@ -521,7 +560,7 @@ fn axes(w: &mut Writer, c: &Chart, g: Group) {
         w.tag("c:min").attr("val", fmt_num(m)).empty();
     }
     w.close();
-    w.tag("c:delete").attr("val", 0).empty();
+    w.tag("c:delete").attr("val", u8::from(c.y_deleted)).empty();
     w.tag("c:axPos").attr("val", val_pos).empty();
     if c.gridlines {
         w.empty("c:majorGridlines", &[]);
@@ -538,7 +577,7 @@ fn axes(w: &mut Writer, c: &Chart, g: Group) {
     }
     w.tag("c:majorTickMark").attr("val", "none").empty();
     w.tag("c:minorTickMark").attr("val", "none").empty();
-    w.tag("c:tickLblPos").attr("val", "nextTo").empty();
+    w.tag("c:tickLblPos").attr("val", tick_labels(c.y_hidden, c.y_deleted)).empty();
     tx_pr(w, c);
     w.tag("c:crossAx").attr("val", AX_CAT).empty();
     w.tag("c:crosses").attr("val", "autoZero").empty();
@@ -666,7 +705,7 @@ pub fn chartex_xml(c: &Chart) -> Option<Vec<u8>> {
     chartex_part(c).map(|(x, _)| x)
 }
 
-/// [`chartex_xml`], and whether it is the original part (so its kept relationships still apply).
+/// `chartex_xml`, and whether it is the original part (so its kept relationships still apply).
 pub fn chartex_part(c: &Chart) -> Option<(Vec<u8>, bool)> {
     kept_chartex(c).map(|x| (x, true)).or_else(|| c.kind.is_chartex().then(|| (build_chartex(c), false)))
 }
@@ -730,7 +769,7 @@ pub fn chart_xml(c: &Chart) -> (Vec<u8>, bool) {
     }
     let mut w = Writer::document();
     w.tag("c:chartSpace").attr("xmlns:c", NS_C).attr("xmlns:a", NS_A).attr("xmlns:r", NS_R).open();
-    w.tag("c:date1904").attr("val", 0).empty();
+    w.tag("c:date1904").attr("val", u8::from(c.date_1904)).empty();
     w.tag("c:roundedCorners").attr("val", 0).empty();
     w.tag("c:style").attr("val", c.style.clamp(1, 48)).empty();
     if let Some(pivot) = c.pivot_source.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -1133,6 +1172,7 @@ mod tests {
         let c = read(xml.as_bytes());
         let want = |idx: u32, rgb: (u8, u8, u8)| crate::chart::LegendEntry {
             idx,
+            deleted: false,
             size: Some(20.0),
             bold: Some(true),
             color: Some(ColorRef::rgb(Rgba::rgb(rgb.0, rgb.1, rgb.2))),
@@ -1172,13 +1212,120 @@ mod tests {
         for (size, back) in [(20.5, 20.5), (400.0, 400.0), (500.0, 400.0)] {
             let mut e = c.clone();
             e.raw = None;
-            e.legend_entries = vec![crate::chart::LegendEntry { idx: 0, size: Some(size), bold: Some(false), color: None }];
+            e.legend_entries = vec![crate::chart::LegendEntry { idx: 0, size: Some(size), bold: Some(false), ..Default::default() }];
             let written = super::chart_xml(&e).0;
             let sz = format!(r#"sz="{}""#, (back * 100.0) as u32);
             assert!(String::from_utf8_lossy(&written).contains(&sz), "{size} pt is written as {sz}");
             let back_entry = &read(&written).legend_entries[0];
             assert_eq!((back_entry.size, back_entry.bold), (Some(back), Some(false)), "{size} pt");
         }
+    }
+
+    /// A deleted axis (`c:delete val="1"`) is read, the category axis included, and a rebuilt
+    /// part keeps it deleted. An axis whose labels alone are hidden (`c:tickLblPos val="none"`)
+    /// keeps its axis, and an axis that is there stays there (#3832).
+    #[test]
+    fn a_deleted_axis_is_read_and_stays_deleted_after_an_edit() {
+        let read = |xml: &[u8]| crate::chart::read::read_chart_xml(xml).unwrap();
+        let val = r#"<c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt></c:numLit></c:val>"#;
+        // A column chart's category axis, and a scatter chart's X value axis; `ax` goes in
+        // every axis.
+        let bar = |ax: &str| {
+            format!(
+                r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/>{val}</c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/>{ax}<c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/>{ax}<c:axPos val="l"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#
+            )
+        };
+        let scatter = |ax: &str| {
+            format!(
+                r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:scatterChart><c:scatterStyle val="marker"/><c:ser><c:idx val="0"/><c:xVal><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt></c:numLit></c:xVal><c:yVal><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>3</c:v></c:pt><c:pt idx="1"><c:v>4</c:v></c:pt></c:numLit></c:yVal></c:ser><c:axId val="1"/><c:axId val="2"/></c:scatterChart><c:valAx><c:axId val="1"/>{ax}<c:axPos val="b"/><c:crossAx val="2"/></c:valAx><c:valAx><c:axId val="2"/>{ax}<c:axPos val="l"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#
+            )
+        };
+        let rebuilt = |c: &Chart| {
+            let mut e = c.clone();
+            e.title = Some("Units".into());
+            e.raw = None;
+            let (out, kept) = super::chart_xml(&e);
+            assert!(!kept);
+            read(&out)
+        };
+        // (what each axis holds, labels hidden, axis deleted)
+        let cases = [
+            (r#"<c:delete val="1"/>"#, true, true),
+            ("<c:delete/>", true, true),
+            (r#"<c:delete val="0"/><c:tickLblPos val="none"/>"#, true, false),
+            (r#"<c:delete val="0"/><c:tickLblPos val="nextTo"/>"#, false, false),
+        ];
+        for (name, xml) in [("column", &bar as &dyn Fn(&str) -> String), ("scatter", &scatter)] {
+            for (ax, hidden, deleted) in cases {
+                let want = (hidden, deleted, hidden, deleted);
+                let c = read(xml(ax).as_bytes());
+                assert_eq!((c.cat_hidden, c.cat_deleted, c.y_hidden, c.y_deleted), want, "{name}, {ax}");
+                let b = rebuilt(&c);
+                assert_eq!((b.cat_hidden, b.cat_deleted, b.y_hidden, b.y_deleted), want, "{name}, {ax}, after an edit");
+            }
+        }
+    }
+
+    /// The category axis is the one the primary value axis crosses: a combo chart's deleted
+    /// secondary category axis, listed first, doesn't hide it (#3832).
+    #[test]
+    fn a_deleted_secondary_category_axis_leaves_the_primary_shown() {
+        let read = |xml: &[u8]| crate::chart::read::read_chart_xml(xml).unwrap();
+        let ser = |i: u32| {
+            format!(
+                r#"<c:ser><c:idx val="{i}"/><c:order val="{i}"/><c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt></c:numLit></c:val></c:ser>"#
+            )
+        };
+        let xml = format!(
+            r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/>{}<c:axId val="1"/><c:axId val="2"/></c:barChart><c:lineChart>{}<c:axId val="3"/><c:axId val="4"/></c:lineChart><c:catAx><c:axId val="3"/><c:delete val="1"/><c:axPos val="b"/><c:crossAx val="4"/></c:catAx><c:catAx><c:axId val="1"/><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:delete val="0"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx><c:valAx><c:axId val="4"/><c:delete val="0"/><c:axPos val="r"/><c:crossAx val="3"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#,
+            ser(0),
+            ser(1)
+        );
+        let c = read(xml.as_bytes());
+        assert!(!c.cat_hidden && !c.cat_deleted, "the primary category axis (1) is shown");
+        let mut e = c.clone();
+        e.raw = None;
+        e.title = Some("Units".into());
+        let back = read(&super::chart_xml(&e).0);
+        assert!(!back.cat_hidden && !back.cat_deleted, "and still shown after an edit");
+    }
+
+    /// An entry the legend leaves out (`c:legendEntry/c:delete`) is read, though it sets no
+    /// text of its own, and a rebuilt part leaves it out again (DeckCraft #2359).
+    #[test]
+    fn a_deleted_legend_entry_is_read_and_survives_an_edit() {
+        let read = |xml: &[u8]| crate::chart::read::read_chart_xml(xml).unwrap();
+        let ser = |idx: u32, name: &str| {
+            format!(
+                r#"<c:ser><c:idx val="{idx}"/><c:order val="{idx}"/><c:tx><c:v>{name}</c:v></c:tx><c:val><c:numRef><c:numCache><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser>"#
+            )
+        };
+        let xml = format!(
+            r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:lineChart><c:grouping val="standard"/>{}{}<c:axId val="1"/><c:axId val="2"/></c:lineChart><c:catAx><c:axId val="1"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:crossAx val="1"/></c:valAx></c:plotArea><c:legend><c:legendPos val="r"/><c:legendEntry><c:idx val="1"/><c:delete val="1"/></c:legendEntry><c:overlay val="0"/></c:legend></c:chart></c:chartSpace>"#,
+            ser(0, "Alpha"),
+            ser(1, "Beta")
+        );
+        let c = read(xml.as_bytes());
+        let deleted: Vec<u32> = c.legend_entries.iter().filter(|e| e.deleted).map(|e| e.idx).collect();
+        assert_eq!(deleted, vec![1], "Beta's entry is left out, Alpha's isn't");
+        // A bare `c:delete` deletes too: CT_Boolean's `val` defaults to true.
+        let bare = read(xml.replace(r#"<c:delete val="1"/>"#, "<c:delete/>").as_bytes());
+        assert_eq!(bare.legend_entries, c.legend_entries, "a bare c:delete reads as val=\"1\"");
+        // `c:delete val="0"` keeps the entry, as no `c:legendEntry` would.
+        let kept = read(xml.replace(r#"<c:delete val="1"/>"#, r#"<c:delete val="0"/>"#).as_bytes());
+        assert!(kept.legend_entries.iter().all(|e| !e.deleted), "{:?}", kept.legend_entries);
+        // A rebuilt part writes the entry back without text of its own, before `c:overlay`.
+        let mut e = c.clone();
+        e.title = Some("Units".into());
+        e.raw = None;
+        let (out, kept) = super::chart_xml(&e);
+        assert!(!kept);
+        let s = String::from_utf8(out.clone()).unwrap();
+        let legend = &s[s.find("<c:legend>").unwrap()..];
+        let entry = &legend[legend.find("<c:legendEntry>").unwrap()..legend.find("</c:legendEntry>").unwrap()];
+        assert!(entry.contains("<c:delete") && !entry.contains("txPr"), "{entry}");
+        assert!(legend.find("</c:legendEntry>").unwrap() < legend.find("<c:overlay").unwrap(), "{legend}");
+        assert_eq!(read(&out).legend_entries, c.legend_entries);
     }
 
     #[test]
@@ -1287,5 +1434,48 @@ mod cache_cap_tests {
         let xml = String::from_utf8(super::chart_xml(&c).0).unwrap();
         assert!(xml.contains("<c:f>Data!$C$1</c:f>") && xml.contains("<c:f>Data!$A$2:$A$3</c:f>") && xml.contains("<c:f>'My sheet'!$C$2:$C$3</c:f>"));
         assert_eq!(crate::chart::read::read_chart_xml(xml.as_bytes()).unwrap().series[0].refs, c.series[0].refs);
+    }
+    #[test]
+    fn an_edited_date_chart_keeps_its_date_system_and_category_format() {
+        let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:date1904 val="1"/><c:chart><c:plotArea><c:lineChart><c:ser><c:idx val="0"/><c:cat><c:numRef><c:f>Sheet1!$A$2:$A$3</c:f><c:numCache><c:formatCode>m/d/yyyy</c:formatCode><c:ptCount val="2"/><c:pt idx="0"><c:v>43830</c:v></c:pt><c:pt idx="1"><c:v>43861</c:v></c:pt></c:numCache></c:numRef></c:cat><c:val><c:numRef><c:numCache><c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart><c:dateAx><c:axId val="1"/><c:numFmt formatCode="mmm-yy" sourceLinked="0"/></c:dateAx><c:valAx><c:axId val="2"/><c:axPos val="l"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#;
+        let mut c = crate::chart::read::read_chart_xml(xml.as_bytes()).unwrap();
+        // Excel shows Jan-24 and Feb-24 (1904 system).
+        assert_eq!((c.category_label(0).as_str(), c.category_label(1).as_str()), ("Jan-24", "Feb-24"));
+        c.title = Some("Edited".into());
+        let back = crate::chart::read::read_chart_xml(&super::chart_xml(&c).0).unwrap();
+        assert_eq!(back.title.as_deref(), Some("Edited"));
+        assert!(back.date_1904);
+        assert_eq!((back.category_label(0).as_str(), back.category_label(1).as_str()), ("Jan-24", "Feb-24"));
+        assert_eq!(back.categories, ["43830", "43861"]);
+        // Text categories stay strings.
+        let mut t = Chart { kind: ChartType::Bar, categories: vec!["a".into(), "b".into()], ..Default::default() };
+        t.series.push(Series { name: "S".into(), values: vec![Some(1.0), Some(2.0)], ..Default::default() });
+        let text = String::from_utf8(super::chart_xml(&t).0).unwrap();
+        assert!(text.contains("<c:strCache>") && text.contains(r#"<c:date1904 val="0"/>"#), "{text}");
+    }
+
+    #[test]
+    fn explicit_general_category_format_survives_a_rebuild() {
+        let mut c =
+            Chart { kind: ChartType::Bar, categories: vec!["12345678901.25".into()], category_format: Some("General".into()), ..Default::default() };
+        c.series.push(Series { values: vec![Some(1.0)], ..Default::default() });
+        let back = crate::chart::read::read_chart_xml(&super::chart_xml(&c).0).unwrap();
+        assert_eq!(back.category_format, c.category_format);
+        assert_eq!(back.category_label(0), c.category_label(0));
+        assert_eq!(back.categories, c.categories);
+    }
+
+    #[test]
+    fn mixed_date_and_text_categories_keep_their_labels_through_a_write() {
+        let mut c = Chart {
+            kind: ChartType::Bar,
+            categories: vec!["45292".into(), "TBD".into()],
+            category_format: Some("mmm-yy".into()),
+            ..Default::default()
+        };
+        c.series.push(Series { name: "S".into(), values: vec![Some(1.0), Some(2.0)], ..Default::default() });
+        assert_eq!((c.category_label(0).as_str(), c.category_label(1).as_str()), ("Jan-24", "TBD"));
+        let back = crate::chart::read::read_chart_xml(&super::chart_xml(&c).0).unwrap();
+        assert_eq!((back.category_label(0).as_str(), back.category_label(1).as_str()), ("Jan-24", "TBD"));
     }
 }

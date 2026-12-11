@@ -1,0 +1,210 @@
+//! The Word Paragraph dialog's pages: a check box whose paragraphs differ stays mixed across page switches until clicked;
+//! the contextual spacing box.
+
+use craft_behavior::{Mixed, Proposal};
+use craft_text::ui::character::{
+    AsianTypography, LineBreakOptions, ParagraphControls, ParagraphDialog, ParagraphFormat, ParagraphTab, ParagraphValues,
+};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
+use craft_ui::dialog::{DialogStack, StackDialog as _};
+use craft_ui::layout_components::Stack;
+use craft_ui::testing::{Fixture, trial};
+use egui::{Rect, Ui, Vec2};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+fn toggled(fixture: &Fixture, label: &str) -> Option<Mixed<bool>> {
+    let target = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+    fixture.tree().toggled_of(target.node)
+}
+
+#[trial]
+fn word_paragraph_tabs_leave_mixed_boxes_unset_until_clicked() {
+    let format = ParagraphFormat { breaks: Some(LineBreakOptions::default()), asian: Some(AsianTypography::default()), ..ParagraphFormat::default() };
+    let dialog = Rc::new(RefCell::new(ParagraphDialog::new(format).word(true).held_ok().tab(ParagraphTab::LineAndPageBreaks)));
+    let shown = dialog.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+    });
+    fixture.idle(30);
+    assert!(matches!(toggled(&fixture, "Keep with next"), Some(Mixed::Mixed)), "a box whose paragraphs differ is shown mixed");
+
+    let asian = fixture.by_label("Asian Typography").expect("the Asian Typography tab is shown");
+    fixture.click(&asian).idle(4);
+    assert!(matches!(toggled(&fixture, "Apply Asian line-breaking rules (kinsoku)"), Some(Mixed::Mixed)), "the other page's box is mixed too");
+    let breaks = fixture.by_label("Line and Page Breaks").expect("the Line and Page Breaks tab is shown");
+    fixture.click(&breaks).idle(4);
+    assert!(matches!(toggled(&fixture, "Keep with next"), Some(Mixed::Mixed)), "switching pages does not decide a mixed box");
+
+    let keep = fixture.by_label("Keep with next").expect("the box is shown");
+    fixture.click(&keep).idle(4);
+    assert!(matches!(toggled(&fixture, "Keep with next"), Some(Mixed::Same(true))), "a click checks the box");
+
+    let ok = fixture.by_label("OK").expect("OK is shown");
+    fixture.click(&ok).idle(4);
+    let answer = dialog.borrow_mut().take_ok().expect("OK filed its answer");
+    let breaks = answer.format.breaks.expect("the page is answered");
+    assert_eq!(breaks.keep_with_next, Some(true));
+    assert_eq!(breaks.widow_control, None, "a box left alone stays unset");
+    assert_eq!(answer.format.asian.expect("the page is answered").kinsoku, None);
+}
+
+/// "Don't add space between paragraphs of the same style" under the spacing rows: shown mixed for paragraphs that
+/// differ, a click turns it on, and the answer carries it.
+#[trial]
+fn a_mixed_contextual_spacing_box_clicked_is_on_in_the_answer() {
+    const LABEL: &str = "Don't add space between paragraphs of the same style";
+    let format = ParagraphFormat { contextual_spacing: Some(None), ..ParagraphFormat::default() };
+    let dialog = Rc::new(RefCell::new(ParagraphDialog::new(format).word(true).held_ok()));
+    let shown = dialog.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+    });
+    fixture.idle(30);
+    assert!(matches!(toggled(&fixture, LABEL), Some(Mixed::Mixed)), "paragraphs that differ show the box mixed");
+    let boxed = fixture.by_label(LABEL).expect("the box is shown");
+    fixture.click(&boxed).idle(4);
+    assert!(matches!(toggled(&fixture, LABEL), Some(Mixed::Same(true))), "a click turns the mixed box on");
+
+    let ok = fixture.by_label("OK").expect("OK is shown");
+    fixture.click(&ok).idle(4);
+    let answer = dialog.borrow_mut().take_ok().expect("OK filed its answer");
+    assert_eq!(answer.format.contextual_spacing, Some(Some(true)), "the answer carries the box");
+}
+
+/// The command key follows the host's result path even on cancellation, which has no typed answer to carry it.
+#[trial]
+fn text_dialog_results_keep_the_opt_in_command_key_on_cancel_and_accept() {
+    use craft_text::ui::hyperlink::{CurrentLink, HyperlinkDialog};
+    use craft_text::ui::spelling::CheckSpellingDialog;
+    use craft_text::ui::tabs_dialog::TabStopsDialog;
+    use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
+
+    fn canceled<D: StackDialog>(plain: D, keyed: D, ctx: &egui::Context, expected: &str) {
+        let mut host = DialogHost::new();
+        host.open(plain);
+        assert!(host.cancel::<D>(ctx));
+        let (result, key) = host.take_keyed::<D>().expect("the cancellation is retained");
+        assert!(matches!(result, DialogResult::Cancel));
+        assert!(key.is_none(), "existing callers stay unkeyed");
+        host.open(keyed);
+        assert!(host.cancel::<D>(ctx));
+        let (result, key) = host.take_keyed::<D>().expect("the keyed cancellation is retained");
+        assert!(matches!(result, DialogResult::Cancel));
+        assert_eq!(key.as_deref(), Some(expected));
+    }
+
+    let ctx = egui::Context::default();
+    let key = String::from("text-command");
+    canceled(ParagraphDialog::new(ParagraphFormat::default()), ParagraphDialog::new(ParagraphFormat::default()).key(key.clone()), &ctx, &key);
+    canceled(TabStopsDialog::new(Vec::new(), 36.0), TabStopsDialog::new(Vec::new(), 36.0).key(key.clone()), &ctx, &key);
+    canceled(HyperlinkDialog::new(CurrentLink::None, None), HyperlinkDialog::new(CurrentLink::None, None).key(key.clone()), &ctx, &key);
+    canceled(CheckSpellingDialog::new(Vec::new()), CheckSpellingDialog::new(Vec::new()).key(key.clone()), &ctx, &key);
+    #[cfg(feature = "find")]
+    {
+        use craft_text::ui::find::{FindReplaceDialog, FindTab};
+        canceled(FindReplaceDialog::new("", FindTab::Find), FindReplaceDialog::new("", FindTab::Find).key(key.clone()), &ctx, &key);
+    }
+    let mut host = DialogHost::new();
+    host.open(ParagraphDialog::new(ParagraphFormat::default()).key(key.clone()));
+    assert!(host.confirm::<ParagraphDialog>(&ctx));
+    let (result, accepted_key) = host.take_keyed::<ParagraphDialog>().expect("the acceptance is retained");
+    assert!(matches!(result, DialogResult::Ok(_)));
+    assert_eq!(accepted_key.as_deref(), Some(key.as_str()));
+}
+
+/// A container measured around the controls and then shown at the measured width, as a pop-out shows its body: the
+/// controls' group spans the room, so the indent and spacing fields that fill it are inside the group and not cut at
+/// its edge.
+#[trial]
+fn paragraph_fields_stay_inside_the_controls_in_a_measured_container() {
+    const WIDTH: f32 = 290.0;
+    const EDGE: f32 = 0.5;
+    let values = ParagraphValues::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let controls = |ui: &mut Ui| {
+            ParagraphControls::new("Paragraph", &values).show(ui);
+        };
+        let _ = Stack::new().id_salt("measured").measure_in(ui, Proposal::Width(WIDTH), |ui, _| controls(ui));
+        let room = Rect::from_min_size(ui.max_rect().min, Vec2::new(WIDTH, 2000.0));
+        Stack::new().id_salt("measured").fill_width().show_at(ui, room, |ui, _| controls(ui));
+    });
+    fixture.room(Vec2::new(800.0, 2000.0)).settle();
+    let group = fixture.by_label("Paragraph").expect("the controls' group is shown").rect;
+    assert!(group.width() >= WIDTH - EDGE, "the controls span the {WIDTH} pt room: {group:?}");
+    for label in ["Indent left margin", "Indent right margin", "Indent first line", "Add space before paragraph", "Add space after paragraph"] {
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
+        assert!(group.expand(EDGE).contains_rect(field), "{label} {field:?} is inside the controls {group:?}");
+    }
+}
+
+/// The host's rows between the alignment rows and the indents count in the controls' measured height: a container
+/// measured around the controls is as tall as it shows, so a flyout sized by that measure reaches Hyphenate.
+#[trial]
+fn the_rows_between_count_in_the_measured_height_of_the_paragraph_controls() {
+    const WIDTH: f32 = 290.0;
+    let values = ParagraphValues::default();
+    let seen = Rc::new(Cell::new((Vec2::ZERO, Rect::NOTHING)));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let controls = |ui: &mut Ui| {
+            ParagraphControls::new("Paragraph", &values).show_with(ui, |ui| {
+                Button::new("Host row").show(ui);
+            });
+        };
+        let measured = Stack::new().id_salt("measured").measure_in(ui, Proposal::Width(WIDTH), |ui, _| controls(ui));
+        let room = Rect::from_min_size(ui.max_rect().min, Vec2::new(WIDTH, 2000.0));
+        let shown = Stack::new().id_salt("measured").show_at(ui, room, |ui, _| controls(ui));
+        out.set((measured, shown.output.rect));
+    });
+    fixture.room(Vec2::new(800.0, 2000.0)).settle();
+    let (measured, shown) = seen.get();
+    let host = fixture.by_label("Host row").expect("the host's row is shown");
+    let hyphenate = fixture.by_label("Hyphenate").expect("Hyphenate is shown");
+    assert!(host.rect.bottom() < hyphenate.rect.top(), "the host's row is above Hyphenate: {host:?}, {hyphenate:?}");
+    let reach = hyphenate.rect.bottom() - shown.top();
+    assert!(measured.y >= reach - 0.5, "the measure ({}) reaches Hyphenate's foot ({reach}) in {shown:?}", measured.y);
+}
+
+/// A value typed into a number field and not yet committed belongs to the edit target it was typed for: when the
+/// target changes, the controls drop it, though the new target has the same values, and Enter commits nothing.
+#[trial]
+fn changing_the_edit_target_drops_an_unfinished_value_in_every_paragraph_number_field() {
+    use craft_text::ui::character::ParagraphChange;
+    use egui::{Key, Modifiers};
+
+    let values = ParagraphValues {
+        start_indent: Some(10.0),
+        end_indent: Some(10.0),
+        first_line_indent: Some(10.0),
+        space_before: Some(10.0),
+        space_after: Some(10.0),
+        ..ParagraphValues::default()
+    };
+    let labels = ["Indent left margin", "Indent right margin", "Indent first line", "Add space before paragraph", "Add space after paragraph"];
+    for label in labels {
+        let target = Rc::new(Cell::new(0_u32));
+        let edits: Rc<RefCell<Vec<(u32, ParagraphChange)>>> = Rc::new(RefCell::new(Vec::new()));
+        let (shown_target, sink, shown_values) = (target.clone(), edits.clone(), values.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let current = shown_target.get();
+            let out = ParagraphControls::new("Paragraph", &shown_values).edit_target(current).show(ui);
+            sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().copied()).map(|change| (current, change)));
+        });
+        fixture.room(Vec2::new(402.0, 1200.0)).settle();
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("3+").settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "3+"), "{label}: the typed value is shown");
+
+        target.set(1);
+        fixture.settle();
+        assert!(!fixture.texts().iter().any(|text| text.text == "3+"), "{label}: the new target drops the typed value");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*edits.borrow(), [], "{label}: Enter commits nothing to the new target");
+
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("3+1").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(edits.borrow().iter().map(|(at, _)| *at).collect::<Vec<_>>(), [1], "{label}: a value typed for the new target commits to it");
+    }
+}

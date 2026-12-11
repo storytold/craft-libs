@@ -14,11 +14,13 @@ craft-proof = { git = "https://github.com/storytold/craft-libs", rev = "<commit>
 | Language | Spelling | Grammar | Hyphenation |
 |---|---|---|---|
 | English (en-US, en-CA, en-AU, en-GB and the British-spelling Englishes such as en-NZ) | SCOWL 2026 Hunspell dictionary per English + `en-extra.txt`, dialect policy (`en-variants.txt`); a dictionaries-folder English first; without SCOWL the installed Hunspell English, else the built-in Moby list ([below](#english-is-always-checked)) | yes | Moby list, our patterns, heuristic |
-| Polish, Portuguese, Italian | the installed Hunspell dictionary | yes | TeX patterns (embedded, or a Language pack) |
+| Polish, Portuguese (pt-BR; pt-PT and the regions that write like Portugal, such as pt-AO and pt-MZ, read `pt_PT`), Italian | the installed Hunspell dictionary | yes | TeX patterns (embedded, or a Language pack) |
 | Croatian, Turkish, Russian, Czech, Indonesian, Spanish (es, es-MX, es-419, es-UY) | the installed Hunspell dictionary (Russian also `ru-extra.txt`) | yes | Turkish and Russian rules; English fallback otherwise |
 | French (fr-FR, fr-CA and other French pack locales) | the installed Language pack or Hunspell dictionary; dictionary-driven elisions and accent-oriented suggestions | conservative typography and basic checks, with Quebec punctuation spacing in fr-CA | the Language pack (generic fr fallback) |
 | German | — | — | TeX patterns (embedded, or a Language pack) |
 | Bulgarian | — | — | syllable rules |
+| Gujarati, Hindi | the installed Hunspell dictionary (Gujarati: a word with a nukta also matches it without one; Hindi: nukta letters spelled either way) | generic checks | akshara rules (or a Language pack) |
+| Marathi (mr), Bengali (bn), Assamese (as), Punjabi in Gurmukhi (pa), Odia (or), Tamil (ta), Telugu (te), Kannada (kn), Malayalam (ml) | its Language pack or Hunspell dictionary, as any pack language | — | akshara rules (or a Language pack) |
 
 Grammar rules, suggestion tuning and the rule-based hyphenation are code: they work in every
 build.
@@ -63,9 +65,7 @@ The word lists and patterns live in [craft-i18n](https://github.com/storytold/cr
   grammar and the Hunspell languages work as before.
 - `CRAFT_I18N_REQUIRED=1` (releases) makes a missing directory or file an error.
 
-Tests that pin results of the data run only when every file the build embeds is there (`craft_proof_data`);
-`src/no_data.rs` runs every public entry point when none is (`craft_proof_no_data`). A partial
-data folder runs neither set.
+Tests that pin results of the data run only when every file the build embeds is there (`craft_proof_data`).
 
 - By default every carry-over locale is embedded: English, the German, Polish, Portuguese and
   Italian patterns and our own word supplements (`*-extra.txt`, MIT), as before Language packs.
@@ -246,7 +246,7 @@ NFC/NFD lookup with original ranges, suggestions and pack hyphenation. The opt-i
 dictionary gate fails when its input is missing; it never silently skips its assertions:
 
 ```sh
-WORDCRAFT_DICTIONARIES=/absolute/isolated/french-dictionary cargo test -p craft-proof --test french_dictionary -- --ignored
+WORDCRAFT_DICTIONARIES=/absolute/isolated/french-dictionary cargo test -p craft-proof --test it -- french_dictionary:: --ignored
 ```
 
 For a reproducible real-dictionary run, use Dicollecte 7.7 from LibreOffice/dictionaries

@@ -1,0 +1,850 @@
+//! Menu rows: the detail line under the label, the row's own tooltip, the sample column and which shortcut a row shows.
+
+use craft_behavior::MotionMode;
+use craft_host::target::Os;
+use craft_i18n::Direction;
+use craft_ui::buttons::Button;
+use craft_ui::contract::tooltip::DELAY;
+use craft_ui::contract::{CommandSet, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft_ui::list::{CommandHighlight, ThumbAspect};
+use craft_ui::menu::{ContextMenuShortcuts, Menu, MenuIcons, MenuItem, MenuRow, MenuShortcutType, ValueMark, menu_rows};
+use craft_ui::primitives::FacePaint;
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandRef, CommandState, Scope};
+use craft_ui::runtime::env::{Scale, with_env};
+use craft_ui::testing::{Fixture, Room, pointer, trial};
+use egui::Rect;
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+/// The rect each sample was painted in, by the face's key.
+type Cells = Arc<Mutex<HashMap<u64, Rect>>>;
+
+/// The texts painted inside `row` other than `label`.
+fn other_runs(fixture: &Fixture, row: Rect, label: &str) -> Vec<(String, Rect)> {
+    let runs = fixture.texts().iter().filter(|run| row.contains(run.rect.center()) && run.text != label);
+    runs.map(|run| (run.text.clone(), run.rect)).collect()
+}
+
+/// The painted run `text`.
+fn run(fixture: &Fixture, text: &str) -> Option<Rect> {
+    fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect)
+}
+
+#[trial]
+fn a_value_menu_shortcut_is_announced_and_selects_the_original_value() {
+    let picked = Rc::new(Cell::new(None));
+    let seen = picked.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open layer menu").show(ui);
+        Menu::new("Layer").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            let rows = [MenuRow::Shortcut(Entry::new(7, "Merge Down"), "F5".into()), MenuRow::from(Entry::new(8, "Layer Options"))];
+            if let Some(value) = menu_rows(ui, &rows) {
+                seen.set(Some(value));
+            }
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open layer menu").expect("the opener is shown");
+    fixture.click(&opener).settle();
+    let merge = fixture.by_label("Merge Down").expect("the entry is shown");
+    let plain = fixture.by_label("Layer Options").expect("the plain entry is shown");
+    let shortcut = run(&fixture, "F5").expect("the displayed shortcut is painted");
+    assert!(run(&fixture, "Merge Down").expect("the label is painted").right() < shortcut.left());
+    assert_eq!(fixture.tree().shortcut_of(merge.node).map(str::to_owned).as_deref(), Some("F5"));
+    assert_eq!(fixture.tree().shortcut_of(plain.node), None);
+
+    fixture.key(egui::Key::F5, egui::Modifiers::NONE).settle();
+    assert_eq!(picked.get(), None, "the hint does not register a shortcut");
+    let merge = fixture.by_label("Merge Down").expect("the menu stays open");
+    fixture.click(&merge).settle();
+    assert_eq!(picked.get(), Some(7));
+}
+
+/// Where the label, the sample and the shortcut of a row with all three lie under `direction`, and, for a
+/// `sample_only` row: whether its label text is painted, whether its name is in the access tree, and its sample.
+struct SampleRows {
+    label: Rect,
+    sample: Rect,
+    shortcut: Rect,
+    only_label_painted: bool,
+    only_named: bool,
+    only_sample: Rect,
+}
+
+fn sample_rows(direction: Direction) -> SampleRows {
+    let cells = Cells::default();
+    let painted = cells.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Menu::inline("Swatches").show(ui, |ui, _| {
+            let face = |key: u64| {
+                let painted = painted.clone();
+                FacePaint::new(key, move |_, rect| {
+                    painted.lock().unwrap().insert(key, rect);
+                })
+            };
+            MenuItem::new("Shade").sample(ThumbAspect::new(3, 1), face(1)).shortcut("F5").show(ui);
+            MenuItem::new("Ocean").sample(ThumbAspect::new(3, 1), face(2)).sample_only().show(ui);
+        });
+    });
+    fixture.direction(direction);
+    fixture.settle();
+    let cells = cells.lock().unwrap().clone();
+    SampleRows {
+        label: run(&fixture, "Shade").expect("the label is painted"),
+        sample: cells.get(&1).copied().unwrap_or(Rect::NOTHING),
+        shortcut: run(&fixture, "F5").expect("the shortcut is painted"),
+        only_label_painted: run(&fixture, "Ocean").is_some(),
+        only_named: fixture.by_label("Ocean").is_some(),
+        only_sample: cells.get(&2).copied().unwrap_or(Rect::NOTHING),
+    }
+}
+
+#[trial]
+fn a_row_sample_sits_between_the_label_and_the_shortcut_and_mirrors() {
+    let ltr = sample_rows(Direction::Ltr);
+    assert!(ltr.sample.width() > 0.0, "the sample is painted into a slot: {:?}", ltr.sample);
+    assert!(ltr.label.max.x <= ltr.sample.min.x + 0.5, "the sample follows the label: {:?} then {:?}", ltr.label, ltr.sample);
+    assert!(ltr.sample.max.x <= ltr.shortcut.min.x + 0.5, "and comes before the shortcut: {:?} then {:?}", ltr.sample, ltr.shortcut);
+
+    let rtl = sample_rows(Direction::Rtl);
+    assert!(rtl.sample.width() > 0.0, "the sample is painted under right-to-left too");
+    assert!(rtl.sample.max.x <= rtl.label.min.x + 0.5, "right to left, the sample lies left of the label: {:?} {:?}", rtl.sample, rtl.label);
+    assert!(rtl.shortcut.max.x <= rtl.sample.min.x + 0.5, "and the shortcut left of the sample: {:?} {:?}", rtl.shortcut, rtl.sample);
+
+    for (rows, direction) in [(&ltr, "left to right"), (&rtl, "right to left")] {
+        assert!(!rows.only_label_painted, "a sample-only row paints no label text ({direction})");
+        assert!(rows.only_named, "and keeps its label as its name in the access tree ({direction})");
+        assert!(rows.only_sample.width() > 0.0, "its sample takes the label's place ({direction})");
+    }
+}
+
+/// A row whose label sets the menu's width keeps `space.gap.section` between the label and its sample, as between the
+/// label and a shortcut, so a font's name does not run into its sample.
+#[trial]
+fn a_wide_label_keeps_the_section_gap_before_its_sample() {
+    const LABEL: &str = "A family name long enough to set the width of the whole menu";
+    let cells = Cells::default();
+    let painted = cells.clone();
+    let section = Rc::new(Cell::new(0.0));
+    let seen = Rc::clone(&section);
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(craft_ui::runtime::env::Env::of(ui).tokens.tokens().space.gap.section);
+        Menu::inline("Fonts").show(ui, |ui, _| {
+            let painted = painted.clone();
+            let face = FacePaint::new(1, move |_, rect| {
+                painted.lock().unwrap().insert(1, rect);
+            });
+            MenuItem::new(LABEL).sample(ThumbAspect::new(4, 1), face).show(ui);
+        });
+    });
+    fixture.settle();
+    let label = run(&fixture, LABEL).expect("the label is painted");
+    let sample = cells.lock().unwrap().get(&1).copied().expect("the sample is painted");
+    let (gap, section) = (sample.min.x - label.max.x, section.get());
+    assert!(section > 0.0, "the tokens give a section gap");
+    assert!(gap >= section - 0.5, "the sample stands {gap} after the label, under the section gap {section}: {label:?} then {sample:?}");
+}
+
+/// The app commands the shortcut trial's rows bind, each with a chord.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "menuRowsTrial")]
+#[non_exhaustive]
+enum RowCommand {
+    #[command(label = "Find", default = "Cmd+K", modal = "always")]
+    Find,
+    #[command(label = "Replace", default = "Cmd+J", modal = "always")]
+    Replace,
+    #[command(label = "Jump", default = "Cmd+L", modal = "always")]
+    Jump,
+}
+
+#[trial]
+fn a_caller_shortcut_wins_over_the_bound_commands_chord_and_hide_shortcut_shows_none() {
+    let mut fixture = Fixture::new(|ui| {
+        Menu::inline("Search").show(ui, |ui, _| {
+            MenuItem::command(RowCommand::Find).show(ui);
+            MenuItem::command(RowCommand::Replace).shortcut("X").show(ui);
+            MenuItem::command(RowCommand::Jump).hide_shortcut().show(ui);
+            MenuItem::new("Plain").show(ui);
+        });
+    });
+    for command in [RowCommand::Find, RowCommand::Replace, RowCommand::Jump] {
+        fixture.command_state(command, CommandState::new());
+    }
+    fixture.settle();
+    let row = |fixture: &Fixture, label: &str| fixture.by_label(label).expect("each row is in the access tree");
+    let listed = |fixture: &Fixture, label: &str| {
+        let node = row(fixture, label).node;
+        fixture.tree().shortcut_of(node).map(str::to_owned)
+    };
+
+    let find = row(&fixture, "Find");
+    assert!(!other_runs(&fixture, find.rect, "Find").is_empty(), "a command row shows its command's chord");
+    assert!(listed(&fixture, "Find").is_some(), "and lists it as its shortcut");
+
+    let replace = row(&fixture, "Replace");
+    let shown: Vec<String> = other_runs(&fixture, replace.rect, "Replace").into_iter().map(|(text, _)| text).collect();
+    assert_eq!(shown, ["X"], "the caller's shortcut text wins over the chord");
+    assert_eq!(listed(&fixture, "Replace").as_deref(), Some("X"), "and is the row's listed shortcut");
+
+    let jump = row(&fixture, "Jump");
+    assert!(other_runs(&fixture, jump.rect, "Jump").is_empty(), "a hidden shortcut paints none");
+    assert_eq!(listed(&fixture, "Jump"), None, "and lists none");
+
+    let plain = row(&fixture, "Plain");
+    assert!(other_runs(&fixture, plain.rect, "Plain").is_empty(), "a row with no command and no text shows no shortcut");
+    assert_eq!(listed(&fixture, "Plain"), None, "and lists none");
+}
+
+/// A caller's shortcut text that is a word draws in the scope's language, the same text the row lists as its shortcut.
+#[trial]
+fn a_callers_shortcut_word_draws_translated_as_it_is_listed() {
+    use craft_i18n::{Word, WordRows};
+    use craft_ui::runtime::env::{Label, WordsOverride};
+    const TWICE: Word = Word::keyed("menuRowsTrial.twice", "Twice");
+    let mut fixture = Fixture::new(|ui| {
+        with_env(
+            ui,
+            |env| env.words = Some(WordsOverride::Overlay(WordRows::new().row(TWICE, "Zweimal"))),
+            |ui| {
+                Menu::inline("Keys").show(ui, |ui, _| {
+                    MenuItem::new("Plain").shortcut(Label::Word(TWICE)).show(ui);
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let row = fixture.by_label("Plain").expect("the row");
+    let shown: Vec<String> = other_runs(&fixture, row.rect, "Plain").into_iter().map(|(text, _)| text).collect();
+    let listed = fixture.tree().shortcut_of(row.node).map(str::to_owned);
+    assert!(!shown.is_empty() && !shown.iter().any(|text| text == "Twice"), "the shortcut draws translated: {shown:?}");
+    assert_eq!(listed.as_deref(), shown.first().map(String::as_str), "the drawn and the listed shortcut are one text");
+}
+
+/// A command row's shortcut part is named by its chord spoken, the name its `Kbd` face gives itself, not by the row's
+/// command label.
+#[trial]
+fn a_command_rows_shortcut_part_is_named_by_its_chord_spoken() {
+    let save =
+        CommandDef::new(CommandRef::new("demo.save"), "Save", Scope::app()).with_default(Binding::parse("Cmd+S").expect("the trial's chord parses"));
+    let catalog = AppCatalog::new(vec![save], 1).expect("the trial's catalog is valid");
+    let mut fixture = Fixture::new(|ui| {
+        Menu::inline("m").show(ui, |ui, _| {
+            MenuItem::command(CommandRef::new("demo.save")).show(ui);
+        });
+    });
+    fixture.os(Os::Linux).commands(CommandInput::new().catalog(catalog));
+    fixture.settle();
+    let row = fixture.by_label("Save").expect("the row is named by its command");
+    let shortcut = fixture.by_label("Ctrl+S").expect("a node is named by the row's chord spoken");
+    assert!(row.rect.contains(shortcut.rect.center()), "the chord's node is the row's shortcut part: {:?} in {:?}", shortcut.rect, row.rect);
+    assert_ne!(shortcut.node, row.node, "the chord names the shortcut part's sub-node, not the row");
+}
+
+#[trial]
+fn a_detail_shows_as_a_second_line_under_the_label() {
+    let mut fixture = Fixture::new(|ui| {
+        Menu::inline("Paper").show(ui, |ui, _| {
+            MenuItem::new("Letter").show(ui);
+            MenuItem::new("A4").detail("210 × 297 mm").show(ui);
+        });
+    });
+    fixture.settle();
+    let plain = fixture.by_label("Letter").expect("the plain row").rect;
+    let detailed = fixture.by_label("A4").expect("the row with a detail").rect;
+    assert!(detailed.height() > plain.height(), "the row with a detail is a line taller");
+    let text = |wanted: &str| fixture.texts().iter().find(|run| run.text == wanted).map(|run| run.rect).expect("the run is painted");
+    let (label, detail) = (text("A4"), text("210 × 297 mm"));
+    assert!(detail.min.y >= label.max.y - 0.5, "the detail lies under the label");
+    assert!((detail.min.x - label.min.x).abs() < 1.0, "the detail starts where the label starts");
+}
+
+#[trial]
+fn a_row_shows_its_tooltip_when_the_pointer_rests_on_it_in_an_open_menu() {
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Edit").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::new("Undo").tooltip("Take back the last change".to_owned()).show(ui);
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let row = fixture.by_label("Undo").expect("the menu is open").center();
+    fixture.frame(vec![pointer::moved(row)]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "Take back the last change"), "the row's tooltip shows");
+}
+
+#[trial]
+fn a_letter_no_row_takes_while_a_menu_is_open_does_not_reach_the_text_field_under_it() {
+    let text = std::rc::Rc::new(std::cell::RefCell::new("hello".to_owned()));
+    let held = text.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = held.borrow_mut();
+        let field = craft_ui::text::TextField::new("Name", craft_ui::contract::Bind::bound(&mut *value)).own_context_menu().show(ui);
+        Menu::context("Field menu", &field.response).show(ui, |ui, _| {
+            MenuItem::new("Copy").show(ui);
+            MenuItem::new("Paste").show(ui);
+        });
+    });
+    fixture.settle();
+    let at = fixture.by_label("Name").expect("the field").center();
+    fixture.click_at(at);
+    fixture.settle();
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    fixture.settle();
+    assert!(fixture.by_label("Copy").is_some(), "the context menu is open over the field");
+    fixture.type_text("q");
+    fixture.settle();
+    assert_eq!(*text.borrow(), "hello", "the letter does not reach the field");
+}
+
+/// A radio row that is not the choice shows an empty ring in its mark column, so the choices read as a group; the
+/// chosen one shows the dot.
+#[trial]
+fn an_unchosen_radio_row_shows_an_empty_ring() {
+    let mut fixture = Fixture::new(|ui| {
+        Menu::inline("Zoom").show(ui, |ui, _| {
+            MenuItem::new("Fit").radio_mark(false).show(ui);
+        });
+    });
+    fixture.settle();
+    let shapes = fixture.frame_shapes();
+    let ring = shapes.iter().any(|shape| match shape {
+        egui::Shape::Circle(circle) => circle.stroke.width > 0.0 && circle.fill == egui::Color32::TRANSPARENT,
+        _ => false,
+    });
+    assert!(ring, "an unchosen radio row paints a ring");
+}
+
+/// The fills painted as rects inside `row`, a row's highlight among them.
+fn fills_in(shapes: &[egui::Shape], row: egui::Rect) -> Vec<egui::Color32> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.fill.a() > 0 && row.expand(0.5).contains_rect(rect.rect) && rect.rect.height() > row.height() / 2.0 => {
+                Some(rect.fill)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A menu highlight switches rows in the frame that moves the pointer onto the next row
+/// itself: the row it reaches paints the full highlight and the row it left none, with no time passing in between, so the
+/// highlight never trails the pointer (photocraft#15477).
+#[trial]
+fn the_menu_highlight_moves_to_the_next_row_in_the_frame_the_pointer_reaches_it() {
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Edit").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::new("Undo").show(ui);
+            MenuItem::new("Redo").show(ui);
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let (undo, redo) = (fixture.by_label("Undo").expect("the menu is open").rect, fixture.by_label("Redo").expect("the second row").rect);
+    fixture.frame(vec![pointer::moved(undo.center())]);
+    fixture.settle();
+    let shapes = fixture.frame_shapes();
+    let [lit] = fills_in(&shapes, undo)[..] else { panic!("the row under the pointer paints one highlight: {:?}", fills_in(&shapes, undo)) };
+    assert!(fills_in(&shapes, redo).is_empty(), "the other row paints no highlight");
+    let shapes = fixture.frame_shapes_with(vec![pointer::moved(redo.center())]);
+    assert_eq!(fills_in(&shapes, redo), [lit], "the row the pointer reached paints the full highlight at once");
+    assert!(fills_in(&shapes, undo).is_empty(), "the row the pointer left paints no highlight at once: {:?}", fills_in(&shapes, undo));
+}
+
+/// The fill of an open menu's row under the pointer, with `highlight` set at the root or the default.
+fn lit_fill(highlight: Option<CommandHighlight>) -> egui::Color32 {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                if let Some(highlight) = highlight {
+                    overrides.values.set(highlight);
+                }
+            },
+            |ui| {
+                let opener = Button::new("Open").show(ui);
+                Menu::new("Edit").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    MenuItem::new("Undo").show(ui);
+                    MenuItem::new("Redo").show(ui);
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let undo = fixture.by_label("Undo").expect("the menu is open").rect;
+    let shapes = fixture.frame_shapes_with(vec![pointer::moved(undo.center())]);
+    let [lit] = fills_in(&shapes, undo)[..] else { panic!("the row under the pointer paints one highlight: {:?}", fills_in(&shapes, undo)) };
+    lit
+}
+
+/// An app that sets `CommandHighlight::Hover` at its root gets a highlight other than the default accent on the row
+/// under the pointer, and the menu still shows which row is active.
+#[trial]
+fn a_root_command_highlight_changes_the_active_rows_fill() {
+    assert_eq!(lit_fill(Some(CommandHighlight::Accent)), lit_fill(None), "the accent is the default");
+    assert_ne!(lit_fill(Some(CommandHighlight::Hover)), lit_fill(None), "the hover highlight is not the accent");
+}
+
+/// An open value menu of "Fit" and the current "100%" under the value mark `mark`: the fixture, and each row's rect.
+fn value_menu(mark: ValueMark) -> (Fixture, Rect, Rect) {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(mark);
+            },
+            |ui| {
+                let entries = [Entry::new(0u8, "Fit"), Entry::new(1u8, "100%").checked(true)];
+                let opener = Button::new("Zoom").show(ui);
+                let _ = Menu::new("Zoom").values().opened_by(&opener, Trigger::Click).pick(ui, &entries);
+            },
+        );
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Zoom").expect("the opener");
+    fixture.click(&opener).settle();
+    let fit = fixture.by_label("Fit").expect("the menu is open").rect;
+    let current = fixture.by_label("100%").expect("the current row").rect;
+    (fixture, fit, current)
+}
+
+/// Whether `shapes` paint a circle: a radio row's ring or dot.
+fn paints_circle(shapes: &[egui::Shape]) -> bool {
+    shapes.iter().any(|shape| matches!(shape, egui::Shape::Circle(_)))
+}
+
+/// A value menu under `ValueMark::Fill` marks its current row with a fill and draws no radio circles; the default
+/// keeps the radio rows, with no fill on the current row.
+#[trial]
+fn a_filled_value_menu_fills_the_current_row_and_draws_no_radio_marks() {
+    let (mut fixture, _, current) = value_menu(ValueMark::Radio);
+    let shapes = fixture.frame_shapes();
+    assert!(paints_circle(&shapes), "the default value menu paints radio marks");
+    assert!(fills_in(&shapes, current).is_empty(), "the default value menu paints no fill on its current row");
+
+    let (mut fixture, fit, current) = value_menu(ValueMark::Fill);
+    let shapes = fixture.frame_shapes();
+    assert!(!paints_circle(&shapes), "a filled value menu paints no radio marks");
+    assert_eq!(fills_in(&shapes, current).len(), 1, "the current row paints the selection fill");
+    assert!(fills_in(&shapes, fit).is_empty(), "another row paints no fill");
+}
+
+/// A button whose menu is open shows it: it paints the pressed plate while the menu shows, with the pointer away, and
+/// none once the menu has closed.
+#[trial]
+fn a_button_shows_open_while_the_menu_it_opened_shows() {
+    let mut fixture = Fixture::new(|ui| {
+        let opener = Button::new("Effects").show(ui);
+        Menu::new("Effects").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::new("Glow").show(ui);
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Effects").expect("the opener").rect;
+    let away = opener.right_bottom() + egui::vec2(200.0, 200.0);
+    let rest = fills_in(&fixture.frame_shapes_with(vec![pointer::moved(away)]), opener);
+    fixture.click_at(opener.center()).settle();
+    fixture.frame(vec![pointer::moved(fixture.by_label("Glow").expect("the menu is open").rect.center())]);
+    fixture.settle();
+    let open = fills_in(&fixture.frame_shapes(), opener);
+    assert!(open.len() > rest.len(), "the opener paints a plate while its menu is open: {open:?} against {rest:?}");
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    let closed = fills_in(&fixture.frame_shapes_with(vec![pointer::moved(away)]), opener);
+    assert_eq!(closed, rest, "the plate goes with the menu");
+}
+
+/// A label long enough that a menu of it is wider than a popup's least width, so a sample column shows in the width.
+const LONG: &str = "Neue Grotesk Display Condensed Extra Light Italic";
+
+/// An open "Font family" menu of a long-labelled row and a short one, with a wide and a narrow sample when `samples`:
+/// the fixture and where the samples were painted.
+fn font_family(samples: bool) -> (Fixture, Cells) {
+    let cells = Cells::default();
+    let painted = cells.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Font family").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            for (key, label, wide) in [(1_u64, LONG, 12_u16), (2, "Mono", 6)] {
+                let mut row = MenuItem::new(label);
+                if samples {
+                    let painted = painted.clone();
+                    row = row.sample(
+                        ThumbAspect::new(wide, 1),
+                        FacePaint::new(key, move |_, rect| {
+                            painted.lock().unwrap().insert(key, rect);
+                        }),
+                    );
+                }
+                row.show(ui);
+            }
+        });
+    });
+    // A window's room, so the long row shows unelided beside its sample.
+    fixture.in_room(Room::Window).settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    (fixture, cells)
+}
+
+/// A font menu's samples sit in one column after the labels: the narrower sample starts where the wider one does,
+/// and the column widens the menu by the widest sample once. A menu without samples reserves no column.
+#[trial]
+fn a_level_with_samples_shares_one_sample_column_and_a_level_without_has_none() {
+    let (sampled, cells) = font_family(true);
+    let cells = cells.lock().unwrap().clone();
+    let (wide, narrow) = (cells[&1], cells[&2]);
+    assert!(wide.width() > narrow.width(), "the aspect sets a sample's width");
+    assert!((wide.height() - narrow.height()).abs() < 0.5, "every sample is as high as its row's text line");
+    assert!((wide.min.x - narrow.min.x).abs() < 0.5, "the narrower sample starts where the wider one does: one column");
+    let row = |fixture: &Fixture, label: &str| fixture.by_label(label).expect("the menu is open").rect;
+    assert!(row(&sampled, "Mono").expand(0.5).contains_rect(narrow), "the sample lies inside its row");
+    let label = |text: &str| sampled.texts().iter().find(|run| run.text == text).map(|run| run.rect).expect("the label is painted");
+    assert!(label(LONG).max.x <= wide.min.x + 0.5, "the long label ends before the column");
+
+    let (plain, none) = font_family(false);
+    assert!(none.lock().unwrap().is_empty(), "a level without samples paints none");
+    let grown = row(&sampled, "Mono").width() - row(&plain, "Mono").width();
+    assert!(grown >= wide.width() && grown < wide.width() + narrow.width(), "the column is the widest sample and its gap, once: {grown}");
+}
+
+#[trial]
+fn the_open_submenu_parent_keeps_the_accent_when_the_pointer_enters_its_child() {
+    for scale in [1.0, 1.25, 1.5] {
+        let parent_state = Rc::new(Cell::new((false, false)));
+        let observed = Rc::clone(&parent_state);
+        let mut fixture = Fixture::new(move |ui| {
+            let opener = Button::new("Open").show(ui);
+            Menu::new("Filter").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                MenuItem::new("Liquify").show(ui);
+                let blur = Menu::submenu_row(ui, "Blur", |ui, _| {
+                    for label in ["Average", "Gaussian Blur", "Motion Blur", "Shape Blur", "Smart Blur"] {
+                        MenuItem::new(label).show(ui);
+                    }
+                });
+                observed.set((blur.active, blur.submenu_open));
+                Menu::submenu_row(ui, "Distort", |ui, _| {
+                    MenuItem::new("Wave").show(ui);
+                });
+            });
+        });
+        fixture.os(Os::Windows).room(egui::vec2(660.0, 460.0)).scale(Scale::new(scale)).motion(MotionMode::Off).settle();
+        let opener = fixture.by_label("Open").expect("the opener");
+        fixture.click(&opener).settle();
+        let plain = fixture.by_label("Liquify").expect("the plain row").rect;
+        let parent = fixture.by_label("Blur").expect("the submenu row").rect;
+        let sibling = fixture.by_label("Distort").expect("the sibling submenu row").rect;
+
+        let shapes = fixture.frame_shapes_with(vec![pointer::moved(plain.center())]);
+        let accent = fills_in(&shapes, plain);
+        assert_eq!(accent.len(), 1, "the plain row paints one highlight at {scale}×");
+
+        let shapes = fixture.frame_shapes_with(vec![pointer::moved(parent.center())]);
+        assert_eq!(fills_in(&shapes, parent), accent, "the submenu row immediately uses the same highlight at {scale}×");
+        assert_eq!(parent_state.get(), (true, true), "the parent is active and open while hovered");
+        let child = fixture.by_label("Average").expect("the submenu opens on hover").rect;
+
+        fixture.frame(vec![pointer::moved(parent.center())]);
+        let crossing = egui::pos2(sibling.max.x - 2.0, sibling.center().y);
+        let shapes = fixture.frame_shapes_with(vec![pointer::moved(crossing)]);
+        assert_eq!(fills_in(&shapes, sibling), accent, "the crossed sibling highlights immediately at {scale}×");
+        assert_ne!(fills_in(&shapes, parent), accent, "while aiming through a sibling, the parent keeps its subdued tint");
+        assert!(fixture.by_label("Average").is_some() && fixture.by_label("Wave").is_none(), "aim still holds the original submenu open");
+
+        let shapes = fixture.frame_shapes_with(vec![pointer::moved(child.center())]);
+        assert_eq!(fills_in(&shapes, child), accent, "the child row immediately uses the same highlight at {scale}×");
+        assert_eq!(parent_state.get(), (false, true), "the parent remains open with the active row now in its submenu");
+        assert_eq!(fills_in(&shapes, parent), accent, "the parent keeps its accent while its child is active at {scale}×");
+    }
+}
+
+/// A menu row stands `size.row.menu` high (VectorCraft's 29-point rows), and an app that sets only the control height
+/// keeps its rows a control high.
+#[trial]
+fn a_menu_row_stands_a_menu_row_high() {
+    let row = |overrides: &[(&str, f32)]| {
+        let mut sizes = craft_theme::AppSizes::default();
+        for (path, value) in overrides {
+            sizes.all.insert((*path).to_owned(), craft_theme::SizeValue::Number(*value));
+        }
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = Arc::new(sizes);
+        let mut fixture = Fixture::new(|ui| {
+            Menu::inline("File").show(ui, |ui, _| {
+                MenuItem::new("Open").show(ui);
+                MenuItem::new("Save").show(ui);
+            });
+        });
+        fixture.root(root).settle();
+        fixture.by_label("Save").expect("the row is shown").rect.height()
+    };
+    let (standard, menu, control) = (row(&[]), row(&[("size.row.menu", 44.0)]), row(&[("size.control.md", 44.0)]));
+    assert!(menu > standard + 10.0, "a taller menu row raises the row: {standard} then {menu}");
+    assert!((control - menu).abs() < 0.5, "a row follows the control height when the app sets no menu row: {control} and {menu}");
+}
+
+/// The stroke inside `row` that is a flat two-point line: the mixed dash, when the row paints one. Its left edge
+/// stays in the row's mark column, before the label.
+fn dash_in(shapes: &[egui::Shape], row: Rect) -> Option<Rect> {
+    shapes.iter().find_map(|shape| match shape {
+        egui::Shape::Path(path) if !path.closed && path.points.len() == 2 && path.points[0].y == path.points[1].y => {
+            let dash = Rect::from_two_pos(path.points[0], path.points[1]).expand(path.stroke.width / 2.0);
+            (row.contains_rect(dash) && dash.min.x - row.min.x < 40.0).then_some(dash)
+        }
+        _ => None,
+    })
+}
+
+/// A mixed row paints the framework's mixed dash in its mark column and reports the mixed state, where a checked
+/// row paints the tick and reports On: checked, but not in use.
+#[trial]
+fn a_mixed_menu_row_paints_the_dash_and_reports_mixed() {
+    use craft_behavior::Mixed;
+    use craft_ui::testing::access::NodeKey;
+    let ids = Rc::new(Cell::new((egui::Id::NULL, egui::Id::NULL)));
+    let seen = ids.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Menu::inline("View").show(ui, |ui, _| {
+            let mixed = MenuItem::new("Snap").check(true).mixed().show(ui).response.id;
+            let on = MenuItem::new("Rulers").check(true).show(ui).response.id;
+            seen.set((mixed, on));
+        });
+    });
+    fixture.settle();
+    let (mixed, on) = ids.get();
+    let tree = fixture.tree();
+    assert_eq!(tree.toggled_of(NodeKey::of(mixed)), Some(Mixed::Mixed), "the mixed row reports the mixed state");
+    assert_eq!(tree.toggled_of(NodeKey::of(on)), Some(Mixed::Same(true)), "a checked row still reports checked");
+    let shapes = fixture.frame_shapes();
+    let (snap, rulers) = (fixture.by_label("Snap").expect("the mixed row").rect, fixture.by_label("Rulers").expect("the checked row").rect);
+    let dash = dash_in(&shapes, snap).expect("the mixed row paints the dash in its mark column");
+    assert!(dash.width() >= 4.0 && dash.height() <= 4.0, "the mark is a dash, not a tick: {dash:?}");
+    assert!(dash_in(&shapes, rulers).is_none(), "the checked row paints no dash");
+}
+
+/// The mark decides what the row says: a row given both a radio mark and the mixed mark paints the radio, so it
+/// reports checked rather than mixed. `flags` follows the mark it actually paints.
+#[trial]
+fn a_radio_mark_wins_over_the_mixed_mark_in_look_and_state() {
+    use craft_behavior::Mixed;
+    use craft_ui::testing::access::NodeKey;
+    let ids = Rc::new(Cell::new((egui::Id::NULL, egui::Id::NULL)));
+    let seen = ids.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Menu::inline("View").show(ui, |ui, _| {
+            let both = MenuItem::new("Snap").radio_mark(true).mixed().show(ui).response.id;
+            let dashed = MenuItem::new("Rulers").mixed().show(ui).response.id;
+            seen.set((both, dashed));
+        });
+    });
+    fixture.settle();
+    let (both, dashed) = ids.get();
+    let tree = fixture.tree();
+    assert_eq!(tree.toggled_of(NodeKey::of(both)), Some(Mixed::Same(true)), "the row showing the radio reports checked");
+    assert_eq!(tree.toggled_of(NodeKey::of(dashed)), Some(Mixed::Mixed), "a mixed row on its own still reports mixed");
+    let shapes = fixture.frame_shapes();
+    let (snap, rulers) = (fixture.by_label("Snap").expect("the row with both marks").rect, fixture.by_label("Rulers").expect("the mixed row").rect);
+    assert!(dash_in(&shapes, snap).is_none(), "the radio mark wins the mark column, so no dash is painted");
+    assert!(dash_in(&shapes, rulers).is_some(), "the mixed row on its own paints the dash");
+}
+
+/// The flags a row reports, straight from `flags`: Mixed is set and Checked cleared for a mixed row, even one whose
+/// props say checked, and a row whose radio mark won says Checked with no Mixed. The a11y emit maps Mixed first, so
+/// only these flags pin the clearing.
+#[trial]
+fn a_mixed_row_flags_mixed_and_clears_checked() {
+    use craft_ui::contract::Component as _;
+    use craft_ui::style::Flags;
+    let mixed = MenuItem::new("Snap").check(true).mixed().flags();
+    assert!(mixed.contains(Flags::MIXED), "the mixed row sets Mixed");
+    assert!(!mixed.contains(Flags::CHECKED), "the mixed row clears Checked, as its mark is the dash");
+    let on = MenuItem::new("Rulers").check(true).flags();
+    assert!(on.contains(Flags::CHECKED) && !on.contains(Flags::MIXED), "a checked row says Checked and nothing else");
+    let radio = MenuItem::new("Fit").radio_mark(true).mixed().flags();
+    assert!(radio.contains(Flags::CHECKED) && !radio.contains(Flags::MIXED), "the row showing the radio says Checked, not Mixed");
+    let plain = MenuItem::new("Show Grid").flags();
+    assert!(!plain.intersects(Flags::CHECKED | Flags::MIXED), "a plain row says neither");
+}
+
+/// The texts painted beside a row's label: the shortcut a row shows.
+fn beside(fixture: &Fixture, label: &str) -> Vec<String> {
+    let row = fixture.by_label(label).unwrap_or_else(|| panic!("the row {label} shows")).rect;
+    other_runs(fixture, row, label).into_iter().map(|(text, _)| text).collect()
+}
+
+/// The shortcut texts the rows show under the root value `shortcuts`: Copy of a menu a right click on "Target" opens,
+/// Paste of its submenu, and Cut of a menu a click on "Tools" opens.
+fn shown_shortcuts(shortcuts: ContextMenuShortcuts) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(shortcuts);
+            },
+            |ui| {
+                ui.horizontal(|ui| {
+                    let target = Button::new("Target").show(ui);
+                    Menu::context("Edit", &target).show(ui, |ui, _| {
+                        MenuItem::new("Copy").shortcut("Ctrl+C").show(ui);
+                        Menu::submenu_row(ui, "More", |ui, _| {
+                            MenuItem::new("Paste").shortcut("Ctrl+V").show(ui);
+                        });
+                    });
+                    let tools = Button::new("Tools").show(ui);
+                    Menu::new("Tools menu").opened_by(&tools, Trigger::Click).show(ui, |ui, _| {
+                        MenuItem::new("Cut").shortcut("Ctrl+X").show(ui);
+                    });
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let tools = fixture.by_label("Tools").expect("the tools button");
+    fixture.click(&tools).settle();
+    let in_click = beside(&fixture, "Cut");
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    let at = fixture.by_label("Target").expect("the target").center();
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    fixture.settle();
+    let in_context = beside(&fixture, "Copy");
+    let more = fixture.by_label("More").expect("the submenu row").center();
+    fixture.frame(vec![pointer::moved(more)]);
+    fixture.advance(1.0);
+    fixture.settle();
+    let in_submenu = beside(&fixture, "Paste");
+    (in_context, in_submenu, in_click)
+}
+
+/// An app that hides a context menu's shortcuts (`ContextMenuShortcuts::Hidden`, FilmCraft's) gets none on the rows of
+/// a menu a right click opens, nor on its submenu's, while a menu a click opens keeps them; by default all show.
+#[trial]
+fn hidden_context_menu_shortcuts_leave_a_right_click_menu_without_them_and_keep_a_click_menus() {
+    let (context, submenu, click) = shown_shortcuts(ContextMenuShortcuts::Shown);
+    assert!(context.iter().any(|text| text == "Ctrl+C"), "by default a context menu row shows its shortcut: {context:?}");
+    assert!(submenu.iter().any(|text| text == "Ctrl+V"), "and so does its submenu's: {submenu:?}");
+    assert!(click.iter().any(|text| text == "Ctrl+X"), "as a click menu's row does: {click:?}");
+    let (context, submenu, click) = shown_shortcuts(ContextMenuShortcuts::Hidden);
+    assert!(context.is_empty(), "hidden, a context menu row shows no shortcut: {context:?}");
+    assert!(submenu.is_empty(), "nor does its submenu's: {submenu:?}");
+    assert!(click.iter().any(|text| text == "Ctrl+X"), "a click menu's row keeps its shortcut: {click:?}");
+}
+
+/// The heights of the label "Copy" and its shortcut "Ctrl+C" in an open click menu under the root value `shortcuts`.
+fn label_and_shortcut_heights(shortcuts: MenuShortcutType) -> (f32, f32) {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(shortcuts);
+            },
+            |ui| {
+                let opener = Button::new("Edit").show(ui);
+                Menu::new("Edit menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    MenuItem::new("Copy").shortcut("Ctrl+C").show(ui);
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Edit").expect("the opener");
+    fixture.click(&opener).settle();
+    let label = run(&fixture, "Copy").expect("the label");
+    let shortcut = run(&fixture, "Ctrl+C").expect("the shortcut");
+    (label.height(), shortcut.height())
+}
+
+/// By default a menu row's shortcut reads in the smaller caption a `Kbd` takes elsewhere.
+#[trial]
+fn a_menu_rows_shortcut_reads_smaller_than_its_label_by_default() {
+    let (label, shortcut) = label_and_shortcut_heights(MenuShortcutType::Caption);
+    assert!(shortcut < label - 0.5, "the shortcut is the smaller caption: label {label}, shortcut {shortcut}");
+}
+
+/// Under `MenuShortcutType::Label` (FilmCraft's) a menu row's shortcut reads at its label's size, as a native menu's
+/// does.
+#[trial]
+fn a_label_type_menu_shortcut_and_label_share_one_text_size() {
+    let (label, shortcut) = label_and_shortcut_heights(MenuShortcutType::Label);
+    assert!((label - shortcut).abs() < 0.5, "one text size: label {label}, shortcut {shortcut}");
+}
+
+/// Where the labels "New" (a row naming an icon) and "Rulers" (a checked row) of an open click menu start under the
+/// root value `icons`.
+fn label_starts(icons: MenuIcons) -> (f32, f32) {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(icons);
+            },
+            |ui| {
+                let opener = Button::new("File").show(ui);
+                Menu::new("File menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    MenuItem::new("New").icon(craft_behavior::IconId::new("image")).show(ui);
+                    MenuItem::new("Rulers").icon(craft_behavior::IconId::new("image")).check(true).show(ui);
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let opener = fixture.by_label("File").expect("the opener");
+    fixture.click(&opener).settle();
+    let start = |text: &str| run(&fixture, text).unwrap_or_else(|| panic!("the label {text} shows")).left();
+    (start("New"), start("Rulers"))
+}
+
+/// An app whose menus show no icons (`MenuIcons::Hidden`, FilmCraft's) reserves no icon slot: with a row that has both
+/// a check and an icon, the lead column holds two slots while icons show and one, the mark's, while they are hidden, so
+/// every row's label starts nearer the menu's edge and the labels still line up after the mark.
+#[trial]
+fn hidden_menu_icons_drop_the_icon_column_and_keep_the_mark_column() {
+    let (new_shown, rulers_shown) = label_starts(MenuIcons::Shown);
+    let (new_hidden, rulers_hidden) = label_starts(MenuIcons::Hidden);
+    assert!(new_hidden < new_shown, "hidden, the icon column is gone: {new_hidden} against {new_shown}");
+    assert!(rulers_hidden < rulers_shown, "and every row's label moves with it: {rulers_hidden} against {rulers_shown}");
+    assert!((new_hidden - rulers_hidden).abs() < 0.5, "the labels still line up: {new_hidden} against {rulers_hidden}");
+}
+
+/// Where the label "Cut" of an open iconless click menu starts, with a check row ("Enable") beside it or a plain one.
+fn cut_start(checkable: bool) -> f32 {
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(MenuIcons::Hidden);
+            },
+            |ui| {
+                let opener = Button::new("Clip").show(ui);
+                Menu::new("Clip menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    MenuItem::new("Cut").show(ui);
+                    let enable = MenuItem::new("Enable");
+                    if checkable { enable.check(false) } else { enable }.show(ui);
+                });
+            },
+        );
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Clip").expect("the opener");
+    fixture.click(&opener).settle();
+    run(&fixture, "Cut").expect("the label Cut shows").left()
+}
+
+/// A menu none of whose rows can be checked reserves no mark column: its labels start nearer the menu's edge than
+/// beside a check row, unchecked as it may be (FilmCraft's menus only mark the rows that can be checked).
+#[trial]
+fn a_menu_without_check_rows_reserves_no_mark_column() {
+    let (plain, beside_check) = (cut_start(false), cut_start(true));
+    assert!(plain < beside_check, "with no check row the label starts nearer the edge: {plain} against {beside_check}");
+}
