@@ -96,6 +96,15 @@ impl DolbyVisionSummary {
     pub fn base_layer_compatible(&self) -> bool {
         matches!(self.base_layer(), BaseLayer::Hdr10 | BaseLayer::Sdr | BaseLayer::Hlg | BaseLayer::UltraHdBlurayHdr)
     }
+
+    /// "8.4 (HLG base layer)": the profile and the base layer signal compatibility ID, the way
+    /// Dolby numbers a configuration (8.1, 8.2, 8.4), then the [`name`](BaseLayer::name) of its
+    /// [`base_layer`](Self::base_layer) in brackets, as `translate` gives it. An app uses that
+    /// name as its translation key; `String::from` keeps it English. The caption an app shows the
+    /// label under, such as "Dolby Vision", is the app's.
+    pub fn label(&self, translate: impl FnOnce(&'static str) -> String) -> String {
+        format!("{}.{} ({})", self.profile, self.bl_signal_compatibility_id, translate(self.base_layer().name()))
+    }
 }
 
 /// What a Dolby Vision stream's base layer shows as without the Dolby Vision metadata: the meaning
@@ -122,6 +131,39 @@ pub enum BaseLayer {
     /// An ID Dolby does not list: 8 to 14, or one wider than the record's 4 bits, which only a
     /// deserialized summary can hold.
     Unlisted(u8),
+}
+
+impl BaseLayer {
+    /// Every [`name`](Self::name), one per kind of base layer: the keys
+    /// [`DolbyVisionSummary::label`] can ask an app to translate, for its catalogue. A reserved
+    /// or unlisted ID's name leaves the ID out, so any one stands for its kind.
+    pub const NAMES: [&'static str; 7] = [
+        Self::None.name(),
+        Self::Hdr10.name(),
+        Self::Sdr.name(),
+        Self::Hlg.name(),
+        Self::UltraHdBlurayHdr.name(),
+        Self::Reserved(3).name(),
+        Self::Unlisted(8).name(),
+    ];
+
+    /// The base layer's English name, such as "HLG base layer", which an app uses as its
+    /// translation key; `String::from` keeps it English. Each kind has its own name; a reserved
+    /// or unlisted base layer's name leaves out its ID, which
+    /// [`DolbyVisionSummary::label`] shows beside it.
+    pub const fn name(self) -> &'static str {
+        // Every variant is named, with no `_` arm, so a variant added later doesn't compile
+        // without a name, and no app has to show it as unlisted until it adds one.
+        match self {
+            BaseLayer::None => "no compatible base layer",
+            BaseLayer::Hdr10 => "HDR10 base layer",
+            BaseLayer::Sdr => "SDR base layer",
+            BaseLayer::Hlg => "HLG base layer",
+            BaseLayer::UltraHdBlurayHdr => "Ultra HD Blu-ray HDR base layer",
+            BaseLayer::Reserved(_) => "reserved base layer",
+            BaseLayer::Unlisted(_) => "unlisted base layer",
+        }
+    }
 }
 
 #[cfg(test)]
@@ -185,5 +227,65 @@ mod tests {
             let no_bl = DolbyVisionSummary { bl_present: false, ..dv };
             assert_eq!((no_bl.base_layer(), no_bl.base_layer_compatible()), (BaseLayer::None, false), "id {id} without a base layer");
         }
+    }
+
+    /// An app shows the name and translates it with the name as the key, so two kinds of base
+    /// layer sharing a name would show, and translate, as one. Reserved and unlisted IDs of one
+    /// kind share their kind's name.
+    #[test]
+    fn each_kind_of_base_layer_has_its_own_name() {
+        let layers: Vec<BaseLayer> = (0..=15).map(|id| fields(8, 4, true, false, true, id).base_layer()).collect();
+        for a in &layers {
+            assert!(!a.name().is_empty(), "{a:?}");
+            for b in &layers {
+                let same_kind = std::mem::discriminant(a) == std::mem::discriminant(b);
+                assert_eq!(a.name() == b.name(), same_kind, "{a:?} and {b:?}");
+            }
+        }
+    }
+
+    /// An app lists [`BaseLayer::NAMES`] as its translation keys, so a name a label can ask for
+    /// that the list leaves out would show untranslated, and one the list has that no label asks
+    /// for would sit unused in every catalogue.
+    #[test]
+    fn the_names_are_exactly_those_a_label_asks_to_translate() {
+        let mut asked = std::collections::BTreeSet::new();
+        for (bl_present, id) in (0..=15).map(|id| (true, id)).chain([(false, 1)]) {
+            fields(8, 4, true, false, bl_present, id).label(|name| {
+                asked.insert(name);
+                String::new()
+            });
+        }
+        assert_eq!(asked, BaseLayer::NAMES.into_iter().collect());
+    }
+
+    /// The label is the profile, a dot, the stated compatibility ID and, in brackets, what
+    /// `translate` gave for the base layer's name, asked once. A stream without a base layer is
+    /// named as one, while the label keeps the ID it states.
+    #[test]
+    fn a_label_is_the_configuration_number_and_the_translated_base_layer_name() {
+        for profile in [5, 8, 20] {
+            for id in 0..=15 {
+                for bl_present in [true, false] {
+                    let dv = fields(profile, 4, true, false, bl_present, id);
+                    let asked = std::cell::RefCell::new(Vec::new());
+                    let label = dv.label(|key| {
+                        asked.borrow_mut().push(key);
+                        format!("translated {key}")
+                    });
+                    let name = dv.base_layer().name();
+                    assert_eq!(asked.into_inner(), [name], "profile {profile}, id {id}, base layer {bl_present}");
+                    assert_eq!(label, format!("{profile}.{id} (translated {name})"), "base layer {bl_present}");
+                }
+            }
+        }
+    }
+
+    /// An iPhone's HLG recording, profile 8 with compatibility ID 4, gets the English label
+    /// FilmCraft and EffectCraft show their users for it, which this label must match.
+    #[test]
+    fn an_iphone_hlg_recording_is_labelled_8_4_hlg_base_layer_in_english() {
+        let iphone = DolbyVisionSummary::from_record(&[1, 0, 0x10, 0x25, 0x40]).expect("a 5-byte record");
+        assert_eq!(iphone.label(String::from), "8.4 (HLG base layer)");
     }
 }

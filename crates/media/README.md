@@ -1184,7 +1184,17 @@ container feature:
 - `base_layer_compatible()` is true only for an HDR10, SDR, HLG or Ultra HD Blu-ray HDR base
   layer. For a reserved or unlisted base layer it is false because its ID's meaning isn't published,
   not because the layer is known not to display. craft-media only reports it; refusing a stream,
-  and the words an app shows, are the application's.
+  and the words an app refuses it with, are the application's.
+- `BaseLayer::name()` is the base layer's English name ("HDR10 base layer", "SDR base layer",
+  "HLG base layer", "Ultra HD Blu-ray HDR base layer", "no compatible base layer", "reserved base
+  layer" or "unlisted base layer"), which an app uses as its translation key. Each kind has its own
+  name, and every variant is named in craft-media, so an app needs no `_` arm to show one.
+  `BaseLayer::NAMES` lists all seven, the keys a label can ask an app to translate, for its
+  catalogue.
+- `label(translate)` names the configuration the way Dolby numbers it, such as
+  "8.4 (HLG base layer)": the profile, a dot, the compatibility ID, and the base layer's name in
+  brackets as `translate` gives it (`String::from` keeps it English). The caption an app shows it
+  under, such as "Dolby Vision", and the name's translations are the application's.
 
 ## `ByteSource`
 
