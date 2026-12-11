@@ -300,7 +300,9 @@ pub struct CollectionProps {
     /// Typed digits reach the collection's own `update` as `Intent::Digit` (rating keys); other typed text stays
     /// type-ahead.
     pub digit_keys: bool,
-    /// A plain click on a row asks for its menu as a secondary click does: `CollectionEvent::ContextMenu`.
+    /// A plain primary click on a row, off any part that takes the press, asks for its menu as a secondary click does:
+    /// `CollectionEvent::ContextMenu` at the pointer, which `CollectionResponse::menu` holds, and a context request
+    /// there, so a `Menu::context` on the collection's response opens at the pointer.
     pub menu_on_click: bool,
     /// Who takes the arrow keys.
     pub item_keys: ItemKeys,

@@ -573,6 +573,25 @@ fn list_row_menu(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     out.into()
 }
 
+/// Effect slots whose menu opens on a plain click (`menu_on_click`), as a rack's empty slot lists the effects to load:
+/// the click opens the host's menu at the pointer, for the row the list reports for the open menu
+/// (`CollectionResponse::menu`). A secondary click opens it too.
+#[story(List<'static, usize>, covers = [], drive = Drive::Never, title = "Menu on click")]
+fn list_menu_on_click(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let slots: Vec<String> = (1..=4).map(|slot| format!("Slot {slot}")).collect();
+    let out = List::<usize>::new("Effect slots")
+        .select(SelectMode::Single)
+        .menu_on_click(true)
+        .selection(data.bind("selection", Selection::<usize>::default()))
+        .show_items(ui, &Names(&slots), &mut |key, _| ListRow::new(slots[*key].clone()));
+    if let Some(slot) = out.menu.as_ref().map(|request| request.key) {
+        let entries =
+            [Entry::new(String::from("delay"), "Delay"), Entry::new(String::from("reverb"), "Reverb"), Entry::new(String::from("chorus"), "Chorus")];
+        let _ = Menu::context(slots[slot].clone(), &out.response).pick(ui, &entries);
+    }
+    out.into()
+}
+
 /// A search for "Chapter" that hides "Notes": the button renames "Notes" anyway, as an app names a bookmark it just
 /// created during a search. The row stays listed while its rename runs and goes once the new name is committed, unless
 /// that name matches.

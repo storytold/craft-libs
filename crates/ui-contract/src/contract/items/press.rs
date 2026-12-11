@@ -310,6 +310,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         .is_none()
                     && let Some(row) = layout.hit(local(pos), offset).filter(|&row| self.source.enabled(row) && layout.shown(row))
                 {
+                    // Recorded as a context request at the pointer, so a `Trigger::Context` menu on the collection
+                    // opens there as it does for a secondary click.
+                    crate::runtime::keys::request_context(&ctx, cx.core.id, egui::Rect::from_min_size(pos, egui::Vec2::ZERO), None);
                     let request = self.menu_request(layout, Placement { rect, offset, rtl }, row, pos, local(pos));
                     self.ask_menu(request);
                 }

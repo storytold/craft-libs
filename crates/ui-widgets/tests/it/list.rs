@@ -1250,6 +1250,45 @@ fn the_row_menu_reads_its_row_from_the_list_while_open_and_renames_it() {
     assert_eq!(*reported.borrow(), None, "a closed menu has no request");
 }
 
+/// Under `menu_on_click` a plain click on a row opens the host's context menu at the pointer, and the list reports
+/// that row's request while the menu is open; without it the same click opens no menu.
+#[trial]
+fn a_plain_click_opens_the_row_menu_at_the_pointer_under_menu_on_click() {
+    use craft_ui::contract::{Entry, Role};
+    use craft_ui::menu::Menu;
+    let opened = |on_click: bool| {
+        let reported = Rc::new(RefCell::new(None::<usize>));
+        let menu_of = reported.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]));
+            let out = List::new("Slots").menu_on_click(on_click).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+            *menu_of.borrow_mut() = out.menu.as_ref().map(|request| request.key);
+            if out.menu.is_some() {
+                let entries = [Entry::new(String::from("delay"), "Delay"), Entry::new(String::from("reverb"), "Reverb")];
+                let _ = Menu::context("Slot", &out.response).pick(ui, &entries);
+            }
+        });
+        fixture.room(Vec2::new(400.0, 300.0));
+        fixture.settle();
+        let row = fixture.by_label(NAMES[1]).expect("the second row shows").rect;
+        let at = row.center();
+        fixture.click_at(at).settle();
+        let menu = fixture.by_role(Role::MENU).first().map(|node| node.rect);
+        let key = *reported.borrow();
+        (row, at, menu, key)
+    };
+    let (row, at, menu, key) = opened(true);
+    let menu = menu.expect("a plain click opens the host's menu");
+    assert_eq!(key, Some(1), "the list reports the clicked row's request while the menu is open");
+    assert!(
+        menu.left() > row.left() + (at.x - row.left()) / 2.0,
+        "the menu hangs at the pointer, not at the row's start: {menu:?} from a click at {at:?} on {row:?}"
+    );
+    let (_, _, menu, key) = opened(false);
+    assert!(menu.is_none() && key.is_none(), "without the option a plain click opens no menu: {menu:?} {key:?}");
+}
+
 /// A cell field shows in its column's cell in place of the cell's text, and in the label's column in the label's place
 /// with the label still the row's name; a click on it takes the focus and its edit reaches the output.
 #[trial]
