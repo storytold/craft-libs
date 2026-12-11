@@ -133,7 +133,7 @@ impl<'a> ShapeBar<'a> {
                 if let Some(out) = stroke.inner {
                     pass.take_chip(ShapePaint::Stroke, out);
                 }
-                let mut cells = StrokeCells::new(appearance, pixels_per_inch).corners(kind != ShapeKind::Ellipse);
+                let mut cells = StrokeCells::new(appearance, pixels_per_inch).corners(kind != ShapeKind::Ellipse).step_keeps_decimals();
                 if let Some(open) = stroke_open.as_mut() {
                     cells = cells.stroke_open(open.reborrowed());
                 }
@@ -143,11 +143,12 @@ impl<'a> ShapeBar<'a> {
             }
             let cell = match kind {
                 ShapeKind::Rectangle | ShapeKind::RoundedRectangle => Some((
-                    NumberCell::pixels(&units, pixels_per_inch, "radius", &words.radius, settings.corner_radius, RADIUS_RANGE),
+                    NumberCell::pixels(&units, pixels_per_inch, "radius", &words.radius, settings.corner_radius, RADIUS_RANGE).step_keeps_decimals(),
                     ShapeChange::CornerRadius as fn(f64) -> ShapeChange,
                 )),
                 ShapeKind::Triangle => Some((
-                    NumberCell::pixels(&units, pixels_per_inch, "radius", &words.radius, settings.triangle_corner_radius, RADIUS_RANGE),
+                    NumberCell::pixels(&units, pixels_per_inch, "radius", &words.radius, settings.triangle_corner_radius, RADIUS_RANGE)
+                        .step_keeps_decimals(),
                     ShapeChange::CornerRadius as fn(f64) -> ShapeChange,
                 )),
                 ShapeKind::Polygon => Some((
@@ -160,7 +161,8 @@ impl<'a> ShapeBar<'a> {
                     star_points_change as fn(f64) -> ShapeChange,
                 )),
                 ShapeKind::Line => Some((
-                    NumberCell::pixels(&units, pixels_per_inch, "weight", &words.weight, settings.line_weight, LINE_WEIGHT_RANGE),
+                    NumberCell::pixels(&units, pixels_per_inch, "weight", &words.weight, settings.line_weight, LINE_WEIGHT_RANGE)
+                        .step_keeps_decimals(),
                     ShapeChange::Weight as fn(f64) -> ShapeChange,
                 )),
                 _ => None,
