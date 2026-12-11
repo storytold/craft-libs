@@ -241,10 +241,13 @@ fn span_rect(info: &TransitionInfo, row: Rect, axis: &TimeAxis) -> Rect {
     Rect::from_min_max(pos2(axis.x_of(info.span.start, row.left()), row.top()), pos2(axis.x_of(info.span.end(), row.left()), row.bottom()))
 }
 
-fn dragged(info: &TransitionInfo, drag: &Drag, x: f32, axis: &TimeAxis, snap: Option<&SnapTargets>, tolerance: f32) -> TransitionEdit {
-    let moved = axis.format.rate.snap_nearest(axis.tick_at(x, 0.0) - axis.tick_at(drag.origin, 0.0));
+/// Where a drag with the pointer at `x` leaves the transition: on a frame, or with `smooth` right under the pointer,
+/// which is how the drag shows until its release.
+fn dragged(info: &TransitionInfo, drag: &Drag, x: f32, axis: &TimeAxis, snap: Option<&SnapTargets>, tolerance: f32, smooth: bool) -> TransitionEdit {
+    let moved = axis.tick_at(x, 0.0) - axis.tick_at(drag.origin, 0.0);
+    let landed = |moved: Tick| if smooth { moved } else { axis.format.rate.snap_nearest(moved) };
     if drag.grab == Grab::Cut {
-        let cut = if info.roll.start <= info.roll.end() { (drag.cut + moved).clamp(info.roll.start, info.roll.end()) } else { drag.cut };
+        let cut = if info.roll.start <= info.roll.end() { (drag.cut + landed(moved)).clamp(info.roll.start, info.roll.end()) } else { drag.cut };
         return TransitionEdit::Roll { id: info.id, delta: cut - drag.cut };
     }
     let frame = axis.frame().max(Tick(1));
@@ -255,13 +258,15 @@ fn dragged(info: &TransitionInfo, drag: &Drag, x: f32, axis: &TimeAxis, snap: Op
         Grab::Cut => (info.roll.start, info.roll.end()),
     };
     let anchor = if drag.grab == Grab::Out { drag.span.end() } else { drag.span.start };
-    let mut at = if lo <= hi { (anchor + moved).clamp(lo, hi) } else { anchor };
-    // Filter before finding the closest target: an unreachable target must not hide a reachable one.
-    if let Some(targets) = snap {
+    let place = |moved: Tick| if lo <= hi { (anchor + moved).clamp(lo, hi) } else { anchor };
+    // Filter before finding the closest target: an unreachable target must not hide a reachable one. The target is
+    // looked for from under the pointer, so the drag lands on the one it shows.
+    let hit = snap.and_then(|targets| {
         let mut reachable = SnapTargets::new();
         reachable.extend(targets.times().filter(|target| *target >= lo && *target <= hi && axis.format.rate.snap_nearest(*target) == *target));
-        at = snap_time(&reachable, at, &axis.view, tolerance).0;
-    }
+        snap_time(&reachable, place(moved), &axis.view, tolerance).1
+    });
+    let at = hit.unwrap_or_else(|| place(landed(moved)));
     let span = match drag.grab {
         Grab::In if info.ends != TransitionEnds::NoOutgoing => TimeRange::from_bounds(at, drag.span.end()),
         Grab::Out if info.ends != TransitionEnds::NoIncoming => TimeRange::from_bounds(drag.span.start, at),
@@ -443,10 +448,10 @@ impl<'a> TransitionSpans<'a> {
                     }
                     PressPhase::Drag { pos, .. } => {
                         if let Some(drag) = cx.press_slot::<Drag>().clone().filter(|d| d.transition == info.id) {
-                            let value = dragged(info, &drag, pos.x, axis, self.snap, look.snap_reach);
                             if let Some(held) = cx.press_slot::<Drag>().as_mut() {
-                                held.now = Some(value.clone());
+                                held.now = Some(dragged(info, &drag, pos.x, axis, self.snap, look.span_snap, true));
                             }
+                            let value = dragged(info, &drag, pos.x, axis, self.snap, look.span_snap, false);
                             out.edit = Some(EditEvent::update(drag.id, value));
                         }
                     }
@@ -457,7 +462,7 @@ impl<'a> TransitionSpans<'a> {
                             } else {
                                 TransitionEdit::Span { id: info.id, span: drag.span }
                             };
-                            let after = dragged(info, &drag, pos.x, axis, self.snap, look.snap_reach);
+                            let after = dragged(info, &drag, pos.x, axis, self.snap, look.span_snap, false);
                             out.edit = Some(EditEvent::commit(drag.id, Mixed::Same(before), after));
                         }
                     }
@@ -746,5 +751,61 @@ impl Component for TransitionLane<'_> {
 
     fn finish(self, cx: Cx<'_, Self>) -> TransitionLaneOutput {
         TransitionLaneOutput { response: cx.response.clone(), edit: self.event }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use craft_ui::testing::trial;
+
+    use super::*;
+    use crate::rates::FrameRate;
+    use crate::time::TimeView;
+    use crate::timecode::TimeFormat;
+
+    const RATE: FrameRate = FrameRate::FPS_24;
+
+    /// A transition over frames 96 to 144 across a cut at 120, ten points a frame, and a drag of its end.
+    fn end_drag() -> (TransitionInfo, Drag, TimeAxis) {
+        let info = TransitionInfo::new(1, TimeRange::from_bounds(RATE.tick_of(96), RATE.tick_of(144)), RATE.tick_of(120))
+            .reach(TimeRange::from_bounds(RATE.tick_of(0), RATE.tick_of(240)));
+        let drag = Drag { transition: 1, grab: Grab::Out, origin: 1440.0, span: info.span, cut: info.cut, ..Drag::default() };
+        (info, drag, TimeAxis::new(TimeView::new(Tick::ZERO, 240.0), TimeFormat::timecode(RATE), RATE.tick_of(240)))
+    }
+
+    fn end(edit: TransitionEdit) -> Tick {
+        match edit {
+            TransitionEdit::Span { span, .. } => span.end(),
+            TransitionEdit::Roll { .. } => panic!("an end drag makes a span"),
+        }
+    }
+
+    #[trial]
+    fn a_dragged_end_shows_under_the_pointer_and_lands_on_a_frame() {
+        let (info, drag, axis) = end_drag();
+        let mut last = info.span.end();
+        for step in 1..=9 {
+            let x = drag.origin + step as f32;
+            let shown = end(dragged(&info, &drag, x, &axis, None, 4.0, true));
+            assert!(shown > last, "each point of the pointer shows");
+            let landed = end(dragged(&info, &drag, x, &axis, None, 4.0, false));
+            assert_eq!(RATE.snap_nearest(landed), landed, "the edit is on a frame");
+            assert!((landed - shown).0.abs() <= axis.frame().0, "the edit is the frame beside what showed");
+            last = shown;
+        }
+    }
+
+    #[trial]
+    fn a_drag_lands_on_the_snap_target_it_shows() {
+        let (info, drag, axis) = end_drag();
+        let mut targets = SnapTargets::new();
+        targets.push(RATE.tick_of(150));
+        for x in 1490..=1510 {
+            let at = |smooth| end(dragged(&info, &drag, x as f32, &axis, Some(&targets), 4.0, smooth));
+            assert_eq!(at(true) == RATE.tick_of(150), (x - 1500i32).abs() < 4, "the target holds the end only right beside it: {x}");
+            if at(true) == RATE.tick_of(150) {
+                assert_eq!(at(false), at(true), "{x}");
+            }
+        }
     }
 }

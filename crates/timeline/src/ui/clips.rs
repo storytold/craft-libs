@@ -30,7 +30,9 @@ use super::transition::{TransitionInfo, TransitionSpanEvents, TransitionSpans};
 use super::value_line::{ValueLine, ValueLineEdit, ValueLineLook};
 use super::view::{TimelineLook, TimelineWords, time_axis};
 use super::{TimeAxis, label_palette};
-use crate::clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, edge_zone, selection_trim, snap_time_except};
+use crate::clips::{
+    ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, edge_zone, selection_trim, snap_time_except, snap_time_where,
+};
 use crate::markers::MarkerColor;
 use crate::model::{ClipId, ClipInfo, EditPointInfo, TrackId, ValueLineInfo};
 use crate::time::{Tick, TimeRange};
@@ -370,6 +372,9 @@ pub struct ClipLook {
     pub(super) zones: EdgeZones,
     /// How near a snap target a dragged time must be to snap, in points.
     pub(super) snap_reach: f32,
+    /// [`snap_reach`](Self::snap_reach) for a transition's span: half of it, so an end follows the pointer until it is
+    /// right beside a target.
+    pub(super) span_snap: f32,
     /// The room around the name.
     pub(super) pad: f32,
     /// How far a trim bracket stands in from the lane's top and bottom.
@@ -455,6 +460,7 @@ impl ClipLook {
             caption: (cx.color(tokens.color.data.clip_caption), cx.color(tokens.color.data.clip_caption_selected)),
             zones: EdgeZones { edge, roll: edge * ROLL_SHARE },
             snap_reach: edge,
+            span_snap: edge / 2.0,
             pad: control.pad_x,
             bracket_inset: control.pad_x / 2.0,
             hatch_step: control.height * HATCH_STEP_SHARE,
@@ -472,8 +478,8 @@ pub(super) enum LaneStep {
     Set(ClipEdit),
     /// The drag's edit now, beginning the gesture if none runs.
     Propose(ClipEdit),
-    /// The drag was released.
-    Commit,
+    /// The drag was released, with the edit it made where it was let go.
+    Commit(Option<ClipEdit>),
     /// The press ended without a release.
     Cancel(PressCancel),
 }
@@ -588,6 +594,8 @@ pub(super) struct MoveStart {
     pressed: Pressed,
     pub origin: Pos2,
     tool: TimelineTool,
+    /// Its updates follow the pointer between frames.
+    smooth: bool,
 }
 
 impl MoveStart {
@@ -595,6 +603,7 @@ impl MoveStart {
         self.pressed.moving = clips.to_vec();
     }
 
+    /// The edit of the move with the pointer at `x` in `press`, and the target it snapped to.
     pub fn edit(
         &self,
         axis: &TimeAxis,
@@ -602,10 +611,10 @@ impl MoveStart {
         look: &ClipLook,
         snap: Option<&SnapTargets>,
         x: f32,
-        mods: craft_keymap::Mods,
+        press: &PressState,
     ) -> Option<(ClipEdit, Option<Tick>)> {
-        let clip_lane = ClipLane::new(&[]).tool(self.tool).snap(snap);
-        clip_lane.geometry(axis, lane, look).edit(&self.pressed, x, mods)
+        let clip_lane = ClipLane::new(&[]).tool(self.tool).snap(snap).smooth_drags(self.smooth);
+        clip_lane.geometry(axis, lane, look).edit(&self.pressed, x, press.mods, self.smooth && press.phase.is_drag())
     }
 }
 
@@ -675,6 +684,9 @@ pub struct ClipLane<'a> {
     /// Premiere's Trim setting "Allow Selection tool to choose Roll and Ripple trims without modifier key".
     #[prop]
     no_modifier_trims: bool,
+    /// A running drag's updates follow the pointer between frames; its commit lands on one.
+    #[prop]
+    smooth_drags: bool,
     /// The snap targets for drags; `None` turns snapping off.
     #[prop(optional)]
     snap: Option<&'a SnapTargets>,
@@ -748,6 +760,7 @@ impl<'a> ClipLane<'a> {
             track: None,
             tool: TimelineTool::Selection,
             no_modifier_trims: false,
+            smooth_drags: false,
             snap: None,
             locked: false,
             selection: &[],
@@ -800,6 +813,7 @@ impl<'a> ClipLane<'a> {
             no_modifier_trims: self.no_modifier_trims,
             tool: self.tool,
             snap: self.snap,
+            on_frames: self.smooth_drags,
             tolerance: look.snap_reach,
             name_band: look.name_band,
             least_picture: look.zones.edge,
@@ -1149,7 +1163,8 @@ impl<'a> ClipLane<'a> {
         match phase {
             PressPhase::DragStart { .. } => {
                 if matches!(rest, ClipEdit::Move { .. }) {
-                    events.move_start = Some(MoveStart { pressed: pressed.clone(), origin: start.origin, tool: self.tool });
+                    events.move_start =
+                        Some(MoveStart { pressed: pressed.clone(), origin: start.origin, tool: self.tool, smooth: self.smooth_drags });
                 }
                 if let Grab::Body(clip) = pressed.grab
                     && !self.selection.contains(&clip)
@@ -1159,12 +1174,16 @@ impl<'a> ClipLane<'a> {
                 events.step = Some(LaneStep::Propose(rest));
             }
             PressPhase::Drag { .. } => {
-                if let Some((edit, snapped)) = geometry.edit(&pressed, x, mods) {
+                if let Some((edit, snapped)) = geometry.edit(&pressed, x, mods, self.smooth_drags) {
                     events.step = Some(LaneStep::Propose(edit));
                     events.snapped_at = snapped;
                 }
             }
-            PressPhase::Release { click: false, .. } => events.step = Some(LaneStep::Commit),
+            PressPhase::Release { click: false, .. } => {
+                // A smooth drag shows times between frames: where it lands is worked out again, on one.
+                let landed = self.smooth_drags.then(|| geometry.edit(&pressed, x, mods, false)).flatten();
+                events.step = Some(LaneStep::Commit(landed.map(|(edit, _)| edit)));
+            }
             _ => {}
         }
     }
@@ -1518,15 +1537,15 @@ impl<'a> ClipLane<'a> {
                 }
                 Some(EditEvent::update(id, edit))
             }
-            (LaneStep::Commit, Some((id, before, now))) => {
+            (LaneStep::Commit(landed), Some((id, before, now))) => {
                 *cx.press_slot::<OwnGesture>() = None;
-                Some(EditEvent::commit(id, Mixed::Same(before), now))
+                Some(EditEvent::commit(id, Mixed::Same(before), landed.unwrap_or(now)))
             }
             (LaneStep::Cancel(reason), Some((id, before, _))) => {
                 *cx.press_slot::<OwnGesture>() = None;
                 Some(EditEvent::cancel(id, reason.into(), Some(Mixed::Same(before))))
             }
-            (LaneStep::Commit | LaneStep::Cancel(_), None) => None,
+            (LaneStep::Commit(_) | LaneStep::Cancel(_), None) => None,
         }
     }
 }
@@ -1700,6 +1719,8 @@ struct Lane<'a> {
     no_modifier_trims: bool,
     tool: TimelineTool,
     snap: Option<&'a SnapTargets>,
+    /// A clip drag snaps only to the targets on a frame, where it is to land (`ClipLane::smooth_drags`).
+    on_frames: bool,
     tolerance: f32,
     /// The height of the band a clip's name takes at its top.
     name_band: f32,
@@ -1866,6 +1887,23 @@ impl Lane<'_> {
         }
     }
 
+    /// [`snapped`](Self::snapped) for an edge dragged from `rest`: no target there, as it would hold the edge back at the
+    /// start of its drag. With no target near `t`, `landed` says where it goes: the target is looked for from under the
+    /// pointer, so the drag lands on the one it shows.
+    fn edge_snapped(&self, t: Tick, rest: Tick, landed: impl Fn(Tick) -> Tick, except: &[ClipId]) -> (Tick, Option<Tick>) {
+        let hit = self.drag_target(t, except, |time| time != rest);
+        (hit.unwrap_or_else(|| landed(t)), hit)
+    }
+
+    /// The target a clip drag at `t` snaps to, of those `free` keeps: none `except` owns, and with smooth drags only one
+    /// on a frame, as that is where the drag lands.
+    fn drag_target(&self, t: Tick, except: &[ClipId], free: impl Fn(Tick) -> bool) -> Option<Tick> {
+        let kept = |owner: Option<ClipId>, time: Tick| {
+            free(time) && owner.is_none_or(|owner| !except.contains(&owner)) && (!self.on_frames || self.rate_snap(time) == time)
+        };
+        snap_time_where(self.snap?, t, &self.axis.view, self.tolerance, kept).1
+    }
+
     /// The selection change of a click on `clip` and whether the linked partners stay out: Shift and Cmd/Ctrl toggle,
     /// Cmd/Ctrl and Alt leave the partners out (as Alt does for a trim), else replace.
     fn pick(&self, clip: ClipId, mods: craft_keymap::Mods) -> (Option<SelectionChange<ClipId>>, bool) {
@@ -1903,8 +1941,9 @@ impl Lane<'_> {
     }
 
     /// The edit of the drag with the pointer at `x`, and the target it snapped to (FilmCraft `interact.rs:558`
-    /// `drag_update`).
-    fn edit(&self, pressed: &Pressed, x: f32, mods: craft_keymap::Mods) -> Option<(ClipEdit, Option<Tick>)> {
+    /// `drag_update`), on frames, or with `smooth` right under the pointer.
+    fn edit(&self, pressed: &Pressed, x: f32, mods: craft_keymap::Mods, smooth: bool) -> Option<(ClipEdit, Option<Tick>)> {
+        let landed = |t: Tick| if smooth { t } else { self.rate_snap(t) };
         let here = self.axis.tick_at(x, self.lane.left());
         let moved = here - pressed.from;
         let frame = self.axis.frame();
@@ -1920,14 +1959,8 @@ impl Lane<'_> {
         match pressed.grab {
             Grab::Empty => None,
             Grab::Track => {
-                let edit = ClipEdit::Move {
-                    clips: Vec::new(),
-                    delta: self.rate_snap(moved),
-                    track_delta: 0,
-                    new_track: false,
-                    copy: mods.alt,
-                    insert: mods.cmd,
-                };
+                let edit =
+                    ClipEdit::Move { clips: Vec::new(), delta: landed(moved), track_delta: 0, new_track: false, copy: mods.alt, insert: mods.cmd };
                 Some((edit, None))
             }
             Grab::Body(clip) => match self.tool {
@@ -1940,20 +1973,15 @@ impl Lane<'_> {
                     }
                     Some((ClipEdit::Slip { clip, delta }, None))
                 }
-                TimelineTool::Slide => Some((ClipEdit::Slide { clip, delta: self.rate_snap(moved) }, None)),
+                TimelineTool::Slide => Some((ClipEdit::Slide { clip, delta: landed(moved) }, None)),
                 tool if tool.moves() => {
                     let dragged: Vec<Held> = pressed.moving.iter().filter_map(|id| held(*id)).collect();
                     let first = dragged.iter().map(|info| info.range.start).min()?;
                     let last = dragged.iter().map(|info| info.range.end()).max()?;
-                    let raw = self.rate_snap(moved);
-                    // The moved clips' own edges are no targets: they move with the drag.
-                    let (start, start_hit) = self.snapped(first + raw, &pressed.moving);
-                    let (offset, hit) = if start != first + raw {
-                        (start - first, start_hit)
-                    } else {
-                        let (end, end_hit) = self.snapped(last + raw, &pressed.moving);
-                        (end - last, end_hit)
-                    };
+                    // The moved clips' own edges are no targets: they move with the drag. A target is looked for from
+                    // under the pointer, so the drag lands on the one it shows.
+                    let target = |edge: Tick| self.drag_target(edge + moved, &pressed.moving, |_| true).map(|target| (target - edge, Some(target)));
+                    let (offset, hit) = target(first).or_else(|| target(last)).unwrap_or_else(|| (landed(moved), None));
                     let delta = offset.max(-first);
                     let edit =
                         ClipEdit::Move { clips: pressed.moving.clone(), delta, track_delta: 0, new_track: false, copy: mods.alt, insert: mods.cmd };
@@ -1964,7 +1992,7 @@ impl Lane<'_> {
             Grab::Edge { clip, edge, kind: TrimKind::Roll, partner: Some(other) } => {
                 let (left, right) = if edge == ClipEdge::Out { (held(clip)?, held(other)?) } else { (held(other)?, held(clip)?) };
                 let cut = left.range.end();
-                let (target, hit) = self.snapped(self.rate_snap(cut + moved), &[left.id, right.id]);
+                let (target, hit) = self.edge_snapped(cut + moved, cut, landed, &[left.id, right.id]);
                 let mut lowest = -(left.range.duration - frame);
                 let mut highest = right.range.duration - frame;
                 if let Some(source) = left.source {
@@ -1983,7 +2011,7 @@ impl Lane<'_> {
                     ClipEdge::In => info.range.start,
                     ClipEdge::Out => info.range.end(),
                 };
-                let (target, hit) = self.snapped(self.rate_snap(base + moved), &[clip]);
+                let (target, hit) = self.edge_snapped(base + moved, base, landed, &[clip]);
                 // A clip keeps one frame, and a trim stops at the media's ends (a stretch changes the speed and a remix
                 // re-plans the music, so neither has one).
                 let shortest = info.range.duration - frame;
