@@ -267,3 +267,93 @@ fn decoded_budget_and_invalid_inputs_are_enforced() {
     assert!(matches!(write_usdc(&bad_target), Err(SceneError::Invalid(_))));
     assert_eq!(MAX_DEPTH, 128);
 }
+
+#[test]
+fn a_samples_only_string_is_charged_for_both_copies() {
+    // The first sample is held twice: as the sample and as the stand-in value.
+    let big = "x".repeat(600_000);
+    let text = format!("#usda 1.0\ndef \"W\"\n{{\n    string s.timeSamples = {{\n        1: \"{big}\",\n    }}\n}}\n");
+    let mut budget = Budget::with_limit(1 << 20);
+    assert!(matches!(read_layer_with_budget(text.as_bytes(), &mut budget), Err(SceneError::TooLarge(_))));
+    let mut budget = Budget::with_limit(4 << 20);
+    let layer = read_layer_with_budget(text.as_bytes(), &mut budget).unwrap();
+    let w = layer.prims.iter().find(|p| p.path == "/W").unwrap();
+    assert_eq!(w.props.get("s").unwrap().samples.len(), 1);
+}
+
+#[test]
+fn each_time_sample_is_charged_at_its_in_memory_size() {
+    let n = 1000;
+    let samples = (0..n).map(|i| (f64::from(i), UsdValue::Double(f64::from(i)))).collect();
+    let mut root = UsdPrim::new("W", "Xform");
+    root.attrs.push(UsdAttr::new("d", "double", None).with_samples(samples));
+    let layer = UsdLayer::new(root);
+    let pair = std::mem::size_of::<(f64, Val)>();
+    for (label, bytes) in [("usda", write_usda(&layer).into_bytes()), ("usdc", write_usdc(&layer).unwrap())] {
+        let limit = 1 << 30;
+        let mut budget = Budget::with_limit(limit);
+        let back = read_layer_with_budget(&bytes, &mut budget).unwrap();
+        assert_eq!(back.prims.iter().find(|p| p.path == "/W").unwrap().props.get("d").unwrap().samples.len(), n as usize, "{label}");
+        assert!(limit - budget.0 >= n as usize * pair, "{label}: charged {} for {n} samples of {pair} bytes", limit - budget.0);
+    }
+}
+
+#[test]
+fn each_usdc_sample_value_is_charged_for_its_numbers() {
+    let n = 200;
+    let m = [[2.0, 0.0, 0.0, 0.0], [0.0, 2.0, 0.0, 0.0], [0.0, 0.0, 2.0, 0.0], [1.0, 2.0, 3.0, 1.0]];
+    let samples = (0..n).map(|i| (f64::from(i), UsdValue::Matrix4d(m))).collect();
+    let mut root = UsdPrim::new("W", "Xform");
+    root.attrs.push(UsdAttr::new("m", "matrix4d", None).with_samples(samples));
+    let bytes = write_usdc(&UsdLayer::new(root)).unwrap();
+    let limit = 1 << 30;
+    let mut budget = Budget::with_limit(limit);
+    let back = read_layer_with_budget(&bytes, &mut budget).unwrap();
+    assert_eq!(back.prims.iter().find(|p| p.path == "/W").unwrap().props.get("m").unwrap().samples.len(), n as usize);
+    let per_sample = std::mem::size_of::<(f64, Val)>() + 16 * 8;
+    assert!(limit - budget.0 >= n as usize * per_sample, "charged {} for {n} matrix samples", limit - budget.0);
+}
+
+#[test]
+fn both_writers_leave_out_time_samples_on_a_relationship() {
+    let mut root = UsdPrim::new("W", "Xform");
+    root.children.push(UsdPrim::new("A", "Xform"));
+    root.attrs.push(UsdAttr::rel("r", "/W/A".into()).with_samples(vec![(1.0, UsdValue::Target("/W/A".into()))]));
+    root.attrs.push(UsdAttr::new("d", "double", None).with_samples(vec![(1.0, UsdValue::Double(2.0))]));
+    let layer = UsdLayer::new(root);
+    let text = write_usda(&layer);
+    assert!(text.contains("rel r = </W/A>"), "{text}");
+    assert!(!text.contains("rel r.timeSamples"), "{text}");
+    assert!(text.contains("double d.timeSamples"), "{text}");
+    for (label, bytes) in [("usda", text.into_bytes()), ("usdc", write_usdc(&layer).unwrap())] {
+        let back = read_layer(&bytes).unwrap();
+        let w = back.prims.iter().find(|p| p.path == "/W").unwrap();
+        let r = w.props.get("r").unwrap();
+        assert_eq!(r.type_name, "rel", "{label}");
+        assert_eq!(r.value, Some(Val::Path(vec!["/W/A".into()])), "{label}");
+        assert!(r.samples.is_empty(), "{label}");
+        assert_eq!(w.props.get("d").unwrap().samples.len(), 1, "{label}");
+    }
+}
+
+#[test]
+fn usdc_path_values_are_charged_for_their_text() {
+    let long = "x".repeat(4000);
+    let layer = |with_rel: bool| {
+        let mut root = UsdPrim::new("W", "Xform");
+        root.children.push(UsdPrim::new(&long, "Xform"));
+        if with_rel {
+            root.attrs.push(UsdAttr::rel("r", format!("/W/{long}")));
+        }
+        write_usdc(&UsdLayer::new(root)).unwrap()
+    };
+    let charged = |bytes: &[u8]| {
+        let limit = 1 << 30;
+        let mut budget = Budget::with_limit(limit);
+        read_layer_with_budget(bytes, &mut budget).unwrap();
+        limit - budget.0
+    };
+    let (without, with) = (charged(&layer(false)), charged(&layer(true)));
+    let path = format!("/W/{long}").len() + std::mem::size_of::<String>();
+    assert!(with - without >= path, "the relationship's target path ({path} bytes) was charged {}", with - without);
+}

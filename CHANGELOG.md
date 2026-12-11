@@ -242,6 +242,29 @@ Breaking (migrate as shown):
   `InstallSpec::windowless_root` run eframe's windowless root: it is never shown, every document window is a child,
   and the app ends with its last document window. See `docs/craft-framework.md` 2.2.
 
+### craft-usd writer: animation, transforms, references, payloads and variant sets
+
+- `UsdValue` gains `Bool`, `Float`, `Vec3d`, `Quatf` (real part first) and `Matrix4d` (rows), and
+  `UsdAttr::with_samples` writes an attribute's `timeSamples`, to `.usda` and `.usdc`.
+  A relationship cannot carry time samples: both writers leave out samples on a `rel`.
+  `UsdLayer` can carry `startTimeCode`, `endTimeCode` and `timeCodesPerSecond`.
+- `UsdPrim` gains a `specifier` (`UsdPrim::over`), `references` and `payloads` (`UsdArc`) and
+  `variant_sets` (`UsdVariantSet`, `UsdVariant`), written to `.usda` and `.usdc` (references and
+  payload list ops, variant set names and selections, variant set and variant specs). Both formats
+  were checked by opening the written files with another USD reader: the composed stage, the
+  selected variant's opinions and every time sample read back as written.
+- Fix: reading a `.usdc` layer with a reference or payload to another layer's default prim no
+  longer fails with "path index out of range" (that empty path has an index the path table does
+  not store).
+- Readers keep the time samples: `Prop::samples` holds `(time code, value)` in file order.
+  Value-block samples (`None`) are dropped.
+  `Prop::value` is unchanged (the default, else the first sample).
+- The `.usdc` reader charges its read budget for path values (relationship targets, connections,
+  path vectors) before copying them.
+- Source-compatible for code that builds these types with their constructors; code that matches
+  `UsdValue` exhaustively or builds `UsdPrim`, `UsdAttr`, `UsdLayer` or `Prop` by struct
+  literal needs the new variants and fields.
+
 ### Transparent popup windows
 
 - Repinned egui at `430deab94d2b6c1826783bfbe4556eda9a36eb0b`, which brings storytold/egui#97, #75 and #49 on top
