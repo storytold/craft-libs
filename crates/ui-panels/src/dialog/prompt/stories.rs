@@ -2,7 +2,8 @@
 
 use super::super::stories::{hosted, opener};
 use super::super::{
-    Alert, DialogHost, HostedAlert, Prompt, PromptChoice, RecoveredDocument, RecoveryDialog, StackDialog as _, StandardPrompt, UnsavedChangesDialog,
+    Alert, DialogHost, HostedAlert, Prompt, PromptChoice, RecoveredDocument, RecoveryDialog, RevertAnswerLook, StackDialog as _, StandardPrompt,
+    UnsavedChangesDialog,
 };
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Props as _, Show as _};
@@ -127,6 +128,23 @@ fn standard_prompt_changed_on_disk(ui: &mut Ui, _: &mut StoryData) -> StoryOutpu
     StandardPrompt::changed_on_disk("poster.pdf").show(ui).into()
 }
 
+#[story(StandardPrompt, covers = [], drive = Drive::Never)]
+fn standard_prompt_without_cancel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let open = opener(ui, data, "Show question…");
+    if *open
+        && StandardPrompt::custom("Continue?")
+            .button(PromptChoice::Proceed, "Continue")
+            .button(PromptChoice::Alternate, "Choose another")
+            .alternate_role(DialogRole::Alternative)
+            .show(ui)
+            .answer
+            .is_some()
+    {
+        *open = false;
+    }
+    StoryOutput::default()
+}
+
 #[story(UnsavedChangesDialog<'static>, covers = [], drive = Drive::Never)]
 fn unsaved_changes_dialog(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let remaining = if *data.value("several_documents", true) { 3 } else { 1 };
@@ -134,7 +152,40 @@ fn unsaved_changes_dialog(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     if *data.value("save_failed", false) {
         dialog = dialog.reason("Couldn't save “poster.psd”: the disk is full.");
     }
+    if *data.value("save_unavailable", false) {
+        dialog = dialog.save_blocked(Some("Stop recording first".into()));
+    }
     dialog.opened(data.bind("open", true)).show(ui).into()
+}
+
+#[story(UnsavedChangesDialog<'static>, covers = [], drive = Drive::Never)]
+fn unsaved_changes_dialog_save_unavailable(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let open = opener(ui, data, "Show save question…");
+    if *open && UnsavedChangesDialog::new(CloseScope::Close, "poster.psd").save_blocked(Some("Stop recording first".into())).show(ui).answer.is_some()
+    {
+        *open = false;
+    }
+    StoryOutput::default()
+}
+
+/// The revert question: Cancel and Revert, Revert in the danger look with Cancel focused first, or, under
+/// `RevertAnswerLook::Accent` (FilmCraft's), Revert accented with no button focused first.
+#[story(UnsavedChangesDialog<'static>, covers = [], drive = Drive::Never)]
+fn unsaved_changes_dialog_revert(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let look = if *data.value("accent_revert", false) { RevertAnswerLook::Accent } else { RevertAnswerLook::Danger };
+    let open = opener(ui, data, "Show revert question…");
+    if *open
+        && crate::runtime::env::with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(look);
+            },
+            |ui| UnsavedChangesDialog::new(CloseScope::Revert, "poster.psd").show(ui).answer.is_some(),
+        )
+    {
+        *open = false;
+    }
+    StoryOutput::default()
 }
 
 #[story(RecoveryDialog, covers = [], drive = Drive::Never)]
@@ -143,8 +194,32 @@ fn recovery_dialog(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let blocked = *data.value("recover_blocked", false);
     let remaining = if *data.value("several_documents", false) { 3 } else { 1 };
     let protected = *data.value("protected", false);
+    let why = *data.value("why_it_ended", true);
+    let location = *data.value("location", true);
     let document = RecoveredDocument::new("poster", "poster.psd", age);
     let document = if blocked { document.blocked("Stop recording first") } else { document };
     let document = if protected { document.protected() } else { document };
-    RecoveryDialog::new(document).remaining(remaining).show(ui).into()
+    let document = if why { document.note("The previous session ended unexpectedly.") } else { document };
+    let document = if location { document.location("Recovery folder") } else { document };
+    let open = opener(ui, data, "Show recovery offer…");
+    if *open && RecoveryDialog::new(document).remaining(remaining).show(ui).closed.is_some() {
+        *open = false;
+    }
+    StoryOutput::default()
+}
+
+/// The session-list variant: every autosaved session in one dialog, with Not Now.
+#[story(RecoveryDialog, covers = [], drive = Drive::Never)]
+fn recovery_dialog_session_list(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let several = *data.value("several_sessions", true);
+    let names: &[&str] = if several { &["Wedding cut", "Documentary rough cut", "Trailer"] } else { &["Wedding cut"] };
+    let documents = names.iter().enumerate().map(|(at, name)| {
+        let age = Duration::from_secs(300 * (u64::try_from(at).unwrap_or(0) + 1));
+        RecoveredDocument::new(*name, *name, age).note("The previous session ended unexpectedly.").location("Recovery folder")
+    });
+    let open = opener(ui, data, "Show session list…");
+    if *open && RecoveryDialog::sessions(documents).is_some_and(|dialog| dialog.show(ui).closed.is_some()) {
+        *open = false;
+    }
+    StoryOutput::default()
 }
