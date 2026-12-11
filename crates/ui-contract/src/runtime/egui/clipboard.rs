@@ -162,12 +162,15 @@ pub(crate) fn copy_text(ctx: &Context, text: String) {
 
 /// Reads text or image from the host clipboard installed on `ctx`, returning `None` when only
 /// egui's fallback clipboard is present, the host clipboard is unavailable, or it holds neither
-/// text nor an image so the caller can fall back to `RequestPaste`.
-pub(crate) fn read_host_paste(ctx: &Context) -> Option<crate::runtime::commands::ClipContent> {
+/// text nor an image so the caller can fall back to `RequestPaste`. The image is read, and decoded, only when
+/// `with_image` says the target can take one: a text field uses the text alone, so it never pays for the image.
+pub(crate) fn read_host_paste(ctx: &Context, with_image: bool) -> Option<crate::runtime::commands::ClipContent> {
     let shared = pass_state::with::<Installed, _>(ctx, |installed| installed.clipboard.as_ref().map(Arc::clone))?;
     let (text, image) = {
         let mut clipboard = shared.lock().unwrap_or_else(PoisonError::into_inner);
-        (clipboard.read_text(), clipboard.read_image())
+        let text = clipboard.read_text();
+        let image = if with_image { clipboard.read_image() } else { Ok(None) };
+        (text, image)
     };
     let text = text.ok().flatten().map(Arc::<str>::from);
     let image = image.ok().flatten().and_then(|img| color_image(&img)).map(Arc::new);

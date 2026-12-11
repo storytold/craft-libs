@@ -920,11 +920,14 @@ fn leave_clip(clip: LeftClip, took: impl Fn(&KeyInput) -> Option<Key>, down: &mu
 /// before its command fires, and the command goes where focus returned.
 pub(crate) fn queue_edit(ctx: &Context, command: EditCommand) -> bool {
     let viewport = crate::runtime::egui::pass::current_viewport(ctx);
-    let Some(id) = focus::focused_rec(ctx).filter(|rec| !rec.stop.host && rec.stop.keys.edits.contains(command)).map(|rec| rec.stop.id) else {
+    let Some((id, text)) =
+        focus::focused_rec(ctx).filter(|rec| !rec.stop.host && rec.stop.keys.edits.contains(command)).map(|rec| (rec.stop.id, rec.stop.text))
+    else {
         return false;
     };
     if command == EditCommand::Paste {
-        if let Some(content) = crate::runtime::egui::clipboard::read_host_paste(ctx) {
+        // A text or editor part takes the text of a paste alone, so the image is left unread.
+        if let Some(content) = crate::runtime::egui::clipboard::read_host_paste(ctx, !text) {
             if with(ctx, viewport, |stage| {
                 if !stage.intents_read {
                     stage.pasted = Some((id, content));

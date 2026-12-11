@@ -2028,7 +2028,7 @@ pub(crate) fn request_paste_at(ctx: &Context, at: egui::Pos2) {
 /// Fulfills a paste request from the installed host clipboard directly when available, or falls
 /// back to `ViewportCommand::RequestPaste` so `egui_winit` delivers the paste event.
 fn request_paste_for(ctx: &Context, mut fired: Fired) {
-    if let Some(content) = crate::runtime::egui::clipboard::read_host_paste(ctx) {
+    if let Some(content) = crate::runtime::egui::clipboard::read_host_paste(ctx, true) {
         fired.pasted = Some(content);
         let viewport = pass::current_viewport(ctx);
         let pass_nr = pass::pass_nr(ctx, viewport);
