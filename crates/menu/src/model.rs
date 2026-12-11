@@ -169,7 +169,8 @@ pub enum Node {
         /// The automation key of the submenu's head in the in-window bar; native menus ignore it.
         key: Option<String>,
         /// Keep this nonempty submenu reachable when its children are disabled. Off by default;
-        /// does not enable any child or override this submenu's own `enabled` flag.
+        /// does not enable any child or override this submenu's own `enabled` flag. Only the
+        /// in-window bar reads it; the native macOS bar ignores it.
         open_with_disabled_children: bool,
         /// The key of content the app draws as the submenu's body in the in-window bar, in place of `children`
         /// ([`Node::custom_content`], [`MenuBarUi::custom_content`](crate::MenuBarUi::custom_content)). `children` stay the
@@ -584,6 +585,9 @@ impl Node {
 
     /// Let a nonempty submenu open to display its disabled children. Its own disabled state
     /// still wins, and its children remain disabled. Other node kinds are unchanged.
+    ///
+    /// This applies to the in-window menu bar only. The native macOS menu bar ignores it and
+    /// behaves as before, so a submenu whose children are all disabled may still be greyed there.
     pub fn open_with_disabled_children(mut self, on: bool) -> Node {
         if let Node::Submenu { open_with_disabled_children, .. } = &mut self {
             *open_with_disabled_children = on;
