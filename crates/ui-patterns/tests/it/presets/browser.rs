@@ -304,12 +304,31 @@ fn click_preset(fixture: &mut Fixture, key: u32, mods: Modifiers) {
 
 /// A secondary press and release on preset `key`.
 fn secondary_click_preset(fixture: &mut Fixture, key: u32) {
+    button_click_preset(fixture, key, PointerButton::Secondary);
+}
+
+/// A press and release of `pressed_button` on preset `key`.
+fn button_click_preset(fixture: &mut Fixture, key: u32, pressed_button: PointerButton) {
     let at = fixture.by_label(&format!("Preset {key}")).expect("the preset is shown").center();
-    let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    let button = |pressed| Event::PointerButton { pos: at, button: pressed_button, pressed, modifiers: Modifiers::NONE };
     fixture.frame(vec![Event::PointerMoved(at)]);
     fixture.frame(vec![button(true)]);
     fixture.frame(vec![button(false)]);
     fixture.idle(2);
+}
+
+/// A middle press on a preset is no pick: it reports no `Select`, as a primary click does, in either view.
+#[trial]
+fn a_middle_press_on_a_preset_is_no_pick() {
+    for view in [PresetView::List, PresetView::Grid] {
+        let (mut fixture, _, events) = multi_rig(view);
+        let selects = || events.borrow().iter().filter(|event| matches!(event, PresetEvent::Select { .. })).count();
+        button_click_preset(&mut fixture, 2, PointerButton::Middle);
+        assert_eq!(selects(), 0, "a middle press is no pick in {view:?}: {:?}", events.borrow());
+        fixture.advance(1.0);
+        click_preset(&mut fixture, 3, Modifiers::NONE);
+        assert!(selects() > 0, "a primary click is a pick in {view:?}");
+    }
 }
 
 #[trial]
