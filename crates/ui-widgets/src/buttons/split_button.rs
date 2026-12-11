@@ -250,10 +250,10 @@ impl<T: Value + 'static> Component for SplitButton<'_, T> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let arrow = face::arrow_room(cx.env.get::<super::ControlPlace>(), cx.env.get::<super::RibbonLook>());
         let chevron = chevron(&FaceLook { arrow, ..cx.style.face.clone() });
-        let face = face::measure(cx, &self.spec(cx.resolved.label, &chevron));
+        let face = face::measure(cx, &self.spec(cx.resolved.label, &chevron), cx.style.icon.side);
         match self.arrangement {
             Arrangement::Stacked => face,
-            _ => Vec2::new(face.x + arrow.unwrap_or_else(|| face::measured_icon(cx)), face.y),
+            _ => Vec2::new(face.x + arrow.unwrap_or(cx.style.icon.side), face.y),
         }
     }
 

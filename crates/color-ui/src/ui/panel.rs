@@ -512,6 +512,7 @@ pub struct ColorPanel<'a> {
     shown: Option<ColorPanelShown>,
     recent: Option<&'a [Srgba]>,
     recent_models: &'a [Option<ModelValues>],
+    recent_labels: &'a [Option<Label>],
     recent_setup: Option<RecentSetup>,
     gamut: Option<Gamut<'a>>,
 }
@@ -537,6 +538,7 @@ struct Inputs<'a> {
     shown: &'a ColorPanelShown,
     recent: Option<&'a [Srgba]>,
     recent_models: &'a [Option<ModelValues>],
+    recent_labels: &'a [Option<Label>],
     recent_setup: Option<&'a RecentSetup>,
 }
 
@@ -557,6 +559,7 @@ impl<'a> ColorPanel<'a> {
             shown: None,
             recent: None,
             recent_models: &[],
+            recent_labels: &[],
             recent_setup: None,
             gamut: None,
         }
@@ -644,6 +647,14 @@ impl<'a> ColorPanel<'a> {
         self
     }
 
+    /// The name of each Recent Colors chip, in the order of [`recent`](Self::recent): its tooltip and its name in the
+    /// accessibility tree ("C=0 M=100 Y=0 K=0" for a CMYK color). A chip with `None`, or past the end of `labels`, is
+    /// named by the hex of its sRGB.
+    pub fn recent_labels(mut self, labels: &'a [Option<Label>]) -> Self {
+        self.recent_labels = labels;
+        self
+    }
+
     /// The payload a Recent Colors chip drags.
     pub fn recent_payload<P: Send + Sync + 'static>(mut self, map: impl Fn(usize) -> Option<P> + Send + Sync + 'static) -> Self {
         self.recent_setup = Some(recent_setup(map));
@@ -672,6 +683,7 @@ impl<'a> ColorPanel<'a> {
             shown: rows,
             recent,
             recent_models,
+            recent_labels,
             recent_setup,
             gamut,
         } = self;
@@ -716,6 +728,7 @@ impl<'a> ColorPanel<'a> {
                     shown: rows.as_ref().unwrap_or(&default_rows),
                     recent,
                     recent_models,
+                    recent_labels,
                     recent_setup: recent_setup.as_ref(),
                 },
                 now: before,

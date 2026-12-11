@@ -1040,7 +1040,17 @@ fn dns(msg: &[u8], d: &mut Decoded, label: &'static str, mdns_wire_format: bool)
     }
     let opcode = (flags >> 11) & 0xf;
     // Sanity: opcode 0–6 and no absurd counts, so random payload on port 53 isn't misread.
+    // Report (rather than silently drop) when a port-53 payload fails these checks, so the
+    // frame stays distinguishable from unrelated traffic and the limit is visible.
     if opcode > 6 || qd > 64 || qd == 0 && an == 0 {
+        d.protocols.push(label);
+        if opcode > 6 {
+            d.note = Some(format!("DNS opcode {opcode} is not a recognised request type"));
+        } else if qd > 64 {
+            d.note = Some(format!("DNS question count {qd} exceeds the supported maximum of 64"));
+        } else {
+            d.note = Some("DNS message carries no questions or answers".into());
+        }
         return;
     }
     d.protocols.push(label);

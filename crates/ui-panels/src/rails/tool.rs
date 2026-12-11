@@ -10,12 +10,13 @@ use crate::contract::{
 };
 use crate::contract::{BodyCx, BodyLayout, MemoProps, MemoView, Outbox, PlainData, ThemeScope, Tracked};
 use crate::display::{Elide, Shade, TargetMark, Text};
+use crate::docking::divider::EdgeReach;
 use crate::docking::{DockGrid, DockSizes};
 use crate::layout::RowAlign;
 use crate::layout_components::{Row, Stack};
 use crate::runtime::access::{Name, part_key};
 use crate::runtime::commands::{ResolvedCommand, resolver_in};
-use crate::runtime::env::{AppValues, EnvValue, Label};
+use crate::runtime::env::{AppValues, Env, EnvValue, Label};
 use crate::style::{ComponentStyle, GlyphRole, StyleCx, SurfaceKind, TypeRole, UiTokens};
 use crate::tabs::TornOff;
 use craft_behavior::overlay::Side;
@@ -317,6 +318,10 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
     fn prepare(&mut self, ui: &Ui, width: f32, footer: impl FnMut(&mut Ui, RailFooter) + 'a) -> Draw<'a, T> {
         self.columns = usize::from(self.grid(ui, self.cells()).steps_within(width));
         self.props = std::mem::take(&mut self.props).roving(Roving::new(NavShape::wrapped_grid(self.columns)));
+        // Where the divider of the rail's dock column lies over the rail's end padding, the bar stands beside it.
+        if let Some(scroll) = &mut self.props.scroll {
+            *scroll = scroll.clear(Env::of(ui).get::<EdgeReach>().0);
+        }
         let footer: FooterFn<'a> = Box::new(footer);
         // A footer that scrolls stands in the body, under the slots; one that stays in view is the rail's footer region.
         let scrolled = if self.footer_scrolls {
@@ -385,7 +390,7 @@ struct GridProps<'a, T: PlainData> {
 struct HostTips<'a, T> {
     #[memo_props(
         covered_by = "has",
-        reason = "away from the pointer the grid reads only which tools have a tip; a tip's body shows only while the pointer rests on its button, and the view runs in every pass the pointer is over it"
+        reason = "away from the pointer the grid reads only which tools have a tip; a tip's body shows while the pointer rests on its button, when the view runs in every pass, or while its button holds keyboard focus, when the host's revision covers a changed body"
     )]
     tips: &'a dyn ToolTips<T>,
     /// Whether each tool of the slots, in order, has a tip.

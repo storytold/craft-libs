@@ -34,10 +34,11 @@
 //! Every scan is decoded into a whole-image buffer of quantized coefficients (Annex F for the
 //! sequential scans, Annex G for the progressive ones; the arithmetic decoder of Annex D with the
 //! conditioning of `DAC`), then dequantized, inverse transformed in floating point (A.3.3),
-//! upsampled and color converted. [`decode`] reads a sequential Huffman-coded 8-bit frame whose
-//! one scan holds every component a band of rows at a time instead ([`Bands`]), without those
-//! buffers, wherever that gives the same result. 12-bit images come out as 16-bit samples (scaled, not
-//! truncated). Restart intervals, 1, 3 and 4 components and any sampling factors are supported.
+//! upsampled and color converted. [`decode`] and [`decode_reduced`] read a sequential
+//! Huffman-coded 8-bit frame whose one scan holds every component a band of rows at a time
+//! instead ([`Bands`]), without those buffers, wherever that gives the same result. 12-bit images
+//! come out as 16-bit samples (scaled, not truncated). Restart intervals, 1, 3 and 4 components
+//! and any sampling factors are supported.
 //! Metadata (ICC profiles, EXIF, XMP, Photoshop resources, resolution) is left to the caller,
 //! which also reads the APP14 `Adobe` segment and passes its transform byte to [`decode`].
 //!
@@ -347,10 +348,25 @@ pub fn reduced_estimate(bytes: &[u8], limits: &Limits, shrink: u8) -> Result<(u3
 
 /// Decode a JPEG stream at `1 / 2^shrink` of its size (each side rounded up), for `shrink` in
 /// `1..=MAX_SHRINK` (1/2, 1/4, or 1/8) using reduced-size IDCTs on the 8×8 DCT blocks.
+///
+/// The frames [`decode`] reads in bands are reduced a band at a time too, without the
+/// coefficients of the whole image; the others are decoded into them first. `limits` are checked
+/// against the frame at its full size either way, as [`decode`] checks them: a frame it refuses
+/// against `limits` is refused here too, however small the reduction.
 pub fn decode_reduced(bytes: &[u8], limits: &Limits, adobe_transform: Option<u8>, shrink: u8) -> Result<Decoded, Error> {
     if shrink == 0 || shrink > MAX_SHRINK {
         return Err(err("shrink must be 1..=3"));
     }
+    match bands::decode_whole(bytes, limits, adobe_transform, shrink) {
+        Some(d) => Ok(d),
+        None => decode_reduced_whole_image(bytes, limits, adobe_transform, shrink),
+    }
+}
+
+/// [`decode_reduced`] through whole-image buffers: every scan into the coefficients of every
+/// block, then each block reduced. Every frame type goes this way; the common one is reduced
+/// through [`Bands`] instead when that gives the same result.
+fn decode_reduced_whole_image(bytes: &[u8], limits: &Limits, adobe_transform: Option<u8>, shrink: u8) -> Result<Decoded, Error> {
     let (frame, tables, damaged) = decode_coefficients(bytes, limits)?;
     let (width, height, components, samples) = render_scaled(frame, &tables, adobe_transform, shrink)?;
     Ok(Decoded { width, height, components, samples, damaged })
@@ -365,7 +381,7 @@ pub fn decode_reduced(bytes: &[u8], limits: &Limits, adobe_transform: Option<u8>
 /// Damaged entropy-coded data after at least one decoded MCU returns `Ok` with
 /// [`Decoded::damaged`] set; a stream that yields no image data returns an error.
 pub fn decode(bytes: &[u8], limits: &Limits, adobe_transform: Option<u8>) -> Result<Decoded, Error> {
-    match bands::decode_whole(bytes, limits, adobe_transform) {
+    match bands::decode_whole(bytes, limits, adobe_transform, 0) {
         Some(d) => Ok(d),
         None => decode_whole_image(bytes, limits, adobe_transform),
     }
