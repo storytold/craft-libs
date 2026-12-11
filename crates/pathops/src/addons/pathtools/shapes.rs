@@ -568,6 +568,11 @@ pub fn fingerprint(path: &PathData) -> u64 {
 /// stretched along its own axes at most. The shape's outline starts at its own first anchor, so
 /// the path's anchors may come in a different order.
 pub fn recognise(path: &PathData) -> Option<ParametricShape> {
+    recognise_with_order(path).map(|(shape, _)| shape)
+}
+
+/// Recognize a shape and return the original anchor index at each outline index.
+pub fn recognise_with_order(path: &PathData) -> Option<(ParametricShape, Vec<usize>)> {
     let [sp] = path.subpaths.as_slice() else { return None };
     let n = sp.anchors.len();
     if !sp.closed || !(3..=MAX_COUNT as usize).contains(&n) {
@@ -584,15 +589,18 @@ pub fn recognise(path: &PathData) -> Option<ParametricShape> {
     // The path read from each anchor in turn, either way round.
     for reversed in [false, true] {
         let mut sp = sp.clone();
+        let mut order: Vec<usize> = (0..n).collect();
         if reversed {
             sp.reverse();
+            order.reverse();
         }
         for _ in 0..n {
             let candidate = PathData::single(sp.clone());
             if let Some(s) = kinds.iter().find_map(|k| unit(*k).recover(&candidate)) {
-                return Some(s);
+                return Some((s, order));
             }
             sp.anchors.rotate_left(1);
+            order.rotate_left(1);
         }
     }
     None
