@@ -1,7 +1,7 @@
 //! The dock model: validation, restore to the old place, permissions and the persisted shapes.
 
 use craft_behavior::Axis;
-use craft_behavior::dock::{Action, Column, DockEdge, DockError, Floating, Group, Layout, Location, Node, SplitSize};
+use craft_behavior::dock::{Action, Arrangement, Column, DockEdge, DockError, Floating, Group, Layout, Location, Node, SplitSize};
 use craft_behavior::placement::Placement;
 use emath::{Pos2, Rect, Vec2};
 use serde_json::json;
@@ -305,4 +305,13 @@ fn a_v3_floating_tree_loads_as_one_column_window_per_side_by_side_part() {
     let back: Layout<u32> = serde_json::from_str(&written.to_string()).unwrap();
     assert_eq!(back, layout);
     assert_eq!(back.floating.iter().map(|w| w.id).collect::<Vec<_>>(), layout.floating.iter().map(|w| w.id).collect::<Vec<_>>());
+}
+
+/// Match Rotation is enabled as soon as one document is open (it then changes nothing), and greyed with none.
+#[test]
+fn match_rotation_is_enabled_from_one_document() {
+    assert!(!Arrangement::MatchRotation.enabled(0, 0, 0), "no document greys Match Rotation");
+    for documents in 1..=3 {
+        assert!(Arrangement::MatchRotation.enabled(documents, 1, 0), "{documents} tabbed documents enable Match Rotation");
+    }
 }
