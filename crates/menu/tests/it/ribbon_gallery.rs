@@ -368,7 +368,7 @@ fn taller_rows_keep_a_gallerys_tiles_and_centre_its_strip() {
         assert!(high.column.height() <= high.tile.height() + 0.5, "{size:?}: the buttons {:?} are no taller than {:?}", high.column, high.tile);
         assert!(high.gallery.height() > high.tile.height(), "{size:?}: the gallery keeps the room of its rows");
         assert!((high.gallery.min.y - high.rows.min.y).abs() < 0.5, "{size:?}: the gallery starts with the rows {:?}", high.rows);
-        assert!((high.gallery.max.y - high.rows.max.y).abs() < 0.5, "{size:?}: {:?} ends with the rows {:?}", high.gallery, high.rows);
+        assert!(high.gallery.max.y <= high.rows.max.y + 0.5, "{size:?}: {:?} claims no more room than the rows {:?}", high.gallery, high.rows);
         for part in [high.tile, high.column] {
             assert!((part.center().y - high.gallery.center().y).abs() < 0.5, "{size:?}: {part:?} is centred in {:?}", high.gallery);
         }
@@ -378,6 +378,23 @@ fn taller_rows_keep_a_gallerys_tiles_and_centre_its_strip() {
             high.tile,
             high.frames
         );
+    }
+}
+
+/// A gallery claims the room of its own content, its tiles and its column of buttons: a gallery whose tiles are
+/// shorter than the ribbon's three rows does not make the ribbon's body taller than the groups beside it.
+#[trial]
+fn a_gallery_claims_no_more_room_than_its_content() {
+    for row in [20, 24] {
+        for size in [ThumbSize::Medium, ThumbSize::Large] {
+            let in_row = in_row(row, size);
+            let content = in_row.tile.height().max(3.0 * f32::from(row));
+            assert!(
+                in_row.gallery.height() <= content + 0.5,
+                "{row} {size:?}: the gallery {:?} claims no more room than its content {content}",
+                in_row.gallery
+            );
+        }
     }
 }
 

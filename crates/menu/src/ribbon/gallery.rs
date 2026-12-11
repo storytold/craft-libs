@@ -555,8 +555,6 @@ pub struct GalleryStyle {
     divider: StyleColor,
     /// The least height of a button in a strip shorter than three rows: a small control's.
     least_button: f32,
-    /// Between the rows of a ribbon's body.
-    row_gap: f32,
 }
 
 /// The sizes the gallery's faces measure.
@@ -580,7 +578,6 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
             track: cx.color(colors.surface.panel),
             divider: cx.color(colors.line.divider),
             least_button: cx.tokens.size.control.sm,
-            row_gap: cx.tokens.space.gap.tight,
         }
     }
 
@@ -589,8 +586,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
     }
 
     /// The room for every tile of the level, so the gallery keeps its width while the last run shows fewer, and the
-    /// column of three buttons. A strip shorter than three of the ribbon's rows keeps the room of the rows and the gaps
-    /// between them, so it centres in the ribbon's body.
+    /// column of three buttons. The gallery keeps the room of its own content, its tiles and its column of buttons: a
+    /// strip shorter than the three rows of the ribbon centres in it, so a gallery never makes the ribbon's body
+    /// taller than the groups beside it.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let sizes = self.sizes(cx);
         let level = cx.env.get::<GroupLevel>();
@@ -598,7 +596,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for Gallery<'_, K> 
         let tiles = slots * sizes.tile.x + (slots - 1.0).max(0.0) * sizes.gap;
         let inner = if self.buttons(level) {
             let rows = 3.0 * sizes.button.y;
-            let height = if self.short_strip(&sizes, cx).is_some() { rows + 2.0 * cx.style.row_gap } else { sizes.tile.y.max(rows) };
+            let height = sizes.tile.y.max(rows);
             Vec2::new(tiles + sizes.gap + sizes.button.x, height)
         } else {
             Vec2::new(tiles, sizes.tile.y)
