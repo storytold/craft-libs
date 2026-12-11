@@ -830,6 +830,8 @@ const WHEEL_STEP: f32 = 40.0;
 const TALL_ROOM: Vec2 = Vec2::new(900.0, 1000.0);
 /// Audio tracks enough to overflow the audio pane of [`TALL_ROOM`] by more than two rows, even at the least height.
 const TALL_SCROLLED_TRACKS: u64 = 4 * SCROLLED_TRACKS;
+/// A point this far in from a pane's end edge is inside a docked scroll bar and past a thin one.
+const WIDE_BAR_REACH: f32 = 9.0;
 /// Track heights the panel clamps to its least and its most.
 const SHORTEST: f32 = 1.0;
 const TALLEST: f32 = 10_000.0;
@@ -1232,6 +1234,24 @@ fn a_middle_drag_pans_the_time_and_the_pane_it_began_in_whatever_the_tool() {
         assert!(panel.shown_row(audio(3)).rect.top() < a3.top(), "{tool:?}: the audio pane's rows follow the pointer up");
         assert!((panel.shown_row(V1).rect.top() - v1.top()).abs() < SLACK, "{tool:?}: the video pane stays");
         assert!(panel.clip_events().is_empty(), "{tool:?}: a middle drag edits no clip");
+    }
+}
+
+/// Under `TimelineLook::Video` a pane's scroll bar is as wide as the zoom bar: a drag too far in from the pane's end edge
+/// for the standard look's thin bar takes it and scrolls the pane, over the clip that runs under it.
+#[trial]
+fn the_video_look_gives_the_panes_a_wide_scroll_bar() {
+    for (look, scrolls) in [(craft_timeline::ui::TimelineLook::Standard, false), (craft_timeline::ui::TimelineLook::Video, true)] {
+        let mut panel = panel_with(many(2, TALL_SCROLLED_TRACKS), None);
+        panel.fixture.root_value(look).settle();
+        panel.set(|sequence| sequence.clips = vec![(ClipId(8), A1, span(0.0, 600.0))]);
+        let a1 = panel.shown_row(A1).rect;
+        let on = Pos2::new(a1.right() - WIDE_BAR_REACH, a1.top() + a1.height() / 2.0);
+        panel.fixture.drag_at(on, Vec2::new(0.0, PAN_TRAVEL));
+        panel.fixture.settle();
+        let up = panel.sequence.borrow().rows.iter().find(|row| row.track == A1).map_or(f32::INFINITY, |row| a1.top() - row.rect.top());
+        assert_eq!(up > SLACK, scrolls, "{look:?}: the drag moved the rows up by {up}");
+        assert_eq!(panel.clip_events().is_empty(), scrolls, "{look:?}: the bar, not the clip, takes the press only where it shows");
     }
 }
 

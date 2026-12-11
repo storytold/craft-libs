@@ -780,8 +780,12 @@ impl Panes<'_, '_> {
             Side::Lower => "Audio",
         };
         let mut stack = TrackStack::new(label, &self.header.for_tracks(pane), self.words).tracks(pane);
+        let video = Env::of(ui).get::<TimelineLook>() == TimelineLook::Video;
+        if video {
+            stack = stack.docked_bar();
+        }
         match side {
-            Side::Upper if Env::of(ui).get::<TimelineLook>() == TimelineLook::Video => stack = stack.against_divider(),
+            Side::Upper if video => stack = stack.against_divider(),
             Side::Upper => stack = stack.anchored_at_end(),
             // The caption tracks take the height their rows need, so the video and audio panes keep the rest.
             Side::Caption => stack = stack.sized_to_rows(),
