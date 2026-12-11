@@ -7,12 +7,15 @@ use craft_ui::testing::{StoryData, StoryOutput, story};
 use egui::{Ui, pos2};
 
 use super::{ClipContent, ClipFill, ClipLane, ClipMenu, TimelineTool};
+use crate::clock::FollowMode;
 use crate::model::{ClipHandles, ClipId, ClipInfo, TrackId};
+use crate::model::{ValueKey, ValueLineInfo};
 use crate::rates::FrameRate;
 use crate::time::{Tick, TimeRange, TimeView};
 use crate::timecode::TimeFormat;
-use crate::ui::TimelineView;
+use crate::ui::{Overlay, TimelineView};
 use craft_keymap::Mods;
+use craft_ui::runtime::env::Label;
 
 /// A clip named `name` on track 1, from `from` to `to` seconds.
 fn clip(id: u64, name: &'static str, from: f64, to: f64) -> ClipInfo<'static> {
@@ -102,6 +105,32 @@ fn clip_lane_modifier_tools(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     show_lane(ui, data, &clips, false, |lane| {
         lane.modifier_tool(Mods { cmd: true, alt: true, ..Mods::NONE }, TimelineTool::Slip).modifier_tool(Mods::SHIFT, TimelineTool::RateStretch)
     })
+}
+
+/// An automation editor's curve: a lane with no clips whose track line fills a plain view, with the target's level
+/// names in a gutter at its start edge and the view's playhead drawn down the lane.
+#[story(ClipLane<'static>, covers = [], title = "Curve with a level scale")]
+fn clip_lane_level_scale(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let seconds = Tick::from_seconds_f64;
+    let points = [(Tick::ZERO, 0.2), (seconds(2.0), 0.8), (seconds(5.0), 0.5), (seconds(9.0), 0.9)];
+    let keys = [ValueKey::new(Tick::ZERO, 0.2), ValueKey::new(seconds(2.0), 0.8), ValueKey::new(seconds(5.0), 0.5), ValueKey::new(seconds(9.0), 0.9)];
+    let levels: [(f32, Label); 5] =
+        [(0.0, "-inf dB".into()), (0.25, "-18 dB".into()), (0.5, "-6 dB".into()), (0.75, "0 dB".into()), (1.0, "+6 dB".into())];
+    let view = data.value("view", TimeView::new(Tick::ZERO, 40.0));
+    let overlay = Overlay::default();
+    TimelineView::new("Automation", Bind::bound(view), TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
+        .plain()
+        .follow(FollowMode::None, false, seconds(3.0))
+        .overlay(&overlay)
+        .show(ui, |ui, _| {
+            let line = ValueLineInfo::new(&points, &keys, "automation.curve").name("Volume");
+            let out = ClipLane::new(&[]).track(TrackId(1)).lines(&|_| None, Some(line)).level_scale(&levels).sizing(Sizing::Fill).show(ui);
+            overlay.panes(out.time_area, out.time_area.left());
+            out
+        })
+        .inner
+        .map(StoryOutput::from)
+        .unwrap_or_default()
 }
 
 /// A lane whose clips carry the menu arrow in their name band: a wide clip shows it at its band's end, and a clip too

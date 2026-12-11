@@ -473,6 +473,10 @@ pub struct ClipLook {
     dash: (f32, f32),
     /// The value lines the lane hosts.
     lines: ValueLineLook,
+    /// The names of a level scale ([`ClipLane::level_scale`]).
+    scale_ink: StyleColor,
+    /// The rules of a level scale across the time area, and the edge between its gutter and the time area.
+    scale_rule: StyleColor,
     /// The app's timeline look is [`TimelineLook::Video`]: a selected clip outlined thick, its name in the band at its
     /// top, a locked track striped over its whole lane. Else the outline is medium, the name stands a pad in from the
     /// clip's top in the rest of its height, and the stripes cover the clips alone.
@@ -513,6 +517,8 @@ impl ClipLook {
             cut: cx.color(tokens.color.text.on_strong),
             dash: (tokens.stroke.dash, tokens.stroke.dash_gap),
             lines: ValueLineLook::of(cx),
+            scale_ink: cx.color(tokens.color.text.faint),
+            scale_rule: cx.color(tokens.color.line.mark),
             // A video editor's is as light as the name: the accent would vanish on a clip of the accent's own hue.
             outline: cx.color(if video { tokens.color.text.on_strong } else { tokens.color.accent.solid }),
             separator: cx.color(tokens.color.surface.canvas),
@@ -947,6 +953,10 @@ pub struct ClipLane<'a> {
     base_tool: TimelineTool,
     /// The tools a press takes while their modifiers are held, the first match winning ([`modifier_tool`](Self::modifier_tool)).
     modifier_tools: Vec<(craft_keymap::Mods, TimelineTool)>,
+    /// The track line's named levels ([`level_scale`](Self::level_scale)).
+    levels: &'a [(f32, Label)],
+    /// The width of the levels' gutter, measured from their names in the pass's `parts`.
+    gutter: f32,
     /// What the lane on its own reported in its pass.
     events: ClipLaneEvents,
     /// The lane on its own's gesture event of the pass.
@@ -987,6 +997,8 @@ impl<'a> ClipLane<'a> {
             editing: true,
             base_tool: TimelineTool::Selection,
             modifier_tools: Vec::new(),
+            levels: &[],
+            gutter: 0.0,
             events: ClipLaneEvents::default(),
             edit: None,
         }
@@ -1012,6 +1024,49 @@ impl<'a> ClipLane<'a> {
     pub fn modifier_tool(mut self, mods: craft_keymap::Mods, tool: TimelineTool) -> Self {
         self.modifier_tools.push((mods, tool));
         self
+    }
+
+    /// The level scale of the lane's track line ([`lines`](Self::lines)) on a lane shown on its own (an automation
+    /// editor's curve): each `(position, name)` level, position 0 at the foot of the line's band to 1 at its top, has
+    /// its name right-aligned in a gutter at the lane's start edge, outside the band, and a rule across the time area.
+    /// The gutter is as wide as the widest name with a pad each side; the lane's time area (its clips, its line and the
+    /// time axis's origin) starts after it.
+    #[must_use]
+    pub fn level_scale(mut self, levels: &'a [(f32, Label)]) -> Self {
+        self.levels = levels;
+        self
+    }
+
+    /// The part of the lane's `rect` its time runs in: all of it, or with a [`level_scale`](Self::level_scale) the part
+    /// after the gutter.
+    fn time_area(&self, rect: Rect) -> Rect {
+        if self.levels.is_empty() {
+            return rect;
+        }
+        Rect::from_min_max(pos2((rect.left() + self.gutter).min(rect.right()), rect.top()), rect.max)
+    }
+
+    /// The level scale: each name right-aligned in the gutter beside `time` at its level, a rule across `time` there,
+    /// and a rule down the gutter's edge.
+    fn paint_scale(&self, ui: &mut PaintUi<'_>, rect: Rect, time: Rect, look: &ClipLook, cx: &Cx<'_, Self>) {
+        if self.levels.is_empty() || self.track_line.is_none() {
+            return;
+        }
+        // The track line's band (`value_lines`): under the name band where the lane is tall enough for both.
+        let top = if time.height() >= split_height(look.name_band, look.zones.edge) { time.top() + look.name_band } else { time.top() };
+        let band = Rect::from_min_max(pos2(time.left(), top), time.max);
+        let gutter = Rect::from_min_max(rect.min, pos2(time.left(), rect.bottom()));
+        let draw = ui.draw();
+        for (level, name) in self.levels {
+            let y = band.bottom() - level.clamp(0.0, 1.0) * band.height();
+            draw.stroke(&PaintShape::Path(vec![pos2(band.left(), y), pos2(band.right(), y)]), StrokeWidth::Hairline, look.scale_rule);
+            let name = cx.env.resolve(name);
+            let layout = draw.layout(&TextRun::new(name.as_str()).role(TypeRole::Caption).color(look.scale_ink), gutter.width());
+            let size = layout.size();
+            let at = pos2(gutter.right() - look.pad - size.x, (y - size.y / 2.0).clamp(rect.top(), (rect.bottom() - size.y).max(rect.top())));
+            draw.galley(at, &layout);
+        }
+        draw.stroke(&PaintShape::Path(vec![gutter.right_top(), gutter.right_bottom()]), StrokeWidth::Hairline, look.scale_rule);
     }
 
     /// The tool a press with `held` modifiers takes: the first [`modifier_tool`](Self::modifier_tool) whose
@@ -2034,6 +2089,10 @@ pub struct ClipLaneOutput {
     pub edit: Option<EditEvent<ClipEdit>>,
     /// Its selection, context and other events.
     pub events: ClipLaneEvents,
+    /// The part of the lane its time runs in: the whole lane, or the part after a [`level_scale`](ClipLane::level_scale)'s
+    /// gutter. A host that has the view draw its playhead down the lane hands its left edge to
+    /// [`Overlay::panes`](super::view::Overlay::panes) as the lanes' left.
+    pub time_area: Rect,
 }
 
 impl Outcome for ClipLaneOutput {
@@ -2066,34 +2125,44 @@ impl Component for ClipLane<'_> {
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        // The gutter is as wide as the widest level name with a pad each side; the pass's later steps read it.
+        let pad = cx.style.clip.pad;
+        self.gutter = self
+            .levels
+            .iter()
+            .map(|(_, name)| cx.layout(&TextRun::new(cx.env.resolve(name).as_str()).role(TypeRole::Caption)).size().x + 2.0 * pad)
+            .fold(0.0, f32::max);
         if let Some(axis) = time_axis(&cx.env) {
             let look = cx.style.clip.clone();
-            self.lane_parts(rect, &axis, &look, cx);
+            self.lane_parts(self.time_area(rect), &axis, &look, cx);
         }
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else { return };
         let look = cx.style.clip.clone();
-        let mut events = self.lane_update(cx.rect, &axis, &look, cx);
+        let mut events = self.lane_update(self.time_area(cx.rect), &axis, &look, cx);
         self.edit = events.step.take().and_then(|step| Self::own_edit(step, cx));
         self.events = events;
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         if let Some(axis) = time_axis(&cx.env) {
-            self.lane_access(access, cx.rect, &axis, &cx.style.clip, &cx.words::<TimelineWords>());
+            self.lane_access(access, self.time_area(cx.rect), &axis, &cx.style.clip, &cx.words::<TimelineWords>());
         }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if let Some(axis) = time_axis(&cx.env) {
-            self.lane_paint(ui, cx.rect, &axis, &cx.style.clip, cx);
+            let time = self.time_area(cx.rect);
+            self.lane_paint(ui, time, &axis, &cx.style.clip, cx);
+            self.paint_scale(ui, cx.rect, time, &cx.style.clip, cx);
         }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> ClipLaneOutput {
-        ClipLaneOutput { response: cx.response.clone(), edit: self.edit, events: self.events }
+        let time_area = self.time_area(cx.rect);
+        ClipLaneOutput { response: cx.response.clone(), edit: self.edit, events: self.events, time_area }
     }
 }
 

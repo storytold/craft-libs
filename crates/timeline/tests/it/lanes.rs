@@ -276,6 +276,44 @@ enum Stop {
     Disabled,
 }
 
+/// A lane's level scale stands its names in a gutter at the start edge, clear of the track line: every name ends before
+/// the line's band begins, the time area the lane reports starts after the gutter, and no name is cut.
+#[trial]
+fn a_level_scale_keeps_its_names_clear_of_the_line() {
+    use craft_timeline::ui::ClipLane;
+    use craft_timeline::{TrackId, ValueKey, ValueLineInfo};
+    use craft_ui::contract::{Props as _, Sizing};
+    use craft_ui::runtime::env::Label;
+    let area: Rc<RefCell<Option<(Rect, Rect)>>> = Rc::new(RefCell::new(None));
+    let seen = area.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let points = [(Tick::ZERO, 0.2), (seconds(4.0), 0.9)];
+        let keys = [ValueKey::new(Tick::ZERO, 0.2), ValueKey::new(seconds(4.0), 0.9)];
+        let levels: [(f32, Label); 3] = [(0.0, "-inf dB".into()), (0.5, "-6 dB".into()), (1.0, "+6 dB".into())];
+        let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
+        TimelineView::new("Timeline", view, format(), seconds(10.0)).plain().show(ui, |ui, _| {
+            let line = ValueLineInfo::new(&points, &keys, "curve").name("Curve");
+            let out = ClipLane::new(&[]).track(TrackId(1)).lines(&|_| None, Some(line)).level_scale(&levels).sizing(Sizing::Fill).show(ui);
+            *seen.borrow_mut() = Some((out.response.rect, out.time_area));
+        });
+    });
+    fixture.room(vec2(600.0, 200.0)).settle();
+    let (lane, time) = area.borrow().expect("the lane showed");
+    assert!(time.left() > lane.left() && time.right() == lane.right(), "the time area starts after the gutter: {lane:?} {time:?}");
+    let line = fixture.by_label("Curve").expect("the line's node").rect;
+    assert!(line.left() >= time.left(), "the line starts in the time area: {line:?} {time:?}");
+    let names: Vec<_> = fixture.texts().iter().filter(|text| text.text.ends_with("dB")).collect();
+    assert_eq!(names.len(), 3, "each level shows its name");
+    for name in names {
+        assert!(
+            !name.elided && name.rect.right() <= time.left() && name.rect.left() >= lane.left(),
+            "{} stands whole in the gutter: {:?}",
+            name.text,
+            name.rect
+        );
+    }
+}
+
 /// A lane with a modifier tool takes the tool of the modifiers a press went down with and keeps it to the press's end:
 /// a body drag begun with Shift slips (Shift's tool) even after Shift is let go, and one begun without it moves. The
 /// cursor over a clip follows the held modifiers while no press runs.
