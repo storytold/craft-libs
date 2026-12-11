@@ -47,8 +47,8 @@ impl StagedFile {
         if !matches!(Path::new(name).components().next(),Some(Component::Normal(one)) if one==name) {
             return Err(invalid());
         }
-        let exists = target_exists(&dir, name, mode)?;
-        let (temp, file) = create(&dir, name, exists)?;
+        let previous = target_metadata(&dir, name, mode)?;
+        let (temp, file) = create(&dir, name, previous.is_some())?;
         let stage = Self { dir, name: name.to_owned(), temp, file, mode, cleanup: true };
         write(&mut stage.file.try_clone()?)?;
         super::sync_file(&stage.file)?;
@@ -59,25 +59,23 @@ impl StagedFile {
         if !self.owns(&self.temp, &self.file)? {
             return Err(io::Error::other("the staged file changed before publication"));
         }
-        let exists = target_exists(&self.dir, &self.name, self.mode)?;
+        let previous = target_metadata(&self.dir, &self.name, self.mode)?;
         if self.mode == PublishMode::Replace {
             #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
             {
                 let fd = self.dir.try_clone()?.into_std_file().into();
-                super::acl::drop_inherited_acl(&self.file, exists)?;
+                super::acl::drop_inherited_acl(&self.file, previous.is_some())?;
                 super::anchored::keep_permissions_at(&fd, &self.name, &self.file, Path::new(&self.name), Path::new(&self.name))?;
                 #[cfg(target_os = "macos")]
                 super::anchored::keep_attributes_at(&fd, &self.name, &self.file)?;
             }
-            #[cfg(windows)]
-            if exists {
-                let previous = windows_metadata_file(&self.dir, &self.name)?.metadata()?;
-                self.file.set_permissions(previous.permissions())?;
+            #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple")))]
+            if let Some(previous) = previous {
+                if self.file.metadata()?.permissions() != previous.permissions() {
+                    self.file.set_permissions(previous.permissions())?;
+                }
+                #[cfg(windows)]
                 super::keep_attributes(&self.file, Some((Path::new(&self.name), &previous)))?;
-            }
-            #[cfg(not(any(windows, target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple")))]
-            if exists {
-                self.file.set_permissions(self.dir.open(&self.name)?.into_std().metadata()?.permissions())?;
             }
             super::sync_file(&self.file)?;
             #[cfg(windows)]
@@ -180,15 +178,16 @@ impl StagedFile {
         }
         #[cfg(windows)]
         {
-            same_file(&windows_metadata_file(&self.dir, name)?, file)
+            use std::os::windows::fs::OpenOptionsExt;
+            same_file(&windows_entry(&self.dir, name, File::options().access_mode(0))?, file)
         }
     }
 }
 #[cfg(windows)]
-fn windows_metadata_file(dir: &Dir, name: &OsStr) -> io::Result<File> {
+fn windows_entry(dir: &Dir, name: &OsStr, options: &mut std::fs::OpenOptions) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    std::fs::OpenOptions::new().access_mode(0).custom_flags(OPEN_REPARSE_POINT).open(windows_directory_path(dir)?.join(name))
+    options.custom_flags(OPEN_REPARSE_POINT).open(windows_directory_path(dir)?.join(name))
 }
 
 #[cfg(windows)]
@@ -216,24 +215,26 @@ fn same_file(left: &File, right: &File) -> io::Result<bool> {
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, "expected a single file name")
 }
-fn target_exists(dir: &Dir, name: &OsStr, mode: PublishMode) -> io::Result<bool> {
+fn target_metadata(dir: &Dir, name: &OsStr, mode: PublishMode) -> io::Result<Option<std::fs::Metadata>> {
     match dir.symlink_metadata(name) {
         Ok(_) if mode == PublishMode::CreateNew => Err(io::ErrorKind::AlreadyExists.into()),
         Ok(m) if !m.is_file() => Err(invalid()),
         Ok(_) => {
             #[cfg(unix)]
-            {
+            let target = {
                 use rustix::fs::{Mode, OFlags, openat};
                 let flags = OFlags::WRONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-                if !File::from(openat(dir, name, flags, Mode::empty())?).metadata()?.is_file() {
-                    return Err(invalid());
-                }
-            }
+                File::from(openat(dir, name, flags, Mode::empty())?)
+            };
             #[cfg(windows)]
-            dir.open_with(name, cap_std::fs::OpenOptions::new().write(true))?;
-            Ok(true)
+            let target = windows_entry(dir, name, File::options().write(true))?;
+            let metadata = target.metadata()?;
+            if !metadata.is_file() {
+                return Err(invalid());
+            }
+            Ok(Some(metadata))
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
 }
