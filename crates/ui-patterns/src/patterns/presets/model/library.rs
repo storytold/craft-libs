@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::PresetRow;
+use super::apply::Lookups;
 
 /// A group or folder by its names from the top group down: `["Brushes", "Dry Media"]`. The empty
 /// path is the library's root, which holds the ungrouped presets and the top groups. Names are
@@ -391,12 +392,28 @@ impl<T> PresetLibrary<T> {
 
     /// The group at `path` (the root for the empty path).
     pub fn group(&self, path: &GroupPath) -> Option<&PresetGroup<T>> {
-        path.names().iter().try_fold(&self.root, |group, name| group.groups.iter().find(|g| g.name == *name))
+        self.counted_group(path, &Lookups::default())
+    }
+
+    /// [`group`](Self::group), counting the folders it compares in `lookups`.
+    pub(super) fn counted_group(&self, path: &GroupPath, lookups: &Lookups) -> Option<&PresetGroup<T>> {
+        lookups.add(1);
+        path.names().iter().try_fold(&self.root, |group, name| {
+            group.groups.iter().find(|g| {
+                lookups.add(1);
+                g.name == *name
+            })
+        })
     }
 
     /// The group that holds preset `id`.
     pub fn group_of(&self, id: PresetId) -> Option<GroupPath> {
-        find_group_of(&self.root, id, &GroupPath::root())
+        self.counted_group_of(id, &Lookups::default())
+    }
+
+    /// [`group_of`](Self::group_of), counting the folders and presets it visits in `lookups`.
+    pub(super) fn counted_group_of(&self, id: PresetId, lookups: &Lookups) -> Option<GroupPath> {
+        find_group_of(&self.root, id, &GroupPath::root(), lookups)
     }
 
     /// Why `name` cannot be a new preset's name, if it cannot: blank, or taken ignoring case.
@@ -542,11 +559,15 @@ fn find_item_mut<T>(group: &mut PresetGroup<T>, id: PresetId) -> Option<&mut Pre
     group.groups.iter_mut().find_map(|g| find_item_mut(g, id))
 }
 
-fn find_group_of<T>(group: &PresetGroup<T>, id: PresetId, path: &GroupPath) -> Option<GroupPath> {
-    if group.items.iter().any(|i| i.id == id) {
+fn find_group_of<T>(group: &PresetGroup<T>, id: PresetId, path: &GroupPath, lookups: &Lookups) -> Option<GroupPath> {
+    lookups.add(1);
+    if group.items.iter().any(|i| {
+        lookups.add(1);
+        i.id == id
+    }) {
         return Some(path.clone());
     }
-    group.groups.iter().find_map(|g| find_group_of(g, id, &path.child(g.name.clone())))
+    group.groups.iter().find_map(|g| find_group_of(g, id, &path.child(g.name.clone()), lookups))
 }
 
 fn count_items<T>(group: &PresetGroup<T>) -> usize {

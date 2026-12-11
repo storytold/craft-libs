@@ -28,7 +28,7 @@ use craft_ui::layout_components::{Grid, Stack};
 use craft_ui::patterns::form_dialogs::HostRequests;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::text::{NamedOr, NumberName, NumberPick, NumberValue as _};
-use egui::{Response, Ui};
+use egui::{AsIdSalt, IdSalt, Response, Ui};
 
 pub(crate) mod format_text;
 pub(crate) mod paragraph;
@@ -831,6 +831,9 @@ pub struct CharacterControlsOutput {
     /// What this pass did to the live preview of the selected text: the family under the pointer or the keyboard row
     /// of the open font list (only with `font-picker`).
     pub preview_family: Preview<String>,
+    /// The style the preview shows while the lead is on a style row of an expanded family in the open font list; `None`
+    /// for a family row.
+    pub preview_style: Option<String>,
     /// The family the pointer rested on in the open font list long enough for the app to load its preview.
     pub rested_family: Option<String>,
     /// The colour swatch was clicked: the app opens its colour picker for this request (key [`COLOR_KEY`]) and sets
@@ -885,6 +888,9 @@ pub struct CharacterControls<'a> {
     /// resolution for pixels. Values stay in points. Default points.
     #[prop]
     unit: DocUnit,
+    /// Leading's own display and input unit. The default uses the same unit as font size.
+    #[prop]
+    leading_unit: Option<DocUnit>,
     /// Shows the Superscript and Subscript toggles (Photoshop; off by default, PhotoCraft has no superscript).
     #[prop]
     superscript: bool,
@@ -914,6 +920,8 @@ pub struct CharacterControls<'a> {
     /// The methods the Anti-aliasing select offers (with `CharacterRows::ANTI_ALIAS`).
     #[prop]
     anti_alias_methods: &'a [TextAntiAlias],
+    /// The text the number fields edit; see [`edit_target`](Self::edit_target).
+    edit_target: Option<IdSalt>,
 }
 
 impl<'a> CharacterControls<'a> {
@@ -925,6 +933,7 @@ impl<'a> CharacterControls<'a> {
             families,
             styles,
             unit: DocUnit::points(),
+            leading_unit: None,
             superscript: false,
             digits: None,
             languages: None,
@@ -936,7 +945,19 @@ impl<'a> CharacterControls<'a> {
             axes_layout: AxesLayout::default(),
             rows: CharacterRows::default(),
             anti_alias_methods: &TextAntiAlias::BAR,
+            edit_target: None,
         }
+    }
+
+    /// Identifies the text the controls edit, for controls reused across selections or documents: the number fields
+    /// of the rows (size, leading, kerning, tracking, the scales, baseline shift, rotation, the East Asian and Middle
+    /// Eastern fields) take `key` as their [`NumberField::edit_target`](craft_ui::text::NumberField::edit_target),
+    /// and so do the number fields of the variable-font axes, as sliders or behind their button.
+    /// When the key changes, a value typed into one of them and not yet committed is discarded, even where the new
+    /// text has the same value, and the field keeps its focus.
+    pub fn edit_target(mut self, key: impl AsIdSalt) -> Self {
+        self.edit_target = Some(IdSalt::new(key));
+        self
     }
 
     /// Shows the controls and returns the changes the user made.
@@ -951,13 +972,18 @@ impl<'a> CharacterControls<'a> {
         let mut picker = self.picker;
         #[cfg(feature = "font-picker")]
         let axes = self.axes;
+        #[cfg(feature = "font-picker")]
+        let axes_target = self.edit_target;
         let env = Env::of(ui);
         let words = env.words::<CharacterWords>();
         let units = env.units();
-        let lengths = Lengths { units: &units, unit };
+        let lengths = Lengths { units: &units, unit, target: self.edit_target };
+        let leading_unit = self.leading_unit.unwrap_or(unit);
+        let leading_lengths = Lengths { unit: leading_unit, ..lengths };
 
         let size_presets = size_menu(&units, unit);
-        let leading_presets = leading_menu(&words, values.leading, &size_presets);
+        let leading_sizes = (leading_unit != unit).then(|| size_menu(&units, leading_unit));
+        let leading_presets = leading_menu(&words, values.leading, leading_sizes.as_deref().unwrap_or(&size_presets));
         let tracking_presets = number_presets(&units, TRACKING_PRESETS.iter().copied());
         let kerning_presets: Vec<Entry<NumberPick>> = [
             Entry::new(NumberPick::Choice(METRICS_ROW), words.metrics.clone()).checked(values.kerning == Some(Kerning::Metrics)),
@@ -980,6 +1006,7 @@ impl<'a> CharacterControls<'a> {
 
         let mut edits: Vec<EditEvent<CharacterChange>> = Vec::new();
         let mut preview_family = Preview::Unchanged;
+        let mut preview_style = None;
         let mut rested_family = None;
         let mut requests = HostRequests::new();
         let mut picker_id = None;
@@ -990,12 +1017,14 @@ impl<'a> CharacterControls<'a> {
         let field_width = tokens.size.length.short + 2.0 * tokens.size.icon.md;
         let pair_width = 2.0 * field_width + tokens.space.gap.row;
         let columns = if ui.available_width() < pair_width { &TWO_COLUMNS[..1] } else { &TWO_COLUMNS };
-        let shown = Stack::new().label(self.label).show(ui, |ui, _| {
+        // The controls are as wide as the room their fill-width fields lay out in.
+        let shown = Stack::new().fill_width().label(self.label).show(ui, |ui, _| {
             #[cfg(feature = "font-picker")]
             let family = family_field_keyed(ui, &words, values, families, Some(keys::FAMILY), None, Some(Sizing::FillWidth), picker.as_mut());
             #[cfg(not(feature = "font-picker"))]
             let family = family_field_keyed(ui, &words, values, families, Some(keys::FAMILY), None, Some(Sizing::FillWidth));
             preview_family = family.preview;
+            preview_style = family.preview_style;
             rested_family = family.rested;
             picker_id = family.picker;
             edits.extend(family.edits);
@@ -1020,6 +1049,9 @@ impl<'a> CharacterControls<'a> {
                         if let Some(weight) = axes.weight {
                             sliders = sliders.weight(weight);
                         }
+                        if let Some(target) = axes_target {
+                            sliders = sliders.edit_target(target);
+                        }
                         sliders.show(ui).edit
                     }
                     AxesLayout::Button => {
@@ -1029,6 +1061,9 @@ impl<'a> CharacterControls<'a> {
                             .mixed(&values.mixed_axes);
                         if let Some(weight) = axes.weight {
                             button = button.weight(weight);
+                        }
+                        if let Some(target) = axes_target {
+                            button = button.edit_target(target);
                         }
                         button.show(ui).edit
                     }
@@ -1068,7 +1103,7 @@ impl<'a> CharacterControls<'a> {
                     Cell::Leading => {
                         let side = mark(GlyphLabel::text("A↕"), Some(words.leading_hint.clone()), FieldLayout::Inside);
                         edits.extend(leading_row_keyed(
-                            &lengths,
+                            &leading_lengths,
                             ui,
                             &words,
                             side,
@@ -1260,7 +1295,7 @@ impl<'a> CharacterControls<'a> {
                 ));
             }
         });
-        CharacterControlsOutput { response: shown.output, edits, preview_family, rested_family, requests, picker: picker_id }
+        CharacterControlsOutput { response: shown.output, edits, preview_family, preview_style, rested_family, requests, picker: picker_id }
     }
 }
 

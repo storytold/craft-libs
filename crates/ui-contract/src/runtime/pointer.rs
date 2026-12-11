@@ -5,6 +5,7 @@
 
 use crate::runtime::drag;
 use crate::runtime::egui::areas::{self, Layer};
+use crate::runtime::egui::memory::FastMap;
 use crate::runtime::egui::{input, pass};
 use crate::runtime::frame::{PerViewport, Stamped};
 use crate::runtime::inputs::{self, Input};
@@ -18,7 +19,6 @@ use craft_keymap::Mods;
 use craft_theme::HitSizes;
 use egui::{Context, Id, IdMap, IdSet, Pos2, Rect, TouchId, TouchPhase, Vec2, ViewportId};
 use smallvec::SmallVec;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The key of a container's move band, the part a press-drag moves its layer or window by (the body step declares
@@ -50,11 +50,13 @@ pub struct PointerFrame {
     pub press_mods: Option<Mods>,
     /// The button released in the pass.
     pub release: Option<PointerButton>,
+    /// Every button release of the pass, in order, with the latched modifiers added.
+    pub(crate) releases: Vec<input::PointerRelease>,
     /// The modifiers held, with the ones the app latches for the user (a Modifier Keys panel) added: the app holds
     /// them down for every press and drag. Key chords read the keyboard's own modifiers instead.
     pub mods: Mods,
     /// The modifiers of the pass's last button release, with the latched ones added; the held `mods` in a pass with no
-    /// release and in a rerun pass. The one source of a pick's and a drop's modifiers.
+    /// release and in a rerun pass. A deferred drop uses the release retained by the drag service.
     pub pick_mods: Mods,
     /// The modifiers of the release that ended the primary press, with the latched ones added; the held `mods` in a
     /// pass whose click completes without one (a release held for the pass after it). A click's activation reads these:
@@ -115,6 +117,9 @@ pub struct PassPointer {
     pub gesture: bool,
 }
 
+/// Ends the open press an owner holds in a viewport with a reason, and returns whether the owner holds one there.
+type PressCanceller = fn(&Context, ViewportId, Id, PressCancel) -> bool;
+
 #[derive(Default)]
 pub(crate) struct Memory {
     /// The latest press of any button, until it moves past slop: where, when, its place in the click run and the
@@ -122,11 +127,21 @@ pub(crate) struct Memory {
     last_press: Option<(Pos2, f64, u32, Mods)>,
     /// A button is down since `last_press`.
     held: bool,
+    /// Where the press of the held button went down, kept past slop until its release: the start `held_press_in`
+    /// reports.
+    press_origin: Option<Pos2>,
+    /// The component the press of the held button went down on and the components it ran inside in the pass the press
+    /// resolved over, innermost first, recorded where the press was captured and kept until its release: what
+    /// `held_press_in` tells a descendant by.
+    press_chain: SmallVec<[Id; 8]>,
     press_targets: PressTargets,
     /// A cancel a service requested for the running pass.
     requested: Option<(u64, PressCancel)>,
     /// Whether any arena of the viewport holds an open press; sensing registers it, as the layer above.
     press_probe: Option<fn(&Context, ViewportId) -> bool>,
+    /// Marks the open press an owner holds in the viewport for an end at its arena's next lifecycle run, and returns
+    /// whether the owner holds one; sensing registers it with the probe.
+    press_cancel: Option<PressCanceller>,
     /// The pass in which a container last held a press on its own surface (`hold_surface_press`); the end sweep
     /// drops it after a pass with none.
     surface_held: Option<u64>,
@@ -217,6 +232,28 @@ struct RootRecord {
     widgets: Vec<Id>,
     /// The root's widgets sense a click.
     click: bool,
+    /// The root registered on the layer in the pass that holds the record. A record kept from an older pass for its
+    /// buffers holds nothing until the root registers again.
+    live: bool,
+}
+
+impl RootRecord {
+    /// Empties the record for a later pass and keeps its buffers. A root that becomes small does not keep an old large
+    /// allocation forever.
+    fn reset(&mut self) {
+        fn clear<T>(items: &mut Vec<T>) {
+            let keep = items.len().max(8).saturating_mul(2);
+            if items.capacity() > keep {
+                items.shrink_to(keep);
+            }
+            items.clear();
+        }
+        clear(&mut self.shapes);
+        clear(&mut self.placed);
+        clear(&mut self.widgets);
+        self.click = false;
+        self.live = false;
+    }
 }
 
 /// Where a recorded shape stands: its place in the pass's paint order (the registration that recorded it; later is on
@@ -227,17 +264,21 @@ struct Placed {
     clip: Rect,
 }
 
-type LayerRecord = HashMap<Layer, IdMap<RootRecord>>;
+type LayerRecord = FastMap<Layer, IdMap<RootRecord>>;
 
 /// The transformed body layers of a pass: each layer's root and the layer the root itself is shown on.
-type BodyRecord = HashMap<Layer, (Id, Layer)>;
+type BodyRecord = FastMap<Layer, (Id, Layer)>;
 
 #[derive(Default)]
 pub(crate) struct Shapes {
+    /// The running pass's record. It starts as the record of the pass before last with every root emptied in place
+    /// (`RootRecord::reset`), so a root shown again reuses its entry and buffers. Only its `live` roots registered in
+    /// the running pass.
     this: LayerRecord,
+    /// The last finished pass's record: its live roots only.
     last: LayerRecord,
-    // One older pass supplies buffers only: never hit-tested, replaced at every begin.
-    spare: LayerRecord,
+    /// The layers whose descendants register no pointer targets in the running pass (`passive_layer`).
+    passive_layers: std::collections::HashSet<Layer>,
     this_bodies: BodyRecord,
     last_bodies: BodyRecord,
     /// The egui widgets components made for their own text (a field's text, a selection part) in the running pass and
@@ -260,6 +301,11 @@ pub(crate) struct Shapes {
     layers: (Vec<(Layer, Rect, bool)>, Option<Layer>),
     /// The paint order the running pass's next registration takes.
     next: u32,
+    /// The components running in the pass, outermost first: the run stack `enter_run` and `leave_run` keep.
+    running: Vec<Id>,
+    /// The component each component ran inside, in the running pass and the last.
+    this_parents: IdMap<Id>,
+    last_parents: IdMap<Id>,
     /// What lies under the pass's hover point, found over `last` at the begin hook with the pass's egui targets:
     /// every root's hover reads it, and a press at the same point and targets reuses it.
     hover: Option<(Pos2, PressTargets, Under)>,
@@ -278,32 +324,49 @@ pub(crate) struct Shapes {
     /// The resolutions the running pass made (`find_under`), for the count trials.
     #[cfg(feature = "testing")]
     resolutions: u32,
+    /// The root records the running pass added to `this` (`root`), for the count trials.
+    #[cfg(feature = "testing")]
+    created: u32,
     /// The `made_by_component` lookups the running pass made, for the count trials.
     #[cfg(feature = "suite")]
     made_lookups: u32,
 }
 
 impl Shapes {
-    /// Reuse only this root's old buffers. Unused records leave with the spare pass,
-    /// and clearing before insertion keeps a disappeared shape or widget out of hit testing.
+    /// The running pass's record of `root` on `layer`, marked live. A record kept from the pass before last was emptied
+    /// at the begin hook, so a disappeared shape or widget stays out of hit testing.
     fn root(&mut self, layer: Layer, root: Id) -> &mut RootRecord {
-        let spare = &mut self.spare;
-        self.this.entry(layer).or_default().entry(root).or_insert_with(|| {
-            let mut entry = spare.get_mut(&layer).and_then(|roots| roots.remove(&root)).unwrap_or_default();
-            // A root that becomes small must not retain an old large allocation forever.
-            fn clear<T>(items: &mut Vec<T>) {
-                let keep = items.len().max(8).saturating_mul(2);
-                if items.capacity() > keep {
-                    items.shrink_to(keep);
-                }
-                items.clear();
+        #[cfg(feature = "testing")]
+        let created = &mut self.created;
+        let entry = self.this.entry(layer).or_default().entry(root).or_insert_with(|| {
+            #[cfg(feature = "testing")]
+            {
+                *created += 1;
             }
-            clear(&mut entry.shapes);
-            clear(&mut entry.placed);
-            clear(&mut entry.widgets);
-            entry.click = false;
-            entry
-        })
+            RootRecord::default()
+        });
+        entry.live = true;
+        entry
+    }
+
+    /// The begin hook's turn of the records: the finished pass becomes `last` with only the roots it registered, and
+    /// the record `last` held becomes the running pass's, each root emptied in place.
+    fn turn(&mut self) {
+        let mut finished = std::mem::take(&mut self.this);
+        finished.retain(|_, roots| {
+            roots.retain(|_, entry| entry.live);
+            // A layer that now shows few roots does not keep a large table forever.
+            let keep = roots.len().max(8).saturating_mul(4);
+            if roots.capacity() > keep {
+                roots.shrink_to(keep / 2);
+            }
+            !roots.is_empty()
+        });
+        let mut next = std::mem::replace(&mut self.last, finished);
+        for roots in next.values_mut() {
+            roots.values_mut().for_each(RootRecord::reset);
+        }
+        self.this = next;
     }
 }
 
@@ -349,6 +412,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
                     let counted = count_clicks(memory.last_press, *pos, *time, press_mods, hit.slop);
                     memory.last_press = Some((*pos, *time, counted, press_mods));
                     memory.held = true;
+                    memory.press_origin = Some(*pos);
                     if *button == PointerButton::Primary {
                         *clicks = counted;
                     }
@@ -358,7 +422,11 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
                 PointerEvent::Moved { at, .. } if memory.held && memory.last_press.is_some_and(|(from, ..)| from.distance(*at) > hit.slop) => {
                     memory.last_press = None;
                 }
-                PointerEvent::Released { .. } => memory.held = false,
+                PointerEvent::Released { .. } => {
+                    memory.held = false;
+                    memory.press_origin = None;
+                    memory.press_chain.clear();
+                }
                 _ => {}
             }
         }
@@ -378,7 +446,10 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         _ => None,
     });
     let press = press.or_else(|| read.other_press.map(|(button, at)| PressStart::new(at, button, read.time, 1)));
-    let (scroll, wheel_zoom) = (wheel.map_or(Vec2::ZERO, |(scroll, ..)| scroll), read.zoom);
+    let (scroll, wheel_zoom) = (wheel.map_or(Vec2::ZERO, |read| read.scroll), read.zoom);
+    for released in &mut read.releases {
+        released.mods = with_latched(released.mods, latched);
+    }
     let frame = PointerFrame {
         pos: read.pos,
         delta: read.delta,
@@ -386,6 +457,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         press,
         press_mods,
         release: read.release,
+        releases: read.releases,
         mods,
         pick_mods: read.released_at.map_or(mods, |(_, released)| with_latched(released, latched)),
         click_mods: read.click_mods.map_or(mods, |released| with_latched(released, latched)),
@@ -445,12 +517,19 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     }
     PerViewport::<Stamped<Arc<PassPointer>>>::with_pass(ctx, viewport, pass_nr, |_, _| {}, |record| *record = Arc::new(pass_pointer));
     PerViewport::<Shapes>::with(ctx, viewport, |shapes| {
-        let finished = std::mem::take(&mut shapes.this);
-        shapes.spare = std::mem::replace(&mut shapes.last, finished);
-        shapes.last_bodies = std::mem::take(&mut shapes.this_bodies);
-        shapes.last_texts = std::mem::take(&mut shapes.this_texts);
+        shapes.turn();
+        shapes.passive_layers.clear();
+        // The finished pass's maps become last pass's, and the running pass fills the older ones in place.
+        std::mem::swap(&mut shapes.last_bodies, &mut shapes.this_bodies);
+        shapes.this_bodies.clear();
+        std::mem::swap(&mut shapes.last_texts, &mut shapes.this_texts);
+        shapes.this_texts.clear();
         shapes.this_made.clear();
-        shapes.last_grounds = std::mem::take(&mut shapes.this_grounds);
+        std::mem::swap(&mut shapes.last_grounds, &mut shapes.this_grounds);
+        shapes.this_grounds.clear();
+        std::mem::swap(&mut shapes.last_parents, &mut shapes.this_parents);
+        shapes.this_parents.clear();
+        shapes.running.clear();
         shapes.this_follows.clear();
         shapes.next = 0;
         shapes.hover = None;
@@ -459,6 +538,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         #[cfg(feature = "testing")]
         {
             shapes.resolutions = 0;
+            shapes.created = 0;
         }
         #[cfg(feature = "suite")]
         {
@@ -476,6 +556,59 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         shapes.hover_widgets = hover_widgets;
         shapes.captured = captured;
         shapes.pressed_parts.clear();
+    });
+    // A press of the pass that is still held records the component it went down on and the ones that component ran
+    // inside, over the same record the press resolves over, so later passes need not resolve it again.
+    if let Some(press) = press {
+        let winners = press_winners(ctx, press.origin, targets, press.button);
+        let chain = winners.click.or(winners.drag).map(|(winner, _)| owner_chain(ctx, viewport, winner.owner)).unwrap_or_default();
+        PerViewport::<Memory>::with(ctx, viewport, |memory| {
+            if memory.held {
+                memory.press_chain = chain;
+            }
+        });
+    }
+}
+
+/// `owner` and the components it ran inside in the pass the running one resolves over, innermost first.
+fn owner_chain(ctx: &Context, viewport: ViewportId, owner: Id) -> SmallVec<[Id; 8]> {
+    PerViewport::<Shapes>::with(ctx, viewport, |shapes| {
+        let mut chain = SmallVec::new();
+        let mut at = Some(owner);
+        while let Some(id) = at.filter(|id| !chain.contains(id)) {
+            chain.push(id);
+            at = shapes.last_parents.get(&id).copied();
+        }
+        chain
+    })
+}
+
+/// Puts the component `id`, whose run begins, on the running pass's run stack, inside the component on top of it, until
+/// its [`leave_run`]: the chain a press records where it is captured.
+pub(crate) fn enter_run(ctx: &Context, id: Id) {
+    let parent = PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| {
+        let parent = shapes.running.last().copied();
+        shapes.running.push(id);
+        parent
+    });
+    if let Some(parent) = parent {
+        note_parent(ctx, (id, parent));
+    }
+}
+
+/// Takes the component whose run ends off the running pass's run stack.
+pub(crate) fn leave_run(ctx: &Context) {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| {
+        shapes.running.pop();
+    });
+}
+
+/// Records that the component `child` ran inside `parent` in the running pass. A settled region's replay records its
+/// components' links again, as its run made them.
+fn note_parent(ctx: &Context, (child, parent): (Id, Id)) {
+    crate::runtime::replay::journal_distinct(ctx, || (child, parent), |ctx, link: &(Id, Id)| note_parent(ctx, *link));
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| {
+        shapes.this_parents.insert(child, parent);
     });
 }
 
@@ -597,6 +730,7 @@ pub(crate) fn frame_raw(ctx: &Context) -> PointerFrame {
         press: None,
         press_mods: None,
         release: None,
+        releases: Vec::new(),
         mods: Mods::NONE,
         pick_mods: Mods::NONE,
         click_mods: Mods::NONE,
@@ -617,7 +751,12 @@ pub(crate) fn frame_raw(ctx: &Context) -> PointerFrame {
 /// Ends every captured press of the running viewport at its next lifecycle run in this pass (Escape, a part
 /// turning disabled). The next begin hook ends egui's own drag so hover reaches other widgets again.
 pub(crate) fn cancel_press(ctx: &Context, reason: PressCancel) {
-    let viewport = pass::current_viewport(ctx);
+    cancel_press_in(ctx, pass::current_viewport(ctx), reason);
+}
+
+/// Ends every captured press of `viewport` at its next lifecycle run: in this pass when the running pass is that
+/// viewport's, else in that viewport's next pass.
+pub(crate) fn cancel_press_in(ctx: &Context, viewport: ViewportId, reason: PressCancel) {
     let pass_nr = pass::pass_nr(ctx, viewport);
     PerViewport::<Memory>::with(ctx, viewport, |memory| memory.requested = Some((pass_nr, reason)));
 }
@@ -653,6 +792,18 @@ fn withheld_roots(ctx: &Context, viewport: ViewportId) -> SmallVec<[Id; 2]> {
 /// Registers how the viewport tells that a press is captured. Sensing owns the arenas' machines.
 pub(crate) fn register_press_probe(ctx: &Context, probe: fn(&Context, ViewportId) -> bool) {
     PerViewport::<Memory>::with(ctx, pass::current_viewport(ctx), |memory| memory.press_probe = Some(probe));
+}
+
+/// Registers how the viewport ends the open press one owner holds. Sensing owns the arenas' machines.
+pub(crate) fn register_press_cancel(ctx: &Context, cancel: PressCanceller) {
+    PerViewport::<Memory>::with(ctx, pass::current_viewport(ctx), |memory| memory.press_cancel = Some(cancel));
+}
+
+/// Marks the press `owner` holds open in `viewport` for an end with `reason` at its arena's next lifecycle run.
+/// Returns whether `owner` holds one there; `false` when no arena of `viewport` has run.
+pub(crate) fn cancel_open_press_of(ctx: &Context, viewport: ViewportId, owner: Id, reason: PressCancel) -> bool {
+    let cancel = PerViewport::<Memory>::with(ctx, viewport, |memory| memory.press_cancel);
+    cancel.is_some_and(|cancel| cancel(ctx, viewport, owner, reason))
 }
 
 /// Whether a press of the running viewport is open, in an arena or on a container's own surface: Escape cancels it
@@ -709,6 +860,13 @@ pub(crate) fn take_multi_tap(ctx: &Context, id: Id, accepts: impl FnOnce(Pos2) -
     Some(tap)
 }
 
+/// Marks a layer whose descendants do not register pointer targets in this pass.
+pub(crate) fn passive_layer(ctx: &Context, layer: Layer) {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| {
+        shapes.passive_layers.insert(layer);
+    });
+}
+
 /// Writes `shapes` of the arena rooted at `root`, shown through `clip` (layer space), into the running pass's shape
 /// record under `layer`, above every shape recorded before them in the pass. Stack positions are per arena, so each
 /// root's shapes stay apart.
@@ -744,6 +902,9 @@ fn replay_shapes(ctx: &Context, layer: Layer, root: Id, clip: Rect, shapes: &[Sh
 
 fn extend_shapes_in(ctx: &Context, viewport: ViewportId, layer: Layer, root: Id, clip: Rect, shapes: impl IntoIterator<Item = Shape<Id>>) {
     PerViewport::<Shapes>::with(ctx, viewport, |record| {
+        if record.passive_layers.contains(&layer) {
+            return;
+        }
         let order = record.next;
         record.next += 1;
         record.this_made.insert(root);
@@ -772,6 +933,16 @@ pub(crate) fn record_layer_widget(ctx: &Context, widget: Id) {
     PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| {
         record.this_grounds.insert(widget);
     });
+}
+
+/// Holds `rect` on `ui`'s layer for the root `id`: a shape there takes a click and a drag, so the roots registered on
+/// the layer before it (a canvas drawn underneath, one that takes only drags too) lose the press and the hover there,
+/// and the roots registered after it (what the caller shows over it) keep theirs, their drags included. Nothing handles
+/// the root's press: a press on none of the later roots ends there. A dock drawn over a host's canvas holds its rect
+/// so, and a press on its empty body never reaches the canvas.
+pub fn hold_ground(ui: &egui::Ui, id: Id, rect: Rect) {
+    let shape = Shape::new(craft_behavior::HitShape::Rect(rect), craft_behavior::Sense::PRESS, id, None, craft_behavior::HitPriority::BODY, 0);
+    record_shapes_in(ui.ctx(), pass::current_viewport(ui.ctx()), ui.layer_id(), id, ui.clip_rect(), [shape]);
 }
 
 /// Records that what the running pass shows in `rect` (screen points) follows the pointer: a cursor drawn at the
@@ -891,6 +1062,11 @@ pub(crate) fn record_body_layer(ctx: &Context, layer: Layer, parent: Layer, root
     });
 }
 
+/// Whether `layer` showed the transformed body of the root `root` on `parent` in the last pass.
+pub(crate) fn is_body_of(ctx: &Context, layer: Layer, root: Id, parent: Layer) -> bool {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| record.last_bodies.get(&layer) == Some(&(root, parent)))
+}
+
 /// Records the egui widgets that stand for the root at `root` (`click` when they sense a click): the root's own at
 /// step 8, and the `over` widgets of its members after their bodies.
 pub(crate) fn record_widgets(ctx: &Context, layer: Layer, root: Id, widgets: &[Id], click: bool) {
@@ -989,25 +1165,26 @@ pub(crate) fn press_shapes_of_widget(ctx: &Context, viewport: ViewportId, widget
 }
 
 /// The hit areas the running pass has registered so far for the components `of` takes, in screen points: each shape's
-/// bounds before and after growing to its least size across, with its component and part.
-pub(crate) fn hit_areas(ctx: &Context, of: impl Fn(Id) -> bool) -> Vec<(Id, Option<PartRef>, egui::Rect, egui::Rect)> {
+/// bounds before and after growing to its least size across, and the clip it is registered under,
+/// with its component and part.
+pub(crate) fn hit_areas(ctx: &Context, of: impl Fn(Id) -> bool) -> Vec<(Id, Option<PartRef>, egui::Rect, egui::Rect, egui::Rect)> {
     let viewport = pass::current_viewport(ctx);
-    let found: Vec<(Layer, Id, Option<PartRef>, egui::Rect, egui::Rect)> = PerViewport::<Shapes>::with(ctx, viewport, |record| {
+    let found: Vec<(Layer, Id, Option<PartRef>, egui::Rect, egui::Rect, egui::Rect)> = PerViewport::<Shapes>::with(ctx, viewport, |record| {
         let mut found = Vec::new();
         for (layer, roots) in &record.this {
-            for shape in roots.values().flat_map(|root| root.shapes.iter()).filter(|shape| of(shape.owner)) {
+            for (shape, placed) in roots.values().flat_map(|root| root.shapes.iter().zip(&root.placed)).filter(|(shape, _)| of(shape.owner)) {
                 let bounds = shape.shape.bounds();
                 let grow = (egui::Vec2::splat(shape.min_across) - bounds.size()).max(egui::Vec2::ZERO) / 2.0;
-                found.push((*layer, shape.owner, shape.part, bounds, bounds.expand2(grow)));
+                found.push((*layer, shape.owner, shape.part, bounds, bounds.expand2(grow), placed.clip));
             }
         }
         found
     });
     found
         .into_iter()
-        .map(|(layer, owner, part, bounds, rect)| {
+        .map(|(layer, owner, part, bounds, rect, clip)| {
             let to_screen = areas::layer_to_screen(ctx, layer);
-            (owner, part, to_screen * bounds, to_screen * rect)
+            (owner, part, to_screen * bounds, to_screen * rect, to_screen * clip)
         })
         .collect()
 }
@@ -1059,9 +1236,9 @@ fn owned_part_bounds(ctx: &Context, owner: impl Fn(Id) -> bool, part: craft_beha
             .last
             .values()
             .flat_map(|roots| roots.values())
-            .flat_map(|root| root.shapes.iter())
-            .find(|shape| owner(shape.owner) && shape.part == Some(part))
-            .map(|shape| shape.shape.bounds())
+            .flat_map(|root| root.shapes.iter().zip(&root.placed))
+            .find(|(shape, _)| owner(shape.owner) && shape.part == Some(part))
+            .map(|(shape, placed)| shape.shape.bounds().intersect(placed.clip))
     })
 }
 
@@ -1112,6 +1289,7 @@ pub(crate) fn registered_widgets(ctx: &Context) -> std::collections::HashSet<Id>
             .this
             .values()
             .flat_map(|roots| roots.iter())
+            .filter(|(_, rec)| rec.live)
             .flat_map(|(root, rec)| std::iter::once(*root).chain(rec.widgets.iter().copied()))
             .collect()
     })
@@ -1147,6 +1325,8 @@ pub(crate) fn made_lookups(ctx: &Context, viewport: ViewportId) -> u32 {
 pub(crate) struct PressWinners {
     pub click: Option<(Winner<Id>, Id)>,
     pub drag: Option<(Winner<Id>, Id)>,
+    /// The topmost of the two: the one the top shape under the point won.
+    top: Option<(Winner<Id>, Id)>,
 }
 
 impl PressWinners {
@@ -1165,6 +1345,12 @@ impl PressWinners {
     /// The shape of `root` a press goes to: its click's, else its drag's.
     pub(crate) fn hit_of(&self, root: Id) -> Option<Winner<Id>> {
         [self.click, self.drag].into_iter().flatten().find(|(_, owner)| *owner == root).map(|(winner, _)| winner)
+    }
+
+    /// The shape of `root` that hovers: its topmost winner, so a member's drag-only shape over its root's own click
+    /// shape (a node over its graph) hovers though the click is the root's; else `hit_of`.
+    pub(crate) fn hover_of(&self, root: Id) -> Option<Winner<Id>> {
+        self.top.filter(|(_, owner)| *owner == root).map(|(winner, _)| winner).or_else(|| self.hit_of(root))
     }
 }
 
@@ -1339,6 +1525,12 @@ pub(crate) fn resolutions(ctx: &Context) -> u32 {
     PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| record.resolutions)
 }
 
+/// The root records the running viewport's latest pass added to its shape record.
+#[cfg(feature = "testing")]
+pub(crate) fn records_created(ctx: &Context) -> u32 {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| record.created)
+}
+
 /// What lies under `at` ([`Under`]); with `context`, for a secondary press: its press winners only among the shapes
 /// that sense `Sense::CONTEXT_CLICK`.
 fn find_under(ctx: &Context, viewport: ViewportId, at: Pos2, targets: PressTargets, context: bool) -> Under {
@@ -1492,6 +1684,7 @@ fn winners_of(mut ranked: Vec<Ranked>) -> PressWinners {
         match (winners.click.is_some(), winners.drag.is_some()) {
             // The top root takes what its shape senses; one that takes both kinds takes the whole press.
             (false, false) => {
+                winners.top = (clicks || drags).then_some((winner, root));
                 winners.click = clicks.then_some((winner, root));
                 winners.drag = drags.then_some((winner, root));
                 if clicks && drags {
@@ -1568,6 +1761,13 @@ pub(crate) fn foreign_target(ctx: &Context, widget: Id) -> bool {
     })
 }
 
+/// The ids of the layers under `parent` that have a transform (a node graph's transformed body), and of those under
+/// them in turn: a press on one of them is a press on content of `parent`'s window region even though no part of
+/// `parent` lies under the pointer there. An untransformed child, such as a popup, is left out with everything under it.
+pub fn transformed_sublayers(ctx: &egui::Context, parent: crate::runtime::egui::LayerId) -> Vec<egui::Id> {
+    crate::runtime::egui::areas::transformed_descendants(ctx, parent).into_iter().map(|layer| layer.id).collect()
+}
+
 /// Every shape of the last pass on the topmost layer at `at` (screen points) whose area contains it, as
 /// `(owner, part)`, sensing or not, in no particular order; empty where no layer is. The hit record a press is
 /// classified on, for rules that ask what lies under a point rather than who wins it.
@@ -1586,6 +1786,56 @@ pub fn shapes_at(ctx: &Context, at: Pos2) -> Vec<(Id, Option<PartRef>)> {
             .map(|shape| (shape.owner, shape.part))
             .collect()
     })
+}
+
+/// The owner and part a press at `at` would grab in the last pass, ranked by the runtime's own hit priorities (the
+/// sibling of [`shapes_at`], which lists every shape unranked): the click's winner, else the drag's. At the pass's hover
+/// point it reads the pass's one resolution; elsewhere egui's own widgets are not consulted, so a raw egui widget does
+/// not hide the components under it.
+pub fn press_winner_at(ctx: &Context, at: Pos2) -> Option<(Id, Option<PartRef>)> {
+    let viewport = pass::current_viewport(ctx);
+    let hovered = PerViewport::<Shapes>::with(ctx, viewport, |record| {
+        record.hover.as_ref().filter(|(point, ..)| *point == at).map(|(_, _, under)| under.press)
+    });
+    let winners = hovered.unwrap_or_else(|| find_under(ctx, viewport, at, PressTargets::default(), false).press);
+    winners.click.or(winners.drag).map(|(winner, _)| (winner.owner, winner.part))
+}
+
+/// The open press a descendant of an owner holds: its part and where it started.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct HeldPress {
+    /// The part the press holds.
+    pub part: Option<PartRef>,
+    /// Where the press started, in screen points.
+    pub origin: Pos2,
+}
+
+/// The open press held by a descendant of `owner`, with its part and start, beside [`active_part`]; `None` when no
+/// press is held there.
+///
+/// A press is `owner`'s when the component it went down on is `owner` or ran inside it, by the run stack of the pass the
+/// press resolved over (the chain recorded where the press was captured), so an overlapping sibling's press is not.
+/// `part` is the part the pressed component or one it ran inside holds, `None` for a press on a surface. Every pass of a
+/// frame reads the same answer: the start and the chain are kept from the press's own event until its release.
+pub fn held_press_in(ctx: &Context, owner: Id) -> Option<HeldPress> {
+    if !press_captured(ctx) {
+        return None;
+    }
+    let viewport = pass::current_viewport(ctx);
+    let (origin, chain) = PerViewport::<Memory>::with(ctx, viewport, |memory| {
+        let origin = memory.press_origin.filter(|_| memory.held && memory.press_chain.contains(&owner))?;
+        Some((origin, memory.press_chain.clone()))
+    })?;
+    let part = PerViewport::<Shapes>::with(ctx, viewport, |record| {
+        record.pressed_parts.iter().find(|(holder, _)| chain.contains(holder)).map(|(_, part)| *part)
+    });
+    Some(HeldPress { part, origin })
+}
+
+/// Where the press of the held button went down, whatever it went down on; `None` while no button is held.
+pub(crate) fn held_press_origin(ctx: &Context) -> Option<Pos2> {
+    PerViewport::<Memory>::with(ctx, pass::current_viewport(ctx), |memory| memory.press_origin.filter(|_| memory.held))
 }
 
 /// The part of `owner` holding a press in this viewport, in the pass that ends the press and in none after it.
@@ -1626,7 +1876,7 @@ pub fn active_part(ctx: &Context, owner: Id) -> Option<PartRef> {
 pub(crate) fn arena_clip(ctx: &Context, component: Id) -> Option<Rect> {
     PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| {
         [&record.this, &record.last].into_iter().find_map(|layers| {
-            let holds = |root: Id, entry: &RootRecord| root == component || entry.shapes.iter().any(|shape| shape.owner == component);
+            let holds = |root: Id, entry: &RootRecord| entry.live && (root == component || entry.shapes.iter().any(|shape| shape.owner == component));
             let root = layers.values().find_map(|roots| roots.iter().find(|(root, entry)| holds(**root, entry)).map(|(root, _)| *root))?;
             let background =
                 |shape: &Shape<Id>| shape.owner == root && shape.part.is_none() && shape.priority.level == craft_behavior::HitLevel::Background;

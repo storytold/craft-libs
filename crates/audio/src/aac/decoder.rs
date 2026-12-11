@@ -108,6 +108,9 @@ impl Decoder {
         if asc.object_type != 2 {
             return Err(Error::Unsupported("audio object type other than AAC LC"));
         }
+        if asc.frame_length_flag {
+            return Err(Error::Unsupported("960-sample frames"));
+        }
         if usize::from(asc.sf_index) >= crate::aac::SAMPLE_RATES.len() || asc.sample_rate == 0 {
             return Err(Error::InvalidConfig("a sampling frequency index with no rate"));
         }
@@ -282,8 +285,22 @@ impl Decoder {
                     if allow_reconfig && !saw_element && self.asc.channel_config == 0 && self.asc.pce.as_ref() != Some(&pce) {
                         let layout = pce.layout();
                         if !layout.is_empty() && layout.iter().map(|e| e.0.channels()).sum::<usize>() <= 64 {
+                            // Comment and associated-data changes do not alter the audio configuration.
+                            // Keep the synthesis history, but retain the first-PCE reparse and metadata update.
+                            let metadata_only = self.asc.pce.as_ref().is_some_and(|old| {
+                                old.element_instance_tag == pce.element_instance_tag
+                                    && old.object_type == pce.object_type
+                                    && old.sf_index == pce.sf_index
+                                    && old.front == pce.front
+                                    && old.side == pce.side
+                                    && old.back == pce.back
+                                    && old.lfe == pce.lfe
+                                    && old.cc == pce.cc
+                            });
                             self.asc.pce = Some(pce);
-                            self.set_layout(layout);
+                            if !metadata_only {
+                                self.set_layout(layout);
+                            }
                             return self.decode_block(au, false);
                         }
                     }
@@ -681,6 +698,149 @@ fn synth(state: &mut ChannelState, sc: &mut Scratch, info: &IcsInfo, spec: &[f32
 mod tests {
     use super::*;
     use craft_media::bitstream::BitWriter;
+
+    #[cfg(feature = "aac-encode")]
+    #[test]
+    fn nora_pce_encoded_signal_metadata_preserves_pcm() {
+        use crate::aac::{Encoder, EncoderConfig};
+
+        // Use the ordinary encoder and decoder interfaces, not seeded synthesis history.
+        let mut enc = Encoder::new(EncoderConfig::cbr(44_100, 1, 96_000)).unwrap();
+        let signal: Vec<f32> = (0..8192).map(|i| (i as f32 * 0.057).sin() * 0.35).collect();
+        let mut units = enc.encode(&[&signal]);
+        units.extend(enc.flush());
+        assert!(units.len() >= 5);
+
+        let pce = nora_pce_base();
+        let config = AudioSpecificConfig { pce: Some(pce.clone()), ..AudioSpecificConfig::lc(4, 0) };
+        let mut unchanged = Decoder::from_config(config.clone()).unwrap();
+        let mut metadata = Decoder::from_config(config).unwrap();
+        for au in &units[..3] {
+            assert_eq!(unchanged.decode(au).unwrap(), metadata.decode(au).unwrap());
+        }
+        // Verify the ordinary encoded signal has actually populated overlap history.
+        assert!(unchanged.channels[0].overlap.iter().any(|s| s.abs() > 1e-5));
+        let with_pce = |p: &ProgramConfig, au: &[u8]| {
+            let mut bits = BitWriter::new();
+            bits.write_bits(ID_PCE, 3);
+            p.write(&mut bits).unwrap();
+            assert_eq!(bits.bit_len() % 8, 0);
+            let mut bytes = bits.finish();
+            bytes.extend_from_slice(au);
+            bytes
+        };
+        let mut changed = pce.clone();
+        changed.comment = b"updated metadata".to_vec();
+        changed.assoc_data = vec![3];
+        let expected = unchanged.decode(&with_pce(&pce, &units[3])).unwrap();
+        let actual = metadata.decode(&with_pce(&changed, &units[3])).unwrap();
+        assert_eq!(metadata.config().pce.as_ref(), Some(&changed));
+        assert!(expected[0].iter().any(|s| s.abs() > 1e-5));
+        assert_eq!(actual, expected, "NORA_PCE_ENCODED_SIGNAL_CONTINUITY");
+        for au in &units[4..] {
+            assert_eq!(unchanged.decode(au).unwrap(), metadata.decode(au).unwrap());
+        }
+    }
+
+    // Private discovery diagnostic only: preserve the old channel's synthesis history
+    // when the PCE carries only different metadata.
+    fn nora_pce_seeded(pce: &ProgramConfig) -> Decoder {
+        let mut dec = Decoder::from_config(AudioSpecificConfig { pce: Some(pce.clone()), ..AudioSpecificConfig::lc(4, 0) }).unwrap();
+        dec.channels[0].overlap.fill(0.5);
+        dec.channels[0].prev_shape = WindowShape::Kbd;
+        dec
+    }
+
+    #[test]
+    fn nora_pce_same_flattened_layout_structural_change_resets_history() {
+        let pce = nora_pce_base();
+        let mut changed = pce.clone();
+        changed.side = std::mem::take(&mut changed.front);
+        changed.comment = b"new metadata".to_vec();
+        assert_eq!(pce.layout(), changed.layout());
+        let mut dec = nora_pce_seeded(&pce);
+        let pcm = dec.decode(&silent_au(Some(&changed), &[(ID_SCE, 0)])).unwrap();
+        assert_eq!(dec.config().pce.as_ref(), Some(&changed));
+        assert!(pcm[0].iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn nora_pce_first_accepted_change_wins() {
+        let pce = nora_pce_base();
+        let mut metadata = pce.clone();
+        metadata.comment = b"new metadata".to_vec();
+        metadata.assoc_data = vec![3];
+        let mut structural = pce.clone();
+        structural.front[0].1 = 1;
+
+        let mut bits = BitWriter::new();
+        bits.write_bits(ID_PCE, 3);
+        metadata.write(&mut bits).unwrap();
+        bits.write_bits(ID_PCE, 3);
+        structural.write(&mut bits).unwrap();
+        assert_eq!(bits.bit_len() % 8, 0);
+        let mut au = bits.finish();
+        au.extend(silent_au(None, &[(ID_SCE, 0)]));
+        let mut dec = nora_pce_seeded(&pce);
+        let pcm = dec.decode(&au).unwrap();
+        assert_eq!(dec.config().pce.as_ref(), Some(&metadata));
+        assert!(pcm[0].iter().all(|&s| s == 0.5));
+    }
+
+    fn nora_pce_base() -> ProgramConfig {
+        ProgramConfig { object_type: 1, sf_index: 4, front: vec![(false, 0)], ..Default::default() }
+    }
+
+    #[test]
+    fn nora_pce_metadata_control_paths() {
+        let pce = nora_pce_base();
+        let mut unchanged = nora_pce_seeded(&pce);
+        let pcm = unchanged.decode(&silent_au(Some(&pce), &[(ID_SCE, 0)])).unwrap();
+        assert_eq!(pcm.len(), 1);
+        assert!(pcm[0].iter().all(|&s| s == 0.5));
+
+        let mut tagged = pce.clone();
+        tagged.front[0].1 = 1;
+        let mut changed = nora_pce_seeded(&pce);
+        let pcm = changed.decode(&silent_au(Some(&tagged), &[(ID_SCE, 1)])).unwrap();
+        assert_eq!(changed.config().pce.as_ref(), Some(&tagged));
+        assert!(pcm[0].iter().all(|&s| s == 0.0));
+
+        let mut metadata = pce.clone();
+        metadata.comment = b"private synthetic PCE".to_vec();
+        let mut damaged = nora_pce_seeded(&pce);
+        let au = silent_au(Some(&metadata), &[(ID_SCE, 1)]);
+        assert!(damaged.decode(&au).is_err());
+        assert_eq!(damaged.config().pce.as_ref(), Some(&pce));
+        assert!(damaged.channels[0].overlap.iter().all(|&s| s == 0.5));
+        assert_eq!(damaged.channels[0].prev_shape, WindowShape::Kbd);
+    }
+
+    #[test]
+    fn nora_pce_comment_preserves_pcm() {
+        let pce = nora_pce_base();
+        let mut metadata = pce.clone();
+        metadata.comment = b"private synthetic PCE".to_vec();
+        assert_eq!(pce.layout(), metadata.layout());
+        let expected = nora_pce_seeded(&pce).decode(&silent_au(Some(&pce), &[(ID_SCE, 0)])).unwrap();
+        let mut dec = nora_pce_seeded(&pce);
+        let actual = dec.decode(&silent_au(Some(&metadata), &[(ID_SCE, 0)])).unwrap();
+        assert_eq!(dec.config().pce.as_ref(), Some(&metadata));
+        assert_eq!(actual, expected, "NORA_PCE_COMMENT_PCM_CONTINUITY");
+    }
+
+    #[test]
+    fn nora_pce_associated_data_preserves_pcm() {
+        let pce = nora_pce_base();
+        let mut metadata = pce.clone();
+        metadata.assoc_data = vec![3];
+        assert_eq!(pce.layout(), metadata.layout());
+        let expected = nora_pce_seeded(&pce).decode(&silent_au(Some(&pce), &[(ID_SCE, 0)])).unwrap();
+        let mut dec = nora_pce_seeded(&pce);
+        let actual = dec.decode(&silent_au(Some(&metadata), &[(ID_SCE, 0)])).unwrap();
+        assert_eq!(dec.config().pce.as_ref(), Some(&metadata));
+        assert_eq!(actual, expected, "NORA_PCE_ASSOC_PCM_CONTINUITY");
+    }
 
     /// With SBR on, an access unit decodes to 2048 samples, and over a silent core the high band
     /// its SBR fill element describes is there; with SBR off, the core alone (silence).

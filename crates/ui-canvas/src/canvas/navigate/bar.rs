@@ -4,14 +4,13 @@ use super::NavigationOptions;
 use crate::buttons::Button;
 use crate::canvas::{CanvasWords, ViewCommands, ViewTarget};
 use crate::choice::{Checkbox, Segmented};
-use crate::contract::{Bind, BodyCx, Entry, Gap, NoValue, Outcome, Props as _, Show as _, ShowContainer as _};
+use crate::contract::{Bind, BodyCx, Entry, Gap, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, SideLabel};
 use crate::display::Divider;
 use crate::form::Field;
 use crate::layout_components::Row;
 use crate::runtime::env::{Env, UnitKind};
 use crate::text::{InvalidZoom, NumberField, ZoomField};
-use craft_behavior::geometry::crop::normalized_angle;
-use craft_behavior::{CanvasView, EditEvents, IconId, Mixed};
+use craft_behavior::{CanvasView, EditEvents, IconId, Mixed, NumberCodec};
 use egui::{Response, Ui};
 
 /// What the navigate bar reports.
@@ -125,22 +124,40 @@ impl<'a> NavigateBar<'a> {
                 if let Some(value) = all_windows.as_mut() {
                     Checkbox::new(value.reborrowed()).label(words.navigate_zoom_all.clone()).tooltip(words.navigate_zoom_all_tip.clone()).show(ui);
                 }
-                Checkbox::new(Bind::bound(&mut options.scrubby_zoom)).label(words.navigate_scrubby_zoom.clone()).show(ui);
+                Checkbox::new(Bind::bound(&mut options.scrubby_zoom))
+                    .label(words.navigate_scrubby_zoom.clone())
+                    .tooltip(words.navigate_scrubby_zoom_tip.clone())
+                    .show(ui);
                 Divider::vertical().show(ui);
                 view_buttons(ui, &words);
             }),
             Members::RotateView { mut view } => row.show(ui, |ui, cx| {
                 if let Some(Mixed::Same(current)) = view.reborrow().read(cx) {
-                    let angle = Field::new(words.navigate_angle.clone()).show(ui, |ui, _| {
+                    let angle = Field::new(words.navigate_angle.clone()).side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+                        let reader = Env::of(ui).units().reader(Some(UnitKind::Degrees));
+                        let exponent_reader = reader.clone();
+                        let codec = NumberCodec::new(reader, 0).absolute_plus().or_parse(move |text| {
+                            let (base, exponent) = text.split_once(['e', 'E'])?;
+                            let base = exponent_reader.read(base, None).ok()?;
+                            let exponent = exponent.parse::<i32>().ok()?;
+                            let value = base * 10f64.powi(exponent);
+                            value.is_finite().then_some(value)
+                        });
                         NumberField::new(words.navigate_angle.clone(), Bind::given(Some(current.rotation)))
                             .unit_kind(UnitKind::Degrees)
+                            .codec(codec)
+                            .commit_decimals(0)
                             .range(-180.0..=180.0)
+                            .scrub_by_label()
+                            // The framework's rate is per point; this control counts physical screen pixels.
+                            .scrub_step(f64::from(ui.ctx().pixels_per_point()))
                             .show(ui)
                     });
                     if let Some(field) = angle.inner {
                         let at = |angle: Option<f64>| {
                             let mut turned = current;
-                            turned.rotation = angle.map_or(current.rotation, normalized_angle);
+                            // The field already bounds its values. Normalizing would fold the clamped -180 endpoint to +180.
+                            turned.rotation = angle.unwrap_or(current.rotation);
                             turned
                         };
                         events = write(&mut view, cx, field.edit.events.clone().map(at));
@@ -149,7 +166,10 @@ impl<'a> NavigateBar<'a> {
                 Button::command(ViewCommands::ResetRotation).label(words.navigate_reset_view.clone()).show(ui);
             }),
             Members::Hand { options } => row.show(ui, |ui, _| {
-                Checkbox::new(Bind::bound(&mut options.scroll_all_windows)).label(words.navigate_scroll_all.clone()).show(ui);
+                Checkbox::new(Bind::bound(&mut options.scroll_all_windows))
+                    .label(words.navigate_scroll_all.clone())
+                    .tooltip(words.navigate_scroll_all_tooltip.clone())
+                    .show(ui);
                 Divider::vertical().show(ui);
                 view_buttons(ui, &words);
             }),
