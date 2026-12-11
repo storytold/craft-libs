@@ -230,3 +230,12 @@ fn framed_paragraphs_under_a_long_chain_of_styles_are_read_in_time() {
     assert!((0..framed).all(|i| frame_of(&d, &format!("F{i}")).x == top));
     assert!(frames(&d).iter().all(|f| f.x == top));
 }
+
+#[test]
+fn a_heading_added_with_the_default_gallery_gives_the_frame_of_its_base() {
+    // A framed Normal and no quick style: Word's gallery adds Heading 1 on Normal, whose
+    // paragraphs take Normal's offset like those of any style on it.
+    let d = read(&style("Normal", "", Some(r#"w:x="1440""#)), &para("Heading1", r#"w:h="500""#));
+    let f = &frames(&d)[0];
+    assert_eq!((f.x, f.h), (72.0, Some(25.0)));
+}

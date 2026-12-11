@@ -331,7 +331,6 @@ impl Reader<'_> {
             }
         }
         self.no_default_table_style = !self.has_default_table_style(&root);
-        self.style_frames = self.inherit_frames(&root, &mut sheet);
         // Styles that give only a list level take the list from the style they are based on
         // (Heading 3: level 3 of Heading 2's outline list).
         let fixed: Vec<Option<craft_wordmodel::props::NumRef>> = sheet
@@ -379,6 +378,8 @@ impl Reader<'_> {
         if !sheet.styles.iter().any(|s| s.quick) {
             sheet.add_default_gallery();
         }
+        // After the gallery, so a style it adds gives the frame of the style it is based on.
+        self.style_frames = self.inherit_frames(&root, &mut sheet);
         self.doc.styles = Arc::new(sheet);
         Ok(())
     }
