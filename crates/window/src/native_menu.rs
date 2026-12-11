@@ -21,6 +21,7 @@
 //!   menu the platform is tracking can leave it stranded on screen.
 //! - Only items with a [`Shortcut`] become key equivalents; the caller decides which shortcuts
 //!   those are.
+//! - The platform supplies text-editing items, and [`NativeBar::system_panel_has_keys`] detects a key system panel.
 
 use std::sync::Arc;
 
@@ -33,7 +34,7 @@ mod other;
 #[cfg(not(all(target_os = "macos", feature = "appkit")))]
 use other as imp;
 
-pub use imp::{hide_app, hide_other_apps, install_app_menu, system_title};
+pub use imp::{hide_app, hide_other_apps, install_app_menu, install_app_menu_with, system_title};
 
 /// Called when an item is chosen: the item's `id` and how it was chosen ([`Chosen`]: key press or
 /// click, and the modifiers held either way). The platform calls it between frames from the event
@@ -50,6 +51,8 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 pub struct Chosen {
     /// A key-down chose the item.
     pub key_down: bool,
+    /// That key-down was the auto-repeat of a held key.
+    pub repeat: bool,
     /// The modifiers held when it was chosen.
     pub held: Held,
 }
@@ -93,6 +96,20 @@ pub enum Platform {
     BringAllToFront,
     /// Close Window.
     CloseWindow,
+    /// Undo.
+    Undo,
+    /// Redo.
+    Redo,
+    /// Cut.
+    Cut,
+    /// Copy.
+    Copy,
+    /// Paste.
+    Paste,
+    /// Delete.
+    Delete,
+    /// Select All.
+    SelectAll,
 }
 
 /// What the platform treats specially in a top-level menu.
@@ -166,7 +183,7 @@ pub enum Node {
     Platform {
         /// Which one.
         kind: Platform,
-        /// The title.
+        /// The title. `&` is literal.
         title: String,
     },
     /// An item the app handles.
@@ -254,6 +271,42 @@ impl Options {
     }
 }
 
+/// The titles of the minimal application menu ([`install_app_menu_with`]). `&` is literal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AppMenu {
+    /// The menu's title.
+    pub title: String,
+    /// About.
+    pub about: String,
+    /// The Services submenu.
+    pub services: String,
+    /// Hide.
+    pub hide: String,
+    /// Hide Others.
+    pub hide_others: String,
+    /// Show All.
+    pub show_all: String,
+    /// Quit.
+    pub quit: String,
+}
+
+impl AppMenu {
+    /// English titles with `app_name`: the menu is titled `app_name`, and About, Hide and Quit
+    /// name it ("Quit WordCraft").
+    pub fn english(app_name: &str) -> AppMenu {
+        AppMenu {
+            title: app_name.to_owned(),
+            about: format!("About {app_name}"),
+            services: "Services".to_owned(),
+            hide: format!("Hide {app_name}"),
+            hide_others: "Hide Others".to_owned(),
+            show_all: "Show All".to_owned(),
+            quit: format!("Quit {app_name}"),
+        }
+    }
+}
+
 /// Whether a menu is open. Safe from any thread; false where there is no application menu bar.
 pub fn menu_tracking() -> bool {
     imp::menu_tracking()
@@ -309,5 +362,11 @@ impl NativeBar {
     /// Close the open menu, if there is one.
     pub fn cancel_tracking(&self) {
         self.0.cancel_tracking();
+    }
+
+    /// Whether the key window is a system panel (an `NSPanel`, such as the colour panel). `false` off the main
+    /// thread and on platforms without such panels.
+    pub fn system_panel_has_keys(&self) -> bool {
+        self.0.system_panel_has_keys()
     }
 }

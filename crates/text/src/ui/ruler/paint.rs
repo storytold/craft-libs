@@ -3,7 +3,7 @@
 use super::geometry::glyph;
 use super::items::{RulerItem, SELECTOR};
 use super::run::{Held, ruler_text};
-use super::{TextRuler, TextRulerStyle};
+use super::{RulerNumbers, TextRuler, TextRulerStyle};
 use craft_ui::canvas::{RulerTick, Rulers, TickRule};
 use craft_ui::contract::{Cx, Edit as _, PaintUi, Remember as _, Styled as _};
 use craft_ui::primitives::{PaintShape, RulerFace, StrokeWidth, TextRun, Tick, TickEdge, TickRank};
@@ -37,7 +37,7 @@ impl TextRuler<'_> {
             }
         }
 
-        let items = RulerItem::all(&values);
+        let items = RulerItem::all(&values, self.model);
         let column_boxes: Vec<Rect> = self.columns.iter().map(|at| shapes.column_marker(g.strip, g.x(*at))).collect();
         let keep_clear: Vec<Rect> = items.iter().map(|item| shapes.rect(&g, *item, &values)).chain(column_boxes.iter().copied()).collect();
         self.paint_ticks(ui, cx, &keep_clear);
@@ -92,8 +92,10 @@ impl TextRuler<'_> {
         let boxed = rect(shapes.left_box(g.strip, left));
         draw.fill(&boxed, style.marker_fill);
         draw.stroke(&boxed, StrokeWidth::Thin, line(RulerItem::LeftBox));
-        let end = shapes.right(g.strip, right);
-        triangle(end.left_bottom(), end.right_bottom(), pos2(right, end.min.y), RulerItem::Right);
+        if self.model.right_indent() {
+            let end = shapes.right(g.strip, right);
+            triangle(end.left_bottom(), end.right_bottom(), pos2(right, end.min.y), RulerItem::Right);
+        }
 
         if let (Some(kind), Some(corner)) = (self.kind, layout.corner) {
             // The corner continues the strip round it, the box is the column's colour.
@@ -122,20 +124,25 @@ impl TextRuler<'_> {
         let numbers = cx.env.units();
         let text = ruler_text(self.unit, &numbers);
         let per_doc = text.units.per_doc;
+        // The numbers' zero, in points ahead of the column's start edge; column numbers stand in the column only.
+        let (before, in_column_only) = match self.numbers {
+            RulerNumbers::Column => (0.0, true),
+            RulerNumbers::Document { before } => (before, false),
+        };
         let (lo, hi) = g.shown_span();
-        let ticks: Vec<RulerTick> =
-            Rulers::ticks(&text.units, TickRule::of_unit(self.unit.kind), f64::from(g.scale), (f64::from(lo) * per_doc)..=(f64::from(hi) * per_doc));
+        let span = (f64::from(lo + before) * per_doc)..=(f64::from(hi + before) * per_doc);
+        let ticks: Vec<RulerTick> = Rulers::ticks(&text.units, TickRule::of_unit(self.unit.kind), f64::from(g.scale), span);
+        let at = |tick: &RulerTick| (tick.value / per_doc) as f32 - before;
         let bar = ui.content_painter(cx).ruler_bar(g.strip, TickEdge::Bottom, style.face);
         let draw = ui.draw();
         let color: StyleColor = cx.resolve(&style.label.color);
-        // Numbers count from the column's start edge, so none stand in the margins.
         let in_column = |at: f32| (0.0..=g.width).contains(&at);
         let mut runs = Vec::new();
         for tick in ticks.iter().filter(|tick| matches!(tick.rank, TickRank::Major)) {
-            if !in_column((tick.value / per_doc) as f32) {
+            if in_column_only && !in_column(at(tick)) {
                 continue;
             }
-            let x = g.x((tick.value / per_doc) as f32);
+            let x = g.x(at(tick));
             let label = text.tick_label(&numbers, tick.value, tick.step);
             let run = TextRun::new(label).role(style.label.role).color(color);
             let size = draw.layout(&run, f32::INFINITY).size();
@@ -154,7 +161,7 @@ impl TextRuler<'_> {
         let covered = g.visible().x_range();
         let marks: Vec<Tick> = ticks
             .iter()
-            .map(|tick| (g.x((tick.value / per_doc) as f32), tick))
+            .map(|tick| (g.x(at(tick)), tick))
             .filter(|(x, _)| covered.contains(*x))
             .map(|(x, tick)| Tick::new(x - bar.min.x, tick.rank))
             .collect();

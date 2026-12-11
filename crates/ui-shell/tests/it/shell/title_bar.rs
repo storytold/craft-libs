@@ -604,6 +604,51 @@ fn fitted(width: f32, direction: craft_i18n::Direction, fitted: bool) -> impl Fn
     move |label: &str| fixture.by_label(label).map(|node| node.rect)
 }
 
+/// A fitted bar with a Home button and a menu bar at its start and two buttons at its end puts `space.gap.item`
+/// between Home and the first menu title and between the two trailing buttons.
+#[trial]
+fn a_fitted_bar_keeps_its_controls_an_item_gap_apart() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{BodyCx, Show as _};
+    use craft_ui::menu::MenuItem;
+    use craft_ui::menu::bar::{MenuBar, MenuTitle};
+    use craft_ui::runtime::env::Env;
+    let item = Rc::new(Cell::new(0.0f32));
+    let seen = Rc::clone(&item);
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(Env::of(ui).tokens.tokens().space.gap.item);
+        let layout = craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] };
+        let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout });
+        let leading = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+            Button::new("Home").show(ui);
+            let titles = ["&File", "&Edit"]
+                .into_iter()
+                .map(|name| {
+                    MenuTitle::new(name, |ui| {
+                        MenuItem::new("Row").show(ui);
+                    })
+                })
+                .collect();
+            MenuBar::new("Main menu", titles).show(ui);
+        };
+        let trailing = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+            Button::new("Community").show(ui);
+            Button::new("Search").show(ui);
+        };
+        let _ = TitleBar::new().frame(frame).show_fitted(ui, leading, trailing);
+    });
+    // The app draws the window's frame, so the menu bar lives in the window on every OS. Without this a Mac host puts
+    // it at the top of the screen and the File title never shows in the window.
+    fixture.chrome(craft_host::target::WindowChrome::Integrated).room(vec2(1000.0, 80.0)).settle();
+    let item = item.get();
+    assert!(item > 0.0, "the theme has an item gap");
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
+    let leading = rect("File").left() - rect("Home").right();
+    assert!(leading >= item - 0.5, "Home and File stand {leading} apart, less than the item gap {item}");
+    let trailing = rect("Search").left() - rect("Community").right();
+    assert!(trailing >= item - 0.5, "Community and Search stand {trailing} apart, less than the item gap {item}");
+}
+
 /// The leading button of the fitted bar trial: menus wider than the trailing content.
 const MENUS: &str = "File Edit Object Type Select Effect View Window Help";
 
@@ -645,4 +690,42 @@ fn a_fitted_bar_drops_its_trailing_members_by_rank_before_the_leading_content_na
         assert!((rtl_leading.right() - (width - leading.left())).abs() <= 0.5, "the leading content {rtl_leading:?} mirrors {leading:?} at {width}");
     }
     assert!(dropped_alone, "rank 1 never left alone");
+}
+
+/// The top of the open list of a select at each end of a bar that keeps its popups below, and the bar's bottom edge.
+fn list_tops() -> (f32, f32, f32) {
+    use craft_ui::contract::{Bind, Entry, Props as _, Show as _};
+    use craft_ui::pickers::{Select, SelectLook};
+    let bar = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&bar);
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(0u8, "Editing"), Entry::new(1u8, "Color")];
+        let pick = |ui: &mut Ui, name: &str| {
+            let _ = Select::new(name.to_owned(), Bind::given(0u8), &entries).look(SelectLook::Caption).size(craft_theme::ControlSize::Sm).show(ui);
+        };
+        let shown = TitleBar::new().popups_below().title_when_native().show_titled(
+            ui,
+            Title::new("Landscape.psd"),
+            |ui, _| pick(ui, "Leading"),
+            |ui, _| pick(ui, "Trailing"),
+        );
+        seen.set(shown.response.rect);
+    });
+    fixture.room(vec2(600.0, 300.0)).settle();
+    let mut top = |name: &str| {
+        let select = fixture.by_label(name).expect("the select shows");
+        fixture.click(&select).settle();
+        let row = fixture.by_label("Color").expect("its list is open").rect;
+        fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+        row.top()
+    };
+    let (leading, trailing) = (top("Leading"), top("Trailing"));
+    (leading, trailing, bar.get().bottom())
+}
+
+/// A bar that keeps its popups below opens its controls' lists under its bottom edge, from either end.
+#[trial]
+fn a_bar_that_keeps_its_popups_below_opens_them_under_its_bottom_edge() {
+    let (leading, trailing, bottom) = list_tops();
+    assert!(leading >= bottom && trailing >= bottom, "the lists open under the bar's bottom {bottom}: {leading}, {trailing}");
 }
