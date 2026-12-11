@@ -41,6 +41,7 @@ pub(super) struct RowContext<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     pub(super) numbers: Vec<Option<u8>>,
     pub(super) thumbs: Option<ThumbHost<'a, K>>,
     pub(super) size: ThumbSize,
+    pub(super) upright_spot_labels: bool,
     pub(super) words: &'a ChannelsWords,
 }
 
@@ -54,14 +55,15 @@ fn named(pattern: &Label, row: &str) -> Label {
 ///   tooltip `toggle_visibility`, or `mask_overlay` on a layer-mask row).
 /// - The thumbnail at the panel's size, painted from the cache (the checkerboard shows through transparent channels);
 ///   a spot row adds the ink swatch at its corner.
-/// - The name, italic for spot, Quick Mask and layer-mask rows; described "Hidden" when not visible.
+/// - The name, italic for Quick Mask and layer masks and by default for spot rows; described "Hidden" when not visible.
 /// - The shortcut chord at the trailing end.
 pub(super) fn channel_row<'r, K: Clone + Eq + Hash + Debug + Send + Sync + 'static>(cx: &'r RowContext<'r, K>, at: usize) -> ListRow<'r> {
     let row = &cx.rows[at];
     let words = cx.words;
     let tooltip = if matches!(row.kind, ChannelKind::LayerMask(_)) { &words.mask_overlay } else { &words.toggle_visibility };
     let eye = ToggleCell::eye(EYE, row.visible).name(named(&words.visibility.clone(), &row.name)).tooltip(tooltip.clone());
-    let mut list_row = ListRow::new(row.name.clone()).layer(true).toggle(eye).italic(row.kind.italic());
+    let italic = row.kind.italic() && !(cx.upright_spot_labels && matches!(row.kind, ChannelKind::Spot(_)));
+    let mut list_row = ListRow::new(row.name.clone()).layer(true).toggle(eye).italic(italic);
     if !row.visible {
         list_row = list_row.description(words.hidden.as_str().to_owned());
     }

@@ -7,12 +7,13 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use craft_behavior::{IconId, Selection};
 use craft_host::Section;
 use craft_ui::contract::{
-    ActivateOn, Bind, CollectionEvent, CommandSet, Entry, NoValue, Outcome, Pad, Pattern, Props, Remember as _, SelectMode, Show as _,
+    ActivateOn, Bind, BodyCx, CollectionEvent, CommandSet, Entry, NoValue, Outcome, Pad, Pattern, Props, Remember as _, SelectMode, Show as _,
     ShowCollection as _, ShowContainer as _, Sizing,
 };
 use craft_ui::display::{Shade, Spinner, Text};
@@ -508,7 +509,7 @@ impl<'a> GlyphsPanel<'a> {
             source,
             mut family,
             mut style,
-            mut settings,
+            settings,
             families,
             styles,
             can_insert,
@@ -533,9 +534,31 @@ impl<'a> GlyphsPanel<'a> {
         let mut picked: Option<AlternatePick> = None;
         let mut font_changed = false;
         let mut menu: Option<GlyphCellMenu> = None;
-        let shown = Stack::new().label(label).command_scope(GlyphsCommand::SCOPE).show(ui, |ui, cx| {
+        let settings = RefCell::new(settings);
+        // The body hands the footer the pass's settings and its selection text: the footer is drawn after the body,
+        // in the room under the grid.
+        let pass: RefCell<Option<(GlyphsPanelSettings, String)>> = RefCell::new(None);
+        let footer = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
+            let Some((mut state, info)) = pass.borrow_mut().take() else {
+                return;
+            };
+            let mut zoom_value = f64::from(state.zoom);
+            Row::new().show(ui, |ui, _| {
+                Text::new(info.clone()).show(ui);
+                ThumbnailSlider::new(words.zoom.clone(), Bind::bound(&mut zoom_value), ZOOM).show(ui);
+            });
+            if !can_insert {
+                Text::new(words.no_text.clone()).show(ui);
+            }
+            state.zoom = zoom_value as f32;
+            let mut settings = settings.borrow_mut();
+            if read_bind(&mut settings, cx).is_none_or(|held| held != state) {
+                write_bind(&mut settings, cx, state, "Glyphs panel");
+            }
+        };
+        let shown = Stack::new().label(label).command_scope(GlyphsCommand::SCOPE).footer(footer).show(ui, |ui, cx| {
             cx.publish(GlyphsCommand::Alternates, CommandState::new());
-            let mut state = read_bind(&mut settings, cx).unwrap_or_default();
+            let mut state = read_bind(&mut settings.borrow_mut(), cx).unwrap_or_default();
             if state.category.is_empty() {
                 state.category = CATEGORIES[0].to_owned();
             }
@@ -545,7 +568,6 @@ impl<'a> GlyphsPanel<'a> {
             } else {
                 ZOOM.default_value()
             };
-            let mut zoom_value = size;
             let (held_family, held_style) = (read_bind(&mut family, cx).unwrap_or_default(), read_bind(&mut style, cx).unwrap_or_default());
             let (mut face_family, mut face_style) = (held_family.clone(), held_style.clone());
 
@@ -756,15 +778,8 @@ impl<'a> GlyphsPanel<'a> {
                 None => count,
             };
             *cx.memory::<Marked>() = marked;
-            Row::new().show(ui, |ui, _| {
-                Text::new(info.clone()).show(ui);
-                ThumbnailSlider::new(words.zoom.clone(), Bind::bound(&mut zoom_value), ZOOM).show(ui);
-            });
-            if !can_insert {
-                Text::new(words.no_text.clone()).show(ui);
-            }
 
-            state.zoom = zoom_value as f32;
+            state.zoom = size as f32;
             if let Some(cell) = activated
                 && can_insert
             {
@@ -776,9 +791,7 @@ impl<'a> GlyphsPanel<'a> {
                 }
                 activated_out = Some(cell);
             }
-            if read_bind(&mut settings, cx).is_none_or(|held| held != state) {
-                write_bind(&mut settings, cx, state, "Glyphs panel");
-            }
+            *pass.borrow_mut() = Some((state, info));
         });
         GlyphsPanelOutput { response: shown.output, activated: activated_out, alternate: picked, font_changed, menu }
     }

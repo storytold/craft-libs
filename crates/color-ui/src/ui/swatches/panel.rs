@@ -20,7 +20,7 @@ use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Count, Env};
 use egui::{AsIdSalt, IdSalt, Response, Ui};
 
-use super::library::{HostThumb, find_swatch, group_of, has, panel_source};
+use super::library::{HostThumb, RowIndex, find_swatch, keep_live, panel_source};
 use super::menu::event_edits;
 use super::{SWATCH_ZOOM, SwatchAt, SwatchEdit, SwatchKey, SwatchesFileOutput, SwatchesState, SwatchesWords};
 use crate::palette::{SwatchGroup, SwatchNote, SwatchReport};
@@ -75,12 +75,14 @@ type PayloadAdder<'a> = Box<dyn for<'b> Fn(PresetBrowser<'b, SwatchKey>) -> Pres
 ///   them with [`SwatchesPanel::apply_file`].
 /// - The browser's options [`thumb`](SwatchesPanel::thumb), [`tools`](SwatchesPanel::tools),
 ///   [`drop_zone`](SwatchesPanel::drop_zone), [`footer`](SwatchesPanel::footer), [`reveal`](SwatchesPanel::reveal),
-///   [`search`](SwatchesPanel::search), [`row_icons`](SwatchesPanel::row_icons), [`takes_drop`](SwatchesPanel::takes_drop)
-///   and [`row_items`](SwatchesPanel::row_items) pass through; the events they cause come out in
+///   [`search`](SwatchesPanel::search), [`row_icons`](SwatchesPanel::row_icons), [`takes_drop`](SwatchesPanel::takes_drop),
+///   [`row_items`](SwatchesPanel::row_items) and [`columns`](SwatchesPanel::columns) pass through; the events they cause come out in
 ///   [`SwatchesPanelOutput::events`].
 /// - [`document`](SwatchesPanel::document) keeps the browser's own state (an open rename field, the scroll position)
 ///   per document, so a host that shows one panel for several documents does not carry it from one to another.
-/// - It fills the room it is given, and its browser scrolls the swatches: show it outside a body that scrolls.
+/// - It fills the room it is given, and its browser scrolls the swatches: show it outside a body that scrolls. In a
+///   host that takes its width from its content (a popover), [`columns`](SwatchesPanel::columns) sets how many
+///   swatches the grid is wide, so the host is as tall as the swatches at that width.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern)]
 pub struct SwatchesPanel<'a> {
@@ -101,8 +103,10 @@ pub struct SwatchesPanel<'a> {
     report_invalid_renames: bool,
     payloads: Vec<PayloadAdder<'a>>,
     row_items: Option<RowItemsFn<'a>>,
+    host_version: Option<u64>,
     document: Option<IdSalt>,
     select_groups: bool,
+    columns: u16,
 }
 
 /// What the body decided; `show` stores the state and reports the rest after the real run.
@@ -135,8 +139,10 @@ impl<'a> SwatchesPanel<'a> {
             report_invalid_renames: false,
             payloads: Vec::new(),
             row_items: None,
+            host_version: None,
             document: None,
             select_groups: false,
+            columns: 0,
         }
     }
 
@@ -240,6 +246,14 @@ impl<'a> SwatchesPanel<'a> {
         self
     }
 
+    /// The version of everything the host's `row_items`, `takes_drop` and `drag_payload` closures read, as
+    /// `PresetBrowser::host_version` takes it: while it holds and nothing reaches the swatches, their view repaints its
+    /// last run instead of running in every pass.
+    pub fn host_version(mut self, version: u64) -> Self {
+        self.host_version = Some(version);
+        self
+    }
+
     /// The document whose swatches the panel shows. The browser keeps its own state (an open rename field, the scroll
     /// position) for each document, so a rename left open in one document does not open on another document's
     /// swatch of the same name. Without it the browser keeps that state for the `Ui` it is shown in.
@@ -251,6 +265,17 @@ impl<'a> SwatchesPanel<'a> {
     /// Lets panel interactions select group rows alongside swatches in both views. Off by default.
     pub fn select_groups(mut self, enabled: bool) -> Self {
         self.select_groups = enabled;
+        self
+    }
+
+    /// The columns of swatches the grid asks for where the panel takes its width from its content (a popover), as
+    /// `PresetBrowser::columns` takes them. The count is a width request: the grid asks for this many swatches' width,
+    /// and where the host has less room it takes the room it has and measures its height at that narrower width,
+    /// showing fewer columns when fewer swatches fit (never fewer than one, which shrinks toward the room). 0 (the
+    /// default) asks for one swatch's width. A panel given its width (a dock column) lays the swatches out across it
+    /// instead.
+    pub fn columns(mut self, columns: u16) -> Self {
+        self.columns = columns;
         self
     }
 
@@ -274,8 +299,10 @@ impl<'a> SwatchesPanel<'a> {
             report_invalid_renames,
             payloads,
             row_items,
+            host_version,
             document,
             select_groups,
+            columns,
         } = self;
         let cmyk = cmyk.unwrap_or_else(|| CmykConverter::coated());
         let words = Env::of(ui).words::<SwatchesWords>();
@@ -292,13 +319,12 @@ impl<'a> SwatchesPanel<'a> {
         };
         // Built once: the body can run more than once a pass, and the host's painter is moved into the source.
         let source = panel_source(groups, cmyk, icons, thumb);
+        // Events look names up in this index, which reads the rows at the first lookup.
+        let rows = RowIndex::new(groups);
         let mut shown = Stack::new().fill().show(ui, |ui, cx| {
             let before_state = held_state.read(cx)?;
             let mut st = before_state.clone();
-            let live = |key: &SwatchKey| has(groups, key);
-            st.selection.items.retain(live);
-            st.selection.lead = st.selection.lead.take().filter(live);
-            st.selection.anchor = st.selection.anchor.take().filter(live);
+            keep_live(groups, &mut st.selection);
             let footer_options = match &footer {
                 Some(host) => host.clone(),
                 None => Some(PresetFooterOptions::new().can_delete(!st.selection.items.is_empty())),
@@ -311,10 +337,14 @@ impl<'a> SwatchesPanel<'a> {
                     .search(search)
                     .select(select)
                     .select_groups(select_groups)
+                    .columns(columns)
                     .reorder(PresetReorder::items_and_groups())
                     .selection(Bind::bound(&mut st.selection));
                 if let Some(id) = document_id {
                     browser = browser.browser_id(id);
+                }
+                if let Some(version) = host_version {
+                    browser = browser.host_version(version);
                 }
                 if let Some(options) = footer_options {
                     browser = browser.footer(options);
@@ -346,14 +376,14 @@ impl<'a> SwatchesPanel<'a> {
                 .events
                 .iter()
                 .filter_map(|event| match event {
-                    PresetEvent::Delete(key @ SwatchKey::Group(_)) => group_of(groups, key),
+                    PresetEvent::Delete(key @ SwatchKey::Group(_)) => rows.group_of(key),
                     _ => None,
                 })
                 .collect();
             for event in out.events {
                 if !deleting_groups.is_empty()
                     && let PresetEvent::Delete(key @ SwatchKey::Swatch(_)) = &event
-                    && group_of(groups, key).is_some_and(|group| deleting_groups.contains(&group))
+                    && rows.group_of(key).is_some_and(|group| deleting_groups.contains(&group))
                 {
                     continue;
                 }
@@ -375,8 +405,8 @@ impl<'a> SwatchesPanel<'a> {
                 // The browser has discarded empty and unchanged names. Keep a live target's attempt for diagnostics
                 // if translating it into an edit fails. Validation and its selection updates still run in one place.
                 let attempted_rename =
-                    (report_invalid_renames && matches!(&event, PresetEvent::Rename { key, .. } if live(key))).then(|| event.clone());
-                let resolved = event_edits(groups, &mut st, event, foreground, &words);
+                    (report_invalid_renames && matches!(&event, PresetEvent::Rename { key, .. } if rows.has(key))).then(|| event.clone());
+                let resolved = event_edits(&rows, &mut st, event, foreground, &words);
                 if resolved.is_empty() {
                     events.extend(attempted_rename);
                 }
