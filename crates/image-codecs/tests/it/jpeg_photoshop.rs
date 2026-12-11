@@ -5,7 +5,10 @@
 //! concatenates the segments back, not Photoshop's own continuation format, whose follow-up
 //! segments repeat neither the identifier nor `8BIM` (exiv2 bug #533). A block past the 16 MiB
 //! bound `scan_metadata` reads is left out whole, like metadata too large for its EXIF/XMP
-//! segment. No resources means no segment.
+//! segment. No resources means no segment. With `embed_metadata: false` only the Color Sampler
+//! resources (1073, 1038) are written, not IPTC, thumbnails or EXIF/XMP copies. A saved
+//! ResolutionInfo (1005) is rewritten to `meta.dpi` (or dropped without one), so it cannot
+//! override the image's resolution on the way back in.
 
 use crate::common;
 use common::*;
@@ -110,8 +113,8 @@ fn a_large_block_splits_over_app13_segments_matching_scan_metadata() {
     assert_eq!(back.meta.photoshop_resources.as_deref(), Some(resources.as_slice()));
 }
 
-/// The block is document content, not metadata: like the TIFF writer, the JPEG encoder keeps
-/// it when `embed_metadata` is off, and the decoder reads it back.
+/// The Color Sampler resources are document content: the JPEG encoder keeps them when
+/// `embed_metadata` is off, and the decoder reads them back.
 #[test]
 fn resources_survive_embed_metadata_off() {
     let mut img = synth(9, 7, ChannelLayout::Rgb, SampleType::U8, 5, 0.3);
@@ -120,6 +123,66 @@ fn resources_survive_embed_metadata_off() {
     let bytes = encode(&img, Format::Jpeg, &EncodeOptions { embed_metadata: false, ..Default::default() }).unwrap();
     assert_eq!(app13_payloads(&bytes).len(), 1);
     assert_eq!(decode(&bytes).unwrap().meta.photoshop_resources.as_deref(), Some(resources.as_slice()));
+}
+
+/// The block also carries IPTC, thumbnails, EXIF/XMP copies and ResolutionInfo: with
+/// `embed_metadata` off those are left out and only the sampler resources are written.
+#[test]
+fn metadata_resources_are_left_out_when_embed_metadata_is_off() {
+    let mut img = synth(9, 7, ChannelLayout::Rgb, SampleType::U8, 5, 0.3);
+    let sampler = samplers(&[(199, 149)]);
+    img.meta.photoshop_resources = Some([resource(1028, b"IPTC"), sampler.clone(), resource(1036, b"thumb"), resolution_info(300.0)].concat());
+    img.meta.dpi = Some((72.0, 72.0));
+    let bytes = encode(&img, Format::Jpeg, &EncodeOptions { embed_metadata: false, ..Default::default() }).unwrap();
+    let back = decode(&bytes).unwrap();
+    assert_eq!(back.meta.photoshop_resources.as_deref(), Some(sampler.as_slice()));
+    assert_eq!(back.meta.dpi, None);
+
+    // Nothing but metadata resources: no APP13 segment at all.
+    img.meta.photoshop_resources = Some([resource(1028, b"IPTC"), resolution_info(300.0)].concat());
+    let bytes = encode(&img, Format::Jpeg, &EncodeOptions { embed_metadata: false, ..Default::default() }).unwrap();
+    assert!(app13_payloads(&bytes).is_empty());
+    assert_eq!(decode(&bytes).unwrap().meta.photoshop_resources, None);
+}
+
+/// A ResolutionInfo (1005) resource at `ppi` both ways, in pixels per inch.
+fn resolution_info(ppi: f32) -> Vec<u8> {
+    let fixed = ((ppi * 65536.0) as u32).to_be_bytes();
+    let mut data = Vec::new();
+    for _ in 0..2 {
+        data.extend_from_slice(&fixed);
+        data.extend_from_slice(&[0, 1, 0, 1]); // display unit: inches; width/height unit: inches
+    }
+    resource(1005, &data)
+}
+
+/// A stale ResolutionInfo (1005) must not override the image's own DPI on the way back in:
+/// it is rewritten to `meta.dpi`, and the other resources stay byte for byte.
+#[test]
+fn stale_resolution_info_is_rewritten_to_the_image_dpi() {
+    let mut img = synth(9, 7, ChannelLayout::Rgb, SampleType::U8, 5, 0.3);
+    let (before, after) = (samplers(&[(1, 2)]), resource(1039, b"\x00\x01\x02"));
+    img.meta.photoshop_resources = Some([before.clone(), resolution_info(300.0), after.clone()].concat());
+    img.meta.dpi = Some((72.0, 96.0));
+    let bytes = encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
+    let back = decode(&bytes).unwrap();
+    assert_eq!(back.meta.dpi, Some((72.0, 96.0)));
+    let got = back.meta.photoshop_resources.unwrap();
+    assert!(got.starts_with(&before) && got.ends_with(&after));
+    assert_eq!(got.len(), before.len() + resolution_info(300.0).len() + after.len());
+}
+
+/// With no DPI on the image, a saved 1005 is dropped rather than bringing its resolution back.
+#[test]
+fn resolution_info_is_dropped_when_the_image_has_no_dpi() {
+    let mut img = synth(9, 7, ChannelLayout::Rgb, SampleType::U8, 5, 0.3);
+    let other = samplers(&[(1, 2)]);
+    img.meta.photoshop_resources = Some([resolution_info(300.0), other.clone()].concat());
+    img.meta.dpi = None;
+    let bytes = encode(&img, Format::Jpeg, &EncodeOptions::default()).unwrap();
+    let back = decode(&bytes).unwrap();
+    assert_eq!(back.meta.dpi, None);
+    assert_eq!(back.meta.photoshop_resources.as_deref(), Some(other.as_slice()));
 }
 
 /// The resources are opaque bytes: a block that itself contains marker-shaped bytes must
