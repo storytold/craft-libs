@@ -280,6 +280,54 @@ impl V {
         out
     }
 
+    /// A fountain fill record (R86, R88) of `f`, laid out as the files of versions 15 and later
+    /// are, whatever the version.
+    pub fn fountain(self, id: u32, f: &Fountain) -> Vec<u8> {
+        // The fill's own record, as a property list for each stop.
+        let mut g = vec![f.kind];
+        g.extend([0; 17]);
+        g.extend(f.unknown.to_le_bytes());
+        g.extend(((f.angle * 1_000_000.0).round() as i32).to_le_bytes());
+        g.extend(f.center.0.to_le_bytes());
+        g.extend(f.center.1.to_le_bytes());
+        g.extend([0; 2]);
+        g.extend(u32::from(f.mode).to_le_bytes());
+        g.extend([50, 0]);
+        g.extend(f.count.unwrap_or(f.stops.len() as u16).to_le_bytes());
+        for (offset, color) in &f.stops {
+            g.push(1);
+            g.extend(12u32.to_le_bytes());
+            g.extend(color);
+            g.push(7);
+            g.extend(16u32.to_le_bytes());
+            g.extend([0; 16]);
+            g.extend([0; 5]);
+            g.extend(offset.to_le_bytes());
+        }
+        let mut body = 2u16.to_le_bytes().to_vec();
+        body.extend(1300u32.to_le_bytes());
+        body.extend((g.len() as u32).to_le_bytes());
+        body.extend(g);
+        if let Some(scale) = f.scale {
+            // The placement (R88): the center's offsets, then a 2 by 2 matrix in rows of three.
+            let (sin, cos) = f.angle.to_radians().sin_cos();
+            let m = [cos * scale.0, -sin * scale.1, 0.0, sin * scale.0, cos * scale.1, 0.0];
+            let mut t = Vec::new();
+            for x in [f64::from(f.center.0) / 100.0, f64::from(f.center.1) / 100.0].into_iter().chain(m) {
+                t.extend(x.to_le_bytes());
+            }
+            t.extend([0; 26]);
+            body.extend(1700u32.to_le_bytes());
+            body.extend((t.len() as u32).to_le_bytes());
+            body.extend(t);
+        }
+        let mut out = id.to_le_bytes().to_vec();
+        out.extend(1300u32.to_le_bytes());
+        out.extend((body.len() as u32).to_le_bytes());
+        out.extend(body);
+        out
+    }
+
     /// An outline record (R12) of `pen`, `color` and `dashes`.
     pub fn outline(self, id: u32, pen: Pen, color: &[u8; 12], dashes: &[u16]) -> Vec<u8> {
         let Pen { line_type, width, cap, join } = pen;
@@ -325,6 +373,40 @@ pub struct Pen {
     pub width: f64,
     pub cap: u16,
     pub join: u16,
+}
+
+/// A fountain fill for [`V::fountain`] (R86, R88).
+#[derive(Clone, Debug)]
+pub struct Fountain {
+    /// 1 linear, 2 radial.
+    pub kind: u8,
+    /// Degrees counterclockwise.
+    pub angle: f64,
+    /// The center's offsets from the object's center, in percent.
+    pub center: (i32, i32),
+    /// The fill's width and height as shares of the object's, in the record that places it
+    /// (R88); `None` leaves that record out.
+    pub scale: Option<(f64, f64)>,
+    /// The color mode: 0 blends the colors directly.
+    pub mode: u8,
+    /// Two bytes before the angle, which the reader does not read.
+    pub unknown: u16,
+    /// Each stop's offset in percent and its 12-byte color, in the record's order.
+    pub stops: Vec<(u16, [u8; 12])>,
+    /// The stop count the record states, when it is not the number of stops.
+    pub count: Option<u16>,
+}
+
+impl Fountain {
+    /// A linear fill of two colors, as a new one starts: along the width, from `from` to `to`.
+    pub fn linear(from: [u8; 12], to: [u8; 12]) -> Fountain {
+        Fountain { kind: 1, angle: 0.0, center: (0, 0), scale: Some((1.0, 1.0)), mode: 0, unknown: 0, stops: vec![(0, from), (100, to)], count: None }
+    }
+
+    /// A radial fill of two colors: the first at its edge, the second at its center.
+    pub fn radial(edge: [u8; 12], center: [u8; 12]) -> Fountain {
+        Fountain { kind: 2, ..Fountain::linear(edge, center) }
+    }
 }
 
 /// A 12-byte color record (R14) of `model` and its four value bytes.

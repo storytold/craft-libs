@@ -274,6 +274,12 @@ Breaking (migrate as shown):
 
 ### craft-cdr
 
+- Linear and radial fountain fills of versions 15 to 27 read as `Shape::gradient` (`Gradient`, `GradientKind`,
+  `GradientStop`): the stops by offset and the line or ellipse they run along, in the shape's own space. A fountain
+  fill's kind not read (conical, square), a hue sweep and a fountain fill before version 15 still give
+  `Warning::UnsupportedFills`. `Shape::fill` holds the color of the gradient's first stop, so a reader that draws no
+  gradients, and the writers, show a color. A `Shape` written as a struct literal adds `gradient: None`; `GradientKind`
+  is `#[non_exhaustive]`. A fountain fill on text or a bitmap still reads as no fill, with the warning.
 - Text of versions 7 to 15 reads as `Object::Text`, with its paragraphs, runs, fonts, sizes and colors. A match on
   `Object` that lists every variant needs a `Object::Text` arm.
 - `Limits::text` caps the paragraphs, characters and character styles of all text in a read. A text in a clipped group
