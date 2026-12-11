@@ -13,7 +13,7 @@ use crate::contract::{
 use crate::fonts::FontRef;
 use crate::primitives::HAlign;
 use crate::runtime::env::{Env, Label};
-use crate::style::{ComponentStyle, StyleCx};
+use crate::style::{ComponentStyle, FocusLook, StyleCx};
 use crate::tile_grid::GroupHeads;
 use craft_behavior::{ColumnKey, DisplayOrder, ItemSource, Metrics, Selection, SizeHint, SpanLayout};
 use craft_i18n::matcher::{Matcher, Rank};
@@ -41,12 +41,14 @@ impl DocumentRows {
     }
 }
 
-/// The style of the list: it has no look of its own beyond its container's surface.
-#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+/// The style of the list: the focus ring around the whole list, and no other look beyond its container's surface.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ListStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
 }
 
 /// A list of rows: one Tab stop, the selection rules of the collection contract, type-ahead on the rows' text (off
@@ -281,8 +283,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for List<'_, K> {
     type Style = ListStyle;
     type Output = CollectionResponse<K, RowEvent>;
 
-    fn style(_: &StyleCx<'_>, _: ListStyleKey<K>) -> ListStyle {
-        ListStyle::default()
+    fn style(cx: &StyleCx<'_>, _: ListStyleKey<K>) -> ListStyle {
+        ListStyle { metrics: Metrics::default(), focus: cx.focus_look() }
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
@@ -316,10 +318,6 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
 
     fn items(&self) -> &CollectionProps {
         &self.items
-    }
-
-    fn shows_row_focus(&self) -> bool {
-        true
     }
 
     fn filtered<'s>(&self, source: &'s dyn ItemSource<K>, env: &Env, kept: Option<&K>) -> Option<Box<dyn ItemSource<K> + 's>> {

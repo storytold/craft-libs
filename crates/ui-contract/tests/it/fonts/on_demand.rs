@@ -1,7 +1,8 @@
 //! On-demand faces: a candidate file is read once per install, at most `MAX_SCRIPT_READS` per script, and unreadable
 //! ones are skipped; a collection's covering face is chosen by coverage and a malformed face is skipped; a running
 //! lookup keeps its script waiting; registered faces are drawn at regular weight; the Han preference follows the UI
-//! language and then the OS locale; and the deflated defaults are egui's default faces.
+//! language and then the OS locale; the deflated defaults are egui's default faces, led by Inter; and the deflated egui
+//! definitions are those defaults without Inter.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,11 +10,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use craft_i18n::Han;
 use craft_ui::fonts::{
-    FontCandidates, FontRef, I18nScripts, MAX_SCRIPT_READS, SystemCandidates, SystemFonts, UiFonts, deflated_default_definitions, han_for_locale,
-    set_weight,
+    FontCandidates, FontRef, I18nScripts, MAX_SCRIPT_READS, SEMIBOLD, SystemCandidates, SystemFonts, UiFonts, deflated_default_definitions,
+    deflated_egui_definitions, han_for_locale, set_weight,
 };
 use craft_ui::testing::{Frames, trial};
-use egui::FontId;
+use egui::{FontFamily, FontId};
 
 const ARABIC: &[u8] = include_bytes!("../../fonts/NotoSansArabic-test.ttf");
 const CJK: &[u8] = include_bytes!("../../fonts/NotoSansCJKsc-test.otf");
@@ -347,6 +348,66 @@ fn the_deflated_defaults_are_eguis_default_faces_and_draw_its_icons() {
             assert!(frames.ctx.fonts_mut(|f| f.has_glyph(&family, icon)), "{icon} in {:?}", family.family);
         }
     }
+}
+
+/// The suite's default definitions are egui's own definitions with Inter in front: the monospace family is unchanged,
+/// and Inter Regular and Inter SemiBold lead the proportional and semibold families ahead of egui's proportional
+/// chain. Inter adds exactly those two faces and the semibold family.
+#[trial]
+fn the_deflated_defaults_lead_with_inter_in_the_proportional_and_semibold_families() {
+    let defaults = deflated_default_definitions();
+    let egui = deflated_egui_definitions();
+    let chain = |definitions: &egui::FontDefinitions, family: &FontFamily| definitions.families.get(family).cloned().unwrap_or_default();
+    let semibold = FontFamily::Name(SEMIBOLD.into());
+    let egui_proportional = chain(&egui, &FontFamily::Proportional);
+    assert!(!egui_proportional.is_empty(), "egui's proportional chain holds faces");
+
+    assert_eq!(chain(&defaults, &FontFamily::Monospace), chain(&egui, &FontFamily::Monospace), "monospace is egui's");
+    let proportional = chain(&defaults, &FontFamily::Proportional);
+    let semibold_chain = chain(&defaults, &semibold);
+    let (proportional_lead, proportional_rest) = proportional.split_first().expect("the proportional family has faces");
+    let (semibold_lead, semibold_rest) = semibold_chain.split_first().expect("the semibold family has faces");
+    assert!(proportional_lead.starts_with("Inter-") && semibold_lead.starts_with("Inter-"), "Inter leads both families");
+    assert_ne!(proportional_lead, semibold_lead, "regular and semibold lead with different faces");
+    assert_eq!(proportional_rest, egui_proportional, "egui's chain follows Inter in the proportional family");
+    assert_eq!(semibold_rest, egui_proportional, "egui's chain follows Inter in the semibold family");
+
+    // No family beyond egui's two and the semibold one, and no face beyond egui's and the two Inter leads.
+    assert_eq!(defaults.families.len(), egui.families.len() + 1, "only the semibold family is added");
+    assert!(egui.families.keys().all(|family| defaults.families.contains_key(family)), "egui's families are kept");
+    assert!(defaults.families.contains_key(&semibold), "the semibold family exists");
+    let mut added: Vec<&String> = defaults.font_data.keys().filter(|name| !egui.font_data.contains_key(*name)).collect();
+    added.sort();
+    let mut leads = vec![proportional_lead, semibold_lead];
+    leads.sort();
+    assert_eq!(added, leads, "Inter adds exactly the two leading faces");
+}
+
+/// The egui-only definitions are the suite's defaults minus the Inter faces: the same faces with the same bytes and
+/// scales, and egui's own family order, with no semibold family (its only face is Inter's).
+#[trial]
+fn the_deflated_egui_definitions_are_the_defaults_without_inter() {
+    let defaults = deflated_default_definitions();
+    let egui = deflated_egui_definitions();
+    let names = |definitions: &egui::FontDefinitions| definitions.font_data.keys().cloned().collect::<Vec<_>>();
+    let without_inter: Vec<String> = names(&defaults).into_iter().filter(|name| !name.starts_with("Inter-")).collect();
+    assert_eq!(names(&egui), without_inter, "the same faces as the defaults, minus Inter");
+    assert!(!egui.font_data.is_empty(), "egui's faces are there");
+    for (name, data) in &egui.font_data {
+        let default = defaults.font_data.get(name).unwrap_or_else(|| panic!("{name} is a default face"));
+        assert!(data.bytes() == default.bytes(), "{name} holds the default's bytes");
+        assert_eq!(data.tweak.scale, default.tweak.scale, "{name}'s scale");
+        assert_eq!(data.index, default.index, "{name}'s collection index");
+    }
+    // The families are the defaults' with Inter taken out, in the defaults' order.
+    for family in [FontFamily::Monospace, FontFamily::Proportional] {
+        let expected: Vec<String> =
+            defaults.families.get(&family).into_iter().flatten().filter(|name| !name.starts_with("Inter-")).cloned().collect();
+        assert!(!expected.is_empty(), "{family:?} keeps egui's faces");
+        assert_eq!(egui.families.get(&family), Some(&expected), "{family:?} chain");
+    }
+    assert_eq!(egui.families.len(), defaults.families.len() - 1, "only the semibold family is missing");
+    assert!(!egui.families.contains_key(&FontFamily::Name(SEMIBOLD.into())), "no semibold family");
 }
 
 /// A kept region still contributes missing glyphs to the on-demand font scan.

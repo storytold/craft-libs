@@ -28,6 +28,14 @@ pub fn configure(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
     let _ = setup;
 }
 
+/// Sets the DirectX 12 shader compiler the default mode uses on Windows; other platforms have no DirectX 12.
+pub(crate) fn configure_dx12_compiler(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
+    #[cfg(any(windows, test))]
+    windows::configure_compiler(setup);
+    #[cfg(not(any(windows, test)))]
+    let _ = setup;
+}
+
 /// Applies the platform's indirect-call validation policy.
 pub(crate) fn configure_indirect_validation(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
     #[cfg(target_os = "macos")]

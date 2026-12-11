@@ -66,15 +66,20 @@ pub(crate) fn dx12_compiler(env: Option<&str>) -> Dx12Compiler {
     })
 }
 
+/// Sets the DirectX 12 shader compiler ([`dx12_compiler`], from `WGPU_DX12_COMPILER`) on `setup`.
+pub(crate) fn configure_compiler(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
+    let compiler = dx12_compiler(std::env::var("WGPU_DX12_COMPILER").ok().as_deref());
+    log::info!("graphics: DirectX 12 shader compiler {compiler:?}");
+    setup.instance_descriptor.backend_options.dx12.shader_compiler = compiler;
+}
+
 /// Sets the DirectX 12 shader compiler ([`dx12_compiler`]) and the backends ([`choose_backends`]) on `setup`.
 /// Without a `WGPU_BACKEND` override this first probes DirectX 12 with a short-lived instance of its own, which
 /// is dropped before eframe creates the real one.
 #[cfg(windows)]
 pub(crate) fn configure(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
     // First, so the probe's instance doesn't load a stray `dxcompiler.dll` either.
-    let compiler = dx12_compiler(std::env::var("WGPU_DX12_COMPILER").ok().as_deref());
-    log::info!("graphics: DirectX 12 shader compiler {compiler:?}");
-    setup.instance_descriptor.backend_options.dx12.shader_compiler = compiler;
+    configure_compiler(setup);
     let backends = match Backends::from_env() {
         Some(backends) => {
             log::info!("graphics: WGPU_BACKEND override, backends {backends:?}");
