@@ -8,6 +8,31 @@ use craft_ui::testing::{Frames, trial};
 use craft_ui::text::{NumberField, TextField};
 use std::cell::Cell;
 
+#[trial]
+fn a_growing_text_takes_the_largest_role_that_fits() {
+    use craft_ui::display::Text;
+    use craft_ui::style::TypeRole;
+    use craft_ui::testing::Fixture;
+    use egui::{Rect, pos2, vec2};
+
+    let mut fixture = Fixture::new(|ui| {
+        let show = |ui: &mut egui::Ui, label, rect, grow| {
+            let text = Text::new(label).role(TypeRole::Body).id_salt(label);
+            let text = if grow { text.grow_to(TypeRole::Heading) } else { text };
+            text.show_at(ui, rect);
+        };
+        show(ui, "base", Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 100.0)), false);
+        show(ui, "large", Rect::from_min_size(pos2(0.0, 110.0), vec2(300.0, 100.0)), true);
+        show(ui, "short", Rect::from_min_size(pos2(0.0, 220.0), vec2(300.0, 1.0)), true);
+        Text::new("cap").role(TypeRole::Heading).show_at(ui, Rect::from_min_size(pos2(0.0, 230.0), vec2(300.0, 100.0)));
+    });
+    fixture.settle();
+    let height = |name| fixture.texts().iter().find(|text| text.text == name).expect("painted text").rect.height();
+    assert!(height("large") > height("base"), "a larger room permits a larger role");
+    assert!((height("short") - height("base")).abs() < 0.1, "a short room falls back to the original role");
+    assert!(height("large") <= height("cap") + 0.1, "growth stops at the largest role");
+}
+
 /// The widths of a text field, a select and a number field shown at `size` in a wide row.
 fn widths(size: ControlSize) -> [f32; 3] {
     let mut frames = Frames::new();
@@ -90,7 +115,7 @@ fn a_small_percent_field_shows_its_value_whole_beside_the_chevron() {
     fixture.settle();
     let chevron = fixture.by_role(Role::BUTTON).first().unwrap_or_else(|| panic!("the field shows its chevron")).rect;
     let painted = |text: &str| fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect);
-    let value = painted("100").unwrap_or_else(|| panic!("the field shows its value"));
+    let value = painted("100.0").unwrap_or_else(|| panic!("the field shows its value"));
     let unit = painted("%").unwrap_or_else(|| panic!("the field shows its unit"));
     assert!(value.max.x <= unit.min.x, "the value ends before its unit: {value:?} {unit:?}");
     assert!(unit.max.x <= chevron.min.x, "the unit ends before the chevron: {unit:?} {chevron:?}");

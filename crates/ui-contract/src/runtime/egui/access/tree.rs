@@ -1,10 +1,24 @@
 //! A finished AccessKit tree update, read by trials without naming AccessKit.
 
 use super::{NodeRole, node_key};
-use crate::runtime::access::{GridPlace, Numeric, Politeness, PopupKind, Role};
+use crate::runtime::access::{GridPlace, Numeric, Politeness, PopupKind, Role, RunDirection};
 use accesskit::{Action, Node, NodeId, TreeUpdate};
 use egui::Id;
 use std::collections::{HashMap, HashSet};
+
+/// The accessible name of the node, when it has a non-empty one: its own, else the first non-empty name of the nodes
+/// that label it (`labelled_by`).
+pub fn name(tree: &AccessTree, key: NodeKey) -> Option<&str> {
+    let named = |key: NodeKey| tree.name_of(key).filter(|name| !name.trim().is_empty());
+    named(key).or_else(|| tree.labelled_by_key(key).into_iter().find_map(named))
+}
+
+/// Whether the node declares an action a user can take: focus, click or a value change.
+pub fn is_interactive(tree: &AccessTree, key: NodeKey) -> bool {
+    [Declared::Focus, Declared::Click, Declared::Increment, Declared::Decrement, Declared::SetValue, Declared::Expand, Declared::Collapse]
+        .into_iter()
+        .any(|action| tree.declares_key(key, action))
+}
 
 /// A node's number in the tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -12,8 +26,13 @@ pub struct NodeKey(u64);
 
 impl NodeKey {
     /// The AccessKit node number.
-    pub(crate) fn raw(self) -> u64 {
+    pub fn raw(self) -> u64 {
         self.0
+    }
+
+    /// The key of the node with AccessKit number `raw`.
+    pub fn from_raw(raw: u64) -> NodeKey {
+        NodeKey(raw)
     }
 
     /// The key of the node of `id`.
@@ -37,6 +56,8 @@ pub enum Declared {
     Focus,
     /// Click.
     Click,
+    /// Open the node's context menu.
+    ContextMenu,
     /// Increment.
     Increment,
     /// Decrement.
@@ -62,7 +83,7 @@ pub enum Declared {
 }
 
 impl Declared {
-    fn action(self) -> Action {
+    pub(crate) fn action(self) -> Action {
         match self {
             Declared::Focus => Action::Focus,
             Declared::Click => Action::Click,
@@ -73,6 +94,7 @@ impl Declared {
             Declared::Expand => Action::Expand,
             Declared::Collapse => Action::Collapse,
             Declared::Custom => Action::CustomAction,
+            Declared::ContextMenu => Action::ShowContextMenu,
             Declared::ScrollUp => Action::ScrollUp,
             Declared::ScrollDown => Action::ScrollDown,
             Declared::ScrollLeft => Action::ScrollLeft,
@@ -111,7 +133,13 @@ impl AccessTree {
         AccessTree { update, below_hidden }
     }
 
+    /// The AccessKit update the tree reads, hidden nodes included.
+    pub fn update(&self) -> &TreeUpdate {
+        &self.update
+    }
+
     /// The tree of a frame that made none.
+    #[cfg(feature = "testing")]
     pub(crate) fn none() -> Self {
         AccessTree::new(TreeUpdate { nodes: Vec::new(), tree: None, tree_id: accesskit::TreeId::ROOT, focus: NodeId(0) })
     }
@@ -147,9 +175,24 @@ impl AccessTree {
         self.node(id)?.description()
     }
 
+    /// The state a node reports in words (AccessKit's state description), by key.
+    pub fn state_description_of(&self, key: NodeKey) -> Option<&str> {
+        self.lookup(NodeId(key.0))?.state_description()
+    }
+
     /// The description of a node by key.
     pub fn description_of(&self, key: NodeKey) -> Option<&str> {
         self.lookup(NodeId(key.0))?.description()
+    }
+
+    /// The author id (automation key) of a node by key.
+    pub fn key_of(&self, node: NodeKey) -> Option<&str> {
+        self.lookup(NodeId(node.0))?.author_id()
+    }
+
+    /// The nodes whose author id is `key` that assistive technology reports: not hidden, and not below a hidden node.
+    pub fn find_key(&self, key: &str) -> Vec<NodeKey> {
+        self.reported().filter(|(_, node)| node.author_id() == Some(key)).map(|(id, _)| id).collect()
     }
 
     // fwk-subnode
@@ -278,13 +321,31 @@ impl AccessTree {
 
     /// The text of each `TextRun` node below `id`, in order.
     pub fn run_texts(&self, id: Id) -> Vec<String> {
-        let Some(node) = self.node(id) else { return Vec::new() };
+        self.run_texts_of(NodeKey::of(id))
+    }
+
+    /// The text of each `TextRun` node below the node `key`, in order: a text node's editable text, which its value
+    /// may read with more (a number field's unit).
+    pub fn run_texts_of(&self, key: NodeKey) -> Vec<String> {
+        let Some(node) = self.lookup(NodeId(key.0)) else { return Vec::new() };
         node.children()
             .iter()
             .filter_map(|child| self.lookup(*child))
             .filter(|child| child.role() == accesskit::Role::TextRun)
             .filter_map(|child| child.value().map(str::to_owned))
             .collect()
+    }
+
+    /// A text run's direction, character positions and widths, as AccessKit has them.
+    pub fn run_of(&self, key: NodeKey) -> Option<(RunDirection, Vec<f32>, Vec<f32>)> {
+        let node = self.lookup(NodeId(key.0)).filter(|node| node.role() == accesskit::Role::TextRun)?;
+        let direction = match node.text_direction()? {
+            accesskit::TextDirection::LeftToRight => RunDirection::LeftToRight,
+            accesskit::TextDirection::RightToLeft => RunDirection::RightToLeft,
+            accesskit::TextDirection::TopToBottom => RunDirection::TopToBottom,
+            accesskit::TextDirection::BottomToTop => RunDirection::BottomToTop,
+        };
+        Some((direction, node.character_positions()?.to_vec(), node.character_widths()?.to_vec()))
     }
 
     /// The selection of the text node `id` as the run node and character index of its anchor and focus.
@@ -374,13 +435,13 @@ impl AccessTree {
 }
 
 impl AccessTree {
-    /// The root node, when the frame made a tree.
-    pub(crate) fn root_key(&self) -> Option<NodeKey> {
+    /// The root node, when the frame made a tree: where reading order starts.
+    pub fn root_key(&self) -> Option<NodeKey> {
         self.update.tree.as_ref().map(|tree| NodeKey(tree.root.0))
     }
 
     /// The node AccessKit reports as focused.
-    pub(crate) fn focused_key(&self) -> NodeKey {
+    pub fn focused_key(&self) -> NodeKey {
         NodeKey(self.update.focus.0)
     }
 
@@ -390,7 +451,8 @@ impl AccessTree {
     }
 
     /// Whether the node is, or lies inside, a component whose horizontal axis keeps its left-to-right order
-    /// (`Props::ltr_axis`): it or an ancestor declares left-to-right text direction on a node that is not a text run,
+    /// (`Props::ltr_axis`), or is a body part of a collection whose body is document content
+    /// (`Collection::body_is_document`): it or an ancestor declares left-to-right text direction on a node that is not a text run,
     /// which only that declaration does.
     pub fn in_ltr_axis(&self, key: NodeKey) -> bool {
         let mut at = Some(key);
@@ -406,13 +468,13 @@ impl AccessTree {
         false
     }
 
-    fn reported(&self) -> impl Iterator<Item = NodeKey> + '_ {
-        self.update.nodes.iter().filter(|(key, node)| !node.is_hidden() && !self.below_hidden.contains(key)).map(|(key, _)| NodeKey(key.0))
+    fn reported(&self) -> impl Iterator<Item = (NodeKey, &Node)> + '_ {
+        self.update.nodes.iter().filter(|(key, node)| !node.is_hidden() && !self.below_hidden.contains(key)).map(|(key, node)| (NodeKey(key.0), node))
     }
 
     /// Every node that assistive technology reports.
     pub fn keys(&self) -> Vec<NodeKey> {
-        self.reported().collect()
+        self.reported().map(|(key, _)| key).collect()
     }
 
     /// The number of nodes that assistive technology reports.

@@ -18,7 +18,7 @@ workspace = true
 suite = ["testing", "craft-ui-panels/suite"]
 default = []
 # `shell::app`: the eframe entry point.
-app = ["dep:eframe"]
+app = ["dep:eframe", "dep:winit", "craft-host/winit-adapter", "dep:log", "craft-platform/diagnostics"]
 # `craft_ui::testing`.
 testing = ["craft-ui-panels/testing"]
 
@@ -27,10 +27,11 @@ craft-ui-panels = { workspace = true }
 craft-behavior = { workspace = true }
 # `open::CAN_REVEAL`: whether the start screen offers Show in Folder.
 craft-platform = { workspace = true }
+log = { workspace = true, optional = true }
 craft-theme = { workspace = true }
 craft-ui-macros = { workspace = true }
 egui = { workspace = true }
-eframe = { version = "0.37", default-features = false, features = ["wgpu", "x11", "default_fonts"], optional = true }
+eframe = { version = "0.37", default-features = false, features = ["wgpu", "x11", "wayland", "default_fonts"], optional = true }
 craft-host = { workspace = true }
 # `ui`: `desktop::fits`, for `embed::before_ui`'s first fit.
 craft-window = { workspace = true, features = ["ui"] }
@@ -45,19 +46,26 @@ web-time = "1.1"
 # `embed::before_ui` takes the root window's handle (eframe's `Frame`).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 raw-window-handle = "0.6"
+# `app::run` moves the root window to its saved position; `embed::listed_monitors` reads each winit monitor's
+# `HMONITOR` value on Windows.
+winit = { version = "0.30", default-features = false, optional = true }
 
 # `AppSpec::new` installs `craft_window::system::SystemWindows`, which reads AppKit without craft-window's egui layer.
 [target.'cfg(target_os = "macos")'.dependencies]
 craft-window = { workspace = true, features = ["appkit"] }
 
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))'.dependencies]
+
 [dev-dependencies]
-craft-ui-shell = { path = ".", features = ["suite"] }
+craft-ui-shell = { path = ".", features = ["suite", "app"] }
+eframe = { version = "0.37", default-features = false }
 craft-behavior = { workspace = true }
 craft-host = { workspace = true }
 craft-theme = { workspace = true }
 craft-ui-test-kit = { workspace = true, features = ["suite"] }
 craft-window = { workspace = true }
 egui = { workspace = true }
+serde_json = { workspace = true }
 
 [[test]]
 name = "it"

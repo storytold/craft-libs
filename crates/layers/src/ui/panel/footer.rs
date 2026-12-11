@@ -143,7 +143,7 @@ pub(super) fn show_footer<T: LayerTree>(ui: &mut Ui, cx: &PanelContext<'_, T>, w
     if let Some(dropped) = &out.dropped
         && let (Some(button), Some(drag)) = (button_at(dropped.index), dropped.payload::<LayersDrag<T::Id>>())
     {
-        events.push(LayersEvent::FooterDrop { button, rows: drag.keys.clone() });
+        events.push(LayersEvent::footer_drop_with_mods(button, drag.keys.clone(), out.mods));
     }
     if let Some(response) = out.responses.get(STYLE)
         && let Some(chosen) = Menu::new(words.add_style.clone()).opened_by(response, Trigger::Press).pick(ui, &state.style_menu).picked
