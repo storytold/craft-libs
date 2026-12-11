@@ -150,7 +150,7 @@ jobs on the XPS route. A job for a driver that renders XPS, or whose driver type
 refused before anything is sent. The route is chosen before submission: a job that fails on one route
 is never sent again on the other. The ticket goes through the same driver validation as on the XPS
 route, and the DEVMODE it converts to is converted back and checked for the same paper,
-orientation, scaling, copies, collation, sides and color. Each job is followed in the spooler:
+orientation, scaling, copies, collation, sides, color and finishing. Each job is followed in the spooler:
 submission returns once the spooler reports it printed or sent to the printer whole. A job deleted
 before that, a job that leaves the queue with neither status, and a job the spooler reports nothing
 new about for two minutes are reported as `Failure::OutcomeUnknown` with the job's ID. A document
