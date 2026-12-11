@@ -46,8 +46,9 @@ pub(super) fn defs(xml: &[u8], content: bool) -> Vec<(String, Arc<str>)> {
                 }
                 return;
             }
-            // Those a part's container declares too: what is kept of it leaves the container behind.
-            if depth == 2 {
+            // Those a part's container declares too, and in `content.xml` the text element: what is
+            // kept of it leaves the container behind.
+            if depth == 2 || (content && depth == 3 && q == "office:text") {
                 for (k, v) in &a {
                     if let Some(p) = k.strip_prefix("xmlns:").filter(|p| !p.is_empty() && p.len() <= 64)
                         && out.len() < MAX_DEFS
@@ -768,7 +769,8 @@ fn control_ids_of(xml: &str) -> Vec<String> {
 
 /// The ids of the controls in the file's forms `orig` (an `office:forms`).
 pub(super) fn form_control_ids(orig: &str) -> BTreeSet<String> {
-    children_at(orig, 3).into_iter().filter(|(q, ..)| is_control(q)).flat_map(|(_, _, xml)| control_ids_of(xml)).collect()
+    // Those of nested forms too: `merge_forms` keeps them.
+    form_nodes(orig).0.into_iter().flat_map(|c| control_ids_of(c.xml)).collect()
 }
 
 /// The form controls (`draw:control`) markup `xml` shows, by the id it names.

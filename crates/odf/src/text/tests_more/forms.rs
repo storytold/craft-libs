@@ -399,3 +399,22 @@ fn a_control_shown_as_read_by_its_form_id_is_kept_and_stays_among_the_others_in_
     let at = |name: &str| out.find(&format!("form:name=\"{name}\"")).unwrap_or_else(|| panic!("{name} is lost: {out}"));
     assert!(at("A") < at("B") && at("B") < at("C"), "the file's order is kept: {out}");
 }
+
+#[test]
+fn a_control_in_a_nested_form_keeps_its_id_from_controls_written_from_the_model() {
+    let forms = r#"<office:forms><form:form form:name="Outer"><form:form form:name="Inner"><form:text form:name="N" xml:id="control1" form:id="control1"/></form:form></form:form></office:forms>"#;
+    let ids = crate::text::kept::form_control_ids(forms);
+    assert!(ids.contains("control1"), "{ids:?}");
+}
+
+#[test]
+fn a_control_kept_as_read_keeps_a_namespace_the_text_element_declares() {
+    let content = format!(
+        r#"<office:document-content {NS_T} {NS_F}><office:body><office:text xmlns:odd="urn:x"><office:forms><form:form form:name="Form"><form:button form:name="B" xml:id="b1" form:id="b1" form:label="Send" odd:attr="1"/></form:form></office:forms><text:p>Press <draw:control text:anchor-type="as-char" svg:width="1in" svg:height="0.3in" draw:control="b1"/></text:p></office:text></office:body></office:document-content>"#
+    );
+    let c = entry(&export(&import(&package(&content, None)).unwrap()).unwrap(), "content.xml");
+    if c.contains("odd:attr") {
+        assert!(c.contains(r#"xmlns:odd="urn:x""#), "the prefix is unbound: {c}");
+    }
+    assert!(c.contains(r#"form:id="b1""#), "the button is kept: {c}");
+}
