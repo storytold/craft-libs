@@ -30,8 +30,8 @@ use super::banner::FontPreviewBanner;
 use super::rank::{FamilyInfos, Language, Listing, closed_list, host_rows, shown_name, ui_list};
 use super::{
     FamilyRow, FamilySet, FilterLayout, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerKind, FontPickerSettings,
-    FontPickerWords, FontPreviewSize, FontProperties, FontScript, Grade, HostFontGroup, HostFontKind, HostFontRow, POPUP, SAMPLE_EM, SIMILAR, Sample,
-    SampleText, Typing, chosen_sample, infos_of, read, ui_language, write,
+    FontPickerWords, FontPreviewSize, FontProperties, FontScript, Grade, HostFontGroup, HostFontKind, HostFontRow, IndicFontPreset, POPUP, SAMPLE_EM,
+    SIMILAR, Sample, SampleText, Typing, chosen_sample, infos_of, read, ui_language, write,
 };
 use crate::panel::faces::{self, Owner, Shown};
 use crate::panel::specimen::{FontSample, SampleFace};
@@ -314,6 +314,7 @@ fn filter_bar(ui: &mut egui::Ui, filters: &mut FontFilters, hide_classes: &mut b
             }
             select.show(ui);
         }
+        indic_preset_select(ui, filters, words);
         let clear = Button::new(words.clear_all.clone()).variant(Variant::GHOST).enabled(filters.any()).show(ui);
         if clicked(&clear) {
             filters.clear();
@@ -349,6 +350,9 @@ fn filtering_label(filters: &FontFilters, sets: &[Label], words: &FontPickerWord
     }
     if let Some(script) = filters.script {
         labels.push(script_label(script, words));
+    }
+    if let Some(preset) = filters.indic_preset {
+        labels.push(indic_preset_label(preset, words));
     }
     labels.extend_from_slice(sets);
     labels.extend(property_labels(&filters.properties, words));
@@ -415,6 +419,24 @@ fn script_label(script: FontScript, words: &FontPickerWords) -> Label {
         FontScript::Kannada => words.script_kannada.clone(),
         FontScript::Malayalam => words.script_malayalam.clone(),
     }
+}
+
+fn indic_preset_label(preset: IndicFontPreset, words: &FontPickerWords) -> Label {
+    match preset {
+        IndicFontPreset::NotoSansDevanagari => words.indic_noto_sans_devanagari.clone(),
+        IndicFontPreset::NotoSerifDevanagari => words.indic_noto_serif_devanagari.clone(),
+        IndicFontPreset::NotoSansGujarati => words.indic_noto_sans_gujarati.clone(),
+        IndicFontPreset::NotoSerifGujarati => words.indic_noto_serif_gujarati.clone(),
+        IndicFontPreset::NotoSansSouthIndian => words.indic_noto_sans_south_indian.clone(),
+        IndicFontPreset::NotoSerifSouthIndian => words.indic_noto_serif_south_indian.clone(),
+    }
+}
+
+fn indic_preset_select(ui: &mut egui::Ui, filters: &mut FontFilters, words: &FontPickerWords) {
+    let entries: Vec<Entry<Option<IndicFontPreset>>> = std::iter::once(Entry::new(None, words.no_indic_preset.clone()))
+        .chain(IndicFontPreset::ALL.into_iter().map(|preset| Entry::new(Some(preset), indic_preset_label(preset, words))))
+        .collect();
+    Select::new(words.indic_fonts.clone(), Bind::bound(&mut filters.indic_preset), &entries).show(ui);
 }
 
 /// A chip of an exclusive choice: on while `slot` holds `value`. A click sets `value`, or `off` when it was on.
@@ -578,6 +600,7 @@ fn filter_chips(
         Row::new().wrap(true).show(ui, |ui, _| {
             Text::new(words.font_technology.clone()).show(ui);
             ToggleButton::new(words.variable.clone(), Bind::bound(&mut filters.variable)).show(ui);
+            indic_preset_select(ui, filters, words);
             if let Some((shown, _)) = open.as_mut() {
                 ToggleButton::new(words.appearance.clone(), Bind::bound(shown)).show(ui);
             }
@@ -871,7 +894,8 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
     let columns = list_columns(plain, size != ThumbSize::None, cx.style.name_column, sample_size.side, &words);
     // Rows are keyed, so the stamp names only what rebuilds the list: opening a family keeps the lead.
     let mut stamp = DefaultHasher::new();
-    let narrowed_by = (narrowing.class, narrowing.favorites, narrowing.variable, &narrowing.similar, narrowing.script, &narrowing.sets);
+    let narrowed_by =
+        (narrowing.class, narrowing.favorites, narrowing.variable, &narrowing.similar, narrowing.script, narrowing.indic_preset, &narrowing.sets);
     (&query, narrowed_by, &narrowing.properties, on_white, chips).hash(&mut stamp);
     // A lead whose family the rows no longer show draws no banner; the preview ends below.
     let banner_family = lead.filter(|lead| slots.iter().any(|slot| slot.family() == Some(lead.as_str()))).unwrap_or_else(|| family.clone());

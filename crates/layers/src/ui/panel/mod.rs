@@ -197,6 +197,9 @@ pub struct LayersPanel<'a, T: LayerTree> {
     visibility_key: Option<craft_keymap::Chord>,
     blend_rows: bool,
     filter_bar: bool,
+    blend_controls_enabled: bool,
+    filter_controls_enabled: bool,
+    lock_buttons_enabled: bool,
     external_filter_search_focused: bool,
     filter_enabled: bool,
     filter_types: Vec<FilterBy>,
@@ -280,6 +283,9 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             visibility_key: None,
             blend_rows: true,
             filter_bar: true,
+            blend_controls_enabled: true,
+            filter_controls_enabled: true,
+            lock_buttons_enabled: true,
             external_filter_search_focused: false,
             filter_enabled: true,
             filter_types: FilterBy::ALL.to_vec(),
@@ -353,6 +359,24 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     /// Shows the blend, Opacity, Lock and Fill rows (default on).
     pub fn blend_rows(mut self, blend_rows: bool) -> Self {
         self.blend_rows = blend_rows;
+        self
+    }
+
+    /// Enables edits in the blend rows (default on), keeping their values visible.
+    pub fn blend_controls_enabled(mut self, enabled: bool) -> Self {
+        self.blend_controls_enabled = enabled;
+        self
+    }
+
+    /// Enables edits in the filter bar (default on), keeping the current criteria visible and applied.
+    pub fn filter_controls_enabled(mut self, enabled: bool) -> Self {
+        self.filter_controls_enabled = enabled;
+        self
+    }
+
+    /// Enables the header's lock buttons independently of its other controls (default on).
+    pub fn lock_buttons_enabled(mut self, enabled: bool) -> Self {
+        self.lock_buttons_enabled = enabled;
         self
     }
 
@@ -469,6 +493,9 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             visibility_key,
             blend_rows,
             filter_bar,
+            blend_controls_enabled,
+            filter_controls_enabled,
+            lock_buttons_enabled,
             external_filter_search_focused,
             filter_enabled,
             filter_types,
@@ -552,6 +579,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                                     .filter_types(filter_types.as_slice())
                                     .blend_modes(&modes)
                                     .focus_name(find_name)
+                                    .enabled(filter_controls_enabled)
                                     .show(ui);
                                 filter_focused.set(out.search_focused);
                                 edited = out.edit.is_some();
@@ -563,6 +591,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                                     .filter_types(filter_types.as_slice())
                                     .blend_modes(&modes)
                                     .focus_name(find_name)
+                                    .enabled(filter_controls_enabled)
                                     .show(ui);
                                 filter_focused.set(out.search_focused);
                                 edited = out.changed;
@@ -590,8 +619,14 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                             .as_ref()
                             .is_some_and(|active| cx.selection.layers.as_slice() == std::slice::from_ref(active) && tree.info(active).background);
                     let mut edits = Vec::new();
-                    let props =
-                        BlendProps { properties: properties.as_ref(), modes: &modes, background_percent_hover_only, edits: Outbox::new(&mut edits) };
+                    let props = BlendProps {
+                        properties: properties.as_ref(),
+                        modes: &modes,
+                        background_percent_hover_only,
+                        enabled: blend_controls_enabled,
+                        lock_buttons_enabled,
+                        edits: Outbox::new(&mut edits),
+                    };
                     let _ = MemoView::new("layers-blend-rows", props, show_blend_rows).show(ui);
                     events.borrow_mut().extend(edits.into_iter().map(LayersEvent::Properties));
                 }
@@ -647,11 +682,16 @@ struct BlendProps<'a> {
     properties: Option<&'a LayerProperties>,
     modes: &'a [Entry<String>],
     background_percent_hover_only: bool,
+    enabled: bool,
+    lock_buttons_enabled: bool,
     edits: Outbox<'a, LayerPropertyEdit>,
 }
 
 fn show_blend_rows(props: &mut BlendProps<'_>, ui: &mut Ui) {
-    let rows = BlendRows::new(props.properties, props.modes).background_percent_hover_only(props.background_percent_hover_only);
+    let rows = BlendRows::new(props.properties, props.modes)
+        .background_percent_hover_only(props.background_percent_hover_only)
+        .enabled(props.enabled)
+        .lock_buttons_enabled(props.lock_buttons_enabled);
     for edit in rows.show(ui).events {
         props.edits.send(edit);
     }

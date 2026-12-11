@@ -4796,6 +4796,7 @@ dependencies = [
  "syn 2.0.119",
  "toml",
  "typeid",
+ "unicode-bidi",
  "wasm-bindgen-futures",
  "web-time",
  "write-fonts 0.54.1",
