@@ -23,8 +23,7 @@
 //! story gets, in points; `--scale S` the images' pixels per point (1 matches the old gallery's shots, so a canvas
 //! document shows at the same size on both sides); `--theme ID`, `--mode light|dark`, `--density compact|comfortable`
 //! and `--contrast standard|high` the theme, mode, density and contrast (ArtCraft Dark and the gallery's density and
-//! contrast without them); `--hover LABEL` shows each image with the pointer resting on the centre of the first node
-//! of that accessible label, so a hover look can be compared. A value that is not one of these is refused. `stories.tsv` lists the scale of every image.
+//! contrast without them). A value that is not one of these is refused. `stories.tsv` lists the scale of every image.
 
 use craft_behavior::ColumnWidth;
 use craft_ui::contract::{Pad, Scroll, ShowContainer as _, Surface, Tracked};
@@ -78,8 +77,6 @@ struct Options {
     density: String,
     /// The contrast, `standard` or `high`; empty keeps the gallery's default.
     contrast: String,
-    /// The accessible label of the node the pointer rests on, if any.
-    hover: Option<String>,
 }
 
 fn options() -> Result<Options, String> {
@@ -98,7 +95,6 @@ fn options() -> Result<Options, String> {
         mode: "dark".to_owned(),
         density: String::new(),
         contrast: String::new(),
-        hover: None,
     };
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
@@ -115,7 +111,6 @@ fn options() -> Result<Options, String> {
             "--mode" => options.mode = value()?,
             "--density" => options.density = value()?,
             "--contrast" => options.contrast = value()?,
-            "--hover" => options.hover = Some(value()?),
             _ => return Err(format!("unknown argument {arg}")),
         }
     }
@@ -342,11 +337,6 @@ fn render(job: &Job, renderer: &mut Renderer, env: &RootEnv, options: &Options) 
         }
         Shown::Card(spec) => card(spec, env, options),
     };
-    if let Some(label) = &options.hover {
-        let node = fixture.by_label(label).ok_or_else(|| format!("no node labelled {label} to hover"))?;
-        fixture.frame(vec![craft_ui::testing::pointer::moved(node.rect.center())]);
-        settle(&mut fixture);
-    }
     let layers = layer_rects(fixture.ctx()).into_iter().fold(Rect::NOTHING, Rect::union);
     // An opened card dialog, or a modal layer the story opened itself, is cropped alone, as the old gallery's dialog
     // shots are.
