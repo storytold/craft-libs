@@ -1,5 +1,6 @@
 //! `Switch`: an on/off setting that applies at once, a track with a thumb that slides to the on end, or under
-//! `SwitchLook::Lamp` a lamp lit while on. Its text is the label step's, as the check box's is.
+//! `SwitchLook::Lamp` a lamp lit while on. Its text is the label step's, as the check box's is; a lamp shows none and
+//! keeps its label as its accessible name.
 
 use crate::contract::{
     Animate as _, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, PaintUi, Pointer as _, Role, Styled as _, spec,
@@ -48,7 +49,7 @@ pub enum SwitchLook {
     #[default]
     Track,
     /// A `size.control.sm` square holding a lamp, lit while on, as the lamp of a rack row. Role, keys and binding are
-    /// the track's.
+    /// the track's. It shows no text: its label is its accessible name only.
     Lamp,
 }
 
@@ -78,6 +79,11 @@ impl Component for Switch<'_> {
     const OVERLAYS: bool = false;
     type Style = SwitchStyle;
     type Output = EditResponse<bool>;
+
+    /// A lamp shows no text beside it: its label names it for assistive tech only, as a rack row's lamp shows none.
+    fn shows_label(&self) -> bool {
+        self.look != SwitchLook::Lamp
+    }
 
     fn style(cx: &StyleCx<'_>, _: SwitchStyleKey) -> SwitchStyle {
         let control = cx.control();

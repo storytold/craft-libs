@@ -42,7 +42,7 @@ fn switch_well(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 /// Switches in the lamp look (`SwitchLook::Lamp`), as a rack row's on lamp: lit while on, unlit while off, and a
-/// disabled one that is on.
+/// disabled one that is on. No lamp shows its label; each is named by it for assistive tech.
 #[story(Switch<'static>, covers = [], group = "Looks", title = "Lamp")]
 fn switch_lamp(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mut output = StoryOutput::default();
