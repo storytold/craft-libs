@@ -364,7 +364,8 @@ impl<'a, K> BrowserBand<'a, K> {
 ///   a header over its presets; the list view shows the tree.
 /// - **State.** `state` is the view, the thumbnail zoom, the open groups and the search text. Bind it with
 ///   `Bind::bound`: the browser writes a changed state through the binding.
-/// - **Keys and pointer.** The arrows move the focus without selecting; a click or Space selects, Enter selects and
+/// - **Keys and pointer.** The arrows move the focus without selecting, unless `arrows_select` is on, when they
+///   select as they move; a click or Space selects, Enter selects and
 ///   applies, a double click applies, F2 renames, Left and Right close and open a group, and a drag or Cmd/Ctrl+] and [
 ///   (Shift to the ends) reorder by the `reorder` rules. The host performs the delete, rename and move it is told of.
 /// - **Search.** The toolbar's field keeps the presets whose name matches, with their groups, all open; Up, Down and
@@ -402,6 +403,10 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// Lets selection interactions include titled groups in both views. Group disclosure remains a separate control.
     #[prop]
     select_groups: bool,
+    /// Whether the arrows select as they move the focus, in both views. Off by default: the arrows only move the
+    /// focus and a click or Space selects. A host that applies each arrow step (a popup picker) turns it on.
+    #[prop]
+    arrows_select: bool,
     /// Scrolls this preset into view once.
     #[prop]
     reveal: Option<K>,
@@ -555,6 +560,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             selection: None,
             select: SelectMode::Single,
             select_groups: false,
+            arrows_select: false,
             reveal: None,
             cell_shape: CellShape::Square,
             tiles: PresetTiles::Thumbnails,
@@ -941,6 +947,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             selection,
             select,
             select_groups,
+            arrows_select,
             reveal,
             cell_shape,
             tiles: tile_size,
@@ -1083,6 +1090,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 selection: held.clone(),
                 select,
                 select_groups,
+                arrows_select,
                 reveal: reveal.clone(),
                 menu_target,
                 cell_shape,
@@ -1220,6 +1228,7 @@ struct ListProps<'p, 'a, K: 'static> {
     selection: Selection<K>,
     select: SelectMode,
     select_groups: bool,
+    arrows_select: bool,
     reveal: Option<K>,
     menu_target: Option<K>,
     cell_shape: CellShape,
@@ -1281,6 +1290,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         drop_zone,
         row_menu,
         select,
+        arrows_select,
         drags,
         group_heads,
         delete_keys,
@@ -1290,6 +1300,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     let card_mark = *card_mark;
     // Under `PresetListStyle::Names` the list's groups are caption heads, always open.
     let names = *view == PresetView::List && *list_style == PresetListStyle::Names;
+    let arrows_select = *arrows_select;
     let (list_id, view, zoom, cell_shape, tile_size, columns, max_rows, min_rows, reorder, drop_zone, row_menu, select, drags, group_heads) = (
         *list_id,
         *view,
@@ -1380,7 +1391,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         let grid = TileGrid::<BrowserKey>::new(label.clone())
             .id(list_id)
             .select(select)
-            .arrows_select(false)
+            .arrows_select(arrows_select)
             .selection(Bind::given(shown_selection))
             .aspect(aspect);
         let grid = match tile_size {
@@ -1476,7 +1487,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             .tree(!names)
             .group_heads(group_heads)
             .select(select)
-            .arrows_select(false)
+            .arrows_select(arrows_select)
             .selection(Bind::given(shown_selection))
             .rename(true)
             .label_double_click_rename(label_double_click_rename)
