@@ -42,7 +42,7 @@ impl HoverMask {
             return HoverMask { bounds, size: [1, 1], coverage: Arc::from(vec![0u8]), generation };
         }
         let (width, height) = (bounds.width().ceil().max(1.0), bounds.height().ceil().max(1.0));
-        let step = (width.max(height) / Self::MAX_TEXELS as f64).ceil().max(1.0);
+        let step = Self::step_of(bounds);
         let (across, down) = ((width / step).ceil() as usize, (height / step).ceil() as usize);
         let mut texels = Vec::with_capacity(across * down);
         for y in 0..down {
@@ -53,6 +53,18 @@ impl HoverMask {
             }
         }
         HoverMask { bounds, size: [across, down], coverage: Arc::from(texels), generation }
+    }
+
+    /// The document units between two texels of a mask over `bounds`: 1 until the long side passes
+    /// [`MAX_TEXELS`](Self::MAX_TEXELS), then `ceil(long side / 768)`; 1 for empty or non-finite bounds.
+    fn step_of(bounds: Rect) -> f64 {
+        let (width, height) = (bounds.width().ceil().max(1.0), bounds.height().ceil().max(1.0));
+        (width.max(height) / Self::MAX_TEXELS as f64).ceil().max(1.0)
+    }
+
+    /// The document units between two texels, the same across and down.
+    pub(crate) fn texel_step(&self) -> f64 {
+        Self::step_of(self.bounds)
     }
 
     /// The mask's extent in document units.

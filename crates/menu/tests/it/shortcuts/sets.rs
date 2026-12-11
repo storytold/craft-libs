@@ -1,6 +1,6 @@
 //! The set row: Cancel with sets, a delete prompt that outlives its set, export and import.
 
-use craft_keymap::{Overrides, Profiles};
+use craft_keymap::{CommandDef, CommandRef, Keymap, Overrides, Platform, Profiles, Scope, Scopes};
 use craft_menu::shortcuts::Outcome;
 use craft_ui::contract::Role;
 use craft_ui::testing::trial;
@@ -67,6 +67,31 @@ fn a_stale_delete_prompt_neither_reloads_nor_drops_edits() {
     assert_eq!(profiles.active(), "Mine");
     drop(shared);
     assert_eq!(rig.bindings("file.save"), ["F2"], "the active set keeps its edits");
+}
+
+/// A catalog of `n` File commands: a table taller than the window.
+fn long_keymap(n: usize) -> Keymap {
+    let catalog = (0..n)
+        .map(|i| {
+            CommandDef::new(CommandRef::new(format!("file.c{i}")), format!("Command {i}"), Scope::app())
+                .with_path(vec!["File".into(), format!("Command {i}")])
+        })
+        .collect();
+    Keymap::new(catalog, Scopes::new(), Platform::Mac)
+}
+
+/// The Delete Set question is laid out above the footer, not under it, also when the table is taller than the window:
+/// the table gives up the room the bars take, so a press on the question's Cancel reaches it and not the footer button
+/// that a greyed dialog keeps under it.
+#[trial]
+fn the_delete_question_sits_above_the_footer() {
+    let mut rig = Rig::new(long_keymap(300), options(), Some(profiles_with(&["Mine", "Other"])));
+    rig.click("Delete");
+    let question = rig.find("Delete the set “Other”?");
+    let ok = rig.named("OK", Role::BUTTON);
+    assert!(question.rect.bottom() <= ok.rect.top(), "the question {:?} ends above the footer's OK {:?}", question.rect, ok.rect);
+    rig.answer("Cancel");
+    assert!(!rig.has("Delete the set “Other”?"), "the question's Cancel closes it");
 }
 
 /// A set exported from one dialog imports into another as a new set with the same shortcuts; a file that is not a set

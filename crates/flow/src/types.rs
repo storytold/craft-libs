@@ -14,7 +14,7 @@ pub const MAX_DEPTH: usize = 8;
 /// header made 2 million cells and took 3 to 5 GB to convert; past this, rows are left out.
 pub const MAX_TABLE_CELLS: usize = 1 << 18;
 
-/// Deepest groups in groups kept (hostile files).
+/// Deepest subgroup level kept, with the outer group at depth 0 (hostile files).
 pub const MAX_GROUP_DEPTH: usize = 8;
 
 /// Longest font name the importers keep, in bytes (as the .docx reader); a longer one (no real
@@ -179,6 +179,8 @@ pub struct Img {
     /// How much is cut off its left, top, right and bottom, fractions of its size (0..1), for
     /// formats that keep it (ODT).
     pub crop: [f32; 4],
+    /// This picture's own hyperlink target, when it is a paragraph drawing.
+    pub link: Option<String>,
 }
 
 /// An embedded object WordCraft shows but doesn't edit, kept whole for saving back (ODF 1.3
@@ -290,6 +292,8 @@ pub enum Inline {
         look: BoxLook,
         /// A freeform's paths ([`craft_wordmodel::para::ShapeKind::Freeform`]).
         path: Option<std::sync::Arc<craft_wordmodel::freeform::Freeform>>,
+        /// This shape's own hyperlink target, when it is a paragraph drawing.
+        link: Option<String>,
     },
     /// The start of a field whose result is the content after it, up to the matching
     /// [`Inline::FieldEnd`] (a table of contents around its entries); its field code. Only flows
@@ -305,6 +309,8 @@ pub enum Inline {
         h: f32,
         float: Option<Box<craft_wordmodel::para::Float>>,
         members: Vec<Member>,
+        /// The group's own target; members retain their separate targets.
+        link: Option<String>,
     },
 }
 
@@ -316,6 +322,8 @@ pub struct Member {
     pub x: f32,
     pub y: f32,
     pub inline: Inline,
+    /// This member's own hyperlink target, independent of the containing group.
+    pub link: Option<String>,
 }
 
 /// How a text box or shape looks: its fill, its outline (colour and width, dash and
@@ -716,6 +724,9 @@ pub struct Para {
     pub index: Option<Box<(std::sync::Arc<str>, usize)>>,
     /// The group of paragraphs its markup kept as read belongs to (see [`Group`]).
     pub group: Option<Box<Group>>,
+    /// A list item's further paragraph, with no number of its own (`list` is `None`): the level
+    /// of the item it belongs to.
+    pub item: Option<u8>,
 }
 
 /// Paragraphs whose markup kept as read ties them together (a comment from one to another, a
@@ -727,6 +738,28 @@ pub struct Group {
     pub links: Vec<(String, bool)>,
     /// The group's id and how many paragraphs it has, once known.
     pub id: Option<(u32, u32)>,
+}
+
+// Each span `Para::trim_with` looks at, moves or removes.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static TRIM_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` spans handled while trimming (tests check that they stay linear).
+fn trim_steps(n: usize) {
+    #[cfg(test)]
+    TRIM_STEPS.with(|steps| steps.set(steps.get().saturating_add(n)));
+    #[cfg(not(test))]
+    let _ = n;
+}
+
+/// Removes the first `k` spans, counting every span the removal removes or moves forward.
+fn remove_leading(inlines: &mut Vec<Inline>, k: usize) {
+    if k > 0 {
+        trim_steps(inlines.len());
+        inlines.drain(..k);
+    }
 }
 
 impl Para {
@@ -841,13 +874,21 @@ impl Para {
     pub fn trim_with(&mut self, start: &[char], end: &[char]) {
         // The leading spans that trim to nothing go in one `drain`: removing them one at a time
         // shifted the rest each time, quadratic in a run of separately formatted line breaks.
-        let k = self.inlines.iter().take_while(|i| matches!(i, Inline::Text(t, _) if t.trim_start_matches(start).is_empty())).count();
-        self.inlines.drain(..k);
+        let k = self
+            .inlines
+            .iter()
+            .take_while(|i| {
+                trim_steps(1);
+                matches!(i, Inline::Text(t, _) if t.trim_start_matches(start).is_empty())
+            })
+            .count();
+        remove_leading(&mut self.inlines, k);
         if let Some(Inline::Text(t, _)) = self.inlines.first_mut() {
             let cut = t.len() - t.trim_start_matches(start).len();
             t.replace_range(..cut, "");
         }
         while let Some(Inline::Text(t, _)) = self.inlines.last_mut() {
+            trim_steps(1);
             let n = t.trim_end_matches(end).len();
             t.truncate(n);
             if t.is_empty() {
@@ -969,6 +1010,9 @@ pub struct TableExtra {
     /// ODT's `table:table-header-rows`). Its header cells (`FCell::header`) may be more: a
     /// table style's header row is one too.
     pub header_rows: usize,
+    /// Its columns run right to left: the first stands at the right edge (Word's
+    /// `w:bidiVisual`, ODT's `style:writing-mode="rl-tb"` on the table, RTF's `\taprtl`).
+    pub rtl: bool,
 }
 
 impl FTable {
@@ -1106,4 +1150,15 @@ pub fn ruby_as_text(inlines: &[Inline]) -> std::borrow::Cow<'_, [Inline]> {
 /// Text with characters the model reserves (U+FFFC) and stray controls removed.
 pub fn clean_text(s: &str) -> String {
     s.chars().filter(|c| *c != OBJ && (!c.is_control() || matches!(c, '\t' | '\n' | '\u{000C}' | '\u{000E}'))).collect()
+}
+
+/// Whether the paragraph at `i` in `blocks` is a list item's further paragraph, and the level of
+/// its item: HTML and Markdown keep it in its item, so the list doesn't start again after it.
+/// A plain paragraph or a heading (ODF's `text:h` may sit in a list item); the writers have no
+/// way to put the other kinds in an item.
+pub fn continues_list(blocks: &[FBlock], i: usize) -> Option<u8> {
+    match blocks.get(i) {
+        Some(FBlock::Para(p)) if p.list.is_none() && matches!(p.kind, Kind::Normal | Kind::Heading(_)) => p.item.map(|l| l.min(8)),
+        _ => None,
+    }
 }
