@@ -5,6 +5,8 @@
 //! comment that never ends runs to the end of the input. Comments, doctypes and processing
 //! instructions never leave it.
 
+use std::collections::HashMap;
+
 use crate::entity::unescape_attr;
 
 /// What a [`Lexer`] caps.
@@ -133,12 +135,41 @@ fn breaks_out_of_svg(name: &str, font_breakout: bool) -> bool {
     }
 }
 
+/// HTML elements that have no end tag.
+fn is_void(name: &str) -> bool {
+    matches!(
+        name,
+        "area"
+            | "base"
+            | "basefont"
+            | "bgsound"
+            | "br"
+            | "col"
+            | "embed"
+            | "frame"
+            | "hr"
+            | "img"
+            | "input"
+            | "keygen"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+
 #[derive(Default)]
 struct SvgContext {
     stack: Vec<SvgScope>,
     // Counts make an unmatched close constant time. A matching close visits
     // only scopes it removes, so a long sequence of closes stays linear.
     counts: [usize; 4],
+    // HTML elements opened outside SVG, each with the SVG stack height when it opened.
+    // An end tag for one of them also closes the SVG scopes opened inside it.
+    html: Vec<(String, usize)>,
+    html_counts: HashMap<String, usize>,
 }
 
 impl SvgContext {
@@ -154,7 +185,47 @@ impl SvgContext {
     fn pop(&mut self) -> Option<SvgScope> {
         let scope = self.stack.pop()?;
         self.counts[scope as usize] -= 1;
+        // HTML elements opened inside a scope that is gone are gone with it.
+        while self.html.last().is_some_and(|(_, height)| *height > self.stack.len()) {
+            self.pop_html();
+        }
         Some(scope)
+    }
+
+    fn pop_html(&mut self) -> Option<usize> {
+        let (name, height) = self.html.pop()?;
+        if let Some(count) = self.html_counts.get_mut(&name) {
+            *count -= 1;
+            if *count == 0 {
+                self.html_counts.remove(&name);
+            }
+        }
+        Some(height)
+    }
+
+    fn open_html(&mut self, name: &str) {
+        if name.is_empty() || matches!(name, "title" | "textarea") || is_void(name) {
+            return;
+        }
+        self.html.push((name.to_owned(), self.stack.len()));
+        *self.html_counts.entry(name.to_owned()).or_insert(0) += 1;
+    }
+
+    /// An HTML end tag closes the nearest open element of its name, and the SVG scopes inside it.
+    fn close_html(&mut self, name: &str) {
+        if !self.html_counts.contains_key(name) {
+            return;
+        }
+        while let Some((open, _)) = self.html.last() {
+            let found = open == name;
+            let Some(height) = self.pop_html() else { break };
+            if found {
+                while self.stack.len() > height {
+                    let _ = self.pop();
+                }
+                break;
+            }
+        }
     }
 
     fn leave_svg(&mut self) {
@@ -365,6 +436,9 @@ impl<'a, 'o> Lexer<'a, 'o> {
         {
             scopes.push(scope);
         }
+        if !scopes.in_svg() && !dropped && SvgScope::named(&tag.name).is_none() {
+            scopes.open_html(&tag.name);
+        }
         if !foreign {
             match tag.name.as_str() {
                 "title" => return Some("title"),
@@ -381,6 +455,8 @@ impl<'a, 'o> Lexer<'a, 'o> {
             scopes.leave_svg();
         } else if let Some(scope) = SvgScope::named(name) {
             scopes.close(scope);
+        } else {
+            scopes.close_html(name);
         }
     }
 

@@ -297,6 +297,37 @@ fn svg_ancestor_close_unwinds_integration_points_and_keeps_outer_svg() {
 }
 
 #[test]
+fn an_html_end_tag_closes_an_open_svg_inside_it() {
+    let src = "<div><svg><title>x</title></div><title><b>t</b></title>";
+    assert_eq!(
+        show(Lexer::with_html_text(src, Options::default())),
+        ["<div>", "<svg>", "<title>", "T:x", "</title>", "</div>", "<title>", "T:<b>t</b>", "</title>"],
+    );
+    // A close with no open element of that name leaves the svg alone, and so does one outside it.
+    let src = "<svg></div><title><b>t</b></title></svg><div><svg></svg></div><title><b>u</b></title>";
+    assert_eq!(
+        show(Lexer::with_html_text(src, Options::default())),
+        [
+            "<svg>",
+            "</div>",
+            "<title>",
+            "<b>",
+            "T:t",
+            "</b>",
+            "</title>",
+            "</svg>",
+            "<div>",
+            "<svg>",
+            "</svg>",
+            "</div>",
+            "<title>",
+            "T:<b>u</b>",
+            "</title>"
+        ],
+    );
+}
+
+#[test]
 fn rcdata_closer_uses_normal_attribute_value_boundaries() {
     let drop = Options { drop: &["textarea"], ..Options::default() };
     for attr in ["data=can't", r#"data="a>b""#, "data='a>b'"] {
