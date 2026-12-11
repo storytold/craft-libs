@@ -25,6 +25,8 @@ mod exr_stream;
 mod fidelity;
 mod gif_frames;
 mod heif;
+#[cfg(feature = "iff")]
+mod iff_ehb;
 mod jp2_feature;
 mod jpeg_inks;
 #[cfg(feature = "jpegls")]

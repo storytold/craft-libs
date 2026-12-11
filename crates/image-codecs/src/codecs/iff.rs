@@ -6,6 +6,10 @@
 //! 24-bitplane "deep" ILBMs (8 planes each of red, green and blue, least significant bit first,
 //! no palette) with masking 0/1, both stored (0) and ByteRun1/PackBits (1) compressed. Anything
 //! else is a clear `Unsupported`/`Malformed` error, never a panic.
+//! Six-plane Extra Half-Brite (CAMG 0x80) uses the first 32 CMAP entries; indices 32–63
+//! halve their 8-bit components, rounding down. HAM remains unsupported.
+//! See the ILBM specification (1986, CAMG updated 1988), Appendix F "How Amiga HALFBRITE
+//! mode works": <https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap>.
 //!
 //! Write: a 24-bitplane ILBM, ByteRun1 compressed one plane row at a time, with a mask plane
 //! (masking 1) when the image has alpha. The mask plane is one bit per pixel: alpha of 128 or
@@ -145,25 +149,45 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
         return Err(bad("not an IFF/ILBM file (no FORM ... ILBM)"));
     }
     let h = parse_header(b, b.get(8..12) == Some(b"PBM "))?;
+    let mut ehb = false;
     if let Some(camg) = chunks(b).find(|c| &c.id == b"CAMG") {
         let mode = be32(camg.data, 0).ok_or_else(|| bad("short CAMG chunk"))?;
-        if mode & (0x80 | 0x800) != 0 {
-            return Err(unsupported("EHB and HAM viewport modes"));
+        // HAM takes precedence, including a contradictory HAM + EHB declaration.
+        if mode & 0x800 != 0 {
+            return Err(unsupported("HAM viewport mode"));
         }
+        ehb = mode & 0x80 != 0;
+        if ehb && (h.chunky || h.planes != 6) {
+            return Err(unsupported("EHB requires a six-bitplane ILBM"));
+        }
+        // EHB is a single-playfield mode; DUALPF gives the planes a different meaning.
+        if ehb && mode & 0x400 != 0 {
+            return Err(unsupported("EHB with dual-playfield mode"));
+        }
+    }
+    // These extensions change palette registers between scanlines. Using only CMAP
+    // would silently give the wrong colors (ILBM specification, ILBM.PCHG/CTBL.DYCP).
+    if ehb && chunks(b).any(|c| matches!(&c.id, b"PCHG" | b"CTBL" | b"SHAM" | b"DYCP")) {
+        return Err(unsupported("EHB with per-scanline palette changes"));
     }
     let layout = if h.masking == 0 { ChannelLayout::Rgb } else { ChannelLayout::Rgba };
     limits.check(h.width, h.height, layout, SampleType::U8)?;
 
     // Palette: three bytes per colour; missing entries read as black.
     let cmap = chunks(b).find(|c| &c.id == b"CMAP").map(|c| c.data).filter(|p| !p.is_empty());
-    let colors = 1usize << h.planes;
+    let colors = if ehb { 32 } else { 1usize << h.planes };
     let palette = |idx: usize| -> [u8; 3] {
-        if let Some(p) = cmap {
-            p.get(idx * 3..idx * 3 + 3).map(|c| [c[0], c[1], c[2]]).unwrap_or([0; 3])
+        let base = if ehb { idx & 31 } else { idx };
+        let color = if let Some(p) = cmap {
+            p.get(base * 3..base * 3 + 3).map(|c| [c[0], c[1], c[2]]).unwrap_or([0; 3])
         } else {
-            let v = ((idx as u32 * 255) / (colors as u32 - 1).max(1)) as u8;
+            let v = ((base as u32 * 255) / (colors as u32 - 1).max(1)) as u8;
             [v, v, v]
-        }
+        };
+        // Preserve CMAP's 8-bit precision; do not quantize it to a particular chipset.
+        // Derive EHB after the usual missing-entry defaults (ILBM CMAP specification).
+        // An optional second bank in CMAP cannot override the EHB-derived colours.
+        if ehb && idx & 32 != 0 { color.map(|v| v >> 1) } else { color }
     };
 
     let body = chunks(b).find(|c| &c.id == b"BODY").map(|c| c.data).ok_or_else(|| bad("no BODY chunk"))?;
@@ -428,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_ham_and_ehb_instead_of_returning_wrong_colours() {
+    fn rejects_ham_and_ehb_with_the_wrong_plane_count() {
         for mode in [0x80u32, 0x800] {
             let mut b = ilbm(1, 1, 1, &[], 0, &[0, 0]);
             b.extend_from_slice(b"CAMG");
