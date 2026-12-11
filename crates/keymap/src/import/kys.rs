@@ -9,7 +9,7 @@
 //! Sets the suite writes carry each command's id (`craft-id`, which Photoshop ignores), so they
 //! read back exactly.
 
-use crate::chord::foreign::{Flavor, ForeignError};
+use crate::chord::foreign::{Flavor, ForeignError, ReadNote};
 use crate::chord::{Mods, Trigger};
 use crate::import::{ForeignEntry, ForeignKey, ForeignSet};
 use crate::keymap::{CommandKind, Keymap};
@@ -176,8 +176,16 @@ pub fn read(text: &str) -> Result<ForeignSet, KysError> {
         for key in &row.keys {
             let mut key = ForeignKey::read(None, key, flavor);
             // Photoshop's tool shortcuts are single keys: one with modifiers is reported as
-            // unreadable and binds nothing, and the tool keeps the key it has.
-            if row.tool && key.trigger.as_ref().is_ok_and(|t| !t.chord.mods.is_none() || t.press != crate::chord::PressKind::Single) {
+            // unreadable and binds nothing, and the tool keeps the key it has. The Shift a
+            // character itself stands for (a bare `>`) is part of that single key; a Shift the row
+            // writes out (`Shift+à`) is not.
+            let own_shift = key.notes.contains(&ReadNote::Azerty) && key.text.trim().chars().count() == 1;
+            if row.tool
+                && key.trigger.as_ref().is_ok_and(|t| {
+                    let mods = if own_shift { Mods { shift: false, ..t.chord.mods } } else { t.chord.mods };
+                    !mods.is_none() || t.press != crate::chord::PressKind::Single
+                })
+            {
                 key.trigger = Err(ForeignError::UnsupportedModifier(key.text.clone()));
             }
             entry = entry.with_key(key);

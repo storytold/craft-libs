@@ -1,4 +1,4 @@
-//! The font indexes (aiongg/craft-font-index: Google Fonts, Noto, and sources the user adds), as
+//! The font indexes (storytold/craft-font-index: Google Fonts, Noto, and sources the user adds), as
 //! craft-font-store reads them, and the categories the catalogue filters by.
 //!
 //! [`Index::families`] holds every source's families, sorted by name; a family's source is

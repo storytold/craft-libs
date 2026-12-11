@@ -239,3 +239,35 @@ fn a_re_registered_instance_goes_last_in_the_pick() {
     frames.idle(2, &mut show);
     assert_eq!(taker.get(), "b", "a registered again after b and c");
 }
+
+/// 11.4: outside the modal layers, a `ModalRule::Declared` edit command goes to the innermost instance around the
+/// focus that declares it, as a slide list's pane takes Select All; with the focus outside that instance, it does not.
+#[trial]
+fn a_declared_edit_reaches_the_instance_around_the_focus() {
+    let inside = Cell::new(None);
+    let outside = Cell::new(None);
+    let taken = Cell::new(0);
+    let mut show = |ui: &mut Ui| {
+        super::kit::Pane::new().id_salt("pane").show(ui, |ui, cx| {
+            cx.publish(EditCommands::SelectAll, CommandState::new());
+            while let Some((command, fired)) = cx.take_command::<EditCommands>() {
+                if command == EditCommands::SelectAll && fired.target.is_some() {
+                    taken.set(taken.get() + 1);
+                }
+            }
+            inside.set(Some(Tap::new().id_salt("in").show(ui).id));
+        });
+        outside.set(Some(Tap::new().id_salt("out").show(ui).id));
+    };
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show);
+    let select_all = || vec![key_press(Key::A, Modifiers::COMMAND), key_release(Key::A, Modifiers::COMMAND)];
+    focus_on(&mut frames, inside.get().unwrap(), &mut show);
+    frames.frame(select_all(), &mut show);
+    frames.idle(2, &mut show);
+    assert_eq!(taken.get(), 1, "with the focus in the pane, the pane takes Select All");
+    focus_on(&mut frames, outside.get().unwrap(), &mut show);
+    frames.frame(select_all(), &mut show);
+    frames.idle(2, &mut show);
+    assert_eq!(taken.get(), 1, "with the focus outside it, the pane is not its target");
+}
