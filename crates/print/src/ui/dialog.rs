@@ -77,6 +77,12 @@ const MESSAGE: PartKey = PartKey::new("message");
 const MARK_GAP: f32 = 4.0;
 const MARK_LEN: f32 = 10.0;
 
+/// The page's label text, which the preview shows above the marked box.
+const LABEL_TEXT: PartKey = PartKey::new("label-text");
+
+/// The page's description text, which the preview shows below the marked box.
+const DESCRIPTION_TEXT: PartKey = PartKey::new("description-text");
+
 /// The fewest control rows the folding region of `PrintLayout::Panes` scrolls in; with less height left beside the
 /// preview, the sections stand in full.
 const FOLDING_LEAST_ROWS: f32 = 3.0;
@@ -549,6 +555,36 @@ impl<'a> PrintPreview<'a> {
         }
         Some(Placement { origin: room.center() - paper * scale / 2.0, scale })
     }
+
+    /// The page's label and description texts the preview shows: each with its part, whether it stands above the
+    /// marked box, and the text. A mark that is off or a text that is empty shows none.
+    fn page_texts(&self) -> impl Iterator<Item = (PartKey, bool, &str)> {
+        let sheet = self.sheet;
+        let label = sheet.label_text.as_deref().filter(|text| sheet.marks.labels && !text.is_empty());
+        let description = sheet.description_text.as_deref().filter(|text| sheet.marks.description && !text.is_empty());
+        [(LABEL_TEXT, true, label), (DESCRIPTION_TEXT, false, description)].into_iter().filter_map(|(part, above, text)| Some((part, above, text?)))
+    }
+
+    /// How far, in screen points, the page's text stands from the marked box: past the crop and registration marks
+    /// round it, which the preview draws in screen points at every scale.
+    fn page_text_gap(&self) -> f32 {
+        let marks = self.sheet.marks;
+        let marked_room = if marks.corner_crop || marks.center_crop || marks.registration { 2.0 * (MARK_GAP + MARK_LEN) } else { 0.0 };
+        MARK_GAP + marked_room
+    }
+
+    /// The screen rect the marks stand around, given where the paper stands: the image box at `position`, or the
+    /// pages' extent.
+    fn marked_box(&self, place: Placement, paper: Rect, position: Option<Pos2>) -> Option<Rect> {
+        match &self.sheet.content {
+            SheetContent::Image { image, .. } => Some(place.rect(Rect::from_min_size(position.unwrap_or(image.min), image.size()))),
+            SheetContent::Pages(pages) => {
+                let corners = pages.iter().flat_map(|page| page.corners.map(|corner| place.point(corner)));
+                Some(Rect::from_points(&corners.collect::<Vec<_>>()).intersect(paper)).filter(|extent| extent.is_positive())
+            }
+            SheetContent::Message(_) => None,
+        }
+    }
 }
 
 impl Component for PrintPreview<'_> {
@@ -633,12 +669,27 @@ impl Component for PrintPreview<'_> {
             node.bounds(cx.rect);
             return;
         }
-        if self.sheet.image_box().is_none() {
-            return;
+        if self.sheet.image_box().is_some() {
+            let words = cx.words::<PrintDialogWords>();
+            let node = access.node(IMAGE, Role::BUTTON);
+            node.name = Name::Text(words.image_box.as_str().to_owned());
         }
-        let words = cx.words::<PrintDialogWords>();
-        let node = access.node(IMAGE, Role::BUTTON);
-        node.name = Name::Text(words.image_box.as_str().to_owned());
+        // The page's label and description text are text nodes; each stands in the band of paper between the marks and
+        // the paper's edge, where the preview draws it.
+        let Some(place) = self.place(cx.rect) else { return };
+        let paper = place.rect(Rect::from_min_size(Pos2::ZERO, self.sheet.paper));
+        let Some(marked) = self.marked_box(place, paper, cx.value().copied()) else { return };
+        let gap = self.page_text_gap();
+        for (part, above, text) in self.page_texts() {
+            let band = if above {
+                Rect::from_x_y_ranges(marked.left()..=paper.right(), paper.top()..=marked.top() - gap)
+            } else {
+                Rect::from_x_y_ranges(marked.left()..=paper.right(), marked.bottom() + gap..=paper.bottom())
+            };
+            let node = access.node(part, Role::LABEL);
+            node.name = Name::Text(text.to_owned());
+            node.bounds(band.intersect(paper));
+        }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -691,8 +742,7 @@ impl Component for PrintPreview<'_> {
                         paint_page(&painter, style, place, page, tint);
                     }
                 });
-                let corners = pages.iter().flat_map(|page| page.corners.map(|corner| place.point(corner)));
-                Some(Rect::from_points(&corners.collect::<Vec<_>>()).intersect(paper)).filter(|extent| extent.is_positive())
+                self.marked_box(place, paper, None)
             }
             SheetContent::Message(_) => None,
         };
@@ -751,36 +801,31 @@ impl Component for PrintPreview<'_> {
             }
         }
         // The description and the labels are text of the printed page. With their text the preview shows it where the
-        // page prints it: the label above the image box, the description below, past the marks around the box. It reads
-        // left to right even on a mirrored (emulsion down) page. Without a text the preview marks where each stands.
-        let page_text = |text: &str, above: bool| {
-            let marked_room = if marks.corner_crop || marks.center_crop || marks.registration { 2.0 * (MARK_GAP + MARK_LEN) } else { 0.0 };
-            let gap = (MARK_GAP + marked_room) * place.scale;
+        // page prints it: the label above the image box, the description below, past the marks around the box, cut at
+        // the paper's edge as the page cuts it. It reads left to right even on a mirrored (emulsion down) page. Without a
+        // text the preview marks where each stands.
+        let gap = self.page_text_gap();
+        for (_, above, text) in self.page_texts() {
             // design: allow[raw-colour/const](printed text is black ink on white paper in every theme)
             let run = TextRun::new(text).role(TypeRole::Caption).color(StyleColor(Color32::BLACK));
-            painter.with_draw(|draw| {
-                let layout = draw.layout(&run, f32::INFINITY);
-                let top = if above { image.top() - gap - layout.size().y } else { image.bottom() + gap };
-                draw.galley(pos2(image.left(), top), &layout);
+            painter.clipped(paper, |painter| {
+                painter.with_draw(|draw| {
+                    let layout = draw.layout(&run, f32::INFINITY);
+                    let top = if above { image.top() - gap - layout.size().y } else { image.bottom() + gap };
+                    draw.galley(pos2(image.left(), top), &layout);
+                });
             });
-        };
-        if marks.description {
-            if let Some(text) = sheet.description_text.as_deref().filter(|text| !text.is_empty()) {
-                page_text(text, false);
-            } else {
-                let from = paper.left_bottom() + vec2(MARK_GAP, -MARK_GAP);
-                // design: allow[literal-size/vec2](printer's marks are page geometry in points, not UI sizes)
-                rule(RuleKind::Edge, from, from + vec2(MARK_LEN * 3.0, 0.0));
-            }
         }
-        if marks.labels {
-            if let Some(text) = sheet.label_text.as_deref().filter(|text| !text.is_empty()) {
-                page_text(text, true);
-            } else {
-                let from = paper.left_top() + vec2(MARK_GAP, MARK_GAP);
-                // design: allow[literal-size/vec2](printer's marks are page geometry in points, not UI sizes)
-                rule(RuleKind::Edge, from, from + vec2(MARK_LEN * 3.0, 0.0));
-            }
+        let shown = |text: &Option<String>| text.as_deref().is_some_and(|text| !text.is_empty());
+        if marks.description && !shown(&sheet.description_text) {
+            let from = paper.left_bottom() + vec2(MARK_GAP, -MARK_GAP);
+            // design: allow[literal-size/vec2](printer's marks are page geometry in points, not UI sizes)
+            rule(RuleKind::Edge, from, from + vec2(MARK_LEN * 3.0, 0.0));
+        }
+        if marks.labels && !shown(&sheet.label_text) {
+            let from = paper.left_top() + vec2(MARK_GAP, MARK_GAP);
+            // design: allow[literal-size/vec2](printer's marks are page geometry in points, not UI sizes)
+            rule(RuleKind::Edge, from, from + vec2(MARK_LEN * 3.0, 0.0));
         }
     }
 
