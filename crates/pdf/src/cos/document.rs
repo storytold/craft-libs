@@ -79,6 +79,10 @@ pub struct Document {
     /// The objects of the file a file specification's `/EF` refers to, read only when `/EFF` and
     /// `/StmF` differ (see `Document::embedded_file_streams`).
     embedded_files: Arc<HashSet<u32>>,
+    /// Set only on the private reader of `Document::embedded_file_streams`: the object streams of
+    /// the file, the only streams whose data that scan needs decrypted. A load leaves the data of
+    /// every other stream as stored.
+    structure_only: Option<Arc<HashSet<u32>>>,
     /// Object numbers a scan of the file didn't find: the file doesn't change, so it never will.
     unfound: Arc<Mutex<HashSet<u32>>>,
     /// Encryption was added, changed or removed since opening: only a full save can apply it.

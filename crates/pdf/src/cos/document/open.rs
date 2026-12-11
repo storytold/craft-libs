@@ -36,6 +36,7 @@ impl Document {
             encrypt_num: None,
             encrypt_members: Arc::default(),
             embedded_files: Arc::default(),
+            structure_only: None,
             unfound: Arc::default(),
             encryption_changed: false,
             full_save: false,
@@ -127,6 +128,7 @@ impl Document {
             encrypt_num: None,
             encrypt_members: Arc::default(),
             embedded_files: Arc::default(),
+            structure_only: None,
             unfound: Arc::default(),
             encryption_changed: false,
             full_save: false,
@@ -263,8 +265,8 @@ impl Document {
         self.security = Some(handler);
         self.encrypt_num = num;
         self.encrypt_members = Arc::new(members);
-        // Read with the handler, which an object stream may need, and with no set yet: what the
-        // read decrypts on the way is decided by `/Type` and then thrown away with the caches.
+        // Read with the handler, which an object stream may need, and with no set yet. The scan
+        // leaves the data of other streams as stored (see `embedded_file_streams`).
         self.embedded_files = Arc::default();
         if self.security.as_deref().is_some_and(|h| !h.dict().ef_f.is_empty() && h.dict().ef_f != h.dict().stm_f) {
             self.embedded_files = Arc::new(self.embedded_file_streams());
@@ -348,6 +350,17 @@ impl Document {
         let numbers = self.entries.object_numbers(&self.data);
         let is_object = |r: ObjRef| r.num != u32::MAX && self.reference_matches(r);
         let mut reader = self.object_reader();
+        // The scan reads dictionaries and references, not stream data: a stream is not decrypted
+        // here (a load would decrypt it in full, and the first real read does it again), except
+        // an object stream, whose members the scan reads.
+        let containers = numbers
+            .iter()
+            .filter_map(|&num| match self.entries.lookup(num, &self.data) {
+                Some(super::xref::XrefEntry::InStream { stream, .. }) => Some(stream),
+                _ => None,
+            })
+            .collect();
+        reader.document.structure_only = Some(Arc::new(containers));
         let mut found = HashSet::new();
         // The `/EF` dictionaries given by reference already scanned: file specifications can share
         // one, and each is scanned once however many name it.
@@ -593,6 +606,12 @@ impl Document {
 
     /// Decrypt a freshly parsed indirect object if the document is encrypted.
     pub(super) fn decrypted(&self, id: ObjRef, o: Object) -> Object {
+        if let (Some(containers), Object::Stream(s)) = (&self.structure_only, &o)
+            && !containers.contains(&id.num)
+            && !matches!(s.dict.get(b"Type"), Some(Object::Name(t)) if t.as_slice() == b"ObjStm")
+        {
+            return o;
+        }
         match &self.security {
             Some(h) if Some(id.num) != self.encrypt_num && !self.encrypt_members.contains(&id.num) => {
                 crate::cos::security::transform(self, h, &o, id.num, id.num, id.generation, crate::cos::security::Pass::Decrypt)
