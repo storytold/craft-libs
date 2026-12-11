@@ -240,3 +240,25 @@ fn track_title_round_trips_beside_the_handler_name() {
         assert_eq!(f.tracks[b].handler_name, "SoundHandler", "{brand:?}");
     }
 }
+
+/// A title far past the length at which its first two bytes could be mistaken for a
+/// length prefix reads back as its (char-boundary) truncation, never as a slice of itself.
+#[test]
+fn a_long_track_title_round_trips_truncated_not_misread() {
+    let pcm = |name: &str| {
+        let mut cfg = TrackConfig::new(
+            SampleEntry::pcm(PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: 1, sample_rate: 48000.0 }),
+            48000,
+        );
+        cfg.name = Some(name.to_string());
+        cfg
+    };
+    for (name, expected) in [("AA".repeat(9000), "A".repeat(255)), ("é".repeat(200), "é".repeat(127))] {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+        let a = w.add_track(pcm(&name)).unwrap();
+        w.write_sample(a, WriteSample { data: &[0u8; 96], duration: 0, composition_offset: 0, is_sync: true }).unwrap();
+        let out = w.finish().unwrap().into_inner();
+        let f = open(out.as_slice()).unwrap();
+        assert_eq!(f.tracks[a].name.as_deref(), Some(expected.as_str()));
+    }
+}

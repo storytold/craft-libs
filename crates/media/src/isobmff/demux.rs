@@ -658,15 +658,36 @@ fn rescale(v: i128, from: u32, to: u32) -> i64 {
     (v * to as i128 / from as i128).clamp(i64::MIN as i128, i64::MAX as i128) as i64
 }
 
+/// Length of a title's decoded text without building it, so the metadata budget can be
+/// charged before any conversion allocates: the exact `from_utf8_lossy` length for plain
+/// text (see [`metadata::lossy_len`]), and for UTF-16BE the sum of the decoded chars'
+/// lengths (an unpaired unit counts as the three-byte replacement char, as decoding does).
+fn title_text_len(s: &[u8]) -> usize {
+    match s.strip_prefix(&[0xFE, 0xFF]) {
+        Some(rest) => char::decode_utf16(rest.as_chunks::<2>().0.iter().map(|bytes| u16::from_be_bytes(*bytes)))
+            .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER).len_utf8())
+            .sum(),
+        None => metadata::lossy_len(s),
+    }
+}
+
 /// Decode a track-title text: UTF-16BE when it carries the FE FF BOM, plain UTF-8 lossy
 /// otherwise (the same reading the structured-string atoms elsewhere in this crate get).
-fn decode_title_text(s: &[u8]) -> String {
-    if let Some(rest) = s.strip_prefix(&[0xFE, 0xFF]) {
-        let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|bytes| u16::from_be_bytes(*bytes)).collect();
-        char::decode_utf16(units).map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER)).collect()
-    } else {
-        String::from_utf8_lossy(s).into_owned()
+/// The decoded length is charged against the metadata budget before the text is built,
+/// like the `©xxx` and `ilst` paths: a hostile title cannot force an allocation far past
+/// the cap (each invalid UTF-8 byte would otherwise become a three-byte replacement).
+/// An empty text is absent and charges nothing.
+fn decode_title_text(s: &[u8], left: &mut usize) -> Option<String> {
+    let len = title_text_len(s);
+    if len == 0 || !metadata::charge_metadata(left, 0, len) {
+        return None;
     }
+    Some(match s.strip_prefix(&[0xFE, 0xFF]) {
+        Some(rest) => char::decode_utf16(rest.as_chunks::<2>().0.iter().map(|bytes| u16::from_be_bytes(*bytes)))
+            .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect(),
+        None => String::from_utf8_lossy(s).into_owned(),
+    })
 }
 
 /// A `trak/udta/name` title, charged against the metadata budget like other text metadata.
@@ -674,23 +695,21 @@ fn decode_title_text(s: &[u8]) -> String {
 /// and the QuickTime string-atom form `[u16 length][u16 locale][text]` used for `©nam`
 /// and timecode names elsewhere in this crate.
 fn track_title(payload: &[u8], left: &mut usize) -> Option<String> {
-    let text = if payload.len() >= 4 {
+    if payload.len() >= 4 {
         let n = u16::from_be_bytes([payload[0], payload[1]]) as usize;
         match payload.get(4..4 + n) {
-            Some(s) if n > 0 => decode_title_text(s),
-            _ => decode_title_text(payload.split(|&b| b == 0).next().unwrap_or(&[])),
+            Some(s) if n > 0 => decode_title_text(s, left),
+            _ => decode_title_text(payload.split(|&b| b == 0).next().unwrap_or(&[]), left),
         }
     } else {
-        decode_title_text(payload.split(|&b| b == 0).next().unwrap_or(&[]))
-    };
-    (!text.is_empty() && metadata::charge_metadata(left, 0, text.len())).then_some(text)
+        decode_title_text(payload.split(|&b| b == 0).next().unwrap_or(&[]), left)
+    }
 }
 
 /// A 3GP title atom (`tnam`/`titl`, as current ffmpeg writes track titles):
 /// version/flags + language + NUL-terminated text.
 fn track_title_3gp(payload: &[u8], left: &mut usize) -> Option<String> {
-    let text = decode_title_text(payload.get(6..)?.split(|&b| b == 0).next().unwrap_or(&[]));
-    (!text.is_empty() && metadata::charge_metadata(left, 0, text.len())).then_some(text)
+    decode_title_text(payload.get(6..)?.split(|&b| b == 0).next().unwrap_or(&[]), left)
 }
 
 fn parse_trak(p: &[u8], file: &Mp4File, file_len: u64, budget: &mut SampleBudget, meta_left: &mut usize) -> Result<Track> {
@@ -867,6 +886,26 @@ mod track_title_tests {
         assert_eq!(track_title(b"", &mut left), None);
         assert_eq!(track_title(b"\0", &mut left), None);
         assert_eq!(track_title(b"Game", &mut 0), None);
+    }
+
+    #[test]
+    fn budget_is_charged_at_the_decoded_length_before_converting() {
+        // Ten invalid bytes decode to ten three-byte replacements (30 bytes), so with the
+        // 64-byte entry cost a budget of 93 refuses the title though the raw payload plus
+        // the cost would fit, and the refusal leaves the budget untouched.
+        let payload = [0xFFu8; 10];
+        let mut left = 93;
+        assert_eq!(track_title(&payload, &mut left), None);
+        assert_eq!(left, 93);
+        let mut left = 94;
+        let text = track_title(&payload, &mut left).expect("title fits its decoded length");
+        assert_eq!(text.chars().count(), 10);
+        assert!(text.chars().all(|c| c == char::REPLACEMENT_CHARACTER));
+        assert_eq!(left, 0);
+        // an exhausted budget refuses a 3GP title the same way, before converting it
+        let mut gp = vec![0x00, 0x00, 0x00, 0x00, 0x55, 0xC4];
+        gp.extend_from_slice(&[0xFF; 10]);
+        assert_eq!(track_title_3gp(&gp, &mut 93), None);
     }
 
     #[test]

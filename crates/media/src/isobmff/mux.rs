@@ -57,7 +57,9 @@ pub struct TrackConfig {
     /// `hdlr` name; a sensible default is used when `None`.
     pub handler_name: Option<String>,
     /// Track title written to `trak/udta/name` (the stream `title` ffmpeg/OBS write), when
-    /// set; read back as the demuxed track's `name`.
+    /// set; read back as the demuxed track's `name`. Control characters are dropped when
+    /// writing, and the title is truncated to 255 bytes on a char boundary so the plain
+    /// written form cannot be misread as a length-prefixed one on the way back in.
     pub name: Option<String>,
     /// Audio pre-roll: puts every sample in a `roll` sample group (`sgpd` + `sbgp`, ISO/IEC
     /// 14496-12 §10.1) with this roll distance, the number of samples a decoder must decode before
