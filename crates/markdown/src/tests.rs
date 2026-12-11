@@ -754,6 +754,128 @@ fn adjacent_ordered_lists_keep_semantic_identity_through_reopen() {
 }
 
 #[test]
+fn nested_items_share_their_outline_but_adjacent_root_lists_do_not() {
+    let source = "1. One\n\n   Cont\n    - Sub\n\n   More\n\n2. Two\n\n12) Three\n\n    8. Child\n    9. Child next\n13) Four\n";
+    let expected = [
+        ("One", Some(0), None, 1),
+        ("Cont", None, Some(0), 0),
+        ("Sub", Some(1), None, 1),
+        ("More", None, Some(0), 0),
+        ("Two", Some(0), None, 1),
+        ("Three", Some(0), None, 12),
+        ("Child", Some(1), None, 8),
+        ("Child next", Some(1), None, 8),
+        ("Four", Some(0), None, 12),
+    ];
+    let check = |doc: &Document| {
+        let rows: Vec<_> = doc
+            .body
+            .iter()
+            .map(|block| {
+                let p = block.as_para().unwrap();
+                let num = p.props.numbering;
+                let start = num.map_or(0, |n| doc.numbering.level(n.num, n.level).unwrap().start);
+                (p.text.as_str(), num.map(|n| n.level), p.props.list_item, start)
+            })
+            .collect();
+        assert_eq!(rows, expected);
+        let ids: Vec<_> = doc.body.iter().filter_map(|block| block.as_para()?.props.numbering.map(|n| n.num)).collect();
+        assert_eq!(ids, [ids[0], ids[0], ids[0], ids[3], ids[3], ids[3], ids[3]]);
+        assert_ne!(ids[0], ids[3]);
+    };
+    let doc = import(source);
+    check(&doc);
+    let markdown = export(&doc);
+    assert!(markdown.contains("12) Three\n\n    8. Child\n    9. Child next\n13) Four"), "{markdown}");
+    check(&import(&markdown));
+}
+
+#[test]
+fn many_adjacent_lists_make_distinct_word_numbering_instances() {
+    let mut markdown = String::new();
+    for index in 0..128 {
+        let delimiter = if index % 2 == 0 { '.' } else { ')' };
+        markdown.push_str(&format!("1{delimiter} Item {index}\n"));
+    }
+    let doc = import(&markdown);
+    assert_eq!(doc.body.len(), 128);
+    assert_eq!(doc.numbering.nums.len(), 128);
+    assert_eq!(doc.numbering.abstracts.len(), 128);
+    for (index, block) in doc.body.iter().enumerate() {
+        let num = block.as_para().unwrap().props.numbering.unwrap().num;
+        assert_eq!(num, index as u32 + 1);
+        assert_eq!(doc.numbering.num(num).unwrap().abstract_id, index as u32);
+    }
+}
+
+#[test]
+fn lists_in_parts_keep_existing_numbering_ids() {
+    let flow = parse("1. Item");
+    for (existing_num, existing_abstract, expected) in [(81, 40, [82, 83]), (u32::MAX, u32::MAX, [2, 3])] {
+        let mut doc = import("7. Body");
+        let numbering = Arc::make_mut(&mut doc.numbering);
+        let mut abstract_list = numbering.abstracts[0].clone();
+        abstract_list.id = existing_abstract;
+        numbering.abstracts.push(abstract_list);
+        let mut instance = numbering.nums[0].clone();
+        instance.id = existing_num;
+        instance.abstract_id = existing_abstract;
+        numbering.nums.push(instance);
+
+        for id in expected {
+            let blocks = craft_flow::part_blocks(&mut doc, &flow.blocks);
+            assert_eq!(blocks[0].as_para().unwrap().props.numbering.unwrap().num, id);
+        }
+        assert_eq!(doc.numbering.abstract_of(existing_num).unwrap().id, existing_abstract);
+        let abstracts: std::collections::HashSet<_> = doc.numbering.abstracts.iter().map(|a| a.id).collect();
+        assert_eq!(abstracts.len(), 4);
+        assert_eq!(doc.numbering.level(1, 0).unwrap().start, 7);
+    }
+}
+
+#[test]
+fn ordered_list_restarts_after_numbered_and_unnumbered_section_endings() {
+    use craft_wordmodel::Block;
+
+    for restart in [false, true] {
+        for numbered_boundary in [false, true] {
+            let mut doc = import("7. Before\n8. Boundary\n9. After");
+            let numbering = Arc::make_mut(&mut doc.numbering);
+            numbering.abstracts[0].restart_after_section_break = restart;
+            numbering.nums[0].start_overrides = vec![(0, 12)];
+            let Block::Para(boundary) = Arc::make_mut(&mut doc.body[1]) else { panic!("expected a paragraph") };
+            boundary.section = Some(Box::default());
+            if !numbered_boundary {
+                boundary.props.numbering = None;
+            }
+
+            let markdown = export(&doc);
+            let lines: Vec<_> = markdown.lines().filter(|line| !line.is_empty()).collect();
+            let boundary = if numbered_boundary { "13. Boundary" } else { "Boundary" };
+            let after = match (restart, numbered_boundary) {
+                (true, true) => "7) After",
+                (true, false) => "7. After",
+                (false, true) => "14. After",
+                (false, false) => "13. After",
+            };
+            assert_eq!(lines, ["12. Before", boundary, after], "{markdown}");
+        }
+    }
+}
+
+#[test]
+fn oversized_ordered_markers_keep_items_and_independent_starts() {
+    let mut doc = import("999999999. A\n1. B\\\n   continued\n1. C\n12) D");
+    let markdown = export(&doc);
+    assert_eq!(markdown, "999999999. A\n1. B\\\n   continued\n1. C\n12) D\n");
+    assert_eq!(export(&import(&markdown)), markdown);
+
+    // An unrepresentable first start has no exact CommonMark spelling.
+    Arc::make_mut(&mut doc.numbering).nums[0].start_overrides = vec![(0, 1_000_000_000)];
+    assert_eq!(export(&doc), markdown);
+}
+
+#[test]
 fn nested_ordered_start_survives_two_markdown_exports() {
     for quote in ["", "> "] {
         let blank = quote.trim_end();

@@ -347,11 +347,16 @@ fn source_list_numbers(blocks: &[FBlock], numbering: &Numbering) -> Vec<Option<L
         .iter()
         .map(|block| {
             let FBlock::Para(para) = block else { return None };
-            let li = para.list?;
-            let group = numbering.abstract_of(li.num)?.id;
-            counters.next_label(numbering, li.num, li.level)?;
-            let value = counters.values(numbering, li.num)?[usize::from(li.level.min(8))];
-            li.ordered.then_some(ListNumber { group, value })
+            let number = para.list.and_then(|li| {
+                let group = numbering.abstract_of(li.num)?.id;
+                counters.next_label(numbering, li.num, li.level)?;
+                let value = counters.values(numbering, li.num)?[usize::from(li.level.min(8))];
+                li.ordered.then_some(ListNumber { group, value })
+            });
+            if para.section.is_some() {
+                counters.section_break(numbering);
+            }
+            number
         })
         .collect()
 }
@@ -362,6 +367,7 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>, numbering: 
     let mut i = 0;
     let mut counters = [0u32; 9];
     let mut previous_numbers: [Option<ListNumber>; 9] = [None; 9];
+    let mut previous_ordered = [false; 9];
     let mut delimiters = ['.'; 9];
     let mut prev_list = false;
     // How far each level's last item's text is indented (where its further paragraphs go), and
@@ -408,13 +414,16 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>, numbering: 
                         if !prev_list || quoted != prev_quoted || (lv == 0 && prev_top_ordered != li.ordered) {
                             counters = [0; 9];
                             previous_numbers = [None; 9];
+                            previous_ordered = [false; 9];
                             delimiters = ['.'; 9];
                         }
                         prev_quoted = quoted;
                         let number = number_at(i);
-                        if let Some((previous, current)) = previous_numbers[lv].zip(number)
-                            && (previous.group != current.group || previous.value.saturating_add(1) != current.value)
-                        {
+                        let previous = previous_numbers[lv];
+                        let separates = previous
+                            .zip(number)
+                            .is_some_and(|(previous, current)| previous.group != current.group || previous.value.saturating_add(1) != current.value);
+                        if separates {
                             // Different ordered delimiters separate adjacent lists in CommonMark.
                             // A blank line alone leaves them in one list.
                             delimiters[lv] = if delimiters[lv] == '.' { ')' } else { '.' };
@@ -425,11 +434,28 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>, numbering: 
                         }
                         let n = number
                             .map_or_else(|| if counters[lv] == 0 { li.start.max(1) } else { counters[lv].saturating_add(1) }, |number| number.value);
+                        let starts_list = separates || !previous_ordered[lv];
+                        previous_ordered[lv] = li.ordered;
+                        previous_ordered[lv + 1..].fill(false);
                         counters[lv] = n;
                         counters[lv + 1..].fill(0);
                         previous_numbers[lv + 1..].fill(None);
                         delimiters[lv + 1..].fill('.');
-                        let marker = if li.ordered { format!("{n}{}", delimiters[lv]) } else { "-".to_string() };
+                        let marker = if li.ordered {
+                            // CommonMark allows at most nine digits. A continuing item's marker
+                            // value is ignored by readers. An oversized start has no exact spelling.
+                            const MAX_MARKER: u32 = 999_999_999;
+                            let rendered = if n <= MAX_MARKER {
+                                n
+                            } else if starts_list {
+                                MAX_MARKER
+                            } else {
+                                1
+                            };
+                            format!("{rendered}{}", delimiters[lv])
+                        } else {
+                            "-".to_string()
+                        };
                         let indent = (4 * lv).max(lv.checked_sub(1).map_or(0, |parent| conts[parent]));
                         let pad = " ".repeat(indent);
                         let cont = " ".repeat(indent + marker.len() + 1);
@@ -472,6 +498,7 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>, numbering: 
                         prev_level = lv;
                         // A sublist after it is a new one.
                         counters[lv + 1..].fill(0);
+                        previous_ordered[lv + 1..].fill(false);
                         previous_numbers[lv + 1..].fill(None);
                         delimiters[lv + 1..].fill('.');
                         let pad = " ".repeat(conts.get(lv).copied().unwrap_or(0));

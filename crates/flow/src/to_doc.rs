@@ -235,6 +235,9 @@ struct Builder<'a> {
     comments: std::collections::HashMap<u32, u32>,
     /// The document's list instance for each flow list number ([`ListInfo::list`]).
     lists: std::collections::HashMap<u32, u32>,
+    /// Next ids above the document's existing ids, or a gap lookup when either reaches the limit.
+    next_abstract_id: Option<u32>,
+    next_num_id: Option<u32>,
     /// Bookmarks that cover text ([`super::types::ranged_anchors`]), those started, and those
     /// ended: each started once and ended once, after its start.
     ranged: std::collections::HashSet<String>,
@@ -266,12 +269,16 @@ impl<'a> Builder<'a> {
                 revs.entry((rev_key(r.kind), mark)).or_insert(i as u32);
             }
         }
+        let next_abstract_id = doc.numbering.abstracts.iter().map(|a| a.id).max().map_or(Some(0), |id| id.checked_add(1));
+        let next_num_id = doc.numbering.nums.iter().map(|n| n.id).max().unwrap_or(0).checked_add(1);
         Builder {
             doc,
             revs,
             run_strings: 0,
             comments: Default::default(),
             lists: Default::default(),
+            next_abstract_id,
+            next_num_id,
             ranged: super::types::ranged_anchors(blocks),
             started: Default::default(),
             ended: Default::default(),
@@ -729,7 +736,7 @@ impl<'a> Builder<'a> {
     }
 
     /// A new list instance whose levels follow the kinds used in `group` (first use per level).
-    fn new_list(&mut self, group: &[ListInfo]) -> u32 {
+    fn new_list(&mut self, group: &[ListInfo]) -> Option<u32> {
         let num_levels = levels_for(ListKind::Numbered);
         let bul_levels = levels_for(ListKind::Bullet);
         let mut kinds: [Option<bool>; 9] = [None; 9];
@@ -791,11 +798,15 @@ impl<'a> Builder<'a> {
             })
             .collect();
         let numbering = Arc::make_mut(&mut self.doc.numbering);
-        let aid = numbering.abstracts.iter().map(|a| a.id + 1).max().unwrap_or(0);
+        let (Some(aid), Some(nid)) = (self.next_abstract_id, self.next_num_id) else {
+            // Use the model's gap lookup when an existing id is already at the limit.
+            return numbering.try_add_levels(None, levels).ok();
+        };
         numbering.abstracts.push(AbstractNum { id: aid, name: None, levels, ..Default::default() });
-        let nid = numbering.nums.iter().map(|n| n.id + 1).max().unwrap_or(1).max(1);
         numbering.nums.push(Num { id: nid, abstract_id: aid, ..Default::default() });
-        nid
+        self.next_abstract_id = aid.checked_add(1);
+        self.next_num_id = nid.checked_add(1);
+        Some(nid)
     }
 
     fn blocks(&mut self, blocks: &[FBlock], depth: usize) -> Blocks {
@@ -840,12 +851,14 @@ impl<'a> Builder<'a> {
                         j += 1;
                     }
                     let num = match self.lists.get(&id) {
-                        Some(num) if id != 0 => *num,
+                        Some(num) if id != 0 => Some(*num),
                         _ => {
                             // First met here, so this is the only time it's asked for.
                             let all = if id == 0 { group } else { of_list.remove(&id).unwrap_or(group) };
                             let num = self.new_list(&all);
-                            if id != 0 {
+                            if id != 0
+                                && let Some(num) = num
+                            {
                                 self.lists.insert(id, num);
                             }
                             num
@@ -853,7 +866,7 @@ impl<'a> Builder<'a> {
                     };
                     for q in blocks.get(i..j).unwrap_or(&[]) {
                         if let FBlock::Para(q) = q {
-                            let para = self.para(q, Some(num));
+                            let para = self.para(q, num);
                             out.push(para_block(para));
                         }
                     }
