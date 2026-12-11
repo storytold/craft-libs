@@ -463,7 +463,12 @@ impl Document {
             let mut cf = Dict::new();
             let mut std_cf = Dict::new();
             std_cf.set(b"Type".to_vec(), Object::name("CryptFilter"));
-            let (cfm, len) = if d.v >= 5 { ("AESV3", 32) } else { ("AESV2", 16) };
+            // Length in bytes, as the standard security handler writes it (Table 25).
+            let (cfm, len) = match d.crypt_filters.first().map(|(_, m)| *m) {
+                Some(crate::crypt::Method::Rc4) => ("V2", 16),
+                Some(crate::crypt::Method::Aes128) => ("AESV2", 16),
+                _ => ("AESV3", 32),
+            };
             std_cf.set(b"CFM".to_vec(), Object::name(cfm));
             std_cf.set(b"Length".to_vec(), Object::Int(len));
             std_cf.set(b"AuthEvent".to_vec(), Object::name("DocOpen"));
@@ -479,6 +484,10 @@ impl Document {
             e.set(b"OE".to_vec(), s(&d.oe));
             e.set(b"UE".to_vec(), s(&d.ue));
             e.set(b"Perms".to_vec(), s(&d.perms));
+        }
+        // Declared first: a catalog that cannot take the declaration leaves `/Encrypt` unchanged.
+        if let Some(needs) = encryption_version(d) {
+            self.declare_encryption_version(needs)?;
         }
         if let Some(Object::Ref(old)) = self.trailer.get(b"Encrypt").cloned() {
             self.free(old);
@@ -513,6 +522,145 @@ impl Document {
             _ => o,
         }
     }
+
+    /// Make the file say the PDF version its new encryption needs (see [`encryption_version`]).
+    /// A version only ever goes up: the header is raised when neither it nor the catalog
+    /// `/Version` reaches `needs.version` (§7.7.2: the later of the two applies), and a catalog
+    /// `/Version` below it is raised too, since an extension's `/BaseVersion` may not exceed
+    /// either (§7.12.4). The header suffices because a change of security is always saved in full.
+    /// Before PDF 2.0, repair malformed Adobe extension entries. Keep existing `/ADBE` arrays
+    /// and dictionaries against later, readable base versions and raise the version to PDF 2.0.
+    fn declare_encryption_version(&mut self, needs: EncryptionVersion) -> Result<(), CosError> {
+        let root = self.root();
+        let catalog = root.map(|r| self.get(r));
+        let catalog = catalog.as_deref().and_then(Object::as_dict);
+        let catalog_version = catalog.and_then(|c| c.get(b"Version")).map(|v| self.resolve(v)).and_then(|v| v.as_name().and_then(parse_version));
+        let header = parse_version(self.version().as_bytes());
+        let declared = header.max(catalog_version);
+        let mut version = needs.version;
+        let mut catalog_update = Vec::new();
+        // PDF 2.0 defines the encryption itself (Table 20 `V 5`). Earlier files declare the
+        // Adobe extension, repairing malformed entries, or declare PDF 2.0 for existing arrays
+        // and dictionaries against a later, readable base version.
+        if let Some(level) = needs.adbe_extension_level.filter(|_| declared < Some((2, 0))) {
+            match self.with_adbe_extension(catalog.and_then(|c| c.get(b"Extensions")), level) {
+                AdbeExtension::Declared => {}
+                AdbeExtension::Write(extensions) => catalog_update.push((b"Extensions".to_vec(), Object::Dict(extensions))),
+                AdbeExtension::RequiresPdf2(repaired) => {
+                    version = (2, 0);
+                    if let Some(extensions) = repaired {
+                        catalog_update.push((b"Extensions".to_vec(), Object::Dict(extensions)));
+                    }
+                }
+            }
+        }
+        let name = format!("{}.{}", version.0, version.1);
+        if catalog_version.is_some_and(|v| v < version) {
+            catalog_update.push((b"Version".to_vec(), Object::name(&name)));
+        }
+        if let Some(root) = root.filter(|_| !catalog_update.is_empty()) {
+            self.update_dict(root, |c| {
+                for (key, value) in catalog_update {
+                    c.set(key, value);
+                }
+            })?;
+        }
+        if declared < Some(version) {
+            self.set_version(name);
+        }
+        Ok(())
+    }
+
+    /// Return the catalog's `/Extensions` with an Adobe extension of at least `level` against
+    /// base version 1.7 (§7.12), or [`AdbeExtension::Declared`] if it already declares that level.
+    /// Replace a non-dictionary `/Extensions` or an `/ADBE` that is neither a dictionary nor an
+    /// array. Replace an `/ADBE` dictionary whose `/BaseVersion` is missing, unreadable, earlier
+    /// than 1.7 or later than 2.0. Keep a dictionary against a base version after 1.7, up to 2.0,
+    /// with an integer `/ExtensionLevel`, and return [`AdbeExtension::RequiresPdf2`]. From an
+    /// `/ADBE` array (§7.12.2), drop members that are not dictionaries against a readable base
+    /// version up to 2.0 with an integer `/ExtensionLevel` (Table 49); keep the rest and
+    /// return [`AdbeExtension::RequiresPdf2`], or replace the array when none are left. Keep other
+    /// developers' entries in an existing `/Extensions` dictionary, and return
+    /// [`AdbeExtension::RequiresPdf2`] when one of them is an array, even beside an `/ADBE` that
+    /// already declares the level. A null `/Extensions` or
+    /// `/ADBE` counts as missing (§7.3.9).
+    fn with_adbe_extension(&self, extensions: Option<&Object>, level: i64) -> AdbeExtension {
+        let mut extensions = match extensions.map(|e| self.resolve(e)).filter(|e| !matches!(&**e, Object::Null)) {
+            None => Dict::new(),
+            Some(e) => match e.as_dict() {
+                Some(d) => d.clone(),
+                None => Dict::new(),
+            },
+        };
+        let base = |d: &Dict| d.get(b"BaseVersion").map(|b| self.resolve(b)).and_then(|b| b.as_name().and_then(parse_version));
+        // `/ExtensionLevel` is a required integer (Table 49).
+        let extension_level = |d: &Dict| match d.get(b"ExtensionLevel").map(|l| self.resolve(l)).as_deref() {
+            Some(Object::Int(at)) => Some(*at),
+            _ => None,
+        };
+        let reaches = |o: &Object| {
+            let o = self.resolve(o);
+            o.as_dict().is_some_and(|d| base(d) == Some((1, 7)) && extension_level(d).is_some_and(|at| at >= level))
+        };
+        // Another developer's extension array also needs PDF 2.0 (§7.12.2).
+        let other_arrays =
+            |extensions: &Dict| extensions.iter().any(|(k, v)| k.as_slice() != b"ADBE" && matches!(&*self.resolve(v), Object::Array(_)));
+        let mut adbe = Dict::new();
+        adbe.set(b"BaseVersion".to_vec(), Object::name("1.7"));
+        adbe.set(b"ExtensionLevel".to_vec(), Object::Int(level));
+        let mut dropped = false;
+        let entry = match extensions.get(b"ADBE").map(|a| self.resolve(a)).filter(|a| !matches!(&**a, Object::Null)) {
+            None => Object::Dict(adbe),
+            Some(existing) => match &*existing {
+                Object::Dict(_) if reaches(&existing) => {
+                    return if other_arrays(&extensions) { AdbeExtension::RequiresPdf2(None) } else { AdbeExtension::Declared };
+                }
+                // A lower Adobe level against 1.7 is raised: levels only grow over time and each
+                // includes the earlier ones (§7.12.5).
+                Object::Dict(d) if base(d) == Some((1, 7)) => {
+                    let mut d = d.clone();
+                    d.set(b"ExtensionLevel".to_vec(), Object::Int(level));
+                    Object::Dict(d)
+                }
+                Object::Dict(d) if base(d).is_some_and(|b| b > (1, 7) && b <= (2, 0)) && extension_level(d).is_some() => {
+                    return AdbeExtension::RequiresPdf2(None);
+                }
+                // Keep the array members that are dictionaries against a readable base version up
+                // to 2.0 with an integer `/ExtensionLevel`; a `/BaseVersion` may not exceed the
+                // file's version (§7.12.4).
+                Object::Array(members) => {
+                    let kept: Vec<Object> = members
+                        .iter()
+                        .filter(|m| self.resolve(m).as_dict().is_some_and(|d| base(d).is_some_and(|b| b <= (2, 0)) && extension_level(d).is_some()))
+                        .cloned()
+                        .collect();
+                    if kept.is_empty() {
+                        Object::Dict(adbe)
+                    } else if kept.len() == members.len() {
+                        return AdbeExtension::RequiresPdf2(None);
+                    } else {
+                        dropped = true;
+                        Object::Array(kept)
+                    }
+                }
+                _ => Object::Dict(adbe),
+            },
+        };
+        extensions.set(b"ADBE".to_vec(), entry);
+        if dropped || other_arrays(&extensions) { AdbeExtension::RequiresPdf2(Some(extensions)) } else { AdbeExtension::Write(extensions) }
+    }
+}
+
+/// What [`Document::with_adbe_extension`] found in the catalog's `/Extensions`.
+enum AdbeExtension {
+    /// It already declares the extension level.
+    Declared,
+    /// The `/Extensions` dictionary to write, including any repaired entries.
+    Write(Dict),
+    /// An existing `/ADBE` array or dictionary against a base version after 1.7, up to 2.0,
+    /// requires PDF 2.0, as does another developer's extension array. Holds the `/Extensions`
+    /// dictionary to write when entries were repaired.
+    RequiresPdf2(Option<Dict>),
 }
 
 /// The repair-log line for an R5/R6 `/Perms` whose byte 8 isn't the `T` or `F` `/EncryptMetadata`
@@ -522,6 +670,39 @@ pub(super) const PERMS_MISMATCH: &str =
 
 /// The repair-log line for a file rebuilt because its last update has no `/Prev`.
 const UNLINKED_UPDATE: &str = "the file's last update has no /Prev link to its earlier revisions, so their objects (the page tree among them) are unreachable through the cross-reference chain; rebuilding from object headers";
+
+/// What a file must declare to use an encryption.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EncryptionVersion {
+    /// The PDF version (major, minor) that introduced it.
+    version: (u32, u32),
+    /// The Adobe extension level against PDF 1.7 that added it before PDF 2.0, if any.
+    adbe_extension_level: Option<i64>,
+}
+
+/// The PDF version an encryption needs (ISO 32000-2 Table 20 `V`, Table 25 `CFM`): 40-bit RC4
+/// (`V 1`) PDF 1.3, longer RC4 keys (`V 2`) PDF 1.4, crypt filters (`V 4`) PDF 1.5, `AESV2` PDF
+/// 1.6, and `V 5` (AES-256, `R 6`) PDF 2.0, which a PDF 1.7 file declares as Adobe extension
+/// level 8 (§7.12). The levels are the ones qpdf's manual gives for each encryption it writes.
+fn encryption_version(d: &crate::crypt::EncryptDict) -> Option<EncryptionVersion> {
+    let plain = |minor| Some(EncryptionVersion { version: (1, minor), adbe_extension_level: None });
+    match d.v {
+        5.. => Some(EncryptionVersion { version: (1, 7), adbe_extension_level: Some(8) }),
+        4 if d.crypt_filters.iter().any(|(_, m)| *m == crate::crypt::Method::Aes128) => plain(6),
+        4 => plain(5),
+        2 | 3 => plain(4),
+        _ => plain(3),
+    }
+}
+
+/// A PDF version name or header version (`1.7`, `2.0`) as (major, minor): two integers with a
+/// period between them (§7.12.4 NOTE), not a real number. `None` for anything else.
+fn parse_version(v: &[u8]) -> Option<(u32, u32)> {
+    let v = std::str::from_utf8(v).ok()?;
+    let (major, minor) = v.split_once('.')?;
+    let digits = |s: &str| if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) { s.parse::<u32>().ok() } else { None };
+    Some((digits(major)?, digits(minor)?))
+}
 
 /// Whether `data` has more than one `startxref`: an update was appended to it, or it is
 /// linearized (whose first-page section links to the main one).

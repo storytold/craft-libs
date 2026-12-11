@@ -146,8 +146,19 @@ pub fn expected_download_url(repo: &str, tag: &str, name: &str) -> Option<String
 /// `+`. GitHub serves a `+` in a download path the same either way, and links built before
 /// `%2B` (an older launcher's feed, or a release saved by an older version) write it plainly.
 /// No other escape is read, so `%2b` or `%2e` still has to match as written.
+/// For GitHub links, the owner and repository names compare case-insensitively.
 pub fn same_download_url(url: &str, expected: &str) -> bool {
+    let (url, expected) = github_repository_paths(url, expected).unwrap_or((url, expected));
     url == expected || url.replace("%2B", "+") == expected.replace("%2B", "+")
+}
+
+/// Compare only the GitHub repository identity, keeping the rest of the path exact.
+fn github_repository_paths<'a>(url: &'a str, expected: &'a str) -> Option<(&'a str, &'a str)> {
+    let (owner, path) = url.strip_prefix("https://github.com/")?.split_once('/')?;
+    let (repo, path) = path.split_once('/')?;
+    let (expected_owner, expected) = expected.strip_prefix("https://github.com/")?.split_once('/')?;
+    let (expected_repo, expected) = expected.split_once('/')?;
+    (owner.eq_ignore_ascii_case(expected_owner) && repo.eq_ignore_ascii_case(expected_repo)).then_some((path, expected))
 }
 
 /// Whether `url` is a download that truly belongs to `repo`.
@@ -159,6 +170,7 @@ pub fn same_download_url(url: &str, expected: &str) -> bool {
 /// segments with no traversal (`.`/`..`), no additional slashes, no query or fragment, and no
 /// backslash or percent-encoded separators that a client could later re-interpret.
 pub fn download_url_under(url: &str, prefix: &str) -> bool {
+    let (url, prefix) = github_repository_paths(url, prefix).unwrap_or((url, prefix));
     let Some(rest) = url.strip_prefix(prefix) else { return false };
     download_suffix_ok(rest)
 }
@@ -234,8 +246,8 @@ pub fn parse_github_release_list(json: &str, repo: &str, allow_prerelease: bool)
 }
 
 /// One release object of the GitHub API, with every text capped and only the assets whose name is
-/// a plain file name and whose link is exactly [`expected_download_url`]. An API error object
-/// (`message`) becomes its text.
+/// a plain file name and whose link matches [`expected_download_url`] with a case-insensitive
+/// GitHub repository identity. An API error object (`message`) becomes its text.
 fn release_from_value(v: &serde_json::Value, repo: &str) -> Result<Release, String> {
     if let Some(msg) = v["message"].as_str() {
         return Err(if msg == "Not Found" { "no releases yet".into() } else { format!("GitHub says: {}", truncate(msg, 200)) });
@@ -249,8 +261,13 @@ fn release_from_value(v: &serde_json::Value, repo: &str) -> Result<Release, Stri
             list.iter()
                 .filter_map(|a| {
                     let name = a["name"].as_str().filter(|n| valid_file_name(n))?.to_string();
-                    let url =
-                        a["browser_download_url"].as_str().filter(|u| expected_download_url(repo, &tag, &name).as_deref() == Some(*u))?.to_string();
+                    let url = a["browser_download_url"].as_str()?;
+                    let expected = expected_download_url(repo, &tag, &name)?;
+                    let (path, expected_path) = github_repository_paths(url, &expected)?;
+                    if path != expected_path {
+                        return None;
+                    }
+                    let url = url.to_string();
                     let sha256 = a["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).filter(|h| is_hex64(h)).map(str::to_ascii_lowercase);
                     Some(Asset { name, size: a["size"].as_u64().unwrap_or(0), url, sha256 })
                 })
@@ -370,6 +387,34 @@ pub(crate) mod tests {
     use craft_ui::testing::trial;
 
     const REPO: &str = "storytold/photocraft";
+
+    #[trial]
+    fn download_url_under_preserves_exact_non_github_prefixes() {
+        let prefix = "https://example.com/Releases/";
+        assert!(download_url_under("https://example.com/Releases/v1/file.zip", prefix));
+        assert!(!download_url_under("https://example.com/releases/v1/file.zip", prefix));
+        assert!(!download_url_under("https://example.com/Releases/v1/file.zip?query=1", prefix));
+    }
+
+    #[trial]
+    fn github_download_matching_ignores_only_repository_case() {
+        let repo = "Storytold/PdfCraft";
+        let tag = "v0.22.0";
+        let name = "PdfCraft.AppImage";
+        let expected = expected_download_url(repo, tag, name).unwrap();
+        let canonical = format!("https://github.com/storytold/pdfcraft/releases/download/{tag}/{name}");
+        assert!(same_download_url(&canonical, &expected));
+        assert!(download_url_under(&canonical, &download_prefix(repo)));
+        assert!(!same_download_url(&canonical.replace(name, "pdfcraft.AppImage"), &expected));
+        assert!(!same_download_url(&canonical.replace("storytold", "elsewhere"), &expected));
+        let json = serde_json::json!({
+            "tag_name": tag,
+            "assets": [{ "name": name, "browser_download_url": canonical }],
+        });
+        let release = parse_github_release(&json.to_string(), repo).unwrap();
+        assert_eq!(release.assets.len(), 1);
+        assert_eq!(release.assets[0].url, canonical);
+    }
 
     #[trial]
     fn repository_prefixed_tags_are_ordered_without_changing_download_links() {

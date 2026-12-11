@@ -3,29 +3,33 @@
 //! process cleanup are the production ones, with no printer.
 
 use std::collections::VecDeque;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use craft_host::ManualJobs;
 use craft_ui::testing::trial;
 
 use crate::spool::isolated::{self, CANCELLED, Request, Submission};
 use crate::spool::{Pending, Spool, SpoolBackend};
+use crate::submission::{Failure, JobId, NativeStatus, Receipt};
 use crate::{DriverSettings, Duplex, Job, Scaling};
 
 /// A guard against a hang, never a timing the trials rely on.
 const LIMIT: Duration = Duration::from_secs(10);
 /// Set on the child: the job's private input folder.
 const PRINT_DIR: &str = "CRAFT_TEST_PRINT_DIR";
-/// Set on the child: how it behaves (`waking`, `held`, `crash`, `sending`, or a plain receipt).
+/// Set on the child: how it behaves (`waking`, `held`, `crash`, `sending`, `copies`, or a plain receipt).
 const PRINT_MODE: &str = "CRAFT_TEST_PRINT_MODE";
 /// Set on the child: where it marks the stages it reached, apart from the input folder, which
 /// the parent removes.
 const PRINT_MARKS: &str = "CRAFT_TEST_PRINT_MARKS";
+/// Set on the child: the loopback address of the [`Stages`] it reports each stage to.
+const PRINT_STAGES: &str = "CRAFT_TEST_PRINT_STAGES";
 const PDF: &[u8] = b"synthetic PDF";
 
 /// One prepared job of [`Fake`]: its cancel's answer, whether it answers after a cancel, and the
@@ -42,6 +46,8 @@ struct Fake {
     scripts: Mutex<VecDeque<Script>>,
     asked: Sender<String>,
     finished: Arc<Mutex<Vec<String>>>,
+    /// The jobs asked to stop sending further parts of them, in order.
+    stopped: Arc<Mutex<Vec<String>>>,
 }
 
 impl Fake {
@@ -66,11 +72,14 @@ impl SpoolBackend for Fake {
         let asked = self.asked.clone();
         let asked_name = name.clone();
         let finished = self.finished.clone();
+        let stopped = self.stopped.clone();
+        let stopped_name = name.clone();
         Pending {
             cancel: Box::new(move || {
                 let _ = asked.send(asked_name.clone());
                 cancels
             }),
+            stop_sending: Some(Box::new(move || stopped.lock().unwrap().push(stopped_name.clone()))),
             run: Box::new(move || {
                 let _ = release.recv();
                 finished.lock().unwrap().push(name.clone());
@@ -85,6 +94,31 @@ fn titled(title: &str) -> Job {
     Job { title: title.into(), ..Job::default() }
 }
 
+#[trial]
+fn cancelling_a_tracked_job_targets_that_entry_even_after_another_submission() {
+    let jobs = Arc::new(ManualJobs::new());
+    let (asked_tx, asked) = channel();
+    let stopped = Arc::new(Mutex::new(Vec::new()));
+    let fake = Arc::new(Fake { scripts: Mutex::new(VecDeque::new()), asked: asked_tx, finished: Arc::default(), stopped: stopped.clone() });
+    let spool = Spool::with_backend(jobs.clone(), fake.clone());
+    let release_a = fake.script(false, true);
+    let release_b = fake.script(true, true);
+    let first = spool.submit_tracked(PDF.to_vec(), titled("A"), |_, _| {});
+    let next = spool.submit_tracked(PDF.to_vec(), titled("B"), |_, _| {});
+    assert!(!first.cancel());
+    assert_eq!(asked.recv_timeout(LIMIT).unwrap(), "A");
+    assert_eq!(*stopped.lock().unwrap(), ["A"], "a user's cancel of a job being sent stops its further parts");
+    assert!(next.cancel());
+    assert_eq!(asked.recv_timeout(LIMIT).unwrap(), "B");
+    assert_eq!(*stopped.lock().unwrap(), ["A"], "a job that is never sent has nothing to stop");
+    release_a.send(()).unwrap();
+    release_b.send(()).unwrap();
+    jobs.run_all();
+    assert_eq!(first.outcome.recv_timeout(LIMIT).unwrap().unwrap().message, "A");
+    assert!(!first.cancel(), "a completed job keeps its receipt");
+    assert!(asked.try_recv().is_err());
+}
+
 /// Shutdown waits for a job already being sent, so the spooler has it before the process exits,
 /// and for one whose backend answers after a cancel (a helper process to reap), but not for one
 /// still waiting on a driver: that one is cancelled, so it is never sent. Every job is cancelled
@@ -95,7 +129,8 @@ fn shutdown_waits_for_sending_jobs_and_drops_waiting_ones() {
     let jobs = Arc::new(ManualJobs::new());
     let (asked_tx, asked) = channel();
     let finished = Arc::new(Mutex::new(Vec::new()));
-    let fake = Arc::new(Fake { scripts: Mutex::new(VecDeque::new()), asked: asked_tx, finished: finished.clone() });
+    let stopped = Arc::new(Mutex::new(Vec::new()));
+    let fake = Arc::new(Fake { scripts: Mutex::new(VecDeque::new()), asked: asked_tx, finished: finished.clone(), stopped: stopped.clone() });
     let spool = Spool::with_backend(jobs.clone(), fake.clone());
     assert!(spool.cancel_latest(), "no job: nothing will be sent");
 
@@ -126,6 +161,9 @@ fn shutdown_waits_for_sending_jobs_and_drops_waiting_ones() {
     let mut cancelled: Vec<String> = (0..3).map(|_| asked.recv_timeout(LIMIT).unwrap()).collect();
     cancelled.sort();
     assert_eq!(cancelled, ["A", "B", "C"], "every job is cancelled before any is waited for");
+    // craft-libs#3736: a job being sent at shutdown keeps every copy (one job each on a Windows
+    // driver that can't collate them), so shutdown never stops it.
+    assert!(stopped.lock().unwrap().is_empty(), "shutdown stopped {:?}", stopped.lock().unwrap());
     assert!(shutdown.try_recv().is_err(), "shutdown waits for the job being sent");
     release_a.send(()).unwrap();
     assert_eq!(sent_a.recv_timeout(LIMIT).unwrap(), Ok("A".to_owned()));
@@ -161,20 +199,41 @@ fn stand_in_print_helper() {
     let directory = PathBuf::from(directory);
     let marks = PathBuf::from(std::env::var_os(PRINT_MARKS).unwrap());
     let mode = std::env::var(PRINT_MODE).unwrap_or_default();
+    let stages = std::env::var(PRINT_STAGES).ok().map(|address| TcpStream::connect(address).unwrap());
+    if mode == "startup-crash" {
+        std::process::exit(13);
+    }
+    // Each stage is marked in the folder and reported to the parent.
+    let reached = |stage: &str| {
+        std::fs::write(marks.join(stage), stage).unwrap();
+        if let Some(mut stages) = stages.as_ref() {
+            writeln!(stages, "{stage}").and_then(|()| stages.flush()).unwrap();
+        }
+    };
     if mode == "waking" {
-        std::fs::write(marks.join("waking"), b"starting").unwrap();
+        reached("waking");
         loop {
             std::thread::park();
         }
     }
     let refuses = mode == "sending";
+    // `copies` answers a cancel as the production helper does.
+    let unsent_only = mode == "copies";
     let result = isolated::helper(
         &directory,
-        move |token| if refuses { false } else { token.cancel() },
-        |pdf, job, _token| {
+        move |token| {
+            if refuses {
+                false
+            } else if unsent_only {
+                isolated::cancel_request(token)
+            } else {
+                token.cancel()
+            }
+        },
+        |pdf, job, token, observe| {
             assert_eq!(pdf, PDF);
             assert_eq!(job.printer.as_deref(), Some("test queue"));
-            std::fs::write(marks.join("driver"), b"driver entered").unwrap();
+            reached("driver");
             match mode.as_str() {
                 "held" => {
                     let provider = Mutex::new(());
@@ -184,28 +243,108 @@ fn stand_in_print_helper() {
                     }
                 }
                 "crash" => std::process::exit(7),
-                "sending" => {
-                    std::fs::write(marks.join("sending"), b"sending").unwrap();
-                    while !marks.join("release").exists() {
-                        std::thread::sleep(Duration::from_millis(5));
+                "copies" => {
+                    // Three collated copies, a job each, checked as the Windows copy loop checks them.
+                    token.start_sending().unwrap();
+                    reached("sending");
+                    let mut release = String::new();
+                    BufReader::new(stages.as_ref().unwrap()).read_line(&mut release).unwrap();
+                    if release.trim_end() == "release stopped" {
+                        // The parent's stop arrives on the helper's input, apart from this line.
+                        let started = std::time::Instant::now();
+                        while !token.stops_sending() && started.elapsed() < LIMIT {
+                            std::thread::yield_now();
+                        }
                     }
-                    Ok("spooled synthetic job".into())
+                    for copy in 0..3 {
+                        crate::next_copy(copy, 3, token, None)?;
+                    }
+                    Ok(Receipt::message("spooled 3 copies".into()))
                 }
-                _ => Ok("spooled synthetic job".into()),
+                "sending" => {
+                    reached("sending");
+                    // Sends until the parent releases it.
+                    let mut release = String::new();
+                    BufReader::new(stages.as_ref().unwrap()).read_line(&mut release).unwrap();
+                    assert_eq!(release.trim_end(), "release");
+                    Ok(Receipt::message("spooled synthetic job".into()))
+                }
+                "after-receipt" => Ok(Receipt { message: "queued job 42".into(), job_id: Some(JobId::Windows(42)), status: None }),
+                "after-last-sheet" => {
+                    for sent in 0..=2 {
+                        isolated::report_sheets(sent, 2);
+                    }
+                    std::process::exit(28);
+                }
+                "after-observation" => {
+                    observe(Receipt {
+                        message: "observed native job 43".into(),
+                        job_id: Some(JobId::Windows(43)),
+                        status: Some(NativeStatus::WindowsHResult(0)),
+                    });
+                    std::process::exit(27);
+                }
+                _ => Ok(Receipt::message("spooled synthetic job".into())),
             }
         },
     );
-    std::process::exit(i32::from(result.is_err()));
+    std::process::exit(if mode == "after-receipt" && result.is_ok() { 29 } else { i32::from(result.is_err()) });
 }
 
-/// Launches [`stand_in_print_helper`] over `directory` in `mode`, marking its stages in `marks`.
-fn helper_command(directory: &Path, marks: &Path, mode: &str, may_be_killed: bool) -> std::io::Result<Command> {
+#[trial]
+fn helper_crash_after_acceptance_keeps_the_receipt_and_exit_code() {
+    let marks = tempfile::tempdir().unwrap();
+    let failed = |mode| Submission::new().submit_tracking(PDF, &job(), None, |dir| helper_command(dir, marks.path(), None, mode, false));
+    assert!(matches!(failed("startup-crash"), Err(Failure::NotSubmitted { .. })));
+    assert!(matches!(failed("crash"), Err(Failure::OutcomeUnknown { status: Some(NativeStatus::ProcessExit(7)), receipt: None, .. })));
+    let failure = failed("after-receipt").unwrap_err();
+    assert!(failure.to_string().contains("Check the printer's queue"));
+    assert!(matches!(
+        failure,
+        Failure::OutcomeUnknown { status: Some(NativeStatus::ProcessExit(29)), receipt: Some(Receipt { job_id: Some(JobId::Windows(42)), .. }), .. }
+    ));
+}
+
+#[trial]
+fn helper_crash_before_terminal_reply_keeps_the_observed_native_job_id() {
+    let marks = tempfile::tempdir().unwrap();
+    let failure =
+        Submission::new().submit_tracking(PDF, &job(), None, |dir| helper_command(dir, marks.path(), None, "after-observation", false)).unwrap_err();
+    assert!(matches!(
+        failure,
+        Failure::OutcomeUnknown {
+            status: Some(NativeStatus::ProcessExit(27)),
+            receipt: Some(Receipt { job_id: Some(JobId::Windows(43)), status: Some(NativeStatus::WindowsHResult(0)), .. }),
+            ..
+        }
+    ));
+}
+
+#[trial]
+fn the_last_processed_sheet_does_not_replace_a_lost_receipt() {
+    let marks = tempfile::tempdir().unwrap();
+    let (tx, rx) = channel();
+    let failure = Submission::new()
+        .submit_tracking(PDF, &job(), Some(Box::new(move |sent, total| tx.send((sent, total)).unwrap())), |dir| {
+            helper_command(dir, marks.path(), None, "after-last-sheet", false)
+        })
+        .unwrap_err();
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [(0, 2), (1, 2), (2, 2)]);
+    assert!(matches!(failure, Failure::OutcomeUnknown { status: Some(NativeStatus::ProcessExit(28)), receipt: None, .. }));
+}
+
+/// Launches [`stand_in_print_helper`] over `directory` in `mode`, marking its stages in `marks`
+/// and reporting them to `stages` when there is one.
+fn helper_command(directory: &Path, marks: &Path, stages: Option<SocketAddr>, mode: &str, may_be_killed: bool) -> std::io::Result<Command> {
     let mut command = Command::new(std::env::current_exe()?);
     command
         .args(["--exact", "spool_tests::stand_in_print_helper", "--nocapture", "--"])
         .env(PRINT_DIR, directory)
         .env(PRINT_MARKS, marks)
         .env(PRINT_MODE, mode);
+    if let Some(stages) = stages {
+        command.env(PRINT_STAGES, stages.to_string());
+    }
     // A force-killed child can leave a partial LLVM profile; keep it in this trial's
     // temporary directory while normally exiting children retain their coverage.
     if may_be_killed && std::env::var_os("LLVM_PROFILE_FILE").is_some() {
@@ -219,29 +358,74 @@ fn job() -> Job {
     Job { printer: Some("test queue".into()), ..Job::default() }
 }
 
-/// Waits until the child has marked `path`, failing after [`LIMIT`].
-fn wait_for(path: &Path) {
-    let deadline = Instant::now() + LIMIT;
-    while !path.exists() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(5));
+/// The parent's end of one child's stage reports: the child connects once and sends a line for
+/// each stage it reaches, and a child in `sending` waits for a line back.
+struct Stages {
+    address: SocketAddr,
+    reached: Receiver<String>,
+    connection: Receiver<TcpStream>,
+}
+
+impl Stages {
+    fn new() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (report, reached) = channel();
+        let (accepted, connection) = channel();
+        std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else { return };
+            if let Ok(writer) = stream.try_clone() {
+                let _ = accepted.send(writer);
+            }
+            for line in BufReader::new(stream).lines() {
+                let Ok(line) = line else { break };
+                if report.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Stages { address, reached, connection }
     }
-    assert!(path.exists(), "the child never reached {path:?}");
+
+    /// Waits until the child reports `stage`; [`LIMIT`] only guards against a hang.
+    fn wait_for(&self, stage: &str) {
+        loop {
+            match self.reached.recv_timeout(LIMIT) {
+                Ok(line) if line == stage => return,
+                Ok(_) => {}
+                Err(error) => panic!("the child never reached {stage}: {error}"),
+            }
+        }
+    }
+
+    /// Lets a child in `sending` finish.
+    fn release(&self) {
+        self.release_with("release");
+    }
+
+    /// Lets a child in `sending` or `copies` finish, with `line` as its release.
+    fn release_with(&self, line: &str) {
+        let mut connection = self.connection.recv_timeout(LIMIT).unwrap();
+        connection.write_all(format!("{line}\n").as_bytes()).and_then(|()| connection.flush()).unwrap();
+    }
 }
 
 /// Runs `submission` on a thread with the child in `mode`; the receiver gets its input folder.
 fn submit_in(
     submission: &Submission,
     marks: &Path,
+    stages: &Stages,
     mode: &'static str,
     may_be_killed: bool,
 ) -> (std::thread::JoinHandle<Result<String, String>>, Receiver<PathBuf>) {
     let worker = submission.clone();
     let marks = marks.to_path_buf();
+    let stages = stages.address;
     let (folder, folders) = channel();
     let running = std::thread::spawn(move || {
         worker.submit_with(PDF, &job(), |directory| {
             folder.send(directory.to_path_buf()).unwrap();
-            helper_command(directory, &marks, mode, may_be_killed)
+            helper_command(directory, &marks, Some(stages), mode, may_be_killed)
         })
     });
     (running, folders)
@@ -271,7 +455,7 @@ fn a_cancel_during_startup_never_starts_the_driver() {
         worker.submit_with(PDF, &job(), |directory| {
             started.send(directory.to_path_buf()).unwrap();
             wait.recv().unwrap();
-            helper_command(directory, &held, "held", true)
+            helper_command(directory, &held, None, "held", true)
         })
     });
     let directory = starting.recv_timeout(LIMIT).unwrap();
@@ -282,9 +466,10 @@ fn a_cancel_during_startup_never_starts_the_driver() {
 
     // Cancelled while the child is waking and has not acknowledged anything.
     let submission = Submission::new();
-    let (running, folders) = submit_in(&submission, marks.path(), "waking", true);
+    let stages = Stages::new();
+    let (running, folders) = submit_in(&submission, marks.path(), &stages, "waking", true);
     let directory = folders.recv_timeout(LIMIT).unwrap();
-    wait_for(&marks.path().join("waking"));
+    stages.wait_for("waking");
     assert!(submission.cancel(), "a process without a start grant cannot send anything");
     assert_eq!(running.join().unwrap(), Err(CANCELLED.into()));
     assert!(!directory.exists());
@@ -296,15 +481,48 @@ fn a_cancel_during_startup_never_starts_the_driver() {
 fn a_refusal_while_sending_keeps_the_job() {
     let marks = tempfile::tempdir().unwrap();
     let submission = Submission::new();
-    let (running, folders) = submit_in(&submission, marks.path(), "sending", false);
+    let stages = Stages::new();
+    let (running, folders) = submit_in(&submission, marks.path(), &stages, "sending", false);
     let directory = folders.recv_timeout(LIMIT).unwrap();
-    wait_for(&marks.path().join("sending"));
+    stages.wait_for("sending");
     assert!(!submission.cancel(), "a sending job refuses cancellation");
     assert!(!submission.cancel(), "and keeps refusing it");
     assert!(!running.is_finished(), "the child is retained until it finishes sending");
-    std::fs::write(marks.path().join("release"), b"continue").unwrap();
+    stages.release();
     assert_eq!(running.join().unwrap(), Ok("spooled synthetic job".into()));
     assert!(!directory.exists());
+}
+
+/// craft-libs#3736: shutdown cancels a job being sent the way every cancel starts, and the helper
+/// still sends every copy of it (collated copies a driver takes one job each): only a user's stop
+/// cuts them short.
+#[trial]
+fn a_cancel_while_copies_are_sent_keeps_every_copy() {
+    let marks = tempfile::tempdir().unwrap();
+    let submission = Submission::new();
+    let stages = Stages::new();
+    let (running, _folders) = submit_in(&submission, marks.path(), &stages, "copies", false);
+    stages.wait_for("sending");
+    // Acknowledged by the helper, so its cancel has run by the time this answers.
+    assert!(!submission.cancel(), "a sending job refuses cancellation");
+    assert!(!submission.cancel(), "as shutdown asks it again");
+    stages.release();
+    assert_eq!(running.join().unwrap(), Ok("spooled 3 copies".into()));
+}
+
+/// A user's cancel of a job being sent stops it before its next copy.
+#[trial]
+fn a_users_stop_while_copies_are_sent_ends_after_the_copy_under_way() {
+    let marks = tempfile::tempdir().unwrap();
+    let submission = Submission::new();
+    let stages = Stages::new();
+    let (running, _folders) = submit_in(&submission, marks.path(), &stages, "copies", false);
+    stages.wait_for("sending");
+    assert!(!submission.cancel(), "a sending job refuses cancellation");
+    submission.stop_sending();
+    stages.release_with("release stopped");
+    let message = running.join().unwrap().unwrap_err();
+    assert!(message.starts_with("1 of 3 copies were sent, each as a job of its own, and the rest were cancelled"), "{message}");
 }
 
 /// A driver cancelled while it holds its lock is killed, and the next job starts at once: the
@@ -313,15 +531,16 @@ fn a_refusal_while_sending_keeps_the_job() {
 fn a_cancelled_driver_does_not_block_the_next_job() {
     let marks = tempfile::tempdir().unwrap();
     let submission = Submission::new();
-    let (running, folders) = submit_in(&submission, marks.path(), "held", true);
+    let stages = Stages::new();
+    let (running, folders) = submit_in(&submission, marks.path(), &stages, "held", true);
     let directory = folders.recv_timeout(LIMIT).unwrap();
-    wait_for(&marks.path().join("driver"));
+    stages.wait_for("driver");
     assert!(!directory.join("input.pdf").exists(), "the stalled driver retains no plaintext PDF");
     assert!(!directory.join("job.json").exists(), "loaded settings were erased before driver work");
     assert!(submission.cancel(), "a stalled driver still acknowledges cancellation");
     let next_marks = tempfile::tempdir().unwrap();
     let next = Submission::new();
-    assert_eq!(next.submit_with(PDF, &job(), |dir| helper_command(dir, next_marks.path(), "ready", false)), Ok("spooled synthetic job".into()));
+    assert_eq!(next.submit_with(PDF, &job(), |dir| helper_command(dir, next_marks.path(), None, "ready", false)), Ok("spooled synthetic job".into()));
     assert_eq!(running.join().unwrap(), Err(CANCELLED.into()));
     assert!(!directory.exists(), "the reaped helper's PDF and settings were removed");
     assert!(!next.cancel(), "a completed job keeps its receipt");
@@ -338,7 +557,7 @@ fn helper_crashes_are_errors_and_inputs_are_bounded() {
         Submission::new()
             .submit_with(PDF, &job(), |dir| {
                 inputs = Some(dir.to_path_buf());
-                helper_command(dir, marks.path(), "crash", false)
+                helper_command(dir, marks.path(), None, "crash", false)
             })
             .is_err()
     );
@@ -363,7 +582,8 @@ fn helper_crashes_are_errors_and_inputs_are_bounded() {
     let folder = tempfile::tempdir().unwrap();
     std::fs::write(folder.path().join("job.json"), serde_json::to_vec(&Request::from_job(&job())).unwrap()).unwrap();
     std::fs::write(folder.path().join("input.pdf"), PDF).unwrap();
-    let mut child = helper_command(folder.path(), marks.path(), "held", false)
+    let stages = Stages::new();
+    let mut child = helper_command(folder.path(), marks.path(), Some(stages.address), "held", false)
         .unwrap()
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -372,7 +592,7 @@ fn helper_crashes_are_errors_and_inputs_are_bounded() {
         .unwrap();
     let mut input = child.stdin.take().unwrap();
     input.write_all(b"start\n").and_then(|_| input.flush()).unwrap();
-    wait_for(&marks.path().join("driver"));
+    stages.wait_for("driver");
     drop(input);
     assert!(child.wait().unwrap().success(), "a vanished parent ends the waiting child");
     assert!(!folder.path().join("input.pdf").exists());
@@ -415,6 +635,7 @@ fn job_options_survive_the_process_boundary() {
         title: "A document".into(),
         options: vec![("media".into(), "iso_a4_210x297mm".into())],
         driver_settings: Some(DriverSettings::new("Office λ", dev_mode)),
+        windows_route: crate::WindowsRoute::GdiRaster,
     };
     assert_eq!(across(&expected), Ok(expected));
     for duplex in [None, Some(Duplex::Off), Some(Duplex::LongEdge), Some(Duplex::ShortEdge)] {

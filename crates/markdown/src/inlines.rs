@@ -3,6 +3,27 @@ use super::{Arc, Fmt, HashMap, Inline, decode_entity, make_img, model};
 
 // ---- inlines ----
 
+// Work the inline parser does on this thread: bytes its tag, bracket and reference-label scans
+// read, and the delimiter-stack entries and nodes the emphasis pass looks at.
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static INLINE_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` units of inline parsing work (tests check that it stays linear in the text).
+fn work(n: usize) {
+    #[cfg(test)]
+    INLINE_WORK.with(|w| w.set(w.get().saturating_add(n)));
+    #[cfg(not(test))]
+    let _ = n;
+}
+
+/// `s` lower-cased, counted as work.
+fn lowered(s: &str) -> String {
+    work(s.len());
+    s.to_ascii_lowercase()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Emph {
     Em,
@@ -50,6 +71,7 @@ fn matching_bracket(s: &str, open: usize, max: usize, ticks: &Backticks, known: 
         if i - open > max {
             return None;
         }
+        work(1);
         match c {
             b'\\' => i += 1,
             b'`' => {
@@ -146,6 +168,7 @@ impl<'a> LinkScan<'a> {
             Some(rest) => {
                 let ahead = within(rest, self.budget);
                 let shut = ahead.find(']');
+                work(shut.map_or(ahead.len(), |n| n + 1));
                 self.budget = self.budget.saturating_sub(shut.map_or(ahead.len(), |n| n + 1));
                 let shut = shut?;
                 let inner = rest.get(..shut)?;
@@ -161,6 +184,7 @@ impl<'a> LinkScan<'a> {
             return None;
         }
         self.budget -= label.len();
+        work(label.len());
         Some((label_text, self.refs.get(&ref_label(label))?.clone(), end))
     }
 }
@@ -243,7 +267,7 @@ fn unescape(s: &str) -> String {
 
 /// The value of attribute `name` in an HTML tag's text.
 fn tag_attr(tag: &str, name: &str) -> Option<String> {
-    let lower = tag.to_ascii_lowercase();
+    let lower = lowered(tag);
     let mut from = 0;
     while let Some(k) = lower.get(from..)?.find(name) {
         let at = from + k;
@@ -377,7 +401,20 @@ fn tokenize(s: &str, base: &Fmt, depth: usize, refs: &Refs) -> Vec<Node> {
             }
             b'&' => {
                 let rest = s.get(i..).unwrap_or("");
-                match within(rest, 33).find(';').and_then(|k| decode_entity(rest.get(1..k)?).map(|ch| (ch, k))) {
+                match within(rest, 33).find(';').and_then(|k| {
+                    let name = rest.get(1..k)?;
+                    // CommonMark limits numeric references to seven decimal or six hexadecimal digits.
+                    if let Some(num) = name.strip_prefix('#') {
+                        let (digits, max) = match num.strip_prefix(['x', 'X']) {
+                            Some(hex) => (hex, 6),
+                            None => (num, 7),
+                        };
+                        if digits.len() > max {
+                            return None;
+                        }
+                    }
+                    decode_entity(name).map(|ch| (ch, k))
+                }) {
                     Some((ch, k)) => {
                         flush!();
                         push_text(&mut nodes, &ch, base);
@@ -395,13 +432,20 @@ fn tokenize(s: &str, base: &Fmt, depth: usize, refs: &Refs) -> Vec<Node> {
 }
 
 fn angle_inlines(s: &str, start: usize, base: &Fmt) -> Option<(usize, Vec<Node>)> {
-    if let Some(pos) = s.get(start..).and_then(|rest| rest.strip_prefix("<!--")).and_then(|rest| rest.find("-->")) {
-        return Some((start + 4 + pos + 3, Vec::new()));
+    if let Some(comment) = s.get(start..).and_then(|rest| rest.strip_prefix("<!--")) {
+        let pos = comment.find("-->");
+        work(pos.map_or(comment.len(), |p| p + 3));
+        if let Some(pos) = pos {
+            return Some((start + 4 + pos + 3, Vec::new()));
+        }
     }
     let rest = s.get(start + 1..).unwrap_or("");
-    let tag_end = within(rest, MAX_TAG).find('>')?;
+    let window = within(rest, MAX_TAG);
+    let tag_end = window.find('>');
+    work(tag_end.map_or(window.len(), |e| e + 1));
+    let tag_end = tag_end?;
     let inner = rest.get(..tag_end)?;
-    let lower = inner.to_ascii_lowercase();
+    let lower = lowered(inner);
     let end = start + inner.len() + 2;
     let mut nodes = Vec::new();
     if !inner.is_empty()
@@ -415,7 +459,7 @@ fn angle_inlines(s: &str, start: usize, base: &Fmt) -> Option<(usize, Vec<Node>)
     } else if matches!(lower.trim_end_matches('/').trim(), "br") {
         push_text(&mut nodes, "\n", base);
         Some((end, nodes))
-    } else if lower.starts_with("a ") && rest.get(inner.len() + 1..).is_some_and(|tail| tail.to_ascii_lowercase().starts_with("</a>")) {
+    } else if lower.starts_with("a ") && rest.get(inner.len() + 1..).and_then(|tail| tail.get(..4)).is_some_and(|p| p.eq_ignore_ascii_case("</a>")) {
         if let Some(name) = tag_attr(inner, "id").or_else(|| tag_attr(inner, "name")) {
             nodes.push(Node::Inl(Inline::Anchor(name)));
         }
@@ -461,6 +505,16 @@ fn emph_index(ch: char) -> usize {
     }
 }
 
+fn literal_format<'a>(nodes: impl Iterator<Item = &'a Node>) -> Fmt {
+    nodes
+        .inspect(|_| work(1))
+        .find_map(|node| match node {
+            Node::Text(_, f) => Some(Fmt { bold: false, italic: false, strike: false, ..f.clone() }),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
 /// The CommonMark "process emphasis" pass over the delimiter runs, then flattening into spans.
 fn emit(mut nodes: Vec<Node>) -> Vec<Inline> {
     // Delimiter stack of node indexes; bottoms per (char, closer length % 3, closer can open).
@@ -486,6 +540,7 @@ fn emit(mut nodes: Vec<Node>) -> Vec<Inline> {
                     if bot.is_some_and(|b| o <= b) {
                         break;
                     }
+                    work(1);
                     if let Some(Node::Delim { ch: och, orig: oorig, left: oleft, open: oopen, close: oclose, .. }) = nodes.get(o) {
                         if *och != ch || !*oopen || *oleft == 0 {
                             continue;
@@ -559,12 +614,12 @@ fn emit(mut nodes: Vec<Node>) -> Vec<Inline> {
     // Delimiter literals take the formatting (link, …) of the text before them: the last text
     // node, tracked here rather than searched for backwards from every delimiter (quadratic on
     // a paragraph of delimiters).
-    let mut last_text: Option<&Fmt> = None;
+    let mut last_text: Option<&Node> = None;
     for n in &nodes {
         match n {
             Node::Text(t, f) => {
                 push(&mut out, t, f, em, strong, strike);
-                last_text = Some(f);
+                last_text = Some(n);
             }
             Node::Inl(Inline::Text(t, f)) => push(&mut out, t, f, em, strong, strike),
             Node::Inl(other) => out.push(other.clone()),
@@ -578,7 +633,7 @@ fn emit(mut nodes: Vec<Node>) -> Vec<Inline> {
                 }
                 if *left > 0 {
                     let lit: String = std::iter::repeat_n(*ch, *left).collect();
-                    let f = last_text.map_or_else(Fmt::default, |f| Fmt { bold: false, italic: false, strike: false, ..f.clone() });
+                    let f = literal_format(last_text.into_iter());
                     push(&mut out, &lit, &f, em, strong, strike);
                 }
                 for e in opens {
