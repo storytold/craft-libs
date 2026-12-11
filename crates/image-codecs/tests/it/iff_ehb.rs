@@ -41,6 +41,32 @@ fn chunk(bytes: &[u8], id: &[u8; 4]) -> usize {
 }
 
 #[test]
+fn ehb_accepts_extended_camg_mode_ids() {
+    // Real 32-bit PAL ModeIDs retain the EHB bit, including interlace (bit 2).
+    for mode in [0x0002_1080u32, 0x0002_1084] {
+        let mut bytes = STORED.to_vec();
+        let camg = chunk(&bytes, b"CAMG");
+        bytes[camg + 8..camg + 12].copy_from_slice(&mode.to_be_bytes());
+        let image = decode(&bytes).unwrap();
+        assert_eq!(image.dimensions(), (65, 2));
+        assert_eq!(image.layout(), ChannelLayout::Rgb);
+        assert_eq!(image.data(), RGB);
+    }
+}
+
+#[test]
+fn ehb_preserves_shifted_rgb4_palette_bytes_without_rescaling() {
+    let mut bytes = STORED.to_vec();
+    let cmap = chunk(&bytes, b"CMAP");
+    // Every low nibble is zero: this must not trigger heuristic RGB4 rescaling.
+    bytes[cmap + 8..cmap + 8 + 96].fill(0);
+    bytes[cmap + 8..cmap + 14].copy_from_slice(&[0xf0, 0x70, 0x10, 0x10, 0xf0, 0x80]);
+    let image = decode(&bytes).unwrap();
+    assert_eq!(&image.data()[..6], &[240, 112, 16, 16, 240, 128]);
+    assert_eq!(&image.data()[32 * 3..34 * 3], &[120, 56, 8, 8, 120, 64]);
+}
+
+#[test]
 fn ehb_refuses_ambiguous_modes() {
     for (planes, kind, mode) in [
         (5, b"ILBM", 0x80u32),
@@ -78,6 +104,11 @@ fn ehb_refuses_scanline_palettes_instead_of_returning_static_colors() {
         let len = (bytes.len() - 8) as u32;
         bytes[4..8].copy_from_slice(&len.to_be_bytes());
         assert!(matches!(decode(&bytes), Err(CodecError::Unsupported { .. })), "{tag:?}");
+
+        // The same property after BODY is superfluous and cannot change that image.
+        let property: Vec<u8> = bytes.drain(body..body + 8 + data.len()).collect();
+        bytes.extend_from_slice(&property);
+        assert_eq!(decode(&bytes).unwrap().data(), RGB);
     }
 }
 
