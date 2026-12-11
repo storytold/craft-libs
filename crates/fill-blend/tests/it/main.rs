@@ -127,6 +127,23 @@ fn integer_add_clips_before_source_coverage_but_hdr_does_not() {
 }
 
 #[test]
+fn retained_integer_add_keeps_clipping_at_the_last_key_only_for_add() {
+    let dst = [0.8, 0.8, 0.8, 1.0];
+    let src = [0.4, 0.4, 0.4, 0.5];
+    let options = FillOptions::INTEGER_RETAIN_ADD;
+    let before = partial_pixel(FillMode::LinearDodge, dst, src, 1.0_f32.next_down(), options);
+    let full = partial_pixel(FillMode::LinearDodge, dst, src, 1.0, options);
+    assert_eq!(full, before);
+    close(full.unwrap(), [0.9, 0.9, 0.9, 1.0]);
+    assert_eq!(partial_pixel(FillMode::LinearDodge, dst, src, f32::INFINITY, options), full);
+    for mode in MODES {
+        if mode != FillMode::LinearDodge {
+            assert_eq!(partial_pixel(mode, dst, src, 1.0, options), None);
+        }
+    }
+}
+
+#[test]
 fn hard_mix_preserves_the_residual_near_full_fill() {
     let near_full = f32::from_bits(1.0_f32.to_bits() - 1);
     let below_half = f32::from_bits(0.5_f32.to_bits() - 1);

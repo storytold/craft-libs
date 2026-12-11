@@ -1,7 +1,7 @@
 //! Partial Fill transfers on premultiplied pixels, independent of layer storage and effects.
 //!
 //! Unlike opacity, Fill changes the transfer of eight blend families. Hosts map their own
-//! mode identifiers to [`FillMode`], retain their established full-Fill compositor, and decide
+//! mode identifiers to [`FillMode`], choose how to handle full Fill, and decide
 //! whether the document uses integer-depth or HDR arithmetic. This crate does not quantize
 //! pixels or decide how a host orders styles, mattes, coverage and layer opacity.
 //!
@@ -27,14 +27,19 @@ pub enum FillMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FillOptions {
     hdr: bool,
+    retain_add: bool,
 }
 
 impl FillOptions {
     /// Clip the Add transfer before source coverage, as in integer-depth documents.
-    pub const INTEGER: Self = Self { hdr: false };
+    pub const INTEGER: Self = Self { hdr: false, retain_add: false };
+
+    /// Keep integer Add clipping before coverage at full Fill, for example at the last key of an animation.
+    /// All other modes still delegate full Fill to the host.
+    pub const INTEGER_RETAIN_ADD: Self = Self { hdr: false, retain_add: true };
 
     /// Preserve over-range Add values for HDR compositing.
-    pub const HDR: Self = Self { hdr: true };
+    pub const HDR: Self = Self { hdr: true, retain_add: false };
 }
 
 impl FillMode {
@@ -93,8 +98,9 @@ fn channel(mode: FillMode, cb: f32, cs: f32) -> f32 {
 ///
 /// `src` includes source coverage and layer opacity, but not Fill. `fill` is clamped to
 /// `[0, 1]`. NaN acts like zero Fill and leaves the backdrop unchanged. Negative infinity
-/// clamps to zero and positive infinity to full Fill. At full Fill this returns `None`: use the host's existing full-Fill blend path,
+/// clamps to zero and positive infinity to full Fill. Full Fill normally returns `None` to use the host's blend path,
 /// preserving its rounding, legacy modes and endpoint behavior without unpremultiplication.
+/// [`FillOptions::INTEGER_RETAIN_ADD`] instead computes the full-Fill result for Linear Dodge only.
 /// Other Fill values return the premultiplied result, including zero Fill (`dst`).
 ///
 /// `FillOptions::INTEGER` clips the Linear Dodge/Add transfer to `[0, 1]` *before* source coverage
@@ -103,7 +109,8 @@ fn channel(mode: FillMode, cb: f32, cs: f32) -> f32 {
 /// Inputs follow the host's floating-point pixel conventions; no quantization is performed.
 pub fn partial_pixel(mode: FillMode, dst: [f32; 4], src: [f32; 4], fill: f32, options: FillOptions) -> Option<[f32; 4]> {
     let f = if fill.is_nan() { 0.0 } else { fill.clamp(0.0, 1.0) };
-    if f >= 1.0 {
+    // A retained integer Add transfer must still clip before coverage at the final animation key.
+    if f >= 1.0 && !(options.retain_add && mode == FillMode::LinearDodge) {
         return None;
     }
     let (sa, da) = (src[3], dst[3]);
