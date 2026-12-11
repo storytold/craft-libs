@@ -2164,7 +2164,7 @@ fn the_fragment_writes_a_paragraphs_spacing_and_indents() {
 /// Quotes, list items and code keep the fragment's plain markup, while a paragraph between them
 /// still writes its spacing.
 #[test]
-fn the_fragment_spaces_only_top_level_paragraphs_and_headings() {
+fn the_fragment_keeps_quotes_and_lists_plain() {
     let chr = craft_wordmodel::CharProps::default();
     let mut quote = craft_wordmodel::Paragraph::with_text("Quoted", chr.clone()).styled("Quote");
     quote.props.space_after = Some(10.0);
@@ -2180,6 +2180,86 @@ fn the_fragment_spaces_only_top_level_paragraphs_and_headings() {
     assert!(fragment.contains("<blockquote>\n<p>Quoted</p>\n</blockquote>"), "{fragment}");
     assert!(fragment.contains("<p style=\"margin-bottom:8pt\">Body</p>"), "{fragment}");
     assert!(fragment.contains("<ul><li>Item</li></ul>"), "{fragment}");
+}
+
+#[test]
+fn a_copied_table_keeps_single_and_multi_paragraph_cell_spacing() {
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+
+    let mut title = Paragraph::with_text("Name", CharProps::default());
+    title.props.space_after = Some(12.0);
+    title.props.line_spacing = Some(LineSpacing::Exactly(16.5));
+    let mut detail = Paragraph::with_text("Details", CharProps::default());
+    detail.props.space_before = Some(3.0);
+    detail.props.line_spacing = Some(LineSpacing::Multiple(1.5));
+    let title_props = title.props.clone();
+    let detail_props = detail.props.clone();
+    let mut table = Table::new(1, 2, 240.0);
+    table.rows[0].cells[0].blocks = vec![para_block(title.clone())];
+    table.rows[0].cells[1].blocks = vec![para_block(title), para_block(detail)];
+    let mut doc = Document::new();
+    doc.body = vec![std::sync::Arc::new(Block::Table(table))];
+
+    let imported = import(&export_fragment(&doc));
+    let Block::Table(table) = &*imported.body[0] else { panic!("the clipboard keeps the table") };
+    for cell in &table.rows[0].cells {
+        let Block::Para(title) = &*cell.blocks[0] else { panic!("the cell keeps its title") };
+        assert_eq!(title.props.space_before, Some(0.0), "the wrapper must not introduce a browser margin");
+        assert_eq!(title.props.space_after, title_props.space_after);
+        assert_eq!(title.props.line_spacing, title_props.line_spacing);
+    }
+    let Block::Para(detail) = &*table.rows[0].cells[1].blocks[1] else { panic!("the cell keeps its detail paragraph") };
+    assert_eq!(detail.props.space_before, detail_props.space_before);
+    assert_eq!(detail.props.line_spacing, detail_props.line_spacing);
+    assert!(!export(&doc).contains("line-height:16.5pt"));
+}
+
+#[test]
+fn clipboard_table_margins_follow_the_source_defaults() {
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+
+    let mut doc = Document::new();
+    std::sync::Arc::make_mut(&mut doc.styles).default_para.space_before = Some(7.0);
+    let mut table = Table::new(1, 1, 120.0);
+    table.rows[0].cells[0].blocks = vec![para_block(Paragraph::with_text("Cell", CharProps::default()))];
+    doc.body = vec![std::sync::Arc::new(Block::Table(table))];
+
+    let imported = import(&export_fragment(&doc));
+    let Block::Table(table) = &*imported.body[0] else { panic!("the clipboard keeps the table") };
+    let Block::Para(cell) = &*table.rows[0].cells[0].blocks[0] else { panic!("the clipboard keeps the cell paragraph") };
+    assert_eq!(cell.props.space_before, Some(7.0));
+    assert_eq!(cell.props.space_after, Some(0.0), "Table Grid overrides the document's default after spacing");
+}
+
+#[test]
+fn clipboard_automatic_spacing_is_zero_at_cell_boundaries() {
+    use craft_wordmodel::resolve::AUTO_SPACING;
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+
+    let mut automatic = Paragraph::with_text("Automatic spacing", CharProps::default());
+    automatic.props.space_before_auto = Some(true);
+    automatic.props.space_after_auto = Some(true);
+    let mut explicit = Paragraph::with_text("Explicit spacing", CharProps::default());
+    explicit.props.space_before = Some(5.0);
+    explicit.props.space_after = Some(9.0);
+    let mut table = Table::new(1, 3, 240.0);
+    let cells = &mut table.rows[0].cells;
+    cells[0].blocks = vec![para_block(automatic.clone())];
+    cells[1].blocks = vec![para_block(automatic.clone()), para_block(automatic)];
+    cells[2].blocks = vec![para_block(explicit)];
+    let mut doc = Document::new();
+    doc.body = vec![std::sync::Arc::new(Block::Table(table))];
+
+    let imported = import(&export_fragment(&doc));
+    let Block::Table(table) = &*imported.body[0] else { panic!("the clipboard keeps the table") };
+    let spacing = |cell: usize, block: usize| {
+        let Block::Para(p) = &*table.rows[0].cells[cell].blocks[block] else { panic!("the clipboard keeps the paragraph") };
+        (p.props.space_before, p.props.space_after)
+    };
+    assert_eq!(spacing(0, 0), (Some(0.0), Some(0.0)));
+    assert_eq!(spacing(1, 0), (Some(0.0), Some(AUTO_SPACING)));
+    assert_eq!(spacing(1, 1), (Some(AUTO_SPACING), Some(0.0)));
+    assert_eq!(spacing(2, 0), (Some(5.0), Some(9.0)));
 }
 
 /// A list item's further paragraph keeps its alignment and page break in the fragment, without
@@ -2204,14 +2284,14 @@ fn the_fragment_leaves_a_list_items_further_paragraph_unspaced() {
     assert!(!fragment.contains("margin-"), "{fragment}");
 }
 
-/// Code blocks and the paragraphs of a table cell keep the fragment's plain markup, whatever their
-/// spacing.
+/// Paragraphs in tables keep their indents. Code blocks keep the fragment's plain markup.
 #[test]
-fn the_fragment_leaves_code_and_table_cells_unspaced() {
+fn the_fragment_keeps_table_cell_indents_and_plain_code() {
     let d = import(
         "<table><tr><td><p style='margin-left:20pt'>One</p><p style='margin-left:20pt'>Two</p></td></tr></table>         <pre style='margin-left:30pt'>code</pre>",
     );
     let fragment = export_fragment(&d);
-    assert!(fragment.contains("One") && fragment.contains("code"), "{fragment}");
-    assert!(!fragment.contains("margin-"), "{fragment}");
+    assert!(fragment.contains("margin-left:20pt;line-height:1.15\">One</p>"), "{fragment}");
+    assert!(fragment.contains("margin-left:20pt;line-height:1.15\">Two</p>"), "{fragment}");
+    assert!(fragment.contains("<pre><code>code</code></pre>"), "{fragment}");
 }

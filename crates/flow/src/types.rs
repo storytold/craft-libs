@@ -486,6 +486,8 @@ pub struct FlowOpts {
     pub chars: bool,
     /// Paragraph formatting beyond the [`Para`] fields ([`Para::extra`]).
     pub paras: bool,
+    /// Resolve table-cell paragraphs' vertical margins when keeping cell formatting.
+    pub cell_paragraph_margins: bool,
     /// Lists with their identity and labels ([`ListInfo::list`], [`ListInfo::label`]; otherwise
     /// consecutive items form one list in the default look of its kind).
     pub lists: bool,
