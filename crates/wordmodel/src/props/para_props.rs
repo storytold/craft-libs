@@ -367,8 +367,9 @@ impl Borders {
     pub fn box_(b: Border) -> Borders {
         Borders { top: Some(b), left: Some(b), bottom: Some(b), right: Some(b), between: None, inside_v: None, tl2br: None, tr2bl: None }
     }
+    /// Any edge or inner side is visible. The cell diagonals are not grid lines and do not count.
     pub fn any_visible(&self) -> bool {
-        [self.top, self.left, self.bottom, self.right, self.between, self.inside_v, self.tl2br, self.tr2bl].iter().flatten().any(Border::is_visible)
+        [self.top, self.left, self.bottom, self.right, self.between, self.inside_v].iter().flatten().any(Border::is_visible)
     }
     /// Any side is drawn ([`Border::is_drawn`]), a line of width 0 included.
     pub fn any_drawn(&self) -> bool {
