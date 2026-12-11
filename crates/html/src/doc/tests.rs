@@ -2274,7 +2274,7 @@ fn the_fragment_keeps_table_cell_indents_and_plain_code() {
         "<table><tr><td><p style='margin-left:20pt'>One</p><p style='margin-left:20pt'>Two</p></td></tr></table>         <pre style='margin-left:30pt'>code</pre>",
     );
     let fragment = export_fragment(&d);
-    assert!(fragment.contains("margin-left:20pt\">One</p>"), "{fragment}");
-    assert!(fragment.contains("margin-left:20pt\">Two</p>"), "{fragment}");
+    assert!(fragment.contains("margin-left:20pt;line-height:1.15\">One</p>"), "{fragment}");
+    assert!(fragment.contains("margin-left:20pt;line-height:1.15\">Two</p>"), "{fragment}");
     assert!(fragment.contains("<pre><code>code</code></pre>"), "{fragment}");
 }

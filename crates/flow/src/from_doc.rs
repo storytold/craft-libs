@@ -1199,6 +1199,8 @@ fn with_cell_text(doc: &Document, blocks: &Blocks, styled: &StyledCell, margins:
                     // Word suppresses automatic spacing at the first and last blocks of each cell.
                     p.props.space_before = Some(if resolved.before_auto && index == 0 { 0.0 } else { resolved.space_before });
                     p.props.space_after = Some(if resolved.after_auto && index + 1 == blocks.len() { 0.0 } else { resolved.space_after });
+                    // The style's or the document default's line spacing, as the margins are.
+                    p.props.line_spacing = Some(resolved.line_spacing);
                 }
                 Arc::new(Block::Para(p))
             }
