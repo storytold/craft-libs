@@ -15,6 +15,14 @@ pub struct Rename<K> {
     pub name: String,
 }
 
+impl<K> Rename<K> {
+    // PLAN: `Rename` is `#[non_exhaustive]` and had no constructor, so a control outside this crate (the pasteboard's page-name rename) could not build one.
+    /// The rename of `key` to `name`.
+    pub fn new(key: K, name: impl Into<String>) -> Self {
+        Rename { key, name: name.into() }
+    }
+}
+
 /// A reorder: the items `keys` move together, and the first of them lands at position `to`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReorderMove<K> {
@@ -140,13 +148,16 @@ pub struct ContextMenuRequest<K> {
     pub column: Option<ColumnKey>,
     /// The part of the item under the pointer (a thumbnail); `None` on the item's own area and from the keyboard.
     pub part: Option<PartRef>,
+    /// Where the pointer was when its click asked for the menu, on the screen; `None` from the keyboard and from
+    /// assistive technology. A menu its caller hangs itself opens here, as a context menu opens at the pointer.
+    pub pointer: Option<Pos2>,
 }
 
 impl<K> ContextMenuRequest<K> {
     /// A request for the menu of `key` that opens at `at`, from the item itself: no column and no part. A component
     /// that hosts its own parts builds its requests here, since the struct is `non_exhaustive`.
     pub fn new(key: K, at: Pos2) -> Self {
-        ContextMenuRequest { key, at, column: None, part: None }
+        ContextMenuRequest { key, at, column: None, part: None, pointer: None }
     }
 }
 
@@ -168,6 +179,8 @@ pub enum ColumnEvent {
         key: ColumnKey,
         /// Its new width.
         width: f32,
+        /// False for each drag step, true where the gesture ends (release, each key step, double-click fit, cancel's restore).
+        settled: bool,
     },
     /// The user moved the column.
     #[non_exhaustive]
@@ -200,7 +213,23 @@ pub enum ColumnEvent {
 #[non_exhaustive]
 pub enum CollectionEvent<K, E> {
     /// The selection changed.
-    Selection(SelectionChange<K>),
+    Selection {
+        /// What changed.
+        change: SelectionChange<K>,
+        /// What made the change: `Pointer` for a pick on press or release, `Keys` for a key.
+        by: LeadSource,
+        /// The modifiers of the pick; `Mods::NONE` for a key.
+        mods: craft_keymap::Mods,
+    },
+    /// A click or Space press on an item that left the selection as it was: the pick selects the item alone and it
+    /// already was (a click without Shift or Cmd/Ctrl, or Space, on the sole selected item). A host that applies what
+    /// a pick selects (a preset, a swatch) applies it again.
+    Picked {
+        /// The item.
+        key: K,
+        /// The modifiers of the click.
+        mods: craft_keymap::Mods,
+    },
     /// The lead moved, by keys or by the pointer.
     LeadMoved {
         /// The item that took the lead.
@@ -210,12 +239,18 @@ pub enum CollectionEvent<K, E> {
     },
     /// Enter or a double click on an item.
     Activate(K),
+    /// Enter on a disabled lead: nothing ran. A host that says why, or closes what the collection is in, reads it.
+    Refused(K),
     /// The pointer has rested on the hovered lead row for the tooltip delay, or the lead moved by a key: the row's
     /// key, once per lead change.
     Rested(K),
     /// A primary double click on the collection's empty space, below or between its items (FilmCraft's media bin
     /// imports).
-    EmptyActivated,
+    #[non_exhaustive]
+    EmptyActivated {
+        /// The double click's screen point.
+        at: Pos2,
+    },
     /// A secondary click on the collection's empty space, below or between its items, or anywhere in an empty
     /// collection: the app opens the collection's own menu (Photoshop's Layers panel: the thumbnail sizes). The
     /// selection is unchanged.
@@ -258,6 +293,8 @@ pub enum CollectionEvent<K, E> {
     Open(OpenChange<K>),
     /// An item moved to another place.
     Reorder(EditEvent<ReorderMove<K>>),
+    /// A pointer began dragging this item.
+    DragStarted(K),
     /// The selected items of a free layout moved by an offset.
     Move(EditEvent<Vec2>),
     /// A drop a drop kind took (`Collection::drops`): a payload from a drag that did not start in the collection.

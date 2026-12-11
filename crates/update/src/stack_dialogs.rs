@@ -1,21 +1,25 @@
 //! The update dialogs on craft-ui's dialog host: [`UpdatePromptDialog`] (a release is available)
-//! and [`UpdateCheckDialog`] (the result of a manual check), on [`Dialog`], with the app's name from the
-//! host's `AppInfo` and the words from [`UpdateWords`].
+//! and [`UpdateCheckDialog`] (the result of a manual check), on [`Dialog`], with the app's name and icon from the
+//! host (`Host::app`, `Host::icon_png`), the developer and accent from the updater's [`App`], its icon when the host
+//! gives none, and the words from [`UpdateWords`].
 
 use std::hash::{Hash as _, Hasher as _};
 use std::sync::{Arc, OnceLock};
 
-use craft_theme::variant::Tone;
+use craft_theme::variant::{Emphasis, Tone, Variant};
+use craft_theme::{AccentSeeds, Rgba};
 use craft_ui::buttons::Link;
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
-use craft_ui::dialog::{Dialog, DialogId, DialogOutput, DialogResult, DialogStack, StackDialog, dialog_id};
-use craft_ui::display::{Picture, PictureSize, Shade, Spinner, Text};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft_ui::dialog::{Dialog, DialogId, DialogOutput, DialogResult, DialogStack, PromptLook, StackDialog, dialog_id};
+use craft_ui::display::{Badge, Picture, PictureSize, Shade, Spinner, Text};
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::list::ThumbSize;
 use craft_ui::notices::Notice;
-use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::env::{Env, Label, ThemeScope};
 use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
+use craft_ui::style::TypeRole;
 use egui::{ColorImage, Context, Ui};
 
 use crate::app::App;
@@ -25,6 +29,8 @@ use crate::updater::Status;
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+#[cfg(test)]
+pub(crate) mod tests;
 
 const PROMPT_KEY: &str = "updateDialog.prompt";
 const CHECK_KEY: &str = "updateDialog.check";
@@ -37,7 +43,10 @@ craft_ui::words! {
     #[non_exhaustive]
     pub struct UpdateWords {
         available_title: "updateDialog.availableTitle" = "Update available";
-        available_message: template "updateDialog.availableMessage" = "{app} {version} is available. You have {running}.";
+        /// The chip after the app's name in the head of the prompt and of the check dialog's available state.
+        update_badge: "updateDialog.updateBadge" = "Update";
+        /// The head's version line already names the running version, so the message names only the new one.
+        available_message: template "updateDialog.availableWithFixes" = "{app} {version} is available with the latest features and bug fixes.";
         update_and_restart: "updateDialog.updateAndRestart" = "Update and Restart";
         /// The prompt's and the check dialog's button once an update is ready and waits for the app to close.
         restart_to_update: "updateDialog.restartToUpdate" = "Restart to Update";
@@ -49,7 +58,10 @@ craft_ui::words! {
         later: "updateDialog.later" = "Later";
         whats_new: "updateDialog.whatsNew" = "What's New";
         releases_listed: "updateDialog.releasesListed" = "All releases are listed at";
+        /// The head's second line while a release is offered: the running version, then the new one.
         version_line: template "updateDialog.versionLine" = "v{running} - {version}";
+        /// The head's second line under [`UpdateHeadLook::Thumbnail`].
+        version_line_to: template "updateDialog.versionLineTo" = "v{running} to {version}";
         by_developer: template "updateDialog.byDeveloper" = "by {developer}";
         installing: "updateDialog.installing" = "Installing…";
         check_title: "updateDialog.checkTitle" = "Check for Updates";
@@ -69,6 +81,8 @@ craft_ui::words! {
         /// A ready update on macOS and Linux, already in place ([`crate::updater::READY_TEXT`]).
         ready_installed: template "updateDialog.readyInstalled" = "The update is installed. Close {app} to finish; it restarts by itself.";
         managed: template "updateDialog.managed" = "{app} {running} follows the version chosen in the launcher, so it does not update itself.";
+        /// A requested check while the app has turned update checks off ([`crate::updater::Status::Off`]).
+        off: template "updateDialog.off" = "Update checks are turned off in {app}.";
         updated: template "updateDialog.updated" = "{app} updated to {version}.";
         install_failed: template "updateDialog.installFailed" = "The update could not be installed: {reason}";
     }
@@ -102,48 +116,100 @@ pub fn icon_image(png: &[u8]) -> Option<ColorImage> {
 /// The app's decoded icon, kept for the life of the dialog; `None` inside when it has none or it does not decode.
 type IconCell = OnceLock<Option<ColorImage>>;
 
-/// The app the dialogs are for: the installed host's name and the suite entry that carries its icon and
-/// developer.
+/// How the update dialogs set their head: the app's mark and the version line. An app sets it once at its root
+/// (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[non_exhaustive]
+pub enum UpdateHeadLook {
+    /// The mark an inline icon before the name; the version line reads "v1.2 - 1.3".
+    #[default]
+    Icon,
+    /// The mark a medium thumbnail beside the name and version lines; the version line reads "v1.2 to 1.3". FilmCraft's.
+    Thumbnail,
+}
+
+impl UpdateHeadLook {
+    /// The version line's template under the look `env` gives.
+    fn line<'w>(env: &Env, words: &'w UpdateWords) -> &'w craft_ui::runtime::env::WordTemplate {
+        match env.get::<UpdateHeadLook>() {
+            UpdateHeadLook::Icon => &words.version_line,
+            UpdateHeadLook::Thumbnail => &words.version_line_to,
+        }
+    }
+}
+
+/// The app the dialogs are for: the installed host's name and icon, and the updater's app (else the suite entry) for
+/// the icon the host lacks, the developer and the accent, and for the id and name when there is no host.
 struct Subject {
+    id: &'static str,
     name: &'static str,
+    icon_png: Option<&'static [u8]>,
     app: Option<&'static App>,
 }
 
 impl Subject {
-    fn of(env: &Env) -> Self {
-        let info = env.view().host().map(|host| host.app().clone());
-        Self { name: info.as_ref().map_or("", |info| info.name), app: info.and_then(|info| App::by_id(info.id)) }
+    /// The host's app; `given` (the updater's, with the app's icon and accent) in place of the suite's entry.
+    fn of(env: &Env, given: Option<&'static App>) -> Self {
+        let host = env.view().host();
+        let info = host.map(|host| host.app().clone());
+        let app = given.or_else(|| info.as_ref().and_then(|info| App::by_id(info.id)));
+        Self {
+            id: info.as_ref().map_or_else(|| app.map_or("", |app| app.id), |info| info.id),
+            name: info.as_ref().map_or_else(|| app.map_or("", |app| app.name), |info| info.name),
+            icon_png: host.and_then(|host| host.icon_png()).or_else(|| app.and_then(|app| app.icon_png)),
+            app,
+        }
     }
 
-    /// The icon, the name, the developer and `version_line`, as the head of both dialogs. An app without a
-    /// decodable icon shows its initial in the icon's place.
-    fn head(&self, ui: &mut Ui, words: &UpdateWords, icon: &IconCell, version_line: &str) {
-        let image = icon.get_or_init(|| self.app.and_then(|app| app.icon_png).and_then(icon_image)).as_ref();
+    /// The app's brand accent over the theme, so the default button and the chip carry it; `None` keeps the theme's.
+    fn theme(&self) -> Option<ThemeScope> {
+        let [r, g, b] = self.app?.accent?;
+        Some(ThemeScope::new().accent(AccentSeeds::same(Rgba::rgb(r, g, b))))
+    }
+
+    /// The icon, the name, the developer, the Update chip when `badge`, and `version_line`, as the head of both
+    /// dialogs. An app without a decodable icon shows its initial in the icon's place.
+    fn head(&self, ui: &mut Ui, words: &UpdateWords, icon: &IconCell, version_line: &str, badge: bool) {
+        let image = icon.get_or_init(|| self.icon_png.and_then(icon_image)).as_ref();
         Row::new().show(ui, |ui, _| {
-            match (image, self.app) {
-                (Some(image), Some(app)) => {
-                    Picture::new("", icon_key(app), &|| image.clone()).extent(PictureSize::Icon).show(ui);
+            match image {
+                Some(image) => {
+                    // Under `UpdateHeadLook::Thumbnail` the app's mark is a medium thumbnail beside the name and version
+                    // lines, as the ArtCraft updater's head set it, not an inline icon of the first.
+                    let extent = match Env::of(ui).get::<UpdateHeadLook>() {
+                        UpdateHeadLook::Icon => PictureSize::Icon,
+                        UpdateHeadLook::Thumbnail => PictureSize::Thumb(ThumbSize::Medium),
+                    };
+                    Picture::new("", self.icon_key(), &|| image.clone()).extent(extent).show(ui);
                 }
-                _ => {
-                    Text::new(self.name.chars().next().map_or_else(|| "A".to_owned(), String::from)).show(ui);
+                None => {
+                    let initial = self.name.chars().next().map_or_else(|| "A".to_owned(), String::from);
+                    Badge::new(initial).variant(Variant::look(Emphasis::Solid, Tone::Accent)).show(ui);
                 }
             }
+            // The name with its developer after it on one line, the versions under them in the monospace face, as the
+            // ArtCraft updater set its head.
             Stack::new().show(ui, |ui, _| {
-                Text::new(self.name).show(ui);
-                if let Some(app) = self.app {
-                    Text::new(words.by_developer.fill(&[("developer", app.developer)])).shade(Shade::Muted).show(ui);
-                }
-                Text::new(version_line.to_owned()).shade(Shade::Muted).show(ui);
+                Row::new().show(ui, |ui, _| {
+                    Text::new(self.name).role(TypeRole::BodyStrong).show(ui);
+                    if let Some(app) = self.app {
+                        Text::new(words.by_developer.fill(&[("developer", app.developer)])).shade(Shade::Muted).show(ui);
+                    }
+                    if badge {
+                        Badge::new(words.update_badge.clone()).variant(Variant::look(Emphasis::Solid, Tone::Accent)).show(ui);
+                    }
+                });
+                Text::new(version_line.to_owned()).role(TypeRole::Mono).shade(Shade::Muted).show(ui);
             });
         });
     }
-}
 
-/// The picture key of `app`'s icon.
-fn icon_key(app: &App) -> u64 {
-    let mut hasher = std::hash::DefaultHasher::new();
-    app.id.hash(&mut hasher);
-    hasher.finish()
+    /// The picture key of the app's icon.
+    fn icon_key(&self) -> u64 {
+        let mut hasher = std::hash::DefaultHasher::new();
+        self.id.hash(&mut hasher);
+        hasher.finish()
+    }
 }
 
 /// The spinner with the progress word, shown while an install runs.
@@ -180,6 +246,8 @@ pub struct UpdatePromptDialog {
     /// Update and Restart was picked; the dialog stays open to show the install's progress.
     requested: bool,
     icon: IconCell,
+    /// The app the updater offers the release for: its icon and accent.
+    app: Option<&'static App>,
 }
 
 impl UpdatePromptDialog {
@@ -198,6 +266,17 @@ impl UpdatePromptDialog {
             open: true,
             requested: false,
             icon: IconCell::new(),
+            app: None,
+        }
+    }
+
+    /// Shows `app`'s icon, developer and accent; the updater passes the app it was made for. Without it the
+    /// dialog shows the host's app as the suite lists it.
+    pub fn set_app(&mut self, app: &'static App) {
+        if self.app != Some(app) {
+            self.app = Some(app);
+            // The icon may come from the new app.
+            self.icon = IconCell::new();
         }
     }
 
@@ -250,10 +329,10 @@ impl UpdatePromptDialog {
     fn present(&mut self, ui: &mut Ui) -> (DialogOutput, Vec<UpdateChoice>) {
         let env = Env::of(ui);
         let words = env.words::<UpdateWords>();
-        let subject = Subject::of(&env);
+        let subject = Subject::of(&env, self.app);
         let version = self.release.version_label();
-        let message = words.available_message.fill(&[("app", subject.name), ("version", &version), ("running", &self.running_version)]);
-        let version_line = words.version_line.fill(&[("running", &self.running_version), ("version", &version)]);
+        let message = words.available_message.fill(&[("app", subject.name), ("version", &version)]);
+        let version_line = UpdateHeadLook::line(&env, &words).fill(&[("running", &self.running_version), ("version", &version)]);
         let enabled = !self.installing && !self.saving;
         let mut choices = Vec::new();
         let mut buttons = Vec::new();
@@ -286,28 +365,30 @@ impl UpdatePromptDialog {
         } else {
             None
         };
-        let shown = Dialog::prompt(words.available_title.clone())
-            .buttons(buttons)
-            .initial_focus(initial)
-            .close_on_enter(enabled)
-            .opened(Bind::bound(&mut self.open))
-            .show(ui, |ui, _| {
-                Stack::new().show(ui, |ui, _| {
-                    subject.head(ui, &words, icon, &version_line);
-                    if let Some(status) = status {
-                        Notice::new(Tone::Warn, status.clone()).show(ui);
+        let dialog = Dialog::prompt(words.available_title.clone());
+        // An app whose prompts are message boxes keeps the release sentence to the message line.
+        let dialog = if env.get::<PromptLook>() == PromptLook::Message { dialog.message_line() } else { dialog };
+        let dialog = match subject.theme() {
+            Some(scope) => dialog.theme(scope),
+            None => dialog,
+        };
+        let shown = dialog.buttons(buttons).initial_focus(initial).close_on_enter(enabled).opened(Bind::bound(&mut self.open)).show(ui, |ui, _| {
+            Stack::new().show(ui, |ui, _| {
+                subject.head(ui, &words, icon, &version_line, true);
+                if let Some(status) = status {
+                    Notice::new(Tone::Warn, status.clone()).show(ui);
+                }
+                match &busy_label {
+                    Some(label) => busy(ui, label),
+                    None => {
+                        Text::new(message.clone()).show(ui);
                     }
-                    match &busy_label {
-                        Some(label) => busy(ui, label),
-                        None => {
-                            Text::new(message.clone()).show(ui);
-                        }
-                    }
-                    if safe_web_link(&release.html_url) {
-                        Link::new(words.whats_new.clone()).url(release.html_url.clone()).show(ui);
-                    }
-                });
+                }
+                if safe_web_link(&release.html_url) {
+                    Link::new(words.whats_new.clone()).url(release.html_url.clone()).show(ui);
+                }
             });
+        });
         (shown.output, choices)
     }
 }
@@ -370,20 +451,28 @@ pub struct UpdateCheckDialog {
     running_version: String,
     status: Status,
     available: Option<Release>,
-    /// Whether this install can update itself: what the app set, else craft-update's detection for the host's
-    /// app, made on the first pass.
+    /// Whether this install can update itself, as the app set it.
     self_updating: Option<bool>,
+    /// craft-update's detection of the same for the shown app, made on the first pass that needs it; used when the
+    /// app set nothing.
+    detected: Option<bool>,
     /// Whether the available release has a file this install can update from
     /// ([`self_update::release_installs`]), as of the last pass.
     release_installs: bool,
+    /// The app id and release tag `release_installs` was read for: it reads the installed files, so a pass reads
+    /// them again only when either changes.
+    installs_read_for: Option<(&'static str, String)>,
     installing: bool,
     message: Option<String>,
     /// What a programmatic answer gives; the state's default button's until set.
     chosen: Option<CheckChoice>,
+    withdrawn: bool,
     open: bool,
     icon: IconCell,
     /// The words the app passed; the scope's [`UpdateWords`] when none.
     words: Option<Arc<UpdateWords>>,
+    /// The updater's app: its icon and accent.
+    app: Option<&'static App>,
 }
 
 impl UpdateCheckDialog {
@@ -395,13 +484,28 @@ impl UpdateCheckDialog {
             status: Status::Checking,
             available: None,
             self_updating: None,
+            detected: None,
             release_installs: true,
+            installs_read_for: None,
             installing: false,
             message: None,
             chosen: None,
+            withdrawn: false,
             open: true,
             icon: IconCell::new(),
             words: None,
+            app: None,
+        }
+    }
+
+    /// Shows `app`'s icon, developer and accent; `Updater::run` passes its app each pass. Without it the dialog
+    /// shows the host's app as the suite lists it.
+    pub fn set_app(&mut self, app: &'static App) {
+        if self.app != Some(app) {
+            self.app = Some(app);
+            // A pass drawn before the updater's first call decoded the host's icon and detected for the host's app.
+            self.icon = IconCell::new();
+            self.detected = None;
         }
     }
 
@@ -432,6 +536,11 @@ impl UpdateCheckDialog {
         self.available = release;
     }
 
+    /// Yields to the updater's release prompt unless this dialog presents an explicit release.
+    pub(crate) fn withdraw_for_offer(&mut self) {
+        self.withdrawn = true;
+    }
+
     /// Disables the install buttons while the installer runs (`Updater::is_installing`).
     pub fn set_installing(&mut self, installing: bool) {
         self.installing = installing;
@@ -449,20 +558,26 @@ impl UpdateCheckDialog {
         self.chosen = Some(choice);
     }
 
+    /// The release the available state shows. While checks are off ([`Status::Off`]) the dialog
+    /// shows that message with OK instead, even when the updater still holds a release.
+    fn shown_release(&self) -> Option<&Release> {
+        self.available.as_ref().filter(|_| self.status != Status::Off)
+    }
+
     /// The release page the available state links to, when it is a safe web link.
     fn notes_url(&self) -> Option<&str> {
-        self.available.as_ref().map(|release| release.html_url.as_str()).filter(|url| safe_web_link(url))
+        self.shown_release().map(|release| release.html_url.as_str()).filter(|url| safe_web_link(url))
     }
 
     /// The choices the current state offers with their roles, the default first.
     fn offered(&self, self_updating: bool) -> Vec<(CheckChoice, DialogRole)> {
-        if self.available.is_some() {
+        if self.shown_release().is_some() {
             let install = if self_updating { CheckChoice::Update } else { CheckChoice::Download };
             return vec![(install, DialogRole::Accept), (CheckChoice::CheckAgain, DialogRole::Other)];
         }
         match self.status {
             Status::Idle => vec![(CheckChoice::CheckNow, DialogRole::Accept)],
-            Status::Checking | Status::Installing | Status::Updated(_) => vec![(CheckChoice::Close, DialogRole::Accept)],
+            Status::Checking | Status::Installing | Status::Updated(_) | Status::Off => vec![(CheckChoice::Close, DialogRole::Accept)],
             Status::Ready => vec![(CheckChoice::Close, DialogRole::Accept), (CheckChoice::RestartToUpdate, DialogRole::Other)],
             Status::UpToDate | Status::Managed | Status::Failed(_) | Status::RateLimited | Status::InstallFailed(_) => {
                 vec![(CheckChoice::Close, DialogRole::Accept), (CheckChoice::CheckAgain, DialogRole::Other)]
@@ -472,7 +587,9 @@ impl UpdateCheckDialog {
 
     /// Whether `choice` can be answered now: the available state's buttons wait for a running install.
     fn answerable(&self, choice: CheckChoice) -> bool {
-        !(self.installing && self.available.is_some() && matches!(choice, CheckChoice::Update | CheckChoice::Download | CheckChoice::CheckAgain))
+        !(self.installing
+            && self.shown_release().is_some()
+            && matches!(choice, CheckChoice::Update | CheckChoice::Download | CheckChoice::CheckAgain))
     }
 
     /// Shows one pass. The choices are the footer buttons' meanings, in the order of the dialog's `picked`.
@@ -480,12 +597,24 @@ impl UpdateCheckDialog {
         let env = Env::of(ui);
         let words = self.words.clone().unwrap_or_else(|| env.words::<UpdateWords>());
         let ok = env.words::<CommonWords>().ok.clone();
-        let subject = Subject::of(&env);
-        let self_updating = *self.self_updating.get_or_insert_with(|| subject.app.is_some_and(self_update::is_self_updating));
-        self.release_installs = match (subject.app, &self.available) {
-            (Some(app), Some(release)) => self_update::release_installs(app, release),
-            _ => true,
+        let subject = Subject::of(&env, self.app);
+        let self_updating = match self.self_updating {
+            Some(given) => given,
+            None => *self.detected.get_or_insert_with(|| subject.app.is_some_and(self_update::is_self_updating)),
         };
+        match (subject.app, self.shown_release()) {
+            (Some(app), Some(release)) => {
+                let key = (app.id, release.tag.clone());
+                if self.installs_read_for.as_ref() != Some(&key) {
+                    self.release_installs = self_update::release_installs(app, release);
+                    self.installs_read_for = Some(key);
+                }
+            }
+            _ => {
+                self.release_installs = true;
+                self.installs_read_for = None;
+            }
+        }
         let self_updating = self_updating && self.release_installs;
         let offered = self.offered(self_updating);
         let choices: Vec<CheckChoice> = offered.iter().map(|(choice, _)| *choice).collect();
@@ -506,17 +635,21 @@ impl UpdateCheckDialog {
         let enter = offered.first().is_some_and(|(choice, _)| self.answerable(*choice));
         let initial = if enter { Initial::Default } else { Initial::Keep };
         let notes = self.notes_url().map(str::to_owned);
-        let version = self.available.as_ref().map(Release::version_label);
+        let version = self.shown_release().map(Release::version_label);
         let (status, running, message, installing, icon) = (&self.status, &self.running_version, &self.message, self.installing, &self.icon);
         let installing_label = words.installing.clone();
         // What the last update came to is a notice that leaves the app usable behind it.
         let dialog = Dialog::prompt(words.check_title.clone());
+        let dialog = match subject.theme() {
+            Some(scope) => dialog.theme(scope),
+            None => dialog,
+        };
         let dialog = if matches!(status, Status::Updated(_)) { dialog.modeless() } else { dialog };
         let shown = dialog.buttons(buttons).initial_focus(initial).close_on_enter(enter).opened(Bind::bound(&mut self.open)).show(ui, |ui, _| {
             Stack::new().show(ui, |ui, _| {
                 if let Some(version) = &version {
-                    let version_line = words.version_line.fill(&[("running", running), ("version", version)]);
-                    subject.head(ui, &words, icon, &version_line);
+                    let version_line = UpdateHeadLook::line(&Env::of(ui), &words).fill(&[("running", running), ("version", version)]);
+                    subject.head(ui, &words, icon, &version_line, true);
                     if !self_updating {
                         Notice::new(Tone::Warn, words.cannot_auto_update.clone()).show(ui);
                     }
@@ -526,7 +659,7 @@ impl UpdateCheckDialog {
                     if installing {
                         busy(ui, &installing_label);
                     } else {
-                        let text = words.available_message.fill(&[("app", subject.name), ("version", version), ("running", running)]);
+                        let text = words.available_message.fill(&[("app", subject.name), ("version", version)]);
                         Text::new(text).show(ui);
                     }
                     if let Some(url) = &notes {
@@ -534,7 +667,7 @@ impl UpdateCheckDialog {
                     }
                     return;
                 }
-                subject.head(ui, &words, icon, &format!("v{running}"));
+                subject.head(ui, &words, icon, &format!("v{running}"), false);
                 match status {
                     Status::Checking => busy(ui, &words.checking.clone()),
                     Status::UpToDate => {
@@ -565,6 +698,9 @@ impl UpdateCheckDialog {
                     Status::Managed => {
                         Text::new(words.managed.fill(&[("app", subject.name), ("running", running)])).shade(Shade::Muted).show(ui);
                     }
+                    Status::Off => {
+                        Text::new(words.off.fill(&[("app", subject.name)])).shade(Shade::Muted).show(ui);
+                    }
                     Status::Updated(version) => {
                         Text::new(words.updated.fill(&[("app", subject.name), ("version", version)])).show(ui);
                     }
@@ -593,12 +729,17 @@ impl StackDialog for UpdateCheckDialog {
     /// Answers as pressing the chosen button would. A dialog not yet drawn and not told by
     /// [`with_self_updating`](UpdateCheckDialog::with_self_updating) answers as an install that cannot update itself.
     fn confirm(&mut self, _: &Context) -> Option<CheckChoice> {
-        let offered = self.offered(self.self_updating.unwrap_or(false) && self.release_installs);
+        let offered = self.offered(self.self_updating.or(self.detected).unwrap_or(false) && self.release_installs);
         let choice = self.chosen.unwrap_or(offered.first()?.0);
         (offered.iter().any(|(offered, _)| *offered == choice) && self.answerable(choice)).then_some(choice)
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<CheckChoice>> {
+        // Cancellation precedes the body so Idle never flashes during the release handoff.
+
+        if self.withdrawn && self.available.is_none() {
+            return Some(DialogResult::Cancel);
+        }
         let (output, choices) = self.present(ui);
         output.closed?;
         Some(DialogResult::Ok(output.picked.and_then(|at| choices.get(at).copied()).unwrap_or(CheckChoice::Close)))

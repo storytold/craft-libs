@@ -1,7 +1,9 @@
 //! A menu taller than its room: it stays inside the room at the width of its rows, scrolls by the strips above and
-//! below its rows and by the wheel, and reopens at its first row; one that fits shows no strips. A tall submenu of a
-//! low row opens upward. A context menu that fits on neither side of the pointer, or of the control a key asked it
-//! for, but fits the window covers its anchor instead of scrolling; a tooltip at the pointer never covers the pointer.
+//! below its rows and by the wheel, and reopens at its first row; one that fits shows no strips. A submenu closes when
+//! its row scrolls out of the menu's view. A tall submenu of a low row opens upward. A context menu that fits on neither side of the pointer, or of the control a key asked it
+//! for, but fits the window covers its anchor instead of scrolling; a menu a control opened hangs below it, or above
+//! it where only that side fits, or slides over it where neither fits, and then a click without a drag runs no row; a
+//! tooltip at the pointer never covers the pointer.
 
 use craft_host::target::Os;
 use craft_ui::buttons::Button;
@@ -56,13 +58,22 @@ fn menu_rect(fixture: &Fixture) -> Rect {
     fixture.by_role(Role::MENU).first().expect("the menu is open").rect
 }
 
+/// The clock a frame resting on a strip moves on beyond its own: a strip scrolls by the pass's elapsed time, taken up
+/// to a tenth of a second, so each frame takes the longest step a strip takes.
+const STRIP_STEP: f64 = 0.1;
+
 /// Runs frames until `done` holds, at most `frames` of them; whether it held.
 fn until(fixture: &mut Fixture, frames: usize, events: impl Fn() -> Vec<egui::Event>, done: impl Fn(&Fixture) -> bool) -> bool {
+    until_stepped(fixture, frames, 0.0, events, done)
+}
+
+/// [`until`] with the clock moved on by `step` before each frame, beyond the frame's own.
+fn until_stepped(fixture: &mut Fixture, frames: usize, step: f64, events: impl Fn() -> Vec<egui::Event>, done: impl Fn(&Fixture) -> bool) -> bool {
     for _ in 0..frames {
         if done(fixture) {
             return true;
         }
-        fixture.frame(events());
+        fixture.advance(step).frame(events());
     }
     done(fixture)
 }
@@ -82,13 +93,16 @@ fn a_menu_taller_than_its_room_scrolls_by_its_strips_and_the_wheel_at_the_width_
     assert!(in_view(&fixture, menu, 0) && !in_view(&fixture, menu, ROWS - 1));
 
     let rest_on = |at: Rect| move || vec![pointer::moved(at.center())];
-    assert!(until(&mut fixture, 400, rest_on(forward), |f| in_view(f, menu, ROWS - 1)), "resting on the lower strip reaches the last row");
+    assert!(
+        until_stepped(&mut fixture, 400, STRIP_STEP, rest_on(forward), |f| in_view(f, menu, ROWS - 1)),
+        "resting on the lower strip reaches the last row"
+    );
     assert!(!in_view(&fixture, menu, 0));
-    assert!(until(&mut fixture, 400, rest_on(back), |f| in_view(f, menu, 0)), "resting on the upper strip reaches the first row");
+    assert!(until_stepped(&mut fixture, 400, STRIP_STEP, rest_on(back), |f| in_view(f, menu, 0)), "resting on the upper strip reaches the first row");
 
     let middle = Rect::from_min_max(back.center(), forward.center()).center();
     assert!(
-        until(&mut fixture, 200, || vec![pointer::moved(middle), pointer::wheel(-60.0)], |f| in_view(f, menu, ROWS - 1)),
+        until(&mut fixture, 200, || vec![pointer::moved(middle), pointer::wheel(-240.0)], |f| in_view(f, menu, ROWS - 1)),
         "the wheel reaches the last row"
     );
     assert!((menu_rect(&fixture).width() - width).abs() < 0.5, "scrolling keeps the width");
@@ -98,6 +112,44 @@ fn a_menu_taller_than_its_room_scrolls_by_its_strips_and_the_wheel_at_the_width_
     let opener = fixture.by_label("Open").expect("the opener");
     fixture.click(&opener).settle();
     assert!(in_view(&fixture, menu, 0), "a reopened menu starts at its first row");
+}
+
+#[trial]
+fn a_submenu_closes_when_its_row_scrolls_out_of_the_menus_view() {
+    let menu = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&menu);
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open").show(ui);
+        let shown = Menu::new("Long").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::new(row(0)).show(ui);
+            Menu::submenu_row(ui, "More", |ui, _| {
+                MenuItem::new("Inside").show(ui);
+            });
+            for at in 2..ROWS {
+                MenuItem::new(row(at)).show(ui);
+            }
+        });
+        seen.set(Some(shown.output.response.id));
+    });
+    fixture.room(Vec2::new(600.0, 600.0)).settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let menu = menu.get().expect("the menu's id");
+    let more = fixture.by_label("More").expect("the menu is open").center();
+    fixture.frame(vec![pointer::moved(more)]).idle(1);
+    assert!(fixture.by_label("Inside").is_some(), "premise: the submenu is open");
+    let (back, forward) = strips(&fixture, menu).expect("an overflowing menu shows its strips");
+
+    // The pointer leaves the row for the lower strip, which scrolls the menu until the row lies above the view.
+    let scrolled_out = |f: &Fixture| f.by_label("More").is_some_and(|row| row.rect.max.y <= back.max.y);
+    fixture.frame(vec![pointer::moved(forward.center())]);
+    assert!(!scrolled_out(&fixture) && fixture.by_label("Inside").is_some(), "premise: the submenu stays open while its row shows");
+    assert!(
+        until_stepped(&mut fixture, 400, STRIP_STEP, || vec![pointer::moved(forward.center())], scrolled_out),
+        "premise: resting on the lower strip scrolls the row out of view"
+    );
+    fixture.frame(vec![]).idle(1);
+    assert!(fixture.by_label("Inside").is_none(), "the submenu of a row the menu no longer shows closes");
 }
 
 #[trial]
@@ -164,6 +216,119 @@ fn a_context_menu_a_key_asked_for_covers_its_target_when_it_fits_neither_side() 
     let (first, last) = (fixture.by_label(&row(0)).expect("the first row").rect, fixture.by_label(&row(rows - 1)).expect("the last row").rect);
     assert!(rect.contains_rect(first) && rect.contains_rect(last), "every row shows: {first:?} to {last:?} in {rect:?}");
     assert!(rect.intersects(target), "the menu {rect:?} covers its target {target:?}");
+}
+
+/// A menu of `rows` rows opened by clicking a button `top` down the fixture's 800 x 600 window: the fixture, the menu's
+/// id and the button's rect.
+fn control_menu(top: f32, rows: usize) -> (Fixture, Id, Rect) {
+    let menu = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&menu);
+    let mut fixture = Fixture::new(move |ui| {
+        ui.add_space(top);
+        let opener = Button::new("Open").show(ui);
+        let shown = Menu::new("Control menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            for at in 0..rows {
+                MenuItem::new(row(at)).show(ui);
+            }
+        });
+        seen.set(Some(shown.output.response.id));
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    (fixture, menu.get().expect("the menu's id"), opener.rect)
+}
+
+/// The first and last rows' rects.
+fn ends(fixture: &Fixture, rows: usize) -> (Rect, Rect) {
+    (fixture.by_label(&row(0)).expect("the first row").rect, fixture.by_label(&row(rows - 1)).expect("the last row").rect)
+}
+
+#[trial]
+fn a_control_menu_that_fits_below_its_opener_hangs_below_it() {
+    let (fixture, menu, opener) = control_menu(0.0, 8);
+    let rect = menu_rect(&fixture);
+    assert!(strips(&fixture, menu).is_none() && rect.top() >= opener.bottom() - 0.5, "the menu {rect:?} hangs below {opener:?}");
+}
+
+#[trial]
+fn a_control_menu_that_fits_only_above_its_opener_opens_above_it() {
+    let (fixture, menu, opener) = control_menu(520.0, 8);
+    let rect = menu_rect(&fixture);
+    let (first, last) = ends(&fixture, 8);
+    let room = fixture.ctx().content_rect();
+    assert!(room.bottom() - opener.bottom() < last.bottom() - first.top(), "the rows do not fit below {opener:?}");
+    assert!(strips(&fixture, menu).is_none() && rect.bottom() <= opener.top() + 0.5, "the menu {rect:?} opens above {opener:?}");
+}
+
+#[trial]
+fn a_control_menu_taller_than_the_window_stays_inside_it_and_scrolls() {
+    let (fixture, menu, opener) = control_menu(290.0, ROWS);
+    let room = fixture.ctx().content_rect();
+    let rect = menu_rect(&fixture);
+    assert!(room.contains_rect(rect), "the menu {rect:?} stays inside the window {room:?}");
+    assert!(strips(&fixture, menu).is_some() && !in_view(&fixture, menu, ROWS - 1), "the menu {rect:?} over {opener:?} scrolls to its last row");
+}
+
+#[trial]
+fn a_control_menu_that_fits_neither_side_but_the_window_slides_over_its_opener_and_shows_every_row() {
+    let rows = 18;
+    let (fixture, menu, opener) = control_menu(290.0, rows);
+    let room = fixture.ctx().content_rect();
+    let rect = menu_rect(&fixture);
+    let (first, last) = ends(&fixture, rows);
+    let tall = last.bottom() - first.top();
+    assert!(tall > opener.top() - room.top() && tall > room.bottom() - opener.bottom(), "the rows ({tall}) fit on neither side of {opener:?}");
+    assert!(strips(&fixture, menu).is_none(), "the menu {rect:?} fits the window {room:?}: no strips");
+    assert!(room.contains_rect(rect) && rect.contains_rect(first) && rect.contains_rect(last), "every row shows inside the window: {rect:?}");
+    assert!(rect.intersects(opener), "the menu {rect:?} slides over its opener {opener:?}");
+}
+
+/// A menu of 18 rows that slides over the button opening it, `290` down the window, counting the rows it runs: the
+/// fixture, the count and the button's centre. Nothing is open yet.
+fn sliding_menu() -> (Fixture, Rc<Cell<usize>>, egui::Pos2) {
+    let ran = Rc::new(Cell::new(0));
+    let count = Rc::clone(&ran);
+    let mut fixture = Fixture::new(move |ui| {
+        ui.add_space(290.0);
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Control menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            for at in 0..18 {
+                if MenuItem::new(row(at)).show(ui).ran {
+                    count.set(count.get() + 1);
+                }
+            }
+        });
+    });
+    fixture.settle();
+    let at = fixture.by_label("Open").expect("the opener").center();
+    fixture.frame(vec![pointer::moved(at)]);
+    (fixture, ran, at)
+}
+
+/// The press opens the menu over its opener, so its release lands on a row: a click that did not move picks nothing.
+#[trial]
+fn a_plain_click_on_an_opener_whose_menu_slides_over_it_runs_no_row() {
+    let (mut fixture, ran, at) = sliding_menu();
+    fixture.frame(vec![pointer::press(at)]).settle();
+    let under = fixture.by_role(Role::MENU_ITEM).into_iter().find(|item| item.rect.contains(at)).map(|item| item.rect);
+    assert!(under.is_some(), "the menu slid over the pointer at {at:?}, so the release lands on a row");
+    fixture.frame(vec![pointer::release(at)]).settle();
+    assert_eq!(ran.get(), 0, "the release of a click that did not move runs no row");
+    assert!(!fixture.by_role(Role::MENU).is_empty(), "the menu stays open after the click");
+}
+
+/// Press on the opener, drag to a row and release there: the row runs, wherever the menu was placed.
+#[trial]
+fn press_drag_release_from_an_opener_whose_menu_slides_over_it_runs_the_row() {
+    let (mut fixture, ran, at) = sliding_menu();
+    fixture.frame(vec![pointer::press(at)]).settle();
+    let target = fixture.by_label(&row(2)).expect("the third row").center();
+    assert!(target.distance(at) > 20.0, "the third row {target:?} lies away from the press at {at:?}");
+    fixture.frame(vec![pointer::moved(target)]).settle();
+    fixture.frame(vec![pointer::release(target)]).settle();
+    assert_eq!(ran.get(), 1, "the release after the drag runs the row under it");
+    assert!(fixture.by_role(Role::MENU).is_empty(), "the pick closes the menu");
 }
 
 /// A tooltip at the pointer too tall for either side of it stays off the pointer: it opens on its preferred side,
@@ -335,4 +500,16 @@ fn a_dropdown_in_a_menu_bar_menu_keeps_its_cap() {
     let list = fixture.by_role(Role::LIST_BOX).first().expect("the list is open").rect;
     let window = fixture.ctx().content_rect();
     assert!(list.height() <= window.height() * 0.5, "the list {list:?} keeps the dropdown's share of the window {window:?}");
+}
+
+#[trial]
+fn a_long_menu_and_its_submenu_keep_their_rects_from_frame_to_frame() {
+    let mut fixture = low_submenu(18, 8);
+    let rects = |fixture: &Fixture| fixture.by_role(Role::MENU).iter().map(|menu| menu.rect).collect::<Vec<_>>();
+    let settled = rects(&fixture);
+    assert!(settled.len() >= 2, "the menu and its submenu are open: {settled:?}");
+    for frame in 0..3 {
+        fixture.frame(vec![]);
+        assert_eq!(rects(&fixture), settled, "frame {frame}: the menu and its submenu keep their rects");
+    }
 }

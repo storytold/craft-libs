@@ -57,9 +57,40 @@ pub trait Codec {
         false
     }
 
+    /// Whether a rewrite (`TypingRun::rewrite`: a Tab or a press that holds the draft) writes `text` in its normal
+    /// form. A draft the commit has more to say about, such as a number past a range it is clamped to, stays as typed.
+    fn rewrites(&self, _text: &str) -> bool {
+        true
+    }
+
     /// Whether the codec takes `c` as typed.
     fn filter(&self, _c: char) -> bool {
         true
+    }
+
+    /// Filters a complete draft, dropping characters without reordering or adding them. The default applies
+    /// [`filter`](Self::filter) to every character. A codec with fixed formatting may retain that syntax here
+    /// while still refusing those characters when they are newly inserted.
+    fn filter_draft(&self, text: &str) -> String {
+        text.chars().filter(|c| self.filter(*c)).collect()
+    }
+
+    /// The rule a typed key meets on top of [`filter`](Self::filter) in a part that refuses keys
+    /// (`TextOptions::refuse_keys`); pasted and composed text never meets it. The default takes every key.
+    fn key_rule(&self, _c: char) -> bool {
+        true
+    }
+
+    /// Whether a key typed into a part that refuses keys (`TextOptions::refuse_keys`) reaches its text: it passes
+    /// [`filter`](Self::filter) and [`key_rule`](Self::key_rule), so a typed key is never taken that the draft would
+    /// then drop. Codecs implement those two, not this.
+    fn takes_key(&self, c: char) -> bool {
+        self.filter(c) && self.key_rule(c)
+    }
+
+    /// Whether a paste the codec reads whole replaces the field's text, wherever the caret is.
+    fn whole_paste(&self, _pasted: &str) -> bool {
+        false
     }
 
     /// The text the field shows after committing `v`, which was parsed from `text`.
@@ -99,8 +130,24 @@ impl<C: Codec + ?Sized> Codec for &C {
         (**self).applies_as_typed(text)
     }
 
+    fn rewrites(&self, text: &str) -> bool {
+        (**self).rewrites(text)
+    }
+
     fn filter(&self, c: char) -> bool {
         (**self).filter(c)
+    }
+
+    fn filter_draft(&self, text: &str) -> String {
+        (**self).filter_draft(text)
+    }
+
+    fn key_rule(&self, c: char) -> bool {
+        (**self).key_rule(c)
+    }
+
+    fn whole_paste(&self, pasted: &str) -> bool {
+        (**self).whole_paste(pasted)
     }
 
     fn normalise(&self, text: &str, v: &Self::Value) -> String {
@@ -145,20 +192,37 @@ impl Codec for PlainText {
     }
 }
 
-/// A reader a caller adds for words that stand for numbers.
+/// A caller's text-to-number reader.
 type Custom = Arc<dyn Fn(&str) -> Option<f64> + Send + Sync>;
 
-/// An optional number: empty text is `None`; anything else reads through a [`Reader`].
+/// An optional number: empty text is `None`; anything else reads through a [`Reader`] unless overridden with [`NumberCodec::parse_with`].
 #[derive(Clone)]
 pub struct NumberCodec {
     reader: Reader,
     decimals: usize,
     /// Every decimal place is written, trailing zeros included.
     fixed: bool,
+    /// The fewest decimal places written, trailing zeros included up to them ([`NumberCodec::at_least`]).
+    least: Option<usize>,
     custom: Option<Custom>,
+    /// An authoritative reader for the complete, trimmed, non-empty input.
+    primary: Option<Custom>,
     /// Typing rules of a zoom field ([`NumberCodec::zoom_typing`]).
     zoom: bool,
+    /// A lone percentage is that share of the start value ([`NumberCodec::share_of_start`]).
+    share: bool,
     signed_zoom: bool,
+    /// Zoom typing reads `a:b` as a ratio too ([`NumberCodec::colon_ratio`]).
+    colon_ratio: bool,
+    round_trip_f32: bool,
+    /// A positive value is written with its `+` ([`NumberCodec::explicit_plus`]).
+    plus: bool,
+    /// Only decimal digits, the locale decimal mark and a minus may be inserted.
+    numeric_only: bool,
+    /// A leading plus is an absolute sign when reading typed values.
+    absolute_plus: bool,
+    /// Whole-percent typed keys, plus `+` when the reader explicitly treats it as an absolute sign.
+    whole_percent: bool,
 }
 
 impl fmt::Debug for NumberCodec {
@@ -167,9 +231,18 @@ impl fmt::Debug for NumberCodec {
             .field("reader", &self.reader)
             .field("decimals", &self.decimals)
             .field("fixed", &self.fixed)
+            .field("least", &self.least)
             .field("zoom", &self.zoom)
+            .field("share", &self.share)
             .field("signed_zoom", &self.signed_zoom)
+            .field("colon_ratio", &self.colon_ratio)
+            .field("round_trip_f32", &self.round_trip_f32)
+            .field("numeric_only", &self.numeric_only)
+            .field("plus", &self.plus)
+            .field("absolute_plus", &self.absolute_plus)
+            .field("whole_percent", &self.whole_percent)
             .field("custom", &self.custom.is_some())
+            .field("primary", &self.primary.is_some())
             .finish()
     }
 }
@@ -181,12 +254,26 @@ impl PartialEq for NumberCodec {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             _ => false,
         };
+        let same_primary = match (&self.primary, &other.primary) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
         self.reader == other.reader
             && self.decimals == other.decimals
             && self.fixed == other.fixed
+            && self.least == other.least
             && self.zoom == other.zoom
+            && self.share == other.share
             && self.signed_zoom == other.signed_zoom
+            && self.colon_ratio == other.colon_ratio
+            && self.round_trip_f32 == other.round_trip_f32
+            && self.numeric_only == other.numeric_only
+            && self.plus == other.plus
+            && self.absolute_plus == other.absolute_plus
+            && self.whole_percent == other.whole_percent
             && same_custom
+            && same_primary
     }
 }
 
@@ -200,7 +287,7 @@ pub fn decimals_for_step(step: f64) -> usize {
     let mut scale = 1.0;
     for places in 0..MAX_STEP_DECIMALS {
         let scaled = step * scale;
-        if (scaled - scaled.round()).abs() <= scaled.max(1.0) * STEP_TOLERANCE {
+        if (scaled - scaled.round()).abs() <= scaled * STEP_TOLERANCE {
             return places;
         }
         scale *= 10.0;
@@ -211,16 +298,64 @@ pub fn decimals_for_step(step: f64) -> usize {
 /// The most places `decimals_for_step` reports.
 const MAX_STEP_DECIMALS: usize = 12;
 
-/// How far a scaled step may sit from a whole number, relative to its size, and still count as whole.
-const STEP_TOLERANCE: f64 = 1e-9;
+/// How far a scaled step may sit from a whole number, relative to its size, and still count as whole: a
+/// single-precision float's epsilon, so a step that came from an `f32` (0.1 widened to 0.10000000149) counts as the
+/// decimal it was written as.
+const STEP_TOLERANCE: f64 = f32::EPSILON as f64;
 
 /// The widest number a field is sized for.
 const NUMBER_SAMPLE: &str = "0000.00";
 
 impl NumberCodec {
+    /// Reads a leading `+` as an absolute sign without changing how positive values are written.
+    /// The reader still handles expressions and relative multiplication/division.
+    pub fn leading_plus_absolute(mut self, on: bool) -> Self {
+        self.reader = self.reader.leading_plus_absolute(on);
+        self
+    }
+
     /// A codec reading with `reader` and writing at most `decimals` decimal places.
     pub fn new(reader: Reader, decimals: usize) -> Self {
-        NumberCodec { reader, decimals, fixed: false, custom: None, zoom: false, signed_zoom: false }
+        NumberCodec {
+            reader,
+            decimals,
+            fixed: false,
+            least: None,
+            custom: None,
+            primary: None,
+            zoom: false,
+            share: false,
+            signed_zoom: false,
+            colon_ratio: false,
+            round_trip_f32: false,
+            plus: false,
+            numeric_only: false,
+            absolute_plus: false,
+            whole_percent: false,
+        }
+    }
+
+    /// Writes the shortest plain decimal that round trips a finite f32. Parsing rejects values
+    /// outside finite f32 and returns their f32 value, without decimal-place rounding.
+    pub fn round_trip_f32(mut self, on: bool) -> Self {
+        self.round_trip_f32 = on;
+        self
+    }
+
+    /// The same codec writing a positive value with its sign ("+2.50"), as an angle or an offset from a neutral value
+    /// reads; a value that rounds to zero at the codec's decimals stays unsigned ("0.00"). A leading `+` in typed text
+    /// is then the number's sign, as the field writes it, not the relative `+` of a plain field (which adds to the
+    /// value the edit started from). An authoritative [`parse_with`](Self::parse_with) reader still receives the whole
+    /// input, including the sign.
+    pub fn explicit_plus(mut self) -> Self {
+        self.plus = true;
+        self
+    }
+
+    /// A leading `+` is the number's sign: `+20` reads as 20 from any starting value.
+    pub fn absolute_plus(mut self) -> Self {
+        self.absolute_plus = true;
+        self
     }
 
     /// The same codec writing every decimal place, trailing zeros included ("1.00"), as a field of a quantity shown
@@ -230,10 +365,46 @@ impl NumberCodec {
         self
     }
 
+    /// Limits inserted text to supported decimal digits, the reader's decimal mark and minus.
+    /// Parsing itself still accepts expressions and units for callers that set values directly.
+    #[must_use]
+    pub fn numeric_only(mut self) -> Self {
+        self.numeric_only = true;
+        self
+    }
+
+    /// Whether inserted characters use the numeric-only alphabet.
+    #[must_use]
+    pub const fn is_numeric_only(&self) -> bool {
+        self.numeric_only
+    }
+
+    /// The same codec writing at least `decimals` decimal places (at most its own), trailing zeros up to them included,
+    /// and the places past them only where the number has them: "100" and "23.98" at none to two, "0.0" at one to
+    /// three. A drag number's decimals, which show the step it moves by and any finer value it holds.
+    pub fn at_least(mut self, decimals: usize) -> Self {
+        self.least = Some(decimals.min(self.decimals));
+        self
+    }
+
+    /// The fewest decimal places the codec writes when it sets them ([`at_least`](Self::at_least)).
+    pub fn least(&self) -> Option<usize> {
+        self.least
+    }
+
     /// The same codec with the typing rules of a zoom field: digits, `/` and the decimal separator, `a/b` as the
     /// percentage `a ÷ b × 100`, and a second separator cutting the text.
     pub fn zoom_typing(mut self) -> Self {
         self.zoom = true;
+        self
+    }
+
+    /// The same codec with the typing rules of a whole-percent field: only digits, `-` and `%` go in as typed keys, so
+    /// a typed letter or decimal separator never reaches the text ("a7b" types as "7", "5.5" as "55"). Pasted and
+    /// composed text and reading are unchanged ([`Codec::takes_key`]). With [`Self::leading_plus_absolute`]
+    /// enabled, the absolute `+` sign is admitted too.
+    pub fn whole_percent_typing(mut self) -> Self {
+        self.whole_percent = true;
         self
     }
 
@@ -243,8 +414,15 @@ impl NumberCodec {
         self
     }
 
-    /// The zoom reading of trimmed, non-empty `text`: the text before a second decimal separator, then `a/b` as a
-    /// percentage or a plain number. The filter keeps `+` and `*` out, so the reader's expressions never run.
+    /// Zoom typing that also takes `:` and reads the ratio `a:b` as `a/b` is read. Without it a typed colon is dropped.
+    pub fn colon_ratio(mut self) -> Self {
+        self.colon_ratio = true;
+        self
+    }
+
+    /// The zoom reading of trimmed, non-empty `text`: the text before a second decimal separator, then `a/b` (or, with
+    /// [`colon_ratio`](Self::colon_ratio), `a:b`) as a percentage, or a plain number. The filter keeps `+` and `*` out,
+    /// so the reader's expressions never run.
     fn read_zoom(&self, text: &str) -> Result<(f64, ParseNote), NotAValue> {
         let separator = self.reader.decimal_separator();
         let second = text.char_indices().filter(|&(_, c)| c == separator).nth(1).map(|(at, _)| at);
@@ -255,7 +433,8 @@ impl NumberCodec {
         if kept.strip_prefix('-').unwrap_or(kept).contains('-') {
             return Err(NotAValue);
         }
-        let number = match kept.split_once('/') {
+        let ratio = if self.colon_ratio { kept.split_once(['/', ':']) } else { kept.split_once('/') };
+        let number = match ratio {
             Some((part, whole)) => {
                 let part = self.reader.read(part, None)?;
                 let whole = self.reader.read(whole, None)?;
@@ -269,6 +448,14 @@ impl NumberCodec {
         Ok((number, ParseNote { cut, ..ParseNote::default() }))
     }
 
+    /// The same codec reading a lone percentage (`50%`, [`Reader::share`]) as that share of the value the edit
+    /// started from, as a size field does: every pass of the edit reads the same value. With no start value it is no
+    /// value, so it never applies as it is typed; it applies on commit.
+    pub fn share_of_start(mut self) -> Self {
+        self.share = true;
+        self
+    }
+
     /// The same codec writing at most `decimals` decimal places.
     pub fn at_most(mut self, decimals: usize) -> Self {
         self.decimals = self.decimals.min(decimals);
@@ -280,6 +467,48 @@ impl NumberCodec {
     pub fn or_parse(mut self, parse: impl Fn(&str) -> Option<f64> + Send + Sync + 'static) -> Self {
         self.custom = Some(Arc::new(parse));
         self
+    }
+
+    /// The same codec with an authoritative reader for the complete, trimmed, non-empty input. It replaces the
+    /// reader's expressions/relative input, zoom parsing and `or_parse`: `None` or a non-finite result rejects the
+    /// input without fallback. Empty text still means `None`. Formatting and the character filter are unchanged.
+    ///
+    /// Use this when a domain's existing grammar must own the whole value, rather than adding a word with `or_parse`.
+    pub fn parse_with(mut self, parse: impl Fn(&str) -> Option<f64> + Send + Sync + 'static) -> Self {
+        self.primary = Some(Arc::new(parse));
+        self
+    }
+
+    /// Read only ASCII digits, minus signs and the reader's decimal separator. Other characters
+    /// are discarded before parsing one absolute number. For example, `"a7%"` reads as 7 and
+    /// `"33.6"` reads as 336 with a decimal comma. A malformed result is rejected.
+    /// This policy applies to parsing and leaves the field's typing filter and formatting intact.
+    pub fn filtered_decimal(self) -> Self {
+        let decimal = self.reader.decimal_separator();
+        self.parse_with(move |text| {
+            let allowed = |&c: &char| c.is_ascii_digit() || c == '-' || c == decimal;
+            let kept: String = text.chars().filter(allowed).map(|c| if c == decimal { '.' } else { c }).collect();
+            kept.parse().ok()
+        })
+    }
+
+    fn parse_builtin(&self, trimmed: &str, start: Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue> {
+        if self.zoom {
+            return self.read_zoom(trimmed).map(|(number, note)| (Some(number), note));
+        }
+        // Without an edit-start operand the reader already treats a leading `+` as a unary sign. Take that
+        // path directly rather than retrying each shorter suffix, and leave signed shares as absolute amounts.
+        let absolute_plus = (self.plus || self.absolute_plus) && trimmed.starts_with('+');
+        if self.share
+            && !absolute_plus
+            && let Some(share_of_start) = self.reader.share(trimmed)
+        {
+            return start.map(|start| (Some(start * share_of_start), ParseNote::default())).ok_or(NotAValue);
+        }
+        match self.reader.read_tagged(trimmed, if absolute_plus { None } else { start }) {
+            Ok((number, tag)) => Ok((Some(number), ParseNote { unit: tag, ..ParseNote::default() })),
+            Err(rejected) => self.custom.as_ref().and_then(|parse| parse(trimmed)).map(|number| (Some(number), ParseNote::default())).ok_or(rejected),
+        }
     }
 
     /// The widest text the codec writes for a number in `range`: the longest of each end and the number one place of
@@ -306,6 +535,12 @@ impl NumberCodec {
     pub fn reader(&self) -> &Reader {
         &self.reader
     }
+
+    /// Whether the codec writes a positive value with its `+` ([`NumberCodec::explicit_plus`]): its own text then
+    /// starts with a sign that is the number's, not a relative edit.
+    pub fn writes_sign(&self) -> bool {
+        self.plus
+    }
 }
 
 impl Default for NumberCodec {
@@ -319,6 +554,14 @@ impl Codec for NumberCodec {
 
     fn format(&self, v: &Option<f64>) -> String {
         let Some(number) = v else { return String::new() };
+        if self.round_trip_f32 {
+            let number = *number as f32;
+            if !number.is_finite() {
+                return String::new();
+            }
+            let shown = number.to_string().replace('.', &self.reader.decimal_separator().to_string());
+            return if self.plus && number > 0.0 { format!("+{shown}") } else { shown };
+        }
         let written = format!("{number:.*}", self.decimals);
         // A value that rounds to zero at these decimals carries no sign.
         let fixed = match written.strip_prefix('-') {
@@ -327,12 +570,19 @@ impl Codec for NumberCodec {
         };
         let trimmed = if self.fixed {
             fixed
-        } else if fixed.contains('.') {
-            fixed.trim_end_matches('0').trim_end_matches('.')
+        } else if let Some(point) = fixed.find('.') {
+            // Trailing zeros go down to the least places the codec writes, and the mark with them when that is none.
+            let least = self.least.unwrap_or(0).min(self.decimals);
+            let kept = point + 1 + least;
+            let cut = fixed[kept..].trim_end_matches('0').len();
+            let end = kept + cut;
+            if least == 0 && cut == 0 { &fixed[..point] } else { &fixed[..end] }
         } else {
             fixed
         };
-        trimmed.replace('.', &self.reader.decimal_separator().to_string())
+        let shown = trimmed.replace('.', &self.reader.decimal_separator().to_string());
+        let zero = trimmed.bytes().all(|byte| matches!(byte, b'0' | b'.'));
+        if self.plus && !trimmed.starts_with('-') && !zero { format!("+{shown}") } else { shown }
     }
 
     fn parse(&self, text: &str, start: &Option<f64>) -> Result<Option<f64>, NotAValue> {
@@ -346,20 +596,40 @@ impl Codec for NumberCodec {
         if trimmed.is_empty() {
             return Ok((None, ParseNote::default()));
         }
-        if self.zoom {
-            return self.read_zoom(trimmed).map(|(number, note)| (Some(number), note));
+        let (value, note) = if let Some(parse) = &self.primary {
+            let number = parse(trimmed).filter(|number| number.is_finite()).ok_or(NotAValue)?;
+            (Some(number), ParseNote::default())
+        } else {
+            self.parse_builtin(trimmed, *start)?
+        };
+        if self.round_trip_f32
+            && let Some(number) = value
+        {
+            let number = number as f32;
+            return number.is_finite().then_some((Some(f64::from(number)), note)).ok_or(NotAValue);
         }
-        match self.reader.read_tagged(text, *start) {
-            Ok((number, tag)) => Ok((Some(number), ParseNote { unit: tag, ..ParseNote::default() })),
-            Err(rejected) => {
-                self.custom.as_ref().and_then(|parse| parse(text.trim())).map(|number| (Some(number), ParseNote::default())).ok_or(rejected)
-            }
-        }
+        Ok((value, note))
     }
 
-    /// Zoom typing takes ASCII digits, `/` and the decimal separator, with an optional minus; other fields take every character.
+    /// Zoom typing takes digits of any script the reader reads, `/` (and `:` with [`NumberCodec::colon_ratio`]) and the
+    /// decimal separator, with an optional minus; other fields take every character.
     fn filter(&self, c: char) -> bool {
-        !self.zoom || c.is_ascii_digit() || (self.signed_zoom && c == '-') || c == '/' || c == self.reader.decimal_separator()
+        if self.numeric_only {
+            return crate::quantity::digit(c).is_some() || c == '-' || c == self.reader.decimal_separator();
+        }
+        !self.zoom
+            || crate::quantity::digit(c).is_some()
+            || (self.signed_zoom && c == '-')
+            || c == '/'
+            || (self.colon_ratio && c == ':')
+            || c == self.reader.decimal_separator()
+    }
+
+    /// A whole-percent field takes typed digits of any script the reader reads, `-` and `%`, of what
+    /// [`filter`](Codec::filter) takes, and `+` only for the absolute-leading-plus reader opt-in. A pasted or composed
+    /// decimal keeps its separator and reads as on any field.
+    fn key_rule(&self, c: char) -> bool {
+        !self.whole_percent || crate::quantity::digit(c).is_some() || c == '-' || c == '%' || (c == '+' && self.reader.leading_plus_is_absolute())
     }
 
     fn sample(&self, _current: &Option<f64>) -> Cow<'_, str> {
@@ -372,11 +642,205 @@ mod tests {
     use super::*;
 
     #[test]
+    fn whole_percent_plus_requires_the_absolute_reader_opt_in() {
+        let whole = NumberCodec::default().whole_percent_typing();
+        let absolute = whole.clone().leading_plus_absolute(true);
+        assert!(!whole.takes_key('+'), "default whole-percent typing remains unchanged");
+        assert!(absolute.takes_key('+'), "an absolute sign reaches the opted-in parser");
+        assert!(NumberCodec::default().leading_plus_absolute(true).whole_percent_typing().takes_key('+'));
+        assert!(NumberCodec::new(Reader::new().leading_plus_absolute(true), 2).whole_percent_typing().takes_key('+'));
+        assert!(!absolute.clone().leading_plus_absolute(false).takes_key('+'), "turning the opt-in off restores the gate");
+        assert!(!whole.clone().explicit_plus().takes_key('+'), "written signs are not the reader opt-in");
+        for c in ['7', '\u{0664}', '-', '%'] {
+            assert!(whole.takes_key(c) && absolute.takes_key(c), "existing admitted key {c:?}");
+        }
+        for c in ['.', ',', '/', '*', 'x', 'a'] {
+            assert!(!whole.takes_key(c) && !absolute.takes_key(c), "existing refused key {c:?}");
+        }
+        assert!(NumberCodec::default().takes_key('+'), "unrestricted fields keep their relative-plus input");
+        assert!(
+            !NumberCodec::default().zoom_typing().leading_plus_absolute(true).whole_percent_typing().takes_key('+'),
+            "the codec's own filter still applies"
+        );
+    }
+
+    #[test]
+    fn whole_percent_absolute_plus_keeps_percent_fraction_and_relative_parsing() {
+        let plain = NumberCodec::new(Reader::new().unit("%", 1.0), 2);
+        let whole = plain.clone().whole_percent_typing();
+        let absolute = whole.clone().leading_plus_absolute(true);
+        let start = Some(25.0);
+        assert_eq!(whole.parse("+7", &start), Ok(Some(32.0)), "the non-opted-in parser stays relative");
+        assert_eq!(absolute.parse("+7", &start), Ok(Some(7.0)));
+        assert_eq!(absolute.parse("+7%", &start), Ok(Some(7.0)));
+        for (text, expected) in [("50%", 50.0), ("1/2", 0.5), ("5.5", 5.5), ("50%/2", 25.0), ("*2", 50.0), ("/2", 12.5), ("1+2", 3.0)] {
+            assert_eq!(plain.parse(text, &start), Ok(Some(expected)), "the reference grammar accepts {text:?}");
+            assert_eq!(whole.parse(text, &start), plain.parse(text, &start), "whole typing does not change reading {text:?}");
+            assert_eq!(absolute.parse(text, &start), plain.parse(text, &start), "the sign opt-in keeps the remaining grammar {text:?}");
+        }
+        for c in ['+', '.', '/', '%'] {
+            assert_eq!(whole.filter(c), plain.filter(c), "paste and composition filtering remain unchanged");
+            assert_eq!(absolute.filter(c), plain.filter(c));
+        }
+        assert_eq!(absolute.format(&Some(12.5)), plain.format(&Some(12.5)), "typing a sign does not change formatting");
+    }
+
+    /// A codec with a floor writes its least places in full and the places past them only where the number has them.
+    #[test]
+    fn a_floor_keeps_its_places_and_trims_only_past_them() {
+        let drag = |least: usize, most: usize, n: f64| NumberCodec::new(Reader::new(), most).at_least(least).format(&Some(n));
+        assert_eq!(drag(0, 2, 100.0), "100", "no floor: a whole number has no mark");
+        assert_eq!(drag(0, 2, 23.976), "23.98", "the finer places show where the number has them");
+        assert_eq!(drag(1, 3, 0.0), "0.0", "the floor's zero stays");
+        assert_eq!(drag(1, 3, 2.25), "2.25", "past the floor only what the number has");
+        assert_eq!(NumberCodec::new(Reader::new(), 2).format(&Some(1.5)), "1.5", "without a floor the codec trims as before");
+    }
+
+    /// A step kept as an `f32` (a model's 0.1 dB) carries its float noise into `f64`; it still needs only the places it
+    /// was written with, and a tiny step still needs all of its own.
+    #[test]
+    fn a_single_precision_step_needs_the_places_it_was_written_with() {
+        let tenth = f64::from(0.1_f32);
+        assert!(decimals_for_step(tenth) < decimals_for_step(0.001), "0.1 as an f32 needs fewer places than a thousandth");
+        assert_eq!(decimals_for_step(tenth), decimals_for_step(0.1));
+        assert!(decimals_for_step(1e-7) > decimals_for_step(0.001), "a tiny step is not taken for a whole one");
+    }
+
+    #[test]
     fn a_value_that_rounds_to_zero_is_written_without_a_sign() {
         let one = NumberCodec::new(Reader::new(), 1);
         assert_eq!(one.format(&Some(-0.0)), "0");
         assert_eq!(one.format(&Some(-0.04)), "0");
         assert_eq!(one.format(&Some(-0.06)), "-0.1");
         assert_eq!(NumberCodec::new(Reader::new(), 1).fixed().format(&Some(-0.04)), "0.0");
+    }
+
+    /// A zoom field lets through the digits its reader reads, in any script, and reads them as ASCII digits.
+    #[test]
+    fn zoom_typing_takes_digits_of_any_script() {
+        let zoom = NumberCodec::new(Reader::new(), 2).zoom_typing();
+        for c in ['5', '૫', '৫', '५', '٥'] {
+            assert!(zoom.filter(c), "{c}");
+        }
+        assert!(!zoom.filter('x') && !zoom.filter('+'));
+        assert_eq!(zoom.parse("૧૫૦", &None), zoom.parse("150", &None));
+        assert_eq!(zoom.parse("૮/૪", &None), zoom.parse("8/4", &None));
+    }
+
+    #[test]
+    fn an_explicit_plus_codec_writes_the_sign_of_a_positive_value() {
+        let angle = NumberCodec::new(Reader::new(), 2).fixed().explicit_plus();
+        assert_eq!(angle.format(&Some(2.5)), "+2.50");
+        assert_eq!(angle.format(&Some(-3.25)), "-3.25");
+        assert_eq!(angle.format(&Some(0.0)), "0.00", "zero is unsigned");
+        assert_eq!(angle.format(&Some(0.004)), "0.00", "a value that rounds to zero is unsigned");
+        assert_eq!(angle.format(&Some(-0.004)), "0.00");
+        assert_eq!(angle.format(&None), "");
+        assert_eq!(NumberCodec::new(Reader::new(), 2).explicit_plus().format(&Some(1.5)), "+1.5", "trimmed decimals keep the sign");
+        assert_eq!(NumberCodec::new(Reader::new(), 2).fixed().format(&Some(2.5)), "2.50", "without it a positive value has no sign");
+    }
+
+    #[test]
+    fn an_explicit_plus_codec_reads_a_leading_plus_as_the_sign() {
+        let angle = NumberCodec::new(Reader::new(), 2).fixed().explicit_plus();
+        assert_eq!(angle.parse("+2.50", &Some(10.0)).ok(), Some(Some(2.5)), "the written text reads back as itself, not added to the start");
+        assert_eq!(angle.parse(&angle.format(&Some(7.25)), &Some(-1.0)).ok(), Some(Some(7.25)));
+        assert_eq!(angle.parse("-3.25", &Some(10.0)).ok(), Some(Some(-3.25)));
+        assert_eq!(angle.parse("4", &None).ok(), Some(Some(4.0)));
+        assert!(angle.parse("+", &Some(1.0)).is_err(), "a lone plus is no number");
+        let plain = NumberCodec::new(Reader::new(), 2);
+        assert_eq!(plain.parse("+2", &Some(10.0)).ok(), Some(Some(12.0)), "a plain field's leading plus still adds to the start");
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    /// The `+` a field writes may be typed back with a space after it: "+ 2.50" is the number 2.5, not the relative
+    /// "+ 2.50" added to the start value.
+    #[test]
+    fn an_explicit_plus_codec_reads_the_space_after_the_sign() {
+        let angle = NumberCodec::new(Reader::new(), 2).fixed().explicit_plus();
+        assert_eq!(angle.parse("+ 2.50", &Some(10.0)).ok(), Some(Some(2.5)), "a space after the sign keeps it the number's own");
+        assert_eq!(angle.parse("+\t7", &Some(10.0)).ok(), Some(Some(7.0)));
+        assert!(angle.parse("+", &Some(10.0)).is_err(), "a lone plus stays no number");
+        let plain = NumberCodec::new(Reader::new(), 2);
+        assert_eq!(plain.parse("+ 2", &Some(10.0)).ok(), Some(Some(12.0)), "a plain field's plus still adds to the start");
+        // The digit after the sign may be written in any script the reader reads: Arabic-Indic ٣ is 3.
+        assert_eq!(angle.parse("+\u{663}", &Some(10.0)).ok(), Some(Some(3.0)), "a sign before an Arabic-Indic digit is still the number's");
+        // The signed text is absolute for every lead the reader accepts, an expression too: "+(2+3)" is 5, not 15.
+        assert_eq!(angle.parse("+(2+3)", &Some(10.0)).ok(), Some(Some(5.0)), "a signed expression is the number, not added to the start");
+        assert_eq!(angle.parse("+2+3", &Some(10.0)).ok(), Some(Some(5.0)), "and a signed sum reads the same as without the sign");
+        assert_eq!(angle.parse("-(2+3)", &Some(10.0)).ok(), Some(Some(-5.0)), "a minus stays absolute, as it was");
+        assert_eq!(plain.parse("+(2+3)", &Some(10.0)).ok(), Some(Some(15.0)), "a plain field still adds a leading plus to the start");
+        // A word the field's own parser stands for is given the text as it was typed, `+` and all.
+        let named = NumberCodec::new(Reader::new(), 2).explicit_plus().or_parse(|text| (text == "+Auto").then_some(42.0));
+        assert_eq!(named.parse("+Auto", &Some(10.0)).ok(), Some(Some(42.0)), "a custom parser still sees the signed text");
+        assert_eq!(named.parse("+2", &Some(10.0)).ok(), Some(Some(2.0)), "while a number after the sign stays absolute");
+        assert_eq!(angle.parse("\u{663}", &Some(10.0)).ok(), Some(Some(3.0)), "and the reader reads that digit as before");
+        assert_eq!(plain.parse("+\u{663}", &Some(10.0)).ok(), Some(Some(13.0)), "a plain field still adds it to the start");
+    }
+
+    /// A share field's signed percentage is that number, not a share of the start value again.
+    #[test]
+    fn an_explicit_plus_share_codec_reads_a_signed_percentage_as_the_number() {
+        let share = NumberCodec::new(Reader::new().unit("%", 1.0), 0).share_of_start().explicit_plus();
+        assert_eq!(share.parse("+50%", &Some(10.0)).ok(), Some(Some(50.0)), "a signed percentage is absolute");
+        assert_eq!(share.parse("50%", &Some(10.0)).ok(), Some(Some(5.0)), "an unsigned one is the share of the start");
+        assert_eq!(share.parse("+50", &Some(10.0)).ok(), Some(Some(50.0)), "and a signed number is absolute too");
+    }
+    #[test]
+    fn explicit_plus_still_gives_the_authoritative_reader_the_whole_signed_input() {
+        let codec = NumberCodec::default().parse_with(|text| (text == "+12").then_some(17.0)).explicit_plus();
+        assert_eq!(codec.parse("  +12  ", &Some(50.0)), Ok(Some(17.0)));
+        assert_eq!(codec.parse("+(2+3)", &Some(50.0)), Err(NotAValue), "rejects instead of falling back to the expression reader");
+        assert_eq!(codec.format(&Some(17.0)), "+17");
+    }
+
+    #[test]
+    fn an_explicit_plus_codec_reads_a_long_run_of_unary_signs_without_recursing() {
+        let codec = NumberCodec::default().explicit_plus();
+        let long = "+ ".repeat(32_768);
+        assert_eq!(codec.parse(&format!("{long}--(2+3)"), &Some(10.0)), Ok(Some(5.0)));
+        assert_eq!(codec.parse(&long, &Some(10.0)), Err(NotAValue));
+    }
+}
+
+#[cfg(test)]
+mod float_number_tests {
+    use super::*;
+
+    #[test]
+    fn exact_float_text_writes_and_reads_a_localized_explicit_plus() {
+        let codec = NumberCodec::new(Reader::new().decimal(','), 0).round_trip_f32(true).explicit_plus();
+        let value = Some(f64::from(0.1234567_f32));
+        let text = codec.format(&value);
+        assert_eq!(text, "+0,1234567");
+        assert_eq!(codec.parse(&text, &Some(10.0)), Ok(value));
+        assert_eq!(codec.format(&Some(0.0)), "0");
+    }
+
+    #[test]
+    fn exact_float_text_round_trips_finite_components_in_each_decimal_locale() {
+        for decimal in ['.', ','] {
+            let codec = NumberCodec::new(Reader::new().decimal(decimal), 0).fixed().round_trip_f32(true);
+            for value in [1e-8_f32, 0.1234567, 2.5, -0.25, f32::MIN, f32::MAX, f32::from_bits(1)] {
+                let text = codec.format(&Some(f64::from(value)));
+                assert!(!text.contains(['e', 'E']));
+                let parsed = codec.parse(&text, &None).expect("the field reads its own text").expect("a number");
+                assert_eq!((parsed as f32).to_bits(), value.to_bits(), "{decimal}: {text}");
+            }
+            assert!(codec.parse(&"9".repeat(100), &None).is_err(), "finite f64 overflow into f32 is rejected");
+            assert!(codec.parse("1/0", &None).is_err());
+            assert!(codec.parse("NaN", &None).is_err());
+            assert_eq!(codec.parse("", &Some(1.0)), Ok(None));
+        }
+        // Main's authoritative grammar still runs first, and its result also obeys exact f32 validity.
+        let primary = NumberCodec::default().parse_with(|text| text.strip_prefix("raw:")?.parse().ok()).round_trip_f32(true);
+        assert_eq!(primary.parse("raw:0.1234567", &None), Ok(Some(f64::from(0.1234567_f32))));
+        assert!(primary.parse("0.1234567", &None).is_err(), "the primary grammar cannot fall through to the default reader");
+        assert!(primary.parse("raw:1e100", &None).is_err(), "a finite primary result cannot overflow f32");
+        assert_eq!(NumberCodec::new(Reader::new(), 0).format(&Some(0.1234567)), "0", "the default remains decimal");
     }
 }

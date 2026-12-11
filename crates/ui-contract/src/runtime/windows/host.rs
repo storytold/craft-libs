@@ -14,10 +14,11 @@ use crate::runtime::egui::{pass, screenshot, viewports};
 use crate::runtime::frame::PerViewport;
 use craft_behavior::placement::Placement;
 use craft_behavior::{Monitor, PointerButton};
-use craft_host::target::{Caps, ShellInfo, WindowState};
+use craft_host::target::{Caps, ShellInfo, WindowKind, WindowState};
 use craft_keymap::{Chord, Key, Mods};
 use craft_window::desktop::Desktop;
 use craft_window::policy::{Decision, Frame, LayoutWatch};
+use craft_window::system::HeldButtons;
 use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
 
 /// What the OS tells about a window, in desktop points.
@@ -43,8 +44,13 @@ pub struct WindowFacts {
 pub enum KeyEquivalent {
     /// The press of `chord`. The platform delivers the key-up itself.
     Press(Chord),
-    /// A press and its release of `chord`: a click that stands for the key, so no key-up follows.
+    /// A press and its release of `chord`: a click that stands for the key, or a key equivalent whose key-up never
+    /// reaches egui (AppKit took its key-down, and egui-winit passes on no key-up of a key-down it didn't deliver).
+    /// A key-up of the key already in the input stands for the release.
     Tap(Chord),
+    /// A [`KeyEquivalent::Tap`] whose press is the auto-repeat of the held key, so the key stage's repeat rules apply
+    /// to it.
+    Repeat(Chord),
     /// The platform's copy command: egui's copy event.
     Copy,
     /// The platform's cut command: egui's cut event.
@@ -96,9 +102,14 @@ impl WindowHost {
         viewports::current(&self.ctx).visible
     }
 
-    /// Runs and paints the next pass even while the window is hidden; holds for one frame.
+    /// Runs and paints the next pass even while the window is hidden; holds for one frame. On macOS it also orders
+    /// the app's windows to the front without activating the app, so the painted window is on screen while the
+    /// focus stays with the app the user is in.
     pub fn paint_while_hidden(&self) {
         viewports::paint_while_hidden(&self.ctx, crate::runtime::egui::pass::current_viewport(&self.ctx));
+        // Whether the windows came forward changes nothing here: the pass runs either way. The function does nothing
+        // off macOS, as craft-window's other `mac` calls.
+        let _ = craft_window::mac::order_front_without_activating();
     }
 
     /// Issues one screenshot of `viewport`: a fresh slot bounded to `max_image_bytes` for its one image, and a pass of
@@ -116,12 +127,6 @@ impl WindowHost {
     /// What a screenshot of `viewport` measures this pass; `None` when the viewport is not running.
     pub fn screenshot_facts(&self, viewport: ViewportId) -> Option<ScreenshotFacts> {
         screenshot::facts(&self.ctx, viewport)
-    }
-
-    /// The viewport's latest settled AccessKit update, a host fact of the window as its screenshot facts are; `None`
-    /// while AccessKit is off.
-    pub fn access_tree(&self, viewport: ViewportId) -> Option<crate::runtime::egui::access::TreeUpdate> {
-        crate::runtime::egui::access::settled_tree(&self.ctx, viewport)
     }
 
     /// Queues a pointer move to `at` in `viewport` with `mods` held, delivered on a pass of its own; the modifiers stay
@@ -145,14 +150,35 @@ impl WindowHost {
         injected::inject_key(&self.ctx, viewport, key, mods, hold);
     }
 
-    /// Queues a move to `at`, then a wheel turn of `delta` points with `mods` held. A non-finite `delta` queues nothing.
-    pub fn inject_wheel(&self, viewport: ViewportId, at: Pos2, delta: Vec2, mods: Mods) {
-        injected::inject_wheel(&self.ctx, viewport, at, delta, mods);
+    /// Queues a move to `at`, then a wheel turn of `delta` in `unit` with `mods` held. A non-finite `delta` queues
+    /// nothing.
+    pub fn inject_wheel(&self, viewport: ViewportId, at: Pos2, delta: Vec2, unit: egui::MouseWheelUnit, mods: Mods) {
+        // PLAN: `injected::inject_wheel` (injected.rs:477) takes `unit` after `delta` once shell-w1 writes it (sh.K4)
+        injected::inject_wheel(&self.ctx, viewport, at, delta, unit, mods);
     }
 
-    /// Queues the release of what `released` names, at `at` or where the injected pointer is.
+    /// Turns AccessKit on, idempotent and off by default; from then the settled tree of every finished pass is kept
+    /// per viewport (`access_tree`).
+    pub fn keep_access_trees(&self) {
+        self.ctx.enable_accesskit();
+    }
+
+    /// The access tree of `viewport`'s latest settled pass, a host fact of the window as its screenshot facts are;
+    /// `None` while AccessKit is off or before the viewport has run.
+    pub fn access_tree(&self, viewport: ViewportId) -> Option<std::sync::Arc<crate::runtime::egui::access::AccessTree>> {
+        crate::runtime::egui::access::settled_tree(&self.ctx, viewport)
+            .map(|update| std::sync::Arc::new(crate::runtime::egui::access::AccessTree::new(update)))
+    }
+
+    /// Queues the release of what `released` names, at `at` or where the injected pointer is: a button, a key,
+    /// `Released::Files` (the held file hover ends with no drop) or `Released::All` (everything, the hover too).
     pub fn inject_release(&self, viewport: ViewportId, at: Option<Pos2>, released: Released) {
         injected::inject_release(&self.ctx, viewport, at, released);
+    }
+
+    /// The paths of the file hover `viewport` holds, as of its running pass (empty when none).
+    pub fn injected_files(&self, viewport: ViewportId) -> Vec<std::path::PathBuf> {
+        injected::injected_files(&self.ctx, viewport)
     }
 
     /// Queues one pointer step in `viewport` as a device would send it, one pass per event, with the pen's reading
@@ -222,7 +248,10 @@ impl WindowHost {
     }
 
     /// Hovers the files over `at` and, with `drop`, drops them in the following injected step, through the same
-    /// hovered and dropped file input a window's drag session fills.
+    /// hovered and dropped file input a window's drag session fills. Without `drop` the hover is held: every pass of
+    /// `viewport` reads the paths as hovered files until a drop, [`inject_release`](Self::inject_release) of
+    /// `Released::Files` or `Released::All`, a focus loss or the end of injection. `drop` with no path drops the held
+    /// hover; with nothing held, no path queues nothing.
     pub fn inject_files(&self, viewport: ViewportId, at: Option<Pos2>, paths: Vec<std::path::PathBuf>, drop: bool) {
         injected::inject_files(&self.ctx, viewport, at, paths, drop);
     }
@@ -268,10 +297,11 @@ impl WindowHost {
         true
     }
 
-    /// Withdraws the injected input of `viewport` (the document changed) at its next input hook: a step whose pass
-    /// has not run and the queue behind it; what is dropped counts as withdrawn
+    /// Withdraws the stale injected input of `viewport` (the document or layout changed) at its next input hook: the
+    /// requests aimed at a screen point and the node actions whose node is gone. Keys, text and input-method steps go to
+    /// the focus current when they run, and the other node actions to their nodes. What is dropped counts as withdrawn
     /// ([`take_injected_withdrawn`](Self::take_injected_withdrawn)). Called from the raw input hook, so every
-    /// request queued before the framework's input hook is dropped with the rest.
+    /// request queued before the framework's input hook is judged with the rest.
     pub fn withdraw_injected(&self, viewport: ViewportId) {
         injected::withdraw(&self.ctx, viewport);
     }
@@ -305,11 +335,24 @@ impl WindowHost {
         injected::take_withdrawn(&self.ctx)
     }
 
+    /// How a failure names the node of a node action ([`inject_access`](Self::inject_access)) withdrawn since the
+    /// last call because its node is gone: its number and its name.
+    pub fn take_injected_gone(&self) -> Option<String> {
+        injected::take_gone(&self.ctx)
+    }
+
     /// Asks for one pass of `viewport` after `seconds`; a negative time means now, a non-finite one asks for
-    /// nothing. An idle window draws no frames, so a timer that must fire asks for its own.
+    /// nothing. An idle window draws no frames, so a timer that must fire asks for its own. Any thread may call it:
+    /// outside a pass of this context (the control server's and agent link's threads) it only asks egui, since the
+    /// pass state that records a pass's wake belongs to the thread running the pass.
     pub fn repaint_in(&self, viewport: ViewportId, seconds: f64) {
-        if seconds.is_finite() {
+        if !seconds.is_finite() {
+            return;
+        }
+        if crate::runtime::pass_state::in_pass_here(&self.ctx) {
             crate::runtime::egui::repaint::request_after(&self.ctx, viewport, seconds);
+        } else {
+            self.ctx.request_repaint_after_for(std::time::Duration::from_secs_f64(seconds.max(0.0)), viewport);
         }
     }
 
@@ -331,6 +374,18 @@ impl WindowHost {
         PerViewport::<Record>::with(&self.ctx, ViewportId::ROOT, |record| record.native.clone())?.raw_handle()
     }
 
+    /// The Win32 HWND of the given viewport's window, for owning a native dialog. Returns
+    /// `None` if the viewport has no native window handle.
+    pub fn native_window_handle(&self, viewport: ViewportId) -> Option<std::num::NonZeroIsize> {
+        if viewport == ViewportId::ROOT {
+            return self.main_window_handle();
+        }
+        if !self.is_open(viewport) {
+            return None;
+        }
+        super::native::native_of(&self.ctx, viewport)?.raw_handle()
+    }
+
     /// Moves the system pointer to `to` in desktop points; false where the platform cannot.
     pub fn warp_pointer(&self, to: Pos2) -> bool {
         let system = shared(&self.ctx, |shared| shared.system.clone());
@@ -345,7 +400,8 @@ impl WindowHost {
     }
 
     /// The window that has the keys: the one the platform reports focused, else the main window. A key the platform
-    /// takes from the windows (a native menu's key equivalent) belongs to it.
+    /// takes from the windows (a native menu's key equivalent) belongs to it, or to the main window
+    /// ([`key_equivalent_window`](Self::key_equivalent_window)).
     pub fn key_window(&self) -> ViewportId {
         viewports::key_window(&self.ctx)
     }
@@ -356,9 +412,20 @@ impl WindowHost {
         crate::runtime::focus::typing(&self.ctx, self.key_window())
     }
 
+    /// The window a native menu's key equivalent goes to as a key press: the [`key_window`](Self::key_window), except
+    /// a tool window ([`WindowSpec::tool`](super::WindowSpec::tool)) where no text field has the keys
+    /// ([`typing`](Self::typing)). From such a tool window the press goes to the main window, as it does while the
+    /// tool window's panel is docked there.
+    pub fn key_equivalent_window(&self) -> ViewportId {
+        let key = self.key_window();
+        let tool = PerViewport::<Record>::with_existing(&self.ctx, key, |record| record.kind == Some(WindowKind::Tool)).unwrap_or(false);
+        if tool && !self.typing() { ViewportId::ROOT } else { key }
+    }
+
     /// `previous` (or a new record) updated to where `viewport`'s window is, recorded as an app window's saved
-    /// placement is: where it last reported itself, or where the app last sent it. A caller that places the window at
-    /// this placement sends it nothing. `None` before the window has reported its rect and scale.
+    /// placement is: where it last reported itself, or where the app last sent it. Its sizes and points are egui's, at
+    /// the interface zoom, where the placement store keeps an app window's at zoom 1. A caller that places the window
+    /// at this placement sends it nothing. `None` before the window has reported its rect and scale.
     #[doc(hidden)]
     pub fn placement(&self, viewport: ViewportId, previous: Option<Placement>) -> Option<Placement> {
         let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
@@ -371,9 +438,10 @@ impl WindowHost {
         monitors(&self.ctx)
     }
 
-    /// The monitor `viewport`'s window lies on: the one its top-left corner is on, the rule its scale
-    /// ([`WindowFacts::scale`]) falls back to. `None` before the window has reported its rect, or where the platform
-    /// lists no monitor under the corner.
+    /// The monitor `viewport`'s window lies on: the one its top-left corner is on, at the window's own scale where the
+    /// platform reports it outside macOS, else at each monitor's scale, the rule its scale ([`WindowFacts::scale`])
+    /// falls back to. `None` before the window has reported its rect, or where the platform lists no monitor under the
+    /// corner.
     pub fn monitor_of(&self, viewport: ViewportId) -> Option<Monitor> {
         let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
         monitor_of(&self.ctx, &facts)
@@ -405,19 +473,23 @@ impl WindowHost {
         PerViewport::<Record>::with(&self.ctx, viewport, |record| record.kind.is_some()).then_some(viewport)
     }
 
-    /// The window under the desktop point `at`: where windows overlap, the focused one, else the one focused last,
-    /// else the smallest.
+    /// The shown window under the desktop point `at`: where windows overlap, the focused one, else the one focused
+    /// last, else the smallest.
     pub fn viewport_at(&self, at: Pos2) -> Option<ViewportId> {
         self.viewports_at(at).first().copied()
     }
 
-    /// The windows under the desktop point `at`, the topmost first (the order of [`Self::viewport_at`]).
+    /// The shown windows under the desktop point `at`, the topmost first (the order of [`Self::viewport_at`]). A
+    /// minimized window, a window the app's state hides and a window waiting for its first pass are not listed.
     pub fn viewports_at(&self, at: Pos2) -> Vec<ViewportId> {
         let stacking = shared(&self.ctx, |shared| shared.stacking.clone());
         let mut under: Vec<(ViewportId, WindowFacts)> = viewports::reported(&self.ctx)
             .into_iter()
+            .filter(|(viewport, _)| {
+                !PerViewport::<Record>::with_existing(&self.ctx, *viewport, |record| record.hidden || record.awaiting_first_paint).unwrap_or(false)
+            })
             .filter_map(|(viewport, _)| self.facts(viewport).map(|facts| (viewport, facts)))
-            .filter(|(_, facts)| facts.outer.unwrap_or(facts.inner).contains(at))
+            .filter(|(_, facts)| facts.state != WindowState::Minimized && facts.outer.unwrap_or(facts.inner).contains(at))
             .collect();
         let area = |facts: &WindowFacts| {
             let rect = facts.outer.unwrap_or(facts.inner);
@@ -445,6 +517,20 @@ impl WindowHost {
         }
     }
 
+    /// The room the macOS traffic lights take over the running viewport's content: `leading` wide at the end they sit
+    /// at, twice their centre's distance from the top high. `None` for any other frame and in full screen, where the
+    /// lights are not over the content.
+    pub fn lights_room(&self) -> Option<Rect> {
+        let Frame::Inset(inset) = self.frame() else { return None };
+        if shell_of(&self.ctx, pass::current_viewport(&self.ctx)).window.state == WindowState::Fullscreen {
+            return None;
+        }
+        let window = self.ctx.viewport_rect();
+        let size = Vec2::new(inset.leading.min(window.width()), (2.0 * inset.centre_from_top).min(window.height()));
+        let min = if inset.lights_right { Pos2::new(window.right() - size.x, window.top()) } else { window.min };
+        Some(Rect::from_min_size(min, size))
+    }
+
     /// The desktop the app's windows open on, as the installed frame decision detected it; `None` when the app
     /// installed no decision (an embedded shell, a trial). The caption buttons take the desktop's icon theme from it.
     pub fn desktop(&self) -> Option<Desktop> {
@@ -468,8 +554,31 @@ impl WindowHost {
     /// The desktop pointer in the coordinates of `viewport`, when it lies inside that window.
     pub fn pointer_in(&self, viewport: ViewportId) -> Option<Pos2> {
         let desktop = self.desktop_pointer()?;
-        let inner = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts.and_then(|facts| facts.inner))?;
+        let inner = self.inner_on_desktop(viewport)?;
         inner.contains(desktop).then(|| Pos2::ZERO + (desktop - inner.min))
+    }
+
+    /// What a point of `from`'s window adds to land at the same desktop place in `to`'s window, by the inner rects
+    /// the windows last reported, as [`Self::pointer_in`] maps the desktop pointer.
+    pub(crate) fn offset_between(&self, from: ViewportId, to: ViewportId) -> Option<Vec2> {
+        Some(self.inner_on_desktop(from)?.min - self.inner_on_desktop(to)?.min)
+    }
+
+    /// `at` in `viewport`'s window as a desktop point, by the inner rect the window last reported.
+    pub(crate) fn to_desktop(&self, viewport: ViewportId, at: Pos2) -> Option<Pos2> {
+        Some(self.inner_on_desktop(viewport)?.min + at.to_vec2())
+    }
+
+    /// The desktop point `desktop` in the coordinates of `viewport`'s window, when it lies inside that window, as
+    /// [`Self::pointer_in`] maps the desktop pointer.
+    pub(crate) fn desktop_in(&self, viewport: ViewportId, desktop: Pos2) -> Option<Pos2> {
+        let inner = self.inner_on_desktop(viewport)?;
+        inner.contains(desktop).then(|| Pos2::ZERO + (desktop - inner.min))
+    }
+
+    /// The inner rect of `viewport`'s window on the desktop, as the window last reported it.
+    fn inner_on_desktop(&self, viewport: ViewportId) -> Option<Rect> {
+        PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts.and_then(|facts| facts.inner))
     }
 }
 
@@ -486,16 +595,32 @@ pub(super) fn monitors(ctx: &Context) -> Vec<Monitor> {
     system.map(|system| system.monitors()).unwrap_or_default()
 }
 
-/// The monitor the top-left corner of a window with `facts` lies on. A corner is on a monitor when its pixel position
-/// at that monitor's scale is inside the monitor.
+/// The monitor the top-left corner of a window with `facts` lies on. A window's rects are in its points at the
+/// interface zoom they were recorded at ([`viewports::Facts::zoom`]), so the corner is first taken to points at zoom 1.
+/// Outside macOS, when the platform reports the window's scale, the corner is on a monitor when its pixel position at
+/// that scale is inside the monitor: the window's points are its physical pixels over its own scale. On macOS, or with
+/// no scale reported, a corner is on a monitor when its pixel position at that monitor's scale is inside the monitor.
+/// A monitor's right and bottom edges are outside it, so a corner on the seam of two monitors is on the one it starts.
+/// At the window's own scale the corner is rounded to whole pixels first, since the window's points are whole pixels
+/// divided by a fractional scale.
 pub(super) fn monitor_of(ctx: &Context, facts: &viewports::Facts) -> Option<Monitor> {
-    let corner = facts.outer.or(facts.inner)?.min;
-    monitors(ctx).into_iter().find(|monitor| monitor.rect_px().contains(corner * monitor.scale))
+    let corner = facts.outer.or(facts.inner)?.min * facts.zoom.unwrap_or_else(|| ctx.zoom_factor());
+    let own = facts.native_scale.filter(|scale| scale.is_finite() && *scale > 0.0 && super::shell::os_of(ctx) != craft_host::target::Os::Mac);
+    let inside = |rect: Rect, point: Pos2| rect.min.x <= point.x && point.x < rect.max.x && rect.min.y <= point.y && point.y < rect.max.y;
+    let pixel = |monitor: &Monitor| own.map_or(corner * monitor.scale, |scale| (corner * scale).round());
+    monitors(ctx).into_iter().find(|monitor| inside(monitor.rect_px(), pixel(monitor)))
 }
 
 /// The scale of a window with `facts`: the platform's report, else the scale of its monitor ([`monitor_of`]).
 pub(super) fn scale_of(ctx: &Context, facts: &viewports::Facts) -> Option<f32> {
     facts.native_scale.or_else(|| monitor_of(ctx, facts).map(|monitor| monitor.scale))
+}
+
+/// The factor that takes a window's rects from its points to the desktop space all the app's windows share. On macOS
+/// a window's points are already the shared desktop points, whatever the backing scale of its display; elsewhere the
+/// shared space is physical pixels, at the window's own scale.
+pub(super) fn desktop_scale_of(ctx: &Context, facts: &viewports::Facts) -> f32 {
+    if super::shell::os_of(ctx) == craft_host::target::Os::Mac { 1.0 } else { scale_of(ctx, facts).unwrap_or(1.0) }
 }
 
 /// Records the pointer of the viewport a drag runs in, `local` in that viewport's coordinates, as a desktop
@@ -508,8 +633,6 @@ pub(crate) fn note_source_pointer(ctx: &Context, viewport: ViewportId, local: Op
     }
 }
 
-/// Records the desktop pointer of a move the app runs of `viewport`'s window: the pressed point of the window where the
-/// move last put it. `None` once the move ends.
 /// The system's pointer in desktop points as the pass began, `None` where the platform does not tell it. Unlike
 /// [`WindowHost::desktop_pointer`] it never falls back to a drag's own pointer, so a window moved after it does not
 /// feed its own place back into the move.
@@ -517,6 +640,13 @@ pub(crate) fn system_pointer(ctx: &Context) -> Option<Pos2> {
     shared(ctx, |shared| shared.system_pointer)
 }
 
+/// Whether the system reported the primary button down as the pass began; `false` where the platform does not tell.
+pub(crate) fn system_primary_held(ctx: &Context) -> bool {
+    shared(ctx, |shared| shared.system_buttons.is_some_and(|held| held.contains(HeldButtons::PRIMARY)))
+}
+
+/// Records the desktop pointer of a move the app runs of `viewport`'s window: the pressed point of the window where the
+/// move last put it. `None` once the move ends.
 pub(crate) fn note_moved_pointer(ctx: &Context, viewport: ViewportId, desktop: Option<Pos2>) {
     PerViewport::<Record>::with(ctx, viewport, |record| record.moved_pointer = desktop);
 }

@@ -6,6 +6,7 @@
 
 use super::{DragUnit, PanelKey, PanelSpec, scale_widths, width_bounds};
 use crate::contract::DropMark;
+use crate::rails::RailDensity;
 use crate::runtime::frame::{self, PassStep, PerViewport, Stamped, Stored};
 use crate::style::{RuleKind, RuleWidth, StyleCx};
 use craft_behavior::DockSide;
@@ -17,7 +18,7 @@ pub use craft_behavior::dock::{SIDE_ZONE_DEPTH_SHARE, SIDE_ZONE_FRACTION};
 
 /// The sizes of a dock's drop bands and zones and of the windows it floats, resolved from the theme's tokens.
 /// A dock's component style calls [`Self::style`] from `Component::style`, so the sizes are cached with it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub struct DockSizes {
     /// Depth of a group's side zones with `DockConfig::side_edge_zones` (the rail width).
@@ -40,9 +41,12 @@ pub struct DockSizes {
     pub cascade_inset: f32,
     /// The size a command floats a panel at when the panel gives none (the float window size).
     pub float_size: Vec2,
-    /// The divider between two docked groups or between a dock and its neighbour (the tight gap: the references'
-    /// dock dividers are 3 px at 100%).
+    /// The divider between two docked groups or between a dock and its neighbour (`size.pane.gap`, which follows the
+    /// tight gap unless the app sets its own).
     pub gap: f32,
+    /// The room between a dock and the node beside it: [`gap`](Self::gap), or none in a flush dock
+    /// ([`DockConfig::flush_docks`](super::DockConfig::flush_docks)).
+    pub dock_gap: f32,
     /// How far a band (edge, seam, column edge, new dock) reaches into a tab strip from its drop line (the least hit
     /// size): the rest of the strip joins the group.
     pub strip_reach: f32,
@@ -50,7 +54,7 @@ pub struct DockSizes {
     pub least_pane: f32,
     /// The height of a group's tab strip or section title row (the panel header height), which every group height includes.
     pub strip: f32,
-    /// The height of a column bar (a small control).
+    /// The height of a column bar (`size.bar.column`).
     pub bar: f32,
     /// The height of a floating window's title row, which is the bar of the column the window holds.
     pub title_row: f32,
@@ -81,10 +85,48 @@ pub struct DockSizes {
     pub rail_first: f32,
     /// The width each further column of a tool rail adds: a rail button and the tight gap before it.
     pub rail_step: f32,
+    /// [`rail_first`](Self::rail_first) with the buttons of a dense rail ([`RailDensity::Dense`]).
+    pub dense_rail_first: f32,
+    /// [`rail_step`](Self::rail_step) with the buttons of a dense rail ([`RailDensity::Dense`]).
+    pub dense_rail_step: f32,
+    /// The inset of a docked column shown as a card ([`column_cards`](Self::column_cards)) on its top and bottom, and
+    /// on its outer side at the dock's window edge: `space.gap.stack`.
+    pub card: f32,
+    /// The gutter between two neighbouring cards of a dock, on the outer side of each card past the window edge's:
+    /// `space.gap.tight`.
+    pub card_gutter: f32,
+    /// Which docked columns the dock shows as cards
+    /// ([`DockConfig::column_cards`](super::DockConfig::column_cards)): none in the style, set by the dock that shows
+    /// them.
+    pub column_cards: ColumnCards,
     /// The height of a grip strip, the band with the dock's grip marks: above each icon group of a collapsed column,
     /// and under the column bar of a tool rail (a group whose panel has a [`DockGrid`](super::DockGrid)) that the host
     /// shows itself: the least hit size, or the theme's grip marks with `space.gap.tight` above and below them.
     pub grip: f32,
+}
+
+/// Which docked columns a dock shows as cards ([`DockConfig::column_cards`](super::DockConfig::column_cards)).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum ColumnCards {
+    /// None: every column fills its cell.
+    #[default]
+    None,
+    /// Every docked column, expanded or collapsed to icons.
+    All,
+    /// Only the stepped columns, such as a docked tool rail ([`DockSizes::stepped`]); the panel columns stand flush:
+    /// VectorCraft 0.24's dock.
+    Stepped,
+}
+
+/// Which inset a docked column's card takes on its outer side ([`DockSizes::card_place`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CardInset {
+    /// The first column, at the dock's window edge: [`DockSizes::card`].
+    Edge,
+    /// A column past its outer neighbour's card: [`DockSizes::card_gutter`].
+    Gutter,
 }
 
 impl DockSizes {
@@ -103,6 +145,11 @@ impl DockSizes {
     /// The sizes of the style context `cx`.
     pub fn style(cx: &StyleCx<'_>) -> Self {
         let size = &cx.tokens.size;
+        let rail = |density: RailDensity| {
+            let button = density.button(cx.tokens);
+            (button + 2.0 * cx.tokens.space.pad.control, button + cx.tokens.space.gap.tight)
+        };
+        let ((rail_first, rail_step), (dense_rail_first, dense_rail_step)) = (rail(RailDensity::Regular), rail(RailDensity::Dense));
         DockSizes {
             zone_depth: size.rail.width,
             edge_band: size.control.md,
@@ -112,11 +159,12 @@ impl DockSizes {
             new_dock_band: size.control.md,
             cascade_inset: size.window.cascade,
             float_size: Vec2::new(size.float.width, size.float.height),
-            gap: cx.tokens.space.gap.tight,
+            gap: size.pane.gap,
+            dock_gap: size.pane.gap,
             strip_reach: size.hit.target,
             least_pane: size.pane.least,
             strip: size.panel_header,
-            bar: size.control.sm,
+            bar: size.bar.column,
             title_row: super::floating::title_row(cx.tokens),
             title_rule: cx.rule(RuleKind::Divider).width,
             pixels_per_point: cx.frame_ctx().pixels_per_point(),
@@ -127,9 +175,14 @@ impl DockSizes {
             jump: cx.control().height,
             iconic_least: size.rail.width,
             column: size.dock.column,
-            rail_first: size.rail.button + 2.0 * cx.tokens.space.pad.control,
-            rail_step: size.rail.button + cx.tokens.space.gap.tight,
-            grip: super::group::grip_strip(cx.tokens),
+            rail_first,
+            rail_step,
+            dense_rail_first,
+            dense_rail_step,
+            card: cx.tokens.space.gap.stack,
+            card_gutter: cx.tokens.space.gap.tight,
+            column_cards: ColumnCards::None,
+            grip: super::group::grip_strip(cx),
         }
     }
 
@@ -141,7 +194,7 @@ impl DockSizes {
 
     /// The height above a floating window's body with or without the rule under its title row: a grip title row
     /// (`FloatingGroup::grip`) draws no rule and keeps no band for one.
-    pub(crate) fn window_chrome_ruled(&self, in_app: bool, ruled: bool) -> f32 {
+    pub fn window_chrome_ruled(&self, in_app: bool, ruled: bool) -> f32 {
         let rule = if ruled { self.title_rule.points(self.pixels_per_point) } else { 0.0 };
         self.title_row + rule + if in_app { self.top_band } else { 0.0 }
     }
@@ -174,6 +227,34 @@ impl DockSizes {
         }
         let (lo, hi) = self.width_bounds(column, spec);
         column.width.unwrap_or(self.column).clamp(lo, hi)
+    }
+
+    /// The inset on the outer side of the card of `column`, a dock's docked column `at` from the window edge inwards:
+    /// none for a column [`column_cards`](Self::column_cards) shows as no card; [`card`](Self::card) for the first
+    /// column, at the window edge; [`card_gutter`](Self::card_gutter) for the others, which stand that far from their
+    /// outer neighbour. A docked column is that much wider than its content.
+    pub fn card_inset<P>(&self, at: usize, column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec) -> f32 {
+        self.card_place(at, column, spec).map_or(0.0, |place| self.inset(place))
+    }
+
+    /// Which inset the card of `column`, a dock's docked column `at` from the window edge inwards, takes on its outer
+    /// side: none for a column [`column_cards`](Self::column_cards) shows as no card; [`CardInset::Edge`] for the
+    /// first column, [`CardInset::Gutter`] for the others.
+    pub fn card_place<P>(&self, at: usize, column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec) -> Option<CardInset> {
+        let card = match self.column_cards {
+            ColumnCards::None => false,
+            ColumnCards::All => true,
+            ColumnCards::Stepped => !column.iconic && self.stepped(column, spec).is_some(),
+        };
+        card.then_some(if at == 0 { CardInset::Edge } else { CardInset::Gutter })
+    }
+
+    /// The inset on the outer side of a card at `place`: [`card`](Self::card) or [`card_gutter`](Self::card_gutter).
+    pub fn inset(&self, place: CardInset) -> f32 {
+        match place {
+            CardInset::Edge => self.card,
+            CardInset::Gutter => self.card_gutter,
+        }
     }
 
     /// The width bounds of a column collapsed to icons, docked or floating: the rail width up to the width it expands
@@ -226,33 +307,41 @@ impl DockSizes {
             _ => return Vec::new(),
         };
         let fixed = |column: &Column<P>| !column.iconic && self.stepped(column, spec).is_some();
+        // Each column with its card's inset, which the scaling leaves as it is.
         let current: Vec<(f32, (f32, f32))> = columns
             .iter()
-            .map(|column| {
-                let width = self.width(column, spec);
-                (width, if fixed(column) { (width, width) } else { self.shown_bounds(column, spec) })
+            .enumerate()
+            .map(|(at, column)| {
+                let (width, inset) = (self.width(column, spec), self.card_inset(at, column, spec));
+                let (lo, hi) = if fixed(column) { (width, width) } else { self.shown_bounds(column, spec) };
+                (width + inset, (lo + inset, hi + inset))
             })
             .collect();
         let widths = scale_widths(&current, total);
         columns
             .iter()
+            .enumerate()
             .zip(current.iter().zip(widths))
-            .filter(|(column, ((width, _), scaled))| !fixed(column) && (scaled - width).abs() >= 0.01)
-            .filter_map(|(column, (_, width))| {
+            .filter(|((_, column), ((width, _), scaled))| !fixed(column) && (scaled - width).abs() >= 0.01)
+            .filter_map(|((at, column), (_, width))| {
+                let width = width - self.card_inset(at, column, spec);
                 let panel = column.groups.iter().find_map(|group| group.panels.first())?.clone();
                 Some(if column.iconic { Action::resize_iconic(panel, Some(width)) } else { Action::resize_column(panel, width) })
             })
             .collect()
     }
 
-    /// The `(width, floor)` of every column, for [`fit_widths`](super::fit_widths): an expanded column shrinks down to
-    /// its least width, an iconic or stepped one keeps its width.
+    /// The `(width, floor)` of every column of a dock, from its window edge inwards, for
+    /// [`fit_widths`](super::fit_widths), each with its card's inset ([`card_inset`](Self::card_inset)): an expanded
+    /// column shrinks down to its least width, an iconic or stepped one keeps its width.
     pub fn natural<P>(&self, columns: &[Column<P>], spec: &dyn Fn(&P) -> PanelSpec) -> Vec<(f32, Option<f32>)> {
         columns
             .iter()
-            .map(|column| {
+            .enumerate()
+            .map(|(at, column)| {
                 let keeps = column.iconic || self.stepped(column, spec).is_some();
-                (self.width(column, spec), (!keeps).then(|| self.width_bounds(column, spec).0.max(1.0)))
+                let inset = self.card_inset(at, column, spec);
+                (self.width(column, spec) + inset, (!keeps).then(|| self.width_bounds(column, spec).0.max(1.0) + inset))
             })
             .collect()
     }
@@ -424,11 +513,42 @@ struct Target<P> {
 pub struct DockTargets<P> {
     targets: Vec<Target<P>>,
     room: Option<Rect>,
+    /// The groups shown in the pass, in the order they showed, each with its id, layer, rect, active panel and
+    /// members.
+    groups: Vec<ShownGroup<P>>,
 }
 
 impl<P> Default for DockTargets<P> {
     fn default() -> Self {
-        DockTargets { targets: Vec::new(), room: None }
+        DockTargets { targets: Vec::new(), room: None, groups: Vec::new() }
+    }
+}
+
+/// A group as a pass showed it: its component id, the layer it painted on, its rect, its active panel and its
+/// members.
+#[derive(Clone, Debug, PartialEq)]
+struct ShownGroup<P> {
+    group: Id,
+    layer: crate::contract::overlay::LayerKey,
+    rect: Rect,
+    panels: GroupPanels<P>,
+}
+
+/// A group's active panel and the keys of its members as a registration's argument: they name panels and have no
+/// place, so a replay keeps them.
+#[derive(Clone, Debug, PartialEq)]
+struct GroupPanels<P> {
+    active: P,
+    members: Vec<PanelKey>,
+}
+
+impl<P: Clone> crate::runtime::Shift for GroupPanels<P> {
+    fn shifted(&self, _: &egui::RecordShift) -> Self {
+        self.clone()
+    }
+
+    fn snapped(&self, _: &Self, _: f32) -> Self {
+        self.clone()
     }
 }
 
@@ -528,6 +648,55 @@ impl<P: Clone + Send + 'static> DockTargets<P> {
     pub fn resolve(ctx: &Context, dock: Id, at: Pos2) -> Option<(DockSpot<P>, Rect)> {
         Self::with_pass(ctx, |pass| pass.before.iter().find(|(id, _)| *id == dock).and_then(|(_, targets)| targets.at(at))).flatten()
     }
+
+    /// The active panel of the group registered on the top layer at `at`, from the registry `resolve` reads; layer-aware,
+    /// so a floating group wins over a docked one under it.
+    ///
+    /// The groups are the previous pass's, as for `resolve`. Among the groups whose rect holds `at`, the one on the layer
+    /// egui finds on top there wins; where egui finds only the window's base there (no layer, or its background layer,
+    /// under which docked groups paint), the last group shown there wins. `None` outside a pass, where no group holds
+    /// `at`, and where another layer (a popup, another dock's window) lies over the groups there.
+    pub fn panel_at(ctx: &Context, dock: Id, at: Pos2) -> Option<P> {
+        let top = crate::contract::overlay::layer_above_background_at(ctx, at);
+        Self::with_pass(ctx, |pass| {
+            let (_, targets) = pass.before.iter().find(|(id, _)| *id == dock)?;
+            let mut under = targets.groups.iter().rev().filter(|group| group.rect.contains(at));
+            let found = match top {
+                Some(top) => under.find(|group| group.layer == top),
+                None => under.next(),
+            };
+            found.map(|group| group.panels.active.clone())
+        })
+        .flatten()
+    }
+
+    /// The component id of the group that holds the panel keyed `panel`, in any dock: among the groups shown so far in
+    /// this pass, else among the previous pass's. `None` outside a pass and where no group shows the panel.
+    pub(crate) fn group_holding(ctx: &Context, panel: PanelKey) -> Option<Id> {
+        let holding = |registries: &[(Id, DockTargets<P>)]| {
+            registries
+                .iter()
+                .flat_map(|(_, targets)| targets.groups.iter())
+                .rev()
+                .find(|group| group.panels.members.contains(&panel))
+                .map(|group| group.group)
+        };
+        Self::with_pass(ctx, |pass| holding(pass.now.as_slice()).or_else(|| holding(pass.before.as_slice()))).flatten()
+    }
+
+    /// The rect of a group in the dock `dock` as the previous pass showed it, by the side spots it registered (a
+    /// [`DockSpot::Group`] applies to its group's rect); `in_group` tells the group's panels. `None` outside a pass
+    /// and for a group that registered no side spots, such as a minimized one.
+    pub(crate) fn group_rect(ctx: &Context, dock: Id, in_group: impl Fn(&P) -> bool) -> Option<Rect> {
+        Self::with_pass(ctx, |pass| {
+            let (_, targets) = pass.before.iter().find(|(id, _)| *id == dock)?;
+            targets.targets.iter().find_map(|target| match &target.spot {
+                DockSpot::Group { anchor, .. } if in_group(anchor) => Some(target.applies),
+                _ => None,
+            })
+        })
+        .flatten()
+    }
 }
 
 /// The registrations of a pass. A settled memoized view's run record keeps each one to make it again and compares it
@@ -585,6 +754,34 @@ impl<P: Clone + PartialEq + Debug + Send + Sync + 'static> DockTargets<P> {
         Self::with_dock(ctx, dock, |targets| targets.room = Some(room));
     }
 
+    /// Registers the group `group` (its component id) of the dock `dock`, shown on `layer` at `rect` with `active` as
+    /// its shown panel and `members` as the keys of its panels: [`Self::panel_at`] answers from it, and
+    /// `open_panel_menu` finds the group holding a panel in it.
+    pub(crate) fn register_group(
+        ctx: &Context,
+        dock: Id,
+        group: Id,
+        layer: crate::contract::overlay::LayerKey,
+        rect: Rect,
+        active: P,
+        members: Vec<PanelKey>,
+    ) {
+        if !crate::runtime::measure::effect(ctx, "dock::register_group") {
+            return;
+        }
+        let panels = GroupPanels { active, members };
+        Self::journal(
+            ctx,
+            || (dock, group, layer, rect, panels.clone()),
+            |ctx, (dock, group, layer, rect, panels)| {
+                Self::register_group(ctx, *dock, *group, *layer, *rect, panels.active.clone(), panels.members.clone());
+            },
+        );
+        if rect.is_finite() && rect.is_positive() {
+            Self::with_dock(ctx, dock, |targets| targets.groups.push(ShownGroup { group, layer, rect, panels }));
+        }
+    }
+
     /// Notes a registration in the records of the memoized views around the running code, so a region that settles
     /// registers its drop spots again when it replays its last run.
     fn journal<A, F>(ctx: &Context, args: impl FnOnce() -> A, again: F)
@@ -618,4 +815,8 @@ pub struct GroupDrag<P> {
     pub press: Option<egui::Pos2>,
     /// The arrangement the drag started on, when it started in a dock area.
     pub(crate) started: Option<super::drop::Arrangement>,
+    /// The drag is a floating window's move by its title row, which docks only with `DockConfig::title_bar_docks`. A
+    /// window that took over a panel's drag ([`FloatingGroup::continue_move`](super::FloatingGroup::continue_move))
+    /// docks as that drag would.
+    pub title_row: bool,
 }

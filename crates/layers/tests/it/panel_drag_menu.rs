@@ -6,18 +6,21 @@ use craft_behavior::EditEvent;
 use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor, SelectionChange};
 use craft_layers::testing;
 use craft_layers::ui::mock::FakeLayers;
-use craft_layers::ui::panel::{LayerDrop, LayerSelect, LayersDrag, LayersEvent, LayersPanel, MaskMove};
+use craft_layers::ui::panel::{
+    LayerDrop, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersFooterButton, LayersPanel, MaskMove, MenuTarget,
+};
 use craft_layers::ui::tree::{LayerPart, LayerRowKey, LayerTree as _};
 use craft_theme::LabelColor;
-use craft_ui::contract::{Entry, Tracked};
+use craft_ui::contract::{Entry, ListDrag, Tracked};
+use craft_ui::testing::layout::in_region;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
-use egui::{Modifiers, Pos2, Vec2};
+use egui::{Modifiers, Pos2, Rect, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 type Seen = Rc<RefCell<Vec<LayersEvent<u32>>>>;
-/// The rows the host's row menu was asked for, `None` for the empty space.
-type Asked = Rc<RefCell<Vec<Option<LayerRowKey<u32>>>>>;
+/// The targets the host's row menu was asked for.
+type Asked = Rc<RefCell<Vec<MenuTarget<u32>>>>;
 
 /// The room of the panel: wide enough for a row's parts, tall enough for the sample tree and the footer.
 const PANEL: Vec2 = Vec2::new(420.0, 560.0);
@@ -31,8 +34,8 @@ fn rig() -> (Fixture, Seen, Asked) {
     let mut fixture = Fixture::new(move |ui| {
         let out = LayersPanel::new(&tree)
             .row_menu(|target| {
-                menus.borrow_mut().push(target.row.clone());
-                vec![Entry::new(String::from("rename"), "Rename Layer…")]
+                menus.borrow_mut().push(target.clone());
+                vec![Entry::new(String::from("rename"), "Rename Layer…").into()]
             })
             .show(ui);
         sink.borrow_mut().extend(out.events);
@@ -76,10 +79,26 @@ fn mask_thumb(fixture: &Fixture, id: u32) -> Pos2 {
     thumb(fixture, id, LayerPart::LayerMask)
 }
 
+/// Drags from `from` and releases at `to`.
+fn drag_to(fixture: &mut Fixture, from: Pos2, to: Pos2) {
+    fixture.drag_hold_at(from, to - from).release_at(to).idle(2);
+}
+
 /// Drags from `from` and releases on the middle of the row named `onto`.
 fn drag_onto(fixture: &mut Fixture, from: Pos2, onto: &str) {
     let to = node(fixture, onto).center();
-    fixture.drag_hold_at(from, to - from).release_at(to).idle(2);
+    drag_to(fixture, from, to);
+}
+
+/// The host payload drops among the events reported since the last call: the layer, the place and the copy flag.
+fn host_drops(seen: &Seen) -> Vec<(u32, LayerPosition, bool)> {
+    seen.borrow_mut()
+        .drain(..)
+        .filter_map(|event| match event {
+            LayersEvent::HostDrop { target, position, copy, .. } => Some((target, position, copy)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The mask drops among the events reported since the last call.
@@ -120,6 +139,40 @@ fn a_mask_thumbnail_dropped_on_another_layer_moves_the_mask_there() {
     assert_eq!(mask_drops(&seen), [], "Levels 1 has a layer mask already");
 }
 
+/// A drag from another panel's row, whose `ListDrag` the target panel takes as the host's payload, is reported with the
+/// place `LayerMove` encodes: onto the group `Into` it, between two sibling rows `Before` the lower; onto a layer the
+/// host's `accepts` refuses it is not reported.
+#[trial]
+fn a_host_payload_dropped_onto_and_between_rows_reports_its_place() {
+    const GROUP: u32 = 1;
+    let seen: Seen = Rc::default();
+    let sink = Rc::clone(&seen);
+    let (target, source) = (Tracked::new(FakeLayers::sample()), Tracked::new(FakeLayers::flat(1)));
+    let mut fixture = Fixture::new(move |ui| {
+        let origin = ui.max_rect().min;
+        in_region(ui, Rect::from_min_size(origin, PANEL), |ui| {
+            let out = LayersPanel::new(&target)
+                .document(1)
+                .takes_drop(|_: &ListDrag<LayerRowKey<u32>>, layer: &u32, position| position != LayerPosition::Into || *layer == GROUP)
+                .show(ui);
+            sink.borrow_mut().extend(out.events);
+        });
+        in_region(ui, Rect::from_min_size(origin + Vec2::new(PANEL.x, 0.0), PANEL), |ui| {
+            let _ = LayersPanel::new(&source).document(2).show(ui);
+        });
+    });
+    fixture.room(Vec2::new(PANEL.x * 2.0, PANEL.y));
+    fixture.settle();
+    let from = node(&fixture, "Layer 1").center();
+    drag_onto(&mut fixture, from, "Group 1");
+    assert_eq!(host_drops(&seen), [(GROUP, LayerPosition::Into, false)], "onto the group");
+    drag_onto(&mut fixture, from, "Title");
+    assert_eq!(host_drops(&seen), [], "Into a layer that is no group is refused");
+    let gap = node(&fixture, "Levels 1").rect.min + Vec2::new(10.0, 2.0);
+    drag_to(&mut fixture, from, gap);
+    assert_eq!(host_drops(&seen), [(5, LayerPosition::Before, false)], "between Title and Levels 1");
+}
+
 /// While layer rows are dragged, the drag session carries their layers for the app's targets outside the panel (a
 /// document tab); a mask's drag carries no layers.
 #[trial]
@@ -135,6 +188,40 @@ fn a_row_drag_carries_its_layers_for_targets_outside_the_panel() {
     fixture.drag_hold_at(mask, away);
     assert!(held(&fixture).layers().is_empty(), "a mask is no layer");
     fixture.release_at(mask + away).idle(2);
+}
+
+/// The effects badge can open a different host menu without changing the clicked row's identity.
+#[trial]
+fn right_click_reports_the_effects_badge_separately_from_the_row() {
+    for badge in [true, false] {
+        let (mut fixture, _, asked) = rig();
+        let at = if badge { fx_badge(&fixture, "Styled") } else { node(&fixture, "Styled").center() };
+        right_click(&mut fixture, at);
+        let asked = asked.borrow();
+        let target = asked.last().expect("the styled layer opened its context menu");
+        assert_eq!(target.row, Some(LayerRowKey::Layer(7)));
+        assert!(target.part.is_none(), "the badge is not a thumbnail");
+        assert_eq!(target.on_effects_badge, badge);
+    }
+}
+
+/// A right-click on a group's disclosure triangle opens the row's menu marked as asked on the triangle, and leaves
+/// the group as it is; on the row's name it is not marked.
+#[trial]
+fn right_click_reports_a_groups_disclosure_separately_from_the_row() {
+    for arrow in [true, false] {
+        let (mut fixture, seen, asked) = rig();
+        let row = node(&fixture, "Group 1");
+        let at =
+            if arrow { testing::disclosure_rect(fixture.ctx(), row.node.into()).expect("the group's disclosure").center() } else { row.center() };
+        right_click(&mut fixture, at);
+        let asked = asked.borrow();
+        let target = asked.last().expect("the group opened its context menu");
+        assert_eq!(target.row, Some(LayerRowKey::Layer(1)));
+        assert!(target.part.is_none(), "the triangle is not a thumbnail");
+        assert_eq!(target.on_disclosure, arrow);
+        assert!(!seen.borrow().iter().any(|event| matches!(event, LayersEvent::Open(_))), "a right-click does not open or close the group");
+    }
 }
 
 /// The row menu ends with the Label Color submenu, whose pick colours the row's layer as the eye's menu does.
@@ -158,13 +245,57 @@ fn the_row_menus_label_color_submenu_colours_the_layer() {
     assert_eq!(picked, [(vec![4], Some(LabelColor::Red))]);
 }
 
+/// The sample tree's panel whose tree titles a group's colour submenu Color, with the events it reports.
+fn retitled() -> (Fixture, Seen) {
+    let seen: Seen = Rc::default();
+    let sink = Rc::clone(&seen);
+    let mut sample = FakeLayers::sample();
+    sample.group_color_menu = Some("Color".to_owned());
+    let tree = Tracked::new(sample);
+    let mut fixture = Fixture::new(move |ui| {
+        let out = LayersPanel::new(&tree).row_menu(|_| vec![Entry::new(String::from("rename"), "Rename Layer…").into()]).show(ui);
+        sink.borrow_mut().extend(out.events);
+    });
+    fixture.room(PANEL);
+    fixture.settle();
+    (fixture, seen)
+}
+
+/// A tree may retitle the colour submenu per row: the group's row reads its title and still colours the group, while
+/// the other rows keep Label Color.
+#[trial]
+fn the_tree_retitles_the_colour_submenu_of_a_groups_row() {
+    let (mut fixture, _) = retitled();
+    let title = node(&fixture, "Title").center();
+    right_click(&mut fixture, title);
+    assert!(fixture.by_label("Label Color").is_some(), "a type layer's row keeps the panel's title");
+
+    let (mut fixture, seen) = retitled();
+    let group = node(&fixture, "Group 1").center();
+    right_click(&mut fixture, group);
+    assert!(fixture.by_label("Label Color").is_none(), "the group's row does not read Label Color");
+    let submenu = node(&fixture, "Color");
+    fixture.click(&submenu).idle(3);
+    let red = node(&fixture, "Red");
+    fixture.click(&red).idle(2);
+    let picked: Vec<(Vec<u32>, Option<LabelColor>)> = seen
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            LayersEvent::LabelColor { rows, color, .. } => Some((rows.clone(), *color)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(picked, [(vec![1], Some(LabelColor::Red))]);
+}
+
 /// A right-click on the empty space below the rows opens the host's menu for no row.
 #[trial]
 fn a_right_click_below_the_rows_opens_the_menu_of_the_empty_space() {
     let (mut fixture, seen, asked) = rig();
     let last = node(&fixture, "Background").rect;
     right_click(&mut fixture, Pos2::new(last.center().x, last.bottom() + 20.0));
-    assert_eq!(asked.borrow().last(), Some(&None), "the host's menu is asked for the empty space");
+    assert_eq!(asked.borrow().last(), Some(&MenuTarget::new(None)), "the host's menu is asked for the empty space");
     assert!(!seen.borrow().iter().any(|event| matches!(event, LayersEvent::Select(_))), "the selection is left alone");
 }
 
@@ -252,4 +383,47 @@ fn alt_click_on_the_line_between_two_sibling_layers_clips_the_upper_one() {
     assert_eq!(alt_click(&mut fixture, clipped), [(2, true)], "Clipped is released");
     let group = line(&fixture, "Group 1");
     assert_eq!(alt_click(&mut fixture, group), [], "the line into an open group");
+}
+
+/// Footer drops retain the button release's modifiers through deferred delivery, rather than
+/// the modifiers at drag start or the keys held after release.
+#[trial]
+fn footer_mask_drops_keep_release_modifiers_when_keys_change_before_delivery() {
+    // Hosts that synthesize a legacy two-argument event retain a plain, unmodified drop.
+    assert!(matches!(LayersEvent::<u32>::footer_drop(LayersFooterButton::Delete, Vec::new()),
+        LayersEvent::FooterDrop { mods, .. } if mods == craft_keymap::Mods::NONE));
+    for (pressed, released, after) in [
+        (Modifiers::NONE, Modifiers::ALT, Modifiers::NONE),
+        (Modifiers::ALT, Modifiers::NONE, Modifiers::ALT),
+        (Modifiers::NONE, Modifiers::SHIFT, Modifiers::NONE),
+    ] {
+        let (mut fixture, seen, _) = rig();
+        let from = mask_thumb(&fixture, MASKED);
+        let to = node(&fixture, "Delete Layer").center();
+        fixture.hold(pressed).drag_hold_at(from, to - from);
+        seen.borrow_mut().clear();
+        fixture.hold(released).frame(vec![egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: released,
+        }]);
+        fixture.hold(after).frame(vec![egui::Event::ModifiersChanged(after)]).idle(3);
+        let drops: Vec<_> = seen
+            .borrow_mut()
+            .drain(..)
+            .filter_map(|event| match event {
+                LayersEvent::FooterDrop { button, rows, mods, .. } => Some((button, rows, mods)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            drops,
+            vec![(
+                LayersFooterButton::Delete,
+                vec![LayerRowKey::Mask(MASKED, LayerPart::LayerMask)],
+                craft_keymap::Mods { alt: released.alt, shift: released.shift, ..craft_keymap::Mods::NONE }
+            )]
+        );
+    }
 }
