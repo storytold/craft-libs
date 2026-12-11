@@ -74,8 +74,9 @@ pub enum FreeMemory {
     /// The limit doesn't follow the memory ([`Limits::DEFAULT`], or limits built by hand): an
     /// exceeded limit says the file is probably damaged.
     Fixed,
-    /// The limit follows the memory, but this system's free memory isn't read (it is read only on
-    /// Linux) and [`MEMORY_ENV`] isn't set, so the limit is [`Limits::DEFAULT`]'s.
+    /// The limit follows the memory, but this system's free memory isn't read (it is read on Linux,
+    /// Windows and macOS, unless the reading fails) and [`MEMORY_ENV`] isn't set, so the limit is
+    /// [`Limits::DEFAULT`]'s.
     NotRead,
     /// Bytes of free memory read from the operating system (for saving, with what the process
     /// holds).
@@ -86,7 +87,7 @@ pub enum FreeMemory {
 
 /// Environment variable giving the free memory to assume, in gigabytes (a positive number), for
 /// [`Limits::for_machine`] and [`Limits::for_saving`]: for machines whose free memory this crate
-/// can't read (it reads it only on Linux), or to assume another figure than the one read. A figure
+/// can't read (it reads it on Linux, Windows and macOS), or to assume another figure than the one read. A figure
 /// under [`Limits::DEFAULT_MEMORY`] gives the default limit, as on a machine with less free.
 pub const MEMORY_ENV: &str = "CADCRAFT_MEMORY_GB";
 
@@ -137,7 +138,8 @@ impl Limits {
 
     /// The limits for converting a drawing this process already holds, as saving it as DWG does:
     /// [`Self::for_memory`] of the free memory plus the memory the process holds now (Linux:
-    /// `VmRSS` in `/proc/self/status`). The drawing being saved is part of what the process holds,
+    /// `VmRSS` in `/proc/self/status`; Windows: the working set; macOS: the resident size). The
+    /// drawing being saved is part of what the process holds,
     /// and [`Self::MEMORY_PER_DXF_BYTE`] counts the whole process (saving a 239 MB plan in process
     /// peaked at 12.5 bytes per byte of DXF with the open drawing included), so a drawing gets at
     /// least the limit it opened under unless something else has taken memory since. With a
@@ -180,10 +182,11 @@ fn known_memory(set: Option<u64>, read: Option<u64>) -> FreeMemory {
     set.map(FreeMemory::Set).or_else(|| read.map(FreeMemory::Read)).unwrap_or(FreeMemory::NotRead)
 }
 
-/// Free memory in bytes: [`MEMORY_ENV`] when set, else what the operating system reports where a
-/// file says it (Linux: `MemAvailable` in `/proc/meminfo`, the memory a program can take without
-/// swapping, and no more than this process's cgroup leaves), else nothing. So on Windows and
-/// macOS the limit stays at [`Limits::DEFAULT`]'s 1 GB of DXF unless the variable is set.
+/// Free memory in bytes: [`MEMORY_ENV`] when set, else what the operating system reports (Linux: `MemAvailable` in `/proc/meminfo`, the memory a
+/// program can take without swapping, and no more than this process's cgroup leaves; Windows: the available physical memory;
+/// macOS: the memory not counted as used; see `os_memory::free`), else
+/// nothing. On other targets (the web included) the limit stays at [`Limits::DEFAULT`]'s 1 GB of DXF
+/// unless the variable is set.
 pub fn free_memory() -> Option<u64> {
     set_memory().or_else(os_free_memory)
 }
@@ -216,7 +219,12 @@ fn os_free_memory() -> Option<u64> {
     proc_memory::free()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(target_os = "macos", windows))]
+fn os_free_memory() -> Option<u64> {
+    os_memory::free()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn os_free_memory() -> Option<u64> {
     None
 }
@@ -226,9 +234,69 @@ fn held_memory() -> Option<u64> {
     proc_memory::held()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(target_os = "macos", windows))]
+fn held_memory() -> Option<u64> {
+    os_memory::held()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn held_memory() -> Option<u64> {
     None
+}
+
+/// The memory not in use, from the total and the used figure of a system that reports both; `None`
+/// when either is 0 (the system gave no reading) or the used one is over the total.
+#[cfg(any(target_os = "macos", test))]
+fn total_less_used(total: u64, used: u64) -> Option<u64> {
+    if total == 0 || used == 0 { None } else { total.checked_sub(used) }
+}
+
+/// Free and held memory on Windows and macOS, through `sysinfo`, which makes the platform calls
+/// (this crate forbids `unsafe`).
+#[cfg(any(target_os = "macos", windows))]
+mod os_memory {
+    use sysinfo::{MemoryRefreshKind, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System};
+
+    /// Physical memory, in bytes, that a program can take without other programs being swapped
+    /// out: what Linux calls `MemAvailable`. `None` when the system gives no reading.
+    ///
+    /// - Windows: `ullAvailPhys` of `GlobalMemoryStatusEx`, the physical memory that can be reused
+    ///   at once without writing its contents to disk first (the standby, free and zero lists), as
+    ///   Microsoft documents `MEMORYSTATUSEX`
+    ///   (<https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/ns-sysinfoapi-memorystatusex>).
+    ///   `sysinfo` leaves the figure at 0 when the call fails.
+    /// - macOS: the physical memory less the "Memory Used" of Activity Monitor (app, wired and
+    ///   compressed memory; the files the system caches in unused memory are not part of it, see
+    ///   <https://support.apple.com/guide/activity-monitor/view-memory-usage-actmntr1004/mac>). This
+    ///   is an estimate of what Linux counts, and has not been run against a Mac. It is
+    ///   `total_memory` less `used_memory` of `sysinfo` 0.39.6 (pinned), which computes the used
+    ///   figure as internal minus purgeable plus wired plus compressor pages
+    ///   (`src/unix/apple/system.rs`), so purgeable pages count as available. `sysinfo`'s own
+    ///   `available_memory` is not used: it follows Apple's XNU notes on available memory, which
+    ///   count active pages too because the compressor can take them
+    ///   (<https://github.com/apple-oss-distributions/xnu/blob/main/doc/vm/memorystatus_notify.md>);
+    ///   here the pages other programs are using count as used. The total comes from `sysctl`, the
+    ///   used figure from `host_statistics64`, which leaves it at 0 when it fails: not a reading.
+    pub(super) fn free() -> Option<u64> {
+        let system = System::new_with_specifics(RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()));
+        #[cfg(windows)]
+        {
+            Some(system.available_memory()).filter(|&bytes| bytes > 0)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            super::total_less_used(system.total_memory(), system.used_memory())
+        }
+    }
+
+    /// The memory this process holds, in bytes: its working set on Windows, its resident size on
+    /// macOS, the counterpart of `VmRSS` on Linux. `None` when the system gives no reading.
+    pub(super) fn held() -> Option<u64> {
+        let pid = sysinfo::get_current_pid().ok()?;
+        let mut system = System::new_with_specifics(RefreshKind::nothing());
+        system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::nothing().with_memory());
+        Some(system.process(pid)?.memory()).filter(|&bytes| bytes > 0)
+    }
 }
 
 /// Free and held memory from Linux's `/proc` and cgroup files.
@@ -324,7 +392,7 @@ mod native {
 
     /// A byte count in gigabytes for messages ("10.0 GB", "0.5 GB").
     #[expect(clippy::cast_precision_loss, reason = "gigabytes are rounded to a tenth for display")]
-    fn gb(n: u64) -> String {
+    pub(super) fn gb(n: u64) -> String {
         format!("{:.1} GB", n as f64 / f64::from(1u32 << 30))
     }
 
@@ -4026,6 +4094,48 @@ mod tests {
         }
         for memory in [NotRead, Read(4 << 30), Read(32 << 30), Set(32 << 30)] {
             assert_eq!(memory_note_in(memory, 32), None, "32-bit: {memory:?}");
+        }
+    }
+
+    #[test]
+    fn the_memory_not_in_use_needs_both_figures_and_a_sane_pair() {
+        assert_eq!(total_less_used(16 << 30, 6 << 30), Some(10 << 30));
+        assert_eq!(total_less_used(16 << 30, 16 << 30), Some(0), "everything in use is a reading: nothing available");
+        assert_eq!(total_less_used(0, 0), None, "no reading");
+        assert_eq!(total_less_used(16 << 30, 0), None, "a failed call leaves the used figure at 0");
+        assert_eq!(total_less_used(0, 1 << 30), None);
+        assert_eq!(total_less_used(1 << 30, 2 << 30), None, "used over total is not a reading");
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    fn the_free_memory_of_this_system_is_read() {
+        use FreeMemory::Read;
+        use native::{gb, memory_note_in};
+        let free = os_free_memory().expect("this system reports its free memory");
+        let held = held_memory().expect("this system reports what the process holds");
+        assert!(held > 0, "held {held}");
+        // A Linux cgroup that has used up its limit reads as 0 free; the other systems read a positive figure.
+        assert!(free > 0 || cfg!(target_os = "linux"), "free {free}");
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            use sysinfo::{MemoryRefreshKind, RefreshKind, System};
+            let total = System::new_with_specifics(RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram())).total_memory();
+            assert!(free <= total, "{free} free of {total}");
+        }
+        assert_eq!(known_memory(None, Some(free)), Read(free), "read: not marked as not read");
+        assert_eq!(saving_memory(None, Some(free), Some(held)), Read(free + held), "saving counts what the process holds");
+        // The refusal names the figure that was read: "the X GB of free memory" at 16 GB or more,
+        // "only X GB of memory is free" under it, and nothing at the cap.
+        let note = memory_note_in(Read(free), 64);
+        if assumed_memory(free, 64) >= most_memory(64) {
+            assert_eq!(note, None);
+        } else if free >= Limits::DEFAULT_MEMORY {
+            let note = note.unwrap_or_default();
+            assert!(note.starts_with(&format!("that is as much as the {} of free memory allows", gb(free))), "{note}");
+        } else {
+            let note = note.unwrap_or_default();
+            assert!(note.starts_with(&format!("only {} of memory is free", gb(free))), "{note}");
         }
     }
 

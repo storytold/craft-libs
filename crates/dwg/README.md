@@ -7,7 +7,9 @@ Application document mapping remains with the caller.
 The default limits reject DWG inputs over 512 MiB and stop DXF output over 1 GiB.
 `Limits::for_machine` (opening) and `Limits::for_saving` (saving a drawing the process holds)
 let the DXF take what the free memory holds at 16 bytes per byte, from 1 GiB up to 8 GiB: on Linux
-`MemAvailable`, bounded by the process's cgroup v2 limits; elsewhere, or to assume another figure
+`MemAvailable`, bounded by the process's cgroup v2 limits; on Windows the available physical
+memory (`GlobalMemoryStatusEx`); on macOS the memory Activity Monitor does not count as used;
+elsewhere, or to assume another figure
 (never less than 16 GiB), the `CADCRAFT_MEMORY_GB` variable. A limit set that way says, when
 exceeded, what was known of the free memory (read, set, or not read on this system) rather than
 that the file is damaged; at the 8 GiB cap it still says the file is probably damaged. A 32-bit

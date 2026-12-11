@@ -16,3 +16,9 @@ workspace = true
 acadrust = { workspace = true }
 craft-dxf = { workspace = true }
 log = { workspace = true }
+
+# Free and held memory on Windows and macOS: `sysinfo` makes the platform calls (this crate forbids `unsafe`).
+# The workspace pins it as `craft-platform` does; only its memory part is on. `craft-platform` is not used:
+# a file-format crate would then depend on its services (`craft-host`, `craft-i18n`, `craft-atomic`).
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }
