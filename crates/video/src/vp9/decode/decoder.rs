@@ -676,8 +676,10 @@ impl PostJob {
         #[cfg(feature = "threads")]
         if let Some(pool) = &self.pool {
             // The wave helpers can block in a Condvar while they wait for the row above. Rayon
-            // only lets a blocked worker steal if it entered through a nested scope/join, so
-            // keep at least one pool worker unblocked for the row that is making progress.
+            // only lets a blocked worker steal if it entered through a nested scope/join. Cap
+            // the helpers of this frame at the pool size. Several post jobs can share the pool,
+            // so this does not guarantee a free worker; the post thread itself is outside the
+            // pool and always works a row, so the wave still finishes.
             let rows = wave.sb_rows.min(wave.sb_cols.div_ceil(2)).min(pool.current_num_threads());
             for _ in 1..rows {
                 let w = wave.clone();
