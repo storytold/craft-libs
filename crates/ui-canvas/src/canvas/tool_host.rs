@@ -731,7 +731,7 @@ impl<'m> ToolHost<'m> {
         run.each_pass_lent();
         run.call(hover_pointer(&input, pass.press), |tool, cx| tool.each_pass(cx));
         run.lend(hover_pointer(&input, pass.press), takes_primary);
-        run.glide();
+        run.glide(pass);
         if disabled {
             run.cancel(CancelReason::Dismissed);
             run.state.spent |= pass.press.phase.is_press();
@@ -1444,18 +1444,24 @@ impl<'a, 't: 'a> Run<'a, 't> {
     }
 
     /// Advances the glide of a momentary Hand that is not the tool of this pass.
-    fn glide(&mut self) {
+    fn glide(&mut self, pass: &ToolPass) {
         if self.momentary == Some(MomentaryTool::Hand) {
             return;
         }
-        let before = self.space.map(|space| space.view);
+        let before = self.space.map(|space| (space.view, space.target()));
         let mut cx = self.context(None);
         let Some(hand) = self.set.as_deref_mut().and_then(Momentary::gliding_hand) else { return };
         hand.each_pass(&mut cx);
         let moved = self.tool_moved_view;
         self.absorb(cx, false);
         self.tool_moved_view = moved;
-        self.view_moved |= self.space.map(|space| space.view) != before;
+        if let Some(view) = self.response.view.as_mut() {
+            *view = pass.clamped(*view, self.requests.pan.is_some() && before.is_some_and(|(_, target)| target.center != view.center));
+            if let Some(space) = self.space.as_mut() {
+                space.set_view(*view);
+            }
+        }
+        self.view_moved |= self.space.map(|space| space.view) != before.map(|(view, _)| view);
     }
 
     fn report(&mut self, phase: GesturePhase) {
