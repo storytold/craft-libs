@@ -20,9 +20,9 @@ use crate::markers::Srgb8;
 use crate::model::{ActionId, ActionKind, ClipId, EditPointInfo, TrackAction, TrackId, TrackInfo, TrackKind};
 use crate::time::Tick;
 use craft_behavior::{
-    ColumnKey, ColumnWidth, CursorIcon, DisplayOrder, EditEvent, EditEvents, Granularity, HitLevel, HitPriority, IconId, Intent, ItemSource,
-    MarqueeSelect, Metrics, Mixed, NavMove, PartKey, PressPhase, Proposal, ScrollPos, Selection, SelectionChange, Sense, SizeHint, SpanLayout, Wheel,
-    WheelNotch, WheelPhase,
+    CancelReason, ColumnKey, ColumnWidth, CursorIcon, DisplayOrder, EditEvent, EditEvents, GestureId, Granularity, HitLevel, HitPriority, IconId,
+    Intent, ItemSource, MarqueeSelect, Metrics, Mixed, NavMove, PartKey, PressPhase, Proposal, ScrollPos, Selection, SelectionChange, Sense,
+    SizeHint, SpanLayout, Wheel, WheelNotch, WheelPhase,
 };
 use craft_keymap::{Key, Mods};
 use craft_theme::{ControlSize, Opacity, Variant};
@@ -35,6 +35,7 @@ use craft_ui::contract::{
 use craft_ui::display::Text;
 use craft_ui::primitives::{IconSpec, PaintShape, RectSide, RuleKind, TextRun};
 use craft_ui::runtime::commands::FireSource;
+use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{
@@ -681,11 +682,13 @@ pub struct TrackEvent {
     /// Under `HeaderLayout::NameAbove`, a double click or Enter on the name: the host renames the track. That double
     /// click leaves the height alone; a single click reports nothing.
     pub name_activated: bool,
-    /// Under the view's `AltWheel::Pane`, one Alt+wheel turn over the row as one gesture: `Begin` on its first notch,
-    /// `Update` on later ones and `Commit` when the framework's wheel gesture ends (`Cancel` when it is cancelled),
-    /// each with the signed notches of the turn so far (positive turned up, the wheel's own sign) and whether Shift
-    /// was held during it, which applies the turn to every row. The host applies `Commit` as one step.
-    pub height_steps: Option<DragEvent<(f32, bool)>>,
+    /// Under the view's `AltWheel::Pane`, one Alt+wheel turn over the row as one gesture under one `GestureId` the
+    /// row mints for the turn: `Begin` (from no notches) and `Update` on its first notch, `Update` on later ones and
+    /// `Commit` when the framework's wheel gesture ends (`Cancel` when it is cancelled). Each value is the signed
+    /// notches of the turn so far (positive turned up, the wheel's own sign) and whether Shift was held during it,
+    /// which applies the turn to every row. A later turn is a new gesture with a new id. Empty when the row was not
+    /// turned this pass.
+    pub height_steps: EditEvents<(f32, bool)>,
     /// Enter or Insert on the stack's cell cursor (`TrackStack::cursor`): the time of the cursor's cell, reported on the
     /// cursor's row.
     pub activate_at: Option<Tick>,
@@ -1445,7 +1448,9 @@ impl Component for TrackRow<'_> {
         if self.alt_pane
             && let Some(wheel) = cx.take_wheel()
         {
-            self.event.height_steps = height_turn(&wheel);
+            let ctx = cx.response.ctx.clone();
+            let HeightTurn(turn) = cx.memory::<HeightTurn>();
+            self.event.height_steps = height_turn(&wheel, turn, &ctx);
         }
         if let (Some(lane), Some(axis)) = (self.cell(&LANE), time_axis(&cx.env)) {
             let look = cx.style.clip.clone();
@@ -1677,20 +1682,46 @@ fn notches(scroll: Vec2, shift: bool) -> f32 {
 /// update it with the notches gathered so far, and the gesture's end (`WheelPhase::End`, the zero-scroll share the
 /// service hands a value control when the gap or a press ends its gesture, ui-contract `runtime/wheel.rs`) commits the
 /// gesture's total, which that share carries. The gap and the total are the service's, not the row's.
-fn height_turn(wheel: &Wheel) -> Option<DragEvent<(f32, bool)>> {
+/// The turn's events run as one gesture under the `GestureId` the row mints on its first share and holds in `turn`
+/// until the gesture ends: `[Begin, Update]` on the first share (the turn begins at no notches), `Update` after, and
+/// `Commit` or `Cancel` at the end. A system-cancelled turn (`WheelPhase::Cancel`) cancels as `CancelReason::Blur`.
+fn height_turn(wheel: &Wheel, turn: &mut Option<GestureId>, ctx: &egui::Context) -> EditEvents<(f32, bool)> {
     let shift = wheel.held.shift || wheel.mods.shift;
-    let turn = (notches(wheel.gathered, shift), shift);
+    let now = (notches(wheel.gathered, shift), shift);
+    let start = Mixed::Same((0.0, shift));
+    let mut events = EditEvents::new();
     match wheel.phase {
-        _ if wheel.gathered == Vec2::ZERO => None,
-        WheelPhase::End => Some(DragEvent::Commit(turn)),
-        WheelPhase::Cancel => Some(DragEvent::Cancel),
-        _ if wheel.scroll == Vec2::ZERO => None,
+        _ if wheel.gathered == Vec2::ZERO => {}
+        WheelPhase::End => {
+            if let Some(id) = turn.take() {
+                events.push(EditEvent::commit(id, start, now));
+            }
+        }
+        WheelPhase::Cancel => {
+            if let Some(id) = turn.take() {
+                events.push(EditEvent::cancel(id, CancelReason::Blur, Some(start)));
+            }
+        }
+        _ if wheel.scroll == Vec2::ZERO => {}
         phase => {
             let first = phase == WheelPhase::Start || wheel.gathered == wheel.scroll;
-            Some(if first { DragEvent::Begin(turn) } else { DragEvent::Update(turn) })
+            match *turn {
+                Some(id) if !first => events.push(EditEvent::update(id, now)),
+                _ => {
+                    let id = next_gesture_id(ctx);
+                    *turn = Some(id);
+                    events.push(EditEvent::begin(id, start, Arc::from(""), None));
+                    events.push(EditEvent::update(id, now));
+                }
+            }
         }
     }
+    events
 }
+
+/// The `GestureId` of the Alt wheel turn running over a row, held from its first share to its end.
+#[derive(Clone, Copy, Debug, Default)]
+struct HeightTurn(Option<GestureId>);
 
 /// What a track row returns.
 #[non_exhaustive]

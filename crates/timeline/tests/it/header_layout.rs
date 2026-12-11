@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_behavior::{ColumnKey, GESTURE_GAP};
+use craft_behavior::{ColumnKey, EditEvent, GESTURE_GAP};
 use craft_timeline::ui::stack::{self, TrackEvent, TrackSizes, Tracks};
 use craft_timeline::ui::{AltWheel, ClipLane, DragEvent, HeaderColumns, HeaderLayout, TimelineView, TimelineWords, TrackRow, TrackStack};
 use craft_timeline::{ActionId, ClipInfo, FrameRate, Tick, TimeFormat, TimeView, TrackAction, TrackId, TrackInfo, TrackKind};
@@ -184,8 +184,9 @@ impl Rig {
         self.seen.borrow().events.iter().filter(|(key, _)| *key == track).filter_map(|(_, event)| event.height.clone()).collect()
     }
 
-    fn height_steps(&self) -> Vec<(TrackId, DragEvent<(f32, bool)>)> {
-        self.seen.borrow().events.iter().filter_map(|(key, event)| event.height_steps.clone().map(|steps| (*key, steps))).collect()
+    fn height_steps(&self) -> Vec<(TrackId, EditEvent<(f32, bool)>)> {
+        let seen = self.seen.borrow();
+        seen.events.iter().flat_map(|(key, event)| event.height_steps.iter().map(|step| (*key, step.clone()))).collect()
     }
 
     fn secondary_click(&mut self, at: Pos2) {
@@ -306,9 +307,10 @@ fn a_double_click_on_the_name_renames_and_leaves_the_height() {
     );
 }
 
-/// Under `AltWheel::Pane` one Alt+wheel turn over a row is one height gesture, `Begin`, `Update`s with the turn's
-/// total so far and one `Commit` when the framework's wheel gesture ends, also when its frames run two passes; under
-/// `AltWheel::Zoom` the rows report nothing.
+/// Under `AltWheel::Pane` one Alt+wheel turn over a row is one height gesture under one `GestureId`: `Begin`,
+/// `Update`s with the turn's total so far and one `Commit` when the framework's wheel gesture ends, also when its
+/// frames run two passes; the next turn is a new gesture with its own id. Under `AltWheel::Zoom` the rows report
+/// nothing.
 #[trial]
 fn one_alt_wheel_turn_is_one_height_gesture() {
     let mut rig = rows(AltWheel::Pane);
@@ -319,22 +321,28 @@ fn one_alt_wheel_turn_is_one_height_gesture() {
     rig.rerun.set(false);
     let steps = rig.height_steps();
     assert!(steps.iter().all(|(track, _)| *track == BASS), "only the row under the pointer turns: {steps:?}");
-    let steps: Vec<DragEvent<(f32, bool)>> = steps.into_iter().map(|(_, step)| step).collect();
-    let begins = steps.iter().filter(|step| matches!(step, DragEvent::Begin(_))).count();
-    let commits = steps.iter().filter(|step| matches!(step, DragEvent::Commit(_))).count();
+    let steps: Vec<EditEvent<(f32, bool)>> = steps.into_iter().map(|(_, step)| step).collect();
+    let begins = steps.iter().filter(|step| matches!(step, EditEvent::Begin { .. })).count();
+    let commits = steps.iter().filter(|step| matches!(step, EditEvent::Commit { .. })).count();
     assert_eq!((begins, commits), (1, 1), "one turn is one gesture: {steps:?}");
-    let (Some(DragEvent::Begin(first)), Some(DragEvent::Commit(total))) = (steps.first(), steps.last()) else {
+    let (Some(EditEvent::Begin { id, .. }), Some(EditEvent::Commit { after: total, .. })) = (steps.first(), steps.last()) else {
         panic!("the turn begins first and commits last: {steps:?}")
     };
-    let updates: Vec<f32> = steps.iter().filter_map(|step| if let DragEvent::Update((n, _)) = step { Some(*n) } else { None }).collect();
-    assert!(!updates.is_empty(), "the later notches update the turn: {steps:?}");
-    assert!(first.0 > 0.0, "a turn up counts up: {first:?}");
-    assert!(
-        updates.windows(2).all(|pair| pair[1] > pair[0]) && updates[0] > first.0,
-        "each update carries the turn so far, growing: {first:?} {updates:?}"
-    );
+    assert!(steps.iter().all(|step| step.id() == Some(*id)), "every event of the turn carries its id: {steps:?}");
+    let updates: Vec<f32> =
+        steps.iter().filter_map(|step| if let EditEvent::Update { value: (n, _), .. } = step { Some(*n) } else { None }).collect();
+    assert!(updates.first().is_some_and(|first| *first > 0.0), "a turn up counts up from its first notch: {updates:?}");
+    assert!(updates.windows(2).all(|pair| pair[1] > pair[0]), "each update carries the turn so far, growing: {updates:?}");
     assert_eq!(updates.last().copied(), Some(total.0), "the commit carries the whole turn");
     assert!(!total.1, "a turn without Shift is for its own row");
+
+    rig.clear();
+    rig.turn(at, Modifiers::ALT);
+    let next = rig.height_steps();
+    assert!(
+        !next.is_empty() && next.iter().all(|(_, step)| step.id().is_some_and(|next| next != *id)),
+        "the next turn is a gesture of its own: {id:?} then {next:?}"
+    );
 
     let mut rig = rows(AltWheel::Zoom);
     let at = rig.cell(BASS, &stack::NAME).center();
