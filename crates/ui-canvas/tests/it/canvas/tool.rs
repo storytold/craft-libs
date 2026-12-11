@@ -24,6 +24,7 @@ use craft_ui::primitives::Draw;
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::commands::{self, AppCatalog, Binding, CommandDef, CommandGate, CommandInput, CommandSet as _, FirePhase, FireSource, Scope};
 use craft_ui::runtime::drag;
+use craft_ui::runtime::env::with_env;
 use craft_ui::runtime::frame;
 use craft_ui::runtime::windows::WindowHost;
 use craft_ui::style::{DataColor, StyleCx};
@@ -99,6 +100,123 @@ impl CanvasTool for Recorder {
 }
 
 const BY: Vec2 = Vec2::new(60.0, 40.0);
+
+/// A brush-like tool that keeps the pressure and the place each move hands it.
+#[derive(Default)]
+struct Pressures {
+    drags: Vec<f32>,
+    at: Vec<Pos2>,
+}
+
+impl CanvasTool for Pressures {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, _: &mut ToolContext<'_>) {
+        self.drags.push(pointer.sample.pressure);
+        self.at.push(pointer.pos);
+    }
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn takes_every_move(&self) -> bool {
+        true
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the Brush tool")
+    }
+}
+
+fn pen_touch(phase: egui::TouchPhase, pos: Pos2, force: Option<f32>) -> egui::Event {
+    egui::Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(0), phase, pos, force }
+}
+
+#[trial]
+fn a_force_less_touch_event_keeps_the_passes_last_reading() {
+    let mut fixture = ToolFixture::new("Document", Pressures::default());
+    let from = fixture.canvas().center();
+    let (firm, light) = (0.9, 0.2);
+    let step = Vec2::new(12.0, 0.0);
+    let frames = fixture.fixture();
+    frames.frame(vec![pointer::moved(from)]);
+    frames.frame(vec![pen_touch(egui::TouchPhase::Start, from, Some(firm)), pointer::press(from)]);
+    // A light reading, then a move of the same touch that carries no force, in one pass.
+    frames.frame(vec![
+        pen_touch(egui::TouchPhase::Move, from + step, Some(light)),
+        pen_touch(egui::TouchPhase::Move, from + step * 2.0, None),
+        pointer::moved(from + step * 2.0),
+    ]);
+    let to = from + step * 3.0;
+    frames.frame(vec![pen_touch(egui::TouchPhase::End, to, None), pointer::moved(to), pointer::release(to)]);
+    frames.frame(Vec::new());
+    let tool = fixture.tool();
+    assert!(
+        tool.drags.iter().all(|pressure| *pressure < (firm + light) / 2.0),
+        "every move reads the light reading, not the press's: {:?}",
+        tool.drags
+    );
+}
+
+#[trial]
+fn the_last_move_of_a_pen_stroke_keeps_the_pens_pressure_when_the_lift_carries_none() {
+    let mut fixture = ToolFixture::new("Document", Pressures::default());
+    let from = fixture.canvas().center();
+    let (firm, light) = (0.9, 0.2);
+    let step = Vec2::new(12.0, 0.0);
+    let frames = fixture.fixture();
+    frames.frame(vec![pointer::moved(from)]);
+    frames.frame(vec![pen_touch(egui::TouchPhase::Start, from, Some(firm)), pointer::press(from)]);
+    frames.frame(vec![pen_touch(egui::TouchPhase::Move, from + step, Some(light)), pointer::moved(from + step)]);
+    // A Windows Ink pen lifting: the pass holds the touch's end, which carries no force, the last move and the release.
+    let to = from + step * 2.0;
+    frames.frame(vec![pen_touch(egui::TouchPhase::End, to, None), pointer::moved(to), pointer::release(to)]);
+    frames.frame(Vec::new());
+    let tool = fixture.tool();
+    let last = tool.drags.last().copied();
+    assert!(
+        last.is_some_and(|pressure| pressure < (firm + light) / 2.0),
+        "the last move reads the pen's last pressure, nearer the light move than the firm press: {:?}",
+        tool.drags
+    );
+}
+
+#[trial]
+fn a_pen_hovering_in_its_lifts_pass_neither_presses_the_strokes_end_nor_extends_it() {
+    let mut fixture = ToolFixture::new("Document", Pressures::default());
+    let from = fixture.canvas().center();
+    let (firm, light) = (0.9, 0.2);
+    let step = Vec2::new(12.0, 0.0);
+    let frames = fixture.fixture();
+    frames.frame(vec![pointer::moved(from)]);
+    frames.frame(vec![pen_touch(egui::TouchPhase::Start, from, Some(firm)), pointer::press(from)]);
+    frames.frame(vec![pen_touch(egui::TouchPhase::Move, from + step, Some(light)), pointer::moved(from + step)]);
+    // A Windows pen lifting, in the order egui-winit hands it on: the last contact move, the touch's end and the
+    // release, then the pen hovering on past the release in the same pass, with no force.
+    let (to, hover) = (from + step * 2.0, from + step * 3.0);
+    frames.frame(vec![
+        pen_touch(egui::TouchPhase::Move, to, None),
+        pointer::moved(to),
+        pen_touch(egui::TouchPhase::End, to, None),
+        pointer::release(to),
+        egui::Event::PointerGone,
+        pen_touch(egui::TouchPhase::Move, hover, None),
+        pointer::moved(hover),
+    ]);
+    frames.frame(Vec::new());
+    let tool = fixture.tool();
+    assert!(
+        tool.drags.iter().all(|pressure| *pressure < (firm + light) / 2.0),
+        "every move reads the pen's light pressure, not a full or the press's: {:?}",
+        tool.drags
+    );
+    assert!(tool.at.iter().all(|at| at.x <= to.x), "no move lands past the release: {:?} (release at {to:?})", tool.at);
+}
 
 #[trial]
 fn a_drag_reaches_the_tool_as_one_press_drags_and_one_release() {
@@ -1878,6 +1996,120 @@ fn space_in_a_canvas_without_the_momentary_set_reaches_the_window_binding() {
     assert!(!space_runs_the_app_command(false, MomentaryKeys::Taken), "by default the canvas keeps Space without the momentary set too");
 }
 
+/// An app can pass Space through an individual `Canvas` (`Canvas::momentary_keys`) or subtree (`with_env`) that
+/// runs no momentary tools — including a canvas with no `ToolHost` — while leaving other canvases at `Taken`.
+#[trial]
+fn momentary_keys_can_be_passed_on_per_canvas_or_subtree() {
+    const PLAY: &str = "spacePerCanvasTrial.play";
+
+    enum Target {
+        PerCanvas(Option<MomentaryKeys>),
+        Subtree(bool),
+    }
+
+    let space_reaches_app = |target: Target, with_host: bool, hover_while_elsewhere_focused: bool| {
+        let log = Log::default();
+        let main = Rc::new(RefCell::new(Probe::new("main", &log)));
+        let canvas = Rc::new(Cell::new(Id::NULL));
+        let shown_canvas = Rc::clone(&canvas);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = Button::new("Elsewhere").show(ui);
+            let show_canvas = |ui: &mut egui::Ui, per_canvas: Option<MomentaryKeys>| {
+                let mut builder = Canvas::new("Document").document(DOCUMENT);
+                if let Some(keys) = per_canvas {
+                    builder = builder.momentary_keys(keys);
+                }
+                let shown = builder.show(ui, |ui, cx| {
+                    if with_host && let Some(pass) = tool_pass(&cx.env) {
+                        let _ = ToolHost::new().run(ui, &pass, &mut *main.borrow_mut());
+                    }
+                });
+                shown_canvas.set(shown.output.response.id);
+            };
+            match target {
+                Target::PerCanvas(keys) => show_canvas(ui, keys),
+                Target::Subtree(passed_on) => {
+                    if passed_on {
+                        with_env(
+                            ui,
+                            |o| {
+                                o.values.set(MomentaryKeys::PassedOn);
+                            },
+                            |ui| show_canvas(ui, None),
+                        );
+                    } else {
+                        show_canvas(ui, None);
+                    }
+                }
+            }
+        });
+        let space = Binding::parse("Space").expect("the trial's chord parses");
+        let catalog =
+            AppCatalog::new(vec![CommandDef::new(PLAY, "Play", Scope::app()).with_default(space)], 1).expect("the trial's catalog is taken");
+        fixture.commands(CommandInput::new().catalog(catalog)).settle();
+        if hover_while_elsewhere_focused {
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+            assert_ne!(fixture.focused(), Some(canvas.get()), "first Tab focuses the button");
+            let rect = fixture.by_role(Role::CANVAS)[0].rect;
+            fixture.frame(vec![pointer::moved(rect.center())]).settle();
+        } else {
+            fixture.key(Key::Tab, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle().idle(4);
+            assert_eq!(fixture.focused(), Some(canvas.get()), "second Tab focuses the canvas");
+        }
+        frame::take_output(fixture.ctx());
+        fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]).frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+        frame::take_output(fixture.ctx()).fired.iter().any(|fired| fired.command.id.as_str() == PLAY)
+    };
+
+    assert!(!space_reaches_app(Target::PerCanvas(None), true, false), "default keeps Space with a non-momentary host");
+    assert!(
+        space_reaches_app(Target::PerCanvas(Some(MomentaryKeys::PassedOn)), true, false),
+        "Canvas::momentary_keys(PassedOn) passes Space through a non-momentary host"
+    );
+    assert!(!space_reaches_app(Target::PerCanvas(None), false, false), "default keeps Space with no ToolHost");
+    assert!(
+        space_reaches_app(Target::PerCanvas(Some(MomentaryKeys::PassedOn)), false, false),
+        "Canvas::momentary_keys(PassedOn) passes Space through a canvas without a ToolHost"
+    );
+    assert!(
+        space_reaches_app(Target::PerCanvas(Some(MomentaryKeys::PassedOn)), false, true),
+        "Canvas::momentary_keys(PassedOn) passes Space when hovered over a canvas without a ToolHost"
+    );
+    assert!(!space_reaches_app(Target::Subtree(false), true, false), "sibling outside with_env keeps Space");
+    assert!(space_reaches_app(Target::Subtree(true), true, false), "with_env(PassedOn) passes Space through a non-momentary host");
+    assert!(!space_reaches_app(Target::Subtree(false), false, false), "sibling without ToolHost outside with_env keeps Space");
+    assert!(space_reaches_app(Target::Subtree(true), false, false), "with_env(PassedOn) passes Space through a canvas without a ToolHost");
+}
+
+/// `Canvas::momentary_keys` is the canvas's own: a canvas nested in the body of a canvas that passes Space on still
+/// keeps Space, as `Taken` is its default.
+#[trial]
+fn momentary_keys_of_a_canvas_do_not_reach_a_canvas_nested_in_its_body() {
+    const PLAY: &str = "spaceNestedTrial.play";
+    let inner = Rc::new(Cell::new(Id::NULL));
+    let shown_inner = Rc::clone(&inner);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = Canvas::new("Outer").document(DOCUMENT).momentary_keys(MomentaryKeys::PassedOn).show(ui, |ui, _| {
+            let nested = Canvas::new("Inner").document(DOCUMENT).show(ui, |_, _| {});
+            shown_inner.set(nested.output.response.id);
+        });
+    });
+    let space = Binding::parse("Space").expect("the trial's chord parses");
+    let catalog = AppCatalog::new(vec![CommandDef::new(PLAY, "Play", Scope::app()).with_default(space)], 1).expect("the trial's catalog is taken");
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    for _ in 0..4 {
+        if fixture.focused() == Some(inner.get()) {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).settle().idle(4);
+    }
+    assert_eq!(fixture.focused(), Some(inner.get()), "Tab reaches the nested canvas");
+    frame::take_output(fixture.ctx());
+    fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]).frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+    let reached = frame::take_output(fixture.ctx()).fired.iter().any(|fired| fired.command.id.as_str() == PLAY);
+    assert!(!reached, "the nested canvas keeps Space");
+}
+
 /// A canvas under a dialog that keeps the canvas: returns the fixture, the app's view and the canvas's rect.
 fn kept_canvas<T: CanvasTool + 'static>(tool: Rc<RefCell<T>>) -> CanvasRig<Rect> {
     let view = Rc::new(Cell::new(None::<CanvasView>));
@@ -1970,9 +2202,14 @@ type HideableRig = (Fixture, Rc<Cell<Option<CanvasView>>>, Rc<RefCell<Momentary>
 /// A canvas with the momentary set kept outside it, shown only while `shown` is set, so a frame can pass without it:
 /// returns the fixture, the app's view and the set.
 fn hideable_momentary_canvas(main: Probe, shown: Rc<Cell<bool>>) -> HideableRig {
+    hideable_momentary_canvas_with(main, shown, NavigationOptions::default())
+}
+
+/// [`hideable_momentary_canvas`] with the momentary set's navigation `options`.
+fn hideable_momentary_canvas_with(main: Probe, shown: Rc<Cell<bool>>, options: NavigationOptions) -> HideableRig {
     let main = RefCell::new(main);
     let view = Rc::new(Cell::new(None::<CanvasView>));
-    let set = Rc::new(RefCell::new(Momentary::new(NavigationOptions::default())));
+    let set = Rc::new(RefCell::new(Momentary::new(options)));
     let (shown_view, shown_set) = (Rc::clone(&view), Rc::clone(&set));
     let mut fixture = Fixture::new(move |ui| {
         if !shown.get() {
@@ -2028,6 +2265,47 @@ fn space_held_keeps_the_momentary_hand_across_quiet_passes() {
     fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]).frame(vec![pointer::release(at + BY)]).settle();
     assert_ne!(view.get().expect("the canvas ran").center, before, "the press with Space down pans");
     assert!(!log.borrow().iter().any(|call| call == "main press"), "the selected tool sees no press: {:?}", log.borrow());
+}
+
+/// Holds Space over a momentary canvas, pans with a drag during which the key auto-repeats, and lets Space go after the
+/// drag ends (`up_after_drag`) or during it. The host claims plain Space while its gesture runs, so the repeat is a
+/// claimed press; the release still belongs to the first press and ends the Hand, and the next drag is the selected
+/// tool's. Flick Panning is off, so the pan stops at its release and a later view change is the next drag's.
+fn space_repeat_mid_pan_then_release(up_after_drag: bool) {
+    let log = Log::default();
+    let shown = Rc::new(Cell::new(true));
+    let mut options = NavigationOptions::default();
+    options.flick_panning = false;
+    let (mut fixture, view, set) = hideable_momentary_canvas_with(Probe::new("main", &log), shown, options);
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    let repeat = || craft_ui::testing::input::key_repeat(Key::Space, Modifiers::NONE);
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
+    assert_eq!(set.borrow().held(), Some(MomentaryCommands::Hand), "Space holds the Hand");
+    fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY * 0.5)]).settle();
+    fixture.frame(vec![repeat(), craft_ui::testing::input::text(" ")]).frame(vec![pointer::moved(at + BY)]).settle();
+    if up_after_drag {
+        fixture.frame(vec![pointer::release(at + BY)]).frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+    } else {
+        fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).frame(vec![pointer::release(at + BY)]).settle();
+    }
+    fixture.frame(vec![pointer::moved(at)]).settle();
+    assert_eq!(set.borrow().held(), None, "the Hand ends with the key");
+    let before = view.get().expect("the canvas ran").center;
+    fixture.frame(vec![pointer::press(at)]).frame(vec![pointer::moved(at + BY)]).frame(vec![pointer::release(at + BY)]).settle();
+    assert_eq!(view.get().expect("the canvas ran").center, before, "the press after the key is up pans nothing");
+    assert!(log.borrow().iter().any(|call| call == "main press"), "the selected tool takes the press: {:?}", log.borrow());
+}
+
+/// A Space repeat during a pan, with the key let go after the drag ends, still ends the momentary Hand.
+#[trial]
+fn space_repeat_mid_pan_then_release_after_the_drag_ends_the_momentary_hand() {
+    space_repeat_mid_pan_then_release(true);
+}
+
+/// A Space repeat during a pan, with the key let go before the drag ends, still ends the momentary Hand.
+#[trial]
+fn space_repeat_mid_pan_then_release_during_the_drag_ends_the_momentary_hand() {
+    space_repeat_mid_pan_then_release(false);
 }
 
 /// Space held while the canvas is hidden keeps the Hand when the canvas returns.

@@ -32,9 +32,9 @@ pub use board::note_unfocused_keys_layer;
 #[cfg(feature = "testing")]
 pub(crate) use board::observe_fired;
 pub(crate) use board::publish as publish_for;
-pub(crate) use board::runs_now;
 pub(crate) use board::take as take_for_instance;
 pub use board::take_key_fired;
+pub(crate) use board::{app_runs_now, runs_now};
 pub(crate) use board::{
     begin, binds_scoped, edit_chords, end, install, note_focus, register_instance, set_input, take_declined, take_delivered, take_dimmed, take_fired,
     window_shortcuts,
@@ -282,7 +282,7 @@ pub enum FireSource {
 pub enum FirePhase {
     /// The press.
     Press,
-    /// A repeat of a held key, with `RootEnv::shortcuts_repeat` on.
+    /// A repeat of a held key allowed by the receiving viewport's command repeat policy.
     Repeat,
     /// The release of a momentary command's or a tool's key: a momentary command ends here, and a spring-loaded tool
     /// gives back the previous one.
@@ -577,6 +577,7 @@ pub struct CommandInput {
     pub(crate) gate: Option<CommandGate>,
     pub(crate) catalog: Option<AppCatalog>,
     pub(crate) holds: Option<f64>,
+    pub(crate) shortcut_repeats: Option<(ViewportId, Arc<[String]>)>,
     pub(crate) paste_reads_clipboard: bool,
 }
 
@@ -606,6 +607,18 @@ impl CommandInput {
     #[must_use]
     pub fn holds(mut self, delay: Option<f64>) -> Self {
         self.holds = delay;
+        self
+    }
+
+    /// Overrides the root shortcut-repeat setting for one viewport for the coming frame.
+    ///
+    /// A non-empty list enables repeats of the winning command when its id is listed, even when
+    /// the root setting is off. An empty list disables repeats in that viewport. A viewport with
+    /// no override uses the root setting. Calling this method again replaces the prior viewport
+    /// and list on this input.
+    #[must_use]
+    pub fn shortcut_repeats(mut self, viewport: ViewportId, command_ids: Arc<[String]>) -> Self {
+        self.shortcut_repeats = Some((viewport, command_ids));
         self
     }
 
@@ -806,6 +819,9 @@ struct ShownFact {
     layer: LayerKey,
     rect: egui::Rect,
     label: Label,
+    /// The clip a bound component must lie wholly inside.
+    /// A holder retains its existing unconditional registration.
+    clip: Option<crate::runtime::Clip>,
 }
 
 /// What a [`ShownFact`] shows: a bound component's command, or the commands a container holds.
@@ -816,6 +832,29 @@ enum ShownCommands {
 }
 
 impl ShownFact {
+    /// Whether this registration is shown at its current place.
+    fn is_shown(&self) -> bool {
+        self.clip.is_none_or(|clip| clip.rect().contains_rect(self.rect))
+    }
+
+    /// Keep the visibility condition in the journal even when the
+    /// component is clipped. A replay evaluates it at the new place.
+    fn register(self, ctx: &Context) {
+        crate::runtime::replay::journal(
+            ctx,
+            || self.clone(),
+            |ctx, fact| {
+                if fact.is_shown() {
+                    Facts::register_unjournaled(ctx, fact.clone());
+                }
+            },
+        );
+
+        if self.is_shown() {
+            Facts::register_unjournaled(ctx, self);
+        }
+    }
+
     /// Whether the fact shows `command`.
     fn shows(&self, command: &CommandRef) -> bool {
         match &self.commands {
@@ -825,35 +864,35 @@ impl ShownFact {
     }
 }
 
-/// A replay moves the rect; the rest stays.
+/// A replay moves the rect and its clipping condition.
 impl Shift for ShownFact {
     fn shifted(&self, by: &RecordShift) -> Self {
-        ShownFact { rect: self.rect.shifted(by), ..self.clone() }
+        ShownFact { rect: self.rect.shifted(by), clip: self.clip.shifted(by), ..self.clone() }
     }
 
     fn snapped(&self, to: &Self, within: f32) -> Self {
-        ShownFact { rect: self.rect.snapped(&to.rect, within), ..self.clone() }
+        ShownFact { rect: self.rect.snapped(&to.rect, within), clip: self.clip.snapped(&to.clip, within), ..self.clone() }
     }
 }
 
 /// Registers `commands` as shown for the next pass of the running viewport.
-fn register_shown(ctx: &Context, layer: LayerKey, rect: egui::Rect, label: Label, commands: ShownCommands) {
-    Facts::register(ctx, ShownFact { commands, layer, rect, label });
+fn register_shown(ctx: &Context, layer: LayerKey, rect: egui::Rect, label: Label, commands: ShownCommands, clip: Option<crate::runtime::Clip>) {
+    ShownFact { commands, layer, rect, label, clip }.register(ctx);
 }
 
 /// Records that a container at `rect` holds `commands`, for this pass and viewport. Not [`CommandInput::holds`], which
 /// turns hold bindings on.
 pub fn holds(ctx: &Context, layer: LayerKey, rect: egui::Rect, commands: &Arc<[CommandRef]>, label: Label) {
     if !commands.is_empty() {
-        register_shown(ctx, layer, rect, label, ShownCommands::Held(Arc::clone(commands)));
+        register_shown(ctx, layer, rect, label, ShownCommands::Held(Arc::clone(commands)), None);
     }
 }
 
-/// Records that the bound component of `command` was shown at `rect` in `layer`, with `label`, for this pass and
-/// viewport: the report step calls it for a component wholly inside its clip.
-// PLAN: the caller is the report step (menus-w3); until it lands nothing in this crate calls it.
-pub(crate) fn note_shown(ctx: &Context, layer: LayerKey, rect: egui::Rect, label: Label, command: &Arc<CommandRef>) {
-    register_shown(ctx, layer, rect, label, ShownCommands::Bound(Arc::clone(command)));
+/// Records a bound component and the clip it must lie wholly inside.
+/// A replay reevaluates that condition before registering the command
+/// as shown for the pass and viewport.
+pub(crate) fn note_shown(ctx: &Context, layer: LayerKey, rect: egui::Rect, label: Label, command: &Arc<CommandRef>, clip: egui::Rect) {
+    register_shown(ctx, layer, rect, label, ShownCommands::Bound(Arc::clone(command)), Some(crate::runtime::Clip::new(clip)));
 }
 
 /// How many shown-command registrations the running viewport's last pass made: one per bound component and one per

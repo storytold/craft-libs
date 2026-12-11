@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.22.4
+        uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
@@ -68,7 +68,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.22.4
+        uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
@@ -89,7 +89,7 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.22.4
+        uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
@@ -104,7 +104,7 @@ jobs:
           # The archive's SHA-256 (scripts/fetch-opus-vectors.sh checks it).
           key: opus-testvectors-rfc8251-6b26a22f
       - name: Install FFmpeg
-        uses: storytold/craft-common-actions/actions/install-apt-packages@be5bc5fc0f00cc0e20023f0d64f077de13e9da32
+        uses: storytold/craft-common-actions/actions/install-apt-packages@18fba6c22626f6eab1745e9059375e57a446eb45
         with:
           packages: ffmpeg
       - name: Build tests while fetching the Opus vectors

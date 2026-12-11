@@ -153,6 +153,12 @@ pub trait ClipboardBackend: Send {
     fn owns(&mut self) -> Option<bool> {
         None
     }
+    /// If the last [`write`](Self::write) wrote a bitmap's pixels rather than a caller-supplied
+    /// encoded flavor (so reading that flavor back may return the platform's own encoding), the
+    /// [`image_signature`](crate::clipboard::image_signature) of those pixels.
+    fn written_image_signature(&self) -> Option<u64> {
+        None
+    }
     /// Whether a late paste arrived since the last call.
     fn take_arrived(&mut self) -> bool {
         false
@@ -201,6 +207,9 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
     fn owns(&mut self) -> Option<bool> {
         (**self).owns()
     }
+    fn written_image_signature(&self) -> Option<u64> {
+        (**self).written_image_signature()
+    }
     fn take_arrived(&mut self) -> bool {
         (**self).take_arrived()
     }
@@ -227,6 +236,7 @@ pub struct SystemClipboard {
     decode: Option<Decode>,
     offer: offer::Offer,
     owner: [u8; 16],
+    written_image: Option<u64>,
 }
 
 /// The app's decoder for encoded bitmaps ([`SystemClipboard::decoder`]).
@@ -254,7 +264,7 @@ fn owner_token() -> [u8; 16] {
 impl SystemClipboard {
     /// A clipboard that connects to the system clipboard on first use.
     pub fn new() -> Self {
-        Self { handle: Reopen::new(&UNAVAILABLE_LOGGED), decode: None, offer: offer::Offer::new(), owner: owner_token() }
+        Self { handle: Reopen::new(&UNAVAILABLE_LOGGED), decode: None, offer: offer::Offer::new(), owner: owner_token(), written_image: None }
     }
 
     /// Decodes a `image/png` flavor to pixels for [`ClipboardBackend::write`](crate::clipboard::ClipboardBackend::write), which hands the
@@ -263,6 +273,28 @@ impl SystemClipboard {
     pub fn decoder(mut self, decode: impl Fn(&[u8]) -> Option<ClipboardImage> + Send + 'static) -> Self {
         self.decode = Some(Box::new(decode));
         self
+    }
+
+    /// Attaches the app's window or display handle so the Wayland `wl_data_device` fallback can
+    /// read and write the clipboard on compositors without `data-control` (GNOME, KDE KWin,
+    /// Niri, Flatpak sandboxes). Does nothing when `display` is not a Wayland display handle.
+    pub fn wayland_display<D>(mut self, display: std::sync::Arc<D>) -> Self
+    where
+        D: raw_window_handle::HasDisplayHandle + Send + Sync + 'static,
+    {
+        self.offer.attach_wayland_display(display);
+        self
+    }
+
+    /// Calls [`wayland_display`](Self::wayland_display) when `display` is `Some`.
+    pub fn with_wayland_display<D>(self, display: Option<std::sync::Arc<D>>) -> Self
+    where
+        D: raw_window_handle::HasDisplayHandle + Send + Sync + 'static,
+    {
+        match display {
+            Some(display) => self.wayland_display(display),
+            None => self,
+        }
     }
 
     /// True when the last attempt to open the clipboard found no backend at all.
@@ -285,16 +317,25 @@ impl SystemClipboard {
             // open. With nothing on offer, no clipboard at all answers Unavailable, as the other
             // reads do.
             let listed = offer::read_uri_list(&mut self.offer, FILE_LIST_BYTES)?.map(|list| parse_uri_list(&list, limit));
-            if listed.as_ref().is_some_and(|files| !files.is_empty()) {
+            if listed.as_deref().is_some_and(all_paths_exist) {
                 return Ok(listed);
             }
-            if let Some(list) = offer::read_gnome_copied_files(&mut self.offer, FILE_LIST_BYTES)? {
-                return Ok(Some(parse_gnome_copied_files(&list, limit)));
+            let gnome = if listed.as_ref().is_none_or(Vec::is_empty) {
+                offer::read_gnome_copied_files(&mut self.offer, FILE_LIST_BYTES)?.map(|list| parse_gnome_copied_files(&list, limit))
+            } else {
+                None
+            };
+            if gnome.as_deref().is_some_and(all_paths_exist) {
+                return Ok(gnome);
             }
-            if listed.is_none() {
+            let fallback = listed.filter(|files| !files.is_empty()).or_else(|| gnome.filter(|files| !files.is_empty()));
+            if let Some(files) = resolve_portal_or_fallback(offer::read_portal_files(&mut self.offer, limit), fallback)? {
+                return Ok(Some(files));
+            }
+            if !offer::uses_wayland_data_device(&mut self.offer) {
                 self.open()?;
             }
-            Ok(listed)
+            Ok(None)
         }
         #[cfg(not(all(unix, not(target_os = "macos"))))]
         {
@@ -305,6 +346,31 @@ impl SystemClipboard {
                 None => present(self.open()?.get().file_list(), false),
             }
         }
+    }
+}
+
+/// Whether a non-empty file list has every path locally accessible without portal retrieval.
+#[cfg(all(feature = "clipboard-system", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+pub(super) fn all_paths_exist(files: &[PathBuf]) -> bool {
+    !files.is_empty() && files.iter().all(|path| path.exists())
+}
+
+/// Resolves XDG FileTransfer portal results against a parsed URI-list fallback: non-empty portal
+/// results win, portal errors fall back to a non-empty parsed URI list, and errors without a
+/// fallback are propagated.
+#[cfg(all(feature = "clipboard-system", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+pub(super) fn resolve_portal_or_fallback(
+    portal: Result<Option<Vec<PathBuf>>, ClipboardError>,
+    fallback: Option<Vec<PathBuf>>,
+) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+    let fallback = fallback.filter(|files| !files.is_empty());
+    match portal {
+        Ok(Some(portal_files)) if !portal_files.is_empty() => Ok(Some(portal_files)),
+        Ok(_) => Ok(fallback),
+        Err(error) => match fallback {
+            Some(files) => Ok(Some(files)),
+            None => Err(error),
+        },
     }
 }
 
@@ -345,10 +411,22 @@ impl Default for SystemClipboard {
 impl ClipboardBackend for SystemClipboard {
     // pc: apps/photocraft/src/services.rs:702 clipboard_set_image (open on first use, "clipboard is busy")
     fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+        if let Some(result) = offer::try_wayland_write(&mut self.offer, flavors, self.decode.as_ref(), &self.owner) {
+            match result {
+                Err(ClipboardError::Unavailable) => {}
+                Ok(written) => {
+                    self.written_image = written.image_signature;
+                    return Ok(written.index);
+                }
+                Err(error) => return Err(error),
+            }
+        }
         self.open()?;
-        let Self { handle, offer, decode, owner } = self;
+        let Self { handle, offer, decode, owner, written_image } = self;
         let handle = handle.opened().ok_or(ClipboardError::Unavailable)?;
-        offer::write(handle, offer, flavors, decode.as_ref(), owner)
+        let written = offer::write(handle, offer, flavors, decode.as_ref(), owner)?;
+        *written_image = written.image_signature;
+        Ok(written.index)
     }
 
     // vectorcraft: crates/ui-egui/src/sysclip.rs:27 SystemClipboard::read
@@ -356,15 +434,26 @@ impl ClipboardBackend for SystemClipboard {
         for &mime in mimes {
             let found = match mime {
                 TEXT => {
-                    self.open()?;
-                    // On Windows read with its size checked first; elsewhere through arboard.
-                    let text = match offer::read_text(&mut self.offer, limit) {
+                    let text = match offer::read_wayland_text(&mut self.offer, limit) {
                         Some(text) => text?,
-                        None => present(self.open()?.get().text(), true)?,
+                        None => {
+                            self.open()?;
+                            // On Windows read with its size checked first; elsewhere through arboard.
+                            match offer::read_text(&mut self.offer, limit) {
+                                Some(text) => text?,
+                                None => present(self.open()?.get().text(), true)?,
+                            }
+                        }
                     };
                     text.map(|text| Flavor::text(&text))
                 }
-                HTML => present(self.open()?.get().html(), true)?.map(|html| Flavor::new(HTML, html.into_bytes())),
+                HTML => {
+                    let html = match offer::read_wayland_html(&mut self.offer, limit) {
+                        Some(html) => html?,
+                        None => present(self.open()?.get().html(), true)?,
+                    };
+                    html.map(|html| Flavor::new(HTML, html.into_bytes()))
+                }
                 RTF => offer::read_rtf(&mut self.offer, limit)?.map(|text| Flavor::new(RTF, text.into_bytes())),
                 // The bytes as the clipboard holds them; a read converts nothing to PNG. The PNG held may be one a
                 // write gave, or one made from its pixels when it was written (by this crate on Wayland, by arboard
@@ -396,6 +485,9 @@ impl ClipboardBackend for SystemClipboard {
 
     // pc: apps/photocraft/src/services.rs:714 clipboard_get_image, :536 wayland_clipboard_image, :601 clipboard_read
     fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+        if let Some(read) = offer::read_wayland_image(&mut self.offer, limit) {
+            return read;
+        }
         // On Windows the bitmap is decoded here (`CF_DIB` too, and an untrusted header refused), not by arboard.
         self.open()?;
         if let Some(read) = offer::read_image(&mut self.offer, limit) {
@@ -436,6 +528,7 @@ impl ClipboardBackend for SystemClipboard {
     fn try_read_later(&mut self, mimes: &[&str], limit: u64) -> Result<Option<TryLaterRead>, ClipboardError> {
         // The list of formats on offer, asked for once per call: an X11 owner that doesn't answer costs one wait.
         let mut offered = None;
+        let wayland_client = self.offer.wayland_client();
         read_later_deferring_bitmaps(
             self,
             mimes,
@@ -446,10 +539,19 @@ impl ClipboardBackend for SystemClipboard {
                 if cfg!(all(unix, not(target_os = "macos"))) && mime == URI_LIST && offer::holds(&mut clipboard.offer, mime, &mut offered) {
                     return Ok(true);
                 }
-                clipboard.open()?;
+                if !offer::uses_wayland_data_device(&mut clipboard.offer) {
+                    clipboard.open()?;
+                }
                 Ok(offer::holds(&mut clipboard.offer, mime, &mut offered))
             },
-            SystemClipboard::new,
+            move || {
+                let mut clipboard = SystemClipboard::new();
+                clipboard.offer.set_deferred(true);
+                if let Some(client) = wayland_client {
+                    clipboard.offer.attach_wayland_client(client);
+                }
+                clipboard
+            },
         )
     }
 
@@ -470,5 +572,9 @@ impl ClipboardBackend for SystemClipboard {
 
     fn owns(&mut self) -> Option<bool> {
         offer::owns(&mut self.offer, &self.owner)
+    }
+
+    fn written_image_signature(&self) -> Option<u64> {
+        self.written_image
     }
 }

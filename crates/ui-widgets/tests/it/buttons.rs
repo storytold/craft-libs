@@ -564,6 +564,24 @@ fn a_stacked_buttons_corners_stay_tighter_than_a_capsules() {
     assert!(corner(tile) < corner(inline), "a stacked split button's corners are tighter than the capsule's");
 }
 
+/// A round icon button's surface is a circle on its square: its corner reaches half its side, where a square one keeps
+/// tighter control corners.
+#[trial]
+fn a_round_icon_buttons_surface_is_a_circle_on_its_square() {
+    use craft_ui::buttons::IconButtonShape;
+    let icon = std::any::type_name::<IconButton<'static>>();
+    let corner = |shape: IconButtonShape| {
+        let (look, side) = seen(icon, "Close", move |ui| {
+            let _ = IconButton::new(IconId::new("close")).label("Close").size(ControlSize::Md).shape(shape).show(ui);
+        });
+        (f32::from(look.expect("the icon button has a surface").radius.nw), side)
+    };
+    let (round, side) = corner(IconButtonShape::Round);
+    let (square, _) = corner(IconButtonShape::Square);
+    assert!(round >= side / 2.0 - 0.5, "a round button's corner reaches half its side: {round} against {side}");
+    assert!(square < round, "a square button keeps tighter corners: {square} against {round}");
+}
+
 /// Shows `show` where a ribbon group shows its content.
 fn in_ribbon(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
     with_env(

@@ -426,7 +426,7 @@ pub struct Inherited {
     pub(crate) tab_toggles_chrome: bool,
     /// `RootEnv::escape_leaves_fields`.
     pub(crate) escape_leaves_fields: bool,
-    /// `RootEnv::shortcuts_repeat`: the key stage reads only it, so no view's key covers it.
+    /// `RootEnv::shortcuts_repeat`: the default used when command dispatch has no viewport override.
     pub(crate) shortcuts_repeat: bool,
     /// `RootEnv::cursor_follows_zoom`: painted cursor images follow the interface zoom.
     pub(crate) cursor_follows_zoom: bool,

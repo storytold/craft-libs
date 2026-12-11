@@ -102,6 +102,10 @@ struct Sequence {
     transitions: Vec<craft_timeline::ui::TransitionInfo>,
     /// The clips whose start is a through edit.
     through_edits: Vec<ClipId>,
+    /// Mark In and Mark Out.
+    in_out: (Option<Tick>, Option<Tick>),
+    /// Whether snapping is on.
+    snap: bool,
 }
 
 impl TimelineModel for Sequence {
@@ -119,6 +123,10 @@ impl TimelineModel for Sequence {
 
     fn markers(&self) -> &[craft_timeline::Marker] {
         &self.markers
+    }
+
+    fn in_out(&self) -> (Option<Tick>, Option<Tick>) {
+        self.in_out
     }
 
     fn transitions(&self, track: TrackId, _: TimeRange) -> Vec<craft_timeline::ui::TransitionInfo> {
@@ -197,7 +205,7 @@ impl TimelineModel for Sequence {
 const PATCHED_SOURCE: &str = "S1";
 
 /// One pass of the panel over `sequence`, as a host shows it: the bin's item first when the panes take drops, then the
-/// panel; the host applies the selection the panel reports and keeps every edit.
+/// panel; the host applies the selection and the playhead the panel reports and keeps every edit.
 fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
     let mut sequence = sequence.borrow_mut();
     if sequence.drops {
@@ -208,10 +216,11 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
     }
     let (tool, no_modifier_trims, drops, faces) = (sequence.tool, sequence.no_modifier_trims, sequence.drops, sequence.faces.clone());
     let switch_parts = sequence.switch_parts.clone();
-    let (lead, span_drops) = (sequence.lead, sequence.span_drops);
+    let (lead, span_drops, snap) = (sequence.lead, sequence.span_drops, sequence.snap);
     // Keyed as a host keys it, so each track row carries its track key.
     let mut timeline = Timeline::new("Timeline", &mut *sequence)
         .automation_key("timeline")
+        .snap(snap)
         .tool(tool)
         .no_modifier_trims(no_modifier_trims)
         .switch_parts(switch_parts);
@@ -248,6 +257,13 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
                 }
                 None => sequence.selection.push(*clip),
             },
+            // The ruler leaves the playhead out of a scrub's snap targets by the time it scrubbed to, so the model's
+            // playhead follows the scrub as a host's does.
+            TimelineEdit::Playhead(event) => {
+                if let Some(at) = event.landed() {
+                    sequence.playhead = *at;
+                }
+            }
             _ => {}
         }
     }
@@ -299,6 +315,8 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         markers: Vec::new(),
         transitions: Vec::new(),
         through_edits: Vec::new(),
+        in_out: (None, None),
+        snap: false,
     }));
     let shown = sequence.clone();
     let mut fixture = Fixture::new(move |ui| show(&shown, ui));
@@ -377,14 +395,8 @@ fn a_listed_through_edit_is_marked_on_its_cut() {
 #[trial]
 fn the_tracks_node_starts_below_the_ruler() {
     let panel = panel();
-    let tree = panel.fixture.tree();
     let tracks = keyed_target(&panel.fixture, "timeline.tracks");
-    let ruler = panel
-        .fixture
-        .by_role(Role::SLIDER)
-        .into_iter()
-        .find(|target| tree.name_of(target.node) == Some("Overview"))
-        .expect("the ruler is a slider named Overview");
+    let ruler = panel.ruler();
     assert!(tracks.rect.top() >= ruler.rect.bottom(), "the tracks ({:?}) start at or below the ruler ({:?})", tracks.rect, ruler.rect);
     let v1 = panel.in_row("Clip", panel.row("V1"));
     assert!(tracks.rect.contains(v1.rect.center()), "the tracks ({:?}) cover a clip's lane ({:?})", tracks.rect, v1.rect);
@@ -553,6 +565,16 @@ impl Panel {
             .unwrap_or_else(|| panic!("no row named {name}"))
     }
 
+    /// The ruler: the slider named Overview.
+    fn ruler(&self) -> Target {
+        let tree = self.fixture.tree();
+        self.fixture
+            .by_role(Role::SLIDER)
+            .into_iter()
+            .find(|target| tree.name_of(target.node) == Some("Overview"))
+            .expect("the ruler is a slider named Overview")
+    }
+
     /// The node whose name contains `name` and which lies inside `row`.
     fn in_row(&self, name: &str, row: Rect) -> Target {
         let tree = self.fixture.tree();
@@ -654,7 +676,7 @@ fn the_last_audio_rows_bottom_edge_grabs_from_either_side_of_its_line() {
 const RESIZE_TRAVEL: f32 = 10.0;
 
 /// The rounding slack of a measured point.
-const SLACK: f32 = 0.5;
+pub(crate) const SLACK: f32 = 0.5;
 
 /// The ruler and the lanes share one time origin: the ruler starts where the lanes do and spans the time area, so a clip
 /// sits under its time on the ruler. The headers hold only the switches some track has: no track here has a sync lock.
@@ -662,12 +684,7 @@ const SLACK: f32 = 0.5;
 fn the_ruler_starts_where_the_lanes_do_and_the_headers_hold_only_switches_some_track_has() {
     let panel = panel();
     let tree = panel.fixture.tree();
-    let ruler = panel
-        .fixture
-        .by_role(Role::SLIDER)
-        .into_iter()
-        .find(|target| tree.name_of(target.node) == Some("Overview"))
-        .expect("the ruler is a slider named Overview");
+    let ruler = panel.ruler();
     assert!(ruler.rect.width() > PANEL_ROOM.x / 2.0, "the ruler spans the time area: {:?}", ruler.rect);
     let clip = panel.in_row("Clip", panel.row("V1"));
     let at = CLIP_START_SECONDS as f32 * PANEL_POINTS_PER_SECOND as f32;
@@ -680,6 +697,106 @@ fn the_ruler_starts_where_the_lanes_do_and_the_headers_hold_only_switches_some_t
     let named = |words: &str| tree.keys().into_iter().any(|key| tree.name_of(key).is_some_and(|name| name.contains(words)));
     assert!(named("Toggle track targeting"), "every track has a target switch");
     assert!(!named("Toggle Sync Lock"), "no track has a sync lock, so no header has its column");
+}
+
+/// A zoom at which a frame is about ten points wide, at the panel's 29.97 fps and at 30 fps, so a span's edges are told
+/// apart a frame either way.
+pub(crate) const FRAME_POINTS_PER_SECOND: f64 = 300.0;
+/// The frames the In/Out trials mark In and Out on: inside the time area at that zoom, before the clips start.
+pub(crate) const MARK_IN_FRAME: i64 = 15;
+pub(crate) const MARK_OUT_FRAME: i64 = 24;
+/// Frames enough for the view's zoom to ease to a new zoom.
+const ZOOM_EASE_FRAMES: usize = 60;
+
+/// The filled rects among `shapes` whose left edge is at `x` and that are wider than `least`: the shades of a span
+/// that starts there, without the ticks and lines that stand on its edge.
+pub(crate) fn fills_from(shapes: &[egui::Shape], x: f32, least: f32) -> Vec<Rect> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.fill.a() > 0 && (rect.rect.left() - x).abs() < SLACK && rect.rect.width() > least => Some(rect.rect),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The ruler's band and every lane's wash cover the frames In through Out, the Out frame in: they share both edges, at
+/// the bounds of those frames on the axis, and In on Out covers its one frame.
+#[trial]
+fn the_lanes_wash_and_the_rulers_band_cover_the_frames_in_through_out() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.view = TimeView::new(Tick::ZERO, FRAME_POINTS_PER_SECOND));
+    panel.fixture.idle(ZOOM_EASE_FRAMES);
+    for (first, last) in [(MARK_IN_FRAME, MARK_OUT_FRAME), (MARK_IN_FRAME, MARK_IN_FRAME)] {
+        panel.set(|sequence| sequence.in_out = (Some(RATE.tick_of(first)), Some(RATE.tick_of(last))));
+        let (rows, axis) = {
+            let sequence = panel.sequence.borrow();
+            (sequence.rows.clone(), sequence.axis.expect("the panel ran its body"))
+        };
+        let left = rows.first().expect("the panel shows rows").lane_left;
+        let (from, to) = (axis.x_of(RATE.tick_of(first), left), axis.x_of(RATE.tick_of(last + 1), left));
+        let fills = fills_from(&panel.fixture.frame_shapes(), from, (to - from) / 2.0);
+        let ruler = panel.ruler().rect.expand(SLACK);
+        let band = *fills.iter().find(|fill| ruler.contains_rect(**fill)).unwrap_or_else(|| panic!("the ruler shades frames {first}..={last}"));
+        assert!(
+            (band.left() - from).abs() < SLACK && (band.right() - to).abs() < SLACK,
+            "the band {band:?} covers frames {first}..={last}, {from} to {to}"
+        );
+        for row in &rows {
+            let lane = row.rect.expand(SLACK);
+            let wash =
+                fills.iter().find(|fill| lane.contains_rect(**fill)).unwrap_or_else(|| panic!("{:?} washes frames {first}..={last}", row.track));
+            assert!(
+                (wash.left() - band.left()).abs() < SLACK && (wash.right() - band.right()).abs() < SLACK,
+                "{:?}'s wash {wash:?} and the band {band:?} share both edges",
+                row.track
+            );
+        }
+    }
+}
+
+/// How far past the marked span's end, in frames, the snap trial's scrub lets go: off every frame, and at the panel's
+/// zoom, where a frame is under a point, inside the ruler's snap reach of the span's end and of the Out frame.
+const PAST_THE_END_FRAMES: f32 = 1.5;
+/// How far right of where it lets go the snap trial's scrub starts.
+const SCRUB_TRAVEL: f32 = 40.0;
+
+/// Where a scrub of the panel's ruler that lets go just past the marked span's end lands, the playhead starting at
+/// zero, with snapping `snap` and `held` held; `None` when it committed nothing.
+fn scrub_past_the_end(panel: &mut Panel, snap: bool, held: Modifiers) -> Option<Tick> {
+    panel.set(|sequence| {
+        sequence.snap = snap;
+        sequence.playhead = Tick::ZERO;
+    });
+    panel.clear();
+    let (left, axis) = {
+        let sequence = panel.sequence.borrow();
+        (sequence.rows.first().expect("the panel shows rows").lane_left, sequence.axis.expect("the panel ran its body"))
+    };
+    let end = axis.x_of(RATE.tick_of(MARK_OUT_FRAME + 1), left);
+    let frame = axis.x_of(RATE.tick_of(MARK_OUT_FRAME + 2), left) - end;
+    let to = Pos2::new(end + frame * PAST_THE_END_FRAMES, panel.ruler().rect.center().y);
+    let from = to + Vec2::new(SCRUB_TRAVEL, 0.0);
+    panel.fixture.hold(held);
+    panel.fixture.drag_at(from, to - from);
+    panel.fixture.hold(Modifiers::NONE);
+    panel.edits().into_iter().rev().find_map(|edit| match edit {
+        TimelineEdit::Playhead(EditEvent::Commit { after, .. }) => Some(after),
+        _ => None,
+    })
+}
+
+/// A scrub let go near Out lands where the ruler's band ends, one frame after the Out mark, whether snapping is on or
+/// Shift snaps with it off: the panel's targets and the ruler's own Shift snap read Out as the band does.
+#[trial]
+fn a_scrub_near_out_lands_where_the_band_ends_with_snapping_on_or_with_shift() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.in_out = (Some(RATE.tick_of(MARK_IN_FRAME)), Some(RATE.tick_of(MARK_OUT_FRAME))));
+    let snapping = scrub_past_the_end(&mut panel, true, Modifiers::NONE);
+    let shift = scrub_past_the_end(&mut panel, false, Modifiers::SHIFT);
+    let end = RATE.tick_of(MARK_OUT_FRAME + 1);
+    assert_eq!(snapping, Some(end), "with snapping on, the scrub lands where the band ends, the bound after the Out frame");
+    assert_eq!(shift, snapping, "with snapping off, Shift lands the scrub where snapping does");
 }
 
 /// Inside a clip, this near one of its edges: within every edge and roll zone the tokens give.

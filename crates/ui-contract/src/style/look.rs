@@ -406,6 +406,20 @@ pub enum ZoomEnds {
     Grips,
 }
 
+/// How a collection whose rows scroll marks an edge past which rows are hidden. An app sets it at its root
+/// (`RootEnv::values`) or a panel around itself (`with_env`); the default is the soft fade.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ScrollFades {
+    /// A long fade into the surface the rows sit on, at half its opacity at the edge.
+    #[default]
+    Soft,
+    /// A thin line in `line.divider` at the edge, and the slightest fade beside it: a timeline's track panes, whose
+    /// clips the soft fade would dim.
+    Slight,
+}
+
 /// How a floating scroll bar ([`ScrollBarKind::Floating`](super::ScrollBarKind)), a scroll area's, shows while the
 /// pointer is away from it. An app sets it once at its root (`RootEnv::values`); the default is the thin line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]

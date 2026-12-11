@@ -14,7 +14,7 @@ use crate::contract::cx::{BodyCx, CxCore, Pointer as _};
 use crate::contract::run::{Measuring, ShapeHooks, ShowAt};
 use crate::contract::steps::ShapeKind;
 use crate::contract::{Bind, Collection, Cx, Internal, ItemCx, ItemOutput as _, Meta as _, PartsCx, Props, Show as _, Sizing};
-use crate::primitives::{AutoScrollMark, FocusKind, FocusRing, HiddenContent, PaintShape, ScrollBar, SurfaceSlot};
+use crate::primitives::{AutoScrollMark, HiddenContent, ScrollBar, SurfaceSlot};
 use crate::runtime::access::{self, Role};
 use crate::runtime::egui::{alloc, areas, child, response};
 use crate::runtime::env::WheelScope;
@@ -22,7 +22,7 @@ use crate::runtime::env::{AppValues, ArenaId, Env, ItemFacts, ThemeScope};
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::{focus, keys, layout_memory, lazy, overlay, wheel};
 use crate::style::auto_scroll_mark_look;
-use crate::style::{ComponentStyle as _, FocusLook, StyleCx, SurfaceKind, UiTokens, scroll_bar_look, scroll_bar_thickness, surface_style};
+use crate::style::{ComponentStyle as _, StyleCx, SurfaceKind, UiTokens, scroll_bar_look, scroll_bar_thickness, surface_style};
 use craft_behavior::{
     Axis, Buttons, CancelReason, EditEvent, Intent, ItemLayout, MiddleButton, MiddleScroll, Mixed, MoveMods, NavMove, PointerButton, PressPhase,
     Proposal, ScrollPos, ScrollSpan, SelectionModel, Sense, WheelRoom, WheelTaker,
@@ -486,9 +486,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let len = self.source.len();
         let tree = matches!(layout.nav(), craft_behavior::NavShape::Tree);
         focus::registration::record_tree(&ctx, id, tree);
-        let collection_focus = focus::facts(&ctx, id);
-        let focused = collection_focus.focused;
-        let row_focus = comp.shows_row_focus() && collection_focus.visible && collection_focus.part.is_none();
+        let focused = focus::facts(&ctx, id).focused;
         let lead = self.lead.key.clone();
         focus::registration::record_lead(&ctx, id, lead.as_ref().is_some_and(|key| self.index_of(key).is_some()));
         let mut lead_child = None;
@@ -503,7 +501,6 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let placed = known.placed.clone();
         let pixels = crate::runtime::egui::scale::pixels_per_point(&ctx);
         let tolerance = craft_behavior::layout_memory::measure_tolerance(pixels);
-        let mut lead_bounds = None;
         // What this pass measured of the rows it builds, before any of them is built: (width and height, widths).
         // Section stops build no item row, so they take no place among the item keys.
         let hashes: Vec<Option<u64>> =
@@ -523,9 +520,6 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         for &at in order.iter().filter(|&&at| self.source.section_stop(at) && layout.shown(at)) {
             let key = self.source.key(at);
             let row = self.screen(&layout, rect, at, offset, rtl);
-            if row_focus && lead.as_ref() == Some(&key) {
-                lead_bounds = Some((row, row, None));
-            }
             if cx.part_if_declared(section_part(&key)).is_none() {
                 // A scrolled section row slides under the frozen rows, as an ordinary row does.
                 let below_frozen = Rect::from_min_max(Pos2::new(rect.min.x, rect.min.y + layout.frozen_band(at)), rect.max);
@@ -737,11 +731,6 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     Some(tip) => item.show_at_with_tip(&mut row_ui, leaf, tip),
                     None => item.show_at(&mut row_ui, leaf),
                 };
-                if row_focus && state.lead {
-                    let clip = row_ui.clip_rect();
-                    let bounds = out.lead_focus_bounds().unwrap_or(leaf).intersect(clip);
-                    lead_bounds = Some((leaf.intersect(clip), bounds, out.lead_fill()));
-                }
                 if let Some(body) = detail {
                     // The body's stops follow the leaf's: it shows inside the item's scope, under the leaf.
                     let below = Rect::from_min_size(Pos2::new(row.min.x, leaf.max.y), Vec2::new(row.width(), f32::INFINITY));
@@ -868,25 +857,17 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             Env::restore(&ctx, installed);
         }
         self.header.paint_grips(ui, cx, env, rtl);
-        let (extent, _) = self.scroll_extent(rect.height());
         let frame = RowsFrame {
             rect,
             content: self.content,
             offset: ScrollPos { x: self.offset_x, y: self.offset },
-            range: (self.min_offset(rect.height()), extent),
+            range: (self.min_offset(rect.height()), self.max_offset(rect.height())),
             bar: self.shows_bar(rect),
             rtl,
             surface: own,
-            xf: self.xf,
         };
         if self.scrolls {
             paint_scroll_bar(ui, env, cx.core, &frame);
-        }
-        if row_focus && !self.visible.is_empty() {
-            // The lead's row at the offset the rows were built at, where the pass shows it.
-            let lead_row =
-                lead.as_ref().and_then(|key| self.index_of(key)).filter(|&at| layout.shown(at)).map(|at| self.screen(&layout, rect, at, offset, rtl));
-            paint_row_focus(ui, env, &frame, clip, (lead_bounds, lead_row), pixels);
         }
         self.layout = Some(layout);
     }
@@ -1093,8 +1074,7 @@ fn register_wheel(core: &CxCore<'_>, sense: Sense, rows: &RowsWheel) {
     }
 }
 
-/// Where the rows of a collection show at the end of its content step: what its scroll bar, fades and focus ring are
-/// painted from.
+/// Where the rows of a collection show at the end of its content step: what its scroll bar and fades are painted from.
 struct RowsFrame {
     /// The rows' rect.
     rect: Rect,
@@ -1102,103 +1082,42 @@ struct RowsFrame {
     content: Vec2,
     /// The scroll offset the rows end the pass at.
     offset: ScrollPos,
-    /// The start of the rows' scroll range along y and its extent, the view's height included (`scroll_extent`).
+    /// The least and the most the rows' offset along y can be (`min_offset`, `max_offset`).
     range: (f64, f64),
     /// The scroll bar shows (`ItemsHooks::shows_bar`).
     bar: bool,
     rtl: bool,
     /// The surface the collection paints, else the one it sits on.
     surface: Option<SurfaceKind>,
-    /// The mapping between the screen and the rows when `ContainerProps.transform` zooms them.
-    xf: Option<areas::LayerMap>,
-}
-
-impl RowsFrame {
-    /// `point` of the rows' coordinates on the screen.
-    fn on_screen(&self, point: Pos2) -> Pos2 {
-        self.xf.map_or(point, |map| map.to_screen(point))
-    }
 }
 
 /// The scroll fades of a collection whose rows scroll, its scroll bar while the rows run past their rect, and the
 /// middle-button latch's mark.
 fn paint_scroll_bar(ui: &Ui, env: &Env, core: &mut CxCore<'_>, frame: &RowsFrame) {
-    let RowsFrame { rect, content, offset, range: (least, extent), rtl, .. } = *frame;
+    let RowsFrame { rect, content, offset, range: (least, most), rtl, .. } = *frame;
     let look = scroll_bar_look(&env.tokens, env.get::<crate::style::ScrollBarRest>());
     // The rows blend into the surface they sit on.
     let background = surface_style(&env.tokens, SurfaceKind::under(frame.surface, env.surface)).fill;
-    let hidden = HiddenContent::new(Vec2::new(content.x, extent as f32), rect.size(), Vec2::new(offset.x as f32, (offset.y - least) as f32), rtl);
-    ui.painter().extend(ScrollBar::fades(rect, hidden, background));
+    let mut hidden = HiddenContent::new(Vec2::new(content.x, 0.0), Vec2::new(rect.width(), 0.0), Vec2::new(offset.x as f32, 0.0), rtl);
+    // Each side from the end of the range it leaves, before it narrows: at that end it is exactly nothing, where the
+    // rounded extent and offset could leave a sliver that marks the edge.
+    (hidden.top, hidden.bottom) = ((offset.y - least).max(0.0) as f32, (most - offset.y).max(0.0) as f32);
+    let marks = match env.get::<crate::style::ScrollFades>() {
+        crate::style::ScrollFades::Slight => {
+            let line = StyleCx::of_env(ui.ctx(), env).color(env.tokens.color.line.divider).egui();
+            ScrollBar::slight_edges(rect, hidden, background, (env.tokens.stroke.thin, line))
+        }
+        _ => ScrollBar::fades(rect, hidden, background),
+    };
+    ui.painter().extend(marks);
     if frame.bar {
         let track = bar_track(rect, look.thickness, rtl);
-        let span = ScrollSpan::new(least..least + extent, offset.y..offset.y + f64::from(rect.height()));
+        let span = ScrollSpan::new(least..most + f64::from(rect.height()), offset.y..offset.y + f64::from(rect.height()));
         let state = core.scroll_bar_state(SCROLL);
         ui.painter().extend(ScrollBar::shapes(&look, track, Axis::Y, rtl, &span, &state));
     }
     let id = core.id;
     middle_mark(ui, env, core.memory.session::<MiddleScroll>(sub(id, "middle")), rect);
-}
-
-/// The shown lead row's rect and focus bounds, both clipped, and its fill.
-type LeadBounds = (Rect, Rect, Option<craft_theme::Rgba>);
-
-/// The focus ring of a collection that holds the keyboard stop, painted above the scroll fades: around the lead row's
-/// bounds while they show (`lead` holds the row, its focus bounds and its fill, and the lead row's rect when it is
-/// laid out), else around the rows' viewport in `clip`, marking the edge the lead scrolled past.
-fn paint_row_focus(ui: &Ui, env: &Env, frame: &RowsFrame, clip: Rect, (lead_bounds, lead_row): (Option<LeadBounds>, Option<Rect>), pixels: f32) {
-    let RowsFrame { rect, rtl, .. } = *frame;
-    let viewport = super::geometry::clear_of_bar(rect, frame.bar, scroll_bar_thickness(&env.tokens), rtl).intersect(clip);
-    let style = StyleCx::of_env(ui.ctx(), env);
-    let mut look = style.focus_look();
-    let visible_bounds = |row: Rect| {
-        if row.is_positive() { Rect::from_two_pos(frame.on_screen(row.min), frame.on_screen(row.max)).intersect(viewport) } else { Rect::NOTHING }
-    };
-    let minimum_side = look.stroke.width.max(pixels.recip());
-    let fits_stroke = |bounds: Rect| bounds.width() >= minimum_side && bounds.height() >= minimum_side;
-    let (bounds, fill) = lead_bounds
-        .map(|(row, bounds, fill)| {
-            let inset = visible_bounds(bounds);
-            (if fits_stroke(inset) { inset } else { visible_bounds(row) }, fill)
-        })
-        .filter(|(row, _)| fits_stroke(*row))
-        .unwrap_or_else(|| {
-            let mut bounds = viewport;
-            if let Some(row) = lead_row {
-                // Mark the edge the lead scrolled past, separately from the ring shown before a lead exists.
-                let row = Rect::from_two_pos(frame.on_screen(row.min), frame.on_screen(row.max));
-                let band = 2.0 * (look.stroke.width + env.tokens.stroke.thin);
-                if row.intersect(viewport).height() >= minimum_side {
-                    if row.center().x < viewport.center().x {
-                        bounds.max.x = (bounds.min.x + band).min(bounds.max.x);
-                    } else {
-                        bounds.min.x = (bounds.max.x - band).max(bounds.min.x);
-                    }
-                } else if row.center().y < viewport.center().y {
-                    bounds.max.y = (bounds.min.y + band).min(bounds.max.y);
-                } else {
-                    bounds.min.y = (bounds.max.y - band).max(bounds.min.y);
-                }
-            }
-            (bounds, None)
-        });
-    if bounds.is_positive() {
-        let background = surface_style(&env.tokens, SurfaceKind::under(frame.surface, env.surface)).fill.into();
-        let fill = fill.map_or(background, |fill| craft_theme::over(fill, background));
-        let minimum = craft_theme::non_text_contrast_min(style.contrast());
-        let stroke = env.tokens.color.line.focus;
-        let composite = craft_theme::over(stroke, fill);
-        let stroke = if craft_theme::contrast_ratio(composite, fill) >= minimum {
-            composite
-        } else {
-            craft_theme::ensure_contrast(stroke.with_alpha(u8::MAX), fill, minimum)
-        };
-        look.stroke.color = style.color(stroke).egui();
-        let outline = PaintShape::Rect(bounds, egui::CornerRadius::ZERO);
-        // Filled cells and scroll fades can change the backdrop under the ring. Keep a strip of the resolved fill inside it.
-        let backing = FocusLook::new(egui::Stroke::new(look.stroke.width + env.tokens.stroke.thin, style.color(fill).egui()), look.offset);
-        ui.painter().extend(FocusRing::shapes(&backing, FocusKind::Ring, &outline, pixels));
-        ui.painter().extend(FocusRing::shapes(&look, FocusKind::Ring, &outline, pixels));
-    }
 }
 
 /// Middle-button auto-scroll (`MiddleButton::AutoScroll`) on the rows' offset `offset`, once per pass of the real run.

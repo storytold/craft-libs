@@ -60,8 +60,9 @@ pub enum SegmentedLayout {
 }
 
 impl<'a, T: Value + 'static> Segmented<'a, T> {
-    /// A row over `value` named `label`, one segment per entry. An entry's label is its text, or its tooltip and name
-    /// when it has an icon; separators are not segments.
+    /// A row over `value` named `label`, one segment per entry. The label names the segment and is shown for text
+    /// segments. An enabled entry's description supplies its tooltip and accessible description. Separators are not
+    /// segments.
     pub fn new(label: impl Into<Label>, value: Bind<'a, T>, entries: &'a [Entry<T>]) -> Self {
         debug_assert!(entries.iter().all(|entry| !entry.is_separator()), "a `Segmented` has no separators");
         Segmented { common: Common::new(), value, entries, layout: SegmentedLayout::default() }.label(label)
@@ -215,7 +216,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
     }
 
     /// A part per segment, flowed into the lines of `rect`. A `rect` with room for one line only keeps the segments on
-    /// that line. A segment with an icon, or one cut to its line, shows its label as its tooltip.
+    /// that line. A segment with an icon, or one cut to its line, uses its label as the fallback tooltip.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let (gap, rtl) = (cx.style.gap, cx.flow.is_rtl());
         let one_line = self.layout == SegmentedLayout::Row || rect.height() < 2.0 * cx.style.height + gap - 0.5;
@@ -230,7 +231,9 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
         for (at, entry) in self.entries.iter().enumerate() {
             let cell = placement.rect(at, rect, gap, rtl);
             let mut part = cx.part(Self::part(at), cell);
-            if entry.icon_spec().is_some() || cell.width() < placement.wants[at] - 0.5 {
+            if let Some(description) = entry.description_text().filter(|_| entry.is_enabled()) {
+                part = part.tooltip(description.clone());
+            } else if entry.icon_spec().is_some() || cell.width() < placement.wants[at] - 0.5 {
                 part = part.tooltip(entry.label().clone());
             }
             if !entry.is_enabled() {
@@ -263,6 +266,9 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
         for (at, entry) in self.entries.iter().enumerate() {
             let node = access.node(Self::part(at), Role::RADIO_BUTTON);
             node.name = Name::Text(cx.env.resolve(entry.label()).as_str().to_owned());
+            if let Some(description) = entry.description_text().filter(|_| entry.is_enabled()) {
+                node.description = Some(cx.env.resolve(description).as_str().to_owned());
+            }
             node.position = Some(SetPosition::new(at).of(self.entries.len()));
             // A whole key stands as given; an entry key joins the component's key when the node is reported.
             if let Some(key) = entry.full_key_text() {

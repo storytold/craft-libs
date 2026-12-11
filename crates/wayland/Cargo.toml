@@ -15,8 +15,8 @@ wayland-backend = { version = "0.3", features = ["client_system"] }
 # The tablet v2 protocol (stable) and cursor-shape v1, for the pen reader. wayland-protocols builds cursor-shape v1 only
 # with both `staging` and `unstable`; 0.32.7 is the first whose cursor shapes include `DndAsk` and `AllResize`.
 wayland-protocols = { version = "0.32.7", features = ["client", "staging", "unstable"] }
-# The pen reader's bounded wait on the connection's socket.
-rustix = { version = "1", features = ["event"] }
+# The pen reader's bounded wait on the connection's socket, the shared memory of its fallback cursor, and the clipboard's non-blocking pipes.
+rustix = { version = "1", features = ["event", "fs", "pipe"] }
 
 # The pen reader's tests run an in-process compositor.
 [target.'cfg(target_os = "linux")'.dev-dependencies]

@@ -1682,6 +1682,9 @@ fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body:
         // Half a point: less than a pixel shows at any scale the box runs. A held child that lays its content out as a
         // column is swept again whatever it measured at: across the column's width its fill children take it. A text
         // that broke its lines at the line length is swept again across a column wider than that length.
+        // The widest label and widest control may be in different rows. The first sweep receives their combined
+        // width through report_rows_extent, independently of the body's returned natural Row width.
+        // Settle the column at that extent before sweeping held children and wrapping content across it.
         let column = rect.width().max(extent).max(env.shown_least.unwrap_or(0.0));
         let wider = line.is_some_and(|line| broke && column > line + 0.5);
         let again = narrowest < column - 0.5 || laid_out || column > rect.width() + 0.5 || wider || kept_again;
@@ -2281,8 +2284,10 @@ const STACKED: &[ColumnWidth] = &[ColumnWidth::fill(1.0)];
 /// each column keeps at least its least, a `Content` column measuring in the room the others leave at theirs. When
 /// the leasts do not fit beside each other, that last sweep lays the cells out one under another across the room
 /// instead, so no column is cut. A `GridFit::Fixed` grid sweeps its cells once at their own sizes in unbounded room,
-/// whatever the room and the probe, and overflows the room. The real run places the cells from the widths, leasts and
-/// layout the measuring run recorded.
+/// whatever the room and the probe, and overflows the room. Under a body sized from its content, a grid whose width
+/// shared by weight would lay a fill column out narrower than its cells took (`squeezes`) sweeps the probe and the last
+/// sweep as a short grid does, so the real run keeps each column at its least. The real run places the cells from the
+/// widths, leasts and layout the measuring run recorded.
 fn run_grid<R>(
     ui: &mut Ui,
     env: &Env,
@@ -2387,7 +2392,7 @@ fn run_grid<R>(
     let mut alone = |ui: &mut Ui, seed: Option<Vec<Columns>>| {
         let seeded = seed.is_some();
         crate::contract::keeping_ids(&ctx, || {
-            let (out, kept) = layout_memory::draft(
+            let (mut out, kept) = layout_memory::draft(
                 &ctx,
                 || {
                     let mut first = laid_out_child(ui, layout);
@@ -2397,6 +2402,10 @@ fn run_grid<R>(
                 },
                 |out| seeded || out.4.is_none(),
             );
+            // Under a body sized from its content, a grid whose width shared by weight would lay a fill column out
+            // narrower than its cells took asks its columns for their least as a short grid does, unless every leaf
+            // already measures at its least inside an enclosing probe.
+            out.3 = out.3 || (content_run && !env.least && craft_behavior::grid::squeezes(columns, &out.1.columns));
             let restore = !kept || out.3;
             (out, restore)
         })

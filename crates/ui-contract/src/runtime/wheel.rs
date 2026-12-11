@@ -507,6 +507,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
         {
             let read = wheel_in.unwrap_or(input::WheelRead {
                 scroll: Vec2::ZERO,
+                line_speed: 1.0,
                 unit: WheelUnit::Point,
                 phase: WheelPhase::Move,
                 mods: frame.mods,
@@ -603,7 +604,10 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                         state.stand_in = (owner != split_owner).then_some((split_owner, owner));
                     }
                     if unit == WheelUnit::Line {
-                        share.lines = share.scroll;
+                        // The device's own lines, without the user's wheel speed that scaled the scroll: a notch is one
+                        // line at any speed. The sum is rounded to a thousandth of a line, so the speed's rounding does
+                        // not leave a whole notch just short of its line.
+                        share.lines = (share.scroll / read.line_speed * 1000.0).round() / 1000.0;
                     }
                     if let Some(taker) = state.last.iter().find(|taker| taker.owner == owner) {
                         share.scroll = taker.points(share.scroll, unit);

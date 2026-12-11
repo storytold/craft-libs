@@ -276,7 +276,11 @@ impl CheckSpellingDialog {
         self.note = note;
     }
 
-    /// The item currently shown, for the app to reveal in its document.
+    /// The item currently shown, for the app to reveal in its document: the one at its position in the list, or
+    /// `None` when the list is empty or the walk has passed its end. Ignore moves to the next one. [`set_items`](Self::set_items)
+    /// keeps the position, so after an action that drops only the handled word the same position shows the next
+    /// misspelling; a list that drops other words before the position (Change All) or ends before it leaves the app to
+    /// read what that position now shows, and toggling Check All Layers resets the position before the list is set.
     pub fn current(&self) -> Option<&SpellingItem> {
         self.items.get(self.index)
     }

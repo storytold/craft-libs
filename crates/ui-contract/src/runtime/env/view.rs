@@ -51,7 +51,7 @@ impl<'a> EnvView<'a> {
     }
 
     /// How wheel takers in this scope take the wheel.
-    pub(crate) fn wheel(&self) -> super::WheelScope {
+    pub fn wheel(&self) -> super::WheelScope {
         self.scoped.wheel
     }
 

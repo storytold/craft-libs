@@ -64,6 +64,7 @@ pub(super) const SURFACES: &[(&str, &str, Surface)] = &[
     ("craft_imaging", "VanishingPlanes", Canvas),
     ("craft_imaging", "VanishingPointBar", Chrome),
     ("craft_imaging", "VanishingPointWorkspace", Canvas),
+    ("craft_imaging", "WarpBend", Canvas),
     ("craft_imaging", "WarpGrid", Canvas),
     ("craft_imaging", "WideAngleWorkspace", Own),
     ("craft_pages", "CellSelectionOverlay", Canvas),
