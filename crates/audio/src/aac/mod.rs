@@ -149,7 +149,11 @@ pub fn speaker_config(asc: &AudioSpecificConfig) -> u8 {
     }
     let elements = asc.layout();
     let same = |config: &u8| config_layout(*config).is_some_and(|l| l.iter().map(|e| e.0).eq(elements.iter().map(|e| e.0)));
-    (3..=6).chain(std::iter::once(11)).find(same).unwrap_or(0)
+    // Configuration 11's back centre sits behind its side pair; the same elements split another way
+    // (both in the side region, say) would send the side centre to the back.
+    let pce = asc.pce.as_ref();
+    let back_centre_behind_pair = pce.is_some_and(|p| p.side.iter().map(|e| e.0).eq([true]) && p.back.iter().map(|e| e.0).eq([false]));
+    (3..=6).chain(std::iter::once(11)).filter(|c| *c != 11 || back_centre_behind_pair).find(same).unwrap_or(0)
 }
 
 /// The order the [`Encoder`] takes its input in, from WAV order: for each encoder input channel
@@ -351,6 +355,13 @@ mod order_tests {
             ProgramConfig { front: vec![(false, 0), (true, 0)], side: vec![(true, 1)], back: vec![(false, 1)], lfe: vec![0], ..Default::default() };
         let asc = AudioSpecificConfig { pce: Some(pce), ..AudioSpecificConfig::lc(3, 0) };
         assert_eq!(speaker_config(&asc), 11);
+        // the same elements with the centre in the side region, or the pair and centre swapped
+        // between side and back, are not the configuration's speakers
+        for (side, back) in [(vec![(true, 1), (false, 1)], vec![]), (vec![(false, 1)], vec![(true, 1)]), (vec![], vec![(true, 1), (false, 1)])] {
+            let pce = ProgramConfig { front: vec![(false, 0), (true, 0)], side, back, lfe: vec![0], ..Default::default() };
+            let asc = AudioSpecificConfig { pce: Some(pce), ..AudioSpecificConfig::lc(3, 0) };
+            assert_eq!(speaker_config(&asc), 0);
+        }
     }
 
     /// `aac_order` undoes `wav_order` for each channel count the encoder maps to a configuration
