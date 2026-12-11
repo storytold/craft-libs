@@ -2128,6 +2128,11 @@ pub struct ClipLaneOutput {
     /// gutter. A host that has the view draw its playhead down the lane hands its left edge to
     /// [`Overlay::panes`](super::view::Overlay::panes) as the lanes' left.
     pub time_area: Rect,
+    /// What this pass's menu request asked about and its time ([`ClipLaneEvents::context`] and
+    /// [`ClipLaneEvents::context_at`]), else the last request's while a menu hung from the lane's response stays open:
+    /// on every pass, input-free ones included, under every tool and [`tool(None)`](ClipLane::tool). A host acts on it
+    /// from the menu's rows.
+    pub context_held: Option<(ContextTarget, Option<Tick>)>,
 }
 
 impl Outcome for ClipLaneOutput {
@@ -2195,9 +2200,12 @@ impl Component for ClipLane<'_> {
         }
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> ClipLaneOutput {
+    fn finish(self, mut cx: Cx<'_, Self>) -> ClipLaneOutput {
         let time_area = self.time_area(cx.rect);
-        ClipLaneOutput { response: cx.response.clone(), edit: self.edit, events: self.events, time_area }
+        // Here, not in `update`, so a pass that runs no update still reports the held target.
+        let asked = self.events.context.as_ref().map(|(target, ..)| (target.clone(), self.events.context_at));
+        let context_held = super::keyframes::held_menu(&mut cx, asked);
+        ClipLaneOutput { response: cx.response.clone(), edit: self.edit, events: self.events, time_area, context_held }
     }
 }
 

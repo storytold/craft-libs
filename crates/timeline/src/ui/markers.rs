@@ -351,8 +351,6 @@ impl<'a> MarkerStrip<'a> {
         }
     }
 
-    /// What a press on marker `id`'s flag asks for besides a drag: a seek, the dialog, the menu, and the marker held
-    /// under a secondary press, which `MarkerStripOutput::context_held` reports each pass until the release.
     /// A secondary press on `part`, the flag or the end of marker `id`: the marker holds the context press, and a
     /// context click opens its menu.
     fn menu_press(cx: &mut Cx<'_, Self>, id: MarkerId, part: PartRef, press: PressState, report: &mut Report) {
@@ -760,8 +758,10 @@ impl Component for MarkerStrip<'_> {
 
     fn finish(self, mut cx: Cx<'_, Self>) -> MarkerStripOutput {
         let Report { span, edits, context } = self.report;
-        // Read from the press slot here, not in `update`, so a pass that runs no update still reports the held marker.
-        let context_held = *cx.press_slot::<MarkerId>();
+        // Read here, not in `update`, so a pass that runs no update still reports the held marker: the one under a held
+        // secondary press, else the one whose menu the strip holds open.
+        let pressed = *cx.press_slot::<MarkerId>();
+        let context_held = pressed.or(super::keyframes::held_menu(&mut cx, context));
         MarkerStripOutput { response: cx.response.clone(), span, edits, context, context_held }
     }
 }
@@ -778,7 +778,9 @@ pub struct MarkerStripOutput {
     pub edits: Vec<MarkerEdit>,
     /// The marker that asked for its menu; the app opens it.
     pub context: Option<MarkerId>,
-    /// The marker under a held secondary press, including input-free passes.
+    /// The marker under a held secondary press, else the one whose menu request ([`context`](Self::context)) opened a
+    /// menu hung from the strip's response, for as long as that menu stays open; on every pass, input-free ones
+    /// included. A host acts on it from the menu's rows.
     pub context_held: Option<MarkerId>,
 }
 

@@ -276,6 +276,56 @@ enum Stop {
     Disabled,
 }
 
+/// A lane under `tool(None)` and a marker strip each hold the target of the menu a secondary click opened from them
+/// while that menu stays open, on input-free frames too, and let it go when the menu closes.
+#[trial]
+fn a_lane_and_a_marker_strip_hold_their_menu_target_while_it_is_open() {
+    use craft_timeline::ui::{ClipLane, ContextTarget, MarkerStrip};
+    use craft_timeline::{Marker, MarkerId, TrackId};
+    use craft_ui::contract::Props as _;
+    use craft_ui::menu::{Menu, MenuItem};
+    type Held = (Option<ContextTarget>, Option<Tick>, Option<MarkerId>);
+    let held: Rc<RefCell<Held>> = Rc::new(RefCell::new((None, None, None)));
+    let seen = held.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let markers = [Marker { id: MarkerId(3), start: seconds(2.0), name: "Cue".into(), ..Marker::default() }];
+        let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
+        TimelineView::new("Timeline", view, format(), seconds(10.0)).strip().show(ui, |ui, _| {
+            let strip = MarkerStrip::new("Markers", &markers).show(ui);
+            Menu::context("Marker", &strip.response).show(ui, |ui, _| MenuItem::new("Rename marker").show(ui));
+            let lane = ClipLane::new(&[]).track(TrackId(1)).tool(None).automation_key("tempo").show(ui);
+            Menu::context("Lane", &lane.response).show(ui, |ui, _| MenuItem::new("Add tempo change").show(ui));
+            let (target, at) = lane.context_held.map_or((None, None), |(target, at)| (Some(target), at));
+            *seen.borrow_mut() = (target, at, strip.context_held);
+        });
+    });
+    fixture.room(vec2(900.0, 200.0)).settle();
+    let right_click = |fixture: &mut Fixture, at: egui::Pos2| {
+        fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
+        fixture.frame(vec![craft_ui::testing::pointer::secondary(at, true)]);
+        fixture.frame(vec![craft_ui::testing::pointer::secondary(at, false)]);
+        fixture.settle();
+    };
+    let lane = fixture.tree().find_key("tempo");
+    let lane = fixture.target(*lane.first().expect("the lane's node")).expect("its target").rect;
+    right_click(&mut fixture, pos2(lane.left() + 240.0, lane.center().y));
+    assert!(fixture.by_label("Add tempo change").is_some(), "premise: the lane's menu opened");
+    fixture.idle(3);
+    let (target, at, _) = held.borrow().clone();
+    assert!(matches!(target, Some(ContextTarget::Gap { .. })) && at.is_some(), "the lane holds its target and time while its menu is open");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(held.borrow().0.is_none(), "the lane lets its target go when the menu closes");
+
+    // The marker stands at 2 s, 80 points a second from the strip's left.
+    let strip = fixture.by_label("Markers").expect("the strip").rect;
+    right_click(&mut fixture, pos2(strip.left() + 160.0, strip.center().y));
+    assert!(fixture.by_label("Rename marker").is_some(), "premise: the marker's menu opened");
+    fixture.idle(3);
+    assert_eq!(held.borrow().2, Some(MarkerId(3)), "the strip holds its marker while its menu is open, after the release");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(held.borrow().2, None, "the strip lets its marker go when the menu closes");
+}
+
 /// A clip's hint is the frame's hovered hint while the pointer rests on the clip, as a hint well reads it after the lane
 /// shows; a clip with no hint leaves the record empty.
 #[trial]
