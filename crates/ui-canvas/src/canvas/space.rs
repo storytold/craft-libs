@@ -5,16 +5,28 @@
 //! control reads it with [`canvas_space`]; the canvas's tool reads it with `ToolContext::space`, handed over by
 //! `CanvasOutput::space`.
 
-use super::PasteboardColor;
-use crate::contract::{Component, Cx, Focus as _, Pointer as _};
+use super::{EaseToken, PasteboardColor};
+use crate::contract::{Component, Cx, Pointer as _};
 use crate::primitives::PaintSlot;
 use crate::runtime::env::{AppValues, EnvValue, EnvView, UnitKind, Units};
+use crate::runtime::memory::{sub, with_session};
 use craft_behavior::canvas::zoom;
+use craft_behavior::geometry::SnapLine;
 use craft_behavior::kurbo::{Point, Size};
-use craft_behavior::{Axis, CanvasView, Intent, MoveMods, NavMove, PartRef, PointerButton, PressPhase, PressState, RulerUnits, Ticks};
+use craft_behavior::{Axis, CanvasView, MoveMods, NavMove, PartRef, PointerButton, PressPhase, PressState, RulerUnits, Ticks, ZoomScheme};
 use craft_keymap::Mods;
 use egui::{Pos2, Vec2};
 use std::ops::RangeInclusive;
+
+/// The snap lines the canvas controls of a canvas's body snapped to in the running pass ([`CanvasSpace::add_snapped`]).
+#[derive(Clone, Debug, Default)]
+struct BodySnapped(Vec<SnapLine>);
+
+/// Takes the snap lines the body of the canvas `canvas` handed it so far in this pass: the canvas takes them before its
+/// body runs, and again when it paints them over the body.
+pub(crate) fn take_snapped(ctx: &egui::Context, canvas: egui::Id) -> Vec<SnapLine> {
+    with_session::<BodySnapped, _>(ctx, sub(canvas, "snapped"), |held| std::mem::take(&mut held.0))
+}
 
 /// How a canvas shows its document, as its body and its tool see it: the view, and the interface scale it is
 /// shown at.
@@ -28,6 +40,7 @@ pub struct CanvasSpace {
     pub pixels_per_point: f32,
     target: CanvasView,
     easing: bool,
+    ease_token: Option<EaseToken>,
     follows_pointer: bool,
     keys: BodyKeys,
     document: Option<Size>,
@@ -37,11 +50,15 @@ pub struct CanvasSpace {
     canvas: Option<egui::Id>,
     pasteboard: PasteboardColor,
     precise: bool,
+    zoom_scheme: ZoomScheme,
+    space_held: bool,
     /// The canvas's picture slot for this pass, which [`paint_picture`](Self::paint_picture) appends to; `None` in a
     /// measuring pass.
     picture: Option<PaintSlot>,
-    wheel: Option<craft_behavior::Wheel>,
+    wheel: Option<(craft_behavior::Wheel, Option<crate::runtime::wheel::ClaimToken>)>,
     zoom_anchor: Option<Pos2>,
+    rotation_reset: bool,
+    pinch_pan: Vec2,
 }
 
 impl CanvasSpace {
@@ -53,6 +70,7 @@ impl CanvasSpace {
             pixels_per_point,
             target: view,
             easing: false,
+            ease_token: None,
             follows_pointer: false,
             keys: BodyKeys::default(),
             document: None,
@@ -61,21 +79,45 @@ impl CanvasSpace {
             canvas: None,
             pasteboard: PasteboardColor::Default,
             precise: false,
+            zoom_scheme: ZoomScheme::PHOTOSHOP,
+            space_held: false,
             picture: None,
             wheel: None,
             zoom_anchor: None,
+            rotation_reset: false,
+            pinch_pan: Vec2::ZERO,
         }
     }
 
     /// The wheel share the canvas read this pass, for a body that pages by wheel to read once.
     pub fn wheel(&self) -> Option<craft_behavior::Wheel> {
-        self.wheel
+        self.wheel.map(|(wheel, _)| wheel)
     }
 
-    /// This space with the wheel share the canvas read this pass.
+    /// An explicit Reset Rotation ends a Rotate View drag, even if the angle was already zero. Keep the action
+    /// separate from the angle so a normal drag through zero continues.
+    pub(crate) fn rotation_reset(&self) -> bool {
+        self.rotation_reset
+    }
+
+    #[must_use]
+    pub(crate) fn with_rotation_reset(mut self, reset: bool) -> Self {
+        self.rotation_reset = reset;
+        self
+    }
+
+    /// This space with the wheel share the canvas read.
     #[must_use]
     pub fn with_wheel(mut self, wheel: Option<craft_behavior::Wheel>) -> Self {
-        self.wheel = wheel;
+        self.wheel = wheel.map(|wheel| (wheel, None));
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_wheel_token(mut self, token: Option<crate::runtime::wheel::ClaimToken>) -> Self {
+        if let Some((_, claim)) = self.wheel.as_mut() {
+            *claim = token;
+        }
         self
     }
 
@@ -95,12 +137,15 @@ impl CanvasSpace {
         self.target = view;
         self.view = self.on_screen(view);
         self.easing = false;
+        self.ease_token = None;
     }
 
-    /// Shows `shown`, part way to the target while a zoom eases, by the same rule as [`set_view`](Self::set_view).
-    pub(crate) fn ease_through(&mut self, shown: CanvasView) {
+    /// Shows `shown`, part way to the target while a zoom eases, by the same rule as [`set_view`](Self::set_view);
+    /// `token` names a tool's ease.
+    pub(crate) fn ease_through(&mut self, shown: CanvasView, token: Option<EaseToken>) {
         self.view = self.on_screen(shown);
         self.easing = true;
+        self.ease_token = token;
     }
 
     fn on_screen(&self, view: CanvasView) -> CanvasView {
@@ -119,6 +164,21 @@ impl CanvasSpace {
     /// The one source for the canvas's tool (`ToolContext::precise`) and its controls.
     pub fn precise(&self) -> bool {
         self.precise
+    }
+
+    /// This space with Space held or released for this pass. A `Canvas` supplies the same real and injected key
+    /// state its tool reads; a space built with [`new`](Self::new) starts with Space released.
+    #[must_use]
+    pub fn with_space_held(mut self, held: bool) -> Self {
+        self.space_held = held;
+        self
+    }
+
+    /// Whether Space is held this pass, including an injected held key. A canvas control that owns a drag can
+    /// read it without turning a key press into a repeat or changing who owns the pointer. This does not claim
+    /// the key or start a pan; the canvas's tool host still handles momentary tools.
+    pub fn space_held(&self) -> bool {
+        self.space_held
     }
 
     /// This space with the keys the canvas left to its body in the pass.
@@ -170,6 +230,39 @@ impl CanvasSpace {
         if let Some(slot) = self.picture {
             slot.extend(ctx, shapes);
         }
+    }
+
+    /// Hands the canvas the snap lines a canvas control of its body snapped to in this pass: the canvas paints their
+    /// smart kinds over its body while its snap shows smart guides, as the tool host paints a tool's, so no host draws
+    /// them. Outside a canvas it does nothing.
+    pub fn add_snapped(&self, ctx: &egui::Context, lines: impl IntoIterator<Item = SnapLine>) {
+        let Some(canvas) = self.canvas else { return };
+        let lines: Vec<SnapLine> = lines.into_iter().collect();
+        if !lines.is_empty() {
+            with_session::<BodySnapped, _>(ctx, sub(canvas, "snapped"), |held| held.0.extend(lines));
+        }
+    }
+
+    /// Paints an overlay in the current scope's surface ink, clipped to the canvas and the enclosing clip.
+    /// Data colours inherit disabled treatment; this entry carries no input or layout state between passes.
+    pub fn paint_overlay(&self, ui: &egui::Ui, paint: impl FnOnce(&crate::primitives::Draw<'_>, &crate::style::StyleCx<'_>)) {
+        let env = crate::runtime::env::Env::of(ui);
+        let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(self.view.rect));
+        let content = crate::primitives::ContentPainterCx::new(painter, &env, env.ink);
+        let style = content.style_cx();
+        content.with_draw(|draw| paint(draw, &style));
+    }
+
+    /// The zoom scheme of the root env, published for the body and the tool: the rungs, range and 100 % they zoom by.
+    pub fn zoom_scheme(&self) -> ZoomScheme {
+        self.zoom_scheme
+    }
+
+    /// This space with the root env's zoom `scheme`.
+    #[must_use]
+    pub(crate) fn with_zoom_scheme(mut self, scheme: ZoomScheme) -> Self {
+        self.zoom_scheme = scheme;
+        self
     }
 
     /// This space with the canvas's picture slot of this pass.
@@ -227,6 +320,13 @@ impl CanvasSpace {
         self.easing
     }
 
+    /// The token of the ease running in this pass when a tool started it
+    /// ([`ToolContext::ease_view`](super::ToolContext::ease_view)): a tool tells its own ease from another with the
+    /// same target. `None` while nothing eases, or a view command, the app or the Navigator eases.
+    pub fn ease_token(&self) -> Option<EaseToken> {
+        self.ease_token
+    }
+
     /// The screen point the wheel or a pinch zoomed about in this pass, in the canvas root's screen space; `None` when
     /// neither zoomed (a view command zooms about the centre). A body that keeps its own view state anchors its zoom
     /// here: the canvas clamps the zoomed view to the document after, which can move the centre (a document no wider
@@ -239,6 +339,17 @@ impl CanvasSpace {
     #[must_use]
     pub fn with_zoom_anchor(mut self, anchor: Option<Pos2>) -> Self {
         self.zoom_anchor = anchor;
+        self
+    }
+
+    /// Pan in screen points that accompanied this pass's anchored pinch. A body that rebuilds its
+    /// own layout around the zoom anchor applies this translation afterward.
+    pub fn pinch_pan(&self) -> Vec2 {
+        self.pinch_pan
+    }
+
+    pub(super) fn with_pinch_pan(mut self, pan: Vec2) -> Self {
+        self.pinch_pan = pan;
         self
     }
 
@@ -265,6 +376,29 @@ impl CanvasSpace {
             nudge.is_some()
         });
         nudge
+    }
+
+    /// Claims this pass's wheel share ([`wheel`](Self::wheel)) for the canvas's body, recording `spent`, the part of
+    /// the claimed motion the body used up, in its own unit, and returning whether the claim succeeded. The gesture's
+    /// later shares carry `Wheel::claimed` and count only the claimed shares in `claimed_gathered`,
+    /// `claimed_zoom_gathered` and `claimed_spent`, so a body that turns a gesture into steps keeps no state of its
+    /// own. A second claim in the same pass replaces the first.
+    /// The canvas must own the gesture and have a share in the running pass. A share returned by `wheel` can belong
+    /// to a gesture another scroller owns; that share cannot be claimed. A snapshot from another share cannot claim the
+    /// running pass's share, including after a viewport is recreated. The body should act only on an accepted claim.
+    pub fn claim_wheel(&self, ctx: &egui::Context, spent: Vec2) -> bool {
+        if let (Some(canvas), Some((_, Some(token)))) = (self.canvas, self.wheel) {
+            return crate::runtime::wheel::claim(ctx, canvas, token, spent);
+        }
+        false
+    }
+
+    /// Marks the running wheel gesture as begun or gone on under a modal, for one of the app's own modal windows that
+    /// the wheel service does not see. The gesture's later shares carry `Wheel::modal` until it ends.
+    pub fn mark_wheel_modal(&self, ctx: &egui::Context) {
+        if let Some(canvas) = self.canvas {
+            crate::runtime::wheel::mark_modal(ctx, canvas);
+        }
     }
 
     /// Device pixels per document unit (1 is 100 %) of the view at this scale.
@@ -383,17 +517,13 @@ pub fn context_click(press: &PressState) -> Option<Pos2> {
     }
 }
 
-/// Where `part` of the component was asked for its context menu in this pass: a secondary click on it, or the Menu key
-/// or Shift+F10 while it holds the focus (then its bottom start corner). The intent is taken, so the component's
-/// generic context request is not recorded.
+/// Where `part` of the component was asked for its context menu in this pass: a secondary click on it, one beside a
+/// press it holds (`context_click`), or what `Cx::part_context_menu` reads besides.
 pub(crate) fn context_menu<C: Component>(cx: &mut Cx<'_, C>, part: impl Into<PartRef>) -> Option<Pos2> {
     let part = part.into();
-    let result = cx.part_if_declared(part)?;
-    let (press, rect) = (result.press, result.rect);
-    if let Some(at) = context_click(&press) {
-        return Some(at);
-    }
-    (cx.active_part() == Some(part) && cx.intents().take(Intent::ContextMenu)).then(|| rect.left_bottom())
+    // `part_context_menu` runs in every pass: it declares the menu the canvas answers, so the part offers it.
+    let asked = cx.part_context_menu(part).map(|(at, _)| at);
+    cx.part_if_declared(part).and_then(|result| context_click(&result.press)).or(asked)
 }
 
 /// The env value that carries the space of the innermost canvas; `None` outside a canvas and inside a canvas that
@@ -441,8 +571,10 @@ pub(super) fn publish(values: &mut AppValues, space: Option<CanvasSpace>) {
 /// A canvas control registers its parts in the canvas root's screen space: it maps document geometry with
 /// `space.view.to_screen` (and screen positions back with `to_doc`) and shows itself at the canvas rect, so it works
 /// under any rotation, flip or aspect. The body's layer transform exists only for an unrotated, unmirrored,
-/// square view (`CanvasView::layer_transform`), for bodies of node-graph components that keep canvas-space geometry;
-/// a control that registers in screen space must not also read through it.
+/// square view (`CanvasView::layer_transform`), for bodies of node-graph components that keep canvas-space geometry:
+/// it applies from the body's min, so a document point shown through it lands where `to_screen` puts it, and a
+/// collection shown through it builds the items its transformed viewport shows. A control that registers in screen
+/// space must not also read through it.
 pub fn canvas_space(env: &EnvView<'_>) -> Option<CanvasSpace> {
     env.get::<InCanvas>().0
 }
@@ -476,7 +608,7 @@ impl PartialEq for RulerText {
             (Ticks::Custom(a), Ticks::Custom(b)) => std::ptr::fn_addr_eq(a, b),
             _ => false,
         };
-        self.kind == other.kind && self.units.per_doc == other.units.per_doc && same_ticks
+        self.kind == other.kind && self.units.per_doc == other.units.per_doc && same_ticks && self.units.labels == other.units.labels
     }
 }
 
@@ -500,10 +632,9 @@ impl RulerText {
     }
 
     /// The number a ruler prints at the tick `value` (ruler units from the zero point) of labelled step `step`, with
-    /// no unit.
+    /// no unit, as the units' [`TickLabels`](craft_behavior::TickLabels) write it.
     pub fn tick_label(&self, numbers: &Units, value: f64, step: f64) -> String {
-        let digits = self.units.label_decimals(step);
-        numbers.number_ungrouped(self.units.label_value(value, step), digits..=digits)
+        numbers.number_ungrouped(self.units.label_value(value, step), self.units.label_decimals(step))
     }
 
     /// The unit's short name: `px`.

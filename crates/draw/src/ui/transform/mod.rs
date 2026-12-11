@@ -14,7 +14,10 @@ pub use session::{
 pub use session_bar::{BarSlot, TransformBar, TransformBarOutput, TransformBarWords};
 pub use session_overlay::{TransformOverlay, TransformOverlayOutput, TransformTool};
 pub use transform_box::{
-    ApplyBy, BOX, LineEnd, LineEndDrag, LineEnds, LineLook, RotateZone, TransformBox, TransformBoxOutput, TransformBoxStyle, TransformBoxWords,
-    TransformReach,
+    ApplyBy, BOX, BoxHandles, BoxLook, BoxSnapLines, HandlePlacement, LineEnd, LineEndDrag, LineEnds, LineLook, OverflowMark, RotateZone,
+    TransformBox, TransformBoxOutput, TransformBoxStyle, TransformBoxWords, TransformReach,
 };
-pub use transform_fields::{SizeUnit, TransformField, TransformFieldWords, TransformFields, TransformFieldsOutput, TransformGroups, TransformRow};
+pub use transform_fields::{
+    FieldArrangement, SizeUnit, TransformField, TransformFieldWords, TransformFields, TransformFieldsOutput, TransformGroups, TransformRow,
+    TransformSource,
+};

@@ -48,10 +48,24 @@ use std::path::PathBuf;
 
 /// The least and greatest scale, in percent.
 const SCALE_RANGE: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
-/// The least and greatest quality.
-const QUALITY_RANGE: std::ops::RangeInclusive<f64> = 1.0..=100.0;
 /// The key of the save request the dialog files at Export.
 const SAVE_KEY: &str = "export";
+
+/// The Quality scale a format's row offers: the format's own steps when it declares them, else the
+/// 1 to 100 percent scale every format has used until now.
+fn quality_range(format: &ExportFormat) -> std::ops::RangeInclusive<f64> {
+    let steps = format.quality_steps();
+    f64::from(*steps.start())..=f64::from(*steps.end())
+}
+
+/// The captions under the two ends of a format's own Quality scale; none on the percent scale.
+fn quality_marks(format: &ExportFormat, words: &ExportWords) -> Vec<(f64, Label)> {
+    if format.quality_scale.is_none() {
+        return Vec::new();
+    }
+    let steps = format.quality_steps();
+    vec![(f64::from(*steps.start()), words.quality_low.clone()), (f64::from(*steps.end()), words.quality_high.clone())]
+}
 
 /// What the dialog keeps while it is open besides the settings: the preview request it has numbered, the answer the app
 /// gave, the preview view and the scale edit the last pass refused.
@@ -569,13 +583,15 @@ impl StackDialog for HostedExportAs {
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<ExportAsResult>> {
+        let measuring = crate::runtime::measure::active(ui.ctx());
+        let answers = if measuring { Vec::new() } else { self.requests.take_answers() };
         let dialog = ExportAsDialog {
             formats: self.formats.clone(),
             methods: self.methods.clone(),
             title: self.title.clone(),
             defaults: self.defaults,
             preview: self.preview.clone(),
-            answers: self.requests.take_answers(),
+            answers,
             saving: self.saving,
             open: Some(Bind::bound(&mut self.open)),
             presets: self.with_presets.then(|| Bind::bound(&mut self.presets)),
@@ -686,13 +702,16 @@ impl Pass<'_> {
             check(ui, &words.lossless, "lossless", &mut options.lossless);
         }
         if format.quality && !(format.lossless && options.lossless) {
+            let range = quality_range(format);
             row(ui, &words.quality, "quality", |ui| {
-                let field = SliderField::new(words.quality.clone(), Bind::given(f64::from(options.quality)), QUALITY_RANGE)
+                let field = SliderField::new(words.quality.clone(), Bind::given(f64::from(options.quality)), range.clone())
                     .step(1.0)
-                    .layout(SliderFieldLayout::Inline)
-                    .show(ui);
+                    .layout(SliderFieldLayout::Inline);
+                let marks = quality_marks(format, words);
+                let field = if marks.is_empty() { field } else { field.marks_labelled(marks) };
+                let field = field.show(ui);
                 if let Some(value) = field.value() {
-                    options.quality = value.round().clamp(*QUALITY_RANGE.start(), *QUALITY_RANGE.end()) as u8;
+                    options.quality = value.round().clamp(*range.start(), *range.end()) as u8;
                 }
             });
         }
@@ -814,18 +833,21 @@ impl Pass<'_> {
         }
     }
 
-    /// The format list picked `index`: the format takes the app's default quality (and WebP mode).
+    /// The format list picked `index`: JPG and WebP take the app's default quality, and every format holds the
+    /// quality to its own scale.
     fn switch(&self, options: &mut ExportOptions, index: usize) {
         let Some(format) = self.formats.get(index) else { return };
         options.format = format.id.to_owned();
-        let clamp = |quality: u8| quality.clamp(*QUALITY_RANGE.start() as u8, *QUALITY_RANGE.end() as u8);
+        let steps = format.quality_steps();
+        let clamp = |quality: u8| quality.clamp(*steps.start(), *steps.end());
         match format.id {
             "jpg" => options.quality = clamp(self.defaults.jpeg_quality),
             "webp" => {
                 options.quality = clamp(self.defaults.webp_quality);
                 options.lossless = self.defaults.webp_lossless;
             }
-            _ => {}
+            // Every other format keeps the quality it is given, held to its own scale (1 to 100 unless it names one).
+            _ => options.quality = clamp(options.quality),
         }
     }
 
