@@ -15,8 +15,8 @@ test-support = []
 reads = ["crates/font-subset/tests/data/ubuntu/Ubuntu-Regular.ttf"]
 
 [target.'cfg(windows)'.dependencies]
-windows-registry = "0.6.1"
-windows-sys = { version = "0.61.2", features = [
+windows-registry = "0.101.0"
+windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Storage_Packaging_Appx",
@@ -24,7 +24,7 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 # DirectWrite is COM, which windows-sys does not wrap: `gdi_font_files` asks DirectWrite's GDI
 # interop for the files of fonts GDI has loaded. Already in the build through craft-platform.
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_DirectWrite", "Win32_Graphics_Gdi"] }
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_DirectWrite", "Win32_Graphics_Gdi"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 tempfile = "3"

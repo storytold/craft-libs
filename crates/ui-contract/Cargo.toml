@@ -87,7 +87,7 @@ web-time = "1.1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # The versions egui_system_font_provider 0.37 uses.
-fontique = { version = "0.11.1", default-features = false, features = ["system", "fontconfig-dlopen"], optional = true }
+fontique = { version = "0.13.0", default-features = false, features = ["system", "fontconfig-dlopen"], optional = true }
 # `testing::snapshot`: egui's wgpu test renderer, which prefers a software adapter, and PNG output.
 egui_kittest = { version = "0.37", features = ["wgpu"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
@@ -127,10 +127,10 @@ egui = { workspace = true }
 # The oracle for the deflated default faces (`tests/it/fonts/on_demand.rs`).
 epaint_default_fonts = { version = "0.37", features = ["monochrome_emoji_fonts"] }
 proc-macro2 = "1"
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }
 # A test face without hinting instructions (`tests/it/fonts/document.rs`).
 kurbo = { workspace = true }
-write-fonts = "0.54"
+write-fonts = "0.55"
 
 [[test]]
 name = "it"

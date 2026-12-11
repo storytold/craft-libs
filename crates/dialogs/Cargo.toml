@@ -28,7 +28,7 @@ egui = { workspace = true, optional = true }
 raw-window-handle = "0.6.2"
 # `ui`: the file chooser's automation fields are JSON (craft-ui does not re-export serde_json).
 serde_json = { workspace = true, optional = true }
-rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
 
 # The file-dialog probe asks the session bus whether the desktop portal offers a file chooser.
 # The free-standing Open and Folder panel (`beginWithCompletionHandler:`), and the Save sheet with a

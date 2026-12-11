@@ -59,7 +59,7 @@ craft-font-manager = { path = ".", features = ["suite"] }
 serde_json = { workspace = true }
 # Test faces built in memory: the Appearance trials' faces, and faces for the script filter
 # (a script no shipped test font covers).
-write-fonts = { version = "0.54", features = ["read"] }
+write-fonts = { version = "0.55", features = ["read"] }
 
 [[test]]
 name = "it"
