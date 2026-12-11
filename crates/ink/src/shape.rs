@@ -394,6 +394,12 @@ fn corners(p: &[[f32; 2]], diag: f32) -> Vec<[f32; 2]> {
         if t < 30.0 {
             ring.remove(i);
         } else if let Some(j) = short {
+            // A long thin rectangle's short side is not a crowded corner: its four right angles
+            // are the shape, so an upright quadrilateral whose corners all turn sharply (the
+            // barely-turning case above did not apply) keeps every one of them.
+            if ring.len() == 4 && upright(&ring) {
+                break;
+            }
             // Of the two crowded corners keep the sharper.
             let k = if turn(j) < turn((j + 1) % n) { j } else { (j + 1) % n };
             ring.remove(k);
@@ -608,6 +614,27 @@ mod tests {
         let square = [[524_288.0, 524_288.0], [524_296.0, 524_288.0], [524_296.0, 524_296.0], [524_288.0, 524_296.0], [524_288.0, 524_288.0]];
         let Some(InkShape::Rectangle { w, h, .. }) = recognise(&square) else { panic!("{:?}", recognise(&square)) };
         assert!((w - 8.0).abs() < 1e-3 && (h - 8.0).abs() < 1e-3, "{w} {h}");
+    }
+
+    #[test]
+    fn a_narrow_rectangle_keeps_its_four_corners() {
+        // A side shorter than a tenth of the diagonal is not a crowded corner when all four
+        // corners turn at a right angle: the 8-point side of a 100 x 8 rectangle must keep both
+        // of its ends, or the rectangle is reported as the triangle that is left.
+        let thin = [[0.0, 0.0], [100.0, 0.0], [100.0, 8.0], [0.0, 8.0], [0.0, 0.0]];
+        let Some(InkShape::Rectangle { w, h, .. }) = recognise(&thin) else { panic!("{:?}", recognise(&thin)) };
+        assert!((w - 100.0).abs() < 1e-3 && (h - 8.0).abs() < 1e-3, "{w} {h}");
+        // The same shape drawn by hand, 15 points deep on a 200-point diagonal.
+        let long = around(&[[0.0, 0.0], [200.0, 0.0], [200.0, 15.0], [0.0, 15.0]], 12);
+        assert_eq!(recognise(&long).map(|s| s.name()), Some("rectangle"), "{:?}", recognise(&long));
+    }
+
+    #[test]
+    fn a_crowded_corner_is_still_merged() {
+        // A short step between two right angles on a longer outline is a crowded corner: one of
+        // the pair goes, so the six corners never reach the caller.
+        let stepped = around(&[[0.0, 0.0], [100.0, 0.0], [100.0, 60.0], [92.0, 60.0], [92.0, 52.0], [0.0, 52.0]], 12);
+        assert!(!matches!(recognise(&stepped), Some(InkShape::Polygon(c)) if c.len() == 6), "{:?}", recognise(&stepped));
     }
 
     #[test]
