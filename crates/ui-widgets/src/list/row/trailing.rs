@@ -67,6 +67,16 @@ pub(in crate::list) const fn cell_key(at: usize) -> (&'static str, usize) {
     ("cell", at)
 }
 
+/// The key of a hosted line in the leading column.
+pub(in crate::list) const fn lead_key(at: usize) -> (&'static str, usize) {
+    ("lead", at)
+}
+
+/// The key of the hosted label field.
+pub(in crate::list) const fn label_key() -> (&'static str, usize) {
+    ("label", 0)
+}
+
 /// A hosted component's size where the row has room, and the least width it narrows to where it has not.
 #[derive(Clone, Copy)]
 pub(in crate::list) struct HostedSize {
@@ -105,4 +115,10 @@ pub(in crate::list) struct Trailing<'a> {
 pub(super) fn trailing_run(text: &Label, strong: bool) -> TextRun<'_> {
     let span = Span::new(text.as_str()).muted();
     TextRun::spans(vec![if strong { span.strong() } else { span }]).role(TypeRole::Caption)
+}
+
+/// The run of a disabled strong trailing part: `trailing_run`'s face without the muted shade, so the caller's disabled
+/// ink shows.
+pub(super) fn disabled_run(text: &Label) -> TextRun<'_> {
+    TextRun::spans(vec![Span::new(text.as_str()).strong()]).role(TypeRole::Caption)
 }

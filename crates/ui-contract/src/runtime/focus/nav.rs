@@ -1,7 +1,7 @@
 //! Focus movement: Tab and F6, roving groups, initial focus, restore, programmatic requests and focus after
 //! removal. Every movement reads last pass's registrations and returns the egui changes to apply.
 
-use super::{Act, BeginIn, FocusOrigin, FocusTarget, Initial, PickedIn, State, Stop, StopKey, StopRec, TabReach};
+use super::{Act, BeginIn, DialogFocus, FocusOrigin, FocusTarget, Initial, PickedIn, State, Stop, StopKey, StopRec, TabReach};
 use crate::runtime::egui::focus as egui_focus;
 use crate::runtime::egui::memory::FastMap;
 use craft_behavior::nav::step;
@@ -193,6 +193,7 @@ impl State {
         self.open.clear();
         self.body_from.clear();
         self.body_end.clear();
+        self.slots.clear();
         self.entered = false;
         self.asked = false;
         self.candidates_seen = 0;
@@ -284,6 +285,11 @@ impl State {
         let moved = self.focus_now != Some(stop.root) || self.focused.get(&stop.root) != Some(&stop.key());
         if moved {
             self.arrived = Some((self.frame, stop.key(), origin));
+            // This is the event source; held focus and pointer/removal moves are not keyboard arrivals.
+            let asked = matches!(origin, FocusOrigin::Request | FocusOrigin::Open);
+            self.own_arrival = asked.then(|| stop.key());
+            // A focus move that an app command's key made shows where the focus went.
+            self.visible |= asked && self.keyed;
         }
         self.focused.insert(stop.root, stop.key());
         self.focus_now = Some(stop.root);
@@ -411,12 +417,22 @@ impl State {
         self.last_scope_order.iter().rev().find(|id| self.last_scopes.get(id).is_some_and(|scope| scope.policy.trap)).copied()
     }
 
+    /// A stop's place in last pass's Tab order: its index among the stops Tab and the arrows move over, the order the
+    /// entries keep.
+    fn place(&self, rec: &StopRec) -> usize {
+        self.last_stops.iter().position(|stop| stop.stop.key() == rec.stop.key()).unwrap_or(usize::MAX)
+    }
+
     /// A Tab move. In a dialog's trap with `dialog_tab` at `Fields`, only text stops are entries, whatever the
     /// window's rule: a roving group whose arrival member holds no text is skipped too.
     pub(super) fn tab(&mut self, forward: bool, all_controls: bool, dialog_tab: TabReach) -> Vec<Act> {
-        let (current, entries) = self.tab_entries(all_controls, dialog_tab);
+        let (current, entries, after) = self.tab_entries(all_controls, dialog_tab);
         let top = current.as_ref().and_then(|rec| rec.stop.group).map(|group| self.last().outermost(group));
-        let Some(next) = cycle(&entries, current.as_ref(), top, forward) else { return Vec::new() };
+        let Some(mut next) = cycle(&entries, current.as_ref(), top, forward) else { return Vec::new() };
+        if let Some(after) = after {
+            let count = entries.len();
+            next = if forward { after % count } else { (after + count - 1) % count };
+        }
         let arrival = entries[next].arrival().clone();
         self.focus_stop(arrival)
     }
@@ -424,18 +440,75 @@ impl State {
     /// The Tab entries this pass moves over, from the stop the focus is on (a row's child tabs on from its collection,
     /// a dropdown's content from its anchor). They are last pass's entries: what `tab` cycles, and what a Tab that
     /// landed on a stop this pass does not show goes on through.
-    fn tab_entries(&self, all_controls: bool, dialog_tab: TabReach) -> (Option<StopRec>, Vec<Entry>) {
+    fn tab_entries(&self, all_controls: bool, dialog_tab: TabReach) -> (Option<StopRec>, Vec<Entry>, Option<usize>) {
         let current = self.stop_of_focus().map(|rec| {
             let owner = rec.stop.group.and_then(|group| self.group(group)).filter(|group| group.row).and_then(|group| self.row_owner(&group));
             let rec = owner.unwrap_or(rec);
             self.anchored_layer(rec.scope).and_then(|opener| self.find_stop(opener)).unwrap_or(rec)
         });
-        let trap = self.trap_of(current.as_ref());
+        // Tab out of a menu that lets it leave (`Menu::tab_exits`) goes on from the menu's opener, either way, as if the
+        // menu were part of it: the menu's own rows are no entries, so Shift+Tab reaches the stop before the opener.
+        let exits = current.as_ref().and_then(|rec| self.tab_exit_menu(rec.scope));
+        // the trap is read before the exit swaps the focus for the menu's opener: a trapping submenu's trap must still
+        // hold, and its opener sits outside it
+        let trap_of_focus = self.trap_of(current.as_ref());
+        let current = exits.and_then(|menu| self.return_stop(menu)).or(current);
+        let trap = trap_of_focus.or_else(|| self.trap_of(current.as_ref()));
         let in_dialog = trap.and_then(|id| self.last_scopes.get(&id)).is_some_and(|scope| scope.policy.kind == ScopeKind::Dialog);
         let fields = in_dialog && dialog_tab == TabReach::Fields;
         let mut entries = self.entries(trap, all_controls && !fields);
-        entries.retain(|entry| self.anchored_layer(entry.arrival().scope).is_none() && (!fields || entry.arrival().stop.text));
-        (current, entries)
+        // A layer playing its exit takes no focus (`exiting`): an Escape that closed a menu leaves it no Tab entry for the
+        // fade's frames, so the next Tab does not land in it and have the closed menu hand the focus back to its opener.
+        entries.retain(|entry| {
+            let scope = entry.arrival().scope;
+            self.anchored_layer(scope).is_none()
+                && !self.exiting(scope)
+                && exits.is_none_or(|menu| !self.within(scope, menu))
+                && (!fields || entry.arrival().stop.text)
+        });
+        // The opener a `tab_exits` menu hands Tab to is no entry itself where only some stops are (a non-text opener in a
+        // dialog that tabs through fields): it keeps its place in the order, so Tab takes the entry after that place and
+        // Shift+Tab the one before, and the neighbour stays the one beside the opener.
+        let missing_opener = current.as_ref().filter(|opener| {
+            exits.is_some() && !entries.iter().any(|entry| entry.holds(opener, opener.stop.group.map(|group| self.last().outermost(group))))
+        });
+        let after = missing_opener.map(|opener| {
+            let place = self.place(opener);
+            entries.iter().filter(|entry| self.place(entry.arrival()) < place).count()
+        });
+        (current, entries, after)
+    }
+
+    /// The menu around `scope` that Tab leaves (`Menu::tab_exits`): a menu scope that traps nothing. The walk stops at a
+    /// dialog: a dialog shown from inside such a menu records it as the scope around it, and its trap keeps Tab inside
+    /// it until it closes.
+    fn tab_exit_menu(&self, scope: Option<Id>) -> Option<Id> {
+        let mut at = scope;
+        while let Some(id) = at {
+            let rec = self.last_scopes.get(&id)?;
+            // The first scope that traps ends the walk, whatever it is: a dialog shown from inside such a menu, or a
+            // submenu that traps its own keys. Its trap keeps Tab inside it until it closes.
+            if rec.policy.trap {
+                return None;
+            }
+            if rec.policy.kind == ScopeKind::Menu {
+                return Some(id);
+            }
+            at = rec.parent;
+        }
+        None
+    }
+
+    /// Whether the scope `scope`, or one around it, is a layer playing its exit, by this pass's record or else the last.
+    fn exiting(&self, scope: Option<Id>) -> bool {
+        let mut at = scope;
+        while let Some(rec) = at.and_then(|id| self.scopes.get(&id).or_else(|| self.last_scopes.get(&id))) {
+            if rec.closing {
+                return true;
+            }
+            at = rec.parent;
+        }
+        false
     }
 
     /// F6: the first stop of the next pane, with its label as the announcement. Inside a trapping scope (a modal
@@ -639,7 +712,7 @@ impl State {
         if !arrived {
             return None;
         }
-        let (current, entries) = self.tab_entries(self.tab_all_controls, self.dialog_tab);
+        let (current, entries, _) = self.tab_entries(self.tab_all_controls, self.dialog_tab);
         let current = current?;
         let top = current.stop.group.map(|group| self.last().outermost(group));
         let at = entries.iter().position(|entry| entry.holds(&current, top))?;
@@ -877,17 +950,30 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
     });
     // The body's first Tab entry, at its arrival member. The footer's and the header's buttons with no default take no
     // focus, so Enter does not answer one that was never chosen.
-    let in_body = (policy.initial == Initial::FirstField)
+    // A dialog with the default first focus opens on nothing where the root says so; one that asks for its field
+    // (`Initial::Field`) takes it whatever the root says.
+    let initial = match policy.initial {
+        Initial::FirstField if state.dialog_focus == DialogFocus::Unfocused && policy.kind == ScopeKind::Dialog => Initial::Keep,
+        Initial::Field => Initial::FirstField,
+        initial => initial,
+    };
+    let in_body = matches!(initial, Initial::FirstField | Initial::Control)
         .then(|| {
             let body = Lists { stops: &stops[..body.unwrap_or(stops.len()).min(stops.len())], ..lists };
-            body.entries(|_| true, true).into_iter().next().map(|entry| entry.arrival().clone())
+            let mut entries = body.entries(|_| true, true).into_iter().map(|entry| entry.arrival().clone());
+            // `Control` passes over the fields a key types into.
+            entries.find(|rec| initial != Initial::Control || !rec.stop.text)
         })
         .flatten();
-    let pick = match policy.initial {
+    let pick = match initial {
         Initial::First => entry.as_ref(),
         Initial::Default => stops.iter().find(|rec| rec.stop.default).or(entry.as_ref()),
-        Initial::FirstField => stops.iter().find(|rec| rec.stop.text).or_else(|| stops.iter().find(|rec| rec.stop.default)).or(in_body.as_ref()),
+        // Read-only text is press-only (Tab passes over it), so it is not the field a dialog opens on.
+        Initial::FirstField => {
+            stops.iter().find(|rec| rec.stop.text && !rec.stop.press_only).or_else(|| stops.iter().find(|rec| rec.stop.default)).or(in_body.as_ref())
+        }
         Initial::Key(name) => stops.iter().find(|rec| rec.stop.name == Some(name)),
+        Initial::Control => in_body.as_ref(),
         _ => None,
     };
     match pick.cloned() {
@@ -906,6 +992,7 @@ pub(super) fn begin(state: &mut State, input: BeginIn) -> (Vec<Act>, Vec<String>
     state.focus_now = input.focused;
     state.tab_all_controls = input.tab_all_controls;
     state.dialog_tab = input.dialog_tab;
+    state.dialog_focus = input.dialog_focus;
     state.press.rotate(input.focused);
     let mut acts = Vec::new();
     let mut announcements = Vec::new();
@@ -970,9 +1057,11 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
         root: stop.as_ref().filter(|stop| stop.root != stop.id && !stop.text).map(|stop| stop.root),
         menu: state.focused_menu_level(),
         pages: stop.as_ref().is_some_and(|stop| stop.role.pages),
+        typed: stop.as_ref().is_some_and(|stop| stop.keys.owner == craft_behavior::OwnerClass::Text || stop.role.type_ahead || stop.role.digits),
         keys,
         menu_bar: std::mem::take(&mut state.menu_bar),
         menu_bar_by_claim: std::mem::take(&mut state.menu_bar_by_claim),
+        menu_bar_without_alt: std::mem::take(&mut state.menu_bar_without_alt),
         canvas: if stop.is_none() { state.stops.iter().find(|rec| rec.stop.keys.chrome_key).map(|rec| rec.stop.id) } else { None },
         foreign: false,
         tab_in_egui: false,

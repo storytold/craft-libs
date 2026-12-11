@@ -49,6 +49,7 @@ craft_ui::words! {
         brightness: "adjust.brightness" = "Brightness";
         contrast: "adjust.contrast" = "Contrast";
         use_legacy: "adjust.useLegacy" = "Use Legacy";
+        clip_to_sdr: "adjust.clipToSdr" = "Clip to SDR";
         exposure: "adjust.exposure" = "Exposure";
         offset: "adjust.offset" = "Offset";
         gamma_correction: "adjust.gammaCorrection" = "Gamma Correction";

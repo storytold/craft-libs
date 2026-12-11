@@ -257,6 +257,11 @@ impl Reader<'_> {
                     // The symbol's own font, kept apart from the run's (ECMA-376 §17.3.3.30).
                     if let Some(f) = k.attr("w:font").filter(|f| !f.trim().is_empty()) {
                         p.sym_font = Some(f.to_string());
+                        // It is run content, which a tracked formatting change (`w:rPrChange`,
+                        // §17.13.5.31) doesn't record: the symbol had it before the change too.
+                        if let Some(change) = p.fmt_change.as_deref_mut() {
+                            change.old.sym_font = Some(f.to_string());
+                        }
                     }
                     self.emit_text(sc, pb, &ch.to_string(), &p);
                 }

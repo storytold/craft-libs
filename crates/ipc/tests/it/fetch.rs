@@ -2,8 +2,8 @@
 //! parallel connections, and a peer that goes away.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -41,10 +41,134 @@ impl Activate for NoActivate {
     }
 }
 
+/// Longest a test waits on a handshake before it gives up. It only stops a broken build from
+/// hanging: no test passes or fails on how long something took.
+const HANG_GUARD: Duration = Duration::from_secs(20);
+
+/// Expires once, [`HANG_GUARD`] after it is made. Dropping it ends its thread at once.
+struct Watchdog {
+    _cancel: mpsc::Sender<()>,
+    expired: Arc<AtomicBool>,
+}
+
+impl Watchdog {
+    fn new() -> Self {
+        let (cancel, receiver) = mpsc::channel();
+        let expired = Arc::new(AtomicBool::new(false));
+        let thread_expired = Arc::clone(&expired);
+        std::thread::spawn(move || {
+            if receiver.recv_timeout(HANG_GUARD) == Err(mpsc::RecvTimeoutError::Timeout) {
+                thread_expired.store(true, Ordering::Relaxed);
+            }
+        });
+        Self { _cancel: cancel, expired }
+    }
+
+    fn expired(&self) -> bool {
+        self.expired.load(Ordering::Relaxed)
+    }
+}
+
+/// Poll `check` until it holds, giving up once a [`Watchdog`] expires.
+fn until(what: &str, check: impl Fn() -> bool) {
+    let watchdog = Watchdog::new();
+    while !check() {
+        assert!(!watchdog.expired(), "{what}: never happened");
+        std::thread::yield_now();
+    }
+}
+
+#[derive(Default)]
+struct GateState {
+    held: bool,
+    /// Let every render go once this many have run at the same time.
+    release_at: Option<usize>,
+    started: usize,
+    active: usize,
+    peak: usize,
+    /// A held render gave up waiting after [`HANG_GUARD`] and went on without [`Gate::open`].
+    expired: bool,
+}
+
+/// Holds renders until the test lets them go, and counts how many run at the same time.
+#[derive(Default)]
+struct Gate {
+    state: Mutex<GateState>,
+    changed: Condvar,
+}
+
+impl Gate {
+    fn lock(&self) -> std::sync::MutexGuard<'_, GateState> {
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Hold every render until [`Gate::open`].
+    fn hold(&self) {
+        self.lock().held = true;
+    }
+
+    /// Hold every render until `count` of them are running at the same time.
+    fn hold_until_running(&self, count: usize) {
+        let mut state = self.lock();
+        state.held = true;
+        state.release_at = Some(count);
+    }
+
+    fn open(&self) {
+        self.lock().held = false;
+        self.changed.notify_all();
+    }
+
+    fn peak(&self) -> usize {
+        self.lock().peak
+    }
+
+    fn expired(&self) -> bool {
+        self.lock().expired
+    }
+
+    /// Wait until `count` renders have started.
+    fn wait_started(&self, count: usize) {
+        let mut state = self.lock();
+        let give_up = Instant::now() + HANG_GUARD;
+        while state.started < count {
+            let left = give_up.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "{} of {count} renders started", state.started);
+            state = self.changed.wait_timeout(state, left).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        }
+    }
+
+    fn enter(&self) {
+        let mut state = self.lock();
+        state.started += 1;
+        state.active += 1;
+        state.peak = state.peak.max(state.active);
+        if state.release_at.is_some_and(|count| state.peak >= count) {
+            state.held = false;
+        }
+        self.changed.notify_all();
+        let give_up = Instant::now() + HANG_GUARD;
+        while state.held {
+            let left = give_up.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                state.expired = true;
+                break;
+            }
+            state = self.changed.wait_timeout(state, left).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        }
+    }
+
+    fn leave(&self) {
+        self.lock().active -= 1;
+        self.changed.notify_all();
+    }
+}
+
 /// The first pixel byte is the frame number asked for, so a wrong frame cannot match by accident.
 struct Fake {
     epoch: AtomicU64,
     delay_ms: AtomicU64,
+    gate: Gate,
     renders: AtomicUsize,
     times: Mutex<Vec<f64>>,
     fail_time: Mutex<Option<f64>>,
@@ -58,10 +182,12 @@ impl FrameSource for Fake {
     fn render(&self, spec: &FrameSpec, request: &FrameRequest) -> Result<RenderedFrame, LinkError> {
         self.renders.fetch_add(1, Ordering::SeqCst);
         self.times.lock().unwrap().push(request.time_s);
+        self.gate.enter();
         let delay = self.delay_ms.load(Ordering::SeqCst);
         if delay > 0 {
             std::thread::sleep(Duration::from_millis(delay));
         }
+        self.gate.leave();
         if *self.fail_time.lock().unwrap() == Some(request.time_s) {
             return Err(LinkError::NotReady("comp is busy".into()));
         }
@@ -88,6 +214,13 @@ struct Rig {
     fake: Arc<Fake>,
 }
 
+impl Drop for Rig {
+    fn drop(&mut self) {
+        // A render still held would keep its server thread waiting.
+        self.fake.gate.open();
+    }
+}
+
 fn boot() -> Rig {
     // Clock ticks need not be distinct across parallel tests.
     static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -97,6 +230,7 @@ fn boot() -> Rig {
     let fake = Arc::new(Fake {
         epoch: AtomicU64::new(1),
         delay_ms: AtomicU64::new(0),
+        gate: Gate::default(),
         renders: AtomicUsize::new(0),
         times: Mutex::new(Vec::new()),
         fail_time: Mutex::new(None),
@@ -118,7 +252,8 @@ fn boot() -> Rig {
 }
 
 fn connect(rig: &Rig, connections: usize) -> FrameFetcher {
-    let options = FetchOptions { connections, io_timeout: Duration::from_secs(2), ..FetchOptions::default() };
+    // A held render keeps its worker in a socket read, so the read must outlast any hold.
+    let options = FetchOptions { connections, io_timeout: 2 * HANG_GUARD, ..FetchOptions::default() };
     FrameFetcher::connect(&rig.record, "link-a", FrameFormat::Rgba8Premul, 1.0, options).unwrap()
 }
 
@@ -147,18 +282,16 @@ fn fetch_returns_the_frame_and_the_second_ask_is_a_cache_hit() {
 #[test]
 fn a_late_frame_misses_the_deadline_then_lands_in_the_cache() {
     let rig = boot();
-    rig.fake.delay_ms.store(300, Ordering::SeqCst);
+    // The render cannot finish until the gate opens, so a TimedOut shows the call did not wait for it.
+    rig.fake.gate.hold();
     let fetcher = connect(&rig, 1);
-    let t0 = Instant::now();
     assert!(matches!(fetcher.fetch(key(3), 3.0, 1, Duration::from_millis(40)), Fetched::TimedOut));
-    assert!(t0.elapsed() < Duration::from_millis(200), "the call must not wait for the render: {:?}", t0.elapsed());
+    rig.fake.gate.wait_started(1);
     assert!(fetcher.cached(key(3), 1).is_none(), "not there yet");
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while fetcher.cached(key(3), 1).is_none() {
-        assert!(Instant::now() < deadline, "the late frame never reached the cache");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let Fetched::Frame(frame) = fetcher.fetch(key(3), 3.0, 1, Duration::from_millis(10)) else { panic!("no frame") };
+    rig.fake.gate.open();
+    // Nobody waits for the frame now: it must reach the cache on its own.
+    until("the late frame reaches the cache", || fetcher.cached(key(3), 1).is_some());
+    let Fetched::Frame(frame) = fetcher.fetch(key(3), 3.0, 1, Duration::ZERO) else { panic!("no frame") };
     assert_eq!(frame.pixels[0], 3);
     assert_eq!(rig.fake.renders.load(Ordering::SeqCst), 1, "the timed-out ask and the retry share one render");
     assert_eq!(fetcher.stats().timeouts, 1);
@@ -201,20 +334,18 @@ fn two_asks_for_one_key_render_once() {
 #[test]
 fn four_connections_render_four_frames_at_once() {
     let rig = boot();
-    rig.fake.delay_ms.store(200, Ordering::SeqCst);
+    // Each render waits until four run at the same time, which only four connections can reach.
+    rig.fake.gate.hold_until_running(4);
     let fetcher = Arc::new(connect(&rig, 4));
-    let t0 = Instant::now();
     let handles: Vec<_> = (0..4)
         .map(|n| {
             let fetcher = Arc::clone(&fetcher);
-            std::thread::spawn(move || matches!(fetcher.fetch(key(n), n as f64, 1, WAIT), Fetched::Frame(_)))
+            std::thread::spawn(move || matches!(fetcher.fetch(key(n), n as f64, 1, HANG_GUARD), Fetched::Frame(_)))
         })
         .collect();
-    for handle in handles {
-        assert!(handle.join().unwrap());
-    }
-    let took = t0.elapsed();
-    assert!(took < Duration::from_millis(600), "four 200 ms renders on four connections took {took:?}");
+    let framed = handles.into_iter().map(|handle| handle.join().unwrap()).filter(|framed| *framed).count();
+    assert_eq!(rig.fake.gate.peak(), 4, "the four renders must run at the same time");
+    assert_eq!(framed, 4);
 }
 
 #[test]
@@ -236,15 +367,22 @@ fn a_peer_that_goes_away_makes_the_fetcher_down_and_asks_return_at_once() {
     let fetcher = connect(&rig, 2);
     assert!(matches!(fetcher.fetch(key(1), 1.0, 1, WAIT), Fetched::Frame(_)));
     rig.server.take().unwrap().shutdown().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !fetcher.is_down() {
+    let ask = Duration::from_millis(50);
+    let watchdog = Watchdog::new();
+    loop {
         // A miss makes the workers touch the dead socket.
-        let _ = fetcher.fetch(key(100), 100.0, 1, Duration::from_millis(50));
-        assert!(Instant::now() < deadline, "the fetcher never noticed the peer is gone");
+        let _ = fetcher.fetch(key(100), 100.0, 1, ask);
+        if fetcher.is_down() {
+            break;
+        }
+        assert!(!watchdog.expired(), "the fetcher never noticed the peer is gone");
     }
+    drop(watchdog);
+    // An ask that waited out its deadline would take the whole of it.
     let t0 = Instant::now();
-    assert!(matches!(fetcher.fetch(key(200), 200.0, 1, WAIT), Fetched::Down));
-    assert!(t0.elapsed() < Duration::from_millis(100));
+    assert!(matches!(fetcher.fetch(key(200), 200.0, 1, 2 * HANG_GUARD), Fetched::Down));
+    // time-bound: allow(answering at once instead of after the whole 40 s wait is the subject)
+    assert!(t0.elapsed() < HANG_GUARD, "a down fetcher answers without waiting for the deadline: {:?}", t0.elapsed());
     // Frames already in the cache still answer.
     assert!(matches!(fetcher.fetch(key(1), 1.0, 1, WAIT), Fetched::Frame(_)));
 }
@@ -317,12 +455,12 @@ fn an_ask_with_a_waiting_caller_is_not_dropped_for_age() {
 #[test]
 fn the_queue_holds_at_most_queue_max_asks() {
     let rig = boot();
-    rig.fake.delay_ms.store(500, Ordering::SeqCst);
-    let options = FetchOptions { connections: 1, max_age: Duration::from_secs(60), ..FetchOptions::default() };
+    rig.fake.gate.hold();
+    let options = FetchOptions { connections: 1, io_timeout: 2 * HANG_GUARD, max_age: Duration::from_secs(60), ..FetchOptions::default() };
     let fetcher = FrameFetcher::connect(&rig.record, "link-a", FrameFormat::Rgba8Premul, 1.0, options).unwrap();
     // Frame 0 holds the only worker. The asks after it only queue.
     assert!(matches!(fetcher.fetch(key(0), 0.0, 1, Duration::from_millis(1)), Fetched::TimedOut));
-    std::thread::sleep(Duration::from_millis(100));
+    rig.fake.gate.wait_started(1);
     let extra = 40;
     for n in 1..=i64::try_from(QUEUE_MAX + extra).unwrap() {
         assert!(matches!(fetcher.fetch(key(n), 1.0, 1, Duration::ZERO), Fetched::TimedOut));
@@ -333,31 +471,28 @@ fn the_queue_holds_at_most_queue_max_asks() {
 #[test]
 fn a_caller_waiting_on_a_dropped_ask_gets_failed_and_does_not_queue_it_again() {
     let rig = boot();
-    rig.fake.delay_ms.store(1500, Ordering::SeqCst);
-    let options = FetchOptions { connections: 1, max_age: Duration::from_secs(60), ..FetchOptions::default() };
+    rig.fake.gate.hold();
+    let options = FetchOptions { connections: 1, io_timeout: 2 * HANG_GUARD, max_age: Duration::from_secs(60), ..FetchOptions::default() };
     let fetcher = Arc::new(FrameFetcher::connect(&rig.record, "link-a", FrameFormat::Rgba8Premul, 1.0, options).unwrap());
     // Frame 0 holds the only worker. Frame 1 queues behind it with a caller that waits.
     assert!(matches!(fetcher.fetch(key(0), 0.0, 1, Duration::from_millis(1)), Fetched::TimedOut));
-    std::thread::sleep(Duration::from_millis(100));
-    let (done, finished) = std::sync::mpsc::channel();
+    rig.fake.gate.wait_started(1);
     let waiter = {
         let fetcher = Arc::clone(&fetcher);
-        std::thread::spawn(move || {
-            let started = Instant::now();
-            let _ = done.send((fetcher.fetch(key(1), 1.0, 1, Duration::from_secs(20)), started.elapsed()));
-        })
+        std::thread::spawn(move || fetcher.fetch(key(1), 1.0, 1, 2 * HANG_GUARD))
     };
-    std::thread::sleep(Duration::from_millis(100));
+    // The waiter counts its ask and queues frame 1 under one lock, so a count of two means it is queued.
+    until("the waiter asks", || fetcher.stats().requests >= 2);
     // Fill the queue past its cap: frame 1 is the oldest, so it goes first.
     let extra = 5;
     for n in 2..=i64::try_from(QUEUE_MAX + extra).unwrap() {
         assert!(matches!(fetcher.fetch(key(n), 1.0, 1, Duration::ZERO), Fetched::TimedOut));
     }
-    let (outcome, waited) = finished.recv_timeout(Duration::from_secs(1)).expect("the dropped caller must return at once");
+    // A caller left waiting would only wake when frame 0's held render gave up, so the gate must
+    // still be holding it when the waiter returns.
+    let outcome = waiter.join().unwrap();
+    assert!(!rig.fake.gate.expired(), "the waiter returned only after the held render gave up");
     assert!(matches!(&outcome, Fetched::Failed(message) if message.contains("dropped")), "{outcome:?}");
-    assert!(waited < Duration::from_secs(5), "{waited:?}");
-    waiter.join().unwrap();
-    std::thread::sleep(Duration::from_millis(100));
     // Frame 1 plus the others make QUEUE_MAX + extra asks for QUEUE_MAX places. A caller that queued
     // frame 1 again would evict more.
     assert_eq!(fetcher.stats().skipped, u64::try_from(extra).unwrap());

@@ -8,7 +8,7 @@ use super::contrast::{contrast_ratio, ensure_contrast, relative_luminance};
 use super::ramp::{self, Mode, Ramp, RampKind};
 use super::theme::{Contrast, PinLayer, Pins, ThemeDef};
 use super::tokens::{ColorToken, ColorTokens, Status};
-use super::values::{self, Bg, ColorSource as Source, PairRule, RULES};
+use super::values::{self, Bg, ColorSource as Source, ControlDerivation, PairRule, RULES};
 use crate::AppId;
 
 /// A contrast pair with its measured ratio and its minimum.
@@ -87,8 +87,8 @@ pub struct Anchoring {
 pub enum PassMove {
     /// An anchored grey pulled back toward its anchor, no further than this foreground needed.
     Pulled(ColorToken),
-    /// A state fill moved away from this foreground with high contrast, where the foreground
-    /// alone couldn't reach the minimum.
+    /// A state fill moved away from this foreground where correction is enabled and the
+    /// foreground alone couldn't reach the minimum.
     Relaxed(ColorToken),
     /// A solid fill moved away from this text, which is white or black.
     Solid(ColorToken),
@@ -109,7 +109,7 @@ pub(super) struct ColorSteps {
     /// Each token the contrast pass moved as a background, with the move that set its final
     /// value.
     pub moves: BTreeMap<ColorToken, PassMove>,
-    /// Every pair of [`RULES`] on `before_pass`.
+    /// Every pair of the selected contrast rules on `before_pass`.
     pub pairs_before: Vec<ContrastCheck>,
     /// The same pairs on the final colours.
     pub pairs: Vec<ContrastCheck>,
@@ -133,10 +133,12 @@ pub(super) fn colors(theme: &ThemeDef, app: Option<&AppId>, mode: Mode, contrast
         status: seeds.status.map(|&s| Ramp::from_seed(s, mode, RampKind::Chromatic)),
     };
     let high = contrast == Contrast::High;
+    let controls = ControlDerivation::for_app(theme, app);
+    let rules = controls.rules();
 
     let mut c = ColorTokens::splat(Rgba::BLACK);
     for &t in ColorToken::ALL {
-        c.set(t, direct(&ramps, values::source(t, mode)).unwrap_or(Rgba::BLACK));
+        c.set(t, direct(&ramps, controls.source(t, mode)).unwrap_or(Rgba::BLACK));
     }
     let pins: Vec<_> = pins(theme, app, mode, high).collect();
     let pin = |t: ColorToken| pins.iter().rev().find(|(_, p, _)| *p == t).map(|&(_, _, v)| v);
@@ -156,18 +158,19 @@ pub(super) fn colors(theme: &ThemeDef, app: Option<&AppId>, mode: Mode, contrast
     // Tokens defined by other tokens follow their pinned values; aliases follow the contrast
     // pass too. On-solid text, solids taken from other tokens and aliases that are a pair's
     // foreground are the pass's own choice, so they are not re-derived afterwards.
-    follow(&mut c, &unpinned, &pinned, mode, true);
+    follow(&mut c, &unpinned, &pinned, mode, controls, true);
     if high {
         // A boundary that has to be identifiable is drawn opaque.
         c.set(ColorToken::AccentBorder, over(c.accent.border, c.surface.panel));
     }
     let before_pass = c;
-    let pass = Pass { pinned: &pinned, ramp: &unpinned, high, mode, anchors: &anchors };
+    let pass =
+        Pass { pinned: &pinned, ramp: &unpinned, high, correct_pins: high || controls == ControlDerivation::Distinct, mode, anchors: &anchors };
     let mut moves = Moves::new();
-    for (i, rule) in RULES.iter().enumerate() {
-        fix_rule(&mut c, &pass, rule, &RULES[..=i], &mut moves);
+    for (i, rule) in rules.iter().enumerate() {
+        fix_rule(&mut c, &pass, rule, &rules[..=i], &mut moves);
     }
-    follow(&mut c, &unpinned, &pinned, mode, false);
+    follow(&mut c, &unpinned, &pinned, mode, controls, false);
     // An unpinned outline is the accent the pass settled on, which later rules may still move.
     if !pinned.contains(&ColorToken::AccentBorder) {
         c.set(ColorToken::AccentBorder, c.accent.solid);
@@ -175,13 +178,13 @@ pub(super) fn colors(theme: &ThemeDef, app: Option<&AppId>, mode: Mode, contrast
     moves.retain(|&t, _| c.get(t) != before_pass.get(t));
     let steps = ColorSteps {
         ramps,
-        derived: derived_values(&unpinned, &before_pass, &pinned, mode),
+        derived: derived_values(&unpinned, &before_pass, &pinned, mode, controls),
         pins: layers,
         before_pass,
         anchors: anchors.report(),
         moves,
-        pairs_before: measure(&before_pass, RULES, high),
-        pairs: measure(&c, RULES, high),
+        pairs_before: measure(&before_pass, &rules, high),
+        pairs: measure(&c, &rules, high),
     };
     (c, steps)
 }
@@ -190,10 +193,16 @@ pub(super) fn colors(theme: &ThemeDef, app: Option<&AppId>, mode: Mode, contrast
 /// ramp value of a direct source; for a token defined by other tokens, its value before the
 /// contrast pass when it is not pinned (it followed its targets' pins), else what its source
 /// gives on the unpinned values. `unpinned` holds the direct sources' values.
-fn derived_values(unpinned: &ColorTokens, before_pass: &ColorTokens, pinned: &BTreeSet<ColorToken>, mode: Mode) -> ColorTokens {
+fn derived_values(
+    unpinned: &ColorTokens,
+    before_pass: &ColorTokens,
+    pinned: &BTreeSet<ColorToken>,
+    mode: Mode,
+    controls: ControlDerivation,
+) -> ColorTokens {
     let mut out = *unpinned;
     for &t in ColorToken::ALL {
-        let value = match values::source(t, mode) {
+        let value = match controls.source(t, mode) {
             Source::Same(_) | Source::Faded(..) | Source::SolidFrom(_) | Source::ShiftedFrom { .. } | Source::OnSolid(_) | Source::Lighting(_)
                 if !pinned.contains(&t) =>
             {
@@ -335,6 +344,8 @@ struct Pass<'a> {
     /// Every token's ramp default, before pins and the pass.
     ramp: &'a ColorTokens,
     high: bool,
+    /// Opt-in apps correct failing pins at their chosen minimum, even in standard contrast.
+    correct_pins: bool,
     mode: Mode,
     anchors: &'a Anchors,
 }
@@ -401,12 +412,12 @@ fn direct(r: &Ramps, src: Source) -> Option<Rgba> {
 
 /// Sets every unpinned token whose source refers to other tokens; on-solid text, solids taken
 /// from other tokens and aliases that are a pair's foreground only when `on_solid`.
-fn follow(c: &mut ColorTokens, ramp: &ColorTokens, pinned: &BTreeSet<ColorToken>, mode: Mode, on_solid: bool) {
+fn follow(c: &mut ColorTokens, ramp: &ColorTokens, pinned: &BTreeSet<ColorToken>, mode: Mode, controls: ControlDerivation, on_solid: bool) {
     for &t in ColorToken::ALL {
         if pinned.contains(&t) {
             continue;
         }
-        match values::source(t, mode) {
+        match controls.source(t, mode) {
             Source::Same(other) if on_solid || !is_foreground(t) => c.set(t, c.get(other)),
             Source::Faded(other, a) => c.set(t, c.get(other).with_alpha(a)),
             Source::Lighting(amount) => c.set(t, lighting(c.surface.panel, amount)),
@@ -504,7 +515,7 @@ fn minimum(rule: &PairRule, high: bool) -> f64 {
     if high { rule.high } else { rule.standard }
 }
 
-/// Applies one rule. A pinned foreground is left alone in standard contrast and fixed in high;
+/// Applies one rule. A pinned foreground is preserved unless the appearance or app opts into correction;
 /// the anchored backgrounds it fails on are pulled toward their anchors either way.
 fn fix_rule(c: &mut ColorTokens, pass: &Pass, rule: &PairRule, done: &[PairRule], moves: &mut Moves) {
     let (pinned, high) = (pass.pinned, pass.high);
@@ -524,11 +535,11 @@ fn fix_rule(c: &mut ColorTokens, pass: &Pass, rule: &PairRule, done: &[PairRule]
         }
     }
     let s = Step { pass, bgs: rule.bgs, min: minimum(rule, high), done };
-    // A text rule may move a state fill in high contrast when the text alone can't reach `min`.
-    let moves_fills = high && !rule.on_solid;
+    // With correction enabled, a fill may move when text alone cannot reach `min`.
+    let moves_fills = pass.correct_pins && !rule.on_solid;
     for round in 0..2 {
         for &fg in rule.fgs {
-            if pinned.contains(&fg) && !high {
+            if pinned.contains(&fg) && !pass.correct_pins {
                 // Pinned text stays and the pairs it misses are reported. The anchored greys
                 // under it still move; the solids under it stay where the theme's ramps put them
                 // (PhotoCraft's white on its accent must not darken the hover and pressed
@@ -632,12 +643,12 @@ fn relax_state_fills(c: &mut ColorTokens, s: &Step, fg: ColorToken, moves: &mut 
 }
 
 /// Moves each solid among the step's backgrounds that the text `fg` fails on away from it, just
-/// far enough; pinned solids only with high contrast. Moved solids are opaque.
+/// far enough; pinned solids only when correction is enabled. Moved solids are opaque.
 fn move_solids(c: &mut ColorTokens, s: &Step, fg: ColorToken, moves: &mut Moves) {
     let text = c.get(fg);
     for &b in s.bgs {
         let (solid, bg) = (bg_token(b), bg_color(c, b));
-        if (s.pass.high || !s.pass.pinned.contains(&solid)) && ratio(text, bg) < s.min {
+        if (s.pass.correct_pins || !s.pass.pinned.contains(&solid)) && ratio(text, bg) < s.min {
             c.set(solid, ensure_contrast(bg, text.with_alpha(255), s.min));
             moves.insert(solid, PassMove::Solid(fg));
         }

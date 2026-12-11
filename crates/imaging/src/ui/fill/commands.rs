@@ -31,6 +31,9 @@ pub enum FillCommands {
     /// Makes the Sampling Brush larger.
     #[command(modal = "in_dialogs", label = "Larger Brush", default = "]")]
     Larger,
+    /// Cycles the mode of the Sampling Brush or Lasso.
+    #[command(modal = "in_dialogs", label = "Cycle Tool Mode", default = "E")]
+    CycleToolMode,
     /// Hides or shows the sampling tint; Show Sampling Area stays as it is.
     #[command(modal = "in_dialogs", label = "Hide Sampling Area", default = "Cmd+H")]
     HideTint,

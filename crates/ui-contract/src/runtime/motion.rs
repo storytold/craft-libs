@@ -17,6 +17,7 @@ enum Token {
     Move,
     Caret,
     Outline,
+    ZoomStep,
 }
 
 /// How a value approaches its target.
@@ -54,6 +55,7 @@ impl MotionSpec {
             Token::Move => tokens.r#move,
             Token::Caret => tokens.caret,
             Token::Outline => tokens.outline,
+            Token::ZoomStep => tokens.zoom_step,
         }
     }
 }
@@ -76,6 +78,8 @@ pub mod spec {
     pub const CARET: MotionSpec = MotionSpec::new(Token::Caret, MotionKind::Travel, Curve::Tween);
     /// A selection outline gliding to its new cells.
     pub const OUTLINE: MotionSpec = MotionSpec::new(Token::Outline, MotionKind::Travel, Curve::Tween);
+    /// A canvas view stepping to its next zoom (a Zoom tool click, Zoom In, Zoom Out, 100%).
+    pub const ZOOM_STEP: MotionSpec = MotionSpec::new(Token::ZoomStep, MotionKind::Travel, Curve::Tween);
     /// A target that moves every frame: zoom ease, remote cursors, autoscroll.
     pub const FOLLOW: MotionSpec = MotionSpec::new(Token::Move, MotionKind::Travel, Curve::Follow);
     /// A spinner, marching ants or a pulse.

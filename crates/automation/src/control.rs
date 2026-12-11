@@ -9,6 +9,13 @@
 //! held OK ([`Reply::AfterHeldOk`]), or when a screenshot completes ([`Reply::Screenshot`], through
 //! [`crate::screenshot::Captures`]).
 //!
+//! Before the frame, the app can also take the synthetic input requests at the front of the queue
+//! with [`ControlChannel::next_request_if`] and [`crate::synthetic::is_input_method`]; their input
+//! then starts in the frame about to run. That frame replies to a request whose input is one step
+//! (a wheel turn where the pointer already is, with the same modifiers); input of several steps (a
+//! wheel turn that moves the pointer first, a key press and its release, a click, a drag) takes one
+//! frame per step, and a move with `rest` replies once its wait ends.
+//!
 //! Deadlines: a request still queued when its [`REPLY_DEADLINE`] passes is dropped before dispatch
 //! and the transport replies [`expired_error`] (safe to re-send); one that was dispatched and gave
 //! no reply in time gets [`timeout_error`] (it may still apply). [`Dispatch`] settles which of the
@@ -101,6 +108,11 @@ impl Dispatch {
         self.settle(DISPATCHED) == DISPATCHED
     }
 
+    /// Whether the transport gave up on the request, read without claiming it.
+    fn abandoned(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire) == ABANDONED
+    }
+
     /// The transport stops waiting: [`expired_error`] when the command can no longer run,
     /// [`timeout_error`] when it was dispatched and may still apply.
     pub fn give_up(&self) -> String {
@@ -141,8 +153,8 @@ pub enum Reply {
     AfterHeldOk {
         /// The dialog whose OK is held.
         dialog: DialogId,
-        /// Which open of the dialog ([`DialogHost::open_serial`]): a later open of the same dialog
-        /// is not the one the request confirmed.
+        /// Which open of the dialog the request confirmed ([`DialogHost::held_state_with_open_serial`]):
+        /// a later open of the same dialog, or another dialog with its ID, is not that one.
         open: u64,
         /// The app's refusal of the dialog's previous OK, when this confirm filed OK again after it:
         /// the earlier confirms still held for this open are answered with it.
@@ -186,6 +198,8 @@ pub fn result_reply(r: Result<Value, String>) -> ControlResponse {
 #[non_exhaustive]
 pub struct ControlChannel {
     rx: Receiver<ControlRequest>,
+    /// The request [`poll_input`](Self::poll_input) took from `rx` to see that one waits; it runs first.
+    held: Option<ControlRequest>,
     input_waiters: Vec<Sender<ControlResponse>>,
     job_waiters: Vec<(JobId, Sender<ControlResponse>)>,
     tree_waiters: Vec<Sender<ControlResponse>>,
@@ -199,6 +213,7 @@ impl ControlChannel {
     pub fn new(rx: Receiver<ControlRequest>) -> Self {
         Self {
             rx,
+            held: None,
             input_waiters: Vec::new(),
             job_waiters: Vec::new(),
             tree_waiters: Vec::new(),
@@ -211,8 +226,38 @@ impl ControlChannel {
     /// requests are replied with [`expired_error`] here and skipped. `None` when the queue is
     /// empty this frame.
     pub fn next_request(&mut self) -> Option<ControlRequest> {
-        while let Ok(req) = self.rx.try_recv() {
+        while let Some(req) = self.held.take().or_else(|| self.rx.try_recv().ok()) {
             if req.deadline.is_some_and(|deadline| motion::now() >= deadline) || !req.dispatch.start() {
+                let _ = req.reply.send(json!({"ok": false, "error": expired_error()}));
+                continue;
+            }
+            return Some(req);
+        }
+        None
+    }
+
+    /// The request at the front of the queue when `wanted` takes it, claimed as [`Self::next_request`] claims it.
+    /// `None` when the queue is empty or the front request is not wanted: that request stays first, and
+    /// [`Self::next_request`] returns it next. An expired or abandoned request at the front is replied with
+    /// [`expired_error`] and skipped.
+    ///
+    /// Call it before the frame (eframe's `App::raw_input_hook`) with [`crate::synthetic::is_input_method`]: input a
+    /// request queues there starts in the frame about to run. When that input is one step (a wheel turn where the
+    /// pointer already is, with the same modifiers), its [`Reply::AfterInput`] goes out at the end of that frame; input
+    /// of several steps (a wheel turn that moves the pointer first, a key press and its release, a click, a drag) takes
+    /// one frame per step, and a move with `rest` replies once its wait ends. Input queued from the logic phase starts in the next
+    /// frame, and a client that waits for each reply then gets one single-step request through every two frames.
+    pub fn next_request_if(&mut self, wanted: impl Fn(&ControlRequest) -> bool) -> Option<ControlRequest> {
+        while let Some(req) = self.held.take().or_else(|| self.rx.try_recv().ok()) {
+            if req.deadline.is_some_and(|deadline| motion::now() >= deadline) || req.dispatch.abandoned() {
+                let _ = req.reply.send(json!({"ok": false, "error": expired_error()}));
+                continue;
+            }
+            if !wanted(&req) {
+                self.held = Some(req);
+                return None;
+            }
+            if !req.dispatch.start() {
                 let _ = req.reply.send(json!({"ok": false, "error": expired_error()}));
                 continue;
             }
@@ -282,15 +327,25 @@ impl ControlChannel {
     }
 
     /// Answers the [`Reply::AfterInput`] waiters from the window host's input state: with
-    /// `input cancelled` when the host withdrew queued input ([`TARGET_CHANGED`]), with success
+    /// `input cancelled` when the host withdrew queued input ([`TARGET_CHANGED`], or the node a node action
+    /// addressed that is gone, [`gone`](crate::synthetic::gone)), with success
     /// once nothing is queued or in flight. Call it once per pass, at the end of the pass (after its
     /// UI ran): the step that pass consumed counts as run, so the reply goes out with that pass
     /// ([`WindowHost::injected_idle_at_pass_end`]). Called between passes, it waits for the pass. It also has the host
-    /// keep its access trees, which `control` targets and `ui.find` read.
+    /// keep its access trees, which `control` targets and `ui.find` read, and asks for the main window's next frame
+    /// while a request waits: the transport's wake from its own thread names the pass it was sent in, and eframe drops
+    /// a wake more than one pass old, so a request sent before a frame that runs twice would wait for other input.
     pub fn poll_input(&mut self, host: &WindowHost) {
         host.keep_access_trees();
+        if self.held.is_none() {
+            self.held = self.rx.try_recv().ok();
+        }
+        if self.held.is_some() {
+            host.repaint_in(egui::ViewportId::ROOT, -1.0);
+        }
+        let gone = host.take_injected_gone();
         if host.take_injected_withdrawn() {
-            self.input_cancelled(TARGET_CHANGED);
+            self.input_cancelled(&gone.map_or_else(|| TARGET_CHANGED.to_owned(), |node| crate::synthetic::gone(&node)));
         } else if host.injected_idle_at_pass_end() {
             self.input_processed();
         }
@@ -343,13 +398,12 @@ impl ControlChannel {
     /// dialog the app accepted; calling it more than once in a pass is harmless.
     pub fn poll_held(&mut self, host: &DialogHost) {
         self.held_waiters.retain(|(dialog, open, reply)| {
-            let answer = match host.held_state(*dialog) {
-                _ if host.open_serial(*dialog) != Some(*open) => {
-                    json!({"ok": false, "error": "the dialog closed while its OK waited for the app's answer"})
-                }
-                Some(HeldOk::Waiting) => return true,
-                Some(HeldOk::Accepted) => json!({"ok": true, "result": null}),
-                Some(HeldOk::Refused(reason)) => json!({"ok": false, "error": reason.as_str()}),
+            let current = host.held_state_with_open_serial(*dialog).filter(|(serial, _)| serial == open);
+            let answer = match current {
+                None => json!({"ok": false, "error": "the dialog closed while its OK waited for the app's answer"}),
+                Some((_, Some(HeldOk::Waiting))) => return true,
+                Some((_, Some(HeldOk::Accepted))) => json!({"ok": true, "result": null}),
+                Some((_, Some(HeldOk::Refused(reason)))) => json!({"ok": false, "error": reason.as_str()}),
                 _ => json!({"ok": false, "error": "the app refused OK"}),
             };
             let _ = reply.send(answer);
