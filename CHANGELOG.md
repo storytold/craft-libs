@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### macOS fullscreen changes that never start are undone
+
+- On macOS, a fullscreen change whose transition never starts is undone
+  ([winit#68](https://github.com/storytold/winit/pull/68)).
+- Closing a macOS window in exclusive fullscreen releases its display
+  ([winit#69](https://github.com/storytold/winit/pull/69)).
+- A maximize asked for while a macOS window enters fullscreen is kept when it leaves fullscreen
+  ([winit#70](https://github.com/storytold/winit/pull/70)).
+
 ### Opening Windows menus releases held keys
 
 - Opening a Windows menu sends release events for held keys ([winit#67](https://github.com/storytold/winit/pull/67)).
