@@ -807,7 +807,9 @@ impl Component for PrintPreview<'_> {
         let gap = self.page_text_gap();
         for (_, above, text) in self.page_texts() {
             // design: allow[raw-colour/const](printed text is black ink on white paper in every theme)
-            let run = TextRun::new(text).role(TypeRole::Caption).color(StyleColor(Color32::BLACK));
+            let mut run = TextRun::new(text).role(TypeRole::Caption).color(StyleColor(Color32::BLACK));
+            // The page sets its text left to right in every interface, so a right-to-left one lays it out the same.
+            run.ltr = true;
             painter.clipped(paper, |painter| {
                 painter.with_draw(|draw| {
                     let layout = draw.layout(&run, f32::INFINITY);

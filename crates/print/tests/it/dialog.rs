@@ -599,7 +599,8 @@ fn the_preview_shows_the_label_above_the_image_and_the_description_below() {
 }
 
 const LABEL: &str = "Sunset.psd @ 100% (RGB/8)";
-const DESCRIPTION: &str = "Taken at the coast";
+/// Ends in a neutral character, which a right-to-left paragraph would carry to the start of the line.
+const DESCRIPTION: &str = "Taken at the coast.";
 
 /// A settled preview of a sheet whose image box stands at `image_at` with Labels and Description on, besides
 /// `marks`, on paper of `paper` points.
@@ -646,6 +647,28 @@ fn the_page_text_is_cut_at_the_paper_edge() {
     let _ = fixture.frame_shapes();
     let label = fixture.texts().iter().find(|run| run.text == LABEL).expect("the label is painted");
     assert!(label.clip.top() >= image.top() - 0.5, "the label is cut at the paper's top edge {}: clip {:?}", image.top(), label.clip);
+}
+
+/// The page's text is set as the page prints it, whatever the interface's direction: a right-to-left interface lays the
+/// description out as a left-to-right one does, its closing full stop last.
+#[trial]
+fn the_page_text_reads_left_to_right_in_a_right_to_left_interface() {
+    use craft_ui::runtime::env::Direction;
+    let mut fixture = page_text_preview(IMAGE_AT + vec2(100.0, 150.0), PrintMarks::default(), LETTER);
+    let mut glyphs = |direction: Direction| {
+        fixture.direction(direction).settle();
+        let shapes = fixture.frame_shapes();
+        let galley = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Text(run) if run.galley.text() == DESCRIPTION => Some(run.galley.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the preview shows the description's text in {direction:?}"));
+        galley.rows.iter().flat_map(|row| row.glyphs.iter().map(|glyph| (glyph.chr, glyph.pos.x.round()))).collect::<Vec<_>>()
+    };
+    let (ltr, rtl) = (glyphs(Direction::Ltr), glyphs(Direction::Rtl));
+    assert_eq!(rtl, ltr, "the description is laid out the same in a right-to-left interface");
 }
 
 /// The paper of a sheet of pages is one white sheet in every theme, so the gaps between its pages are paper, not the
