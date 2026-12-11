@@ -40,7 +40,7 @@ use egui::{Response, Ui};
 
 use body::{LayerRows, ToggleSweeps, reveal_plan, show_body, start_rename};
 use context::{HostCell, HostDrop, HostDrops, PanelContext, ThumbHost, TrailingCell};
-use footer::show_footer;
+use footer::{FooterProps, show_footer};
 use menu::{OpenMenu, RowMenu, show_row_menus};
 use std::marker::PhantomData;
 
@@ -549,57 +549,47 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             .fill()
             .command_scope(LayersPanelKeys::SCOPE)
             .header(|ui, stack| {
-                let held = |filter: &mut Option<Bind<'_, LayerFilter>>, stack: &mut craft_ui::contract::BodyCx<'_>| -> LayerFilter {
+                let read = |filter: &mut Option<Bind<'_, LayerFilter>>, stack: &mut craft_ui::contract::BodyCx<'_>| -> Option<LayerFilter> {
                     match filter.as_mut() {
-                        Some(bind) => bind.reborrow().read(stack).and_then(|value| value.same().cloned()).unwrap_or_default(),
-                        None => stack.memory::<Session<T::Id>>().filter.clone(),
+                        Some(bind) => bind.reborrow().read(stack).and_then(|value| value.same().cloned()),
+                        None => Some(stack.memory::<Session<T::Id>>().filter.clone()),
                     }
                 };
-                let before = held(&mut filter, stack);
+                let shown_filter = read(&mut filter, stack);
+                let before = shown_filter.clone().unwrap_or_default();
                 let mut edited = false;
                 if filter_bar && settings.show_filters && !filter_types.is_empty() {
                     let modes = tree.blend_modes(false, &before.mode);
-                    if !filter_enabled {
-                        // A greyed bar shows the filter and writes nothing back: no edit, no Find Layers switch and
-                        // no fallback to an offered type (the rows below still list by that fallback).
-                        with_env(
-                            ui,
-                            |set| set.enabled = Some(false),
-                            |ui| {
-                                let _ = LayerFilterBar::new(Bind::given(before.clone()))
-                                    .filter_types(filter_types.as_slice())
-                                    .blend_modes(&modes)
-                                    .show(ui);
-                            },
-                        );
-                    } else {
-                        match filter.as_mut() {
-                            Some(bind) => {
-                                let out = LayerFilterBar::new(bind.reborrowed())
-                                    .filter_types(filter_types.as_slice())
-                                    .blend_modes(&modes)
-                                    .focus_name(find_name)
-                                    .enabled(filter_controls_enabled)
-                                    .show(ui);
-                                filter_focused.set(out.search_focused);
-                                edited = out.edit.is_some();
-                                events.borrow_mut().extend(out.edit.map(|edit| LayersEvent::Filter(Box::new(edit))));
-                            }
-                            None => {
-                                let own = &mut stack.memory::<Session<T::Id>>().filter;
-                                let out = LayerFilterBar::new(Bind::bound(own))
-                                    .filter_types(filter_types.as_slice())
-                                    .blend_modes(&modes)
-                                    .focus_name(find_name)
-                                    .enabled(filter_controls_enabled)
-                                    .show(ui);
-                                filter_focused.set(out.search_focused);
-                                edited = out.changed;
+                    let mut filter_edits = Vec::new();
+                    let props = FilterProps {
+                        filter: shown_filter.as_ref(),
+                        enabled: filter_enabled,
+                        controls_enabled: filter_controls_enabled,
+                        types: &filter_types,
+                        modes: &modes,
+                        find_name,
+                        edits: Outbox::new(&mut filter_edits),
+                    };
+                    let focused = MemoView::new("layers-filter-bar", props, show_filter_bar).show(ui).unwrap_or(false);
+                    if filter_enabled {
+                        filter_focused.set(focused);
+                        for edit in filter_edits {
+                            edited = true;
+                            match filter.as_mut() {
+                                Some(bind) => {
+                                    bind.reborrow().write(stack, &edit);
+                                    events.borrow_mut().push(LayersEvent::Filter(Box::new(edit)));
+                                }
+                                None => {
+                                    let mut own = stack.memory::<Session<T::Id>>().filter.clone();
+                                    Bind::bound(&mut own).reborrow().write(stack, &edit);
+                                    stack.memory::<Session<T::Id>>().filter = own;
+                                }
                             }
                         }
                     }
                 }
-                let mut listed = held(&mut filter, stack);
+                let mut listed = read(&mut filter, stack).unwrap_or_default();
                 if !filter_types.is_empty() {
                     listed.by = listed.by.among(&filter_types);
                 }
@@ -634,7 +624,15 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             .footer(|ui, _| match host_footer.as_mut() {
                 Some(footer) => footer(ui),
                 None => {
-                    let out = show_footer(ui, &cx, &words);
+                    let mut out = Vec::new();
+                    let props = FooterProps {
+                        state: cx.tree.footer(),
+                        list: cx.list,
+                        has_active: cx.selection.active.is_some(),
+                        multi_selected: cx.selection.layers.len() > 1,
+                        events: Outbox::new(&mut out),
+                    };
+                    let _ = MemoView::new("layers-footer", props, show_footer::<T::Id>).show(ui);
                     events.borrow_mut().extend(out);
                 }
             })
@@ -671,6 +669,47 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         events.extend(body);
         LayersOutput { events, drop_preview, hovered, focused, requests_taken, response: shown.output }
     }
+}
+
+/// The header's filter bar as a memoized view: it shows the current filter, the offered filter types and blend modes,
+/// whether edits are taken, and any one-pass Find Layers request, returning whether the search field holds key focus.
+/// A frame whose pointer is over the layer rows or elsewhere replays it instead of running its controls
+/// (photocraft#17131).
+#[derive(MemoProps)]
+struct FilterProps<'a> {
+    filter: Option<&'a LayerFilter>,
+    enabled: bool,
+    controls_enabled: bool,
+    types: &'a [FilterBy],
+    modes: &'a [Entry<String>],
+    find_name: bool,
+    edits: Outbox<'a, craft_behavior::EditEvent<LayerFilter>>,
+}
+
+fn show_filter_bar(props: &mut FilterProps<'_>, ui: &mut Ui) -> bool {
+    let given = props.filter.map_or(craft_behavior::Mixed::Mixed, |filter| craft_behavior::Mixed::Same(filter.clone()));
+    if !props.enabled {
+        // A greyed bar shows the filter and writes nothing back: no edit, no Find Layers switch and no fallback to an
+        // offered type (the rows below still list by that fallback).
+        with_env(
+            ui,
+            |set| set.enabled = Some(false),
+            |ui| {
+                let _ = LayerFilterBar::new(Bind::given(given)).filter_types(props.types).blend_modes(props.modes).show(ui);
+            },
+        );
+        return false;
+    }
+    let out = LayerFilterBar::new(Bind::given(given))
+        .filter_types(props.types)
+        .blend_modes(props.modes)
+        .focus_name(props.find_name)
+        .enabled(props.controls_enabled)
+        .show(ui);
+    if let Some(edit) = out.edit {
+        props.edits.send(edit);
+    }
+    out.search_focused
 }
 
 /// The header's blend, Opacity, Fill and lock rows as a memoized view: they show the active layer's properties and
