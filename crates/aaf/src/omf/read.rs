@@ -112,21 +112,24 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
     Ok(r.doc)
 }
 
-/// Reported when an embedded audio payload is too large to read.
-const ESSENCE_WARNING: &str = "embedded OMF audio is too large to import (the source is treated as external)";
+/// Start of the warning for an embedded audio payload that cannot be read; the reason follows.
+const ESSENCE_WARNING: &str = "embedded OMF audio cannot be imported";
 
-/// The embedded audio of the media data objects `md`, by mob id. A payload over `limit` bytes is left out
-/// and reported, not dropped silently.
+/// The embedded audio of the media data objects `md`, by mob id. One payload may hold up to `limit` bytes,
+/// and all payloads together may too: objects can share one file range, so a small file would otherwise
+/// ask for many times its size. A payload that is refused is left out and reported with the reason.
 fn embedded_media(c: &Container, md: &[u32], limit: usize, report: &mut Report) -> HashMap<Uid, Vec<u8>> {
     let mut media = HashMap::new();
+    let mut remaining = limit;
     for &m in md {
         let Some(id) = c.get(m, "OMFI:MDAT:MobID").and_then(|v| v.get(..12).and_then(|b| Uid::try_from(b).ok())) else { continue };
-        let found = c.essence(m, "OMFI:WAVE:Data", limit).or_else(|| c.essence(m, "OMFI:AIFC:Data", limit));
+        let found = c.essence(m, "OMFI:WAVE:Data", remaining).or_else(|| c.essence(m, "OMFI:AIFC:Data", remaining));
         match found {
             Some(Ok(d)) => {
+                remaining = remaining.saturating_sub(d.len());
                 media.insert(id, d);
             }
-            Some(Err(_)) => report.warn(ESSENCE_WARNING),
+            Some(Err(e)) => report.warn_limited(Some(16), format!("{ESSENCE_WARNING} ({e}); the source is treated as external")),
             None => {}
         }
     }
@@ -692,6 +695,27 @@ mod tests {
         let mut report = Report::default();
         let media = embedded_media(&c, &[m], 99, &mut report);
         assert!(media.is_empty());
+        assert!(report.mentions(ESSENCE_WARNING));
+        assert!(report.mentions("decoded-value budget"));
+    }
+
+    #[test]
+    fn embedded_audio_stops_at_one_shared_budget() {
+        let mut w = Writer::new();
+        let ms: Vec<u32> = (1..=3u8)
+            .map(|i| {
+                let m = obj(&mut w, b"WAVE");
+                w.set(m, "OMFI:MDAT:MobID", "omfi:UID", &[i; 12]);
+                w.set(m, "OMFI:WAVE:Data", "omfi:DataValue", &[3u8; 60]);
+                m
+            })
+            .collect();
+        let bytes = w.finish();
+        let c = Container::open(&bytes).unwrap();
+        let mut report = Report::default();
+        let media = embedded_media(&c, &ms, 150, &mut report);
+        assert_eq!(media.len(), 2, "two payloads fit 150 bytes, the third does not");
+        assert!(media.values().map(Vec::len).sum::<usize>() <= 150);
         assert!(report.mentions(ESSENCE_WARNING));
     }
 
