@@ -100,6 +100,38 @@ fn a_solid_paint_drag_survives_srgb_host_echoes() {
     assert!(committed.get(), "the drag reaches its commit");
 }
 
+/// A host that stores the colour to 8 bits per channel still gets the same drag: its rounded echo is the picker's own
+/// colour, so the drag is not canceled and the picker keeps its model values.
+#[trial]
+fn a_solid_paint_drag_survives_host_echoes_rounded_to_8_bits() {
+    let color = Rc::new(Cell::new(Srgba::BLACK));
+    let (host, canceled) = (Rc::clone(&color), Rc::new(Cell::new(None)));
+    let (committed, cancel_seen) = (Rc::new(Cell::new(false)), Rc::clone(&canceled));
+    let commit_seen = Rc::clone(&committed);
+    let mut fixture = Fixture::new(move |ui| {
+        let out = PaintChip::new("Fill", Bind::given(Paint::Solid(host.get())), Srgba::BLACK).show(ui);
+        for event in &out.edit.events {
+            match event {
+                EditEvent::Commit { .. } => commit_seen.set(true),
+                EditEvent::Cancel { reason, .. } => cancel_seen.set(Some(*reason)),
+                _ => {}
+            }
+            if let Some(Paint::Solid(next)) = event.landed() {
+                host.set(Srgba::from(next.to_rgba()));
+            }
+        }
+    });
+    fixture.room(egui::vec2(600.0, 700.0));
+    fixture.settle();
+    let chip = fixture.by_label("Fill").expect("the paint chip");
+    fixture.click(&chip).idle(4);
+    let area = fixture.by_label("Saturation and brightness").expect("the colour field").rect;
+    let start = area.min + area.size() * 0.2;
+    fixture.drag_at_pausing(start, area.size() * 0.6, |_| {});
+    assert_eq!(canceled.get(), None, "the drag is not canceled");
+    assert!(committed.get(), "the drag reaches its commit");
+}
+
 /// Three swatch chips a tight gap apart fit across a one-column tool rail's cell, `size.rail.button` less a tight gap.
 #[trial]
 fn three_swatch_chips_a_tight_gap_apart_fit_a_rail_cell() {
