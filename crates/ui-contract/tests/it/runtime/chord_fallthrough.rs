@@ -16,12 +16,13 @@ use craft_ui::runtime::commands::{
     AppCatalog, Binding, CommandDef, CommandDefError, CommandInput, CommandScope, CommandSet, CommandState, CommandStates, Commands as _,
     EditCommands, FirePhase, Scope, TypingRule, WindowCommand, declare_child,
 };
+use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::focus::{FocusTarget, KeyUse, request};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::windows::{hold_close, root_close_requested};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::focus::{Stop, key_release, named_id, register_stop, widget};
-use craft_ui::testing::input::key_press;
+use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::layout::allocate;
 use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
@@ -189,6 +190,78 @@ fn a_disabled_binding_leaves_its_chord_to_the_next_one() {
     assert_eq!(alt_f7(true, false), (vec![SPELLING.to_owned()], false), "the disabled Move passes Alt+F7 to the app's command");
 }
 
+/// Alt+F7 pressed and released with the focus on `target`, after which the window shows two more frames: the commands
+/// it fired into the output, and whether a keyboard move began. The release comes in the frame after the press: a
+/// press of a key still down is a repeat, which fires no shortcut, so a second stroke needs the first one's release.
+fn alt_f7_now(frames: &mut Frames, show: &mut impl FnMut(&mut Ui), log: &RefCell<Vec<PlacementChange>>, target: Option<Id>) -> (Vec<String>, bool) {
+    if let Some(target) = target {
+        request(&frames.ctx, FocusTarget::Id(target));
+        frames.idle(2, &mut *show);
+    }
+    assert_eq!(frames.ctx.memory(|memory| memory.focused()), target, "the window's control has the focus");
+    take_output(&frames.ctx);
+    log.borrow_mut().clear();
+    frames.frame(vec![key_press(Key::F7, Modifiers::ALT)], &mut *show);
+    frames.frame(vec![key_release(Key::F7, Modifiers::ALT)], &mut *show);
+    frames.idle(2, &mut *show);
+    let fired = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect();
+    let began = log.borrow().iter().any(|change| change.kind == PlacementKind::Keyboard && change.phase == GesturePhase::Begin);
+    (fired, began)
+}
+
+/// A state an instance published holds while the instance publishes it: the disabled Move passes Alt+F7 to the app.
+/// The state goes when the instance runs without publishing it again, and with the instance when it leaves: the
+/// window, gone for a frame and shown again with nothing published, keeps Alt+F7 for its Move.
+#[trial]
+fn a_published_state_holds_while_published_and_goes_when_its_instance_stops_or_leaves() {
+    let binding = Binding::parse("Alt+F7").expect("the trial's chord parses");
+    let catalog =
+        AppCatalog::new(vec![CommandDef::new(SPELLING, "Spelling", Scope::app()).with_default(binding)], 1).expect("the trial's catalog is taken");
+    let (log, seen) = (RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+    let (publish, shown) = (Cell::new(true), Cell::new(true));
+    let mut show = |ui: &mut Ui| {
+        if !shown.get() {
+            return;
+        }
+        let props = ContainerProps::new()
+            .mount(Mount::Layer(Overlay::floating().movable(true).placed(START)))
+            .sizing(Sizing::Content)
+            .header(HeaderRegion::new().band(DragBand::Move))
+            .command_scope(<WindowCommand as CommandSet>::SCOPE);
+        Floating { common: Common::new(), props, move_disabled: publish.get(), log: &log }.id_salt("floating").show(ui, |ui, _| {
+            Probe::new(&seen).size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+        });
+    };
+    let move_takes_alt_f7 = |(fired, began): (Vec<String>, bool), why: &str| {
+        if cfg!(target_os = "macos") {
+            assert_eq!(fired, vec![SPELLING.to_owned()], "on macOS Alt+F7 is the app's");
+        } else {
+            assert!(!fired.contains(&SPELLING.to_owned()), "{why}: its Move takes Alt+F7: {fired:?}");
+            assert!(began, "{why}: its Move takes Alt+F7 and begins a keyboard move");
+        }
+    };
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(catalog));
+    frames.idle(4, &mut show);
+    let inside = seen.borrow().id;
+    assert_eq!(alt_f7_now(&mut frames, &mut show, &log, inside), (vec![SPELLING.to_owned()], false), "the Move published disabled stays disabled");
+
+    publish.set(false);
+    frames.idle(4, &mut show);
+    let inside = seen.borrow().id;
+    move_takes_alt_f7(alt_f7_now(&mut frames, &mut show, &log, inside), "the window that stopped publishing its state has none of it");
+
+    publish.set(true);
+    frames.idle(4, &mut show);
+    shown.set(false);
+    frames.idle(2, &mut show);
+    publish.set(false);
+    shown.set(true);
+    frames.idle(4, &mut show);
+    let inside = seen.borrow().id;
+    move_takes_alt_f7(alt_f7_now(&mut frames, &mut show, &log, inside), "the window shown again has none of the state it left with");
+}
+
 /// An app that drops `window.move`'s default chords through its catalog gets Alt+F7 for its own command, even where
 /// Move is enabled.
 #[trial]
@@ -210,6 +283,50 @@ fn outside_a_floating_window_alt_f7_is_the_apps() {
     for (focus, name) in cases {
         assert_eq!(alt_f7_at(focus, false, false), (vec![SPELLING.to_owned()], false), "{name}: Alt+F7 runs the app's command");
     }
+}
+
+/// The app's single-key tool command.
+const TOOL: &str = "chordTrial.tool";
+
+/// The commands `events` fired under a typing rule that leaves plain keys to a focused text field, in a window whose
+/// one stop is a text field, focused with `field_focused`. The app binds `TOOL` to J and `SPELLING` to Alt+F7.
+fn fired_with_plain_keys_waiting(field_focused: bool, events: Vec<Event>) -> Vec<String> {
+    let parse = |text: &str| Binding::parse(text).expect("the trial's chord parses");
+    let commands = vec![
+        CommandDef::new(TOOL, "Tool", Scope::app()).with_default(parse("J")),
+        CommandDef::new(SPELLING, "Spelling", Scope::app()).with_default(parse("Alt+F7")),
+    ];
+    let catalog = AppCatalog::new(commands, 1).expect("the trial's catalog is taken").typing_rule(TypingRule::PlainKeysWait);
+    let field = named_id("plain_keys_field");
+    let mut show = |ui: &mut Ui| {
+        widget(ui, field);
+        register_stop(ui.ctx(), Stop::new(field, KeyUse::of(Input::Text)).text());
+    };
+    let mut frames = Frames::new();
+    frames.commands(CommandInput::new().catalog(catalog));
+    frames.idle(2, &mut show);
+    if field_focused {
+        request(&frames.ctx, FocusTarget::Id(field));
+        frames.idle(2, &mut show);
+        assert_eq!(frames.ctx.memory(|memory| memory.focused()), Some(field), "the field has the focus");
+    }
+    take_output(&frames.ctx);
+    frames.frame(events, &mut show);
+    frames.idle(2, &mut show);
+    take_output(&frames.ctx).fired.into_iter().map(|fired| fired.command.id).collect()
+}
+
+/// Under `PlainKeysWait` a plain key bound to a command is the focused text field's typing, so an input method that
+/// composes from plain letters (Vietnamese Telex builds `á` from `a` and `s`) gets them; a chord with a modifier still
+/// runs its command there, and with no field focused the plain key runs its command. Guards against a key stage that
+/// let single-key tool shortcuts swallow a field's letters (#243).
+#[trial]
+fn a_plain_key_waits_for_a_focused_text_field() {
+    let plain_j = || vec![key_press(Key::J, Modifiers::NONE), Event::Text("j".into())];
+    let alt_f7 = || vec![key_press(Key::F7, Modifiers::ALT), Event::Text("x".into())];
+    assert_eq!(fired_with_plain_keys_waiting(true, plain_j()), Vec::<String>::new(), "a focused field keeps the plain J");
+    assert_eq!(fired_with_plain_keys_waiting(true, alt_f7()), vec![SPELLING.to_owned()], "a modified chord runs from the field");
+    assert_eq!(fired_with_plain_keys_waiting(false, plain_j()), vec![TOOL.to_owned()], "with no field focused J runs its command");
 }
 
 /// A chord whose only binding is disabled where the press lands runs nothing, and the output names the command it hit,
@@ -347,6 +464,127 @@ fn a_panel_scope_app_command_fires_only_while_the_keyboard_is_inside_its_contain
             context.name()
         );
     }
+}
+
+/// With repeats limited to the current viewport's command ids, a refused scoped winner stays
+/// refused even when its app-scope fallback is allowed. An unrelated approved key still repeats.
+#[trial]
+fn only_the_winning_shortcut_repeats_in_the_current_command_policy() {
+    let fallback = "chordTrial.repeatFallback";
+    let other = "chordTrial.repeatOther";
+    let binding = |key| Binding::parse(key).expect("the trial's key parses");
+    let catalog = AppCatalog::new(
+        vec![
+            CommandDef::new(PANEL_COMMAND, "Panel command", PANEL.scope().expect("the trial's scope is valid")).with_default(binding("F8")),
+            CommandDef::new(fallback, "App fallback", Scope::app()).with_default(binding("F8")),
+            CommandDef::new(other, "Other command", Scope::app()).with_default(binding("F9")),
+        ],
+        1,
+    )
+    .expect("the trial's catalog is valid");
+    let input = CommandInput::new().catalog(catalog);
+    let selected = |ids: &[&str]| input.clone().shortcut_repeats(ViewportId::ROOT, ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>().into());
+    let scoped = RefCell::new(Seen::default());
+    let mut show = |ui: &mut Ui| {
+        Scoped { common: Common::new(), props: ContainerProps::new().command_scope(PANEL) }.id_salt("repeat scope").show(ui, |ui, _| {
+            Probe::new(&scoped).id_salt("repeat focus").size(BODY).sense(Sense::CLICK | Sense::FOCUS).show(ui);
+        });
+    };
+    let mut frames = Frames::new();
+    frames.commands(input.clone());
+    frames.idle(4, &mut show);
+    request(&frames.ctx, FocusTarget::Id(scoped.borrow().id.expect("the probe showed")));
+    frames.idle(2, &mut show);
+    take_output(&frames.ctx);
+    let fired = |frames: &Frames| take_output(&frames.ctx).fired.into_iter().map(|fired| (fired.command.id, fired.phase)).collect::<Vec<_>>();
+    let press = |key| key_press(key, Modifiers::NONE);
+    let repeats = || vec![key_repeat(Key::F8, Modifiers::NONE), key_repeat(Key::F9, Modifiers::NONE)];
+
+    frames.frame(vec![press(Key::F8), press(Key::F9)], &mut show);
+    assert_eq!(fired(&frames), [(PANEL_COMMAND.to_owned(), FirePhase::Press), (other.to_owned(), FirePhase::Press)]);
+    frames.frame(repeats(), &mut show);
+    assert!(fired(&frames).is_empty(), "shortcuts repeat only with an opt-in");
+    frames.commands(selected(&[fallback, other]));
+    frames.frame(repeats(), &mut show);
+    assert_eq!(fired(&frames), [(other.to_owned(), FirePhase::Repeat)], "the refused panel winner does not select the allowed app fallback");
+    frames.commands(selected(&[PANEL_COMMAND]));
+    frames.frame(repeats(), &mut show);
+    assert_eq!(fired(&frames), [(PANEL_COMMAND.to_owned(), FirePhase::Repeat)], "the policy change applies in this frame");
+    frames.commands(input);
+    frames.frame(repeats(), &mut show);
+    assert!(fired(&frames).is_empty(), "clearing the policy immediately stops repeats");
+    frames.frame(vec![key_release(Key::F8, Modifiers::NONE)], &mut show);
+    assert!(fired(&frames).is_empty(), "releasing a one-shot command fires nothing");
+    frames.frame(vec![press(Key::F8)], &mut show);
+    assert_eq!(fired(&frames), [(PANEL_COMMAND.to_owned(), FirePhase::Press)], "the next press still reaches the original winner");
+}
+
+/// A held key behind a pointer press reads the policy at delivery. The root's list leaves the
+/// same chord press-only in a child viewport, which falls back to the global setting.
+#[trial]
+fn deferred_repeats_use_the_policy_of_the_viewport_that_receives_them() {
+    let id = "chordTrial.repeat";
+    let def = CommandDef::new(id, "Repeatable command", Scope::app()).with_default(Binding::parse("F8").expect("the trial's chord parses"));
+    let catalog = AppCatalog::new(vec![def], 1).expect("the trial's catalog is valid");
+    let input = CommandInput::new().catalog(catalog);
+    let root_opt_in = || input.clone().shortcut_repeats(ViewportId::ROOT, vec![id.to_owned()].into());
+    let mut frames = Frames::new();
+    frames.commands(root_opt_in());
+    let show = |_: &mut Ui| {};
+    frames.idle(2, show);
+    let fired = |frames: &Frames| take_output(&frames.ctx).fired.into_iter().map(|fired| (fired.command.id, fired.phase)).collect::<Vec<_>>();
+    let press = || key_press(Key::F8, Modifiers::NONE);
+    let repeat = || key_repeat(Key::F8, Modifiers::NONE);
+    let pointer =
+        |pressed| Event::PointerButton { pos: Pos2::new(400.0, 300.0), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    frames.frame(vec![press()], show);
+    assert_eq!(fired(&frames), [(id.to_owned(), FirePhase::Press)]);
+    frames.frame(vec![pointer(true), repeat()], show);
+    assert!(fired(&frames).is_empty(), "the key waits behind the pointer press");
+    frames.frame(vec![pointer(false)], show);
+    assert_eq!(fired(&frames), [(id.to_owned(), FirePhase::Repeat)], "the deferred key reads the same viewport's policy");
+
+    frames.frame(vec![pointer(true), repeat()], show);
+    assert!(fired(&frames).is_empty(), "the next repeat waits as well");
+    frames.commands(input.clone());
+    frames.frame(vec![pointer(false)], show);
+    assert!(fired(&frames).is_empty(), "removing the override before delivery falls back to the disabled root policy");
+
+    frames.frame(vec![pointer(true), repeat()], show);
+    assert!(fired(&frames).is_empty(), "the repeat waits even while shortcuts are disabled");
+    frames.commands(root_opt_in());
+    frames.frame(vec![pointer(false)], show);
+    assert_eq!(fired(&frames), [(id.to_owned(), FirePhase::Repeat)], "enabling the command before delivery admits the deferred key");
+
+    let child = ViewportId::from_hash_of("repeat trial child");
+    frames.frame_in_viewport(child, Vec::new(), show);
+    frames.frame_in_viewport(child, vec![press()], show);
+    assert_eq!(fired(&frames), [(id.to_owned(), FirePhase::Press)], "the child has a live binding");
+    frames.frame_in_viewport(child, vec![repeat()], show);
+    assert!(fired(&frames).is_empty(), "the root's allowlist does not apply in the child");
+
+    let mut repeat_root = RootEnv::default();
+    repeat_root.shortcuts_repeat = true;
+    frames.root(repeat_root.clone());
+    frames.commands(input.clone().shortcut_repeats(ViewportId::ROOT, Vec::new().into()));
+    frames.frame(Vec::new(), show);
+    frames.frame_in_viewport(child, vec![repeat()], show);
+    assert_eq!(fired(&frames), [(id.to_owned(), FirePhase::Repeat)], "the child still uses the enabled global setting");
+    frames.frame(vec![repeat()], show);
+    assert!(fired(&frames).is_empty(), "an empty viewport override takes precedence over the enabled global setting");
+
+    frames.commands(input);
+    frames.frame(vec![pointer(true), repeat()], show);
+    assert!(fired(&frames).is_empty(), "the repeat waits in the globally enabled viewport");
+    frames.root(RootEnv::default());
+    frames.frame(vec![pointer(false)], show);
+    assert!(fired(&frames).is_empty(), "a previously enabled global setting cannot admit the deferred key");
+
+    frames.frame(vec![pointer(true), repeat()], show);
+    assert!(fired(&frames).is_empty(), "a repeat waits even when the receiving viewport was globally disabled");
+    frames.root(repeat_root);
+    frames.frame(vec![pointer(false)], show);
+    assert_eq!(fired(&frames), [(id.to_owned(), FirePhase::Repeat)], "the newly enabled global setting applies at delivery");
 }
 
 /// A graph's scope, declared a child of `EDITOR`, shown inside a container of `VIEW`.

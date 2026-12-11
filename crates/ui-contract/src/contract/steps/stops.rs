@@ -23,6 +23,8 @@ pub(crate) struct StopsIn<'a> {
     pub press_only: bool,
     pub keys: focus::KeyUse,
     pub role: KeyRole,
+    /// Which focused parts take Delete (`DeleteRouting`, the app's root value).
+    pub deletes: focus::DeleteRouting,
     pub rtl: bool,
     pub parts: &'a PartsStep,
     /// The roving group of the body this component is shown in, when it joined it in this pass (`Cx::join_roving`): its
@@ -97,10 +99,15 @@ pub(crate) fn register_stops(input: &StopsIn<'_>) -> Vec<Stop> {
         let stop = if input.press_only { stop.press_only() } else { stop };
         if input.text { stop.text() } else { stop }
     };
-    if input.focusable {
-        focus::register_stop(ctx, if let Some(group) = input.group.or(input.row) { own().in_group(group) } else { own() });
-    }
     let part_stops = input.parts_focus && input.parts.decls.iter().any(|(_, extras)| extras.focusable);
+    let declared = input.deletes == focus::DeleteRouting::Declared;
+    if input.focusable {
+        // Under `DeleteRouting::Declared`, a component whose focusable parts take Delete (a track row's value-line keys)
+        // takes none itself: with only the component focused, no intent would reach anything, and Delete would be lost
+        // to the app's command around it.
+        let stop = if declared && part_stops && input.keys.deletes && !input.text { own().role(input.role.deletes(false)) } else { own() };
+        focus::register_stop(ctx, if let Some(group) = input.group.or(input.row) { stop.in_group(group) } else { stop });
+    }
     if let Some(key) = input.doc_key.filter(|_| input.focusable || part_stops) {
         focus::register_doc(ctx, key, input.id);
     }
@@ -115,8 +122,11 @@ pub(crate) fn register_stops(input: &StopsIn<'_>) -> Vec<Stop> {
     let mut after_header = Vec::new();
     for (decl, extras) in &input.parts.decls {
         if extras.focusable && input.parts_focus {
-            let stop = own().part(PartRef { key: decl.key, index: decl.index });
-            let stop = if extras.nudges { stop.role(input.role.nudge(true)) } else { stop };
+            // A part takes Delete when it declares it, and by default also when its component does: a component that
+            // reads Delete for its active part (a gradient line's stop) declares it once, on itself.
+            let role = input.role.deletes(extras.deletes || (!declared && input.role.deletes));
+            let stop = own().part(PartRef { key: decl.key, index: decl.index }).role(role);
+            let stop = if extras.nudges { stop.role(role.nudge(true)) } else { stop };
             let stop = if extras.default_stop { stop.default_stop() } else { stop };
             // A part group that joined the body's roving group has its parts registered there, unless it nests in it.
             let joined = group.map(|_| parts_group(ctx, input.id, input.group.filter(|_| !nested)));

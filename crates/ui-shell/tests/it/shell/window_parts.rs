@@ -149,6 +149,36 @@ fn caption_events_from_the_window_procedure_drive_the_maximize_button() {
     assert!(!button.clicked() && !button.is_pointer_button_down_on(), "a press that ended away from the button is no click");
 }
 
+/// A pointer that reaches the maximize button from inside the window leaves the client area, so winit reports the
+/// pointer gone with or after the procedure's hover. The button keeps its hover until the procedure reports the
+/// pointer left it (photocraft#21947).
+#[trial]
+fn the_client_leave_onto_the_maximize_button_keeps_its_hover() {
+    use craft_ui::shell::{CaptionButton, CaptionFamily};
+    use craft_window::native::{CaptionEvent, Hits};
+    use egui::Event;
+
+    let windows = Windows::new();
+    let maximize = |windows: &Windows, events: Vec<Event>| {
+        let mut shown = None;
+        windows.frame(events, vec![], |ui| shown = Some(CaptionButton::new(Caption::Maximize, CaptionFamily::Windows).id_salt("maximize").show(ui)));
+        shown.expect("the button was shown")
+    };
+    for _ in 0..3 {
+        maximize(&windows, vec![]);
+    }
+    let sink = WindowHost::of(&windows.ctx).install_hit_sink(ViewportId::ROOT);
+    maximize(&windows, vec![]);
+
+    sink.caption(CaptionEvent::Hover(Caption::Maximize));
+    assert!(maximize(&windows, vec![Event::PointerGone]).hovered(), "the client leave in the hover's frame keeps the hover");
+    assert!(maximize(&windows, vec![Event::PointerGone]).hovered(), "a client leave in a later frame keeps it too");
+
+    sink.caption(CaptionEvent::Leave);
+    assert!(!maximize(&windows, vec![]).hovered(), "the procedure's leave ends the hover");
+    assert!(!maximize(&windows, vec![Event::PointerGone]).hovered(), "a client leave after it is the pointer gone");
+}
+
 /// A growing window shows its own surface until the app's next frame reaches the new area; the window procedure fills
 /// it with the background the sink reports. The sink takes the window's background from each pass, so a theme change
 /// reaches the fill with the next pass.

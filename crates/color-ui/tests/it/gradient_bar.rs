@@ -207,6 +207,45 @@ fn a_double_click_on_a_colour_stop_requests_its_colour() {
     assert!(rect.center().y >= marker.rect.top(), "the picker anchor is not above the marker");
 }
 
+/// Without the fields, a double click on a color stop opens the editor's own popover only with `color_popover`;
+/// without it the request goes to the host alone.
+#[trial]
+fn a_double_click_without_fields_opens_the_popover_only_with_color_popover() {
+    for popover in [false, true] {
+        let stops = Rc::new(RefCell::new(three()));
+        let requested = Rc::new(RefCell::new(0));
+        let (shared, count) = (stops.clone(), requested.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut stops = shared.borrow_mut();
+            let out = GradientEditor::new("Gradient", Bind::bound(&mut stops)).fields(false).color_popover(popover).show(ui);
+            *count.borrow_mut() += usize::from(out.color_requested.is_some());
+        });
+        fixture.settle();
+        let marker = fixture.by_label("Color stop 2 of 3").expect("the marker is in the tree");
+        fixture.click(&marker).click(&marker).settle();
+        let shown = fixture.by_label("Stop color").is_some();
+        assert_eq!(shown, popover, "the editor's popover shows only with color_popover (color_popover {popover})");
+        assert_eq!(*requested.borrow(), usize::from(!popover), "the host is asked only without color_popover (color_popover {popover})");
+    }
+}
+
+/// The pointer drifting while the second press of a double click is held asks for the stop's color and leaves the
+/// stop where it was; the next drag moves it again.
+#[trial]
+fn a_double_click_that_drifts_requests_the_color_and_leaves_the_stop_in_place() {
+    let mut rig = rig(three(), StopRules::default(), false);
+    let marker = rig.marker("Color stop 2 of 3");
+    let locations = |rig: &Rig| rig.stops.borrow().color.iter().map(|s| s.location).collect::<Vec<_>>();
+    let before = locations(&rig);
+    rig.seen.borrow_mut().events.clear();
+    rig.fixture.click(&marker).drag(&marker, Vec2::new(30.0, 0.0)).settle();
+    assert_eq!(rig.seen.borrow().requested.len(), 1, "the second press asks for the color");
+    assert_eq!(locations(&rig), before, "the drift moves no stop");
+    assert!(rig.seen.borrow().events.is_empty(), "no edit: {:?}", rig.seen.borrow().events);
+    rig.fixture.advance(1.0).drag(&marker, Vec2::new(30.0, 0.0)).settle();
+    assert!(locations(&rig)[1] > before[1], "a drag of its own moves the stop: {:?}", locations(&rig));
+}
+
 #[trial]
 fn a_drag_past_a_neighbour_is_one_gesture_and_the_selection_follows_the_stop() {
     let mut rig = rig(three(), StopRules::default(), false);
