@@ -728,6 +728,33 @@ mod tests {
         assert!((area - (224.0 + 40.0 + 24.0)).abs() < 1e-6, "{area}");
     }
 
+    /// Runs `work` on its own thread and returns its result. If it is still running after 30 s the
+    /// sweep is stuck and keeps allocating, so the test binary ends at once. If the thread panicked,
+    /// the panic is passed on to the test, so it is reported as itself and the other tests still run.
+    fn run_within_30s<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+        use std::sync::mpsc::RecvTimeoutError;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || tx.send(work()));
+        match rx.recv_timeout(std::time::Duration::from_secs(30)) {
+            Ok(out) => out,
+            Err(RecvTimeoutError::Timeout) => {
+                eprintln!("Offset Path didn't finish in 30 s (issue #1028)");
+                std::process::exit(101);
+            }
+            // The sender is gone without a result: the worker ended early, so join it for the panic.
+            Err(RecvTimeoutError::Disconnected) => match worker.join() {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(_) => panic!("the worker ended without sending a result"),
+            },
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "worker failed on purpose")]
+    fn a_panicking_worker_is_reported_as_its_own_panic() {
+        run_within_30s(|| -> u8 { panic!("worker failed on purpose") });
+    }
+
     #[test]
     fn miter_offset_finishes_where_the_sweep_used_to_loop() {
         // Issue #1028: with linesweeper 0.4 the sweep over this miter offset never finished and
@@ -740,14 +767,8 @@ mod tests {
             Q69.08365151786553,53.9608681393331 68.37499772324333,51.17242466680129 \
             Q74.4136309339628,75.13284223919301 71.3309887459222,73.69128869058812 Z";
         let path = PathData::from_bezpath(&BezPath::from_svg(OUTLINE).unwrap());
-        let (tx, rx) = std::sync::mpsc::channel();
         let input = path.clone();
-        std::thread::spawn(move || tx.send(offset_path(&input, 1.8350459854022054, Join::Miter, 4.0)));
-        let Ok(out) = rx.recv_timeout(std::time::Duration::from_secs(30)) else {
-            // the stuck sweep keeps allocating on its thread: end the test binary now
-            eprintln!("Offset Path didn't finish in 30 s (issue #1028)");
-            std::process::exit(101);
-        };
+        let out = run_within_30s(move || offset_path(&input, 1.8350459854022054, Join::Miter, 4.0));
         let (before, after) = (crate::area(&path, FillRule::NonZero), crate::area(&out, FillRule::NonZero));
         assert_eq!(out.subpaths.len(), 1);
         assert!(after > before, "{before} → {after}");
