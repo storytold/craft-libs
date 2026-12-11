@@ -529,11 +529,18 @@ pub fn mark(ctx: &Context) -> Option<DropMark> {
     board(ctx, |board| board.session.as_ref().and_then(|session| session.mark.as_ref().map(|shown| shown.mark)))
 }
 
-/// The current native file drag's identity and whether the OS has delivered the files.
-pub(crate) fn os_drop_phase(ctx: &Context) -> Option<(u64, bool)> {
+/// The running drag's identity and whether its drop has begun: the OS has delivered the files of a native file drag, or
+/// the button of any other drag went up in this pass or was seen up. `None` once a target took the drop.
+pub(crate) fn drop_phase(ctx: &Context) -> Option<(u64, bool)> {
+    let release = pointer::frame_raw(ctx).release;
     board(ctx, |board| {
-        let session = board.session.as_ref().filter(|session| session.os && !session.taken)?;
-        Some((session.began, session.dropped.is_some() || session.waiting_for_pointer))
+        let session = board.session.as_ref().filter(|session| !session.taken)?;
+        let dropped = if session.os {
+            session.dropped.is_some() || session.waiting_for_pointer
+        } else {
+            session.released.is_some() || release == Some(session.button)
+        };
+        Some((session.began, dropped))
     })
 }
 

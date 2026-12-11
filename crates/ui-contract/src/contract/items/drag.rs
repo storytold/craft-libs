@@ -273,7 +273,7 @@ impl SweepApply {
     }
 }
 
-/// Placement used for the last painted native-file hover marker.
+/// Placement used for the last painted marker of a drag that did not start in the collection.
 #[derive(Clone, Copy)]
 struct FileHover {
     session: u64,
@@ -463,7 +463,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.offset = (self.offset + f64::from(rate * dt)).clamp(self.min_offset(view), self.max_offset(view));
     }
 
-    /// Takes the edge step without moving when `y` is in an edge band: a native release keeps the gap it painted, and
+    /// Takes the edge step without moving when `y` is in an edge band: a release keeps the gap it painted, and
     /// the body around must not step in its place while the session ends.
     fn edge_hold(&self, cx: &Cx<'_, C>, layout: &C::ItemLayout, view: f32, y: f32) {
         if !self.scrolls || self.source.is_empty() {
@@ -803,7 +803,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let (rect, _, rtl) = place;
         let spot_side = cx.core.env.shared_tokens().size.handle.sm;
         let drops = comp.drops();
-        let native = if own { None } else { drag::os_drop_phase(&cx.core.ctx) };
+        let phase = if own { None } else { drag::drop_phase(&cx.core.ctx) };
         let previous = self.drags.file_hover.take();
         let rows = self.source.len();
         let geometry = rows.checked_sub(1).map(|last| (layout.rect(0, ScrollPos::default()), layout.rect(last, ScrollPos::default())));
@@ -813,7 +813,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             let Some((payload, at)) = cx.core.dragging_of(kind.payload()) else { continue };
             let point = xf.map_or(at, |map| map.to_layer(at));
-            let placement = match (native, previous) {
+            let placement = match (phase, previous) {
                 (Some((session, true)), Some(shown))
                     if shown.session == session
                         && shown.point == point
@@ -839,7 +839,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             };
             if !own {
                 let y = Self::logical(layout, rect, rtl, point).y;
-                if native.is_some_and(|(_, dropped)| dropped) {
+                if phase.is_some_and(|(_, dropped)| dropped) {
                     self.edge_hold(cx, layout, rect.height(), y);
                 } else {
                     self.edge_scroll(cx, layout, rect.height(), y);
@@ -855,7 +855,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 // Saved for every registration, not only last pass's winner: the runtime paints this pass's winner's
                 // marker at the end of the pass, so a first hover's marker has a snapshot too. Reuse still needs the
                 // same session, pointer and geometry, and only the target the release resolves delivers.
-                if let Some((session, dropped)) = native {
+                if let Some((session, dropped)) = phase {
                     self.drags.file_hover = if dropped {
                         previous
                     } else {

@@ -222,3 +222,34 @@ fn native_file_drop_keeps_the_gap_last_shown_during_edge_scroll() {
         assert_eq!(landed[0].0, preview, "same pointer delivers the gap seen before release at tick {ticks}");
     }
 }
+
+/// Rows dragged from another list and released while the target scrolls at its edge land at the gap the marker last
+/// showed, not at the one the rows scrolled to since.
+#[trial]
+fn rows_from_another_list_keep_the_gap_last_shown_during_edge_scroll() {
+    let words = Words::flat(&["page"; 40]);
+    let source_words = Words::flat(&["a", "b"]);
+    let origin = Pos2::new(200.0, 10.0);
+    let edge = origin + Vec2::new(SIZE.x / 2.0, SIZE.y - 5.0);
+    for ticks in 3..24 {
+        let (source, target) = (Run::default(), Run::default());
+        let mut frames = Frames::new();
+        let mut draw = |ui: &mut Ui| {
+            show(ui, List::new(SelectMode::Single).reorder(), "source", Pos2::new(10.0, 10.0), &source_words, &source);
+            let between = DropKind::new(DropPlace::Between, |_: &ListDrag<usize>, _: &DropAt<usize>| true);
+            show(ui, List::new(SelectMode::Single).takes_drop(between), "target", origin, &words, &target);
+        };
+        frames.idle(3, &mut draw);
+        drag_to(&mut frames, source.row(0).center(), edge, &mut draw);
+        frames.idle(ticks, &mut draw);
+        let preview = match &*target.pending.borrow() {
+            Some(PendingDrop::Drop(at)) => at.clone(),
+            other => panic!("the hovering rows have a pending gap at tick {ticks}: {other:?}"),
+        };
+        assert!(target.drops::<ListDrag<usize>>().is_empty(), "hover does not deliver a drop");
+        release_at(&mut frames, edge, &mut draw);
+        let landed = target.drops::<ListDrag<usize>>();
+        assert_eq!(landed.len(), 1, "one drop at tick {ticks}");
+        assert_eq!(landed[0].0, preview, "the gap seen before release is the one delivered at tick {ticks}");
+    }
+}
