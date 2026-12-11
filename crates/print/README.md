@@ -142,6 +142,23 @@ colour. Completing the PdfCraft migration requires setting the flag only after c
 paint sources, or delegating grayscale to the shared path once it covers the necessary
 content. A v3 transparency-flattening step must preserve the grayscale result.
 
+`Job::windows_route` set to `WindowsRoute::GdiRaster` sends a Windows job through winprint's
+`GdiPdfPrinter` instead of the XPS print API. Each page is drawn as a bitmap of at most 300 dpi on a
+GDI printer DC created with the ticket's DEVMODE, at its own size from the sheet's corner. The route
+is for a printer whose driver does not render XPS (`xps_driver(name)` is `Some(false)`) and refuses
+jobs on the XPS route. A job for a driver that renders XPS, or whose driver type can't be read, is
+refused before anything is sent. The route is chosen before submission: a job that fails on one route
+is never sent again on the other. The ticket goes through the same driver validation as on the XPS
+route, and the DEVMODE it converts to is converted back and checked for the same paper,
+orientation, scaling, copies, collation, sides and color. Each job is followed in the spooler:
+submission returns once the spooler reports it printed or sent to the printer whole. A job deleted
+before that, a job that leaves the queue with neither status, and a job the spooler reports nothing
+new about for two minutes are reported as `Failure::OutcomeUnknown` with the job's ID. A document
+that can't be opened, a ticket that can't become a DEVMODE, a printer DC that can't be created and
+a failed `StartDoc` are `Failure::NotSubmitted` for the first copy; every other failure is
+`Failure::OutcomeUnknown`. The output is raster: text and vector art reach the printer as pixels, so
+the route does not suit cutters, engravers or plotters, which follow vector paths.
+
 A missing completion notification times out after two minutes after the native print control
 is closed and requests cancellation. Calls into a driver and interactive output-file dialogs
 are not covered by this notification timeout. Windows answers when the job is in

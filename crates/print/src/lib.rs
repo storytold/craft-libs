@@ -43,6 +43,8 @@ pub(crate) mod ticket;
 pub(crate) mod windows;
 mod windows_paper;
 #[cfg(any(test, windows))]
+pub(crate) mod windows_route;
+#[cfg(any(test, windows))]
 pub(crate) mod xml;
 
 pub use finishing::{Edge, Finishing, MAX_BIN, Punch, Staple};
@@ -175,6 +177,24 @@ pub enum OutputColor {
     Monochrome,
 }
 
+/// How a Windows job reaches the printer's driver. The route is chosen before anything is sent,
+/// and a job that fails on one route is not sent again on the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum WindowsRoute {
+    /// `Windows.Data.Pdf` draws each page with Direct2D into the XPS print API, as vectors.
+    #[default]
+    Xps,
+    /// Each page is drawn as a bitmap on a GDI printer DC, at most 300 dpi, and the job is
+    /// followed in the spooler until it reports the job printed or sent to the printer whole. The
+    /// route is for a printer whose driver does not
+    /// render XPS itself ([`xps_driver`] is `Some(false)`) and refuses jobs on the XPS route. A
+    /// job for a driver that renders XPS, or whose driver type can't be read, is refused before
+    /// anything is sent. The output is raster: text and vector art reach the printer as pixels, so
+    /// the route does not suit cutters, engravers or plotters, which follow vector paths.
+    GdiRaster,
+}
+
 /// The settings of one print job.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Job {
@@ -212,6 +232,8 @@ pub struct Job {
     /// also the driver dialog's); one the job makes wins over both. A Windows job asking for one
     /// the driver doesn't list, or doesn't keep, is refused; CUPS never refuses.
     pub finishing: Finishing,
+    /// How the job reaches the driver ([`WindowsRoute`]). Windows only; CUPS ignores it.
+    pub windows_route: WindowsRoute,
 }
 
 /// The settings a Windows printer driver's own dialog returned for one printer
@@ -314,6 +336,7 @@ impl Default for Job {
             options: Vec::new(),
             driver_settings: None,
             finishing: Finishing::default(),
+            windows_route: WindowsRoute::Xps,
         }
     }
 }

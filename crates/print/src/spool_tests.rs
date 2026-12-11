@@ -563,6 +563,7 @@ fn job_options_survive_the_process_boundary() {
             output_bin: Some("Stacker_1".into()),
         },
         driver_settings: Some(DriverSettings::new("Office λ", dev_mode)),
+        windows_route: crate::WindowsRoute::GdiRaster,
     };
     assert_eq!(across(&expected), Ok(expected));
     use crate::{Edge, Staple};
