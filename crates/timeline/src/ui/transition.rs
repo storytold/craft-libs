@@ -19,7 +19,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, FocusLook, StyleCx, TypeRole};
 use egui::{CornerRadius, Rect, Response, Vec2, pos2, vec2};
 
-use super::clips::{ClipFill, ClipLane, ClipLook, context_menu};
+use super::clips::{ClipFill, ClipLane, ClipLook, TimelineTool, context_menu};
 use super::time_axis;
 use super::view::TimeAxis;
 use crate::clips::{SnapTargets, edge_zone, snap_time};
@@ -114,6 +114,11 @@ impl TransitionInfo {
         self
     }
 
+    /// Whether the transition lies over a cut between two clips.
+    pub(super) fn is_crossing(&self) -> bool {
+        self.ends == TransitionEnds::Both && !self.copy
+    }
+
     /// Whether the transition is selected.
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
@@ -189,12 +194,15 @@ pub struct TransitionSpanEvents {
 }
 
 /// The one span part for [`ClipLane`] and [`TransitionLane`], drawn below the row's top inset: end
-/// zones resize, the middle slides, and the cut with its zone rolls the cut inside [`TransitionInfo::roll`].
+/// zones resize, the middle slides, and the cut with its zone rolls the cut inside [`TransitionInfo::roll`]. In a
+/// [`ClipLane`] whose tool trims, the zone is the lane's own: it rolls the cut on it, and trims the clip on either side
+/// of it ([`TRANSITION_TRIM_OUT`], [`TRANSITION_TRIM_IN`]).
 pub struct TransitionSpans<'a> {
     transitions: &'a [TransitionInfo],
     snap: Option<&'a SnapTargets>,
     lane: bool,
     roll_enabled: bool,
+    cut_tool: Option<TimelineTool>,
     face: TransitionFace,
 }
 
@@ -213,6 +221,14 @@ pub const TRANSITION_OUT: PartKey = PartKey::new("transition.out");
 /// The cut inside a transition span in a clip lane, at the transition's id: a press on it rolls the cut under the
 /// transition.
 pub const TRANSITION_CUT: PartKey = PartKey::new("transition.cut");
+/// The zone before the cut inside a transition span in a clip lane, at the transition's id: a press on it trims the
+/// outgoing clip's end.
+pub const TRANSITION_TRIM_OUT: PartKey = PartKey::new("transition.trimOut");
+/// The zone after the cut inside a transition span in a clip lane, at the transition's id: a press on it trims the
+/// incoming clip's start.
+pub const TRANSITION_TRIM_IN: PartKey = PartKey::new("transition.trimIn");
+/// The zones round the cut that a clip lane works itself.
+pub(super) const CUT_ZONES: [PartKey; 3] = [TRANSITION_TRIM_OUT, TRANSITION_CUT, TRANSITION_TRIM_IN];
 const COPY: PartKey = PartKey::new("transition.copy");
 const CUT_A: PartKey = PartKey::new("cut.a");
 const CUT_B: PartKey = PartKey::new("cut.b");
@@ -239,6 +255,54 @@ struct Drag {
 
 fn span_rect(info: &TransitionInfo, row: Rect, axis: &TimeAxis) -> Rect {
     Rect::from_min_max(pos2(axis.x_of(info.span.start, row.left()), row.top()), pos2(axis.x_of(info.span.end(), row.left()), row.bottom()))
+}
+
+/// How far from the cut the trim zones reach, as a share of the room between the cut and the end zone: the rest slides
+/// the transition.
+const CUT_REACH: f32 = 0.75;
+
+/// The zones of `tool` round the cut of `info` in `row`: before it, on it and after it, each empty where it has no room
+/// or the tool no use for it. `None` when the transition has one side, or the tool trims no cut.
+pub(super) fn cut_zones(info: &TransitionInfo, row: Rect, axis: &TimeAxis, look: &ClipLook, tool: TimelineTool) -> Option<[(PartKey, Rect); 3]> {
+    if !info.is_crossing() || !trims_cut(tool) {
+        return None;
+    }
+    let rect = span_rect(info, row, axis);
+    let end = edge_zone(rect.width(), &look.zones)?;
+    let x = axis.x_of(info.cut, row.left());
+    // One edge zone on each side beyond the half of it that rolls, less where an end of the span is near.
+    let reach = |room: f32| (look.zones.edge + look.zones.roll).min((room - end) * CUT_REACH).max(0.0);
+    let (before, after) = (reach(x - rect.left()), reach(rect.right() - x));
+    let (roll_before, roll_after) = match tool {
+        TimelineTool::Rolling => (before, after),
+        TimelineTool::Ripple => (0.0, 0.0),
+        _ => (look.zones.roll.min(before / 2.0), look.zones.roll.min(after / 2.0)),
+    };
+    let zone = |from: f32, to: f32| Rect::from_min_max(pos2(x + from, row.top()), pos2(x + to, row.bottom())).intersect(row);
+    Some([
+        (TRANSITION_TRIM_OUT, zone(-before, -roll_before)),
+        (TRANSITION_CUT, zone(-roll_before, roll_after)),
+        (TRANSITION_TRIM_IN, zone(roll_after, after)),
+    ])
+}
+
+/// The tool trims the clips at a transition's cut, so the lane works the zones there.
+fn trims_cut(tool: TimelineTool) -> bool {
+    matches!(tool, TimelineTool::Selection | TimelineTool::Ripple | TimelineTool::Rolling)
+}
+
+/// The pointer over a zone of [`CUT_ZONES`]: an arrow each way on the cut, and under the Selection tool, whose press
+/// beside the cut trims one clip, only that clip's way there.
+pub(super) fn cut_cursor(zone: PartKey, tool: TimelineTool) -> CursorIcon {
+    if tool != TimelineTool::Selection {
+        CursorIcon::ResizeHorizontal
+    } else if zone == TRANSITION_TRIM_OUT {
+        CursorIcon::ResizeWest
+    } else if zone == TRANSITION_TRIM_IN {
+        CursorIcon::ResizeEast
+    } else {
+        CursorIcon::ResizeHorizontal
+    }
 }
 
 fn dragged(info: &TransitionInfo, drag: &Drag, x: f32, axis: &TimeAxis, snap: Option<&SnapTargets>, tolerance: f32) -> TransitionEdit {
@@ -274,11 +338,17 @@ fn dragged(info: &TransitionInfo, drag: &Drag, x: f32, axis: &TimeAxis, snap: Op
 impl<'a> TransitionSpans<'a> {
     /// The spans of `transitions`.
     pub fn new(transitions: &'a [TransitionInfo]) -> Self {
-        Self { transitions, snap: None, lane: false, roll_enabled: true, face: TransitionFace::Crossed }
+        Self { transitions, snap: None, lane: false, roll_enabled: true, cut_tool: None, face: TransitionFace::Crossed }
     }
 
     fn face(mut self, face: TransitionFace) -> Self {
         self.face = face;
+        self
+    }
+
+    /// The clip lane's tool: where it trims the cut, the lane works the zones round it and the spans only their clicks.
+    pub(super) fn cut_tool(mut self, tool: TimelineTool) -> Self {
+        self.cut_tool = trims_cut(tool).then_some(tool);
         self
     }
 
@@ -333,7 +403,7 @@ impl<'a> TransitionSpans<'a> {
                         .pointer_only("the host's transition commands edit without a pointer");
                 }
             }
-            if info.ends == TransitionEnds::Both && self.roll_enabled {
+            if info.ends == TransitionEnds::Both && self.roll_enabled && self.cut_tool.is_none() {
                 let x = axis.x_of(info.cut, row.left());
                 let area = Rect::from_min_max(pos2(x - look.zones.roll, row.top()), pos2(x + look.zones.roll, row.bottom()))
                     .intersect(Rect::from_min_max(pos2(rect.left() + zone, row.top()), pos2(rect.right() - zone, row.bottom())))
@@ -367,6 +437,8 @@ impl<'a> TransitionSpans<'a> {
                 continue;
             }
             let Some(zone) = edge_zone(rect.width(), &look.zones) else { continue };
+            let zones = self.cut_tool.and_then(|tool| cut_zones(info, row, axis, look, tool));
+            let [(_, trim_out), (_, trim_on), (_, trim_in)] = zones.unwrap_or(CUT_ZONES.map(|key| (key, Rect::NOTHING)));
             let cut_x = axis.x_of(info.cut, row.left());
             let cut = Rect::from_min_max(pos2(cut_x - look.zones.roll, row.top()), pos2(cut_x + look.zones.roll, row.bottom()))
                 .intersect(Rect::from_min_max(pos2(rect.left() + zone, row.top()), pos2(rect.right() - zone, row.bottom())))
@@ -375,7 +447,19 @@ impl<'a> TransitionSpans<'a> {
                 (TRANSITION, "", rect),
                 (TRANSITION_IN, ".in", Rect::from_min_max(rect.min, pos2(rect.left() + zone, rect.bottom()))),
                 (TRANSITION_OUT, ".out", Rect::from_min_max(pos2(rect.right() - zone, rect.top()), rect.max)),
-                (TRANSITION_CUT, ".cut", if info.ends == TransitionEnds::Both { cut } else { Rect::NOTHING }),
+                (
+                    TRANSITION_CUT,
+                    ".cut",
+                    if zones.is_some() {
+                        trim_on
+                    } else if info.ends == TransitionEnds::Both {
+                        cut
+                    } else {
+                        Rect::NOTHING
+                    },
+                ),
+                (TRANSITION_TRIM_OUT, ".trimOut", trim_out),
+                (TRANSITION_TRIM_IN, ".trimIn", trim_in),
             ] {
                 if !area.intersect(row).is_positive() {
                     continue;
@@ -399,6 +483,8 @@ impl<'a> TransitionSpans<'a> {
                 (TRANSITION_IN, Grab::In),
                 (TRANSITION_OUT, Grab::Out),
                 (TRANSITION_CUT, Grab::Cut),
+                (TRANSITION_TRIM_OUT, Grab::Cut),
+                (TRANSITION_TRIM_IN, Grab::Cut),
                 (CUT_A, Grab::Cut),
                 (CUT_B, Grab::Cut),
             ] {
@@ -422,7 +508,10 @@ impl<'a> TransitionSpans<'a> {
                     (Grab::Slide, TransitionEnds::NoIncoming) => Grab::In,
                     _ => grab,
                 };
+                // The lane runs the drags of its own zones as clip edits.
+                let lanes = self.cut_tool.is_some() && grab == Grab::Cut;
                 match press.phase {
+                    phase if lanes && !matches!(phase, PressPhase::Release { click: true, .. }) => {}
                     PressPhase::DragStart { .. } => {
                         let id = next_gesture_id(&cx.response.ctx);
                         let before = if grab == Grab::Cut {
