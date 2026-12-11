@@ -986,14 +986,20 @@ impl<'a> ClipLane<'a> {
         let geometry = self.geometry(axis, lane, look);
         // The press of this pass: on a clip's parts, else on the empty lane space.
         let mut pressing = None;
-        for clip in &self.clips {
+        // The drag's preview may carry the held clip off the lane or out of view: its press still ends the drag.
+        let held = match cx.press_slot::<Pressed>() {
+            Some(Pressed { grab: Grab::Body(clip) | Grab::Edge { clip, .. }, .. }) => Some(*clip),
+            _ => None,
+        };
+        let gone = held.filter(|held| self.clips.iter().all(|clip| clip.id != *held));
+        for clip in self.clips.iter().map(|clip| clip.id).chain(gone) {
             for key in [CLIP, CLIP_START, CLIP_END] {
-                let Some(result) = cx.part_if_declared(key.at(clip.id.0)) else { continue };
+                let Some(result) = cx.part_if_declared(key.at(clip.0)) else { continue };
                 if result.press.phase.is_press() {
-                    pressing = Some((Some(clip.id), result.press));
+                    pressing = Some((Some(clip), result.press));
                 }
                 if result.press.double_pressed() {
-                    events.open = Some(clip.id);
+                    events.open = Some(clip);
                 }
             }
         }
@@ -1005,7 +1011,12 @@ impl<'a> ClipLane<'a> {
         }
         match pressing {
             Some((clip, press)) => self.run_press(cx, &geometry, clip, press, &mut events),
-            None => *cx.press_slot::<Pressed>() = None,
+            None => {
+                *cx.press_slot::<Pressed>() = None;
+                // A gesture runs while its press does: one whose press the panel took over, or that was lost, ends here,
+                // else the next press would go on with it.
+                events.step = Some(LaneStep::Cancel(PressCancel::Removed));
+            }
         }
         if !self.locked {
             if !self.transitions.is_empty() {
