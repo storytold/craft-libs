@@ -1660,7 +1660,7 @@ fn a_queued_space_leaves_a_focused_document_editors_tool_selected() {
         Some(craft_ui::primitives::EditorPurpose::Text),
         |_, _| {},
     );
-    let document = fixture.by_role(Role::CANVAS)[0].clone();
+    let document = fixture.by_role(Role::CANVAS)[0];
     fixture.click(&document).settle();
     assert!(craft_ui::runtime::focus::has(fixture.ctx(), canvas.get()), "the document editor has focus");
     log.borrow_mut().clear();
