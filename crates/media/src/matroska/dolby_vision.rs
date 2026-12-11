@@ -52,20 +52,25 @@ fn may_be_dolby_vision(mapping: &Elem<'_>) -> bool {
 }
 
 /// The Dolby Vision configuration in `entry`, the `TrackEntry` element of a video track. The
-/// entry, the one mapping that reads, and its type and record must all be whole: what an element
-/// that isn't whole lacks or takes in could be a second mapping, type or record, beside whatever
-/// its held bytes say. Only an entry with exactly one mapping that may be Dolby Vision's has one:
-/// with two, even if one of them doesn't read, which record applies is unknown, as with a second
-/// configuration box in ISO BMFF.
+/// entry and the one mapping that reads must be whole, and so must every child of that mapping:
+/// what an element that isn't whole lacks or takes in could be a second mapping, type or record,
+/// beside whatever its held bytes say. Only an entry with exactly one mapping that may be Dolby
+/// Vision's has one: with two, even if one of them doesn't read, which record applies is unknown,
+/// as with a second configuration box in ISO BMFF.
 pub(crate) fn parse_dolby_vision(entry: Elem<'_>) -> Option<DolbyVisionSummary> {
     if !whole(&entry) {
         return None;
     }
     let mapping = only(children(entry.data)?.filter(may_be_dolby_vision)).filter(|m| whole(m))?;
-    // RFC 9559 allows each child once. A type or record stated twice, or one that isn't whole, is
-    // not one the muxer wrote: what it states and what it holds are not the same bytes, so it could
-    // state another value, or hide a second of them.
-    let field = |id: u32| only(children(mapping.data)?.filter(move |e| e.id == id)).filter(|e| whole(e));
+    // Every child of the mapping that reads must be whole: what a child that isn't lacks or takes
+    // in could be a second type or record, beside whatever its held bytes say. A child whose
+    // header doesn't decode or which states no size is already refused by `children`.
+    if !children(mapping.data)?.all(|e| whole(&e)) {
+        return None;
+    }
+    // RFC 9559 allows each child once: a type or record stated twice is not the one the muxer
+    // wrote, and which of them it wrote is unknown.
+    let field = |id: u32| only(children(mapping.data)?.filter(move |e| e.id == id));
     field(BLOCK_ADD_ID_TYPE)?;
     DolbyVisionSummary::from_record(field(BLOCK_ADD_ID_EXTRA_DATA)?.data)
 }

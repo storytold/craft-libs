@@ -138,7 +138,11 @@ fn hostile_entries() -> Vec<(&'static str, Vec<u8>)> {
     // A mapping whose name states no size takes in the `dvvC` type and record after it, which are
     // inside the name or the mapping's own, unknown: it could be a second Dolby Vision mapping.
     let hidden_type = mapping_of(&no_size(BLOCK_ADD_ID_NAME, &body));
-    let cut_entry = track_body(27, 1, &good);
+    let cut_entry = track_body(28, 1, &good);
+    // The name declares 10 bytes and holds 2, beside a whole type and record. What the name lacks
+    // could be a second type or record, so the mapping reads no configuration even though it, its
+    // type and its record are each whole.
+    let cut_name = mapping_of(&[body.clone(), overrunning(BLOCK_ADD_ID_NAME, 10, b"Hi")].concat());
     vec![
         ("a record shorter than 5 bytes", entry(2, 1, &dolby_vision(b"dvvC", &DVVC_8_4[..4]))),
         ("a record longer than 24 bytes", entry(3, 1, &dolby_vision(b"dvvC", &[&DVVC_8_4[..], &[0]].concat()))),
@@ -174,6 +178,7 @@ fn hostile_entries() -> Vec<(&'static str, Vec<u8>)> {
         ("a mapping of another type that states no size between two good mappings", track_entry(&sizeless_other)),
         ("a good mapping before a track entry element that states no size", track_entry(&sizeless_child)),
         ("a mapping whose name states no size before a good mapping", entry(26, 1, &[hidden_type, good.clone()].concat())),
+        ("a name cut short by the end of its mapping", entry(27, 1, &cut_name)),
         // The entry declares 100 bytes more than its `Tracks` element holds: a second mapping could
         // be written in them.
         ("a track entry cut short by the end of `Tracks`", overrunning(TRACK_ENTRY, cut_entry.len() + 100, &cut_entry)),

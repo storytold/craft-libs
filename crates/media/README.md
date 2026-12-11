@@ -462,9 +462,9 @@ while let Some(p) = d.next_packet()? {        // file order, all tracks
   It is read from the `BlockAddIDExtraData` of the track's `BlockAdditionMapping` whose
   `BlockAddIDType` is `dvcC`, `dvvC` or `dvwC` (an unsigned integer, so at most 8 bytes), a record
   of 5 to 24 bytes as in ISO BMFF. It reads only when the track states one such configuration
-  unambiguously: the track entry, the one mapping that could be a Dolby Vision one, and that
-  mapping's type and record are each whole — they state a size and hold every byte they state — with
-  children that all decode and state a size, and their type and record each stated once; a sibling
+  unambiguously: the track entry and the one mapping that could be a Dolby Vision one are each
+  whole — they state a size and hold every byte they state — as is every child of that mapping,
+  all of which decode and state a size, with its type and record each stated once; a sibling
   mapping is set aside as not a Dolby Vision one only when it is whole with children that all decode
   and state a size and a type that is whole and not one, or is cut short after holding 8 bytes — its
   whole then declares more than an unsigned integer holds (RFC 8794 §7.2). An element cut short, or

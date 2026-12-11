@@ -297,7 +297,7 @@ pub struct Track {
     /// `dvvC` or `dvwC` (an unsigned integer, so at most 8 bytes), read as
     /// [`DolbyVisionSummary::from_record`] reads it (5 to 24 bytes). `None` for other tracks, and
     /// whenever the track states no one configuration unambiguously: when a second mapping could
-    /// be a Dolby Vision one, when the track entry, the mapping that reads or its type or record
+    /// be a Dolby Vision one, when the track entry, the mapping that reads or one of its children
     /// is cut short or states no size, when it states its type or record twice, when the record
     /// has another length, or when a header in the track entry or one of its mappings doesn't
     /// decode or one of their children states no size.
