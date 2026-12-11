@@ -623,6 +623,29 @@ fn the_anchors_and_handle_ends_show_on_a_white_canvas() {
     }
 }
 
+/// The out handle end of the anchor before the last, which the Pen shows while drawing so ⌥ can take it, shows on a
+/// white canvas as the last anchor's handle ends do: some colour of it stands out 3:1 from white, in every built-in
+/// theme light and dark (storytold/photocraft#22332).
+#[trial]
+fn the_out_handle_end_of_the_anchor_before_the_last_shows_on_a_white_canvas() {
+    for theme in craft_theme::builtins() {
+        for mode in [craft_theme::Mode::Light, craft_theme::Mode::Dark] {
+            let mut pen = pen();
+            pen.fixture.fixture().theme_id(theme.id.clone()).theme(mode, craft_theme::Contrast::Standard).settle();
+            pen.click_doc(60.0, 60.0);
+            let (anchor, out) = (pen.at(160.0, 100.0), pen.at(200.0, 140.0));
+            pen.drag(anchor, out, Modifiers::NONE);
+            pen.click_doc(300.0, 60.0);
+            pen.move_to(pen.at(380.0, 20.0), Modifiers::NONE);
+            let shapes = pen.fixture.fixture().frame_shapes();
+            let colours = colours_at(&shapes, out);
+            assert!(!colours.is_empty(), "{} {mode:?}: the handle end of the anchor before the last is drawn", theme.id.as_str());
+            let best = colours.iter().map(|&c| contrast_over(c, 255)).fold(0.0, f64::max);
+            assert!(best >= 3.0, "{} {mode:?}: the handle end stands out from a white canvas only {best:.2}:1 ({colours:?})", theme.id.as_str());
+        }
+    }
+}
+
 /// The painted runs of `shapes` with more than two points (outlines, not direction lines) whose last point is `end`.
 fn runs_ending_at(shapes: &[egui::Shape], end: Pos2) -> Vec<Vec<Pos2>> {
     shapes
