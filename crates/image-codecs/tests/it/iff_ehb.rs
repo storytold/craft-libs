@@ -68,15 +68,9 @@ fn ehb_preserves_shifted_rgb4_palette_bytes_without_rescaling() {
 
 #[test]
 fn ehb_refuses_ambiguous_modes() {
-    for (planes, kind, mode) in [
-        (5, b"ILBM", 0x80u32),
-        (24, b"ILBM", 0x80),
-        (8, b"PBM ", 0x80),
-        (6, b"ILBM", 0x880),
-        (6, b"ILBM", 0x800),
-        (6, b"ILBM", 0x480),
-        (6, b"ILBM", 0x4c0),
-    ] {
+    for (planes, kind, mode) in
+        [(5, b"ILBM", 0x80u32), (24, b"ILBM", 0x80), (8, b"PBM ", 0x80), (6, b"ILBM", 0x880), (6, b"ILBM", 0x480), (6, b"ILBM", 0x4c0)]
+    {
         let mut bytes = STORED.to_vec();
         bytes[28] = planes;
         bytes[8..12].copy_from_slice(kind);
@@ -84,6 +78,8 @@ fn ehb_refuses_ambiguous_modes() {
         bytes[camg + 8..camg + 12].copy_from_slice(&mode.to_be_bytes());
         assert!(matches!(decode(&bytes), Err(CodecError::Unsupported { .. })));
     }
+    // Pure six-plane HAM is now supported; iff_ham6 checks its complete pixel
+    // output. The contradictory HAM + EHB case above must still be rejected.
 }
 
 #[test]

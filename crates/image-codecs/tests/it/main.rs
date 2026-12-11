@@ -29,6 +29,8 @@ mod heif;
 mod iff_container;
 #[cfg(feature = "iff")]
 mod iff_ehb;
+#[cfg(feature = "iff")]
+mod iff_ham6;
 mod jp2_feature;
 mod jpeg_inks;
 #[cfg(feature = "jpegls")]

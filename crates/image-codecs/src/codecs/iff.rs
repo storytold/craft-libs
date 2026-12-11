@@ -7,9 +7,12 @@
 //! no palette) with masking 0/1, both stored (0) and ByteRun1/PackBits (1) compressed. Anything
 //! else is a clear `Unsupported`/`Malformed` error, never a panic.
 //! Six-plane Extra Half-Brite (CAMG 0x80) uses the first 32 CMAP entries; indices 32–63
-//! halve their 8-bit components, rounding down. HAM remains unsupported.
+//! halve their 8-bit components, rounding down. Six-plane HAM (CAMG 0x800) selects
+//! one of 16 CMAP colors or modifies one component of the previous pixel. Each row
+//! starts with CMAP register 0; four-bit modifications scale to RGB8 by nibble replication.
+//! CMAP keeps its stored RGB8 precision. Masks affect alpha, not the held color.
 //! See the ILBM specification (1986, CAMG updated 1988), Appendix F "How Amiga HALFBRITE
-//! mode works": <https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap>.
+//! mode works" / "How Amiga HAM mode works": <https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap>.
 //!
 //! Write: a 24-bitplane ILBM, ByteRun1 compressed one plane row at a time, with a mask plane
 //! (masking 1) when the image has alpha. The mask plane is one bit per pixel: alpha of 128 or
@@ -175,33 +178,42 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     }
     let chunks = chunks(b)?;
     let h = parse_header(chunks.bmhd, b.get(8..12) == Some(b"PBM "))?;
-    let mut ehb = false;
+    let (mut ehb, mut ham6) = (false, false);
     if let Some(camg) = chunks.camg {
         let mode = be32(camg, 0).ok_or_else(|| bad("short CAMG chunk"))?;
-        // HAM takes precedence, including a contradictory HAM + EHB declaration.
-        if mode & 0x800 != 0 {
-            return Err(unsupported("HAM viewport mode"));
-        }
+        ham6 = mode & 0x800 != 0;
         ehb = mode & 0x80 != 0;
+        if ham6 && ehb {
+            return Err(unsupported("combined HAM and EHB viewport modes"));
+        }
+        if ham6 && (h.chunky || h.planes != 6) {
+            return Err(unsupported("HAM6 requires a six-bitplane ILBM (other HAM depths are unsupported)"));
+        }
         if ehb && (h.chunky || h.planes != 6) {
             return Err(unsupported("EHB requires a six-bitplane ILBM"));
         }
-        // EHB is a single-playfield mode; DUALPF gives the planes a different meaning.
-        if ehb && mode & 0x400 != 0 {
-            return Err(unsupported("EHB with dual-playfield mode"));
+        // Both modes are single-playfield; DUALPF gives the planes a different meaning.
+        if (ehb || ham6) && mode & 0x400 != 0 {
+            return Err(unsupported("EHB or HAM with dual-playfield mode"));
         }
     }
     // These extensions change palette registers between scanlines. Using only CMAP
     // would silently give the wrong colors (ILBM specification, ILBM.PCHG/CTBL.DYCP).
-    if ehb && chunks.scanline_palette {
-        return Err(unsupported("EHB with per-scanline palette changes"));
+    if (ehb || ham6) && chunks.scanline_palette {
+        return Err(unsupported("EHB or HAM with per-scanline palette changes"));
     }
     let layout = if h.masking == 0 { ChannelLayout::Rgb } else { ChannelLayout::Rgba };
     limits.check(h.width, h.height, layout, SampleType::U8)?;
 
     // Palette: three bytes per colour; missing entries read as black.
     let cmap = chunks.cmap.filter(|p| !p.is_empty());
-    let colors = if ehb { 32 } else { 1usize << h.planes };
+    let colors = if ham6 {
+        16
+    } else if ehb {
+        32
+    } else {
+        1usize << h.planes
+    };
     let palette = |idx: usize| -> [u8; 3] {
         let base = if ehb { idx & 31 } else { idx };
         let color = if let Some(p) = cmap {
@@ -253,13 +265,21 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
         .map_err(|_| CodecError::LimitExceeded("cannot allocate the image".into()))?;
     let planes = usize::from(h.planes);
     for y in 0..hh {
+        // HAM never carries the previous scanline's final color into the next row.
+        let mut held = palette(0);
         for x in 0..w {
             let index = if h.chunky {
                 usize::from(*stored.get(y * plane_row + x).ok_or_else(|| bad("PBM pixel outside BODY"))?)
             } else {
                 (0..planes).filter(|&p| bit_at(&stored, (y * rows_planes + p) * plane_row, x)).fold(0usize, |acc, p| acc | (1 << p))
             };
-            let c = if h.planes == DEEP_PLANES { [index as u8, (index >> 8) as u8, (index >> 16) as u8] } else { palette(index) };
+            let c = if ham6 {
+                ham6_color(index, &mut held, &palette)
+            } else if h.planes == DEEP_PLANES {
+                [index as u8, (index >> 8) as u8, (index >> 16) as u8]
+            } else {
+                palette(index)
+            };
             out.extend_from_slice(&c);
             if h.masking != 0 {
                 let opaque =
@@ -269,6 +289,19 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
         }
     }
     Image::from_u8(h.width, h.height, layout, out)
+}
+
+/// The high two plane bits choose direct color, blue, red or green respectively.
+/// Alpha is applied separately: even an invisible pixel updates the held color.
+fn ham6_color(code: usize, held: &mut [u8; 3], palette: &impl Fn(usize) -> [u8; 3]) -> [u8; 3] {
+    let value = ((code & 15) as u8) * 17;
+    match code >> 4 {
+        0 => *held = palette(code & 15),
+        1 => held[2] = value,
+        2 => held[0] = value,
+        _ => held[1] = value,
+    }
+    *held
 }
 
 /// The bit for pixel `x` of a stored plane row at `base` (bits run MSB-first).

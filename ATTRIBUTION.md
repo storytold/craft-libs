@@ -1,5 +1,15 @@
 # Attribution
 
+## Original HAM6 command and color fixtures
+
+`crates/image-codecs/tests/fixtures/iff-ham6/` contains original synthetic ILBM
+command/color grids, raw expected RGB/RGBA pixels, and their Python generator, by
+the PhotoCraft HAM6 contribution (OpenAI Codex-assisted), licensed MIT OR Apache-2.0.
+The files are generated from the explicit original inputs and hand-tabulated colors
+in `generate.py`, using the public EA ILBM specification (January 1986, October
+1988 updates). No external artwork or source code was copied. The directory README
+and manifest record the source, recipe, complete inputs, dimensions and SHA-256 hashes.
+
 ## Original Extra Half-Brite swatches
 
 `crates/image-codecs/tests/fixtures/iff-ehb/` contains original ILBM color swatches,

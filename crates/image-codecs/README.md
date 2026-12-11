@@ -224,9 +224,15 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   additional CMAP entries are ignored in this mode. Missing entries retain the reader's
   black default; an absent palette uses a 32-colour gray ramp before halving. EHB supports
   either mask type. This preserves CMAP precision rather than emulating
-  four-bit OCS/ECS colour registers. HAM (including HAM + EHB), EHB combined with
-  dual-playfield mode or per-scanline palettes (`PCHG`, `CTBL`, `SHAM`, `DYCP`),
-  EHB on other plane counts or PBM, PBM mask planes, a transparent color in a
+  four-bit OCS/ECS colour registers. Six-plane HAM (CAMG bit 0x800) uses the first
+  16 CMAP colours: each pixel either selects a palette entry or modifies the held
+  blue, red or green component. Each scanline starts from palette entry 0.
+  Modified four-bit components are scaled to 8 bits; stored CMAP bytes retain
+  their precision. Masks affect alpha without interrupting the color sequence.
+  An absent/empty HAM palette uses a 16-colour gray ramp; missing entries in a
+  nonempty palette are black. HAM + EHB, either mode combined with dual-playfield
+  or per-scanline palettes (`PCHG`, `CTBL`, `SHAM`, `DYCP`), HAM/EHB on other plane
+  counts or PBM (including HAM8 and five-plane HAM), PBM mask planes, a transparent color in a
   24-bitplane file, other bit depths and compressions return `CodecError::Unsupported`.
   Writing produces a 24-bitplane ILBM, ByteRun1 compressed one plane row at a time, at most
   65535 × 65535 pixels. An image with alpha gets a mask plane (masking 1): alpha of 128 or more
