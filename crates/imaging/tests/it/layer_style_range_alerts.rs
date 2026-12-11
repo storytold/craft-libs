@@ -100,6 +100,6 @@ fn bevel_in_range_enter_accepts_the_style() {
     let (mut fixture, host) = rig();
     commit(&mut fixture, "Angle", "42", Key::Enter);
     assert!(fixture.by_role(Role::ALERT_DIALOG).is_empty());
-    let style = host.borrow_mut().take::<HostedLayerStyle>().and_then(|result| result.ok()).expect("Enter accepts an in-range Angle");
-    assert_eq!(style.effect(EffectId(1)).and_then(|effect| effect.params.number("angle")), Some(42.0));
+    let draft = host.borrow_mut().take::<HostedLayerStyle>().and_then(|result| result.ok()).expect("Enter accepts an in-range Angle");
+    assert_eq!(draft.style.effect(EffectId(1)).and_then(|effect| effect.params.number("angle")), Some(42.0));
 }
