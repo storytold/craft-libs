@@ -77,7 +77,8 @@ fn ham6_palette_defaults_feed_both_direct_and_modify_commands() {
 
 #[test]
 fn ham6_does_not_misinterpret_other_ham_layouts() {
-    for (planes, kind, mode) in [(8, b"ILBM", 0x800u32), (5, b"ILBM", 0x800), (8, b"PBM ", 0x800), (6, b"ILBM", 0xc00)] {
+    // Eight-plane HAM now has complete positive coverage in iff_ham8.
+    for (planes, kind, mode) in [(7, b"ILBM", 0x800u32), (5, b"ILBM", 0x800), (8, b"PBM ", 0x800), (6, b"ILBM", 0xc00)] {
         let mut bytes = STORED.to_vec();
         let header = chunk(&bytes, b"BMHD");
         bytes[header + 16] = planes;

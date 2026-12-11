@@ -31,6 +31,8 @@ mod iff_container;
 mod iff_ehb;
 #[cfg(feature = "iff")]
 mod iff_ham6;
+#[cfg(feature = "iff")]
+mod iff_ham8;
 mod jp2_feature;
 mod jpeg_inks;
 #[cfg(feature = "jpegls")]

@@ -60,8 +60,9 @@ reader's grayscale fallback over 16 entries; incomplete entries in a supplied
 palette retain black. These defaults do not reconstruct missing artist colors.
 The tests' modified files are derived from the originals above, in memory.
 
-HAM8, five-plane HAM, chunky PBM HAM and dual-playfield HAM are deliberately
-unsupported in this milestone. The existing EHB test covers conflicting
+HAM8 was outside the original HAM6 milestone; its separate fixtures and tests
+now live in `../iff-ham8/`. Five-plane HAM, chunky PBM HAM and dual-playfield HAM
+remain unsupported. The existing EHB test covers conflicting
 HAM + EHB flags. Scanline-palette chunk markers (`PCHG`, `CTBL`, `SHAM`, `DYCP`)
 must be rejected; those small in-memory payloads test recognition only and do
 not claim support or reference rendering of those extensions. Ordinary indexed

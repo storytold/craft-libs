@@ -11,6 +11,11 @@
 //! one of 16 CMAP colors or modifies one component of the previous pixel. Each row
 //! starts with CMAP register 0; four-bit modifications scale to RGB8 by nibble replication.
 //! CMAP keeps its stored RGB8 precision. Masks affect alpha, not the held color.
+//! Eight-plane HAM uses 64 colors and six-bit modifications, preserving the modified
+//! component's two low bits (Commodore AA specification, p. 4):
+//! <https://shanson.com/spencer/Amiga-AA-Chipset.pdf>. ILBM files use high control
+//! planes, unlike physical AGA's low control planes (LightWave ILBM CAMG note):
+//! <https://documentation.help/LightWave/ilbm.html>.
 //! See the ILBM specification (1986, CAMG updated 1988), Appendix F "How Amiga HALFBRITE
 //! mode works" / "How Amiga HAM mode works": <https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap>.
 //!
@@ -178,28 +183,28 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     }
     let chunks = chunks(b)?;
     let h = parse_header(chunks.bmhd, b.get(8..12) == Some(b"PBM "))?;
-    let (mut ehb, mut ham6) = (false, false);
+    let (mut ehb, mut ham) = (false, false);
     if let Some(camg) = chunks.camg {
         let mode = be32(camg, 0).ok_or_else(|| bad("short CAMG chunk"))?;
-        ham6 = mode & 0x800 != 0;
+        ham = mode & 0x800 != 0;
         ehb = mode & 0x80 != 0;
-        if ham6 && ehb {
+        if ham && ehb {
             return Err(unsupported("combined HAM and EHB viewport modes"));
         }
-        if ham6 && (h.chunky || h.planes != 6) {
-            return Err(unsupported("HAM6 requires a six-bitplane ILBM (other HAM depths are unsupported)"));
+        if ham && (h.chunky || !matches!(h.planes, 6 | 8)) {
+            return Err(unsupported("HAM requires a six- or eight-bitplane ILBM"));
         }
         if ehb && (h.chunky || h.planes != 6) {
             return Err(unsupported("EHB requires a six-bitplane ILBM"));
         }
         // Both modes are single-playfield; DUALPF gives the planes a different meaning.
-        if (ehb || ham6) && mode & 0x400 != 0 {
+        if (ehb || ham) && mode & 0x400 != 0 {
             return Err(unsupported("EHB or HAM with dual-playfield mode"));
         }
     }
     // These extensions change palette registers between scanlines. Using only CMAP
     // would silently give the wrong colors (ILBM specification, ILBM.PCHG/CTBL.DYCP).
-    if (ehb || ham6) && chunks.scanline_palette {
+    if (ehb || ham) && chunks.scanline_palette {
         return Err(unsupported("EHB or HAM with per-scanline palette changes"));
     }
     let layout = if h.masking == 0 { ChannelLayout::Rgb } else { ChannelLayout::Rgba };
@@ -207,8 +212,8 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
 
     // Palette: three bytes per colour; missing entries read as black.
     let cmap = chunks.cmap.filter(|p| !p.is_empty());
-    let colors = if ham6 {
-        16
+    let colors = if ham {
+        1usize << (h.planes - 2)
     } else if ehb {
         32
     } else {
@@ -273,7 +278,9 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
             } else {
                 (0..planes).filter(|&p| bit_at(&stored, (y * rows_planes + p) * plane_row, x)).fold(0usize, |acc, p| acc | (1 << p))
             };
-            let c = if ham6 {
+            let c = if ham && h.planes == 8 {
+                ham8_color(index, &mut held, &palette)
+            } else if ham {
                 ham6_color(index, &mut held, &palette)
             } else if h.planes == DEEP_PLANES {
                 [index as u8, (index >> 8) as u8, (index >> 16) as u8]
@@ -300,6 +307,19 @@ fn ham6_color(code: usize, held: &mut [u8; 3], palette: &impl Fn(usize) -> [u8; 
         1 => held[2] = value,
         2 => held[0] = value,
         _ => held[1] = value,
+    }
+    *held
+}
+
+/// ILBM's high two bits select the operation; six data bits replace only the
+/// high six component bits. The low two survive from the last direct color.
+fn ham8_color(code: usize, held: &mut [u8; 3], palette: &impl Fn(usize) -> [u8; 3]) -> [u8; 3] {
+    let value = ((code & 63) as u8) << 2;
+    match code >> 6 {
+        0 => *held = palette(code & 63),
+        1 => held[2] = value | (held[2] & 3),
+        2 => held[0] = value | (held[0] & 3),
+        _ => held[1] = value | (held[1] & 3),
     }
     *held
 }

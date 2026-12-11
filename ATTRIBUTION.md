@@ -1,5 +1,15 @@
 # Attribution
 
+## Original HAM8 command and color fixtures
+
+`crates/image-codecs/tests/fixtures/iff-ham8/` contains original synthetic ILBM
+command/color grids, raw expected RGB/RGBA pixels, and their Python generator,
+by the PhotoCraft HAM8 contribution (OpenAI Codex-assisted), licensed
+MIT OR Apache-2.0. `generate.py` records all inputs and hand-tabulated expected
+colors; `manifest.json` records output hashes. Published ILBM and Commodore AA
+specifications are cited in the fixture README. No external artwork or decoder
+implementation source was used.
+
 ## Original HAM6 command and color fixtures
 
 `crates/image-codecs/tests/fixtures/iff-ham6/` contains original synthetic ILBM
