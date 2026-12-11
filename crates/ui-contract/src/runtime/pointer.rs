@@ -453,7 +453,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     // The app's own click distance, for a jump release: egui's option, never below the slop, so an app that
     // narrows egui's click distance for its own widgets does not make framework clicks stricter than the slop
     // made them (and a NaN or a negative falls back to the slop).
-    let click_dist = ctx.options(|options| options.input_options.max_click_dist).max(hit.slop);
+    let click_dist = input::max_click_dist(ctx).max(hit.slop);
     let (scroll, wheel_zoom) = (wheel.map_or(Vec2::ZERO, |read| read.scroll), read.zoom);
     for released in &mut read.releases {
         released.mods = with_latched(released.mods, latched);
