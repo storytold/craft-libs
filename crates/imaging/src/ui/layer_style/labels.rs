@@ -46,6 +46,10 @@ craft_ui::words! {
         color_picker_title: "layerStyle.colorPickerTitle" = "Color Picker (Layer Style Color)";
         /// One line over a page whose host values have the wrong type; `{field}` names the first.
         invalid_value: template "layerStyle.invalidValue" = "{field} has a value this page can't show. It is kept as it is.";
+        /// The group title over a shadow page's mode, colour, angle and size rows.
+        structure: "layerStyle.groupStructure" = "Structure";
+        /// The group title over a page's contour and noise rows.
+        quality: "layerStyle.groupQuality" = "Quality";
         blend_mode: "layerStyle.fieldBlend" = "Blend Mode";
         color: "layerStyle.fieldColor" = "Color";
         opacity: "layerStyle.fieldOpacity" = "Opacity";
@@ -145,11 +149,14 @@ impl LayerStyleWords {
     }
 
     /// The label of a built-in field key (`"distance"` → "Distance"); `None` for a key the
-    /// built-in tables don't have, so the page shows the spec's own label. Bevel & Emboss's
+    /// built-in tables don't have, so the page shows the spec's own label. The group keys
+    /// `structure` and `quality` are "Structure" and "Quality". Bevel & Emboss's
     /// `contour` check is "Contour", its `contourName` row has no label, `contourRange` is
     /// "Range".
     pub fn field(&self, key: &str) -> Option<&Label> {
         let label = match key {
+            "structure" => &self.structure,
+            "quality" => &self.quality,
             "blend" => &self.blend_mode,
             "color" => &self.color,
             "opacity" => &self.opacity,

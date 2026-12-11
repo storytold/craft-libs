@@ -5,6 +5,9 @@ use super::drag::{GradientOffsetDrag, ShadowDrag};
 use super::model::{EffectId, EffectInstance, EffectKind, LayerStyle, LayerStylePage, StyleParams, StyleValue};
 use super::spec::EffectSpec;
 
+/// The parameter that keeps an effect's own angle while Use Global Light shows the shared one.
+const LOCAL_ANGLE: &str = "localAngle";
+
 /// What the Layer Style dialog edits: the [`LayerStyle`] and the dialog's view state (the page,
 /// the Blend If channel shown, the Preview check, a shadow drag in progress).
 ///
@@ -122,7 +125,9 @@ impl LayerStyleDraft {
     }
 
     /// Adds an instance of `kind`, turned on, with `defaults` (the kind's spec defaults) and,
-    /// when its `useGlobalLight` is on, `angle` set to the shared light angle. The id is one past
+    /// when its `useGlobalLight` is on, `angle` set to the shared light angle; the instance then
+    /// keeps its own angle as `localAngle` (the defaults' `localAngle`, else their `angle`), which
+    /// [`set_param`](Self::set_param) shows when Use Global Light is turned off. The id is one past
     /// the highest `fxN` in the style (the lowest free number if that overflows). It goes right
     /// after the last instance of its kind (at the end when there is none), so the render order
     /// keeps the layer's effect order, and its page is selected.
@@ -132,6 +137,11 @@ impl LayerStyleDraft {
         let id = self.next_id();
         let mut params = defaults.clone();
         if params.bool("useGlobalLight") == Some(true) {
+            if params.number(LOCAL_ANGLE).is_none()
+                && let Some(own) = params.number("angle")
+            {
+                params.set(LOCAL_ANGLE, StyleValue::Number(own));
+            }
             params.set("angle", StyleValue::Number(f64::from(self.style.global_light)));
         }
         let at = self.style.effects.iter().rposition(|e| e.kind == kind).map_or(self.style.effects.len(), |i| i + 1);
@@ -196,6 +206,11 @@ impl LayerStyleDraft {
     /// the instance's `useGlobalLight` is on, or `key` is `useGlobalLight` turned on, the angle
     /// (the new one, or the shared one) becomes `style.global_light` and every instance with
     /// `useGlobalLight` on, disabled ones included, takes it as its `angle`.
+    ///
+    /// The instance's own angle, `localAngle`, stays apart from the shared one: turning
+    /// `useGlobalLight` on keeps the angle shown until then as `localAngle`, and turning it off
+    /// shows `localAngle` again as `angle` (an instance without one keeps the shared angle). The
+    /// shared light angle does not move when it is turned off.
     // pc: crates/ui-egui/src/dialogs/layer_style.rs:415-446 `set_param`.
     pub fn set_param(&mut self, id: EffectId, key: &str, value: StyleValue) {
         let Some(instance) = self.style.effect(id) else {
@@ -208,6 +223,19 @@ impl LayerStyleDraft {
             _ => None,
         };
         if let Some(e) = self.style.effect_mut(id) {
+            match (key, &value) {
+                ("useGlobalLight", StyleValue::Bool(true)) if !lit => {
+                    if let Some(own) = e.params.number("angle") {
+                        e.params.set(LOCAL_ANGLE, StyleValue::Number(own));
+                    }
+                }
+                ("useGlobalLight", StyleValue::Bool(false)) if lit => {
+                    if let Some(own) = e.params.number(LOCAL_ANGLE) {
+                        e.params.set("angle", StyleValue::Number(own));
+                    }
+                }
+                _ => {}
+            }
             e.params.set(key, value);
         }
         if let Some(angle) = shared {

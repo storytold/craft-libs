@@ -16,6 +16,7 @@ use craft_ui::patterns::presets::{PresetPicker, PresetSource, PresetState};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label, UnitKind, Units, WheelScope, with_env};
 use craft_ui::runtime::requests::ColorRequest;
+use craft_ui::sections::{HeaderStrength, Section};
 use craft_ui::text::{NumberField, RangeAlert};
 use craft_ui::value_drag::AngleDial;
 use egui::Ui;
@@ -123,6 +124,8 @@ pub(super) struct PageOutput {
 ///   `fill_default`, not as an edit.
 /// - `Contour`: a [`ContourField`] with the Anti-aliased check of the field's `anti_alias` key.
 /// - `Check`: a `Checkbox`.
+/// - `Group`: a `Section` with the field's label as its caption around the rows after it, up to the next group, as
+///   the Blending Options page titles its groups.
 ///
 /// Under the fields, Make Default and Reset to Default at the trailing end. A value of the wrong type for its field
 /// (only reachable when the host builds a bad draft) shows one line, [`LayerStyleWords::invalid_value`] naming the
@@ -139,8 +142,24 @@ pub(super) fn effect_page(ui: &mut Ui, input: &PageInput<'_>) -> PageOutput {
             return;
         }
         let shown = input.instance.params.over(&input.spec.defaults);
-        for field in &input.spec.fields {
+        // The rows before the first group title, then each group's rows under its title.
+        let mut rows = input.spec.fields.as_slice();
+        let lead = rows.iter().position(|field| matches!(field.kind, FieldKind::Group)).unwrap_or(rows.len());
+        for field in &rows[..lead] {
             field_row(ui, input, field, &shown, &mut out);
+        }
+        rows = &rows[lead..];
+        while let Some((group, rest)) = rows.split_first() {
+            let end = rest.iter().position(|field| matches!(field.kind, FieldKind::Group)).unwrap_or(rest.len());
+            let title = field_label(input, group);
+            Section::fixed(title.clone()).strength(HeaderStrength::Caption).id_salt(group.key.as_ref()).show(ui, |ui, _| {
+                FieldGroup::new(title.clone()).show(ui, |ui, _| {
+                    for field in &rest[..end] {
+                        field_row(ui, input, field, &shown, &mut out);
+                    }
+                });
+            });
+            rows = &rest[end..];
         }
         Row::new().fill_width().align(RowAlign::End).wrap(true).show(ui, |ui, _| {
             if clicked(&Button::new(input.words.reset_to_default.clone()).id_salt("reset").show(ui)) {
@@ -379,6 +398,8 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 out.contour_action = field.action;
             }
         }
+        // The page draws a group title as the group around its rows.
+        FieldKind::Group => {}
         FieldKind::Check => {
             let check = Checkbox::new(Bind::given(shown.bool(key).unwrap_or(false))).label(label.clone()).id_salt(key).show(ui);
             push_edit(&mut out.edit, style_edit(&check, input.style, |v| param(StyleValue::Bool(*v))));
@@ -396,6 +417,7 @@ fn first_invalid<'s>(spec: &'s EffectSpec, params: &StyleParams) -> Option<&'s E
         FieldKind::Check => wrong(&field.key, |v| matches!(v, StyleValue::Bool(_))),
         FieldKind::Color => wrong(&field.key, |v| matches!(v, StyleValue::Color(_))),
         FieldKind::Gradient => wrong(&field.key, |v| matches!(v, StyleValue::Gradient(_))),
+        FieldKind::Group => false,
         FieldKind::Blend | FieldKind::Choice(_) | FieldKind::GradientMethod | FieldKind::Pattern => {
             wrong(&field.key, |v| matches!(v, StyleValue::Text(_)))
         }
