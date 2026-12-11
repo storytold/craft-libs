@@ -213,6 +213,23 @@ pub fn stacked(area: Rect, heights: &[f32]) -> Vec<Rect> {
         .collect()
 }
 
+/// The height of the groups of `column` stacked at their least heights: each minimized group's strip, and each open
+/// group's minimum or the height the user gave it, whichever is taller. A column body shorter than this squeezes its
+/// groups below their minimums; [`group_rects`](super::group_rects) given a body this tall stacks every group at
+/// least at its minimum.
+pub fn stacked_height<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec, sizes: &DockSizes) -> f32 {
+    group_sizes(column, spec, sizes)
+        .iter()
+        .map(|group| {
+            if group.minimized {
+                sizes.strip
+            } else {
+                group.saved.filter(|height| height.is_finite()).map_or(group.min, |height| height.max(group.min))
+            }
+        })
+        .sum()
+}
+
 /// The sizes of the groups of `column` for [`group_heights`]: the strip added to the tallest minimum of a group's
 /// panels, and the largest of each of their [`DockHeights`] with the strip added.
 pub(super) fn group_sizes<P>(column: &Column<P>, spec: &dyn Fn(&P) -> PanelSpec, sizes: &DockSizes) -> Vec<GroupSize> {

@@ -425,6 +425,54 @@ fn icons_taller_than_the_column_scroll_into_reach() {
     assert!(fixture.by_label("Body 36").is_some(), "the scrolled icon opens its panel's flyout");
 }
 
+/// Named panels at least 120 points tall, whose bodies name them too.
+#[derive(PlainData)]
+struct TallBodies;
+
+impl PanelSpecs<u32> for TallBodies {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        PanelSpec::new(format!("Panel {panel}")).limits(SizeLimits::at_least(Vec2::new(0.0, 120.0)))
+    }
+}
+
+impl DockPanels<u32> for TallBodies {
+    fn body(&mut self, panel: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        Text::new(format!("Body {panel}")).show(ui);
+    }
+}
+
+/// An expanded column whose groups' least heights are taller than the window scrolls its groups: each group keeps
+/// its least height, and the wheel brings the last group's body into the window.
+#[trial]
+fn groups_taller_than_the_column_scroll_into_reach() {
+    let groups = (10..16).map(|panel| Group::new(vec![panel], 0)).collect();
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![Column::new(groups)]));
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+    let (held, specs) = (Rc::clone(&workspace), Tracked::new(TallBodies));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut workspace = Arc::clone(&held.borrow());
+        let out = DockArea::new("Group dock", Bind::given(Arc::clone(&workspace)), &specs, &mut TallBodies, DockConfig::default()).show(ui);
+        for action in out.actions {
+            drop(Arc::make_mut(&mut workspace).apply(action, false, |_| Permissions::ALL));
+        }
+        *held.borrow_mut() = workspace;
+    });
+    fixture.room(Vec2::new(900.0, 300.0)).settle();
+    let (first, second) = (fixture.by_label("Panel 10").expect("the first tab shows").rect, fixture.by_label("Panel 11").map(|node| node.rect));
+    let second = second.expect("the second tab shows");
+    assert!(second.top() - first.top() >= 120.0, "the first group keeps its least height: {first:?} then {second:?}");
+    let hidden = fixture.by_label("Body 15").map(|node| node.rect);
+    assert!(hidden.is_none_or(|rect| rect.top() >= 300.0), "the last group starts below the window: {hidden:?}");
+    let body = fixture.by_label("Body 10").expect("the first body shows").rect;
+    fixture.frame(vec![pointer::moved(body.center())]);
+    for _ in 0..12 {
+        fixture.frame(vec![pointer::wheel(-200.0)]);
+    }
+    fixture.settle();
+    let last = fixture.by_label("Body 15").expect("the last body shows after scrolling").rect;
+    assert!(last.top() >= 0.0 && last.bottom() <= 300.0, "scrolling brings the last group's body inside the window: {last:?}");
+}
+
 #[trial]
 fn clicking_a_tab_in_an_open_flyout_switches_the_bound_panel_and_its_body() {
     let side = Column::new(vec![Group::new(vec![10, 11], 0)]).with_iconic(true);

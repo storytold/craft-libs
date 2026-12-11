@@ -3,7 +3,7 @@
 
 use super::frame::maximize;
 use super::tree::{self, FrameRules};
-use super::{ColumnBar, DockSizes, HidePanels, PanelSpec, column_cells, group_rects};
+use super::{ColumnBar, DockSizes, HidePanels, PanelSpec, column_cells, group_rects, stacked_height};
 use craft_behavior::Flow;
 use craft_behavior::dock::{Column, Layout, Node};
 use egui::Rect;
@@ -62,8 +62,8 @@ pub fn with_area_rules<P, R>(sizes: &DockSizes, spec: &dyn Fn(&P) -> PanelSpec, 
 /// The rect the panels `moved` take in `layout`, the layout after a drop, laid out in `room` (the room the dock
 /// registered, `DockTargets::room`) as the dock lays it out, pruned as the area shows it: the union of the rects of the
 /// groups that hold them, or the cell of a dock column they make up alone. `None` where one of them lands where the
-/// layout gives it no rect of its own: hidden, in a collapsed column (icons) or in a stepped column (sized by its
-/// content as it shows).
+/// layout gives it no rect of its own: hidden, in a collapsed column (icons), in a stepped column (sized by its
+/// content as it shows) or in a group of a column whose groups are taller than it (placed by its scroll).
 pub fn placed_rect<P: Clone + Eq + Hash>(layout: &Layout<P>, moved: &[P], room: Rect, placing: &Placing<'_, P>, rtl: bool) -> Option<Rect> {
     let view = maximize(layout, placing.maximized, placing.hide, placing.protected);
     let layout: &Layout<P> = &view.layout;
@@ -97,7 +97,8 @@ pub fn placed_rect<P: Clone + Eq + Hash>(layout: &Layout<P>, moved: &[P], room: 
 }
 
 /// Adds the rects the moved panels take in `column` at `cell` to `rects`: the cell when they make up the column, else
-/// the rects of its groups that hold them. `None` when one lands in a collapsed or stepped column.
+/// the rects of its groups that hold them. `None` when one lands in a collapsed or stepped column, or in a group of a
+/// column whose groups scroll.
 fn column_rects<P: PartialEq>(
     column: &Column<P>,
     cell: Rect,
@@ -116,6 +117,10 @@ fn column_rects<P: PartialEq>(
     if column.panels().all(moves) {
         rects.push(cell);
         return Some(());
+    }
+    // A column whose groups are taller than it scrolls them, so where they show depends on its scroll.
+    if stacked_height(column, placing.spec, &placing.sizes) + bar.height(&placing.sizes) > cell.height() {
+        return None;
     }
     let groups = column.groups.iter().zip(group_rects(column, placing.spec, cell, bar, &placing.sizes));
     rects.extend(groups.filter(|(group, _)| group.panels.iter().any(moves)).map(|(_, rect)| rect));
