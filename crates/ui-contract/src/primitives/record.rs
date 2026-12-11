@@ -15,6 +15,9 @@ pub struct PaintRecord {
     /// The screen y of the first text's baseline; step 17 turns it into a distance from the component's top, which
     /// `LabelColumn` aligns a row label to next frame.
     pub baseline: Option<f32>,
+    /// The screen y of the component's line where it set one (`Draw::line_center`): a row label lines up with it in
+    /// place of the baseline.
+    pub(crate) line_center: Option<f32>,
     /// The faces painted this frame.
     pub faces: Vec<FaceRecord>,
     /// Child edits adopted with `cx.adopt`, read at step 15.
