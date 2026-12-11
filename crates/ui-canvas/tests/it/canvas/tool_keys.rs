@@ -20,7 +20,7 @@ use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
 use craft_ui::popover::Popover;
 use craft_ui::primitives::Draw;
-use craft_ui::runtime::commands::{self, EditCommands, FireSource};
+use craft_ui::runtime::commands::{self, CommandSet as _, EditCommands, FireSource};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::{AccessActionKind, key_release};
@@ -169,6 +169,21 @@ fn a_fired_command_whose_key_the_tool_claims_reaches_it_with_nothing_focused() {
     assert!(take_output(canvas.fixture().ctx()).fired.is_empty(), "no app command ran");
 }
 
+/// A command a button fires runs as the button's command, though the tool claims its key: only a menu's or the
+/// palette's stands for the key (a toolbar's tool button finishes a gesture the tool holds the keyboard for).
+#[trial]
+fn a_pointer_fired_command_whose_key_the_tool_claims_runs_as_a_command() {
+    let mut canvas = ToolFixture::new("Document", Outline::new(true));
+    canvas.fixture().settle();
+    assert_eq!(canvas.fixture().focused(), None, "nothing is focused");
+    take_output(canvas.fixture().ctx());
+    assert!(commands::fire(canvas.fixture().ctx(), EditCommands::Delete, FireSource::Pointer), "Delete runs");
+    canvas.fixture().settle();
+    assert_eq!(canvas.tool().seen, [], "the tool got no Delete");
+    let fired = take_output(canvas.fixture().ctx()).fired;
+    assert!(fired.iter().any(|fired| fired.command.id == EditCommands::Delete.id()), "the app's Delete ran: {fired:?}");
+}
+
 /// A tool that takes every key the host offers it, and the lone Alt tap while `taps`.
 #[derive(Default)]
 struct Taker {
@@ -292,6 +307,34 @@ fn a_tool_that_claims_the_alt_tap_gets_it() {
     tap(&mut canvas);
     let seen = &canvas.tool().seen;
     assert!(matches!(seen[..], [ToolKey::AltTap]), "{seen:?}");
+}
+
+/// Alt held while the wheel turns over the canvas (Alt+wheel zooms) is no tap: a tool that claims the tap (a pen that
+/// cycles its action on it) gets none when Alt comes up, and gets the next lone tap.
+#[trial]
+fn an_alt_wheel_zoom_is_no_alt_tap() {
+    let (mut canvas, ..) = session(false);
+    canvas.tool_mut().taps = true;
+    canvas.fixture().settle();
+    let over = canvas.canvas().center();
+    canvas.move_to(over);
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, 1.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::ALT,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    canvas
+        .fixture()
+        .frame(vec![egui::Event::ModifiersChanged(Modifiers::ALT)])
+        .frame(vec![wheel])
+        .frame(vec![egui::Event::ModifiersChanged(Modifiers::NONE)])
+        .settle();
+    assert!(canvas.tool().seen.is_empty(), "Alt released after a wheel turn is no tap: {:?}", canvas.tool().seen);
+    canvas.fixture().frame(vec![egui::Event::ModifiersChanged(Modifiers::ALT)]).frame(vec![egui::Event::ModifiersChanged(Modifiers::NONE)]).settle();
+    let seen = &canvas.tool().seen;
+    assert!(matches!(seen[..], [ToolKey::AltTap]), "the next lone tap reaches the tool: {seen:?}");
 }
 
 /// Escape reaches the active tool as `Cancel` with nothing focused and with the canvas focused, so a tool steps back

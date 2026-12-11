@@ -28,10 +28,17 @@ mod java_array_operands;
 #[cfg(test)]
 #[path = "regressions/java_attribute_names.rs"]
 mod java_attribute_names;
+#[cfg(test)]
+#[path = "regressions/java_class_level_deprecated_synthetic.rs"]
+mod java_class_level_deprecated_synthetic;
 
 #[cfg(test)]
 #[path = "regressions/java_constant_pool_slots.rs"]
 mod java_constant_pool_slots;
+
+#[cfg(test)]
+#[path = "regressions/java_copied_names.rs"]
+mod java_copied_names;
 
 #[cfg(test)]
 #[path = "regressions/java_invoke_operands.rs"]

@@ -5,7 +5,7 @@ use crate::contract::Show as _;
 use crate::list::{ThumbAspect, ThumbSize};
 use crate::primitives::textures::{FakeThumbSource, ThumbnailOptions, Thumbnails};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
-use egui::{Color32, ColorImage, Ui};
+use egui::{Color32, ColorImage, Ui, Vec2, vec2};
 
 /// A diagonal gradient, so a fitted or stretched picture shows.
 fn gradient() -> ColorImage {
@@ -41,6 +41,24 @@ fn picture_rendered(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Picture::rendered("Rendered", 1, &thumbnails, &source).extent(PictureSize::Thumb(ThumbSize::Large)).show(ui).into()
 }
 
+/// A key keeps both parts of its identity without packing them into an integer.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct PreviewKey {
+    document: &'static str,
+    page: usize,
+}
+
+/// Typed keys use the same rendered-picture path as integer keys.
+#[story(Picture<'static>, covers = [], drive = Drive::Never)]
+fn picture_rendered_typed_key(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let thumbnails = Thumbnails::<PreviewKey>::in_context(ui.ctx(), "craft_ui::stories::picture_rendered_typed_key", ThumbnailOptions::new());
+    let source = FakeThumbSource::<PreviewKey>::new().later(true).opaque(true);
+    Picture::rendered("Document preview", PreviewKey { document: "Sample", page: 1 }, &thumbnails, &source)
+        .extent(PictureSize::Thumb(ThumbSize::Large))
+        .show(ui)
+        .into()
+}
+
 /// An original mark: a teal disc with an amber diamond, so the SVG's own colours and its fit show.
 const MARK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#1f8a8a"/><path d="M12 4 L19 12 L12 20 L5 12 Z" fill="#f2b233"/></svg>"##;
 
@@ -74,11 +92,55 @@ fn picture_svg_invalid(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 
 #[story(Picture<'static>, covers = [], drive = Drive::Never)]
 fn picture_painter(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    Picture::painter("Swatch", ThumbAspect::new(4, 1), |cx, rect| cx.checker(rect)).extent(PictureSize::Thumb(ThumbSize::Large)).show(ui).into()
+    Picture::painter("Swatch", ThumbAspect::new(4, 1), |cx, rect| {
+        cx.checker(rect);
+        cx.clipped(rect, |cx| {
+            cx.with_draw(|draw| {
+                let shape = crate::primitives::PaintShape::Rect(rect, egui::CornerRadius::ZERO);
+                draw.stroke(&shape, crate::primitives::StrokeWidth::Thin, draw.role(|colors| colors.overlay.handle_stroke));
+                draw.text(rect, &crate::primitives::TextRun::new("Preview"));
+            });
+        });
+    })
+    .extent(PictureSize::Thumb(ThumbSize::Large))
+    .show(ui)
+    .into()
 }
 
 /// A painter preview that fills the room its parent gives, 4 wide to 1 high.
 #[story(Picture<'static>, covers = [], drive = Drive::Never)]
 fn picture_fill(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Picture::painter("Preview", ThumbAspect::new(4, 1), |cx, rect| cx.checker(rect)).extent(PictureSize::Fill).show(ui).into()
+}
+
+/// The short, wide room the fitted portrait previews stand in.
+const FIT_ROOM: Vec2 = vec2(300.0, 120.0);
+
+/// A portrait preview remains inside a short, wide room at its own aspect, aligned at its start.
+#[story(Picture<'static>, covers = [], drive = Drive::Never)]
+fn picture_fit(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    crate::testing::memory::scoped(ui, |ui| {
+        ui.set_max_size(FIT_ROOM);
+        Picture::painter("Fitted preview", ThumbAspect::new(3, 4), |cx, rect| cx.checker(rect)).extent(PictureSize::Fit).show(ui)
+    })
+    .into()
+}
+
+/// A portrait preview in the middle of a short, wide room at its own aspect: a slide a window centres in its body.
+#[story(Picture<'static>, covers = [], drive = Drive::Never)]
+fn picture_fit_centred(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    crate::testing::memory::scoped(ui, |ui| {
+        ui.set_max_size(FIT_ROOM);
+        Picture::painter("Centred preview", ThumbAspect::new(3, 4), |cx, rect| cx.checker(rect)).extent(PictureSize::FitCentred).show(ui)
+    })
+    .into()
+}
+
+/// A rendered picture without the transparency grid, for a mask that sits on the surface.
+#[story(Picture<'static>, covers = [], drive = Drive::Never)]
+fn picture_rendered_without_checker(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let options = ThumbnailOptions::new();
+    let thumbnails = Thumbnails::<u64>::in_context(ui.ctx(), "craft_ui::stories::picture_rendered_without_checker", options);
+    let source = FakeThumbSource::<u64>::new().later(true);
+    Picture::rendered("Mask", 1, &thumbnails, &source).extent(PictureSize::Thumb(ThumbSize::Large)).checker(false).show(ui).into()
 }

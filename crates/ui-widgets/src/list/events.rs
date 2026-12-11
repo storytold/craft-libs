@@ -1,17 +1,19 @@
-//! `EventLog`, the warnings and errors of commands and background work as an item source, and `EventList`: the log's
-//! rows, newest first, each a `ListRow` with a level icon, the message and its age.
+//! `EventLog`, the warnings and errors of commands and background work as an item source, and `EventList`, in one of
+//! two layouts: the log's rows, newest first, each a `ListRow` with a level icon, the message and its age; or the
+//! console's lines, oldest first, each the message in the mono role and the level's tone, following the newest line.
 
 use super::view_words::EventWords;
 use super::{ListRow, RowEvent};
 use crate::contract::{
-    Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, Props as _, Role, RowState, SelectMode,
-    Sizing,
+    Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, Props as _, Role, RowState, ScrollAnchor,
+    SelectMode, Sizing,
 };
 use crate::primitives::IconSpec;
 use crate::runtime::env::{Label, WordSet as _};
-use crate::style::{ComponentStyle, StyleCx, SurfaceKind};
+use crate::style::{ComponentStyle, FocusLook, Stateful, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::{DisplayOrder, IconId, ItemSource, Metrics, Selection, SpanLayout};
 use craft_i18n::Format;
+use craft_theme::TypeRole;
 use craft_theme::variant::Tone;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -30,7 +32,8 @@ pub enum EventLevel {
 }
 
 impl EventLevel {
-    fn icon(self) -> IconId {
+    /// The icon of the level: the one level-to-icon mapping.
+    pub fn icon(self) -> IconId {
         match self {
             EventLevel::Info => IconId::new("info"),
             EventLevel::Warning => IconId::new("warning"),
@@ -38,7 +41,8 @@ impl EventLevel {
         }
     }
 
-    fn tone(self) -> Tone {
+    /// The semantic tone of the level.
+    pub fn tone(self) -> Tone {
         match self {
             EventLevel::Info => Tone::Info,
             EventLevel::Warning => Tone::Warn,
@@ -46,7 +50,8 @@ impl EventLevel {
         }
     }
 
-    fn word(self, words: &EventWords) -> &str {
+    /// The localized name of the level.
+    pub fn word(self, words: &EventWords) -> &str {
         match self {
             EventLevel::Info => words.info.as_str(),
             EventLevel::Warning => words.warning.as_str(),
@@ -99,6 +104,14 @@ impl LogEvent {
         now_ms.saturating_sub(self.time_ms) / 1000
     }
 
+    /// The event as one console line: its message with the repeat count in the level's tone and the mono role, with no
+    /// icon and no age.
+    pub fn console_row(&self, words: &EventWords, format: &Format) -> ListRow<'static> {
+        let message = self.message_with_count(words, format);
+        let name = words.console_row_name.fill(&[("level", self.level.word(words)), ("message", message.as_str())]);
+        ListRow::new(message).accessible_name(name).role(TypeRole::Mono).tone(self.level.tone())
+    }
+
     /// The event as a list row: its level icon, its message with the repeat count and, at the end, `age` in the
     /// caption role. A screen reader reads the message, the level and the age. `striped` is `ItemCx::row.striped`.
     pub fn row(&self, age: &str, words: &EventWords, format: &Format, striped: bool) -> ListRow<'static> {
@@ -149,6 +162,13 @@ impl<'a> EventLog<'a> {
         self.shown.get(at).map(|&index| &self.events[index])
     }
 
+    /// The shown events oldest first, as the console lists them.
+    #[must_use]
+    pub fn oldest_first(mut self) -> Self {
+        self.shown.reverse();
+        self
+    }
+
     /// How many events of each level the whole log holds, shown or not.
     pub fn counts(&self) -> LevelCounts {
         self.events.iter().fold(LevelCounts::default(), |mut counts, event| {
@@ -178,12 +198,39 @@ impl DisplayOrder<u64> for EventLog<'_> {
 
 impl ItemSource<u64> for EventLog<'_> {}
 
-/// The style of the event list: it has no look of its own beyond its container's surface.
+/// The ground of the lists an app logs records in: the event list and the findings list. An app sets it once at its
+/// root (`RootEnv::values`); the lists read it from the env.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum LogListLook {
+    /// The rows lie in a sunken well, set off from the panel around them.
+    #[default]
+    Well,
+    /// FilmCraft's: the rows lie straight on the panel's surface, with no well or edge of their own.
+    Plain,
+}
+
+impl LogListLook {
+    /// The surface a log list paints under its rows in `cx`: the sunken well, or none.
+    pub(super) fn surface(cx: &StyleCx<'_>) -> Option<SurfaceLook> {
+        match cx.env::<LogListLook>() {
+            LogListLook::Well => Some(SurfaceLook::new(Stateful::new(cx.color(cx.tokens.color.surface.sunken))).kind(SurfaceKind::Sunken)),
+            LogListLook::Plain => None,
+        }
+    }
+}
+
+/// The style of the event list: the ground its app's [`LogListLook`] names, and the focus ring around the whole list.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct EventListStyle {
     #[style(metrics)]
     metrics: Metrics,
+    #[style(surface)]
+    surface: Option<SurfaceLook>,
+    #[style(focus)]
+    focus: Option<FocusLook>,
 }
 
 /// The list of events: one selected event; an empty log says so.
@@ -205,7 +252,7 @@ impl<'a> EventList<'a> {
     pub fn new(label: impl Into<Label>) -> Self {
         EventList {
             common: Common::new(),
-            props: ContainerProps::new().surface(SurfaceKind::Sunken).sizing(Sizing::Fill),
+            props: ContainerProps::new().sizing(Sizing::Fill),
             items: CollectionProps::new()
                 .select(SelectMode::Single)
                 .striped(true)
@@ -215,6 +262,18 @@ impl<'a> EventList<'a> {
         }
         .label(label)
     }
+
+    /// How the events are laid out ([`EventListLayout::Log`] by default). The console selects nothing, has no
+    /// stripes and follows the newest line while the user left the scroll at the end; the caller gives it
+    /// [`EventLog::oldest_first`] and [`LogEvent::console_row`] rows.
+    // The collection step reads `CollectionProps` before `finish`, so the layout writes them here.
+    #[must_use]
+    pub fn layout(mut self, layout: EventListLayout) -> Self {
+        let console = layout == EventListLayout::Console;
+        self.items = self.items.select(if console { SelectMode::None } else { SelectMode::Single }).striped(!console);
+        self.items.scroll_anchor = if console { ScrollAnchor::End } else { ScrollAnchor::default() };
+        self
+    }
 }
 
 impl Component for EventList<'_> {
@@ -223,8 +282,8 @@ impl Component for EventList<'_> {
     type Style = EventListStyle;
     type Output = CollectionResponse<u64, RowEvent>;
 
-    fn style(_: &StyleCx<'_>, _: EventListStyleKey) -> EventListStyle {
-        EventListStyle::default()
+    fn style(cx: &StyleCx<'_>, _: EventListStyleKey) -> EventListStyle {
+        EventListStyle { metrics: Metrics::default(), surface: LogListLook::surface(cx), focus: Some(cx.focus_look()) }
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
@@ -254,6 +313,17 @@ impl Collection for EventList<'_> {
     fn dress<'r>(&self, row: Self::Item<'r>, _: &RowState) -> Self::Item<'r> {
         row.rows(self.items.row_height)
     }
+}
+
+/// How an [`EventList`] lays its events out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum EventListLayout {
+    /// The log: newest first, a level icon, the message and the age, one event selected.
+    #[default]
+    Log,
+    /// The console: one line per event, oldest first, in the level's tone and the mono role, following the newest line.
+    Console,
 }
 
 /// The id of the word an empty log shows.

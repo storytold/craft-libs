@@ -823,17 +823,20 @@ mod tests {
     /// Shared tables compress to the bytes fresh ones give, also when positions run out and they start over.
     #[test]
     fn shared_tables_give_the_bytes_of_fresh_ones() {
+        let cases = chunk_cases();
+        // Fresh tables depend only on the chunk, not on the shared tables' position or history.
+        let fresh: Vec<_> = cases.iter().map(|data| zlib(data, &mut Tables::default())).collect();
         let mut shared = Tables::default();
-        for (k, data) in chunk_cases().iter().enumerate() {
+        for (k, (data, want)) in cases.iter().zip(&fresh).enumerate() {
             let z = zlib(data, &mut shared);
-            assert!(z == zlib(data, &mut Tables::default()), "chunk {k}");
+            assert!(z == *want, "chunk {k}");
             assert_eq!(inflate(&z).as_deref(), Some(data.as_slice()), "chunk {k}");
         }
         // positions about to run past u32: the tables start over and the bytes stay the same
         for gap in [0_u32, 1, 2, 23_040, 23_041, 1 << 20] {
             shared.base = u32::MAX - gap;
-            for (k, data) in chunk_cases().iter().enumerate() {
-                assert!(zlib(data, &mut shared) == zlib(data, &mut Tables::default()), "gap {gap}, chunk {k}");
+            for (k, (data, want)) in cases.iter().zip(&fresh).enumerate() {
+                assert!(zlib(data, &mut shared) == *want, "gap {gap}, chunk {k}");
             }
         }
     }

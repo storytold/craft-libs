@@ -72,44 +72,7 @@ pub enum WellShape {
     Round,
 }
 
-/// The marks a dock grip's row is made of.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum GripMark {
-    /// Upright ticks, [`GripShape::width`] wide and [`GripShape::length`] tall.
-    #[default]
-    Ticks,
-    /// Square dots, [`GripShape::width`] on a side.
-    Dots,
-}
-
-/// The row of marks a dock grip shows (the grip above an icon group, under a tool rail's column bar, at a floating
-/// panel's edge): what the marks are, how many, how large and how far apart, in points.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GripShape {
-    /// Ticks or dots.
-    pub mark: GripMark,
-    /// How many marks the row has, at every display scale.
-    pub count: u16,
-    /// How tall a tick is; dots ignore it.
-    pub length: f32,
-    /// How wide a tick is, or a dot's side.
-    pub width: f32,
-    /// The space between two marks.
-    pub gap: f32,
-}
-
-impl GripShape {
-    /// Eleven upright ticks, 1 point wide, 5 points tall and 1 point apart.
-    pub const DEFAULT: GripShape = GripShape { mark: GripMark::Ticks, count: 11, length: 5.0, width: 1.0, gap: 1.0 };
-}
-
-impl Default for GripShape {
-    fn default() -> Self {
-        GripShape::DEFAULT
-    }
-}
-
-/// Corner radii, edge style, knob shape, well shape and grip marks.
+/// Corner radii, edge style, knob shape and well shape.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShapeTokens {
     /// Corner radii.
@@ -120,8 +83,6 @@ pub struct ShapeTokens {
     pub knob: KnobShape,
     /// How colour wells that stand on their own are drawn.
     pub wells: WellShape,
-    /// The marks of the dock grips.
-    pub grip: GripShape,
 }
 
 /// Gaps between neighbouring elements, in logical pixels.
@@ -143,6 +104,9 @@ pub struct Gaps {
     pub card_column: f32,
     /// Between the rows of a grid of cards.
     pub card_row: f32,
+    /// After each label in a widely spaced strip of text tabs (`TabSpacing::Wide` in craft-ui-widgets): the room the
+    /// label's underline runs on into before the next tab.
+    pub wide_tab: f32,
 }
 
 /// Inner padding, in logical pixels.
@@ -150,14 +114,21 @@ pub struct Gaps {
 pub struct Pads {
     /// Inside controls.
     pub control: f32,
-    /// Inside panels and default dialog frames.
+    /// Inside panels.
     pub regular: f32,
+    /// Inside default dialog frames. An app that sets `space.pad.regular` and not this keeps its dialogs padded as its
+    /// panels are.
+    pub dialog: f32,
     /// Inside roomy dialogs.
     pub roomy: f32,
     /// Inside badges, key caps and chips: tighter than a control.
     pub chip: f32,
     /// Beside the label of a medium segment of a segmented control.
     pub segment: f32,
+    /// Beside a message box's content (`Pad::Message`); the roomy pad unless the app sets its own.
+    pub message_x: f32,
+    /// Above and under a message box's content (`Pad::Message`); the roomy pad unless the app sets its own.
+    pub message_y: f32,
 }
 
 /// Spacing.
@@ -183,6 +154,8 @@ pub struct Insets {
     pub page_margin: f32,
     /// The gap between pages and rows of pages.
     pub page_gap: f32,
+    /// The room a canvas's Fit on Screen leaves around the document at each side.
+    pub fit: f32,
 }
 
 /// One length per control size, in logical pixels: control heights, field widths.
@@ -225,12 +198,16 @@ pub struct BarSizes {
     pub title: f32,
     /// Tab strip.
     pub tab: f32,
+    /// Tab strip in its large form: large document tabs.
+    pub tab_large: f32,
     /// Status bar.
     pub status: f32,
     /// Tool options bar.
     pub options: f32,
     /// Tool options bar in its narrow form, for a window too small for the full bar.
     pub options_narrow: f32,
+    /// A dock column's bar, with its collapse chevron: a small control's height in the built-in sets.
+    pub column: f32,
 }
 
 /// Fixed sizes of controls and chrome.
@@ -238,6 +215,9 @@ pub struct BarSizes {
 pub struct SizeTokens {
     /// Control heights.
     pub control: ControlSizes,
+    /// The height of a standard push button, a text button's face (a small one stands `control.sm` high). An app that
+    /// sets `size.control.md` and not this keeps its buttons a control high.
+    pub button: f32,
     /// Icon sizes.
     pub icon: IconSizes,
     /// Tool rail.
@@ -248,6 +228,9 @@ pub struct SizeTokens {
     pub panel_header: f32,
     /// Least width of a popup surface: a menu or a popup list.
     pub popup_min: f32,
+    /// Most width of a popover that names it (`Popover::max_width`): its content elides or wraps to it instead of
+    /// widening the popover to its longest line.
+    pub popover_max: f32,
     /// Thumbnail sides.
     pub thumb: ThumbSizes,
     /// Canvas drag handles.
@@ -277,8 +260,77 @@ pub struct SizeTokens {
     pub pane: PaneSizes,
     /// The docks' columns.
     pub dock: DockColumnSizes,
+    /// What a drop shows where it would land.
+    pub drop: DropSizes,
+    /// A fader's track.
+    pub fader: FaderSizes,
     /// Dialogs: their content width and their buttons.
     pub dialog: DialogSizes,
+    /// A command palette's box.
+    pub palette: PaletteSizes,
+    /// Full-window pages.
+    pub page: PageSizes,
+    /// The small labels a canvas draws on its marks: a smart guide's distance.
+    pub tag: TagSizes,
+}
+
+/// The small labels a canvas draws on its marks (a smart guide's distance), constant on screen at every zoom.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TagSizes {
+    /// The text size in points; it follows the text size setting as the type roles do.
+    pub text: f32,
+    /// The side of the square left out of each corner of the label's square fill, in whole physical pixels at every
+    /// display scale: 0 leaves the corners whole.
+    pub notch: f32,
+    /// From the label's left edge to its text.
+    pub pad_start: f32,
+    /// From the label's text to its right edge.
+    pub pad_end: f32,
+}
+
+impl TagSizes {
+    /// The text size multiplied by `factor` and rounded to `step` points, as the type roles are.
+    pub(crate) fn text_scaled(self, factor: f32, step: f32) -> TagSizes {
+        TagSizes { text: (self.text * factor / step).round() * step, ..self }
+    }
+}
+
+/// The sizes of a full-window page (a start page), in logical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PageSizes {
+    /// The widest a page's centred column of content grows; a narrower room keeps the page's margin at each side.
+    pub column: f32,
+    /// The room above and below a page's centred column.
+    pub margin: f32,
+    /// The height of a page's call to action (`ControlPlace::CallToAction`).
+    pub action: f32,
+    /// The height of a page's New and Open (`ControlPlace::PageAction`). An app that sets `size.button` and not this
+    /// keeps them a push button high.
+    pub button: f32,
+    /// The least room at each side of a page action's label; 0 keeps a push button's.
+    pub button_side: f32,
+    /// A page's rhythm, each following the gap it stands in for unless an app sets it (`Gap::Page*`).
+    pub gap: PageGaps,
+    /// The least height of a page's link row; 0 keeps a link its text's height.
+    pub link: f32,
+}
+
+/// The gaps of a full-window page's column, in logical pixels (`Gap::PageTitle` and its siblings). The size sets give
+/// each the value of the gap it follows, so a page keeps that rhythm unless an app sets its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PageGaps {
+    /// Between the title and the subtitle (follows `space.gap.tight`).
+    pub title: f32,
+    /// Between the title and subtitle and New and Open under them (follows `space.gap.section`).
+    pub lead: f32,
+    /// Between New and Open (follows `space.gap.stack`).
+    pub actions: f32,
+    /// Between the column's sections (follows `space.gap.section`).
+    pub section: f32,
+    /// Between a section's heading and its body (follows `space.gap.stack`).
+    pub heading: f32,
+    /// Between the links (follows `space.gap.stack`).
+    pub link: f32,
 }
 
 /// The sizes of the panes of a dock's split, in logical pixels.
@@ -288,6 +340,9 @@ pub struct PaneSizes {
     /// beneath the panels' own limits, not a width their content is laid out to fit. A task pane's least body width
     /// is its own (`PaneSpec::limits`), from its content.
     pub least: f32,
+    /// The gap between two docked panes, and between a dock and its neighbour, where the window's background shows
+    /// (follows `space.gap.tight`).
+    pub gap: f32,
 }
 
 /// The sizes of a dock's columns, in logical pixels.
@@ -297,15 +352,63 @@ pub struct DockColumnSizes {
     pub column: f32,
 }
 
+/// The sizes of what a drop shows where it would land, in logical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DropSizes {
+    /// The width of the ghost box a drop of items whose length is not known yet (files from outside) shows at its
+    /// insertion point; the box's label elides inside it.
+    pub ghost: f32,
+}
+
+/// The sizes of a fader, in logical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FaderSizes {
+    /// The least length of a fader's track: a mixer strip keeps its fader at least this long, and a room too short for
+    /// it scrolls rather than cutting the strip (follows `size.control.md`).
+    pub least: f32,
+}
+
+/// The sizes of a command palette, in logical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PaletteSizes {
+    /// The width of the palette's box: it keeps one width while its results change instead of following its widest
+    /// row.
+    pub width: f32,
+}
+
 /// The sizes of a dialog, in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DialogSizes {
     /// The least width of a dialog's content: a dialog of a few short fields opens this wide.
     pub least: f32,
+    /// The least width of the content of a dialog whose body is a list the user picks from (a preset manager), so the
+    /// dialog keeps one width while a search or filter changes the rows it shows. An app that sets `least` and not
+    /// this keeps its list dialogs as wide as its others.
+    pub list: f32,
+    /// The least width of the content of a dialog whose body is a table of several columns (a relink dialog's missing
+    /// files), so its columns and the option rows under them read on the lines the app laid them out on instead of
+    /// following the table's natural width. An app that sets `least` and not this keeps its table dialogs as wide as
+    /// its others.
+    pub table: f32,
     /// The line length a dialog's paragraphs wrap at; content wider than it widens the dialog.
     pub wrap: f32,
+    /// The least room a preferences page lays its groups out in two columns in (`PageArrangement::Two`); a narrower
+    /// room stacks them.
+    pub columns: f32,
+    /// The least width of a wide dialog (an About dialog whose tabs hold credit tables). Its own size, not one made
+    /// from the paragraph line: an app that shortens its paragraphs keeps its wide dialogs wide.
+    pub wide: f32,
+    /// The line length of a message prompt's sentences: its own size, so an app whose form dialogs wrap short
+    /// paragraphs keeps a message's sentence on one line.
+    pub message: f32,
     /// The least width of a footer button.
     pub button: f32,
+    /// The height of a footer button. An app that sets `size.button` and not this keeps its footer buttons a push
+    /// button high.
+    pub button_height: f32,
+    /// The height of a message box's answers (`ThemeScope::message_box`). An app that sets `size.dialog.button_height`
+    /// and not this keeps its message boxes' answers that high.
+    pub message_button: f32,
     /// The least width of a button in a column beside the body.
     pub side_button: f32,
 }
@@ -347,6 +450,8 @@ pub struct LengthSizes {
     pub short: f32,
     /// The width of a number field over a slider, one per control size.
     pub number: ControlSizes,
+    /// The width of a mixer's channel strip.
+    pub strip: f32,
 }
 
 impl LengthSizes {
@@ -365,6 +470,14 @@ pub struct RowSizes {
     /// The height of a row that shows text only: one body line and `space.gap.tight`. Read-only display tables (a
     /// metadata table) take it; rows the user picks from stay a control high.
     pub text: f32,
+    /// The height of a menu's row. An app that sets `size.control.md` and not this keeps its menu rows a control high.
+    pub menu: f32,
+    /// The height of a row the user picks from in a list, tree or table at the medium control size. An app that sets
+    /// `size.control.md` and not this keeps its rows a control high.
+    pub item: f32,
+    /// The height of a row of a tree at the medium control size; a plain list's and a table's rows keep `item`. An app
+    /// that sets `item` and not this keeps its tree rows as high as its table rows.
+    pub tree: f32,
 }
 
 /// Thicknesses of gradient ramps, in logical pixels.
@@ -385,6 +498,37 @@ pub struct PlotSizes {
     pub width: f32,
     /// Least height.
     pub height: f32,
+    /// The height of a plot that is an editor's main surface, whose points the user drags (a parametric
+    /// equaliser's response). An app that sets `height` and not this keeps its editor plots as tall as its others.
+    pub editor: f32,
+    /// The greatest height of a plot that grows with the width it is given (a curve as wide as its panel).
+    pub grown: f32,
+}
+
+/// How tall a plot is, in control heights: the one plot-height measure, so a histogram and a property row's graph
+/// scale with the control height together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PlotHeight {
+    /// Four control heights: a plot that stands alone, and a property row's value graph.
+    #[default]
+    Standard,
+    /// Two control heights: the plots of an arrangement of several, such as All Channels, and a property row's speed
+    /// graph, which reads one curve against zero.
+    Short,
+    /// The room the parent gives, at least a short plot: Levels and Threshold.
+    Fill,
+}
+
+impl PlotHeight {
+    /// The plot's height (the least, for [`PlotHeight::Fill`]) in control heights.
+    #[must_use]
+    pub const fn controls(self) -> f32 {
+        match self {
+            Self::Standard => 4.0,
+            Self::Short | Self::Fill => 2.0,
+        }
+    }
 }
 
 /// Canvas drag handle sizes, in logical pixels.
@@ -405,6 +549,9 @@ pub struct HitSizes {
     pub slop: f32,
     /// The least hit size of a part, in logical pixels; a thin handle or line is padded to it.
     pub target: f32,
+    /// The least press side of a small marker or grip (a ruler's indent marker, tab stop or row grip), centred on it,
+    /// even where the drawn mark is smaller: WCAG 2.5.8's 24 px.
+    pub grab: f32,
     /// The band inside the edge of a canvas's view in which a tool that autoscrolls on hover (a Polygonal Lasso's
     /// rubber band) scrolls the view.
     pub edge: f32,
@@ -445,6 +592,20 @@ pub struct ThumbSizes {
     pub card: f32,
     /// The samples of a thumbnail size choice in a panel's options dialog (Layers, Channels, Paths).
     pub sample: ThumbSamples,
+    /// The boxes a fitted thumbnail's picture keeps its own shape in (a Layers panel's layer pictures).
+    pub fit: ThumbFits,
+}
+
+/// The square boxes a fitted thumbnail's picture fits into at the three thumbnail settings, in logical pixels, inside
+/// the thumbnail's frame: the picture's longer side is the box's side.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThumbFits {
+    /// The box of the small size.
+    pub sm: f32,
+    /// The box of the medium size.
+    pub md: f32,
+    /// The box of the large size.
+    pub lg: f32,
 }
 
 /// The sample pictures beside the three thumbnail size choices of a panel's options dialog, in logical pixels: larger

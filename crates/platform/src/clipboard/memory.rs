@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use super::backend::ClipboardBackend;
-use super::convert::{parse_uri_list, rgba8_image};
-use super::types::{BITMAP, ClipboardError, ClipboardImage, Flavor, RGBA8, URI_LIST};
+use super::convert::{copied_files, rgba8_image};
+use super::types::{BITMAP, ClipboardError, ClipboardImage, Flavor, GNOME_COPIED_FILES, RGBA8, URI_LIST};
 
 /// The public in-memory clipboard for tests and hosts without one. It enforces no limits; the
 /// [`Clipboard`](super::Clipboard) over it does.
@@ -34,10 +34,12 @@ impl ClipboardBackend for MemoryClipboard {
         Ok(self.find(RGBA8).and_then(|flavor| rgba8_image(&flavor.data)))
     }
 
-    /// A held text/uri-list, one file:// URI per line, read as the event clipboard reads an offered one.
-    fn read_files(&mut self, _limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
-        let files = self.find(URI_LIST).map(|flavor| parse_uri_list(&String::from_utf8_lossy(&flavor.data)));
-        Ok(files.filter(|files| !files.is_empty()))
+    /// A held text/uri-list or GNOME Files list, read as the event clipboard reads an offered one.
+    fn read_files(&mut self, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+        let uri_list = self.find(URI_LIST).map(|flavor| flavor.data.as_slice());
+        let gnome = self.find(GNOME_COPIED_FILES).map(|flavor| flavor.data.as_slice());
+        let files = copied_files(uri_list, gnome, limit);
+        Ok((!files.is_empty()).then_some(files))
     }
 
     fn has(&mut self, mimes: &[&str]) -> bool {

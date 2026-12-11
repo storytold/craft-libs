@@ -1,7 +1,8 @@
-//! `Link`: text in the accent colour, always underlined, that reports a click.
+//! `Link`: text in the accent colour, underlined unless the app's `LinkLook` says not, that reports a click.
 
 use super::ButtonOutput;
 use crate::contract::{Access, Common, Component, Cx, MeasureCx, Name, PaintUi, PartsCx, Pointer as _, Role, Styled as _};
+use crate::display::Shade;
 use crate::primitives::{Span, TextLayout, TextRun, Wrap};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, FocusLook, Stateful, StyleCx, TextLook, TypeRole};
@@ -29,6 +30,8 @@ pub struct LinkStyle {
     /// The link look (`StyleCx::link_look`), or the tone's colour in its place.
     #[style(text)]
     text: TextLook,
+    /// A link standing alone is underlined (`LinkLook::Underlined`).
+    underline: bool,
 }
 
 /// What `parts` found of a link in a sentence, for `update` and `access`.
@@ -53,7 +56,8 @@ struct LaidLine {
     link: Option<(Range<usize>, Rect)>,
 }
 
-/// A link: drawn in the accent colour in a type role (body by default) and underlined, so colour is not its only cue.
+/// A link: drawn in the accent colour in a type role (body by default) and underlined, so colour is not its only cue
+/// (`LinkLook::Plain` drops the underline of a link standing alone).
 /// A click, Enter or Space opens the URL in the same tab; a middle click, or a click with a modifier held, opens it in a new tab. The caller can also act on `clicked()`. AccessKit reports the role `Link`, with the URL when
 /// it has one; in a sentence the node is the paragraph, and the link is a `Link` node below each run it covers.
 #[derive(crate::contract::Component, crate::contract::Props)]
@@ -74,6 +78,16 @@ pub struct Link {
     #[style_key]
     #[prop]
     tone: Option<Tone>,
+    /// The text shade the link takes its colour from, in place of the accent, as `Text` reads it: a status bar's
+    /// readout that opens its setting reads as the text beside it. A tone wins over it.
+    #[style_key]
+    #[prop]
+    shade: Option<Shade>,
+    /// The link sits on the inverse surface (a toast): it reads in `text.on_inverse` in place of the accent, the
+    /// tone or the shade, and stays underlined whatever the app's `LinkLook`.
+    #[style_key]
+    #[prop(flag)]
+    on_inverse: bool,
     /// The text before and after the link when it sits in a sentence.
     sentence: Option<(Label, Label)>,
     laid: Laid,
@@ -83,8 +97,18 @@ impl Link {
     /// A link labelled `label`, in body type.
     pub fn new(label: impl Into<Label>) -> Self {
         use crate::contract::Props as _;
-        Link { common: Common::new(), url: None, role: TypeRole::Body, wrap: Wrap::Line, tone: None, sentence: None, laid: Laid::default() }
-            .label(label)
+        Link {
+            common: Common::new(),
+            url: None,
+            role: TypeRole::Body,
+            wrap: Wrap::Line,
+            tone: None,
+            shade: None,
+            on_inverse: false,
+            sentence: None,
+            laid: Laid::default(),
+        }
+        .label(label)
     }
 
     /// Sets the link in a wrapped paragraph `before` + the label + `after`, in the body ink. Only the link's characters
@@ -101,9 +125,12 @@ impl Link {
         self.sentence.as_ref().map(|(before, after)| (resolve(before), resolve(after)))
     }
 
-    /// The run: the link span alone, or the paragraph `before` + link + `after` (empty stretches left out).
-    fn run<'a>(&self, label: &'a str, (before, after): (&'a str, &'a str)) -> TextRun<'a> {
-        let spans = [Span::new(before), Span::new(label).link().underline(), Span::new(after)];
+    /// The run: the link span alone, underlined unless `style` says not, or the paragraph `before` + link + `after`
+    /// (empty stretches left out), the link always underlined.
+    fn run<'a>(&self, style: &LinkStyle, label: &'a str, (before, after): (&'a str, &'a str)) -> TextRun<'a> {
+        let link = Span::new(label).link();
+        let link = if style.underline || self.sentence.is_some() { link.underline() } else { link };
+        let spans = [Span::new(before), link, Span::new(after)];
         TextRun::spans(spans.into_iter().filter(|span| span.link || !span.text.is_empty()).collect()).role(self.role).wrap(self.wrap)
     }
 
@@ -135,15 +162,25 @@ impl Component for Link {
     type Output = ButtonOutput;
 
     fn style(cx: &StyleCx<'_>, key: LinkStyleKey) -> LinkStyle {
-        let text = match key.tone {
-            Some(tone) => {
-                let color = cx.tone(tone);
-                TextLook::new(TypeRole::Body, Stateful::new(color).off(States::new(color, color, color, cx.color(cx.tokens.color.text.disabled))))
-            }
+        let ink = &cx.tokens.color.text;
+        let color = match (key.tone, key.shade) {
+            _ if key.on_inverse => Some(cx.color(ink.on_inverse)),
+            (Some(tone), _) => Some(cx.tone(tone)),
+            (None, Some(shade)) => Some(cx.color(match shade {
+                Shade::Muted => ink.muted,
+                Shade::Faint => ink.faint,
+                _ => ink.normal,
+            })),
+            (None, None) => None,
+        };
+        let text = match color {
+            Some(color) => TextLook::new(TypeRole::Body, Stateful::new(color).off(States::new(color, color, color, cx.color(ink.disabled)))),
             // PLAN: `link_look` takes the enabled state while the style is per key, so the off state is the look's own.
             None => cx.link_look(true),
         };
-        LinkStyle { metrics: Metrics::new(), focus: cx.focus_look(), text }
+        // On the inverse surface the link reads in the text's own ink, so the underline is its only mark.
+        let underline = key.on_inverse || cx.env::<super::LinkLook>() == super::LinkLook::Underlined;
+        LinkStyle { metrics: Metrics::new(), focus: cx.focus_look(), text, underline }
     }
 
     /// A middle click opens the link in a new tab. In a sentence the node only hovers: its parts take the click.
@@ -157,7 +194,7 @@ impl Component for Link {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let around = self.around(|label| cx.env.resolve(label));
-        let run = self.run(cx.resolved.label, stretches(&around));
+        let run = self.run(cx.style, cx.resolved.label, stretches(&around));
         // At its least a link that elides is at its readable least.
         if cx.proposal == Proposal::Min && self.cut_first() {
             let least = cx.least(&run);
@@ -173,7 +210,7 @@ impl Component for Link {
         self.laid = Laid::default();
         let around = self.around(|label| cx.env.resolve(label));
         let Some((before, label)) = around.as_ref().map(|(before, _)| (before.as_str(), cx.resolved.label)) else { return };
-        let run = self.run(label, stretches(&around));
+        let run = self.run(cx.style, label, stretches(&around));
         let layout = cx.layout_at(&run, cx.content_rect.width());
         let from = before.chars().count();
         let chars = from..from + label.chars().count();
@@ -253,7 +290,7 @@ impl Component for Link {
         let color = cx.resolve(&cx.style.text.color);
         let draw = ui.draw();
         let around = self.around(|label| cx.env.resolve(label));
-        let run = self.run(cx.resolved.label, stretches(&around)).link_color(color.egui());
+        let run = self.run(cx.style, cx.resolved.label, stretches(&around)).link_color(color.egui());
         let layout = draw.layout(&run, cx.content_rect.width());
         draw.galley(origin(cx.content_rect, &cx.flow, &layout), &layout);
     }

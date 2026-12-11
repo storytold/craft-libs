@@ -16,8 +16,8 @@ use craft_behavior::{ColumnWidth, EditEvent, EditEvents, GestureId, IconId, Mixe
 use craft_ui::buttons::ToggleButton;
 use craft_ui::canvas::CanvasRulers;
 use craft_ui::contract::{
-    Bind, BodyCx, Entry, FieldLayout, GlyphLabel, LabelKind, LabelPress, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, SideLabel,
-    Sizing,
+    Bind, BodyCx, Bracket, Entry, FieldLayout, GlyphLabel, LabelKind, LabelPress, NoValue, Outcome, Props as _, Show as _, ShowContainer as _,
+    SideLabel, Sizing,
 };
 use craft_ui::display::Divider;
 use craft_ui::form::{Field, FieldGroup};
@@ -135,7 +135,8 @@ pub enum FieldArrangement {
     /// W, the link and H on the first row, then X and Y.
     #[default]
     SizeFirst,
-    /// X and W on the first row, Y and H on the second, the link after them: Tab runs X, W, Y, H.
+    /// X and W on the first row, Y and H on the second, the link beside them centred across the two rows: Tab runs X,
+    /// W, Y, H.
     PositionFirst,
 }
 
@@ -167,6 +168,10 @@ impl Bases {
         self.0[field as usize].filter(|(of, ..)| *of == id).map_or(*fallback, |(_, row, _)| row)
     }
 }
+
+/// The edit target the fields were last shown for ([`TransformFields::edit_target`]).
+#[derive(Clone, Debug, Default)]
+struct ShownTarget(Option<egui::IdSalt>);
 
 /// What the fields report.
 #[derive(Debug)]
@@ -224,7 +229,8 @@ impl Outcome for TransformFieldsOutput {
 /// - **Panel form** (the default): two field columns that fill the width, the link's column between them: W, the
 ///   link and H on one row, X and Y on the next, the angle, then the H and V skews; the compact reference point, when
 ///   shown, leads the first row. [`groups`](Self::groups) leaves out the rows of hidden groups. With
-///   [`FieldArrangement::PositionFirst`] the grid is X and W, then Y and H, with the link after them.
+///   [`FieldArrangement::PositionFirst`] the grid is X and W, then Y and H, with the link beside it, centred across
+///   the two rows.
 /// - **Bar form** ([`bar`](Self::bar)): the compact reference point, then captioned fields in Photoshop's order with a
 ///   divider between the groups, the Δ toggle between X and Y, the interpolation select last.
 ///   [`groups`](Self::groups) narrows the strip.
@@ -247,6 +253,10 @@ pub struct TransformFields<'a> {
     enabled: bool,
     relative: Option<Bind<'a, bool>>,
     document: Option<craft_behavior::kurbo::Size>,
+    /// The target of the number fields' edits, set by [`edit_target`](Self::edit_target).
+    edit_target: Option<egui::IdSalt>,
+    /// The decimals of the length fields, set by [`length_decimals`](Self::length_decimals).
+    length_decimals: Option<fn(UnitKind) -> usize>,
 }
 
 impl<'a> TransformFields<'a> {
@@ -269,6 +279,8 @@ impl<'a> TransformFields<'a> {
             enabled: true,
             relative: None,
             document: None,
+            edit_target: None,
+            length_decimals: None,
         }
     }
 
@@ -345,6 +357,23 @@ impl<'a> TransformFields<'a> {
         self
     }
 
+    /// Identifies the target of the number fields' edits, for fields reused across selections or drawings
+    /// ([`NumberField::edit_target`]). Changing the key discards a value typed into a field and not yet committed, with
+    /// its editor Undo/Redo and input-method composition, even when the two bound values are equal, so a later Enter or
+    /// blur does not commit it to the new target. The fields keep their identity and focus.
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(egui::IdSalt::new(key));
+        self
+    }
+
+    /// The most decimals X, Y and a length W or H show for their unit, in place of the unit's own
+    /// ([`UnitKind::decimals`]): `rule(UnitKind::Millimetres)` returning 4 shows a 100 pt side as 35.2778 mm. A
+    /// one-step value within half the last decimal shown of the current one is no change.
+    pub fn length_decimals(mut self, rule: fn(UnitKind) -> usize) -> Self {
+        self.length_decimals = Some(rule);
+        self
+    }
+
     /// Shows the fields.
     pub fn show(self, ui: &mut Ui) -> TransformFieldsOutput {
         let TransformFields {
@@ -364,6 +393,8 @@ impl<'a> TransformFields<'a> {
             enabled,
             relative,
             document,
+            edit_target,
+            length_decimals,
         } = self;
         let env = Env::of(ui);
         let mut cells = Cells {
@@ -385,6 +416,8 @@ impl<'a> TransformFields<'a> {
             enabled,
             relative,
             document,
+            edit_target,
+            length_decimals,
             out: Out::default(),
         };
         let response = if bar {
@@ -430,6 +463,8 @@ struct Cells<'a> {
     enabled: bool,
     relative: Option<Bind<'a, bool>>,
     document: Option<craft_behavior::kurbo::Size>,
+    edit_target: Option<egui::IdSalt>,
+    length_decimals: Option<fn(UnitKind) -> usize>,
     out: Out,
 }
 
@@ -437,10 +472,10 @@ struct Cells<'a> {
 const FIELD_COLUMNS: [ColumnWidth; 3] = [ColumnWidth::fill(1.0), ColumnWidth::Content, ColumnWidth::fill(1.0)];
 /// The panel form's columns with the reference point before them.
 const REFERENCE_COLUMNS: [ColumnWidth; 4] = [ColumnWidth::Content, ColumnWidth::fill(1.0), ColumnWidth::Content, ColumnWidth::fill(1.0)];
-/// The position-first panel form's columns: two fields, then the link's column.
-const POSITION_COLUMNS: [ColumnWidth; 3] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0), ColumnWidth::Content];
+/// The position-first panel form's columns: two fields that share the width.
+const PAIR_COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
 /// The position-first panel form's columns with the reference point before them.
-const POSITION_REFERENCE_COLUMNS: [ColumnWidth; 4] = [ColumnWidth::Content, ColumnWidth::fill(1.0), ColumnWidth::fill(1.0), ColumnWidth::Content];
+const REFERENCE_PAIR_COLUMNS: [ColumnWidth; 3] = [ColumnWidth::Content, ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
 
 /// Which form the cells show in.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -486,9 +521,25 @@ impl Cells<'_> {
         };
         let linked = matches!(self.linked.reborrow().read(cx), Some(Mixed::Same(true)));
         let relative = self.relative.as_mut().is_some_and(|on| matches!(on.reborrow().read(cx), Some(Mixed::Same(true))));
-        let conversion =
-            Conversion { rect: self.start, rulers: self.rulers, size: self.size_unit.clone(), linked, document: self.document, relative };
-        Pass { before, conversion, bases: cx.memory::<Bases>().clone(), blank }
+        let conversion = Conversion {
+            rect: self.start,
+            rulers: self.rulers,
+            size: self.size_unit.clone(),
+            linked,
+            document: self.document,
+            relative,
+            length_decimals: self.length_decimals,
+        };
+        // A new edit target's fields read its own row and start box: the gestures begun for the old target are forgotten.
+        let shown = cx.memory::<ShownTarget>();
+        let target_changed = shown.0 != self.edit_target;
+        let bases = if !target_changed {
+            cx.memory::<Bases>().clone()
+        } else {
+            shown.0 = self.edit_target;
+            Bases::default()
+        };
+        Pass { before, conversion, bases, blank }
     }
 
     /// Writes `event` to the row and adds it, with the part it came from, to the pass's.
@@ -503,7 +554,7 @@ impl Cells<'_> {
     /// inside the field.
     fn side_and_name(&self, field: TransformField, form: Form) -> (SideLabel, Label) {
         let words = &self.words;
-        let beside = |glyph: &Label| SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(glyph.clone())));
+        let beside = |glyph: &Label| SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::caption(glyph.clone())));
         let (side, name) = match field {
             TransformField::X => (beside(&words.x_glyph), &words.x_name),
             TransformField::Y => (beside(&words.y_glyph), &words.y_name),
@@ -558,6 +609,9 @@ impl Cells<'_> {
             }
             if menu.is_some() {
                 number = number.own_context_menu();
+            }
+            if let Some(target) = self.edit_target {
+                number = number.edit_target(target);
             }
             let shown = number.show(ui);
             events = shown.edit.events.clone();
@@ -635,10 +689,13 @@ impl Cells<'_> {
                 Entry::new(choice, label.clone())
             })
             .collect();
-        let shown = Select::new(words.interpolation.clone(), bind.reborrowed(), &entries).enabled(self.enabled).show(ui);
-        if let Some(choice) = shown.value().copied() {
-            self.out.interpolation = Some(choice);
-        }
+        let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::caption(words.interpolation.clone())));
+        Field::new(words.interpolation.clone()).side(side).sizing(Form::Bar.sizing()).enabled(self.enabled).show(ui, |ui, _| {
+            let shown = Select::new(words.interpolation.clone(), bind.reborrowed(), &entries).enabled(self.enabled).show(ui);
+            if let Some(choice) = shown.value().copied() {
+                self.out.interpolation = Some(choice);
+            }
+        });
     }
 
     /// The panel form: one grid whose two field columns fill the width, with the link's column between them. W, the
@@ -690,43 +747,39 @@ impl Cells<'_> {
         });
     }
 
-    /// The position-first grid of [`rows`](Self::rows): X and W, Y and H with the link after them, the angle, then the
-    /// skews; two field columns and the link's column, the reference point, when shown, in a column before them.
+    /// The position-first form of [`rows`](Self::rows): X and W, then Y and H, in a grid beside the link, which stands
+    /// centred across their two rows; the reference point, when shown, leads the grid's first row in a column of its
+    /// own. The angle and the skews follow in a grid of their own.
     fn position_first(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &mut Pass) {
         let groups = self.groups;
-        let columns: &'static [ColumnWidth] = if groups.reference { &POSITION_REFERENCE_COLUMNS } else { &POSITION_COLUMNS };
-        Grid::new(columns).id_salt("fields").fill_width().show(ui, |ui, _| {
-            let mut first = true;
-            let pair = [(groups.position, TransformField::X, TransformField::Y), (groups.size, TransformField::W, TransformField::H)];
-            if groups.position || groups.size || groups.reference {
-                self.lead(ui, cx, pass, &mut first);
-                for (shown, top, _) in pair {
-                    self.field_or_empty(ui, cx, pass, shown, top);
-                }
+        if groups.position || groups.size || groups.reference {
+            let columns: &'static [ColumnWidth] = if groups.reference { &REFERENCE_PAIR_COLUMNS } else { &PAIR_COLUMNS };
+            Row::new().bracket(Bracket::Unlinked).fill_width().show(ui, |ui, _| {
+                Grid::new(columns).id_salt("fields").fill_width().show(ui, |ui, _| {
+                    let mut first = true;
+                    let rows = if groups.position || groups.size { 2 } else { 1 };
+                    for row in [[TransformField::X, TransformField::W], [TransformField::Y, TransformField::H]].into_iter().take(rows) {
+                        self.lead(ui, cx, pass, &mut first);
+                        self.field_or_empty(ui, cx, pass, groups.position, row[0]);
+                        self.field_or_empty(ui, cx, pass, groups.size, row[1]);
+                    }
+                });
                 if groups.size {
                     self.link(ui);
-                } else {
-                    empty(ui);
                 }
-            }
-            if groups.position || groups.size {
-                self.lead(ui, cx, pass, &mut first);
-                for (shown, _, bottom) in pair {
-                    self.field_or_empty(ui, cx, pass, shown, bottom);
-                }
-                empty(ui);
-            }
+            });
+        }
+        if !(groups.angle || groups.skew) {
+            return;
+        }
+        Grid::new(&PAIR_COLUMNS).id_salt("turns").fill_width().show(ui, |ui, _| {
             if groups.angle {
-                self.lead(ui, cx, pass, &mut first);
                 self.field(ui, cx, pass, TransformField::Angle, Form::Panel);
-                empty(ui);
                 empty(ui);
             }
             if groups.skew {
-                self.lead(ui, cx, pass, &mut first);
                 self.field(ui, cx, pass, TransformField::SkewH, Form::Panel);
                 self.field(ui, cx, pass, TransformField::SkewV, Form::Panel);
-                empty(ui);
             }
         });
     }
@@ -796,8 +849,10 @@ impl Cells<'_> {
 }
 
 /// A field's event as an event of the row. Every value of a gesture is made from the row the gesture began from; a
-/// cancel restores that row. A one-step value that the field's rounding leaves where it was (within `tolerance` of
-/// `current`) is no change.
+/// cancel restores that row only while the fields still hold the gesture's base and the field's cancel restores
+/// something (a new edit target clears the bases, also when the earlier target is shown again; a document that moved
+/// restores nothing). A one-step value that the field's rounding leaves where it was (within `tolerance` of `current`)
+/// is no change.
 fn lift(
     bases: &mut Bases,
     before: &TransformRow,
@@ -822,10 +877,10 @@ fn lift(
             bases.0[slot] = None;
             Some(EditEvent::commit(id, Mixed::Same(origin), conversion.row(&origin, field, value)))
         }
-        EditEvent::Cancel { id, reason, .. } => {
-            let origin = bases.origin(field, id, before);
+        EditEvent::Cancel { id, reason, before: restored, .. } => {
+            let origin = restored.and_then(|_| bases.0[slot].filter(|(of, ..)| *of == id).map(|(_, row, _)| Mixed::Same(row)));
             bases.0[slot] = None;
-            Some(EditEvent::cancel(id, reason, Some(Mixed::Same(origin))))
+            Some(EditEvent::cancel(id, reason, origin))
         }
         EditEvent::Set { after: Some(value), label, doc_key, .. } => {
             if (value - current).abs() < tolerance {

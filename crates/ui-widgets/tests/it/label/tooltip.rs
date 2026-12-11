@@ -8,9 +8,9 @@ use craft_behavior::Sense;
 use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{
-    CommandSet, Common, Component, Cx, GlyphLabel, LabelKind, MeasureCx, Props as _, Role, Show as _, ShowContainer as _, SideLabel,
+    CommandSet, Common, Component, Cx, GlyphLabel, LabelKind, LabelScheme, MeasureCx, Props as _, Role, Show as _, ShowContainer as _, SideLabel,
 };
-use craft_ui::form::Field;
+use craft_ui::form::{Field, FieldGroup};
 use craft_ui::runtime::commands::CommandState;
 use craft_ui::style::StyleCx;
 use craft_ui::testing::pointer::moved;
@@ -142,7 +142,319 @@ fn an_elided_label_shows_its_full_text_as_its_tooltip() {
     assert_eq!(shown, [long], "the cut label's tooltip is its whole text, shown once");
 }
 
+const CLIP: craft_behavior::PartKey = craft_behavior::PartKey::new("clip");
+const CLIP_NAME: &str = "Harbour at dusk, seen from the lighthouse on the northern breakwater";
+
+/// A track row: a label it paints nowhere, and a clip part, with no tooltip, whose name the row's paint cuts.
+#[derive(craft_ui::contract::Component)]
+struct Track {
+    #[common]
+    common: Common,
+}
+
+impl Track {
+    fn clip(rect: Rect) -> Rect {
+        Rect::from_min_size(rect.min, Vec2::new(rect.width() / 3.0, rect.height()))
+    }
+}
+
+impl Component for Track {
+    const ROLE: Role = Role::ROW;
+    const SHOWS_LABEL: bool = false;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: TrackStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(240.0, 32.0)
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::CLICK | Sense::FOCUS
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
+        let _ = cx.part(CLIP, Self::clip(rect)).sense(Sense::CLICK).pointer_only("the row's keys reach its clips");
+    }
+
+    fn paint(&mut self, ui: &mut craft_ui::contract::PaintUi<'_>, cx: &Cx<'_, Self>) {
+        ui.draw_part(CLIP).text(Self::clip(cx.rect), &craft_ui::primitives::TextRun::new(CLIP_NAME).elide());
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// The texts a tooltip adds once Tab brings the keyboard to what `show` shows, after the tooltip delay.
+fn texts_added_by_tab(show: impl Fn(&mut Ui) + 'static) -> Vec<String> {
+    let mut fixture = Fixture::new(show);
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+    assert!(fixture.focused().is_some(), "Tab reaches the control");
+    let before: Vec<(String, bool)> = fixture.texts().iter().map(|run| (run.text.clone(), run.elided)).collect();
+    fixture.advance(DELAY);
+    fixture.settle();
+    let after = fixture.texts().iter().map(|run| (run.text.clone(), run.elided));
+    after.filter(|run| !before.contains(run)).map(|(text, _)| text).collect()
+}
+
+/// A component does not take a part's cut text as its own tooltip: a rest on the row away from the clip does not show
+/// the clip's name, and the keyboard on the root of a component with parts shows no tooltip, neither the clip's name
+/// nor the row's label hung under the whole row. A single control whose label is cut still shows it whole, on a
+/// rest and on the keyboard.
+#[trial]
+fn a_component_with_parts_takes_no_parts_cut_text_as_its_tooltip() {
+    let track =
+        |ui: &mut Ui| Track { common: Common::new() }.label("A1").show_at(ui, Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(240.0, 32.0)));
+    let rested = texts_added_by_hover(move |ui| {
+        let rect = track(ui).rect;
+        Rect::from_min_max(Pos2::new(rect.center().x + rect.width() / 6.0, rect.top()), rect.max)
+    });
+    assert!(!rested.iter().any(|text| text == CLIP_NAME), "a rest on the row shows no clip's name: {rested:?}");
+
+    let keyed = texts_added_by_tab(move |ui| {
+        track(ui);
+    });
+    assert!(keyed.is_empty(), "the keyboard on the row shows no tooltip: {keyed:?}");
+
+    let button = |ui: &mut Ui| ui.allocate_ui(Vec2::new(72.0, 32.0), |ui| Button::new(CLIP_NAME).show(ui).rect).inner;
+    assert_eq!(texts_added_by_hover(button), [CLIP_NAME], "a rest on a cut button shows its whole label");
+    let keyed = texts_added_by_tab(move |ui| {
+        button(ui);
+    });
+    assert_eq!(keyed, [CLIP_NAME], "the keyboard on a cut button shows its whole label");
+}
+
+/// A select narrower than its picked entry shows the entry whole as its tooltip, on a rest and on the keyboard; a
+/// select with a tooltip of its own shows that tooltip instead, and one whose entry fits shows none.
+#[trial]
+fn a_select_too_narrow_for_its_entry_shows_the_entry_whole() {
+    const SHORT: &str = "CMYK";
+    let select = |tooltip: Option<&'static str>, picked: u8| {
+        move |ui: &mut Ui| {
+            let entries = [craft_ui::contract::Entry::new(0u8, CLIP_NAME), craft_ui::contract::Entry::new(1u8, SHORT)];
+            let select = craft_ui::pickers::Select::new("Profile", craft_ui::contract::Bind::given(picked), &entries);
+            let select = match tooltip {
+                Some(tip) => select.tooltip(tip),
+                None => select,
+            };
+            select.show_at(ui, Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(96.0, 24.0))).response.rect
+        }
+    };
+    assert_eq!(texts_added_by_hover(select(None, 0)), [CLIP_NAME], "a rest on a cut select shows its whole entry");
+    let keyed = texts_added_by_tab(move |ui| {
+        select(None, 0)(ui);
+    });
+    assert_eq!(keyed, [CLIP_NAME], "the keyboard on a cut select shows its whole entry");
+    assert_eq!(texts_added_by_hover(select(Some("Working space"), 0)), ["Working space"], "a select's own tooltip shows in place of the entry");
+    assert!(texts_added_by_hover(select(None, 1)).is_empty(), "a select whose entry fits shows no tooltip");
+}
+
 const SPOT: craft_behavior::PartKey = craft_behavior::PartKey::new("spot");
+
+#[derive(craft_ui::contract::Component)]
+struct CutAndKeyed {
+    #[common]
+    common: Common,
+    face_tip: bool,
+}
+
+impl Component for CutAndKeyed {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: CutAndKeyedStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(192.0, 32.0)
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
+        let left = Rect::from_min_size(rect.min, Vec2::new(96.0, rect.height()));
+        let right = left.translate(Vec2::new(96.0, 0.0));
+        let _ = cx.part(SPOT, left).sense(Sense::CLICK).focusable().tooltip("Keyboard action");
+        let part = cx.part(CLIP, right).sense(Sense::CLICK).focusable();
+        if self.face_tip {
+            let _ = part.tooltip("Face action");
+        }
+    }
+
+    fn paint(&mut self, ui: &mut craft_ui::contract::PaintUi<'_>, _: &Cx<'_, Self>) {
+        ui.face(CLIP, craft_ui::pickers::SelectFace::new(CLIP_NAME));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+#[trial]
+fn a_single_parts_explicit_tooltip_blocks_cut_text_on_root_focus() {
+    for face_tip in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            RootCut { common: Common::new(), face_tip }.show_at(ui, Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(96.0, 32.0)));
+        });
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.settle();
+        let (_, part) = fixture.focused_stop().expect("Tab focuses the root");
+        assert!(part.is_none(), "the pointer-only part is not the keyboard stop");
+        fixture.advance(DELAY);
+        fixture.settle();
+        let whole = fixture.texts().iter().any(|run| run.text == CLIP_NAME && !run.elided);
+        assert_eq!(whole, !face_tip, "root focus uses cut text only when its single part has no explicit tooltip");
+        if face_tip {
+            assert!(fixture.by_role(Role::TOOLTIP).is_empty(), "root focus does not take the pointer-only part's tooltip");
+        }
+        fixture.frame(vec![moved(Pos2::new(68.0, 36.0))]);
+        fixture.advance(DELAY);
+        fixture.settle();
+        let expected = if face_tip { "Face action" } else { CLIP_NAME };
+        assert!(fixture.texts().iter().any(|run| run.text == expected && !run.elided), "hover shows the part's explicit tooltip or full cut text");
+    }
+}
+
+#[derive(craft_ui::contract::Component)]
+struct RootCut {
+    #[common]
+    common: Common,
+    face_tip: bool,
+}
+
+impl Component for RootCut {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: RootCutStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(96.0, 32.0)
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::CLICK | Sense::FOCUS
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
+        let part = cx.part(CLIP, rect).sense(Sense::CLICK).pointer_only("The root handles keyboard input.");
+        if self.face_tip {
+            let _ = part.tooltip("Face action");
+        }
+    }
+
+    fn paint(&mut self, ui: &mut craft_ui::contract::PaintUi<'_>, _: &Cx<'_, Self>) {
+        ui.face(CLIP, craft_ui::pickers::SelectFace::new(CLIP_NAME));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+#[trial]
+fn a_hovered_cut_face_precedes_another_parts_keyboard_tooltip() {
+    for face_tip in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            CutAndKeyed { common: Common::new(), face_tip }.show_at(ui, Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(192.0, 32.0)));
+        });
+        fixture.settle();
+        for _ in 0..3 {
+            fixture.key(Key::Tab, Modifiers::NONE);
+            fixture.settle();
+            if fixture.focused_stop().is_some_and(|(_, part)| part.is_some_and(|part| part.key == SPOT)) {
+                break;
+            }
+        }
+        assert_eq!(fixture.focused_stop().and_then(|(_, part)| part).map(|part| part.key), Some(SPOT), "Tab reaches the explicit-tooltip part");
+        fixture.advance(DELAY);
+        fixture.settle();
+        assert!(fixture.texts().iter().any(|run| run.text == "Keyboard action"), "Tab shows the first part's explicit tooltip");
+        let focus = fixture.focused_stop();
+        assert_eq!(focus.and_then(|(_, part)| part).map(|part| part.key), Some(SPOT));
+        fixture.frame(vec![moved(Pos2::new(164.0, 36.0))]);
+        fixture.advance(DELAY);
+        fixture.settle();
+        let expected = if face_tip { "Face action" } else { CLIP_NAME };
+        assert!(fixture.texts().iter().any(|run| run.text == expected && !run.elided), "the hovered face shows its whole text or own tooltip");
+        assert_eq!(fixture.focused_stop(), focus, "hover preserves keyboard focus");
+        fixture.frame(vec![moved(Pos2::new(300.0, 300.0))]);
+        fixture.advance(DELAY);
+        fixture.settle();
+        assert!(fixture.texts().iter().any(|run| run.text == "Keyboard action"), "leaving the face restores the keyboard tooltip");
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.settle();
+        fixture.advance(DELAY);
+        fixture.settle();
+        assert_eq!(fixture.focused_stop().and_then(|(_, part)| part).map(|part| part.key), Some(CLIP), "Tab moves focus to the face part");
+        assert!(fixture.texts().iter().any(|run| run.text == expected && !run.elided), "the newly focused face shows its tooltip");
+    }
+}
+
+#[trial]
+fn a_pressed_parts_explicit_tooltip_stays_dismissed() {
+    let mut fixture = Fixture::new(|ui| {
+        CutAndKeyed { common: Common::new(), face_tip: true }.show_at(ui, Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(192.0, 32.0)));
+    });
+    fixture.settle();
+    let at = Pos2::new(164.0, 36.0);
+    let shows = |fixture: &Fixture| fixture.texts().iter().any(|run| run.text == "Face action");
+    fixture.frame(vec![moved(at)]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(shows(&fixture), "hover shows the part's explicit tooltip");
+    fixture.click_at(at);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(!shows(&fixture), "a press keeps the part's explicit tooltip dismissed");
+    fixture.frame(vec![moved(Pos2::new(300.0, 300.0))]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    fixture.frame(vec![moved(at)]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(shows(&fixture), "leaving and returning restores the part's explicit tooltip");
+}
+
+#[trial]
+fn a_pressed_cut_face_stays_dismissed_after_its_select_closes() {
+    let rect = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(96.0, 24.0));
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [craft_ui::contract::Entry::new(0u8, CLIP_NAME)];
+        craft_ui::pickers::Select::new("Profile", craft_ui::contract::Bind::given(0u8), &entries).show_at(ui, rect);
+        Button::new("Next").show_at(ui, rect.translate(Vec2::new(160.0, 0.0)));
+    });
+    fixture.settle();
+    let shows = |fixture: &Fixture| fixture.texts().iter().any(|run| run.text == CLIP_NAME && !run.elided);
+    fixture.frame(vec![moved(rect.center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(shows(&fixture), "hover shows the full picked entry");
+    fixture.click_at(rect.center());
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(fixture.by_role(Role::LIST_BOX).is_empty(), "Escape closes the list before tooltip dismissal is checked");
+    assert!(!shows(&fixture), "closing the list leaves its pressed face tooltip dismissed");
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.frame(vec![moved(Pos2::new(300.0, 300.0))]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    fixture.frame(vec![moved(rect.center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(shows(&fixture), "leaving and returning restores the full entry tooltip");
+}
 
 /// A layer of pointer-only spots over content it does not paint (comments over a page): it takes no room of its own,
 /// is shown at a rect, and each spot carries a tip.
@@ -297,4 +609,93 @@ fn a_tooltip_shown_from_inside_a_body_keeps_its_rect_frame_to_frame() {
     }
     let first = frames[0].1;
     assert!(first.is_some() && frames.iter().all(|(passes, rect)| *passes == 1 && *rect == first), "one pass a frame and one rect: {frames:?}");
+}
+
+/// A tooltip longer than a mark's cell and far shorter than the layer's cap.
+const STROKE_TIP: &str = "Set shape stroke type";
+
+/// The width of the tooltip a rest on a mark labelled `STROKE_TIP` shows in a wide window, with `inspector` in an
+/// inspector's field, whose control fills the cell its label leaves; and the window's width.
+fn stroke_tip_width(inspector: bool) -> (f32, f32) {
+    let at = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&at);
+    let mut fixture = Fixture::new(move |ui| {
+        let field = |ui: &mut Ui| {
+            Field::new("Stroke").show(ui, |ui, _| seen.set(Mark { common: Common::new() }.label(STROKE_TIP).show(ui).rect));
+        };
+        if inspector {
+            FieldGroup::new("Shape").labels(LabelScheme::Inspector).show(ui, |ui, _| field(ui));
+        } else {
+            field(ui);
+        }
+    });
+    let room = Vec2::new(1600.0, 600.0);
+    fixture.room(room);
+    fixture.settle();
+    fixture.frame(vec![moved(at.get().center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    let tip = fixture.by_role(Role::TOOLTIP).first().map(|tip| tip.rect).expect("the tooltip shows");
+    (tip.width(), room.x)
+}
+
+/// A control beside an inspector label fills its cell, its tooltip does not: the tooltip layer takes its text's width,
+/// as it does outside an inspector, not the layer's cap of the window (photocraft#16593).
+#[trial]
+fn a_tooltip_of_a_control_in_an_inspector_cell_keeps_its_text_width() {
+    let (plain, _) = stroke_tip_width(false);
+    let (inspector, room) = stroke_tip_width(true);
+    assert!(inspector <= plain + 0.5, "the tooltip in an inspector cell is as wide as outside one: {inspector} vs {plain}");
+    assert!(inspector < room / 4.0, "the tooltip does not span the window: {inspector} of {room}");
+}
+
+/// The lower button contains the pointer but cannot start a tooltip through the control on top.
+#[trial]
+fn a_covered_enabled_button_does_not_show_its_tooltip() {
+    let rect = Rect::from_min_size(Pos2::new(30.0, 50.0), Vec2::new(120.0, 36.0));
+    let hit = Rc::new(Cell::new((false, false, false)));
+    let seen = Rc::clone(&hit);
+    let mut fixture = Fixture::new(move |ui| {
+        let under = Button::new("Under").id_salt("under").tooltip(STROKE_TIP.to_owned()).show_at(ui, rect);
+        let over = Button::new("Over").id_salt("over").show_at(ui, rect);
+        seen.set((under.response.contains_pointer(), under.response.hovered(), over.response.hovered()));
+    });
+    fixture.settle();
+    fixture.frame(vec![moved(rect.center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert_eq!(hit.get(), (true, false, true), "the pointer is inside both buttons but only the upper one wins hover");
+    assert!(!fixture.texts().iter().any(|run| run.text == STROKE_TIP), "the covered button's tooltip stays hidden");
+}
+
+/// A press on a control hides its tooltip until the pointer leaves the control, so what the press opens (a popover
+/// under a swatch) is not covered; a rest after the pointer came back shows it again.
+#[trial]
+fn a_press_on_a_control_hides_its_tooltip_until_the_pointer_leaves() {
+    let at = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&at);
+    let mut fixture = Fixture::new(move |ui| {
+        ui.add_space(20.0);
+        seen.set(Button::new("Stroke").tooltip(STROKE_TIP.to_owned()).show(ui).rect);
+    });
+    fixture.settle();
+    let shows = |fixture: &Fixture| fixture.texts().iter().any(|run| run.text == STROKE_TIP);
+    let center = at.get().center();
+    fixture.frame(vec![moved(center)]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(shows(&fixture), "a rest on the button shows its tooltip");
+
+    fixture.click_at(center);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(!shows(&fixture), "after a press on the button its tooltip stays hidden while the pointer rests there");
+
+    fixture.frame(vec![moved(at.get().right_bottom() + Vec2::splat(200.0))]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    fixture.frame(vec![moved(center)]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(shows(&fixture), "once the pointer left and came back, a rest shows the tooltip again");
 }

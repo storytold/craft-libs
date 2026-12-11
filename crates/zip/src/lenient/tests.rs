@@ -39,7 +39,7 @@ pub(crate) fn build(files: &[(&str, &[u8])]) -> Vec<u8> {
     out
 }
 
-#[cfg(all(feature = "lenient-bzip2", feature = "lenient-lzma"))]
+#[cfg(feature = "lenient-bzip2")]
 fn build_codec_entry(method: u16, compressed: &[u8], plain: &[u8]) -> Vec<u8> {
     let mut file = build(&[("entry", compressed)]);
     let central = 30 + "entry".len() + compressed.len();
@@ -53,6 +53,59 @@ fn build_codec_entry(method: u16, compressed: &[u8], plain: &[u8]) -> Vec<u8> {
     file[central + 16..central + 20].copy_from_slice(&crc32(plain).to_le_bytes());
     file[central + 24..central + 28].copy_from_slice(&(plain.len() as u32).to_le_bytes());
     file
+}
+
+#[cfg(feature = "lenient-bzip2")]
+pub(super) fn full_block_plain(length: usize) -> Vec<u8> {
+    // Matches the committed fixture generator; low xorshift bytes have enough
+    // local correlation to compress below the faulty decoder's input bound.
+    let mut state = 0x2721_u64.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    (0..length)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 56) as u8
+        })
+        .collect()
+}
+
+#[cfg(feature = "lenient-bzip2")]
+#[test]
+fn full_incompressible_bzip2_level_one_keeps_zip_validation() {
+    check_full_bzip2_entry(include_bytes!("../../tests/fixtures/bzip2/full-block-1.bz2"), 100_000);
+}
+
+#[cfg(feature = "lenient-bzip2")]
+#[test]
+fn full_incompressible_bzip2_level_nine_keeps_zip_validation() {
+    check_full_bzip2_entry(include_bytes!("../../tests/fixtures/bzip2/full-block-9.bz2"), 900_000);
+}
+
+#[cfg(feature = "lenient-bzip2")]
+fn check_full_bzip2_entry(compressed: &[u8], length: usize) {
+    let plain = full_block_plain(length);
+    assert!(compressed.len() > plain.len(), "the fixture must exercise compressed-block expansion");
+    let file = build_codec_entry(12, compressed, &plain);
+    let original = parse(&file, 1).unwrap().entries.remove(0);
+    assert_eq!(read_entry(&file, &original, length as u64).unwrap(), plain);
+    assert!(matches!(read_entry(&file, &original, length as u64 - 1), Err(ZipError::TooLarge(_))));
+
+    let mut entry = original.clone();
+    entry.crc32 ^= 1;
+    assert!(matches!(read_entry(&file, &entry, length as u64), Err(ZipError::CrcMismatch { .. })));
+    assert_eq!(read_entry_unverified(&file, &entry, length as u64).unwrap(), plain);
+    entry = original.clone();
+    entry.uncompressed_size -= 1;
+    assert!(matches!(read_entry(&file, &entry, length as u64), Err(ZipError::Corrupt(_))));
+
+    // Byte 10 starts the first block CRC after BZhN and the six-byte block magic.
+    let mut damaged = file.clone();
+    damaged[30 + "entry".len() + 10] ^= 1;
+    assert!(matches!(read_entry(&damaged, &original, length as u64), Err(ZipError::Corrupt(_))));
+    entry = original;
+    entry.compressed_size -= 1;
+    assert!(matches!(read_entry(&file, &entry, length as u64), Err(ZipError::Corrupt(_))));
 }
 
 #[cfg(all(feature = "lenient-bzip2", feature = "lenient-lzma"))]

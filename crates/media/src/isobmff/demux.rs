@@ -123,7 +123,8 @@ pub struct Track {
     pub handler_name: String,
     /// Media timescale (`mdhd`).
     pub timescale: u32,
-    /// Media duration in the media timescale (`mdhd`).
+    /// Media duration in the media timescale (`mdhd`; for fragmented files, at least that of the
+    /// samples, and for one cut short, up to where the samples it holds stop being shown).
     pub duration: u64,
     /// Track duration in the movie timescale (`tkhd`).
     pub tkhd_duration: u64,
@@ -308,7 +309,8 @@ pub struct Mp4File {
     pub is_quicktime: bool,
     /// Movie timescale (`mvhd`).
     pub timescale: u32,
-    /// Movie duration in the movie timescale (`mvhd`; for fragmented files, the longest track).
+    /// Movie duration in the movie timescale (`mvhd`; for fragmented files, at least the longest
+    /// track, and for one cut short, the longest track).
     pub duration: u64,
     /// Tracks in `trak` order. The track indices taken by other methods refer to this list.
     pub tracks: Vec<Track>,
@@ -318,7 +320,7 @@ pub struct Mp4File {
     pub fragmented: bool,
     /// Byte offset of the `moov` box.
     pub moov_offset: u64,
-    /// Number of `moof` boxes found.
+    /// Number of `moof` boxes read. A last `moof` that the file ends inside is not read.
     pub fragment_count: usize,
     /// Nero chapter list (`udta/chpl`), starts in the movie timescale. QuickTime chapter tracks
     /// live in media data: read them with [`Mp4File::read_chapters`].
@@ -404,20 +406,35 @@ fn read_range<S: ByteSource + ?Sized>(src: &S, offset: u64, size: u64) -> Result
     Ok(v)
 }
 
-/// Parse an MP4/MOV file. Only box headers, `ftyp`, `moov` and `moof` boxes are read.
+/// Parse an MP4/MOV file. Only box headers, `ftyp`, `moov` and `moof` boxes, and a four-byte
+/// trailer after the last box, are read. Four zero bytes there are the QuickTime terminator; any
+/// other trailer shorter than a box header is a header the file was cut inside, so the file counts
+/// as cut short.
 pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
     let len = src.len();
     let mut offset = 0u64;
     let mut ftyp: Option<Vec<u8>> = None;
     let mut moov: Option<(u64, Vec<u8>)> = None;
     let mut moofs: Vec<(u64, Vec<u8>)> = Vec::new();
+    // The file ends inside a box or a box header, or lacks media data of its last fragment.
+    let mut cut_short = false;
     while offset + 8 <= len {
         let n = (len - offset).min(32) as usize;
         let mut hb = [0u8; 32];
         src.read_at(offset, &mut hb[..n])?;
-        let h = BoxHeader::parse(&hb[..n])?;
+        let h = match BoxHeader::parse(&hb[..n]) {
+            Ok(h) => h,
+            // The file ends inside the header (a 64-bit size or a `uuid` type): it was cut here.
+            Err(Error::Truncated(_)) => {
+                cut_short = true;
+                break;
+            }
+            Err(e) => return Err(e),
+        };
         let size = h.size.unwrap_or(len - offset);
         let end = offset.saturating_add(size).min(len);
+        let cut = end - offset < size;
+        cut_short |= cut;
         let body_len = end.saturating_sub(offset + h.header_len);
         let read_body = |max: u64| -> Result<Vec<u8>> {
             if body_len > max {
@@ -428,7 +445,9 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
         match &h.kind.0 {
             b"ftyp" if ftyp.is_none() => ftyp = Some(read_body(1 << 16)?),
             b"moov" if moov.is_none() => moov = Some((offset, read_body(MAX_HEADER_BOX)?)),
-            b"moof" => moofs.push((offset, read_body(MAX_HEADER_BOX)?)),
+            // A `moof` the file ends inside is left out: the media data its runs point to follows
+            // it, so none of its samples is in the file.
+            b"moof" if !cut => moofs.push((offset, read_body(MAX_HEADER_BOX)?)),
             _ => {}
         }
         if h.size.is_none() {
@@ -436,6 +455,13 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
         }
         // A box that claims to run past the end of the file ends the scan.
         offset = end;
+    }
+    // Fewer bytes after the last box than a box header holds: the file ends inside that header,
+    // unless they are the QuickTime terminator.
+    if !cut_short && offset < len && len - offset < 8 {
+        // A complete QuickTime terminator is four zero bytes. Other short trailers are partial headers.
+        let mut terminator = [0; 4];
+        cut_short = len - offset != 4 || src.read_at(offset, &mut terminator).is_err() || terminator != [0; 4];
     }
     let (moov_offset, moov) = moov.ok_or(Error::NoMoov)?;
     let mut file = Mp4File {
@@ -518,13 +544,33 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
     for (i, t) in file.tracks.iter().enumerate() {
         track_index.entry(t.id).or_insert(i);
     }
-    for (moof_off, moof) in &moofs {
-        parse_moof(*moof_off, moof, &mut file.tracks, &track_index, &trex, &mut next_dts, &mut budget)?;
+    let mut before_last_moof = Vec::new();
+    for (i, (moof_off, moof)) in moofs.iter().enumerate() {
+        if i + 1 == moofs.len() {
+            before_last_moof = file.tracks.iter().map(|t| t.samples.len()).collect();
+        }
+        let moof = Moof { offset: *moof_off, body: moof, file_end: (i + 1 == moofs.len()).then_some(len) };
+        // Samples of the last `moof` left out because their bytes are not in the file: a cut.
+        cut_short |= parse_moof(moof, &mut file.tracks, &track_index, &trex, &mut next_dts, &mut budget)?;
+    }
+    // A file cut inside the media data of its last fragment still lists the samples of that
+    // fragment whose bytes it lost. Each track ends at its last sample there that the file holds.
+    for (t, from) in file.tracks.iter_mut().zip(before_last_moof) {
+        let held = |s: &Sample| s.offset.checked_add(u64::from(s.size)).is_some_and(|end| end <= len);
+        let keep = t.samples.get(from..).and_then(|run| run.iter().rposition(held)).map_or(from, |i| from + i + 1);
+        cut_short |= keep < t.samples.len();
+        t.samples.truncate(keep);
+    }
+    // The durations `moov` declares for a fragmented file may cover fragments a cut lost: a file
+    // cut short lasts as long as the samples it holds are shown.
+    let held_only = file.fragmented && cut_short;
+    if held_only {
+        file.duration = 0;
     }
     for t in &mut file.tracks {
-        if file.fragmented && !moofs.is_empty() {
+        if held_only || (file.fragmented && !moofs.is_empty()) {
             let d: u64 = t.samples.iter().map(|s| s.duration as u64).sum();
-            t.duration = t.duration.max(d);
+            t.duration = if held_only { d.max(shown_until(&t.samples)) } else { t.duration.max(d) };
             if t.timescale > 0 && file.timescale > 0 {
                 let md = (t.duration as u128 * file.timescale as u128 / t.timescale as u128) as u64;
                 file.duration = file.duration.max(md);
@@ -544,6 +590,15 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
         t.mpeg_audio = mpeg_audio_layers(t, &src);
     }
     Ok(file)
+}
+
+/// How long `samples`, in decode order, run: from the decode time of the first to where the last
+/// of them stops being shown. A cut that loses B-frames can hold a picture shown after them, past
+/// the sum of the durations.
+fn shown_until(samples: &[Sample]) -> u64 {
+    let Some(first) = samples.first() else { return 0 };
+    let end = samples.iter().map(|s| i128::from(s.pts) + i128::from(s.duration)).max().unwrap_or_default();
+    u64::try_from((end - i128::from(first.dts)).max(0)).unwrap_or(u64::MAX)
 }
 
 /// For each [`CodecConfig::Mp3`] entry, the layer its first sample's frame header names (these
@@ -744,5 +799,5 @@ mod moof;
 mod stbl;
 
 use metadata::{parse_meta, parse_udta};
-use moof::parse_moof;
+use moof::{Moof, parse_moof};
 use stbl::parse_stbl;
