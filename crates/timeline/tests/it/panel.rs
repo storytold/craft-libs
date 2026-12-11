@@ -1321,6 +1321,61 @@ fn a_resting_move_reports_no_new_update_until_it_moves() {
     assert_eq!(panel.commits(), 1, "the release commits the move");
 }
 
+/// Each move of a track's clips is a gesture of its own, that the release ends: also when the host's preview carries
+/// the clip off its row as it moves, and when the same row was dragged from before.
+#[trial]
+fn a_second_move_from_a_row_ends_at_its_release_as_the_first_did() {
+    let mut panel = panel();
+    for drag in 1..=2 {
+        let body = panel.at(V1, 4.0);
+        let by = panel.at(V2, 4.0) - body + Vec2::new(MOVE_TRAVEL, 0.0);
+        panel.fixture.drag_hold_at(body, by);
+        // The host previews the move: the clip is on the row under the pointer.
+        panel.set(|sequence| sequence.clips[0].1 = V2);
+        panel.fixture.frame(vec![moved(body + by * 1.1)]);
+        panel.fixture.release_at(body + by * 1.1);
+        let begun: Vec<_> = panel.clip_events().iter().filter(|event| matches!(event, EditEvent::Begin { .. })).map(EditEvent::id).collect();
+        let ended: Vec<_> = panel
+            .clip_events()
+            .iter()
+            .filter(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. }))
+            .map(EditEvent::id)
+            .collect();
+        assert_eq!(begun.len(), drag, "drag {drag} is a gesture of its own");
+        assert_eq!(panel.commits(), drag, "the release commits drag {drag}");
+        assert_eq!(begun, ended, "every gesture ends once");
+        panel.set(|sequence| sequence.clips[0].1 = V1);
+    }
+}
+
+/// A move whose button goes up in the pass its drag starts in is committed, however often the row is flicked so.
+#[trial]
+fn a_move_let_go_as_it_starts_is_committed() {
+    let mut panel = panel();
+    for flick in 1..=2 {
+        let body = panel.at(V1, 4.0);
+        panel.fixture.frame(vec![moved(body)]);
+        panel.fixture.drag_hold_at(body, Vec2::ZERO);
+        panel.fixture.release_at(body + Vec2::new(MOVE_TRAVEL, 0.0));
+        panel.fixture.settle();
+        assert_eq!(panel.commits(), flick, "flick {flick} is committed");
+    }
+}
+
+/// A trim goes on to its release though its preview carries the clip out of the time in view, where the host lists it no
+/// more.
+#[trial]
+fn a_trim_whose_clip_leaves_the_view_still_ends_at_its_release() {
+    let mut panel = panel();
+    let edge = panel.at(V1, 6.0) - Vec2::new(2.0, 0.0);
+    let by = Vec2::new(MOVE_TRAVEL, 0.0);
+    panel.fixture.drag_hold_at(edge, by);
+    assert!(panel.updates() > 0, "premise: the trim runs");
+    panel.set(|sequence| sequence.clips.retain(|(id, ..)| *id != ClipId(1)));
+    panel.fixture.release_at(edge + by);
+    assert_eq!(panel.commits(), 1, "the release commits the trim");
+}
+
 /// An edit the model does not allow (a linked partner on a locked track) reports no update and shows not-allowed.
 #[trial]
 fn a_refused_edit_reports_no_update_and_shows_not_allowed() {
