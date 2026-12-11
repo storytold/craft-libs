@@ -96,6 +96,10 @@ pub fn path_to_polylines(path: &BezPath, steps: usize) -> Vec<Polyline> {
             kurbo::PathEl::ClosePath => {
                 if let Some(pl) = current.as_mut() {
                     pl.closed = true;
+                    // A closed polyline does not repeat its start point.
+                    if pl.points.len() > 2 && pl.points.first() == pl.points.last() {
+                        pl.points.pop();
+                    }
                 }
                 cursor = start;
             }
@@ -106,6 +110,7 @@ pub fn path_to_polylines(path: &BezPath, steps: usize) -> Vec<Polyline> {
                         let t = i as f64 / steps as f64;
                         pl.points.push(quad.eval(t));
                     }
+                    pl.points.push(p);
                 }
                 cursor = p;
             }
@@ -116,6 +121,7 @@ pub fn path_to_polylines(path: &BezPath, steps: usize) -> Vec<Polyline> {
                         let t = i as f64 / steps as f64;
                         pl.points.push(cubic.eval(t));
                     }
+                    pl.points.push(p);
                 }
                 cursor = p;
             }
@@ -291,9 +297,22 @@ mod tests {
         p.close_path();
         let lines = path_to_polylines(&p, 8);
         assert_eq!(lines.len(), 1);
-        // The move plus 7 interior samples; the segment's endpoint is the move origin
-        // after close, so it is not repeated.
-        assert_eq!(lines[0].points.len(), 8);
+        // The move, 7 interior samples and the segment endpoint; the close does not
+        // repeat the start point because the endpoint differs from it.
+        assert_eq!(lines[0].points.len(), 9);
+        assert_eq!(lines[0].points.last(), Some(&Point::new(0.0, 20.0)));
+    }
+
+    #[test]
+    fn open_path_keeps_its_endpoint() {
+        let mut p = BezPath::new();
+        p.move_to(Point::ZERO);
+        p.line_to(Point::new(10.0, 0.0));
+        p.quad_to(Point::new(15.0, 5.0), Point::new(10.0, 10.0));
+        let lines = path_to_polylines(&p, 4);
+        assert_eq!(lines.len(), 1);
+        assert!(!lines[0].closed);
+        assert_eq!(lines[0].points.last(), Some(&Point::new(10.0, 10.0)), "an open path does not lose its last point");
     }
 
     #[test]
