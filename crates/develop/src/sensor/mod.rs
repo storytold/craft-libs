@@ -9,11 +9,13 @@ pub mod demosaic;
 pub mod gaintable;
 pub mod highlight;
 pub mod opcodes;
+mod single_pass;
 
 pub use craft_color_transform::Mat3;
 pub use craft_raw::opcodes::{Opcode, OpcodeLists};
 pub use craft_raw::{BlackLevel, Cfa, ColorData, MAX_SAMPLES, RawData, RawError, RawFormat, RawImage, RawInfo, Rect, Result, stretched_height};
 pub use demosaic::{Method, demosaic};
+pub use single_pass::develop_single_pass;
 
 use crate::raster::resample::{Filter, resize};
 use crate::raster::{Rgb32f, par_rows};
@@ -50,6 +52,18 @@ fn deferred_linearization_table(raw: &RawImage) -> Option<&[u16]> {
         return None;
     }
     raw.linearization_table.as_deref().filter(|table| !table.is_empty())
+}
+
+/// The stored sample `code` linearized by `table`, with `black` at 0 and white (`1 / scale` above it) at 1.
+fn normalized_sample(code: f32, table: Option<&[u16]>, black: f32, scale: f32) -> f32 {
+    let v = match table {
+        // The LUT is indexed by unsigned integer codes. List1's scratch buffer
+        // uses floats, so round to the nearest code at the lookup boundary.
+        Some(table) if code.is_finite() => f32::from(table[usize::from(code.round() as u16).min(table.len() - 1)]),
+        _ => code,
+    };
+    let n = (v - black) * scale;
+    if n.is_finite() { n } else { 0.0 }
 }
 
 /// Sensor development operations on [`craft_raw::RawImage`].
@@ -121,19 +135,7 @@ impl RawDevelopExt for RawImage {
             Some(v)
         };
         let table = deferred_linearization_table(self);
-        let src = |i: usize| {
-            let code = stage1.as_ref().map_or_else(|| self.data.get(i), |v| v[i]);
-            if let Some(table) = table
-                && code.is_finite()
-            {
-                // The LUT is indexed by unsigned integer codes. List1's scratch buffer
-                // uses floats, so round to the nearest code at the lookup boundary.
-                let index = usize::from(code.round() as u16).min(table.len() - 1);
-                f32::from(table[index])
-            } else {
-                code
-            }
-        };
+        let src = |i: usize| stage1.as_ref().map_or_else(|| self.data.get(i), |v| v[i]);
         let scale: Vec<f32> = (0..cpp)
             .map(|s| {
                 let range = self.white_at(s) - self.black.mean();
@@ -146,10 +148,7 @@ impl RawDevelopExt for RawImage {
             let base = ((a.y + y) * w + a.x) * cpp;
             for x in 0..a.width {
                 for s in 0..cpp {
-                    let v = src(base + x * cpp + s);
-                    let b = self.black.at(x, y, s, cpp);
-                    let n = (v - b) * scale[s];
-                    row[x * cpp + s] = if n.is_finite() { n } else { 0.0 };
+                    row[x * cpp + s] = normalized_sample(src(base + x * cpp + s), table, self.black.at(x, y, s, cpp), scale[s]);
                 }
             }
         });
