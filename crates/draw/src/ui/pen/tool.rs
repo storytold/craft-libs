@@ -209,7 +209,8 @@ struct Run {
 ///   follows the pointer while the button is down (past the click slop); a press on the first anchor of 3 or more
 ///   closes at once; a press on another anchor grabs and drags it; the second click of a double click on an anchor
 ///   toggles it between smooth and corner. Every change reflows the handles ([`EditSubpath::reflow_kept`] with
-///   [`kept`](Self::kept)). ⇧ and ⌥ do nothing; the keys and the gesture are the Pen's, and a press on an open path's
+///   [`kept`](Self::kept)). ⇧ puts a new anchor where a Pen ⇧-click would ([`added_anchor`]); ⌥ does nothing; the keys
+///   and the gesture are the Pen's, and a press on an open path's
 ///   end point resumes it. Hover: with two or more anchors a dashed
 ///   preview of the curve the next click makes, with one a dashed line; always drawn, whatever the rubber band
 ///   setting.
@@ -787,7 +788,7 @@ fn grabbed_handle(draft: &EditSubpath, pos: Pos2, mods: Mods, view: &CanvasView,
 
 /// The anchor a Pen click at the snapped document point `at` adds after `draft`'s last anchor: `at`, or with ⇧ and a
 /// last anchor where [`shift_clicked_anchor`] puts it.
-fn added_anchor(draft: &EditSubpath, at: Point, mods: Mods) -> Point {
+pub(super) fn added_anchor(draft: &EditSubpath, at: Point, mods: Mods) -> Point {
     match draft.knots.last() {
         Some(last) if mods.shift => shift_clicked_anchor(last.anchor, at),
         _ => at,
