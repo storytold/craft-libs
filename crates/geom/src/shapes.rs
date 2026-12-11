@@ -612,7 +612,8 @@ pub fn arc_segment(anchor: Point, reference: usize, length_x: f64, length_y: f64
 /// quarter-ellipse sector. The shape does not depend on `_base_along_x`: for a Y-base arc,
 /// [`arc_segment`] passes ends on the box mirrored top to bottom.
 pub fn arc(a: Point, b: Point, slope: f64, closed: bool, _base_along_x: bool) -> PathData {
-    let t = slope.clamp(-100.0, 100.0) / 100.0;
+    // A NaN slope would pass through `clamp`; draw the straight chord instead.
+    let t = if slope.is_nan() { 0.0 } else { slope.clamp(-100.0, 100.0) / 100.0 };
     let corner = if t >= 0.0 { Point::new(b.x, a.y) } else { Point::new(a.x, b.y) };
     let k = KAPPA * t.abs();
     let h1 = if k == 0.0 { a } else { a + (corner - a) * k };
@@ -764,7 +765,8 @@ impl CircularArc {
 
 /// Logarithmic spiral with decay per full wind (`segments` quarter turns).
 pub fn spiral(center: Point, radius: f64, decay_percent: f64, segments: u32, clockwise: bool) -> PathData {
-    let decay = (decay_percent / 100.0).clamp(0.05, 0.9999);
+    // A NaN decay would pass through `clamp`; fall back to 80%.
+    let decay = if decay_percent.is_nan() { 0.8 } else { (decay_percent / 100.0).clamp(0.05, 0.9999) };
     let step_decay = decay.powf(0.25);
     let dir = if clockwise { 1.0 } else { -1.0 };
     // The radius shrinks by `decay` each full wind: r(φ) = radius · e^(kφ).
@@ -1498,6 +1500,32 @@ mod tests {
         let p = spiral(Point::ZERO, 100.0, 80.0, 10, true);
         assert_eq!(p.anchor_count(), 11);
         assert!(!p.subpaths[0].closed);
+    }
+
+    /// #5749: a NaN decay gives finite geometry, like the other generators' non-finite parameters.
+    #[test]
+    fn spiral_with_non_finite_decay_is_finite() {
+        for decay in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let p = spiral(Point::ZERO, 100.0, decay, 8, true);
+            assert!(
+                p.subpaths[0].anchors.iter().all(|a| a.p.is_finite() && a.h_in.is_finite() && a.h_out.is_finite()),
+                "decay {decay} gave a non-finite anchor"
+            );
+        }
+    }
+
+    /// #5749: a NaN slope gives finite geometry.
+    #[test]
+    fn arc_with_non_finite_slope_is_finite() {
+        for slope in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for closed in [false, true] {
+                let p = arc(Point::new(0.0, 0.0), Point::new(50.0, 30.0), slope, closed, true);
+                assert!(
+                    p.subpaths[0].anchors.iter().all(|a| a.p.is_finite() && a.h_in.is_finite() && a.h_out.is_finite()),
+                    "slope {slope} gave a non-finite anchor"
+                );
+            }
+        }
     }
 
     #[test]
