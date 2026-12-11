@@ -252,6 +252,47 @@ mod tests {
         SampleEntry::avc(AvcConfig::new(vec![vec![0x67, 0x42, 0, 0x1E]], vec![vec![0x68, 0xCE]], 4), 64, 48)
     }
 
+    #[test]
+    fn faststart_reports_progress_and_can_stop_during_media_relocation() {
+        let media = vec![0x31; 2 * 1024 * 1024 + 19];
+        let movie = || {
+            let mut writer = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+            let video = writer.add_track(TrackConfig::new(avc_entry(), 1000)).unwrap();
+            writer.write_sample(video, WriteSample { data: &media, duration: 1000, composition_offset: 0, is_sync: true }).unwrap();
+            writer
+        };
+        let mut checkpoints = Vec::new();
+        let stopped = movie()
+            .finish_faststart_with_progress(|moved, total| {
+                checkpoints.push((moved, total));
+                moved == 0
+            })
+            .unwrap();
+        assert!(stopped.is_none(), "stopping leaves no finished movie");
+        assert_eq!(checkpoints.len(), 2, "stop after the first relocated chunk");
+        let total = checkpoints[0].1;
+        assert_eq!(checkpoints[0].0, 0);
+        assert!(checkpoints[1].0 > 0 && checkpoints[1].0 < total);
+
+        let mut moved = Vec::new();
+        let complete = movie()
+            .finish_faststart_with_progress(|bytes, target| {
+                assert_eq!(target, total);
+                moved.push(bytes);
+                true
+            })
+            .unwrap()
+            .unwrap()
+            .into_inner();
+        assert_eq!(moved.first(), Some(&0));
+        assert_eq!(moved.last(), Some(&total));
+        assert!(moved.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(moved.len() > checkpoints.len());
+        assert_eq!(complete, movie().finish_faststart().unwrap().into_inner());
+        let file = crate::isobmff::open(complete.as_slice()).unwrap();
+        assert_eq!(file.read_sample(complete.as_slice(), 0, 0).unwrap(), media);
+    }
+
     fn chaptered(brand: Brand, chapters: Vec<Chapter>, fast: bool) -> Vec<u8> {
         let mut opts = WriterOptions::new(brand);
         opts.chapters = chapters;

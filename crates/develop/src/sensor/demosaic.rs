@@ -2,6 +2,8 @@
 //!
 //! Methods (all from published descriptions, see the README):
 //! - [`Method::Bilinear`] — average of same-colour neighbours (drafts / thumbnails); works for any pattern.
+//! - [`Method::Malvar`] — gradient-corrected linear interpolation (Malvar, He & Cutler, IEEE ICASSP 2004): one fixed 5 × 5
+//!   filter per missing colour. Between bilinear and the adaptive methods in quality and cost, for video playback.
 //! - [`Method::Ppg`] — Patterned Pixel Grouping (Chuan-kai Lin): gradient-selected green, colour-difference R/B.
 //! - [`Method::Ahd`] — Adaptive Homogeneity-Directed (Hirakawa & Parks, IEEE TIP 2005): horizontal/vertical
 //!   candidates chosen per pixel by CIELab homogeneity. The quality default for Bayer sensors.
@@ -12,6 +14,7 @@
 
 mod ahd;
 pub(super) mod bilinear;
+mod malvar;
 mod ppg;
 mod xtrans;
 
@@ -24,6 +27,7 @@ pub enum Method {
     Ppg,
     #[default]
     Ahd,
+    Malvar,
 }
 
 pub(super) fn mosaic_method(cfa: &Cfa, w: usize, h: usize, method: Method) -> Method {
@@ -105,6 +109,7 @@ pub fn demosaic(n: &Normalized, method: Method) -> Rgb32f {
                 _ if !cfa.is_bayer() => xtrans::directional(&m),
                 Method::Ppg => ppg::ppg(&m),
                 Method::Ahd => ahd::ahd(&m),
+                Method::Malvar => malvar::malvar(&m),
             }
         }
     }
@@ -189,7 +194,7 @@ mod tests {
         let img = Rgb32f::filled(17, 13, [0.3, 0.55, 0.8]);
         for pat in ["RGGB", "BGGR", "GRBG", "GBRG"] {
             let cfa = Cfa::bayer(pat).unwrap();
-            for m in [Method::Bilinear, Method::Ppg, Method::Ahd] {
+            for m in [Method::Bilinear, Method::Malvar, Method::Ppg, Method::Ahd] {
                 let out = run(&img, &cfa, m);
                 for p in &out.data {
                     for c in 0..3 {
@@ -226,7 +231,7 @@ mod tests {
     fn known_samples_are_preserved() {
         let img = edgy_scene(40, 32);
         let cfa = Cfa::bayer("GRBG").unwrap();
-        for m in [Method::Bilinear, Method::Ppg, Method::Ahd] {
+        for m in [Method::Bilinear, Method::Malvar, Method::Ppg, Method::Ahd] {
             let out = run(&img, &cfa, m);
             for y in 0..32 {
                 for x in 0..40 {
@@ -248,6 +253,8 @@ mod tests {
         let (eb, ep, ea) = (p(&edgy, Method::Bilinear), p(&edgy, Method::Ppg), p(&edgy, Method::Ahd));
         eprintln!("smooth: bilinear {sb:.1} ppg {sp:.1} ahd {sa:.1}; edgy: bilinear {eb:.1} ppg {ep:.1} ahd {ea:.1}");
         assert!(eb > 20.0, "edgy bilinear {eb:.1}");
+        let (sm, em) = (p(&smooth, Method::Malvar), p(&edgy, Method::Malvar));
+        assert!(sm > 38.0 && em > eb, "malvar: smooth {sm:.1}, edgy {em:.1} vs bilinear {eb:.1}");
         assert!(ep > eb + 6.0, "ppg {ep:.1} vs bilinear {eb:.1}");
         assert!(ea > eb + 6.0, "ahd {ea:.1} vs bilinear {eb:.1}");
         let xt = Cfa::xtrans();
@@ -308,7 +315,7 @@ mod tests {
         let cfa = Cfa::bayer("RGGB").unwrap();
         for (w, h) in [(1, 1), (2, 2), (3, 5), (5, 3), (1, 7)] {
             let img = Rgb32f::filled(w, h, [0.5; 3]);
-            for m in [Method::Bilinear, Method::Ppg, Method::Ahd] {
+            for m in [Method::Bilinear, Method::Malvar, Method::Ppg, Method::Ahd] {
                 let out = run(&img, &cfa, m);
                 assert_eq!((out.width, out.height), (w, h));
                 assert!(out.data.iter().all(|p| p.iter().all(|v| v.is_finite())));
@@ -349,7 +356,7 @@ mod tests {
         }
         let all_nan = Normalized { width: 9, height: 7, cpp: 1, data: vec![f32::NAN; 63], cfa: Some(cfa) };
         for n in [&patchy, &all_nan] {
-            for m in [Method::Bilinear, Method::Ppg, Method::Ahd] {
+            for m in [Method::Bilinear, Method::Malvar, Method::Ppg, Method::Ahd] {
                 let out = demosaic(n, m);
                 assert_eq!((out.width, out.height), (n.width, n.height), "{m:?}");
             }
@@ -382,7 +389,7 @@ mod tests {
         let img = smooth_scene(w, h);
         let cfa = Cfa::bayer("RGGB").unwrap();
         let n = mosaic_from_rgb(&img, &cfa);
-        for m in [Method::Bilinear, Method::Ppg, Method::Ahd] {
+        for m in [Method::Bilinear, Method::Malvar, Method::Ppg, Method::Ahd] {
             let t = std::time::Instant::now();
             let _ = demosaic(&n, m);
             let s = t.elapsed().as_secs_f64();

@@ -157,6 +157,45 @@ fn raster_page_placement_aligns_its_origin_and_hit_geometry_to_device_pixels() {
 }
 
 #[trial]
+fn a_page_picture_maps_texel_for_texel_onto_device_pixels() {
+    // A zoom whose page side is not a whole multiple of 16 pixels at any of these scales (storytold/pdfcraft#8820).
+    for ppp in [1.0, 1.25, 2.0] {
+        let pages = DemoPages::new(1);
+        let mut state = state_with(|s| {
+            s.fit = Fit::None;
+            s.zoom = 0.873;
+        });
+        let mut fixture = Fixture::new(move |ui| {
+            PageView::new("Pages", &pages, &mut state, PAPER).show(ui, |_, _| ());
+        });
+        fixture.pixels_per_point(ppp).room(vec2(907.0, 631.0)).idle(4);
+        let shapes = fixture.frame_shapes();
+        let textures = fixture.ctx().tex_manager();
+        let textures = textures.read();
+        // The page picture: the one textured mesh not drawn from the font atlas.
+        let (drawn, texels) = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                    let size = textures.meta(mesh.texture_id)?.size;
+                    let span = |pick: fn(&egui::epaint::Vertex) -> egui::Pos2| {
+                        mesh.vertices.iter().fold(egui::Rect::NOTHING, |r, v| r.union(egui::Rect::from_pos(pick(v))))
+                    };
+                    let uv = span(|v| v.uv);
+                    Some((span(|v| v.pos), vec2(uv.width() * size[0] as f32, uv.height() * size[1] as f32)))
+                }
+                _ => None,
+            })
+            .expect("the page picture is painted");
+        let pixels = drawn.size() * ppp;
+        assert!((pixels - texels).length() < 0.01, "at {ppp}x the picture's {texels:?} texels are drawn over {pixels:?} pixels");
+        for edge in [drawn.left(), drawn.top()] {
+            assert!((edge * ppp - (edge * ppp).round()).abs() < 0.01, "at {ppp}x the picture starts between pixels");
+        }
+    }
+}
+
+#[trial]
 fn gapless_raster_pages_meet_on_device_pixels() {
     for ppp in [1.0, 1.25, 1.5, 2.0] {
         let pages = DemoPages::new(3);
@@ -180,6 +219,94 @@ fn gapless_raster_pages_meet_on_device_pixels() {
             assert_eq!(pair[0].bottom(), pair[1].top());
         }
     }
+}
+
+#[trial]
+fn gapless_page_pictures_cover_their_shared_edges() {
+    // In gapless TwoUp with pixel-aligned pages, a page's snapped width can be 1 device pixel wider than its
+    // aspect-preserving texture; the painted picture must still reach every shared edge with its neighbor, while
+    // matching gapless pages stay texel for texel.
+    let mut saw_short_texture = false;
+    let mut saw_exact_match = false;
+    for ppp in [1.0, 1.25, 1.5, 2.0] {
+        for zoom in [0.43, 0.501, 0.537] {
+            let pages = DemoPages::new(4);
+            let mut state = state_with(|s| {
+                s.display = PageDisplay::TwoUp;
+                s.fit = Fit::None;
+                s.zoom = zoom;
+                s.page_gaps = false;
+                s.continuous = true;
+            });
+            let placed = Rc::new(RefCell::new(Vec::new()));
+            let out_rects = Rc::clone(&placed);
+            let mut fixture = Fixture::new(move |ui| {
+                let out = PageView::new("Pages", &pages, &mut state, PAPER).pixel_aligned_pages().show(ui, |_, _| {});
+                *out_rects.borrow_mut() = out.pages.iter().map(|p| p.rect).collect();
+            });
+            fixture.pixels_per_point(ppp).room(vec2(907.0, 831.0)).idle(4);
+            let placed = placed.borrow().clone();
+            assert!(placed.len() >= 2);
+            let shapes = fixture.frame_shapes();
+            let textures = fixture.ctx().tex_manager();
+            let textures = textures.read();
+            let drawn: Vec<(egui::Rect, egui::Vec2)> = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                        let size = textures.meta(mesh.texture_id)?.size;
+                        let span = |pick: fn(&egui::epaint::Vertex) -> egui::Pos2| {
+                            mesh.vertices.iter().fold(egui::Rect::NOTHING, |r, v| r.union(egui::Rect::from_pos(pick(v))))
+                        };
+                        let uv = span(|v| v.uv);
+                        Some((span(|v| v.pos), vec2(uv.width() * size[0] as f32, uv.height() * size[1] as f32)))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(drawn.len(), placed.len());
+            for (place, &(paint, texels)) in placed.iter().zip(&drawn) {
+                let min_px = vec2((place.min.x * ppp).round(), (place.min.y * ppp).round());
+                let max_px = vec2((place.max.x * ppp).round(), (place.max.y * ppp).round());
+                if min_px.x + texels.x < max_px.x || min_px.y + texels.y < max_px.y {
+                    saw_short_texture = true;
+                } else if (min_px + texels - max_px).length() < 0.01 {
+                    saw_exact_match = true;
+                    let pixels = paint.size() * ppp;
+                    assert!(
+                        (pixels - texels).length() < 0.01,
+                        "at {ppp}x zoom {zoom}, matching gapless page drew {texels:?} texels over {pixels:?} pixels"
+                    );
+                }
+                assert!(
+                    paint.left() * ppp <= min_px.x + 0.01
+                        && paint.top() * ppp <= min_px.y + 0.01
+                        && paint.right() * ppp >= max_px.x - 0.01
+                        && paint.bottom() * ppp >= max_px.y - 0.01,
+                    "at {ppp}x zoom {zoom}, painted {paint:?} did not cover placed {place:?} (texels {texels:?})"
+                );
+            }
+            // The two pages in the first row meet horizontally with no uncovered strip between their painted pictures.
+            assert_eq!(placed[0].right(), placed[1].left(), "placed rects should meet at {ppp}x zoom {zoom}: {placed:?}");
+            assert!(
+                drawn[0].0.right() >= drawn[1].0.left() - 0.01 / ppp,
+                "at {ppp}x zoom {zoom}, left picture {:?} stops short of right picture {:?} (placed {:?})",
+                drawn[0].0,
+                drawn[1].0,
+                &placed[..2]
+            );
+            if drawn.len() >= 4 {
+                assert!(
+                    drawn[0].0.bottom() >= drawn[2].0.top() - 0.01 / ppp,
+                    "at {ppp}x zoom {zoom}, top picture {:?} stops short of bottom picture {:?}",
+                    drawn[0].0,
+                    drawn[2].0
+                );
+            }
+        }
+    }
+    assert!(saw_short_texture, "test should exercise a gapless page whose texture is narrower than its snapped rect");
+    assert!(saw_exact_match, "test should also exercise a gapless page whose texture matches its snapped rect");
 }
 
 #[trial]
@@ -568,7 +695,11 @@ fn rig_config(
         let mut now = kept.borrow().clone();
         let offset = now.offset;
         let keep = held.borrow().clone();
-        let page_view = PageView::new("Pages", &source, &mut now, PAPER).options(LayoutOptions::ACROBAT).navigation(navigation).keep(&keep);
+        let page_view = PageView::new("Pages", &source, &mut now, PAPER)
+            .options(LayoutOptions::ACROBAT)
+            .navigation(navigation)
+            .keep(&keep)
+            .turn_per_line_event(true);
         let shown = if host_passthrough {
             let rect = egui::Rect::from_min_size(ui.max_rect().min + vec2(276.0, 68.0), vec2(998.0, 832.0));
             page_view.show_at_with(
@@ -783,7 +914,6 @@ fn the_pictures_a_view_holds_stay_bounded_as_it_scrolls_through_many_pages() {
     assert!(drawn > 0, "the view drew pages");
     // The pages of the last two passes, in view and one row either side, are never evicted.
     let bound = budget + 2 * (drawn + 2);
-    eprintln!("DIAG pictures_bounded: budget {budget}, count {count}, held {held}, drawn {drawn}");
     assert!(held > 0 && held <= bound, "{held} pictures held over {count} pages scrolled through, at most {bound} expected");
 }
 
@@ -1472,6 +1602,28 @@ fn prefetch_asks_for_the_rows_ahead_of_the_motion_and_none_behind() {
         }
         assert!(behind > 0, "two-up {two_up}: travel back asks for the pages before");
     }
+}
+
+#[trial]
+fn whole_line_messages_in_one_frame_turn_each_fitted_spread() {
+    let Rig { mut fixture, state, .. } = paged(8, |s| {
+        s.display = PageDisplay::TwoUp;
+        s.cover = true;
+    });
+    let packet = |lines| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, lines),
+        modifiers: Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    };
+    fixture.frame(vec![egui::Event::PointerMoved(pos2(450.0, 300.0))]);
+    fixture.frame(vec![packet(-1.0), packet(-1.0), packet(-1.0)]);
+    assert_eq!(state.borrow().current, 5, "three messages turn from the cover through three spreads");
+    fixture.frame(vec![packet(3.0)]);
+    assert_eq!(state.borrow().current, 3, "one accelerated message turns back one spread");
+    fixture.frame(vec![packet(1.0), packet(1.0), packet(1.0)]);
+    assert_eq!(state.borrow().current, 0, "backward steps stop at the cover");
 }
 
 #[trial]
@@ -2915,6 +3067,52 @@ fn go_to_puts_the_point_at_the_top_by_default_and_a_gap_above_it_when_asked() {
     assert!((offset - (top - gap)).abs() < 0.5, "the page gap ({gap}) stands above the quarter: offset {offset}, point {top}");
 }
 
+/// Continuous Fit Page across PdfCraft's theme insets (`GapAbove`), standard creative insets, and WordCraft's
+/// productivity spacing shows one whole page at the top and after Go To, with no neighbouring page peeking in.
+#[trial]
+fn continuous_fit_page_shows_one_whole_page_across_component_sets() {
+    use craft_pages::ui::{GoToPlace, PageInsets};
+    let cases = [
+        ("theme insets", ComponentSet::Creative, Some(PageInsets::Theme), GoToPlace::GapAbove),
+        ("creative standard", ComponentSet::Creative, None, GoToPlace::AfterRowAbove),
+        ("productivity", ComponentSet::Productivity, None, GoToPlace::AfterRowAbove),
+    ];
+    for (name, set, insets, place) in cases {
+        let state = Rc::new(RefCell::new(state_with(|s| {
+            s.continuous = true;
+            s.fit = Fit::Page;
+        })));
+        let seen = Rc::new(RefCell::new((Vec::<(usize, egui::Rect)>::new(), egui::Rect::NOTHING)));
+        let (kept, recorded) = (Rc::clone(&state), Rc::clone(&seen));
+        let pages = DemoPages::new(3);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = kept.borrow().clone();
+            let out = PageView::new("Pages", &pages, &mut now, PAPER).options(LayoutOptions::ACROBAT).go_to_place(place).show(ui, |_, _| ());
+            let rects = out.pages.iter().map(|p| (p.page, p.rect)).collect();
+            *recorded.borrow_mut() = (rects, out.canvas.response.rect);
+            *kept.borrow_mut() = now;
+        });
+        fixture.set(set);
+        if let Some(insets) = insets {
+            fixture.root_value(insets);
+        }
+        fixture.room(vec2(1000.0, 600.0));
+        fixture.settle();
+        let alone = |page: usize, where_: &str| {
+            let (placed, view) = seen.borrow().clone();
+            let shown: Vec<usize> =
+                placed.iter().filter(|(_, r)| r.max.y > view.min.y + 0.5 && r.min.y < view.max.y - 0.5).map(|(p, _)| *p).collect();
+            assert_eq!(shown, vec![page], "{name} {where_}: only page {page} enters {view:?}, got {placed:?}");
+            let r = placed.iter().find(|(p, _)| *p == page).expect("the page is placed").1;
+            assert!(r.min.y >= view.min.y - 0.5 && r.max.y <= view.max.y + 0.5, "{name} {where_}: page {page} fits whole: {r:?} in {view:?}");
+        };
+        alone(0, "at top");
+        state.borrow_mut().go_to(1);
+        fixture.idle(2);
+        alone(1, "after go_to(1)");
+    }
+}
+
 /// The page rects of `count` demo pages shown one row at a time at Fit Page in `display`, with `fill_screen`, and the
 /// view's rect.
 fn filled(display: PageDisplay, count: usize, fill: bool) -> (Vec<kurbo::Rect>, (f64, f64), egui::Rect) {
@@ -2987,4 +3185,29 @@ fn full_screen_shows_no_scroll_bars() {
     };
     assert!(bars(false), "the view shows its scroll bars by default");
     assert!(!bars(true), "full screen shows none");
+}
+
+#[trial]
+fn detail_textures_are_evicted_when_zoom_returns_to_normal() {
+    let state = Rc::new(RefCell::new(state_with(|s| {
+        s.continuous = false;
+        s.fit = Fit::None;
+        s.zoom = 8.0;
+    })));
+    let resident = Rc::new(Cell::new(0_usize));
+    let (kept, seen) = (Rc::clone(&state), Rc::clone(&resident));
+    let pages = DemoPages::new(1);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = kept.borrow().clone();
+        let out = PageView::new("Pages", &pages, &mut now, PAPER).options(LayoutOptions::ACROBAT).show(ui, |_, _| ());
+        seen.set(out.resident_pictures());
+        *kept.borrow_mut() = now;
+    });
+    fixture.room(vec2(900.0, 600.0));
+    fixture.settle();
+    assert_eq!(resident.get(), 2, "zoomed past texture_side holds both the page and detail textures");
+
+    state.borrow_mut().zoom = 1.0;
+    fixture.settle();
+    assert_eq!(resident.get(), 1, "returning to normal zoom evicts the unused detail texture");
 }
