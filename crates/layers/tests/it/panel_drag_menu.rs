@@ -331,8 +331,8 @@ fn a_moved_right_click_never_opens_the_previous_rows_menu() {
     );
 }
 
-/// A right-click on another row while a row's menu is open opens that row's menu: the menu it replaces closing in the
-/// same pass doesn't drop the new row's target.
+/// A right-click on another row while a row's menu is open opens that row's menu: the close of the menu it replaces
+/// doesn't drop the new row's target.
 #[trial]
 fn a_right_click_on_another_row_with_a_menu_open_opens_that_rows_menu() {
     let (mut fixture, seen, _) = rig();
