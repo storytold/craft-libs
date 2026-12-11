@@ -35,8 +35,8 @@ pub(crate) mod stories;
 #[cfg(feature = "suite")]
 pub(crate) mod trials;
 
-use data::row_groups;
 pub use data::{LastUsed, RailTool, SlotId, ToolSlot, ToolTips, remembered, shown_tool, visible_slots};
+use data::{row_groups, shown_of};
 use drag::RailDrop;
 pub(crate) use drag::SlotDrop;
 pub use drag::{DropAt, ToolDrag, ToolDropped, drop_in_slot};
@@ -522,8 +522,8 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                         let props = SlotProps {
                                             slots,
                                             index: *index,
-                                            current,
-                                            last_used,
+                                            current: slot.tools.iter().any(|tool| tool.id == *current).then_some(current),
+                                            last_used: last_used.get(slot.id),
                                             hidden,
                                             editing,
                                             opens,
@@ -680,13 +680,16 @@ impl<T: Value + MemoProps + PlainData> ExtraSlot<'_, T> {
 }
 
 /// What one slot's memoized view reads: the slot (by its index among the host's slots), the tool state its button
-/// shows, the rows of its tools that wear the mark or are revealed, and an outbox for what the button reports.
+/// shows, the rows of its tools that wear the mark or are revealed, and an outbox for what the button reports. The
+/// tool state is the slot's own, so a tool switch reruns only the slots it moves.
 #[derive(MemoProps)]
 struct SlotProps<'a, T: PlainData> {
     slots: &'a Tracked<Vec<ToolSlot<T>>>,
     index: usize,
-    current: &'a T,
-    last_used: &'a Tracked<LastUsed<T>>,
+    /// The host's current tool while the slot holds it.
+    current: Option<&'a T>,
+    /// The tool the slot remembers.
+    last_used: Option<&'a T>,
     hidden: Option<&'a Tracked<Vec<T>>>,
     editing: bool,
     opens: Side,
@@ -723,8 +726,8 @@ fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, u
     } else {
         Cow::Owned(tools.iter().map(|tool| (*tool).clone()).collect())
     };
-    let shown = shown_tool(current, slot.id, &tools, last_used, enabled)?;
-    let selected = tools.iter().any(|tool| tool.id == *current);
+    let shown = shown_of(current, last_used, &tools, enabled)?;
+    let selected = current.is_some_and(|current| tools.iter().any(|tool| tool.id == *current));
     let mut button = FlyoutButton::new(&owned, &shown.id)
         .id_salt(("slot", slot.id))
         .selected(selected)
