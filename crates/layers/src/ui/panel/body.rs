@@ -9,7 +9,7 @@ pub(in crate::ui::panel) use map::start_rename;
 pub(in crate::ui::panel) use rows::{LayerRows, ToggleSweeps, reveal_plan, thumb_click_replaces_select};
 use rows::{RevealPlan, list_selection};
 
-use craft_behavior::{ColumnWidth, CopyKeys, IconId};
+use craft_behavior::{ColumnWidth, CopyKeys, DisplayOrder as _, IconId};
 use craft_keymap::Mods;
 use craft_ui::contract::{
     Bind, CollectionEvent, ColumnSpec, DropAt, DropKind, DropPlace, ListDrag, PendingDrop, Politeness, Props as _, ReorderRule, RowAlign, Show as _,
@@ -84,8 +84,8 @@ pub(super) fn show_body<T: LayerTree>(
         .columns(columns)
         .selection(Bind::bound(&mut selection))
         .can_rename(|key| matches!(key, LayerRowKey::Layer(id) if tree.info(id).renamable))
-        .accepts(|drag: &ListDrag<LayerRowKey<T::Id>>, _over, insert| {
-            accepts_drop(tree, drag, order, insert, craft_ui::runtime::drag::drop_modifiers(&ctx))
+        .accepts(|drag: &ListDrag<LayerRowKey<T::Id>>, over, insert| {
+            accepts_drop(tree, drag, order, (over, insert), craft_ui::runtime::drag::drop_modifiers(&ctx), &|at| rows.allows_center_drop(at))
         })
         .drag_payload({
             let document = cx.document;

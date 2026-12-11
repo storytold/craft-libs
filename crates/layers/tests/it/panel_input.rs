@@ -2,10 +2,11 @@
 
 use craft_behavior::edit_history::Step;
 use craft_behavior::{EditEvent, EditHistory, Mixed, SelectionChange};
-use craft_layers::ui::mock::FakeLayers;
+use craft_layers::ui::mock::{FakeLayers, effects};
 use craft_layers::ui::panel::{LayerColumn, LayerDrop, LayerPosition, LayerToggle, LayersEvent, LayersPanel};
 use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerSelection};
 use craft_ui::contract::{MemoProps, MemoView, Outbox, Tracked};
+use craft_ui::runtime::drag::{self, DropMark};
 use craft_ui::testing::access::focused_key;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
@@ -332,5 +333,91 @@ fn a_rows_access_focus_action_leads_the_focused_rows_to_it() {
         fixture.access(AccessActionKind::Focus, &styled).idle(2);
         assert!(fixture.focused_stop().is_some(), "the rows hold key focus");
         assert_eq!(focused_key(fixture.tree()), styled.node, "the access focus is on the row");
+    }
+}
+
+/// A group with one layer in it, its effects showing, and two layers below it, the lower one to drag; open or closed.
+/// Returns the group and the dragged layer.
+fn styled_group(open: bool) -> (FakeLayers, u32, u32) {
+    let mut tree = FakeLayers::default();
+    let group = tree.add(None, LayerInfo::new("Group", LayerKind::Group), open);
+    tree.add(Some(group), LayerInfo::new("Inside", LayerKind::Pixel), false);
+    tree.layer_mut(group).info.has_effects = true;
+    tree.layer_mut(group).effects_open = true;
+    tree.layer_mut(group).effects = Some(effects(&["Drop Shadow", "Stroke"]));
+    tree.add(None, LayerInfo::new("Below", LayerKind::Pixel), false);
+    let source = tree.add(None, LayerInfo::new("Dragged", LayerKind::Pixel), false);
+    (tree, group, source)
+}
+
+/// Where a released layer drag lands: the layers, the target, the position and whether it copies.
+type Landed = Option<(Vec<u32>, u32, LayerPosition, bool)>;
+
+/// The drop mark shown while a layer dragged from `from` is held at `to`, and where it lands once released there.
+fn marked_drop(fixture: &mut Fixture, app: &Shared, from: Pos2, to: Pos2) -> (Option<DropMark>, Landed) {
+    take(app);
+    fixture.idle(6);
+    fixture.frame(vec![pointer::moved(from)]);
+    fixture.frame(vec![pointer::press(from)]);
+    fixture.frame(vec![pointer::moved(from + DRAG_STEP)]);
+    fixture.frame(vec![pointer::moved(to)]);
+    fixture.frame(vec![pointer::moved(to)]);
+    let mark = drag::mark(fixture.ctx());
+    fixture.frame(vec![pointer::release(to)]);
+    fixture.idle(2);
+    (mark, layer_drop(&take(app)))
+}
+
+/// A layer dropped on a closed group lands first inside it, also when the group's effects show under its row: over the
+/// middle and over the lower edge, which would otherwise draw a line between the group and its effects.
+/// (storytold/photocraft#21376)
+#[trial]
+fn a_drop_on_a_closed_group_with_effects_lands_first_inside_it() {
+    let (tree, group, source) = styled_group(false);
+    let (mut fixture, app) = rig(tree);
+    let from = row(&fixture, "Dragged").center();
+    for share in [0.5, 0.9] {
+        let to = at(&row(&fixture, "Group"), share);
+        let (mark, landed) = marked_drop(&mut fixture, &app, from, to);
+        assert!(matches!(mark, Some(DropMark::Into(_))), "the group row is marked as the target at {share}: {mark:?}");
+        assert_eq!(landed, Some((vec![source], group, LayerPosition::Into, false)), "Group at {share}");
+    }
+}
+
+/// No drop line shows above or among a layer's effects rows, open group or closed, and a release there moves nothing.
+/// (storytold/photocraft#21376)
+#[trial]
+fn no_drop_lands_above_or_among_a_layers_effects_rows() {
+    for open in [false, true] {
+        let (tree, _, _) = styled_group(open);
+        let (mut fixture, app) = rig(tree);
+        let from = row(&fixture, "Dragged").center();
+        for name in ["Effects", "Drop Shadow", "Stroke"] {
+            let to = at(&row(&fixture, name), 0.1);
+            assert_eq!(marked_drop(&mut fixture, &app, from, to), (None, None), "the top of {name}, group open: {open}");
+        }
+    }
+    let mut tree = FakeLayers::default();
+    let styled = tree.add(None, LayerInfo::new("Styled", LayerKind::Pixel), false);
+    tree.layer_mut(styled).info.has_effects = true;
+    tree.layer_mut(styled).effects_open = true;
+    tree.layer_mut(styled).effects = Some(effects(&["Stroke"]));
+    tree.add(None, LayerInfo::new("Dragged", LayerKind::Pixel), false);
+    let (mut fixture, app) = rig(tree);
+    let from = row(&fixture, "Dragged").center();
+    let to = at(&row(&fixture, "Styled"), 0.9);
+    assert_eq!(marked_drop(&mut fixture, &app, from, to), (None, None), "the lower edge of a layer above its effects");
+}
+
+/// Below an open group's effects rows, where its layers start, a drop lands first inside the group, not after it.
+/// (storytold/photocraft#21376)
+#[trial]
+fn below_an_open_groups_effects_a_drop_lands_first_inside_it() {
+    let (tree, group, source) = styled_group(true);
+    let (mut fixture, app) = rig(tree);
+    let from = row(&fixture, "Dragged").center();
+    for (name, share) in [("Stroke", 0.9), ("Inside", 0.1)] {
+        let to = at(&row(&fixture, name), share);
+        assert_eq!(dropped(&mut fixture, &app, from, to), Some((vec![source], group, LayerPosition::Into, false)), "{name} at {share}");
     }
 }
