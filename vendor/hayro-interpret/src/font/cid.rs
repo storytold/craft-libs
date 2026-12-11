@@ -477,18 +477,25 @@ impl Type0Font {
 
         if self.fallback
             && let FontType::OpenType(t) = &self.font_type
-            && let Some(cid) = self.code_to_cid(code)
             && let Some(actual_width) = t.glyph_metrics().advance_width(glyph)
-            // Only use an expected width if there is an explicit /W array,
-            // not the default width, as it leads to weird results from my testing.
-            && let Some(expected_width) = self.widths.get(&cid).copied()
-            // Craft patch (named CID face): a zero width doesn't squash the named font's glyph.
-            && !(self.named_face && expected_width == 0.0)
+            && let Some(expected_width) = self.fitted_width(code)
         {
             return stretch_glyph(path, expected_width, actual_width);
         }
 
         path
+    }
+
+    /// Craft patch (named CID face): the width the outline for `code` is fitted to, if it is.
+    pub(crate) fn fitted_width(&self, code: u32) -> Option<f32> {
+        if !self.fallback || !matches!(self.font_type, FontType::OpenType(_)) {
+            return None;
+        }
+        // Only use an expected width if there is an explicit /W array,
+        // not the default width, as it leads to weird results from my testing.
+        let width = self.widths.get(&self.code_to_cid(code)?).copied()?;
+        // A zero width doesn't squash the named font's glyph.
+        (!(self.named_face && width == 0.0)).then_some(width)
     }
 
     pub(crate) fn font_data(&self) -> Option<crate::font::FontData> {
@@ -1138,6 +1145,7 @@ fn named_true_type(
     }
     let mut query = FallbackFontQuery::with_descriptor(descendant, Some(descriptor.clone()));
     query.character_collection = collection.cloned();
+    query.is_italic |= descriptor.get::<f32>(ITALIC_ANGLE).is_some_and(|angle| angle != 0.0);
     let name = query.post_script_name.clone()?;
     let wanted = face_key(&name);
     if !["arial", "times"].iter().any(|face| wanted.starts_with(face)) {

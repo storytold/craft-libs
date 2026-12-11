@@ -9,18 +9,21 @@
 use super::vertical_forms::{u16s, with_table};
 use craft_pdf::interpret::font::{FontData, FontQuery, Glyph};
 use craft_pdf::interpret::{
-    BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask, TransformExt,
+    BlendMode, CacheKey, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
+    TransformExt,
 };
 use kurbo::{Affine, BezPath, Rect, Shape as _};
 use std::sync::Arc;
 
 const TINY_GLYF: &[u8] = include_bytes!("../../../fonts-build/tests/fixture/subset/Tiny-glyf.ttf");
 
-/// Each glyph drawn: its index, and whether it came from `face`; and the width of its outline.
+/// Each glyph drawn: its index, and whether it came from `face`; and the width of its outline and
+/// the key it is cached under.
 struct Drawn<'f> {
     face: &'f [u8],
     glyphs: Vec<(u32, bool)>,
     widths: Vec<f64>,
+    keys: Vec<u128>,
 }
 
 impl Device<'_> for Drawn<'_> {
@@ -34,6 +37,7 @@ impl Device<'_> for Drawn<'_> {
             let from_face = glyph.font_data().is_some_and(|f| (*f.data).as_ref() == self.face);
             self.glyphs.push((glyph.glyph_id().to_u32(), from_face));
             self.widths.push(glyph.outline().bounding_box().width());
+            self.keys.push(glyph.identifier().cache_key());
         }
     }
     fn draw_image(&mut self, _: Image<'_, '_>, _: Affine) {}
@@ -125,7 +129,7 @@ fn drawn_with<'f>(pdf: &[u8], named: Option<&[u8]>, face: &'f [u8], settings: &I
     let page = &pdf.pages()[0];
     let cache = InterpreterCache::new();
     let mut context = Context::new(page.initial_transform(true).to_kurbo(), Rect::new(0.0, 0.0, 100.0, 100.0), &cache, page.xref(), settings);
-    let mut device = Drawn { face, glyphs: Vec::new(), widths: Vec::new() };
+    let mut device = Drawn { face, glyphs: Vec::new(), widths: Vec::new(), keys: Vec::new() };
     craft_pdf::interpret_page(page, &mut context, &mut device).unwrap();
     device
 }
@@ -221,6 +225,30 @@ fn a_zero_width_does_not_squash_the_named_fonts_glyph() {
     assert_eq!(widths(&zero), widths(&page));
 }
 
+/// Two CIDs of one glyph with different widths draw it at different widths, so its outline isn't
+/// cached under one key.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn two_cids_of_one_glyph_are_cached_at_their_own_widths() {
+    let arial = arial();
+    let gid = glyph('A');
+    let page = pdf("Adobe", "Identity", 1);
+    // Both codes, in as many bytes as the one took.
+    let page = changed(&page, "40 Tf 20 60 Td <0001> Tj", "4 Tf 2 6 Td <00010002>Tj");
+    let page = changed(&page, "/DW 1000", "/DW 1000 /W [1 [400 800]] /CIDToGIDMap 9 0 R");
+    let map = format!(
+        "9 0 obj << /Length 13 /Filter /ASCIIHexDecode >> stream
+0000{gid:04X}{gid:04X}>
+endstream endobj
+trailer"
+    );
+    let page = changed(&page, "trailer", &map);
+    let drawn = drawn_with(&page, Some(&arial), &arial, &InterpreterSettings::default());
+    assert_eq!(drawn.glyphs, [(u32::from(gid), true); 2]);
+    assert!(drawn.widths[0] < drawn.widths[1], "{:?}", drawn.widths);
+    assert_ne!(drawn.keys[0], drawn.keys[1]);
+}
+
 /// Only Arial and Times New Roman number their glyphs as this expects: a Helvetica keeps the
 /// standard stand-in even when the resolver has a face of that name.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
@@ -286,8 +314,10 @@ fn a_styled_name_takes_only_a_face_of_that_style() {
 fn a_descriptor_takes_only_a_face_of_its_style() {
     let (regular, bold, italic) = (arial(), arial_bold(), arial_italic());
     let page = pdf_named("Arial", "Adobe", "Identity", glyph('A'));
-    for (descriptor, styled) in [("/Flags 32 /FontWeight 700", &bold), ("/Flags 96", &italic)] {
-        let page = changed(&page, "/Flags 32", descriptor);
+    let cases =
+        [("/Flags 32", "/Flags 32 /FontWeight 700", &bold), ("/Flags 32", "/Flags 96", &italic), ("/ItalicAngle 0", "/ItalicAngle -12", &italic)];
+    for (from, descriptor, styled) in cases {
+        let page = changed(&page, from, descriptor);
         for (which, face, named_face) in [("styled", styled, true), ("regular", &regular, false)] {
             let drawn = drawn_in(&page, Some(face), face);
             let ok = !drawn.is_empty() && drawn.iter().all(|(_, from_face)| *from_face == named_face);

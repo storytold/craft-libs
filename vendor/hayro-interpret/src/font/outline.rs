@@ -105,6 +105,14 @@ impl OutlineFont {
         }
     }
 
+    /// Craft patch (named CID face): the width the outline for `code` is fitted to, if it is.
+    pub(crate) fn fitted_width(&self, code: u32) -> Option<f32> {
+        match self {
+            Self::Type1(_) | Self::TrueType(_) => None,
+            Self::Type0(t) => t.fitted_width(code),
+        }
+    }
+
     pub(crate) fn char_code_to_unicode(&self, char_code: u32) -> Option<BfString> {
         match self {
             Self::Type1(t) => t.char_code_to_unicode(char_code),

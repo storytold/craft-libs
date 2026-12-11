@@ -95,7 +95,7 @@ identity CMap, whose codes are text: there the font's glyph for the character is
 `FontQuery::Fallback` named by the descendant's `/BaseFont`, for names beginning with Arial or
 Times only, and its answer is kept only when one of the face's PostScript, full, family or
 typographic family names is that name and the face is bold and italic as the name or the
-descriptor (`/FontWeight` of 600 or more, the italic flag) says, so a resolver that answers every
+descriptor (`/FontWeight` of 600 or more, the italic flag, a nonzero `/ItalicAngle`) says, so a resolver that answers every
 query keeps the standard stand-in. Tests: `crates/pdf/tests/interpretation/named_cid_face.rs`,
 with the fonts-build fixture `Tiny-glyf.ttf` renamed in memory.
 
