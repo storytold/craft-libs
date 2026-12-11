@@ -261,6 +261,7 @@ fn decide_step(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Decided {
     leaf.link = linked;
     leaf.claimed = input.claims;
     leaf.trailing = input.trailing;
+    leaf.access_key = input.side.access_key;
     if let Some(tooltip) = input.side.tooltip.clone() {
         leaf = leaf.tooltip(tooltip);
     } else if !leaf.named {
@@ -541,7 +542,12 @@ pub(crate) fn show_leaf_in_flow<C: Show>(mut child: C, ui: &mut Ui) -> C::Output
     }
     let label = std::mem::take(&mut child.common_mut(crate::contract::Internal::new()).label);
     let id = crate::contract::steps::id(ui, &child.common(crate::contract::Internal::new()).id, false, true, facts.style_key, facts.name);
+    let common = child.common(crate::contract::Internal::new());
     let side = SideLabel::new().layout(FieldLayout::After);
+    let side = match common.access_key {
+        Some(letter) => side.access_key(letter, common.access_at),
+        None => side,
+    };
     let side = match child.label_detail() {
         Some(detail) => side.detail(detail),
         None => side,

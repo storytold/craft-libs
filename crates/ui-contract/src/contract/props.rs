@@ -30,6 +30,8 @@ pub struct Common {
     /// Step 16 reads it into `Access` for the label-scope patch (`described_by` instead of `labelled_by`).
     pub(crate) keeps_name: bool,
     pub(crate) access_key: Option<char>,
+    /// The character of the label the access key sits on (`Props::access_key_at`).
+    pub(crate) access_at: Option<usize>,
     pub(crate) default_stop: bool,
     pub(crate) focus_request: Option<crate::runtime::focus::FocusRequest>,
     pub(crate) doc_key: Option<DocKey>,
@@ -78,6 +80,7 @@ impl Common {
             command: None,
             keeps_name: false,
             access_key: None,
+            access_at: None,
             default_stop: false,
             focus_request: None,
             doc_key: None,
@@ -207,6 +210,16 @@ pub trait Props: Meta + Sized {
     /// component that owns the key handling reads the letter; the node only reports it.
     fn access_key(mut self, key: char) -> Self {
         self.common_mut(Internal::new()).access_key = Some(key);
+        self
+    }
+
+    /// [`access_key`](Props::access_key), on the character `at` of the label: a control that shows its own label
+    /// after it (a check box) underlines that character while Alt is held, never on macOS. Where the character there
+    /// does not type the letter (a translated label), the first that does takes the underline.
+    fn access_key_at(mut self, key: char, at: usize) -> Self {
+        let common = self.common_mut(Internal::new());
+        common.access_key = Some(key);
+        common.access_at = Some(at);
         self
     }
 

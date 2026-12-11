@@ -1150,6 +1150,27 @@ pub fn request_first_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, bo
     (out, took)
 }
 
+/// The stops one run of a region registered in the running pass ([`stops_in`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RegionStops {
+    /// The first stop that Tab and a request reach, a text entry included: what [`request`] gives the focus to move it
+    /// into the region. `None` when the region registered no such stop (a disabled control).
+    pub first: Option<FocusTarget>,
+    /// Focus is on one of the region's stops.
+    pub focused: bool,
+}
+
+/// Runs `content` and reports the stops it registered in the running pass: the first one a request reaches, and
+/// whether focus is on one of them. A host that moves the focus into one of several regions by key (a form row's access
+/// key) shows each region through it and requests the chosen region's `first`.
+pub fn stops_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, RegionStops) {
+    let from = stop_count(ctx);
+    let out = content();
+    let to = stop_count(ctx);
+    (out, RegionStops { first: first_stop_in(ctx, from..to), focused: focus_in(ctx, from..to) })
+}
+
 /// Takes the one-shot request of the component `id` (`Props::request_focus`) right after its stops registered in the
 /// running pass: its own stop, else its first part stop, takes the focus as a layer's initial stop does, so the press
 /// of the pass does not take it back. A component with no stop this pass (a disabled one) takes none, and a
