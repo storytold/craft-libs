@@ -22,8 +22,8 @@ Read 2026-12-11, as public specification documents, never decoder source:
 These sources differ on RGB reconstruction: LightWave's note recommends
 precision expansion and a black scanline start. This contribution instead keeps
 AGA's two low component bits and the existing HAM reader's palette-register-0
-row start. Independent file-decoder results and an actual AGA rendering must be
-recorded separately; agreement with a general decoder is not hardware evidence.
+row start. Independent file-decoder results and AGA rendering are recorded
+separately; agreement with a general decoder is not hardware evidence.
 
 The four 17 x 7 cases cover stored and ByteRun1 rows, mask-plane alpha and
 transparent source code 0x82. All 64 palette registers are exercised. The first
@@ -47,7 +47,7 @@ The inherited HAM6 test's old eight-plane rejection is superseded by complete
 HAM8 positive coverage; five/seven-plane and chunky/dual-playfield rejection
 remain. No historical artwork, external executable, ROM, or dependency is included.
 
-## Reference limitation (2026-12-11)
+## Initial reference discrepancy (2026-12-11)
 
 External FFmpeg `n8.1.1-7-g3728de467d-20260519` decoded all four fixtures but
 disagreed with 61 of 357 RGB bytes in each. Its RGB output exactly matches
@@ -56,6 +56,11 @@ retention of the two low component bits. Its RGBA output makes all pixels opaque
 The original expected table was not adjusted to match it. Generator reproduction
 passed for all four inputs, all four expected images and the manifest.
 
-This is a local specification-based candidate, not independently verified AGA
-recovery. Hardware/emulated AGA rendering, historical files and normal desktop
-File > Open are still outstanding. The release CLI rejects all four inputs.
+The initial checkpoint was provisional: the release CLI rejected all four
+inputs, and AGA rendering and historical desktop verification were outstanding.
+That evidence remains unchanged. Follow-up FS-UAE A1200 AGA rendering confirms
+retained low bits and palette-0 row initialization, with zero RGB differences
+across all four fixtures and three additional calibration/reset runs. No decoder
+or expected-color change was needed. This is emulation, not physical hardware;
+the display reference does not validate alpha. See [verification](VERIFICATION.md)
+for the method, historical results and remaining limits.
