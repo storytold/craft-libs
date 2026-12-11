@@ -1704,7 +1704,7 @@ impl Component for BezierOverlay<'_> {
         let Some(space) = canvas_space(&cx.env) else { return };
         let reach = cx.style.reach;
         let view = self.view_of(&space);
-        let handle_reach = cx.style.handle_reach();
+        let handle_reach = cx.style.handle_reach(cx.feather_reach());
         let scene = match &held {
             Some(held) => self.scene_of(&held.start, None, &view, rect, reach),
             None => {
@@ -1787,7 +1787,7 @@ impl Component for BezierOverlay<'_> {
                 paths
             }
         };
-        let (view, rect, reach, handle_reach) = (self.view_of(&space), cx.rect, cx.style.reach, cx.style.handle_reach());
+        let (view, rect, reach, handle_reach) = (self.view_of(&space), cx.rect, cx.style.reach, cx.style.handle_reach(cx.feather_reach()));
         // Without a press, and before any edit of this pass (a reset of the binding makes one before this step), the
         // paths are the host's, which the revision names.
         self.kept = None;
@@ -1933,7 +1933,7 @@ impl Component for BezierOverlay<'_> {
         let others = match &kept {
             Some(kept) => &kept.others,
             None => {
-                built = self.others(paths, &scene.selected, &view, cx.rect.expand(style.handle_reach()));
+                built = self.others(paths, &scene.selected, &view, cx.rect.expand(style.handle_reach(cx.feather_reach())));
                 &built
             }
         };

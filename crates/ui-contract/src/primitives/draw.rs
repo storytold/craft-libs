@@ -1037,10 +1037,25 @@ impl<'a> Draw<'a> {
         }
     }
 
+    /// How far in `layer`'s points a shape's feathered edge spans when tessellated into [`kept_mesh`](Self::kept_mesh)
+    /// on `layer` (`0.0` when feathering is off).
+    pub fn feather_reach(ctx: &egui::Context, layer: egui::LayerId) -> f32 {
+        let options = ctx.tessellation_options(|options| *options);
+        if !options.feathering {
+            return 0.0;
+        }
+        let pixels_per_point = (ctx.pixels_per_point() * Self::layer_scale_of(ctx, layer)).max(f32::EPSILON);
+        options.feathering_size_in_pixels.max(0.0) / pixels_per_point
+    }
+
+    fn layer_scale_of(ctx: &egui::Context, layer: egui::LayerId) -> f32 {
+        let transform = ctx.layer_transform_to_global(layer);
+        transform.map(|transform| transform.scaling).filter(|scale| scale.is_finite() && *scale > 0.0).unwrap_or(1.0)
+    }
+
     /// How much the context scales this painter's layer, 1 for a layer it does not transform.
     fn layer_scale(&self) -> f32 {
-        let transform = self.painter.ctx().layer_transform_to_global(self.painter.layer_id());
-        transform.map(|transform| transform.scaling).filter(|scale| scale.is_finite() && *scale > 0.0).unwrap_or(1.0)
+        Self::layer_scale_of(self.painter.ctx(), self.painter.layer_id())
     }
 }
 
