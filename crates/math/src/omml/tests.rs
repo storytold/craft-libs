@@ -207,3 +207,31 @@ fn nary_grow_keeps_on_off_and_unsaid() {
     let back = read_str(&write_str("", true, &m, None)).unwrap();
     assert_eq!(grows(&back), [Some(true), Some(false), None]);
 }
+
+/// Data saved before `grow` kept an explicit off stored every operator without `m:grow` as
+/// `"grow": false`; that must still export with no `m:grow`, and an explicit off survives a save.
+#[test]
+fn old_saved_grow_false_exports_without_m_grow() {
+    let json = |grow: &str| format!(r#"{{"nodes":[{{"t":"nary","chr":"∑","grow":{grow},"e":[]}}]}}"#);
+    let load = |grow: &str| serde_json::from_str::<Math>(&json(grow)).unwrap();
+    let writes_grow = |m: &Math| write_str("", true, m, None).contains("m:grow");
+    assert!(!writes_grow(&load("false")), "an old false means unsaid");
+    assert!(!writes_grow(&load("null")));
+    assert!(writes_grow(&load("true")));
+    let off = Math {
+        nodes: vec![MNode::Nary {
+            chr: '∑',
+            lim_loc: None,
+            grow: Some(false),
+            sub_hide: false,
+            sup_hide: false,
+            sub: vec![],
+            sup: vec![],
+            e: vec![],
+        }],
+        ..Default::default()
+    };
+    let back: Math = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+    assert_eq!(back, off, "an explicit off survives the JSON form");
+    assert!(writes_grow(&back));
+}
