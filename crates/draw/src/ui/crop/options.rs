@@ -10,8 +10,10 @@ use craft_ui::runtime::env::{UnitKind, Units};
 use super::bar_words::CropBarWords;
 use super::session::CropDocument;
 
-/// The largest number a ratio side keeps: 99,999 (PhotoCraft's ratio fields).
-pub const RATIO_MAX: f64 = 99_999.0;
+/// The smallest number a ratio field takes when typed: 1 (photocraft#19769). An empty field (0) is no value.
+pub const RATIO_MIN: f64 = 1.0;
+/// The largest number a ratio side keeps: 300,000 (photocraft#19769).
+pub const RATIO_MAX: f64 = 300_000.0;
 /// What one arrow press on a ratio field adds to its side.
 pub const RATIO_STEP: f64 = 1.0;
 /// Decimals a ratio side keeps and shows: 3, so 1.414 : 1 (ISO A sizes) survives (#6487).
@@ -250,7 +252,8 @@ pub struct CropSettings {
     pub guide: CropGuide,
     /// When the guide shows.
     pub guide_show: GuideShow,
-    /// Which orientation of the guide to draw, counting from 0.
+    /// The orientation counter Triangle and Golden Spiral share (below `CropGuide::ORIENTATIONS`); each guide draws
+    /// it modulo its own count.
     pub guide_orientation: u8,
     /// The gear menu's options: Classic Mode, Show Cropped Area, Auto Center Preview and the
     /// shield.
@@ -499,25 +502,21 @@ impl CropSettings {
         }
     }
 
-    /// O: the next overlay, at its first orientation.
+    /// O: the next overlay; the orientation counter Triangle and Golden Spiral share stays as it is.
     pub fn cycle_guide(&mut self) {
         // pc: crates/ui-egui/src/tools/crop_overlay.rs:247 `cycle`.
         self.guide = self.guide.next();
-        self.guide_orientation = 0;
     }
 
-    /// ⇧O: the overlay's next orientation (nothing for an overlay with one).
+    /// ⇧O: counts the shared orientation counter on (nothing for an overlay with one orientation).
     pub fn cycle_orientation(&mut self) {
         // pc: crates/ui-egui/src/tools/crop_overlay.rs:261 `cycle_orientation`.
         self.guide_orientation = self.guide.next_orientation(self.guide_orientation);
     }
 
-    /// Picks overlay `guide`; another overlay starts at its first orientation.
+    /// Picks overlay `guide`; the shared orientation counter stays as it is.
     pub fn set_guide(&mut self, guide: CropGuide) {
         // pc: crates/ui-egui/src/tools/crop_overlay.rs:253 `set_overlay`.
-        if self.guide != guide {
-            self.guide_orientation = 0;
-        }
         self.guide = guide;
     }
 

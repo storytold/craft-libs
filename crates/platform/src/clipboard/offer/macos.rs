@@ -1,21 +1,16 @@
 //! The offer on macOS.
 //!
 //! arboard writes first (it clears the pasteboard); the types it doesn't hold are added to the
-//! item it wrote. The pasteboard's change count after the write tells a later call whether the
-//! copy is still ours, so no marker is written.
+//! item it wrote, SVG and PDF included. The pasteboard's change count after the write tells a later
+//! call whether the copy is still ours, so no marker is written.
 
 use objc2_app_kit::NSPasteboard;
 use objc2_foundation::{NSData, NSString};
 
+use super::pasteboard::{MATHML_TYPES, PNG_TYPE, RTF_TYPE, mime, pasteboard_type};
 use super::{Plan, Primary, arboard_write};
-use crate::clipboard::types::{ClipboardError, HTML, MATHML, PNG, RTF, TEXT, URI_LIST};
+use crate::clipboard::types::{ClipboardError, RTF};
 
-/// RTF's pasteboard type (`NSPasteboardTypeRTF`, whose extern static needs `unsafe` to read,
-/// which this crate forbids). The other standard types are named the same way.
-const RTF_TYPE: &str = "public.rtf";
-/// The MathML types (W3C MathML 3 §6.2.4): presentation markup, and the generic type for
-/// readers that only know that one.
-const MATHML_TYPES: [&str; 2] = ["public.mathml.presentation", "public.mathml"];
 /// Most types looked at.
 const MAX_TYPES: usize = 128;
 
@@ -62,7 +57,7 @@ pub(super) fn write(handle: &mut arboard::Clipboard, state: &mut State, plan: &P
         }
         Primary::Picture => {
             if let Some(png) = plan.picture.as_ref().and_then(|picture| picture.png) {
-                data("public.png", png);
+                data(PNG_TYPE, png);
             }
             if let Some(html) = &plan.html {
                 string("public.html", &html.text);
@@ -71,28 +66,32 @@ pub(super) fn write(handle: &mut arboard::Clipboard, state: &mut State, plan: &P
         // arboard's file list is the whole copy.
         Primary::Files => {}
     }
+    if primary != Primary::Files {
+        for encoded in &plan.encoded {
+            data(pasteboard_type(encoded.mime).unwrap_or(encoded.mime), encoded.data);
+        }
+    }
     state.change = Some(board.changeCount());
     Ok(index)
 }
 
-pub(super) fn rtf(_state: &mut State, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
-    let Some(data) = NSPasteboard::generalPasteboard().dataForType(&NSString::from_str(RTF_TYPE)) else { return Ok(None) };
+/// The pasteboard's data of type `name`, at most `limit` bytes of it.
+fn read_type(name: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    let Some(data) = NSPasteboard::generalPasteboard().dataForType(&NSString::from_str(name)) else { return Ok(None) };
     if data.len() as u64 > limit {
         return Err(ClipboardError::TooLarge { limit });
     }
     Ok(Some(data.to_vec()))
 }
 
-/// The MIME type a pasteboard type is read as, for [`formats`]; `None` for types nothing reads.
-fn mime(name: &str) -> Option<&'static str> {
-    match name {
-        "public.utf8-plain-text" => Some(TEXT),
-        "public.html" => Some(HTML),
-        "public.png" | "public.tiff" => Some(PNG),
-        "public.file-url" => Some(URI_LIST),
-        RTF_TYPE => Some(RTF),
-        name if MATHML_TYPES.contains(&name) => Some(MATHML),
-        _ => None,
+pub(super) fn rtf(_state: &mut State, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    read_type(RTF_TYPE, limit)
+}
+
+pub(super) fn encoded(_state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    match pasteboard_type(mime) {
+        Some(name) => read_type(name, limit),
+        None => Ok(None),
     }
 }
 
@@ -112,6 +111,14 @@ pub(super) fn formats(_state: &mut State) -> Vec<String> {
         }
     }
     names
+}
+
+/// Whether the pasteboard holds the type [`encoded`] (or [`rtf`]) reads `mime` from, looked for among all of its types,
+/// so a type past the first [`MAX_TYPES`] that [`formats`] lists is still found. `None` for any other type.
+pub(super) fn holds_encoded(_state: &mut State, mime: &str) -> Option<bool> {
+    let name = if mime == RTF { RTF_TYPE } else { pasteboard_type(mime)? };
+    let Some(types) = NSPasteboard::generalPasteboard().types() else { return Some(false) };
+    Some(types.iter().any(|offered| offered.to_string() == name))
 }
 
 pub(super) fn owns(state: &mut State, _owner: &[u8]) -> Option<bool> {

@@ -54,26 +54,27 @@ pub(in crate::contract) fn height(ui: &Ui, tokens: &UiTokens, text: &Label, widt
     size.y + pad.top + pad.bottom
 }
 
-/// The width the empty text of `props.empty` asks for, padding included, in `tokens`: its text on one line, as a body
-/// sized from its content gives it.
+/// The width the empty text of `props.empty` takes on one line, padding included, in `tokens`: what a collection that
+/// takes its width from its content asks for while it has no rows.
 pub(in crate::contract) fn width(ui: &Ui, tokens: &UiTokens, text: &Label) -> f32 {
     let (size, pad) = laid_out(ui, tokens, text, |_| f32::INFINITY);
     size.x + pad.start + pad.end
 }
 
-/// The empty text laid out at the width `wrap` gives for its padding, and that padding.
-fn laid_out(ui: &Ui, tokens: &UiTokens, text: &Label, wrap: impl FnOnce(&Insets) -> f32) -> (Vec2, Insets) {
+/// The size of `text` laid out at the width `within` gives for the padding, and the padding.
+fn laid_out(ui: &Ui, tokens: &UiTokens, text: &Label, within: impl FnOnce(&Insets) -> f32) -> (Vec2, Insets) {
     let env = Env::of(ui);
     let text = env.view().resolve(text);
     let layout_env = TextEnv { tokens, direction: env.text_direction, ink: ink_color(tokens, env.ink), fonts: stack_facts(ui.ctx()) };
     let pad = EmptyText::padding(tokens, control_metrics(tokens, env.size, env.line_ratio).pad_x);
-    let size = EmptyText::run(text.as_str()).layout(ui.ctx(), &layout_env, wrap(&pad)).size();
-    (size, pad)
+    (EmptyText::run(text.as_str()).layout(ui.ctx(), &layout_env, within(&pad)).size(), pad)
 }
 
-/// Shows the empty text of `props.empty` in `rect`.
+/// Shows the empty text of `props.empty` at the top of the collection's body `rect`: it reads from the reading start
+/// as the first row would, however tall the body is.
 pub(in crate::contract) fn show(ui: &mut Ui, id: Id, text: Label, rect: Rect) {
-    EmptyText::new(text).id(id).show_at(ui, rect);
+    let tall = height(ui, &Env::of(ui).tokens, &text, rect.width()).min(rect.height());
+    EmptyText::new(text).id(id).show_at(ui, Rect::from_min_size(rect.min, Vec2::new(rect.width(), tall)));
 }
 
 impl Component for EmptyText {
