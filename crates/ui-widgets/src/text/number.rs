@@ -961,13 +961,14 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             cx.commit();
         }
         let rule = self.rule();
-        let shown = self.shown_number(cx.value());
-        let from = shown.unwrap_or_else(|| rule.blank());
+        // Blank means no number and no name: a named value has no number either, but it is not blank.
+        let blank = cx.value().is_none_or(|value| value.number().is_none() && value.named().is_none());
+        let from = self.shown_number(cx.value()).unwrap_or_else(|| rule.blank());
         let next = match &self.stepper {
-            // A blank field whose range leaves out 0 starts at the end of the range nearest 0: the step lands there
-            // instead of one step past it.
-            _ if shown.is_none() && from != 0.0 => from,
             Some(stepper) => rule.settle(stepper.next(from, notches, scale)),
+            // A blank field whose range leaves out 0 starts at the end of the range nearest 0: the step lands there
+            // instead of one step past it. A named value is not blank and steps as before.
+            None if blank && from != 0.0 => from,
             None if self.round_trip_f32 => rule.settle(from + f64::from(notches) * rule.step * scale),
             None if self.step_keeps_decimals => rule.offset(from, notches, scale),
             None => rule.stepped(from, notches, scale),
