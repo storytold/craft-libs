@@ -59,6 +59,25 @@ fn pad_grid_held(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// A kit of eight pads, the last four empty and the second muted: those read dim, and the held fifth, though empty,
+/// keeps the pressed face's ink.
+#[story(PadGrid<'static, usize>, covers = [], drive = Drive::Never)]
+fn pad_grid_dim(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
+    const LOADED: usize = 4;
+    const MUTED: usize = 1;
+    const HELD: usize = 4;
+    let pads = bank(KIT.len());
+    let source = keyed(&pads, |pad: &usize| *pad);
+    PadGrid::new("Kit")
+        .automation_key(GRID)
+        .order(PadOrder::BottomUp)
+        .show_items(ui, &source, &mut |key, _| {
+            let pad = if *key < LOADED { numbered(*key).name(KIT[*key]) } else { numbered(*key) };
+            pad.dim(*key >= LOADED || *key == MUTED).lit(*key == HELD)
+        })
+        .into()
+}
+
 /// Sixteen pads with the sixth selected: the selection fill.
 #[story(PadGrid<'static, usize>, covers = [], drive = Drive::Never)]
 fn pad_grid_selected(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

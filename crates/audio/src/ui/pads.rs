@@ -118,12 +118,13 @@ pub struct Pad {
     /// The corner text.
     pub corner: Option<Label>,
     lit: bool,
+    dim: bool,
 }
 
 // `Common` has no equality, so a pad compares by what the host gave it.
 impl PartialEq for Pad {
     fn eq(&self, other: &Self) -> bool {
-        self.number == other.number && self.name == other.name && self.corner == other.corner && self.lit == other.lit
+        self.number == other.number && self.name == other.name && self.corner == other.corner && self.lit == other.lit && self.dim == other.dim
     }
 }
 
@@ -133,7 +134,7 @@ impl Pad {
         let number = number.into();
         let mut common = Common::new();
         common.label = number.clone();
-        Pad { common, number, name: None, corner: None, lit: false }
+        Pad { common, number, name: None, corner: None, lit: false, dim: false }
     }
 
     /// Sets the pad's name.
@@ -151,6 +152,13 @@ impl Pad {
     /// Shows the pad held: the pressed face. The host's item closure sets it from the pads it holds.
     pub fn lit(mut self, lit: bool) -> Self {
         self.lit = lit;
+        self
+    }
+
+    /// Shows the pad muted: its text in the faint ink, as a pad that holds nothing or is muted reads, while it is not
+    /// lit (a held pad keeps the pressed face's ink). The host's item closure sets it, as it sets [`lit`](Self::lit).
+    pub fn dim(mut self, dim: bool) -> Self {
+        self.dim = dim;
         self
     }
 }
@@ -376,6 +384,7 @@ impl Component for Pad {
                 .on(States::new(c(text.on_selected), c(text.on_selected), c(text.on_selected), c(text.disabled)))
                 .when(Flags::CHECKED, c(text.normal)),
             edge: c(colors.line.control_edge),
+            dim_ink: c(text.faint),
             height,
             line,
             inset,
@@ -411,7 +420,7 @@ impl Component for Pad {
         draw.fill(&shape, style.face);
         draw.fill(&shape, cx.resolve(&style.fill));
         draw.stroke(&shape, StrokeWidth::Thin, style.edge);
-        let ink = cx.resolve(&style.ink);
+        let ink = if self.dim && !self.lit { style.dim_ink } else { cx.resolve(&style.ink) };
         let room = rect.shrink(style.inset);
         if !room.is_positive() {
             return;
@@ -451,6 +460,8 @@ pub struct PadStyle {
     ink: Stateful<StyleColor>,
     /// The pad's edge: a control's boundary, so pads read apart.
     edge: StyleColor,
+    /// The text of a [`dim`](Pad::dim) pad that is not lit.
+    dim_ink: StyleColor,
     /// A pad's height, which is also its least width.
     height: f32,
     /// The height of a line of the pad's text.
