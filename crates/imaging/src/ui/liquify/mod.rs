@@ -90,7 +90,7 @@ use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::style::TypeRole;
 
-use canvas::MaskAtTexel;
+use canvas::{LayeredImageHistory, MaskAtTexel};
 use panel::backdrop_id;
 
 use crate::ui::warp::MeshLines;
@@ -274,6 +274,7 @@ pub struct LiquifyWorkspace {
     checkerboard: Checker,
     /// The backdrop the app was last asked for, while Show Backdrop is on.
     asked: Option<Option<u64>>,
+    backdrop_history: LayeredImageHistory,
     /// The zoom on screen at the end of the last pass, for the title.
     zoom_percent: f64,
     /// The timing of the latest stroke, as of the last pass.
@@ -323,6 +324,7 @@ impl LiquifyWorkspace {
             navigation: open.navigation,
             checkerboard: open.checkerboard,
             asked: None,
+            backdrop_history: LayeredImageHistory::default(),
             zoom_percent: 100.0,
             timing: None,
             cursor: None,
@@ -572,7 +574,10 @@ impl LiquifyWorkspace {
 
                     let backdrop = source.backdrop().filter(|_| work.edit.settings.show_backdrop);
                     let layering = BackdropLayering::of(backdrop.is_some(), work.edit.settings.backdrop_mode, work.edit.settings.backdrop_opacity);
-                    let layered = backdrop.filter(|_| !layering.is_plain()).map(|backdrop| LayeredImage::new(source.picture(), backdrop, layering));
+                    let selection = backdrop_id(work.edit.settings.backdrop);
+                    let layered = backdrop
+                        .filter(|_| !layering.is_plain())
+                        .map(|backdrop| LayeredImage::new(source.picture(), backdrop, layering).with_history(&mut work.backdrop_history, selection));
                     let image: &dyn RasterSource = match &layered {
                         Some(layered) => layered,
                         None => source.picture(),

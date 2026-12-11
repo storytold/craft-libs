@@ -1,11 +1,11 @@
 //! Liquify's canvas: the canvas tool, the backdrop layering, the freeze mask source, the lasso line, the mesh.
 
-mod backdrop;
+pub(crate) mod backdrop;
 pub(crate) mod lasso;
 mod mesh;
 
-pub(super) use backdrop::MaskAtTexel;
 pub use backdrop::{BackdropLayering, LayeredImage};
+pub(super) use backdrop::{LayeredImageHistory, MaskAtTexel};
 pub use lasso::{LassoLine, LassoLineStyle, LassoTone};
 pub use mesh::LiquifyMesh;
 
