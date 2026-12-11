@@ -55,15 +55,23 @@ pub struct SurfaceColors {
     /// The dots or grid an app may draw on the canvas outside the document. Equal to `canvas` (no
     /// pattern) unless the theme sets it.
     pub canvas_pattern: Rgba,
+    /// A full-window page with no document open (a start page); follows `canvas` unless pinned.
+    pub page: Rgba,
     /// Panels, bars and rails.
     pub panel: Rgba,
     /// Window chrome: title bars, toolbars, option bars, rulers and scrollbar tracks; follows
     /// `panel` unless pinned.
     pub chrome: Rgba,
+    /// The backdrop of a time lane, behind the clips and keys laid out along it: a timeline's tracks, the keyframe
+    /// lanes beside property rows. Follows `panel` unless pinned.
+    pub lane: Rgba,
     /// Popups, menus and dialogs.
     pub raised: Rgba,
     /// Fields and wells.
     pub sunken: Rgba,
+    /// The resting fill of a filled control (`Emphasis::Filled`): a neutral tile with no edge. Follows
+    /// `state.hover` unless pinned.
+    pub control: Rgba,
     /// The face of a knob that rides on a track: slider and switch thumbs. Light in both modes.
     pub knob: Rgba,
     /// Translucent cover behind modal surfaces.
@@ -112,6 +120,8 @@ pub struct LineColors {
     pub border: Rgba,
     /// The boundary of a control that must be seen to be used (fields, checkboxes).
     pub control_edge: Rgba,
+    /// The edge of an outlined neutral control (an outline or soft button); follows `text.muted` unless pinned.
+    pub outline: Rgba,
     /// The outline of a `surface.knob` face; clear where the face stands out on its own (dark
     /// mode).
     pub knob_edge: Rgba,
@@ -125,6 +135,9 @@ pub struct LineColors {
     pub grip: Rgba,
     /// Keyboard focus ring.
     pub focus: Rgba,
+    /// A quiet outline in the focus colour that marks a state rather than keyboard focus (a view ganged to another):
+    /// `line.focus` at half strength unless pinned.
+    pub focus_weak: Rgba,
 }
 
 /// The accent family.
@@ -167,6 +180,8 @@ pub struct AccentColors {
 pub struct StatusColors {
     /// Text and icons.
     pub fg: Rgba,
+    /// Status text on neutral row surfaces, including hover.
+    pub on_neutral: Rgba,
     /// Tinted background.
     pub bg: Rgba,
     /// Border around a `bg` area.
@@ -194,6 +209,8 @@ pub struct StateColors {
     pub disabled_fill: Rgba,
     /// Selected text and table cells: `accent.solid` at 27 %.
     pub text_selection: Rgba,
+    /// Selected text drawn on `text_selection`; follows `text.normal` unless pinned.
+    pub text_selection_ink: Rgba,
     /// Find results: `data.yellow` at 35 %.
     pub r#match: Rgba,
     /// The current find result: `status.warn.solid` at 43 %.
@@ -205,11 +222,20 @@ pub struct StateColors {
 /// Canvas overlays: selection paths, handles, guides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct OverlayColors {
-    /// Marks drawn over `halo` (the rotate cursor); handle outlines follow it.
+    /// Marks drawn over `halo`; handle outlines follow it.
     pub stroke: Rgba,
+    /// A painted pointer's marks over `halo`, a tool's icon included (the circle and crosshair keep their own ink);
+    /// follows `stroke` unless pinned.
+    pub cursor: Rgba,
     /// Bare lines on the canvas: a transform box, path outlines, a pen draft, warp boundaries.
     /// The accent itself, with no halo and no contrast pair, as guides are.
     pub line: Rgba,
+    /// A draft the pointer drags before it is committed: a shape being drawn, the outline of layers being moved.
+    /// Follows `line` unless pinned, and a theme's pin outlasts a user's accent, as `cursor`'s does.
+    pub ghost: Rgba,
+    /// The text caret of an editor on the canvas. Follows `stroke` unless pinned, and a theme's pin outlasts a user's
+    /// accent, as `cursor`'s does.
+    pub caret: Rgba,
     /// The outline drawn under overlays so they read on any image.
     pub halo: Rgba,
     /// Inside of handles.
@@ -220,6 +246,10 @@ pub struct OverlayColors {
     pub marquee: Rgba,
     /// Ruler guides, unless the host gives a guide its own colour.
     pub guide: Rgba,
+    /// The line that follows the pointer while a ruler guide is dragged, whatever colour the guides have.
+    pub guide_drag: Rgba,
+    /// The selected ruler guide, whatever colour the guides have, so it stands apart from them.
+    pub guide_selected: Rgba,
     /// Canvas grid.
     pub grid: Rgba,
     /// The light cells of the transparency checkerboard.
@@ -255,6 +285,16 @@ pub struct DataColors {
     pub backdrop: Rgba,
     /// The selected range's band on a histogram: `accent.solid` at 35 %.
     pub selection: Rgba,
+    /// The body of a caption clip that has no colour label, on a timeline's caption track.
+    pub clip_caption: Rgba,
+    /// The body of a selected caption clip that has no colour label.
+    pub clip_caption_selected: Rgba,
+    /// The body of a clip that stands for where a clip sits rather than which clip it is, with no colour label: an
+    /// inspector's lane header, a transition's mini timeline. Follows `surface.raised` unless pinned.
+    pub clip_neutral: Rgba,
+    /// The bar between two stacked panes of a timeline that parts them as a video editor does (its video and audio
+    /// tracks): black unless pinned.
+    pub pane_gap: Rgba,
 }
 
 /// Custom window caption (title bar) colours.
@@ -311,23 +351,37 @@ pub struct ColorTokens {
 impl ColorTokens {
     /// Every colour set to `c`; the starting point that derivation overwrites.
     pub(crate) const fn splat(c: Rgba) -> ColorTokens {
-        let status = StatusColors { fg: c, bg: c, border: c, solid: c, solid_hover: c, solid_pressed: c };
+        let status = StatusColors { fg: c, on_neutral: c, bg: c, border: c, solid: c, solid_hover: c, solid_pressed: c };
         ColorTokens {
             surface: SurfaceColors {
                 background: c,
                 canvas: c,
                 canvas_pattern: c,
+                page: c,
                 panel: c,
                 chrome: c,
+                lane: c,
                 raised: c,
                 sunken: c,
+                control: c,
                 knob: c,
                 scrim: c,
                 inverse: c,
                 shadow: c,
             },
             text: TextColors { normal: c, muted: c, faint: c, disabled: c, on_accent: c, on_strong: c, on_status: c, on_selected: c, on_inverse: c },
-            line: LineColors { divider: c, border: c, control_edge: c, knob_edge: c, frame: c, mark: c, grip: c, focus: c },
+            line: LineColors {
+                divider: c,
+                border: c,
+                control_edge: c,
+                outline: c,
+                knob_edge: c,
+                frame: c,
+                mark: c,
+                grip: c,
+                focus: c,
+                focus_weak: c,
+            },
             accent: AccentColors {
                 solid: c,
                 hover: c,
@@ -348,18 +402,24 @@ impl ColorTokens {
                 selected_hover: c,
                 disabled_fill: c,
                 text_selection: c,
+                text_selection_ink: c,
                 r#match: c,
                 match_current: c,
                 stripe: c,
             },
             overlay: OverlayColors {
                 stroke: c,
+                cursor: c,
                 line: c,
+                ghost: c,
+                caret: c,
                 halo: c,
                 handle_fill: c,
                 handle_stroke: c,
                 marquee: c,
                 guide: c,
+                guide_drag: c,
+                guide_selected: c,
                 grid: c,
                 checker_light: c,
                 checker_dark: c,
@@ -377,6 +437,10 @@ impl ColorTokens {
                 scope: c,
                 backdrop: c,
                 selection: c,
+                clip_caption: c,
+                clip_caption_selected: c,
+                clip_neutral: c,
+                pane_gap: c,
             },
             caption: CaptionColors { close_hover: c, close_pressed: c, close_text: c, disc: c, inactive: c, pressed: c },
             edge: EdgeColors { light: c, dark: c },
@@ -430,14 +494,20 @@ color_tokens! {
     SurfaceCanvas = "surface.canvas" => surface.canvas;
     /// `surface.canvas_pattern`
     SurfaceCanvasPattern = "surface.canvas_pattern" => surface.canvas_pattern;
+    /// `surface.page`
+    SurfacePage = "surface.page" => surface.page;
     /// `surface.panel`
     SurfacePanel = "surface.panel" => surface.panel;
     /// `surface.chrome`
     SurfaceChrome = "surface.chrome" => surface.chrome;
+    /// `surface.lane`
+    SurfaceLane = "surface.lane" => surface.lane;
     /// `surface.raised`
     SurfaceRaised = "surface.raised" => surface.raised;
     /// `surface.sunken`
     SurfaceSunken = "surface.sunken" => surface.sunken;
+    /// `surface.control`
+    SurfaceControl = "surface.control" => surface.control;
     /// `surface.knob`
     SurfaceKnob = "surface.knob" => surface.knob;
     /// `surface.scrim`
@@ -470,6 +540,8 @@ color_tokens! {
     LineBorder = "line.border" => line.border;
     /// `line.control_edge`
     LineControlEdge = "line.control_edge" => line.control_edge;
+    /// `line.outline`
+    LineOutline = "line.outline" => line.outline;
     /// `line.knob_edge`
     LineKnobEdge = "line.knob_edge" => line.knob_edge;
     /// `line.frame`
@@ -480,6 +552,8 @@ color_tokens! {
     LineGrip = "line.grip" => line.grip;
     /// `line.focus`
     LineFocus = "line.focus" => line.focus;
+    /// `line.focus_weak`
+    LineFocusWeak = "line.focus_weak" => line.focus_weak;
     /// `accent.solid`
     AccentSolid = "accent.solid" => accent.solid;
     /// `accent.hover`
@@ -502,6 +576,8 @@ color_tokens! {
     AccentOnSoft = "accent.on_soft" => accent.on_soft;
     /// `status.good.fg`
     StatusGoodFg = "status.good.fg" => status.good.fg;
+    /// `status.good.on_neutral`
+    StatusGoodOnNeutral = "status.good.on_neutral" => status.good.on_neutral;
     /// `status.good.bg`
     StatusGoodBg = "status.good.bg" => status.good.bg;
     /// `status.good.border`
@@ -514,6 +590,8 @@ color_tokens! {
     StatusGoodSolidPressed = "status.good.solid_pressed" => status.good.solid_pressed;
     /// `status.warn.fg`
     StatusWarnFg = "status.warn.fg" => status.warn.fg;
+    /// `status.warn.on_neutral`
+    StatusWarnOnNeutral = "status.warn.on_neutral" => status.warn.on_neutral;
     /// `status.warn.bg`
     StatusWarnBg = "status.warn.bg" => status.warn.bg;
     /// `status.warn.border`
@@ -526,6 +604,8 @@ color_tokens! {
     StatusWarnSolidPressed = "status.warn.solid_pressed" => status.warn.solid_pressed;
     /// `status.bad.fg`
     StatusBadFg = "status.bad.fg" => status.bad.fg;
+    /// `status.bad.on_neutral`
+    StatusBadOnNeutral = "status.bad.on_neutral" => status.bad.on_neutral;
     /// `status.bad.bg`
     StatusBadBg = "status.bad.bg" => status.bad.bg;
     /// `status.bad.border`
@@ -538,6 +618,8 @@ color_tokens! {
     StatusBadSolidPressed = "status.bad.solid_pressed" => status.bad.solid_pressed;
     /// `status.info.fg`
     StatusInfoFg = "status.info.fg" => status.info.fg;
+    /// `status.info.on_neutral`
+    StatusInfoOnNeutral = "status.info.on_neutral" => status.info.on_neutral;
     /// `status.info.bg`
     StatusInfoBg = "status.info.bg" => status.info.bg;
     /// `status.info.border`
@@ -560,6 +642,8 @@ color_tokens! {
     StateDisabledFill = "state.disabled_fill" => state.disabled_fill;
     /// `state.text_selection`
     StateTextSelection = "state.text_selection" => state.text_selection;
+    /// `state.text_selection_ink`
+    StateTextSelectionInk = "state.text_selection_ink" => state.text_selection_ink;
     /// `state.match`
     StateMatch = "state.match" => state.r#match;
     /// `state.match_current`
@@ -568,8 +652,14 @@ color_tokens! {
     StateStripe = "state.stripe" => state.stripe;
     /// `overlay.stroke`
     OverlayStroke = "overlay.stroke" => overlay.stroke;
+    /// `overlay.cursor`
+    OverlayCursor = "overlay.cursor" => overlay.cursor;
     /// `overlay.line`
     OverlayLine = "overlay.line" => overlay.line;
+    /// `overlay.ghost`
+    OverlayGhost = "overlay.ghost" => overlay.ghost;
+    /// `overlay.caret`
+    OverlayCaret = "overlay.caret" => overlay.caret;
     /// `overlay.halo`
     OverlayHalo = "overlay.halo" => overlay.halo;
     /// `overlay.handle_fill`
@@ -580,6 +670,10 @@ color_tokens! {
     OverlayMarquee = "overlay.marquee" => overlay.marquee;
     /// `overlay.guide`
     OverlayGuide = "overlay.guide" => overlay.guide;
+    /// `overlay.guide_drag`
+    OverlayGuideDrag = "overlay.guide_drag" => overlay.guide_drag;
+    /// `overlay.guide_selected`
+    OverlayGuideSelected = "overlay.guide_selected" => overlay.guide_selected;
     /// `overlay.grid`
     OverlayGrid = "overlay.grid" => overlay.grid;
     /// `overlay.checker_light`
@@ -624,6 +718,14 @@ color_tokens! {
     DataBackdrop = "data.backdrop" => data.backdrop;
     /// `data.selection`
     DataSelection = "data.selection" => data.selection;
+    /// `data.clip_caption`
+    DataClipCaption = "data.clip_caption" => data.clip_caption;
+    /// `data.clip_caption_selected`
+    DataClipCaptionSelected = "data.clip_caption_selected" => data.clip_caption_selected;
+    /// `data.clip_neutral`
+    DataClipNeutral = "data.clip_neutral" => data.clip_neutral;
+    /// `data.pane_gap`
+    DataPaneGap = "data.pane_gap" => data.pane_gap;
     /// `caption.close_hover`
     CaptionCloseHover = "caption.close_hover" => caption.close_hover;
     /// `caption.close_pressed`
@@ -647,15 +749,17 @@ impl ColorToken {
     /// (`surface.*` except `scrim` and `shadow`); those must be opaque.
     pub const fn is_opaque_surface(self) -> bool {
         use ColorToken::{
-            SurfaceBackground, SurfaceCanvas, SurfaceCanvasPattern, SurfaceChrome, SurfaceInverse, SurfaceKnob, SurfacePanel, SurfaceRaised,
-            SurfaceSunken,
+            SurfaceBackground, SurfaceCanvas, SurfaceCanvasPattern, SurfaceChrome, SurfaceInverse, SurfaceKnob, SurfaceLane, SurfacePage,
+            SurfacePanel, SurfaceRaised, SurfaceSunken,
         };
         matches!(
             self,
             SurfaceBackground
                 | SurfaceCanvas
                 | SurfaceCanvasPattern
+                | SurfacePage
                 | SurfaceChrome
+                | SurfaceLane
                 | SurfacePanel
                 | SurfaceRaised
                 | SurfaceSunken

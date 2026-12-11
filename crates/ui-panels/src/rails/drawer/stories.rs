@@ -25,7 +25,7 @@ fn staged<'a>(
     let open = data.value("open", false);
     let Some(opener) = rail.edit_toolbar.as_ref() else { return rail.into() };
     let mut fresh = false;
-    if crate::contract::clicked(opener) {
+    if rail.edit_toolbar_clicked || rail.edit_toolbar_row {
         *open = !*open;
         fresh = *open;
     }
@@ -94,7 +94,7 @@ fn beside_rail(ui: &mut Ui, data: &mut StoryData, kind: DrawerKind, open_at_star
     let rail = ToolRail::new("Tools", &slots, &BRUSH, &last).edit_toolbar("Edit Toolbar").show_rail(ui, |_, _| {});
     let open = data.value("open", open_at_start);
     let Some(opener) = rail.edit_toolbar.as_ref() else { return rail.into() };
-    if crate::contract::clicked(opener) {
+    if rail.edit_toolbar_clicked || rail.edit_toolbar_row {
         *open = !*open;
     }
     if !*open {
