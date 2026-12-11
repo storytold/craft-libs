@@ -1100,6 +1100,11 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
         // A recorder reads every press as a chord; no intent of the key table applies to it.
         return PressRoute::Chord;
     }
+    // A canvas that leaves the arrows to the app leaves each before it means anything here (Alt+Down an Open), with Tab
+    // kept too.
+    if is_arrow(press.key) && stop.keys.leaves_arrows() {
+        return PressRoute::Free;
+    }
     let chord = Chord { mods: press.mods, key: press.key };
     match keys::intent(os, press.key, press.mods, stop.role) {
         Some(Intent::Move(mv, mods)) => {

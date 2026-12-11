@@ -230,6 +230,12 @@ pub struct Canvas<'a> {
     /// arrows that turn its pages.
     #[prop]
     body_nudges: NudgeMods,
+    /// Whether the canvas leaves the arrows to the app's shortcuts, focused or with nothing focused: its
+    /// tool and its body's session controls get no nudges, and [`body_nudges`](Self::body_nudges) does not apply. For a
+    /// picture whose app steps something else with them (a video monitor, where they step frames). A control in the body
+    /// that has the focus itself still takes its arrows. Ignored with [`editor`](Self::editor).
+    #[prop]
+    arrows_to_app: bool,
     /// Chords the canvas claims in addition to its own key policy while focused, through `KeyUse::with_claims`.
     /// An empty list leaves the existing policy unchanged.
     #[prop]
@@ -401,6 +407,7 @@ impl<'a> Canvas<'a> {
             ruler_output: None,
             keys_to_body: false,
             body_nudges: NudgeMods::NONE,
+            arrows_to_app: false,
             key_claims: &[],
             editor: None,
             inactive_edits: EditSet::NONE,
@@ -1412,7 +1419,11 @@ impl Component for Canvas<'_> {
                 if self.editor_command_keys { keys.with_command_keys() } else { keys }
             }
             None => {
-                let keys = Self::KEYS.with_nudge_mods(NudgeMods::STEPS.union(self.body_nudges));
+                let keys = if self.arrows_to_app {
+                    Self::KEYS.without_nudges()
+                } else {
+                    Self::KEYS.with_nudge_mods(NudgeMods::STEPS.union(self.body_nudges))
+                };
                 if self.keeps_tab { keys.with_keep(KeepKeys::Tab) } else { keys }
             }
         };

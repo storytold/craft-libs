@@ -110,6 +110,9 @@ impl State {
             Some(pressed) => self.stop_of_focus().is_some_and(|focused| focused.stop.key() == pressed.stop.key()),
             None => at.target.is_some() && at.target == self.focus_now,
         };
+        if on_focused {
+            self.quieted = self.stop_of_focus().map(|rec| rec.stop.key());
+        }
         let text_rec = self.stop_of_focus().filter(|stop| stop.stop.text);
         let text_stop = text_rec.as_ref().map(|stop| stop.stop.id);
         let held = !on_focused && text_rec.as_ref().is_some_and(|stop| stop.stop.keys.holds_drafts) && (at.over_focus || self.press.holds(&at.under));

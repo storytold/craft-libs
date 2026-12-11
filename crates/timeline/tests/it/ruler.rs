@@ -12,10 +12,12 @@ use craft_timeline::ui::{
     RangeGrab, RulerLook, RulerWithMarkers, SplitMarks, TimeAxis, TimelineLook, TimelineRuler, TimelineView, ruler_ladder, ruler_ticks,
 };
 use craft_timeline::{FrameRate, Marker, MarkerId, SnapTargets, Tick, TimeFormat, TimeRange, TimeView};
+use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::dialog::{DialogStack, StackDialog as _};
 use craft_ui::runtime::env::with_env;
 use craft_ui::runtime::open::OpenRequest;
+use craft_ui::testing::focus::focus_visible;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Rect, pos2, vec2};
 
@@ -381,6 +383,52 @@ fn escape_during_a_scrub_gives_back_the_time_it_began_at() {
     assert_eq!(ruler.playhead(), began, "Escape gave back the time the scrub began at");
     ruler.fixture.release_at(from + vec2(100.0, 0.0));
     assert_eq!(ruler.playhead(), began, "the release after Escape scrubs nothing");
+}
+
+/// A ruler the mouse scrubbed shows no focus ring when a key is pressed during the drag or after it, though the arrows
+/// step the playhead; one the keyboard came to shows it.
+#[trial]
+fn a_scrubbed_ruler_shows_its_focus_ring_only_once_the_keyboard_comes_to_it() {
+    let playhead = Rc::new(RefCell::new(secs(5.0)));
+    let bound = playhead.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Button::new("Before").show(ui);
+        let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+        let format = TimeFormat::timecode(FrameRate::FPS_30);
+        TimelineView::new("Time", Bind::bound(&mut view), format, secs(60.0)).strip().show(ui, |ui, _| {
+            TimelineRuler::new("Time ruler", Bind::bound(&mut *bound.borrow_mut())).show(ui);
+        });
+    });
+    fixture.room(vec2(600.0, 160.0));
+    fixture.settle();
+    let from = fixture.by_label("Time ruler").expect("the ruler").rect.center();
+    let ring = |fixture: &Fixture| fixture.focused().is_some_and(|id| focus_visible(fixture.ctx(), id));
+
+    fixture.drag_hold_at(from, vec2(60.0, 0.0));
+    fixture.key(Key::K, Modifiers::NONE).settle();
+    assert!(!ring(&fixture), "a key pressed during the drag shows no ring");
+    fixture.release_at(from + vec2(60.0, 0.0));
+    fixture.settle();
+    let ruler = fixture.focused().expect("the press focuses the ruler");
+    let scrubbed = *playhead.borrow();
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert!(*playhead.borrow() > scrubbed, "the arrow steps the playhead");
+    assert!(!ring(&fixture), "a key pressed after the drag shows no ring");
+
+    fixture.key(Key::Tab, Modifiers::SHIFT).settle();
+    assert_ne!(fixture.focused(), Some(ruler), "Shift+Tab leaves the ruler");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(fixture.focused(), Some(ruler), "Tab comes back to the ruler");
+    assert!(ring(&fixture), "the ruler the keyboard came to shows its ring");
+
+    fixture.drag_at(from, vec2(-60.0, 0.0));
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert_eq!(fixture.focused(), Some(ruler), "the ruler keeps the focus");
+    assert!(!ring(&fixture), "a scrub of the ruler the keyboard came to puts its ring away too");
+    fixture.key(Key::Tab, Modifiers::SHIFT).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(fixture.focused(), Some(ruler), "Tab comes back to the ruler again");
+    assert!(ring(&fixture), "and shows its ring again");
 }
 
 /// With Snap on, a scrub ends on a target it comes near, and moves freely where none is near, even with the

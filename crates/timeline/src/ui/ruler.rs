@@ -365,6 +365,8 @@ fn rows(rect: Rect, style: &TimelineRulerStyle) -> (Rect, Rect, Rect) {
 ///   of an inspector's keyframe lanes.
 /// - Keyboard: one Tab stop. Left and Right step the playhead one frame (Shift: five), Home and End go to the start
 ///   and the end; each a `Set`.
+/// - A press focuses it without its focus ring, so a key pressed during a scrub or after it draws no box round the
+///   ruler; the ring shows once the keyboard comes to it.
 /// - A secondary click reports the time under it in [`TimelineRulerResponse::context`]; the Menu key, Shift+F10 or
 ///   AccessKit's `ShowContextMenu` on the ruler's node report the playhead there.
 /// - A vertical wheel over the ruler zooms the enclosing `TimelineView` about the pointer, focused or not.
@@ -766,7 +768,7 @@ fn bracket_points(axis: &TimeAxis, rect: Rect, style: &TimelineRulerStyle, brack
 impl Component for TimelineRuler<'_> {
     const ROLE: Role = Role::SLIDER;
     const OVERLAYS: bool = false;
-    const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_activate(ActivateKeys::Neither).with_moves();
+    const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_activate(ActivateKeys::Neither).with_moves().with_quiet_press();
     type Style = TimelineRulerStyle;
     type Output = TimelineRulerResponse;
 

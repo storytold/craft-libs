@@ -90,6 +90,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Hosts must pass the Out mark itself, not the span's end. A host that passes the span's end gets the lanes' wash and
   a waveform strip's shade one frame too long, as the ruler's band already was, and Out's snap one frame late.
 
+### Timeline ruler focus ring, and arrows a canvas leaves to the app
+
+- craft-timeline: a mouse press on a `TimelineRuler` no longer leads to its focus ring; a key pressed during a scrub or
+  after it draws none. Tab to the ruler still shows it, until the next press. Any component can ask for this with the new
+  `KeyUse::quiet_press` (`KeyUse::with_quiet_press`).
+- craft-ui-canvas: `Canvas::arrows_to_app(true)` leaves the arrows to the app's shortcuts, with the
+  canvas focused or nothing focused. An app's own canvas (`focus::host_canvas`) does the same with the new
+  `KeyUse::without_nudges`. Both are opt-in.
+
 ### craft-naming: file-name templates (new crate)
 
 - LightCraft's file-name template engine, moved here unchanged and no longer tied to its catalog: tokens

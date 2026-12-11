@@ -378,6 +378,10 @@ pub struct KeyUse {
     /// The component keeps plain Tab (`KeepKeys::Tab`) but not Shift+Tab, which moves the focus out of it as from any
     /// stop: a canvas text editor whose host has no Tab keys of its own types Tab and leaves on Shift+Tab.
     pub shift_tab_leaves: bool,
+    /// A press on the component, focused before or not, leaves it without its focus ring, for the keys pressed after it
+    /// too: the ring shows once the keyboard moves the focus to it. For a surface the mouse scrubs and whose keys move what it
+    /// already draws (a timeline's ruler and its playhead).
+    pub quiet_press: bool,
 }
 
 /// Where a dialog with the default first focus (`Initial::FirstField`) puts the focus when it opens.
@@ -429,6 +433,7 @@ impl KeyUse {
         holds_drafts: false,
         command_keys: false,
         shift_tab_leaves: false,
+        quiet_press: false,
     };
     /// A divider between panes: it takes the arrows as moves of its value, but it is no document and no canvas tool, so
     /// it marks no window as showing a document and takes no nudges.
@@ -475,6 +480,7 @@ impl KeyUse {
             holds_drafts: false,
             command_keys: false,
             shift_tab_leaves: false,
+            quiet_press: false,
         }
     }
 
@@ -581,6 +587,20 @@ impl KeyUse {
         self
     }
 
+    /// The same use of a document canvas (`chrome_key`) leaving the arrows to the app's shortcuts, with the canvas or
+    /// nothing focused: none of them nudges its content.
+    pub const fn without_nudges(mut self) -> Self {
+        self.nudge = false;
+        self.nudge_mods = NudgeMods::NONE;
+        self
+    }
+
+    /// The same use showing no focus ring after a press on the component (`quiet_press`).
+    pub const fn with_quiet_press(mut self) -> Self {
+        self.quiet_press = true;
+        self
+    }
+
     /// Whether the component is a document canvas's editor part: the document (`chrome_key`) holding its editor's
     /// text keys. It types letters as a text field does, but it is the document the window's menu keys act over, not
     /// a field inside the chrome.
@@ -593,6 +613,12 @@ impl KeyUse {
     /// nothing focused.
     pub const fn keeps_arrow_mods(&self, mods: Mods) -> bool {
         self.nudge || self.nudge_mods.contains(mods)
+    }
+
+    /// Whether the component is a document canvas that leaves every arrow to the app's shortcuts (`without_nudges`),
+    /// whatever keys it keeps.
+    pub(crate) const fn leaves_arrows(&self) -> bool {
+        self.chrome_key && !self.nudge && matches!(self.nudge_mods, NudgeMods::NONE)
     }
 
     /// Whether the component claims `chord`.
