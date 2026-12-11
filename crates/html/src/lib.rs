@@ -38,6 +38,8 @@ struct ReadmeExamples;
 pub mod doc;
 mod entity;
 mod lex;
+#[cfg(feature = "mhtml")]
+pub mod mhtml;
 #[cfg(feature = "standalone")]
 pub mod standalone;
 

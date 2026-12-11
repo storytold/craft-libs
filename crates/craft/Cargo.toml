@@ -606,6 +606,7 @@ host-winit-adapter = ["craft-host/winit-adapter"]
 
 html = ["dep:craft-html"]
 html-flow = ["html", "craft-html/flow"]
+html-mhtml = ["html", "craft-html/mhtml"]
 html-standalone = ["html", "craft-html/standalone"]
 
 http-url = ["dep:craft-http-url"]

@@ -13,6 +13,8 @@ workspace = true
 [features]
 # HTML documents: read into and written from the craft-flow model and a craft-wordmodel Document.
 flow = ["dep:craft-codepage", "dep:craft-flow", "dep:craft-math", "dep:craft-mime", "dep:craft-wordmodel", "dep:encoding_rs"]
+# Resolve HTML references within a MIME web archive.
+mhtml = ["dep:craft-mime", "dep:url"]
 # Standalone portable HTML document writer.
 standalone = ["dep:craft-mime"]
 
@@ -23,6 +25,7 @@ craft-math = { workspace = true, optional = true }
 craft-mime = { workspace = true, features = ["detect"], optional = true }
 craft-wordmodel = { workspace = true, optional = true }
 encoding_rs = { workspace = true, optional = true }
+url = { version = "2.5.8", optional = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

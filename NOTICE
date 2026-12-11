@@ -5,6 +5,10 @@ Licensed under the MIT License or the Apache License, Version 2.0, at your optio
 
 Third-party material
 
+The optional `craft-html` MHTML resolver uses the unmodified `url` crate (2.5.8)
+by the rust-url contributors for HTML base validation. It is licensed under
+MIT OR Apache-2.0. See https://github.com/servo/rust-url.
+
 Windows oracle process cleanup
 
 `craft-testkit` uses the unmodified `process-wrap` 11.0.0 dependency by Félix Saparelli
