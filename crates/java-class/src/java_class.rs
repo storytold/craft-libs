@@ -773,12 +773,15 @@ fn const_display(pool: &[Const], idx: u16) -> String {
 }
 
 /// The key under which `Names` keeps the length of `const_display(pool, idx)`: the Utf8 a
-/// `String`, `Class` or `MethodType` constant copies, otherwise the constant itself.
+/// `String`, `Class` or `MethodType` constant copies, the `NameAndType` a `Dynamic` constant
+/// copies, otherwise the constant itself. `Dynamic` entries over one `NameAndType` differ in
+/// length only by the digits of their bootstrap index, so they share the first length kept.
 fn const_text_key(pool: &[Const], idx: u16) -> (&'static str, u16) {
     match pool.get(idx as usize) {
         Some(Const::String(s)) => ("const-string", *s),
         Some(Const::Class(n)) => ("const-class", *n),
         Some(Const::MethodType(d)) => ("const-method-type", *d),
+        Some(Const::Dynamic(_, nat)) => ("const-dynamic", *nat),
         _ => ("const", idx),
     }
 }
