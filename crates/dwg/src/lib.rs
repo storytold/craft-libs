@@ -4102,6 +4102,39 @@ mod tests {
         assert_eq!(String::from_utf8(out).unwrap(), String::from_utf8(dxf).unwrap().replacen("AC1015", "AC1032", 1));
     }
 
+    /// Declared as 2007 or later, `declare_version` leaves the escapes CADCraft's R2000 DXF writes
+    /// alone; `decode_escapes`, which `convert` runs on it, turns them into their characters (a
+    /// surrogate pair into one), and an escaped backslash (`\U+005C`) gives back a literal
+    /// escape. A malformed escape stays as it is, and so does one for a line break, so no value is
+    /// cut in two; acadrust drops a lone surrogate.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn declare_version_decodes_escapes_for_utf8_versions() {
+        let cases: [(&[u8], &str); 7] = [
+            (b"A\\U+00E7\\U+00E3o", "Ação"),
+            (b"M\xe9dia \\U+03A9 \\U+6F22", "Média Ω 漢"),
+            (b"\\U+D83D\\U+DE00!", "😀!"),
+            (b"\\U+005CU+00E9", "\\U+00E9"),
+            (b"\\U+00G9 \\U+12", "\\U+00G9 \\U+12"),
+            (b"\\U+D800x", "x"),
+            (b"a\\U+000Ab", "a\\U+000Ab"),
+        ];
+        for (value, want) in cases {
+            let out = native::declare_version(&r2000(value), acadrust::DxfVersion::AC1032).unwrap();
+            let out = std::str::from_utf8(&out).unwrap();
+            let out = native::decode_escapes(out).unwrap_or_else(|| out.to_string());
+            let doc = acadrust::DxfReader::from_reader(std::io::Cursor::new(out.into_bytes())).unwrap().read().unwrap();
+            let text = doc.entities().find_map(|e| match e {
+                acadrust::entities::EntityType::Text(t) => Some(t.value.clone()),
+                _ => None,
+            });
+            assert_eq!(text.as_deref(), Some(want), "{}", String::from_utf8_lossy(value));
+        }
+        // Read as an older version the escapes stay for acadrust's code page reader.
+        let legacy = native::declare_version(&r2000(b"A\\U+00E7"), acadrust::DxfVersion::AC1018).unwrap();
+        assert!(legacy.windows(8).any(|w| w == b"A\\U+00E7"), "{}", String::from_utf8_lossy(&legacy));
+    }
+
     /// The code-page escapes of each line are decoded as acadrust decodes them before 2007
     /// (a surrogate pair into one character, `\M+` too); a line whose escapes stand for a line
     /// break keeps them, and text without escapes gives nothing.
