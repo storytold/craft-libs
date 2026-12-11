@@ -2042,8 +2042,23 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     && scene.permissions(panel).floatable
                     && (scene.config.float_on_empty_drop || !ui.ctx().content_rect().contains(*pointer))
             });
-        let torn = torn.map(|(panel, pointer)| {
-            float_drop(&DragUnit::Panel(panel.clone()), scene.space, pointer, Some(fitted(ui, panel)), None, scene.rtl).action
+        // A group in an OS window reports the pointer in that window's points. Its panel floats in an OS window too,
+        // which goes on the desktop where it was let go, also outside the main window, at the panel's own float size,
+        // else the group's own size (a minimized group's expanded one, as the float opens expanded): its rect is in
+        // the main window's points, as the floating layout's, and not fitted into the main window.
+        let viewport = ui.ctx().viewport_id();
+        let host = WindowHost::of(ui.ctx());
+        let os_window = (viewport != ViewportId::ROOT).then(|| host.facts(viewport).zip(host.facts(ViewportId::ROOT))).flatten();
+        let torn = torn.map(|(panel, pointer)| match os_window {
+            Some((own, main)) => {
+                let at = pointer + (own.inner.min - main.inner.min);
+                let size = scene.space.panel(panel).unwrap_or_else(|| {
+                    let body = if look.minimized { fitted(ui, panel).y } else { rect.height() };
+                    Vec2::new(rect.width(), body + scene.space.chrome)
+                });
+                Action::float(panel.clone(), Rect::from_min_size(at - Vec2::new(size.x * 0.5, scene.space.chrome * 0.5), size))
+            }
+            None => float_drop(&DragUnit::Panel(panel.clone()), scene.space, pointer, Some(fitted(ui, panel)), None, scene.rtl).action,
         });
         // A document's tab shows its panel, as the panel's own tab does, and names the document to the host.
         let document = output.picked_document.and_then(|(key, document)| Some((scene.panel(key)?, document)));
