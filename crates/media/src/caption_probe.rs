@@ -2,7 +2,7 @@
 //!
 //! Coverage is limited to finalized MP4/MOV (dedicated tracks and AVC CEA-608 SEI) and
 //! Matroska/WebM (dedicated tracks; absence only for supported audio-only inventories).
-//! The in-band profile is the ATSC A/53 Part 4 data registered in H.264 Annex D SEI,
+//! The in-band profile covers CEA-608 field 1 in ATSC A/53 Part 4 data registered in H.264 Annex D SEI,
 //! as described in DASH-IF IOP v3.3, “SCTE-128/CEA-608/708 Closed Captioning.” Presence
 //! does not mean a displayable cue.
 
@@ -17,8 +17,13 @@ pub enum Coverage {
     Unknown,
 }
 
+const MAX_TRACKS: usize = 64;
+const MAX_SAMPLES: usize = 131_072;
+
 /// Probe an entire, local media file supplied in memory. The caller can lower the 32 MiB
-/// input and AVC scan ceiling with `max_bytes`. This probe does not fetch external sources.
+/// input and AVC scan ceiling with `max_bytes`. Inventory limits are 64 tracks and
+/// 131,072 samples across tracks, with a 4 MiB MP4 movie-header limit.
+/// This probe does not fetch external sources.
 pub fn probe(bytes: &[u8], max_bytes: usize) -> Coverage {
     let limit = max_bytes.min(32 * 1024 * 1024);
     if bytes.len() > limit {
@@ -49,6 +54,7 @@ pub fn probe(bytes: &[u8], max_bytes: usize) -> Coverage {
 mod mp4 {
     use std::ops::Range;
 
+    use super::{MAX_SAMPLES, MAX_TRACKS};
     use crate::bitstream::{length_prefixed_nals, unescape_rbsp};
     use crate::isobmff::boxes::{BoxIter, BoxRef};
     use crate::isobmff::{CodecConfig, Track, TrackKind};
@@ -56,36 +62,43 @@ mod mp4 {
     pub(super) fn probe(bytes: &[u8], mut remaining: usize) -> Option<bool> {
         let movie = box_of(bytes, b"moov")?;
         let media = box_of(bytes, b"mdat")?.payload_range();
-        let file = crate::isobmff::open(bytes).ok()?;
-        // The progressive inventory is bounded by its exact moov and mdat. Fragmented
-        // demux can intentionally omit a cut final fragment, which cannot certify absence.
-        if file.fragmented || file.fragment_count != 0 || file.timescale == 0 || file.tracks.len() > 64 {
+        if movie.payload.len() > 4 * 1024 * 1024 {
             return None;
         }
-        let mut tracks = file.tracks.iter();
+        if BoxIter::new(bytes).any(|entry| entry.is_ok_and(|entry| entry.kind == *b"moof")) {
+            return None;
+        }
+        let inventory = inventory(movie.payload, MAX_TRACKS, MAX_SAMPLES)?;
+        let file = crate::isobmff::open(bytes).ok()?;
+        if file.fragmented || file.fragment_count != 0 || file.timescale == 0 || inventory.len() != file.tracks.len() {
+            return None;
+        }
+        let mut ids = std::collections::HashSet::with_capacity(file.tracks.len());
+        if !file.tracks.iter().all(|track| track.id != 0 && ids.insert(track.id)) {
+            return None;
+        }
+        if file
+            .tracks
+            .iter()
+            .any(|t| t.references.iter().any(|(kind, targets)| *kind == *b"chap" && targets.iter().any(|id| !ids.contains(id) || *id == t.id)))
+        {
+            return None;
+        }
         let mut complete = true;
         let mut av = false;
-        for entry in BoxIter::new(movie.payload) {
-            let entry = entry.ok()?;
-            if entry.kind != *b"trak" {
-                continue;
-            }
-            let track = tracks.next()?;
-            if track.id == 0 || file.tracks.iter().filter(|t| t.id == track.id).count() != 1 {
-                return None;
-            }
+        for ((trak, declared), track) in inventory.into_iter().zip(&file.tracks) {
             av |= matches!(track.kind, TrackKind::Video | TrackKind::Audio);
             let chapter = file.tracks.iter().any(|t| t.references.iter().any(|(kind, ids)| *kind == *b"chap" && ids.contains(&track.id)));
-            match inspect_track(bytes, entry.payload, track, &media, chapter, &mut remaining) {
+            match inspect_track(bytes, trak, declared, track, &media, chapter, &mut remaining) {
                 Some(true) => return Some(true),
                 Some(false) => {}
                 None => complete = false,
             }
         }
-        (complete && av && tracks.next().is_none()).then_some(false)
+        (complete && av).then_some(false)
     }
 
-    fn box_of<'a>(bytes: &'a [u8], name: &[u8; 4]) -> Option<BoxRef<'a>> {
+    fn unique_box<'a>(bytes: &'a [u8], name: &[u8; 4]) -> Option<Option<BoxRef<'a>>> {
         let mut found = None;
         for entry in BoxIter::new(bytes) {
             let entry = entry.ok()?;
@@ -93,20 +106,129 @@ mod mp4 {
                 return None;
             }
         }
-        found
+        Some(found)
     }
 
-    fn inspect_track(bytes: &[u8], trak: &[u8], track: &Track, media: &Range<usize>, chapter: bool, remaining: &mut usize) -> Option<bool> {
-        let mdia = box_of(trak, b"mdia")?.payload;
-        let minf = box_of(mdia, b"minf")?.payload;
-        let stbl = box_of(minf, b"stbl")?.payload;
-        let sample_sizes = box_of(stbl, b"stsz")?.payload;
-        let declared = u32::from_be_bytes(sample_sizes.get(8..12)?.try_into().ok()?) as usize;
-        // The reader can legitimately return only the prefix mapped by stsc, or split
-        // QuickTime PCM chunks. Require exact, nonempty coverage for this probe.
-        if declared == 0 || declared != track.samples.len() || declared > 131_072 || track.timescale == 0 {
+    fn box_of<'a>(bytes: &'a [u8], name: &[u8; 4]) -> Option<BoxRef<'a>> {
+        unique_box(bytes, name)?
+    }
+
+    fn word(bytes: &[u8], offset: usize) -> Option<usize> {
+        Some(u32::from_be_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?) as usize)
+    }
+
+    fn inventory(movie: &[u8], max_tracks: usize, mut samples_left: usize) -> Option<Vec<(&[u8], usize)>> {
+        // Bound the tables before the tolerant demuxer allocates or expands their samples.
+        // Fragmented and compact-size variants are outside this probe's coverage.
+        let mut tracks = Vec::new();
+        for entry in BoxIter::new(movie) {
+            let entry = entry.ok()?;
+            match &entry.kind.0 {
+                b"mvex" => return None,
+                b"trak" if tracks.len() < max_tracks => {}
+                b"trak" => return None,
+                _ => continue,
+            }
+            box_of(entry.payload, b"tkhd")?;
+            if let Some(tref) = unique_box(entry.payload, b"tref")?
+                && let Some(chap) = unique_box(tref.payload, b"chap")?
+                && (chap.payload.is_empty() || !chap.payload.len().is_multiple_of(4))
+            {
+                return None;
+            }
+            let mdia = box_of(entry.payload, b"mdia")?.payload;
+            box_of(mdia, b"mdhd")?;
+            box_of(mdia, b"hdlr")?;
+            let minf = box_of(mdia, b"minf")?.payload;
+            let stbl = box_of(minf, b"stbl")?.payload;
+            if unique_box(stbl, b"stz2")?.is_some() {
+                return None;
+            }
+            let sizes = box_of(stbl, b"stsz")?.payload;
+            let samples = word(sizes, 8)?;
+            samples_left = samples_left.checked_sub(samples)?;
+            let size_bytes = if word(sizes, 4)? == 0 { samples.checked_mul(4)? } else { 0 };
+            if samples == 0 || sizes.len() != 12 + size_bytes {
+                return None;
+            }
+            let (offsets, width) = match (unique_box(stbl, b"stco")?, unique_box(stbl, b"co64")?) {
+                (Some(box_), None) => (box_.payload, 4),
+                (None, Some(box_)) => (box_.payload, 8),
+                _ => return None,
+            };
+            let chunk_count = table_rows(offsets, width, samples)?;
+            let mapping = box_of(stbl, b"stsc")?.payload;
+            table_rows(mapping, 12, chunk_count)?;
+            if mapped_samples(mapping.get(8..)?, chunk_count)? != samples {
+                return None;
+            }
+            let durations = box_of(stbl, b"stts")?.payload;
+            table_rows(durations, 8, samples)?;
+            let timed = durations.get(8..)?.as_chunks::<8>().0.iter().try_fold(0usize, |n, row| n.checked_add(word(row, 0)?))?;
+            if timed != samples {
+                return None;
+            }
+            let descriptions = box_of(stbl, b"stsd")?.payload;
+            let declared_descriptions = word(descriptions, 4)?;
+            if declared_descriptions == 0 || declared_descriptions > super::MAX_TRACKS {
+                return None;
+            }
+            let actual_descriptions = BoxIter::new(descriptions.get(8..)?).try_fold(0usize, |n, entry| entry.ok().map(|_| n + 1))?;
+            if actual_descriptions != declared_descriptions {
+                return None;
+            }
+            for (kind, width) in [(b"ctts", 8), (b"stss", 4)] {
+                if let Some(table) = unique_box(stbl, kind)? {
+                    table_rows(table.payload, width, samples)?;
+                }
+            }
+            tracks.push((entry.payload, samples));
+        }
+        (!tracks.is_empty()).then_some(tracks)
+    }
+
+    fn table_rows(bytes: &[u8], width: usize, limit: usize) -> Option<usize> {
+        let count = word(bytes, 4)?;
+        (count != 0 && count <= limit && bytes.len() == 8 + count.checked_mul(width)?).then_some(count)
+    }
+
+    fn mapped_samples(rows: &[u8], chunks: usize) -> Option<usize> {
+        let (rows, tail) = rows.as_chunks::<12>();
+        if !tail.is_empty() || word(rows.first()?, 0)? != 1 {
             return None;
         }
+        let mut mapped = 0usize;
+        for (i, row) in rows.iter().enumerate() {
+            let start = word(row, 0)?;
+            let end = match rows.get(i + 1) {
+                Some(next) => word(next, 0)?,
+                None => chunks + 1,
+            };
+            let per_chunk = word(row, 4)?;
+            if start >= end || end > chunks + 1 || per_chunk == 0 || word(row, 8)? == 0 {
+                return None;
+            }
+            mapped = mapped.checked_add((end - start).checked_mul(per_chunk)?)?;
+        }
+        Some(mapped)
+    }
+
+    fn inspect_track(
+        bytes: &[u8],
+        trak: &[u8],
+        declared: usize,
+        track: &Track,
+        media: &Range<usize>,
+        chapter: bool,
+        remaining: &mut usize,
+    ) -> Option<bool> {
+        // The reader also supports QuickTime PCM indexing as chunks. It cannot
+        // certify this probe's exact sample coverage.
+        if declared != track.samples.len() || track.timescale == 0 {
+            return None;
+        }
+        let mdia = box_of(trak, b"mdia")?.payload;
+        let minf = box_of(mdia, b"minf")?.payload;
         let dinf = box_of(minf, b"dinf")?.payload;
         let dref = box_of(dinf, b"dref")?.payload;
         // Support the ordinary single, self-contained URL entry. No external media.
@@ -119,16 +241,7 @@ mod mp4 {
         }
         let mut found = false;
         let mut video_complete = true;
-        let mut role = None;
-        for atom in BoxIter::new(trak) {
-            let atom = atom.ok()?;
-            if atom.kind == *b"kind" {
-                let kind = track_role(atom.payload)?;
-                if role.replace(kind).is_some_and(|old| old != kind) {
-                    return None;
-                }
-            }
-        }
+        let role = if track.kind == TrackKind::Subtitle { subtitle_role(trak)? } else { None };
         for sample in &track.samples {
             let entry = track.entries.get((sample.description_index as usize).checked_sub(1)?)?;
             let start = usize::try_from(sample.offset).ok()?;
@@ -155,20 +268,44 @@ mod mp4 {
                 TrackKind::Audio if matches!(entry.codec, CodecConfig::Aac(_)) => {}
                 TrackKind::Timecode if entry.format == *b"tmcd" => {}
                 TrackKind::Other if track.handler == *b"meta" && matches!(&entry.format.0, b"mett" | b"metx" | b"urim" | b"rtmd") => {}
-                TrackKind::Subtitle if chapter || role == Some(false) => {}
-                TrackKind::Subtitle => {
-                    // Generic QuickTime text can be chapters or annotations. Require an
-                    // explicit role, or the conventional matching handler/entry pair.
-                    found |= match (&track.handler.0, &entry.format.0, role) {
-                        (b"clcp", b"c608" | b"c708", _) | (b"sbtl" | b"subt", b"tx3g", _) => true,
-                        (b"text" | b"sbtl" | b"subt", b"text" | b"tx3g" | b"wvtt" | b"stpp", Some(true)) => true,
-                        _ => return None,
-                    };
-                }
+                TrackKind::Subtitle => found |= subtitle_evidence(&track.handler.0, &entry.format.0, role, chapter)?,
                 _ => return None,
             }
         }
         if found { Some(true) } else { video_complete.then_some(false) }
+    }
+
+    fn subtitle_role(trak: &[u8]) -> Option<Option<bool>> {
+        // DASH-IF Ingest, sections 6.3 and 6.5, signals roles in trak/udta/kind.
+        // A direct kind box is outside this profile.
+        if unique_box(trak, b"kind")?.is_some() {
+            return None;
+        }
+        let mut role = None;
+        if let Some(udta) = unique_box(trak, b"udta")? {
+            for atom in BoxIter::new(udta.payload) {
+                let atom = atom.ok()?;
+                if atom.kind == *b"kind" {
+                    let kind = track_role(atom.payload)?;
+                    if role.replace(kind).is_some_and(|old| old != kind) {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(role)
+    }
+
+    fn subtitle_evidence(handler: &[u8; 4], format: &[u8; 4], role: Option<bool>, chapter: bool) -> Option<bool> {
+        let dedicated = matches!((handler, format), (b"clcp", b"c608" | b"c708"));
+        let conventional = matches!((handler, format), (b"sbtl" | b"subt", b"tx3g"));
+        let explicit_format = matches!((handler, format), (b"text" | b"sbtl" | b"subt", b"text" | b"tx3g" | b"wvtt" | b"stpp"));
+        match role {
+            Some(false) => (!dedicated).then_some(false),
+            Some(true) => (!chapter && (dedicated || explicit_format)).then_some(true),
+            None if chapter => (!dedicated && !conventional).then_some(false),
+            None => (dedicated || conventional).then_some(true),
+        }
     }
 
     fn track_role(kind: &[u8]) -> Option<bool> {
@@ -223,6 +360,9 @@ mod mp4 {
         }
         let rbsp = unescape_rbsp(ebsp);
         let mut rest = rbsp.strip_suffix(&[0x80])?;
+        if rest.is_empty() {
+            return None;
+        }
         let mut found = false;
         let mut complete = true;
         while !rest.is_empty() {
@@ -256,8 +396,7 @@ mod mp4 {
         let user_data = payload.strip_prefix(b"\xb5\x00\x31GA94")?;
         let (&kind, rest) = user_data.split_first()?;
         if kind != 3 {
-            // ATSC bar data carries no captions.
-            return (kind == 4).then_some(false);
+            return None;
         }
         let (&flags, rest) = rest.split_first()?;
         let (_, rest) = rest.split_first()?; // reserved
@@ -271,16 +410,17 @@ mod mp4 {
         }
         let mut found = false;
         let mut complete = true;
-        for group in data.chunks_exact(3) {
-            let [marker, a, b] = <[u8; 3]>::try_from(group).ok()?;
+        for &[marker, a, b] in data.as_chunks::<3>().0 {
             if marker & 0xf8 != 0xf8 {
                 return None;
             }
             if marker & 4 == 0 {
                 continue;
             }
-            if marker & 2 != 0 {
-                complete = false; // DTVCC is outside the supported in-band profile.
+            if marker & 3 != 0 {
+                // Field 2 can carry XDS metadata. Field 2 and DTVCC need more context
+                // than this probe reads, so neither may establish presence or absence.
+                complete = false;
                 continue;
             }
             if a.count_ones() % 2 != 1 || b.count_ones() % 2 != 1 {
@@ -290,37 +430,85 @@ mod mp4 {
         }
         if found { Some(true) } else { complete.then_some(false) }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn mp4_inventory_budget_is_checked_before_open() {
+            let bytes = include_bytes!("../tests/fixtures/caption-probe/clip-h264.mp4");
+            let movie = box_of(bytes, b"moov").unwrap().payload;
+            assert_eq!(inventory(movie, 2, 28).unwrap().len(), 2);
+            assert!(inventory(movie, 1, 28).is_none());
+            assert!(inventory(movie, 2, 27).is_none());
+        }
+
+        #[test]
+        fn contradictory_chapter_and_caption_roles_are_unknown() {
+            assert_eq!(subtitle_evidence(b"text", b"wvtt", Some(true), false), Some(true));
+            assert_eq!(subtitle_evidence(b"text", b"wvtt", Some(true), true), None);
+            assert_eq!(subtitle_evidence(b"text", b"text", None, true), Some(false));
+            assert_eq!(subtitle_evidence(b"clcp", b"c608", Some(false), false), None);
+        }
+
+        #[test]
+        fn sei_requires_a_message_and_field_two_alone_is_unknown() {
+            assert_eq!(sei(&[0x80]), None);
+            assert_eq!(sei(&[5, 1, 0xaf, 0x80]), Some(false));
+            assert_eq!(registered(b"\xb5\x00\x31\x47\x41\x39\x34\x04"), None);
+            assert_eq!(registered(b"\xb5\x00\x31\x47\x41\x39\x34\x06"), None);
+            assert_eq!(registered(b"\xb5\x00\x31\x47\x41\x39\x34\x03\x41\xff\xfd\xc8\x49\xff"), None);
+            assert_eq!(registered(b"\xb5\x00\x31\x47\x41\x39\x34\x03\x42\xff\xfd\xc8\x49\xfc\xc8\x49\xff"), Some(true));
+        }
+    }
 }
 
 #[cfg(feature = "matroska")]
 mod mkv {
-    use crate::matroska::ebml::Children;
-    use crate::matroska::element_ids::{CODEC_ID, SEGMENT, TRACK_ENTRY, TRACK_NUMBER, TRACK_TYPE, TRACKS};
+    use std::collections::BTreeMap;
+
+    use super::{MAX_SAMPLES, MAX_TRACKS};
+    use crate::matroska::ebml::{self, Children, Elem, Lacing};
+    use crate::matroska::element_ids::{
+        BLOCK, BLOCK_GROUP, CLUSTER, CODEC_ID, ENCRYPTED_BLOCK, SEGMENT, SIMPLE_BLOCK, TRACK_ENTRY, TRACK_NUMBER, TRACK_TYPE, TRACKS,
+    };
     use crate::matroska::{OpenOptions, TrackKind};
 
     pub(super) fn probe(bytes: &[u8]) -> Option<bool> {
         let segment = element(bytes, SEGMENT)?;
         let table = element(segment, TRACKS)?;
+        let mut counts = BTreeMap::new();
+        visit(table, |entry| {
+            if entry.id == TRACK_ENTRY {
+                let number = track_number(entry.data)?;
+                if counts.len() >= MAX_TRACKS || counts.insert(number, 0).is_some() {
+                    return None;
+                }
+            }
+            Some(())
+        })?;
+        count_samples(segment, &mut counts, MAX_SAMPLES)?;
         let file = crate::matroska::open_with(bytes, &OpenOptions { verify_crc: true, ..OpenOptions::default() }).ok()?;
-        if file.live || !file.indexed || !file.warnings.is_empty() || !file.crc_errors.is_empty() || file.tracks.len() > 64 {
+        if file.live || !file.indexed || !file.warnings.is_empty() || !file.crc_errors.is_empty() || file.tracks.len() != counts.len() {
             return None;
+        }
+        // An indexed file can still have dropped malformed or unknown-track blocks.
+        // Require each parsed track to account for the independently counted frames.
+        for track in &file.tracks {
+            if counts.remove(&track.number)? != track.samples.len() {
+                return None;
+            }
         }
         let mut tracks = file.tracks.iter();
         let mut complete = true;
         let mut audio = false;
+        let mut present = false;
         for entry in Children::new(table).filter(|e| e.id == TRACK_ENTRY) {
             let track = tracks.next()?;
-            let number = element(entry.data, TRACK_NUMBER)?;
             let kind = element(entry.data, TRACK_TYPE)?;
             let codec = element(entry.data, CODEC_ID)?;
-            if number.is_empty()
-                || number.len() > 8
-                || crate::matroska::ebml::uint(number) != track.number
-                || track.number == 0
-                || kind.len() != 1
-                || codec != track.codec_id.as_bytes()
-                || file.tracks.iter().filter(|t| t.number == track.number).count() != 1
-            {
+            if track_number(entry.data)? != track.number || kind.len() != 1 || codec != track.codec_id.as_bytes() {
                 return None;
             }
             let samples = !track.samples.is_empty()
@@ -333,7 +521,7 @@ mod mkv {
                 (TrackKind::Subtitle, "D_WEBVTT/CAPTIONS" | "D_WEBVTT/SUBTITLES" | "S_TEXT/UTF8" | "S_TEXT/WEBVTT" | "S_TEXT/ASS" | "S_TEXT/SSA")
                     if samples =>
                 {
-                    return Some(true);
+                    present = true;
                 }
                 (TrackKind::Subtitle, "D_WEBVTT/DESCRIPTIONS" | "D_WEBVTT/METADATA") | (TrackKind::Metadata, _) => {}
                 (TrackKind::Audio, "A_AAC" | "A_OPUS" | "A_VORBIS" | "A_FLAC" | "A_PCM/INT/LIT" | "A_PCM/INT/BIG" | "A_PCM/FLOAT/IEEE")
@@ -344,17 +532,87 @@ mod mkv {
                 _ => complete = false,
             }
         }
-        (complete && audio && tracks.next().is_none()).then_some(false)
+        if tracks.next().is_some() {
+            return None;
+        }
+        if present { Some(true) } else { (complete && audio).then_some(false) }
+    }
+
+    fn count_samples(segment: &[u8], counts: &mut BTreeMap<u64, usize>, mut samples_left: usize) -> Option<()> {
+        visit(segment, |child| {
+            if child.id != CLUSTER {
+                return Some(());
+            }
+            visit(child.data, |item| {
+                let block = match item.id {
+                    SIMPLE_BLOCK => item.data,
+                    BLOCK_GROUP => element(item.data, BLOCK)?,
+                    ENCRYPTED_BLOCK | BLOCK => return None,
+                    _ => return Some(()),
+                };
+                let (number, frames) = block_frames(block)?;
+                samples_left = samples_left.checked_sub(frames)?;
+                *counts.get_mut(&number)? += frames;
+                Some(())
+            })
+        })
+    }
+
+    fn block_frames(block: &[u8]) -> Option<(u64, usize)> {
+        // Count frames from the header before indexing. The shared demuxer
+        // validates the lace itself and its resulting sample counts must match.
+        let (number, len, reserved) = ebml::read_vint(block)?;
+        if number == 0 || reserved {
+            return None;
+        }
+        let (&flags, body) = block.get(len + 2..)?.split_first()?;
+        if body.is_empty() {
+            return None;
+        }
+        let count = if Lacing::from_flags(flags) == Lacing::None { 1 } else { usize::from(body[0]) + 1 };
+        Some((number, count))
+    }
+
+    fn track_number(bytes: &[u8]) -> Option<u64> {
+        let number = element(bytes, TRACK_NUMBER)?;
+        if number.is_empty() || number.len() > 8 {
+            return None;
+        }
+        let number = ebml::uint(number);
+        (number != 0).then_some(number)
+    }
+
+    fn visit<'a>(bytes: &'a [u8], mut f: impl FnMut(Elem<'a>) -> Option<()>) -> Option<()> {
+        let mut children = Children::new(bytes);
+        for child in children.by_ref() {
+            if child.unknown_size || child.truncated {
+                return None;
+            }
+            f(child)?;
+        }
+        (!children.damaged()).then_some(())
     }
 
     fn element(bytes: &[u8], id: u32) -> Option<&[u8]> {
-        let mut children = Children::new(bytes);
         let mut found = None;
-        for child in children.by_ref() {
-            if child.unknown_size || child.truncated || child.id == id && found.replace(child.data).is_some() {
+        visit(bytes, |child| {
+            if child.id == id && found.replace(child.data).is_some() {
                 return None;
             }
+            Some(())
+        })?;
+        found
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn block_inventory_reads_complete_headers_and_lace_counts() {
+            assert_eq!(block_frames(&[0x81, 0, 0, 0, 0x10]), Some((1, 1)));
+            assert_eq!(block_frames(&[0x81, 0, 0, 4, 1, 0x10, 0x20]), Some((1, 2)));
+            assert_eq!(block_frames(&[0x81, 0]), None);
         }
-        if children.damaged() { None } else { found }
     }
 }

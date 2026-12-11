@@ -106,7 +106,11 @@ mod mp4 {
         }
         let offset = u32::try_from(media_start.unwrap()).unwrap();
         let sample_size = u32::try_from(sample.len()).unwrap();
-        let entry = atom(format, &[0, 0, 0, 0, 0, 0, 0, 1]);
+        let mut entry_header = vec![0, 0, 0, 0, 0, 0, 0, 1];
+        if format == b"wvtt" {
+            entry_header.extend(atom(b"vttC", b"WEBVTT"));
+        }
+        let entry = atom(format, &entry_header);
         let stsd = atom(b"stsd", &[[0, 0, 0, 0, 0, 0, 0, 1].as_slice(), entry.as_slice()].concat());
         let stts = atom(b"stts", &[0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 4, 0]);
         let stsc = atom(b"stsc", &[0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]);
@@ -115,7 +119,11 @@ mod mp4 {
         let stbl = atom(b"stbl", &[stsd, stts, stsc, stsz, stco].concat());
         let minf = atom(b"minf", &[atom(b"dinf", dinf), stbl].concat());
         let mdia = atom(b"mdia", &[atom(b"mdhd", header), atom(b"hdlr", &hdlr), minf].concat());
-        let kind = if role.is_empty() { Vec::new() } else { atom(b"kind", &[b"\0\0\0\0urn:w3c:html5:kind\0".as_slice(), role, b"\0"].concat()) };
+        let kind = if role.is_empty() {
+            Vec::new()
+        } else {
+            atom(b"udta", &atom(b"kind", &[b"\0\0\0\0urn:mpeg:dash:role:2011\0".as_slice(), role, b"\0"].concat()))
+        };
         let track = atom(b"trak", &[atom(b"tkhd", &tkhd), mdia, kind].concat());
         out.extend(atom(b"moov", &[movie_payload.unwrap(), track.as_slice()].concat()));
         out
@@ -125,9 +133,11 @@ mod mp4 {
     fn dedicated_mp4_caption_tracks_are_distinct_from_descriptions_and_metadata() {
         let captions = role_track(b"clcp", b"c608", b"", &atom(b"cdat", &[0xc8, 0x49]));
         assert_eq!(probe(&captions, LIMIT), Coverage::Present);
-        let subtitle = role_track(b"sbtl", b"tx3g", b"subtitles", b"\0\x02Hi");
+        let subtitle = role_track(b"sbtl", b"tx3g", b"subtitle", b"\0\x02Hi");
         assert_eq!(probe(&subtitle, LIMIT), Coverage::Present);
-        let description = role_track(b"sbtl", b"tx3g", b"descriptions", b"\0\x02Hi");
+        let webvtt = role_track(b"text", b"wvtt", b"caption", &atom(b"vttc", &atom(b"payl", b"Hi")));
+        assert_eq!(probe(&webvtt, LIMIT), Coverage::Present);
+        let description = role_track(b"sbtl", b"tx3g", b"description", b"\0\x02Hi");
         assert_eq!(probe(&description, LIMIT), Coverage::Absent);
         let metadata = role_track(b"meta", b"mett", b"metadata", b"metadata only");
         assert_eq!(probe(&metadata, LIMIT), Coverage::Absent);
