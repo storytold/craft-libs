@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a layer that resizes by its corners only
+
+- New `Resize::corners_only` field and `Overlay::resize_corners_only`, off by default, so existing layers are
+  unchanged. With it on, only the corner grips of the resize edges stand: a popover with `RIGHT` and `BOTTOM` resizes
+  by its bottom right corner and not by either edge. Keyboard Size mode still moves the edges
+  (storytold/photocraft#19786).
+
 ### macOS fullscreen changes that never start are undone
 
 - On macOS, a fullscreen change whose transition never starts is undone

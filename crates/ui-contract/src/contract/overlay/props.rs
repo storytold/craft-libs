@@ -461,6 +461,13 @@ impl Overlay {
         self
     }
 
+    /// Only the corner grips of the resize edges stand ([`Resize::corners_only`]). Call it after [`Self::resizable`]
+    /// or [`Self::resize_edges`], which set the grips afresh.
+    pub fn resize_corners_only(mut self) -> Overlay {
+        self.resize.corners_only = true;
+        self
+    }
+
     /// The caller sizes the layer or OS window from the resizes its grips report ([`Resize::by_caller`]).
     pub fn sized_by_caller(mut self) -> Overlay {
         self.resize.by_caller = true;

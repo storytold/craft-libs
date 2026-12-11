@@ -5,7 +5,7 @@
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{GesturePhase, Sense};
 use craft_theme::{Contrast, Mode};
-use craft_ui::contract::overlay::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, PlacementChange, PlacementKind};
+use craft_ui::contract::overlay::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, PlacementChange, PlacementKind, ResizeEdges};
 use craft_ui::contract::{
     BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderRegion, MemoProps, MemoView, Mount, Overlay, Props as _, Role, Scroll,
     Show as _, ShowContainer as _, Sizing,
@@ -304,6 +304,57 @@ fn keyboard_size_mode_moves_the_free_edges() {
         frames.idle(3, &mut show);
         assert!(near(shown.get(), start), "rtl={rtl}: Escape puts the layer back: {start:?} -> {:?}", shown.get());
         assert_eq!(log.borrow().last().map(|change| change.phase), Some(GesturePhase::Cancel), "rtl={rtl}: Escape cancels the mode");
+    }
+}
+
+/// A layer hung below its anchor that grows by its right and bottom edges: by default a drag on either edge resizes
+/// it, as the corner between them does; with `resize_corners_only` the edges keep the size and only the corner resizes.
+#[trial]
+fn a_corners_only_layer_resizes_by_its_corner_and_not_its_edges() {
+    for corners_only in [false, true] {
+        let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+        let mut show = |ui: &mut Ui| {
+            let overlay = Overlay::popover()
+                .place(Place::anchored(Anchor::Rect(ANCHOR), Side::Below, Align::Start))
+                .resize_edges(ResizeEdges::RIGHT.union(ResizeEdges::BOTTOM));
+            let overlay = if corners_only { overlay.resize_corners_only() } else { overlay };
+            let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content);
+            let out = Pane { common: Common::new(), props, log: &log }.id_salt("corner").show(ui, |ui, _| {
+                Probe::new(&seen).size(BODY).show(ui);
+            });
+            shown.set(out.output.rect);
+        };
+        let mut frames = Frames::new();
+        frames.idle(4, &mut show);
+        let start = shown.get();
+        assert!(start.is_positive(), "corners_only={corners_only}: the layer shows: {start:?}");
+
+        pointer::drag(&mut frames, start.right_center() - Vec2::new(1.0, 0.0), Vec2::new(60.0, 0.0), &mut show);
+        frames.idle(3, &mut show);
+        let by_side = shown.get();
+        assert_eq!(
+            by_side.width() > start.width() + SLACK,
+            !corners_only,
+            "corners_only={corners_only}: the right edge resizes only without the option: {start:?} -> {by_side:?}"
+        );
+
+        pointer::drag(&mut frames, by_side.center_bottom() - Vec2::new(0.0, 1.0), Vec2::new(0.0, 60.0), &mut show);
+        frames.idle(3, &mut show);
+        let by_end = shown.get();
+        assert_eq!(
+            by_end.height() > by_side.height() + SLACK,
+            !corners_only,
+            "corners_only={corners_only}: the bottom edge resizes only without the option: {by_side:?} -> {by_end:?}"
+        );
+
+        pointer::drag(&mut frames, by_end.right_bottom() - Vec2::splat(3.0), Vec2::new(50.0, 40.0), &mut show);
+        frames.idle(3, &mut show);
+        let by_corner = shown.get();
+        assert!(
+            by_corner.width() > by_end.width() + SLACK && by_corner.height() > by_end.height() + SLACK,
+            "corners_only={corners_only}: the corner resizes: {by_end:?} -> {by_corner:?}"
+        );
+        assert!((by_corner.min - start.min).abs().max_elem() < SLACK, "corners_only={corners_only}: the top left stays: {start:?} -> {by_corner:?}");
     }
 }
 
