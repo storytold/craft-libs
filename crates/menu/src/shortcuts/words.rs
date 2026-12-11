@@ -48,6 +48,7 @@ craft_ui::words! {
         detail_pane_size: "keyboardShortcuts.detailPaneSize" = "Detail pane size";
         select_a_command_to_see_and: "keyboardShortcuts.selectACommandToSeeAnd" = "Select a command to see and change its shortcuts";
         shortcut: "keyboardShortcuts.shortcut" = "Shortcut";
+        edit_shortcut_hint: "keyboardShortcuts.editShortcutHint" = "Click a shortcut to replace it. Use + to add another.";
         default: "keyboardShortcuts.default" = "Default";
         chord_default: template "keyboardShortcuts.chordDefault" = "{chord} (Default)";
         chord_scope: template "keyboardShortcuts.chordScope" = "{chord} ({scope})";
