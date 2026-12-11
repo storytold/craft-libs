@@ -10,7 +10,7 @@ use crate::contract::{
 };
 use crate::primitives::{TextOptions, TextRun};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, Flags, StyleCx, SurfaceLook};
+use crate::style::{ComponentStyle, Flags, FocusLook, StyleCx, SurfaceLook};
 use craft_behavior::{Codec, Metrics, Mixed, NotAValue, PartKey, Proposal, Sense};
 use egui::{Rect, Vec2, pos2, vec2};
 use std::borrow::Cow;
@@ -104,6 +104,8 @@ pub struct AltTextFieldStyle {
     surface: SurfaceLook,
     #[style(metrics)]
     metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
 }
 
 /// An alt text editor: a multi-line description box and a Mark as decorative check. While the check is on, the box
@@ -149,7 +151,7 @@ impl Component for AltTextField<'_> {
 
     fn style(cx: &StyleCx<'_>, _: AltTextFieldStyleKey) -> AltTextFieldStyle {
         let field = FieldStyle::at(cx);
-        AltTextFieldStyle { surface: field.surface, metrics: field.metrics.gap(cx.control().gap) }
+        AltTextFieldStyle { surface: field.surface, metrics: field.metrics.gap(cx.control().gap), focus: cx.focus_look() }
     }
 
     fn sense(&self) -> Sense {
@@ -173,7 +175,8 @@ impl Component for AltTextField<'_> {
         let check_at = Rect::from_min_size(pos2(content.min.x, area.max.y + inset + cx.gap()), vec2(content.width(), check.y));
         let value = shown_of(cx.value());
         let placeholder = if value.text.same().is_some() { words.alt_text.clone() } else { words.mixed.clone() };
-        let options = TextOptions { lines: Some(LINES), placeholder: Some(placeholder), enabled: !value.all_decorative(), ..TextOptions::default() };
+        let options =
+            TextOptions { lines: Some(LINES), placeholder: Some(placeholder), enabled: !value.all_decorative(), top: true, ..TextOptions::default() };
         cx.text(text_part::<AltText>(), area, &AltCodec, &value, &options);
         let mut flags = Flags::empty();
         flags.set(Flags::CHECKED, value.all_decorative());

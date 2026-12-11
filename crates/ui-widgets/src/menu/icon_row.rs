@@ -1,7 +1,7 @@
 //! `MenuIconRow`: one stop in a menu that holds a row of icons.
 
 use super::item::{RowInput, close_on_pick};
-use super::level::{MenuLevel, Row};
+use super::level::MenuLevel;
 use crate::contract::{
     Access, Common, Component, Cx, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, SetPosition, Styled as _,
 };
@@ -90,7 +90,7 @@ impl<'a> MenuIconRow<'a> {
     }
 
     fn register(&self, ctx: &Context, level: &MenuLevel, id: Id, label: &str, enabled: bool) {
-        level.register(ctx.cumulative_pass_nr(), Row { id, text: label.to_owned(), own: None, enabled: self.runs(enabled) });
+        level.register(ctx.cumulative_pass_nr(), id, label, None, self.runs(enabled));
     }
 }
 
@@ -139,10 +139,16 @@ impl Component for MenuIconRow<'_> {
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let (cell, gap) = (cx.style.cell, cx.style.gap);
+        // A cell's plate paints after the row's surface: the cells stay inside the row's border, so a plate never
+        // covers it. The row's padding keeps the first and last cells in from its ends.
+        let surface = &cx.style.surface;
+        let lines = usize::from(surface.border.is_some()) + usize::from(surface.inner.is_some());
+        let edge = surface.border_width * lines as f32;
         let mut flow = Flow::new(cx.content_rect, cx.flow.is_rtl());
         for (at, icon) in self.icons.iter().enumerate() {
             let (slot, rest) = flow.take_start(cell);
             flow = rest.take_start(gap).1;
+            let slot = slot.shrink2(Vec2::new(0.0, edge));
             let part = cx.part(Self::part(at), slot).tooltip(icon.label.clone());
             if icon.enabled {
                 part.sense(Sense::CLICK | Sense::FOCUS).focusable().state_layer();
