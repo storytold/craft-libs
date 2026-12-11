@@ -70,6 +70,7 @@ pub struct GrayFilters {
     working_budget: u64,
     kernels: Option<Kernels>,
     fused_math: Option<bool>,
+    probe_pending: Option<wgpu::SubmissionIndex>,
     draining: Option<wgpu::SubmissionIndex>,
 }
 
@@ -125,6 +126,7 @@ impl GrayFilters {
         }
         Some(Self {
             fused_math: None,
+            probe_pending: None,
             device,
             queue,
             health,
@@ -233,7 +235,7 @@ impl GrayFilters {
     fn supports_fused_math(&mut self, cancelled: &(dyn Fn() -> bool + Sync)) -> bool {
         // Some drivers round the product before the addition. Probe only when a filter needs fused rounding.
         if self.fused_math.is_none() {
-            self.fused_math = fused_probe::matches_host(&self.device, &self.queue, &self.health, cancelled);
+            self.fused_math = fused_probe::matches_host(&self.device, &self.queue, &self.health, &mut self.probe_pending, cancelled);
         }
         self.fused_math == Some(true)
     }
@@ -572,6 +574,9 @@ mod tests {
         let cancelled = || checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 2;
         assert!(!worker.supports_fused_math(&cancelled));
         assert_eq!(worker.fused_math, None);
+        assert!(worker.probe_pending.is_some(), "cancellation after submission keeps the fence");
+        assert!(!worker.supports_fused_math(&|| true));
+        assert!(worker.probe_pending.is_some(), "a canceled retry leaves the earlier fence pending");
         assert!(worker.health.is_ok());
         for opacity in [0.1, 0.2713, 0.8] {
             let step = GrayFilter::Blend { foreground: 0, background: 1, opacity, precision: Precision::U16 };
