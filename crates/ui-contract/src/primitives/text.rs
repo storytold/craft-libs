@@ -287,11 +287,20 @@ pub(super) fn free_room_before(align: HAlign, rtl: bool) -> f32 {
 /// The first row of `galley` that ends inside a word: a letter or digit of a spaced script on each side of the row's
 /// end, and no line break between them. Word wrapping splits a word that way only when it is wider than the room. The
 /// character before the end is the base of the row's last character cluster, before any combining marks on it.
+/// The check reads the next character from the original text.
 fn word_cut_row(galley: &Galley) -> Option<usize> {
+    let mut text = galley.job.text.chars();
     galley.rows.windows(2).position(|pair| {
+        for _ in 0..pair[0].row.glyphs.len() {
+            let _ = text.next();
+        }
+        if pair[0].ends_with_newline {
+            let _ = text.next();
+            return false;
+        }
         let before = pair[0].row.glyphs.iter().rev().map(|glyph| glyph.chr).find(|&c| bidi_class(c) != BidiClass::NSM);
-        let (Some(before), Some(after)) = (before, pair[1].row.glyphs.first()) else { return false };
-        !pair[0].ends_with_newline && spaced_word_char(before) && spaced_word_char(after.chr)
+        let (Some(before), Some(after)) = (before, text.clone().next()) else { return false };
+        spaced_word_char(before) && spaced_word_char(after)
     })
 }
 
@@ -311,7 +320,8 @@ fn spaced_word_char(c: char) -> bool {
                 | '\u{AA60}'..='\u{AA7F}'
                 | '\u{AC00}'..='\u{D7FF}'
                 | '\u{F900}'..='\u{FAFF}'
-                | '\u{FF00}'..='\u{FFEF}'
+                | '\u{FF66}'..='\u{FF9F}'
+                | '\u{FFA0}'..='\u{FFDC}'
                 | '\u{116D0}'..='\u{116FF}'
                 | '\u{1AFF0}'..='\u{1B16F}'
                 | '\u{20000}'..='\u{3FFFF}'
