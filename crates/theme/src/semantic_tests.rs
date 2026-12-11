@@ -145,12 +145,17 @@ fn spec_pairs() -> Vec<(T, T, f64, f64)> {
     p
 }
 
+/// The colour `bg` presents: a translucent fill over `surface.panel`, as the contrast pass measures it.
+fn presented(t: &crate::Tokens, bg: T) -> Rgba {
+    over(t.color(bg), t.color(T::SurfacePanel))
+}
+
 fn assert_meets_spec(name: &str, r: &Resolved, contrast: Contrast) {
     let t = &r.tokens;
     let high = contrast == Contrast::High;
     for (fg, bg, std, hi) in spec_pairs() {
         let min = if high { hi } else { std };
-        let ratio = contrast_ratio(t.color(fg), t.color(bg));
+        let ratio = contrast_ratio(t.color(fg), presented(t, bg));
         assert!(ratio >= min, "{name} {contrast:?}: {} on {} is {ratio:.2}, needs {min}", fg.path(), bg.path());
     }
     let min = if high { 4.5 } else { 3.0 };
@@ -177,6 +182,72 @@ fn samples_resolve_and_derived_tokens_meet_every_minimum() {
                 assert!(r.warnings.is_empty(), "{} {a:?}: {:?}", def.name, r.warnings);
             }
             assert_meets_spec(&def.name, &r, a.contrast);
+        }
+    }
+}
+
+#[test]
+fn builtin_app_sections_meet_every_minimum() {
+    use crate::values::ControlDerivation;
+
+    for def in crate::builtins() {
+        for app_id in def.apps.keys() {
+            let controls = ControlDerivation::for_app(def, Some(app_id));
+            for a in appearances() {
+                let (r, steps) = resolve::resolve_with_steps(def, a, Some(app_id), &AppSizes::default());
+                let name = format!("{} / {} / {a:?}", def.name, app_id.as_str());
+                let t = &r.tokens;
+                if controls == ControlDerivation::Distinct || a.contrast == Contrast::High {
+                    assert_meets_spec(&name, &r, a.contrast);
+                    assert!(r.warnings.is_empty(), "{name}: {:?}", r.warnings);
+                } else {
+                    // Only a reported failure of this pinned foreground on this background is preserved.
+                    let preserved = |fg, bg| {
+                        controls == ControlDerivation::Preserve
+                            && a.contrast == Contrast::Standard
+                            && steps.color.pins.contains_key(&fg)
+                            && r.warnings.iter().any(|warning| warning.fg == fg && warning.bg == bg)
+                    };
+                    let check = |fg, bg, minimum| {
+                        let ratio = contrast_ratio(t.color(fg), presented(t, bg));
+                        assert!(ratio >= minimum || preserved(fg, bg), "{name}: {fg:?} on {bg:?} is {ratio}, needs {minimum}");
+                    };
+                    for (fg, bg, standard, _) in spec_pairs() {
+                        check(fg, bg, standard);
+                    }
+                    // PLAN: Preserve has no standard handle minimum; Distinct supplies the 3:1 requirement.
+                    let handle = steps
+                        .color
+                        .pairs
+                        .iter()
+                        .find(|pair| pair.fg == T::OverlayHandleStroke && pair.bg == T::OverlayHandleFill)
+                        .expect("the handle boundary has a contrast rule");
+                    check(handle.fg, handle.bg, handle.minimum);
+                    for backdrop in [Rgba::BLACK, Rgba::WHITE] {
+                        assert!(contrast_ratio(t.color(T::OverlayStroke), over(t.color(T::OverlayHalo), backdrop)) >= 3.0, "{name}: overlay halo");
+                    }
+                    for pair in &steps.color.pairs {
+                        assert!(pair.passes() || preserved(pair.fg, pair.bg), "{name}: {pair:?}");
+                    }
+                }
+
+                if controls == ControlDerivation::Distinct {
+                    for bg in [T::SurfacePanel, T::SurfaceRaised] {
+                        assert!(
+                            contrast_ratio(t.color(T::LineControlEdge), t.color(bg)) >= 3.0,
+                            "{name}: the control edge identifies its boundary on {bg:?}"
+                        );
+                    }
+                    let pins = &def.apps[app_id].pins.get(r.variant_used).colors;
+                    if pins.contains_key(&T::StateHover) || pins.contains_key(&T::StatePressed) {
+                        let rest = t.color(T::SurfaceControl);
+                        let hover = contrast_ratio(rest, t.color(T::StateHover));
+                        let pressed = contrast_ratio(rest, t.color(T::StatePressed));
+                        assert!(hover > 1.0, "{name}: hover differs from rest");
+                        assert!(pressed > hover, "{name}: pressed lies farther from rest than hover");
+                    }
+                }
+            }
         }
     }
 }

@@ -1,9 +1,12 @@
 # craft-testkit
 
-Source-level platform regression guards and verification utilities for the Craft application suite.
+Test support shared by the Craft apps and the craft-libs crates. Apps and craft-libs crates take it
+under `[dev-dependencies]`:
 
-Shared test support for the Craft apps. The crate is not published, and apps and craft-libs crates
-take it under `[dev-dependencies]`.
+```toml
+[dev-dependencies]
+craft-testkit = { git = "https://github.com/storytold/craft-libs", rev = "<commit>" }
+```
 
 ## Overview
 
@@ -12,7 +15,7 @@ take it under `[dev-dependencies]`.
 1. **`predefined_quit`**: Flags direct calls to `muda`'s `PredefinedMenuItem::quit` outside comments, strings and character literals, also with whitespace or a line break around `::`, in the qualified form `<muda::PredefinedMenuItem>::quit`, and through a `use muda::PredefinedMenuItem as ...` rename. A type of the same name reached through another crate or module, such as `other::PredefinedMenuItem::quit`, is not flagged. On macOS, this predefined menu item routes directly to `NSApplication terminate:`, completely bypassing application dirty document checks and unsaved changes save prompts. Applications should instead wire Quit through `craft-quit` lifecycle interceptors.
 2. **`wgsl_float_literals` / `wgsl_float_literals_in`**: Scans WGSL shader sources and flags decimal and hexadecimal float literals whose value, rounded to `f64`, exceeds `f32::MAX` (such as `3.40282347e38` or `0x1p+500f`), or 65504, the largest finite `f16`, for a literal with an `h` suffix. A literal that exceeds the maximum by less than `f64` precision rounds to the maximum and is not reported. Integer literals are not checked. Some native compilers round such literals down, but browser WebGPU compilers reject them with pipeline compilation errors, forcing applications into CPU fallback rendering. `f32::MAX` can be written as the hex float `0x1.fffffep+127f`, which equals it, or as the decimal `3.4028234663852886e38`, which rounds to it.
 3. **`std_instant`**: Flags `std::time::Instant` outside comments and strings: the full path, `<m>::Instant` where a `use` binds `m` to `std::time`, and each `use` that imports `std::time::Instant` or `std::time::*`, under any name. The parts of a path may be split by whitespace, comments or line breaks. Other crates' `Instant` (such as `web_time::Instant` or `tokio::time::Instant`) is not flagged, and neither is an item whose `cfg` attribute is false on `wasm32-unknown-unknown`; code before that attribute or after its item on the same line is still checked. A `mod name;` inside such an item also skips the module's file (`name.rs` or `name/mod.rs`, or the file a `#[path]` attribute names) and the files of the modules declared in it, when they are among the files passed in and no declaration outside such items also reaches them. On that target, `std::time::Instant::now()` panics at runtime with `"time not implemented on this platform"`. Code targeting the web must use `web_time::Instant`.
-4. **`rust_sources`**: Recursively discovers a crate's `.rs` source files while excluding integration tests (`tests/`), test modules (`tests.rs`, `tests_*.rs`, `*_tests.rs`, `*_test.rs`), build artifacts (`target/`, any folder holding a `CACHEDIR.TAG` file that starts with the line `Signature: 8a477f597d28d172789f06886806bc55`, `.git/` and other folders whose name starts with `.`) and symbolic links, which it does not follow. A file over 8 MiB, more than 256 MiB in all or more than 50,000 files returns an error; `rust_sources_with_limits` takes other limits. It is not built for `wasm32`.
+4. **`rust_sources`**: Recursively discovers a crate's `.rs` source files while excluding integration tests (`tests/`), benchmarks (`benches/`), examples (`examples/`), test modules (`tests.rs`, `tests_*.rs`, `*_tests.rs`, `*_test.rs`, `test.rs`), build artifacts (`target/`, any folder holding a `CACHEDIR.TAG` file that starts with the line `Signature: 8a477f597d28d172789f06886806bc55`, `.git/` and other folders whose name starts with `.`) and symbolic links, which it does not follow. A file over 8 MiB, more than 256 MiB in all or more than 50,000 files returns an error; `rust_sources_with_limits` takes other limits. It is not built for `wasm32`.
 
 ## Random test input: `rng`
 
@@ -258,6 +261,202 @@ Changes from `craft-media-testkit`'s `hammer`:
 - `parse` is owned and runs on a worker thread. A closure that borrows from the test needs its data
   moved or shared with an `Arc`.
 
+## bin
+
+`bin` is native only: it is not built for `wasm32` or ESP-IDF.
+
+`bin_path!("my-program")` expands in the calling integration test and returns the path of the
+package's binary `my-program`. The name is the binary target's name with its hyphens. It reads, in
+order:
+
+1. `NEXTEST_BIN_EXE_my-program`,
+2. `CARGO_BIN_EXE_my-program` when the test runs (Cargo 1.94 and later, nextest 0.9.130 and later),
+3. `NEXTEST_BIN_EXE_my_program` (nextest 0.9.113 and later), read only when the name holds a `-`,
+4. `CARGO_BIN_EXE_my-program` as Cargo set it when it compiled the test.
+
+On Windows, for a name that holds `_` and no `-`, the first two are read in the other order.
+Windows environment names ignore case, so in a package with `CLI_tool` and `cli-tool`, `NEXTEST_BIN_EXE_cli_tool` for `cli-tool` replaces
+`NEXTEST_BIN_EXE_CLI_tool`. For such a name, the exact nextest variable counts only when its file is the binary's own (`<name>.exe`).
+
+The variables with the exact name come first, so a package with both `cli-tool` and `cli_tool`
+finds each binary under its own name when one of them is set. When only
+`NEXTEST_BIN_EXE_cli_tool` is set, `bin_path!("cli-tool")` cannot tell the two apart and may
+return `cli_tool`.
+
+A value counts only when it is an absolute path to an existing regular file; an empty, relative or
+missing path, or a folder, is passed over. A test run from an extracted nextest archive therefore
+starts the extracted binary, and not the build machine's path that Cargo compiled into the test
+([nextest: archiving](https://nexte.st/docs/ci-features/archiving/),
+[nextest: environment variables](https://nexte.st/docs/configuration/env-vars/),
+[Cargo: environment variables](https://doc.rust-lang.org/cargo/reference/environment-variables.html)).
+When no variable names a file, the macro fails the test with a message that lists each variable,
+its value and why it was passed over. `.exe` is never added. `resolve_binary` returns that message
+as a `BinPathError` instead.
+
+`run(path, args, env, max_output)` starts the program with stdin connected to nothing and returns
+its `Output`. The child inherits the test's environment with the `env` pairs set on top; the test's
+own environment is not changed. stdout and stderr are read at the same time, each into at most
+`max_output` bytes. A stream that passes the limit stops the child, waits for it and returns an
+`io::Error` holding `OutputLimitExceeded`. `DEFAULT_MAX_OUTPUT` is 1 MiB for each stream, a value of
+this crate. A non-zero exit status is returned in the `Output`. `run` has no time limit. It returns
+after the child exits and both output streams reach their end, so a process the child started that
+keeps stdout or stderr open holds `run` until that process closes the stream.
+
+`run` goes through the same process runner as `oracle`. On Unix the child runs in its own process
+group, so it does not receive a terminal's Ctrl-C, and when a stream passes the limit the whole
+group is killed. On Windows the child and its descendants run in a Job Object, which is closed when
+`run` returns, so a process the child started that is still running then ends. After a failure,
+`run` waits up to 2 seconds for the readers of the child's output.
+
+```rust
+use std::ffi::OsString;
+
+#[test]
+fn help_prints_usage() {
+    let output = craft_testkit::bin::run(
+        &craft_testkit::bin_path!("soundcraft-cli"),
+        &[OsString::from("--help")],
+        &[(OsString::from("SOUNDCRAFT_NO_PREFS"), OsString::from("1"))],
+        craft_testkit::bin::DEFAULT_MAX_OUTPUT,
+    )
+    .unwrap();
+    assert!(output.status.success());
+}
+```
+
+## oracle
+
+`craft_testkit::oracle` finds the external programs that tests compare against, such as ffmpeg, ffprobe, qpdf, `pdftoppm` and `pdftotext`. It is not built for `wasm32` or ESP-IDF.
+
+`find(program, version_arg)` takes a bare file name: a name that is empty, `.` or `..`, or contains `/`, `\`, `:` or NUL returns `OracleError::InvalidName`. It looks in this order:
+
+1. The file that `CRAFT_<PROGRAM>` names, for example `CRAFT_FFMPEG`. `find_with` takes the variable name from the caller, such as `FILMCRAFT_FFMPEG` or `CRAFT_MEDIA_FFMPEG`. An empty value counts as unset. When the value fails the startable-file check that step 2 describes, or its launch is denied permission, the lookup returns `OracleError::InvalidExplicitPath` and does not search further. Other failures to start it return `OracleError::Start`.
+2. Each directory on `PATH`, in order. Empty entries are skipped, and a relative entry is resolved against the current directory at the time of the lookup. On Windows the search tries `<name>` with each supported suffix in `PATHEXT` order, first in lowercase and then with the suffix's original spelling when it differs. Suffixes are deduplicated without regard to ASCII case; empty entries and unsupported suffixes are skipped. An unset or empty `PATHEXT` uses `.COM;.EXE;.BAT;.CMD`. Elsewhere it tries the bare name, then `<name>.exe`. On every platform a name that already has an extension, such as `tool.v2` or `qpdf.exe`, is tried only as given, with no suffix added. A file the OS cannot start is skipped: on Windows a file whose extension is not `.com`, `.exe`, `.bat` or `.cmd` (in any case), and on Unix a file the current process does not have permission to execute.
+3. The install folders `known_dirs()` returns: `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/opt/local/bin` and `/snap/bin`. On Windows, the folder is `%ProgramW6432%\ffmpeg\bin`, or `%ProgramFiles%\ffmpeg\bin` when `ProgramW6432` is unset. An unset, empty or non-absolute base omits this fallback. A program installed elsewhere on Windows, for example by Chocolatey, is found through `PATH` or the explicit variable.
+
+A `version_arg` containing NUL returns `OracleError::InvalidVersionArg` before the search, including when the program is missing.
+
+The program found is run once with `version_arg` and standard input connected to the null device. `Oracle::version()` is the first non-blank line of its standard output, or of its standard error when standard output is blank. `ProbeLimits` bounds the run: each output stream may hold at most `max_output_bytes`, and the child is killed and reaped when it passes `timeout` or the byte limit. On Unix the child runs in its own process group, and the whole group is killed. On Windows the child and its descendants run in a Job Object and are stopped together through `process-wrap`. On Windows, a process that escapes the job and holds an output pipe keeps that pipe's reader blocked until it exits; at most 64 readers may be alive in the test process, and a probe that would pass that limit waits up to 30 seconds for readers of earlier runs to end, then returns `OracleError::Read` without starting the program. The wait is not part of the probe `timeout`. `ProbeLimits::VERSION` (the default) allows 64 KiB per stream and 5 seconds, and `ProbeLimits::LISTING` allows 1 MiB per stream and 5 seconds. These values are this crate's own defaults. A timeout too long to set a deadline, such as `Duration::MAX`, returns `OracleError::InvalidTimeout` without starting the program. The probe runs in the current directory captured for the lookup. A successful lookup is cached for the process under every input it read; a failed lookup is not cached, so the next call searches again. When the current directory could not be captured or is no longer a reachable directory, the probe inherits the process's current directory and its result is not cached. The cache does not check the file itself, so a program replaced at the same path during the process keeps the version first probed.
+
+On Windows, drive-relative paths such as `C:tools\qpdf.exe` use the captured current directory on the same drive, or that drive's current directory otherwise. Returned executable paths are absolute. The resolved executable path is part of the cache key.
+
+On Windows, the search skips a non-`.exe` path with an appended `.exe` sibling, such as `tool.cmd` beside `tool.cmd.exe`. An explicit path with that ambiguity returns `OracleError::InvalidExplicitPath`. `Oracle::command()` returns `Result<Command, OracleError>` and checks for the sibling again, returning `OracleError::AmbiguousPath` if it exists.
+
+After one version probe succeeds, concurrent and later lookups with the same cache key reuse its
+result. A failed probe can be retried by a waiting or later lookup.
+If a Unix permission query is unavailable, the lookup attempts to start the candidate. On every
+platform, an execution permission denial continues the search, or rejects an explicit path. Other failures to start return
+`OracleError::Start`. Unix process-group
+cleanup sends a signal directly. An exit observed after the probe deadline returns a timeout.
+
+`find_in` takes the explicit path, the `PATH` list and the install folders as arguments, so a test can search folders it made without changing the process environment.
+
+`ffmpeg_supports_format(ff, name, limits)` runs `ffmpeg -hide_banner -formats` and looks for `name` in the name column only. A run that fails to start, passes `limits` or exits with a failure status returns an error. `ffmpeg_version(ff)` reads the version from ffmpeg's banner line.
+
+No function panics. `require_oracle!`, `require_ffmpeg!` and `require_ffprobe!` expand in the calling test:
+
+```rust
+let qpdf = craft_testkit::require_oracle!(craft_testkit::oracle::find("qpdf", "--version"), "PDFCRAFT_ORACLES_REQUIRED");
+let ff = craft_testkit::require_ffmpeg!("FILMCRAFT_FFMPEG", "FILMCRAFT_REQUIRE_ORACLES");
+```
+
+A missing program goes to `skip::skip` with the required variable the caller names (`skip::REQUIRED_VAR`, `CRAFT_TEST_REQUIRED`, by default). The test prints a `SKIPPED:` line and returns, or fails, under the rule in the `skip` section below. `oracle::outcome` sorts a lookup result into `Outcome::Missing` and `Outcome::Fail` without reading the required variable's value. A required variable name that is empty or holds `=` or a NUL character fails the test even when the program is found. Every other error, such as a wrong explicit path, a timeout or output over the limit, fails the test.
+
+## temp
+
+`TempDir::new(tag)` makes a new, empty folder `craft-testkit-<tag>-<random characters>` in the system temporary directory and returns an error instead of panicking. Dropping it removes the folder with its contents, also when the test panics; removal on drop is best effort, and `close()` removes it and returns the error. A folder with a name that is already taken is skipped and left as it is. On Unix `new` asks for mode 0o700 (the umask can remove more bits), and returns an error when the folder it made is a link, is open to other users or is owned by another user. It returns `PermissionDenied` when the mode lacks owner read, write or search permission. The check reads mode bits only. It does not read POSIX or NFSv4 access control lists, so an entry that grants another user access is not detected. On Windows the folder gets the inheritable access entries of the temporary directory (the user's own `%LOCALAPPDATA%\Temp` by default) and is not checked. When `TMP` or `TEMP` names a shared folder, other users may be able to open the new folder, depending on that folder's access entries. `path()` returns the canonical path (`/private/var/...` on macOS, `\\?\...` on Windows). `file(name)` returns the path of `name` in the folder. On every platform, `new(tag)` and `file(name)` return `InvalidInput` for an empty tag or name, `.`, `..`, or a tag or name with `/`, `\`, `:`, `<`, `>`, `"`, `|`, `?`, `*`, NUL or a control character U+0001 to U+001F. The module is not built for `wasm32`.
+
+```rust
+let dir = craft_testkit::TempDir::new("export")?;
+std::fs::write(dir.file("out.png")?, &png)?;
+```
+
+## log
+
+The `log` feature adds `craft_testkit::log` and the `log` dependency. The module is built on every target except `wasm32`.
+
+| Function | Captures | Returns |
+|---|---|---|
+| `warnings(f)` | warnings and errors logged on the calling thread while `f` runs | `Result<(T, Vec<String>), CaptureError>` with the messages |
+| `records(level, f)` | records at `level` or more severe logged on the calling thread while `f` runs | `Result<(T, Vec<CapturedRecord>), CaptureError>` with level, target and message |
+| `capture_global(level)` | records at `level` or more severe logged on any thread | `Result<GlobalCapture, CaptureError>`; `drain()` takes the records captured since the last drain |
+
+`log::set_logger` can be called once per process, so the first capture to install the logger sets the mode for the whole test binary: per thread (`warnings`, `records`) or process wide (`capture_global`). The functions return these errors without running the closure or changing the maximum level:
+
+| Error | When |
+|---|---|
+| `LoggerAlreadySet` | another logger was installed first |
+| `ModeConflict` | the binary already captures in the other mode |
+| `NestedCapture` | `warnings` or `records` is called inside a capture on the same thread |
+| `GlobalCaptureActive` | another `GlobalCapture` is alive; dropping it ends that capture, and the logger stays installed |
+
+A capture raises `log::max_level()` to the level it asks for and never lowers it. When the closure panics, the capture on that thread ends and the panic continues. Records from other threads do not appear in a per-thread capture.
+
+A capture keeps at most `MAX_RECORDS` (4,096) records and `MAX_BYTES` (1 MiB) of message and target text. Formatting a message stops at the first write that would take it past `MAX_BYTES`. A record over either limit is dropped and counted, and the capture returns `CaptureError::Overflow { dropped }` instead of a partial list. For `drain`, the limits apply to each interval between drains.
+
+Run process-wide captures in a binary of their own, for example a `[[test]]` with `harness = false`:
+
+```rust
+fn drop_the_plugin() {
+    log::warn!("plugin dropped off the main thread");
+}
+
+fn main() {
+    let capture = craft_testkit::log::capture_global(log::LevelFilter::Warn).expect("capture");
+    std::thread::Builder::new()
+        .name("audio".into())
+        .spawn(drop_the_plugin)
+        .expect("spawn")
+        .join()
+        .expect("join");
+    let records = capture.drain().expect("drain");
+    assert!(records.iter().any(|r| r.message.contains("off the main thread")));
+}
+```
+
+## `image` feature
+
+`craft-testkit = { ..., features = ["image"] }` adds `craft_testkit::image` and `assert_similar!`. It depends on `png` 0.18.
+
+| Item | What it does |
+|---|---|
+| `Rgba8`, `Gray8` | Borrowed 8-bit views. `new` returns an error when a side is 0 or the buffer is not exactly `width × height × channels` bytes. |
+| `diff_rgba`, `diff_gray` | `DiffStats`: differing pixels, maximum and mean absolute sample difference, nearest-rank p99 of each pixel's largest difference, and PSNR with a peak of 255. RGBA counts alpha as a fourth sample. |
+| `psnr(a, b, peak)` | PSNR of two `u8` or `u16` planes. The caller passes the peak (255, 1023, 4095, 65535). Equal planes give `f64::INFINITY`; empty or unequal planes and a peak that is not finite and positive are errors. |
+| `Tolerance`, `compare_rgba`, `compare_gray` | Gates for maximum difference, p99, minimum PSNR and the share of bad pixels, each inclusive. With `neighborhood`, a pixel is bad only when nothing in the other image's 3×3 window is within `channel`, checked in both directions. |
+| `diff_image` | An opaque RGBA image of each absolute sample difference times 8, with alpha differences shown in every color channel. |
+| `decode_png`, `encode_png`, `encode_gray_png`, `read_png`, `write_png`, `write_gray_png` | 8-bit PNG reading and writing under `PngLimits` (default 16,384 × 16,384 pixels, 64 MiB encoded, 256 MiB decoded). Palette, low bit depths, 16-bit samples, `tRNS` and interlacing are converted to 8-bit gray or RGBA. Gamma, ICC and sRGB chunks are not applied. |
+| `check_golden`, `assert_similar!` | Compare an image with a reference PNG. The reference is written only when the variable named in `GoldenOptions::bless_var` (default `CRAFT_BLESS`) is exactly `1`; otherwise a missing reference is an error. A failed check writes `<name>.actual.png` and `<name>.diff.png` into `GoldenOptions::failures_dir`, using `<name>-1`, `<name>-2` and so on rather than replacing a file. `assert_similar!` fails the calling test. |
+
+The views, statistics, PSNR, tolerances, the difference image and the in-memory PNG functions build for `wasm32`. The file functions, the bless variable and the golden check are native only.
+
+```rust
+use craft_testkit::image::{GoldenOptions, Rgba8, Tolerance};
+
+let options = GoldenOptions { bless_var: "FILMCRAFT_BLESS", ..GoldenOptions::new(&failures, "title_card") };
+let tolerance = Tolerance { min_psnr: Some(45.0), max_abs: Some(12), max_p99: Some(2), ..Tolerance::EXACT };
+craft_testkit::assert_similar!(&reference, Rgba8::new(width, height, &pixels)?, tolerance, options);
+```
+
+## fixtures
+
+The `fixtures` module (native targets only) generates missing test fixtures and shares them between test runs and processes:
+
+- `fixtures_root(var)` is the nonempty value of `var` (default `CRAFT_FIXTURES_DIR`) or `<workspace>/target/fixtures`. The workspace is the one that holds the package under test, found from the `CARGO_MANIFEST_DIR` that Cargo and nextest set when they run tests: the folder named by the package's `package.workspace` key, or else the nearest folder whose `Cargo.toml` has a `[workspace]` table. A test binary run without `CARGO_MANIFEST_DIR` needs the root variable. `CARGO_TARGET_DIR` does not move the root. `fixtures_dir(sub, var)` creates a folder below the root and rejects an absolute `sub`, one containing `..`, and on Windows one with a drive inside it (`group\C:outside`). It creates the folder one level at a time and returns an error, without creating the rest, when a level resolves outside the root or is not a folder, for example a symbolic link or junction under the root that points elsewhere. The check uses paths, so it does not detect a folder that another process replaces with a link while the call runs or after it returns.
+- `temp_path(out)` creates a new, empty sibling of `out` with `create_new`, keeping the extension. A name that already exists is never reused.
+- `publish(tmp, out)` moves a nonempty regular file into place while holding a lock on `<out>.fixture-lock`. When `out` is already a nonempty regular file, it is kept and `tmp` is removed; the check reads only the type and length of `out`, so a nonempty `out` that cannot be read is kept too. A directory at `out` is an error, and so are an `out` whose name ends with `.fixture-lock` and a file system that does not support the lock.
+- `generate(out, required_var, make)` and `generate_with(out, required, make)` return a cached fixture without calling `make`, or run `make` on a claimed temporary file and publish it. The temporary file is removed when `make` fails, panics, writes nothing or makes `out` name the temporary file, and such an `out` is not returned. When `make` fails after another process published `out`, the published file is returned. A fixture that cannot be made follows the [skip](#skip) rule with the required variable `generate` is given (default `CRAFT_TEST_REQUIRED`): unset or empty prints `SKIPPED: <reason>` on standard error and returns `None`, `1` fails the test, and any other value, `0` included, fails the test as a configuration error. Only `generate` reads the required variable. `generate_with` uses the caller's `required` value instead: `true` fails the test, and `false` prints the skip line and returns `None`.
+- `run_generator(cmd, env, max_output)` runs a generator with `env` added to the child's environment only, and keeps at most `max_output` bytes of each output stream (`DEFAULT_MAX_OUTPUT` is 64 KiB). The variables and stream settings stay on `cmd`, so use a new `Command` for each call that needs a clean environment.
+- `report(name, status)` and `generate_and_report(name, outputs, generate)` print one of these lines on standard output, which FilmCraft's `cargo xtask fixtures` counts:
+
+  ```text
+  FIXTURE made <name>
+  FIXTURE cached <name>
+  FIXTURE skipped <name>
+  ```
+
+A complete fixture is a nonempty regular file. A consumer that needs a valid media file checks its format after generation.
+
 ## mcp
 
 The `mcp` feature adds `craft_testkit::mcp` and the `serde_json` dependency. The module is built on every target except `wasm32`, and it opens no network connection.
@@ -349,6 +548,9 @@ The caller passes the name its repository uses today, such as `CRAFT_MEDIA_REQUI
 `CRAFT_PDF_ORACLES_REQUIRED`, `PDFCRAFT_ORACLES_REQUIRED` or `FILMCRAFT_REQUIRE_ORACLES`.
 `skip::REQUIRED_VAR` (`CRAFT_TEST_REQUIRED`) is the default name.
 
+The example assumes `find_qpdf()` reports only an absent program. Use `require_oracle!` with
+`oracle::find` so other lookup errors fail the test. Optional skips ignore stderr write failures.
+
 ```rust
 use craft_testkit::skip::{REQUIRED_VAR, craft_fonts, skip};
 
@@ -402,6 +604,44 @@ test binary again as a child process with that variable set.
 
 The tests use channel handshakes and contain no sleeps or time limits.
 
+## prop
+
+The `prop` feature adds the `prop` module and the `proptest` dependency. The module is not built for
+`wasm32`.
+
+`prop::config(cases)` returns a `proptest::test_runner::Config` with failure persistence off. It
+reads proptest's own variables:
+
+| Variable | Not set | Set |
+|---|---|---|
+| `PROPTEST_CASES` | `cases`. A `cases` of 0 makes `config` panic. | The value as a `u32` greater than 0. Any other value, 0 included, makes `config` panic. |
+| `PROPTEST_RNG_SEED` | `prop::SEED` (`0x5eed_9a7f`) | The value as a `u64`. Any other value makes `config` panic. |
+
+A suite under `prop::config` repeats the same cases on every run. To run it with other cases, set
+`PROPTEST_RNG_SEED` to another number. No file under `proptest-regressions/` is read
+or written, so a minimal failure found with other seeds or counts is kept as a named regression test
+in the suite.
+
+`config` uses the generator that `PROPTEST_RNG_ALGORITHM` names: `xs` (XorShift), `cc` (ChaCha) or
+`rc` (Recorder). Any other value, including `pt` (the pass-through generator, which reads
+caller-supplied bytes instead of a `u64` seed), makes `config` panic. When the variable is unset,
+`config` keeps the generator from `Config::default()`. To
+repeat a failing run, set the same `PROPTEST_RNG_ALGORITHM` value as well as the same seed and count,
+and keep every other `PROPTEST_*` variable the run had, such as `PROPTEST_MAX_DEFAULT_SIZE_RANGE`.
+
+```rust
+use proptest::prelude::*;
+
+proptest! {
+    #![proptest_config(craft_testkit::prop::config(64))]
+
+    #[test]
+    fn parse_never_panics(bytes in proptest::collection::vec(any::<u8>(), 0..256)) {
+        let _ = my_crate::parse(&bytes);
+    }
+}
+```
+
 ## Origin
 
 ### serial
@@ -451,6 +691,46 @@ PhotoCraft and DeckCraft. `holders_take_turns` waits on channels where the copie
 |---|---|---|---|
 | `Rng`, the edits of `mutations` and `hammer` | storytold/craft-libs | `crates/media-testkit/src/hostile.rs` | `75a654f4` |
 
+### oracle
+
+| Code | Repository | Path | SHA |
+|---|---|---|---|
+| Search order, `find_in`, format and version parsing, `require_ffmpeg!`, `require_ffprobe!` | storytold/filmcraft | `crates/testkit/src/oracle.rs`, `crates/testkit/src/lib.rs` | `e4ab3c6a` |
+| `Oracle`, the version probe, install hints, `or_skip!` | storytold/pdfcraft | `crates/oracle/src/lib.rs` | `eead4541` |
+| The same probe, with `CRAFT_PDF_ORACLES_REQUIRED` | storytold/craft-libs | `crates/pdf/tests/cos/oracle.rs` | `75a654f4` |
+| Search order and install folders | storytold/craft-libs | `crates/media-testkit/src/lib.rs` | `75a654f4` |
+
+### temp
+
+| Code | Repository | Path | SHA |
+|---|---|---|---|
+| `temp_dir`, `TempDir` | storytold/vectorcraft | `crates/testkit/src/lib.rs` | `bada8e1710` |
+| `ScratchDir` | storytold/pdfcraft#6124 | `crates/testkit/src/scratch.rs` | `92e2071199` |
+| `private_dir` | storytold/craft-libs | `crates/media-testkit/src/lib.rs` | `75a654f4f8` |
+| `TempDir` | storytold/cadcraft | `crates/engine/tests/support/temp_dir.rs`, `crates/ui-egui/tests/support/temp_dir.rs` | `8e69890223` |
+
+### log
+
+| Code | Repository | Path | SHA |
+|---|---|---|---|
+| `log` (per thread) | storytold/craft-libs | `crates/docx/src/test_log.rs` (the same file as `crates/wordmodel/src/test_log.rs` and WordCraft's `crates/doc/src/test_log.rs` and `crates/formats/src/test_log.rs`) | `e3e31693` |
+| `log` (process wide) | storytold/soundcraft | `crates/clap-host/tests/editor_main_thread.rs:18-41` | `e6cbf761` |
+
+### image
+
+| Code | Source |
+|---|---|
+| Statistics, PNG reading and writing, golden check | FilmCraft `crates/testkit/src/golden.rs` at `e4ab3c6a99` |
+| Per-pixel channel tolerance and bad-pixel share | AniCraft `crates/engine/tests/golden/mod.rs` at `3435e98681` |
+| Gray view and 3×3 neighborhood comparison | PdfCraft `crates/oracle/src/pixels.rs` at `eead454105` |
+
+### fixtures
+
+| Part | Repository | Path | Commit |
+|---|---|---|---|
+| Locations, publication with winner reuse, reporting, and the moved tests | storytold/filmcraft | `crates/testkit/src/fixtures.rs` | `e4ab3c6a99` |
+| `generate_with` and the required rule, with `failed_generator_skips_when_optional` and `failed_generator_fails_when_required` | storytold/craft-libs | `crates/media-testkit/src/lib.rs` | `75a654f4f8` |
+
 ### mcp
 
 | Code | Repository | Path | SHA |
@@ -482,6 +762,22 @@ PhotoCraft and DeckCraft. `holders_take_turns` waits on channels where the copie
 | `rng` (`XorShift64`) | storytold/filmcraft | `crates/dnx/tests/it/fuzz_hostile.rs:9-20` | `0a881266` |
 | `rng` (`XorShift64`) | storytold/craft-libs | `crates/video/tests/dnx/fuzz_hostile.rs:9-20` | `9f10d434` |
 | `rng` (`XorShift64Star`) | storytold/craft-libs | `crates/jpeg/tests/mutation.rs:28-46` | `97c83dc9` |
+
+### bin
+
+| Module | Source | Path | Commit |
+|---|---|---|---|
+| `bin` (`bin_path!`, both nextest spellings) | storytold/soundcraft | `apps/soundcraft-cli/tests/common.rs` | `2688ccac88` |
+| `bin` (`bin_path!`, runtime `CARGO_BIN_EXE_`) | storytold/vectorcraft | `apps/vectorcraft-cli/tests/it/main.rs` | `bada8e1710` |
+| `bin` (lookup tests `cli_binary_prefers_relocated_runner_path`, `cli_binary_defaults_to_cargo_path`) | storytold/texturecraft | `apps/texturecraft-cli/tests/cli.rs` | `386630ee85` |
+| `bin` (test `cli_executable_is_resolved`) | storytold/filmcraft | `apps/filmcraft-cli/tests/it/main.rs` | `e4ab3c6a99` |
+| `bin` (`run`: null stdin, environment on top of the inherited one) | storytold/soundcraft | `apps/soundcraft-cli/tests/it/behaviour.rs` | `2688ccac88` |
+
+### prop
+
+| Code | Repository | Path | SHA |
+|---|---|---|---|
+| `config` and `SEED` | storytold/vectorcraft | `crates/pathops/tests/common/mod.rs:3-20` | `34627134` |
 
 ## Migration
 
@@ -533,6 +829,69 @@ An adoption keeps the variable name the app uses today.
 CADCraft's and TextureCraft's loops make other edits than `mutations`. Their adoptions say which
 cases change, and keep the test names.
 
+### bin
+
+| Consumer | Replaces | Source commit | State |
+|---|---|---|---|
+| SoundCraft | `apps/soundcraft-cli/tests/common.rs` lookup, `tests/it/behaviour.rs` runner | `2688ccac88` | Planned |
+| VectorCraft | `apps/vectorcraft-cli/tests/it/main.rs` lookup | `bada8e1710` | Planned |
+| CADCraft | `apps/cadcraft-cli/tests/it/cli.rs` runner | `8e69890223` | Planned |
+| DeckCraft | `apps/deckcraft-cli/tests/it/main.rs` lookup, `cli.rs` runner | `b0c77ebd6a` | Planned |
+| FilmCraft | `apps/filmcraft-cli/tests/it/main.rs` lookup, `cli.rs` runner | `e4ab3c6a99` | Planned |
+| GridCraft | `apps/gridcraft-cli/tests/it/cli.rs` runner | `f2044337c7` | Planned |
+| PdfCraft | `apps/pdfcraft-cli/tests/it/help.rs` runner | `eead454105` | Planned |
+| TextureCraft | `apps/texturecraft-cli/tests/cli.rs` lookup | `386630ee85` | Planned |
+| WordCraft | `apps/wordcraft-cli/tests/it/help.rs` runner | `f8c66d0692` | Planned |
+
+### oracle
+
+| Consumer | Code it replaces | State |
+|---|---|---|
+| `craft-media-testkit` | `tool`, `ffmpeg`, `ffprobe`, `oracles_required` | Pending |
+| `craft-pdf` | `tests/cos/oracle.rs` | Pending |
+| FilmCraft | `filmcraft-testkit`'s `oracle` | Pending |
+| PdfCraft | `pdfcraft-oracle` | Pending |
+| EffectCraft | `crates/opusenc/tests/it/ffmpeg.rs` and the tests that call ffmpeg or ffprobe | Pending |
+| SoundCraft | `crates/video/src/tests.rs` | Pending |
+
+Each adoption keeps the variable names the repository uses today. Its required variable then follows the `skip` rule, and the adoption says which values change, as the `skip` table below describes.
+
+### temp
+
+| Consumer | Code it replaces | State |
+|---|---|---|
+| VectorCraft | `temp_dir` and `TempDir` in `crates/testkit/src/lib.rs` | Pending. `temp_dir(tag)` shares one folder per tag in a process; its test of that is not moved. |
+| PdfCraft | `ScratchDir` in `crates/testkit/src/scratch.rs` (#6124) | Pending. `ScratchFile` has no counterpart; `TempDir::file` returns a path in a `TempDir`. |
+| CADCraft | `crates/engine/tests/support/temp_dir.rs`, `crates/ui-egui/tests/support/temp_dir.rs` | Pending. Its `TempDir` empties a leftover folder of the same name; `temp` makes a new one. |
+| `craft-media-testkit` | `private_dir()` in `crates/media-testkit/src/lib.rs` | Pending. `private_dir()` is unchanged. |
+
+### log
+
+| Consumer | Code it replaces | State |
+|---|---|---|
+| craft-libs `docx`, `wordmodel` | their private `test_log.rs` | Pending: a separate pull request switches both |
+| WordCraft `doc`, `formats` | their private `test_log.rs` | Pending: a separate pull request in WordCraft |
+| SoundCraft `clap-host` | the logger in `tests/editor_main_thread.rs` | Pending: a separate pull request in SoundCraft switches it to `capture_global` |
+
+### image
+
+| Consumer | Today | State |
+|---|---|---|
+| FilmCraft | `golden.rs`, `FILMCRAFT_BLESS` | Not started |
+| AniCraft | `crates/engine/tests/golden/mod.rs`, `UPDATE_GOLDENS` | Not started |
+| PdfCraft | `pdfcraft-oracle` `pixels.rs` | Not started |
+| VectorCraft | `crates/testkit/src/raster.rs` (comparison only) | Not started |
+| DesignCraft | `crates/render/tests/it/effects.rs`, `DESIGNCRAFT_BLESS` | Not started |
+
+### fixtures
+
+| Consumer | Copy it replaces | State |
+|---|---|---|
+| FilmCraft | `crates/testkit/src/fixtures.rs` (passes `FILMCRAFT_FIXTURES_DIR` and `FILMCRAFT_REQUIRE_ORACLES`) | Not switched |
+| EffectCraft | `crates/media/tests/it/footage.rs` | Not switched |
+| craft-libs `audio` and `video` tests | `crates/audio/tests/codecs/testkit.rs`, `crates/video/tests/vp8/common/mod.rs` | Not switched |
+| `craft-media-testkit` | its `fixtures` module and `temp_path` (keeps its public names) | Not switched |
+
 ### mcp
 
 | Consumer | Code it replaces | State |
@@ -578,3 +937,20 @@ Each adoption says which values change and keeps the variable name.
 | DeckCraft | `serial` | No |
 | EffectCraft | `serial` | No |
 | PdfCraft | `serial` | No |
+
+### prop
+
+| Consumer | Code it replaces | State |
+|---|---|---|
+| VectorCraft `pathops` | the `Config` of `tests/props.rs` and `tests/prop_pathops.rs` | Pending |
+| craft-libs | the 34 `Config` values that set `cases` directly, and the eight committed `proptest-regressions` files outside `vendor/` | Pending |
+| LightCraft, FilmCraft | the property suites that set their case count | Pending |
+
+Each adoption names every suite whose seed changes from random to pinned, and turns committed
+regression cases into named tests.
+
+## The `geom` feature (RFC-0030)
+
+The vector kernel's test helpers sit behind the `geom` feature: `strategies` (proptest strategies for points, rectangles, star and convex polygons, ellipses and whole `PathData` paths) and `geom` (geometry assertions: approximate equality, curve sampling, directed and symmetric Hausdorff distance, areas, finiteness). The feature alone pulls in `craft-geom`, `kurbo` and `proptest`; the default build depends on no craft-libs crate.
+
+The kernel crates (`craft-geom`, `craft-pathops`, `craft-trace`) take this feature from integration tests under `tests/` only, never from `#[cfg(test)]` unit tests: a unit test taking it would build a second `craft-geom` whose types do not match the crate under test. VectorCraft's engine-command strategies stay in VectorCraft's own testkit; they are app scope.
