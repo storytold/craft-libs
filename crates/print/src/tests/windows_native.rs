@@ -536,7 +536,7 @@ fn windows_jobs_reach_the_spooler() {
     assert_eq!((unprobed, picked), (0, expected));
     assert_eq!(sent.as_deref(), Ok("spooled 3 sheet(s)"), "{sent:?}");
     if let Some(refused) = duplex_refused {
-        assert!(matches!(refused, Err(Error::Spool(ref m)) if m.contains("simplex/duplex") && m.contains("nothing was sent")), "{refused:?}");
+        assert!(matches!(refused, Err(Error::Spool(ref m)) if m.contains("can't print two-sided") && m.contains("nothing was sent")), "{refused:?}");
     }
     if let Some(one_sided) = one_sided {
         assert_eq!(one_sided.as_deref(), Ok("spooled 3 sheet(s)"), "one-sided is what a simplex-only queue does: {one_sided:?}");
