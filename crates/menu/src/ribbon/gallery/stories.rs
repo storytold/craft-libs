@@ -1,9 +1,7 @@
 //! Stories of the in-ribbon gallery.
 
-use std::sync::Arc;
-
-use craft_host::InlineJobs;
-use craft_ui::contract::Show as _;
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Show as _, clicked};
 use craft_ui::list::{ThumbAspect, ThumbSize};
 use craft_ui::primitives::textures::Revision;
 use craft_ui::primitives::{FakeThumbSource, ThumbnailOptions, Thumbnails};
@@ -15,6 +13,31 @@ use egui::Ui;
 
 use super::{Gallery, GalleryFace, GalleryItem, GalleryMore};
 use crate::ribbon::GroupLevel;
+
+#[story(Gallery<'static, usize>, covers = [Open], drive = Drive::Custom(open_more))]
+fn gallery_more_body(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let images: Vec<Box<dyn Fn() -> egui::ColorImage>> =
+        (0..COUNT).map(|at| Box::new(move || sample_picture(at as u64, [48, 48])) as Box<dyn Fn() -> egui::ColorImage>).collect();
+    let items: Vec<GalleryItem<'_, usize>> = images
+        .iter()
+        .enumerate()
+        .map(|(at, image)| GalleryItem {
+            key: at,
+            label: name(at),
+            face: GalleryFace::Image { key: at as u64, revision: Revision::default(), image: &**image },
+        })
+        .collect();
+    let current = 2;
+    Gallery::new("Styles", &items, Some(&current))
+        .tiles(6, 3)
+        .more(GalleryMore::Body(&mut |ui, cx| {
+            if clicked(&Button::new("Apply style").show(ui)) {
+                cx.request_close();
+            }
+        }))
+        .show(ui)
+        .into()
+}
 
 type Paint = Box<dyn Fn(&craft_ui::primitives::ContentPainterCx, egui::Rect)>;
 
@@ -171,14 +194,11 @@ fn gallery_painted(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 
 #[story(Gallery<'static, usize>, covers = [], drive = Drive::Never)]
 fn gallery_rendered(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    // The source renders as a `Later` job: each tile shows the store's placeholder, then its picture. The jobs run
-    // inline, so the pictures land in the next frame and not whenever a thread ends: the suite's settled frames are
-    // the same on every run.
-    let options = ThumbnailOptions::new().jobs(Arc::new(InlineJobs));
+    // The source renders as a `Later` job: each tile shows the store's placeholder, then its picture.
+    let options = ThumbnailOptions::new();
     let thumbnails = Thumbnails::<u64>::in_context(ui.ctx(), "craft_menu.gallery.story", options);
     let source = FakeThumbSource::<u64>::new().later(true);
-    let items: Vec<GalleryItem<'_, usize>> = (0..COUNT)
-        .map(|at| GalleryItem { key: at, label: name(at), face: GalleryFace::Rendered { key: at as u64, thumbnails: &thumbnails, source: &source } })
-        .collect();
+    let items: Vec<GalleryItem<'_, usize>> =
+        (0..COUNT).map(|at| GalleryItem { key: at, label: name(at), face: GalleryFace::rendered(at as u64, &thumbnails, &source) }).collect();
     show(ui, &items)
 }

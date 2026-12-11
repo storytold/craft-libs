@@ -1,0 +1,85 @@
+//! A select that keeps the wheel out while it has focus: notches over the clicked field leave the pick alone, while
+//! the same notches over the field without focus (in a free wheel scope, which this test sets), and over a plain
+//! select with focus, still step it.
+
+use craft_behavior::GESTURE_GAP;
+use craft_ui::contract::{Bind, Entry, Role, Show as _};
+use craft_ui::pickers::Select;
+use craft_ui::runtime::env::{WheelScope, with_env};
+use craft_ui::testing::pointer::{moved, wheel_lines};
+use craft_ui::testing::{Fixture, trial};
+use egui::{Key, Modifiers};
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// A fixture showing one select over five entries holding the second, in a free wheel scope; `held` keeps the wheel
+/// out while it has focus.
+fn select(held: bool) -> (Fixture, Rc<Cell<u8>>) {
+    let value = Rc::new(Cell::new(2u8));
+    let seen = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Three"), Entry::new(4u8, "Four"), Entry::new(5u8, "Five")];
+        let mut shown = seen.get();
+        let select = Select::new("Pick", Bind::bound(&mut shown), &entries);
+        let select = if held { select.no_wheel_when_focused() } else { select };
+        with_env(
+            ui,
+            |set| set.wheel = Some(WheelScope::Free),
+            |ui| {
+                let _ = select.show(ui);
+            },
+        );
+        seen.set(shown);
+    });
+    fixture.settle();
+    (fixture, value)
+}
+
+/// One notch down and one up over the field, each run left to end, as the value after each.
+fn notches(fixture: &mut Fixture, value: &Cell<u8>) -> (u8, u8) {
+    let face = fixture.by_role(Role::COMBO_BOX).first().expect("the field").rect;
+    fixture.frame(vec![moved(face.center())]);
+    fixture.frame(vec![wheel_lines(-1.0)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    let down = value.get();
+    fixture.frame(vec![wheel_lines(1.0)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    (down, value.get())
+}
+
+/// Clicks the field, which gives it focus and opens its list.
+fn click_field(fixture: &mut Fixture) {
+    let field = fixture.by_role(Role::COMBO_BOX).first().cloned().expect("the field");
+    fixture.click(&field).settle();
+}
+
+#[trial]
+fn a_focused_select_that_keeps_the_wheel_out_holds_its_pick() {
+    let (mut fixture, value) = select(true);
+    click_field(&mut fixture);
+    let before = value.get();
+    assert_eq!(notches(&mut fixture, &value), (before, before), "with the list open, the notches leave the pick alone");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_role(Role::LIST_BOX).is_empty(), "Escape closes the list");
+    assert_eq!(notches(&mut fixture, &value), (before, before), "closed and still focused, the notches leave the pick alone");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_ne!(value.get(), before, "the keys still step the pick");
+}
+
+#[trial]
+fn without_focus_the_same_select_steps_on_the_wheel() {
+    let (mut fixture, value) = select(true);
+    let before = value.get();
+    let (down, up) = notches(&mut fixture, &value);
+    assert!(down > before, "a notch down over the field without focus steps forward");
+    assert!(up < down, "and a notch up steps back");
+}
+
+#[trial]
+fn a_plain_focused_select_still_steps_on_the_wheel() {
+    let (mut fixture, value) = select(false);
+    click_field(&mut fixture);
+    let before = value.get();
+    let (down, _) = notches(&mut fixture, &value);
+    assert!(down > before, "a select without the switch keeps stepping with focus");
+}

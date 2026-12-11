@@ -184,7 +184,6 @@ proptest! {
         prop_assert_eq!(parsed.len(), 1);
         let back = &parsed[0];
         prop_assert_eq!(back.stops.len(), stops.len());
-        prop_assert_eq!(back.opacity.len(), opacity.len());
         for (a, b) in back.stops.iter().zip(&stops) {
             prop_assert!(a.location.is_finite() && (0.0..=1.0).contains(&a.location));
             prop_assert!((a.location - b.0).abs() < 1.0 / 4096.0);
@@ -199,6 +198,11 @@ proptest! {
             prop_assert!((r - b.2 as f32 / 255.0).abs() < 1.0 / 255.0, "red channel {r} lost");
             prop_assert!(g.is_finite() && g.abs() < 1.0 / 255.0, "green channel {g} corrupted");
             prop_assert!(bl.is_finite() && bl.abs() < 1.0 / 255.0, "blue channel {bl} corrupted");
+        }
+        if opacity.is_empty() {
+            prop_assert_eq!(back.opacity.as_slice(), &[(0.0, 1.0, 0.5), (1.0, 1.0, 0.5)][..]);
+        } else {
+            prop_assert_eq!(back.opacity.len(), opacity.len());
         }
         for (a, b) in back.opacity.iter().zip(&opacity) {
             prop_assert!(a.0.is_finite() && (0.0..=1.0).contains(&a.0));

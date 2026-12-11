@@ -9,7 +9,7 @@ use super::spec::{Standing, WindowLevel};
 use super::{HandOff, Record, SEARCH_EVERY, shared};
 use crate::runtime::egui::{pass, viewports};
 use crate::runtime::frame::{PerViewport, Stored};
-use craft_host::target::{Caps, DoubleClick, WindowState};
+use craft_host::target::{Caps, DoubleClick, Os, WindowState};
 use craft_window::native::NativeWindow;
 use craft_window::policy::Frame;
 use egui::{Context, Pos2, Rect, Vec2, ViewportId};
@@ -49,7 +49,7 @@ pub enum WindowAction {
     StartResize(ResizeEdge),
     /// Moves the window's outer top-left corner to a desktop position in points.
     SetOuterPosition(Pos2),
-    /// Sizes the window's inner area in points.
+    /// Sizes the window's inner area in points; its outer top-left corner stays where it is known to be.
     SetInnerSize(Vec2),
     /// Restores a minimized window.
     Restore,
@@ -66,13 +66,14 @@ pub enum WindowAction {
 }
 
 /// What a double click on a window's free move band (its title bar, or the strip a modal leaves over it) asks of the
-/// window in `frame`: an integrated frame maximizes or restores; a macOS inset frame follows the system setting
-/// `setting`; a native frame is the OS's.
+/// window in `frame`: an integrated or macOS inset frame follows the system setting `setting` (zoom, the default,
+/// maximizes or restores; GNOME's setting comes from `craft_window::desktop::double_click`); a native frame is the
+/// OS's.
 pub fn double_click_action(frame: &Frame, setting: DoubleClick, maximized: bool) -> Option<WindowAction> {
     match (frame, setting) {
         (Frame::Native, _) => None,
-        (Frame::Integrated(_), _) | (Frame::Inset(_), DoubleClick::Zoom) => Some(WindowAction::SetMaximized(!maximized)),
-        (Frame::Inset(_), DoubleClick::Minimize) => Some(WindowAction::Minimize),
+        (Frame::Integrated(_) | Frame::Inset(_), DoubleClick::Zoom) => Some(WindowAction::SetMaximized(!maximized)),
+        (Frame::Integrated(_) | Frame::Inset(_), DoubleClick::Minimize) => Some(WindowAction::Minimize),
         _ => None,
     }
 }
@@ -81,6 +82,9 @@ pub fn double_click_action(frame: &Frame, setting: DoubleClick, maximized: bool)
 /// window's state; a root `Close` reaches the app's close decision and the platform quit in [`logic`]. Returns
 /// whether a command went out.
 pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
+    // A windowless root has no window: what is asked of it goes to the document that has the focus. A close is the
+    // root's own, which ends the app.
+    let viewport = if matches!(action, WindowAction::Close) { viewport } else { crate::runtime::egui::root::target(ctx, viewport) };
     if let WindowAction::SetOpacity(opacity) = action {
         return set_opacity(ctx, viewport, opacity);
     }
@@ -138,7 +142,18 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
         }
         WindowAction::SetInnerSize(size) => {
             viewports::command(ctx, viewport, egui::ViewportCommand::InnerSize(size));
-            PerViewport::<Record>::with(ctx, viewport, |record| record.known = record.known.map(|known| Rect::from_min_size(known.min, size)));
+            let known = PerViewport::<Record>::with(ctx, viewport, |record| {
+                record.known = record.known.map(|known| Rect::from_min_size(known.min, size));
+                record.known
+            });
+            // AppKit keeps a window's bottom-left corner when its size changes (`setContentSize`), so a new height
+            // moves its top edge: the window goes back to the top-left corner its caller knows it at, which a position
+            // sent before the size has already set.
+            if base.os == Os::Mac
+                && let Some(known) = known
+            {
+                viewports::command(ctx, viewport, egui::ViewportCommand::OuterPosition(known.min));
+            }
         }
         WindowAction::Restore => viewports::command(ctx, viewport, egui::ViewportCommand::Minimized(false)),
         WindowAction::SetMinInnerSize(size) => viewports::command(ctx, viewport, egui::ViewportCommand::MinInnerSize(size)),
@@ -203,7 +218,7 @@ fn set_opacity(ctx: &Context, viewport: ViewportId, opacity: f32) -> bool {
 /// The OS window of `viewport`, found once its window exists: by its title among the thread's windows, when exactly
 /// one starts at the reported client origin. A failed search repeats every `SEARCH_EVERY` passes. The root window's is
 /// set by [`route_root`].
-fn native_of(ctx: &Context, viewport: ViewportId) -> Option<NativeWindow> {
+pub(super) fn native_of(ctx: &Context, viewport: ViewportId) -> Option<NativeWindow> {
     let pass = pass::pass_nr(ctx, viewport);
     let (known, title, searched, facts) =
         PerViewport::<Record>::with(ctx, viewport, |record| (record.native.clone(), record.title.clone(), record.searched, record.facts));
@@ -235,9 +250,18 @@ pub(super) fn route_hit_test(ctx: &Context, viewport: ViewportId) {
     }
 }
 
+/// Keeps `viewport`'s undecorated window borderless ([`NativeWindow::keep_borderless`]) once its OS window is found.
+/// Runs in each of the window's own passes while the app draws its frame: winit gives the window its caption styles
+/// back whenever it changes the window's flags.
+pub(super) fn keep_borderless(ctx: &Context, viewport: ViewportId) {
+    if let Some(native) = native_of(ctx, viewport) {
+        native.keep_borderless(viewports::current(ctx).fullscreen);
+    }
+}
+
 /// Gives the root window its OS window (`handle` finds it from eframe's window handle; it runs until the window is
-/// known) and routes its hit test while the app draws the frame. Runs each pass: a frame that becomes integrated later
-/// is routed then.
+/// known), and while the app draws the frame routes its hit test and keeps it borderless. Runs each pass: a frame that
+/// becomes integrated later is routed then.
 #[cfg(windows)]
 #[doc(hidden)]
 pub fn route_root(ctx: &Context, handle: impl FnOnce() -> Option<NativeWindow>) {
@@ -247,6 +271,7 @@ pub fn route_root(ctx: &Context, handle: impl FnOnce() -> Option<NativeWindow>) 
     }
     if matches!(shared(ctx, |shared| shared.root_frame.clone()), Some(Frame::Integrated(_))) {
         route_hit_test(ctx, ViewportId::ROOT);
+        keep_borderless(ctx, ViewportId::ROOT);
     }
 }
 

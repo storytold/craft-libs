@@ -550,19 +550,30 @@ fn named_color_space<'a>(
     defaults: &DefaultColorSpaces<'_, '_>,
     context: &mut Context<'a>,
 ) -> Option<ColorSpace> {
+    named_color_space_and_default(name, resources, defaults, context).map(|(space, _)| space)
+}
+
+/// Craft patch (default spaces): [`named_color_space`], with the cache key of the default it
+/// substituted for a device space, if it did.
+fn named_color_space_and_default<'a>(
+    name: &hayro_syntax::object::Name<'_>,
+    resources: &Resources<'a>,
+    defaults: &DefaultColorSpaces<'_, '_>,
+    context: &mut Context<'a>,
+) -> Option<(ColorSpace, Option<u128>)> {
     if let Some(named) = ColorSpace::new_from_name(name) {
         let default = DeviceFamily::of_name(name).and_then(|family| defaults.get(family));
-        return Some(default.map_or(named, |(space, _)| space));
+        return Some(default.map_or((named, None), |(space, key)| (space, Some(key))));
     }
     let resource = resources.get_color_space(name);
-    if let Some((space, _)) = resource
+    if let Some((space, key)) = resource
         .as_ref()
         .and_then(DeviceFamily::of_object)
         .and_then(|family| defaults.get(family))
     {
-        return Some(space);
+        return Some((space, Some(key)));
     }
-    context.get_color_space(resources, name)
+    context.get_color_space(resources, name).map(|space| (space, None))
 }
 
 /// Interprets the instructions that `ops` yields, until they run out or the caller cancels. It runs
@@ -588,9 +599,7 @@ fn interpret_window<'a>(
         }
         match op {
             TypedInstruction::SaveState(_) => context.save_state(),
-            // PdfCraft patch (68): in a form or an appearance stream, a `Q` with no `q` of that
-            // stream to match is ignored, so it cannot pop the states of the content that drew
-            // it. Page content keeps its old behaviour (`stream_floor` stays 0 there).
+            // A `Q` without a matching `q` in this content cannot pop the caller's state.
             TypedInstruction::RestoreState(_) if context.stream_floor_reached() => {
                 warn!("ignored a `Q` with no matching `q` in its content stream");
             }
@@ -640,6 +649,12 @@ fn interpret_window<'a>(
                 )
                 .to_path(0.1);
                 context.path_mut().extend(rect);
+                // Craft patch (re start): `re` is `x y m`, three `l` and `h` (ISO 32000-2 Table
+                // 59), so a segment after it begins a new subpath at (x, y). PdfCraft patch (61)'s
+                // `begin_subpath_after_close` starts it from `last_point`.
+                let start = Point::new(r.0.as_f64(), r.1.as_f64());
+                *(context.last_point_mut()) = start;
+                *(context.sub_path_start_mut()) = start;
             }
             TypedInstruction::MoveTo(m) => {
                 let p = Point::new(m.0.as_f64(), m.1.as_f64());
@@ -913,6 +928,7 @@ fn interpret_window<'a>(
                 device.begin_marked_content(bmc.0, None);
             }
             TypedInstruction::BeginText(_) => {
+                context.text_clip = Default::default();
                 context.get_mut().text_state.text_matrix = Affine::IDENTITY;
                 context.get_mut().text_state.text_line_matrix = Affine::IDENTITY;
             }
@@ -929,32 +945,12 @@ fn interpret_window<'a>(
                 context.get_mut().text_state.text_matrix = m;
             }
             TypedInstruction::EndText(_) => {
-                let has_outline = context
-                    .get()
-                    .text_state
-                    .clip_paths
-                    .segments()
-                    .next()
-                    .is_some();
-
-                // PdfCraft patch: a glyph shown in a clipping mode that contributes no outline
-                // still clips -- the clip is empty, so nothing paints through it, as a glyph with
-                // an outline clips to its shape. Applying nothing instead left what followed
-                // unmasked. A text object that shows no glyph at all is not this case and leaves
-                // the clipping path alone, and a glyph whose outline is unavailable (Type 3)
-                // leaves the real clip unknown, so both stay unclipped.
-                let state = &context.get().text_state;
-                let empty_clip = state.clip_shown && !state.clip_unsupported;
-
-                if has_outline || empty_clip {
-                    let clip_path = context.get().ctm * context.get().text_state.clip_paths.clone();
-
-                    context.push_clip_path(clip_path, FillRule::NonZero, device);
+                let pending = std::mem::take(&mut context.text_clip);
+                let has_outline = pending.path.segments().next().is_some();
+                // No outlines means no clipping, even if outline-less glyphs were shown.
+                if has_outline {
+                    context.push_clip_path(pending.path, FillRule::NonZero, device);
                 }
-
-                context.get_mut().text_state.clip_paths.truncate(0);
-                context.get_mut().text_state.clip_shown = false;
-                context.get_mut().text_state.clip_unsupported = false;
             }
             TypedInstruction::TextFont(t) => {
                 let name = t.0;
@@ -1100,7 +1096,7 @@ fn interpret_window<'a>(
                 // resource, draws in its default.
                 if let Some(x_object) = ImageXObject::new(
                     i.0,
-                    |name| named_color_space(name, resources, &defaults, context),
+                    |name| named_color_space_and_default(name, resources, &defaults, context),
                     &warning_sink,
                     Some(&extended_warning_sink),
                     &cache,
@@ -1191,14 +1187,14 @@ pub fn interpret<'a>(
     let num_states = context.num_states();
 
     context.save_state();
-    let outer_floor = context.enter_stream();
+    let outer = context.enter_stream();
 
     interpret_window(&mut ops, resources, context, device);
 
     while context.num_states() > num_states {
         context.restore_state(device);
     }
-    context.leave_stream(outer_floor);
+    context.leave_stream(outer);
     // PdfCraft patch (18): say that content was skipped, so a truncated page isn't a clean render.
     if crate::context::content_was_truncated() {
         (context.settings.warning_sink)(InterpreterWarning::ContentTruncated);
@@ -1225,6 +1221,7 @@ fn interpret_content<'a>(
     let num_states = context.num_states();
 
     context.save_state();
+    let outer = context.enter_stream();
 
     let mut window = Vec::with_capacity(CONTENT_WINDOW);
     let mut exhausted = false;
@@ -1261,6 +1258,7 @@ fn interpret_content<'a>(
     while context.num_states() > num_states {
         context.restore_state(device);
     }
+    context.leave_stream(outer);
     // PdfCraft patch (18): say that content was skipped, so a truncated page isn't a clean render.
     if cut || content.truncated() || crate::context::content_was_truncated() {
         (context.settings.warning_sink)(InterpreterWarning::ContentTruncated);

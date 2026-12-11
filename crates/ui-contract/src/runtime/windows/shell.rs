@@ -107,7 +107,7 @@ pub fn shell_of(ctx: &Context, viewport: ViewportId) -> ShellInfo {
 /// traffic lights for `WindowInfo.insets` (21.2). The measurement is AppKit's, so it runs here, outside every egui lock.
 pub(super) fn refresh(ctx: &Context, viewport: ViewportId, facts: viewports::Facts) {
     let mut lights = PerViewport::<Record>::with(ctx, viewport, |record| {
-        record.facts = Some(facts);
+        record.facts = Some(viewports::Facts { zoom: facts.zoom.or_else(|| Some(ctx.zoom_factor())), ..facts });
         std::mem::take(&mut record.lights)
     });
     let lights_over_content = os_of(ctx) == Os::Mac && window_info(ctx, viewport, &base_shell(ctx)).chrome != WindowChrome::Native;
@@ -118,7 +118,12 @@ pub(super) fn refresh(ctx: &Context, viewport: ViewportId, facts: viewports::Fac
         })
         .map(|inset| {
             let mut insets = EdgeInsets::all(0.0);
-            insets.left = inset.map_or(0.0, |inset| inset.leading);
+            // The lights' room is at the end AppKit lays them out from: the right one under a right-to-left titlebar.
+            match inset {
+                Some(inset) if inset.lights_right => insets.right = inset.leading,
+                Some(inset) => insets.left = inset.leading,
+                None => {}
+            }
             insets
         });
     PerViewport::<Record>::with(ctx, viewport, |record| {
