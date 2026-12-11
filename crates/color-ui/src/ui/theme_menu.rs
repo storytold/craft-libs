@@ -177,7 +177,7 @@ impl<'a> ThemeColorMenu<'a> {
                         .tips(true)
                         .spacing(SwatchSpacing::Spaced)
                         .show_all(ui);
-                    table.selected.and_then(|at| picks.get(at).cloned())
+                    table.selected.or(table.open).and_then(|at| picks.get(at).cloned())
                 });
                 let standard = Stack::new().gap(Gap::None).show(ui, |ui, _| {
                     Text::new(words.standard.clone()).role(TypeRole::BodyStrong).show(ui);
@@ -187,7 +187,7 @@ impl<'a> ThemeColorMenu<'a> {
                         .tips(true)
                         .spacing(SwatchSpacing::Spaced)
                         .show_all(ui);
-                    table.selected.and_then(|at| STANDARD_COLORS.get(at)).map(|(color, _)| MenuColor::from(*color).pick())
+                    table.selected.or(table.open).and_then(|at| STANDARD_COLORS.get(at)).map(|(color, _)| MenuColor::from(*color).pick())
                 });
                 standard.inner.flatten().or(themed.inner.flatten())
             });
@@ -224,20 +224,33 @@ impl<'a> ThemeColorMenu<'a> {
 
 /// The opt-in hex draft lives for one menu opening, including blur and refocus.
 #[derive(Clone, Copy, Default)]
-struct HexDraft(Option<craft_theme::Rgba>);
+struct HexDraft {
+    value: Option<craft_theme::Rgba>,
+    opening: u64,
+}
 
-fn more_colors(ui: &mut Ui, label: &craft_ui::runtime::env::Word, seed: Option<craft_theme::Rgba>) -> Option<ColorPick> {
+fn more_colors(ui: &mut Ui, label: &Label, seed: Option<craft_theme::Rgba>) -> Option<ColorPick> {
     let hex = Row::new().gap(Gap::Tight).show(ui, |ui, body| {
+        let mut state = body.recall::<HexDraft>();
         let mut draft = seed.map(|seed| {
             let opening = overlay::drawing_parent(ui.ctx()).map_or_else(|| body.appeared(), |layer| overlay::opening(ui.ctx(), layer));
-            if opening { seed } else { body.recall::<HexDraft>().0.unwrap_or(seed) }
+            if opening {
+                state = HexDraft { value: Some(seed), opening: ui.ctx().cumulative_frame_nr() };
+            }
+            state.value.unwrap_or(seed)
         });
         let value = draft.as_mut().map_or_else(Bind::kept, Bind::bound);
         Text::new(label.clone()).show(ui);
         let hash = HexField::hash_label_in(ui);
-        let field = body.labelled(ui, "hex", label.clone(), hash, HexField::hex(label.clone(), value).placeholder("RRGGBB"));
-        if let Some(draft) = draft {
-            body.memory::<HexDraft>().0 = Some(draft);
+        // The previous field can still own raw text during an exit fade, even if the RGB seed is unchanged.
+        let hex = HexField::hex(label.clone(), value).placeholder("RRGGBB");
+        let field = if seed.is_some() {
+            body.labelled(ui, ("hex", state.opening), label.clone(), hash, hex)
+        } else {
+            body.labelled(ui, "hex", label.clone(), hash, hex)
+        };
+        if draft.is_some() {
+            *body.memory::<HexDraft>() = HexDraft { value: draft, ..state };
         }
         field
     });
