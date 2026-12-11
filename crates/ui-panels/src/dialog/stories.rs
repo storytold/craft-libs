@@ -8,7 +8,7 @@ use crate::contract::{Bind, FooterSlot, Props as _, Show as _, ShowContainer as 
 use crate::display::Text;
 use crate::layout::GridFit;
 use crate::layout_components::{Grid, Row};
-use crate::runtime::env::Label;
+use crate::runtime::env::{Label, with_env};
 use crate::runtime::focus::Initial;
 use crate::sections::{DialogRole, FooterButton};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
@@ -115,6 +115,44 @@ fn dialog_with_footer(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         })
         .show(ui, |ui, _| body(ui, &mut checks))
         .into();
+    *data.value("checks", [true, false]) = checks;
+    shown
+}
+
+/// The dialog of an app that sets `DialogTitleAlign::Centre` at its root: the title stands on the centre of its row,
+/// the close action still at the end edge.
+#[story(Dialog<'static>, covers = [], drive = Drive::Never, group = "Looks", title = "Centred title")]
+fn dialog_centred_title(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut checks = *data.value("checks", [true, false]);
+    let mut shown = StoryOutput::default();
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::DialogTitleAlign::Centre);
+        },
+        |ui| {
+            shown = Dialog::new("Grid options").opened(Bind::bound(opener(ui, data, GRID_OPTIONS))).show(ui, |ui, _| body(ui, &mut checks)).into();
+        },
+    );
+    *data.value("checks", [true, false]) = checks;
+    shown
+}
+
+/// The dialog of an app that sets `ModalBackdrop::Clear` at its root: the window behind it is not dimmed, and still
+/// takes no presses while the dialog is open.
+#[story(Dialog<'static>, covers = [], drive = Drive::Never, group = "Looks", title = "Clear backdrop")]
+fn dialog_clear_backdrop(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut checks = *data.value("checks", [true, false]);
+    let mut shown = StoryOutput::default();
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::style::ModalBackdrop::Clear);
+        },
+        |ui| {
+            shown = Dialog::new("Grid options").opened(Bind::bound(opener(ui, data, GRID_OPTIONS))).show(ui, |ui, _| body(ui, &mut checks)).into();
+        },
+    );
     *data.value("checks", [true, false]) = checks;
     shown
 }
