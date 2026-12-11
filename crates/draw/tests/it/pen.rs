@@ -1462,6 +1462,25 @@ fn a_curvature_shift_click_constrains_the_new_anchor_as_a_pen_shift_click_does()
     assert_eq!(draft.knots[1].anchor, doc(300.0, 300.0), "the second anchor stays put");
 }
 
+// A ⇧ double click still places one corner anchor: the second press finds the anchor ⇧ moved off the pointer.
+#[trial]
+fn a_curvature_shift_double_click_places_one_corner_anchor() {
+    let mut pen = measured_curvature_pen();
+    pen.click_doc(100.0, 300.0);
+    let at = pen.at(300.0, 340.0);
+    pen.fixture.fixture().frame(vec![Event::PointerMoved(at)]);
+    for _ in 0..2 {
+        pen.fixture.fixture().frame(vec![button(at, true, Modifiers::SHIFT)]);
+        pen.fixture.fixture().frame(vec![button(at, false, Modifiers::SHIFT)]);
+    }
+    pen.fixture.fixture().frame(Vec::new());
+    pen.sync();
+    let draft = pen.draft();
+    assert_eq!(draft.knots.len(), 2, "the double click added one anchor: {:?}", anchors_of(&draft));
+    assert_eq!(draft.knots[1].anchor, doc(300.0, 300.0), "on the ray from (100, 300), as a ⇧-click puts it");
+    assert!(!draft.knots[1].smooth, "the second click made it a corner: {:?}", draft.knots[1]);
+}
+
 // Guard test: without ⇧ the Curvature Pen's anchors land where clicked.
 #[trial]
 fn a_curvature_click_without_shift_places_the_anchor_at_the_pointer() {

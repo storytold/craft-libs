@@ -42,7 +42,8 @@ impl PenTool {
             .map(|(i, k)| (i, view.to_screen(k.anchor).distance(pointer.pos)))
             .filter(|&(_, d)| d <= reach)
             .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i);
+            .map(|(i, _)| i)
+            .or_else(|| shift_double_clicked(&draft, pointer, at, view, reach));
         if n == 0
             && let Some(&(path, knot, _)) = self.ends.iter().find(|(_, _, p)| view.to_screen(*p).distance(pointer.pos) <= reach)
         {
@@ -146,6 +147,18 @@ impl PenTool {
             paint_close_cue(draw, look, view, draft);
         }
     }
+}
+
+/// The second press of a ⇧ double click that missed every anchor: the last anchor when the first press put it there,
+/// that is, when a ⇧-click at `at` from the anchor before it lands within `reach` of it. ⇧ moved that anchor off the
+/// pointer, so the raw hit test misses it; the double click still makes it a corner (photocraft#12751).
+fn shift_double_clicked(draft: &EditSubpath, pointer: &ToolPointer, at: Point, view: &CanvasView, reach: f32) -> Option<usize> {
+    if pointer.clicks != 2 || !pointer.mods.shift {
+        return None;
+    }
+    let [.., from, last] = draft.knots.as_slice() else { return None };
+    let placed = super::tool::shift_clicked_anchor(from.anchor, at);
+    (view.to_screen(placed).distance(view.to_screen(last.anchor)) <= reach).then(|| draft.knots.len() - 1)
 }
 
 /// The screen line of the segment the next click would add: the curve through the anchors and the pointer, from the
