@@ -1170,9 +1170,14 @@ impl<'r> Builder<'r> {
                     .and_then(|src| if src.trim_start().starts_with("data:") { data_uri(src).map(Arc::new) } else { (self.images)(src.trim()) })
                     .and_then(|data| make_img(data, width, height, &alt));
                 let fmt = self.fmt();
+                // Word's HTML draws each shape, text box or picture as an `img` whose `v:shapes`
+                // names it. That picture is a temporary file other programs often can't read, and
+                // its alt text is a description (for a text box, a "Text Box:" label and its
+                // words), not the document's text, so it never stands in for the picture.
+                let word_shape = attr(attrs, "v:shapes").is_some();
                 match image {
                     Some(image) => self.start_para().inlines.push(Inline::Image(image)),
-                    None if !alt.is_empty() => self.start_para().push_text(&alt, &fmt),
+                    None if !alt.is_empty() && !word_shape => self.start_para().push_text(&alt, &fmt),
                     None => {}
                 }
             }
