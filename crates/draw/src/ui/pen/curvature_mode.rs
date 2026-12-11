@@ -24,8 +24,8 @@ impl PenTool {
     ///   it, and a drag that moves it, as the Curvature Pen does on a finished path;
     ///   [`insert_on_segment`](Self::insert_on_segment) names the drafts and presses that keep appending instead.
     /// - elsewhere: a new smooth anchor at the press (with ⇧, where a Pen ⇧-click puts it from the last anchor,
-    ///   [`added_anchor`](super::tool::added_anchor), photocraft#12751), which follows the pointer while the button is
-    ///   down. The first
+    ///   [`added_anchor`](super::tool::added_anchor), photocraft#12751; ⇧ with ⌥ is not measured there and keeps the
+    ///   press point), which follows the pointer while the button is down. The first
     ///   two anchors give straight segments; from three on the handles follow
     ///   [`carried_handles`](crate::geometry::curvature::carried_handles), which keeps the first
     ///   [`kept`](PenTool::kept) knots' handles;
@@ -80,9 +80,10 @@ impl PenTool {
             None => match self.insert_on_segment(&mut draft, pointer, view, reach) {
                 Some(inserted) => inserted,
                 None => {
-                    let at = super::tool::added_anchor(&draft, at, pointer.mods);
+                    let shift = pointer.mods.shift && !pointer.mods.alt;
+                    let at = if shift { super::tool::added_anchor(&draft, at, pointer.mods) } else { at };
                     draft.knots.push(Knot { smooth: true, ..Knot::corner(at) });
-                    self.shift_appended = pointer.mods.shift.then_some(n);
+                    self.shift_appended = shift.then_some(n);
                     n
                 }
             },

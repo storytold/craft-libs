@@ -1462,6 +1462,18 @@ fn a_curvature_shift_click_constrains_the_new_anchor_as_a_pen_shift_click_does()
     assert_eq!(draft.knots[1].anchor, doc(300.0, 300.0), "the second anchor stays put");
 }
 
+// ⇧ with ⌥ is not measured in photocraft#12751, so the Curvature Pen keeps today's anchor at the press point.
+#[trial]
+fn a_curvature_shift_alt_click_places_the_anchor_at_the_pointer() {
+    let mut pen = measured_curvature_pen();
+    pen.click_doc(100.0, 300.0);
+    let at = pen.at(300.0, 340.0);
+    pen.click(at, Modifiers::SHIFT | Modifiers::ALT);
+    let draft = pen.draft();
+    assert_eq!(draft.knots.len(), 2, "one anchor added: {:?}", anchors_of(&draft));
+    assert_near(draft.knots[1].anchor, doc(300.0, 340.0), 1e-6, "the ⇧⌥-click's anchor");
+}
+
 // A ⇧ double click still places one corner anchor: the second press finds the anchor ⇧ moved off the pointer.
 #[trial]
 fn a_curvature_shift_double_click_places_one_corner_anchor() {
