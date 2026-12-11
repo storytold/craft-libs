@@ -526,7 +526,7 @@ fn wheel_zoom_keeps_its_anchor_after_an_external_zoom_change() {
             navigation.wheel = WheelScheme::Acrobat;
             navigation.eased_wheel = true;
             let Rig { mut fixture, state, out, .. } =
-                rig_config(SmallPages(DemoPages::new(20)), PageViewState::default(), navigation, true, true, |_, _| ());
+                rig_config(SmallPages(DemoPages::new(20)), PageViewState::default(), navigation, true, true, false, |_, _| ());
             fixture.room(vec2(1274.0, 900.0));
             fixture.idle(4);
             {
@@ -676,15 +676,18 @@ fn rig_with(
     settle: bool,
     body: impl FnMut(&mut egui::Ui, &PageBody<'_>) + 'static,
 ) -> Rig {
-    rig_config(source, start, navigation, settle, false, body)
+    rig_config(source, start, navigation, settle, false, false, body)
 }
 
+/// A rig as [`rig_with`] makes, with the page body drawn at a host's rect when `host_passthrough` and the opt-in
+/// `turn_per_line_event` on when `line_events`; the product default is off, so only a test of that path asks for it.
 fn rig_config(
     source: impl PageSource + 'static,
     start: PageViewState,
     navigation: NavigationOptions,
     settle: bool,
     host_passthrough: bool,
+    line_events: bool,
     mut body: impl FnMut(&mut egui::Ui, &PageBody<'_>) + 'static,
 ) -> Rig {
     let state = Rc::new(RefCell::new(start));
@@ -699,7 +702,7 @@ fn rig_config(
             .options(LayoutOptions::ACROBAT)
             .navigation(navigation)
             .keep(&keep)
-            .turn_per_line_event(true);
+            .turn_per_line_event(line_events);
         let shown = if host_passthrough {
             let rect = egui::Rect::from_min_size(ui.max_rect().min + vec2(276.0, 68.0), vec2(998.0, 832.0));
             page_view.show_at_with(
@@ -1606,10 +1609,13 @@ fn prefetch_asks_for_the_rows_ahead_of_the_motion_and_none_behind() {
 
 #[trial]
 fn whole_line_messages_in_one_frame_turn_each_fitted_spread() {
-    let Rig { mut fixture, state, .. } = paged(8, |s| {
+    let start = state_with(|s| {
+        s.continuous = false;
+        s.fit = Fit::Page;
         s.display = PageDisplay::TwoUp;
         s.cover = true;
     });
+    let Rig { mut fixture, state, .. } = rig_config(DemoPages::new(8), start, NavigationOptions::default(), true, false, true, |_, _| ());
     let packet = |lines| egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Line,
         delta: vec2(0.0, lines),

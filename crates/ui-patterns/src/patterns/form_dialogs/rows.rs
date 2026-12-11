@@ -1159,6 +1159,9 @@ impl<'p> Pass<'p> {
                 if let Some(key) = &line.automation_key {
                     field = field.automation_key(key.clone());
                 }
+                if line.param.option().refuses_typed_decimal() {
+                    field = field.refuse_typed_decimal(true);
+                }
                 if lengths.is_none() && (set_step.is_some() || default_step != 1.0) {
                     field = field.step(step).snap_typed(set_step.is_some());
                 }
@@ -1216,6 +1219,9 @@ impl<'p> Pass<'p> {
             if option.whole_only() {
                 field = field.whole_only(true);
             }
+            if option.refuses_typed_decimal() {
+                field = field.refuse_typed_decimal(true);
+            }
             let shown = field.show(ui);
             let alert = shown.out_of_range.map(|mut alert| {
                 if let Some(places) = option.alert_decimals() {
@@ -1268,6 +1274,9 @@ impl<'p> Pass<'p> {
                 if option.whole_only() {
                     field = field.whole_only(true);
                 }
+                if option.refuses_typed_decimal() {
+                    field = field.refuse_typed_decimal(true);
+                }
                 let shown = field.show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
@@ -1287,6 +1296,9 @@ impl<'p> Pass<'p> {
             }
             if let Some(range) = range.clone() {
                 field = field.range(range);
+            }
+            if option.refuses_typed_decimal() {
+                field = field.refuse_typed_decimal(true);
             }
             let shown = field.show(ui);
             self.alert(shown.out_of_range);

@@ -1382,6 +1382,188 @@ fn a_bars_font_box_is_short_and_keeps_its_width() {
     assert!((long - bar).abs() < 0.5, "a long family name leaves its width in a bar: {long} against {bar}");
 }
 
+/// A caller can widen or narrow the closed font box in a bar without changing its family,
+/// losing its chevron or leaving a stale width when the caller clears the request.
+#[trial]
+fn a_font_picker_honours_its_callers_width_in_a_bar() {
+    let catalog = catalog_of(&[INTER_REGULAR]);
+    let requested = Rc::new(Cell::new(None::<u16>));
+    let width = Rc::clone(&requested);
+    let family = Rc::new(RefCell::new("Inter".to_owned()));
+    let shown = Rc::clone(&family);
+    let picker_id = Rc::new(Cell::new(None::<egui::Id>));
+    let id = Rc::clone(&picker_id);
+    // The width of a text field asked for the same count of characters, outside the bar: what the picker is held at.
+    let reference = Rc::new(Cell::new(0.0f32));
+    let held = Rc::clone(&reference);
+
+    let mut fx = Fixture::new(move |ui| {
+        let mut text = String::new();
+        let chars = width.get().unwrap_or(0);
+        held.set(craft_ui::text::TextField::new("Reference", Bind::bound(&mut text)).width_chars(chars).show(ui).response.rect.width());
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(craft_ui::contract::InBar(true));
+            },
+            |ui| {
+                let mut family = shown.borrow_mut();
+                let mut picker = FontPicker::new("Font family", Bind::bound(&mut *family), &catalog).kind(FontPickerKind::Plain);
+                if let Some(chars) = width.get() {
+                    picker = picker.width_chars(chars);
+                }
+                let out = picker.show(ui);
+                id.set(Some(out.edit.response.id));
+            },
+        );
+    });
+
+    fx.in_room(Room::Window);
+    fx.settle();
+
+    let measured = |fx: &Fixture| {
+        let field = fx.by_label("Font family").expect("the font box");
+        let chevron = fx.part_rect(picker_id.get().expect("the picker"), PartKey::new("chevron")).expect("the dropdown chevron");
+        assert!(field.rect.contains_rect(chevron) && chevron.width() > 0.0, "the dropdown chevron stays inside the field");
+        field.rect.width()
+    };
+
+    let tokens = craft_ui::testing::style::tokens(craft_theme::Mode::Light, craft_theme::Contrast::Standard);
+    let compact = tokens.size.length.field.sm;
+    let short = tokens.size.length.short;
+
+    let default = measured(&fx);
+    assert!((default - compact).abs() < 0.5, "a bar's font box keeps the compact width without a request: {default} against {compact}");
+
+    requested.set(Some(40));
+    fx.settle();
+    let wide = measured(&fx);
+    assert!((wide - reference.get()).abs() < 0.5, "the request sets the width of that many characters: {wide} against {}", reference.get());
+    assert!(wide > default + 0.5, "a long request widens the box: {wide} against {default}");
+
+    requested.set(Some(60));
+    fx.settle();
+    let wider = measured(&fx);
+    assert!(wider > wide + 0.5, "a longer request widens it further: {wider} against {wide}");
+
+    requested.set(Some(1));
+    fx.settle();
+    let narrow = measured(&fx);
+    assert!(narrow < default - 0.5, "a short request narrows the box: {narrow} against {default}");
+    assert!((narrow - short).abs() < 0.5, "a request below the shortest field length holds the box at it: {narrow} against {short}");
+
+    *family.borrow_mut() = "Source Sans Pro Semibold Condensed Extra".to_owned();
+    fx.settle();
+    assert!((measured(&fx) - narrow).abs() < 0.5, "a long family name keeps the requested width");
+
+    requested.set(Some(40));
+    fx.settle();
+    assert!((measured(&fx) - wide).abs() < 0.5, "a new width is reflected after a previous width");
+
+    requested.set(Some(0));
+    fx.settle();
+    assert!((measured(&fx) - default).abs() < 0.5, "a request of no characters restores the default");
+
+    requested.set(Some(40));
+    fx.settle();
+    requested.set(None);
+    fx.settle();
+    assert!((measured(&fx) - default).abs() < 0.5, "omitting the width restores the default");
+}
+
+/// A caller's preferred width yields to a constrained ribbon row, while even a
+/// very small request leaves room for the missing-font mark and chevron.
+#[trial]
+fn a_font_picker_width_preserves_adornments_when_room_is_short() {
+    use craft_ui::contract::ShowContainer as _;
+
+    let catalog = catalog_of(&[INTER_REGULAR]);
+    let requested = Rc::new(Cell::new(50u16));
+    let width = Rc::clone(&requested);
+    let squeezed = Rc::new(Cell::new(false));
+    let squeeze = Rc::clone(&squeezed);
+    let picker_id = Rc::new(Cell::new(None::<egui::Id>));
+    let id = Rc::clone(&picker_id);
+    // The width of a text field asked for the same count of characters: what the picker is held at.
+    let reference = Rc::new(Cell::new(0.0f32));
+    let held = Rc::clone(&reference);
+    let mut family = "Gotham".to_owned();
+
+    let mut fx = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(ControlPlace::Ribbon);
+            },
+            |ui| {
+                // Leave enough room for the field's minimum geometry,
+                // but less than the caller's preferred width.
+                let rest = (ui.available_width() - 180.0).max(0.0);
+                craft_ui::layout_components::Row::new().show(ui, |ui, _| {
+                    let out = FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+                        .kind(FontPickerKind::Plain)
+                        .shown_as("Inter")
+                        .width_chars(width.get())
+                        .show(ui);
+                    id.set(Some(out.edit.response.id));
+
+                    if squeeze.get() {
+                        craft_ui::testing::layout::Block::new(egui::Vec2::new(rest, 20.0)).show(ui);
+                    }
+                });
+            },
+        );
+        // After the picker, so the keyboard reaches the picker first.
+        let mut text = String::new();
+        held.set(craft_ui::text::TextField::new("Reference", Bind::bound(&mut text)).width_chars(width.get()).show(ui).response.rect.width());
+    });
+
+    fx.in_room(Room::Window);
+    fx.settle();
+
+    let measured = |fx: &Fixture| {
+        let field = fx.by_label("Font family").expect("the accessible font box");
+        let id = picker_id.get().expect("the picker");
+        let warning = fx.part_rect(id, PartKey::new("missing")).expect("the missing-font mark");
+        let chevron = fx.part_rect(id, PartKey::new("chevron")).expect("the dropdown chevron");
+
+        assert!(field.rect.contains_rect(warning), "the warning stays inside the field");
+        assert!(field.rect.contains_rect(chevron), "the chevron stays inside the field");
+        assert!(warning.width() > 0.0 && chevron.width() > 0.0, "both adornments keep their width");
+        assert!(warning.max.x <= chevron.min.x || chevron.max.x <= warning.min.x, "the warning and chevron do not overlap");
+
+        field.rect.width()
+    };
+
+    let roomy = measured(&fx);
+    assert!((roomy - reference.get()).abs() < 0.5, "the requested width is honoured: {roomy} against {}", reference.get());
+
+    squeezed.set(true);
+    fx.settle();
+    let narrow = measured(&fx);
+    assert!(narrow < roomy - 0.5 && narrow <= 180.5, "the ribbon narrows the field within the available room: {narrow} against {roomy}");
+
+    squeezed.set(false);
+    fx.settle();
+    assert!((measured(&fx) - roomy).abs() < 0.5, "the preferred width returns when room returns");
+
+    requested.set(1);
+    fx.settle();
+    let tiny = measured(&fx);
+    let short = craft_ui::testing::style::tokens(craft_theme::Mode::Light, craft_theme::Contrast::Standard).size.length.short;
+    assert!(tiny > 1.0 && tiny < roomy, "an impractically small request respects the field minimum: {tiny}");
+    assert!((tiny - short).abs() < 0.5, "a request below the shortest field length holds the field at it: {tiny} against {short}");
+
+    let field = fx.by_role(craft_ui::runtime::access::Role::COMBO_BOX).into_iter().next().expect("the picker retains its combo-box role");
+
+    assert_eq!(fx.tree().value_of(field.node), Some("Gotham"), "the accessible family is unchanged");
+
+    requested.set(50);
+    fx.settle();
+    open(&mut fx);
+    assert!(present(&fx, "Inter"), "the picker still opens its font list by keyboard");
+}
+
 /// The width of a plain picker over "Inter" in a ribbon group's place, in a row beside a block that leaves it 60 pt of
 /// the window, so the row shrinks it to its least.
 fn squeezed_ribbon_picker_width() -> f32 {

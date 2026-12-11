@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets, craft-ui-patterns: refuse a typed decimal separator
+
+- `NumberField::refuse_typed_decimal` and `Param::refuse_typed_decimal` make a number field ignore a typed ".", "," or
+  Arabic decimal separator, whatever the locale writes. Pasted text keeps its separator, so with `whole_only` a pasted
+  "33,6" under a German locale still rounds to 34 with the range alert. It is opt-in and not implied by `whole_only`,
+  which still takes a typed fraction and rounds it on commit.
+- `UnitSelect::refuse_typed_decimal` passes the option to the number field beside the unit menu, and a
+  `Param::number_with_units` row, whose menu is its own, now takes `Param::refuse_typed_decimal`. Such a row still
+  ignores `whole_only`, so a pasted fraction there is not rounded.
+
 ### craft-tablet: the Wayland pen shows the UI's cursor image (breaking)
 
 - On native Wayland at display scale 1, the pen shows the cursor image the UI sets
