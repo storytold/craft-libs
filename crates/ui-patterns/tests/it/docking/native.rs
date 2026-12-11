@@ -721,6 +721,7 @@ fn a_native_palette_the_os_moves_on_windows_ends_where_the_pointer_let_go() {
         system.set_pointer(Some([last_pass.x, last_pass.y]));
         dock.frame(vec![]);
         let let_go = last_pass + past;
+        dock.windows.child_info(info(true, Rect::from_min_size(let_go - ROW_AT.to_vec2(), FLOAT_AT.size())));
         system.set_pointer(Some([let_go.x, let_go.y]));
         system.set_buttons_held(Some(HeldButtons::NONE));
         let mut actions = Vec::new();
@@ -737,6 +738,66 @@ fn a_native_palette_the_os_moves_on_windows_ends_where_the_pointer_let_go() {
     let still = ended_at(Vec2::ZERO);
     let moved_on = ended_at(past);
     assert_eq!(moved_on.min - still.min, past, "the move ends where the pointer let go: {still:?} then {moved_on:?}");
+}
+
+#[trial]
+fn a_touch_contact_keeps_a_windows_palette_move_in_the_app_until_release() {
+    let system = Arc::new(FakeSystem::new());
+    let mut dock = NativeDock::on(Os::Windows, system.clone());
+    system.set_pointer(Some([9000.0, 9000.0]));
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    let touch = |phase, pos| Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(7), phase, pos, force: Some(0.5) };
+    dock.frame(vec![touch(egui::TouchPhase::Start, ROW_AT), moved(ROW_AT), press(ROW_AT)]);
+    let at = ROW_AT + Vec2::new(30.0, 20.0);
+    let (actions, commands) = dock.frame(vec![touch(egui::TouchPhase::Move, at), moved(at)]);
+    assert!(!commands.contains(&ViewportCommand::StartDrag), "the contact stays app-controlled: {commands:?}");
+    assert!(!outer_positions(&commands).is_empty(), "the app moves the palette for the contact");
+    assert_eq!(
+        outer_positions(&commands).last(),
+        Some(&(FLOAT_AT.min + (at - ROW_AT))),
+        "the contact moves the palette independently of the mouse cursor"
+    );
+    assert!(!actions.iter().any(|action| matches!(action, Action::MoveFloating { .. })), "the contact is still held");
+    for _ in 0..3 {
+        let (actions, commands) = dock.frame(vec![]);
+        assert!(!commands.contains(&ViewportCommand::StartDrag), "an idle pass starts no OS handoff");
+        assert!(!actions.iter().any(|action| matches!(action, Action::MoveFloating { .. })), "an idle pass does not release the contact");
+    }
+    let mut ended = 0;
+    for events in [vec![touch(egui::TouchPhase::End, ROW_AT), release(ROW_AT)], vec![], vec![]] {
+        ended += dock.frame(events).0.iter().filter(|action| matches!(action, Action::MoveFloating { .. })).count();
+    }
+    assert_eq!(ended, 1, "the contact's release ends the move once");
+    hand_windows_move_to_os(&mut dock, &system, Vec2::new(20.0, 10.0));
+}
+
+#[trial]
+fn a_windows_palette_move_uses_the_final_os_rect_after_the_cursor_moves_on() {
+    let ended_at = |past: Vec2| {
+        let system = Arc::new(FakeSystem::new());
+        let mut dock = NativeDock::on(Os::Windows, system.clone());
+        hand_windows_move_to_os(&mut dock, &system, Vec2::new(30.0, 20.0));
+        let released = FLOAT_AT.translate(Vec2::new(210.0, 140.0));
+        dock.windows.child_info(info(true, released));
+        let releasing = released.min + ROW_AT.to_vec2();
+        system.set_pointer(Some([releasing.x, releasing.y]));
+        dock.frame(vec![]);
+        let after_release = released.min + ROW_AT.to_vec2() + past;
+        system.set_pointer(Some([after_release.x, after_release.y]));
+        system.set_buttons_held(Some(HeldButtons::NONE));
+        let mut ended = Vec::new();
+        for events in [vec![release(ROW_AT)], vec![], vec![]] {
+            ended.extend(dock.frame(events).0.into_iter().filter_map(
+                |action| {
+                    if let Action::MoveFloating { rect, .. } = action { Some(rect) } else { None }
+                },
+            ));
+        }
+        assert_eq!(ended.len(), 1, "the move ends once");
+        assert_eq!(dock.workspace.layout().floating[0].rect, ended[0], "the floating layout keeps the completed move's rect");
+        ended[0]
+    };
+    assert_eq!(ended_at(Vec2::ZERO), ended_at(Vec2::new(100.0, 0.0)), "unpressed cursor motion does not move the completed window");
 }
 
 /// Escape ends the Windows move loop without the button's release, and the OS then sends the app a release while the
