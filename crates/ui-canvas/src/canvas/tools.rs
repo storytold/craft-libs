@@ -15,7 +15,7 @@ use crate::primitives::{Draw, PaintShape, StrokeWidth};
 use crate::runtime::env::Label;
 use craft_behavior::canvas::zoom;
 use craft_behavior::geometry::crop::normalized_angle;
-use craft_behavior::kurbo::{Rect, Size, Vec2};
+use craft_behavior::kurbo::{Point, Rect, Size, Vec2};
 use craft_behavior::{CancelReason, CanvasView, Cursor, PaintedCursor, ZoomScheme};
 use craft_behavior::{PointerButton, PointerKind};
 use craft_keymap::{Key, Mods};
@@ -145,6 +145,9 @@ pub(crate) fn with_whole_rect(inner: &CanvasView, whole: egui::Rect) -> CanvasVi
 pub struct ViewTarget {
     /// The document's size, in document units.
     pub document: Size,
+    /// The document's top-left corner, in document units. Default: zero. A document whose content starts elsewhere
+    /// (artwork above or left of its first artboard) gives its bounds to [`over`](Self::over).
+    pub origin: Point,
     /// The artboard Fit Artboard on Screen shows (the active layer's board, else the last one), in document units.
     pub artboard: Option<Rect>,
     /// The document's resolution in pixels per inch, for Print Size.
@@ -183,6 +186,7 @@ impl ViewTarget {
     pub fn new(document: Size) -> Self {
         Self {
             document,
+            origin: Point::ZERO,
             artboard: None,
             ppi: None,
             screen_ppi: SCREEN_PPI,
@@ -194,6 +198,18 @@ impl ViewTarget {
             fit_margin_override: None,
             extent: None,
         }
+    }
+
+    /// A document that covers `bounds`, which may start anywhere, with no artboard and no resolution: fitting, filling,
+    /// the scroll limits, the page keys and the wheel's anchor work on `bounds`.
+    pub fn over(bounds: Rect) -> Self {
+        let bounds = bounds.abs();
+        Self { origin: bounds.origin(), ..Self::new(bounds.size()) }
+    }
+
+    /// The document's bounds, in document units: its size from its origin, preserving signed dimensions.
+    pub fn bounds(&self) -> Rect {
+        Rect::new(self.origin.x, self.origin.y, self.origin.x + self.document.width, self.origin.y + self.document.height)
     }
 
     /// The view's edges that chrome drawn over the canvas covers (a document window's scroll bars): fitting and the
@@ -395,12 +411,16 @@ impl ViewCommands {
                         });
                     }
                 } else {
-                    in_uncovered(view, target.covered, |view| zoom::fit_up_to(view, size, pixels_per_point, ceiling, margin, scheme));
+                    in_uncovered(view, target.covered, |view| {
+                        zoom::fit_rect_up_to(view, target.bounds(), size, pixels_per_point, ceiling, Vec2::new(margin, margin), scheme);
+                    });
                 }
             }
             // A document with no edges has nothing for Fill Screen to cover: its size is a placeholder of zero.
             ViewCommands::FillScreen if target.is_unbounded() => {}
-            ViewCommands::FillScreen => in_uncovered(view, target.covered, |view| zoom::fill(view, size, pixels_per_point, scheme)),
+            ViewCommands::FillScreen => {
+                in_uncovered(view, target.covered, |view| zoom::fill_rect(view, target.bounds(), pixels_per_point, scheme));
+            }
             ViewCommands::ActualPixels => zoom_about_centre(view, scheme.hundred),
             ViewCommands::TwoHundredPercent => zoom_about_centre(view, 2.0 * scheme.hundred),
             // A document with no edges has no print size and no artboard.
@@ -994,7 +1014,8 @@ impl CanvasTool for ZoomTool {
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let (Some((start, _, anchor)), Some(drag), Some(space)) = (self.press.take(), self.drag.take(), cx.space()) else { return };
         let hold = self.hold.take();
-        let Some(size) = space.document() else { return };
+        let Some(document) = space.document_bounds() else { return };
+        let size = document.size();
         let ppp = space.pixels_per_point;
         let scheme = space.zoom_scheme();
         let out = self.zooms_out(pointer.mods);
@@ -1033,7 +1054,7 @@ impl CanvasTool for ZoomTool {
         if pointer.mods.shift {
             drag.snap(&mut view, size, ppp, &scheme);
         }
-        drag.release(&mut view, out, size, ppp, cx.slop, &scheme);
+        drag.release_in(&mut view, out, document, ppp, cx.slop, &scheme);
         cx.set_view(view);
     }
 
