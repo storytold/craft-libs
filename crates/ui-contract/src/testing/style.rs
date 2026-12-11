@@ -85,12 +85,24 @@ pub fn env_key(tokens: &UiTokens) -> EnvKey {
 
 /// Runs `f` with a `StyleCx` over `tokens` in a left-to-right Linux window at scale 1.
 pub fn with_cx<R>(ctx: &Context, tokens: &UiTokens, variant: Variant, size: ControlSize, f: impl FnOnce(&StyleCx<'_>) -> R) -> R {
-    let values = AppValues::default();
+    with_cx_values(ctx, tokens, &AppValues::default(), variant, size, f)
+}
+
+/// Runs `f` with a `StyleCx` over `tokens` and an app's `values` (its root look: `ScrollBarRest`, `ZoomEnds`, ...) in a
+/// left-to-right Linux window at scale 1.
+pub fn with_cx_values<R>(
+    ctx: &Context,
+    tokens: &UiTokens,
+    values: &AppValues,
+    variant: Variant,
+    size: ControlSize,
+    f: impl FnOnce(&StyleCx<'_>) -> R,
+) -> R {
     let line_ratio = crate::fonts::stack_facts(ctx).line_ratio;
     let cx = StyleCx::new(
         ctx,
         tokens,
-        &values,
+        values,
         size,
         variant,
         Direction::Ltr,
@@ -134,7 +146,7 @@ pub fn paint_frame(
 ) -> (Vec<Shape>, Recorded) {
     let record = RefCell::new(PaintRecord::default());
     let shapes = frames.frame_shapes(|ui| {
-        let draw = Draw::new(ui.painter(), &record, DrawEnv { tokens, direction, ink });
+        let draw = Draw::new(ui.painter(), &record, DrawEnv { tokens, direction, ink, mark: crate::primitives::FlagMark::default() });
         paint(&draw);
     });
     let record = record.into_inner();
@@ -149,6 +161,12 @@ pub fn root_token_resolves(ctx: &Context) -> usize {
 /// Reports `contrast` as the OS's contrast preference on `ctx`, as a desktop source would.
 pub fn report_os_contrast(ctx: &Context, contrast: craft_theme::Contrast) {
     crate::runtime::env::system::report_contrast(ctx, contrast);
+}
+
+/// Reports `scale` as the OS's text scale on `ctx` (`None`: no scaling), as a desktop source would;
+/// [`crate::runtime::env::system_text_scale`] answers it.
+pub fn report_os_text_scale(ctx: &Context, scale: Option<f32>) {
+    crate::runtime::env::system::report_text_scale(ctx, scale);
 }
 
 /// Reports `dark` as the OS's colour scheme on `ctx` through the host's reader, as a desktop source would; the
