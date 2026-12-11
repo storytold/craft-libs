@@ -6,6 +6,7 @@ mod dns_question_class;
 mod dns_rdata_names;
 mod pcap_dns_answer_cap;
 mod pcap_dns_name_limit;
+mod pcap_dns_sanity_reported;
 mod pcap_dns_txt_lengths;
 mod pcap_endpoint_counts;
 mod pcap_flow_time_range;
