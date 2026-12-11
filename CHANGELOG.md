@@ -4,6 +4,28 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-scraft-format: recording identity on session sources (breaking)
+
+- `Source` gains three optional fields, absent in existing sessions and not written when empty: `media_identity`
+  (the new `MediaIdentity`: a managed WAV's Broadcast Wave UMID, or an MXF file package with its AAF slot, MXF track
+  and material package), `original_media_identity` (provenance kept when a new file is written: bundle export keeps
+  one that is already there, and otherwise copies `media_identity` to it), and `reference` (the new `SourceReference`:
+  linked in place, the content digest of the last verified file, and a resolved location that is never saved). Bundle
+  export clears `reference`, since the bundle's WAV is a new managed file.
+- `FileFormat` gains `Mxf`, set by hosts for audio read from an MXF file. A session holding one declares format
+  version 3 (`Session::FORMAT_VERSION` is now 3), so older readers refuse it by version. So does a session with a
+  source linked in place (`reference.external`), which an older build would otherwise save as managed media.
+- Breaking: code that builds a `Source` with a struct literal must add the three fields (SoundCraft, about eight places,
+  at its next pin). No exhaustive `match` on `FileFormat` breaks there. Part of storytold/soundcraft#1946.
+
+### craft-avid-media-composer: import a bin's clips
+
+- New `import` and `import_with_checkpoint` map a bin's listed master clips and subclips onto craft-timeline's shared
+  `interchange::Project`, ported from FilmCraft's Avid bin import (storytold/filmcraft#1056). Masters are offline media
+  found by identity, never by a guessed path. Their mob and source identities, and each subclip's track routing, are
+  kept under the `"avid"` key of the item's `ext`. A master only a subclip uses goes in a "Referenced Sources" sub-bin.
+  Sequences, effect templates, group clips and motion effects are reported, not imported. See the crate README.
+
 ### craft-audio: waveform overviews saved to disk
 
 - `peak_file` (feature `peaks`): a versioned file of a source's waveform overview at several zoom levels (min, max
@@ -115,6 +137,10 @@ Breaking (migrate as shown):
 - A frame row's shape cell shows its picture (grey until it comes) with the frame badge in the corner; an empty
   frame's content cell is a plain white placeholder, and a filled one carries `LayerInfo::thumb_badge`. A frame
   targeted as a whole is marked on its shape cell (storytold/photocraft#20356).
+
+### craft-video
+
+- Decode ProRes alpha coded only for the visible lines of a partial bottom row, preserving full-buffer terminal-difference compatibility.
 
 ### craft-win32: displays and their colour profiles
 
