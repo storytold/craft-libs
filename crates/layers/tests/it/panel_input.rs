@@ -423,6 +423,28 @@ fn below_an_open_groups_effects_a_drop_lands_first_inside_it() {
     }
 }
 
+/// Send Backward on a layer right above an open group whose effects show steps into the group, as it does when the
+/// group shows no effects: the gap below the group's row is not refused for the effects rows that follow it.
+/// (storytold/photocraft#21376)
+#[trial]
+fn send_backward_on_a_layer_above_an_open_group_with_effects_steps_into_it() {
+    let mut tree = FakeLayers::default();
+    let top = tree.add(None, LayerInfo::new("Top", LayerKind::Pixel), false);
+    let group = tree.add(None, LayerInfo::new("Group", LayerKind::Group), true);
+    tree.add(Some(group), LayerInfo::new("Inside", LayerKind::Pixel), false);
+    tree.layer_mut(group).info.has_effects = true;
+    tree.layer_mut(group).effects_open = true;
+    tree.layer_mut(group).effects = Some(effects(&["Drop Shadow", "Stroke"]));
+    tree.add(None, LayerInfo::new("Below", LayerKind::Pixel), false);
+    let (mut fixture, app) = rig(tree);
+    take(&app);
+    let top_row = row(&fixture, "Top").center();
+    fixture.click_at(top_row).settle();
+    take(&app);
+    fixture.key(Key::OpenBracket, Modifiers::COMMAND).settle();
+    assert_eq!(layer_drop(&take(&app)), Some((vec![top], group, LayerPosition::Into, false)));
+}
+
 /// A host that takes no layer into `group` and every other drop.
 #[derive(PlainData)]
 struct RefusesGroup {
