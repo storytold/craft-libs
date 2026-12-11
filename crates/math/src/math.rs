@@ -605,9 +605,13 @@ fn lin_script(a: &[MNode], s: &mut String, depth: usize) {
         let number = r.text.starts_with(|c: char| c.is_ascii_digit()) && r.text.chars().all(|c| c.is_alphanumeric() || c == '.');
         let word = r.text.starts_with(char::is_alphabetic) && r.text.chars().all(char::is_alphanumeric);
         let upright_other = r.sty == Some(MSty::Plain) && !upright_name;
-        if upright_other || (!number && !word) {
+        // A number set in an alphabet (`𝟏𝟐`) is no longer digits to the parser, so it needs brackets.
+        let mut rendered = String::new();
+        lin_run(r, &mut rendered);
+        let set_number = number && rendered != r.text;
+        if upright_other || (!number && !word) || set_number {
             s.push('(');
-            s.push_str(&r.text);
+            s.push_str(&rendered);
             s.push(')');
             return;
         }
@@ -956,6 +960,14 @@ mod tests {
         assert_eq!(linear, "〖𝟏𝟐〗^2");
         let Some(MNode::Script { base, .. }) = parse_linear(&linear).first().cloned() else { panic!("not a script: {linear}") };
         assert_eq!(to_linear(&base).chars().count(), 2, "the whole base kept");
+        // A script operand set in an alphabet keeps all its digits on reparse.
+        let mut num = MRun::new("12");
+        num.sty = Some(MSty::Bold);
+        let node = MNode::Script { kind: ScriptKind::Sup, base: vec![run("x")], sub: Vec::new(), sup: vec![MNode::Run(num)] };
+        let linear = to_linear(&[node]);
+        assert_eq!(linear, "x^(𝟏𝟐)");
+        let Some(MNode::Script { sup, .. }) = parse_linear(&linear).first().cloned() else { panic!("not a script: {linear}") };
+        assert_eq!(to_linear(&sup).chars().count(), 2, "the whole exponent kept");
         // Greek has no way back to ASCII LaTeX, so it is not moved into the bold block.
         let mut alpha = MRun::new("α");
         alpha.sty = Some(MSty::Bold);

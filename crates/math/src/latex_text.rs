@@ -222,7 +222,40 @@ fn math_alphabet(name: &str) -> Option<(MScr, bool)> {
 
 /// Export-only alphabets. `\mathtt` keeps only its argument on import, so it stays out of
 /// `MATH_ALPHABETS`; its monospace characters still need a command on export.
-const EXPORT_ALPHABETS: &[(&str, MScr, bool)] = &[("mathtt", MScr::Monospace, false)];
+/// The bold script, Fraktur and sans-serif letters have no pdfLaTeX command of their own, so they
+/// export as the plain alphabet (the bold is lost, but the file stays ASCII).
+const EXPORT_ALPHABETS: &[(&str, MScr, bool)] =
+    &[("mathtt", MScr::Monospace, false), ("mathcal", MScr::Script, true), ("mathfrak", MScr::Fraktur, true), ("mathsf", MScr::SansSerif, true)];
+
+/// `s` in an alphabet's own characters. A run of digits after `^` or `_` is bracketed first: the
+/// parser reads a script's number only in ASCII digits, so `x^12` would become `𝐱^𝟏𝟐` and leave `𝟐`
+/// on the baseline.
+fn set_in_alphabet(s: &str, scr: MScr, bold: bool) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '^' || c == '_' {
+            out.push(c);
+            let mut digits = String::new();
+            while let Some(d) = chars.next_if(char::is_ascii_digit) {
+                digits.push(d);
+            }
+            let grouped = digits.chars().nth(1).is_some();
+            if grouped {
+                out.push('(');
+            }
+            out.extend(digits.chars().map(|d| math_alnum(d, bold, false, scr)));
+            if grouped {
+                out.push(')');
+            }
+        } else if c.is_ascii_alphanumeric() {
+            out.push(math_alnum(c, bold, false, scr));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
 
 /// The command and plain letter or digit of a math alphanumeric (`ℕ` is `\mathbb` and `N`), so
 /// the export names the alphabet rather than writing a character pdfLaTeX cannot typeset.
@@ -611,9 +644,7 @@ fn math_seq(t: &[MTok], pos: &mut usize, depth: usize, in_opt: bool) -> String {
                     n if math_alphabet(n).is_some() => {
                         let a = math_arg(t, pos, depth);
                         match math_alphabet(n) {
-                            Some((scr, bold)) => {
-                                o.extend(a.chars().map(|c| if c.is_ascii_alphanumeric() { math_alnum(c, bold, false, scr) } else { c }))
-                            }
+                            Some((scr, bold)) => o.push_str(&set_in_alphabet(&a, scr, bold)),
                             None => o.push_str(&a),
                         }
                     }
@@ -731,6 +762,14 @@ mod tests {
         }
         // Monospace characters (from an equation's runs) export as `\mathtt`, never as raw Unicode.
         assert_eq!(linear_to_latex("𝚡"), r"\mathtt{x}");
+        // Bold script, Fraktur and sans-serif letters (from runs) export as ASCII commands too.
+        assert_eq!(linear_to_latex("𝓐"), r"\mathcal{A}");
+        assert_eq!(linear_to_latex("𝕬"), r"\mathfrak{A}");
+        assert_eq!(linear_to_latex("𝗮"), r"\mathsf{a}");
+        // An outer alphabet keeps a multi-digit exponent whole.
+        let linear = latex_to_linear(r"\mathbf{x^{12}}");
+        assert_eq!(linear, "𝐱^(𝟏𝟐)");
+        assert_eq!(latex_to_linear(r"x^{\mathbf{12}}"), "x^(𝟏𝟐)");
         // A Greek letter in an alphabet command stays the letter, and exports as its command.
         assert_eq!(linear_to_latex(&latex_to_linear(r"\mathbf{\alpha}")), r"\alpha");
         // Empty argument, and plain `\text` still keeps the letters as they are.
