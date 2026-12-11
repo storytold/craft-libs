@@ -1,6 +1,6 @@
 //! A menu taller than its room: it stays inside the room at the width of its rows, scrolls by the strips above and
-//! below its rows and by the wheel, and reopens at its first row; one that fits shows no strips. A tall submenu of a
-//! low row opens upward. A context menu that fits on neither side of the pointer, or of the control a key asked it
+//! below its rows and by the wheel, and reopens at its first row; one that fits shows no strips. A submenu closes when
+//! its row scrolls out of the menu's view. A tall submenu of a low row opens upward. A context menu that fits on neither side of the pointer, or of the control a key asked it
 //! for, but fits the window covers its anchor instead of scrolling; a menu a control opened hangs below it, or above
 //! it where only that side fits, or slides over it where neither fits, and then a click without a drag runs no row; a
 //! tooltip at the pointer never covers the pointer.
@@ -112,6 +112,44 @@ fn a_menu_taller_than_its_room_scrolls_by_its_strips_and_the_wheel_at_the_width_
     let opener = fixture.by_label("Open").expect("the opener");
     fixture.click(&opener).settle();
     assert!(in_view(&fixture, menu, 0), "a reopened menu starts at its first row");
+}
+
+#[trial]
+fn a_submenu_closes_when_its_row_scrolls_out_of_the_menus_view() {
+    let menu = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&menu);
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open").show(ui);
+        let shown = Menu::new("Long").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::new(row(0)).show(ui);
+            Menu::submenu_row(ui, "More", |ui, _| {
+                MenuItem::new("Inside").show(ui);
+            });
+            for at in 2..ROWS {
+                MenuItem::new(row(at)).show(ui);
+            }
+        });
+        seen.set(Some(shown.output.response.id));
+    });
+    fixture.room(Vec2::new(600.0, 600.0)).settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let menu = menu.get().expect("the menu's id");
+    let more = fixture.by_label("More").expect("the menu is open").center();
+    fixture.frame(vec![pointer::moved(more)]).idle(1);
+    assert!(fixture.by_label("Inside").is_some(), "premise: the submenu is open");
+    let (back, forward) = strips(&fixture, menu).expect("an overflowing menu shows its strips");
+
+    // The pointer leaves the row for the lower strip, which scrolls the menu until the row lies above the view.
+    let scrolled_out = |f: &Fixture| f.by_label("More").is_some_and(|row| row.rect.max.y <= back.max.y);
+    fixture.frame(vec![pointer::moved(forward.center())]);
+    assert!(!scrolled_out(&fixture) && fixture.by_label("Inside").is_some(), "premise: the submenu stays open while its row shows");
+    assert!(
+        until_stepped(&mut fixture, 400, STRIP_STEP, || vec![pointer::moved(forward.center())], scrolled_out),
+        "premise: resting on the lower strip scrolls the row out of view"
+    );
+    fixture.frame(vec![]).idle(1);
+    assert!(fixture.by_label("Inside").is_none(), "the submenu of a row the menu no longer shows closes");
 }
 
 #[trial]

@@ -335,6 +335,133 @@ fn an_alt_release_after_a_wheel_turn_or_a_touch_is_no_lone_alt() {
     }
 }
 
+/// Alt pressed during a drag modifies the drag: its release is no lone Alt, whether the button comes up before Alt,
+/// after it or in Alt's release frame, and whether the button went down before Alt or after it. The next lone Alt
+/// still is one.
+#[trial]
+fn an_alt_pressed_during_a_drag_is_no_lone_alt() {
+    let button = |pressed| Event::PointerButton { pos: AT.center(), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let moved = || Event::PointerMoved(AT.center());
+    for os in [Os::Windows, Os::Linux] {
+        let mut session = Session::new(os, AltCodePages::new(1252, 437));
+        for during in [
+            vec![vec![moved(), button(true)], vec![alt(true)], vec![button(false)], vec![alt(false)]],
+            vec![vec![moved(), button(true)], vec![alt(true)], vec![alt(false)], vec![button(false)]],
+            vec![vec![moved(), button(true)], vec![alt(true)], vec![button(false), alt(false)]],
+            vec![vec![moved(), button(true), alt(true)], vec![button(false)], vec![alt(false)]],
+            vec![vec![alt(true)], vec![moved(), button(true)], vec![button(false)], vec![alt(false)]],
+        ] {
+            let used = session.send(during.clone());
+            assert_eq!(used, typed(""), "{os:?}: Alt with {during:?} is no lone Alt and types nothing");
+            let lone = session.send(vec![vec![alt(true)], vec![alt(false)]]);
+            assert!(lone.lone_alt, "{os:?}: a lone Alt after {during:?} alerts");
+        }
+    }
+}
+
+/// A button let go before Alt goes down in the same frame holds no drag, so that Alt is a lone Alt. A button held when
+/// the window loses the focus, whose release never arrives, holds no drag once the focus is back: the next plain Alt is
+/// a lone Alt, and a new press of the button starts a drag again.
+#[trial]
+fn an_alt_after_the_drag_ends_or_the_focus_leaves_is_a_lone_alt() {
+    let button = |pressed| Event::PointerButton { pos: AT.center(), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let moved = || Event::PointerMoved(AT.center());
+    for os in [Os::Windows, Os::Linux] {
+        let mut session = Session::new(os, AltCodePages::new(1252, 437));
+        let ended = session.send(vec![vec![moved(), button(true)], vec![button(false), alt(true)], vec![alt(false)]]);
+        assert_eq!(ended, Typed { text: String::new(), lone_alt: true }, "{os:?}: Alt pressed as the drag ends is a lone Alt");
+
+        session.send(vec![vec![moved(), button(true)], vec![Event::WindowFocused(false)], vec![Event::WindowFocused(true)]]);
+        let lone = session.send(vec![vec![alt(true)], vec![alt(false)]]);
+        assert!(lone.lone_alt, "{os:?}: a button whose release went to another window holds no drag");
+        let used = session.send(vec![vec![button(true)], vec![alt(true)], vec![button(false)], vec![alt(false)]]);
+        assert!(!used.lone_alt, "{os:?}: a fresh press of the same button after focus recovery modifies a new drag");
+    }
+}
+
+/// Each window follows its own buttons: a button held in another window holds no drag in this one, so a plain Alt here
+/// is a lone Alt, and a button held here still makes this window's Alt no lone Alt.
+#[trial]
+fn a_button_held_in_another_window_holds_no_drag_here() {
+    let other = ViewportId::from_hash_of("alt_code_other_window");
+    let button = |pressed| Event::PointerButton { pos: AT.center(), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let moved = || Event::PointerMoved(AT.center());
+    let mut session = Session::new(Os::Windows, AltCodePages::new(1252, 437));
+    let tool = named_id("child Alt tool");
+    let taps = Cell::new(0);
+    let child_frame = |session: &mut Session, events| {
+        session.frames.frame_in_viewport(other, events, |ui| {
+            taps.set(taps.get() + usize::from(take_alt_tap(ui.ctx(), tool)));
+            claim_alt_tap(ui.ctx(), tool);
+        });
+    };
+    child_frame(&mut session, Vec::new());
+    child_frame(&mut session, vec![moved(), button(true)]);
+    child_frame(&mut session, vec![alt(true)]);
+    child_frame(&mut session, vec![button(false)]);
+    child_frame(&mut session, vec![alt(false)]);
+    assert_eq!(taps.get(), 0, "a button held in the child makes its Alt no lone Alt");
+    child_frame(&mut session, vec![button(true)]);
+    let lone = session.send(vec![vec![alt(true)], vec![alt(false)]]);
+    assert!(lone.lone_alt, "a button held in another window holds no drag here");
+
+    child_frame(&mut session, vec![button(false)]);
+    let used = session.send(vec![vec![moved(), button(true)], vec![alt(true)], vec![alt(false)]]);
+    assert!(!used.lone_alt, "a button held here makes this window's Alt no lone Alt");
+    child_frame(&mut session, vec![alt(true)]);
+    child_frame(&mut session, vec![alt(false)]);
+    assert_eq!(taps.get(), 1, "the root's held button leaves the child's plain Alt lone");
+}
+
+/// Releasing one button leaves the other held, so Alt still modifies the drag.
+#[trial]
+fn an_alt_with_one_of_two_buttons_still_held_is_no_lone_alt() {
+    let button = |button, pressed| Event::PointerButton { pos: AT.center(), button, pressed, modifiers: Modifiers::NONE };
+    let mut session = Session::new(Os::Windows, AltCodePages::new(1252, 437));
+    let used = session.send(vec![
+        vec![button(egui::PointerButton::Primary, true), button(egui::PointerButton::Secondary, true)],
+        vec![button(egui::PointerButton::Primary, false), alt(true)],
+        vec![button(egui::PointerButton::Secondary, false)],
+        vec![alt(false)],
+    ]);
+    assert!(!used.lone_alt, "the secondary button still holds a drag after the primary release");
+}
+
+/// A focus loss under an app modal ends a button hold even when its release goes elsewhere.
+#[trial]
+fn a_button_lost_under_a_modal_holds_no_drag_after_it_closes() {
+    let mut session = Session::new(Os::Windows, AltCodePages::new(1252, 437));
+    session.send(vec![vec![Event::PointerButton {
+        pos: AT.center(),
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    }]]);
+    let dialog = ViewportId::from_hash_of("alt_button_dialog");
+    session.frames.frame_in_viewport(dialog, Vec::new(), |_| {});
+    session.frames.app_modal(Some(dialog));
+    session.send(vec![vec![], vec![Event::WindowFocused(false)], vec![Event::WindowFocused(true)]]);
+    session.frames.app_modal(None);
+    session.send(vec![vec![]]);
+    let lone = session.send(vec![vec![alt(true)], vec![alt(false)]]);
+    assert!(lone.lone_alt, "the button lost under the modal holds no drag");
+}
+
+/// Events the key stage holds for the next frame (here behind a Tab) count for the Alt rules only when they arrive: a
+/// button marked stale by a lost focus stays stale until then, so the Alt pressed before its release is a lone Alt.
+#[trial]
+fn a_deferred_button_release_does_not_seed_a_stale_drag() {
+    let mut session = Session::new(Os::Windows, AltCodePages::new(1252, 437));
+    let button = |pressed| Event::PointerButton { pos: AT.center(), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    session.send(vec![vec![button(true)], vec![Event::WindowFocused(false)], vec![Event::WindowFocused(true)]]);
+    let mut show = session.show();
+    take_output(&session.frames.ctx);
+    session.frames.frame(vec![text("x"), key_press(Key::Tab, Modifiers::NONE), alt(true), button(false)], &mut show);
+    assert!(!take_output(&session.frames.ctx).refused, "the Alt behind Tab has not been delivered");
+    let lone = session.send(vec![vec![], vec![alt(false)]]);
+    assert!(lone.lone_alt, "the deferred release cannot make the stale press count before Alt");
+}
+
 /// Alt+Tab away and back with Alt still down: the platform reports Alt held again when the focus returns, before or
 /// after the focus event, or while the window is still away. That hold began in another window, so its release is no
 /// lone Alt, and the next lone Alt still is one.

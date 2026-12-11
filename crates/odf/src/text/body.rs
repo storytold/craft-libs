@@ -48,6 +48,9 @@ pub(super) struct Body<'a> {
     /// connectors glued to them.
     pub(super) conn_ids: HashMap<String, u32>,
     pub(super) shape_places: HashMap<u32, (craft_wordmodel::para::ShapeKind, [f32; 4], craft_wordmodel::para::Float, usize)>,
+    /// The drawing ids of those shapes in the text box being read, the only ones a connector there
+    /// is glued to: each text box starts with none (see [`OpenNote::story_shapes`]).
+    pub(super) story_shapes: std::collections::HashSet<u32>,
     /// Paragraphs started so far: which paragraph a shape is in.
     pub(super) para_seq: usize,
     /// Index entries over text whose end hasn't come (in the paragraph being read): their id,
@@ -246,6 +249,7 @@ impl<'a> Body<'a> {
             index_marks: Vec::new(),
             conn_ids: HashMap::new(),
             shape_places: HashMap::new(),
+            story_shapes: std::collections::HashSet::new(),
             para_seq: 0,
             manifest: None,
             containers: vec![Vec::new()],
@@ -773,7 +777,7 @@ impl<'a> Body<'a> {
     pub(super) fn take_blocks(&mut self) -> Vec<FBlock> {
         // What truncated XML left open: a field, a note or comment (its paragraph goes on).
         self.end_field();
-        if self.note.is_some() {
+        while self.note.is_some() {
             self.end_note();
         }
         self.end_para();
@@ -980,7 +984,7 @@ impl Body<'_> {
             let style = self.lists.iter().rev().find_map(|l| l.0.clone());
             let level = style.and_then(|s| self.styles.lists.get(&s)).and_then(|v| v.get(lv.min(9)).copied()).unwrap_or_default();
             let start = self.item_start.take().unwrap_or(level.start);
-            p.list = Some(ListInfo { ordered: level.ordered, level: lv.min(8) as u8, start, list: self.list_id, label: level.label });
+            p.list = Some(ListInfo { ordered: level.ordered, level: lv.min(8) as u8, start, list: self.list_id, num: 0, label: level.label });
             self.para_cont = self.item_used.last().copied().unwrap_or(false);
             if let Some(u) = self.item_used.last_mut() {
                 *u = true;
@@ -1266,9 +1270,9 @@ impl Body<'_> {
             "note" | "annotation" | "text-box" | "sequence-decls" | "forms" | "variable-decls" | "user-field-decls" | "index-title-template" => {
                 self.skip = 1;
             }
-            // Drawing shapes (ODF 1.3 §10.3) anchored in the text, with their text.
+            // Drawing shapes (ODF 1.3 §10.3) anchored in the text or a text box's, with their text.
             "rect" | "ellipse" | "circle" | "line" | "custom-shape" | "polygon" | "polyline" | "path" | "regular-polygon" | "connector"
-                if q.starts_with("draw:") && self.frame.is_none() && self.note.is_none() && self.del.is_none() && !self.in_tc =>
+                if q.starts_with("draw:") && self.frame.is_none() && self.shape_room() && self.del.is_none() && !self.in_tc =>
             {
                 self.start_shape(q, a);
             }
@@ -1287,7 +1291,8 @@ impl Body<'_> {
                 }
             }
             // Connectors, captions and measures, and shapes where none is read (in a note, a
-            // comment, a shape's text or deleted text), are left out with their text.
+            // comment, a shape's text, a group in a text box or deleted text), are left out with
+            // their text.
             "rect" | "line" | "polyline" | "polygon" | "regular-polygon" | "path" | "circle" | "ellipse" | "connector" | "caption" | "measure"
             | "custom-shape"
                 if q.starts_with("draw:") =>
@@ -1844,7 +1849,7 @@ impl Body<'_> {
         }
         if q == "office:text" {
             self.end_field();
-            if self.note.is_some() {
+            while self.note.is_some() {
                 self.end_note();
             }
             if self.del.is_some() {

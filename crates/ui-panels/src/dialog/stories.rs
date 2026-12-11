@@ -138,6 +138,34 @@ fn dialog_centred_title(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown
 }
 
+/// The dialog of an app that sets `DialogCloseLook::Framed` at its root: the close x stands in an outlined square.
+#[story(Dialog<'static>, covers = [], drive = Drive::Never, group = "Looks", title = "Framed close")]
+fn dialog_framed_close(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    dialog_under(ui, data, |overrides| {
+        overrides.values.set(super::DialogCloseLook::Framed);
+    })
+}
+
+/// The dialog of an app that sets `DialogHeaderLook::Band` at its root: the title bar on a band across the top.
+#[story(Dialog<'static>, covers = [], drive = Drive::Never, group = "Looks", title = "Title band")]
+fn dialog_title_band(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    dialog_under(ui, data, |overrides| {
+        overrides.values.set(super::DialogHeaderLook::Band);
+    })
+}
+
+/// The Grid options dialog under the root values `set` gives, open at the story's start (the card holds it behind its
+/// button).
+fn dialog_under(ui: &mut Ui, data: &mut StoryData, set: impl FnOnce(&mut crate::runtime::env::Overrides)) -> StoryOutput {
+    let mut checks = *data.value("checks", [true, false]);
+    let mut shown = StoryOutput::default();
+    with_env(ui, set, |ui| {
+        shown = Dialog::new("Grid options").opened(data.bind("open", true)).show(ui, |ui, _| body(ui, &mut checks)).into();
+    });
+    *data.value("checks", [true, false]) = checks;
+    shown
+}
+
 /// The dialog of an app that sets `ModalBackdrop::Clear` at its root: the window behind it is not dimmed, and still
 /// takes no presses while the dialog is open.
 #[story(Dialog<'static>, covers = [], drive = Drive::Never, group = "Looks", title = "Clear backdrop")]
