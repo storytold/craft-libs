@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use super::component::{Entry, Inst, OverrideRow, prop_ref};
 use super::connector::{ConnectorShape, connector_has_saved_label};
 use super::layout::{layout_grid, tracks};
-use super::paint::{effect, export_setting, has_bound_variables, paint, paint_bound, stroke};
+use super::paint::{effect, export_setting, has_bound_variables, paint, paint_bound, paints_alike, stroke};
 use super::{
     Affine, BTreeMap, BTreeSet, Kv, MAX_DEPTH, Mapper, Obj, Value, View, copy_len, copy_num, copy_str, generated_record, guid, json, matrix, network,
     num, rows, scaled, size,
@@ -607,16 +607,33 @@ impl<'a> Mapper<'a> {
 
     /// The look a layer draws: paints with their styles, effects, grids, stroke and corners.
     pub(super) fn look(&mut self, o: &mut Obj, v: &View<'a>, ty: &str) {
-        // Paints, from the shared style when one is linked (the layer's own copy can be stale),
-        // unless the layer's own paints are bound to variables: those bindings must not be lost.
+        // Paints, from the shared style when one is linked (the layer's own copy can be stale). With
+        // a linked style, the layer's own bound paints beat it only when they come from a view layer
+        // above the layer that links the style (an instance override row), or when they look the same
+        // as the style's paints: keeping such a binding changes nothing on screen, and another app
+        // writes a layer with both a style link and a binding of the same colour. Otherwise the
+        // style's paints win. With no linked style, a bound own paint always wins, so its binding is
+        // not lost.
         let mut styles = Obj::new();
-        let own = |k: &str| Some(v.list(k)).filter(|l| l.iter().any(paint_bound));
+        let own = |k: &str, style: Option<&'a Kv<'a>>, key: &str, legacy: &str| -> Option<&'a [Kv<'a>]> {
+            let list = v.list(k);
+            if !list.iter().any(paint_bound) {
+                return None;
+            }
+            let Some(style) = style else { return Some(list) };
+            let override_row = v
+                .layers
+                .iter()
+                .rposition(|l| l.get(k).is_some())
+                .is_some_and(|row| v.layers.iter().rposition(|l| l.get(key).is_some() || l.get(legacy).is_some()).is_none_or(|link| row > link));
+            if override_row || paints_alike(list, style.get("fillPaints").map(Kv::list).unwrap_or_default()) { Some(list) } else { None }
+        };
         let fill_style = self.style(v, "styleIdForFill", "inheritFillStyleID", "fill", &mut styles);
-        let fills = own("fillPaints")
+        let fills = own("fillPaints", fill_style, "styleIdForFill", "inheritFillStyleID")
             .unwrap_or_else(|| fill_style.map_or_else(|| v.list("fillPaints"), |s| s.get("fillPaints").map(Kv::list).unwrap_or_default()));
         o.insert("fills".into(), Value::Array(fills.iter().filter_map(|p| paint(p, &mut |w| self.warn(w))).collect()));
         let stroke_style = self.style(v, "styleIdForStrokeFill", "inheritFillStyleIDForStroke", "stroke", &mut styles);
-        let strokes = own("strokePaints")
+        let strokes = own("strokePaints", stroke_style, "styleIdForStrokeFill", "inheritFillStyleIDForStroke")
             .unwrap_or_else(|| stroke_style.map_or_else(|| v.list("strokePaints"), |s| s.get("fillPaints").map(Kv::list).unwrap_or_default()));
         o.insert("strokes".into(), Value::Array(strokes.iter().filter_map(|p| paint(p, &mut |w| self.warn(w))).collect()));
         let effect_style = self.style(v, "styleIdForEffect", "inheritEffectStyleID", "effect", &mut styles);

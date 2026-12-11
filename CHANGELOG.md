@@ -4,6 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-fig: a text range that links a paint style takes the style's fills
+
+- A per-character style override row that links a fill style and holds no paints of its own now
+  imports the style's paints, so such words keep the style's colour instead of the text's base
+  colour; a row whose own paints are bound and look the same as the style's keeps them.
+
+### craft-fig: a linked style's paints beat a bound own copy
+
+- A layer that links a fill or stroke style draws the style's paints even when its own saved paints
+  are bound to a variable, unless the bound paints come from a view layer above the layer that links
+  the style (an instance override row) or look the same as the style's paints: keeping a binding that
+  looks the same changes nothing on screen, and another app writes a layer with both a style link and
+  a binding of the same colour, so it is kept.
+
 ### macOS fullscreen changes that never start are undone
 
 - On macOS, a fullscreen change whose transition never starts is undone

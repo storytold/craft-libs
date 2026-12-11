@@ -418,6 +418,178 @@ fn the_fixture_maps_onto_the_rest_shape() {
     assert!(out.warnings.iter().any(|w| w.contains("sticky layers import as frames")), "{:?}", out.warnings);
 }
 
+/// A layer that links a fill style takes the style's paints: an own bound paint of a DIFFERENT
+/// colour loses to the style, while an own bound paint that looks the same as the style's keeps
+/// its binding (another app writes a layer with both a style link and a binding of the same
+/// colour, and that binding must survive). An instance override row above the layer that links
+/// the style keeps its binding too.
+#[test]
+fn a_linked_style_beats_a_bound_copy_unless_the_binding_looks_the_same() {
+    let bound = |r: f64, g: f64, b: f64| {
+        o(vec![("type", e("SOLID")), ("color", rgb(r, g, b)), ("opacity", f(1.0)), ("visible", Kv::Bool(true)), ("colorVar", alias_data(5))])
+    };
+    let msg = o(vec![(
+        "nodeChanges",
+        arr(vec![
+            node(0, None, "DOCUMENT", "Document", vec![]),
+            node(1, Some((0, "!")), "CANVAS", "Page A", vec![]),
+            node(2, Some((0, "~")), "CANVAS", "Internal", vec![("internalOnly", Kv::Bool(true))]),
+            node(3, Some((2, "!")), "RECTANGLE", "Brand", vec![("styleType", e("FILL")), ("fillPaints", arr(vec![solid(0.0, 0.0, 1.0)]))]),
+            node(4, Some((2, "\"")), "VARIABLE_SET", "Theme", vec![]),
+            node(
+                5,
+                Some((2, "#")),
+                "VARIABLE",
+                "white",
+                vec![
+                    ("variableSetID", o(vec![("guid", g(4))])),
+                    ("variableResolvedType", e("COLOR")),
+                    (
+                        "variableDataValues",
+                        o(vec![(
+                            "entries",
+                            arr(vec![o(vec![
+                                ("modeID", g(90)),
+                                ("variableData", o(vec![("dataType", e("COLOR")), ("value", o(vec![("colorValue", rgb(1.0, 1.0, 1.0))]))])),
+                            ])]),
+                        )]),
+                    ),
+                ],
+            ),
+            node(
+                16,
+                Some((1, "!")),
+                "ROUNDED_RECTANGLE",
+                "Bound other",
+                vec![("size", xy(10.0, 10.0)), ("fillPaints", arr(vec![bound(1.0, 0.0, 0.0)])), ("styleIdForFill", o(vec![("guid", g(3))]))],
+            ),
+            node(
+                17,
+                Some((1, "\"")),
+                "ROUNDED_RECTANGLE",
+                "Bound same",
+                vec![("size", xy(10.0, 10.0)), ("fillPaints", arr(vec![bound(0.0, 0.0, 1.0)])), ("styleIdForFill", o(vec![("guid", g(3))]))],
+            ),
+        ]),
+    )]);
+    let out = to_rest(&msg, "Fixture", &Options::default());
+    let json = &out.json;
+    // An own bound paint of a different colour: the style's blue wins, the binding goes with it.
+    let other = named(json, "Bound other");
+    assert_eq!(other["fills"][0]["color"], json!({"r": 0.0, "g": 0.0, "b": 1.0, "a": 1.0}));
+    assert!(other["fills"][0].get("boundVariables").is_none());
+    // An own bound paint of the same colour as the style: the binding is kept.
+    let same = named(json, "Bound same");
+    assert_eq!(same["fills"][0]["boundVariables"]["color"]["id"], "1:5");
+    // An instance override row above the layer that links the style keeps its binding.
+    let override_paint =
+        o(vec![("type", e("SOLID")), ("color", rgb(0.25, 0.5, 0.75)), ("opacity", f(1.0)), ("visible", Kv::Bool(true)), ("colorVar", alias_data(5))]);
+    let modes = arr(vec![o(vec![("id", g(90)), ("name", s("Light")), ("sortPosition", s("!"))])]);
+    let msg2 = o(vec![(
+        "nodeChanges",
+        arr(vec![
+            node(0, None, "DOCUMENT", "Document", vec![]),
+            node(1, Some((0, "!")), "CANVAS", "Page A", vec![]),
+            node(2, Some((0, "~")), "CANVAS", "Internal", vec![("internalOnly", Kv::Bool(true))]),
+            node(3, Some((2, "!")), "RECTANGLE", "Brand", vec![("styleType", e("FILL")), ("fillPaints", arr(vec![solid(0.0, 0.0, 1.0)]))]),
+            node(4, Some((2, "\"")), "VARIABLE_SET", "Theme", vec![("variableSetModes", modes)]),
+            node(
+                5,
+                Some((2, "#")),
+                "VARIABLE",
+                "white",
+                vec![
+                    ("variableSetID", o(vec![("guid", g(4))])),
+                    ("variableResolvedType", e("COLOR")),
+                    (
+                        "variableDataValues",
+                        o(vec![(
+                            "entries",
+                            arr(vec![o(vec![
+                                ("modeID", g(90)),
+                                ("variableData", o(vec![("dataType", e("COLOR")), ("value", o(vec![("colorValue", rgb(1.0, 1.0, 1.0))]))])),
+                            ])]),
+                        )]),
+                    ),
+                ],
+            ),
+            node(20, Some((1, "\"")), "SYMBOL", "Button", vec![("size", xy(100.0, 40.0))]),
+            node(
+                21,
+                Some((20, "!")),
+                "RECTANGLE",
+                "Glyph",
+                vec![("size", xy(16.0, 16.0)), ("fillPaints", arr(vec![solid(0.5, 0.5, 0.5)])), ("styleIdForFill", o(vec![("guid", g(3))]))],
+            ),
+            node(
+                30,
+                Some((1, "#")),
+                "INSTANCE",
+                "Button copy",
+                vec![
+                    ("size", xy(100.0, 40.0)),
+                    (
+                        "symbolData",
+                        o(vec![
+                            ("symbolID", g(20)),
+                            (
+                                "symbolOverrides",
+                                arr(vec![o(vec![("guidPath", o(vec![("guids", arr(vec![g(21)]))])), ("fillPaints", arr(vec![override_paint]))])]),
+                            ),
+                        ]),
+                    ),
+                ],
+            ),
+        ]),
+    )]);
+    let out2 = to_rest(&msg2, "Fixture", &Options::default());
+    let glyph = named(&out2.json, "Glyph");
+    assert_eq!(glyph["fills"][0]["color"], json!({"r": 0.25, "g": 0.5, "b": 0.75, "a": 1.0}));
+    assert_eq!(glyph["fills"][0]["boundVariables"]["color"]["id"], "1:5");
+    assert_eq!(glyph["styles"]["fill"], "1:3");
+}
+
+/// A character override row that only links a fill style takes the style's fills: the range's
+/// colour is the linked style's, not the text's base colour (a heading whose words carry their own
+/// colour imported in the heading's base colour).
+#[test]
+fn a_linked_style_fills_a_text_range_that_holds_no_paints() {
+    let font = o(vec![("family", s("Inter")), ("style", s("Regular")), ("postscript", s(""))]);
+    let msg = o(vec![(
+        "nodeChanges",
+        arr(vec![
+            node(0, None, "DOCUMENT", "Document", vec![]),
+            node(1, Some((0, "!")), "CANVAS", "Page A", vec![]),
+            node(2, Some((0, "~")), "CANVAS", "Internal", vec![("internalOnly", Kv::Bool(true))]),
+            node(3, Some((2, "!")), "RECTANGLE", "Brand", vec![("styleType", e("FILL")), ("fillPaints", arr(vec![solid(0.0, 0.0, 1.0)]))]),
+            node(
+                10,
+                Some((1, "!")),
+                "TEXT",
+                "Title",
+                vec![
+                    ("size", xy(120.0, 20.0)),
+                    ("fillPaints", arr(vec![solid(0.0, 0.0, 0.0)])),
+                    ("fontSize", f(16.0)),
+                    ("fontName", font),
+                    (
+                        "textData",
+                        o(vec![
+                            ("characters", s("Hi there")),
+                            ("characterStyleIDs", arr(vec![u(0), u(0), u(0), u(1), u(1), u(1)])),
+                            ("styleOverrideTable", arr(vec![o(vec![("styleID", u(1)), ("styleIdForFill", o(vec![("guid", g(3))]))])])),
+                        ]),
+                    ),
+                ],
+            ),
+        ]),
+    )]);
+    let out = to_rest(&msg, "Fixture", &Options::default());
+    let title = named(&out.json, "Title");
+    // The row holds no paints of its own: the linked style's blue is the range's fill.
+    assert_eq!(title["styleOverrideTable"]["1"]["fills"][0]["color"], json!({"r": 0.0, "g": 0.0, "b": 1.0, "a": 1.0}));
+}
+
 #[test]
 fn a_complete_board_sticky_maps_to_a_native_board_item() {
     let record = |id: u64, mut fields: Vec<(&'static str, Kv<'static>)>| {

@@ -125,6 +125,44 @@ pub(super) fn paint_bound(p: &Kv) -> bool {
     alias(p.get("colorVar")).is_some() || p.get("stopsVar").map(Kv::list).unwrap_or_default().iter().any(|s| alias(s.get("colorVar")).is_some())
 }
 
+/// Whether a layer's own paints look the same on screen as the linked style's: the same number of
+/// paints, the same type, visibility and opacity, and colours equal within 1/255 per channel. A
+/// non-solid paint must be equal apart from variable bindings. When unsure, different.
+pub(super) fn paints_alike(own: &[Kv<'_>], style: &[Kv<'_>]) -> bool {
+    own.len() == style.len() && own.iter().zip(style).all(|(a, b)| paint_alike(a, b))
+}
+
+fn paint_alike(a: &Kv<'_>, b: &Kv<'_>) -> bool {
+    if a.get("type") != b.get("type")
+        || a.get("visible").and_then(Kv::bool) != b.get("visible").and_then(Kv::bool)
+        || a.get("opacity").and_then(Kv::f64) != b.get("opacity").and_then(Kv::f64)
+    {
+        return false;
+    }
+    if a.get("type").and_then(Kv::str) == Some("SOLID") {
+        // The colour may differ only by rounding: equal within 1/255 per channel.
+        let ch = |c: Option<&Kv<'_>>, k: &str, dflt: f64| c.and_then(|c| c.get(k)).and_then(Kv::f64).unwrap_or(dflt);
+        let within = |k: &str, dflt: f64| (ch(a.get("color"), k, dflt) - ch(b.get("color"), k, dflt)).abs() <= 1.0 / 255.0;
+        within("r", 0.0) && within("g", 0.0) && within("b", 0.0) && within("a", 1.0) && kv_alike(a, b, &["color"])
+    } else {
+        kv_alike(a, b, &[])
+    }
+}
+
+/// Whether two values are equal apart from the listed keys and the variable bindings (`colorVar`,
+/// `stopsVar`); values of different kinds are different.
+fn kv_alike(a: &Kv<'_>, b: &Kv<'_>, skip: &[&str]) -> bool {
+    let skipped = |k: &str| k == "colorVar" || k == "stopsVar" || skip.contains(&k);
+    match (a, b) {
+        (Kv::Object(x), Kv::Object(y)) => {
+            x.iter().all(|(k, av)| skipped(k) || y.iter().any(|(bk, bv)| bk == k && kv_alike(av, bv, skip)))
+                && y.iter().all(|(k, _)| skipped(k) || x.iter().any(|(bk, _)| bk == k))
+        }
+        (Kv::Array(x), Kv::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| kv_alike(x, y, skip)),
+        _ => a == b,
+    }
+}
+
 pub(crate) fn paint(p: &Kv, warn: &mut dyn FnMut(String)) -> Option<Value> {
     let ty = p.get("type").and_then(Kv::str)?;
     let mut o = Obj::new();

@@ -1,4 +1,4 @@
-use super::paint::paint;
+use super::paint::{paint, paint_bound, paints_alike};
 use super::{Kv, Mapper, Obj, Value, View, copy_len, copy_str, json, network, num, scaled};
 
 /// The value from the last override layer holding a valid one for an optional text setting; invalid instance rows fall through.
@@ -119,7 +119,7 @@ impl<'a> Mapper<'a> {
         }
         o.insert("style".into(), Value::Object(style));
         let Some(td) = td else { return };
-        char_styles(o, td, td_scale, size, &mut |w| self.warn(w));
+        self.char_styles(o, td, td_scale, size);
         let raw = td.get("lines").map(Kv::list).unwrap_or_default();
         let lines: Vec<&str> = raw
             .iter()
@@ -239,25 +239,43 @@ impl<'a> Mapper<'a> {
     }
 }
 
-/// Per-character styles of text data `td` (`characterStyleIDs` + `styleOverrideTable`) as REST
-/// `characterStyleOverrides` + `styleOverrideTable`; `scale`: the factor the lengths of `td` take
-/// (a scaled instance's layer); `size`: the base font size.
-pub(super) fn char_styles(o: &mut Obj, td: &Kv, scale: f64, size: Option<f64>, warn: &mut dyn FnMut(String)) {
-    let ids: Vec<u64> = td.get("characterStyleIDs").map(Kv::list).unwrap_or_default().iter().filter_map(Kv::f64).map(|i| i as u64).collect();
-    if ids.iter().all(|i| *i == 0) {
-        return;
-    }
-    let mut table = Obj::new();
-    for e in td.get("styleOverrideTable").map(Kv::list).unwrap_or_default() {
-        let Some(sid) = num(e, "styleID") else { continue };
-        let mut s = text_style(&View::of_scaled(e, scale), size);
-        if let Some(fills) = e.get("fillPaints") {
-            s.insert("fills".into(), Value::Array(fills.list().iter().filter_map(|p| paint(p, warn)).collect()));
+impl<'a> Mapper<'a> {
+    /// Per-character styles of text data `td` (`characterStyleIDs` + `styleOverrideTable`) as REST
+    /// `characterStyleOverrides` + `styleOverrideTable`; `scale`: the factor the lengths of `td` take
+    /// (a scaled instance's layer); `size`: the base font size.
+    pub(super) fn char_styles(&mut self, o: &mut Obj, td: &Kv<'_>, scale: f64, size: Option<f64>) {
+        let ids: Vec<u64> = td.get("characterStyleIDs").map(Kv::list).unwrap_or_default().iter().filter_map(Kv::f64).map(|i| i as u64).collect();
+        if ids.iter().all(|i| *i == 0) {
+            return;
         }
-        table.insert((sid as u64).to_string(), Value::Object(s));
+        let mut table = Obj::new();
+        for e in td.get("styleOverrideTable").map(Kv::list).unwrap_or_default() {
+            let Some(sid) = num(e, "styleID") else { continue };
+            let row = View::of_scaled(e, scale);
+            let mut s = text_style(&row, size);
+            // A row can link a paint style and hold no paints of its own: the range's fills are the
+            // style's. With paints of its own too, the style wins unless they are bound and look the
+            // same as the style's (as for layers), so such a binding survives.
+            let style = self
+                .style_link(&row, "styleIdForFill", "inheritFillStyleID")
+                .and_then(|id| self.nodes.get(&id).copied())
+                .filter(|n| n.get("styleType").and_then(Kv::str) == Some("FILL"));
+            let fills = match (e.get("fillPaints"), style.and_then(|n| n.get("fillPaints"))) {
+                (own, None) => own,
+                (None, Some(style_fills)) => Some(style_fills),
+                (Some(own), Some(style_fills)) => {
+                    let own_list = own.list();
+                    if own_list.iter().any(paint_bound) && paints_alike(own_list, style_fills.list()) { Some(own) } else { Some(style_fills) }
+                }
+            };
+            if let Some(fills) = fills {
+                s.insert("fills".into(), Value::Array(fills.list().iter().filter_map(|p| paint(p, &mut |w| self.warn(w))).collect()));
+            }
+            table.insert((sid as u64).to_string(), Value::Object(s));
+        }
+        o.insert("characterStyleOverrides".into(), json!(ids));
+        o.insert("styleOverrideTable".into(), Value::Object(table));
     }
-    o.insert("characterStyleOverrides".into(), json!(ids));
-    o.insert("styleOverrideTable".into(), Value::Object(table));
 }
 
 /// The REST TypeStyle fields a node (or text override entry) sets. `size`: the font size that

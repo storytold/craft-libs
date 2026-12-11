@@ -1,5 +1,4 @@
 use super::layer::own_text;
-use super::text::char_styles;
 use super::{BTreeMap, BTreeSet, Kv, MAX_DEPTH, MAX_SCALE_FACTOR, MIN_SCALE_FACTOR, Mapper, Obj, Rc, Value, View, guid, json, swap_guid};
 
 /// An override row names a layer of the main by its current GUID or by the `overrideKey` the
@@ -288,7 +287,7 @@ impl<'a> Mapper<'a> {
                             o.remove("_figLineStarts");
                             if let Some(tv) = prop_text_data(val) {
                                 let size = o.get("style").and_then(|s| s.get("fontSize")).and_then(Value::as_f64);
-                                char_styles(o, tv, val_scale, size, &mut |w| self.warn(w));
+                                self.char_styles(o, tv, val_scale, size);
                             }
                         }
                     }

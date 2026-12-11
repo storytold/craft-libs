@@ -183,7 +183,6 @@ const INFO_STROKE: Rgb = (0.1, 0.9, 0.2);
 const IDEAL_STROKE: Rgb = (0.5, 0.5, 0.0);
 const RED: Rgb = (1.0, 0.0, 0.0);
 const BLUE: Rgb = (0.0, 0.0, 1.0);
-const BOUND: Rgb = (0.3, 0.6, 0.3);
 
 /// A variant main: both paints with their styles and a stroke weight, as the file stores them.
 /// `fill` None: the fill links no style.
@@ -392,14 +391,14 @@ fn a_swap_whose_previous_main_is_missing_takes_the_new_look() {
 
 #[test]
 fn a_bound_fill_under_the_old_mains_style_link_survives_the_swap() {
-    // The badge keeps the old main's fill style link but binds its own fill to a variable: the
-    // binding is drawn over the style, so the swap must not replace it with the new main's fill.
-    let bound = vec![("fillPaints", bound_paints(BOUND, 8)), ("styleIdForFill", style_link(3))];
+    // The badge keeps the old main's fill style link and binds its own fill, in the style's colour,
+    // to a variable: the binding is kept, so the swap must not replace it with the new main's fill.
+    let bound = vec![("fillPaints", bound_paints(INFO_FILL, 8)), ("styleIdForFill", style_link(3))];
     let out = map_case(Case { badge_fill: Some(bound), ..Case::copy() });
     let json = &out.json;
     assert!(out.warnings.is_empty(), "{:?}", out.warnings);
     let swapped = badge(json, "Swapped");
-    assert!(is_rgb(&swapped["fills"], BOUND), "fill {}", swapped["fills"]);
+    assert!(is_rgb(&swapped["fills"], INFO_FILL), "fill {}", swapped["fills"]);
     assert_eq!(swapped["fills"][0]["boundVariables"]["color"]["id"], "1:8");
     assert_eq!(style_name(json, swapped, "fill"), Some("Info fill"));
     assert!(is_rgb(&swapped["strokes"], IDEAL_STROKE), "stroke {}", swapped["strokes"]);
