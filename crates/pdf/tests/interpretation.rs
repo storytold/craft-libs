@@ -92,7 +92,7 @@ trailer << /Root 1 0 R >>
         );
         let device = interpret_clips(&pdf);
         assert_eq!(device.clips.len(), 2 * pairs.len());
-        for (letters, paths) in pairs.iter().zip(device.clips.chunks_exact(2)) {
+        for (letters, paths) in pairs.iter().zip(device.clips.as_chunks::<2>().0) {
             let (accented, plain) = (&paths[0], &paths[1]);
             assert!(!plain.is_empty());
             assert!(accented.elements().starts_with(plain.elements()), "{letters:?}: keeps the base outline");
