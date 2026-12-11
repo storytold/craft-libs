@@ -350,7 +350,8 @@ A `PrintSheet` with `count(n)` more than one shows Previous, "{n} of {count}" an
 
 Automation lists `section`, `sheet`, `preset` and, in the editor, `name` beside the settings keys. `choice: "done"`
 makes the next `confirm` answer Done; any other value is refused. `held_ok` keeps the dialog open until the app
-answers its Print with `answer_ok`; an `Err` shows its reason under the sections.
+answers its Print or Done with `answer_ok`, and the Done button files its answer for `take_ok` as `choice: "done"`
+does; an `Err` shows its reason under the sections.
 
 Apps render typed `Feedback` using their own translations. `poll` requests occasional repaints
 while work is pending. Refresh disables submission until the new printer list arrives, preserves
