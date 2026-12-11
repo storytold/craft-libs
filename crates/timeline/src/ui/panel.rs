@@ -12,7 +12,7 @@ use super::markers::{MarkerEdit, MarkerSpan, MarkerStrip, RulerWithMarkers};
 use super::ruler::{RenderSpan, SplitMarks, TimelineRuler};
 use super::stack::{
     HeaderColumns, LANE, LOCK, MUTE, MovePointer, MoveTarget, NAME, OUTPUT, RowGeom, SOLO, SOURCE_PATCH, SYNC_LOCK, Side, TARGET, TrackEvent,
-    TrackRow, TrackStack, Tracks, resolve_move, set_event,
+    TrackRow, TrackSizes, TrackStack, Tracks, resolve_move, set_event,
 };
 use super::transition::{TransitionEdit, TransitionInfo};
 use super::value_line::ValueLineEdit;
@@ -31,9 +31,9 @@ use craft_behavior::{
 };
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::contract::{
-    Bind, BodyCx, BodyLayout, CollectionEvent, CollectionResponse, ColumnEvent, Common, Component, Container, ContainerProps, Cx, EditResponse, Gap,
-    NoValue, Outcome, Pad, PadEdges, PartsCx, Pattern, Props, Remember as _, Role, Show as _, ShowCollection as _, ShowContainer as _, ShownRow,
-    SizeLimits, Sizing, SweepApply, SweepStep, ToggleEdit,
+    BarZoom, Bind, BodyCx, BodyLayout, CollectionEvent, CollectionResponse, ColumnEvent, Common, Component, Container, ContainerProps, Cx,
+    EditResponse, Gap, NoValue, Outcome, Pad, PadEdges, PartsCx, Pattern, Props, Remember as _, Role, Show as _, ShowCollection as _,
+    ShowContainer as _, ShownRow, SizeLimits, Sizing, SweepApply, SweepStep, ToggleEdit,
 };
 use craft_ui::display::Text;
 use craft_ui::docking::SplitArea;
@@ -610,13 +610,28 @@ struct Memory {
     before_show_only: Vec<(TrackId, bool)>,
     /// The running clip gesture's last reported Update, with the track fields the panel gave it.
     moving: Option<(GestureId, ClipEdit)>,
+    /// The clip gestures the panel took over from a track's row, until the row ends them on its side.
+    taken: Vec<GestureId>,
     /// The header button whose entry menu is open: its track, its id and the rect of the click that opened it.
     action_menu: Option<(TrackId, ActionId, Rect)>,
     /// Whether that menu shows.
     action_open: bool,
+    /// The pane whose scroll bar's end is dragged to zoom its tracks, and the heights they had when that began.
+    bar_zoom: Option<(Side, Vec<(TrackId, f32)>)>,
     /// The scroll of each pane in [`PANES`] order that the model keeps none of: the panel binds every pane, so a pan
     /// moves a pane the same way whoever keeps its scroll.
     pane_scrolls: [ScrollPos; 3],
+}
+
+impl Memory {
+    /// Whether `event` is a row's end of a gesture whose press the panel took over, which goes on. A row that kept its
+    /// press, released before the panel could take it, ends the gesture itself.
+    fn passed_on(&mut self, event: &EditEvent<ClipEdit>) -> bool {
+        let (EditEvent::Commit { id, .. } | EditEvent::Cancel { id, .. }) = event else { return false };
+        let Some(at) = self.taken.iter().position(|taken| taken == id) else { return false };
+        self.taken.swap_remove(at);
+        matches!(event, EditEvent::Cancel { reason: craft_behavior::CancelReason::Removed, .. })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -627,6 +642,17 @@ struct MoveCapture {
     sources: Vec<RowGeom>,
     before: Mixed<ClipEdit>,
     await_selection: bool,
+}
+
+/// Whether the panes' scroll bars zoom their tracks: a video editor's do.
+fn zoom_bars(ui: &Ui) -> bool {
+    Env::of(ui).get::<TimelineLook>() == TimelineLook::Video
+}
+
+/// Puts back the tracks' heights from before the drag of a pane's scroll bar that zooms them.
+fn cancel_bar_zoom(edits: &mut Vec<TimelineEdit>, memory: &mut Memory) {
+    let Some((_, heights)) = memory.bar_zoom.take() else { return };
+    edits.extend(heights.into_iter().map(|(track, from)| TimelineEdit::TrackHeight { track, height: DragEvent::Cancel, from }));
 }
 
 /// What a press holds from its `Down` to its release or cancel, in the panel body's press slot.
@@ -780,8 +806,16 @@ impl Panes<'_, '_> {
             Side::Lower => "Audio",
         };
         let mut stack = TrackStack::new(label, &self.header.for_tracks(pane), self.words).tracks(pane);
+        let video = zoom_bars(ui);
+        if video {
+            stack = stack.docked_bar();
+            // The caption tracks' pane is as tall as its rows, so its bar only scrolls.
+            if side != Side::Caption {
+                stack = stack.bar_zooms();
+            }
+        }
         match side {
-            Side::Upper if Env::of(ui).get::<TimelineLook>() == TimelineLook::Video => stack = stack.against_divider(),
+            Side::Upper if video => stack = stack.against_divider(),
             Side::Upper => stack = stack.anchored_at_end(),
             // The caption tracks take the height their rows need, so the video and audio panes keep the rest.
             Side::Caption => stack = stack.sized_to_rows(),
@@ -842,6 +876,7 @@ struct Mapping<'p> {
     words: &'p TimelineWords,
     header: &'p HeaderColumns,
     palette: &'p LabelPalette,
+    sizes: TrackSizes,
     /// The panel's key, which each track row and its menu entries are keyed under.
     key: Option<&'p str>,
 }
@@ -862,6 +897,7 @@ impl Mapping<'_> {
         for event in &out.events {
             match event {
                 CollectionEvent::Toggle(edit) => self.toggle(edit, edits, memory),
+                CollectionEvent::BarZoom(zoom) => self.bar_zoom(*zoom, edits, memory),
                 CollectionEvent::Column(ColumnEvent::Resized { key, width, .. }) if *key == NAME => {
                     // The pane's own name column was dragged; its columns span the headers' whole extent.
                     let pane = self.header.for_tracks(self.pane);
@@ -875,7 +911,7 @@ impl Mapping<'_> {
                     if let Some(start) = row.move_start.clone() {
                         reports.move_start = Some((*track, start));
                     }
-                    edits.extend(row.clip.iter().cloned().map(TimelineEdit::Clip));
+                    edits.extend(row.clip.iter().filter(|event| !memory.passed_on(event)).cloned().map(TimelineEdit::Clip));
                     if let Some(change) = row.select.clone() {
                         edits.push(TimelineEdit::Select { change, unlinked: row.unlinked });
                     }
@@ -932,6 +968,29 @@ impl Mapping<'_> {
                 let Some(anchor) = out.shown.iter().find(|row| row.key == request.key).map(|row| row.rect) else { continue };
                 edits.push(TimelineEdit::ContextMenu { track: Some(request.key), target: None, anchor, pointer: request.pointer });
             }
+        }
+    }
+
+    /// A drag of an end of the pane's scroll bar: the pane's tracks are so many times as tall as when it began.
+    fn bar_zoom(&self, zoom: BarZoom, edits: &mut Vec<TimelineEdit>, memory: &mut Memory) {
+        if memory.bar_zoom.as_ref().is_some_and(|(side, _)| *side != self.side) {
+            cancel_bar_zoom(edits, memory);
+        }
+        let begins = memory.bar_zoom.is_none();
+        let heights = || self.pane.iter().map(|track| (track.id, self.sizes.height_of(track))).collect();
+        let (_, from) = memory.bar_zoom.get_or_insert_with(|| (self.side, heights()));
+        for (track, from) in from.iter().copied() {
+            let tall = |factor: f32| (from * factor).clamp(self.sizes.least, self.sizes.most);
+            let height = match zoom {
+                BarZoom::Update(factor) if begins => DragEvent::Begin(tall(factor)),
+                BarZoom::Update(factor) => DragEvent::Update(tall(factor)),
+                BarZoom::Commit(factor) => DragEvent::Commit(tall(factor)),
+                _ => return cancel_bar_zoom(edits, memory),
+            };
+            edits.push(TimelineEdit::TrackHeight { track, height, from });
+        }
+        if !matches!(zoom, BarZoom::Update(_)) {
+            memory.bar_zoom = None;
         }
     }
 
@@ -1195,6 +1254,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 key: key.as_deref(),
             };
             let palette = label_palette(&env.view());
+            let sizes = TrackSizes::of(&env.tokens);
             let mut timecode_edit = EditEvents::new();
             let mut ruler_edits: Vec<TimelineEdit> = Vec::new();
             let mut ruler_snapped: Option<Tick> = None;
@@ -1290,6 +1350,10 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 let mut pressed = false;
                 let both = !panes[1].1.is_empty() && !panes[2].1.is_empty();
                 let share = divider.filter(|share| share.is_finite()).map_or(DIVIDER_SHARE_DEFAULT, |share| share.clamp(0.0, 1.0));
+                // A look without the bars that zoom ends a drag of one.
+                if memory.bar_zoom.is_some() && !zoom_bars(ui) {
+                    cancel_bar_zoom(&mut edits, &mut memory);
+                }
                 // With both panes, the Mix row stands in the audio pane's frame of the split, so the divider shares the
                 // room under the captions with it in (FilmCraft `timeline.rs:326`): the video pane gets half of it all.
                 let mut show_pane = |ui: &mut Ui, side: Side, indices: &[usize], mix: bool| {
@@ -1299,7 +1363,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     // A state query, not this pass's input: a second pass in a frame reads the same press.
                     let press = pointer_state::held_press_in(ui.ctx(), out.response.id);
                     pressed |= press.is_some();
-                    let mapping = Mapping { pane: &pane, side, words: &words, header: &header, palette: &palette, key: shared.key };
+                    let mapping = Mapping { pane: &pane, side, words: &words, header: &header, palette: &palette, sizes, key: shared.key };
                     mapping.collect(&out, press.map(|press| press.origin), &mut edits, &mut memory, &mut reports);
                     mapping.label_menu(ui, &out.response, &mut memory, &mut edits);
                     mapping.action_menu(ui, &out.response, &mut memory, &mut edits);
@@ -1357,8 +1421,8 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 // The row supplies the original move calculation at drag start. The view takes its press before a
                 // preview can move the clip out of that row, and carries the same gesture through its release.
                 if let (Some((track, start)), Some((_, pointer)), Some(left)) = (&reports.move_start, reports.drag, lane_left)
-                    && let Some(before) = edits.iter().find_map(|edit| match edit {
-                        TimelineEdit::Clip(EditEvent::Begin { before, .. }) => Some(before.clone()),
+                    && let Some((id, before)) = edits.iter().find_map(|edit| match edit {
+                        TimelineEdit::Clip(EditEvent::Begin { id, before, .. }) => Some((*id, before.clone())),
                         _ => None,
                     })
                     && let Some(clips) = edits.iter().find_map(|edit| match edit {
@@ -1371,6 +1435,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     let await_selection = edits.iter().any(|edit| matches!(edit, TimelineEdit::Select { change: SelectionChange::Set(_), .. }));
                     held.move_capture = Some(MoveCapture { start: start.clone(), track: *track, row, sources, before, await_selection });
                     cx.take_part_drag(MOVE_CAPTURE, start.origin);
+                    memory.taken.push(id);
                 }
                 if reports.move_start.is_none()
                     && !selection.is_empty()
