@@ -6,8 +6,8 @@ pub(crate) mod stories;
 use std::sync::Arc;
 
 use craft_behavior::{
-    CancelReason, EditEvent, GestureId, Granularity, HitLevel, HitPriority, IconId, Intent, MarqueeSelect, Metrics, Mixed, PartKey, PointerButton,
-    PressCancel, PressPhase, Selection, SelectionChange, Sense,
+    EditEvent, GestureId, Granularity, HitLevel, HitPriority, IconId, Intent, MarqueeSelect, Metrics, Mixed, PartKey, PointerButton, PressPhase,
+    Selection, SelectionChange, Sense,
 };
 use craft_ui::buttons::{IconButton, ToggleButton};
 use craft_ui::contract::{
@@ -19,7 +19,7 @@ use craft_ui::primitives::{IconSpec, Mirror, PaintShape, StrokeWidth};
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{ComponentStyle, StyleColor, StyleCx};
+use craft_ui::style::{ComponentStyle, Ink, StyleColor, StyleCx};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
 use super::clips::context_menu;
@@ -65,8 +65,23 @@ pub enum KeyframeInterpolation {
     EaseOut,
 }
 
+/// How the keyframe controls draw, app-wide. An app sets it once at its root (`RootEnv::values`); the lanes, the
+/// navigators and the animation toggles read it from the env.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum KeyframeLook {
+    /// A lane's keys as large as their hit area, the navigator's chevrons and its filled diamond in the key ink, and
+    /// the animation toggle a clock.
+    #[default]
+    Standard,
+    /// FilmCraft's: small key marks inside their hit area, the navigator's filled triangles and its filled diamond in
+    /// the accent, and the animation toggle a stopwatch.
+    Video,
+}
+
 /// A keyframe on a lane.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct KeyframeMark {
     /// The keyframe's identity.
@@ -75,12 +90,22 @@ pub struct KeyframeMark {
     pub time: Tick,
     /// How the segment after the keyframe interpolates.
     pub interpolation: KeyframeInterpolation,
+    /// The tail of the key's automation key after `keyframe.`, which the host names (FilmCraft: the key's media
+    /// ticks); without one, the key's id.
+    pub key: Option<Arc<str>>,
 }
 
 impl KeyframeMark {
     /// A keyframe `id` at `time` that interpolates as `interpolation`.
     pub const fn new(id: KeyframeId, time: Tick, interpolation: KeyframeInterpolation) -> Self {
-        KeyframeMark { id, time, interpolation }
+        KeyframeMark { id, time, interpolation, key: None }
+    }
+
+    /// Keys the key's part `<lane parts key>.keyframe.<tail>`.
+    #[must_use]
+    pub fn key(mut self, tail: impl Into<Arc<str>>) -> Self {
+        self.key = Some(tail.into());
+        self
     }
 }
 
@@ -107,6 +132,9 @@ craft_ui::words! {
         next: "keyframes.next" = "Go to next keyframe";
         add_remove: "keyframes.addRemove" = "Add/Remove Keyframe";
         toggle_animation: "keyframes.toggleAnimation" = "Toggle animation";
+        previous_of: template "keyframes.previousOf" = "Go to previous keyframe of {name}";
+        next_of: template "keyframes.nextOf" = "Go to next keyframe of {name}";
+        add_remove_of: template "keyframes.addRemoveOf" = "Add/Remove Keyframe of {name}";
     }
 }
 
@@ -127,14 +155,17 @@ pub struct KeyframeLaneStyle {
     selected: StyleColor,
     /// A key on a disabled lane.
     disabled: StyleColor,
-    /// The marquee's fill.
-    marquee_fill: StyleColor,
-    /// The marquee's outline.
-    marquee_edge: StyleColor,
-    /// The side of a key's glyph, and of its hit area.
+    /// The side of a key's hit area.
     glyph: f32,
+    /// The side of a key's drawn mark, inside its hit area: the hit area's own, or FilmCraft's small grey diamonds
+    /// (`KeyframeLook::Video`).
+    mark: f32,
     /// How near the playhead or another key a Shift-dragged key snaps, in points.
     snap_reach: f32,
+    /// The marquee's fill, on a lane shown on its own.
+    marquee_fill: StyleColor,
+    /// The marquee's outline, on a lane shown on its own.
+    marquee_edge: StyleColor,
 }
 
 /// A key drag under way: the keys it moves and the press it measures from.
@@ -162,19 +193,22 @@ impl Default for Sweep {
 /// What the lane's paint reads of the pass's presses.
 #[derive(Clone, Debug, Default)]
 struct Seen {
-    marquee: Option<Rect>,
     group: Vec<KeyframeId>,
     /// The delta the dragged keys are drawn moved by.
     shown: Tick,
+    /// The marquee a lane shown on its own draws, clipped to the lane.
+    marquee: Option<Rect>,
 }
 
 /// The keyframes of one property row on its lane.
 ///
 /// - The selection is the app's [`Selection`] of keys; clicks, the marquee and keys change it and the lane reports each
 ///   change as a [`SelectionChange`]: a click replaces, Shift+click and Cmd/Ctrl+click toggle the key; a drag on empty
-///   lane draws a marquee ([`MarqueeSelect`]: Shift adds, Cmd/Ctrl toggles, Alt subtracts).
+///   lane sweeps a marquee ([`MarqueeSelect`]: Shift adds, Cmd/Ctrl toggles, Alt subtracts). A lane on its own draws
+///   the marquee and reports the selection it covers; a lane in a [`KeyGroup`] only reports the marquee
+///   ([`KeyframeLaneOutput::marquee`]), which the group's owner resolves over all its lanes and draws.
 /// - Dragging a selected key moves every selected key by the same delta, snapped to frames and kept inside
-///   [`bounds`](Self::bounds); with Shift it snaps to the [`playhead`](Self::playhead) and the other keys within the
+///   the group's bounds; with Shift it snaps to the group's playhead and the other keys within the
 ///   snap reach. The delta is the lane's value: one gesture from press to release, Esc cancels. The lane draws the
 ///   selected keys moved by the delta, so the app applies the delta at the commit and keeps passing the keys as they
 ///   were.
@@ -190,14 +224,25 @@ pub struct KeyframeLane<'a> {
     common: Common,
     keys: &'a [KeyframeMark],
     selection: &'a Selection<KeyframeId>,
-    /// The playhead time; Shift-dragged keys snap to it.
+    /// The playhead time; Shift-dragged keys snap to it. A lane in a [`group`](Self::group) snaps to the group's.
     #[prop]
     playhead: Tick,
-    /// Keys stay inside this range while dragged (the clip).
+    /// Keys stay inside this range while dragged (the clip). A lane in a [`group`](Self::group) keeps to the group's.
     #[prop]
     bounds: Option<TimeRange>,
+    /// The group whose selected keys move and snap together.
+    #[prop]
+    group: Option<&'a KeyGroup<'a>>,
+    /// The key the keys' parts compose from, when it is not the lane's own: a property row's keys are
+    /// `<row key>.keyframe.<tail>` beside the lane's `<row key>.lane`.
+    #[prop(into)]
+    parts_key: Option<Arc<str>>,
     report: Report,
 }
+
+/// The key whose context menu is open, kept while the menu hung from the lane is.
+#[derive(Clone, Copy, Debug, Default)]
+struct MenuKey(Option<KeyframeId>);
 
 /// What the lane reports besides the delta.
 #[derive(Clone, Debug, Default)]
@@ -207,12 +252,28 @@ struct Report {
     double_clicked: Option<KeyframeId>,
     context: Option<KeyframeId>,
     delete: bool,
+    clicked: Option<KeyframeId>,
+    marquee: Option<MarqueeSelect<KeyframeId>>,
+    marquee_ended: bool,
+    snapped_at: Option<Tick>,
+    places: Vec<(KeyframeId, Rect)>,
 }
 
 impl<'a> KeyframeLane<'a> {
     /// A lane named `label` for `keys`, with the app's key `selection`.
     pub fn new(label: impl Into<Label>, keys: &'a [KeyframeMark], selection: &'a Selection<KeyframeId>) -> Self {
-        KeyframeLane { common: Common::new(), keys, selection, playhead: Tick::ZERO, bounds: None, report: Report::default() }.label(label).ltr_axis()
+        KeyframeLane {
+            common: Common::new(),
+            keys,
+            selection,
+            playhead: Tick::ZERO,
+            bounds: None,
+            group: None,
+            parts_key: None,
+            report: Report::default(),
+        }
+        .label(label)
+        .ltr_axis()
     }
 
     fn sorted(&self) -> Vec<&'a KeyframeMark> {
@@ -221,46 +282,36 @@ impl<'a> KeyframeLane<'a> {
         sorted
     }
 
-    /// The range of deltas that keeps all of `group` inside the bounds.
-    fn limits(&self, group: &[KeyframeId]) -> (i64, i64) {
-        let (mut low, mut high) = (i64::MIN, i64::MAX);
-        if let Some(bounds) = self.bounds {
-            for key in self.keys.iter().filter(|key| group.contains(&key.id)) {
-                low = low.max((bounds.start - key.time).0);
-                high = high.min((bounds.end() - key.time).0);
-            }
-        }
-        if low > high { (0, 0) } else { (low, high) }
-    }
-
     /// The delta of a drag that has reached screen `x`: on the frame grid and inside the bounds; with `snapping` on
     /// the playhead or an unmoved key when one is near enough.
-    fn delta_at(&self, drag: &Drag, x: f32, snapping: bool, axis: &TimeAxis, reach: f32) -> Tick {
-        let (low, high) = self.limits(&drag.group);
+    fn delta_at(group: &KeyGroup<'_>, drag: &Drag, x: f32, snapping: bool, axis: &TimeAxis, reach: f32) -> (Tick, Option<Tick>) {
+        let (low, high) = group.limits_of(&drag.group);
         let raw = Tick((f64::from(x - drag.press_x) * TICKS_PER_SECOND as f64 / axis.view.points_per_second).round() as i64);
         let requested = axis.format.rate.snap_nearest(drag.anchor + raw) - drag.anchor;
-        let mut delta = Tick(requested.0.clamp(low, high));
+        let mut delta = Tick(requested.0.clamp(low.0, high.0));
+        let mut snapped_at = None;
         if snapping {
             let points_per_tick = axis.view.points_per_second / TICKS_PER_SECOND as f64;
             let mut closest = f64::from(reach);
-            let targets: Vec<Tick> =
-                std::iter::once(self.playhead).chain(self.keys.iter().filter(|k| !drag.group.contains(&k.id)).map(|k| k.time)).collect();
-            for moved in self.keys.iter().filter(|k| drag.group.contains(&k.id)) {
+            let keys = group.lanes.iter().flat_map(|(keys, _)| keys.iter());
+            let targets: Vec<Tick> = group.playhead.into_iter().chain(keys.clone().filter(|k| !drag.group.contains(&k.id)).map(|k| k.time)).collect();
+            for moved in keys.filter(|k| drag.group.contains(&k.id)) {
                 for target in &targets {
                     let snap = (*target - moved.time).0;
                     let distance = ((snap - requested.0) as f64 * points_per_tick).abs();
-                    if distance <= closest && (low..=high).contains(&snap) {
+                    if distance <= closest && (low.0..=high.0).contains(&snap) {
                         closest = distance;
                         delta = Tick(snap);
+                        snapped_at = Some(*target);
                     }
                 }
             }
         }
-        delta
+        (delta, snapped_at)
     }
 
-    fn glyph_rect(&self, key: &KeyframeMark, axis: &TimeAxis, lane: Rect, glyph: f32) -> Rect {
-        Rect::from_center_size(pos2(axis.x_of(key.time, lane.left()), lane.center().y), vec2(glyph, glyph))
+    fn glyph_rect(time: Tick, axis: &TimeAxis, lane: Rect, glyph: f32) -> Rect {
+        Rect::from_center_size(pos2(axis.x_of(time, lane.left()), lane.center().y), vec2(glyph, glyph))
     }
 }
 
@@ -280,10 +331,11 @@ impl Component for KeyframeLane<'_> {
             key: cx.color(tokens.color.text.muted),
             selected: cx.color(tokens.color.accent.text),
             disabled: cx.color(tokens.color.text.disabled),
+            glyph: tokens.size.icon.md,
+            mark: if cx.env::<KeyframeLook>() == KeyframeLook::Video { tokens.size.icon.sm } else { tokens.size.icon.md },
+            snap_reach: tokens.size.hit.target,
             marquee_fill: cx.color(tokens.color.accent.soft),
             marquee_edge: cx.color(tokens.color.accent.border),
-            glyph: tokens.size.icon.md,
-            snap_reach: tokens.size.hit.target,
         }
     }
 
@@ -306,7 +358,7 @@ impl Component for KeyframeLane<'_> {
         let glyph = cx.style.glyph;
         let keys = self.sorted();
         for key in keys {
-            let at = self.glyph_rect(key, &axis, rect, glyph);
+            let at = Self::glyph_rect(key.time, &axis, rect, glyph);
             if !rect.expand(glyph / 2.0).intersects(at) {
                 continue;
             }
@@ -329,6 +381,9 @@ impl Component for KeyframeLane<'_> {
         let mut out = Report::default();
         let mut seen = Seen::default();
         let selection = self.selection;
+        let mut own_group = KeyGroup::new(selection, self.playhead);
+        own_group.lane(self.keys, self.bounds);
+        let group = self.group.unwrap_or(&own_group);
 
         for key in &sorted {
             let part = KEY.at(key.id.get());
@@ -360,7 +415,8 @@ impl Component for KeyframeLane<'_> {
                 }
                 PressPhase::Drag { pos, .. } => {
                     if let Some(drag) = cx.press_slot::<Drag>().clone() {
-                        let now = self.delta_at(&drag, pos.x, press.mods.shift, &axis, reach);
+                        let (now, snapped_at) = Self::delta_at(group, &drag, pos.x, press.mods.shift, &axis, reach);
+                        out.snapped_at = snapped_at;
                         if let Some(held) = cx.press_slot::<Drag>().as_mut() {
                             held.now = now;
                         }
@@ -374,10 +430,11 @@ impl Component for KeyframeLane<'_> {
                 }
                 PressPhase::Cancel { reason, .. } => {
                     if let Some(drag) = cx.press_slot::<Drag>().take() {
-                        out.delta = Some(EditEvent::cancel(drag.id, cancel_reason(reason), Some(Mixed::Same(Tick::ZERO))));
+                        out.delta = Some(EditEvent::cancel(drag.id, reason.into(), Some(Mixed::Same(Tick::ZERO))));
                     }
                 }
                 PressPhase::Release { click: true, .. } => {
+                    out.clicked = Some(key.id);
                     out.select = Some(if additive { SelectionChange::Toggle(key.id) } else { SelectionChange::Set(vec![key.id]) });
                 }
                 _ => {}
@@ -407,6 +464,12 @@ impl Component for KeyframeLane<'_> {
                     out.select = restore(marquee.cancel(), selection);
                 }
             }
+            PressPhase::Release { click: false, .. } => {
+                if let Some(Sweep(marquee)) = cx.press_slot::<Sweep>().take() {
+                    out.marquee = Some(marquee);
+                    out.marquee_ended = true;
+                }
+            }
             PressPhase::Release { click: true, start, .. }
                 if start.button == PointerButton::Primary && out.select.is_none() && !(mods.shift || mods.cmd) && !selection.items.is_empty() =>
             {
@@ -415,18 +478,38 @@ impl Component for KeyframeLane<'_> {
             _ => {}
         }
         if let Some(Sweep(marquee)) = cx.press_slot::<Sweep>().clone() {
-            let items = sorted.iter().map(|key| (key.id, self.glyph_rect(key, &axis, lane, glyph)));
-            let keys = marquee.selection(items);
-            if keys != selection.items {
-                out.select = Some(if keys.is_empty() { SelectionChange::Clear } else { SelectionChange::Set(keys) });
+            out.marquee = Some(marquee);
+        }
+        for key in &sorted {
+            let delta = if seen.group.contains(&key.id) {
+                seen.shown
+            } else if selection.contains(&key.id) {
+                group.shown
+            } else {
+                Tick::ZERO
+            };
+            let rect = Self::glyph_rect(key.time + delta, &axis, lane, glyph);
+            if lane.expand(glyph / 2.0).intersects(rect) {
+                out.places.push((key.id, rect));
             }
-            seen.marquee = Some(marquee.rect().intersect(lane));
+        }
+        // A lane on its own resolves and draws its marquee itself; a group's owner does both over all its lanes.
+        if self.group.is_none()
+            && let Some(marquee) = &out.marquee
+        {
+            let items = sorted.iter().map(|key| (key.id, Self::glyph_rect(key.time, &axis, lane, glyph)));
+            if out.select.is_none() {
+                out.select = restore(marquee.selection(items), selection);
+            }
+            if !out.marquee_ended {
+                seen.marquee = Some(marquee.rect().intersect(lane));
+            }
         }
         *cx.memory::<Seen>() = seen;
 
         // The keyboard.
         if cx.is_focused() && !sorted.is_empty() {
-            self.run_keys(cx, &axis, &sorted, &mut out);
+            self.run_keys(cx, &axis, &sorted, group, &mut out);
         }
         self.report = out;
     }
@@ -435,13 +518,18 @@ impl Component for KeyframeLane<'_> {
         let Some(axis) = time_axis(&cx.env) else { return };
         let (style, lane) = (cx.style, cx.rect);
         let seen = cx.recall::<Seen>();
-        let shown = seen.shown;
         let enabled = cx.resolved.enabled;
         let draw = ui.draw();
         for key in self.sorted() {
             let on = self.selection.contains(&key.id);
-            let moved = if on && seen.group.contains(&key.id) { key.time + shown } else { key.time };
-            let at = Rect::from_center_size(pos2(axis.x_of(moved, lane.left()), lane.center().y), vec2(style.glyph, style.glyph));
+            let delta = if seen.group.contains(&key.id) {
+                seen.shown
+            } else if on {
+                self.group.map_or(Tick::ZERO, |group| group.shown)
+            } else {
+                Tick::ZERO
+            };
+            let at = Self::glyph_rect(key.time + delta, &axis, lane, style.glyph);
             if !lane.expand(style.glyph / 2.0).intersects(at) {
                 continue;
             }
@@ -450,7 +538,7 @@ impl Component for KeyframeLane<'_> {
                 (true, true) => style.selected,
                 (true, false) => style.key,
             };
-            draw.icon(at, &keyframe_icon(key.interpolation).color(color));
+            draw.icon(Rect::from_center_size(at.center(), vec2(style.mark, style.mark)), &keyframe_icon(key.interpolation).color(color));
         }
         if let Some(area) = seen.marquee {
             let shape = PaintShape::Rect(area, CornerRadius::ZERO);
@@ -467,21 +555,48 @@ impl Component for KeyframeLane<'_> {
             let node = access.node(KEY.at(key.id.get()), Role::LIST_BOX_OPTION);
             node.name = Name::Text(format_time(key.time, &axis.format));
             node.position = Some(SetPosition::new(at).of(sorted.len()));
+            let tail = key.key.as_deref().map_or_else(|| format!("keyframe.{}", key.id.get()), |tail| format!("keyframe.{tail}"));
+            match &self.parts_key {
+                Some(owner) => node.full_key(craft_ui::runtime::access::part_key(owner, &tail)),
+                None => node.automation_key(&tail),
+            };
         }
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> KeyframeLaneOutput {
-        let Report { delta, select, double_clicked, context, delete } = self.report;
-        KeyframeLaneOutput { response: cx.response.clone(), delta, select, double_clicked, context, delete }
+    fn finish(mut self, mut cx: Cx<'_, Self>) -> KeyframeLaneOutput {
+        let context = self.report.context;
+        let context_held = held_menu(&mut cx, context);
+        let Report { delta, select, double_clicked, delete, clicked, marquee, marquee_ended, snapped_at, places, .. } =
+            std::mem::take(&mut self.report);
+        KeyframeLaneOutput {
+            response: cx.response.clone(),
+            delta,
+            select,
+            double_clicked,
+            context,
+            context_held,
+            delete,
+            clicked,
+            marquee,
+            marquee_ended,
+            snapped_at,
+            places,
+        }
     }
 }
 
-fn cancel_reason(cancel: PressCancel) -> CancelReason {
-    match cancel {
-        PressCancel::Escape => CancelReason::Escape,
-        PressCancel::Removed => CancelReason::Removed,
-        _ => CancelReason::Blur,
+/// The key whose menu is open: this pass's request `context`, else the last one while a menu hung from the component's
+/// response stays open. The menu a request asks for opens after the component shows, so the request's own pass counts
+/// as open.
+pub(super) fn held_menu<C: Component>(cx: &mut Cx<'_, C>, context: Option<KeyframeId>) -> Option<KeyframeId> {
+    let open = craft_ui::contract::overlay::opened_from(&cx.response.ctx, cx.response.id);
+    let menu = &mut cx.memory::<MenuKey>().0;
+    if context.is_some() {
+        *menu = context;
+    } else if !open {
+        *menu = None;
     }
+    *menu
 }
 
 /// The selection change `base` makes against `current`: the selection a cancelled marquee restores.
@@ -498,16 +613,16 @@ fn restore(base: Vec<KeyframeId>, current: &Selection<KeyframeId>) -> Option<Sel
 impl KeyframeLane<'_> {
     /// Left and Right select the previous and next key, Shift+Left and Right nudge the selected keys a frame, Delete
     /// asks to delete them.
-    fn run_keys(&self, cx: &mut Cx<'_, Self>, axis: &TimeAxis, sorted: &[&KeyframeMark], out: &mut Report) {
+    fn run_keys(&self, cx: &mut Cx<'_, Self>, axis: &TimeAxis, sorted: &[&KeyframeMark], group: &KeyGroup<'_>, out: &mut Report) {
         if let Some((direction, mods)) = cx.intents().take_nudge()
             && direction.x != 0.0
         {
             let toward = if direction.x < 0.0 { -1 } else { 1 };
             if mods.shift {
                 let selected: Vec<KeyframeId> = sorted.iter().filter(|key| self.selection.contains(&key.id)).map(|key| key.id).collect();
-                let (low, high) = self.limits(&selected);
+                let (low, high) = group.limits();
                 let step = Tick(axis.frame().0 * toward);
-                if !selected.is_empty() && (low..=high).contains(&step.0) {
+                if !selected.is_empty() && (low.0..=high.0).contains(&step.0) {
                     out.delta = Some(EditEvent::set(Mixed::Same(Tick::ZERO), step, Arc::from(cx.resolved.label.to_owned()), None));
                 }
             } else {
@@ -538,8 +653,77 @@ pub struct KeyframeLaneOutput {
     pub double_clicked: Option<KeyframeId>,
     /// The key that asked for its menu; the app opens it.
     pub context: Option<KeyframeId>,
+    /// The key whose menu is open: [`context`](Self::context) in the pass it asks, then every pass while a menu hung
+    /// from [`response`](Self::response) (`Menu::context`) stays open; `None` once it closes.
+    pub context_held: Option<KeyframeId>,
     /// Delete or Backspace was pressed with keys selected.
     pub delete: bool,
+    /// A press and release on a key without a drag sets it; a drag never does.
+    pub clicked: Option<KeyframeId>,
+    /// The marquee a drag on the lane sweeps, for a [`KeyGroup`]'s owner to resolve and draw; a lane on its own has
+    /// already drawn it and reported its selection in `select`.
+    pub marquee: Option<MarqueeSelect<KeyframeId>>,
+    /// The marquee ended in this pass.
+    pub marquee_ended: bool,
+    /// Where a key drag snapped this pass.
+    pub snapped_at: Option<Tick>,
+    /// The key positions the lane drew this pass, for the owner to pass to `KeyGroup::resolve`.
+    pub places: Vec<(KeyframeId, Rect)>,
+}
+
+/// The keys of every lane in one view: one drag group, one clamp, one set of snap targets and one delta.
+#[non_exhaustive]
+pub struct KeyGroup<'a> {
+    selection: &'a Selection<KeyframeId>,
+    playhead: Option<Tick>,
+    lanes: Vec<(&'a [KeyframeMark], Option<TimeRange>)>,
+    shown: Tick,
+}
+
+impl<'a> KeyGroup<'a> {
+    /// A group over the keys selected in `selection`; Shift-drags snap to `playhead`.
+    pub fn new(selection: &'a Selection<KeyframeId>, playhead: Tick) -> Self {
+        Self { selection, playhead: Some(playhead), lanes: Vec::new(), shown: Tick::ZERO }
+    }
+
+    /// Adds one lane's keys and the range they may be dragged in; a disabled row is not added.
+    pub fn lane(&mut self, keys: &'a [KeyframeMark], bounds: Option<TimeRange>) {
+        self.lanes.push((keys, bounds));
+    }
+
+    /// The delta every lane draws its selected keys moved by; the pressed lane draws its own press-slot delta.
+    #[must_use]
+    pub fn shown(mut self, delta: Tick) -> Self {
+        self.shown = delta;
+        self
+    }
+
+    /// The range of deltas that keeps every selected key inside its lane's bounds.
+    pub fn limits(&self) -> (Tick, Tick) {
+        self.limits_of(&self.selection.items)
+    }
+
+    fn limits_of(&self, ids: &[KeyframeId]) -> (Tick, Tick) {
+        let (mut low, mut high) = (i64::MIN, i64::MAX);
+        for (keys, bounds) in &self.lanes {
+            if let Some(bounds) = bounds {
+                for key in keys.iter().filter(|key| ids.contains(&key.id)) {
+                    low = low.max((bounds.start - key.time).0);
+                    high = high.min((bounds.end() - key.time).0);
+                }
+            }
+        }
+        if low > high { (Tick::ZERO, Tick::ZERO) } else { (Tick(low), Tick(high)) }
+    }
+
+    /// The selection `marquee` gives over every lane's key glyphs `places`.
+    pub fn resolve(
+        &self,
+        marquee: &MarqueeSelect<KeyframeId>,
+        places: impl IntoIterator<Item = (KeyframeId, Rect)>,
+    ) -> Option<SelectionChange<KeyframeId>> {
+        restore(marquee.selection(places), self.selection)
+    }
 }
 
 impl Outcome for KeyframeLaneOutput {
@@ -561,8 +745,8 @@ impl Outcome for KeyframeLaneOutput {
 }
 
 /// Premiere's keyframe navigator at a property row: a previous-key button, a diamond that adds a key at the playhead
-/// or removes the one there, and a next-key button. A button without a key that way is disabled; the diamond is filled
-/// when a key is at the playhead, else an outline. Three Tab stops, Space or Enter presses.
+/// or removes the one there, and a next-key button (chevrons, or filled triangles under `KeyframeLook::Video`). A button without a key that way is
+/// disabled; the diamond is filled when a key is at the playhead, else an outline. Three Tab stops, Space or Enter presses.
 #[derive(Pattern)]
 pub struct KeyframeNavigator {
     label: Label,
@@ -570,12 +754,13 @@ pub struct KeyframeNavigator {
     has_previous: bool,
     has_next: bool,
     at_key: bool,
+    key: Option<Arc<str>>,
 }
 
 impl KeyframeNavigator {
     /// A navigator named `label`. `has_previous` / `has_next`: a key before / after the playhead; `at_key`: one at it.
     pub fn new(label: impl Into<Label>, has_previous: bool, has_next: bool, at_key: bool) -> Self {
-        KeyframeNavigator { label: label.into(), animated: true, has_previous, has_next, at_key }
+        KeyframeNavigator { label: label.into(), animated: true, has_previous, has_next, at_key, key: None }
     }
 
     /// Without animation only the diamond shows (it turns animation on).
@@ -584,24 +769,57 @@ impl KeyframeNavigator {
         self
     }
 
+    /// Names the navigator's previous, toggle and next controls for automation.
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
     /// Shows the navigator and reports the button pressed.
     // filmcraft: crates/ui-egui/src/panels/effect_controls.rs:487 `keyframe_nav`.
     pub fn show(self, ui: &mut egui::Ui) -> KeyframeNavigatorOutput {
-        let KeyframeNavigator { label, animated, has_previous, has_next, at_key } = self;
-        let words = craft_ui::runtime::env::Env::of(ui).words::<KeyframeWords>();
+        let KeyframeNavigator { label, animated, has_previous, has_next, at_key, key } = self;
+        let env = craft_ui::runtime::env::Env::of(ui);
+        let words = env.words::<KeyframeWords>();
+        let video = env.get::<KeyframeLook>() == KeyframeLook::Video;
+        // Each button names the property it steps, so the navigators of a panel's rows are told apart; the tooltip
+        // keeps the plain word.
+        let context = env.view().resolve(&label).as_str().to_owned();
+        let named = |template: &craft_ui::runtime::env::WordTemplate, plain: &Label| {
+            if context.is_empty() { plain.as_str().to_owned() } else { template.fill(&[("name", &context)]) }
+        };
         let mut out = KeyframeNavigatorOutput::default();
-        let shown = Row::new().label(label).gap(Gap::Tight).show(ui, |ui, _| {
+        let shown = Row::new().label(label.clone()).gap(Gap::Tight).show(ui, |ui, _| {
             if animated {
                 // The time axis is never mirrored, so the arrows keep their directions.
-                let previous = IconSpec::svg(IconId::new("chevron_left")).mirror(Mirror::Never);
-                let step = IconButton::new(previous).label(words.previous.clone()).enabled(has_previous).show(ui);
+                let previous = IconSpec::svg(IconId::new(if video { "key_previous" } else { "chevron_left" })).mirror(Mirror::Never);
+                let mut button =
+                    IconButton::new(previous).label(named(&words.previous_of, &words.previous)).tooltip(words.previous.clone()).enabled(has_previous);
+                if let Some(key) = &key {
+                    button = button.automation_key(craft_ui::runtime::access::part_key(key, "prevKeyframe"));
+                }
+                let step = button.show(ui);
                 out.previous = clicked(&step);
             }
-            let diamond = IconId::new(if at_key { "key_linear_filled" } else { "diamond" });
-            out.toggle = clicked(&IconButton::new(diamond).label(words.add_remove.clone()).show(ui));
+            // A key at the playhead reads as the accent readout the values read in; else the outline.
+            // In the video look; the standard look keeps it in the key ink.
+            let diamond = match (at_key, video) {
+                (true, true) => IconSpec::svg(IconId::new("key_linear_filled")).ink(Ink::Accent),
+                (true, false) => IconSpec::svg(IconId::new("key_linear_filled")),
+                (false, _) => IconSpec::svg(IconId::new("diamond")),
+            };
+            let mut button = IconButton::new(diamond).label(named(&words.add_remove_of, &words.add_remove)).tooltip(words.add_remove.clone());
+            if let Some(key) = &key {
+                button = button.automation_key(craft_ui::runtime::access::part_key(key, "addKeyframe"));
+            }
+            out.toggle = clicked(&button.show(ui));
             if animated {
-                let next = IconSpec::svg(IconId::new("chevron_right")).mirror(Mirror::Never);
-                out.next = clicked(&IconButton::new(next).label(words.next.clone()).enabled(has_next).show(ui));
+                let next = IconSpec::svg(IconId::new(if video { "key_next" } else { "chevron_right" })).mirror(Mirror::Never);
+                let mut button = IconButton::new(next).label(named(&words.next_of, &words.next)).tooltip(words.next.clone()).enabled(has_next);
+                if let Some(key) = &key {
+                    button = button.automation_key(craft_ui::runtime::access::part_key(key, "nextKeyframe"));
+                }
+                out.next = clicked(&button.show(ui));
             }
         });
         out.response = Some(shown.output);
@@ -630,12 +848,13 @@ pub struct KeyframeNavigatorOutput {
 pub struct AnimationToggle<'a> {
     label: Option<Label>,
     on: Bind<'a, bool>,
+    key: Option<std::sync::Arc<str>>,
 }
 
 impl<'a> AnimationToggle<'a> {
     /// A toggle for `on`, the property's animation state, named by the keyframe words unless `label` names it.
     pub fn new(on: Bind<'a, bool>) -> Self {
-        AnimationToggle { label: None, on }
+        AnimationToggle { label: None, on, key: None }
     }
 
     /// The toggle's accessible name.
@@ -644,11 +863,23 @@ impl<'a> AnimationToggle<'a> {
         self
     }
 
+    /// Names the toggle for automation.
+    pub fn automation_key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
     /// Shows the toggle; the response carries the new state when it changed.
     // effectcraft: crates/ui-egui/src/panels/timeline.rs:3922 `prop_stopwatch`.
     pub fn show(self, ui: &mut egui::Ui) -> EditResponse<bool> {
-        let AnimationToggle { label, on } = self;
+        let AnimationToggle { label, on, key } = self;
         let label = label.unwrap_or_else(|| craft_ui::runtime::env::Env::of(ui).words::<KeyframeWords>().toggle_animation.clone());
-        ToggleButton::new(label, on).icon(IconSpec::svg(IconId::new("clock"))).icon_only().show(ui).edit
+        let video = craft_ui::runtime::env::Env::of(ui).get::<KeyframeLook>() == KeyframeLook::Video;
+        let icon = if video { "stopwatch" } else { "clock" };
+        let mut toggle = ToggleButton::new(label, on).icon(IconSpec::svg(IconId::new(icon))).icon_only();
+        if let Some(key) = key {
+            toggle = toggle.automation_key(key);
+        }
+        toggle.show(ui).edit
     }
 }
