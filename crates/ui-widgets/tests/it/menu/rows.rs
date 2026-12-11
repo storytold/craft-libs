@@ -244,21 +244,24 @@ fn a_command_rows_shortcut_part_is_named_by_its_chord_spoken() {
 }
 
 /// A command row shows an `&` in its command's label as written, names itself with it and takes no letter from it;
-/// a row's own label still marks its letter with `&`.
+/// a label the row was given, a command row's included, still marks its letter with `&`.
 #[trial]
 fn a_command_rows_label_shows_its_ampersand_and_marks_no_letter() {
-    let commands = [("demo.mirrorCut", "Mirror & Cut Tool"), ("demo.notes", "R&D Notes")];
+    let commands = [("demo.mirrorCut", "Mirror & Cut Tool"), ("demo.notes", "R&D Notes"), ("demo.bound", "Bend & Bind")];
     let defs = commands.iter().map(|(id, label)| CommandDef::new(CommandRef::new(*id), *label, Scope::app())).collect();
     let catalog = AppCatalog::new(defs, 1).expect("the trial's catalog is valid");
     let mut fixture = Fixture::new(move |ui| {
         Menu::inline("m").show(ui, |ui, _| {
-            for (id, _) in commands {
-                MenuItem::command(CommandRef::new(id)).show(ui);
-            }
+            MenuItem::command(CommandRef::new("demo.mirrorCut")).show(ui);
+            MenuItem::command(CommandRef::new("demo.notes")).show(ui);
+            let unlabeled = MenuItem::new(craft_ui::runtime::env::Label::Empty);
+            craft_ui::contract::Props::command(unlabeled, CommandRef::new("demo.bound")).show(ui);
             MenuItem::new("Own Ro&w").show(ui);
+            MenuItem::command(CommandRef::new("demo.notes")).label("Gi&ven Name").id_salt("given").show(ui);
         });
     });
-    fixture.commands(CommandInput::new().catalog(catalog));
+    // A Mac menu has no letters.
+    fixture.os(Os::Linux).commands(CommandInput::new().catalog(catalog));
     fixture.settle();
     for (_, label) in commands {
         assert!(run(&fixture, label).is_some(), "the row paints {label:?} as written: {:?}", fixture.texts());
@@ -266,9 +269,11 @@ fn a_command_rows_label_shows_its_ampersand_and_marks_no_letter() {
     }
     let notes = fixture.by_label("R&D Notes").expect("the row is named by its command's label");
     assert_eq!(fixture.tree().access_key_of(notes.node), Some('R'), "the label's `&` marks no letter: the row takes its first");
-    let own = fixture.by_label("Own Row").expect("a row's own label drops its marker");
-    assert_eq!(fixture.tree().access_key_of(own.node), Some('W'), "and takes the letter it marks");
-    assert!(run(&fixture, "Own Row").is_some(), "and paints without it");
+    for (label, letter) in [("Own Row", 'W'), ("Given Name", 'V')] {
+        let row = fixture.by_label(label).unwrap_or_else(|| panic!("a label the row was given drops its marker: {label:?}"));
+        assert_eq!(fixture.tree().access_key_of(row.node), Some(letter), "{label:?} takes the letter it marks");
+        assert!(run(&fixture, label).is_some(), "{label:?} paints without its marker");
+    }
 }
 
 #[trial]
