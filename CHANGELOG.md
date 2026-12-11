@@ -4,6 +4,37 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-tablet: the Wayland pen shows the UI's cursor image (breaking)
+
+- On native Wayland at display scale 1, the pen shows the cursor image the UI sets
+  (`egui::Context::set_cursor_image`) in place of its cursor icon, as the window's own cursor does. At other scales
+  the pen shows the icon. craft-wayland's `Cursor` gains `Image(CursorImage)`, shown on a cursor surface of the tool's
+  own where the compositor offers `wl_compositor` and `wl_shm`. Where it does not, the pen shows what
+  `Cursor::Shape(Shape::Crosshair)` shows. Without cursor shapes, the crosshair bitmap comes back after an image.
+- `Tablet::wayland_reader_started` tells whether `Tablet::start` started the native Wayland reader, so a host can embed
+  its viewports only when the reader started. It stays true after the reader stops.
+- Breaking: `Cursor` (craft-tablet's `WaylandCursor`) is no longer `Copy`. `compositor_offers_tablet` returns
+  `Option<bool>`: `None` when `WAYLAND_SOCKET` is set and not empty, since the app's own connection takes that socket
+  and the probe cannot ask that compositor. Before, it returned `false` for such a session, and with `WAYLAND_DISPLAY`
+  also set it asked that compositor, which may not be the one the window connects to.
+
+### macOS fullscreen changes that never start are undone
+
+- On macOS, a fullscreen change whose transition never starts is undone
+  ([winit#68](https://github.com/storytold/winit/pull/68)).
+- Closing a macOS window in exclusive fullscreen releases its display
+  ([winit#69](https://github.com/storytold/winit/pull/69)).
+- A maximize asked for while a macOS window enters fullscreen is kept when it leaves fullscreen
+  ([winit#70](https://github.com/storytold/winit/pull/70)).
+
+### craft-pathops adds checked Boolean operations
+
+- `try_boolean_checked` returns an error when winding checks cannot verify the result or precision cleanup removes a contour.
+
+### Opening Windows menus releases held keys
+
+- Opening a Windows menu sends release events for held keys ([winit#67](https://github.com/storytold/winit/pull/67)).
+
 ### craft-scraft-format: recording identity on session sources (breaking)
 
 - `Source` gains three optional fields, absent in existing sessions and not written when empty: `media_identity`
@@ -227,6 +258,21 @@ Breaking (migrate as shown):
   generation (a rescan reads it again). Both are documented on `Typing::steps` and `read_shape`; the panic wrapper around
   a read now says why it stays.
 
+### craft-prproj: panel colour labels and the media path order (part of storytold/craft-libs#6756)
+
+- `ProjectEntry::color_label` holds a project panel item's colour label index (0 to 15) and `import` sets the
+  matching `Label` on panel items (media, generated media, adjustment layers, subclips and sequences), so each
+  keeps the label Premiere shows instead of the importer's default. `Item::color_label` does the same for a
+  timeline clip, which keeps the label it had when placed. When the stored label is absent or not one of the
+  sixteen labels, the item or clip keeps the importer's default, so do not expect every imported item and clip
+  to carry a stored label. `ProjectEntry` and `Item` gain a field: code that builds one by hand adds
+  `color_label: None`. When two non-subclip panel entries resolve to one item only the first entry's label
+  applies: file media match by resolved path, generated media by generated code and Media object UID, and
+  adjustment layers by master clip UID. A subclip always keeps its own label.
+- A media path is `FilePath`, else `ActualMediaFilePath` (it was the other way round). Premiere opens the
+  `FilePath` copy when that file exists; when it is missing its choice follows its own media cache, so the
+  reader keeps a static `FilePath`-first order.
+
 ### craft-prproj (new)
 
 - `read` turns a Premiere project (`.prproj`, gzip or plain XML) into an app-free `Document`: bins and project items,
@@ -275,12 +321,25 @@ Breaking (migrate as shown):
 - Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the
   unmodified upstream 0.6.9 revision. Adapted bridge conversions to preserve DWG compatibility,
   including table styles, proxy objects and text across DXF round trips.
+- A hatch's elliptic boundary edge angles (DXF groups 50 and 51) are circular angles in degrees
+  in the DXF, and acadrust converts them to and from the ellipse parameter the DWG keeps (0.6.7
+  and 0.6.8). Callers that converted these angles themselves for 0.6.6 must remove that
+  conversion, or the angles are converted twice.
+- DWG 2004, 2010, 2013 and 2018 output includes acadrust's AC18 section map fix
+  (hakanaktt/acadrust#280, commit `9338f744`: the named sections are numbered from 1 after an
+  empty descriptor), which 0.6.6 to 0.6.8 lack. It is relevant to storytold/cadcraft#3688.
 
 ### Windowless root
 
 - Repinned egui at storytold/egui#91 (`399fc6e0`) and winit at `3fd7ae64`. `AppSpec::windowless_root` and
   `InstallSpec::windowless_root` run eframe's windowless root: it is never shown, every document window is a child,
   and the app ends with its last document window. See `docs/craft-framework.md` 2.2.
+
+### UI API compatibility (next minor release only)
+
+- **Breaking:** `craft_ui::tabs::UnderlineFrame` is now non-exhaustive. Obtain frames from
+  `SlidingUnderline::update` instead of constructing struct literals; for destructuring, include
+  `..` or read the fields directly. This change is for the next minor release, not a `0.1.x` patch.
 
 ### Transparent popup windows
 

@@ -192,6 +192,10 @@ pub struct Overlay {
     /// The rect the layer is kept inside: where it is placed, hung or floated, and through the user's moves and
     /// resizes. In the layer's parent space.
     pub bounds: Option<Rect>,
+    /// Whether what the layer paints is clipped to its [`bounds`](Self::bounds), its surface's shadow included: a
+    /// flyout kept inside a dock's body paints nothing over the bar below the dock. Off by default; it does nothing
+    /// without `bounds`.
+    pub clip_to_bounds: bool,
     /// The layer's own opacity, below the open and close motion's.
     pub opacity: f32,
     /// Whether a container mounted as this layer scrolls its body vertically. Off for a layer whose body fills it and
@@ -270,6 +274,7 @@ impl Overlay {
             placed: None,
             placed_at: None,
             bounds: None,
+            clip_to_bounds: false,
             opacity: 1.0,
             body_scroll: true,
             pad: POPUP_PAD,
@@ -532,6 +537,12 @@ impl Overlay {
     /// resizes.
     pub fn bounds(mut self, bounds: Rect) -> Overlay {
         self.bounds = Some(bounds);
+        self
+    }
+
+    /// Sets whether what the layer paints is clipped to its [`bounds`](Overlay::bounds) ([`Overlay::clip_to_bounds`]).
+    pub fn clip_to_bounds(mut self, on: bool) -> Overlay {
+        self.clip_to_bounds = on;
         self
     }
 

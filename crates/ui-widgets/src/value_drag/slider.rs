@@ -427,8 +427,9 @@ impl Component for Slider<'_> {
         self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| track::label_measure(&cx.layout(run)));
         let labels = if self.axis == Axis::X { self.marks.least_width(&self.track_scale()) } else { 0.0 };
         let along = if cx.proposal == Proposal::Min { labels } else { cx.style.length.max(labels) };
-        let across =
-            cx.icon().max(if self.axis == Axis::X { cx.style.thumb.y } else { cx.style.thumb.x }) + self.marks.below(&cx.style.track, self.axis);
+        // Over its labels a slider keeps a control's height, so its groove lies on the line of a field beside it.
+        let least = if self.axis == Axis::X { cx.style.thumb.y.max(cx.style.metrics.min_size.y) } else { cx.style.thumb.x };
+        let across = cx.icon().max(least) + self.marks.below(&cx.style.track, self.axis);
         if self.axis == Axis::X { Vec2::new(along, across) } else { Vec2::new(across, along) }
     }
 
