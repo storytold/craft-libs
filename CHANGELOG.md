@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-fig: a text range that links a text style takes the style's typography
+
+- A per-character style override row that links a text style (`styleIdForText` or the older
+  `inheritTextStyleID`) now imports the style's typography, so such words draw in the style's font
+  instead of the layer's own stale copy. The values a row writes itself that are taken as
+  deliberate (textDecoration, textDecorationSkipInk, textCase and the alignment, resize,
+  truncation, paragraph and list settings) keep the row's own value, and a link that resolves to
+  nothing, or to a style that is not a text style, leaves the row as it was.
+
 ### craft-tablet: the Wayland pen shows the UI's cursor image (breaking)
 
 - On native Wayland at display scale 1, the pen shows the cursor image the UI sets

@@ -89,37 +89,14 @@ impl<'a> Mapper<'a> {
             o.insert("_figLineStarts".into(), json!(starts));
         }
         let mut style = text_style(&sv, None);
-        // The style's typography beats the layer's own copy of it (the copy is stale when the style
-        // changed). The file cannot tell a stale copy of these four values from a deliberate local
-        // one, and "original", "none" and 0 could never be set locally if the style always won, so
-        // a value the layer or an override sets itself is taken as deliberate.
-        if let Some(decoration @ ("NONE" | "UNDERLINE" | "STRIKETHROUGH")) = v.str("textDecoration") {
-            style.insert("textDecoration".into(), json!(decoration));
-        }
-        if let Some(skip_ink) = v.flag("textDecorationSkipInk") {
-            style.insert("textDecorationSkipInk".into(), json!(skip_ink));
-        }
-        if let Some(case @ ("ORIGINAL" | "UPPER" | "LOWER" | "TITLE" | "SMALL_CAPS" | "SMALL_CAPS_FORCED")) = v.str("textCase") {
-            style.insert("textCase".into(), json!(case));
-        }
-        for k in ["textAlignHorizontal", "textAlignVertical", "textAutoResize", "textTruncation"] {
-            copy_str(&mut style, v, k, k);
-        }
-        // Paragraph settings belong to the effective text layer, including explicit zero clears.
-        for k in ["paragraphSpacing", "paragraphIndent"] {
-            copy_len(&mut style, v, k, k);
-        }
-        insert_text_options(&mut style, v);
-        if let Some(n) = v.num("maxLines").filter(|n| *n >= 1.0) {
-            style.insert("maxLines".into(), json!(n));
-        }
+        deliberate_text(&mut style, v);
         let size = sv.len("fontSize");
         if let Some(b) = o.get_mut("style").and_then(|s| s.get_mut("boundVariables")).map(Value::take) {
             style.insert("boundVariables".into(), b);
         }
         o.insert("style".into(), Value::Object(style));
         let Some(td) = td else { return };
-        char_styles(o, td, td_scale, size, &mut |w| self.warn(w));
+        self.char_styles(o, td, td_scale, size);
         let raw = td.get("lines").map(Kv::list).unwrap_or_default();
         let lines: Vec<&str> = raw
             .iter()
@@ -239,25 +216,65 @@ impl<'a> Mapper<'a> {
     }
 }
 
-/// Per-character styles of text data `td` (`characterStyleIDs` + `styleOverrideTable`) as REST
-/// `characterStyleOverrides` + `styleOverrideTable`; `scale`: the factor the lengths of `td` take
-/// (a scaled instance's layer); `size`: the base font size.
-pub(super) fn char_styles(o: &mut Obj, td: &Kv, scale: f64, size: Option<f64>, warn: &mut dyn FnMut(String)) {
-    let ids: Vec<u64> = td.get("characterStyleIDs").map(Kv::list).unwrap_or_default().iter().filter_map(Kv::f64).map(|i| i as u64).collect();
-    if ids.iter().all(|i| *i == 0) {
-        return;
-    }
-    let mut table = Obj::new();
-    for e in td.get("styleOverrideTable").map(Kv::list).unwrap_or_default() {
-        let Some(sid) = num(e, "styleID") else { continue };
-        let mut s = text_style(&View::of_scaled(e, scale), size);
-        if let Some(fills) = e.get("fillPaints") {
-            s.insert("fills".into(), Value::Array(fills.list().iter().filter_map(|p| paint(p, warn)).collect()));
+impl<'a> Mapper<'a> {
+    /// Per-character styles of text data `td` (`characterStyleIDs` + `styleOverrideTable`) as REST
+    /// `characterStyleOverrides` + `styleOverrideTable`; `scale`: the factor the lengths of `td` take
+    /// (a scaled instance's layer); `size`: the base font size.
+    pub(super) fn char_styles(&mut self, o: &mut Obj, td: &Kv<'_>, scale: f64, size: Option<f64>) {
+        let ids: Vec<u64> = td.get("characterStyleIDs").map(Kv::list).unwrap_or_default().iter().filter_map(Kv::f64).map(|i| i as u64).collect();
+        if ids.iter().all(|i| *i == 0) {
+            return;
         }
-        table.insert((sid as u64).to_string(), Value::Object(s));
+        let mut table = Obj::new();
+        for e in td.get("styleOverrideTable").map(Kv::list).unwrap_or_default() {
+            let Some(sid) = num(e, "styleID") else { continue };
+            // A row that links a text style takes the style's typography (the row's own copy can be
+            // stale), except the values the row writes itself that are taken as deliberate, as for
+            // whole layers. A link that resolves to nothing, or to a style that is not a text style,
+            // leaves the row as it is.
+            let row = View::of_scaled(e, scale);
+            let style = self
+                .style_link(&row, "styleIdForText", "inheritTextStyleID")
+                .and_then(|id| self.nodes.get(&id).copied())
+                .filter(|n| n.get("styleType").and_then(Kv::str) == Some("TEXT"));
+            let mut s = text_style(&row.styled(style, "styleIdForText", "inheritTextStyleID"), size);
+            if style.is_some() {
+                deliberate_text(&mut s, &row);
+            }
+            if let Some(fills) = e.get("fillPaints") {
+                s.insert("fills".into(), Value::Array(fills.list().iter().filter_map(|p| paint(p, &mut |w| self.warn(w))).collect()));
+            }
+            table.insert((sid as u64).to_string(), Value::Object(s));
+        }
+        o.insert("characterStyleOverrides".into(), json!(ids));
+        o.insert("styleOverrideTable".into(), Value::Object(table));
     }
-    o.insert("characterStyleOverrides".into(), json!(ids));
-    o.insert("styleOverrideTable".into(), Value::Object(table));
+}
+
+/// The values a layer or a character override row writes itself, taken as deliberate over the
+/// typography of a linked text style: the file cannot tell a stale copy of these from a deliberate
+/// local one, and "original", "none" and 0 could never be set locally if the style always won.
+fn deliberate_text(o: &mut Obj, v: &View) {
+    if let Some(decoration @ ("NONE" | "UNDERLINE" | "STRIKETHROUGH")) = v.str("textDecoration") {
+        o.insert("textDecoration".into(), json!(decoration));
+    }
+    if let Some(skip_ink) = v.flag("textDecorationSkipInk") {
+        o.insert("textDecorationSkipInk".into(), json!(skip_ink));
+    }
+    if let Some(case @ ("ORIGINAL" | "UPPER" | "LOWER" | "TITLE" | "SMALL_CAPS" | "SMALL_CAPS_FORCED")) = v.str("textCase") {
+        o.insert("textCase".into(), json!(case));
+    }
+    for k in ["textAlignHorizontal", "textAlignVertical", "textAutoResize", "textTruncation"] {
+        copy_str(o, v, k, k);
+    }
+    // Paragraph settings belong to the effective text layer, including explicit zero clears.
+    for k in ["paragraphSpacing", "paragraphIndent"] {
+        copy_len(o, v, k, k);
+    }
+    insert_text_options(o, v);
+    if let Some(n) = v.num("maxLines").filter(|n| *n >= 1.0) {
+        o.insert("maxLines".into(), json!(n));
+    }
 }
 
 /// The REST TypeStyle fields a node (or text override entry) sets. `size`: the font size that
