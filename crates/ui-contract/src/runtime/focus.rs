@@ -814,6 +814,21 @@ pub(crate) fn end_body(ctx: &Context, container: Id) {
     });
 }
 
+/// Whether a container marked the body of the innermost open scope (`begin_body`).
+pub(crate) fn has_body_mark(ctx: &Context) -> bool {
+    with(ctx, |state| state.open.last().is_some_and(|(scope, _)| state.body_from.contains_key(scope)))
+}
+
+/// Removes the body mark of the innermost open scope and the end of that body: the next `begin_body` marks its body.
+pub(crate) fn clear_body_mark(ctx: &Context) {
+    with(ctx, |state| {
+        if let Some((scope, _)) = state.open.last().copied() {
+            state.body_from.remove(&scope);
+            state.body_end.remove(&scope);
+        }
+    });
+}
+
 /// Registers a roving group of the running pass.
 pub(crate) fn register_group(ctx: &Context, group: Group) {
     with(ctx, |state| {

@@ -1059,6 +1059,10 @@ pub struct ContainerProps {
     pub position: Option<SetPosition>,
     /// The focus scope of an `Inline`, `Pane` or `FullWindow` mount.
     pub focus: FocusPolicy,
+    /// The container wraps another container and marks no body in its focus scope: the body of the container inside
+    /// it is the scope's body, so Tab and a layer's first focus reach that body before its header (a flyout around a
+    /// docked group, whose header holds the tab strip and the host's buttons).
+    pub passes_body: bool,
     /// Collapse configuration; the initial state seeds the open slot.
     pub collapse: Option<Collapse>,
     /// The spacing between the children of the body.
@@ -1194,6 +1198,7 @@ impl ContainerProps {
             window_keys: WindowKeys { band: None, grips: Vec::new() },
             position: None,
             focus: FocusPolicy::NONE,
+            passes_body: false,
             collapse: None,
             body_gap: Gap::Row,
             least_width: None,
@@ -1359,6 +1364,13 @@ impl ContainerProps {
     /// The focus scope.
     pub const fn focus(mut self, policy: FocusPolicy) -> Self {
         self.focus = policy;
+        self
+    }
+
+    /// The container marks no body in its focus scope, and the body of the container it wraps is the scope's body
+    /// ([`ContainerProps::passes_body`]).
+    pub const fn passes_body(mut self, on: bool) -> Self {
+        self.passes_body = on;
         self
     }
 
