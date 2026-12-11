@@ -7,9 +7,8 @@ pub const REV: &str = "c81dc5608eb54a4c3ab3894ac1bc4401a1c1befe";
 
 /// The winit fork that egui-winit at [`REV`] is built with. Apps patch winit to exactly this.
 pub const WINIT_GIT: &str = "https://github.com/storytold/winit.git";
-/// The commit of [`WINIT_GIT`]. egui-winit at [`REV`] calls `with_tool_window`, which this commit
-/// adds, so an app that moves the egui pin moves this pin with it.
-pub const WINIT_REV: &str = "af79913e39d1d2dba01352646c7b4780cc7e7f31";
+/// The commit of [`WINIT_GIT`], including `with_tool_window` for egui-winit at [`REV`].
+pub const WINIT_REV: &str = "e5ef8d206d4534296b198ea1299011910e785874";
 
 /// The egui-family packages an app takes from the fork. The workspace's `[patch.crates-io]` names
 /// [`GIT`] for the ones its own crate graph uses.
