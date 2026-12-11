@@ -56,10 +56,10 @@ pub enum FieldKind {
     Gradient,
     #[allow(missing_docs)]
     Check,
-    /// An angle dial and a degree field. The dial gives −180..=180°; the field holds a typed
-    /// value to `min..=max` (−360..=360 where Photoshop takes up to a turn either way) and passes
-    /// it on as typed, so a host that keeps angles in −180..=180 wraps it when it applies the
-    /// style. With the effect's `useGlobalLight` on, it edits the shared light angle.
+    /// An angle dial and a degree field, both over `min..=max` (−360..=360 where Photoshop takes
+    /// up to a turn either way, else −180..=180). The field holds a typed value to that range and
+    /// passes it on as typed, so a host that keeps angles in −180..=180 wraps it when it applies
+    /// the style. With the effect's `useGlobalLight` on, it edits the shared light angle.
     Angle {
         /// The lowest value the field takes, in degrees.
         min: f64,
@@ -464,12 +464,12 @@ fn field(key: &'static str, label: &'static str, kind: FieldKind) -> EffectField
     EffectField { key: Cow::Borrowed(key), label: Cow::Borrowed(label), kind }
 }
 
-/// An angle field that takes the dial's own range, −180..=180°.
+/// An angle field that takes half a turn either way, −180..=180°; the dial gives the same range.
 fn one_turn() -> FieldKind {
     FieldKind::Angle { min: -180.0, max: 180.0, reset_alignment: None }
 }
 
-/// An angle field that takes up to a turn either way, −360..=360°; the dial still gives −180..=180.
+/// An angle field that takes up to a turn either way, −360..=360°; the dial gives the same range.
 fn turn_either_way() -> FieldKind {
     FieldKind::Angle { min: -360.0, max: 360.0, reset_alignment: None }
 }
