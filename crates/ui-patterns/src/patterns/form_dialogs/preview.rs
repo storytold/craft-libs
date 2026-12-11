@@ -286,7 +286,7 @@ pub struct PreviewPane<'a> {
     #[prop]
     thumbnail: bool,
     /// Optional width of a document thumbnail, bounded by the available window.
-    #[prop]
+    #[prop(quantity = "points, from the host's document thumbnail preference")]
     thumbnail_width: Option<f32>,
     /// The view after this pass, when the user changed it.
     moved: Option<PreviewView>,

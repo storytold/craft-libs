@@ -526,8 +526,11 @@ fn rig_config(
         let mut now = kept.borrow().clone();
         let offset = now.offset;
         let keep = held.borrow().clone();
-        let page_view =
-            PageView::new("Pages", &source, &mut now, PAPER).options(LayoutOptions::ACROBAT).navigation(navigation).keep(&keep).turn_per_line_event(true);
+        let page_view = PageView::new("Pages", &source, &mut now, PAPER)
+            .options(LayoutOptions::ACROBAT)
+            .navigation(navigation)
+            .keep(&keep)
+            .turn_per_line_event(true);
         let shown = if host_passthrough {
             let rect = egui::Rect::from_min_size(ui.max_rect().min + vec2(276.0, 68.0), vec2(998.0, 832.0));
             page_view.show_at_with(

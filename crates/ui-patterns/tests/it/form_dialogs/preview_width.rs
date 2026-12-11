@@ -1,7 +1,7 @@
 //! A picture in a dialog sized from its content needs no width of its own: the dialog does not follow the window,
 //! and the picture spans the width a wider sibling sets.
 
-use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Show as _, ShowContainer as _};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
 use craft_ui::layout_components::Stack;
@@ -52,7 +52,7 @@ fn a_document_thumbnail_override_is_scoped_and_window_bounded() {
             }
             pane.show(ui);
         });
-        fixture.room(room).settle();
+        fixture.window(room).settle();
         fixture.by_label("Page preview").expect("the preview").rect
     }
     let normal = vec2(1000.0, 800.0);
