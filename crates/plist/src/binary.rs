@@ -132,7 +132,7 @@ fn reader(data: &[u8], limits: Limits, options: BinaryOptions) -> Result<(Bin<'_
     }
     let mut offsets = reserved(num)?;
     for i in 0..num {
-        let o = read_be_checked(&r, table + i * off_size, off_size).ok_or_else(|| FormatError::Truncated("offset table".into()))?;
+        let o = read_be_checked(&r, table + i * off_size, off_size, "offset table")?;
         let o = usize::try_from(o).map_err(|_| FormatError::Malformed("object offset".into()))?;
         if o < 8 || o >= table {
             return Err(FormatError::Malformed(format!("object {i} lies outside the object area")));
@@ -152,17 +152,18 @@ fn read_be(r: &Reader<'_>, off: usize, n: usize) -> Option<u64> {
 }
 
 /// Read a big-endian integer of `n` bytes, accepting zero-extended widths larger than 8 bytes:
-/// only the low 8 bytes contribute to the value; any higher byte must be zero. Returns `None`
-/// when the slice is out of bounds or a high byte is nonzero.
-fn read_be_checked(r: &Reader<'_>, off: usize, n: usize) -> Option<u64> {
-    let s = r.slice(off, n)?;
+/// only the low 8 bytes contribute to the value; any higher byte must be zero. Fails with
+/// `Truncated(what)` when the slice is out of bounds and with `Malformed(what)` when a high
+/// byte is nonzero.
+fn read_be_checked(r: &Reader<'_>, off: usize, n: usize, what: &str) -> Result<u64, FormatError> {
+    let s = r.slice(off, n).ok_or_else(|| FormatError::Truncated(what.into()))?;
     if n <= 8 {
-        return Some(s.iter().fold(0u64, |acc, &b| (acc << 8) | u64::from(b)));
+        return Ok(s.iter().fold(0u64, |acc, &b| (acc << 8) | u64::from(b)));
     }
     if s[..n - 8].iter().any(|&b| b != 0) {
-        return None;
+        return Err(FormatError::Malformed(what.into()));
     }
-    Some(s[n - 8..].iter().fold(0u64, |acc, &b| (acc << 8) | u64::from(b)))
+    Ok(s[n - 8..].iter().fold(0u64, |acc, &b| (acc << 8) | u64::from(b)))
 }
 
 /// UTF-8 size of `String::from_utf8_lossy(bytes)`: each damaged sequence becomes a U+FFFD.
@@ -200,7 +201,7 @@ impl Bin<'_> {
 
     fn reference(&self, at: usize, i: usize) -> Result<usize, FormatError> {
         let off = i.checked_mul(self.ref_size).and_then(|x| x.checked_add(at)).ok_or_else(|| FormatError::Malformed("reference".into()))?;
-        let v = read_be_checked(&self.r, off, self.ref_size).ok_or_else(|| FormatError::Truncated("object reference".into()))?;
+        let v = read_be_checked(&self.r, off, self.ref_size, "object reference")?;
         usize::try_from(v).map_err(|_| FormatError::Malformed("reference".into()))
     }
 
