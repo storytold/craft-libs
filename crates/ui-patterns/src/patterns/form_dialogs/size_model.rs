@@ -453,6 +453,12 @@ impl LinkedSize {
     fn range(&self, side: Side) -> RangeInclusive<f64> {
         let original = pixels_along(self.original, side);
         if self.relative {
+            if is_pixel_unit(self.side_unit(side)) {
+                // The field holds a delta. Bound the resulting size, using the opening side as the percent basis.
+                let min = self.unit_value(side, 1.0 - original, original, true);
+                let max = self.unit_value(side, MAX_DOCUMENT_SIDE - original, original, true);
+                return min..=max;
+            }
             let limit = self.unit_value(side, MAX_DOCUMENT_SIDE, original, true);
             -limit..=limit
         } else {

@@ -11,7 +11,9 @@
 //! A component that paints its label shows it whole as the tooltip when the paint cut it. A canvas control shows no
 //! label as its tooltip: its rect is the canvas, and its parts carry their own tooltips. Text painted for a part
 //! (`PaintUi::draw_part`) is the part's, so its cut is not the component's tooltip; and the keyboard on the root of a
-//! component that declares parts shows none of the text it would only imply.
+//! component that declares parts shows none of the text it would only imply. A face (`PaintUi::face`) whose text the
+//! paint cut shows that text whole as the tooltip of its part, on a rest or with the keyboard on the part, when neither
+//! the part nor the component has a tooltip: a select narrower than its picked entry.
 
 use super::cx::{Decls, PartExtras};
 use super::overlay::{self, Anchor, Layer, Overlay, Place};
@@ -108,8 +110,16 @@ pub(crate) fn resolve_spec(env: &crate::runtime::env::EnvView<'_>, spec: &Toolti
 ///
 /// The cut text is the component's own: a run painted for a part (`PaintUi::draw_part`, a clip's name in a track row)
 /// is the part's, not the whole's. With `implies` false (only the keyboard on the root of a component with parts) the
-/// component implies no text: only a tooltip of its own, a hint or a message shows.
-fn text_of(core: &super::CxCore<'_>, shows_label: bool, canvas_control: bool, implies: bool, message: Option<&str>) -> Option<String> {
+/// component implies no text: only a tooltip of its own, a hint or a message shows. `cut` is the whole text a face cut
+/// for the part the pointer or the keyboard is on ([`face_cut`]); with no tooltip it is the base.
+fn text_of(
+    core: &super::CxCore<'_>,
+    shows_label: bool,
+    canvas_control: bool,
+    implies: bool,
+    message: Option<&str>,
+    cut: Option<&str>,
+) -> Option<String> {
     count_text(&core.ctx);
     if let Some(message) = message {
         return Some(message.to_owned());
@@ -117,6 +127,7 @@ fn text_of(core: &super::CxCore<'_>, shows_label: bool, canvas_control: bool, im
     let hint = core.command.as_deref().and_then(|command| command.hint.as_deref()).filter(|hint| !hint.is_empty());
     let base = match core.resolved.tooltip.map(|tooltip| tooltip.spec()) {
         Some(spec) => Some(resolve_spec(&core.env, spec, core.resolved.enabled)),
+        None if cut.is_some() => cut.map(str::to_owned),
         None if canvas_control => return None,
         None if !implies => None,
         None => {
@@ -180,6 +191,41 @@ fn part_tip<'a>(core: &super::CxCore<'_>, parts: &'a Decls) -> Option<PartTip<'a
     })
 }
 
+/// The whole text a face cut, for the part it was painted for.
+struct FaceCut {
+    part: PartRef,
+    rect: Rect,
+    hovered: bool,
+    text: String,
+}
+
+/// The function returns the hovered face's full cut text. With visible focus (`keyboard`), it returns the active
+/// part's cut text. If focus is visible and no part is active, `single` enables the sole part's cut text when that
+/// part has no explicit tooltip. It returns no cut text when the component has its own tooltip.
+fn face_cut(core: &super::CxCore<'_>, keyboard: bool, single: bool) -> Option<FaceCut> {
+    if core.resolved.tooltip.is_some() {
+        return None;
+    }
+    let paint = core.paint.borrow();
+    let cut = |part: PartRef, text: &str, hovered: bool| {
+        let rect = core.results.get(&(part.key, part.index))?.rect;
+        Some(FaceCut { part, rect, hovered, text: text.to_owned() })
+    };
+    let hovered = paint.cut_faces.iter().find(|(part, _)| core.results.get(&(part.key, part.index)).is_some_and(|result| result.hovered));
+    match hovered {
+        Some((part, text)) => cut(*part, text, true),
+        None if !keyboard => None,
+        None => {
+            let keyed = match core.active {
+                Some(active) => paint.cut_faces.iter().find(|(part, _)| *part == active),
+                None if single => paint.cut_faces.first(),
+                None => None,
+            };
+            keyed.and_then(|(part, text)| cut(*part, text, false))
+        }
+    }
+}
+
 /// Step 16, after the component's report: advances the component's tooltip timer and shows its tooltip, or the
 /// tooltip of the part the pointer or the keyboard is on.
 pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
@@ -189,14 +235,20 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
         (_, Some(member)) => Some(PartTip { part: member.part, spec: &member.spec, rect: member.rect, hovered: true }),
         (tip, None) => tip,
     };
+    let keyboard = core.state.flags.contains(Flags::FOCUS_VISIBLE);
+    // A hovered cut face precedes a different part's keyboard tooltip.
+    let single = input.parts.parts().len() == 1 && input.parts.iter().all(|(_, extras)| extras.tooltip.is_none());
+    let cut = if input.rich.is_none() { face_cut(core, keyboard, single) } else { None };
+    let cut = cut.filter(|cut| part.as_ref().is_none_or(|tip| cut.hovered && !tip.hovered && cut.part != tip.part));
+    let part = part.filter(|_| cut.is_none());
     let member_pressed =
         core.member_tip.as_ref().filter(|member| part.as_ref().is_some_and(|tip| tip.part == member.part)).map(|member| member.pressed);
-    let keyboard = core.state.flags.contains(Flags::FOCUS_VISIBLE);
-    let (spec, rect, hovered, subject) = match &part {
-        Some(part) => (Some(part.spec), part.rect, part.hovered || keyboard, Some(part.part)),
+    let (spec, rect, hovered, subject) = match (&part, &cut) {
+        (Some(part), _) => (Some(part.spec), part.rect, part.hovered || keyboard, Some(part.part)),
+        (None, Some(cut)) => (None, cut.rect, cut.hovered || keyboard, Some(cut.part)),
         // (a disabled root reports itself hovered by nothing, as egui's rule says, but it still explains itself: the
         // pointer over it counts for the tooltip, by the arena's hover of the root)
-        None => (
+        (None, None) => (
             core.resolved.tooltip.map(Tooltip::spec),
             core.rect,
             core.response.hovered() || (!core.response.enabled() && crate::runtime::pointer::hovers(&core.ctx, core.id)) || keyboard,
@@ -209,7 +261,7 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
     let implies = input.parts.parts().is_empty() || core.response.hovered();
     let text = || match &part {
         Some(part) => Some(spec_text(&core.ctx, &core.env, part.spec, core.resolved.enabled)),
-        None => text_of(core, shows_label, canvas_control, implies, message),
+        None => text_of(core, shows_label, canvas_control, implies, message, cut.as_ref().map(|cut| cut.text.as_str())),
     };
     let call = TipCall {
         ctx: &core.ctx,
@@ -223,7 +275,9 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
         spec,
         at_pointer: false,
         wants_input: hovered,
-        pressed: member_pressed.unwrap_or_else(|| core.press.phase.is_press()),
+        pressed: member_pressed
+            .or_else(|| subject.and_then(|part| core.results.get(&(part.key, part.index))).map(|result| result.press.phase.is_press()))
+            .unwrap_or_else(|| core.press.phase.is_press()),
         subject,
         describes: subject.is_none().then_some(core.id),
     };

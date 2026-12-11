@@ -93,6 +93,10 @@ pub struct UnitSelect<'a> {
     cell_number: bool,
     /// The target of the number field's edit ([`NumberField::edit_target`]), set by [`edit_target`](Self::edit_target).
     edit_target: Option<egui::IdSalt>,
+    /// The number field takes no typed decimal separator ([`NumberField::refuse_typed_decimal`]); pasted text keeps its
+    /// separator. Off by default.
+    #[prop]
+    refuse_typed_decimal: bool,
     /// The unit child's event of this pass, kept from `paint` to `finish`.
     unit_event: EditEvents<UnitKind>,
     /// The number child's range alert of this pass, kept from `paint` to `finish`.
@@ -112,6 +116,7 @@ impl<'a> UnitSelect<'a> {
             number_enabled: None,
             cell_number: false,
             edit_target: None,
+            refuse_typed_decimal: false,
             unit_event: EditEvents::new(),
             out_of_range: None,
         }
@@ -140,6 +145,7 @@ impl<'a> UnitSelect<'a> {
             Some(range) => field.range(range.clone()),
             None => field,
         };
+        let field = if self.refuse_typed_decimal { field.refuse_typed_decimal(true) } else { field };
         match kind {
             Some((kind, units)) => field.codec(NumberCodec::new(units.reader(Some(kind)), *kind.decimals().end())).step(kind.step()),
             None => field,

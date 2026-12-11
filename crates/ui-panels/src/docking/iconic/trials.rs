@@ -1131,6 +1131,53 @@ fn a_flush_docks_flyout_stands_square_with_no_shadow() {
     }
 }
 
+/// The parts of what the open flyout of the last of the [`TALL`] groups paints that show below `within`, when its body
+/// measures `body` and the column is `framed`: the window goes on below the bounds, as a bar under a dock does.
+fn painted_below(within: Rect, body: f32, framed: bool) -> Vec<Rect> {
+    let mut column = Column::new((0..TALL.len() as u8).map(|panel| Group::new(vec![panel], 0)).collect());
+    column.iconic = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = Some(TALL.len() as u8 - 1);
+        IconicColumn::new("Panels", global("iconic column", "flyout below the bounds"), &column, Bind::bound(&mut open), &|panel: &u8| {
+            PanelSpec::new(TALL[usize::from(*panel) % TALL.len()])
+        })
+        .edge(DockEdge::Start)
+        .opens(Side::End)
+        .framed(framed)
+        .within(within)
+        .show_flyouts_at(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, within.height())), |_, at, ui, _| {
+            match at {
+                GroupAt::Measure(_) => return Some(body),
+                GroupAt::Show(rect) => {
+                    Panel::new("Flyout").show_at(ui, rect, |_, _| ());
+                }
+            }
+            None
+        });
+    });
+    fixture.room(SCREEN).settle();
+    let below = Rect::from_min_max(Pos2::new(RAIL, within.bottom() + EPS), SCREEN.to_pos2());
+    fixture
+        .frame_clipped_shapes()
+        .into_iter()
+        .map(|(clip, shape)| shape.visual_bounding_rect().intersect(clip).intersect(below))
+        .filter(|shown| shown.is_positive())
+        .collect()
+}
+
+/// A flyout that reaches the bottom of its bounds paints nothing below them, a raised flyout's shadow included, whether
+/// its body fits the bounds or measures taller than them: the bar a window shows under a dock keeps its pixels.
+#[trial]
+fn a_flyout_at_the_foot_of_its_bounds_paints_nothing_below_them() {
+    let within = Rect::from_min_size(Pos2::ZERO, Vec2::new(SCREEN.x, SCREEN.y - 100.0));
+    for framed in [true, false] {
+        for body in [TALL_BODY, within.height() - 10.0, within.height(), within.height() + OVERFLOW] {
+            let below = painted_below(within, body, framed);
+            assert!(below.is_empty(), "framed {framed}, body {body}: the flyout paints below its bounds {within:?}: {below:?}");
+        }
+    }
+}
+
 /// The fills painted on the open panel's icon of a column beside tabs in `look`, with the colour of `surface.control`.
 fn open_icon_fills(look: PanelTabLook) -> (Vec<egui::Color32>, egui::Color32) {
     let mut fixture = Fixture::hosted(move |ui| {
