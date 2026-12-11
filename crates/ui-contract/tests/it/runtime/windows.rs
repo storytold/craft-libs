@@ -984,6 +984,25 @@ fn a_popup_window_opened_with_its_palette_stays_open() {
     assert!(popup_window(&outs[3], palette).is_some(), "the layer opened with its palette still shows in its popup window");
 }
 
+/// A document window at the palette level (a floating document kept above the main window) is as large as a document
+/// view: a layer opened in it stays in it, as at the normal level, and opens no popup window.
+#[trial]
+fn a_layer_opened_in_a_palette_level_document_window_stays_in_it() {
+    let windows = on_x11();
+    windows.root_info(focus(false));
+    windows.child_info(focus(true));
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("document", Some(WindowSpec::document().level(WindowLevel::Palette))).show(ui, |ui, _| {
+                Modal { common: Common::new(), props: menu_layer() }.id_salt("popup").show(ui, |_, _| {});
+            });
+        })
+    };
+    let outs: Vec<Out> = (0..4).map(|_| frame()).collect();
+    let document = builder_titled(&outs[0], "document").0;
+    assert!(outs.iter().all(|out| popup_window(out, document).is_none()), "the layer shows in the document window, not in a popup window");
+}
+
 /// A popup window opened in a palette stays inside the work area of the palette's monitor at interface zoom 2, where a
 /// scale-1 monitor 1080 pixels high is 540 of the palette's points high: a menu too tall to fit below its opener there
 /// opens where it fits.
@@ -3503,6 +3522,72 @@ fn a_menu_of_the_root_closes_on_a_press_in_a_palette_beside_it() {
     frame(vec![press(at), release(at)]);
     frame(vec![]);
     assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "the press in the palette closes the menu");
+}
+
+/// A menu of a palette-level document window (a floating document kept above the main window) stays in that window
+/// and closes on a press in the main window, as a menu of the main window does on a press in a palette.
+#[trial]
+fn a_menu_of_a_palette_level_document_window_closes_on_a_press_in_the_main_window() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    let document = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(400.0, 300.0));
+    let closed = RefCell::new(Vec::new());
+    let frame = |root: Vec<Event>| {
+        windows.child_info(ViewportInfo { inner_rect: Some(document), outer_rect: Some(document), focused: Some(true), ..ViewportInfo::default() });
+        windows.frame(root, vec![], |ui| {
+            Palette::new("document", Some(WindowSpec::document().level(WindowLevel::Palette))).show(ui, |ui, _| {
+                Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("menu").show(ui, |_, _| {});
+            });
+        })
+    };
+    let at = Pos2::new(20.0, 20.0);
+    for _ in 0..4 {
+        frame(vec![]);
+    }
+    frame(vec![moved(at)]);
+    assert_eq!(*closed.borrow(), [], "the menu stays open without a press");
+    frame(vec![press(at), release(at)]);
+    frame(vec![]);
+    assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "the press in the main window closes the menu");
+}
+
+/// The press in the main window that opens a menu of a document window does not close it, though the document
+/// window, shown later, has run fewer passes than the main window: presses and the menu are ordered by root frame.
+#[trial]
+fn a_main_window_press_that_opens_a_document_window_menu_leaves_it_open() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    let document = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(400.0, 300.0));
+    let closed = RefCell::new(Vec::new());
+    let shown = Cell::new(false);
+    let open = Cell::new(false);
+    let frame = |root: Vec<Event>| {
+        windows.child_info(ViewportInfo { inner_rect: Some(document), outer_rect: Some(document), focused: Some(false), ..ViewportInfo::default() });
+        windows.frame(root, vec![], |ui| {
+            if shown.get() {
+                Palette::new("document", Some(WindowSpec::document().level(WindowLevel::Palette))).show(ui, |ui, _| {
+                    if open.get() {
+                        Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("menu").show(ui, |_, _| {});
+                    }
+                });
+            }
+        })
+    };
+    let at = Pos2::new(20.0, 20.0);
+    for _ in 0..8 {
+        frame(vec![]);
+    }
+    shown.set(true);
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    frame(vec![moved(at)]);
+    open.set(true);
+    frame(vec![press(at), release(at)]);
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    assert_eq!(*closed.borrow(), [], "the press that opened the menu leaves it open");
 }
 
 /// An absorbing menu of the root closes on secondary and middle presses that also reach the palette beside it.

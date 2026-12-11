@@ -1276,9 +1276,9 @@ pub(crate) fn button_down(ctx: &Context) -> bool {
     ctx.input(|input| input.pointer.any_down())
 }
 
-/// Where the press that is held down began, while a button is down.
-pub(crate) fn held_press_origin(ctx: &Context) -> Option<Pos2> {
-    ctx.input(|input| if input.pointer.any_down() { input.pointer.press_origin() } else { None })
+/// Whether a pointer button went down in this pass and where the press held down began, while a button is down.
+pub(crate) fn held_press_read(ctx: &Context) -> (bool, Option<Pos2>) {
+    ctx.input(|input| (input.pointer.any_pressed(), if input.pointer.any_down() { input.pointer.press_origin() } else { None }))
 }
 
 /// A plain Left or Right arrow press reached egui this pass, with no modifier held.

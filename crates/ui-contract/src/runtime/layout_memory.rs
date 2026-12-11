@@ -784,6 +784,20 @@ pub(crate) fn record_control_baseline(ctx: &Context, row: Id, size: Option<craft
     }
 }
 
+/// The layout memory stores the controls' center line and removes their previous text baseline.
+pub(crate) fn record_control_center(ctx: &Context, row: Id, center: f32) {
+    let baseline = crate::runtime::memory::sub(row, "baseline");
+    crate::runtime::replay::note_layout_keep(ctx, baseline);
+    let moment = Moment::of(ctx);
+    with(ctx, &moment, |memory| {
+        let placed = memory.entries.remove(&baseline).and_then(|entry| entry.used);
+        if placed.is_some_and(|(pass, value)| pass == moment.pass && value.is_some()) {
+            memory.ask_discard();
+        }
+    });
+    record(ctx, crate::runtime::memory::sub(row, "centre"), Vec2::new(0.0, center));
+}
+
 /// The key the baselines of the controls of `size` are noted under ([`typical`]).
 pub(crate) fn control_baseline_kind(size: craft_theme::ControlSize) -> Id {
     crate::runtime::memory::unique(("label control baseline", size))

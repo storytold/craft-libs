@@ -291,6 +291,8 @@ struct Pending {
     /// The owner dropped the ticket while its panel may still be on screen: the entry stays so the
     /// window stays held, and the panel's answer is dropped.
     forgotten: bool,
+    /// The forgotten pick's Open or Folder panel was set aside, so the next pick shows beside it.
+    set_aside: bool,
     /// The Save path waiting on the replace question's answer.
     awaiting_replace: Option<ReplaceQuestion>,
     /// What a [`Files::save`] writes to the settled path.
@@ -712,9 +714,22 @@ impl FilePanels {
     }
 
     /// Closes the open panel of a pick that was forgotten (a closed document's portal Save).
+    /// An Open or Folder panel, which cannot be closed, is set aside instead, and its pick marked so
+    /// that `pending_pick` reports the pick shown after it.
     fn cancel_forgotten(&mut self) {
         let inner = &self.inner;
-        self.dialogs.cancel_open_if(|id| !lock(inner).wanted(id));
+        let mut gone = None;
+        let set_aside = self.dialogs.cancel_open_if(|id| {
+            let forgotten = !lock(inner).wanted(id);
+            gone = forgotten.then_some(*id);
+            forgotten
+        });
+        if set_aside
+            && let Some(id) = gone
+            && let Some(pending) = lock(inner).pending.get_mut(&id)
+        {
+            pending.set_aside = true;
+        }
     }
 
     /// Translates a request into the panel builder: kind, title, filters, `request.directory`
@@ -802,7 +817,7 @@ impl FilePanels {
     /// chooser, whose Cancel is always the user's, nor a forced answer ([`Files::answer_next`]),
     /// whose Cancel is the caller's.
     fn finish(&mut self, id: PickId, answer: Answer, from_panel: bool) -> Option<ReplaceQuestion> {
-        let Pending { request, forgotten, awaiting_replace, bytes, asked_name } = lock(&self.inner).pending.remove(&id)?;
+        let Pending { request, forgotten, awaiting_replace, bytes, asked_name, .. } = lock(&self.inner).pending.remove(&id)?;
         if forgotten {
             return None;
         }
@@ -833,7 +848,8 @@ impl FilePanels {
                 }
                 if self.replace_guard == ReplaceGuard::AskWhenUnasked && Self::replaces_unasked(&path, &settled) {
                     let question = ReplaceQuestion { answered: path, settled, file_type: filter };
-                    let pending = Pending { request, forgotten: false, awaiting_replace: Some(question.clone()), bytes, asked_name: None };
+                    let pending =
+                        Pending { request, forgotten: false, set_aside: false, awaiting_replace: Some(question.clone()), bytes, asked_name: None };
                     lock(&self.inner).pending.insert(id, pending);
                     return Some(question);
                 }
@@ -846,7 +862,14 @@ impl FilePanels {
                     let settled = Self::settled_save_path(self.extension_policy, &path, &request, None);
                     if self.replace_guard == ReplaceGuard::AskWhenUnasked && Self::replaces_unasked(&path, &settled) {
                         let question = ReplaceQuestion { answered: path, settled, file_type: None };
-                        let pending = Pending { request, forgotten: false, awaiting_replace: Some(question.clone()), bytes, asked_name: None };
+                        let pending = Pending {
+                            request,
+                            forgotten: false,
+                            set_aside: false,
+                            awaiting_replace: Some(question.clone()),
+                            bytes,
+                            asked_name: None,
+                        };
                         lock(&self.inner).pending.insert(id, pending);
                         return Some(question);
                     }
@@ -876,7 +899,9 @@ impl FilePanels {
         dialog.directory = answered.parent().map(Path::to_path_buf);
         dialog.file_name = name.clone();
         let hint = SaveHint { keeps_extension: true, filter: chosen_type(&request.filters, picked) };
-        lock(&self.inner).pending.insert(id, Pending { request, forgotten: false, awaiting_replace: None, bytes, asked_name: name });
+        lock(&self.inner)
+            .pending
+            .insert(id, Pending { request, forgotten: false, set_aside: false, awaiting_replace: None, bytes, asked_name: name });
         self.dialogs.ask_save(dialog, hint, id);
     }
 
@@ -923,7 +948,10 @@ impl FileService {
             let mut inner = lock(&self.inner);
             inner.next += 1;
             let id = PickId(inner.next);
-            inner.pending.insert(id, Pending { request: request.clone(), forgotten: false, awaiting_replace: None, bytes, asked_name: None });
+            inner.pending.insert(
+                id,
+                Pending { request: request.clone(), forgotten: false, set_aside: false, awaiting_replace: None, bytes, asked_name: None },
+            );
             id
         };
         // The panels gone (the app is shutting down) leaves the ticket unanswered.
@@ -954,10 +982,12 @@ impl Files for FileService {
         inner.answered.retain(|a| a.id != id);
     }
 
-    // Tickets count up, so the smallest id is the oldest: the pick on screen.
+    // Tickets count up, so the smallest id is the oldest: the pick on screen. A forgotten pick whose panel was set
+    // aside no longer holds the queue, so the pick shown beside it (a Save sheet on macOS) comes first; the set-aside
+    // pick is reported only when nothing else is pending, since its panel may still be up.
     fn pending_pick(&self) -> Option<PendingPick> {
         let inner = lock(&self.inner);
-        let (_, pending) = inner.pending.iter().min_by_key(|(id, _)| **id)?;
+        let (_, pending) = inner.pending.iter().min_by_key(|(id, pending)| (pending.set_aside, **id))?;
         Some(PendingPick { request: pending.request.clone(), sheet: cfg!(target_os = "macos") && pending.request.kind == PickKind::Save })
     }
 
@@ -1457,6 +1487,32 @@ pub(crate) mod service_tests {
             assert!(service.take_answer(stale).is_none(), "the stale panel's late answer is dropped");
             assert!(service.pending_pick().is_none(), "nothing is left pending");
         }
+    }
+
+    // While a forgotten Open panel is still set aside, the close gate is told about the Save that
+    // shows after it (on macOS a sheet the window must not close under), not the stale Open.
+    #[trial]
+    fn the_pending_pick_is_the_live_one_after_a_forgotten_panel() {
+        let (service, mut panels) = FileService::new(Wake::none());
+        panels.backend_problem = || None;
+        panels.sandboxed = || false;
+        let replies: Rc<RefCell<Vec<crate::Reply>>> = Rc::default();
+        let kept = replies.clone();
+        panels.dialogs.set_custom(move |_, reply| {
+            kept.borrow_mut().push(reply);
+            crate::native::Shown::default()
+        });
+
+        let stale = service.pick(PickRequest::open("image"));
+        panels.pump(NONE);
+        service.forget(stale);
+        assert!(service.pending_pick().is_some(), "the forgotten panel still holds the window");
+        service.pick(PickRequest::save("export"));
+        panels.pump(NONE);
+        assert_eq!(replies.borrow().len(), 2, "the save shows beside the stale panel");
+        let pending = service.pending_pick().expect("the save is pending");
+        assert_eq!(pending.request.kind, PickKind::Save, "the close gate sees the save on screen");
+        assert_eq!(pending.sheet, cfg!(target_os = "macos"), "a macOS save is a sheet");
     }
 
     // Saving over an existing `PHOTO.PNG` with Lowercase Extension on writes `PHOTO.PNG`, the
