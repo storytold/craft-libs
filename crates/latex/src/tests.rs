@@ -773,6 +773,37 @@ fn a_theorem_title_keeps_its_math() {
 }
 
 #[test]
+fn a_theorem_title_keeps_its_word_separators() {
+    let doc = |title: &str| texts(&format!("\\begin{{document}}\\begin{{theorem}}[{title}] Body.\\end{{theorem}}\\end{{document}}"));
+    let tie = doc("Fixed~point");
+    assert!(tie[0].starts_with("Theorem (Fixed") && tie[0].contains("point)") && !tie[0].contains("Fixedpoint"), "{tie:?}");
+    let word = doc("\\itshape Univalence");
+    assert!(word[0].starts_with("Theorem (") && word[0].contains("Univalence)"), "{word:?}");
+    let braced = doc("\\textit{Univalence}");
+    assert!(braced[0].starts_with("Theorem (Univalence)"), "{braced:?}");
+}
+
+#[test]
+fn a_declared_proof_is_a_bold_theorem_heading() {
+    let declared = paras("\\newtheorem{proof}{Demonstration}\\begin{document}\\begin{proof}[Note] Body.\\end{proof}\\end{document}");
+    let heading = declared[0].inlines.iter().find_map(|i| match i {
+        Inline::Text(t, f) if t.starts_with("Demonstration") => Some(f.clone()),
+        _ => None,
+    });
+    let f = heading.expect("heading");
+    assert!(f.bold && !f.italic, "{f:?}");
+    let built_in = paras("\\begin{document}\\begin{proof} Body.\\end{proof}\\end{document}");
+    assert!(built_in[0].inlines.iter().any(|i| matches!(i, Inline::Text(t, f) if t.starts_with("Proof") && f.italic && !f.bold)));
+}
+
+#[test]
+fn a_long_theorem_name_is_cut_to_a_heading_length() {
+    let src = format!("\\newtheorem{{big}}{{{}}}\\begin{{document}}\\begin{{big}} z\\end{{big}}\\end{{document}}", "w".repeat(65_536));
+    let ps = texts(&src);
+    assert!(ps[0].len() < 300 && ps[0].starts_with("www"), "{}", ps[0].len());
+}
+
+#[test]
 fn a_declared_theorem_in_a_table_cell_keeps_its_heading() {
     let src = "\\newtheorem{thm}{Theorem}\\begin{document}\\begin{tabular}{l}\\begin{thm} Cell body.\\end{thm}\\end{tabular}\\end{document}";
     let flow = parse(src);

@@ -1,5 +1,5 @@
 use super::lex::{Tok, accent_mark, compose, ligatures, text_symbol, tokenize};
-use super::limits::{MAX_ANCHOR_RUN, MAX_NEST, MAX_SOURCE, MAX_SPEC, MAX_THEOREMS};
+use super::limits::{MAX_ANCHOR_RUN, MAX_NEST, MAX_SOURCE, MAX_SPEC, MAX_THEOREM_NAME, MAX_THEOREMS};
 use super::table::{raw_text, source_text, table};
 use super::units::{length_pt, parse_color, size_of};
 use super::{Align, Document, FBlock, Flow, Fmt, Inline, Kind, ListInfo, Para, model};
@@ -373,7 +373,14 @@ impl<'a> Parser<'a> {
                 Tok::Cmd(c) => {
                     out.push('\\');
                     out.push_str(c);
+                    // The lexer dropped the space after a control word; without one, `\itshape`
+                    // and the text after it would read back as one unknown command.
+                    if keep_math && c.ends_with(|ch: char| ch.is_ascii_alphabetic()) && matches!(t.get(self.pos), Some(Tok::Text(_))) {
+                        out.push(' ');
+                    }
                 }
+                // A no-break space separates words in a title.
+                Tok::Tie if keep_math => out.push('~'),
                 _ => {}
             }
         }
@@ -1002,7 +1009,8 @@ impl<'a> Parser<'a> {
         });
         if let Some(mut label) = heading {
             let title = opt.map(|o| shown_text(&tokenize(&o), self.depth + 1));
-            if name == "proof" && !self.theorems.contains_key(name) {
+            let built_in_proof = name == "proof" && !self.theorems.contains_key(name);
+            if built_in_proof {
                 // amsthm: `\begin{proof}[Custom]` replaces the heading, `[]` removes it.
                 if let Some(t) = title {
                     label = t;
@@ -1015,7 +1023,7 @@ impl<'a> Parser<'a> {
             }
             if !label.is_empty() {
                 label.push_str(". ");
-                self.para.push_text(&label, &Fmt { bold: name != "proof", italic: name == "proof", ..Default::default() });
+                self.para.push_text(&label, &Fmt { bold: !built_in_proof, italic: built_in_proof, ..Default::default() });
             }
         }
         let (saved_fmt, saved_ctx) = (self.fmt.clone(), self.ctx);
@@ -1093,7 +1101,11 @@ fn theorem_names(toks: &[Tok]) -> std::collections::HashMap<String, String> {
         }
         // A heading is short; the rest of a long title is dropped.
         let title_toks = p.arg_tokens();
-        let title = shown_text(title_toks.get(..MAX_SPEC.min(title_toks.len())).unwrap_or_default(), 1);
+        let mut title = shown_text(title_toks.get(..MAX_SPEC.min(title_toks.len())).unwrap_or_default(), 1);
+        // One contiguous text token can still be huge, and each use of the environment copies it.
+        if let Some((end, _)) = title.char_indices().nth(MAX_THEOREM_NAME) {
+            title.truncate(end);
+        }
         i += p.pos;
         if !name.is_empty() && !title.is_empty() {
             names.insert(name, title);
