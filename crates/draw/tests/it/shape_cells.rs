@@ -343,7 +343,12 @@ fn a_press_that_keeps_the_count_changes_nothing_and_the_field_moves_the_slider()
     assert!(!events.iter().any(|e| matches!(e, EditEvent::Set { .. })), "and is no edit of its own: {events:?}");
     assert_eq!(sides_of(&host), jumped);
 
-    type_into(&mut fixture, "Sides", "8");
+    // The slider is named Sides too, so the field is found as the number field.
+    let field = spin(&fixture, "Sides");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND);
+    fixture.type_text("8");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(sides_of(&host), 8, "a typed count");
     assert_eq!(sides_slider(&fixture).1, Some(8.0), "the slider follows the field");
 }
