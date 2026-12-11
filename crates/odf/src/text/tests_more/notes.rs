@@ -178,10 +178,12 @@ fn custom_note_mark_is_written_once() {
     // A DOCX read leaves a custom note mark as literal text at the start of the note's own story
     // (there is no NoteRef object there); the reference in the text carries it as `custom`.
     // Exporting to ODT must not copy that mark into the note body as well as the citation label
-    // (storytold/wordcraft#7126). Here the mark is its own run, so the first body inline equals it.
+    // (storytold/wordcraft#7126). Here the mark is its own run in the note-reference style, as
+    // Word writes it.
     let mut d = Document::new();
     let mut story = Paragraph::with_text("#Custom body", CharProps::default());
-    story.runs = vec![Run { len: 1, props: CharProps::default() }, Run { len: 11, props: CharProps::default() }];
+    let mark = CharProps { style: Some("FootnoteReference".into()), ..CharProps::default() };
+    story.runs = vec![Run { len: 1, props: mark }, Run { len: 11, props: CharProps::default() }];
     let note = d.add_part(PartKind::Footnote, vec![std::sync::Arc::new(Block::Para(story))]);
     let mut p = Paragraph::with_text("ref", CharProps::default());
     p.insert_object(p.text.len(), InlineObject::NoteRef { kind: NoteKind::Footnote, id: note, custom: "#".into() }, &CharProps::default()).unwrap();

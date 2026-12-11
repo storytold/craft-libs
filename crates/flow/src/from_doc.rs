@@ -286,6 +286,15 @@ fn story_holds_a_note_ref(blocks: Option<&Blocks>) -> bool {
         .is_some_and(|blocks| blocks.iter().any(|b| b.as_para().is_some_and(|p| p.objects.iter().any(|o| matches!(o, InlineObject::NoteRef { .. })))))
 }
 
+/// Whether the note's story starts with its custom mark `custom` as a run of its own in the
+/// note-reference character style (how Word writes it), not just text that begins with the same
+/// characters.
+fn story_starts_with_mark_run(blocks: Option<&Blocks>, custom: &str) -> bool {
+    let Some(p) = blocks.and_then(|b| b.first()).and_then(|b| b.as_para()) else { return false };
+    let Some(run) = p.runs.first() else { return false };
+    matches!(run.props.style.as_deref(), Some("FootnoteReference" | "EndnoteReference")) && p.text.get(..run.len) == Some(custom)
+}
+
 /// The flow inlines for a note reference, comment mark or field `o` of `doc`, when `opts` asks
 /// for them; `None` for other objects. `f` is the formatting of the run `o` is in.
 fn rich_inlines(doc: &Document, o: &InlineObject, f: &Fmt, opts: FlowOpts) -> Option<Vec<Inline>> {
@@ -309,10 +318,11 @@ fn rich_inlines(doc: &Document, o: &InlineObject, f: &Fmt, opts: FlowOpts) -> Op
                 // writer would write it again in the body beside the citation label. A story that
                 // holds its mark in a NoteRef object (ODF) keeps its leading text — the object is
                 // the mark there, and the text is the note's own body — and auto-numbered notes
-                // have an empty mark, so neither is touched. Leave a run that doesn't literally
-                // start with the mark alone, and drop a run that is only the mark rather than
-                // emptying it.
-                if !custom.is_empty() && !story_holds_a_note_ref(story) {
+                // have an empty mark, so neither is touched. Only a story whose first run is the
+                // mark itself, in the note-reference style, is stripped (a body that merely
+                // starts with the same characters stays), and a run that is only the mark is
+                // dropped rather than emptied.
+                if !custom.is_empty() && !story_holds_a_note_ref(story) && story_starts_with_mark_run(story, custom) {
                     let drop = match first.inlines.first_mut() {
                         Some(Inline::Text(t, _)) if t.starts_with(custom.as_str()) => {
                             if t.len() == custom.len() {
@@ -1344,6 +1354,35 @@ mod stacking_tests {
         assert_eq!(kept.z, u32::MAX);
         assert_eq!(kept.rot, f.rot);
         assert!(super::kept_float(&Float::default()).is_none());
+    }
+
+    /// A story that lost its mark run keeps a body that starts with the mark's characters; one
+    /// with the mark run in the note-reference style loses just that run.
+    #[test]
+    fn only_a_mark_run_is_stripped_from_a_custom_mark_note() {
+        use super::{FBlock, FlowOpts, Inline, from_doc_with};
+        use craft_wordmodel::para::{InlineObject, NoteKind};
+        use craft_wordmodel::props::CharProps;
+        use craft_wordmodel::{Block, Part, PartKind};
+        let first_text = |mark_run: bool| {
+            let mut d = craft_wordmodel::Document::new();
+            let mut story = craft_wordmodel::Paragraph::new();
+            if mark_run {
+                story.push_text("a", &CharProps { style: Some("FootnoteReference".into()), ..Default::default() });
+            }
+            story.push_text("and so", &Default::default());
+            d.parts.insert(1, Part { kind: PartKind::Footnote, blocks: vec![std::sync::Arc::new(Block::Para(story))], ..Default::default() });
+            let mut body = craft_wordmodel::Paragraph::new();
+            body.push_object(InlineObject::NoteRef { kind: NoteKind::Footnote, id: 1, custom: "a".into() }, &Default::default());
+            d.body = vec![std::sync::Arc::new(Block::Para(body))];
+            let flow = from_doc_with(&d, FlowOpts { notes: true, ..Default::default() });
+            let FBlock::Para(p) = &flow.blocks[0] else { panic!("{:?}", flow.blocks) };
+            let Some(Inline::Note { blocks, .. }) = p.inlines.first() else { panic!("{:?}", p.inlines) };
+            let Some(FBlock::Para(first)) = blocks.first() else { panic!("{blocks:?}") };
+            first.inlines.iter().filter_map(|i| if let Inline::Text(t, _) = i { Some(t.as_str()) } else { None }).collect::<String>()
+        };
+        assert_eq!(first_text(true), "and so");
+        assert_eq!(first_text(false), "and so");
     }
 
     /// An ODF-style note holds its mark in a NoteRef object inside its own story: the story's
