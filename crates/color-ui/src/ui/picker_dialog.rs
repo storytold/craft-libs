@@ -529,8 +529,10 @@ impl ColorPickerDialog {
             self.system = Shown::open(color, common.ok.as_str(), common.cancel.as_str());
             self.in_window = self.system.is_none();
         }
+        // A panel that failed to open leaves the in-window dialog, with nothing drawn over it.
+        let system = self.system.as_ref()?;
         system_panel::block_behind(ui.ctx());
-        let Some(answer) = self.system.as_ref()?.poll() else {
+        let Some(answer) = system.poll() else {
             // The panel is another window: its clicks don't wake this one.
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             return Some(None);
