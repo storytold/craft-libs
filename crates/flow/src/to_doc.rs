@@ -42,6 +42,11 @@ trait WithExtra {
 impl WithExtra for CharProps {
     fn with_extra(mut self, f: &Fmt) -> CharProps {
         let Some(x) = f.extra.as_deref() else { return self };
+        if let Some(h) = x.highlight {
+            // The pen's colour is the highlight, not a shading as well.
+            self.highlight = Some(h);
+            self.shading = self.shading.filter(|c| h.rgb() != Some(*c));
+        }
         if f.underline
             && let Some(u) = x.underline
         {

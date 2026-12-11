@@ -484,6 +484,9 @@ pub struct FlowOpts {
     /// Character formatting beyond the [`Fmt`] fields ([`Fmt::extra`]), hidden text kept (as
     /// hidden), and a monospaced font by its name rather than as code.
     pub chars: bool,
+    /// With `chars`: a run's custom character style by name, for a format with character styles of
+    /// its own (otherwise the style's formatting is the run's).
+    pub char_styles: bool,
     /// Paragraph formatting beyond the [`Para`] fields ([`Para::extra`]).
     pub paras: bool,
     /// Lists with their identity and labels ([`ListInfo::list`], [`ListInfo::label`]; otherwise

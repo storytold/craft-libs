@@ -113,7 +113,8 @@ impl Marker<'_> {
             match &**b {
                 Block::Para(p) => {
                     let q = self.para(p, Some(note));
-                    out.extend(model::flow_paras(self.doc, &q).into_iter().map(FBlock::Para));
+                    // With the same extras as the body's paragraphs, so that a note keeps what the body would.
+                    out.extend(model::part_flow(self.doc, &vec![Arc::new(Block::Para(q))], model::FlowOpts { chars: true, ..Default::default() }));
                 }
                 Block::Table(t) if depth < 4 => {
                     for c in t.rows.iter().flat_map(|r| r.cells.iter()) {
@@ -475,9 +476,13 @@ impl Writer {
             let i = old_color.map_or(0, |c| self.t.color(c));
             ctl.push_str(&format!("\\cf{i}"));
         }
-        if old.background != cur.background {
+        // The marker pen is its own control: it restores a pen as one, and clears one that the
+        // change added.
+        let pen = |f: &Fmt| f.background.is_some_and(|c| f.extra.as_deref().and_then(|x| x.highlight).is_some_and(|h| h.rgb() == Some(c)));
+        if (old.background, pen(old)) != (cur.background, pen(cur)) {
             let i = old.background.map_or(0, |c| self.t.color(c));
-            ctl.push_str(&format!("\\chcbpat{i}"));
+            let word = if pen(old) || (old.background.is_none() && pen(cur)) { "highlight" } else { "chcbpat" };
+            ctl.push_str(&format!("\\{word}{i}"));
         }
         ctl
     }
@@ -517,9 +522,16 @@ impl Writer {
             let i = self.t.color(c);
             ctl.push_str(&format!("\\cf{i}"));
         }
+        // Hidden text, kept with the character extras, stays hidden.
+        if f.extra.as_deref().is_some_and(|x| x.hidden == Some(true)) {
+            ctl.push_str("\\v");
+        }
         if let Some(c) = f.background {
-            let i = self.t.color(c);
-            ctl.push_str(&format!("\\chcbpat{i}"));
+            let index = self.t.color(c);
+            // The marker pen is written as one, other fills as character shading.
+            let pen = f.extra.as_deref().and_then(|x| x.highlight).is_some_and(|h| h.rgb() == Some(c));
+            let word = if pen { "highlight" } else { "chcbpat" };
+            ctl += &format!("\\{word}{index}");
         }
         ctl
     }
@@ -905,7 +917,8 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
         None => (None, Vec::new()),
     };
     let doc = marked.as_ref().unwrap_or(doc);
-    let flow = model::from_doc_tracked(doc);
+    // The marker pen's highlight is beyond the flow's own character fields.
+    let flow = model::from_doc_with(doc, model::FlowOpts { tracked: true, chars: true, ..Default::default() });
     let base_font = doc.styles.default_chr.font.clone().unwrap_or_else(|| craft_wordmodel::styles::BODY_FONT.to_string());
     let mut w = Writer { marks, t: Tables::new(base_font), lists: Vec::new(), authors: None, base: Fmt::default(), sections: Vec::new(), sect_i: 0 };
     let mut body = String::new();

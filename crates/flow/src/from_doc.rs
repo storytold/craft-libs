@@ -95,14 +95,14 @@ fn fmt_of(doc: &Document, cp: &CharProps, in_code: bool) -> Fmt {
 }
 
 /// The flow formatting of a run with properties `props`: with `opts.chars`, its extra formatting,
-/// its custom character style by name (only its direct formatting then its own) and a
-/// monospaced font by its name.
+/// a monospaced font by its name and, with `opts.char_styles`, its custom character style by name
+/// (only its direct formatting then its own).
 fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code: bool, opts: FlowOpts) -> Fmt {
     let mut f = fmt_of(doc, props, in_code);
     if !opts.chars {
         return f;
     }
-    let custom = props.style.as_deref().filter(|id| is_custom_char_style(doc, id));
+    let custom = props.style.as_deref().filter(|id| opts.char_styles && is_custom_char_style(doc, id));
     let direct;
     let props_now = match custom {
         Some(_) => {
@@ -113,7 +113,11 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
         None => props,
     };
     let e = effective(doc, props_now);
-    f.extra = extra_of(&e);
+    // A highlight of none is kept where something under the run's own formatting highlights: its
+    // custom character style, or its paragraph's style or built-in character style.
+    let base = CharProps { style: props.style.clone(), ..Default::default() };
+    let styled = custom.is_some() || doc.styles.resolve_char(para_style, &base).highlight.is_some();
+    f.extra = extra_of(&e, styled);
     // Kerning on or off where it differs from the document's default.
     let kerns = |k: Option<f32>| k.is_some_and(|k| k.is_finite() && k > 0.0);
     let (kern, default) = (kerns(e.kern.or(doc.styles.default_chr.kern)), kerns(doc.styles.default_chr.kern));
@@ -141,8 +145,9 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
 }
 
 /// The formatting in `e` (effective character properties) that only [`Fmt::extra`] holds;
-/// `None` when it sets none of it.
-fn extra_of(e: &CharProps) -> Option<Box<CharProps>> {
+/// `None` when it sets none of it. `styled`: a style under the run highlights, so a highlight
+/// of none is the run clearing it and stays.
+fn extra_of(e: &CharProps, styled: bool) -> Option<Box<CharProps>> {
     let set = |v: Option<bool>| v.filter(|b| *b);
     let x = CharProps {
         // What it turns off, over what the style of its paragraph or span turns on, too.
@@ -166,6 +171,7 @@ fn extra_of(e: &CharProps) -> Option<Box<CharProps>> {
         // A border of width 0 (a DOCX one without `w:sz`) is drawn at the thinnest line, which is
         // all a format with no width-0 border can keep of it (storytold/wordcraft#5065).
         border: e.border.map(|b| b.as_drawn()).filter(|b| b.is_visible()),
+        highlight: e.highlight.filter(|h| styled || *h != craft_wordmodel::props::Highlight::None),
         lang: e.lang.clone().filter(|l| !l.is_empty()),
         font_cs: e.font_cs.clone().filter(|f| !f.is_empty()),
         font_ea: e.font_ea.clone().filter(|f| !f.is_empty()),
@@ -582,7 +588,10 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
         let mut f = run_fmt(doc, p.props.style.as_deref(), props, in_code, opts);
         if tracked {
             (f.ins, f.del) = rev_marks(doc, props);
-            f.fmt_change = props.fmt_change.as_deref().map(|c| Box::new(FmtChange { mark: rev_mark(doc, c.rev), old: fmt_of(doc, &c.old, in_code) }));
+            f.fmt_change = props
+                .fmt_change
+                .as_deref()
+                .map(|c| Box::new(FmtChange { mark: rev_mark(doc, c.rev), old: run_fmt(doc, p.props.style.as_deref(), &c.old, in_code, opts) }));
         }
         let mut buf = String::new();
         for c in text.chars() {
