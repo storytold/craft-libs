@@ -461,6 +461,42 @@ fn a_level_scale_keeps_its_names_clear_of_the_line_and_the_ruler_in_line() {
     assert!(at >= seconds(1.0) - frame && at <= seconds(1.0) + frame, "the ruler's time there is the lane's: {at:?}");
 }
 
+/// A lane on its own reports where the pointer is over its time area, for an editor's readout: the time under it, and
+/// on a track line a level that is higher for a pointer higher up; off the lane it reports nothing.
+#[trial]
+fn a_lane_reports_the_time_and_level_under_the_pointer() {
+    use craft_timeline::ui::{ClipLane, LaneHover};
+    use craft_timeline::{TrackId, ValueKey, ValueLineInfo};
+    use craft_ui::contract::{Props as _, Sizing};
+    let seen: Rc<RefCell<(Rect, Option<LaneHover>)>> = Rc::new(RefCell::new((Rect::NOTHING, None)));
+    let read = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let points = [(Tick::ZERO, 0.5), (seconds(8.0), 0.5)];
+        let keys = [ValueKey::new(Tick::ZERO, 0.5), ValueKey::new(seconds(8.0), 0.5)];
+        let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
+        TimelineView::new("Timeline", view, format(), seconds(10.0)).plain().show(ui, |ui, _| {
+            let line = ValueLineInfo::new(&points, &keys, "curve").name("Curve");
+            let out = ClipLane::new(&[]).track(TrackId(1)).lines(&|_| None, Some(line)).sizing(Sizing::Fill).show(ui);
+            *read.borrow_mut() = (out.time_area, out.hover);
+        });
+    });
+    fixture.room(vec2(600.0, 200.0)).settle();
+    let time = seen.borrow().0;
+    let hover_at = |fixture: &mut Fixture, at: egui::Pos2| {
+        fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
+        fixture.settle();
+        seen.borrow().1
+    };
+    // The view shows 80 points a second from zero: two seconds in is 160 points after the time area's left.
+    let x = time.left() + 160.0;
+    let high = hover_at(&mut fixture, pos2(x, time.bottom() - time.height() * 0.8)).expect("a hover high on the lane");
+    let low = hover_at(&mut fixture, pos2(x, time.bottom() - time.height() * 0.2)).expect("a hover low on the lane");
+    let frame = format().rate.tick_of(1);
+    assert!(high.at >= seconds(2.0) - frame && high.at <= seconds(2.0) + frame, "the time under the pointer: {high:?}");
+    assert!(matches!((high.level, low.level), (Some(up), Some(down)) if up > down), "the level is higher for a pointer higher up: {high:?} {low:?}");
+    assert_eq!(hover_at(&mut fixture, pos2(time.center().x, time.bottom() + 20.0)), None, "off the lane it reports nothing");
+}
+
 /// A lane with a modifier tool takes the tool of the modifiers a press went down with and keeps it to the press's end:
 /// a body drag begun with Shift slips (Shift's tool) even after Shift is let go, and one begun without it moves. The
 /// cursor over a clip follows the held modifiers while no press runs.

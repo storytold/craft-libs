@@ -60,6 +60,11 @@ pub trait Pointer {
     /// component runs on each move over the part, and the pointer-move gate runs a pass for it. A component that only
     /// asks whether the part is hovered reads `PartResult::hovered`.
     fn hover_pos(&self, part: impl Into<PartRef>) -> Option<Pos2>;
+    /// Where the pointer is over whichever of the component's declared parts it is over this pass, as
+    /// [`hover_pos`](Self::hover_pos) gives it for that part (which it marks as following the pointer); `None` when no
+    /// part is hovered. For a component whose parts tile one surface that reports the pointer's place on it (a lane's
+    /// time and level readout), whatever part the pointer is on.
+    fn parts_hover_pos(&self) -> Option<Pos2>;
     /// The component's own press.
     fn press(&self) -> &PressState;
     /// The pointer is over the component's own shapes.
@@ -153,6 +158,13 @@ impl Pointer for CxCore<'_> {
         let at = result.hover_pos?;
         pointer::follows_part(&self.ctx, self.response.layer_id, result.rect);
         Some(at)
+    }
+
+    fn parts_hover_pos(&self) -> Option<Pos2> {
+        // The pointer hovers one part of a component at most: the one that won its hit.
+        let result = self.results.values().find(|result| result.hover_pos.is_some())?;
+        pointer::follows_part(&self.ctx, self.response.layer_id, result.rect);
+        result.hover_pos
     }
 
     fn press(&self) -> &PressState {
@@ -288,6 +300,10 @@ impl<C: Component> Pointer for Cx<'_, C> {
 
     fn hover_pos(&self, part: impl Into<PartRef>) -> Option<Pos2> {
         self.core.hover_pos(part)
+    }
+
+    fn parts_hover_pos(&self) -> Option<Pos2> {
+        self.core.parts_hover_pos()
     }
 
     fn press(&self) -> &PressState {

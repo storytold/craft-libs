@@ -959,6 +959,8 @@ pub struct ClipLane<'a> {
     modifier_tools: Vec<(craft_keymap::Mods, TimelineTool)>,
     /// Each clip's hint ([`hints`](Self::hints)).
     hints: Option<&'a dyn Fn(ClipId) -> Option<Label>>,
+    /// Where the pointer is over the lane on its own in its pass.
+    hover: Option<LaneHover>,
     /// What the lane on its own reported in its pass.
     events: ClipLaneEvents,
     /// The lane on its own's gesture event of the pass.
@@ -1000,6 +1002,7 @@ impl<'a> ClipLane<'a> {
             base_tool: TimelineTool::Selection,
             modifier_tools: Vec::new(),
             hints: None,
+            hover: None,
             events: ClipLaneEvents::default(),
             edit: None,
         }
@@ -2087,10 +2090,25 @@ pub struct ClipLaneStyle {
     height: f32,
 }
 
+/// Where the pointer is over a clip lane shown on its own ([`ClipLaneOutput::hover`]), for a readout of the time and
+/// level under it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct LaneHover {
+    /// The time under the pointer, not snapped.
+    pub at: Tick,
+    /// The level under the pointer on the lane's track line ([`ClipLane::lines`]), from 0 at the foot of the line's
+    /// band to 1 at its top, as the line's positions run; `None` on a lane with no track line.
+    pub level: Option<f32>,
+}
+
 /// What a clip lane shown on its own reports in a pass.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct ClipLaneOutput {
+    /// Where the pointer is over the lane's time area, in this pass: over any of its parts (a clip, a key, the empty
+    /// lane), during a drag too; `None` while it is elsewhere.
+    pub hover: Option<LaneHover>,
     /// The lane's response.
     pub response: Response,
     /// The clip edit of the lane's drag, including its begin, updates, commit and cancellation.
@@ -2147,9 +2165,20 @@ impl Component for ClipLane<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else { return };
         let look = cx.style.clip.clone();
-        let mut events = self.lane_update(axis.time_rect(cx.rect), &axis, &look, cx);
+        let time = axis.time_rect(cx.rect);
+        let mut events = self.lane_update(time, &axis, &look, cx);
         self.edit = events.step.take().and_then(|step| Self::own_edit(step, cx));
         self.events = events;
+        self.hover = cx.parts_hover_pos().filter(|pos| time.contains(*pos)).map(|pos| {
+            let geometry = self.geometry(&axis, time, &look);
+            let level = self
+                .value_lines(&geometry)
+                .into_iter()
+                .find(|(owner, ..)| matches!(owner, LineOwner::Track(_)))
+                .filter(|(.., band)| band.height() > 0.0)
+                .map(|(.., band)| ((band.bottom() - pos.y) / band.height()).clamp(0.0, 1.0));
+            LaneHover { at: axis.tick_at(pos.x, time.left()), level }
+        });
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
@@ -2171,7 +2200,7 @@ impl Component for ClipLane<'_> {
         // Here, not in `update`, so a pass that runs no update still reports the held target.
         let asked = self.events.context.as_ref().map(|(target, ..)| (target.clone(), self.events.context_at));
         let context_held = super::keyframes::held_menu(&mut cx, asked);
-        ClipLaneOutput { response: cx.response.clone(), edit: self.edit, events: self.events, time_area, context_held }
+        ClipLaneOutput { response: cx.response.clone(), edit: self.edit, events: self.events, time_area, context_held, hover: self.hover }
     }
 }
 

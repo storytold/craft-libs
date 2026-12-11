@@ -55,7 +55,7 @@ pub use angles::{AngleCell, AngleGrid, AngleGridOutput, AngleSecondary, AngleWor
 pub use cell_cursor::CellMove;
 pub use clips::{
     ClipContent, ClipFace, ClipFill, ClipHandleEdit, ClipLane, ClipLaneEvents, ClipLaneOutput, ClipLaneStyle, ClipLook, ClipMenu, ContextTarget,
-    LineOwner, LockedClips, ThumbnailMode, TimelineTool, eased_thumbnail_tiles, edge_trim, thumbnail_tiles,
+    LaneHover, LineOwner, LockedClips, ThumbnailMode, TimelineTool, eased_thumbnail_tiles, edge_trim, thumbnail_tiles,
 };
 pub use drops::{DropBand, DropHover, DropPreview, TimelineDrop, TimelineDropLayer, TimelineDropOutput};
 pub use graph::{

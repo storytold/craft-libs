@@ -320,8 +320,7 @@ impl StripLayer {
     /// A layer at `toast::corner` of `body`, as the toasts stand, open when `open`.
     fn new(env: &Env, body: Rect, open: bool) -> Self {
         let overlay = Overlay::toast(body, toast::corner(env));
-        let props =
-            ContainerProps::new().mount(Mount::Layer(overlay)).surface(SurfaceKind::Floating).pad(Pad::Control).sizing(Sizing::Content);
+        let props = ContainerProps::new().mount(Mount::Layer(overlay)).surface(SurfaceKind::Floating).pad(Pad::Control).sizing(Sizing::Content);
         StripLayer { common: Common::new(), props, open: Bind::given(open) }
     }
 }
@@ -727,7 +726,8 @@ impl<'a> RenderQueueList<'a> {
         let response = match corner {
             // Over a body the strip is a toast-cornered layer sized from its rows.
             Some(body_rect) if strip => {
-                let layer = StripLayer::new(&env, body_rect, items.iter().any(in_strip)).show(ui, |ui, _| Stack::new().label(label.clone()).show(ui, &mut body).output);
+                let layer = StripLayer::new(&env, body_rect, items.iter().any(in_strip))
+                    .show(ui, |ui, _| Stack::new().label(label.clone()).show(ui, &mut body).output);
                 layer.inner.unwrap_or(layer.output)
             }
             _ => {
