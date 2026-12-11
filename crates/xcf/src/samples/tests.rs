@@ -223,22 +223,26 @@ fn historical_sample_choice_is_independent_of_structural_pointer_width() {
 
 #[test]
 fn modern_samples_ignore_historical_overrides_and_keep_perceptual_transfer() {
-    for code in [250, 275] {
-        let mut source = Source::gray(code, 2, 0x1234u16.to_be_bytes().to_vec());
+    for (code, data, expected, transfer) in [
+        (250, 0x1234u16.to_be_bytes().to_vec(), SourceSample::U16(0x1234), Transfer::Nonlinear),
+        (675, 0.375f32.to_be_bytes().to_vec(), SourceSample::F32(0.375), Transfer::Perceptual),
+    ] {
+        let mut budget = data.len();
+        let mut source = Source::gray(code, budget, data);
         source.version = 12;
         let bytes = source.write();
         let reader = Xcf::parse(&bytes).unwrap();
         assert!(reader.historical_sample_order_request().is_none());
-        let mut budget = 2;
         let info = reader
             .visit_layer_tiles(0, options(SampleOrder::LittleEndian), &mut budget, GO, |tile| {
                 assert_eq!(tile.drawable.sample_order, SampleOrder::BigEndian);
-                assert_eq!(tile.sample(0)?, SourceSample::U16(0x1234));
+                assert_eq!(tile.sample(0)?, expected);
                 Ok(())
             })
             .unwrap()
             .unwrap();
-        assert_eq!(info.precision.transfer, if code == 275 { Transfer::Perceptual } else { Transfer::Nonlinear });
+        assert_eq!(info.precision.transfer, transfer);
+        assert_eq!(budget, 0);
     }
 }
 
@@ -566,4 +570,28 @@ fn source_tiles_before_the_level_table_cannot_consume_its_dimensions() {
             assert!(visited.is_empty());
         }
     }
+}
+
+#[test]
+fn undocumented_perceptual_headers_are_not_inferred_from_the_suffix() {
+    for code in [175, 275, 375, 575, 775] {
+        assert!(Precision::from_header(12, code).is_err(), "unverified code {code}");
+    }
+    for version in [7, 11, 13, 26] {
+        assert!(Precision::from_header(version, 675).is_err(), "unverified XCF {version}");
+    }
+}
+
+#[test]
+fn visitor_rejects_a_tile_pointer_into_the_hierarchy_before_delivery() {
+    let mut bytes = Source::gray(150, 1, vec![7]).write();
+    let parsed = Xcf::parse(&bytes).unwrap();
+    let header = parsed.image.layers[0].hierarchy;
+    let mut hierarchy = parsed.c.at(header);
+    hierarchy.take(12).unwrap();
+    let first = hierarchy.ptr().unwrap() + 8;
+    bytes[first..first + 8].copy_from_slice(&(header as u64).to_be_bytes());
+    let reader = Xcf::parse(&bytes).unwrap();
+    let result = reader.visit_layer_tiles(0, SampleOptions::default(), &mut 1, GO, |_| panic!("metadata must never reach the visitor"));
+    assert!(result.is_err());
 }

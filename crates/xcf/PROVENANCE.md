@@ -44,11 +44,16 @@ copied or which parts of the shared tile logic were influenced.
 The wrapper change set excludes the proposed boundary change for tiles stored
 before their level table and the test specific to that change. It adds transport
 handling and leaves the tile decoder and its existing tests as on the base branch.
-This scope decision leaves the inherited tile-framing provenance question open.
-Separately review that lineage under the repository clean-room standard using the
-[public XCF format document](https://developer.gimp.org/core/standards/xcf/) and
-independently sourced fixtures. See the
-[format migration tracking issue](https://github.com/storytold/craft-libs/issues/778).
+The precision visitor in #3247 drops the historical framing change as well.
+It takes the wrapper-only revision from [#3246](https://github.com/storytold/craft-libs/pull/3246)
+and depends on the independent [#7169](https://github.com/storytold/craft-libs/pull/7169)
+reader at `4128a394ff57`. The existing pixel decoder and the visitor both use
+that reader's validated ranges. The visitor handles the empty-level sentinel
+before requesting ranges. It has no separate pre-table boundary calculation.
+
+This is an author decision to withdraw the disputed implementation. The exposure
+record above remains part of the history. Review and acceptance of the independent
+replacement belong to #7169. No maintainer approval is implied.
 
 The existing transport test module records its small framing fixtures as original
 work from public format descriptions and identifies its minimal XCF compressed
@@ -104,9 +109,10 @@ At the pinned revision, the big-endian precision word at byte 26 gives:
 
 The corpus describes these as float samples and records native-byte checks
 before save and after reopen. This supports 675 for perceptual F32 in XCF 12.
-The other five codes (175, 275, 375, 575 and 775) and the earliest supported
-version remain unverified. The synthetic tests encode the broader mapping
-without independently establishing those facts.
+The reader accepts that exact version and code pair only. It rejects the
+unverified codes 175, 275, 375, 575 and 775, and rejects 675 in other
+precision-bearing versions. It does not infer transfer from a numeric suffix.
+The synthetic tests check this support boundary and do not establish file-format facts.
 
 `SourceDrawable.precision` currently reports the image header's storage and
 transfer metadata for every drawable, including masks and channels. The visitor

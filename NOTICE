@@ -105,7 +105,7 @@ attribution are listed in ATTRIBUTION.md.
 crates/prproj (craft-prproj) is moved from FilmCraft's proposed Premiere importer,
 crates/interchange/src/premiere*.rs and docs/premiere-import.md, at storytold/filmcraft#4504
 revision cee7eba878b6ede8c4571e3f38a384d82972f5f1 (building on storytold/filmcraft#2312), with its tests and commit
-history. FilmCraft's own mapping (import()) was not moved.
+history. The neutral timeline mapping is adapted here; FilmCraft-specific import policy remains in FilmCraft.
 https://github.com/storytold/filmcraft
 Copyright (c) 2026 ArtCraft Team and the FilmCraft contributors. The reader is willluecke's port of
 his MIT-licensed LLM Video Editor parser, src/video_pipeline/premiere.py at revision

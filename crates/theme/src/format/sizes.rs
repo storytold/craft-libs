@@ -247,6 +247,8 @@ impl SizeSet {
         le("base.size.thumb.md", s.thumb.md, "at most base.size.thumb.lg", s.thumb.lg);
         le("base.size.thumb.sample.sm", s.thumb.sample.sm, "at most base.size.thumb.sample.md", s.thumb.sample.md);
         le("base.size.thumb.sample.md", s.thumb.sample.md, "at most base.size.thumb.sample.lg", s.thumb.sample.lg);
+        le("base.size.thumb.fit.sm", s.thumb.fit.sm, "at most base.size.thumb.fit.md", s.thumb.fit.md);
+        le("base.size.thumb.fit.md", s.thumb.fit.md, "at most base.size.thumb.fit.lg", s.thumb.fit.lg);
         le("base.size.row.text", s.row.text, "at most base.size.control.sm", s.control.sm);
         let t = &self.base.typography;
         if s.row.text < t.body.line_height {

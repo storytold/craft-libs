@@ -158,11 +158,12 @@ struct VisitTarget {
     dimensions: Option<(u32, u32)>,
 }
 
-pub(super) struct HierarchyHead {
+struct HierarchyHead {
+    header: std::ops::Range<usize>,
     pub width: u32,
     pub height: u32,
     pub bpp: usize,
-    pub(super) level: usize,
+    level: usize,
 }
 
 impl Xcf<'_> {
@@ -170,7 +171,7 @@ impl Xcf<'_> {
         let storage = self.image.precision;
         let transfer = if storage.linear {
             Transfer::Linear
-        } else if self.image.version >= 7 && self.precision_code % 100 == 75 {
+        } else if (self.image.version, self.precision_code) == (12, 675) {
             Transfer::Perceptual
         } else {
             Transfer::Nonlinear
@@ -301,7 +302,7 @@ impl Xcf<'_> {
         Ok((Channel { name, selection }, info))
     }
 
-    pub(super) fn hierarchy_head(&self, pointer: usize, channels: usize) -> Result<HierarchyHead> {
+    fn hierarchy_head(&self, pointer: usize, channels: usize) -> Result<HierarchyHead> {
         let mut cursor = self.c.at(pointer);
         let (width, height, bpp) = (cursor.u32()?, cursor.u32()?, cursor.u32()? as usize);
         if width == 0 || height == 0 || width > crate::MAX_SIDE || height > crate::MAX_SIDE {
@@ -315,22 +316,23 @@ impl Xcf<'_> {
         if level == pointer {
             return Err(invalid("a hierarchy cannot be its own level"));
         }
-        Ok(HierarchyHead { width, height, bpp, level })
+        Ok(HierarchyHead { header: pointer..cursor.pos, width, height, bpp, level })
     }
 
-    pub(super) fn hierarchy_tiles(&self, head: &HierarchyHead, allow_empty: bool, keep_going: &dyn Fn() -> bool) -> Result<Vec<usize>> {
+    fn hierarchy_tiles(&self, head: &HierarchyHead, keep_going: &dyn Fn() -> bool) -> Result<Option<crate::tile_framing::TileFrames>> {
         let mut level = self.c.at(head.level);
         if (level.u32()?, level.u32()?) != (head.width, head.height) {
             return Err(invalid("the level does not match its hierarchy"));
         }
         // The enhanced source contract admits an entirely zero level; retain the
         // legacy f32 entry point's existing rejection of a zero first pointer.
-        if allow_empty && level.at(level.pos).ptr()? == 0 {
-            return Ok(Vec::new());
+        if level.at(level.pos).ptr()? == 0 {
+            return Ok(None);
         }
         let count =
             (head.width.div_ceil(TILE) as usize).checked_mul(head.height.div_ceil(TILE) as usize).ok_or_else(|| invalid("tile count overflow"))?;
-        crate::tile_offsets(&mut level, head.level, count, keep_going)
+        let pointer_bytes = if level.wide { 8 } else { 4 };
+        crate::tile_framing::read(self.c.b, head.header.clone(), head.level, pointer_bytes, count, keep_going).map(Some)
     }
 
     fn visit_hierarchy(
@@ -361,7 +363,8 @@ impl Xcf<'_> {
             return Err(invalid("drawable exceeds the source pixel limit"));
         }
         *budget = budget.checked_sub(bytes).ok_or_else(|| invalid("the layers exceed the source pixel limit"))?;
-        let offsets = self.hierarchy_tiles(&head, true, keep_going)?;
+        let frames = self.hierarchy_tiles(&head, keep_going)?;
+        let mut ranges = frames.as_ref().map(|tiles| tiles.ranges());
         let drawable =
             SourceDrawable { width: head.width, height: head.height, channels, indexed, precision: self.source_precision(), sample_order: order };
         let across = head.width.div_ceil(TILE) as usize;
@@ -374,11 +377,9 @@ impl Xcf<'_> {
             let y = (index / across) as u32 * TILE;
             let width = (head.width - x).min(TILE);
             let height = (head.height - y).min(TILE);
-            let raw = if let Some(&start) = offsets.get(index) {
-                // A pre-table tile must not consume the level dimensions or pointers.
-                let boundary = if start < head.level { head.level } else { self.c.b.len() };
-                let end = offsets.get(index + 1).copied().unwrap_or(boundary).min(boundary);
-                let input = self.c.b.get(start..end).ok_or_else(|| invalid("a tile pointer is outside the file"))?;
+            let raw = if let Some(ranges) = &mut ranges {
+                let range = ranges.next().ok_or_else(|| invalid("missing source tile range"))?;
+                let input = self.c.b.get(range).ok_or_else(|| invalid("a tile range is outside the file"))?;
                 tiles::decode(input, self.image.compression, head.bpp, width as usize * height as usize)?
             } else {
                 let length = (width as usize)

@@ -477,7 +477,8 @@ fn tandem_values(model: &dyn ColorModel, anchor: ModelValues, channel: usize, x:
 
 /// The Color panel.
 ///
-/// - Wells: the foreground over the background (`SwatchPair`), the edited one framed; a click on the other well makes
+/// - Wells: the foreground and background (`SwatchPair`); `ForegroundBackground` keeps the foreground in front and
+///   frames the edited one, `FillStroke` draws the edited one in front; a click on the other well makes
 ///   it the edited one ([`ColorPanelState::background`]); a click on the edited one asks for the picker. The swap and default buttons
 ///   are the pair's.
 /// - Views: Hue Cube and Brightness Cube are `ColorArea` and `ColorStrip` (hue or brightness in the strip); Color
@@ -996,7 +997,7 @@ impl ColorPanelMenu {
 struct Body<'a> {
     /// The colour the panel edits.
     target: PanelTarget,
-    /// The well in front, which `target` follows.
+    /// The edited well, which `target` follows.
     active: Well,
     layout: ColorPanelLayout,
     colors: [Srgba; 2],
@@ -1140,18 +1141,19 @@ impl Body<'_> {
         });
     }
 
-    /// The foreground over the background (the host's wells when it gave them): a click on the other well edits it, a
-    /// click on the edited one asks for the picker. `FillStroke` adds the pair's swap and default buttons, named by the
-    /// host's [`ColorPanel::buttons`] when it gave them.
+    /// The foreground and background wells (the host's wells when it gave them): a click on the other well edits it, a
+    /// click on the edited one asks for the picker. `ForegroundBackground` keeps the foreground in front and frames the
+    /// edited chip; `FillStroke` draws the edited well in front and adds the pair's swap and default buttons, named by
+    /// the host's [`ColorPanel::buttons`] when it gave them.
     fn wells(&mut self, ui: &mut Ui) {
         let was = self.active;
         let mut active = was;
         let wells = self.inputs.wells.cloned().unwrap_or_else(|| {
             [PairWell::new(self.words.foreground.clone(), self.colors[0]), PairWell::new(self.words.background.clone(), self.colors[1])]
         });
-        let pair = SwatchPair::<()>::new(self.words.wells.clone(), wells, Bind::bound(&mut active)).popover(false).frame_active(true);
+        let pair = SwatchPair::<()>::new(self.words.wells.clone(), wells, Bind::bound(&mut active)).popover(false);
         let pair = match self.layout {
-            ColorPanelLayout::ForegroundBackground => pair,
+            ColorPanelLayout::ForegroundBackground => pair.frame_active(true),
             ColorPanelLayout::FillStroke => {
                 let [swap, default] =
                     self.inputs.buttons.cloned().unwrap_or_else(|| [self.words.swap_colors.clone(), self.words.default_colors.clone()]);

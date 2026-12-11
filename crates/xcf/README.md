@@ -3,7 +3,9 @@
 Reads GIMP XCF images, including gzip, bzip2 and XZ wrappers. The
 [XCF specification](https://developer.gimp.org/core/standards/xcf/) describes the
 image layout. [PROVENANCE.md](PROVENANCE.md) lists the wrapper references,
-dependency notices and the evidence for precision handling.
+dependency notices and the evidence for precision handling. Perceptual
+samples are supported only for the observed XCF 12 code 675 (32-bit float).
+Other unverified perceptual headers return an unknown-precision error.
 
 - `is_xcf`, `is_gzipped_xcf`, `gunzip`: recognise a file and inflate a compressed one.
 - `transport::probe` and `probe_prefix`: recognise XCF from a bounded prefix.
@@ -26,6 +28,19 @@ The reader repairs what GIMP writes wrongly: the length words of `PROP_COLORMAP`
 Layer modes, colour tags and composite settings stay numbers: what they mean to an application
 is not decided here. Paths, layer effects and text or vector layer data are not read (their
 presence is reported). There is no writer.
+
+## Tile framing
+
+The tile range checks derive from the [published XCF format specification](https://developer.gimp.org/core/standards/xcf/),
+using the sections “XCF file”, “Basic data types”, “Pixel data: Tiles”, “The hierarchy structure” and “Levels”
+as available on December 9, 2026. The first level lists a tile offset for each grid position and ends with a zero.
+A drawable's ordered tile data occupies one contiguous region and can appear before or after its level structure.
+The reader protects the parsed hierarchy header and the active level structure, including the tile table terminator.
+Dummy levels remain unused.
+
+The framing tests generate original byte fixtures from these layouts. They cover both pointer widths and
+structural boundaries. The reader-level uncompressed fixture checks a complete tile before its level table and
+rejects a short tile at the same boundary.
 
 ## Limits
 

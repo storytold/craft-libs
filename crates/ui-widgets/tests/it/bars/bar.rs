@@ -17,6 +17,7 @@ use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::commands::EditCommands;
+use craft_ui::runtime::env::LayerSize;
 use craft_ui::runtime::env::with_env;
 use craft_ui::style::GlyphRole;
 use craft_ui::testing::focus::AccessActionKind;
@@ -1227,8 +1228,9 @@ fn a_bar_whose_middle_drops_keeps_one_line_while_it_fits_and_centres_the_middle_
     }
 }
 
-/// The height of each option row of the open list of a select over three scales, shown in a status bar or not.
-fn scale_rows(in_status_bar: bool) -> Vec<f32> {
+/// The height of each option row of the open list of a select over three scales, shown in a status bar or not, with
+/// the app's `LayerSize` when `layer` names one.
+fn scale_rows(in_status_bar: bool, layer: Option<LayerSize>) -> Vec<f32> {
     let select = |ui: &mut egui::Ui| {
         let entries = [Entry::new(0u8, "8 Bit"), Entry::new(1u8, "Float"), Entry::new(2u8, "HDR")];
         Select::new("Signal scale", Bind::given(0u8), &entries).show(ui);
@@ -1240,18 +1242,34 @@ fn scale_rows(in_status_bar: bool) -> Vec<f32> {
             select(ui);
         }
     });
+    if let Some(layer) = layer {
+        fixture.root_value(layer);
+    }
     fixture.room(Vec2::new(480.0, 400.0)).settle();
     let field = *fixture.by_role(Role::COMBO_BOX).first().expect("the select");
     fixture.click(&field).settle();
     fixture.by_role(Role::LIST_BOX_OPTION).iter().map(|option| option.rect.height()).collect()
 }
 
-/// A pick list opened from a status bar's small controls is a layer of its own: its rows stand as tall as those of
-/// the same list opened outside any bar, not at the bar's small size.
+/// By default a pick list opened from a status bar's small controls stands at the bar's small size: its rows are
+/// shorter than those of the same list opened outside any bar, as before apps could start layers at the root size.
 #[trial]
-fn a_select_in_a_status_bar_opens_its_list_at_the_standard_row_height() {
-    let plain = scale_rows(false);
-    let in_bar = scale_rows(true);
+fn a_select_in_a_status_bar_opens_its_list_at_the_bars_size() {
+    let plain = scale_rows(false, None);
+    let in_bar = scale_rows(true, None);
+    assert_eq!(in_bar.len(), 3, "the bar's list shows its three options: {in_bar:?}");
+    assert_eq!(plain.len(), 3, "the plain list shows its three options: {plain:?}");
+    for (bar, standard) in in_bar.iter().zip(&plain) {
+        assert!(*bar < standard - SLACK, "a row of the status bar's list is {bar} tall, the standard list's {standard}");
+    }
+}
+
+/// Under `LayerSize::Root` a pick list opened from a status bar's small controls is a layer of its own: its rows stand
+/// as tall as those of the same list opened outside any bar, not at the bar's small size.
+#[trial]
+fn under_a_root_layer_size_a_status_bar_select_opens_its_list_at_the_standard_row_height() {
+    let plain = scale_rows(false, Some(LayerSize::Root));
+    let in_bar = scale_rows(true, Some(LayerSize::Root));
     assert_eq!(in_bar.len(), 3, "the bar's list shows its three options: {in_bar:?}");
     assert_eq!(plain.len(), 3, "the plain list shows its three options: {plain:?}");
     for (bar, standard) in in_bar.iter().zip(&plain) {
