@@ -10,7 +10,7 @@ use crate::dialog::{DialogHost, DialogId, DialogResult, DialogStack, StackDialog
 use crate::docking::group::GRIP_ABOVE;
 use crate::docking::{
     DockColumn, DockGripMarks, DockGroup, DockHeights, DockSizes, DockSpot, DockTargets, DragUnit, FlyoutHeight, FlyoutResize, GroupAt, GroupDrag,
-    GroupGrip, IconGroupSeparator, IconicColumn, PanelKey, PanelSpec, PanelTitle, Titles,
+    GroupGrip, HeaderPlace, IconGroupSeparator, IconicColumn, PanelKey, PanelSpec, PanelTitle, Titles,
 };
 use crate::popover::Popover;
 use crate::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
@@ -295,11 +295,12 @@ fn a_key_command_leaves_the_open_flyout_and_the_focus_in_it() {
     }
 }
 
-/// A group at `rect` with a host button in its header, before its tab strip (as an app's Cycle Display Sizes button
-/// shows there), and a search field and a button in its body; it reports the two buttons' ids.
-fn host_group(ui: &mut egui::Ui, rect: Rect, header: &Cell<Option<Id>>, body: &Cell<Option<Id>>) {
+/// A group at `rect` with a host button in its header at `header_place` (as an app's Cycle Display Sizes button shows
+/// there), and a search field and a button in its body; it reports the two buttons' ids.
+fn host_group(ui: &mut egui::Ui, rect: Rect, header_place: HeaderPlace, header: &Cell<Option<Id>>, body: &Cell<Option<Id>>) {
     let titles = Titles::from_content(vec![PanelTitle::new(PanelKey::new(1), "Swatches")]);
     let group = DockGroup::new(1usize, titles, PanelKey::new(1))
+        .header_place(header_place)
         .extra(|ui, _| header.set(Some(IconButton::new(IconId::new("settings")).label("Cycle").show(ui).id)));
     group.show_at(ui, rect, |ui, _| {
         let mut search = String::new();
@@ -312,6 +313,17 @@ fn host_group(ui: &mut egui::Ui, rect: Rect, header: &Cell<Option<Id>>, body: &C
 /// before the tab strip in the group's header, and not in a field a key would type into.
 #[trial]
 fn an_opened_flyout_focuses_its_panels_body_not_the_groups_header() {
+    assert_opened_flyout_focuses_body(HeaderPlace::Start);
+}
+
+/// The same with the host button after the tabs, where the header shows it in rows of its own.
+#[trial]
+fn an_opened_flyout_focuses_its_panels_body_with_end_placed_header_items() {
+    assert_opened_flyout_focuses_body(HeaderPlace::end(0.5));
+}
+
+/// Opens the flyout of a [`host_group`] with its host button at `header_place` and checks where the focus goes.
+fn assert_opened_flyout_focuses_body(header_place: HeaderPlace) {
     let (open, header, body) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(None)), Rc::new(Cell::new(None)));
     let (seen, in_header, in_body) = (Rc::clone(&open), Rc::clone(&header), Rc::clone(&body));
     let place = Rect::from_min_size(Pos2::ZERO, Vec2::new(RAIL, SCREEN.y));
@@ -323,7 +335,7 @@ fn an_opened_flyout_focuses_its_panels_body_not_the_groups_header() {
                 .within(screen())
                 .show_flyouts_at(ui, place, |_, at, ui, _| {
                     if let GroupAt::Show(rect) = at {
-                        host_group(ui, rect, &in_header, &in_body);
+                        host_group(ui, rect, header_place, &in_header, &in_body);
                     }
                     None
                 });
