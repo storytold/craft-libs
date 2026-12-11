@@ -2,8 +2,8 @@
 
 use super::popup::MenuStep;
 use crate::contract::{
-    Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Role,
-    Styled as _,
+    Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Resolved,
+    Role, Styled as _,
 };
 use crate::display::Kbd;
 use crate::list::RowStyleCx as _;
@@ -309,7 +309,8 @@ pub enum MenuShortcutType {
 ///   after the row.
 /// - [`keep_open`](MenuItem::keep_open) keeps the menus open when the row runs (a check row that toggles).
 /// - The mnemonic is the `&` letter of the label, else the first letter no earlier row of the level uses. The
-///   underline sits under that letter while Alt is held or the keyboard drives the menu, never on macOS.
+///   underline sits under that letter while Alt is held or the keyboard drives the menu, never on macOS. A label the
+///   bound command gives has no `&` markers: "Mirror & Cut" shows its `&`.
 /// - The level's active row paints with the shared row fill: the row the pointer moved onto (its `Menu` sets it
 ///   before the rows run), or the one the keyboard moved to.
 /// - A [`tint`](MenuItem::tint) (a user label colour) fills the row behind its content at a strength the theme keeps
@@ -547,8 +548,20 @@ impl<'a> MenuItem<'a> {
         Placed { lead, label: flow.rect(), sample, trail }
     }
 
-    fn register(&self, ctx: &Context, level: &MenuLevel, id: Id, label: &str, enabled: bool) {
-        level.register(ctx.cumulative_pass_nr(), id, label, self.mnemonic, enabled);
+    fn register(&self, ctx: &Context, level: &MenuLevel, resolved: &Resolved<'_>) {
+        level.register(ctx.cumulative_pass_nr(), resolved.id, &Self::marked_label(resolved), self.mnemonic, resolved.enabled);
+    }
+
+    /// The row's label as menu text with `&` markers. A label the bound command gives (its label, or its state's
+    /// title) is plain text: each `&` in it shows as written and marks no letter. A label the row was given keeps its
+    /// markers.
+    fn marked_label<'l>(resolved: &Resolved<'l>) -> Cow<'l, str> {
+        if resolved.label_from_command { Cow::Owned(mnemonic::literal(resolved.label)) } else { Cow::Borrowed(resolved.label) }
+    }
+
+    /// The text the row shows for its label: its markers dropped.
+    fn shown_label(resolved: &Resolved<'_>, env: &EnvView<'_>) -> String {
+        mnemonic::marked(&Self::marked_label(resolved), &env.folder()).0
     }
 
     /// The row's lead column with the gap after each of its slots: a slot for a mark (a check, a radio or a swatch) or
@@ -643,10 +656,10 @@ impl Component for MenuItem<'_> {
         let level = cx.env.get::<MenuLevel>();
         // The measuring run of the menu body registers the rows, so the real run's letters come from this pass's rows.
         if !self.heading {
-            self.register(cx.ui.ctx(), &level, cx.id, cx.resolved.label, cx.resolved.enabled);
+            self.register(cx.ui.ctx(), &level, cx.resolved);
         }
         let detail = self.detail_size(cx);
-        let text = mnemonic::marked(cx.resolved.label, &cx.env.folder()).0;
+        let text = Self::shown_label(cx.resolved, &cx.env);
         let run = TextRun::new(text.as_str()).role(self.label_look(cx.style).role);
         let label = if text.is_empty() { Vec2::ZERO } else { cx.layout_at(&run, f32::INFINITY).size() };
         let metrics = &cx.style.metrics;
@@ -698,7 +711,7 @@ impl Component for MenuItem<'_> {
         let level = cx.env.get::<MenuLevel>();
         self.chosen = self.entry == Some(true) && level.values() && level.value_mark() == ValueMark::Fill;
         let enabled = cx.resolved.enabled;
-        self.register(&ctx, &level, cx.id, cx.resolved.label, enabled);
+        self.register(&ctx, &level, cx.resolved);
         let (mut forward, mut back) = (false, false);
         while let Some((step, _)) = cx.intents().take_move() {
             match step {
@@ -821,7 +834,7 @@ impl Component for MenuItem<'_> {
         let command = cx.command.as_deref();
         let icons = cx.env.get::<MenuIcons>();
         let lead_column = self.lead_column(&cx.core.ctx, (side, gap), command, &level, icons);
-        let text = mnemonic::marked(cx.resolved.label, &cx.env.folder()).0;
+        let text = Self::shown_label(cx.resolved, &cx.env);
         let mark = self.mark(command, &level);
         let draw = ui.draw();
         let detail = self.detail.as_ref().map(|detail| cx.env.resolve(detail));
@@ -898,7 +911,7 @@ impl Component for MenuItem<'_> {
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let level = cx.env.get::<MenuLevel>();
-        access.name(Name::Text(mnemonic::marked(cx.resolved.label, &cx.env.folder()).0));
+        access.name(Name::Text(Self::shown_label(cx.resolved, &cx.env)));
         if self.heading {
             access.role(Role::HEADING);
             return;
