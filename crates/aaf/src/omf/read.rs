@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use craft_timeline::{FrameRate, Tick};
 
-use super::bento::Container;
+use super::bento::{Container, MAX_ESSENCE_BYTES};
 use crate::model::{CClip, CItem, CKind, CTrack, CTransition, Composition, Document, Gain, Source, units_to_ticks};
 use crate::{Error, Report, Result};
 
@@ -82,14 +82,7 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
     let md = r.refs(head, "OMFI:HEAD:MediaData");
     let md =
         if md.is_empty() { c.objects.keys().copied().filter(|&o| matches!(class_of(o).as_ref(), Some(b"WAVE" | b"AIFC"))).collect() } else { md };
-    for m in md {
-        let Some(id) = r.uid(m, "OMFI:MDAT:MobID") else { continue };
-        if let Some(d) = c.get(m, "OMFI:WAVE:Data") {
-            r.media.insert(id, d);
-        } else if let Some(d) = c.get(m, "OMFI:AIFC:Data") {
-            r.media.insert(id, d);
-        }
-    }
+    r.media = embedded_media(&c, &md, MAX_ESSENCE_BYTES, r.report);
     let cmobs: Vec<u32> = mob_list.iter().copied().filter(|&m| class_of(m) == Some(*b"CMOB")).collect();
     let mut referenced = HashSet::new();
     let mut visited = HashSet::new();
@@ -117,6 +110,27 @@ fn read_with_budget(bytes: &[u8], report: &mut Report, budget: usize) -> Result<
         return Err(Error::Empty);
     }
     Ok(r.doc)
+}
+
+/// Reported when an embedded audio payload is too large to read.
+const ESSENCE_WARNING: &str = "embedded OMF audio is too large to import (the source is treated as external)";
+
+/// The embedded audio of the media data objects `md`, by mob id. A payload over `limit` bytes is left out
+/// and reported, not dropped silently.
+fn embedded_media(c: &Container, md: &[u32], limit: usize, report: &mut Report) -> HashMap<Uid, Vec<u8>> {
+    let mut media = HashMap::new();
+    for &m in md {
+        let Some(id) = c.get(m, "OMFI:MDAT:MobID").and_then(|v| v.get(..12).and_then(|b| Uid::try_from(b).ok())) else { continue };
+        let found = c.essence(m, "OMFI:WAVE:Data", limit).or_else(|| c.essence(m, "OMFI:AIFC:Data", limit));
+        match found {
+            Some(Ok(d)) => {
+                media.insert(id, d);
+            }
+            Some(Err(_)) => report.warn(ESSENCE_WARNING),
+            None => {}
+        }
+    }
+    media
 }
 
 impl R<'_, '_> {
@@ -646,6 +660,39 @@ mod tests {
         );
         // a search that ends without a clip is not a limit
         assert!(matches!(search(10, 10, |w| obj(w, b"FILL")), Ok(None)));
+    }
+
+    fn media_object(w: &mut Writer, class: &[u8; 4], data_prop: &str, data: &[u8]) -> u32 {
+        let m = obj(w, class);
+        w.set(m, "OMFI:MDAT:MobID", "omfi:UID", &[1u8; 12]);
+        w.set(m, data_prop, "omfi:DataValue", data);
+        m
+    }
+
+    #[test]
+    fn embedded_audio_over_the_metadata_limit_is_kept() {
+        for (class, prop) in [(b"WAVE", "OMFI:WAVE:Data"), (b"AIFC", "OMFI:AIFC:Data")] {
+            let mut w = Writer::new();
+            let m = media_object(&mut w, class, prop, &vec![3u8; (16 << 20) + 1]);
+            let bytes = w.finish();
+            let c = Container::open(&bytes).unwrap();
+            let mut report = Report::default();
+            let media = embedded_media(&c, &[m], MAX_ESSENCE_BYTES, &mut report);
+            assert_eq!(media.get(&[1u8; 12]).map(Vec::len), Some((16 << 20) + 1), "{prop}");
+            assert!(!report.mentions(ESSENCE_WARNING));
+        }
+    }
+
+    #[test]
+    fn embedded_audio_over_the_essence_limit_is_reported() {
+        let mut w = Writer::new();
+        let m = media_object(&mut w, b"WAVE", "OMFI:WAVE:Data", &[3u8; 100]);
+        let bytes = w.finish();
+        let c = Container::open(&bytes).unwrap();
+        let mut report = Report::default();
+        let media = embedded_media(&c, &[m], 99, &mut report);
+        assert!(media.is_empty());
+        assert!(report.mentions(ESSENCE_WARNING));
     }
 
     #[test]
