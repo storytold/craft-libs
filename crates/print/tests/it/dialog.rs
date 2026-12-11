@@ -14,9 +14,11 @@ use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, PanePager, Para
 use craft_ui::patterns::presets::{NamedPresetEvent, PresetRow};
 use craft_ui::primitives::TextureCache;
 use craft_ui::runtime::env::{Label, Scale};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::runtime::overlay::{self, CloseReason};
+use craft_ui::testing::input::key_press;
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::load::SizedTexture;
-use egui::{Color32, ColorImage, Pos2, Rect, Shape, TextureId, Ui, Vec2, pos2, vec2};
+use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Rect, Shape, TextureId, Ui, Vec2, pos2, vec2};
 
 /// The image box's size in paper points.
 const IMAGE_SIZE: Vec2 = Vec2::new(200.0, 300.0);
@@ -483,6 +485,22 @@ fn done_in_the_pass_that_accepts_a_held_print_closes_with_print() {
     fixture.release(&done);
     let answered = host.borrow_mut().take::<HostedPrint>().and_then(DialogResult::ok).expect("the accepted Print closes the dialog");
     assert_eq!(answered.finish, PrintFinish::Print);
+}
+
+/// Escape in the pass that releases Done cancels a held dialog and files no answer.
+#[trial]
+fn escape_in_the_pass_that_releases_done_cancels_held_print() {
+    let twice = Rc::new(Cell::new(false));
+    let (mut fixture, host) = held_print(&twice);
+    let done = fixture.by_label("Done").expect("the Done button");
+    fixture.press(&done);
+
+    let layer = overlay::top(fixture.ctx()).expect("the print dialog is the top layer");
+    overlay::request_close_when_shown(fixture.ctx(), layer, CloseReason::Escape);
+    fixture.frame(vec![pointer::release(done.center()), key_press(Key::Escape, Modifiers::NONE)]);
+
+    assert!(on_print(&host, HostedPrint::take_ok).flatten().is_none(), "Done files no answer on cancel");
+    assert!(matches!(host.borrow_mut().take::<HostedPrint>(), Some(DialogResult::Cancel)), "Escape cancels the held print in the release frame");
 }
 
 /// Letter paper in points.

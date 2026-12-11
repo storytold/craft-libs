@@ -1988,6 +1988,7 @@ impl StackDialog for HostedPrint {
         self.requests.extend(requests);
         match (finish, closed) {
             (_, Some(CloseReason::Activated)) if finish_held => Some(self.held.finish().map_or(DialogResult::Cancel, DialogResult::Ok)),
+            (Some(PrintFinish::Done), Some(_)) if self.hold => Some(DialogResult::Cancel),
             // A held dialog files Done for the app, as `choice: "done"` does, and closes once the app accepts it.
             (Some(PrintFinish::Done), _) if self.hold => {
                 if !self.held.is_waiting() {
