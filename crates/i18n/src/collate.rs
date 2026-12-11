@@ -34,9 +34,9 @@ impl Collator {
         let mut prefs: CollatorPreferences = Locale::try_from_str(&bcp47(locale)).unwrap_or(Locale::UNKNOWN).into();
         prefs.numeric_ordering = Some(CollationNumericOrdering::True);
         let options = CollatorOptions::default();
-        let collator = Data::new().ok().and_then(|data| {
-            icu_collator::Collator::try_new_unstable(&data, prefs, options)
-                .or_else(|_| icu_collator::Collator::try_new_unstable(&data, CollatorPreferences::default(), options))
+        let collator = Data::shared().as_ref().ok().and_then(|data| {
+            icu_collator::Collator::try_new_unstable(data, prefs, options)
+                .or_else(|_| icu_collator::Collator::try_new_unstable(data, CollatorPreferences::default(), options))
                 .ok()
         });
         Collator(collator)
@@ -83,8 +83,13 @@ fn bcp47(locale: &str) -> String {
 struct Data(LocaleFallbackProvider<BlobDataProvider>);
 
 impl Data {
+    fn shared() -> &'static Result<Data, DataError> {
+        static DATA: std::sync::OnceLock<Result<Data, DataError>> = std::sync::OnceLock::new();
+        DATA.get_or_init(Self::new)
+    }
+
     fn new() -> Result<Data, DataError> {
-        let blob = BlobDataProvider::try_new_from_static_blob(include_bytes!("../data/collation.postcard"))?;
+        let blob = crate::blob::collation()?;
         Ok(Data(LocaleFallbackProvider::new(blob, LocaleFallbacker::new().static_to_owned())))
     }
 }

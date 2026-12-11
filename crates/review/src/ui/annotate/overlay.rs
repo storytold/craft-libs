@@ -6,7 +6,7 @@ use craft_behavior::{IconId, Input, Metrics};
 use craft_ui::canvas::canvas_space;
 use craft_ui::contract::{Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role};
 use craft_ui::fonts::FontRef;
-use craft_ui::primitives::{DataWidth, DocRun, DocText, Draw, Handle, HandleShape, IconSpec, PaintShape, StrokeWidth};
+use craft_ui::primitives::{DataWidth, DocRun, DocText, Draw, FlagMark, Handle, HandleShape, IconSpec, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, DataColor, HandleLook, StateSet, StyleColor, StyleCx};
 use egui::{CornerRadius, Pos2, Response};
@@ -30,8 +30,6 @@ pub(super) fn ellipse_points(rect: Rect) -> Vec<Point> {
 /// An arrow head's length and a cloud scallop's width, in stroke widths.
 const ARROW_HEAD: f32 = 6.0;
 const CLOUD_BUMP: f32 = 8.0;
-/// A squiggle's wavelength, in stroke widths.
-const WAVE: f32 = 4.0;
 /// The points a cloud scallop is drawn with.
 const SCALLOP_STEPS: u32 = 8;
 
@@ -125,12 +123,7 @@ fn paint_annotation(draw: &Draw<'_>, a: &Annotation, to_screen: &impl Fn(Point) 
             for r in quads() {
                 let y = if matches!(a.kind, K::StrikeOut | K::ReplaceText) { r.center().y } else { r.bottom() };
                 if a.kind == K::Squiggly {
-                    let (amplitude, length) = (width, width * WAVE);
-                    let steps = (r.width() / length * 2.0).ceil().max(1.0) as usize;
-                    let wave: Vec<Pos2> = (0..=steps)
-                        .map(|i| egui::pos2(r.left() + r.width() * i as f32 / steps as f32, y + if i % 2 == 0 { -amplitude } else { amplitude }))
-                        .collect();
-                    line(PaintShape::Path(wave));
+                    draw.flag_mark(egui::pos2(r.left(), y), egui::pos2(r.right(), y), FlagMark::Wave, DataWidth::points(width), color);
                 } else {
                     line(PaintShape::Path(vec![egui::pos2(r.left(), y), egui::pos2(r.right(), y)]));
                 }

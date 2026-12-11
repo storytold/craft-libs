@@ -16,7 +16,8 @@ use serde::{Deserialize, Serialize};
 pub mod production;
 pub use metadata::{LibraryIndex, LibraryTrashEntry, MAX_RECENT_FILES, RecentFiles};
 pub use production::{
-    CombineOp, GroupKind, Operation, OperationKind, OperationSettings, Process, SendAssign, ShapeProduction, SourceGroup, Strategy, Tab,
+    CombineOp, FillGradient, FillPattern, GroupKind, MAX_PATTERN_DATA, Operation, OperationKind, OperationSettings, PATTERN_TILE_MM, Process,
+    SendAssign, ShapeProduction, SourceGroup, Strategy, Tab,
 };
 
 /// Native format identity and supported version, defined by the shared wire-format crate.
@@ -132,7 +133,7 @@ pub enum Tip {
     Wide,
 }
 
-fn is_false(value: &bool) -> bool {
+pub(crate) fn is_false(value: &bool) -> bool {
     !*value
 }
 
@@ -173,6 +174,13 @@ pub struct TextSpec {
     /// the shape since its text was laid out.
     #[serde(default = "identity", skip_serializing_if = "is_identity")]
     pub transform: [f64; 6],
+    /// Area text: lines wrap at this width in millimetres (Silhouette Studio's wrap bar).
+    /// `None` is point text, which breaks only at newlines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap_width_mm: Option<f64>,
+    /// An underline under every line, part of the cut outline.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub underline: bool,
 }
 
 /// A font by family and style, optionally from a font file.
@@ -289,6 +297,10 @@ pub struct RasterImage {
     pub width_px: u32,
     pub height_px: u32,
     pub png_base64: std::sync::Arc<str>,
+    /// The pixels as placed, before any erase or clean-up, so a restore brush can bring them
+    /// back. Absent when the image was never edited (and in older files).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_png_base64: Option<std::sync::Arc<str>>,
 }
 
 impl RasterImage {
@@ -301,6 +313,9 @@ impl RasterImage {
         }
         if self.png_base64.len() > MAX_IMAGE_DATA {
             return Err(DocError::Model(format!("image {}: pixel data exceeds the 128 MiB limit", self.id)));
+        }
+        if self.original_png_base64.as_ref().is_some_and(|o| o.len() > MAX_IMAGE_DATA) {
+            return Err(DocError::Model(format!("image {}: original pixel data exceeds the 128 MiB limit", self.id)));
         }
         Ok(())
     }
@@ -548,6 +563,18 @@ impl Document {
             return Err(DocError::Model(format!("a document holds at most {MAX_IMAGES} images")));
         }
         self.images.iter().try_for_each(RasterImage::validate)?;
+        let mut fills = self.shapes.iter().collect::<Vec<_>>();
+        while let Some(shape) = fills.pop() {
+            if let Some(pattern) = &shape.production.fill_pattern {
+                pattern.validate()?;
+            }
+            if let Some(gradient) = &shape.production.fill_gradient {
+                gradient.validate()?;
+            }
+            if let Some(group) = &shape.production.group {
+                fills.extend(&group.members);
+            }
+        }
         let mut ids = std::collections::BTreeSet::new();
         for shape in &self.shapes {
             if !ids.insert(shape.id) {
@@ -690,6 +717,50 @@ pub fn load_from(path: &str) -> Result<Document, DocError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pattern_fills_round_trip_and_bad_ones_are_refused() {
+        let mut doc = Document::default();
+        let mut square = BezPath::new();
+        square.move_to((0.0, 0.0));
+        square.line_to((10.0, 0.0));
+        square.line_to((10.0, 10.0));
+        square.close_path();
+        let id = doc.push_shape(0, square).unwrap().id;
+        let pattern = FillPattern { png_base64: "iVBORw0KGgo=".into(), tile_mm: 25.0, angle_deg: 15.0 };
+        doc.get_shape_mut(id).unwrap().production.fill_pattern = Some(Box::new(pattern.clone()));
+        let back = Document::load_json(&doc.save_json().unwrap()).unwrap();
+        assert_eq!(back.get_shape(id).unwrap().production.fill_pattern.as_deref(), Some(&pattern));
+        for bad in [
+            FillPattern { tile_mm: f64::NAN, ..pattern.clone() },
+            FillPattern { tile_mm: 0.0, ..pattern.clone() },
+            FillPattern { angle_deg: f64::INFINITY, ..pattern.clone() },
+            FillPattern { png_base64: "".into(), ..pattern.clone() },
+        ] {
+            doc.get_shape_mut(id).unwrap().production.fill_pattern = Some(Box::new(bad));
+            assert!(doc.validate().is_err());
+        }
+        doc.get_shape_mut(id).unwrap().production.fill_pattern = None;
+        let gradient = FillGradient { from: "#ff0000".into(), to: "#0000ff".into(), angle_deg: 90.0 };
+        doc.get_shape_mut(id).unwrap().production.fill_gradient = Some(Box::new(gradient.clone()));
+        let back = Document::load_json(&doc.save_json().unwrap()).unwrap();
+        assert_eq!(back.get_shape(id).unwrap().production.fill_gradient.as_deref(), Some(&gradient));
+        let mut nested = doc.clone();
+        let mut member = nested.get_shape(id).unwrap().clone();
+        member.production.fill_pattern = Some(Box::new(pattern.clone()));
+        let path = member.path.clone();
+        nested.get_shape_mut(id).unwrap().production.group =
+            Some(Box::new(SourceGroup { kind: GroupKind::Combine(CombineOp::Unite), members: vec![member], path }));
+        assert_eq!(Document::load_json(&nested.save_json().unwrap()).unwrap(), nested);
+        for bad in [
+            FillGradient { from: "red".into(), ..gradient.clone() },
+            FillGradient { to: "#12345g".into(), ..gradient.clone() },
+            FillGradient { angle_deg: f64::NAN, ..gradient.clone() },
+        ] {
+            doc.get_shape_mut(id).unwrap().production.fill_gradient = Some(Box::new(bad));
+            assert!(doc.validate().is_err());
+        }
+    }
     use crate::geom::Point;
 
     fn rect_path(x: f64, y: f64, w: f64, h: f64) -> BezPath {
@@ -761,6 +832,8 @@ mod tests {
             flow: TextFlow::Curve { diameter_mm: 50.0 },
             letters: vec![LetterOffset { index: 1, dx_mm: 1.0, ..LetterOffset::default() }],
             transform: IDENTITY_TRANSFORM,
+            wrap_width_mm: Some(80.0),
+            underline: true,
         }));
         let back = Document::load_json(&doc.save_json().unwrap()).unwrap();
         assert_eq!(doc, back);
@@ -805,6 +878,45 @@ mod tests {
     }
 
     #[test]
+    fn parity_fields_round_trip_stay_out_of_plain_files_and_are_checked() {
+        let mut doc = sample();
+        let plain = doc.save_json().unwrap();
+        for key in ["stroke_width_mm", "isometric", "wrap_width_mm", "underline", "original_png_base64"] {
+            assert!(!plain.contains(key), "a plain document saves as before: {key}");
+        }
+        doc.shapes[0].production.stroke_width_mm = Some(0.5);
+        doc.grid.isometric = true;
+        doc.push_image(RasterImage {
+            id: 0,
+            name: "photo".to_string(),
+            x_mm: 0.0,
+            y_mm: 0.0,
+            width_mm: 10.0,
+            height_mm: 5.0,
+            width_px: 2,
+            height_px: 1,
+            png_base64: "AAAA".into(),
+            original_png_base64: Some("BBBB".into()),
+        })
+        .unwrap();
+        let back = Document::load_json(&doc.save_json().unwrap()).unwrap();
+        assert_eq!(back, doc);
+        // Out-of-range values are refused, not saved.
+        let mut bad = doc.clone();
+        bad.shapes[0].production.stroke_width_mm = Some(f64::NAN);
+        assert!(bad.validate().is_err());
+        bad.shapes[0].production.stroke_width_mm = Some(-1.0);
+        assert!(bad.validate().is_err());
+        // A bad width inside a Combine's kept members is caught too.
+        let mut nested = doc.clone();
+        let mut member = nested.shapes[0].clone();
+        member.production.stroke_width_mm = Some(-1.0);
+        nested.shapes[0].production.group =
+            Some(Box::new(SourceGroup { kind: GroupKind::Combine(CombineOp::Unite), members: vec![member], path: nested.shapes[0].path.clone() }));
+        assert!(nested.validate().is_err());
+    }
+
+    #[test]
     fn images_round_trip_and_share_the_id_counter() {
         let mut doc = canvas_sample();
         let id = doc
@@ -818,6 +930,7 @@ mod tests {
                 width_px: 2,
                 height_px: 1,
                 png_base64: "AAAA".into(),
+                original_png_base64: None,
             })
             .unwrap();
         assert_eq!(id, 3);

@@ -1,7 +1,7 @@
 //! Focus movement: Tab and F6, roving groups, initial focus, restore, programmatic requests and focus after
 //! removal. Every movement reads last pass's registrations and returns the egui changes to apply.
 
-use super::{Act, BeginIn, FocusOrigin, FocusTarget, Initial, PickedIn, State, Stop, StopKey, StopRec, TabReach};
+use super::{Act, BeginIn, DialogFocus, FocusOrigin, FocusTarget, Initial, PickedIn, State, Stop, StopKey, StopRec, TabReach};
 use crate::runtime::egui::focus as egui_focus;
 use crate::runtime::egui::memory::FastMap;
 use craft_behavior::nav::step;
@@ -193,6 +193,7 @@ impl State {
         self.open.clear();
         self.body_from.clear();
         self.body_end.clear();
+        self.slots.clear();
         self.entered = false;
         self.asked = false;
         self.candidates_seen = 0;
@@ -284,6 +285,8 @@ impl State {
         let moved = self.focus_now != Some(stop.root) || self.focused.get(&stop.root) != Some(&stop.key());
         if moved {
             self.arrived = Some((self.frame, stop.key(), origin));
+            // This is the event source; held focus and pointer/removal moves are not keyboard arrivals.
+            self.own_arrival = matches!(origin, FocusOrigin::Request | FocusOrigin::Open).then(|| stop.key());
         }
         self.focused.insert(stop.root, stop.key());
         self.focus_now = Some(stop.root);
@@ -944,17 +947,30 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
     });
     // The body's first Tab entry, at its arrival member. The footer's and the header's buttons with no default take no
     // focus, so Enter does not answer one that was never chosen.
-    let in_body = (policy.initial == Initial::FirstField)
+    // A dialog with the default first focus opens on nothing where the root says so; one that asks for its field
+    // (`Initial::Field`) takes it whatever the root says.
+    let initial = match policy.initial {
+        Initial::FirstField if state.dialog_focus == DialogFocus::Unfocused && policy.kind == ScopeKind::Dialog => Initial::Keep,
+        Initial::Field => Initial::FirstField,
+        initial => initial,
+    };
+    let in_body = matches!(initial, Initial::FirstField | Initial::Control)
         .then(|| {
             let body = Lists { stops: &stops[..body.unwrap_or(stops.len()).min(stops.len())], ..lists };
-            body.entries(|_| true, true).into_iter().next().map(|entry| entry.arrival().clone())
+            let mut entries = body.entries(|_| true, true).into_iter().map(|entry| entry.arrival().clone());
+            // `Control` passes over the fields a key types into.
+            entries.find(|rec| initial != Initial::Control || !rec.stop.text)
         })
         .flatten();
-    let pick = match policy.initial {
+    let pick = match initial {
         Initial::First => entry.as_ref(),
         Initial::Default => stops.iter().find(|rec| rec.stop.default).or(entry.as_ref()),
-        Initial::FirstField => stops.iter().find(|rec| rec.stop.text).or_else(|| stops.iter().find(|rec| rec.stop.default)).or(in_body.as_ref()),
+        // Read-only text is press-only (Tab passes over it), so it is not the field a dialog opens on.
+        Initial::FirstField => {
+            stops.iter().find(|rec| rec.stop.text && !rec.stop.press_only).or_else(|| stops.iter().find(|rec| rec.stop.default)).or(in_body.as_ref())
+        }
         Initial::Key(name) => stops.iter().find(|rec| rec.stop.name == Some(name)),
+        Initial::Control => in_body.as_ref(),
         _ => None,
     };
     match pick.cloned() {
@@ -973,6 +989,7 @@ pub(super) fn begin(state: &mut State, input: BeginIn) -> (Vec<Act>, Vec<String>
     state.focus_now = input.focused;
     state.tab_all_controls = input.tab_all_controls;
     state.dialog_tab = input.dialog_tab;
+    state.dialog_focus = input.dialog_focus;
     state.press.rotate(input.focused);
     let mut acts = Vec::new();
     let mut announcements = Vec::new();
@@ -1040,6 +1057,7 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
         keys,
         menu_bar: std::mem::take(&mut state.menu_bar),
         menu_bar_by_claim: std::mem::take(&mut state.menu_bar_by_claim),
+        menu_bar_without_alt: std::mem::take(&mut state.menu_bar_without_alt),
         canvas: if stop.is_none() { state.stops.iter().find(|rec| rec.stop.keys.chrome_key).map(|rec| rec.stop.id) } else { None },
         foreign: false,
         tab_in_egui: false,

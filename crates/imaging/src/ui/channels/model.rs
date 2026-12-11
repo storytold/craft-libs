@@ -122,12 +122,23 @@ pub struct ChannelRow<K> {
     /// number outside 1 to 9 shows none. The panel numbers the composite, colour, alpha and spot rows itself and
     /// ignores this on them.
     pub shortcut_number: Option<u8>,
+    /// On a Quick Mask row, disable Save Selection and let the footer's Delete report this row to the host.
+    pub quick_mask_footer: bool,
 }
 
 impl<K> ChannelRow<K> {
     /// A visible, untargeted row.
     pub fn new(key: K, kind: ChannelKind, name: impl Into<String>) -> Self {
-        Self { key, kind, name: name.into(), visible: true, targeted: false, allow_color_deletion: false, shortcut_number: None }
+        Self {
+            key,
+            kind,
+            name: name.into(),
+            visible: true,
+            targeted: false,
+            allow_color_deletion: false,
+            shortcut_number: None,
+            quick_mask_footer: false,
+        }
     }
 
     pub(super) fn can_delete_color(&self) -> bool {
