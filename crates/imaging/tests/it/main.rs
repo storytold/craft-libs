@@ -22,6 +22,7 @@ pub(crate) mod hosted_dialogs;
 pub(crate) mod layer_style;
 pub(crate) mod layer_style_blend_list;
 pub(crate) mod layer_style_blend_wheel;
+pub(crate) mod layer_style_name_field;
 pub(crate) mod layer_style_range_alerts;
 pub(crate) mod liquify;
 pub(crate) mod live_preview;
