@@ -871,6 +871,40 @@ fn adopting_a_document_renumbers_what_it_refers_to() {
 }
 
 #[test]
+fn adopted_comments_take_free_ids_once_ours_reach_the_largest() {
+    use crate::Comment;
+    // A file can use any comment id, u32::MAX included. Ours end at it, or one short of it.
+    for high in [u32::MAX, u32::MAX - 1] {
+        let mut ours = doc(&["ours"]);
+        for (id, who) in [(0, "Us"), (high, "Us too")] {
+            let part = ours.add_part(PartKind::Comment, Vec::new());
+            ours.comments.insert(id, Comment { author: who.into(), part, ..Comment::default() });
+        }
+        let mut theirs = doc(&["theirs"]);
+        for (id, who) in [(0, "Them"), (1, "Them too")] {
+            let part = theirs.add_part(PartKind::Comment, Vec::new());
+            theirs.comments.insert(id, Comment { author: who.into(), part, ..Comment::default() });
+            theirs.insert_object(&Pos::body(0, 0), InlineObject::CommentStart { id }, &CharProps::default()).unwrap();
+        }
+
+        let frag = ours.adopt(theirs);
+        let Some(Block::Para(p)) = frag.blocks.first() else { panic!() };
+        let mut anchored: Vec<&str> = p
+            .objects
+            .iter()
+            .filter_map(|o| match o {
+                InlineObject::CommentStart { id } => ours.comments.get(id).map(|c| c.author.as_str()),
+                _ => None,
+            })
+            .collect();
+        anchored.sort_unstable();
+        assert_eq!(anchored, ["Them", "Them too"], "our largest id {high}");
+        assert_eq!(ours.comments.len(), 4, "our largest id {high}");
+        assert_eq!(ours.comments[&high].author, "Us too");
+    }
+}
+
+#[test]
 fn a_kept_character_style_leaves_what_it_doesnt_set_to_the_paragraph_style() {
     use crate::styles::{Style, StyleKind, StyleSheet};
     let mut ours = doc(&["ours"]);
@@ -1037,4 +1071,32 @@ fn an_adopted_notes_text_box_gets_a_story_of_its_own() {
     let part = &ours.parts[&story];
     assert_eq!(part.kind, PartKind::TextBox);
     assert!(matches!(part.blocks.first().map(|b| &**b), Some(Block::Para(p)) if p.text == "their box"));
+}
+
+#[test]
+fn adopted_table_revisions_keep_their_authors() {
+    use crate::props::{PropChange, TableProps};
+    use crate::{Revision, RevisionKind};
+
+    let mut ours = Document::from_text("before");
+    ours.revisions.push(Revision::new(RevisionKind::Insert, "Existing", ""));
+    let mut theirs = Document::new();
+    theirs.revisions = vec![
+        Revision::new(RevisionKind::Insert, "Row author", ""),
+        Revision::new(RevisionKind::Delete, "Cell author", ""),
+        Revision::new(RevisionKind::Format, "Formatting author", ""),
+    ];
+    let mut table = crate::Table::new(1, 1, 200.0);
+    let row = &mut table.rows[0];
+    row.props.ins = Some(0);
+    row.cells[0].props.del = Some(1);
+    row.props.exceptions = Some(Box::new(TableProps { fmt_change: PropChange::boxed(2, TableProps::default()), ..Default::default() }));
+    theirs.body = vec![Arc::new(Block::Table(table))];
+
+    let fragment = ours.adopt(theirs);
+    let row = &fragment.blocks[0].as_table().unwrap().rows[0];
+    let author = |index: u32| ours.revisions[index as usize].author.as_str();
+    assert_eq!(author(row.props.ins.unwrap()), "Row author");
+    assert_eq!(author(row.cells[0].props.del.unwrap()), "Cell author");
+    assert_eq!(author(row.props.exceptions.as_ref().unwrap().fmt_change.as_ref().unwrap().rev), "Formatting author");
 }

@@ -14,6 +14,8 @@ pub struct Scenario {
 
 /// Every scenario, in report order.
 pub const SCENARIOS: &[Scenario] = &[
+    Scenario { name: "memo-regions-stationary", description: "400 buttons in 20 stationary memo regions", no_discard: false },
+    Scenario { name: "memo-regions-changing", description: "400 buttons in 20 memo regions, one rebuilt each frame", no_discard: false },
     Scenario { name: "inspector-500-fields", description: "an inspector of 500 Field rows", no_discard: false },
     Scenario { name: "inspector-1000-fields", description: "an inspector of 1,000 Field rows", no_discard: false },
     Scenario { name: "virtual-list-10000", description: "a 10,000-item virtual list", no_discard: false },
