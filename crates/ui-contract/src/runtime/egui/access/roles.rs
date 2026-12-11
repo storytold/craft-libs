@@ -33,6 +33,8 @@ impl Role {
     pub const SPIN_BUTTON: Role = Role::Node(accesskit::Role::SpinButton);
     /// A progress bar.
     pub const PROGRESS_INDICATOR: Role = Role::Node(accesskit::Role::ProgressIndicator);
+    /// A meter: a gauge of a level, with no input.
+    pub const METER: Role = Role::Node(accesskit::Role::Meter);
     /// A scroll bar.
     pub const SCROLL_BAR: Role = Role::Node(accesskit::Role::ScrollBar);
     /// A splitter between panes.

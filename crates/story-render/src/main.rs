@@ -438,11 +438,18 @@ fn main() -> ExitCode {
         let _ = writeln!(std::io::stderr(), "story-render: no story matches; is the component's crate among this bin's features?");
         return ExitCode::FAILURE;
     }
+    // The stories' command sets (a tool rail's tools, say) load as in the gallery; the selection is per thread.
+    if !craft_ui_gallery::registry().install_story_sets() {
+        let _ = writeln!(std::io::stderr(), "story-render: the selected story commands are invalid");
+        return ExitCode::FAILURE;
+    }
     let done: Vec<Mutex<Option<Done>>> = jobs.iter().map(|_| Mutex::new(None)).collect();
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for _ in 0..options.threads.max(1).min(jobs.len()) {
             scope.spawn(|| {
+                // Checked valid above, on the main thread.
+                let _ = craft_ui_gallery::registry().install_story_sets();
                 let env = root_env(&options);
                 let mut renderer = Renderer::new();
                 loop {

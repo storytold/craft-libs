@@ -52,8 +52,11 @@ pub fn esds_object_type(raw: &[u8]) -> Option<u8> {
     raw.get(p).copied()
 }
 
-/// E-AC-3 `ec-3` entry: the program-layout fields are the 24 bits starting at byte 2 of the
-/// descriptor, then `bsmod(5) | acmod(3) | lfeon(1)`. Matches FFmpeg's `dec3` demuxer.
+/// E-AC-3 `ec-3` entry (ETSI TS 102 366 Annex F): the first independent substream's 24 bits start
+/// at byte 2, ending `acmod(3) | lfeon(1) | reserved(3) | num_dep_sub(4)`. With dependent
+/// substreams the 9-bit `chan_loc` follows, and the channels it names add to the independent
+/// substream's, so 3/2+LFE with the rear pair (`chan_loc` 2) is 7.1. A descriptor too short for
+/// its `chan_loc` counts the independent substream alone.
 pub fn dec3_layout(payload: &[u8]) -> Option<(u32, u32)> {
     if payload.len() < 5 {
         return None;
@@ -61,8 +64,21 @@ pub fn dec3_layout(payload: &[u8]) -> Option<(u32, u32)> {
     let bits = u32::from(payload[2]) << 16 | u32::from(payload[3]) << 8 | u32::from(payload[4]);
     let acmod = ((bits >> 9) & 0x7) as u8;
     let lfeon = bits & 0x100 != 0;
-    let channels = dac3_channels(acmod, lfeon)?;
+    let mut channels = dac3_channels(acmod, lfeon)?;
+    let dependents = (bits >> 1) & 0xF;
+    if dependents > 0
+        && let Some(&low) = payload.get(5)
+    {
+        channels += chan_loc_channels((bits & 1) << 8 | u32::from(low));
+    }
     Some((0, channels))
+}
+
+/// Channels named by an E-AC-3 `chan_loc` field (ETSI TS 102 366 Table F.6.1): Lc/Rc, Lrs/Rrs,
+/// Cs, Ts, Lsd/Rsd, Lw/Rw, Lvh/Rvh, Cvh and LFE2 from bit 0 up; the pairs count twice.
+fn chan_loc_channels(chan_loc: u32) -> u32 {
+    const PER_BIT: [u32; 9] = [2, 2, 1, 1, 2, 2, 2, 1, 1];
+    PER_BIT.iter().enumerate().filter(|&(bit, _)| chan_loc >> bit & 1 != 0).map(|(_, &n)| n).sum()
 }
 
 /// AC-3 `ac-3` entry: `dac3` begins with the syncframe bitstream information: sample rate code,
@@ -101,6 +117,19 @@ mod tests {
         for end in 0..esds.len() {
             assert_eq!(esds_object_type(&esds[..end]), None);
         }
+    }
+    #[test]
+    fn dec3_counts_the_channels_of_dependent_substreams() {
+        // 640 kbps, 48 kHz, bsid 16, 3/2+LFE with one dependent substream carrying the rear pair.
+        let seven_one = [0x14, 0, 0x20, 0x0f, 0x02, 0x02];
+        assert_eq!(dec3_layout(&seven_one), Some((0, 8)));
+        // The same core without dependents is 5.1, and a missing chan_loc byte counts it alone.
+        assert_eq!(dec3_layout(&[0x14, 0, 0x20, 0x0f, 0x00]), Some((0, 6)));
+        assert_eq!(dec3_layout(&seven_one[..5]), Some((0, 6)));
+        // chan_loc bit 8 (LFE2) is the last bit of byte 4: one more channel.
+        assert_eq!(dec3_layout(&[0x14, 0, 0x20, 0x0f, 0x03, 0x00]), Some((0, 7)));
+        // Lc/Rc (bit 0) and Cs (bit 2): three more channels.
+        assert_eq!(dec3_layout(&[0x14, 0, 0x20, 0x0f, 0x02, 0x05]), Some((0, 9)));
     }
     #[test]
     fn short_records_and_temporal_layers() {

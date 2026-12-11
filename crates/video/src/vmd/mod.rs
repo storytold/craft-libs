@@ -400,3 +400,26 @@ impl Window {
         self.at = (self.at + 1) & 0xFFF;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft_media_testkit::vmd::{Spec, build};
+
+    /// A frame that says it unpacks to 4 GiB is unpacked only as far as its 16x2 picture can
+    /// use: four bytes a pixel and 1,024 more.
+    #[test]
+    fn lz_unpacking_stops_at_what_a_picture_can_use() {
+        let mut spec = Spec::new(16, 2);
+        spec.unpack = u32::MAX;
+        let mut d = Decoder::new(&build(&spec, &[])).unwrap();
+        // 4 GiB declared; long chains of 273 bytes from the window's fill, 87,360,000 bytes in all
+        let mut data = vec![0x82, 0xFF, 0xFF, 0xFF, 0xFF, 0x34, 0x12, 0x78, 0x56];
+        for _ in 0..40_000 {
+            data.push(0);
+            data.extend([0x00, 0x0F, 0xFF].repeat(8));
+        }
+        d.decode(Rect { left: 0, top: 0, right: 15, bottom: 1 }, false, &data).unwrap();
+        assert_eq!(d.unpacked.len(), 32 * 4 + 1024, "unpacked past what the picture can use");
+    }
+}

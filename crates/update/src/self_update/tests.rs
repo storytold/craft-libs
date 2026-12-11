@@ -971,6 +971,27 @@ fn a_standalone_macos_program_needs_a_release_with_a_tarball() {
         // the bundle installs from the disk image
         assert!(installs_from(app, &Install::MacApp(PathBuf::from("/Applications/SoundCraft.app")), &release, mac), "{arch:?}");
     }
+    let split = release_with(&[
+        "soundcraft-0.20.0-macos-aarch64.dmg",
+        "soundcraft-0.20.0-macos-x86_64.dmg",
+        "soundcraft-cli-0.20.0-macos-aarch64.zip",
+        "soundcraft-cli-0.20.0-macos-x86_64.zip",
+    ]);
+    let split_with_tarball = release_with(&[
+        "soundcraft-0.20.0-macos-aarch64.dmg",
+        "soundcraft-0.20.0-macos-x86_64.dmg",
+        "soundcraft-0.20.0-macos-aarch64.tar.gz",
+        "soundcraft-0.20.0-macos-x86_64.tar.gz",
+    ]);
+    let arm_tarball_only = release_with(&["soundcraft-0.20.0-macos-aarch64.tar.gz"]);
+    for arch in [crate::Arch::Arm64, crate::Arch::X64] {
+        let mac = Some(Platform { os: crate::Os::MacOs, arch });
+        assert!(!installs_from(app, &standalone, &split, mac), "{arch:?}");
+        assert!(installs_from(app, &standalone, &split_with_tarball, mac), "{arch:?}");
+        assert!(installs_from(app, &Install::MacApp(PathBuf::from("/Applications/SoundCraft.app")), &split, mac), "{arch:?}");
+    }
+    assert!(installs_from(app, &standalone, &arm_tarball_only, Some(Platform { os: crate::Os::MacOs, arch: crate::Arch::Arm64 })));
+    assert!(!installs_from(app, &standalone, &arm_tarball_only, Some(Platform { os: crate::Os::MacOs, arch: crate::Arch::X64 })));
 }
 
 /// A helper whose wait ends with the old app still running installs nothing, starts no
@@ -1379,4 +1400,87 @@ fn nextest_archive_binaries_do_not_update_themselves() {
         std::os::unix::fs::symlink(external, &metadata).unwrap();
         assert!(!is_development_build(&exe, false), "symlink inventory is not evidence");
     }
+}
+
+/// A minimal Windows program: DOS header, PE headers with `magic` and, when given, a certificate
+/// table entry of `length` bytes and type `kind`, after `body` bytes of program.
+fn pe_with_certificate(magic: u16, cert: Option<(u32, u16)>, body: usize) -> Vec<u8> {
+    let pe = 0x80usize;
+    let directories = if magic == 0x20b { 112 } else { 96 };
+    let headers = pe + 24 + directories + 16 * 8;
+    let cert_at = headers + body;
+    let mut file = vec![0u8; cert_at];
+    file[..2].copy_from_slice(b"MZ");
+    file[0x3c..0x40].copy_from_slice(&u32::try_from(pe).unwrap().to_le_bytes());
+    file[pe..pe + 4].copy_from_slice(b"PE\0\0");
+    file[pe + 24..pe + 26].copy_from_slice(&magic.to_le_bytes());
+    let optional = pe + 24;
+    file[optional + directories - 4..optional + directories].copy_from_slice(&16u32.to_le_bytes());
+    if let Some((length, kind)) = cert {
+        let entry = optional + directories + 4 * 8;
+        file[entry..entry + 4].copy_from_slice(&u32::try_from(cert_at).unwrap().to_le_bytes());
+        file[entry + 4..entry + 8].copy_from_slice(&length.to_le_bytes());
+        file.extend_from_slice(&length.to_le_bytes());
+        file.extend_from_slice(&0x0200u16.to_le_bytes());
+        file.extend_from_slice(&kind.to_le_bytes());
+        file.resize(cert_at + length as usize, 0);
+    }
+    file
+}
+
+/// The signature check reads the certificate table's entry from the headers, for 32- and 64-bit
+/// programs, and finds no signature in an unsigned program, a non-PKCS #7 entry or a broken file.
+#[trial]
+fn a_signature_entry_is_found_from_the_headers() {
+    let found = |bytes: Vec<u8>| has_signature_entry(&mut std::io::Cursor::new(bytes));
+    assert!(found(pe_with_certificate(0x20b, Some((64, 0x0002)), 0)), "64-bit signed");
+    assert!(found(pe_with_certificate(0x10b, Some((64, 0x0002)), 0)), "32-bit signed");
+    assert!(!found(pe_with_certificate(0x20b, None, 0)), "no certificate table");
+    assert!(!found(pe_with_certificate(0x20b, Some((64, 0x0001)), 0)), "an X.509 entry is not Authenticode");
+    assert!(!found(pe_with_certificate(0x30b, Some((64, 0x0002)), 0)), "unknown optional header");
+    let mut truncated = pe_with_certificate(0x20b, Some((64, 0x0002)), 0);
+    truncated.truncate(truncated.len() - 60);
+    assert!(!found(truncated), "the entry lies past the end of the file");
+    assert!(!found(b"not a program".to_vec()), "not a program");
+    assert!(!found(Vec::new()), "empty");
+}
+
+/// The signature check costs a fixed few reads whatever the program's size.
+#[trial]
+fn the_signature_check_reads_only_the_headers() {
+    struct Counting {
+        inner: std::io::Cursor<Vec<u8>>,
+        read: usize,
+    }
+    impl std::io::Read for Counting {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read += n;
+            Ok(n)
+        }
+    }
+    impl std::io::Seek for Counting {
+        fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+    let program = pe_with_certificate(0x20b, Some((64, 0x0002)), 8 << 20);
+    let mut file = Counting { inner: std::io::Cursor::new(program), read: 0 };
+    assert!(has_signature_entry(&mut file));
+    assert!(file.read <= 256, "read {} bytes of an 8 MB program", file.read);
+}
+
+/// On Windows the offer counts a program with an Authenticode entry as signed without hashing it;
+/// the update helper verifies the signature in full before it installs.
+#[cfg(windows)]
+#[trial]
+fn the_offer_counts_a_program_with_a_signature_entry_as_signed() {
+    let dir = tempfile::tempdir().unwrap();
+    let signed = dir.path().join("signed.exe");
+    std::fs::write(&signed, pe_with_certificate(0x20b, Some((64, 0x0002)), 0)).unwrap();
+    assert!(is_signed(&signed));
+    let unsigned = dir.path().join("unsigned.exe");
+    std::fs::write(&unsigned, pe_with_certificate(0x20b, None, 0)).unwrap();
+    assert!(!is_signed(&unsigned));
+    assert!(!is_signed(&dir.path().join("missing.exe")));
 }

@@ -453,13 +453,14 @@ fn channels_name(c: AudioChannels) -> &'static str {
         AudioChannels::Mono => "Mono",
         AudioChannels::Stereo => "Stereo",
         AudioChannels::Surround51 => "Surround51",
+        AudioChannels::Surround71 => "Surround71",
         AudioChannels::Adaptive => "Adaptive",
     }
 }
 
 fn channels_of(v: Option<&Value>) -> Option<AudioChannels> {
-    use AudioChannels::{Adaptive, Mono, Stereo, Surround51};
-    v.and_then(Value::as_str).and_then(|s| [Mono, Stereo, Surround51, Adaptive].into_iter().find(|c| channels_name(*c) == s))
+    use AudioChannels::{Adaptive, Mono, Stereo, Surround51, Surround71};
+    v.and_then(Value::as_str).and_then(|s| [Mono, Stereo, Surround51, Surround71, Adaptive].into_iter().find(|c| channels_name(*c) == s))
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -16,7 +16,6 @@ workspace = true
 testing = []
 
 [dependencies]
-craft-atomic = { workspace = true }
 craft-host = { workspace = true }
 log = { workspace = true }
 serde = { version = "1", features = ["derive"] }
@@ -26,6 +25,8 @@ toml_edit = { version = "0.25", features = ["serde"] }
 web-time = "1.1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Files are written atomically on the desktop; the web build stores settings in localStorage.
+craft-atomic = { workspace = true }
 dirs = "7"
 
 # `LocalStorageFiles`: the browser's localStorage.

@@ -42,7 +42,7 @@ fn no_panic(f: Format, bytes: &[u8]) {
 }
 
 #[test]
-fn truncated_at_many_offsets() {
+fn feature_config_truncated_at_many_offsets() {
     for (f, bytes) in samples() {
         let n = bytes.len();
         let step = (n / 97).max(1);
@@ -56,7 +56,7 @@ fn truncated_at_many_offsets() {
 }
 
 #[test]
-fn truncated_files_mostly_error() {
+fn feature_config_truncated_files_mostly_error() {
     // Chopping off the second half must not silently succeed for formats
     // with length-checked rasters.
     for (f, bytes) in samples() {
@@ -75,7 +75,7 @@ fn truncated_files_mostly_error() {
 }
 
 #[test]
-fn bit_flips_never_panic() {
+fn feature_config_bit_flips_never_panic() {
     // CRAFT_HOSTILE_DIVISOR=N (pull requests) runs 1/N of the flips.
     let rounds = 150usize.div_ceil(craft_media_testkit::hostile::divisor());
     let mut rng = common::Rng::new(42);
@@ -93,7 +93,7 @@ fn bit_flips_never_panic() {
 }
 
 #[test]
-fn byte_overwrites_in_header_never_panic() {
+fn feature_config_byte_overwrites_in_header_never_panic() {
     // CRAFT_HOSTILE_DIVISOR=N (pull requests) overwrites every N-th byte, from a different offset
     // for each sample, so the samples together still reach every header position.
     let step = craft_media_testkit::hostile::divisor();
@@ -112,7 +112,7 @@ fn byte_overwrites_in_header_never_panic() {
 }
 
 #[test]
-fn empty_input_errors_for_every_format() {
+fn feature_config_empty_input_errors_for_every_format() {
     for f in Format::ALL {
         assert!(decode_as(f, &[]).is_err(), "{f:?}");
     }
@@ -145,6 +145,7 @@ fn pnm_specific_malformations() {
     }
 }
 
+#[cfg(feature = "pnm")]
 #[test]
 fn pnm_valid_variants() {
     let img = decode(b"P1\n# comment\n3 2\n1 0 1\n0 1 0\n").unwrap();
@@ -194,7 +195,7 @@ proptest! {
     }
 
     #[test]
-    fn random_bytes_with_magic_never_panic(idx in 0usize..14, data in proptest::collection::vec(any::<u8>(), 0..1024)) {
+    fn feature_config_random_bytes_with_magic_never_panic(idx in 0usize..14, data in proptest::collection::vec(any::<u8>(), 0..1024)) {
         let magics: [&[u8]; 14] = [
             b"\x89PNG\r\n\x1a\n", &[0xFF, 0xD8, 0xFF], b"II*\0", b"RIFF\0\0\0\0WEBP", b"GIF89a", b"BM",
             &[0, 0, 1, 0, 1, 0], b"P6\n", b"qoif", &[0x76, 0x2F, 0x31, 0x01], b"#?RADIANCE\n", b"P7\n", b"PF\n",
@@ -206,12 +207,12 @@ proptest! {
     }
 
     #[test]
-    fn random_bytes_each_format_never_panic(idx in 0usize..Format::ALL.len(), data in proptest::collection::vec(any::<u8>(), 0..512)) {
+    fn feature_config_random_bytes_each_format_never_panic(idx in 0usize..Format::ALL.len(), data in proptest::collection::vec(any::<u8>(), 0..512)) {
         let _ = decode_as_with(Format::ALL[idx], &data, &tight());
     }
 
     #[test]
-    fn mutated_valid_files_never_panic(which in 0usize..40, pos in any::<usize>(), val in any::<u8>(), cut in any::<usize>()) {
+    fn feature_config_mutated_valid_files_never_panic(which in 0usize..40, pos in any::<usize>(), val in any::<u8>(), cut in any::<usize>()) {
         let s = samples_cached();
         let (f, bytes) = &s[which % s.len()];
         let mut b = bytes.clone();
@@ -263,6 +264,7 @@ fn tiny_tiff(extra: &[(u16, u16, u32, u32)]) -> Vec<u8> {
 }
 
 #[test]
+#[cfg(feature = "tiff")]
 fn tiff_fixture_decodes() {
     let img = decode_as_with(Format::Tiff, &tiny_tiff(&[]), &tight()).unwrap();
     assert_eq!((img.width(), img.height()), (1, 1));
