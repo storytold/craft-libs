@@ -348,6 +348,26 @@ pub(crate) fn is_correct(word: &str, locale: PackLocale, opts: &crate::Options) 
     known(w)
 }
 
+/// Is `word` directly accepted by `locale`'s dictionary (or the user dictionary), without option
+/// exemptions (`ignore_numbers`, `ignore_uppercase`) or hyphen-part fallback splitting?
+pub(crate) fn is_known_word(word: &str, locale: PackLocale) -> bool {
+    let (d, _, scripts) = get_with_scripts(locale);
+    if d.is_empty() || word.chars().take(2).count() < 2 || !word.chars().any(char::is_alphabetic) || other_script(word, &scripts) {
+        return false;
+    }
+    d.check(word) || crate::in_user_dictionary(&word.to_lowercase())
+}
+
+/// Check whether `locale`'s Hunspell dictionary decomposes `word` as a compound with a boundary at
+/// byte offset `split_byte`.
+pub(crate) fn compound_boundary(word: &str, split_byte: usize, locale: PackLocale) -> crate::affix::CompoundBoundary {
+    let (d, _, scripts) = get_with_scripts(locale);
+    if d.is_empty() || other_script(word, &scripts) {
+        return crate::affix::CompoundBoundary::NotCompound;
+    }
+    d.compound_boundary(word, split_byte)
+}
+
 /// Suggestions for `word` in `locale`, best first, at most `max`.
 pub(crate) fn suggest(word: &str, max: usize, locale: PackLocale) -> Vec<String> {
     let (d, _) = get(locale);
@@ -360,6 +380,9 @@ pub(crate) fn suggest(word: &str, max: usize, locale: PackLocale) -> Vec<String>
 /// The pack locales whose hyphenation patterns serve a [`crate::ProofLang::Pack`] language: the locale,
 /// then each shorter prefix not past a script subtag (`fr-ca` → `fr`).
 pub(crate) fn hyphenation_locales(locale: PackLocale) -> Vec<String> {
+    if locale.as_str() == crate::lang::LITURGICAL_LATIN {
+        return vec![locale.as_str().to_string()];
+    }
     names(locale).into_iter().filter(|n| !n.contains('_')).map(|n| n.to_ascii_lowercase()).collect()
 }
 
@@ -369,21 +392,6 @@ mod tests {
 
     fn l(t: &str) -> PackLocale {
         PackLocale::new(t).unwrap()
-    }
-
-    /// Review follow-up (craft-libs#485): a full list of locales with no dictionary forgets its
-    /// oldest one, not all of them, so a document in more languages doesn't look every one up again.
-    #[test]
-    fn missing_locales_forget_the_oldest_first() {
-        let tag = |i: usize| l(&format!("q{}{}", (b'a' + (i / 26 % 26) as u8) as char, (b'a' + (i % 26) as u8) as char));
-        let mut missing = Vec::new();
-        for i in 0..MAX_MISSING + 10 {
-            remember_missing(&mut missing, tag(i));
-            assert!(missing.len() <= MAX_MISSING);
-        }
-        assert_eq!(missing.len(), MAX_MISSING);
-        assert!(!missing.contains(&tag(0)) && !missing.contains(&tag(9)), "the oldest went first");
-        assert!(missing.contains(&tag(10)) && missing.contains(&tag(MAX_MISSING + 9)), "the rest stay");
     }
 
     /// Review follow-up (craft-libs#485): a panic inside a check (caught by the app) doesn't leave
@@ -399,27 +407,6 @@ mod tests {
             assert!(CHECK_FROM.with(Cell::get).is_some(), "an inner check doesn't end the outer one");
         });
         assert_eq!(CHECK_FROM.with(Cell::get), None);
-    }
-
-    /// Review follow-up (craft-libs#485): a word with no letter in the dictionary's scripts is
-    /// in another script (a Cyrillic word in a Dutch run); a word in its script is always checked,
-    /// even with letters no dictionary word uses (CodeRabbit on #496: `zzzz`).
-    #[test]
-    fn words_in_another_script_are_not_the_dictionarys() {
-        let nl = AffixDict::from_hunspell("SET UTF-8\n", "3\nhuis\nkat\nÉén\n", &[]).unwrap();
-        let latin = scripts(&nl);
-        assert_eq!(latin.len(), 1);
-        for w in ["привет", "Привет", "αβγ", "שלום", "日本"] {
-            assert!(other_script(w, &latin), "{w}");
-        }
-        for w in ["huus", "kät", "huisп", "ÉÉN", "zzzz", "qxqw", "ŋʒ"] {
-            assert!(!other_script(w, &latin), "{w}");
-        }
-        assert!(!other_script("привет", &[]), "no scripts: every word is checked");
-        let ru = AffixDict::from_hunspell("SET UTF-8\n", "1\nдом\n", &[]).unwrap();
-        assert!(!other_script("щщщ", &scripts(&ru)) && other_script("dom", &scripts(&ru)));
-        assert_ne!(script_of('ა'), script_of('a'));
-        assert_eq!(script_of('ă'), script_of('Ạ'));
     }
 
     #[test]

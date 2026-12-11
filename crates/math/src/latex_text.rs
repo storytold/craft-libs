@@ -5,6 +5,21 @@
 /// Nesting limit for groups and arguments (hostile input).
 const MAX_NEST: usize = 32;
 
+// Each character the linear-format writer reads or copies: the input of every (nested) call, each
+// group copied out, and each letter looked back at for a control word.
+#[cfg(test)]
+std::thread_local! {
+    static LINEAR_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` characters read by the linear-format writer (tests check that they stay linear).
+fn linear_reads(n: usize) {
+    #[cfg(test)]
+    LINEAR_READS.with(|reads| reads.set(reads.get().saturating_add(n)));
+    #[cfg(not(test))]
+    let _ = n;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Equations: WordCraft keeps them in the linear format (`x=(-b±√(b^2-4ac))/2a`).
 
@@ -224,6 +239,7 @@ pub fn closers(chars: &[char], l: char, r: char) -> Vec<Option<usize>> {
 /// The balanced group opening at `open` (see [`closers`]): its content and the index after it.
 pub fn balanced(chars: &[char], closers: &[Option<usize>], open: usize) -> Option<(String, usize)> {
     let close = (*closers.get(open)?)?;
+    linear_reads(close.saturating_sub(open));
     Some((chars.get(open + 1..close).unwrap_or_default().iter().collect(), close + 1))
 }
 
@@ -234,8 +250,13 @@ pub fn linear_to_latex(linear: &str) -> String {
 
 fn linear_to_latex_at(linear: &str, depth: usize) -> String {
     let chars: Vec<char> = linear.chars().collect();
+    linear_reads(chars.len());
     let parens = closers(&chars, '(', ')');
+    let brackets = closers(&chars, '〖', '〗');
     let mut o = String::new();
+    // Where the output ended after the last plain letter written below: while it still ends
+    // there, its trailing letters are plain text, not a control word, and needn't be scanned.
+    let mut plain_end = usize::MAX;
     let mut i = 0;
     let sub = |s: &str| if depth < MAX_NEST { linear_to_latex_at(s, depth + 1) } else { escape_math_text(s) };
     while let Some(&c) = chars.get(i) {
@@ -309,6 +330,16 @@ fn linear_to_latex_at(linear: &str, depth: usize) -> String {
                 o.push('\\');
                 o.push(c);
             }
+            // Invisible brackets (`〖a^b〗^c`, a script base that isn't simple) only group: a TeX
+            // group. One without its partner shows nothing and is dropped.
+            '〖' => {
+                if let Some((inner, end)) = balanced(&chars, &brackets, i) {
+                    o.push_str(&format!("{{{}}}", sub(&inner)));
+                    i = end;
+                    continue;
+                }
+            }
+            '〗' => {}
             '{' => o.push_str("\\{"),
             '}' => o.push_str("\\}"),
             '~' => o.push_str("\\sim "),
@@ -322,7 +353,20 @@ fn linear_to_latex_at(linear: &str, depth: usize) -> String {
                     }
                 }
                 None if c.is_control() => {}
-                None => o.push(c),
+                None => {
+                    // A letter after a control word would extend it. The lookahead above only sees
+                    // the next input character, so a character dropped in between (an unmatched
+                    // `〖` or `〗`, a control character) would join `\in` and `put` into `\input`.
+                    // Scanning only when other output came since the last plain letter keeps a long
+                    // run of letters linear.
+                    if c.is_ascii_alphabetic() && o.len() != plain_end && ends_with_control_word(&o) {
+                        o.push(' ');
+                    }
+                    o.push(c);
+                    if c.is_ascii_alphabetic() {
+                        plain_end = o.len();
+                    }
+                }
             },
         }
         i += 1;
@@ -330,9 +374,16 @@ fn linear_to_latex_at(linear: &str, depth: usize) -> String {
     o.trim().to_string()
 }
 
+/// Does `o` end in a control word (`\` and letters), which a following letter would extend?
+fn ends_with_control_word(o: &str) -> bool {
+    let head = o.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    linear_reads(o.len() - head.len() + 1);
+    head.len() < o.len() && head.ends_with('\\')
+}
+
 fn escape_math_text(s: &str) -> String {
     let mut o = String::new();
-    for c in s.chars().filter(|c| !matches!(c, '{' | '}' | '\\' | '$' | '%' | '#' | '&') && !c.is_control()) {
+    for c in s.chars().filter(|c| !matches!(c, '{' | '}' | '\\' | '$' | '%' | '#' | '&' | '〖' | '〗') && !c.is_control()) {
         // Never `^^` (see `linear_to_latex_at`).
         if c == '^' && o.ends_with('^') {
             continue;
@@ -613,6 +664,13 @@ mod tests {
         }
     }
 
+    /// Characters read and copied while converting `linear`, counted rather than timed.
+    fn reads(linear: &str) -> usize {
+        LINEAR_READS.with(|reads| reads.set(0));
+        let _ = linear_to_latex(linear);
+        LINEAR_READS.with(std::cell::Cell::get)
+    }
+
     /// Unmatched and deeply nested groups convert in linear time; nothing the text says becomes a
     /// TeX command (from WordCraft's cross-format tests).
     #[test]
@@ -620,10 +678,43 @@ mod tests {
         assert_eq!(linear_to_latex(&"(".repeat(200_000)).len(), 200_000);
         let nested = format!("{}x{}", "(".repeat(100_000), ")".repeat(100_000));
         assert_eq!(linear_to_latex(&nested).len(), 200_001);
+        let cases: [fn(usize) -> String; 3] =
+            [|n| "(".repeat(n), |n| format!("{}x{}", "(".repeat(n), ")".repeat(n)), |n| format!("{}x{}/y", "(".repeat(n), ")".repeat(n))];
+        for (shape, make) in cases.into_iter().enumerate() {
+            let (small, large) = (reads(&make(1_000)), reads(&make(8_000)));
+            // Each character is read a few times at most; copying every group of a nested
+            // equation reads tens of millions at 8,000 levels.
+            let size = make(8_000).chars().count();
+            assert!(small > 0 && large <= size * 4, "shape {shape}: {large} characters read for {size}");
+            assert!(large <= small * 16, "shape {shape}: {small} characters read at 1,000, {large} at 8,000");
+        }
         let tex = linear_to_latex("\\input secret.txt \\immediate\\write18");
         assert!(!tex.contains("\\input") && !tex.contains("\\write") && tex.contains("\\backslash input"), "{tex}");
         for linear in ["a^^5cinput", "x^(^^5cinput)"] {
             assert!(!linear_to_latex(linear).contains("^^"), "{linear}");
         }
+    }
+
+    /// A character the export drops (an unmatched invisible bracket, a control character) must not
+    /// join a control word to the letters after it: `\in〗put` would otherwise be `\input`.
+    #[test]
+    fn a_dropped_character_does_not_join_a_command_to_the_next_letters() {
+        for linear in ["\\in〗put x", "\\in〖put x", "∈〗put x", "∈〖put x", "\\in\u{1}put x", "∈\u{1}put x", "\\in〗〗〖put"] {
+            let tex = linear_to_latex(linear);
+            assert!(!tex.contains("\\input"), "{linear:?} → {tex}");
+            assert!(tex.starts_with("\\in put"), "{linear:?} → {tex}");
+        }
+        // A command followed by a letter directly is still separated, and grouping still works.
+        assert_eq!(linear_to_latex("∈x"), "\\in x");
+        assert_eq!(linear_to_latex("〖a+b〗^2"), "{a+b}^2");
+        // The check stays linear: a long run of letters, plain or after a command, is one pass.
+        for make in [|n: usize| "a".repeat(n), |n: usize| format!("∈〗{}", "a".repeat(n))] {
+            let (small, large) = (reads(&make(1_000)), reads(&make(8_000)));
+            assert!(small > 0 && large <= 8_002 * 4, "{large} characters read for 8,000 letters");
+            assert!(large <= small * 16, "{small} characters read for 1,000 letters, {large} for 8,000");
+        }
+        let letters = "a".repeat(400_000);
+        assert_eq!(linear_to_latex(&letters).len(), 400_000);
+        assert_eq!(linear_to_latex(&format!("∈〗{letters}")), format!("\\in {letters}"));
     }
 }
