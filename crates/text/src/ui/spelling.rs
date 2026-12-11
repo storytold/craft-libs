@@ -67,6 +67,9 @@ craft_ui::words! {
 /// How many suggestions the app asks [`Dictionary::suggest`](crate::spell::Dictionary::suggest) for.
 pub const SUGGESTION_COUNT: usize = 8;
 
+/// The rows the suggestions list is at least tall, with fewer suggestions or none.
+const MIN_SUGGESTION_ROWS: u16 = 5;
+
 /// A button of the side column, or a body change, that the dialog or the app acts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Press {
@@ -417,6 +420,7 @@ impl CheckSpellingDialog {
                 .surface(SurfaceKind::Sunken)
                 .pad(Pad::Control)
                 .natural_height(true)
+                .min_rows(MIN_SUGGESTION_ROWS)
                 .selection(Bind::bound(&mut selection))
                 .show_items(ui, &source, &mut |at, _| ListRow::new(suggestions[*at].clone()))
                 .events;
