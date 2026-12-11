@@ -85,7 +85,7 @@ pub struct PointerFrame {
     /// The movement that turns a press into a drag.
     pub slop: f32,
     /// How far a release with no move before it may land from its press and still be a click, in points: egui's
-    /// click distance (`InputOptions::max_click_dist`) as the app set it, the slop when that is unusable. A move
+    /// click distance (`InputOptions::max_click_dist`) as the app set it, never below the slop. A move
     /// past `slop` still turns the press into a drag.
     pub click_dist: f32,
     /// The least hit size across for this pointer kind.
@@ -450,10 +450,10 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         _ => None,
     });
     let press = press.or_else(|| read.other_press.map(|(button, at)| PressStart::new(at, button, read.time, 1)));
-    // The app's own click distance, for a jump release: egui's option, kept as set unless it cannot judge a
-    // distance (a NaN or a negative), when the slop judges instead.
-    let click_dist = ctx.options(|options| options.input_options.max_click_dist);
-    let click_dist = if click_dist.is_nan() || click_dist < 0.0 { hit.slop } else { click_dist };
+    // The app's own click distance, for a jump release: egui's option, never below the slop, so an app that
+    // narrows egui's click distance for its own widgets does not make framework clicks stricter than the slop
+    // made them (and a NaN or a negative falls back to the slop).
+    let click_dist = ctx.options(|options| options.input_options.max_click_dist).max(hit.slop);
     let (scroll, wheel_zoom) = (wheel.map_or(Vec2::ZERO, |read| read.scroll), read.zoom);
     for released in &mut read.releases {
         released.mods = with_latched(released.mods, latched);

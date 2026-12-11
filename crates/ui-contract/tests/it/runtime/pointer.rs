@@ -901,6 +901,33 @@ fn a_click_released_a_few_points_outside_its_part_acts_on_the_part() {
     assert_eq!(drags(&phases), 0, "no drag starts: {phases:?}");
 }
 
+/// An app that narrows egui's click distance below the slop, for its own widgets, keeps the framework's jump
+/// releases within the slop clicks: egui's click options stay the app's, and the slop still judges a part's click.
+#[trial]
+fn a_click_distance_below_the_slop_leaves_a_jump_release_within_the_slop_a_click() {
+    let part_rect = rect(150.0, 150.0, 120.0, 40.0);
+    let (mut show_frame, log) = scene(vec![page_with_part(part_rect)]);
+    let mut frames = Frames::new();
+    frames.ctx.options_mut(|options| options.input_options.max_click_dist = 0.0);
+    frames.idle(2, &mut show_frame);
+    let slop = craft_ui::testing::input::slop(&frames.ctx);
+    let travel = slop / 2.0;
+    assert!(0.0 < travel && travel < slop, "the slip {travel} within the slop {slop}, past the click distance 0");
+    let press = part_rect.center();
+    let release = Pos2::new(press.x + travel, press.y);
+    move_to(&mut frames, press, &mut show_frame);
+    log.borrow_mut().clear();
+    frames.frame(vec![pointer::press(press)], &mut show_frame);
+    frames.frame(vec![pointer::release(release)], &mut show_frame);
+    frames.idle(2, &mut show_frame);
+    let phases = log.borrow().root_phases(0, Some(LINK));
+    assert!(
+        phases.iter().any(|phase| matches!(phase, PressPhase::Release { click: true, .. })),
+        "a release within the slop clicks the part though egui's click distance is 0: {phases:?}"
+    );
+    assert_eq!(drags(&phases), 0, "no drag starts: {phases:?}");
+}
+
 /// A press beside a part and its release inside the part, with no move between, clicks where the press was: the
 /// background under the press takes it, and the part the release landed in takes nothing. It started the
 /// background's drag instead, and the click was lost.
