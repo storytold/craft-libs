@@ -254,6 +254,8 @@ pub const MAX_READ_ANCHORS: usize = if cfg!(target_arch = "wasm32") { 4 << 20 } 
 std::thread_local! {
     /// Anchors the paths being read on this thread may still have ([`with_anchor_budget`]).
     static ANCHORS_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// The budget of the innermost [`with_anchor_budget`] scope, which a refused read names.
+    static ANCHOR_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(MAX_READ_ANCHORS) };
 }
 
 /// Run `f` (which reads paths with serde) letting the paths it reads have at most `max` anchors
@@ -264,18 +266,20 @@ pub fn with_anchor_budget<T>(max: usize, f: impl FnOnce() -> T) -> T {
     // against that scope too, so nesting cannot raise the limit.
     struct Restore {
         outer: Option<usize>,
+        outer_limit: usize,
         budget: usize,
     }
     impl Drop for Restore {
         fn drop(&mut self) {
             let used = self.budget.saturating_sub(ANCHORS_LEFT.get().unwrap_or(self.budget));
             ANCHORS_LEFT.set(self.outer.map(|left| left.saturating_sub(used)));
+            ANCHOR_LIMIT.set(self.outer_limit);
         }
     }
     let outer = ANCHORS_LEFT.get();
     let budget = outer.map_or(max, |left| left.min(max));
     ANCHORS_LEFT.set(Some(budget));
-    let _restore = Restore { outer, budget };
+    let _restore = Restore { outer, outer_limit: ANCHOR_LIMIT.replace(budget), budget };
     f()
 }
 
@@ -293,7 +297,7 @@ fn anchors_within<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Anchors, D::
                 if let Some(left) = ANCHORS_LEFT.get() {
                     let left = left
                         .checked_sub(1)
-                        .ok_or_else(|| serde::de::Error::custom(format!("the paths have more than {MAX_READ_ANCHORS} anchors")))?;
+                        .ok_or_else(|| serde::de::Error::custom(format!("the paths have more than {} anchors", ANCHOR_LIMIT.get())))?;
                     ANCHORS_LEFT.set(Some(left));
                 }
                 out.push(anchor);
@@ -1390,6 +1394,32 @@ mod tests {
             assert!(!read(1));
         });
         assert!(read(4));
+    }
+
+    /// A read past the budget names the limit in force, the scope's own or the outer scope's
+    /// balance, not the default [`MAX_READ_ANCHORS`].
+    #[test]
+    fn a_refused_read_names_the_limit_in_force() {
+        let path = |n: usize| {
+            let anchors: Vec<String> = (0..n).map(|i| format!("{{\"p\":[{i},0]}}")).collect();
+            format!("{{\"subpaths\":[{{\"anchors\":[{}]}}]}}", anchors.join(","))
+        };
+        let refusal = |n: usize| serde_json::from_str::<PathData>(&path(n)).err().map(|e| e.to_string()).unwrap_or_default();
+        let names = |msg: &str, limit: usize| msg.contains(&format!(" {limit} anchors")) && !msg.contains(&MAX_READ_ANCHORS.to_string());
+        with_anchor_budget(4, || {
+            let msg = refusal(5);
+            assert!(names(&msg, 4), "{msg}");
+        });
+        with_anchor_budget(5, || {
+            assert!(refusal(3).is_empty());
+            with_anchor_budget(10, || {
+                // The nested scope reads within the 2 the outer scope has left.
+                let msg = refusal(3);
+                assert!(names(&msg, 2), "{msg}");
+            });
+            let msg = refusal(1);
+            assert!(names(&msg, 5), "{msg}");
+        });
     }
 
     /// At an end the inner control points cannot move the point at `t`: the bend reports false

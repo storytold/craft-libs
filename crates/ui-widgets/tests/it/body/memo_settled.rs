@@ -14,6 +14,7 @@ use craft_ui::contract::{
 use craft_ui::display::Spinner;
 use craft_ui::layout_components::Stack;
 use craft_ui::list::{List, ListRow};
+use craft_ui::popover::Popover;
 use craft_ui::runtime::commands::{CommandInput, CommandScope, CommandState, CommandStates, Commands as _};
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::{frame, inspect};
@@ -384,6 +385,39 @@ fn a_wheel_over_a_scroll_area_in_a_settled_view_runs_it() {
     assert!(runs_of(&frames.ctx, "Rows") > 0, "the wheel runs the view whose list takes it");
     frames.idle(30, show);
     assert_ne!(row_rect(1), before, "the rows scrolled");
+}
+
+/// A view showing a list of `count` rows in an open popover.
+#[derive(MemoProps)]
+struct Popped {
+    count: usize,
+}
+
+fn popped(props: &mut Popped, ui: &mut Ui) {
+    let mut open = true;
+    let count = props.count;
+    drop(Popover::new("Popped rows", Bind::bound(&mut open)).show(ui, |ui, _| rows(&mut Rows { count }, ui)));
+}
+
+/// A wheel over a list in an overlay a settled view shows scrolls the list: the view's replay registers the list's
+/// wheel taker in the overlay's layer, as its run did, so the wheel over the overlay reaches it and runs the view.
+#[trial]
+fn a_wheel_over_a_list_in_an_overlay_a_settled_view_shows_scrolls_it() {
+    let show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, ROOM), |ui| {
+            MemoView::new("popped", Popped { count: 200 }, popped).show(ui);
+        });
+    };
+    let mut frames = still_frames();
+    frames.idle(30, show);
+    let before = row_rect(1);
+    frames.frame(vec![moved(before.center())], show);
+    frames.idle(30, show);
+    assert_eq!(runs_of(&frames.ctx, "Popped"), 0, "the view settled with the pointer over its popover");
+    frames.frame(vec![wheel(-30.0)], show);
+    assert!(runs_of(&frames.ctx, "Popped") > 0, "the wheel over the popover runs the view whose list takes it");
+    frames.idle(30, show);
+    assert_ne!(row_rect(1), before, "the rows in the popover scrolled");
 }
 
 /// A view showing a check box, whose hover asks for the pointing hand.

@@ -11,6 +11,7 @@ use craft_ui::patterns::form_dialogs::{
     NewGuideDialog, NewGuideValues, Param, ParamDialog, ParamKind,
 };
 use craft_ui::runtime::env::UnitKind;
+use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::measure;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Vec2};
@@ -148,6 +149,50 @@ fn image_size_of(values: ImageSizeValues) -> HostedImageSize {
     HostedImageSize::new(values, |values| ImageSize::new(values))
 }
 
+#[trial]
+fn an_ordinary_image_size_focuses_width() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    host.borrow_mut().open(image_size());
+    let mut fixture = fixture(&host);
+    fixture.settle();
+    let tree = fixture.tree();
+    assert_eq!(tree.name_of(tree.focused_key()), Some("Width"));
+}
+
+#[trial]
+fn a_hosted_image_size_can_leave_focus_unset_until_tab() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let id =
+        host.borrow_mut().open(HostedImageSize::new(ImageSizeValues::new(PICTURE), |values| ImageSize::new(values).initial_focus(Initial::Keep)));
+    let mut fixture = fixture(&host);
+    fixture.settle();
+    assert!(fixture.focused_stop().is_none());
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.idle(1);
+    assert!(fixture.focused_stop().is_some());
+    assert!(host.borrow_mut().confirm_by_id(fixture.ctx(), id));
+    assert!(!host.borrow().is_open::<HostedImageSize>());
+}
+
+#[trial]
+fn a_held_image_size_focuses_width_and_a_keep_request_does_not_change_the_hold() {
+    for initial in [Initial::FirstField, Initial::Keep] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut dialog = HostedImageSize::new(ImageSizeValues::new(PICTURE), move |values| ImageSize::new(values).initial_focus(initial));
+        dialog.hold_ok();
+        let id = host.borrow_mut().open(dialog);
+        let mut fixture = fixture(&host);
+        fixture.settle();
+        let tree = fixture.tree();
+        match initial {
+            Initial::Keep => assert!(fixture.focused_stop().is_none()),
+            _ => assert_eq!(tree.name_of(tree.focused_key()), Some("Width")),
+        }
+        host.borrow_mut().confirm_by_id(fixture.ctx(), id);
+        assert!(host.borrow().is_open::<HostedImageSize>(), "a held OK keeps the dialog open for the host's answer");
+    }
+}
+
 fn image_size() -> HostedImageSize {
     image_size_of(ImageSizeValues::new(PICTURE))
 }
@@ -261,6 +306,7 @@ fn hosted_forms_answer_ok_with_their_values() {
     fixture.click(&website).idle(4);
     let link = host.borrow_mut().get_mut::<HostedAbout>().and_then(HostedAbout::take_link);
     assert_eq!(link.as_deref(), Some("https://example.org"), "the link waits for the app");
+    assert!(fixture.opened().is_empty(), "the dialog opens nothing itself");
 
     // PatternFillDialog and CreateShapeDialog live in craft-draw, which depends on this crate; their automation is
     // driven in craft-draw's tests/it (shape_drag.rs, pattern_fill.rs).

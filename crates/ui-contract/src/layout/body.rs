@@ -220,6 +220,170 @@ pub(crate) fn held_kind(ctx: &egui::Context, column: Id, child: Id) -> Option<He
     pass_state::with::<HeldWidths, _>(ctx, |held| held.0.get(&column).and_then(|children| children.get(&child)).map(|(kind, _)| *kind))
 }
 
+/// How a paragraph or a wrapping row lays its lines out in a content-sized column that other content made wider than
+/// the line length (`ContainerProps::wrap_width`). An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum ParagraphSpan {
+    /// At the line length: a paragraph keeps its lines that long and a spread wrapping row spreads over that length.
+    #[default]
+    LineLength,
+    /// Across the width the column settles on: the line length bounds what the text adds to the column's width, not
+    /// the width it shows at, and the column sweeps again across its width (`layout::LineBreaks`). FilmCraft's.
+    Column,
+}
+
+/// How a row given its width counts a unit that is a body (a column, a captioned field, a nested row) in its counting
+/// sweep, before its shrink step gives the unit its width. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum RowUnitCount {
+    /// In the room the row has left of its line: the unit measures as it then runs, a picture in it at the width it
+    /// shows and a label beside or above its control as it stands there.
+    #[default]
+    Room,
+    /// At the width it asks for, in a room unbounded along x, and narrowed to the width the row gives it after: a
+    /// narrow footer moves its trailing actions below its leading controls rather than past the room's end. FilmCraft's.
+    Asked,
+}
+
+/// The content-sized `Stack` columns under a line length for paragraphs (`Scoped::measure`) whose first sweep runs
+/// now, innermost last, each with whether a paragraph or a wrapping row in it, at any depth, broke its lines at that
+/// length (`report_line_break`). Such a column that settles wider than the line length sweeps again with its width
+/// as the line length, so the text spans the column as the real run shows it.
+#[derive(Default)]
+pub(crate) struct LineBreaks(Vec<(Id, bool)>);
+
+/// A paragraph's or a wrapping row's report that it broke its lines at the line length, as a measuring run hands it
+/// forward: a pass that takes a body's kept transcript makes it again, so every column open around it learns it.
+struct LineBroke;
+
+impl layout_memory::Contribution for LineBroke {
+    fn apply(&self, ctx: &egui::Context) {
+        pass_state::with::<LineBreaks, _>(ctx, |open| open.0.iter_mut().for_each(|(_, broke)| *broke = true));
+    }
+
+    fn report(&self) -> Option<(Id, f32)> {
+        None
+    }
+
+    fn undo(&self, ctx: &egui::Context) -> layout_memory::TakeBack {
+        let was = pass_state::with::<LineBreaks, _>(ctx, |open| open.0.clone());
+        Box::new(move |ctx| {
+            pass_state::with::<LineBreaks, _>(ctx, |open| {
+                for (column, broke) in &mut open.0 {
+                    if let Some((_, before)) = was.iter().find(|(id, _)| id == column) {
+                        *broke = *before;
+                    }
+                }
+            });
+        })
+    }
+}
+
+/// Reports, in a measuring run, that a paragraph or a wrapping row broke its lines at the line length of its scope:
+/// it would take more of a column that settles wider. Outside the first sweep of such a column it does nothing.
+pub(crate) fn report_line_break(ctx: &egui::Context) {
+    if measure::active(ctx) && pass_state::with::<LineBreaks, _>(ctx, |open| !open.0.is_empty()) {
+        layout_memory::contribute(ctx, std::sync::Arc::new(LineBroke));
+    }
+}
+
+/// The unwrapped `Row` bodies whose counting sweep runs now, innermost last, each with whether a content-sized `Stack`
+/// column in one of its units, at any depth, ran in no room (`report_column_in_no_room`). Such a row sweeps its units
+/// again at the widths its shrink step gave them, so the column runs in that width and its held children (a picture,
+/// a child that fills the width) measure as they show.
+#[derive(Default)]
+pub(crate) struct CountedRows(Vec<(Id, bool)>);
+
+fn counting_row<R>(ctx: &egui::Context, id: Id, sweep: impl FnOnce() -> R) -> (R, bool) {
+    struct CountingRow<'a> {
+        ctx: &'a egui::Context,
+        depth: usize,
+    }
+
+    impl Drop for CountingRow<'_> {
+        fn drop(&mut self) {
+            pass_state::with::<CountedRows, _>(self.ctx, |open| open.0.truncate(self.depth));
+        }
+    }
+
+    let depth = pass_state::with::<CountedRows, _>(ctx, |open| {
+        let depth = open.0.len();
+        open.0.push((id, false));
+        depth
+    });
+    let _row = CountingRow { ctx, depth };
+    let inner = sweep();
+    let no_room = depth == 0 && pass_state::with::<CountedRows, _>(ctx, |open| open.0.last().is_some_and(|(_, no_room)| *no_room));
+    (inner, no_room)
+}
+
+#[cfg(test)]
+#[test]
+fn counting_row_unwind_leaves_the_context_ready_for_another_row() {
+    let ctx = egui::Context::default();
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        counting_row(&ctx, Id::unique("interrupted row"), || panic!("row measurement interrupted"));
+    }));
+    assert!(failed.is_err());
+
+    let (_, no_room) = counting_row(&ctx, Id::unique("next row"), || {
+        layout_memory::Contribution::apply(&ColumnInNoRoom, &ctx);
+    });
+    assert!(no_room);
+}
+
+/// A content-sized column's report that it ran in no room in a row's counting sweep, as a measuring run hands it
+/// forward: a pass that takes a body's kept transcript makes it again, so every row counting around it learns it.
+struct ColumnInNoRoom;
+
+impl layout_memory::Contribution for ColumnInNoRoom {
+    fn apply(&self, ctx: &egui::Context) {
+        pass_state::with::<CountedRows, _>(ctx, |open| open.0.iter_mut().for_each(|(_, no_room)| *no_room = true));
+    }
+
+    fn report(&self) -> Option<(Id, f32)> {
+        None
+    }
+
+    fn undo(&self, ctx: &egui::Context) -> layout_memory::TakeBack {
+        let was = pass_state::with::<CountedRows, _>(ctx, |open| open.0.clone());
+        Box::new(move |ctx| {
+            pass_state::with::<CountedRows, _>(ctx, |open| {
+                for (row, no_room) in &mut open.0 {
+                    if let Some((_, before)) = was.iter().find(|(id, _)| id == row) {
+                        *no_room = *before;
+                    }
+                }
+            });
+        })
+    }
+}
+
+/// Reports, in a measuring run, that a content-sized column ran in no room: its held children kept the widths they
+/// measured at, which a row's counting sweep does not show them at. Outside a row's counting sweep it does nothing.
+fn report_column_in_no_room(ctx: &egui::Context) {
+    if measure::active(ctx) && pass_state::with::<CountedRows, _>(ctx, |open| !open.0.is_empty()) {
+        layout_memory::contribute(ctx, std::sync::Arc::new(ColumnInNoRoom));
+    }
+}
+
+/// The width the labelled rows of each content-sized `Stack` column take at their label group's widest label, from
+/// the column's first sweep in its measuring run, by column id (`report_rows_extent`).
+#[derive(Default)]
+pub(crate) struct RowsExtents(IdMap<f32>);
+
+/// Reports `extent`, the width the rows of the body laid out as the column `column` take at the widest label of their
+/// own group (`ColumnGroup::scope_measured`). A column with no first sweep open takes no report.
+pub(crate) fn report_rows_extent(ctx: &egui::Context, column: Id, extent: f32) {
+    pass_state::with::<RowsExtents, _>(ctx, |extents| {
+        if let Some(widest) = extents.0.get_mut(&column) {
+            *widest = widest.max(extent);
+        }
+    });
+}
+
 /// What the first child a measuring sweep placed in flow in each open target reported (`Scoped::first_line`): the y
 /// of its first line's centre, or `None` for a child with no line of its own. A container's measuring sweep opens and
 /// closes its header's and body's targets; a body's sweep starts its own target afresh.
@@ -564,6 +728,15 @@ pub(crate) fn fill_size(ui: &Ui, env: &Env, id: Id, axis: Axis, measured: f32, o
     if !offered.is_finite() && (!in_view || env.least) {
         return measured;
     }
+    // Down the height, across its body, inside a view that scrolls along y, a fill never cuts the child's content
+    // either: a row of mixer strips there is the view's height or the strips' need, whichever is taller, and what is
+    // past the view scrolls. Across the width a measured width is a leaf's ideal, not its need, so a fill there keeps
+    // the room (a long label still elides).
+    let across = env.fill_body.is_none_or(|(_, along)| along != axis);
+    let view_scrolls = env.lazy.as_ref().is_some_and(|view| view.axes.1);
+    if axis == Axis::Y && across && view_scrolls {
+        return measured.max(offered);
+    }
     match main_fill(ui, env, id, axis, weight) {
         MainFill::Measuring => 0.0,
         MainFill::Share(share, least) => least.max(share * weight),
@@ -903,6 +1076,37 @@ pub fn levelled_unit(ui: &mut Ui, key: Id, levels: usize, mut show: impl FnMut(&
     }
 }
 
+/// Whether `show`'s content fits the width of the room `ui` offers when it takes the width it asks for in no room: a
+/// line of groups that keeps them side by side while they fit, and arranges them another way when they do not. `key`
+/// names the line and stays the same in every pass.
+///
+/// The answer is found in the measuring run of the body around the line, where `show` runs once as a probe, unbounded
+/// along x, and is kept with that run: a pass without one (nothing the body measures changed) reads the kept answer
+/// and runs nothing. A line no measuring run has met yet fits. `show` must be free of side effects in a measuring run,
+/// as every body is.
+pub fn fits_one_line(ui: &mut Ui, key: Id, mut show: impl FnMut(&mut Ui)) -> bool {
+    let ctx = ui.ctx().clone();
+    let key = sub(key, "one_line");
+    if !measure::active(&ctx) {
+        return layout_memory::measured(&ctx, key).is_none_or(|found| found.took.x > 0.0);
+    }
+    let room = ui.available_width();
+    let env = Env::of(ui);
+    let rtl = env.direction.is_rtl();
+    let no_room = env.derive_local(|scoped| {
+        scoped.start_room();
+        scoped.unbounded.0 = true;
+        scoped.row_line = None;
+    });
+    let width = ui.max_rect().width();
+    let (_, took) = layout_memory::probing(&ctx, || {
+        crate::runtime::egui::sizing::run_sized(ui, width, child::column_layout(rtl), |ui| Env::run_in(ui, no_room.clone(), |ui| show(ui)))
+    });
+    let fits = !room.is_finite() || took.x <= room + ONE_LINE_SLACK;
+    found(&ctx, true, key, Vec2::new(room, 0.0), Vec2::new(if fits { 1.0 } else { 0.0 }, 0.0));
+    fits
+}
+
 /// The level the shrink step of the row `row` gave its levelled unit `unit`, with the unit's width at that level: 0 and
 /// no width without a record. The record keeps the level as the measure's height, which a row's shrink record has no
 /// other use for.
@@ -1063,6 +1267,8 @@ fn shrink_or_drop(
     let pick = |all: &[f32]| -> Vec<f32> { all.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(value, _)| *value).collect() };
     let shown: Vec<ShrinkUnit> = units.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(unit, _)| *unit).collect();
     let shown_first: Vec<bool> = first.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(first, _)| *first).collect();
+    // Bars retain their natural widths when even their leasts overflow; other scrolling rows keep narrowing.
+    let room = if !drops && matches!(order, ShrinkOrder::Even) { room.max(fixed + shown.iter().map(|unit| unit.least).sum::<f32>()) } else { room };
     let mut widths = shrink_in_turns(&shown, &pick(whole), &shown_first, fixed, room, order).into_iter();
     kept.iter()
         .zip(units)
@@ -1077,8 +1283,8 @@ fn shrink_or_drop(
 }
 
 /// `shrink_widths` in two turns: the units whose content is made to be cut (`first`) give what they can of the
-/// shortfall, and the others give only the rest. A row that does not fit even with every unit at its least keeps the
-/// natural widths, as `shrink_widths` does.
+/// shortfall, and the others give only the rest. A non-scrolling row that does not fit even with every unit at its
+/// least keeps the natural widths, as `shrink_widths` does.
 fn shrink_widths_in_turn(units: &[ShrinkUnit], first: &[bool], fixed: f32, room: f32, order: ShrinkOrder) -> Vec<f32> {
     let pick = |turn: bool| -> Vec<ShrinkUnit> { units.iter().zip(first).filter(|(_, first)| **first == turn).map(|(unit, _)| *unit).collect() };
     let (cut, rest) = (pick(true), pick(false));
@@ -1100,8 +1306,8 @@ fn shrink_widths_in_turn(units: &[ShrinkUnit], first: &[bool], fixed: f32, room:
 /// Runs `body`, the children of the unwrapped `Row` body `id`, in `ui`, the block they are placed in, with the row's
 /// shrink step: a row fits its room by narrowing its units, first by the room they hold beyond their content (a leaf's
 /// measure past its whole width), then by their content, never past the least each reports, evenly or, in a bar, from
-/// its end, and a row that cannot fit even at its units' leasts keeps their natural widths, except that a row whose
-/// body does not scroll first drops its units made to be cut, from the end (`shrink_or_drop`). A unit is a leaf that
+/// its end. A scrolling row narrows its units to their leasts before scrolling; a non-scrolling row that cannot fit
+/// at its units' leasts first drops units made to be cut, from the end, then keeps natural widths (`shrink_or_drop`). A unit is a leaf that
 /// can shrink (elidable text, fields, selects), whose least is its `Proposal::Min`, or a body that does not fill the
 /// row (a captioned field, a nested row), whose least is what its content takes unbounded with every leaf at its least.
 ///
@@ -1139,13 +1345,13 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
     let settle = |leaves: &[Reported], fixed: f32| settle_shrink(&ctx, id, (leaves, fixed), (room, gap), (rank_short, order, drops));
     // A row that is the first control under a label holds every control the label's placement must leave room for.
     let labelled = scope::label_awaiting_min(&ctx);
-    let (inner, rect, mut leaves, fixed, fills, probe, again) = crate::contract::keeping_ids(&ctx, || {
+    let (inner, rect, mut leaves, fixed, fills, probe, again, no_room) = crate::contract::keeping_ids(&ctx, || {
         let mut first = laid_out_child(ui, layout);
         pass_state::with::<ShrinkReports, _>(&ctx, |reports| reports.0.insert(id, Vec::new()));
         if labelled.is_some() {
             pass_state::with::<FillLeasts, _>(&ctx, |reports| reports.0.insert(id, 0.0));
         }
-        let inner = sweep(&mut first, Shrink::Count(id), &mut body);
+        let (inner, no_room) = counting_row(&ctx, id, || sweep(&mut first, Shrink::Count(id), &mut body));
         let leaves = pass_state::with::<ShrinkReports, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
         let fills = pass_state::with::<FillLeasts, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
         let rect = first.min_rect();
@@ -1158,9 +1364,11 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
         // A row under a label asks its bodies for their least whatever its room: the label's placement needs it.
         let probe = (labelled.is_some() || (room.is_finite() && short)) && leaves.iter().any(|leaf| leaf.body);
         let again = !probe && settle(&leaves, fixed);
-        ((inner, rect, leaves, fixed, fills, probe, again), probe || again)
+        ((inner, rect, leaves, fixed, fills, probe, again, no_room), probe || again || no_room)
     });
-    let again = again || probe;
+    // An enclosing row's counting sweep also receives the report and will sweep its units at their assigned widths.
+    // The outermost counting row repeats the sweep even at the ideal width so its columns can measure held children.
+    let again = again || probe || no_room;
     if probe {
         #[cfg(feature = "testing")]
         measure::count_least(&ctx, id);
@@ -1183,7 +1391,22 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
     if let Some(container) = labelled {
         scope::record_row_min(&ctx, container, fixed + fills + leaves.iter().map(|leaf| leaf.widths.least).sum::<f32>());
     }
-    if again {
+    if no_room {
+        // The counting sweep counted the row's children that fill; this sweep shows the same children again, so the
+        // row's counts stand as that sweep left them.
+        let counts = (
+            pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.get(&id).copied()),
+            pass_state::with::<ContentFills, _>(&ctx, |counts| counts.0.get(&id).copied()),
+        );
+        let inner = layout_memory::measuring_afresh(&ctx, || child::block(ui, None, layout, |ui| sweep(ui, Shrink::Apply(id), &mut body)).0);
+        if let Some(fills) = counts.0 {
+            pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.insert(id, fills));
+        }
+        if let Some(fills) = counts.1 {
+            pass_state::with::<ContentFills, _>(&ctx, |counts| counts.0.insert(id, fills));
+        }
+        inner
+    } else if again {
         child::block(ui, None, layout, |ui| sweep(ui, Shrink::Apply(id), &mut body)).0
     } else {
         ui.advance_cursor_after_rect(rect);
@@ -1394,6 +1617,13 @@ pub(crate) fn content_fills(ctx: &egui::Context, id: Id) -> Option<u32> {
 /// it made at its own width, which is the column's. It records which (`sub(id, "column")`): the real run gives the held
 /// children the width the column shows at only after a second sweep, so each shows as its records were made.
 ///
+/// The column's width counts the rows' label group (`report_rows_extent`): a row that ran before the widest label
+/// measured beside a narrower label column, so the column is as wide as the rows take at the widest one. It counts
+/// the least width its container shows it at too (`Scoped::shown_least`): a dialog wider than its rows shows them
+/// across its own width. It is swept again at that width when it is wider than the first sweep found. A row swept at
+/// the narrower width would wrap, or a multi-line field there grow taller, where the real run, at the container's
+/// width, gives it fewer lines.
+///
 /// A kept transcript that gave this pass the column's record with a second sweep gave it the held children's records
 /// from that sweep, at the column's width, and a held child that reuses one in the first sweep reports no width
 /// narrower than the column. The column then sweeps again as the transcript did.
@@ -1403,7 +1633,20 @@ pub(crate) fn content_fills(ctx: &egui::Context, id: Id) -> Option<u32> {
 fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body: impl FnMut(&mut Ui, &Env) -> R) -> R {
     let ctx = ui.ctx().clone();
     let key = sub(id, "column");
-    let column_env = |column: Option<ColumnSweep>| env.derive_local(|scoped| scoped.column = column);
+    // Under `ParagraphSpan::Column`, once the column settled its width, its paragraphs and wrapping rows, at any depth,
+    // break their lines across it where it is wider than the line length: the line length bounds what they add to the
+    // column's width, not the width they show at. Under `ParagraphSpan::LineLength` (the default) they keep to it.
+    let line = if env.get::<ParagraphSpan>() == ParagraphSpan::Column { env.measure } else { None };
+    let column_env = |column: Option<ColumnSweep>| {
+        env.derive_local(|scoped| {
+            scoped.column = column;
+            if line.is_some()
+                && let Some(ColumnSweep::Column(_, width)) = column
+            {
+                scoped.measure = scoped.measure.map(|line| line.max(width));
+            }
+        })
+    };
     let sweep = |ui: &mut Ui, column: Option<ColumnSweep>, body: &mut dyn FnMut(&mut Ui, &Env) -> R| {
         let env = column_env(column);
         let installed = Env::install_for(ui, env.clone());
@@ -1417,12 +1660,18 @@ fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body:
         return sweep(ui, column, &mut body);
     }
     let kept_again = layout_memory::kept_measured(&ctx, key).is_some_and(|kept| kept.took.x > 0.0);
-    let (inner, rect, again) = crate::contract::keeping_ids(&ctx, || {
+    let (inner, rect, again, column) = crate::contract::keeping_ids(&ctx, || {
         pass_state::with::<HeldWidths, _>(&ctx, |held| held.0.insert(id, IdMap::default()));
+        pass_state::with::<RowsExtents, _>(&ctx, |extents| extents.0.insert(id, 0.0));
+        if line.is_some() {
+            pass_state::with::<LineBreaks, _>(&ctx, |open| open.0.push((id, false)));
+        }
         let env = column_env(Some(ColumnSweep::Count(id)));
         let installed = Env::install_for(ui, env.clone());
         let (inner, rect) = measure_sharing(ui, &env, id, Axis::Y, layout, &mut body);
         Env::restore(&ctx, installed);
+        let broke = line.is_some() && pass_state::with::<LineBreaks, _>(&ctx, |open| open.0.pop()).is_some_and(|(_, broke)| broke);
+        let extent = pass_state::with::<RowsExtents, _>(&ctx, |extents| extents.0.remove(&id)).unwrap_or(0.0);
         let (narrowest, laid_out) = pass_state::with::<HeldWidths, _>(&ctx, |held| {
             held.0.get(&id).map_or((f32::INFINITY, false), |children| {
                 children
@@ -1431,13 +1680,22 @@ fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body:
             })
         });
         // Half a point: less than a pixel shows at any scale the box runs. A held child that lays its content out as a
-        // column is swept again whatever it measured at: across the column's width its fill children take it.
-        let again = narrowest < rect.width() - 0.5 || laid_out || kept_again;
-        ((inner, rect, again), again)
+        // column is swept again whatever it measured at: across the column's width its fill children take it. A text
+        // that broke its lines at the line length is swept again across a column wider than that length.
+        // The widest label and widest control may be in different rows. The first sweep receives their combined
+        // width through report_rows_extent, independently of the body's returned natural Row width.
+        // Settle the column at that extent before sweeping held children and wrapping content across it.
+        let column = rect.width().max(extent).max(env.shown_least.unwrap_or(0.0));
+        let wider = line.is_some_and(|line| broke && column > line + 0.5);
+        let again = narrowest < column - 0.5 || laid_out || column > rect.width() + 0.5 || wider || kept_again;
+        ((inner, rect, again, column), again)
     });
-    let column = rect.width();
-    // 0 when the first sweep stands, so nothing an earlier run of the pass left is read.
-    found(&ctx, true, key, Vec2::ZERO, Vec2::new(if again { column } else { 0.0 }, 0.0));
+    // 0 when the first sweep stands, so nothing an earlier run of the pass left is read; with nothing left, no record,
+    // so a run in a bounded room records what one in an unbounded room does (which runs no column) and a kept
+    // transcript's hole compares the same (`layout_memory::check_hole`).
+    if again || this_pass(&ctx, false, key).is_some() {
+        found(&ctx, true, key, Vec2::ZERO, Vec2::new(if again { column } else { 0.0 }, 0.0));
+    }
     // The second sweep reads the held children's kinds (`held_kind`); the column's record closes after it.
     let inner = if again {
         sweep(ui, Some(ColumnSweep::Column(id, column)), &mut body)
@@ -2239,6 +2497,14 @@ pub(crate) fn members_line(ctx: &egui::Context, body: Id) -> Option<RowLine> {
     })
 }
 
+/// The line a row's children `took` give it, as (centre, height): `None` when they took no height. A row whose
+/// children are all blocks (none of one line) has no centre of its own; with a line `shared` with its container it
+/// centres on that line's middle, so the line it shares adds nothing to its height.
+fn own_line(took: LineTook, shared: Option<f32>) -> Option<(f32, f32)> {
+    let centre = took.centre.or_else(|| shared.map(|shared| shared / 2.0)).unwrap_or(0.0);
+    (took.height() > 0.0).then(|| (centre, took.height()))
+}
+
 /// The line the unwrapped `Row` body `body` sets its children on: its own (`centre`, `height`), or the line `shared`
 /// high it shares with its container's inline header or end region, centred, when that centre is lower. Only its own
 /// line, which this pass's measuring run recorded, is settled.
@@ -2279,7 +2545,7 @@ fn record_line(ui: &mut Ui, sizing: bool, id: Id, shared: Option<f32>, target: O
     }
     let ctx = ui.ctx().clone();
     let took = pass_state::with::<RowLines, _>(&ctx, |rows| rows.0.remove(&id)).unwrap_or_default();
-    let own = (took.height() > 0.0).then(|| (took.centre.unwrap_or(0.0), took.height()));
+    let own = own_line(took, shared);
     let line = on_line(id, own, shared);
     // What a child took without reporting its line still counts toward the row's height.
     let height = line.height.unwrap_or(0.0).max(ui.min_rect().height());
@@ -2390,10 +2656,14 @@ fn run_stack<R>(ui: &mut Ui, env: &Env, at: &RowIn, body: impl FnMut(&mut Ui) ->
     let installed = Env::install_for(ui, env.clone());
     let mut body = body;
     let body = move |ui: &mut Ui, _: &Env| body(ui);
-    // A held child of a column whose own room is unbounded keeps the width it measured at.
+    // A held child of a column whose own room is unbounded keeps the width it measured at. A row counting the unit
+    // around such a column (outside a least measure) sweeps it again in the width it gives the unit.
     let inner = if env.content_column && flow_room(ui, &env).x.is_finite() {
         run_column(ui, &env, at.id, child::column_layout(at.rtl), body)
     } else {
+        if env.content_column && !env.least {
+            report_column_in_no_room(&ctx);
+        }
         run_sharing(ui, &env, at.id, Axis::Y, child::column_layout(at.rtl), body)
     };
     Env::restore(&ctx, installed);
@@ -2487,6 +2757,7 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
             })
         }
     };
+    let wrap_at_line = wrap && rect.is_some() && matches!(align, RowAlign::Start | RowAlign::SpaceBetween);
     // A wrapped row has a line per wrap, whose height this pass's measuring run finds (`wrap_line`), and its first
     // child gives its first line.
     let line = (!wrap).then(|| on_line(id, row_line(&ctx, sizing, id, shared), shared));
@@ -2544,6 +2815,10 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
         };
         if lines {
             one_line = close_wraps(&ctx, sizing, id, room.size(), content);
+            // A row that wrapped at the line length would take more of a column that settles wider.
+            if sizing && wrap_at_line && one_line.is_none() {
+                report_line_break(&ctx);
+            }
             // Children that the real run may spread on one line sit on the line they take there, as an unwrapped
             // row's do: the block takes that line's height, which may be more than its tallest child's (a check box
             // with a detail line under its label sits its first line on the line).
@@ -2654,7 +2929,7 @@ fn narrows_to_line<R>(
 /// lies, and the row's height once every child sits on it, as `record_line` finds an unwrapped row's. `None` when the
 /// line has no height.
 fn spread_line(id: Id, took: LineTook, shared: Option<f32>) -> Option<Vec2> {
-    let own = (took.height() > 0.0).then(|| (took.centre.unwrap_or(0.0), took.height()));
+    let own = own_line(took, shared);
     let line = on_line(id, own, shared);
     line.centre.zip(line.height).filter(|(_, height)| *height > 0.0).map(|(centre, height)| Vec2::new(centre, height))
 }

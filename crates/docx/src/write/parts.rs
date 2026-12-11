@@ -44,6 +44,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         anchor_z: 0,
         footnotes: Vec::new(),
         endnotes: Vec::new(),
+        numbered_notes: std::collections::HashSet::new(),
         hf: Vec::new(),
         linked_headers: Default::default(),
         wm_header: (0..=u32::MAX).rev().find(|id| !doc.parts.contains_key(id)).unwrap_or(u32::MAX),
@@ -466,8 +467,17 @@ fn write_comments(
             ],
         );
         // Assigned in BTreeMap comment-ID order above, including gaps for missing parts.
-        let pid_of =
-            |cid: u32| comment_paras.binary_search_by_key(&cid, |(c, _)| *c).ok().and_then(|i| comment_paras.get(i)).map(|(_, p)| p.as_str());
+        let pid_of = |cid: u32| {
+            comment_paras
+                .binary_search_by_key(&cid, |(c, _)| {
+                    #[cfg(test)]
+                    super::save_cost::step(&super::save_cost::PARA_ID_STEPS);
+                    *c
+                })
+                .ok()
+                .and_then(|i| comment_paras.get(i))
+                .map(|(_, p)| p.as_str())
+        };
         for (cid, c) in &doc.comments {
             let Some(pid) = pid_of(*cid) else { continue };
             let done = if c.resolved { "1" } else { "0" };
