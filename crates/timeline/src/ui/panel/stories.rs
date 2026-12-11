@@ -257,6 +257,7 @@ fn with_transitions(points_per_second: f64) -> Sequence {
             TransitionInfo::new(2, span(8.0, 9.0), secs(9.0))
                 .name("Dip to Black")
                 .ends(TransitionEnds::NoIncoming)
+                // design: allow[raw-colour/const](the colour a dip goes through is data, as a clip's label is)
                 .dip(Some(DataColor::new(Color32::BLACK)))
                 .selected(true),
         ),

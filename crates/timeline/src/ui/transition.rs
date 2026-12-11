@@ -9,7 +9,7 @@ use std::sync::Arc;
 use craft_behavior::{
     CursorIcon, EditEvent, GestureId, HitLevel, HitPriority, Metrics, Mixed, PartKey, PartRef, PointerButton, PressPhase, SelectionChange, Sense,
 };
-use craft_theme::{Contrast, Opacity, Rgba, contrast_ratio, ensure_contrast, text_contrast_min};
+use craft_theme::{Contrast, Opacity, Rgba, ensure_contrast, relative_luminance, text_contrast_min};
 use craft_ui::contract::{
     Access, Component, ContentPainter, Cx, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Remember as _, Role,
 };
@@ -593,6 +593,8 @@ const DIP_LAYERS: u8 = 24;
 const CORNER_POINTS: u8 = 8;
 /// How far a curve's line keeps off the glass's edges, as a share of the corner's radius: inside the corner.
 const CURVE_INSET: f32 = 0.3;
+/// The relative luminance above which a colour is a light one: dark ink reads better on it than white.
+const LIGHT: f64 = 0.179;
 /// The points of a curve's line.
 const CURVE_POINTS: u8 = 24;
 
@@ -710,10 +712,8 @@ fn paint_glass(draw: &Draw<'_>, info: &TransitionInfo, span: Rect, rect: Rect, l
         // The shade under the letters keeps them legible on white glass over a bright picture. The fullest tint of a dip
         // that begins at its colour lies under the name, which turns dark on a light one.
         let at = name.shrink2(vec2(pad, 0.0));
-        let light = info.dip.filter(|_| info.ends == TransitionEnds::NoOutgoing).map(|dip| Rgba::from(dip.0)).filter(|dip| {
-            let on = |ink| contrast_ratio(*dip, ink);
-            on(Rgba::BLACK) > on(Rgba::WHITE)
-        });
+        let light =
+            info.dip.filter(|_| info.ends == TransitionEnds::NoOutgoing).map(|dip| Rgba::from(dip.0)).filter(|dip| relative_luminance(*dip) > LIGHT);
         let (ink, shade) = match light {
             Some(dip) => (draw.role(|c| ensure_contrast(c.text.on_strong, dip, text_contrast_min(Contrast::High))), look.outline),
             None => (look.outline, scrim),

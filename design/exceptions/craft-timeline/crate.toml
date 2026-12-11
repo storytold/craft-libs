@@ -7,3 +7,11 @@ rule = "raw-colour/const"
 path = "crates/timeline/src/ui/preview.rs"
 reason = "The bars around a video picture are black in every theme, as in a video player."
 count = 1
+
+[[exception]]
+name = "dip-to-black-story"
+kind = "marker"
+rule = "raw-colour/const"
+path = "crates/timeline/src/ui/panel/stories.rs"
+reason = "The story shows a dip to black, whose colour is data and black in every theme."
+count = 1
