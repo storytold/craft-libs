@@ -642,10 +642,12 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         if acted {
             popup.close(cx);
         }
+        // A wheel step's reveal moves the lead last in the pass, so the lead the keys or the pointer moved this pass
+        // gives way and the wheel's entry stays the preview.
         let mut picked = None;
         for event in events.into_iter().flatten() {
             match event {
-                CollectionEvent::LeadMoved { key, by, .. } if by == LeadSource::Keys || self.preview => {
+                CollectionEvent::LeadMoved { key, by, .. } if wheeled.is_none() && (by == LeadSource::Keys || self.preview) => {
                     if let Some(value) = entries.get(key).and_then(Entry::value).filter(|value| cx.value() != Some(*value)) {
                         cx.propose(value.clone());
                     }
