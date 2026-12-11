@@ -279,7 +279,8 @@ impl<'a> Stream<'a> {
                 continue;
             }
             // PdfCraft patch: see `filter::decode_limit`.
-            let limit = crate::filter::decode_limit(image_params, i + 1 == count, self.dict.ctx().decode_limits()).min(max);
+            let limits = self.dict.ctx().decode_limits();
+            let limit = crate::filter::decode_limit(image_params, i + 1 == count, limits).min(max);
             // PdfCraft patch: the last filter of an image produces its rows.
             let rows = (i + 1 == count && image_params.height > 0)
                 .then(|| usize::try_from(image_params.height).ok())
@@ -289,6 +290,7 @@ impl<'a> Stream<'a> {
                 params,
                 image_params,
                 limit,
+                limits.max_image_pixels(),
                 self.dict.ctx().control(),
                 rows,
             )?;
@@ -606,6 +608,7 @@ mod tests {
     use crate::object::Stream;
     use crate::reader::Reader;
     use crate::reader::{ReaderContext, ReaderExt};
+    use alloc::vec::Vec;
 
     #[test]
     fn stream() {
@@ -697,7 +700,7 @@ mod tests {
     }
 
     /// PdfCraft patch (36): the bytes of the stream read from `data`, or `None`.
-    fn read_data(data: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+    fn read_data(data: &[u8]) -> Option<Vec<u8>> {
         Reader::new(data).read_with_context::<Stream<'_>>(&ReaderContext::dummy()).map(|s| s.data.to_vec())
     }
 

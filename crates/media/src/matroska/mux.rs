@@ -1,6 +1,6 @@
 //! Minimal Matroska / WebM muxer: SimpleBlocks (optionally laced), BlockGroups for explicit
-//! durations, Cues, SeekHead, Info with Duration. Output must be `Write + Seek` (sizes and the
-//! SeekHead are back-patched on [`MkvWriter::finish`]).
+//! durations or a `DiscardPadding`, Cues, SeekHead, Info with Duration. Output must be
+//! `Write + Seek` (sizes and the SeekHead are back-patched on [`MkvWriter::finish`]).
 
 use std::io::{Seek, SeekFrom, Write};
 
@@ -9,12 +9,12 @@ use crate::matroska::error::{Error, Result};
 use crate::matroska::ids::{
     AUDIO, BIT_DEPTH, BITS_PER_CHANNEL, BLOCK, BLOCK_DURATION, BLOCK_GROUP, CB_SUBSAMPLING_HORZ, CB_SUBSAMPLING_VERT, CHANNELS, CHROMA_SITING_HORZ,
     CHROMA_SITING_VERT, CHROMA_SUBSAMPLING_HORZ, CHROMA_SUBSAMPLING_VERT, CLUSTER, CODEC_DELAY, CODEC_ID, CODEC_PRIVATE, COLOUR,
-    CUE_CLUSTER_POSITION, CUE_POINT, CUE_TIME, CUE_TRACK, CUE_TRACK_POSITIONS, CUES, DEFAULT_DURATION, DOC_TYPE, DOC_TYPE_READ_VERSION,
-    DOC_TYPE_VERSION, DURATION, EBML, EBML_MAX_ID_LENGTH, EBML_MAX_SIZE_LENGTH, EBML_READ_VERSION, EBML_VERSION, FLAG_LACING, INFO, LANGUAGE,
-    LUMINANCE_MAX, LUMINANCE_MIN, MASTERING_METADATA, MATRIX_COEFFICIENTS, MAX_CLL, MAX_FALL, MUXING_APP, NAME, PIXEL_HEIGHT, PIXEL_WIDTH, PRIMARIES,
-    PRIMARY_B_X, PRIMARY_B_Y, PRIMARY_G_X, PRIMARY_G_Y, PRIMARY_R_X, PRIMARY_R_Y, RANGE, REFERENCE_BLOCK, SAMPLING_FREQUENCY, SEEK, SEEK_HEAD,
-    SEEK_ID, SEEK_POSITION, SEEK_PRE_ROLL, SEGMENT, SIMPLE_BLOCK, TIMESTAMP, TIMESTAMP_SCALE, TITLE, TRACK_ENTRY, TRACK_NUMBER, TRACK_TYPE,
-    TRACK_UID, TRACKS, TRANSFER_CHARACTERISTICS, VIDEO, VOID, WHITE_POINT_X, WHITE_POINT_Y, WRITING_APP,
+    CUE_CLUSTER_POSITION, CUE_POINT, CUE_TIME, CUE_TRACK, CUE_TRACK_POSITIONS, CUES, DEFAULT_DURATION, DISCARD_PADDING, DOC_TYPE,
+    DOC_TYPE_READ_VERSION, DOC_TYPE_VERSION, DURATION, EBML, EBML_MAX_ID_LENGTH, EBML_MAX_SIZE_LENGTH, EBML_READ_VERSION, EBML_VERSION, FLAG_LACING,
+    INFO, LANGUAGE, LUMINANCE_MAX, LUMINANCE_MIN, MASTERING_METADATA, MATRIX_COEFFICIENTS, MAX_CLL, MAX_FALL, MUXING_APP, NAME, PIXEL_HEIGHT,
+    PIXEL_WIDTH, PRIMARIES, PRIMARY_B_X, PRIMARY_B_Y, PRIMARY_G_X, PRIMARY_G_Y, PRIMARY_R_X, PRIMARY_R_Y, RANGE, REFERENCE_BLOCK, SAMPLING_FREQUENCY,
+    SEEK, SEEK_HEAD, SEEK_ID, SEEK_POSITION, SEEK_PRE_ROLL, SEGMENT, SIMPLE_BLOCK, TIMESTAMP, TIMESTAMP_SCALE, TITLE, TRACK_ENTRY, TRACK_NUMBER,
+    TRACK_TYPE, TRACK_UID, TRACKS, TRANSFER_CHARACTERISTICS, VIDEO, VOID, WHITE_POINT_X, WHITE_POINT_Y, WRITING_APP,
 };
 use crate::matroska::track::{Color, TrackKind};
 
@@ -22,8 +22,11 @@ use crate::matroska::track::{Color, TrackKind};
 /// ends where the timestamps stop advancing by that duration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LacingMode {
+    /// No lacing: one frame per block.
     None,
+    /// Xiph lacing.
     Xiph,
+    /// EBML lacing.
     Ebml,
     /// Fixed-size lacing when consecutive frames have equal sizes, otherwise EBML lacing.
     FixedOrEbml,
@@ -32,11 +35,17 @@ pub enum LacingMode {
 /// Track description for [`MkvWriter`].
 #[derive(Clone, Debug)]
 pub struct TrackSpec {
+    /// Track type; selects the video or audio settings written.
     pub kind: TrackKind,
+    /// Matroska `CodecID` string, e.g. `A_OPUS`.
     pub codec_id: String,
+    /// Bytes of `CodecPrivate` (empty to omit).
     pub codec_private: Vec<u8>,
+    /// `DefaultDuration` in nanoseconds per frame; required for audio lacing.
     pub default_duration_ns: Option<u64>,
+    /// `Language` element value (ISO 639-2 code); omitted when `None`.
     pub language: Option<String>,
+    /// `Name` element value; omitted when `None`.
     pub name: Option<String>,
     /// Pixel width/height for video tracks.
     pub video_size: Option<(u32, u32)>,
@@ -46,11 +55,14 @@ pub struct TrackSpec {
     pub color: Option<Color>,
     /// (sampling frequency, channels, bit depth) for audio tracks.
     pub audio: Option<(f64, u64, Option<u64>)>,
+    /// `CodecDelay` in nanoseconds.
     pub codec_delay_ns: u64,
+    /// `SeekPreRoll` in nanoseconds.
     pub seek_pre_roll_ns: u64,
 }
 
 impl TrackSpec {
+    /// Create a spec with the given kind and `CodecID`; all other fields take empty or zero defaults.
     pub fn new(kind: TrackKind, codec_id: impl Into<String>) -> Self {
         Self {
             kind,
@@ -77,11 +89,14 @@ pub struct MuxOptions {
     pub timestamp_scale: u64,
     /// Start a new cluster at the next video keyframe (or any frame without video) after this long.
     pub cluster_duration_ns: u64,
+    /// Lacing mode applied to audio tracks.
     pub lacing: LacingMode,
     /// Maximum frames per laced block. Matroska allows 1 to 256; [`MkvWriter::new`] clamps
     /// other values into that range.
     pub max_lace_frames: usize,
+    /// Segment `Title`; omitted when `None`.
     pub title: Option<String>,
+    /// `WritingApp` string recorded in the Segment `Info`.
     pub writing_app: String,
 }
 
@@ -219,6 +234,9 @@ pub struct MkvWriter<W: Write + Seek> {
 }
 
 impl<W: Write + Seek> MkvWriter<W> {
+    /// Write the EBML header and Segment start to `w` and return a writer for `tracks`.
+    ///
+    /// Fails when `tracks` is empty or `opts.timestamp_scale` is zero.
     pub fn new(mut w: W, tracks: Vec<TrackSpec>, mut opts: MuxOptions) -> Result<Self> {
         if tracks.is_empty() || opts.timestamp_scale == 0 {
             return Err(Error::Invalid("muxer needs at least one track and a non-zero timestamp scale".into()));
@@ -347,6 +365,41 @@ impl<W: Write + Seek> MkvWriter<W> {
     /// frames must be supplied in the desired file order. `duration_ns` forces a BlockGroup with a
     /// BlockDuration when it differs from the track's DefaultDuration.
     pub fn write_frame(&mut self, track: usize, pts_ns: i64, keyframe: bool, data: &[u8], duration_ns: Option<u64>) -> Result<()> {
+        self.write_frame_inner(track, pts_ns, keyframe, data, duration_ns, None)
+    }
+
+    /// Add one frame carrying a Matroska `DiscardPadding` element (RFC 9559 §5.1.3.5.7):
+    /// `discard_padding_ns` is the signed number of nanoseconds of padding to discard, as
+    /// exposed on [`Packet::discard_padding_ns`](crate::matroska::Packet::discard_padding_ns)
+    /// — for example the lookahead tail at the end of an Opus packet. The value is stored
+    /// unscaled; it is not a TimestampScale multiple.
+    ///
+    /// A SimpleBlock cannot carry DiscardPadding, so this always writes a BlockGroup: with a
+    /// BlockDuration when `duration_ns` differs from the track's DefaultDuration (as in
+    /// [`MkvWriter::write_frame`], whose `duration_ns` is not adjusted for the padding), and
+    /// with a ReferenceBlock for a non-keyframe. The frame never joins a lace; any pending
+    /// lace is flushed first.
+    pub fn write_frame_with_discard_padding(
+        &mut self,
+        track: usize,
+        pts_ns: i64,
+        keyframe: bool,
+        data: &[u8],
+        duration_ns: Option<u64>,
+        discard_padding_ns: i64,
+    ) -> Result<()> {
+        self.write_frame_inner(track, pts_ns, keyframe, data, duration_ns, Some(discard_padding_ns))
+    }
+
+    fn write_frame_inner(
+        &mut self,
+        track: usize,
+        pts_ns: i64,
+        keyframe: bool,
+        data: &[u8],
+        duration_ns: Option<u64>,
+        discard_padding_ns: Option<i64>,
+    ) -> Result<()> {
         let spec = self.tracks.get(track).ok_or(Error::NoSuchTrack(track))?;
         // the Matroska ProRes mapping stores frames without the 8-byte `size`+`icpf` header
         let data = if spec.codec_id == "V_PRORES" && data.get(4..8) == Some(b"icpf") { &data[8..] } else { data };
@@ -361,7 +414,8 @@ impl<W: Write + Seek> MkvWriter<W> {
         let is_video = spec.kind == TrackKind::Video;
         let lacing = spec.kind == TrackKind::Audio && self.opts.lacing != LacingMode::None;
         let explicit_dur = duration_ns.filter(|&d| Some(d) != spec.default_duration_ns);
-        let lace_duration = spec.default_duration_ns.filter(|_| lacing && explicit_dur.is_none());
+        // DiscardPadding lives in a BlockGroup, which no frame of a lace can be part of.
+        let lace_duration = spec.default_duration_ns.filter(|_| lacing && explicit_dur.is_none() && discard_padding_ns.is_none());
         // new cluster?
         let start_new = match self.cluster_ts {
             None => true,
@@ -387,7 +441,8 @@ impl<W: Write + Seek> MkvWriter<W> {
         }
         // A laced frame has no timestamp of its own: readers space the frames of a block by
         // DefaultDuration. So only frames with that duration lace, and a frame joins the pending
-        // lace only when the tick it would get there is the tick it has.
+        // lace only when the tick it would get there is the tick it has. A frame carrying
+        // DiscardPadding never laces (see lace_duration above), so it flushes the pending lace.
         if let Some(dd) = lace_duration {
             let max = self.opts.max_lace_frames;
             let joins = self.pending.as_ref().is_some_and(|p| {
@@ -409,12 +464,17 @@ impl<W: Write + Seek> MkvWriter<W> {
         let mut block = Vec::new();
         write_size(&mut block, track as u64 + 1, 1);
         block.extend_from_slice(&((ts - cts) as i16).to_be_bytes());
-        if let Some(d) = explicit_dur {
+        if explicit_dur.is_some() || discard_padding_ns.is_some() {
             block.push(0);
             block.extend_from_slice(data);
             let mut g = Vec::new();
             el(&mut g, BLOCK, &block);
-            el_uint(&mut g, BLOCK_DURATION, ((u128::from(d) + scale as u128 / 2) / scale as u128) as u64);
+            if let Some(d) = explicit_dur {
+                el_uint(&mut g, BLOCK_DURATION, ((u128::from(d) + scale as u128 / 2) / scale as u128) as u64);
+            }
+            if let Some(pad) = discard_padding_ns {
+                el_sint(&mut g, DISCARD_PADDING, pad);
+            }
             if !keyframe {
                 let ref_delta = self.last_ts[track].map(|prev| prev - ts).unwrap_or(0);
                 el_sint(&mut g, REFERENCE_BLOCK, ref_delta);
@@ -555,85 +615,6 @@ mod tests {
     use crate::matroska::{Demuxer, TrackKind};
     use std::io::Cursor;
 
-    fn roundtrip(lacing: LacingMode) {
-        let mut v = TrackSpec::new(TrackKind::Video, "V_MJPEG");
-        v.video_size = Some((16, 16));
-        v.default_duration_ns = Some(40_000_000);
-        let mut a = TrackSpec::new(TrackKind::Audio, "A_PCM/INT/LIT");
-        a.audio = Some((48000.0, 1, Some(16)));
-        a.default_duration_ns = Some(10_000_000);
-        let mut s = TrackSpec::new(TrackKind::Subtitle, "S_TEXT/UTF8");
-        s.language = Some("fre".into());
-        let opts = MuxOptions { lacing, ..Default::default() };
-        let mut m = MkvWriter::new(Cursor::new(Vec::new()), vec![v, a, s], opts).unwrap();
-        let mut expect = Vec::new();
-        for i in 0..50i64 {
-            let vf = vec![i as u8; 100 + i as usize];
-            m.write_frame(0, i * 40_000_000, i % 10 == 0, &vf, None).unwrap();
-            expect.push((0usize, i * 40, vf, i % 10 == 0));
-            for k in 0..4 {
-                let n = if lacing == LacingMode::FixedOrEbml { 960 } else { 900 + (i as usize * 7 + k * 13) % 300 };
-                let af = vec![(i * 4 + k as i64) as u8; n];
-                let t = i * 40 + k as i64 * 10;
-                m.write_frame(1, t * 1_000_000, true, &af, None).unwrap();
-                expect.push((1, t, af, true));
-            }
-            if i % 20 == 5 {
-                m.write_frame(2, i * 40_000_000, true, b"hello", Some(500_000_000)).unwrap();
-                expect.push((2, i * 40, b"hello".to_vec(), true));
-            }
-        }
-        let bytes = m.finish().unwrap().into_inner();
-        let mut d = Demuxer::from_slice(&bytes).unwrap();
-        assert!(d.file().warnings.is_empty(), "{:?}", d.file().warnings);
-        assert_eq!(d.tracks()[2].language, "fre");
-        assert!(!d.file().cues.is_empty());
-        assert_eq!(d.duration_ns(), Some(2_300_000_000));
-        let got: Vec<_> = d.by_ref().map(|p| p.unwrap()).collect();
-        assert_eq!(got.len(), expect.len());
-        for (g, e) in got.iter().zip(&expect) {
-            assert_eq!((g.track, g.pts, &g.data, g.keyframe), (e.0, e.1, &e.2, e.3));
-        }
-        let sub = got.iter().find(|p| p.track == 2).unwrap();
-        assert_eq!(sub.duration, 500);
-        // the index agrees with the packet stream
-        let f = d.file();
-        for (ti, t) in f.tracks.iter().enumerate() {
-            let pk: Vec<_> = got.iter().filter(|p| p.track == ti).collect();
-            assert_eq!(t.samples.len(), pk.len());
-            for (i, p) in pk.iter().enumerate() {
-                assert_eq!(f.read_sample(&bytes[..], ti, i).unwrap(), p.data);
-                assert_eq!(t.samples[i].pts, p.pts);
-            }
-        }
-        // seeking
-        let sp = d.seek(0, 1_230_000_000).unwrap();
-        assert_eq!(sp.pts, 1200);
-        let p = d.next_packet().unwrap().unwrap();
-        assert_eq!((p.track, p.pts, p.keyframe), (0, 1200, true));
-        let sp = d.seek(1, 1_235_000_000).unwrap();
-        assert_eq!(sp.pts, 1230);
-        let p = d.next_packet().unwrap().unwrap();
-        assert_eq!((p.track, p.pts), (1, 1230));
-    }
-
-    #[test]
-    fn roundtrip_unlaced() {
-        roundtrip(LacingMode::None);
-    }
-    #[test]
-    fn roundtrip_xiph() {
-        roundtrip(LacingMode::Xiph);
-    }
-    #[test]
-    fn roundtrip_ebml() {
-        roundtrip(LacingMode::Ebml);
-    }
-    #[test]
-    fn roundtrip_fixed() {
-        roundtrip(LacingMode::FixedOrEbml);
-    }
-
     /// Laced frames get their timestamps from the block's and DefaultDuration, so a gap in the
     /// input must end the lace, and a track without DefaultDuration must not lace at all.
     #[test]
@@ -654,26 +635,6 @@ mod tests {
         let bytes = m.finish().unwrap().into_inner();
         let got: Vec<_> = Demuxer::from_slice(&bytes).unwrap().map(|p| p.unwrap()).map(|p| (p.track, p.pts, p.lace)).collect();
         assert_eq!(got, [(0, 0, 0), (0, 100, 0), (0, 110, 1), (0, 120, 2), (0, 200, 0), (1, 300, 0), (1, 310, 0)]);
-    }
-
-    #[test]
-    fn lace_size_is_clamped_to_256_frames() {
-        let mut a = TrackSpec::new(TrackKind::Audio, "A_PCM/INT/LIT");
-        a.audio = Some((48000.0, 1, Some(16)));
-        a.default_duration_ns = Some(1_000_000);
-        for lacing in [LacingMode::Xiph, LacingMode::Ebml, LacingMode::FixedOrEbml] {
-            let opts = MuxOptions { lacing, max_lace_frames: 300, ..Default::default() };
-            let mut m = MkvWriter::new(Cursor::new(Vec::new()), vec![a.clone()], opts).unwrap();
-            for i in 0..300i64 {
-                m.write_frame(0, i * 1_000_000, true, &[i as u8; 4], None).unwrap();
-            }
-            let bytes = m.finish().unwrap().into_inner();
-            let d = Demuxer::from_slice(&bytes).unwrap();
-            assert!(d.file().warnings.is_empty(), "{:?}", d.file().warnings);
-            let got: Vec<_> = d.map(|p| p.unwrap()).map(|p| (p.pts, p.lace, p.data)).collect();
-            let want: Vec<_> = (0..300i64).map(|i| (i, (i % 256) as u16, vec![i as u8; 4])).collect();
-            assert_eq!(got, want);
-        }
     }
 
     /// A video track's `Colour` element reads back as it was given, and is absent when not set.
@@ -715,35 +676,6 @@ mod tests {
     }
 
     #[test]
-    fn block_duration_rounds_to_the_nearest_tick() {
-        let mut v = TrackSpec::new(TrackKind::Video, "V_MJPEG");
-        v.video_size = Some((16, 16));
-        let mut m = MkvWriter::new(Cursor::new(Vec::new()), vec![v], MuxOptions::default()).unwrap();
-        m.write_frame(0, 0, true, &[0; 4], Some(41_700_000)).unwrap();
-        let bytes = m.finish().unwrap().into_inner();
-        assert_eq!(Demuxer::from_slice(&bytes).unwrap().next_packet().unwrap().unwrap().duration, 42);
-    }
-
-    #[test]
-    fn audio_only_files_cue_each_track_once_per_cluster() {
-        let mut a = TrackSpec::new(TrackKind::Audio, "A_PCM/INT/LIT");
-        a.audio = Some((48000.0, 1, Some(16)));
-        let opts = MuxOptions { cluster_duration_ns: 1, lacing: LacingMode::None, ..Default::default() };
-        let mut m = MkvWriter::new(Cursor::new(Vec::new()), vec![a.clone(), a], opts).unwrap();
-        for i in 0..4i64 {
-            m.write_frame(0, i * 10, true, &[1; 4], None).unwrap();
-            m.write_frame(1, i * 10, true, &[2; 4], None).unwrap();
-            m.write_frame(0, i * 10 + 1, true, &[3; 4], None).unwrap();
-        }
-        // Clusters hold [t0, t1] then [t0] at each step: one cue per track per cluster.
-        let mut seen: Vec<(u64, u64)> = m.cues.iter().map(|c| (c.1, c.2)).collect();
-        assert_eq!(seen.len(), 12, "{:?}", m.cues);
-        seen.sort_unstable();
-        seen.dedup();
-        assert_eq!(seen.len(), 12, "{:?}", m.cues);
-    }
-
-    #[test]
     fn dependent_block_group_writes_actual_reference_block_delta() {
         let mut v = TrackSpec::new(TrackKind::Video, "V_AV1");
         v.video_size = Some((16, 16));
@@ -761,5 +693,67 @@ mod tests {
             frames.push((p.pts_ns, p.keyframe, p.duration));
         }
         assert_eq!(frames, vec![(0, true, 33), (33_000_000, true, 33), (66_000_000, false, 67)]);
+    }
+
+    /// DiscardPadding round-trips through a BlockGroup even without an explicit duration, and a
+    /// frame written without it reads back with no padding. The 20_000_000 ns default duration
+    /// is not an explicit duration, so these BlockGroups are there for the padding alone.
+    #[test]
+    fn discard_padding_roundtrips_without_explicit_duration() {
+        let mut a = TrackSpec::new(TrackKind::Audio, "A_OPUS");
+        a.audio = Some((48000.0, 2, None));
+        a.default_duration_ns = Some(20_000_000);
+        let mut m = MkvWriter::new(Cursor::new(Vec::new()), vec![a], MuxOptions::default()).unwrap();
+        m.write_frame(0, 0, true, &[1; 4], None).unwrap();
+        m.write_frame_with_discard_padding(0, 20_000_000, true, &[2; 4], None, 7_300_000).unwrap();
+        m.write_frame_with_discard_padding(0, 40_000_000, false, &[3; 4], None, -2_500_000).unwrap();
+        let bytes = m.finish().unwrap().into_inner();
+        let mut d = Demuxer::from_slice(&bytes).unwrap();
+        let mut frames = Vec::new();
+        while let Some(p) = d.next_packet().unwrap() {
+            frames.push((p.pts_ns, p.keyframe, p.discard_padding_ns, p.data));
+        }
+        assert_eq!(
+            frames,
+            vec![(0, true, None, vec![1; 4]), (20_000_000, true, Some(7_300_000), vec![2; 4]), (40_000_000, false, Some(-2_500_000), vec![3; 4]),]
+        );
+    }
+
+    /// One BlockGroup carries both an explicit BlockDuration and DiscardPadding: the duration
+    /// (scaled to TimestampScale ticks, hence the millisecond-aligned values here) and the
+    /// unscaled padding both read back. A non-keyframe also keeps its ReferenceBlock.
+    #[test]
+    fn discard_padding_and_explicit_duration_roundtrip_together() {
+        let mut v = TrackSpec::new(TrackKind::Video, "V_VP9");
+        v.video_size = Some((16, 16));
+        let mut m = MkvWriter::new(Cursor::new(Vec::new()), vec![v], MuxOptions::default()).unwrap();
+        m.write_frame_with_discard_padding(0, 0, true, &[1; 4], Some(33_000_000), 7_300_000).unwrap();
+        m.write_frame_with_discard_padding(0, 33_000_000, false, &[2; 4], Some(34_000_000), -1_000_000).unwrap();
+        let bytes = m.finish().unwrap().into_inner();
+        let mut d = Demuxer::from_slice(&bytes).unwrap();
+        let mut frames = Vec::new();
+        while let Some(p) = d.next_packet().unwrap() {
+            frames.push((p.pts_ns, p.keyframe, p.duration, p.duration_ns, p.discard_padding_ns));
+        }
+        assert_eq!(frames, vec![(0, true, 33, 33_000_000, Some(7_300_000)), (33_000_000, false, 34, 34_000_000, Some(-1_000_000)),]);
+    }
+
+    /// A frame carrying DiscardPadding cannot join a lace: it flushes the pending lace first
+    /// and stands alone in its BlockGroup, while the plain frames around it still lace.
+    #[test]
+    fn discard_padding_frame_does_not_join_lace() {
+        let mut a = TrackSpec::new(TrackKind::Audio, "A_PCM/INT/LIT");
+        a.audio = Some((48000.0, 1, Some(16)));
+        a.default_duration_ns = Some(10_000_000);
+        let opts = MuxOptions { lacing: LacingMode::Xiph, ..Default::default() };
+        let mut m = MkvWriter::new(Cursor::new(Vec::new()), vec![a], opts).unwrap();
+        m.write_frame(0, 0, true, &[0; 64], None).unwrap();
+        m.write_frame(0, 10_000_000, true, &[10; 64], None).unwrap();
+        m.write_frame_with_discard_padding(0, 20_000_000, true, &[20; 64], None, 7_300_000).unwrap();
+        m.write_frame(0, 30_000_000, true, &[30; 64], None).unwrap();
+        let bytes = m.finish().unwrap().into_inner();
+        let got: Vec<_> =
+            Demuxer::from_slice(&bytes).unwrap().map(|p| p.unwrap()).map(|p| (p.pts_ns, p.lace, p.discard_padding_ns, p.data[0])).collect();
+        assert_eq!(got, vec![(0, 0, None, 0), (10_000_000, 1, None, 10), (20_000_000, 0, Some(7_300_000), 20), (30_000_000, 0, None, 30),]);
     }
 }

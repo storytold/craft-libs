@@ -1,6 +1,7 @@
 //! Scaling (dequantisation) and inverse transforms (8.5.10 - 8.5.13).
 
 use crate::h264::decode::params::ScalingMatrices;
+use crate::h264::decode::pixel::Pixel;
 use crate::h264::decode::tables::{norm_adjust4, norm_adjust8};
 
 /// LevelScale4x4 / LevelScale8x8 for all six scaling lists and qP % 6, raster order.
@@ -104,26 +105,58 @@ pub fn chroma_dc_dequant_420(c: &mut [i32; 4], qp: i32, ls00: i32) {
     }
 }
 
-#[inline(always)]
-fn clip_u8(v: i32) -> u8 {
-    v.clamp(0, 255) as u8
+/// 4:2:2 chroma DC: inverse raster scan, 4x2 transform and scaling (8.5.11.1, 8.5.11.2). `levels`
+/// is the coefficient list c in parsing order; `qp_dc` is QP'C + 3 and `ls00`
+/// LevelScale4x4(qp_dc % 6, 0, 0). The output is dcC in chroma4x4BlkIdx order (block 2i + j is
+/// dcC[i][j], Figure 8-7).
+pub fn chroma_dc_dequant_422(levels: &[i32; 8], qp_dc: i32, ls00: i32) -> [i32; 8] {
+    // c[i][j], 4 rows by 2 columns (8-330)
+    let l = levels;
+    let c = [[l[0], l[2]], [l[1], l[5]], [l[3], l[6]], [l[4], l[7]]];
+    // f = A c B with the 4x4 matrix A of 8-331 and the 2x2 matrix [[1, 1], [1, -1]]
+    let mut f = [[0i32; 2]; 4];
+    for j in 0..2 {
+        let (c0, c1, c2, c3) = (c[0][j], c[1][j], c[2][j], c[3][j]);
+        let s01 = c0.wrapping_add(c1);
+        let d01 = c0.wrapping_sub(c1);
+        let s23 = c2.wrapping_add(c3);
+        let d23 = c2.wrapping_sub(c3);
+        let a = [s01.wrapping_add(s23), s01.wrapping_sub(s23), d01.wrapping_sub(d23), d01.wrapping_add(d23)];
+        for i in 0..4 {
+            f[i][j] = a[i];
+        }
+    }
+    let mut out = [0i32; 8];
+    for i in 0..4 {
+        let (a, b) = (f[i][0], f[i][1]);
+        for (j, v) in [a.wrapping_add(b), a.wrapping_sub(b)].into_iter().enumerate() {
+            out[2 * i + j] = if qp_dc >= 36 {
+                v.wrapping_mul(ls00) << (qp_dc / 6 - 6)
+            } else {
+                v.wrapping_mul(ls00).wrapping_add(1 << (5 - qp_dc / 6)) >> (6 - qp_dc / 6)
+            };
+        }
+    }
+    out
 }
 
 /// A dequantised coefficient the inverse transforms are defined for: the dequantisation wraps
 /// by design (see `huge_levels_dequantise_without_overflow_panics`), so their butterflies
-/// clamp an r outside −2^15..2^15−1 to this range — where the spec leaves the output
-/// unspecified anyway (8.5.12.1, 8.5.13.1) — instead of overflowing the plain i32 additions.
+/// clamp an r outside −2^(7+bitDepth)..2^(7+bitDepth)−1 ([`Pixel::R_BOUND`]: bit depth 8 for
+/// `u8` samples, 14 for `u16`) to this range — where the spec leaves the output unspecified
+/// anyway (8.5.12.1, 8.5.13.1) — instead of overflowing the plain i32 additions.
 #[inline(always)]
-fn r_clamp(v: i32) -> i32 {
-    v.clamp(-(1 << 15), (1 << 15) - 1)
+fn r_clamp<T: Pixel>(v: i32) -> i32 {
+    v.clamp(-T::R_BOUND, T::R_BOUND - 1)
 }
 
-/// Inverse 4x4 transform of raster-order `d` and add to `dst` (8.5.12.2, 8.5.14).
+/// Inverse 4x4 transform of raster-order `d` and add to `dst` (8.5.12.2, 8.5.14), the result
+/// clipped to 0..=`max`.
 ///
 /// Rows first, then columns (the spec's order: the `>> 1` steps make it matter). The column
 /// pass and the reconstruction run across all columns at once so they vectorise.
-pub fn idct4_add(d: &[i32; 16], dst: &mut [u8], stride: usize) {
-    let d: [i32; 16] = std::array::from_fn(|i| r_clamp(d[i]));
+pub fn idct4_add<T: Pixel>(d: &[i32; 16], dst: &mut [T], stride: usize, max: i32) {
+    let d: [i32; 16] = std::array::from_fn(|i| r_clamp::<T>(d[i]));
     let mut t = [[0i32; 4]; 4];
     for (i, row) in t.iter_mut().enumerate() {
         let r = &d[i * 4..i * 4 + 4];
@@ -149,21 +182,21 @@ pub fn idct4_add(d: &[i32; 16], dst: &mut [u8], stride: usize) {
             return;
         };
         for (p, &v) in line.iter_mut().zip(row) {
-            *p = clip_u8(*p as i32 + ((v + 32) >> 6));
+            *p = T::clip((*p).into() + ((v + 32) >> 6), max);
         }
     }
 }
 
 /// `idct4_add` / `idct8_add` when all AC coefficients are zero: every output sample is
 /// `(dc + 32) >> 6`, so the transform reduces to adding that to the `N`x`N` block.
-pub fn idct_dc_add<const N: usize>(dc: i32, dst: &mut [u8], stride: usize) {
-    let v = (dc + 32) >> 6;
+pub fn idct_dc_add<T: Pixel, const N: usize>(dc: i32, dst: &mut [T], stride: usize, max: i32) {
+    let v = (r_clamp::<T>(dc) + 32) >> 6;
     for i in 0..N {
         let Some(line) = dst.get_mut(i * stride..).and_then(|d| d.first_chunk_mut::<N>()) else {
             return;
         };
         for p in line {
-            *p = clip_u8(*p as i32 + v);
+            *p = T::clip((*p).into() + v, max);
         }
     }
 }
@@ -191,8 +224,8 @@ fn idct8_1d(d: [i32; 8]) -> [i32; 8] {
 
 /// Inverse 8x8 transform of raster-order `d` and add to `dst` (8.5.13.2): rows, then columns,
 /// the column pass and reconstruction across all columns at once (they vectorise).
-pub fn idct8_add(d: &[i32; 64], dst: &mut [u8], stride: usize) {
-    let d: [i32; 64] = std::array::from_fn(|i| r_clamp(d[i]));
+pub fn idct8_add<T: Pixel>(d: &[i32; 64], dst: &mut [T], stride: usize, max: i32) {
+    let d: [i32; 64] = std::array::from_fn(|i| r_clamp::<T>(d[i]));
     let mut t = [[0i32; 8]; 8];
     for (row, src) in t.iter_mut().zip(d.as_chunks::<8>().0) {
         *row = idct8_1d(*src);
@@ -209,7 +242,7 @@ pub fn idct8_add(d: &[i32; 64], dst: &mut [u8], stride: usize) {
             return;
         };
         for (p, &v) in line.iter_mut().zip(row) {
-            *p = clip_u8(*p as i32 + ((v + 32) >> 6));
+            *p = T::clip((*p).into() + ((v + 32) >> 6), max);
         }
     }
 }
@@ -254,11 +287,11 @@ mod tests {
             let d8: [i32; 64] = std::array::from_fn(|_| (next() % (2 * range + 1)) as i32 - range as i32);
             let base: Vec<u8> = (0..24 * 8).map(|_| next() as u8).collect();
             let (mut a, mut b) = (base.clone(), base.clone());
-            idct4_add(&d4, &mut a[3..], 24);
+            idct4_add(&d4, &mut a[3..], 24, 255);
             reference_add(&d4, 4, &mut b[3..], 24);
             assert_eq!(a, b, "4x4 iteration {iter}");
             let (mut a, mut b) = (base.clone(), base);
-            idct8_add(&d8, &mut a[5..], 24);
+            idct8_add(&d8, &mut a[5..], 24, 255);
             reference_add(&d8, 8, &mut b[5..], 24);
             assert_eq!(a, b, "8x8 iteration {iter}");
         }
@@ -270,8 +303,8 @@ mod tests {
         d[0] = 640; // -> +10 everywhere
         let mut a = [100u8; 16];
         let mut b = [100u8; 16];
-        idct4_add(&d, &mut a, 4);
-        idct_dc_add::<4>(640, &mut b, 4);
+        idct4_add(&d, &mut a, 4, 255);
+        idct_dc_add::<u8, 4>(640, &mut b, 4, 255);
         assert_eq!(a, b);
         assert!(a.iter().all(|&v| v == 110));
     }
@@ -292,14 +325,14 @@ mod tests {
             let mut d4 = [0i32; 16];
             d4[0] = dc;
             let (mut a, mut b) = (base.clone(), base.clone());
-            idct4_add(&d4, &mut a[3..], 24);
-            idct_dc_add::<4>(dc, &mut b[3..], 24);
+            idct4_add(&d4, &mut a[3..], 24, 255);
+            idct_dc_add::<u8, 4>(dc, &mut b[3..], 24, 255);
             assert_eq!(a, b, "4x4 iteration {iter}");
             let mut d8 = [0i32; 64];
             d8[0] = dc;
             let (mut a, mut b) = (base.clone(), base);
-            idct8_add(&d8, &mut a[5..], 24);
-            idct_dc_add::<8>(dc, &mut b[5..], 24);
+            idct8_add(&d8, &mut a[5..], 24, 255);
+            idct_dc_add::<u8, 8>(dc, &mut b[5..], 24, 255);
             assert_eq!(a, b, "8x8 iteration {iter}");
         }
     }
@@ -312,7 +345,7 @@ mod tests {
         d[0] = 64;
         d[1] = 64;
         let mut out = [0u8; 16];
-        idct4_add(&d, &mut out, 4);
+        idct4_add(&d, &mut out, 4, 255);
         for i in 0..4 {
             assert_eq!(&out[i * 4..i * 4 + 4], &[2, 2, 1, 0]);
         }
@@ -323,7 +356,7 @@ mod tests {
         let mut d = [0i32; 64];
         d[0] = 64 * 5;
         let mut out = [10u8; 64];
-        idct8_add(&d, &mut out, 8);
+        idct8_add(&d, &mut out, 8, 255);
         assert!(out.iter().all(|&v| v == 15));
     }
 
@@ -378,23 +411,23 @@ mod tests {
     /// bit-exact for every stream inside it — instead of panicking.
     #[test]
     fn huge_coefficients_are_clamped_to_the_spec_r_range() {
-        assert_eq!(r_clamp(-32769), -32768);
-        assert_eq!(r_clamp(-32768), -32768);
-        assert_eq!(r_clamp(32767), 32767);
-        assert_eq!(r_clamp(32768), 32767);
+        assert_eq!(r_clamp::<u8>(-32769), -32768);
+        assert_eq!(r_clamp::<u8>(-32768), -32768);
+        assert_eq!(r_clamp::<u8>(32767), 32767);
+        assert_eq!(r_clamp::<u8>(32768), 32767);
         let clamp = |v: i32| v.clamp(-(1 << 15), (1 << 15) - 1);
         for d in [[i32::MAX; 16], [i32::MIN; 16], std::array::from_fn(|i| if i % 2 == 0 { i32::MIN } else { i32::MAX })] {
             let clamped = std::array::from_fn(|i| clamp(d[i]));
             let (mut a, mut b) = ([0u8; 64], [0u8; 64]);
-            idct4_add(&d, &mut a, 8);
-            idct4_add(&clamped, &mut b, 8);
+            idct4_add(&d, &mut a, 8, 255);
+            idct4_add(&clamped, &mut b, 8, 255);
             assert_eq!(a, b, "idct4 of extremes equals idct4 of the spec range");
         }
         for d in [[i32::MIN; 64], [i32::MAX; 64]] {
             let clamped = std::array::from_fn(|i| clamp(d[i]));
             let (mut a, mut b) = ([0u8; 64], [0u8; 64]);
-            idct8_add(&d, &mut a, 8);
-            idct8_add(&clamped, &mut b, 8);
+            idct8_add(&d, &mut a, 8, 255);
+            idct8_add(&clamped, &mut b, 8, 255);
             assert_eq!(a, b, "idct8 of extremes equals idct8 of the spec range");
         }
     }
@@ -407,5 +440,57 @@ mod tests {
         let _ = Dequant::new4(0).apply(i32::MAX, 16 * 25);
         let _ = Dequant::new8(51).apply(i32::MIN, 16 * 25);
         let _ = Dequant::new8(0).apply(i32::MIN, 16 * 25);
+    }
+
+    /// The 4:2:2 chroma DC path as the specification writes it: the levels to the 4x2 array c by
+    /// the raster scan of 8-330, f = A c B with the matrices of 8-325, then the scaling of
+    /// 8-327..8-329 (qPDC = QP'C + 3; in 8-328 the shift uses qPDC like 8-329, as the reference
+    /// decoders do).
+    fn chroma_dc_422_by_matrices(levels: &[i32; 8], qp_dc: i32, ls: i32) -> [i32; 8] {
+        const A: [[i64; 4]; 4] = [[1, 1, 1, 1], [1, 1, -1, -1], [1, -1, -1, 1], [1, -1, 1, -1]];
+        const B: [[i64; 2]; 2] = [[1, 1], [1, -1]];
+        let l = levels.map(i64::from);
+        let c = [[l[0], l[2]], [l[1], l[5]], [l[3], l[6]], [l[4], l[7]]];
+        let mut out = [0; 8];
+        for i in 0..4 {
+            for j in 0..2 {
+                let f: i64 = (0..4).flat_map(|k| (0..2).map(move |m| (k, m))).map(|(k, m)| A[i][k] * c[k][m] * B[m][j]).sum();
+                let (qp, ls) = (i64::from(qp_dc), i64::from(ls));
+                let dc = if qp >= 36 { (f * ls) << (qp / 6 - 6) } else { (f * ls + (1 << (5 - qp / 6))) >> (6 - qp / 6) };
+                out[2 * i + j] = dc as i32;
+            }
+        }
+        out
+    }
+
+    /// One DC level c00 = 1 spreads to every entry of f; at qPDC 33 with the flat LevelScale of
+    /// qPDC % 6 = 3 (16 x 14) each scaled value is (224 + 1) >> 1.
+    #[test]
+    fn chroma_dc_422_single_level() {
+        assert_eq!(chroma_dc_dequant_422(&[1, 0, 0, 0, 0, 0, 0, 0], 33, 16 * 14), [112; 8]);
+        // c10 = 1 (level 1): f = rows of A's second column [1, 1, -1, -1] in both columns
+        assert_eq!(chroma_dc_dequant_422(&[0, 1, 0, 0, 0, 0, 0, 0], 33, 16 * 14), [112, 112, 112, 112, -112, -112, -112, -112]);
+    }
+
+    /// The decoder's 4:2:2 chroma DC path equals the matrix form for random levels at every qPDC
+    /// of 8- to 10-bit streams (3..=66) and both branches of the scaling.
+    #[test]
+    fn chroma_dc_422_matches_the_matrix_form() {
+        let mut seed = 7u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed >> 8
+        };
+        for qp_dc in 3..=66 {
+            for _ in 0..50 {
+                let levels: [i32; 8] = std::array::from_fn(|_| (next() % 2001) as i32 - 1000);
+                let ls = 16 * (10 + (next() % 16) as i32);
+                assert_eq!(
+                    chroma_dc_dequant_422(&levels, qp_dc, ls),
+                    chroma_dc_422_by_matrices(&levels, qp_dc, ls),
+                    "qPDC {qp_dc} levels {levels:?}"
+                );
+            }
+        }
     }
 }
