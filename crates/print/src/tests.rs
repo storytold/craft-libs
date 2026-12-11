@@ -61,8 +61,57 @@ fn lp_runs_untranslated_like_lpstat() {
     // lp's reply is read in English (`job_message`, the receipt's job id): a translated reply,
     // as on a non-English Mac, is not.
     let lp = set_env(&spool::lp_command());
-    assert!(!lp.is_empty(), "lp inherits the user's language");
+    let english = |name: &str, value: &str| assert_eq!(lp.get(name).map(String::as_str), Some(value), "{name}");
+    english("LC_ALL", "C");
+    english("LANG", "C");
+    // CUPS on macOS answers in English only when SOFTWARE is set.
+    english("SOFTWARE", "Craft");
     assert_eq!(lp, set_env(&spool::lpstat_command()));
+}
+
+/// Set on the child process when a test runs this test binary to call `send_to_spooler`.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+const SEND_CHILD: &str = "CRAFT_SEND_TO_SPOOLER_CHILD";
+
+/// Not a test of its own: [`send_to_spooler_runs_lp_untranslated`] re-runs this binary with only
+/// this test selected, so that the production submission looks `lp` up on the PATH it is given.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[trial]
+fn send_to_spooler_child() {
+    if std::env::var_os(SEND_CHILD).is_none() {
+        return;
+    }
+    let sent = spool::send_to_spooler(b"print file", &Job::default(), &mut |_, _| {}, &Cancel::new());
+    assert!(sent.is_ok(), "{sent:?}");
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[trial]
+fn send_to_spooler_runs_lp_untranslated() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // The production path, not the helper: an `lp` on the PATH records the environment it was
+    // started with, while the caller's language is French.
+    let folder = std::env::temp_dir().join(format!("craft-print-test-env-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir(&folder).unwrap();
+    let lp = folder.join("lp");
+    std::fs::write(&lp, "#!/bin/sh\nwhile read -r _; do :; done\nprintf '%s|%s|%s' \"$LC_ALL\" \"$LANG\" \"$SOFTWARE\" > \"$CRAFT_LP_ENV_RECORD\"\necho 'request id is Office-1 (0 file(s))'\n").unwrap();
+    std::fs::set_permissions(&lp, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let record = folder.join("env");
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tests::send_to_spooler_child", "--nocapture"])
+        .env(SEND_CHILD, "1")
+        .env("PATH", &folder)
+        .env("CRAFT_LP_ENV_RECORD", &record)
+        .env("LC_ALL", "fr_FR.UTF-8")
+        .env("LANG", "fr_FR.UTF-8")
+        .env_remove("SOFTWARE")
+        .status();
+    let seen = std::fs::read_to_string(&record);
+    let _ = std::fs::remove_dir_all(&folder);
+    assert!(status.unwrap().success());
+    assert_eq!(seen.unwrap(), "C|C|Craft");
 }
 
 #[trial]
