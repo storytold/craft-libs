@@ -418,6 +418,55 @@ fn an_edit_over_auto_leading_reports_auto_as_its_before() {
     }
 }
 
+/// Typing a number over the "(Auto)" leading, clearing it and pressing Enter ends the gesture with a terminal event
+/// that leaves the leading Auto: a caller that applied the live updates gets the fixed leading taken back.
+#[trial]
+fn a_cleared_edit_over_auto_leading_ends_back_at_auto() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use craft_behavior::{EditEvent, Mixed};
+    use craft_text::ui::character::CharacterChange;
+    use egui::{Key, Modifiers};
+
+    let values = CharacterValues { size: None, leading: Some(Leading::Auto), ..CharacterValues::default() };
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+        sink.borrow_mut().extend(out.edits);
+    });
+    fixture.room(vec2(402.0, 600.0)).settle();
+    let leading = fixture.by_label("Leading").expect("the leading field is shown");
+    fixture.click(&leading).settle();
+    fixture.type_text("30").settle();
+    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+
+    // The leading a caller holds after applying every event, starting from Auto.
+    let mut held = Leading::Auto;
+    let mut last = None;
+    for event in edits.borrow().iter() {
+        let landed = match event {
+            EditEvent::Cancel { before: Some(Mixed::Same(CharacterChange::Leading(before))), .. } => Some(*before),
+            EditEvent::Cancel { .. } => None,
+            event => match event.value() {
+                Some(CharacterChange::Leading(leading)) => Some(*leading),
+                _ => None,
+            },
+        };
+        if let Some(landed) = landed {
+            held = landed;
+        }
+        if matches!(event.value(), Some(CharacterChange::Leading(_))) || matches!(event, EditEvent::Begin { .. } | EditEvent::Cancel { .. }) {
+            last = Some(event.clone());
+        }
+    }
+    let events = edits.borrow().clone();
+    assert!(matches!(last, Some(EditEvent::Commit { .. } | EditEvent::Cancel { .. })), "the gesture ends: {events:?}");
+    assert_eq!(held, Leading::Auto, "the leading is Auto again: {events:?}");
+}
+
 #[trial]
 fn character_scale_menus_apply_the_selected_percentage() {
     use craft_text::ui::character::CharacterChange;

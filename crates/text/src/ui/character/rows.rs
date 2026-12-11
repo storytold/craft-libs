@@ -4,7 +4,7 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use crate::ui::length::{DocUnit, length_field, shown};
-use craft_behavior::{DocKey, EditEvent, EditEvents, IconId, Mixed, NumberCodec, Preview, Value};
+use craft_behavior::{CancelReason, DocKey, EditEvent, EditEvents, IconId, Mixed, NumberCodec, Preview, Value};
 use craft_ui::buttons::ToggleButton;
 use craft_ui::contract::{Bind, Entry, FieldLayout, GlyphLabel, LabelKind, Props, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec};
 use craft_ui::form::Field;
@@ -219,12 +219,16 @@ pub(crate) fn number_change<C>(events: EditEvents<Option<f64>>, change: impl Fn(
 
 /// The leading field's event as a change: a number is a fixed leading, and the blank the field holds for Auto over a
 /// mixed size is Auto, so an edit's before (and a cancelled edit's) stays Auto. A field cleared by the edit is no
-/// change.
+/// change: its gesture ends as a cancel, which takes back the numbers it proposed on the way.
 fn leading_change(events: EditEvents<Option<f64>>) -> EditEvents<CharacterChange> {
+    let leading = |value: Option<f64>| CharacterChange::Leading(value.map_or(Leading::Auto, |points| Leading::Fixed(points as f32)));
     events
         .into_iter()
-        .filter(|event| !matches!(event.value(), Some(None)))
-        .map(|event| event.map(|value| CharacterChange::Leading(value.map_or(Leading::Auto, |points| Leading::Fixed(points as f32)))))
+        .filter_map(|event| match event {
+            EditEvent::Commit { id, before, after: None, .. } => Some(EditEvent::cancel(id, CancelReason::Unchanged, Some(before)).map(leading)),
+            event if matches!(event.value(), Some(None)) => None,
+            event => Some(event.map(leading)),
+        })
         .collect()
 }
 
