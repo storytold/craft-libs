@@ -64,7 +64,15 @@ pub(crate) fn parse_time(s: &str) -> Option<Tick> {
         let q = n.checked_div_euclid(b)?;
         let r = n.checked_rem_euclid(b)? as u128;
         // Compare the distances without doubling the remainder or taking a signed abs.
-        let t = if r >= b.unsigned_abs() - r { q.checked_add(1)? } else { q };
+        let other = b.unsigned_abs() - r;
+        // Keep the positive-divisor tie rule: choose the greater tick when distances match.
+        let t = if b > 0 && r >= other {
+            q.checked_add(1)?
+        } else if b < 0 && r > other {
+            q.checked_sub(1)?
+        } else {
+            q
+        };
         return i64::try_from(t).ok().map(Tick);
     }
     if let Ok(i) = s.parse::<i64>() {
@@ -2037,6 +2045,16 @@ pub(crate) mod tests {
         assert_eq!(parse_time("NaN"), None);
         assert_eq!(parse_time("40000000.0s"), None);
         assert_eq!(parse_time("1000.0s"), Some(Tick(1000 * TICKS_PER_SECOND)));
+    }
+
+    #[trial]
+    fn equivalent_rational_times_round_the_same_with_either_divisor_sign() {
+        let per_second = i128::from(TICKS_PER_SECOND);
+        for (numerator, denominator, tick) in [(1, 3, 0), (2, 3, 1), (-2, 3, -1), (1, 2, 1), (-1, 2, 0)] {
+            let denominator = denominator * per_second;
+            assert_eq!(parse_time(&format!("{numerator}/{denominator}s")), Some(Tick(tick)));
+            assert_eq!(parse_time(&format!("{}/{}s", -numerator, -denominator)), Some(Tick(tick)));
+        }
     }
 
     #[trial]
