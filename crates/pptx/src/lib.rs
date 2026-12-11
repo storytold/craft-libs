@@ -456,6 +456,16 @@ pub enum ShapeKind {
     },
 }
 
+/// The DrawingML aspect-ratio restriction of an imported shape or picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AspectLock {
+    /// The source picture had no aspect-ratio restriction attribute.
+    Omitted,
+    /// An explicit `noChangeAspect` value on the source object.
+    Explicit(bool),
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Shape {
@@ -474,6 +484,9 @@ pub struct Shape {
     pub text: Option<TextBody>,
     pub hidden: bool,
     pub locked: bool,
+    /// An independent aspect restriction. `None` uses the writer's default for this kind of shape.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aspect_lock: Option<AspectLock>,
     /// Text box (`txBox="1"`): no fill, autosize, wrap off by default.
     pub text_box: bool,
     /// Alt text.
@@ -509,6 +522,7 @@ impl Default for Shape {
             text: None,
             hidden: false,
             locked: false,
+            aspect_lock: None,
             text_box: false,
             descr: String::new(),
             title: String::new(),
