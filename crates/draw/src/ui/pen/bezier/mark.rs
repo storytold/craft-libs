@@ -1,15 +1,14 @@
 //! What the path overlay draws besides outlines: the selected segment's look ([`SegmentMark`]), whether anchors show
 //! ([`AnchorsShown`]), and the hover look of the part a press would take ([`HitMark`]).
 
-use craft_behavior::CanvasView;
 use craft_theme::Srgba;
-use craft_ui::canvas_controls::path_runs;
 use craft_ui::primitives::{DataStrokeWidth, DataWidth, Draw, MeshShapes, PaintShape, StrokeColor, StrokeWidth};
 use craft_ui::style::{DataColor, HandleLook, StyleColor};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 use kurbo::{BezPath, ParamCurve as _};
 
 use super::{BezierHit, BezierStyle, EditPath};
+use crate::ui::object_view::ObjectView;
 
 /// How a clicked segment ([`PathSelection::segment`](super::PathSelection::segment)) shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -106,9 +105,25 @@ pub(super) fn square(at: Pos2, side: f32) -> PaintShape {
     PaintShape::Rect(Rect::from_center_size(at, Vec2::splat(side)), CornerRadius::ZERO)
 }
 
-/// A hollow anchor (or a handle end, `circle`) centred on `at`, filled with `fill`, outlined in the path's colour or the
-/// look's stroke.
-pub(super) fn paint_handle(mut draw: impl Paint, look: &HandleLook, circle: bool, at: Pos2, fill: Fill, color: Option<Srgba>) {
+/// The ring just outside a handle's rim: `color` (`overlay.halo`), `width` wide.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Halo {
+    pub(super) color: StyleColor,
+    pub(super) width: f32,
+}
+
+impl Halo {
+    pub(super) fn of(style: &BezierStyle) -> Self {
+        Halo { color: style.halo, width: style.halo_width }
+    }
+}
+
+/// A hollow anchor (or a handle end, `circle`) centred on `at` over its `halo`, filled with `fill`, outlined in the
+/// path's colour or the look's stroke. The halo keeps a white fill readable on a light canvas and the rim on a dark one.
+pub(super) fn paint_handle(mut draw: impl Paint, look: &HandleLook, halo: Halo, circle: bool, at: Pos2, fill: Fill, color: Option<Srgba>) {
+    let outer = look.side + look.stroke_width + 2.0 * halo.width;
+    let ring = if circle { PaintShape::Circle(at, outer / 2.0) } else { square(at, outer) };
+    draw.fill(&ring, halo.color);
     let shape = if circle { PaintShape::Circle(at, look.side / 2.0) } else { square(at, look.side) };
     match fill {
         Fill::Style(fill) => draw.fill(&shape, fill),
@@ -133,6 +148,8 @@ pub(super) struct MarkLooks {
     pub(super) control: HandleLook,
     /// The style's line color, for a path without a color of its own.
     pub(super) line: StyleColor,
+    /// The ring around every anchor and handle end.
+    pub(super) halo: Halo,
     /// Anchors draw as circles (the Curvature tool's look).
     pub(super) circles: bool,
 }
@@ -151,17 +168,19 @@ pub(super) struct Mark {
     pub(super) color: Option<Srgba>,
 }
 
-impl Mark {
-    /// Paints the mark with `looks`: a handle's line from its anchor, then its end; or an anchor.
-    pub(super) fn paint(&self, mut draw: impl Paint, looks: &MarkLooks) {
-        if !self.handle {
-            paint_handle(draw, &looks.anchor, looks.circles, self.at, self.fill, self.color);
-            return;
+/// Paints `marks` with `looks`: every handle's line from its anchor, then the handle ends, then the anchors, so no line
+/// crosses a handle end or an anchor's mark.
+pub(super) fn paint_marks(marks: &[Mark], mut draw: impl Paint, looks: &MarkLooks) {
+    for mark in marks.iter().filter(|mark| mark.handle) {
+        if let Some(from) = mark.from {
+            stroke(&mut draw, &PaintShape::Path(vec![from, mark.at]), StrokeWidth::Thin, mark.color, looks.line);
         }
-        if let Some(from) = self.from {
-            stroke(&mut draw, &PaintShape::Path(vec![from, self.at]), StrokeWidth::Thin, self.color, looks.line);
-        }
-        paint_handle(draw, &looks.control, true, self.at, self.fill, self.color);
+    }
+    for mark in marks.iter().filter(|mark| mark.handle) {
+        paint_handle(&mut draw, &looks.control, looks.halo, true, mark.at, mark.fill, mark.color);
+    }
+    for mark in marks.iter().filter(|mark| !mark.handle) {
+        paint_handle(&mut draw, &looks.anchor, looks.halo, looks.circles, mark.at, mark.fill, mark.color);
     }
 }
 
@@ -198,8 +217,8 @@ pub(super) fn segment_path(curve: kurbo::CubicBez) -> BezPath {
 
 /// The screen points of `path` under `view` as the open or closed runs `path_runs` flattens it to, each as a
 /// `PaintShape::Path` (a closed run repeats its first point).
-pub(super) fn run_shapes(view: &CanvasView, path: &BezPath) -> Vec<PaintShape> {
-    path_runs(view, path)
+pub(super) fn run_shapes(view: &ObjectView, path: &BezPath) -> Vec<PaintShape> {
+    view.runs(path)
         .into_iter()
         .map(|(mut points, closed)| {
             if closed {
@@ -211,7 +230,7 @@ pub(super) fn run_shapes(view: &CanvasView, path: &BezPath) -> Vec<PaintShape> {
 }
 
 /// Draws the hover mark of `mark` over `view` with `style`.
-pub(crate) fn paint_mark(draw: &Draw<'_>, view: &CanvasView, mark: HitMark<'_>, style: &BezierStyle) {
+pub(crate) fn paint_mark(draw: &Draw<'_>, view: &ObjectView, mark: HitMark<'_>, style: &BezierStyle) {
     // pc: crates/ui-egui/src/tools/anchor_tools.rs:171-188 `draw_hit` (segment, then `draw_anchor` at `t`).
     let HitMark { path, hit } = mark;
     if hit.path() != path.key {
@@ -226,17 +245,26 @@ pub(crate) fn paint_mark(draw: &Draw<'_>, view: &CanvasView, mark: HitMark<'_>, 
                 stroke(draw, &shape, StrokeWidth::Medium, color, style.line);
             }
             let at = view.to_screen(curve.eval(t.clamp(0.0, 1.0)));
-            paint_handle(draw, &style.anchor, false, at, Fill::Style(style.anchor.fill.off.rest), color);
+            paint_handle(draw, &style.anchor, Halo::of(style), false, at, Fill::Style(style.anchor.fill.off.rest), color);
         }
         BezierHit::Anchor { knot, .. } => {
             if let Some(knot) = path.knot(knot) {
-                paint_handle(draw, &style.close, false, view.to_screen(knot.anchor), Fill::Style(style.close.fill.off.hover), color);
+                paint_handle(draw, &style.close, Halo::of(style), false, view.to_screen(knot.anchor), Fill::Style(style.close.fill.off.hover), color);
             }
         }
         BezierHit::Handle { knot, side, .. } => {
             if let Some(knot) = path.knot(knot) {
-                paint_handle(draw, &style.close, true, view.to_screen(knot.handle(side)), Fill::Style(style.close.fill.off.hover), color);
+                paint_handle(
+                    draw,
+                    &style.close,
+                    Halo::of(style),
+                    true,
+                    view.to_screen(knot.handle(side)),
+                    Fill::Style(style.close.fill.off.hover),
+                    color,
+                );
             }
         }
+        BezierHit::Fill { .. } => {}
     }
 }

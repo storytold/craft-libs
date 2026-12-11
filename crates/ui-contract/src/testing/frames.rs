@@ -30,10 +30,13 @@ pub struct Frames {
     commands: CommandInput,
     /// The modifiers the app holds down for the user in every following frame.
     latched: craft_keymap::Mods,
+    /// The window that shows the app's own modal in every following frame.
+    app_modal: Option<egui::ViewportId>,
     tree: Option<AccessTree>,
+    platform_tree: Option<AccessTree>,
     ime: Option<fixture::ImeSeen>,
     copied: Vec<String>,
-    opened: Vec<(String, bool)>,
+    opened: Vec<crate::runtime::open::OpenRequest>,
     texts: Vec<fixture::PaintedText>,
     bounds: Vec<egui::Rect>,
     overshoot: Vec<f32>,
@@ -135,7 +138,9 @@ impl Frames {
             host: None,
             commands: CommandInput::new(),
             latched: craft_keymap::Mods::NONE,
+            app_modal: None,
             tree: None,
+            platform_tree: None,
             ime: None,
             copied: Vec::new(),
             opened: Vec::new(),
@@ -163,7 +168,7 @@ impl Frames {
     }
 
     fn input(&self) -> FrameInput {
-        let input = FrameInput::new(self.root.clone()).commands(self.commands.clone()).latched(self.latched);
+        let input = FrameInput::new(self.root.clone()).commands(self.commands.clone()).latched(self.latched).app_modal(self.app_modal);
         match &self.host {
             Some(host) => input.host(host.clone()),
             None => input,
@@ -178,6 +183,12 @@ impl Frames {
     /// The modifiers the app holds down for the user in every following frame.
     pub fn latched(&mut self, mods: craft_keymap::Mods) {
         self.latched = mods;
+    }
+
+    /// The window in which the app's own egui code shows a modal in every following root frame (`FrameInput::app_modal`).
+    /// A child-window frame from `frame_in_viewport` uses the value the last root frame took.
+    pub fn app_modal(&mut self, viewport: Option<egui::ViewportId>) {
+        self.app_modal = viewport;
     }
 
     /// The command input every following frame is given.
@@ -346,6 +357,7 @@ impl Frames {
         self.cursor_image = result.cursor_image;
         self.repaint_delay = result.repaint_delay;
         self.tree = result.tree;
+        self.platform_tree = result.platform_tree;
         self.ime = result.ime;
         self.copied = result.copied;
         self.opened.extend(result.opened);
@@ -365,8 +377,8 @@ impl Frames {
         &self.copied
     }
 
-    /// Every URL the frames so far asked to open, in order, each with whether it asked for a new tab.
-    pub fn opened(&self) -> &[(String, bool)] {
+    /// Every open request the frames so far made, in order.
+    pub fn opened(&self) -> &[crate::runtime::open::OpenRequest] {
         &self.opened
     }
 
@@ -385,9 +397,15 @@ impl Frames {
         &self.overshoot
     }
 
-    /// The AccessKit tree the last frame produced.
+    /// The AccessKit tree the last frame produced, each node's bounds as the runtime laid it out.
     pub fn tree(&mut self) -> AccessTree {
         self.tree.take().unwrap_or_else(AccessTree::none)
+    }
+
+    /// The AccessKit tree the last frame gave the platform: each node's bounds clamped into the clip it shows under,
+    /// as assistive technology hit-tests them.
+    pub fn platform_tree(&mut self) -> AccessTree {
+        self.platform_tree.take().unwrap_or_else(AccessTree::none)
     }
 
     /// The wait the last frame asked for before the next pass: `Duration::ZERO` for an immediate repaint,

@@ -12,8 +12,11 @@ pub struct BezierStyle {
     metrics: Metrics,
     /// The outline of a path that has no colour of its own, and the fill of a selected anchor.
     pub(crate) line: StyleColor,
-    /// The halo under a segment the hover mark shows.
+    /// The halo under a segment the hover mark shows, and the ring just outside an anchor's or a handle end's rim.
     pub(crate) halo: StyleColor,
+    /// The width of the ring around an anchor or a handle end: with it the white fill reads on a light canvas and the
+    /// rim on a dark one, so the marks show on any colour (photocraft#22332).
+    pub(crate) halo_width: f32,
     /// An anchor: a hollow square.
     pub(crate) anchor: HandleLook,
     /// The end of a direction handle.
@@ -34,7 +37,10 @@ impl BezierStyle {
         let tokens = cx.tokens;
         let overlay = &tokens.color.overlay;
         let mut anchor = cx.handle();
-        anchor.side = tokens.size.handle.sm;
+        anchor.side = match cx.env::<crate::ui::PathHandles>() {
+            crate::ui::PathHandles::Fine => tokens.size.handle.md,
+            _ => tokens.size.handle.sm,
+        };
         let mut control = anchor.clone();
         control.fill = cx.handle().fill;
         let close = cx.handle();
@@ -42,6 +48,7 @@ impl BezierStyle {
             metrics: Metrics::new(),
             line: cx.color(overlay.line),
             halo: cx.color(overlay.halo),
+            halo_width: tokens.stroke.thin,
             anchor,
             control,
             close,
@@ -52,12 +59,12 @@ impl BezierStyle {
         }
     }
 
-    /// How far outside the overlay a handle's end may lie and still paint into it: the reach, or the half side and
-    /// stroke of the largest handle end, and one point for its feathered edge, when that is further.
+    /// How far outside the overlay a handle's end may lie and still paint into it: the reach, or the half side,
+    /// stroke and halo of the largest handle end, and one point for its feathered edge, when that is further.
     pub(super) fn handle_reach(&self) -> f32 {
         let side = self.control.side.max(self.close.side);
         let stroke = self.control.stroke_width.max(self.close.stroke_width);
         // egui's default feathering of one pixel spans at most one point on a display of one or more pixels per point.
-        self.reach.max(side / 2.0 + stroke + 1.0)
+        self.reach.max(side / 2.0 + stroke + self.halo_width + 1.0)
     }
 }
