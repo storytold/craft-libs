@@ -36,15 +36,15 @@ impl PenTool {
         let mut draft = self.shown.clone();
         let n = draft.knots.len();
         let shift_appended = self.shift_appended.take();
-        let under = draft
+        let hit = draft
             .knots
             .iter()
             .enumerate()
             .map(|(i, k)| (i, view.to_screen(k.anchor).distance(pointer.pos)))
             .filter(|&(_, d)| d <= reach)
             .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i)
-            .or_else(|| shift_double_clicked(&draft, shift_appended, pointer));
+            .map(|(i, _)| i);
+        let under = hit.or_else(|| shift_double_clicked(&draft, shift_appended, pointer));
         if n == 0
             && let Some(&(path, knot, _)) = self.ends.iter().find(|(_, _, p)| view.to_screen(*p).distance(pointer.pos) <= reach)
         {
@@ -68,6 +68,10 @@ impl PenTool {
         let mut grip = DocVec::ZERO;
         let index = match under {
             Some(i) => {
+                // The anchor a ⇧ double click found off the pointer: a drag moves it by the pointer's travel.
+                if hit.is_none() {
+                    grip = draft.knots[i].anchor - view.to_doc(pointer.pos);
+                }
                 if pointer.clicks == 2 {
                     let k = &mut draft.knots[i];
                     k.smooth = !k.smooth;

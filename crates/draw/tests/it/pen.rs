@@ -1505,6 +1505,20 @@ fn a_curvature_shift_double_click_places_one_corner_anchor() {
     assert!(!draft.knots[1].smooth, "the second click made it a corner: {:?}", draft.knots[1]);
 }
 
+// A drag from the second press of a ⇧ double click moves the anchor ⇧ placed by the pointer's travel, rather than
+// jumping it to the pointer.
+#[trial]
+fn a_curvature_shift_double_click_drag_moves_the_placed_anchor_without_a_jump() {
+    let mut pen = measured_curvature_pen();
+    pen.click_doc(100.0, 300.0);
+    let (from, to) = (pen.at(300.0, 340.0), pen.at(320.0, 340.0));
+    pen.click(from, Modifiers::SHIFT);
+    pen.drag(from, to, Modifiers::SHIFT);
+    let draft = pen.draft();
+    assert_eq!(draft.knots.len(), 2, "one anchor added: {:?}", anchors_of(&draft));
+    assert_near(draft.knots[1].anchor, doc(320.0, 300.0), 1e-6, "the ⇧ anchor moved by the drag's travel");
+}
+
 // A ⇧ double click whose second press, two points on, crosses the 22.5 degree boundary still makes the anchor its first
 // press placed a corner, rather than adding another.
 #[trial]
