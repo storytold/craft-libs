@@ -276,5 +276,8 @@ fn dynamic_constants_over_one_name_and_type_are_rendered_once_past_the_budget() 
     assert_eq!(kept.last().map(String::as_str), Some(format!("<const#{}>", pool.len() - 1).as_str()));
     // Each `Dynamic` entry is its own pool index, but all of them copy the `NameAndType` at
     // entry 3, so the refusals reuse the length kept for it instead of building the text again.
-    assert_eq!(RENDERS.with(Cell::get), copied);
+    // The key also holds the digit count of the bootstrap index, so a digit count first seen
+    // after the budget ran out costs one more build (at most four, for the 2- to 5-digit ones).
+    let renders = RENDERS.with(Cell::get);
+    assert!((copied..=copied + 4).contains(&renders), "{renders} renders for {copied} copied texts");
 }
