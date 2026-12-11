@@ -1,11 +1,11 @@
-//! Font indexes (aiongg/craft-font-index, format 1.x): the families of every source in one
+//! Font indexes (storytold/craft-font-index, format 1.x): the families of every source in one
 //! [`Index`], and exact lookup.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Deserialize;
 
-use crate::source::{Origin, fill, parse};
+use crate::source::{Origin, check_host_id, fill, parse};
 
 /// The largest index read.
 pub const MAX_INDEX_BYTES: usize = 32 << 20;
@@ -76,6 +76,29 @@ pub struct Script {
     pub name: String,
 }
 
+/// A script's default preview text.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Sample {
+    /// The text: a sentence for `udhr`, the poem for `iroha`, characters for `exemplar`.
+    pub text: String,
+    /// Where it comes from: `udhr`, `iroha` or `exemplar`.
+    #[serde(default)]
+    pub method: String,
+    /// The gflanguages ID of the text's language.
+    #[serde(default)]
+    pub language: String,
+}
+
+/// A named instance of a variable font.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Instance {
+    /// The instance's subfamily name (`Bold`).
+    pub name: String,
+    /// The user coordinate of each axis, by axis tag.
+    #[serde(default)]
+    pub coordinates: BTreeMap<String, f32>,
+}
+
 /// A variation axis of a font file.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Axis {
@@ -110,6 +133,19 @@ pub struct FontFile {
     /// PostScript names: the face's and, for a variable font, each named instance's.
     #[serde(default)]
     pub postscript: Vec<String>,
+    /// Format 1.2: a variable font's named instances, in font order; empty for a static font.
+    #[serde(default)]
+    pub instances: Vec<Instance>,
+    /// Format 1.2: the instance a font list shows, as a position in `instances`; none when the
+    /// list shows the default instance.
+    #[serde(default)]
+    pub list_instance: Option<usize>,
+    /// Format 1.2: the file's own preview script, when not the family's `sample_script`.
+    #[serde(default)]
+    pub sample_script: Option<String>,
+    /// Format 1.2: the file's own preview text, when no script sample fits it.
+    #[serde(default)]
+    pub sample_text: Option<String>,
     /// The repository holding the file, when not the family's.
     #[serde(default)]
     pub repo: Option<String>,
@@ -216,6 +252,25 @@ pub struct Family {
     /// The licence file, with its size and sha256.
     #[serde(default)]
     pub license_file: Option<LicenseFile>,
+    /// Format 1.2: design traits, sorted, from the index's tag vocabulary.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Format 1.2: the script whose sample previews the family.
+    #[serde(default)]
+    pub sample_script: Option<String>,
+    /// Format 1.2: the copyright notice.
+    #[serde(default)]
+    pub copyright: Option<String>,
+    /// Format 1.2: the Reserved Font Names the OFL notice declares. A client that modifies a font
+    /// must rename it when this isn't empty.
+    #[serde(default)]
+    pub reserved_names: Vec<String>,
+    /// Format 1.2: an Apache family's `NOTICE` file, located like the licence file.
+    #[serde(default)]
+    pub notice_file: Option<LicenseFile>,
+    /// Format 1.2: where the family is developed.
+    #[serde(default)]
+    pub upstream: Option<String>,
     /// The repository holding the files, when not the source's.
     #[serde(default)]
     pub repo: Option<String>,
@@ -237,7 +292,8 @@ impl Family {
         &self.dir
     }
 
-    /// Whether the family's source is curated: a built-in source, not one the user added.
+    /// Whether the family's source is curated: a built-in source, not one the user added (`user:`)
+    /// or the build's host gave (`host:`).
     pub fn is_curated(&self) -> bool {
         self.curated
     }
@@ -288,7 +344,7 @@ impl Family {
 }
 
 /// Letters and digits only, lowercased: `Bold Italic`, `bold-italic` and `BoldItalic` are equal.
-fn squash(s: &str) -> String {
+pub(crate) fn squash(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
@@ -355,14 +411,14 @@ pub struct Face<'a> {
 /// A source of fonts: one index file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontSource {
-    /// The ID its families carry: `google/fonts`, `notofonts`, or `user:<host>/<id>` for a
-    /// source the user added.
+    /// The ID its families carry: `google/fonts`, `notofonts`, `user:<host>/<id>` for a
+    /// source the user added, or `host:<id>` for one the build's host gave.
     pub id: String,
     /// Display name (`Google Fonts`, `Noto`).
     pub name: String,
     /// The source's web page.
     pub homepage: Option<String>,
-    /// A built-in source. A source the user added is never curated, whatever its file says.
+    /// A built-in source. A source the user or the host added is never curated, whatever its file says.
     pub curated: bool,
     /// The index format version, `"MAJOR.MINOR"`.
     pub version: String,
@@ -372,7 +428,8 @@ pub struct FontSource {
     pub user_url: Option<String>,
     /// A user-added source whose file differs from the one first fetched.
     pub changed: bool,
-    /// Families left out of the index and why (a licence that doesn't allow redistribution).
+    /// Families or files left out of the index and why: a licence that doesn't allow redistribution,
+    /// or, in a host's index, a font collection.
     pub warnings: Vec<String>,
     /// How many families it has.
     pub families: usize,
@@ -399,17 +456,20 @@ pub struct SourceProblem {
     pub error: String,
 }
 
-pub(crate) type Part = (FontSource, Vec<Language>, Vec<Script>, Vec<Family>);
+pub(crate) type Part = (FontSource, Vec<Language>, Vec<Script>, BTreeMap<String, Sample>, Vec<Family>);
 
 /// The checked indexes of one or more sources. Families are sorted by name; families of the same
-/// name are in source order (built-in sources in `sources.json` order, then the user's), and
-/// lookups by name prefer the first.
+/// name are in source order (built-in sources in `sources.json` order, then the user's and the
+/// host's, in the order merged), and lookups by name prefer the first.
 #[derive(Clone, Debug, Default)]
 pub struct Index {
     sources: Vec<FontSource>,
     problems: Vec<SourceProblem>,
     languages: Vec<Language>,
     scripts: Vec<Script>,
+    samples: BTreeMap<String, Sample>,
+    /// Each source's own samples, by its position in `sources`, for [`Index::merge`].
+    source_samples: Vec<BTreeMap<String, Sample>>,
     families: Vec<Family>,
     by_name: HashMap<String, Vec<usize>>,
     by_postscript: HashMap<String, Vec<(usize, usize)>>,
@@ -439,6 +499,27 @@ impl Index {
         parse(&json, Origin::User { url })
     }
 
+    /// Reads an index a build's host gives (JSON or gzipped JSON), checked by the rules
+    /// [`Index::from_user_bytes`] applies, with one exception: a file whose path ends in `.ttc` or
+    /// `.otc`, ignoring case, is left out with a warning, and a family with no other file with it,
+    /// since `verify_face` refuses every collection. Not curated, whatever its file says, and its
+    /// source ID `host:<id>`, so it can't stand in for a built-in or a `user:` source. `id` is the
+    /// host's name for the index: 1 to 64 of `[A-Za-z0-9._-]`, not starting with `.`. The index's
+    /// file URL templates and paths are checked as for any source (https only), so an index with an
+    /// http template, an unsafe path or a bad sha256 is refused whole.
+    pub fn from_host_bytes(bytes: &[u8], id: &str) -> Result<Self, IndexError> {
+        check_host_id(id)?;
+        // Plain JSON is read where it is: `parse` refuses one over `MAX_INDEX_BYTES` before reading it.
+        let unzipped;
+        let json = if is_gzip(bytes) {
+            unzipped = gunzip(bytes, MAX_INDEX_BYTES)?;
+            &unzipped
+        } else {
+            bytes
+        };
+        parse(json, Origin::Host { id })
+    }
+
     /// The built-in sources compiled into this build ([`crate::PINNED_INDEX`]): `sources.json`
     /// and every index it lists, each checked against its sha256.
     #[cfg(feature = "bundled-index")]
@@ -454,10 +535,10 @@ impl Index {
         for part in parts {
             problems.extend(part.problems);
             let mut families = part.families;
-            for source in part.sources {
+            for (source, samples) in part.sources.into_iter().zip(part.source_samples) {
                 let (mine, rest): (Vec<Family>, Vec<Family>) = families.into_iter().partition(|f| f.source == source.id);
                 families = rest;
-                list.push((source, part.languages.clone(), part.scripts.clone(), mine));
+                list.push((source, part.languages.clone(), part.scripts.clone(), samples, mine));
             }
         }
         Self::assemble(list, problems)
@@ -470,7 +551,6 @@ impl Index {
     }
 
     /// Marks every source as changed since the user added it.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn mark_changed(&mut self) {
         for s in &mut self.sources {
             s.changed = true;
@@ -481,8 +561,10 @@ impl Index {
         let mut sources: Vec<FontSource> = Vec::new();
         let mut languages: BTreeMap<String, Language> = BTreeMap::new();
         let mut scripts: BTreeMap<String, Script> = BTreeMap::new();
+        let mut samples: BTreeMap<String, Sample> = BTreeMap::new();
+        let mut source_samples = Vec::new();
         let mut families: Vec<(Family, Vec<String>)> = Vec::new();
-        for (source, langs, scrs, fams) in parts {
+        for (source, langs, scrs, smps, fams) in parts {
             if sources.iter().any(|s| s.id == source.id) {
                 problems.push(SourceProblem {
                     source: source.user_url.clone().unwrap_or_else(|| source.id.clone()),
@@ -501,6 +583,10 @@ impl Index {
             for s in scrs {
                 scripts.entry(s.id.clone()).or_insert(s);
             }
+            for (script, sample) in &smps {
+                samples.entry(script.clone()).or_insert_with(|| sample.clone());
+            }
+            source_samples.push(smps);
             sources.push(source);
         }
         let position: HashMap<&str, usize> = languages.keys().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
@@ -534,6 +620,8 @@ impl Index {
             problems,
             languages: languages.into_values().collect(),
             scripts: scripts.into_values().collect(),
+            samples,
+            source_samples,
             families: merged,
             by_name,
             by_postscript,
@@ -573,6 +661,29 @@ impl Index {
     /// Every script a family uses, sorted by code.
     pub fn scripts(&self) -> &[Script] {
         &self.scripts
+    }
+
+    /// The default preview text of every script, by ISO 15924 code. When several sources have one
+    /// for a script, the first source's wins.
+    pub fn samples(&self) -> &BTreeMap<String, Sample> {
+        &self.samples
+    }
+
+    /// The default preview text of a script.
+    pub fn sample(&self, script: &str) -> Option<&Sample> {
+        self.samples.get(script)
+    }
+
+    /// The preview text of a file of `family`: the file's own `sample_text`, else the sample of
+    /// its `sample_script`. A file with its own `sample_script` has none when that script has no
+    /// sample; only a file without one uses the family's.
+    pub fn sample_text<'a>(&'a self, family: &'a Family, file: &'a FontFile) -> Option<&'a str> {
+        if let Some(text) = &file.sample_text {
+            return Some(text);
+        }
+        let sample = |script: &Option<String>| script.as_deref().and_then(|s| self.sample(s));
+        let script = if file.sample_script.is_some() { &file.sample_script } else { &family.sample_script };
+        sample(script).map(|s| s.text.as_str())
     }
 
     /// The family of this name, ignoring case, from the first source that has it. Only the whole
@@ -645,6 +756,11 @@ impl Index {
             (None, Some(path)) => self.urls(family, path, None, None),
             (None, None) => Vec::new(),
         }
+    }
+
+    /// The URLs of `family`'s NOTICE file, best first; empty when it has none.
+    pub fn notice_urls(&self, family: &Family) -> Vec<String> {
+        family.notice_file.as_ref().map(|f| self.urls(family, &f.path, f.repo.as_deref(), f.git_ref.as_deref())).unwrap_or_default()
     }
 
     fn urls(&self, family: &Family, path: &str, repo: Option<&str>, git_ref: Option<&str>) -> Vec<String> {

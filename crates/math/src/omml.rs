@@ -2,15 +2,18 @@
 //! ([`crate::math`]).
 //!
 //! The reader takes an `m:oMath` element of a [`craft_xml`] tree read with the canonical
-//! prefixes of [`NAMESPACES`] (`m:` for math, `w:` for WordprocessingML, `mc:` for markup
-//! compatibility), whatever prefixes the file used; [`parse`] does that for a string. It keeps
+//! prefixes of [`NAMESPACES`] (`m:` for math, `w:` for WordprocessingML, `a:` for DrawingML,
+//! `mc:` for markup compatibility), whatever prefixes the file used; [`parse`] does that for a string. It keeps
 //! the source XML in [`Math::omml`], and the writer writes that back unchanged while the
 //! equation's colour is the same, so a saved file carries the equation exactly as Word wrote it.
 //! The writer otherwise writes the tree: `m:oMath`, inside `m:oMathPara` for a display equation.
+//! Its runs carry WordprocessingML properties (`w:rPr`), as a DOCX body holds an equation, or
+//! DrawingML ones (`a:rPr`, [`write_omath_drawingml`]), as a spreadsheet or presentation shape
+//! holds it.
 
 use craft_xml::{Canonical, El, Options};
 
-use crate::math::{Math, MathJc};
+use crate::math::{MNode, Math, MathJc};
 use crate::rgb::Rgb;
 
 mod read;
@@ -26,11 +29,14 @@ pub const MATH_NS_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/math
 /// strict.
 pub const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 pub const W_NS_STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+const A_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const A_NS_STRICT: &str = "http://purl.oclc.org/ooxml/drawingml/main";
 /// Markup compatibility (`mc:AlternateContent`).
 pub const MC_NS: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 
 /// The canonical prefixes the reader expects, for [`craft_xml::Canonical`].
-pub const NAMESPACES: &[(&str, &str)] = &[("m", MATH_NS), ("m", MATH_NS_STRICT), ("w", W_NS), ("w", W_NS_STRICT), ("mc", MC_NS)];
+pub const NAMESPACES: &[(&str, &str)] =
+    &[("m", MATH_NS), ("m", MATH_NS_STRICT), ("w", W_NS), ("w", W_NS_STRICT), ("a", A_NS), ("a", A_NS_STRICT), ("mc", MC_NS)];
 
 /// Most elements [`parse`] reads from one string.
 pub const MAX_ELEMENTS: usize = 250_000;
@@ -58,9 +64,36 @@ fn parse_kept(xml: &str) -> Option<El> {
     Options { ns_decls: false, ..Options::default() }.with_limits(limits).parse(xml.as_bytes()).ok()
 }
 
-/// Is `xml` (kept OMML) well-formed enough to write back as it is?
+/// Whether `xml` (kept OMML) can be written back as it is: exactly one well-formed `m:oMath` (not
+/// `m:oMathPara`), with nothing around it. The writer copies it verbatim into the host document,
+/// and [`Math::omml`] also comes from documents saved as JSON, so anything else (an unclosed or
+/// mismatched tag, an unknown entity, markup or text after the element, an `m:oMathPara` that
+/// would be nested in a second one) is written from the nodes instead (wordcraft#6072).
+///
+/// The strict [`craft_xml`] read bounds the nesting and rejects bad tags, entities and trailing
+/// content, but it is lenient about the rest of XML: names that aren't XML names, undeclared
+/// prefixes, two attributes with one expanded name, a `<` in an attribute value, `]]>` in text,
+/// characters XML 1.0 doesn't allow. A conforming parser rejects all of those, so it runs last,
+/// with only the canonical prefixes of kept OMML declared (`m:`, `w:`, `a:`, `mc:`, as the host
+/// document's root declares them): any other prefix is undeclared there. The element must be
+/// `m:oMath` by namespace, so an `m:` bound to another URI isn't one.
 fn is_well_formed(xml: &str) -> bool {
-    xml.starts_with("<m:oMath") && Options::default().strict().parse(xml.as_bytes()).is_ok()
+    // The name ends at `>` or XML whitespace (XML 1.0 §2.3 S), not at `/>` (an empty equation) or
+    // a longer name (`m:oMathPara`).
+    let named = xml.strip_prefix("<m:oMath").and_then(|r| r.chars().next()).is_some_and(|c| matches!(c, '>' | ' ' | '\t' | '\r' | '\n'));
+    // Both parses are capped as the reader caps what it keeps ([`parse`]): kept OMML can come from
+    // a hostile JSON document, and a larger one is written from its nodes.
+    let limits = craft_xml::Limits { max_nodes: MAX_ELEMENTS.saturating_mul(2), ..craft_xml::Limits::DEFAULT };
+    if !named || Options::default().strict().with_limits(limits).parse(xml.as_bytes()).is_err() {
+        return false;
+    }
+    let wrapped = format!("<x xmlns:m=\"{MATH_NS}\" xmlns:w=\"{W_NS}\" xmlns:a=\"{A_NS}\" xmlns:mc=\"{MC_NS}\">{xml}</x>");
+    // The wrapper and the document root are two more nodes.
+    let nodes_limit = u32::try_from(limits.max_nodes.saturating_add(2)).unwrap_or(u32::MAX);
+    let options = roxmltree::ParsingOptions { nodes_limit, ..roxmltree::ParsingOptions::default() };
+    let Ok(doc) = roxmltree::Document::parse_with_options(&wrapped, options) else { return false };
+    let mut nodes = doc.root_element().children();
+    matches!((nodes.next(), nodes.next()), (Some(e), None) if e.tag_name().namespace() == Some(MATH_NS) && e.tag_name().name() == "oMath")
 }
 
 /// An equation from OMML text ([`parse`]): an `m:oMathPara`'s first `m:oMath` with the
@@ -74,11 +107,37 @@ pub fn read_str(xml: &str) -> Option<Math> {
     Some(read_omath(&e, MathJc::default()))
 }
 
-/// An equation as OMML text ([`write_equation`] into a string, no XML declaration).
+/// An equation as OMML text ([`write_equation`] into a string, no XML declaration). The caller
+/// declares the canonical prefixes of the returned fragment, including `a:` for kept DrawingML.
 pub fn write_str(linear: &str, display: bool, math: &Math, color: Option<Rgb>) -> String {
     let mut w = W::default();
     write_equation(&mut w, linear, display, math, color);
     w.s
+}
+
+/// `nodes` as an `m:oMath` element whose runs carry DrawingML properties (`a:rPr`), the form a
+/// spreadsheet or presentation shape holds: a run's colour is an `a:solidFill`, and runs without
+/// a size of their own are `size_pt` points (none when it isn't finite). The caller declares the
+/// `m:` and `a:` prefixes.
+pub fn write_omath_drawingml(nodes: &[MNode], size_pt: f32) -> String {
+    let mut w = W { s: String::new(), runs: Runs::DrawingMl { size: hundredths(size_pt) } };
+    write::write_omath(&mut w, nodes);
+    w.s
+}
+
+/// A DrawingML size (`sz`, hundredths of a point) for `pt` points, `None` when not finite.
+fn hundredths(pt: f32) -> Option<u32> {
+    pt.is_finite().then(|| (pt * 100.0).round().clamp(100.0, 400_000.0) as u32)
+}
+
+/// The character properties a writer's runs carry.
+#[derive(Clone, Copy, Default)]
+enum Runs {
+    /// WordprocessingML `w:rPr`.
+    #[default]
+    Word,
+    /// DrawingML `a:rPr`, with the size of runs without their own (hundredths of a point).
+    DrawingMl { size: Option<u32> },
 }
 
 /// OMML on/off property of WordprocessingML (`w:b`, `w:i`): absent `w:val` = on.
@@ -181,6 +240,7 @@ fn esc(s: &str) -> String {
 #[derive(Default)]
 pub struct W {
     pub s: String,
+    runs: Runs,
 }
 
 impl W {

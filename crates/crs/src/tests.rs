@@ -311,3 +311,32 @@ fn structures_are_written_back_as_they_were_read() {
     let back = Settings::parse(s.to_xmp("Example").as_bytes()).unwrap();
     assert_eq!(back, s);
 }
+
+#[test]
+fn the_rating_and_the_label_are_read_and_written_beside_the_settings() {
+    let mut s = Settings::default();
+    s.set("Exposure2012", "+0.50");
+    s.rating = Some(4);
+    s.label = Some("To Do & check".into());
+    let back = Settings::parse(s.to_xmp("Example").as_bytes()).unwrap();
+    assert_eq!((back.rating, back.label.as_deref()), (Some(4), Some("To Do & check")), "both survive a write and a read");
+    assert_eq!(back.text("Exposure2012"), Some("+0.50"), "the settings stay beside them");
+
+    // Another application's sidecar with only a rating and a label still reads them.
+    let only = format!(
+        "<x:xmpmeta xmlns:x=\"{META_NS}\"><rdf:RDF xmlns:rdf=\"{RDF_NS}\"><rdf:Description xmlns:xmp=\"{XMP_NS}\" xmp:Rating=\"2\" xmp:Label=\"Select\"/></rdf:RDF></x:xmpmeta>"
+    );
+    let read = Settings::parse(only.as_bytes()).unwrap();
+    assert_eq!((read.rating, read.label.as_deref()), (Some(2), Some("Select")));
+
+    // Out of range or not a number reads as no rating; a blank label as none.
+    for bad in ["9", "-2", "2.5", "x", ""] {
+        let packet = format!(
+            "<x:xmpmeta xmlns:x=\"{META_NS}\"><rdf:RDF xmlns:rdf=\"{RDF_NS}\"><rdf:Description xmlns:crs=\"{CRS_NS}\" xmlns:xmp=\"{XMP_NS}\" crs:Texture=\"1\" xmp:Rating=\"{bad}\" xmp:Label=\" \"/></rdf:RDF></x:xmpmeta>"
+        );
+        let read = Settings::parse(packet.as_bytes()).unwrap();
+        assert_eq!((read.rating, read.label), (None, None), "rating {bad:?}");
+    }
+    // Without a rating or a label the file names no xmp namespace, as before.
+    assert!(!Settings::default().to_xmp("Example").contains("xmlns:xmp"));
+}

@@ -1,9 +1,10 @@
 //! Band-at-a-time decoding of sequential Huffman-coded 8-bit JPEG: see [`Bands`].
 
-use crate::{
-    Bits, Error, Header, Huffman, HuffmanScan, Idct, Limits, ScanDecoder, Tables, be16, err, idct_basis, idct_block, is_ycc, parse_dac, parse_dht,
-    parse_dqt, parse_header, parse_scan, to_color, to_u8, unsupported, upsample_map, ycc_to_rgb,
-};
+use crate::huffman::{Bits, Huffman, HuffmanScan};
+use crate::idct::{Across, Idct, blend, idct_basis, idct_block, is_ycc, to_color, to_u8, upsample_map, ycc_to_rgb};
+use crate::parse::{Header, Tables, be16, check_frame, parse_dac, parse_dht, parse_dqt, parse_header};
+use crate::scan::{ScanDecoder, parse_scan, scan_end};
+use crate::{Decoded, Error, Limits, Samples, err, unsupported};
 
 /// A component as the bands decode it.
 struct Comp {
@@ -70,6 +71,8 @@ pub struct Bands<'a> {
     /// Bands decoding can start at, with the offset of their entropy-coded data in `data`;
     /// ascending, band 0 first.
     seek: Vec<(usize, usize)>,
+    /// The frame header.
+    header: Header,
 }
 
 impl<'a> Bands<'a> {
@@ -197,10 +200,12 @@ impl<'a> Bands<'a> {
             ycc: is_ycc(ids.into_iter(), adobe_transform),
             lag,
             seek: vec![(0, 0)],
+            header: hd,
         };
         // Checked before the maps are made: one entry per output column (or row) of each
         // component subsampled across (or down).
         let entry = std::mem::size_of::<(usize, usize, f32)>() as u64;
+        let hd = &bands.header;
         let maps: u64 =
             hd.comps.iter().map(|&(_, h, v, _)| (u64::from(h != hd.hmax) * width as u64 + u64::from(v != hd.vmax) * height as u64) * entry).sum();
         let total = bands.reader_bytes().saturating_add(maps);
@@ -258,12 +263,24 @@ impl<'a> Bands<'a> {
     }
 
     /// Bytes one [`Reader`] holds while it decodes: the reconstructed MCU lines it keeps, one
-    /// interpolated row per component and a band of samples.
+    /// interpolated row per component (and two rows interpolated across per component
+    /// subsampled across) and a band of samples.
     pub fn reader_bytes(&self) -> u64 {
         let slots = (2 * self.lag + 1) as u64;
         let planes: u64 = self.comps.iter().map(|c| slots * (c.vb * 8 * c.stride) as u64 * 4).sum();
-        let lines = (self.comps.len() * self.width) as u64 * 4;
+        let hd = &self.header;
+        let rows = self.comps.len() + 2 * hd.comps.iter().filter(|c| c.1 != hd.hmax).count();
+        let lines = (rows * self.width) as u64 * 4;
         planes.saturating_add(lines).saturating_add(self.band_bytes() as u64)
+    }
+
+    /// Bytes of the sampling maps kept here, which every [`Reader`] shares: one entry per output
+    /// column (or row) of each component subsampled across (or down). [`Bands::new`] checks them
+    /// with [`Bands::reader_bytes`] against `limits.max_alloc`.
+    pub fn map_bytes(&self) -> u64 {
+        let entry = std::mem::size_of::<(usize, usize, f32)>() as u64;
+        let entries: usize = self.comps.iter().map(|c| c.xs.as_ref().map_or(0, Vec::len) + c.ys.as_ref().map_or(0, Vec::len)).sum();
+        (entries as u64).saturating_mul(entry)
     }
 
     /// Finds the restart markers in the scan, so that every band a restart interval begins with
@@ -311,9 +328,10 @@ impl<'a> Bands<'a> {
     pub fn reader(&self) -> Reader<'_> {
         let slots = 2 * self.lag + 1;
         Reader {
-            dec: HuffmanScan { bits: Bits::new(self.data), tables: self.scan.iter().map(|(_, dc, ac)| (dc, ac)).collect(), pred: [0; 4] },
+            dec: HuffmanScan { bits: Bits::new(self.data), tables: self.scan.iter().map(|(_, dc, ac)| (dc, ac)).collect(), pred: [0; 4], last: 0 },
             planes: self.comps.iter().map(|c| vec![0f32; slots * c.vb * 8 * c.stride]).collect(),
             lines: self.comps.iter().map(|c| if c.xs.is_some() || c.ys.is_some() { vec![0f32; self.width] } else { Vec::new() }).collect(),
+            across: self.comps.iter().map(|c| Across::new(c.xs.as_deref(), self.width)).collect(),
             out: vec![0u8; self.band_bytes()],
             idct: idct_basis(),
             bands: self,
@@ -322,6 +340,8 @@ impl<'a> Bands<'a> {
             fresh: true,
             skip_to: 0,
             damaged: false,
+            resume: true,
+            first_bad: None,
         }
     }
 }
@@ -333,7 +353,9 @@ pub struct Band<'r> {
     pub index: usize,
     /// The image row of its first row.
     pub y: u32,
+    /// Rows in the band: [`Bands::band_rows`], or fewer in the last band.
     pub rows: u32,
+    /// `rows × width × components` samples.
     pub samples: &'r [u8],
 }
 
@@ -346,6 +368,8 @@ pub struct Reader<'b> {
     planes: Vec<Vec<f32>>,
     /// Per subsampled component: one output row of interpolated samples.
     lines: Vec<Vec<f32>>,
+    /// Per component subsampled across: its last two source rows interpolated across.
+    across: Vec<Across>,
     out: Vec<u8>,
     idct: Idct,
     /// The next MCU line to decode and the next band to hand out.
@@ -356,6 +380,12 @@ pub struct Reader<'b> {
     /// MCUs before this one are left at zero coefficients (damaged data).
     skip_to: usize,
     damaged: bool,
+    /// Whether decoding resumes at the next restart marker after damaged data; without it the
+    /// rest of the scan stays at zero, as in the whole-image decode.
+    resume: bool,
+    /// The MCU of the first code that did not decode, if any, of all the reader has decoded since
+    /// it was made ([`Reader::seek`] does not clear it).
+    first_bad: Option<usize>,
 }
 
 impl<'b> Reader<'b> {
@@ -375,6 +405,7 @@ impl<'b> Reader<'b> {
         self.next = band;
         self.fresh = true;
         self.skip_to = 0;
+        self.across.iter_mut().for_each(Across::clear);
         Ok(())
     }
 
@@ -397,7 +428,9 @@ impl<'b> Reader<'b> {
         let index = self.next;
         let y = index * b.band_rows;
         let rows = b.band_rows.min(b.height - y);
-        self.render(y, rows);
+        let mut out = std::mem::take(&mut self.out);
+        self.render(y, rows, &mut out);
+        self.out = out;
         self.next += 1;
         let len = rows * b.width * b.comps.len();
         Ok(Some(Band { index, y: y as u32, rows: rows as u32, samples: self.out.get(..len).unwrap_or_default() }))
@@ -434,9 +467,14 @@ impl<'b> Reader<'b> {
                             // The rest of the restart interval (or of the scan) stays at zero;
                             // the partly decoded block is kept, as the whole-image decode keeps it.
                             self.damaged = true;
-                            self.skip_to = i.checked_div(b.restart).map_or(usize::MAX, |k| (k + 1) * b.restart);
+                            self.first_bad.get_or_insert(i);
+                            self.skip_to = match b.restart {
+                                0 => usize::MAX,
+                                _ if !self.resume => usize::MAX,
+                                n => (i / n + 1) * n,
+                            };
                         }
-                        idct_block(&blk, &c.q, &self.idct, 255.0, out, c.stride);
+                        idct_block(&blk, self.dec.last, &c.q, &self.idct, 255.0, out, c.stride);
                     }
                 }
             }
@@ -453,26 +491,53 @@ impl<'b> Reader<'b> {
         Ok(())
     }
 
+    /// Decodes the bands from the next on into `out`, which holds whole bands of rows: as many as
+    /// fit, or up to the last band.
+    fn decode_into(&mut self, out: &mut [u8]) -> Result<(), Error> {
+        let b = self.bands;
+        let band = (b.band_rows * b.width * b.comps.len()).max(1);
+        for chunk in out.chunks_mut(band) {
+            if self.next >= b.mcuy {
+                break;
+            }
+            let need = (self.next + b.lag).min(b.mcuy - 1);
+            while self.decoded <= need {
+                self.decode_line(self.decoded)?;
+                self.decoded += 1;
+                if self.first_bad == Some(0) {
+                    // [`decode_whole`] leaves such data to the whole-image decode: no need to
+                    // read the rest.
+                    return Ok(());
+                }
+            }
+            let y = self.next * b.band_rows;
+            let rows = b.band_rows.min(b.height - y);
+            self.render(y, rows, chunk);
+            self.next += 1;
+        }
+        Ok(())
+    }
+
     /// Writes output rows `y..y + rows` into `out`.
-    fn render(&mut self, y: usize, rows: usize) {
-        let Reader { bands: b, planes, lines, out, decoded, .. } = self;
+    fn render(&mut self, y: usize, rows: usize, out: &mut [u8]) {
+        let Reader { bands: b, planes, lines, across, decoded, .. } = self;
         let (b, decoded) = (*b, *decoded);
         let (w, nc) = (b.width, b.comps.len());
         for r in 0..rows {
             let yy = y + r;
             // Subsampled components: interpolated as the whole-image decode does.
-            for ((c, comp), line) in b.comps.iter().enumerate().zip(lines.iter_mut()) {
+            for (((c, comp), line), acr) in b.comps.iter().enumerate().zip(lines.iter_mut()).zip(across.iter_mut()) {
                 if comp.xs.is_none() && comp.ys.is_none() {
                     continue;
                 }
                 let (y0, y1, fy) = comp.ys.as_ref().and_then(|m| m.get(yy).copied()).unwrap_or((yy, yy, 0.0));
-                let (r0, r1) = (plane_row(b, planes, decoded, c, y0), plane_row(b, planes, decoded, c, y1));
-                let at = |row: &[f32], x: usize| row.get(x).copied().unwrap_or(0.0);
-                for (x, o) in line.iter_mut().enumerate() {
-                    let (x0, x1, fx) = comp.xs.as_ref().and_then(|m| m.get(x).copied()).unwrap_or((x, x, 0.0));
-                    let top = at(r0, x0) + (at(r0, x1) - at(r0, x0)) * fx;
-                    let bottom = at(r1, x0) + (at(r1, x1) - at(r1, x0)) * fx;
-                    *o = top + (bottom - top) * fy;
+                let row = |k: usize| plane_row(b, planes, decoded, c, k);
+                if let Some(xs) = &comp.xs {
+                    acr.load(xs, y0, || row(y0));
+                    acr.load(xs, y1, || row(y1));
+                    blend(line, acr.get(y0), acr.get(y1), fy);
+                } else {
+                    blend(line, row(y0), row(y1), fy);
                 }
             }
             let mut src: [&[f32]; 4] = [&[]; 4];
@@ -486,10 +551,90 @@ impl<'b> Reader<'b> {
     }
 }
 
+/// [`decode`](crate::decode) of a frame [`Bands`] decodes, a band at a time: the same samples
+/// without the whole-image buffers of coefficients and reconstructed samples, which cost more
+/// to fill than the decoding itself. `None` wherever the whole-image decode could give
+/// something else, which then decodes the file itself: when it would refuse the frame against
+/// `limits`, when the output and a reader's buffers together would pass `limits.max_alloc`, when
+/// the data fails at its first MCU (which it refuses), or when anything after the scan would
+/// change its result (another scan or frame, a segment it cannot parse or that runs
+/// past the end). Damaged data past the first MCU is decoded here as there: the rest of the scan
+/// at zero coefficients (no resuming at restart markers), [`Decoded::damaged`] set. Data left
+/// over after the last MCU, which [`Reader::damaged`] reports, is not damage to it.
+pub(crate) fn decode_whole(bytes: &[u8], limits: &Limits, adobe_transform: Option<u8>) -> Option<Decoded> {
+    let bands = Bands::new(bytes, limits, adobe_transform).ok()?;
+    check_frame(&bands.header, limits).ok()?;
+    let scan = bytes.len() - bands.data.len();
+    if !inert_after(bytes, scan_end(bytes, scan)) {
+        return None;
+    }
+    let (w, h, nc) = (bands.width, bands.height, bands.comps.len());
+    // The output and a reader's buffers are held together. For a short, wide frame a reader's
+    // lines can outweigh the whole-image buffers, so the sum may pass `max_alloc` where the
+    // whole-image decode does not: that decode reads the file then.
+    let total = ((w * h * nc) as u64).saturating_add(bands.reader_bytes()).saturating_add(bands.map_bytes());
+    if total > limits.max_alloc.min(isize::MAX as u64) {
+        return None;
+    }
+    let mut out = vec![0u8; w * h * nc];
+    let mut reader = bands.reader();
+    reader.resume = false;
+    reader.decode_into(&mut out).ok()?;
+    let damaged = match reader.first_bad {
+        None => false,
+        Some(0) => return None,
+        Some(_) => true,
+    };
+    Some(Decoded { width: w as u32, height: h as u32, components: nc as u8, samples: Samples::U8(out), damaged })
+}
+
+/// Whether the marker segments from `i` on, as the whole-image decode reads them after a scan,
+/// change nothing it decoded: up to EOI or the end of the data, only segments it parses without
+/// error (tables, restart interval, application data, comments), and no other scan or frame.
+fn inert_after(b: &[u8], mut i: usize) -> bool {
+    // The tables are parsed only to see that they parse; the scan has used its own.
+    let mut tables = Tables::default();
+    while let Some(&v) = b.get(i) {
+        if v != 0xFF {
+            i += 1;
+            continue;
+        }
+        let Some(&m) = b.get(i + 1) else { return true };
+        match m {
+            0xFF => {
+                i += 1;
+                continue;
+            }
+            0x00 | 0x01 | 0xD0..=0xD8 => {
+                i += 2;
+                continue;
+            }
+            0xD9 => return true,
+            _ => {}
+        }
+        let Ok(len) = be16(b, i + 2) else { return true };
+        let len = usize::from(len);
+        let Some(seg) = b.get(i + 4..i + 2 + len).filter(|_| len >= 2) else { return false };
+        i += 2 + len;
+        let parsed = match m {
+            0xDB => parse_dqt(seg, &mut tables).is_ok(),
+            0xC4 => parse_dht(seg, &mut tables).is_ok(),
+            0xCC => parse_dac(seg, &mut tables).is_ok(),
+            0xDD => be16(seg, 0).is_ok(),
+            0xC0..=0xCF | 0xDA => false,
+            _ => true,
+        };
+        if !parsed {
+            return false;
+        }
+    }
+    true
+}
+
 /// One output row from the components' rows `src` (`w` samples each; a short one reads as
 /// zeros): the colour conversion and rounding of [`to_color`] and [`to_u8`], with the common
 /// layouts written out so they compile to straight loops.
-fn convert_row(src: &[&[f32]; 4], nc: usize, ycc: bool, out: &mut [u8]) {
+pub(crate) fn convert_row(src: &[&[f32]; 4], nc: usize, ycc: bool, out: &mut [u8]) {
     let w = out.len() / nc.max(1);
     let [a, b, c, d] = src.map(|s| if s.len() == w { s } else { &[][..] });
     match (nc, ycc, a.len() == w && (nc < 2 || b.len() == w) && (nc < 3 || c.len() == w) && (nc < 4 || d.len() == w)) {
@@ -499,7 +644,24 @@ fn convert_row(src: &[&[f32]; 4], nc: usize, ycc: bool, out: &mut [u8]) {
             }
         }
         (3, true, true) => {
-            for (o, ((&y, &cb), &cr)) in out.as_chunks_mut::<3>().0.iter_mut().zip(a.iter().zip(b).zip(c)) {
+            // Blocks of pixels converted plane by plane, then interleaved: the conversion
+            // vectorizes, which it does not into 3-byte pixels.
+            const N: usize = 16;
+            let (blocks, rest) = out.as_chunks_mut::<{ 3 * N }>();
+            let (ya, cba, cra) = (a.as_chunks::<N>().0, b.as_chunks::<N>().0, c.as_chunks::<N>().0);
+            for (o, ((y, cb), cr)) in blocks.iter_mut().zip(ya.iter().zip(cba).zip(cra)) {
+                let mut rgb = [[0u8; N]; 3];
+                for i in 0..N {
+                    let [r, g, bl] = ycc_to_rgb(y[i], cb[i], cr[i], 128.0);
+                    (rgb[0][i], rgb[1][i], rgb[2][i]) = (to_u8(r), to_u8(g), to_u8(bl));
+                }
+                for (i, px) in o.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                    *px = [rgb[0][i], rgb[1][i], rgb[2][i]];
+                }
+            }
+            let done = blocks.len() * N;
+            let (ta, tb, tc) = (a.get(done..).unwrap_or_default(), b.get(done..).unwrap_or_default(), c.get(done..).unwrap_or_default());
+            for (o, ((&y, &cb), &cr)) in rest.as_chunks_mut::<3>().0.iter_mut().zip(ta.iter().zip(tb).zip(tc)) {
                 let [r, g, bl] = ycc_to_rgb(y, cb, cr, 128.0);
                 *o = [to_u8(r), to_u8(g), to_u8(bl)];
             }
