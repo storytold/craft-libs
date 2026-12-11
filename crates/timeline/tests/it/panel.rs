@@ -801,6 +801,10 @@ fn a_scrub_near_out_lands_where_the_band_ends_with_snapping_on_or_with_shift() {
 
 /// Inside a clip, this near one of its edges: within every edge and roll zone the tokens give.
 const EDGE_INSET: f32 = 2.0;
+/// A point this far from a cut between two clips is on the cut, where a press rolls it.
+const ON_CUT: f32 = 1.0;
+/// A point this far from a cut is beside it, where a press trims one side.
+const BESIDE_CUT: f32 = 5.0;
 /// A drag's travel, past the drag threshold and inside an 80 pt clip.
 const DRAG_TRAVEL: f32 = 10.0;
 /// A trim's travel, past the drag threshold.
@@ -989,6 +993,65 @@ fn each_tool_starts_its_trim_at_an_edge() {
     }
 }
 
+/// The Selection tool's pointer shows which side of a cut a press trims, and on the cut itself that it rolls both, with no transition
+/// there, on video and audio; a running trim keeps it off the edge. The other tools show one pointer at every edge.
+#[trial]
+fn the_cursor_over_an_edge_shows_the_side_it_trims() {
+    let mut panel = panel();
+    let (trims_out, trims_in, rolls) = (CursorIcon::ResizeWest, CursorIcon::ResizeEast, CursorIcon::ResizeHorizontal);
+    let resizes = rolls;
+    for track in [V1, A1] {
+        panel.set(|sequence| sequence.clips = vec![(ClipId(1), track, span(2.0, 6.0)), (ClipId(3), track, span(6.0, 10.0))]);
+        let (on, beside) = (Vec2::new(ON_CUT, 0.0), Vec2::new(BESIDE_CUT, 0.0));
+        let (lone_in, lone_out, cut) = (panel.at(track, 2.0) + on, panel.at(track, 10.0) - on, panel.at(track, 6.0));
+        let cases = [
+            (TimelineTool::Selection, lone_in, trims_in, Started::Trim(TrimKind::Trim)),
+            (TimelineTool::Selection, lone_out, trims_out, Started::Trim(TrimKind::Trim)),
+            (TimelineTool::Selection, cut - beside, trims_out, Started::Trim(TrimKind::Trim)),
+            (TimelineTool::Selection, cut + beside, trims_in, Started::Trim(TrimKind::Trim)),
+            (TimelineTool::Selection, cut - on, rolls, Started::Roll),
+            (TimelineTool::Selection, cut + on, rolls, Started::Roll),
+            (TimelineTool::Ripple, cut - on, resizes, Started::Trim(TrimKind::Ripple)),
+            (TimelineTool::RateStretch, lone_out, resizes, Started::Trim(TrimKind::Stretch)),
+            (TimelineTool::Rolling, cut - beside, resizes, Started::Roll),
+            (TimelineTool::Rolling, lone_in, resizes, Started::Trim(TrimKind::Trim)),
+        ];
+        for (tool, at, cursor, want) in cases {
+            panel.set(|sequence| {
+                sequence.tool = tool;
+                sequence.edits.clear();
+            });
+            panel.fixture.frame(vec![moved(at)]);
+            panel.fixture.frame(Vec::new());
+            assert_eq!(panel.fixture.cursor_icon(), cursor, "{tool:?} at {at:?}");
+            let to = at + Vec2::new(TRIM_TRAVEL, 0.0);
+            panel.fixture.drag_hold_at(at, to - at);
+            assert_eq!(panel.fixture.cursor_icon(), cursor, "{tool:?} dragging from {at:?}");
+            let got = panel.clip_events().iter().find_map(|event| event.value().and_then(started));
+            assert_eq!(got, Some(want), "{tool:?} dragging from {at:?}");
+            panel.escape();
+            panel.fixture.release_at(to);
+        }
+    }
+}
+
+/// A click on a cut between two clips picks both sides of it, and one beside it only that side.
+#[trial]
+fn a_click_on_a_cut_picks_both_sides() {
+    let mut panel = panel();
+    panel.set(|sequence| sequence.clips = vec![(ClipId(1), V1, span(2.0, 6.0)), (ClipId(3), V1, span(6.0, 10.0))]);
+    let cut = panel.at(V1, 6.0);
+    for (dx, want) in [(-ON_CUT, TrimKind::Roll), (ON_CUT, TrimKind::Roll), (-BESIDE_CUT, TrimKind::Trim), (BESIDE_CUT, TrimKind::Trim)] {
+        panel.clear();
+        panel.fixture.click_at(cut + Vec2::new(dx, 0.0));
+        let picked = panel.edits().into_iter().find_map(|edit| match edit {
+            TimelineEdit::EditPoint { point, .. } => Some(point.kind),
+            _ => None,
+        });
+        assert_eq!(picked, Some(want), "a click {dx} from the cut");
+    }
+}
+
 /// A click on an edge picks its edit point (Shift adds), a wobble inside the click threshold is still a click and
 /// trims nothing, and a click on the empty space between clips picks the gap there and clears the clip selection.
 #[trial]
@@ -1114,6 +1177,7 @@ fn a_secondary_click_in_a_narrow_gap_targets_the_gap() {
         (TimelineTool::Rolling, false, Modifiers::NONE, cut, (ClipEdge::Out, TrimKind::Roll)),
         (TimelineTool::Rolling, false, Modifiers::NONE, lone, (ClipEdge::In, TrimKind::Trim)),
         (TimelineTool::Ripple, false, Modifiers::NONE, lone, (ClipEdge::In, TrimKind::Ripple)),
+        (TimelineTool::Selection, false, Modifiers::NONE, cut, (ClipEdge::Out, TrimKind::Roll)),
         (TimelineTool::Slip, false, command_shift, cut, (ClipEdge::Out, TrimKind::Trim)),
         (TimelineTool::Slip, true, Modifiers::NONE, cut, (ClipEdge::Out, TrimKind::Roll)),
         (TimelineTool::Slip, true, Modifiers::NONE, lone, (ClipEdge::In, TrimKind::Ripple)),
@@ -1319,6 +1383,61 @@ fn a_resting_move_reports_no_new_update_until_it_moves() {
     assert!(panel.updates() > 0, "the move reports again once the pointer moves on");
     panel.fixture.release_at(body + by * 2.0);
     assert_eq!(panel.commits(), 1, "the release commits the move");
+}
+
+/// Each move of a track's clips is a gesture of its own, that the release ends: also when the host's preview carries
+/// the clip off its row as it moves, and when the same row was dragged from before.
+#[trial]
+fn a_second_move_from_a_row_ends_at_its_release_as_the_first_did() {
+    let mut panel = panel();
+    for drag in 1..=2 {
+        let body = panel.at(V1, 4.0);
+        let by = panel.at(V2, 4.0) - body + Vec2::new(MOVE_TRAVEL, 0.0);
+        panel.fixture.drag_hold_at(body, by);
+        // The host previews the move: the clip is on the row under the pointer.
+        panel.set(|sequence| sequence.clips[0].1 = V2);
+        panel.fixture.frame(vec![moved(body + by * 1.1)]);
+        panel.fixture.release_at(body + by * 1.1);
+        let begun: Vec<_> = panel.clip_events().iter().filter(|event| matches!(event, EditEvent::Begin { .. })).map(EditEvent::id).collect();
+        let ended: Vec<_> = panel
+            .clip_events()
+            .iter()
+            .filter(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. }))
+            .map(EditEvent::id)
+            .collect();
+        assert_eq!(begun.len(), drag, "drag {drag} is a gesture of its own");
+        assert_eq!(panel.commits(), drag, "the release commits drag {drag}");
+        assert_eq!(begun, ended, "every gesture ends once");
+        panel.set(|sequence| sequence.clips[0].1 = V1);
+    }
+}
+
+/// A move whose button goes up in the pass its drag starts in is committed, however often the row is flicked so.
+#[trial]
+fn a_move_let_go_as_it_starts_is_committed() {
+    let mut panel = panel();
+    for flick in 1..=2 {
+        let body = panel.at(V1, 4.0);
+        panel.fixture.frame(vec![moved(body)]);
+        panel.fixture.drag_hold_at(body, Vec2::ZERO);
+        panel.fixture.release_at(body + Vec2::new(MOVE_TRAVEL, 0.0));
+        panel.fixture.settle();
+        assert_eq!(panel.commits(), flick, "flick {flick} is committed");
+    }
+}
+
+/// A trim goes on to its release though its preview carries the clip out of the time in view, where the host lists it no
+/// more.
+#[trial]
+fn a_trim_whose_clip_leaves_the_view_still_ends_at_its_release() {
+    let mut panel = panel();
+    let edge = panel.at(V1, 6.0) - Vec2::new(2.0, 0.0);
+    let by = Vec2::new(MOVE_TRAVEL, 0.0);
+    panel.fixture.drag_hold_at(edge, by);
+    assert!(panel.updates() > 0, "premise: the trim runs");
+    panel.set(|sequence| sequence.clips.retain(|(id, ..)| *id != ClipId(1)));
+    panel.fixture.release_at(edge + by);
+    assert_eq!(panel.commits(), 1, "the release commits the trim");
 }
 
 /// An edit the model does not allow (a linked partner on a locked track) reports no update and shows not-allowed.
