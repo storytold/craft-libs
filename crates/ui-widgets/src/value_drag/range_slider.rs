@@ -7,7 +7,7 @@ use super::track::{self, Along, Fill, MarkInk, MarkSpace, Marks, Press, Scale, S
 use super::words::ValueDragWords;
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Name, Numeric, PaintUi, PartsCx,
-    Pointer as _, Remember as _, Role, Styled as _, WordSetCx as _,
+    Pointer as _, Props, Remember as _, Role, Styled as _, WordSetCx as _,
 };
 use crate::primitives::PaintShape;
 use crate::runtime::env::Label;
@@ -123,8 +123,7 @@ pub struct RangeSlider<'a> {
     #[prop]
     fill: bool,
     marks: Marks,
-    /// Paints the groove with `face`, a component shown as the look of the track. The fill is not drawn over it.
-    #[prop]
+    /// The look of the groove ([`RangeSlider::track_face`]).
     track_face: Option<TrackFace<'a>>,
     /// The range's form; two thumbs by default.
     #[prop]
@@ -160,6 +159,14 @@ impl<'a> RangeSlider<'a> {
             series: None,
             readout: None,
         }
+    }
+
+    /// Paints the groove with `face`, a component shown as the look of the track. The fill is not drawn over it. A face
+    /// paints left to right in either direction, so the slider keeps its axis's left-to-right order under a
+    /// right-to-left interface ([`Props::ltr_axis`]) and its thumbs stay over the part of the face their values name.
+    pub fn track_face(mut self, face: TrackFace<'a>) -> Self {
+        self.track_face = Some(face);
+        self.ltr_axis()
     }
 
     /// Values a thumb snaps to when a drag brings it near, drawn as marks under the track; see [`Slider::marks`].

@@ -172,8 +172,6 @@ struct Session<'h, 'b, H: ?Sized> {
     page: Option<String>,
     /// The listed pages before and after the shown one, which Previous and Next pick.
     steps: (Option<String>, Option<String>),
-    /// The pages the body listed this pass, in order, for a classic window's Prev and Next.
-    pages: Vec<String>,
     applied: bool,
     /// The footer's Reset… was pressed in this pass: the shown page resets once the body has drawn.
     reset: bool,
@@ -182,15 +180,15 @@ struct Session<'h, 'b, H: ?Sized> {
 impl<H: PreferencesDraft + ?Sized> Session<'_, '_, H> {
     /// Clears search and moves `step` places from the shown page through all pages, wrapping at either end.
     fn step_page(&mut self, cx: &mut impl StageAccess, step: isize) {
-        self.pages = self.host.pages().into_iter().map(|page| page.id.to_owned()).collect();
+        let pages: Vec<String> = self.host.pages().into_iter().map(|page| page.id.to_owned()).collect();
         self.work.search.clear();
-        let Some(count) = isize::try_from(self.pages.len()).ok().filter(|count| *count > 0) else { return };
-        let at = self.page.as_ref().and_then(|page| self.pages.iter().position(|id| id == page));
+        let Some(count) = isize::try_from(pages.len()).ok().filter(|count| *count > 0) else { return };
+        let at = self.page.as_ref().and_then(|page| pages.iter().position(|id| id == page));
         let to = match at.and_then(|at| isize::try_from(at).ok()) {
             Some(at) => usize::try_from(at.saturating_add(step).rem_euclid(count)).unwrap_or(0),
             None => 0,
         };
-        if let Some(id) = self.pages.get(to) {
+        if let Some(id) = pages.get(to) {
             self.work.selected = id.clone();
             self.page = Some(id.clone());
         }
@@ -324,7 +322,6 @@ impl<'a> PreferencesWindow<'a> {
             work: PreferencesState::default(),
             page: None,
             steps: (None, None),
-            pages: Vec::new(),
             applied: false,
             reset: false,
         });
@@ -445,7 +442,6 @@ impl<'a> PreferencesWindow<'a> {
                     session.steps = neighbors(&pages, page.as_deref());
                 }
                 session.page = page;
-                session.pages = pages;
                 session.commit(cx);
             });
 

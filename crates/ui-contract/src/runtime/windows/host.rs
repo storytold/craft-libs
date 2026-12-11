@@ -18,6 +18,7 @@ use craft_host::target::{Caps, ShellInfo, WindowKind, WindowState};
 use craft_keymap::{Chord, Key, Mods};
 use craft_window::desktop::Desktop;
 use craft_window::policy::{Decision, Frame, LayoutWatch};
+use craft_window::system::HeldButtons;
 use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
 
 /// What the OS tells about a window, in desktop points.
@@ -422,8 +423,9 @@ impl WindowHost {
     }
 
     /// `previous` (or a new record) updated to where `viewport`'s window is, recorded as an app window's saved
-    /// placement is: where it last reported itself, or where the app last sent it. A caller that places the window at
-    /// this placement sends it nothing. `None` before the window has reported its rect and scale.
+    /// placement is: where it last reported itself, or where the app last sent it. Its sizes and points are egui's, at
+    /// the interface zoom, where the placement store keeps an app window's at zoom 1. A caller that places the window
+    /// at this placement sends it nothing. `None` before the window has reported its rect and scale.
     #[doc(hidden)]
     pub fn placement(&self, viewport: ViewportId, previous: Option<Placement>) -> Option<Placement> {
         let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
@@ -631,8 +633,6 @@ pub(crate) fn note_source_pointer(ctx: &Context, viewport: ViewportId, local: Op
     }
 }
 
-/// Records the desktop pointer of a move the app runs of `viewport`'s window: the pressed point of the window where the
-/// move last put it. `None` once the move ends.
 /// The system's pointer in desktop points as the pass began, `None` where the platform does not tell it. Unlike
 /// [`WindowHost::desktop_pointer`] it never falls back to a drag's own pointer, so a window moved after it does not
 /// feed its own place back into the move.
@@ -640,6 +640,13 @@ pub(crate) fn system_pointer(ctx: &Context) -> Option<Pos2> {
     shared(ctx, |shared| shared.system_pointer)
 }
 
+/// Whether the system reported the primary button down as the pass began; `false` where the platform does not tell.
+pub(crate) fn system_primary_held(ctx: &Context) -> bool {
+    shared(ctx, |shared| shared.system_buttons.is_some_and(|held| held.contains(HeldButtons::PRIMARY)))
+}
+
+/// Records the desktop pointer of a move the app runs of `viewport`'s window: the pressed point of the window where the
+/// move last put it. `None` once the move ends.
 pub(crate) fn note_moved_pointer(ctx: &Context, viewport: ViewportId, desktop: Option<Pos2>) {
     PerViewport::<Record>::with(ctx, viewport, |record| record.moved_pointer = desktop);
 }

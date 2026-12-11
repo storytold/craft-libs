@@ -343,6 +343,44 @@ fn a_round_ring_well_fills_its_hole_with_concentric_corners() {
     }
 }
 
+/// The No Color diagonal of a ring well runs across its hole and is drawn after the hole's fill and the outlines, so
+/// the whole line shows: in a pair's Stroke well, and in a ring chip.
+#[trial]
+fn a_no_color_ring_wells_diagonal_is_drawn_over_its_hole_and_outlines() {
+    use craft_color_ui::ui::{Paint, PaintChip};
+    let mut fixture = Fixture::new(move |ui| {
+        let wells = [PairWell::new("Fill", Srgba::BLACK), PairWell::paint("Stroke", Mixed::Same(Paint::None)).ring(true)];
+        SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+        PaintChip::new("Outline", Bind::given(Paint::None), Srgba::BLACK).ring(true).show(ui);
+    });
+    for theme in ["craft.pro", "craft.adwaita"] {
+        fixture.theme_id(ThemeId::parse(theme).expect("a theme id")).room(vec2(200.0, 200.0)).settle();
+        for label in ["Stroke", "Outline"] {
+            let well = fixture.by_label(label).unwrap_or_else(|| panic!("{theme}: the {label} well")).rect;
+            let shapes = flat(fixture.frame_shapes());
+            let in_well = |rect: Rect| rect.center().distance(well.center()) < 0.5 && well.expand(4.0).contains_rect(rect);
+            let diagonal = shapes
+                .iter()
+                .position(|shape| match shape {
+                    egui::Shape::Path(path) if path.points.len() == 2 => {
+                        let line = Rect::from_points(&path.points);
+                        in_well(line) && line.width() > well.width() * 0.5 && line.height() > well.height() * 0.5
+                    }
+                    _ => false,
+                })
+                .unwrap_or_else(|| panic!("{theme}: the {label} well has a diagonal across its middle"));
+            let last_rect = shapes
+                .iter()
+                .rposition(|shape| matches!(shape, egui::Shape::Rect(rect) if in_well(rect.rect)))
+                .unwrap_or_else(|| panic!("{theme}: the {label} well has a fill and outlines"));
+            assert!(
+                diagonal > last_rect,
+                "{theme}: the {label} well's diagonal (shape {diagonal}) is drawn after its hole and outlines (last is {last_rect})"
+            );
+        }
+    }
+}
+
 /// Every shape of the frame, groups opened.
 fn flat(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
     shapes.into_iter().flat_map(|shape| if let egui::Shape::Vec(inner) = shape { flat(inner) } else { vec![shape] }).collect()
