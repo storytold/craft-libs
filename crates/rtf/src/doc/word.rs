@@ -3,6 +3,61 @@ use super::styles::{StyleDef, is_char_format_word, is_format_word};
 use super::{Align, Fmt, Reader, VAlign, model};
 
 impl Reader {
+    /// The character formatting the flow keeps beside its own fields, made when first needed.
+    fn char_extra(&mut self) -> &mut craft_wordmodel::props::CharProps {
+        self.st.fmt.extra.get_or_insert_with(Default::default)
+    }
+
+    /// The character effects a control word sets: the kind of an underline beyond a single one, double
+    /// strikethrough, caps, small caps, outline, shadow, emboss, engrave, character spacing and scale.
+    fn char_effect_word(&mut self, w: &str, pv: i32, on: bool) {
+        use craft_wordmodel::props::Underline;
+        let kind = match w {
+            "uld" => Some(Underline::Dotted),
+            "uldash" => Some(Underline::Dash),
+            "uldashd" => Some(Underline::DotDash),
+            "uldashdd" => Some(Underline::DotDotDash),
+            "uldb" => Some(Underline::Double),
+            "ulth" => Some(Underline::Thick),
+            "ulw" => Some(Underline::Words),
+            "ulwave" | "ulhwave" => Some(Underline::Wave),
+            "ululdbwave" => Some(Underline::DoubleWave),
+            "ulldash" => Some(Underline::Dash),
+            "ulthd" => Some(Underline::Dotted),
+            "ul" => Some(Underline::Single),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            // Another kind of line replaces the one before; a single line leaves none of its own.
+            if kind != Underline::Single || self.st.fmt.extra.is_some() {
+                self.char_extra().underline = (on && kind != Underline::Single).then_some(kind);
+            }
+            return;
+        }
+        // `\strike` is a single line, on or off: it ends a double one.
+        if w == "strike" && self.st.fmt.extra.is_some() {
+            self.char_extra().double_strike = None;
+        }
+        let x = self.char_extra_if(w);
+        let Some(x) = x else { return };
+        match w {
+            "striked" => x.double_strike = Some(on),
+            "caps" => x.caps = Some(on),
+            "scaps" => x.small_caps = Some(on),
+            "outl" => x.outline = Some(on),
+            "shad" => x.shadow = Some(on),
+            "embo" => x.emboss = Some(on),
+            "impr" => x.engrave = Some(on),
+            "expndtw" => x.spacing = Some(pv as f32 / 20.0),
+            _ => x.scale = Some(pv as f32),
+        }
+    }
+
+    /// The character extras, made, when `w` is one of the effect words that go in them.
+    fn char_extra_if(&mut self, w: &str) -> Option<&mut craft_wordmodel::props::CharProps> {
+        matches!(w, "striked" | "caps" | "scaps" | "outl" | "shad" | "embo" | "impr" | "expndtw" | "charscalex").then(|| self.char_extra())
+    }
+
     /// The logical alignment for a side word (`Left` for `\ql`, `Right` for `\qr`). The model's
     /// alignment is logical (start/end), and Word reads a side word that comes after `\rtlpar` as
     /// start/end: the sides swap in a paragraph already marked right to left. Before `\rtlpar`
@@ -76,6 +131,7 @@ impl Reader {
         if self.destination_word(w, p, on, pv) {
             return;
         }
+        self.char_effect_word(w, pv, on);
         match w {
             "par" => self.end_para_mark(),
             "sect" => self.end_section(),
@@ -141,9 +197,8 @@ impl Reader {
             "prdate" => self.st.chg_p.date = pv as u32,
             "b" => self.st.fmt.bold = on,
             "i" => self.st.fmt.italic = on,
-            "ul" | "uld" | "uldash" | "uldashd" | "uldashdd" | "uldb" | "ulth" | "ulw" | "ulwave" | "ulhwave" | "ulldash" | "ulthd" => {
-                self.st.fmt.underline = on
-            }
+            "ul" | "uld" | "uldash" | "uldashd" | "uldashdd" | "uldb" | "ulth" | "ulw" | "ulwave" | "ulhwave" | "ulldash" | "ulthd"
+            | "ululdbwave" => self.st.fmt.underline = on,
             "ulnone" => self.st.fmt.underline = false,
             "strike" | "striked" => self.st.fmt.strike = on,
             "super" | "up" => {

@@ -113,7 +113,8 @@ impl Marker<'_> {
             match &**b {
                 Block::Para(p) => {
                     let q = self.para(p, Some(note));
-                    out.extend(model::flow_paras(self.doc, &q).into_iter().map(FBlock::Para));
+                    // With the same extras as the body's paragraphs, so that a note keeps what the body would.
+                    out.extend(model::part_flow(self.doc, &vec![Arc::new(Block::Para(q))], model::FlowOpts { chars: true, ..Default::default() }));
                 }
                 Block::Table(t) if depth < 4 => {
                     for c in t.rows.iter().flat_map(|r| r.cells.iter()) {
@@ -231,6 +232,76 @@ fn sect_words(s: &craft_wordmodel::SectionProps) -> String {
     }
     o.push('\n');
     o
+}
+
+/// The control word of the underline `f` has: its kind where it keeps one, else a single line.
+fn underline_word(f: &Fmt) -> &'static str {
+    use craft_wordmodel::props::Underline as U;
+    // A link's line is the link's own, its kind kept in the extra formatting.
+    match f.extra.as_ref().and_then(|x| x.underline).filter(|_| f.underline || f.link.is_some()) {
+        Some(U::Dotted) => "\\uld",
+        Some(U::Dash) => "\\uldash",
+        Some(U::DotDash) => "\\uldashd",
+        Some(U::DotDotDash) => "\\uldashdd",
+        Some(U::Double) => "\\uldb",
+        Some(U::Thick) => "\\ulth",
+        Some(U::Words) => "\\ulw",
+        Some(U::Wave) => "\\ulwave",
+        Some(U::DoubleWave) => "\\ululdbwave",
+        _ => "\\ul",
+    }
+}
+
+/// The control words of the character effects `x` holds: hidden, caps, small caps, outline, shadow,
+/// emboss, engrave, then character spacing and scale.
+fn effect_words(x: &craft_wordmodel::props::CharProps) -> String {
+    let mut out = String::new();
+    let mut toggle = |on: Option<bool>, name: &str| {
+        if on == Some(true) {
+            out += &format!("\\{name}");
+        }
+    };
+    toggle(x.hidden, "v");
+    toggle(x.caps, "caps");
+    toggle(x.small_caps, "scaps");
+    toggle(x.outline, "outl");
+    toggle(x.shadow, "shad");
+    toggle(x.emboss, "embo");
+    toggle(x.engrave, "impr");
+    let spacing = x.spacing.filter(|v| v.is_finite() && *v != 0.0).map(|v| ("expndtw", (v * 20.0).round() as i32));
+    let scale = x.scale.filter(|v| v.is_finite() && *v != 100.0).map(|v| ("charscalex", v.round() as i32));
+    for (name, value) in spacing.into_iter().chain(scale) {
+        out += &format!("\\{name}{value}");
+    }
+    out
+}
+
+/// The effect words that turn `cur`'s effects back into `old`'s, a reset (`\\caps0`, `\\expndtw0`)
+/// where `old` has none.
+fn effect_diff(old: &Fmt, cur: &Fmt, ctl: &mut String) {
+    let (o, c) = (old.extra.as_deref().cloned().unwrap_or_default(), cur.extra.as_deref().cloned().unwrap_or_default());
+    let toggles = [
+        (o.hidden, c.hidden, "v"),
+        (o.caps, c.caps, "caps"),
+        (o.small_caps, c.small_caps, "scaps"),
+        (o.outline, c.outline, "outl"),
+        (o.shadow, c.shadow, "shad"),
+        (o.emboss, c.emboss, "embo"),
+        (o.engrave, c.engrave, "impr"),
+    ];
+    for (a, b, name) in toggles {
+        if (a == Some(true)) != (b == Some(true)) {
+            *ctl += &format!("\\{name}{}", if a == Some(true) { "" } else { "0" });
+        }
+    }
+    let spacing = |x: &craft_wordmodel::props::CharProps| x.spacing.filter(|v| v.is_finite()).map_or(0, |v| (v * 20.0).round() as i32);
+    let scale = |x: &craft_wordmodel::props::CharProps| x.scale.filter(|v| v.is_finite()).map_or(100, |v| v.round() as i32);
+    if spacing(&o) != spacing(&c) {
+        *ctl += &format!("\\expndtw{}", spacing(&o));
+    }
+    if scale(&o) != scale(&c) {
+        *ctl += &format!("\\charscalex{}", scale(&o));
+    }
 }
 
 pub(super) const HEAD_SIZES: [f32; 6] = [20.0, 16.0, 14.0, 12.0, 12.0, 11.0];
@@ -434,17 +505,26 @@ impl Writer {
         let cur = &styled(&self.base, cur);
         let mut ctl = String::new();
         let underline = |f: &Fmt| f.underline || f.link.is_some();
-        let flags = [
-            (old.bold, cur.bold, "\\b", "\\b0"),
-            (old.italic, cur.italic, "\\i", "\\i0"),
-            (underline(old), underline(cur), "\\ul", "\\ulnone"),
-            (old.strike, cur.strike, "\\strike", "\\strike0"),
-        ];
+        let flags = [(old.bold, cur.bold, "\\b", "\\b0"), (old.italic, cur.italic, "\\i", "\\i0")];
         for (o, c, on, off) in flags {
             if o != c {
                 ctl.push_str(if o { on } else { off });
             }
         }
+        // The underline kind and double strikethrough are part of the line: a change of kind alone
+        // is a change too.
+        if (underline(old), underline_word(old)) != (underline(cur), underline_word(cur)) {
+            ctl.push_str(if underline(old) { underline_word(old) } else { "\\ulnone" });
+        }
+        let double = |f: &Fmt| f.strike && f.extra.as_ref().is_some_and(|x| x.double_strike == Some(true));
+        if (old.strike, double(old)) != (cur.strike, double(cur)) {
+            ctl.push_str(match (old.strike, double(old)) {
+                (false, _) => "\\strike0",
+                (true, true) => "\\striked",
+                (true, false) => "\\strike",
+            });
+        }
+        effect_diff(old, cur, &mut ctl);
         if (old.sup, old.sub) != (cur.sup, cur.sub) {
             ctl.push_str(if old.sup {
                 "\\super"
@@ -492,10 +572,15 @@ impl Writer {
             ctl.push_str("\\i");
         }
         if f.underline || f.link.is_some() {
-            ctl.push_str("\\ul");
+            ctl += underline_word(f);
         }
         if f.strike {
-            ctl.push_str("\\strike");
+            let double = f.extra.as_ref().is_some_and(|x| x.double_strike == Some(true));
+            let name = if double { "striked" } else { "strike" };
+            ctl += &format!("\\{name}");
+        }
+        if let Some(x) = &f.extra {
+            ctl += &effect_words(x);
         }
         if f.sup {
             ctl.push_str("\\super");
@@ -905,7 +990,8 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
         None => (None, Vec::new()),
     };
     let doc = marked.as_ref().unwrap_or(doc);
-    let flow = model::from_doc_tracked(doc);
+    // Character effects (underline kinds, caps, outline...) are beyond the flow's own fields.
+    let flow = model::from_doc_with(doc, model::FlowOpts { tracked: true, chars: true, ..Default::default() });
     let base_font = doc.styles.default_chr.font.clone().unwrap_or_else(|| craft_wordmodel::styles::BODY_FONT.to_string());
     let mut w = Writer { marks, t: Tables::new(base_font), lists: Vec::new(), authors: None, base: Fmt::default(), sections: Vec::new(), sect_i: 0 };
     let mut body = String::new();
