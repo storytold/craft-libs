@@ -623,9 +623,19 @@ fn the_anchors_and_handle_ends_show_on_a_white_canvas() {
     }
 }
 
+/// The radii and fills of the circles centred on `at`.
+fn circles_at(shapes: &[egui::Shape], at: Pos2) -> Vec<(f32, egui::Color32)> {
+    shapes
+        .iter()
+        .filter_map(|shape| if let egui::Shape::Circle(c) = shape { Some(c) } else { None })
+        .filter(|c| c.center.distance(at) < 0.5)
+        .map(|c| (c.radius, c.fill))
+        .collect()
+}
+
 /// The out handle end of the anchor before the last, which the Pen shows while drawing so ⌥ can take it, shows on a
-/// white canvas as the last anchor's handle ends do: some colour of it stands out 3:1 from white, in every built-in
-/// theme light and dark (storytold/photocraft#22332).
+/// white canvas as the last anchor's handle ends do: some colour of it stands out 3:1 from white, and the filled
+/// handle circle is still drawn inside that ring, in every built-in theme light and dark (storytold/photocraft#22332).
 #[trial]
 fn the_out_handle_end_of_the_anchor_before_the_last_shows_on_a_white_canvas() {
     for theme in craft_theme::builtins() {
@@ -642,6 +652,13 @@ fn the_out_handle_end_of_the_anchor_before_the_last_shows_on_a_white_canvas() {
             assert!(!colours.is_empty(), "{} {mode:?}: the handle end of the anchor before the last is drawn", theme.id.as_str());
             let best = colours.iter().map(|&c| contrast_over(c, 255)).fold(0.0, f64::max);
             assert!(best >= 3.0, "{} {mode:?}: the handle end stands out from a white canvas only {best:.2}:1 ({colours:?})", theme.id.as_str());
+            let circles = circles_at(&shapes, out);
+            let outer = circles.iter().map(|&(r, _)| r).fold(0.0, f32::max);
+            assert!(
+                circles.iter().any(|&(r, fill)| r < outer - 0.5 && fill.a() > 0),
+                "{} {mode:?}: a filled handle circle is drawn inside the handle end's ring ({circles:?})",
+                theme.id.as_str()
+            );
         }
     }
 }
