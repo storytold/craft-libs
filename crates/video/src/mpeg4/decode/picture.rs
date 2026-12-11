@@ -304,23 +304,11 @@ impl VopCtx<'_> {
         self.running_qp = Some(qp);
         for b in 0..6 {
             let luma = b < 4;
-            let scaler = if self.vol.short_header { 8 } else { dc_scaler(qp, luma) };
-            let (dc_pred, from_top, neighbor) =
-                if self.vol.short_header { (0, false, BlockPred::default()) } else { self.dc_store.predict(b, mb, field_dct, scaler, self.slice_id) };
+            let scaler = dc_scaler(qp, luma);
+            let (dc_pred, from_top, neighbor) = self.dc_store.predict(b, mb, field_dct, scaler, self.slice_id);
 
             let mut levels = [0i32; 64];
-            let dc_diff = if self.vol.short_header {
-                let code = r.read_bits(8)? as u8;
-                match code {
-                    0 => return Err(DecodeError::Invalid("forbidden H.263 intrADC code 0".into())),
-                    128 | 255 => 128,
-                    v => i32::from(v),
-                }
-            } else if use_dc_vlc {
-                read_dc_diff(r, luma)?
-            } else {
-                0
-            };
+            let dc_diff = if use_dc_vlc { read_dc_diff(r, luma)? } else { 0 };
 
             let scan = if !ac_pred_flag {
                 if self.vop.alternate_vertical_scan { &ALT_VERTICAL_SCAN } else { &ZIGZAG }
@@ -331,12 +319,11 @@ impl VopCtx<'_> {
             };
 
             if (cbp & (1 << (5 - b))) != 0 {
-                let start = usize::from(use_dc_vlc || self.vol.short_header);
-                let table = if self.vol.short_header { inter_tcoef() } else { intra_tcoef() };
-                read_block_coeffs(r, table, scan, start, self.vol.short_header, &mut levels)?;
+                let start = usize::from(use_dc_vlc);
+                read_block_coeffs(r, intra_tcoef(), scan, start, false, &mut levels)?;
             }
 
-            if use_dc_vlc || self.vol.short_header {
+            if use_dc_vlc {
                 levels[0] = dc_pred + dc_diff;
             } else {
                 levels[0] += dc_pred;
@@ -356,9 +343,7 @@ impl VopCtx<'_> {
 
             let mut deq = [0i32; 64];
             dequant_intra(&levels, qp, scaler, self.vol, &mut deq);
-            if !self.vol.short_header {
-                self.dc_store.store_intra(b, (mx, my), deq[0], &levels, qp, self.slice_id);
-            }
+            self.dc_store.store_intra(b, (mx, my), deq[0], &levels, qp, self.slice_id);
             idct(&mut deq);
             let samples: [u8; 64] = std::array::from_fn(|k| deq[k].clamp(0, 255) as u8);
             write_block_samples(&mut self.out, b, mx, my, field_dct, &samples);
@@ -404,7 +389,7 @@ impl VopCtx<'_> {
             }
 
             let mut levels = [0i32; 64];
-            read_block_coeffs(r, inter_tcoef(), scan, 0, self.vol.short_header, &mut levels)?;
+            read_block_coeffs(r, inter_tcoef(), scan, 0, false, &mut levels)?;
             let mut deq = [0i32; 64];
             dequant_inter(&levels, self.qp, self.vol, &mut deq);
             idct(&mut deq);
@@ -420,7 +405,7 @@ impl VopCtx<'_> {
             self.check_resync(r, idx)?;
             let (mx, my) = (idx % self.mb_w, idx / self.mb_w);
             let (mb_type, cbpc) = read_mcbpc_intra(r)?;
-            let ac_pred_flag = if self.vol.short_header { false } else { r.read_bit()? };
+            let ac_pred_flag = r.read_bit()?;
             let cbpy = read_cbpy(r, true)?;
             let cbp = (cbpy << 2) | cbpc;
             if mb_type == 4 {
@@ -463,7 +448,7 @@ impl VopCtx<'_> {
             };
             let intra = mb_type >= 3;
             let mcsel = if is_svop && (mb_type == 0 || mb_type == 1) { r.read_bit()? } else { false };
-            let ac_pred_flag = if intra && !self.vol.short_header { r.read_bit()? } else { false };
+            let ac_pred_flag = if intra { r.read_bit()? } else { false };
             let cbpy = read_cbpy(r, intra)?;
             let cbp = (cbpy << 2) | cbpc;
             if mb_type == 1 || mb_type == 4 {

@@ -7,15 +7,15 @@ use craft_media::bitstream::BitReader;
 use crate::mpeg4::DecodeError;
 
 use crate::mpeg4::common::tables::{
-    CBPY, DC_SIZE_CHROMA, DC_SIZE_LUMA, ESCAPE, INTER_LMAX, INTER_VLC, INTRA_LMAX, INTRA_VLC, MCBPC_INTER, MCBPC_INTRA, MVD,
+    CBPY, DC_SIZE_CHROMA, DC_SIZE_LUMA, ESCAPE, INTER_LMAX, INTER_VLC, INTRA_LMAX, INTRA_VLC, MCBPC_INTER, MCBPC_INTER_H263, MCBPC_INTRA, MVD,
 };
 
 pub(crate) fn decode_small_vlc(r: &mut BitReader<'_>, table: &[(u16, u8)], err: &'static str) -> Result<usize, DecodeError> {
-    let peek = r.peek(12) as u16;
+    let peek = r.peek(13) as u16;
     let left = r.bits_left();
     for (idx, &(code, len)) in table.iter().enumerate() {
         let len_usize = usize::from(len);
-        if len_usize <= left && (peek >> (12 - len)) == code {
+        if len_usize <= left && (peek >> (13 - len)) == code {
             let _ = r.skip(len_usize);
             return Ok(idx);
         }
@@ -37,16 +37,25 @@ pub(crate) fn read_mcbpc_intra(r: &mut BitReader<'_>) -> Result<(u8, u8), Decode
     Err(DecodeError::Invalid("excessive mcbpc stuffing".into()))
 }
 
-/// Read `mcbpc` in a P-VOP (Table B-7). Returns `(mb_type, cbpc)` where `mb_type` is 0..=4, or `None`
-/// after consuming one stuffing code (`0000 0000 1`); the caller then restarts at `not_coded`.
-pub(crate) fn read_mcbpc_inter(r: &mut BitReader<'_>) -> Result<Option<(u8, u8)>, DecodeError> {
+fn read_mcbpc_inter_from(r: &mut BitReader<'_>, table: &[(u16, u8)]) -> Result<Option<(u8, u8)>, DecodeError> {
     if r.bits_left() >= 9 && r.peek(9) == 1 {
-        // Stuffing: the macroblock header restarts at `not_coded`.
+        // Stuffing: the macroblock header restarts at `not_coded` / `COD`.
         let _ = r.skip(9);
         return Ok(None);
     }
-    let idx = decode_small_vlc(r, &MCBPC_INTER, "invalid inter mcbpc")?;
+    let idx = decode_small_vlc(r, table, "invalid inter mcbpc")?;
     Ok(Some((idx as u8 / 4, idx as u8 % 4)))
+}
+
+/// Read `mcbpc` in a P-VOP (Table B-7). Returns `(mb_type, cbpc)` where `mb_type` is 0..=4, or `None`
+/// after consuming one stuffing code (`0000 0000 1`); the caller then restarts at `not_coded`.
+pub(crate) fn read_mcbpc_inter(r: &mut BitReader<'_>) -> Result<Option<(u8, u8)>, DecodeError> {
+    read_mcbpc_inter_from(r, &MCBPC_INTER)
+}
+
+/// Read `MCBPC` in an H.263 P-picture (ITU-T H.263 Table 8, `mb_type` 0..=5), or `None` after stuffing.
+pub(crate) fn read_mcbpc_inter_h263(r: &mut BitReader<'_>) -> Result<Option<(u8, u8)>, DecodeError> {
+    read_mcbpc_inter_from(r, &MCBPC_INTER_H263)
 }
 
 /// Read `cbpy` (Table B-8). For inter macroblocks (`!intra`), the 4 bits are inverted.

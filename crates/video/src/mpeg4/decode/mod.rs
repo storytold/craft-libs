@@ -23,7 +23,7 @@ use crate::mpeg4::common::mc::RefFrame;
 pub use headers::{ColorDescription, VopType};
 use headers::{
     GROUP_OF_VOP_START, USER_DATA_START, VISUAL_OBJECT_SEQUENCE_END, VISUAL_OBJECT_SEQUENCE_START, VISUAL_OBJECT_START, VOP_START, VolConfig,
-    is_packed_userdata, parse_visual_object, parse_vol, parse_vop_header, scan_start_codes, try_parse_short_video_header,
+    is_packed_userdata, parse_visual_object, parse_vol, parse_vop_header, scan_start_codes, try_parse_short_video_header_with_h263,
 };
 use picture::decode_vop;
 
@@ -293,23 +293,22 @@ impl Decoder {
 
         if units.is_empty() {
             let mut r = BitReader::new(packet);
-            if let Some((vol, mut vop)) = try_parse_short_video_header(&mut r)? {
+            if let Some((vol, vop, hdr)) = try_parse_short_video_header_with_h263(&mut r)? {
                 let pending = self.future_ref.as_ref().is_some_and(|a| !a.shown);
                 if out.len() + usize::from(pending) + 1 > MAX_OUTPUT_PICTURES_PER_PACKET + 1 {
                     return Err(DecodeError::Invalid("packet could return too many pictures".into()));
                 }
+                let (mb_w, mb_h) = (vol.mb_width(), vol.mb_height());
                 self.activate_vol(vol)?;
                 out.append(&mut self.held);
-                let vol_cfg = self.vol.as_ref().ok_or_else(|| DecodeError::Invalid("missing VOL".into()))?.clone();
                 let info = self.info.as_ref().ok_or_else(|| DecodeError::Invalid("missing sequence info".into()))?.clone();
                 let ticks = i64::from(vop.time_increment);
-                let frame = decode_vop(
-                    &mut r,
-                    &vol_cfg,
-                    &mut vop,
-                    (self.past_ref.as_ref().map(|a| &a.frame), self.future_ref.as_ref().map(|a| &a.frame)),
-                    (ticks, pts),
-                )?;
+                let ref_anchor = self.future_ref.as_ref().or(self.past_ref.as_ref()).map(|a| &a.frame);
+                let (y, u, v) = crate::h263::decode::decode_short_header_body(&mut r, &hdr, ref_anchor)?;
+                let mut frame = RefFrame::new(hdr.width, hdr.height, mb_w, mb_h, vop.coding_type, ticks, pts);
+                frame.y = y;
+                frame.u = u;
+                frame.v = v;
                 let pic = Self::to_picture(&frame, &info);
                 self.past_ref = self.future_ref.take();
                 self.future_ref = Some(Anchor { frame, shown: true });

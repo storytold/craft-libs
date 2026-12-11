@@ -63,7 +63,6 @@ pub(super) struct VolConfig {
     pub quarter_sample: bool,
     pub resync_marker_disable: bool,
     pub gmc: Option<GmcConfig>,
-    pub short_header: bool,
 }
 
 impl VolConfig {
@@ -359,7 +358,6 @@ pub(super) fn parse_vol(payload: &[u8]) -> Result<VolConfig, DecodeError> {
         quarter_sample,
         resync_marker_disable,
         gmc,
-        short_header: false,
     })
 }
 
@@ -520,51 +518,21 @@ pub(super) fn read_gmc_trajectory(r: &mut BitReader<'_>, vol: &VolConfig) -> Res
 }
 
 /// Check if the bitstream begins with an ITU-T H.263 short video header (`0000 0000 0000 0000 1000 00`, §6.2.5.2)
-/// and parse both the implied [`VolConfig`] and [`VopHeader`].
-pub(super) fn try_parse_short_video_header(r: &mut BitReader<'_>) -> Result<Option<(VolConfig, VopHeader)>, DecodeError> {
-    if r.bits_left() < 48 || r.peek(22) != 0x20 {
+/// and parse the baseline H.263 picture header alongside its implied [`VolConfig`] and [`VopHeader`].
+pub(super) fn try_parse_short_video_header_with_h263(
+    r: &mut BitReader<'_>,
+) -> Result<Option<(VolConfig, VopHeader, crate::h263::decode::PictureHeader)>, DecodeError> {
+    let Some(hdr) = crate::h263::decode::try_parse_short_header(r)? else {
         return Ok(None);
-    }
-    let _ = r.skip(22);
-    let temporal_reference = r.read_bits(8)?;
-    if !r.read_bit()? {
-        return Err(DecodeError::Invalid("short video header missing marker bit".into()));
-    }
-    if r.read_bit()? {
-        return Err(DecodeError::Invalid("short video header zero_bit is 1".into()));
-    }
-    let _split_screen = r.read_bit()?;
-    let _doc_camera = r.read_bit()?;
-    let _freeze_release = r.read_bit()?;
-    let source_format = r.read_bits(3)?;
-    let (width, height) = match source_format {
-        1 => (128, 96),
-        2 => (176, 144),
-        3 => (352, 288),
-        4 => (704, 576),
-        5 => (1408, 1152),
-        _ => return Err(DecodeError::Unsupported(format!("H.263 short video header source_format {source_format}"))),
     };
-    let coding_type = if r.read_bit()? { VopType::P } else { VopType::I };
-    let reserved = r.read_bits(4)?;
-    if reserved != 0 {
-        return Err(DecodeError::Unsupported(format!("H.263 optional modes ({reserved:#x}) in short video header")));
-    }
-    let quant = r.read_bits(5)? as u8;
-    if quant == 0 {
-        return Err(DecodeError::Invalid("short video header vop_quant cannot be 0".into()));
-    }
-    if r.read_bit()? {
-        return Err(DecodeError::Invalid("short video header CPM bit is 1".into()));
-    }
-    while r.read_bit()? {
-        let _psupp = r.read_bits(8)?;
-    }
-
+    let coding_type = match hdr.picture_type {
+        crate::h263::decode::PictureType::Intra => VopType::I,
+        crate::h263::decode::PictureType::Inter => VopType::P,
+    };
     let vol = VolConfig {
-        width,
-        height,
-        sar: (12, 11),
+        width: hdr.width,
+        height: hdr.height,
+        sar: (hdr.pixel_aspect.0 as u8, hdr.pixel_aspect.1 as u8),
         time_increment_resolution: 30000,
         fixed_time_increment: Some(1001),
         low_delay: true,
@@ -575,55 +543,35 @@ pub(super) fn try_parse_short_video_header(r: &mut BitReader<'_>) -> Result<Opti
         quarter_sample: false,
         resync_marker_disable: false,
         gmc: None,
-        short_header: true,
     };
     let vop = VopHeader {
         coding_type,
         modulo_time_base: 0,
-        time_increment: temporal_reference,
+        time_increment: hdr.temporal_reference,
         vop_coded: true,
         rounding: false,
         top_field_first: false,
         alternate_vertical_scan: false,
         intra_dc_vlc_thr_qp: 99,
-        quant,
+        quant: hdr.quant,
         fcode_forward: 1,
         fcode_backward: 1,
         gmc_mv: (0, 0),
     };
-    Ok(Some((vol, vop)))
+    Ok(Some((vol, vop, hdr)))
 }
 
-/// Check if a video packet resync marker (or H.263 GOB resync marker) follows at the next
+#[cfg(test)]
+pub(super) fn try_parse_short_video_header(r: &mut BitReader<'_>) -> Result<Option<(VolConfig, VopHeader)>, DecodeError> {
+    Ok(try_parse_short_video_header_with_h263(r)?.map(|(vol, vop, _)| (vol, vop)))
+}
+
+/// Check if a video packet resync marker follows at the next
 /// byte boundary after valid stuffing bits (`0` followed by zero or more `1`s, §6.2.5.2).
 /// If present, consumes the stuffing, marker, and video packet header, returning
 /// `Some((macroblock_number, quant_scale))`.
 pub(super) fn try_read_video_packet_header(r: &mut BitReader<'_>, vol: &VolConfig, vop: &mut VopHeader) -> Result<Option<(usize, u8)>, DecodeError> {
     if vol.resync_marker_disable {
-        return Ok(None);
-    }
-    if vol.short_header {
-        // H.263 GOB header: 17-bit resync marker `0000 0000 0000 0000 1`
-        // `GSTUF` zero bits may pad the previous GOB to a byte boundary before the marker.
-        let mut trial = r.clone();
-        if trial.bits_left() >= 17 + 12 && trial.peek(17) != 1 {
-            let rem = (8 - (trial.position() % 8)) % 8;
-            if rem > 0 && trial.read_bits(rem as u32)? != 0 {
-                return Ok(None);
-            }
-        }
-        if trial.bits_left() >= 17 + 12 && trial.peek(17) == 1 {
-            *r = trial;
-            let _ = r.skip(17);
-            let gob_num = r.read_bits(5)? as usize;
-            let _gfid = r.read_bits(2)?;
-            let quant = r.read_bits(5)? as u8;
-            if quant == 0 {
-                return Err(DecodeError::Invalid("GOB quant_scale cannot be 0".into()));
-            }
-            let mb_row = gob_num * if vol.height > 400 { 2 } else { 1 };
-            return Ok(Some((mb_row * vol.mb_width(), quant)));
-        }
         return Ok(None);
     }
 

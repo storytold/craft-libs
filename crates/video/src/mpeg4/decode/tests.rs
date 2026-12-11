@@ -225,7 +225,6 @@ fn plain_vol(interlaced: bool) -> VolConfig {
         quarter_sample: false,
         resync_marker_disable: false,
         gmc: None::<GmcConfig>,
-        short_header: false,
     }
 }
 

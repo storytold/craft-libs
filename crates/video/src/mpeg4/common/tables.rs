@@ -7,9 +7,9 @@ use std::sync::OnceLock;
 /// Table B-6, `mcbpc` of an I-VOP macroblock, indexed by `(mb_type - 3) * 4 + cbpc`.
 pub(crate) const MCBPC_INTRA: [(u16, u8); 8] = [(1, 1), (1, 3), (2, 3), (3, 3), (1, 4), (1, 6), (2, 6), (3, 6)];
 
-/// Table B-7, `mcbpc` of a P-VOP macroblock, indexed by `mb_type * 4 + cbpc`
-/// (`mb_type` 0 inter, 1 inter+q, 2 inter4v, 3 intra, 4 intra+q).
-pub(crate) const MCBPC_INTER: [(u16, u8); 20] = [
+/// ITU-T H.263 Table 8 and ISO/IEC 14496-2 Table B-7: `mcbpc` of a P-picture / P-VOP macroblock,
+/// indexed by `mb_type * 4 + cbpc` (`mb_type` 0..=4 in MPEG-4, plus `mb_type` 5 = `inter4v+q` in H.263).
+pub(crate) const MCBPC_INTER_H263: [(u16, u8); 24] = [
     (1, 1),
     (3, 4),
     (2, 4),
@@ -30,7 +30,22 @@ pub(crate) const MCBPC_INTER: [(u16, u8); 20] = [
     (4, 9),
     (3, 9),
     (2, 9),
+    (0b00000000010, 11),
+    (0b0000000001100, 13),
+    (0b0000000001110, 13),
+    (0b0000000001111, 13),
 ];
+
+/// Table B-7, `mcbpc` of a P-VOP macroblock (`mb_type` 0..=4): the first 20 codes of [`MCBPC_INTER_H263`].
+pub(crate) const MCBPC_INTER: [(u16, u8); 20] = {
+    let mut table = [(0, 0); 20];
+    let mut i = 0;
+    while i < 20 {
+        table[i] = MCBPC_INTER_H263[i];
+        i += 1;
+    }
+    table
+};
 
 /// Table B-8, `cbpy` indexed by the coded block pattern of an intra macroblock (block 0 in the
 /// most significant of the four bits). An inter macroblock sends the code of the inverted pattern.
@@ -480,6 +495,7 @@ mod tests {
         let stuffed = |t: &[(u16, u8)]| [t, &[(1, 9)]].concat();
         assert!(prefix_free("mcbpc intra", &stuffed(&MCBPC_INTRA)) <= 1.0);
         assert!(prefix_free("mcbpc inter", &stuffed(&MCBPC_INTER)) <= 1.0);
+        assert!(prefix_free("mcbpc inter h263", &stuffed(&MCBPC_INTER_H263)) <= 1.0);
         assert!(prefix_free("cbpy", &CBPY) <= 1.0);
         assert!(prefix_free("dc luma", &DC_SIZE_LUMA) <= 1.0);
         assert!(prefix_free("dc chroma", &DC_SIZE_CHROMA) <= 1.0);

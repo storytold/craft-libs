@@ -49,6 +49,9 @@ mpeg2-encode = ["mpeg2-decode"]
 mpeg4 = ["mpeg4-decode", "mpeg4-encode"]
 mpeg4-decode = ["craft-media/bitstream"]
 mpeg4-encode = ["craft-media/bitstream"]
+# H.263 video (ITU-T H.263): decoder. It reuses the code tables, IDCT and interpolation of MPEG-4 Part 2.
+h263 = ["h263-decode"]
+h263-decode = ["mpeg4-decode"]
 # FFV1 lossless video (RFC 9043): version 3, range coder, decoder and encoder.
 ffv1 = ["dep:craft-media"]
 # Uncompressed packed pictures (UYVY, YUYV, YVYU, v210, r210, R10k): unpacking and packing.
