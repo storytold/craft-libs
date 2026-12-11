@@ -868,7 +868,9 @@ impl BodyHooks<'_> {
         self.region_gap = gap_of(&env.tokens, Gap::Tight);
         self.end_gap = gap_of(&env.tokens, props.end.map_or(Gap::Tight, |end| end.gap));
         self.header_gap = header_gap_of(props, &env.tokens);
-        self.header_room = header_room_of(props, &env.tokens);
+        // The padding edges are the ones the last extent or measuring run set (`given`, `fixed_height`), which the real
+        // run's frame keeps too.
+        self.header_room = header_room_of(props, self.pads(props, &env.tokens).y);
         let start = layout::flow_start(&ctx, env);
         self.after_rule = start == Some(true);
         self.rules = RuleBands::of(props, env, crate::runtime::egui::scale::pixels_per_point(&ctx), start);
@@ -2322,7 +2324,6 @@ impl BodyHooks<'_> {
         self.region_gap = gap_of(&at.env.tokens, Gap::Tight);
         self.end_gap = gap_of(&at.env.tokens, props.end.map_or(Gap::Tight, |end| end.gap));
         self.header_gap = header_gap_of(&props, &at.env.tokens);
-        self.header_room = header_room_of(&props, &at.env.tokens);
         let start = layout::flow_start(at.ui.ctx(), at.env);
         self.after_rule = start == Some(true);
         self.rules = RuleBands::of(&props, at.env, crate::runtime::egui::scale::pixels_per_point(at.ui.ctx()), start);
@@ -2339,6 +2340,9 @@ impl BodyHooks<'_> {
         self.given.1 |= self.given_room(&props, at.env, at.at, at.ui.ctx(), id);
         self.fixed_height = self.fixed_height(&props, at.at);
         self.scroll_room = self.passes_scroll_room(&props, (at.ui, at.place), at.at);
+        // The room round a ruled header comes from the padding above the regions, which depends on the padding edges
+        // `given` and `fixed_height` set.
+        self.header_room = header_room_of(&props, self.pads(&props, at.scx.tokens).y);
         // A body at most `most_width` wide measures its content in that width, as the real run places it: a child that
         // wraps to its width (a swatch table) takes as many rows here as it shows. A body that fills the width it is
         // given lays its content across that room instead (`regions`). Its frame's padding edges depend on `given` and

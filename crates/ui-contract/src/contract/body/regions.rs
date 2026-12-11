@@ -143,12 +143,13 @@ pub(super) fn footer_rule_under(props: &ContainerProps) -> bool {
 
 /// Where `props`' ruled stacked header stands, so its row is centred between the top edge and the rule with its
 /// `HeaderRoom` share of the padding above and under it: the room the header takes under its row, and how far it rises
-/// into the padding above it. None for a header with no rule or with a fill band, which starts at the top edge.
-pub(super) fn header_room_of(props: &ContainerProps, tokens: &UiTokens) -> HeaderPlace {
+/// into the padding above it. `pad` is the padding the container applies above its regions (`BodyHooks::pads`), none
+/// where its padding edges leave the top unpadded. None for a header with no rule or with a fill band, which starts at
+/// the top edge.
+pub(super) fn header_room_of(props: &ContainerProps, pad: f32) -> HeaderPlace {
     let Some(header) = props.header.filter(|header| header.rule && !header.inline && header.fill.is_none()) else {
         return HeaderPlace::default();
     };
-    let pad = pad_of(tokens, props.pad);
     let kept = pad * header.room.share();
     HeaderPlace { under: kept, rise: pad - kept }
 }
@@ -391,14 +392,14 @@ impl<'b> BodyHooks<'b> {
         comp.fill_header(&mut header_ui, bcx);
         Env::restore(&ctx, installed);
         let mut took = self.region_size(&header_ui);
-        // A ruled header takes the room under its children as its own, so its rule ends below it.
-        if took.y > 0.0 {
-            took.y += self.header_room.under;
-        }
         if controls.x > 0.0 {
             took.x += controls.x + self.region_gap;
         }
         took.y = took.y.max(controls.y);
+        // A ruled header takes the room under its children and its controls as its own, so its rule ends below both.
+        if took.y > 0.0 {
+            took.y += self.header_room.under;
+        }
         let slot = |width: f32| if width > 0.0 { width + self.region_gap } else { 0.0 };
         took.x += 2.0 * inset + slot(parts.start) + slot(parts.end);
         self.header_size = Some(took);
@@ -407,9 +408,15 @@ impl<'b> BodyHooks<'b> {
 
     /// The header's line inside its inset, less the slots of the container's own header parts at its two edges: the
     /// rect the header's children get, and the slots. An end edge that narrows (`HeaderParts::end_narrows`) gives up
-    /// room, down to its least, until the children keep their room.
+    /// room, down to its least, until the children keep their room. The room a ruled header keeps under its row
+    /// (`HeaderPlace::under`) is left out: the children, the trailing controls and the slots lie in the band above it,
+    /// so a control centered on the line stays level with the title.
     pub(super) fn header_line(&self, header: Rect, inset: f32, parts: HeaderParts, rtl: bool) -> (Rect, PartSlots) {
-        let mut flow = craft_behavior::Flow::new(header.shrink2(Vec2::new(inset, 0.0)), rtl);
+        let mut line = header.shrink2(Vec2::new(inset, 0.0));
+        if line.height().is_finite() {
+            line.max.y = (line.max.y - self.header_room.under).max(line.min.y);
+        }
+        let mut flow = craft_behavior::Flow::new(line, rtl);
         let mut slots = PartSlots::default();
         if parts.start > 0.0 {
             let (slot, rest) = flow.take_start(parts.start);
@@ -463,9 +470,7 @@ impl<'b> BodyHooks<'b> {
     /// `HeaderRegion::gap` while the body shows, scaled by its presence, less what the header rose into the padding
     /// above it (`HeaderPlace::rise`), which the body rises by too.
     pub(super) fn header_space(&self, header_h: f32) -> f32 {
-        self.rules.under_lead
-            + self.rules.under
-            + if header_h > 0.0 { self.header_gap * self.presence.t - self.header_room.rise } else { 0.0 }
+        self.rules.under_lead + self.rules.under + if header_h > 0.0 { self.header_gap * self.presence.t - self.header_room.rise } else { 0.0 }
     }
 
     /// The regions inside `inner` (the rect minus padding and the padding tier), placed from `sizes`, in a real run when

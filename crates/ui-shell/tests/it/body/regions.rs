@@ -360,3 +360,114 @@ fn region_rules_take_their_own_band_at_every_scale() {
         assert!((at_one - at_two).abs() < 1e-3, "a rule is {at_one} pt wide at 1x and {at_two} pt at 2x");
     }
 }
+
+/// What a `RuledHeader` took: its header's block and its trailing controls' block.
+#[derive(Clone, Copy, Default)]
+struct HeaderTook {
+    header: Option<Rect>,
+    controls: Option<Rect>,
+}
+
+/// A container whose header fills a block of `header`'s size and whose trailing controls, when `controls` is not
+/// zero, fill one of that size.
+#[derive(craft_ui::contract::Component)]
+#[component(container)]
+struct RuledHeader<'a> {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+    header: Vec2,
+    controls: Vec2,
+    took: &'a RefCell<HeaderTook>,
+}
+
+impl Component for RuledHeader<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: RuledHeaderStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl Container for RuledHeader<'_> {
+    fn header(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        self.took.borrow_mut().header = Some(allocate(ui, self.header));
+    }
+
+    fn controls(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        if self.controls != Vec2::ZERO {
+            self.took.borrow_mut().controls = Some(allocate(ui, self.controls));
+        }
+    }
+}
+
+/// Shows a filling `RuledHeader` at `AREA` with `props` until it settles: what its header and controls took, and the
+/// top of the rule under the header.
+fn ruled_header(props: ContainerProps, header: Vec2, controls: Vec2) -> (HeaderTook, f32) {
+    let took = RefCell::new(HeaderTook::default());
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        RuledHeader { common: Common::new(), props: props.clone(), header, controls, took: &took }.show_at(ui, AREA, |_, _| ());
+    };
+    frames.idle(2, &mut show);
+    let shapes = frames.frame_shapes(&mut show);
+    let took = *took.borrow();
+    let row_bottom = took.header.into_iter().chain(took.controls).map(|rect| rect.bottom()).fold(f32::NEG_INFINITY, f32::max);
+    let rule = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::LineSegment { points: [a, b], stroke } if (a.y - b.y).abs() < 1e-3 && a.y >= row_bottom - EDGE_SLACK => {
+                Some(a.y - stroke.width / 2.0)
+            }
+            _ => None,
+        })
+        .fold(f32::INFINITY, f32::min);
+    assert!(rule.is_finite(), "the rule under the header draws");
+    (took, rule)
+}
+
+/// A ruled header stands centered between the container's top edge and its rule by the padding the container really
+/// has above its regions: with its padding on the start and end edges only there is none, so the header neither rises
+/// past the top edge nor keeps room under its row.
+#[trial]
+fn a_ruled_header_without_padding_above_keeps_no_room_round_its_row() {
+    use craft_ui::contract::{HeaderRoom, Pad, PadEdges};
+    for room in [HeaderRoom::Half, HeaderRoom::Full] {
+        let header = HeaderRegion::new().rule(true).room(room);
+        let props = ContainerProps::new().sizing(Sizing::Fill).pad(Pad::Regular).pad_edges(PadEdges::Inline).header(header);
+        let (took, rule) = ruled_header(props, Vec2::new(100.0, 20.0), Vec2::ZERO);
+        let header = took.header.expect("the header took its block");
+        let (above, below) = (header.top() - AREA.top(), rule - header.bottom());
+        assert!(above >= -EDGE_SLACK, "{room:?}: the header stays inside the container: {above} above its top edge");
+        assert!(
+            (above - below).abs() <= EDGE_SLACK,
+            "{room:?}: the header stands centered between the top edge and the rule: {above} above, {below} below"
+        );
+    }
+}
+
+/// A trailing control taller than the header's content stands in the header's row: the room a ruled header keeps under
+/// its row lies under the control too, so the control does not reach the rule and the row stays centered between the
+/// top edge and the rule.
+#[trial]
+fn a_tall_trailing_control_keeps_the_room_under_a_ruled_header() {
+    use craft_ui::contract::Pad;
+    let props = ContainerProps::new().sizing(Sizing::Fill).pad(Pad::Regular).header(HeaderRegion::new().rule(true).trailing(true));
+    let (took, rule) = ruled_header(props, Vec2::new(100.0, 20.0), Vec2::new(30.0, 40.0));
+    let (header, controls) = (took.header.expect("the header took its block"), took.controls.expect("the controls took their block"));
+    let top = header.top().min(controls.top());
+    let (above, below) = (top - AREA.top(), rule - controls.bottom());
+    assert!(below > EDGE_SLACK, "the control stands off the rule: {below} between them");
+    assert!((above - below).abs() <= EDGE_SLACK, "the row stands centered between the top edge and the rule: {above} above, {below} below");
+}
