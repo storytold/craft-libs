@@ -909,6 +909,18 @@ fn a_flick_toward_a_command_disabled_in_the_release_pass_picks_nothing() {
 }
 
 #[trial]
+fn a_flick_toward_a_command_disabled_from_the_start_picks_nothing_and_keeps_the_ring_open() {
+    let (mut fixture, state) = held_open();
+    let closed_before = state.borrow().closed;
+    // Lock is item 3 of 8, down and to the right of the center, and is disabled from the first pass.
+    fixture.frame(vec![pointer::moved(MIDDLE + vec2(30.0, 30.0)), key_release(Key::Q, Modifiers::NONE)]);
+    fixture.idle(2);
+    assert!(picked(&state).is_empty(), "the flick aimed at the disabled Lock picks nothing, not a neighbor: {:?}", picked(&state));
+    assert!(is_open(&state), "the ring stays open after a flick toward a disabled item");
+    assert_eq!(state.borrow().closed, closed_before, "the flick reported no close");
+}
+
+#[trial]
 fn escape_before_the_opening_key_release_cancels_the_flick() {
     let (mut fixture, state) = held_open();
     let closed = state.borrow().closed;
