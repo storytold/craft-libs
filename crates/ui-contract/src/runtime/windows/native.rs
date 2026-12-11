@@ -202,10 +202,15 @@ fn standing(ctx: &Context, viewport: ViewportId, level: WindowLevel) -> Standing
 }
 
 /// Applies `opacity` to the OS window. A faded window is told again in every pass, because the window system's own
-/// style changes can drop the layered style; an opaque one only when it was faded. Returns whether the platform applied
-/// it now.
+/// style changes can drop the layered style; an opaque one only when it was faded. On Windows the system's move loop
+/// (`SC_MOVE`, [`Shared::tracked_move`](super::Shared::tracked_move)) drops mouse capture and aborts the move if
+/// `WS_EX_LAYERED` changes on the window it moves, so an opacity change waits while the OS moves it. Returns whether
+/// the platform applied it now.
 fn set_opacity(ctx: &Context, viewport: ViewportId, opacity: f32) -> bool {
     let opacity = opacity.clamp(0.0, 1.0);
+    if os_of(ctx) == Os::Windows && shared(ctx, |shared| shared.tracked_move == Some(viewport)) {
+        return false;
+    }
     let before = PerViewport::<Record>::with(ctx, viewport, |record| record.opacity.replace(opacity));
     if before != Some(opacity) {
         #[cfg(feature = "testing")]
