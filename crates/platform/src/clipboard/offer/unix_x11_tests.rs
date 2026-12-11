@@ -292,21 +292,85 @@ fn an_answer_to_another_requestor_with_the_current_time_is_not_taken() {
     assert_eq!(shared.created(), vec![window]);
 }
 
-#[test]
-fn an_answer_to_another_selection_target_or_property_is_not_taken() {
+fn invalid_notification_is_skipped(invalid: impl FnOnce(Notify) -> Notify) {
     let (shared, probe) = probe();
-    // The refusal leaves a replacement window for the stray answers.
     shared.answers.set(Owner::Refuses);
     assert_eq!(probe.ask(), Asked::Refused);
     shared.answers.set(Owner::Silent);
     let windows = shared.created();
-    let window = *windows.last().unwrap();
+    let window = windows[0];
     let time = shared.request_time.get() + 1;
-    shared.queue(Notify { selection: 99, ..notify(window, NAMES.property, time) });
-    shared.queue(Notify { target: 99, ..notify(window, NAMES.property, time) });
-    shared.queue(notify(window, 99, time));
-    assert!(matches!(probe.ask(), Asked::Lost(_)));
+    shared.queue(invalid(notify(window, NAMES.property, time)));
+    shared.queue(notify(window, NAMES.property, time));
+    assert_eq!(probe.ask(), answered(&["image/png"]));
+    assert!(shared.events.borrow().is_empty(), "the valid notification must be consumed after the invalid one");
     assert_eq!(shared.created(), windows);
+}
+
+#[test]
+fn an_answer_to_another_selection_is_not_taken() {
+    invalid_notification_is_skipped(|event| Notify { selection: 99, ..event });
+}
+
+#[test]
+fn an_answer_to_another_target_is_not_taken() {
+    invalid_notification_is_skipped(|event| Notify { target: 99, ..event });
+}
+
+#[test]
+fn an_answer_to_another_property_is_not_taken() {
+    invalid_notification_is_skipped(|event| Notify { property: 99, ..event });
+}
+
+#[test]
+fn content_pieces_share_one_deadline_and_reject_a_late_terminator() {
+    use x11rb::protocol::xproto::GetPropertyReply;
+
+    for (budget, cap, expected) in
+        [(25, 2, Ok(None)), (40, 2, Ok(Some(b"ab".to_vec()))), (40, 1, Err(crate::clipboard::ClipboardError::TooLarge { limit: 1 }))]
+    {
+        let start = Instant::now();
+        let clock = Cell::new(start);
+        let end = start + Duration::from_millis(budget);
+        let mut values = VecDeque::from([b"a".to_vec(), b"b".to_vec(), Vec::new()]);
+        let actual = super::x11::collect_pieces(
+            cap,
+            cap as u64,
+            end,
+            || clock.get(),
+            |_, received_end| {
+                assert_eq!(received_end, end);
+                clock.set(clock.get() + Duration::from_millis(10));
+                let value = values.pop_front().unwrap();
+                Some(GetPropertyReply {
+                    format: 8,
+                    sequence: 0,
+                    length: 0,
+                    type_: AtomEnum::STRING.into(),
+                    bytes_after: 0,
+                    value_len: value.len() as u32,
+                    value,
+                })
+            },
+        );
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn copied_paths_ignore_uri_comments_and_line_endings_but_preserve_order_and_duplicates() {
+    let a = std::path::PathBuf::from("/tmp/a");
+    let b = std::path::PathBuf::from("/tmp/b");
+    let copy = super::X11Content::Files(vec![a.clone(), b.clone(), a]);
+    assert!(copy.accepts(b"# copied\r\nfile:///tmp/a\r\nfile:///tmp/b\n# repeated\nfile:///tmp/a\n"));
+    for different in [
+        b"".as_slice(),
+        b"file:///tmp/a\nfile:///tmp/b\n",
+        b"file:///tmp/b\nfile:///tmp/a\nfile:///tmp/a\n",
+        b"file:///tmp/a\nfile:///tmp/b\nfile:///tmp/c\n",
+    ] {
+        assert!(!copy.accepts(different));
+    }
 }
 
 #[test]
@@ -846,17 +910,88 @@ fn reconnects_do_not_reuse_a_requestor_id() {
     assert!(ids.next(base + 0x100, 0b101).is_some());
 }
 
+struct NativeNames {
+    targets: Atom,
+    svg: Atom,
+    utf8: Atom,
+    incr: Atom,
+    quit: Atom,
+}
+
+fn native_owner_loop(
+    owner: std::sync::Arc<x11rb::rust_connection::RustConnection>,
+    names: NativeNames,
+    recorded: std::sync::Arc<std::sync::Mutex<Vec<(Window, Atom)>>>,
+    response: std::sync::Arc<std::sync::atomic::AtomicU8>,
+) {
+    use std::collections::HashMap;
+    use std::sync::atomic::Ordering;
+    use x11rb::connection::Connection;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{ChangeWindowAttributesAux, ConnectionExt, EventMask, PropMode, Property, SelectionNotifyEvent};
+    use x11rb::wrapper::ConnectionExt as _;
+    let NativeNames { targets, svg, utf8, incr, quit } = names;
+    let mut transfers: HashMap<Window, (Atom, VecDeque<Vec<u8>>)> = HashMap::new();
+    loop {
+        match owner.wait_for_event().unwrap() {
+            Event::SelectionRequest(request) => {
+                recorded.lock().unwrap().push((request.requestor, request.property));
+                let property = if request.target == targets {
+                    owner.change_property32(PropMode::REPLACE, request.requestor, request.property, AtomEnum::ATOM, &[svg]).unwrap();
+                    request.property
+                } else if request.target == utf8 && response.load(Ordering::Acquire) != 0 {
+                    let last = if response.load(Ordering::Acquire) == 1 { b"b".to_vec() } else { b"c".to_vec() };
+                    transfers.insert(request.requestor, (request.property, VecDeque::from([b"a".to_vec(), last, Vec::new()])));
+                    owner
+                        .change_window_attributes(request.requestor, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE))
+                        .unwrap();
+                    owner.change_property32(PropMode::REPLACE, request.requestor, request.property, incr, &[2]).unwrap();
+                    request.property
+                } else {
+                    x11rb::NONE
+                };
+                owner
+                    .send_event(
+                        false,
+                        request.requestor,
+                        EventMask::NO_EVENT,
+                        SelectionNotifyEvent {
+                            response_type: 31,
+                            sequence: 0,
+                            time: request.time,
+                            requestor: request.requestor,
+                            selection: request.selection,
+                            target: request.target,
+                            property,
+                        },
+                    )
+                    .unwrap();
+                owner.flush().unwrap();
+            }
+            Event::PropertyNotify(event) if event.state == Property::DELETE => {
+                if let Some((property, pieces)) = transfers.get_mut(&event.window)
+                    && event.atom == *property
+                    && let Some(piece) = pieces.pop_front()
+                {
+                    owner.change_property8(PropMode::REPLACE, event.window, *property, utf8, &piece).unwrap();
+                    owner.flush().unwrap();
+                }
+            }
+            Event::ClientMessage(event) if event.type_ == quit => break,
+            _ => {}
+        }
+    }
+}
+
 #[test]
 #[ignore = "This test requires scripts/test-x11-clipboard.py."]
 fn native_x11_formats_and_grab_recovery() {
+    use std::sync::atomic::AtomicU8;
     use std::sync::{Arc, Mutex};
-
     use x11rb::COPY_DEPTH_FROM_PARENT;
     use x11rb::connection::Connection;
-    use x11rb::protocol::Event;
-    use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt, CreateWindowAux, EventMask, PropMode, SelectionNotifyEvent, WindowClass};
+    use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt, CreateWindowAux, EventMask, WindowClass};
     use x11rb::rust_connection::RustConnection;
-    use x11rb::wrapper::ConnectionExt as _;
 
     use crate::clipboard::{ClipboardBackend, SVG, SystemClipboard};
 
@@ -885,42 +1020,18 @@ fn native_x11_formats_and_grab_recovery() {
     let clipboard = conn.intern_atom(false, b"CLIPBOARD").unwrap().reply().unwrap().atom;
     let targets = conn.intern_atom(false, b"TARGETS").unwrap().reply().unwrap().atom;
     let svg = conn.intern_atom(false, SVG.as_bytes()).unwrap().reply().unwrap().atom;
+    let utf8 = conn.intern_atom(false, b"UTF8_STRING").unwrap().reply().unwrap().atom;
+    let incr = conn.intern_atom(false, b"INCR").unwrap().reply().unwrap().atom;
     let quit = conn.intern_atom(false, b"CRAFT_X11_SMOKE_QUIT").unwrap().reply().unwrap().atom;
     conn.set_selection_owner(window, clipboard, x11rb::CURRENT_TIME).unwrap().check().unwrap();
     assert_eq!(conn.get_selection_owner(clipboard).unwrap().reply().unwrap().owner, window);
     let requests = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&requests);
     let owner = Arc::clone(&conn);
-    let worker = std::thread::spawn(move || {
-        loop {
-            match owner.wait_for_event().unwrap() {
-                Event::SelectionRequest(request) => {
-                    assert_eq!(request.target, targets);
-                    recorded.lock().unwrap().push((request.requestor, request.property));
-                    owner.change_property32(PropMode::REPLACE, request.requestor, request.property, AtomEnum::ATOM, &[svg]).unwrap();
-                    owner
-                        .send_event(
-                            false,
-                            request.requestor,
-                            EventMask::NO_EVENT,
-                            SelectionNotifyEvent {
-                                response_type: 31,
-                                sequence: 0,
-                                time: request.time,
-                                requestor: request.requestor,
-                                selection: request.selection,
-                                target: request.target,
-                                property: request.property,
-                            },
-                        )
-                        .unwrap();
-                    owner.flush().unwrap();
-                }
-                Event::ClientMessage(event) if event.type_ == quit => break,
-                _ => {}
-            }
-        }
-    });
+    let mode = Arc::new(AtomicU8::new(0));
+    let response = Arc::clone(&mode);
+    let names = NativeNames { targets, svg, utf8, incr, quit };
+    let worker = std::thread::spawn(move || native_owner_loop(owner, names, recorded, response));
     for _ in 0..4 {
         let mut clipboard = SystemClipboard::new();
         assert!(clipboard.formats().iter().any(|mime| mime == SVG), "the native conversion must return SVG");
@@ -948,10 +1059,10 @@ fn native_x11_formats_and_grab_recovery() {
     let flavors = [crate::clipboard::Flavor::new(crate::clipboard::TEXT, b"our text".to_vec())];
     let plan = super::Plan::new(&flavors, None);
     assert_eq!(super::write_arboard(&mut handle, &mut cached, &plan), Ok(0));
-    assert_eq!(super::owns(&mut cached, b"our marker"), None);
+    assert_eq!(super::owns(&mut cached, b"our marker"), Some(true));
     let selection = conn.intern_atom(false, b"CLIPBOARD").unwrap().reply().unwrap().atom;
     conn.set_selection_owner(window, selection, x11rb::CURRENT_TIME).unwrap().check().unwrap();
-    assert_eq!(super::owns(&mut cached, b"our marker"), None, "arboard writes require content comparison, including after another owner takes over");
+    assert_eq!(super::owns(&mut cached, b"our marker"), Some(false), "a foreign owner must not be recorded as ours");
     assert!(
         reopened(&mut cached.x11, Asker::User, || admission, super::x11::Targets::connect).is_none(),
         "copy must preserve the formats retry wait"
@@ -970,6 +1081,68 @@ fn native_x11_formats_and_grab_recovery() {
     std::fs::remove_file(&path).unwrap();
     std::fs::write(&path, authority_entry(256, b"host", b"3", b"MIT-MAGIC-COOKIE-1", b"cookie")).unwrap();
     assert_eq!(super::x11_wire::authority(&path, Family::LOCAL, b"host", 3), Some((b"MIT-MAGIC-COOKIE-1".to_vec(), b"cookie".to_vec())));
+    native_content_comparison(&conn, window, selection, &mode, &requests);
     conn.send_event(false, window, EventMask::NO_EVENT, ClientMessageEvent::new(32, window, quit, [0; 5])).unwrap().check().unwrap();
     worker.join().unwrap();
+}
+
+fn native_content_comparison(
+    conn: &x11rb::rust_connection::RustConnection,
+    window: Window,
+    selection: Atom,
+    mode: &std::sync::atomic::AtomicU8,
+    requests: &std::sync::Mutex<Vec<(Window, Atom)>>,
+) {
+    use crate::clipboard::{Clipboard, ClipboardImage, ClipboardLimits, Flavor, SystemClipboard, URI_LIST};
+    use std::sync::atomic::Ordering;
+    use x11rb::protocol::xproto::ConnectionExt;
+
+    let dir = crate::temp::TempDir::new("craft-x11-content").unwrap();
+    let mut handle = arboard::Clipboard::new().unwrap();
+    let mut app = Clipboard::new(SystemClipboard::new()).limits(ClipboardLimits { text_bytes: 1, image_bytes: 1, files: 1 });
+    assert_eq!(app.write_text("ab").unwrap(), crate::clipboard::Written::Written);
+    let unchanged_text = app.holds_ours();
+    assert_eq!(app.read_text(), Err(crate::clipboard::ClipboardError::TooLarge { limit: 1 }));
+    assert_eq!(app.write_image(&ClipboardImage { width: 1, height: 1, rgba: vec![1, 2, 3, 255] }).unwrap(), crate::clipboard::Written::Written);
+    let unchanged_image = app.holds_ours();
+    assert_eq!(app.read_image(), Err(crate::clipboard::ClipboardError::TooLarge { limit: 1 }));
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    std::fs::write(&first, []).unwrap();
+    std::fs::write(&second, []).unwrap();
+    let paths = [first, second];
+    let serialized = format!("# copied files\r\n{}", crate::clipboard::convert::uri_list(&paths, false));
+    assert_eq!(app.write(&[Flavor::new(URI_LIST, serialized.into_bytes())]).unwrap(), crate::clipboard::Written::Written);
+    let unchanged_files = app.holds_ours();
+    assert_eq!(app.read_files(), Err(crate::clipboard::ClipboardError::TooManyFiles { limit: 1 }));
+    handle.set_text("different").unwrap();
+    assert!(!app.holds_ours());
+    eprintln!("ownership comparisons: text={unchanged_text}, image={unchanged_image}, files={unchanged_files}");
+    assert!(unchanged_text, "an unchanged text write can exceed the ordinary read limit");
+    assert!(unchanged_image, "an unchanged image write can exceed the ordinary read limit");
+    assert!(unchanged_files, "copied paths must compare independently of URI-list comments and ordinary read limits");
+    assert_eq!(app.write_text("ab").unwrap(), crate::clipboard::Written::Written);
+    mode.store(1, Ordering::Release);
+    conn.set_selection_owner(window, selection, x11rb::CURRENT_TIME).unwrap().check().unwrap();
+    let first_comparison = requests.lock().unwrap().len();
+    for _ in 0..32 {
+        assert!(app.holds_ours(), "a complete incremental transfer must compare its bytes");
+    }
+    {
+        let requests = requests.lock().unwrap();
+        let compared = &requests[first_comparison..];
+        assert_eq!(compared.len(), 32);
+        assert!(compared.iter().all(|request| request == &compared[0]), "completed comparisons must reuse one requestor and property");
+    }
+    mode.store(2, Ordering::Release);
+    assert!(!app.holds_ours(), "different incremental bytes must not match");
+    conn.grab_server().unwrap().check().unwrap();
+    assert!(!app.holds_ours(), "content comparison must return while the server remains grabbed");
+    conn.ungrab_server().unwrap().check().unwrap();
+    assert_eq!(app.write_text("ab").unwrap(), crate::clipboard::Written::Written);
+    assert!(app.holds_ours(), "a successful new write must allow comparison after a failed read");
+    assert_eq!(app.write_text("").unwrap(), crate::clipboard::Written::Written);
+    assert!(app.holds_ours(), "a successful empty write must compare its empty contents");
+    assert_eq!(app.write(&[Flavor::new(crate::clipboard::HTML, b"<b>x</b>".to_vec())]).unwrap(), crate::clipboard::Written::Written);
+    assert!(app.holds_ours(), "HTML comparison must use the flavor the backend wrote");
 }
