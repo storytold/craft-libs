@@ -1536,10 +1536,9 @@ fn a_collapsed_native_palette_on_macos_is_resized_by_appkit_in_its_width_only() 
     assert!(least.y == most.y && (least.y - strip.height()).abs() <= 0.5, "the height is fixed to the strip's: {least:?}..{most:?}, {strip:?}");
     assert!(least.x < most.x, "the width resizes: {least:?}..{most:?}");
 
-    // A press and drag at the strip's free side, in its title row, clear of the double arrow at the end it keeps to:
-    // no app grip stands there, so nothing asks the OS for a resize.
-    let end = strip.max.x >= FLOAT_AT.max.x - 1.0 && strip.min.x > FLOAT_AT.min.x + 1.0;
-    let side = Pos2::new(if end { 2.0 } else { strip.width() - 2.0 }, 4.0);
+    // A press and drag at the strip's start side, in its title row, clear of the double arrow at the row's end: no
+    // app grip stands there, so nothing asks the OS for a resize.
+    let side = Pos2::new(2.0, 4.0);
     let mut sent = Vec::new();
     for events in [vec![moved(side)], vec![press(side)], vec![moved(side + Vec2::new(0.0, 1.0))], vec![release(side)], vec![]] {
         sent.extend(follow(&mut dock, &mut at, events));
@@ -1653,9 +1652,8 @@ fn a_click_on_the_double_arrow_of_a_collapsed_native_palette_expands_it() {
     assert!(dock.workspace.layout().floating[0].column.iconic, "the column is collapsed");
     assert!(at.width() < FLOAT_AT.width(), "the OS window shows the strip: {at:?}");
 
-    // The double arrow is the title row's square at the end the strip keeps to: a point just inside its outer corner.
-    let end = at.max.x >= FLOAT_AT.max.x - 1.0 && at.min.x > FLOAT_AT.min.x + 1.0;
-    let arrow = Pos2::new(if end { at.width() - 4.0 } else { 4.0 }, 4.0);
+    // The double arrow is the title row's square at its end: a point just inside its outer corner.
+    let arrow = Pos2::new(at.width() - 4.0, 4.0);
     let mut actions = Vec::new();
     for events in [vec![moved(arrow)], vec![press(arrow)], vec![release(arrow)], vec![], vec![]] {
         actions.extend(frame(&mut dock, &mut at, events));

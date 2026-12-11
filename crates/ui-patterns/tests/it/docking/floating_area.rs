@@ -583,6 +583,19 @@ fn a_floating_windows_double_arrow_collapses_its_column_to_icons_and_expands_it(
     assert_eq!(in_window(&bed), 1, "the expanded window shows its group again");
 }
 
+/// A floating window shows its double arrow at the right end of its title row on either half of the area.
+#[trial]
+fn a_floating_windows_double_arrow_is_at_the_right_end_on_both_halves_of_the_area() {
+    // In the end half of the area, then in the start half.
+    for rect in [WINDOW_AT, WINDOW_AT.translate(Vec2::new(-110.0, 0.0))] {
+        let mut layout = with_window(None);
+        layout.floating[0].rect = rect;
+        let bed = bed(layout);
+        let arrow = button_rect(&bed, "Collapse column to icons").expect("the title row shows the double arrow");
+        assert!(arrow.center().x > rect.center().x, "window at {rect:?}: the double arrow is at the right end: {arrow:?}");
+    }
+}
+
 /// The window of `with_window` at `rect` with its column collapsed to icons, and no docked tree under it.
 fn collapsed_at(rect: Rect) -> Layout<usize> {
     let mut window = Floating::single(101, vec![WINDOW], 0, rect);
@@ -665,7 +678,7 @@ fn strip_window_for(bed: &Bed, panel: usize) -> Rect {
 }
 
 /// A point of a collapsed window's title band: the band's start, clear of the side grip (`size.handle.sm` deep) and
-/// of the double arrow at the end the window keeps to.
+/// of the double arrow at the row's end.
 fn strip_band(icon: Rect) -> Pos2 {
     Pos2::new(icon.left() + 10.0, window_title().y)
 }

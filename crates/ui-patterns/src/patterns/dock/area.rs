@@ -2935,8 +2935,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// is the layout a running move or resize of a window began on. Returns the move or resize of a window in the app
     /// window this pass, with the edge the window keeps to after it, which the area reports as a workspace edit.
     ///
-    /// A window keeps to its edge of the float area (`Floating::edge`, else the one nearer it): its title row's
-    /// double arrow sits at that end, and its collapsed column shows against that edge of its rect. A move or resize
+    /// A window keeps to its edge of the float area (`Floating::edge`, else the one nearer it): its collapsed column
+    /// shows against that edge of its rect, while its title row's double arrow sits at the row's end. A move or resize
     /// keeps the edge the window had when it began, so nothing jumps while the window crosses the middle. A collapsed
     /// window's move ends at the edge nearer the strip where it was dropped, with the rect that shows the strip there
     /// ([`WindowColumn::dropped`]); an expanded window's move leaves its edge to its rect. A collapsed window's sides
