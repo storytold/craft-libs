@@ -462,6 +462,9 @@ pub struct UpdateCheckDialog {
     /// The app id and release tag `release_installs` was read for: it reads the installed files, so a pass reads
     /// them again only when either changes.
     installs_read_for: Option<(&'static str, String)>,
+    /// The release tag the updater's worker found and whether this copy can install it itself, once the worker has
+    /// read that; the pass uses it instead of reading the host again.
+    known_install: Option<(String, bool)>,
     installing: bool,
     message: Option<String>,
     /// What a programmatic answer gives; the state's default button's until set.
@@ -487,6 +490,7 @@ impl UpdateCheckDialog {
             detected: None,
             release_installs: true,
             installs_read_for: None,
+            known_install: None,
             installing: false,
             message: None,
             chosen: None,
@@ -534,6 +538,14 @@ impl UpdateCheckDialog {
     /// [`status`](UpdateCheckDialog::set_status).
     pub fn set_available(&mut self, release: Option<Release>) {
         self.available = release;
+    }
+
+    /// The updater's worker found release `tag` and read whether this copy can install it itself; `None` while it has no
+    /// answer. The dialog then does not read the host's CPU or the installed files on a pass.
+    pub(crate) fn set_known_install(&mut self, known: Option<(&str, bool)>) {
+        if self.known_install.as_ref().map(|(tag, installs)| (tag.as_str(), *installs)) != known {
+            self.known_install = known.map(|(tag, installs)| (tag.to_owned(), installs));
+        }
     }
 
     /// Yields to the updater's release prompt unless this dialog presents an explicit release.
@@ -598,15 +610,26 @@ impl UpdateCheckDialog {
         let words = self.words.clone().unwrap_or_else(|| env.words::<UpdateWords>());
         let ok = env.words::<CommonWords>().ok.clone();
         let subject = Subject::of(&env, self.app);
-        let self_updating = match self.self_updating {
-            Some(given) => given,
-            None => *self.detected.get_or_insert_with(|| subject.app.is_some_and(self_update::is_self_updating)),
+        // What the updater's worker already read for the shown release: the host's CPU and the installed files are
+        // not read again on a pass.
+        let known = self
+            .shown_release()
+            .and_then(|release| self.known_install.as_ref().filter(|(tag, _)| *tag == release.tag).map(|(_, installs)| *installs));
+        let self_updating = match (self.self_updating, known) {
+            (Some(given), _) => given,
+            (None, Some(false)) => false,
+            (None, Some(true)) => *self.detected.insert(true),
+            (None, None) => *self.detected.get_or_insert_with(|| subject.app.is_some_and(self_update::is_self_updating)),
         };
         match (subject.app, self.shown_release()) {
             (Some(app), Some(release)) => {
                 let key = (app.id, release.tag.clone());
                 if self.installs_read_for.as_ref() != Some(&key) {
-                    self.release_installs = self_update::release_installs(app, release);
+                    self.release_installs = match known {
+                        Some(true) => true,
+                        Some(false) if self.self_updating.is_none() => false,
+                        _ => self_update::release_installs(app, release),
+                    };
                     self.installs_read_for = Some(key);
                 }
             }
