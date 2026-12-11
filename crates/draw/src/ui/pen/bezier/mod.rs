@@ -453,8 +453,7 @@ struct KeptShapes {
 #[derive(Clone, Default)]
 struct Kept(Option<Arc<KeptShapes>>);
 
-/// The number of scenes the overlay laid out, and of subpaths it flattened for outlines, on this thread, for trials
-/// that count the overlay's work.
+/// Test-only observations of the overlay's layout, outlines, and handle marks on this thread.
 #[cfg(all(test, feature = "screen-testing"))]
 pub(crate) mod laid {
     use std::cell::Cell;
@@ -462,6 +461,7 @@ pub(crate) mod laid {
     thread_local! {
         static LAID: Cell<usize> = const { Cell::new(0) };
         static FLATTENED: Cell<usize> = const { Cell::new(0) };
+        static OTHER_MARKS: Cell<Option<usize>> = const { Cell::new(None) };
     }
 
     /// Counts one scene laid out.
@@ -482,6 +482,16 @@ pub(crate) mod laid {
     /// The subpaths flattened since the last call, and starts the count again.
     pub(crate) fn take_flattened() -> usize {
         FLATTENED.with(|flattened| flattened.replace(0))
+    }
+
+    /// Records how many handles of other paths actually reached the mark painter.
+    pub(super) fn record_other_marks(count: usize) {
+        OTHER_MARKS.set(Some(count));
+    }
+
+    /// The last paint's other-path handle count, if the overlay painted at all.
+    pub(crate) fn take_other_marks() -> Option<usize> {
+        OTHER_MARKS.take()
     }
 }
 
@@ -1937,6 +1947,8 @@ impl Component for BezierOverlay<'_> {
                 &built
             }
         };
+        #[cfg(all(test, feature = "screen-testing"))]
+        laid::record_other_marks(others.len());
         let other_fill = Fill::Style(cx.resolve(handle_fill));
         marks.extend(others.iter().map(|shown| handle_mark(&paths[shown.path], shown.knot, shown.at, other_fill)));
         let looks = MarkLooks { anchor: anchor_look.clone(), control: control_look.clone(), line: style.line, halo: Halo::of(style), circles };
