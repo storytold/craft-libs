@@ -56,6 +56,9 @@ pub(crate) struct View {
     /// The axes the area scrolls along (x, y).
     pub(crate) axes: (bool, bool),
     pub(crate) rtl: bool,
+    /// The content runs in a unit its row counts in no room along x (`layout::counts_in_no_room`): what the view shows
+    /// bounds nothing there.
+    pub(crate) no_room_x: bool,
 }
 
 impl View {
