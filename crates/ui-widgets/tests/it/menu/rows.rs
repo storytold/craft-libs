@@ -243,6 +243,34 @@ fn a_command_rows_shortcut_part_is_named_by_its_chord_spoken() {
     assert_ne!(shortcut.node, row.node, "the chord names the shortcut part's sub-node, not the row");
 }
 
+/// A command row shows an `&` in its command's label as written, names itself with it and takes no letter from it;
+/// a row's own label still marks its letter with `&`.
+#[trial]
+fn a_command_rows_label_shows_its_ampersand_and_marks_no_letter() {
+    let commands = [("demo.mirrorCut", "Mirror & Cut Tool"), ("demo.notes", "R&D Notes")];
+    let defs = commands.iter().map(|(id, label)| CommandDef::new(CommandRef::new(*id), *label, Scope::app())).collect();
+    let catalog = AppCatalog::new(defs, 1).expect("the trial's catalog is valid");
+    let mut fixture = Fixture::new(move |ui| {
+        Menu::inline("m").show(ui, |ui, _| {
+            for (id, _) in commands {
+                MenuItem::command(CommandRef::new(id)).show(ui);
+            }
+            MenuItem::new("Own Ro&w").show(ui);
+        });
+    });
+    fixture.commands(CommandInput::new().catalog(catalog));
+    fixture.settle();
+    for (_, label) in commands {
+        assert!(run(&fixture, label).is_some(), "the row paints {label:?} as written: {:?}", fixture.texts());
+        assert!(fixture.by_label(label).is_some(), "and is named {label:?}");
+    }
+    let notes = fixture.by_label("R&D Notes").expect("the row is named by its command's label");
+    assert_eq!(fixture.tree().access_key_of(notes.node), Some('R'), "the label's `&` marks no letter: the row takes its first");
+    let own = fixture.by_label("Own Row").expect("a row's own label drops its marker");
+    assert_eq!(fixture.tree().access_key_of(own.node), Some('W'), "and takes the letter it marks");
+    assert!(run(&fixture, "Own Row").is_some(), "and paints without it");
+}
+
 #[trial]
 fn a_detail_shows_as_a_second_line_under_the_label() {
     let mut fixture = Fixture::new(|ui| {
