@@ -243,7 +243,10 @@ numbering into the other.
   zero or one), reads as `None`, never as an error.
 - The box is read wherever it is among the entry's children; the RFC's placement (after the
   codec configuration, before `clap` and `pasp`) is a rule for writers.
-- The writer does not write `st3d`: a remuxed entry leaves it out.
+- The writer puts it back as a version 0, flags 0 FullBox after the codec configuration (and the
+  Dolby Vision configuration), before the descriptive boxes, where ffmpeg writes it too, so a
+  remux keeps the mark. The `SampleEntry` constructors leave it `None`; an encode that copies a
+  demuxed entry's `VideoParams` and changes how the frame holds the views must change it too.
 
 #### Dolby Vision
 
@@ -332,8 +335,8 @@ let bytes = w.finish_faststart()?.into_inner(); // or finish() for moov-at-end
   sync), `stsc`, `stsz` (constant or table), `stco`/`co64`. Consecutive samples of one track share a chunk;
   a PCM chunk ends at 1 MiB.
 - Sample entries come from `SampleEntry` (`avc`, `hevc`, `prores`, `jpeg`, `aac`, `pcm`, or any demuxed
-  entry). Remuxing copies codec config, the Dolby Vision configuration, `colr`, `pasp`, `clap`,
-  `fiel`, `gama` and `btrt`.
+  entry). Remuxing copies codec config, the Dolby Vision configuration, `st3d`, `colr`, `pasp`,
+  `clap`, `fiel`, `gama` and `btrt`.
   PCM is written as `sowt`/`twos` (16-bit) or `raw ` (8-bit) or sound description v2 `lpcm` in MOV, and as
   `ipcm`/`fpcm` + `pcmC` in MP4. A PCM `write_sample` call can hold any whole number of frames, and the
   track timescale must equal the sample rate.

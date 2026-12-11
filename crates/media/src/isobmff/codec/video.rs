@@ -59,6 +59,10 @@ pub struct VideoParams {
     /// 0 (ISO/IEC 14496-12 4.2.2: a reader ignores it), for a box too short to hold the byte, and
     /// for a second `st3d` box. Flags and any bytes after `stereo_mode` are not read (4.2.2).
     /// Matroska's equivalent is `matroska::VideoInfo::stereo_mode`, in RFC 9559's numbering.
+    /// The writer puts the box back after the codec configuration (and the Dolby Vision
+    /// configuration), before the descriptive boxes. The `SampleEntry` constructors leave it
+    /// `None`; an encode that copies a demuxed entry's `VideoParams` and changes how the frame
+    /// holds the views must change it too.
     pub stereo_mode: Option<u8>,
 }
 

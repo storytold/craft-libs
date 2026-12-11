@@ -583,4 +583,32 @@ mod tests {
         assert_eq!(stereo_mode_of(&[&good, &good[..4]]), None);
         assert_eq!(stereo_mode_of(&[&st3d(1, [0; 3], 2), &good]), None);
     }
+
+    /// Read → write → read keeps `st3d` byte for byte, as a version 0, flags 0 box after the codec
+    /// configuration and before the optional boxes, where the RFC places it; with a Dolby Vision
+    /// configuration it follows that box.
+    #[test]
+    fn st3d_round_trips_before_the_descriptive_boxes() {
+        let avc = avc_config().to_bytes();
+        for mode in [0, 1, 2, 3, 4, 0xFF] {
+            let payload = st3d(0, [0; 3], mode);
+            let bytes = visual_entry(b"avc1", &[(b"avcC", &avc), (b"st3d", &payload), (b"pasp", &[0, 0, 0, 1, 0, 0, 0, 1])]);
+            for qt in [false, true] {
+                let mut out = BoxBuf::new();
+                read_entry(&bytes, b"vide", qt).write(&mut out, qt).unwrap();
+                assert_eq!(out.buf, bytes, "st3d {mode} (qt {qt})");
+            }
+        }
+        let mut e = SampleEntry::hevc(hevc_config(), 64, 64);
+        let v = e.video.as_mut().unwrap();
+        v.stereo_mode = Some(4);
+        v.dolby_vision = DolbyVisionConfig::new(8, 4, true, false, true, 4).ok();
+        v.gamma = Some(0x0002_0000);
+        v.color = Some(ColorInfo::Nclx { primaries: 9, transfer: 18, matrix: 9, full_range: false });
+        v.pixel_aspect = Some((1, 1));
+        let mut b = BoxBuf::new();
+        e.write(&mut b, false).unwrap();
+        assert_eq!(child_kinds(&b.buf), [*b"hvcC", *b"dvvC", *b"st3d", *b"gama", *b"colr", *b"pasp"].map(FourCc));
+        assert_eq!(roundtrip(&e, false, b"vide"), e);
+    }
 }
