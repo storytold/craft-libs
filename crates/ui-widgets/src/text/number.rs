@@ -310,7 +310,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// An Up or Down key pressed over a typed draft steps from the typed number, also on a field with presets or a
     /// popup slider: the draft applies first, as on a plain field, while typed numbers still apply as they are typed
     /// (unlike `commit_typed`). A blank draft steps from blank; a draft that is no number is dropped and the step
-    /// starts from the applied value. After each key step the whole text is selected, so typing replaces it.
+    /// starts from the applied value. After each key step the whole text is selected, so typing replaces it. Page keys,
+    /// the wheel, AccessKit steps and the step halves are unchanged.
     #[prop(flag)]
     step_from_typed: bool,
     /// The decimals a committed value is rounded to; the display keeps the codec's, except that a percent field with no
@@ -973,6 +974,39 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         next.is_some()
     }
 
+    /// The step moves of the pass: arrows, Page keys and AccessKit Increment and Decrement (the Forward and Back no Left
+    /// or Right key gave). A draft that is no number refuses them, except the Up and Down of a field that steps from
+    /// typed text: those step from the applied value and drop the draft, and each of them selects the whole text.
+    fn step_moves(&mut self, cx: &mut Cx<'_, Self>, fine_shows: bool) {
+        while let Some((mv, mods, keyed)) = cx.intents().take_keyed_move() {
+            // Up and Down only ever come from a key: AccessKit Increment and Decrement arrive as Forward and Back.
+            let from_typed = self.step_from_typed && matches!(mv, NavMove::Up | NavMove::Down);
+            let invalid = cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
+            if invalid && !from_typed {
+                continue;
+            }
+            let (notches, scale) = match mv {
+                NavMove::Up => (1, key_scale(mods, fine_shows)),
+                NavMove::Down => (-1, key_scale(mods, fine_shows)),
+                NavMove::PageUp => (1, LARGE_STEPS),
+                NavMove::PageDown => (-1, LARGE_STEPS),
+                // Left and Right move the text's caret (the inline look's from the end of its selected value), so only
+                // AccessKit Increment and Decrement step here.
+                NavMove::Forward if !keyed => (1, 1.0),
+                NavMove::Back if !keyed => (-1, 1.0),
+                _ => continue,
+            };
+            let stepped = self.step_by(cx, notches, scale);
+            if from_typed {
+                // A draft that is no number goes: the step starts from the applied value and its text replaces it.
+                if invalid && stepped {
+                    cx.set_draft(None);
+                }
+                cx.select_all_text();
+            }
+        }
+    }
+
     /// The rect of the inside label's glyph, the text, the unit and the chevrons inside `rect`.
     fn laid_out(&self, style: &NumberStyle, rect: Rect, rtl: bool) -> Placed {
         let mut field = style.field.clone();
@@ -1161,7 +1195,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let text = placed.text;
         // The look's alignment, face and role were set by `settle`.
         self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
-        self.options.commit_before_step = self.commit_typed || self.step_from_typed;
+        self.options.commit_before_step = self.commit_typed;
+        self.options.commit_before_arrow_step = self.step_from_typed;
         self.options.step_parts = STEP_HALVES;
         self.options.refuse_keys = self.whole_percent_typing;
         self.options.submits |= cx.env.get::<NumberEnter>() == NumberEnter::Commits;
@@ -1308,33 +1343,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             }
             frame::request_repaint_after(&ctx, hold.next_repeat(now) - now);
         }
-        while let Some((mv, mods, keyed)) = cx.intents().take_keyed_move() {
-            // Up and Down of a field that steps from typed text step over a draft that is no number too.
-            let from_typed = self.step_from_typed && matches!(mv, NavMove::Up | NavMove::Down);
-            let invalid = cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
-            if invalid && !from_typed {
-                continue;
-            }
-            let (notches, scale) = match mv {
-                NavMove::Up => (1, key_scale(mods, fine_shows)),
-                NavMove::Down => (-1, key_scale(mods, fine_shows)),
-                NavMove::PageUp => (1, LARGE_STEPS),
-                NavMove::PageDown => (-1, LARGE_STEPS),
-                // Left and Right move the text's caret (the inline look's from the end of its selected value), so only
-                // AccessKit Increment and Decrement step here.
-                NavMove::Forward if !keyed => (1, 1.0),
-                NavMove::Back if !keyed => (-1, 1.0),
-                _ => continue,
-            };
-            let stepped = self.step_by(cx, notches, scale);
-            if from_typed {
-                // A draft that is no number goes: the step starts from the applied value and its text replaces it.
-                if invalid && stepped {
-                    cx.set_draft(None);
-                }
-                cx.select_all_text();
-            }
-        }
+        self.step_moves(cx, fine_shows);
         if let Some(wheel) = cx.take_wheel() {
             let from = self.shown_number(cx.value()).unwrap_or_else(|| rule.blank());
             let origin = if self.round_trip_f32 { from } else { 0.0 };

@@ -578,6 +578,30 @@ fn a_popup_slider_row_that_steps_from_typed_text_steps_the_typed_number() {
     assert_eq!(number(&values), 7.0, "the stepped number replaced the text and is selected, so the typed 7 replaced it");
 }
 
+/// `step_from_typed` is for Up and Down alone: Page Up over a typed number on the same row still steps the committed
+/// value, as on a popup-slider row without it.
+#[trial]
+fn a_popup_slider_row_that_steps_from_typed_text_pages_from_the_committed_value() {
+    let opacity = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 100.0, SliderScale::Linear))
+        .decimals(0)
+        .unit(UnitKind::Percent)
+        .popup_slider()
+        .step_from_typed();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![opacity], &values);
+    let number = |values: &Rc<RefCell<DialogFields>>| values.borrow().number("opacity").expect("a number");
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("51").key(Key::Enter, Modifiers::NONE).settle();
+    let committed = number(&values);
+
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("33.6").settle();
+    fixture.key(Key::PageUp, Modifiers::NONE).settle();
+    let paged = number(&values);
+    assert!(paged > committed, "Page Up steps the committed {committed}, not the typed 33.6: {paged}");
+}
+
 const CHOICE_TINT: craft_theme::Srgba = craft_theme::Srgba::rgb(0.7, 0.2, 0.4);
 
 fn choice_icons_form(fields: &mut DialogFields) -> ParamDialog<'_> {
