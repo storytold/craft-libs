@@ -347,22 +347,24 @@ impl Document {
     /// §7.3.10) is left out, so the set is no larger than the file's object count; so is the
     /// number the writer gives the object streams it builds.
     fn embedded_file_streams(&self) -> HashSet<u32> {
-        let numbers = self.entries.object_numbers(&self.data);
+        let container = |num: u32| match self.entries.lookup(num, &self.data) {
+            Some(super::xref::XrefEntry::InStream { stream, .. }) => Some(stream),
+            _ => None,
+        };
+        // Read grouped by the object stream that holds them: the reader keeps few decoded object
+        // streams, so members read in number order, where two large streams interleave, would
+        // decode one of them again for nearly every member. Grouped, each is decoded once a pass.
+        let mut numbers = self.entries.object_numbers(&self.data);
+        numbers.sort_by_cached_key(|&num| (container(num), num));
         let is_object = |r: ObjRef| r.num != u32::MAX && self.reference_matches(r);
         let mut reader = self.object_reader();
         // The scan reads dictionaries and references, not stream data: a stream is not decrypted
         // here (a load would decrypt it in full, and the first real read does it again), except
         // an object stream, whose members the scan reads.
-        let containers = numbers
-            .iter()
-            .filter_map(|&num| match self.entries.lookup(num, &self.data) {
-                Some(super::xref::XrefEntry::InStream { stream, .. }) => Some(stream),
-                _ => None,
-            })
-            .collect();
+        let containers = numbers.iter().filter_map(|&num| container(num)).collect();
         reader.document.structure_only = Some(Arc::new(containers));
         let mut found = HashSet::new();
-        // The `/EF` dictionaries given by reference already scanned: file specifications can share
+        // The `/EF` dictionaries given by reference already queued: file specifications can share
         // one, and each is scanned once however many name it.
         let mut scanned = HashSet::new();
         let mut add = |ef: &Dict| {
@@ -374,10 +376,11 @@ impl Document {
                 }
             }
         };
+        // The `/EF` dictionaries given by reference, read after every object has been, in a pass
+        // grouped as that one is.
+        let mut by_ref = Vec::new();
         for &num in &numbers {
             let object = reader.get(ObjRef::new(num, reader.document.generation(num)));
-            // An `/EF` dictionary given by reference, read after the walk.
-            let mut by_ref = Vec::new();
             let mut pending = vec![&*object];
             while let Some(o) = pending.pop() {
                 let d = match o {
@@ -391,18 +394,16 @@ impl Document {
                 };
                 match d.get(b"EF") {
                     Some(Object::Dict(ef)) => add(ef),
-                    Some(Object::Ref(r)) => by_ref.push(*r),
+                    Some(Object::Ref(r)) if scanned.insert(*r) => by_ref.push(*r),
                     _ => {}
                 }
                 pending.extend(d.iter().map(|(_, v)| v));
             }
-            for r in by_ref {
-                if !scanned.insert(r) {
-                    continue;
-                }
-                if let Object::Dict(ef) = &*reader.get(r) {
-                    add(ef);
-                }
+        }
+        by_ref.sort_by_cached_key(|r| (container(r.num), r.num, r.generation));
+        for r in by_ref {
+            if let Object::Dict(ef) = &*reader.get(r) {
+                add(ef);
             }
         }
         found
