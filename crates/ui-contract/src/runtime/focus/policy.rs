@@ -374,8 +374,8 @@ pub struct KeyUse {
     /// The component keeps plain Tab (`KeepKeys::Tab`) but not Shift+Tab, which moves the focus out of it as from any
     /// stop: a canvas text editor whose host has no Tab keys of its own types Tab and leaves on Shift+Tab.
     pub shift_tab_leaves: bool,
-    /// A press that focuses the component leaves it without its focus ring, for the keys pressed after it too: the ring
-    /// shows once the keyboard moves the focus to it. For a surface the mouse scrubs and whose keys move what it
+    /// A press on the component, focused before or not, leaves it without its focus ring, for the keys pressed after it
+    /// too: the ring shows once the keyboard moves the focus to it. For a surface the mouse scrubs and whose keys move what it
     /// already draws (a timeline's ruler and its playhead).
     pub quiet_press: bool,
 }
@@ -591,7 +591,7 @@ impl KeyUse {
         self
     }
 
-    /// The same use showing no focus ring for a press that focuses the component (`quiet_press`).
+    /// The same use showing no focus ring after a press on the component (`quiet_press`).
     pub const fn with_quiet_press(mut self) -> Self {
         self.quiet_press = true;
         self
@@ -609,6 +609,12 @@ impl KeyUse {
     /// nothing focused.
     pub const fn keeps_arrow_mods(&self, mods: Mods) -> bool {
         self.nudge || self.nudge_mods.contains(mods)
+    }
+
+    /// Whether the component is a document canvas that leaves every arrow to the app's shortcuts (`without_nudges`),
+    /// whatever keys it keeps.
+    pub(crate) const fn leaves_arrows(&self) -> bool {
+        self.chrome_key && !self.nudge && matches!(self.nudge_mods, NudgeMods::NONE)
     }
 
     /// Whether the component claims `chord`.

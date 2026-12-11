@@ -420,6 +420,15 @@ fn a_scrubbed_ruler_shows_its_focus_ring_only_once_the_keyboard_comes_to_it() {
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     assert_eq!(fixture.focused(), Some(ruler), "Tab comes back to the ruler");
     assert!(ring(&fixture), "the ruler the keyboard came to shows its ring");
+
+    fixture.drag_at(from, vec2(-60.0, 0.0));
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert_eq!(fixture.focused(), Some(ruler), "the ruler keeps the focus");
+    assert!(!ring(&fixture), "a scrub of the ruler the keyboard came to puts its ring away too");
+    fixture.key(Key::Tab, Modifiers::SHIFT).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(fixture.focused(), Some(ruler), "Tab comes back to the ruler again");
+    assert!(ring(&fixture), "and shows its ring again");
 }
 
 /// With Snap on, a scrub ends on a target it comes near, and moves freely where none is near, even with the

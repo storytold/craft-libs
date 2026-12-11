@@ -267,13 +267,14 @@ fn with_no_session_control_the_arrows_and_enter_reach_the_tool_with_nothing_focu
 }
 
 /// The app's command on the Right arrow runs over a canvas that leaves it the arrows, with nothing focused and with the
-/// canvas focused; a canvas that does not leaves it none.
+/// canvas focused, also when the canvas keeps Tab; a canvas that does not leaves it none.
 #[trial]
 fn a_canvas_that_leaves_the_arrows_to_the_app_runs_the_apps_command_on_one() {
     const STEP: &str = "arrowTrial.step";
-    for leaves in [true, false] {
+    for (leaves, keeps_tab) in [(true, false), (true, true), (false, false), (false, true)] {
         let mut fixture = Fixture::new(move |ui| {
-            Canvas::new("Picture").arrows_to_app(leaves).show(ui, |_, _| {});
+            Button::new("Before").show(ui);
+            Canvas::new("Picture").arrows_to_app(leaves).keeps_tab(keeps_tab).show(ui, |_, _| {});
         });
         let step = CommandDef::new(STEP, "Step", Scope::app()).with_default(Binding::parse("Right").expect("the chord parses"));
         fixture.commands(CommandInput::new().catalog(AppCatalog::new(vec![step], 1).expect("the catalog is taken")));
@@ -290,8 +291,10 @@ fn a_canvas_that_leaves_the_arrows_to_the_app_runs_the_apps_command_on_one() {
         let at = fixture.by_label("Picture").expect("the canvas").rect.center();
         fixture.click_at(at);
         fixture.settle();
-        assert!(fixture.focused().is_some(), "the press focuses the canvas");
-        assert_eq!(ran(&mut fixture), leaves, "with the canvas focused, the app's command on the arrow");
+        let canvas = fixture.focused().expect("the press focuses the canvas");
+        assert_eq!(ran(&mut fixture), leaves, "with the canvas focused, the app's command on the arrow (keeps Tab: {keeps_tab})");
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(fixture.focused() == Some(canvas), keeps_tab, "Tab stays in a canvas that keeps it");
     }
 }
 

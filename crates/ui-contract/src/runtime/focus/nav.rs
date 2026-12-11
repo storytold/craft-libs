@@ -233,13 +233,10 @@ impl State {
             .or_else(|| self.stops.iter().chain(&self.last_stops).find(|rec| rec.stop.root == root).cloned())
     }
 
-    /// Whether the focus stop shows its ring: the last input was the keyboard's, and the focus did not come to the stop
-    /// by a press that leaves it without one (`KeyUse::quiet_press`).
+    /// Whether the focus stop shows its ring: the last input was the keyboard's, and no press since the focus came to
+    /// the stop leaves it without one (`KeyUse::quiet_press`).
     pub(super) fn ring_shows(&self) -> bool {
-        let quiet = |rec: StopRec| {
-            rec.stop.keys.quiet_press && self.arrived.is_some_and(|(_, key, origin)| key == rec.stop.key() && origin == FocusOrigin::Press)
-        };
-        self.visible && !self.stop_of_focus().is_some_and(quiet)
+        self.visible && !self.stop_of_focus().is_some_and(|rec| rec.stop.keys.quiet_press && self.quieted == Some(rec.stop.key()))
     }
 
     /// Whether `id`, holding egui focus, is an app's own widget: as `made` says, no widget a component made
@@ -294,6 +291,7 @@ impl State {
         let moved = self.focus_now != Some(stop.root) || self.focused.get(&stop.root) != Some(&stop.key());
         if moved {
             self.arrived = Some((self.frame, stop.key(), origin));
+            self.quieted = (origin == FocusOrigin::Press).then(|| stop.key());
             // This is the event source; held focus and pointer/removal moves are not keyboard arrivals.
             self.own_arrival = matches!(origin, FocusOrigin::Request | FocusOrigin::Open).then(|| stop.key());
         }
