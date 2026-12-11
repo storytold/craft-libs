@@ -810,11 +810,27 @@ const STRETCHED_FROM: usize = 256 * 1024;
 /// The smallest stretch a larger file is cut into.
 const STRETCH_MIN: usize = 64 * 1024;
 
-/// The threads a read can use: rayon's, none on wasm32.
+/// The pool a read hands stretches to, or `None` when its threads could not be started (or on
+/// wasm32, which has none). It is not rayon's global pool: asking that for its threads panics
+/// when the system refuses to start them (a process or pid limit, seccomp), and keeps panicking
+/// for the rest of the process. A read without a pool takes one pass on the calling thread.
+#[cfg(not(target_arch = "wasm32"))]
+fn pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| pool_from(rayon::ThreadPoolBuilder::new().build())).as_ref()
+}
+
+/// The pool `built` is, or `None` when its threads could not be started.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn pool_from(built: std::result::Result<rayon::ThreadPool, rayon::ThreadPoolBuildError>) -> Option<rayon::ThreadPool> {
+    built.ok()
+}
+
+/// The threads a read can use: the pool's, one without a pool.
 fn threads() -> usize {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        rayon::current_num_threads()
+        pool().map_or(1, rayon::ThreadPool::current_num_threads)
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -825,7 +841,7 @@ fn threads() -> usize {
 /// Read an OBJ using the selected compatibility behavior.
 pub fn read_with_options(bytes: &[u8], limits: &Limits, resolve: Resolver, options: &ReadOptions) -> Result<Scene> {
     // Several stretches per thread, so a thread that finishes early takes another. A small file
-    // does not ask for threads, which would start rayon's.
+    // does not ask for threads, which would start the pool's.
     let threads = if bytes.len() >= STRETCHED_FROM { threads() } else { 1 };
     let size = (threads > 1).then(|| (bytes.len() / threads.saturating_mul(4)).max(STRETCH_MIN));
     read_in_stretches(bytes, limits, resolve, options, size)
@@ -881,12 +897,21 @@ fn split(text: &str, size: usize) -> Vec<&str> {
 fn each<T: Send>(stretches: &[&str], f: impl Fn(usize, &str) -> T + Sync) -> Vec<T> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use rayon::prelude::*;
-        stretches.par_iter().enumerate().map(|(i, s)| f(i, s)).collect()
+        each_on(pool(), stretches, f)
     }
     #[cfg(target_arch = "wasm32")]
     {
         stretches.iter().enumerate().map(|(i, s)| f(i, s)).collect()
+    }
+}
+
+/// [`each`] on `pool`, or one after another on this thread without one.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn each_on<T: Send>(pool: Option<&rayon::ThreadPool>, stretches: &[&str], f: impl Fn(usize, &str) -> T + Sync) -> Vec<T> {
+    use rayon::prelude::*;
+    match pool {
+        Some(pool) => pool.install(|| stretches.par_iter().enumerate().map(|(i, s)| f(i, s)).collect()),
+        None => stretches.iter().enumerate().map(|(i, s)| f(i, s)).collect(),
     }
 }
 
