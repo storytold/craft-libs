@@ -216,6 +216,23 @@ fn a_lone_alt_tap_toggles_the_keytips_but_a_chord_a_pointer_press_or_altgr_does_
     rig.fixture.settle();
     assert!(!rig.last().output.active, "Alt released after a pointer press is no tap");
 
+    // Alt held over a wheel turn (Alt+wheel zooms a canvas) or a touch is part of that turn or touch.
+    let wheel = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, 1.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::ALT,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    let touch = Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(1), phase: egui::TouchPhase::Move, pos: at, force: None };
+    for used in [wheel, touch] {
+        rig.fixture.frame(vec![Event::ModifiersChanged(Modifiers::ALT)]);
+        rig.fixture.frame(vec![used.clone()]);
+        rig.fixture.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+        rig.fixture.settle();
+        assert!(!rig.last().output.active, "Alt released after {used:?} is no tap");
+    }
+
     // AltGr is the right Alt key, with Ctrl on Windows: it types characters.
     let altgr = |pressed: bool| Event::Key {
         key: Key::AltRight,
@@ -478,4 +495,33 @@ fn a_host_sequence_ignores_a_letter_that_leads_nowhere_ends_on_escape_and_fires_
     assert!(!rig.last().output.active, "a complete sequence ends the keytips");
     let fired: Vec<(CommandRef, FireSource)> = take_output(rig.fixture.ctx()).fired.into_iter().map(|fired| (fired.command, fired.source)).collect();
     assert_eq!(fired, [(CommandRef::from(Trial::Zoom), FireSource::Keytip)], "VZ fired Zoom once");
+}
+
+/// Keytips turned off (an app with an in-window menu bar, or a user setting) cover the window but take nothing: a
+/// press on a button under them clicks it, and a press on a text field under them focuses it (wordcraft#10491).
+#[trial]
+fn keytips_turned_off_leave_presses_and_focus_to_the_controls_under_them() {
+    let clicks = Rc::new(Cell::new(0_u32));
+    let counted = Rc::clone(&clicks);
+    let mut notes = String::new();
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().show(ui, |ui, _| {
+            let apply = Button::new("Apply").show(ui);
+            if craft_ui::contract::clicked(craft_ui::contract::Outcome::response(&apply)) {
+                counted.set(counted.get() + 1);
+            }
+            TextField::new("Notes", Bind::bound(&mut notes)).show(ui);
+        });
+        Keytips::new(false).show_over(ui);
+    });
+    fixture.settle();
+
+    let apply = fixture.by_label("Apply").expect("the button");
+    fixture.click(&apply).settle();
+    assert!(clicks.get() > 0, "a press under keytips turned off reaches the button");
+
+    let field = fixture.by_label("Notes").expect("the field");
+    let before = fixture.focused();
+    fixture.click(&field).settle();
+    assert!(fixture.focused().is_some() && fixture.focused() != before, "a press under keytips turned off moves the focus to the field");
 }

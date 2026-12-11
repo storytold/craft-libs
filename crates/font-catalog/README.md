@@ -63,12 +63,15 @@ Each face (`FaceInfo`) has its family and style, legacy family and style, family
 - The first scan runs on first use, or on a background thread after `scan_in_background`. Lookups wait for it.
 - Lookups read an immutable snapshot, so a rescan never blocks them.
 - `load_family` reads a family's files once. Other threads asking for the same family wait and share the result; other families load at the same time. Faces of one file share its bytes (`Arc<[u8]>`).
+- If `load` cannot read a regular font file, it can reuse bytes still held for the requested face's indexed file version. The cache stores a new read only when the file metadata matches before and after the read.
 - `add_bytes` and `add_file` add fonts from documents, downloads or the app's bundle, within `Limits`. Added faces win over installed faces of the same family and style. `remove_added` removes a source's faces, for example when a document closes.
+- `add_static` adds a font the app carries in its binary without copying it. Its faces are not read when it is added. The catalog reads pending faces on the next of these calls: a lookup that searches the faces, `faces` or `families`, a scan or rescan (including one already running), a successful `add_bytes` or `add_file` call, or `generation` or `changes_since` once the first scan has finished. `face_data(face)` gives such a face's static bytes; `load(face)` gives a copy, shared while it is held.
 
 ## Changes
 
 - `rescan` scans again, reading only new and changed files.
-- `installed_fonts_changed` compares the modification times of every folder the scan read (and the folders of files a font service named) and, on Windows, the registry's font list. It costs a few hundred `stat` calls, not a scan.
+- `installed_fonts_changed` compares the modification times of every folder the scan read (and the folders of files a font service named), the size and modification time of up to 8,192 font files the scan read (those in the app's folders and the font store first, so a font saved again in place under the same name is a change) and, on Windows, the registry's font list. It costs `stat` calls, not a scan.
+- When a save changes the file size or modification time, `changes_since` lists the family after the next scan and loading reads the file again. This includes files added with `add_file`. The change check detects saves to added files in folders that the scan reads. If the size and modification time stay the same, the scan can reuse cached faces and loading can reuse held bytes.
 - `rescan_if_changed` does both; apps call it when their window is activated.
 - `store_changed` compares the modification times of the font store's folders only, cheap enough to poll every second.
 - `watch(interval, on_change)` polls on a background thread.
@@ -76,7 +79,7 @@ Each face (`FaceInfo`) has its family and style, legacy family and style, family
 
 ## In an app
 
-`app::start(AppFonts { .. })` at launch sets the app's folders, starts the first scan on a background thread and polls the font store's folders every second, so a family the launcher installs shows at once. `app::on_activated()` on window activation rescans on a worker thread when any folder changed, with a full rescan at most every five minutes. `AppFonts::on_change` wakes the app after a change; the app then calls `app::changes_since` with the generation it last saw. A CLI calls `app::configure` instead, which neither scans in the background nor polls.
+`app::start(AppFonts { .. })` at launch sets the app's folders, starts the first scan on a background thread and polls the font store's folders every second, so a family the launcher installs shows at once. `app::on_activated()` on window activation rescans on a worker thread when any folder or font file changed, with a full rescan at most every five minutes. `AppFonts::on_change` wakes the app after a change; the app then calls `app::changes_since` with the generation it last saw. A CLI calls `app::configure` instead, which neither scans in the background nor polls.
 
 ## One enumeration for the UI and documents
 

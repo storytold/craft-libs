@@ -1,7 +1,9 @@
 //! Reader for `.cdr` drawings of versions 1 to 27 (`.cdr`, and `.cdt` templates): the `WL` files
 //! of versions 1 and 2, the RIFF chunk tree of versions 3 on with its compressed lists, the ZIP
 //! packages of versions 14 on with their data streams, then pages, layers, guidelines, groups,
-//! curves, rectangles, ellipses, arcs and polygons with uniform fills and outlines. It also reads
+//! curves, rectangles, ellipses, arcs and polygons with uniform fills and outlines, bitmaps
+//! from version 6 with their transparency masks, and the artistic and paragraph text of versions
+//! 7 to 15. It also reads
 //! `.cmx` exchange files with 32-bit coordinates ([`read_cmx`]): their pages, layers, groups and
 //! curves with uniform fills and outlines. [`preview()`] gives the picture a `.cdr` file keeps of its
 //! drawing, without reading the drawing.
@@ -17,6 +19,7 @@
 
 use std::fmt;
 
+mod bitmap;
 mod build;
 mod bytes;
 mod cmx;
@@ -35,6 +38,7 @@ mod styles;
 pub mod synth;
 #[cfg(any(test, feature = "synth"))]
 pub mod synth_cmx;
+mod text;
 mod wl;
 mod write;
 mod zip;
@@ -153,8 +157,8 @@ pub fn read_cmx(bytes: &[u8], limits: Limits) -> Result<Drawing, Error> {
 /// page, layer and group records give their instruction counts. A page's record also gives where
 /// its end-page instruction starts, and a group's record gives where the instruction after its
 /// end-group instruction starts and the edges of its curves. The record of a page with a size holds the edges of
-/// its curves, or of the page when it has none. The header's bounds and instruction count are not
-/// written.
+/// its curves, or of the page when it has none. The header repeats the first page's edges and
+/// instruction count.
 pub fn write_cmx(drawing: &Drawing, limits: Limits) -> Result<Written, Error> {
     cmx_write::write(drawing, limits)
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use craft_font_manager::glyphs::{CellInfo, GlyphCell, GlyphSource, GlyphsPanel, GlyphsPanelSettings};
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::testing::pointer;
 use craft_ui::testing::{Fixture, Room, trial};
@@ -337,6 +337,45 @@ fn glyphs_panel_alternates() {
 }
 
 #[trial]
+fn the_footer_stays_inside_the_panel_under_a_grid_that_fills_it() {
+    let (mut family, mut style, mut settings) = ("Plain".to_owned(), "Regular".to_owned(), GlyphsPanelSettings::default());
+    let mut fx = Fixture::new(move |ui| {
+        GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings)).show(ui);
+    });
+    let room = egui::vec2(320.0, 420.0);
+    fx.room(room).settle();
+    for label in ["300 glyphs", "Zoom", "Edit text to insert glyphs"] {
+        let target = fx.by_label(label).unwrap_or_else(|| panic!("missing {label}"));
+        assert!(target.rect.bottom() <= room.y, "{label} ends at {} below the panel's bottom edge {}", target.rect.bottom(), room.y);
+        assert!(fx.visible(&target).is_some(), "{label} is in view");
+    }
+    let zoom = fx.by_label("Zoom").expect("the zoom slider");
+    let first = fx.by_label(&name(FIRST)).expect("the first cell");
+    assert!(first.rect.bottom() <= zoom.rect.top(), "the first cell ends above the footer");
+    // The recent strip and the glyph grid are both list boxes; the glyph grid is the lower one.
+    let grid = fx.by_role(Role::LIST_BOX).into_iter().map(|list| list.rect.bottom()).fold(f32::NEG_INFINITY, f32::max);
+    assert!(grid.is_finite(), "the panel shows the glyph grid");
+    assert!(grid <= zoom.rect.top(), "the glyph grid ends at {grid}, below the footer's top {}", zoom.rect.top());
+}
+
+#[trial]
+fn the_zoom_slider_in_the_footer_writes_the_settings() {
+    let settings = Rc::new(RefCell::new(GlyphsPanelSettings::default()));
+    let held = Rc::clone(&settings);
+    let (mut family, mut style) = ("Plain".to_owned(), "Regular".to_owned());
+    let mut fx = Fixture::new(move |ui| {
+        let mut settings = held.borrow_mut();
+        GlyphsPanel::new("Glyphs", &Plain, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut *settings)).show(ui);
+    });
+    fx.room(egui::vec2(320.0, 420.0)).settle();
+    let before = settings.borrow().zoom;
+    let zoom = fx.by_label("Zoom").expect("the zoom slider");
+    fx.access(craft_ui::testing::focus::AccessActionKind::Increment, &zoom).settle();
+    let after = settings.borrow().zoom;
+    assert!(after > before, "a step on the footer's slider is written to the settings: {before} then {after}");
+}
+
+#[trial]
 fn the_font_style_and_category_pickers_fit_in_a_narrow_glyphs_panel() {
     let expected_family = "A particularly long font family name";
     let families = ["Plain".to_owned(), expected_family.to_owned()];
@@ -373,4 +412,53 @@ fn the_font_style_and_category_pickers_fit_in_a_narrow_glyphs_panel() {
     let choice = fx.by_label(expected_family).expect("the long font name is accessible in the picker");
     fx.click(&choice).settle();
     assert_eq!(&*selected.borrow(), expected_family);
+}
+
+/// `count` unencoded glyphs, counting how many tiles the panel builds: the grid describes a cell each time it builds
+/// its tile.
+struct Counted {
+    count: u32,
+    described: Arc<AtomicU64>,
+}
+
+impl GlyphSource for Counted {
+    fn cells(&self, _: &str, _: &str, _: &str) -> Vec<GlyphCell> {
+        (1..=self.count).map(GlyphCell::Glyph).collect()
+    }
+
+    fn glyph(&self, _: &str, _: &str, _: GlyphCell, _: u32) -> Option<ColorImage> {
+        None
+    }
+
+    fn describe(&self, _: &str, _: &str, _: GlyphCell) -> CellInfo {
+        self.described.fetch_add(1, Ordering::Relaxed);
+        CellInfo::default()
+    }
+}
+
+/// The tiles a Glyphs panel over a source of `count` glyphs builds while it opens and settles, then while it settles
+/// again at another size.
+fn tiles_built_opening_and_resizing(count: u32) -> (u64, u64) {
+    let described = Arc::new(AtomicU64::new(0));
+    let source = Counted { count, described: Arc::clone(&described) };
+    let (mut family, mut style, mut settings) = ("Plain".to_owned(), "Regular".to_owned(), GlyphsPanelSettings::default());
+    let mut fx = Fixture::new(move |ui| {
+        GlyphsPanel::new("Glyphs", &source, Bind::bound(&mut family), Bind::bound(&mut style), Bind::bound(&mut settings)).show(ui);
+    });
+    fx.room(egui::vec2(360.0, 600.0)).settle();
+    let opening = described.swap(0, Ordering::Relaxed);
+    fx.room(egui::vec2(300.0, 500.0)).settle();
+    (opening, described.load(Ordering::Relaxed))
+}
+
+/// The panel builds the tiles in view, not one per glyph: opening it or resizing it over a font ten times larger
+/// builds no more tiles.
+#[trial]
+fn opening_and_resizing_build_the_tiles_in_view_however_many_glyphs_the_font_has() {
+    let (small_open, small_resize) = tiles_built_opening_and_resizing(1000);
+    let (large_open, large_resize) = tiles_built_opening_and_resizing(10_000);
+    assert!(small_open > 0 && small_resize > 0, "the panel builds the tiles in view");
+    assert!(small_open < 1000, "opening builds fewer tiles than the font's 1000 glyphs: {small_open}");
+    assert_eq!(large_open, small_open, "opening over a font ten times larger builds the same tiles");
+    assert_eq!(large_resize, small_resize, "resizing over a font ten times larger builds the same tiles");
 }

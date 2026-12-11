@@ -27,7 +27,7 @@ mod binding;
 mod command;
 
 pub use binding::{Binding, BindingError};
-pub use command::{CommandDef, CommandKind, DeleteKeys, ModalRule, TypingRule};
+pub use command::{CommandDef, CommandKind, DeleteKeys, Dispatch, ModalRule, TypingRule};
 
 mod editing;
 pub use editing::text_editing_chords;
@@ -46,7 +46,6 @@ pub enum Lookup {
 
 /// What a press runs, by catalog position.
 enum Winners {
-    None,
     Run(usize),
     Cycle(Vec<usize>),
 }
@@ -400,7 +399,9 @@ impl Keymap {
         self.find(command).map(|i| &self.catalog[i])
     }
 
-    /// The effective bindings of a command; empty for an unknown one.
+    /// The effective bindings of a command; empty for an unknown one. A command the app runs itself
+    /// ([`Dispatch::App`]) lists its bindings too, as the shortcut editor shows and edits them, though nothing here
+    /// matches them.
     pub fn bindings(&self, command: &CommandRef) -> Vec<Binding> {
         self.find(command).map(|i| self.current[i].iter().filter(|b| self.counts(b)).map(|b| self.public(i, b)).collect()).unwrap_or_default()
     }
@@ -448,14 +449,14 @@ impl Keymap {
 
     /// The command a hold of `chord` runs where it applies, ranked as the other lookups rank.
     pub fn hold_of(&self, chord: &Chord, active: &Active<'_>) -> Option<CommandRef> {
-        match self.winners(Trigger { chord: chord.effective(self.platform), press: PressKind::Hold }, active, &[], &|_| true) {
-            Winners::None => None,
+        match self.winners(Trigger { chord: chord.effective(self.platform), press: PressKind::Hold }, active, &[], &|_| true)?.0 {
             Winners::Run(i) => Some(self.catalog[i].command.clone()),
             Winners::Cycle(cycle) => cycle.first().map(|&i| self.catalog[i].command.clone()),
         }
     }
 
-    /// The command `chord` (pressed twice when `double`) runs with `active` focus.
+    /// The command `chord` (pressed twice when `double`) runs with `active` focus. A command the app runs itself
+    /// ([`Dispatch::App`]) is none of them: its chords belong to the app's own key handling.
     pub fn lookup(&self, chord: &Chord, double: bool, active: &Active) -> Lookup {
         self.lookup_nested(chord, double, active, &[])
     }
@@ -468,24 +469,38 @@ impl Keymap {
     /// [`lookup_nested`](Self::lookup_nested) among the commands `accept` takes: the bindings of a command it refuses
     /// (one disabled where the press lands) are passed over, so the chord's next binding, in an outer scope, runs.
     pub fn lookup_where(&self, chord: &Chord, double: bool, active: &Active, outer: &[&str], accept: &dyn Fn(&CommandRef) -> bool) -> Lookup {
+        self.ranked_lookup(chord, double, active, outer, accept).map_or(Lookup::None, |(_, lookup)| lookup)
+    }
+
+    /// [`lookup_where`](Self::lookup_where) with the rank of the scope its binding holds in ([`Scopes::rank_nested`],
+    /// lower is nearer the focus); `None` when no binding matches.
+    pub(crate) fn ranked_lookup(
+        &self,
+        chord: &Chord,
+        double: bool,
+        active: &Active,
+        outer: &[&str],
+        accept: &dyn Fn(&CommandRef) -> bool,
+    ) -> Option<(u8, Lookup)> {
         let command = |i: usize| self.catalog[i].command.clone();
-        match self.winners(
+        let (winners, rank) = self.winners(
             Trigger { chord: chord.effective(self.platform), press: if double { PressKind::Double } else { PressKind::Single } },
             active,
             outer,
             accept,
-        ) {
-            Winners::None => Lookup::None,
+        )?;
+        let lookup = match winners {
             Winners::Run(i) => Lookup::Run(command(i)),
             Winners::Cycle(cycle) => Lookup::Cycle(cycle.into_iter().map(command).collect()),
-        }
+        };
+        Some((rank, lookup))
     }
 
     /// The commands, by catalog position, that a press of the effective trigger `want` runs with `active` focus, among
-    /// the commands `accept` takes.
-    fn winners(&self, want: Trigger, active: &Active, outer: &[&str], accept: &dyn Fn(&CommandRef) -> bool) -> Winners {
+    /// the commands `accept` takes, with the rank of the scope they hold in; `None` when none does.
+    fn winners(&self, want: Trigger, active: &Active, outer: &[&str], accept: &dyn Fn(&CommandRef) -> bool) -> Option<(Winners, u8)> {
         let held = active.typing && !self.typing.fires(&want.chord, self.platform);
-        let Some(holders) = self.by_trigger.get(&want) else { return Winners::None };
+        let holders = self.by_trigger.get(&want)?;
         // Each command's nearest rank; `holders` is in catalog order.
         let mut ranks: Vec<(usize, u8)> = Vec::new();
         for &(i, k) in holders {
@@ -502,10 +517,10 @@ impl Keymap {
                 _ => ranks.push((i, r)),
             }
         }
-        let Some(best) = ranks.iter().map(|(_, r)| *r).min() else { return Winners::None };
+        let best = ranks.iter().map(|(_, r)| *r).min()?;
         let winners: Vec<usize> = ranks.iter().filter(|(_, r)| *r == best).map(|(i, _)| *i).collect();
-        match winners.as_slice() {
-            [] => Winners::None,
+        let winners = match winners.as_slice() {
+            [] => return None,
             [i] => Winners::Run(*i),
             [first, rest @ ..] => {
                 if rest.iter().all(|j| self.same_group(*first, *j)) {
@@ -514,7 +529,8 @@ impl Keymap {
                     Winners::Run(*first)
                 }
             }
-        }
+        };
+        Some((winners, best))
     }
 
     /// The chord a menu row, a tooltip or a button shows for `command`: its first single-press binding, one in its
@@ -522,6 +538,9 @@ impl Keymap {
     /// applies (an application binding with no panel focused, a panel binding with its panel focused, a context
     /// binding with its context active), gives the command or a cycle that holds it. `None` when every binding is
     /// shadowed or the command has none. Read from a table the keymap builds when its bindings change.
+    ///
+    /// A command the app runs itself ([`Dispatch::App`]) shows its first single-press binding wherever it is, home
+    /// scope first: nothing here matches its chords, so nothing here can shadow them.
     pub fn shown_chord(&self, command: &CommandRef) -> Option<Chord> {
         self.find(command).and_then(|i| self.shown[i])
     }
@@ -537,6 +556,15 @@ impl Keymap {
     fn shown_of(&self, i: usize) -> Option<Chord> {
         let home = &self.catalog[i].scope;
         let single = || self.current[i].iter().filter(|(trigger, _)| trigger.press == PressKind::Single);
+        // The app runs a command marked `Dispatch::App` on its own, so the keymap cannot tell whether a chord it also
+        // binds takes the key first: it shows the command's first binding rather than dropping it as shadowed.
+        if self.catalog[i].dispatch == Dispatch::App {
+            return single()
+                .filter(|(_, scope)| scope == home)
+                .chain(single().filter(|(_, scope)| scope != home))
+                .map(|(trigger, _)| trigger.chord)
+                .next();
+        }
         let runs = |(trigger, scope): &&Bound| {
             let name = [scope.as_str()];
             let active = match self.scopes.kind(scope) {
@@ -545,9 +573,9 @@ impl Keymap {
                 ScopeKind::Context => Active { panel: None, contexts: &name, typing: false },
             };
             match self.winners(Trigger { chord: trigger.chord.effective(self.platform), press: PressKind::Single }, &active, &[], &|_| true) {
-                Winners::None => false,
-                Winners::Run(j) => j == i,
-                Winners::Cycle(cycle) => cycle.contains(&i),
+                None => false,
+                Some((Winners::Run(j), _)) => j == i,
+                Some((Winners::Cycle(cycle), _)) => cycle.contains(&i),
             }
         };
         single().filter(|(_, scope)| scope == home).chain(single().filter(|(_, scope)| scope != home)).find(runs).map(|(trigger, _)| trigger.chord)
@@ -1061,6 +1089,11 @@ impl Keymap {
 
     fn index_command(&mut self, i: usize) {
         let Some(list) = self.current.get(i) else { return };
+        // A command the app runs itself matches nothing here: its chords stay in the app's hands, as the raw input
+        // holds them.
+        if self.catalog[i].dispatch == Dispatch::App {
+            return;
+        }
         let holds = self.holds;
         for (k, (t, _)) in list.iter().enumerate().filter(|(_, (t, _))| holds || !t.is_hold()) {
             self.by_trigger.entry(t.effective(self.platform)).or_default().insert((i, k));

@@ -68,21 +68,20 @@ impl<'a> LayeredImage<'a> {
     }
 }
 
-/// `texel` (sRGBA, unmultiplied) with its alpha scaled by `opacity`.
+/// `texel` (sRGBA, premultiplied) with its opacity scaled: every channel, so the colour stays
+/// premultiplied. Scaling only the alpha would leave the colour channels above the alpha, which
+/// draws the layer additively over what is under it instead of blending it.
 fn faded(texel: Color32, opacity: u8) -> Color32 {
-    let alpha = (u16::from(texel.a()) * u16::from(opacity) + 127) / 255;
-    Color32::from_rgba_premultiplied(texel.r(), texel.g(), texel.b(), alpha as u8)
+    let scale = |c: u8| ((u16::from(c) * u16::from(opacity) + 127) / 255) as u8;
+    Color32::from_rgba_premultiplied(scale(texel.r()), scale(texel.g()), scale(texel.b()), scale(texel.a()))
 }
 
-/// `top` over `bottom`, both sRGBA unmultiplied.
+/// `top` over `bottom`, both sRGBA premultiplied: `top + bottom × (1 − top.a)`, which needs no
+/// division and keeps the result premultiplied.
 fn over(bottom: Color32, top: Color32) -> Color32 {
-    let (ta, ba) = (f32::from(top.a()) / 255.0, f32::from(bottom.a()) / 255.0);
-    let alpha = ta + ba * (1.0 - ta);
-    if alpha <= 0.0 {
-        return Color32::TRANSPARENT;
-    }
-    let mix = |t: u8, b: u8| ((f32::from(t) * ta + f32::from(b) * ba * (1.0 - ta)) / alpha).round() as u8;
-    Color32::from_rgba_premultiplied(mix(top.r(), bottom.r()), mix(top.g(), bottom.g()), mix(top.b(), bottom.b()), (alpha * 255.0).round() as u8)
+    let inverse = 255 - u16::from(top.a());
+    let mix = |t: u8, b: u8| (u16::from(t) + (u16::from(b) * inverse + 127) / 255).min(255) as u8;
+    Color32::from_rgba_premultiplied(mix(top.r(), bottom.r()), mix(top.g(), bottom.g()), mix(top.b(), bottom.b()), mix(top.a(), bottom.a()))
 }
 
 impl RasterSource for LayeredImage<'_> {

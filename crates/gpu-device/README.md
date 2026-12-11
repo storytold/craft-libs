@@ -16,6 +16,9 @@ The `gpu-device` feature of `craft` exports this crate as `craft::gpu_device`.
 settings for flags and backend options when that instance is first created. `native_descriptor`
 reads those settings on every call.
 
+`native_instance` returns `Result<wgpu::Instance, OpenError>`. It returns `OpenError::NoAdapter`
+when no wgpu backend is compiled for the target.
+
 Licensed under MIT OR Apache-2.0.
 
 ## Contents
@@ -24,7 +27,7 @@ Licensed under MIT OR Apache-2.0.
 |---|---|
 | `Candidate` | one listed adapter as plain data: name, backend, device type, PCI vendor, device and bus, driver, feature count, and whether it can draw to the window's surface |
 | `list(instance, surface)` | every adapter the instance lists, as `wgpu::Adapter`s and as `Candidate`s |
-| `native_instance`, `native_descriptor` | a wgpu instance over Vulkan, Metal and DirectX 12, plus OpenGL except on Windows; wgpu's `WGPU_*` flag variables apply |
+| `native_instance`, `native_descriptor` | a wgpu instance over Vulkan, Metal and DirectX 12, plus OpenGL; OpenGL is excluded on Windows unless it is the only compiled native backend; wgpu's `WGPU_*` flag variables apply |
 | `choose(candidates, power)` | wgpu's own adapter rule with two corrections: the newest version of a driver that lists one GPU twice, and DirectX 12 instead of Vulkan on Intel Gen 9 to Gen 11 integrated GPUs (`intel_gen9_to_gen11`) |
 | `Preference` | `Auto` (high performance), `LowPower`, `Adapter(AdapterKey)` or `Software`; serde form `{"kind":"auto"}`, `{"kind":"adapter","name":…,"backend":…,"vendor":…,"device":…,"pciBusId":…,"driver":…}` |
 | `AdapterKey` | what identifies an adapter across runs: backend, PCI vendor, device and bus, the Vulkan driver's name, and the name when the backend reports no PCI ids |
@@ -80,7 +83,8 @@ Licensed under MIT OR Apache-2.0.
   `Device::poll` raises on a lost device and record the loss.
 - wgpu keeps one device-lost callback per device, and a later `set_device_lost_callback`
   replaces the one `DeviceHealth::watch` set. A `craft-gpu` context on a watched device reads
-  `DeviceHealth::device_status` instead of setting its own callback.
+  `DeviceHealth::device_status` instead of setting its own callback, as `craft-gpu-wgpu`'s
+  `WgpuContext` does.
 - After an out-of-memory error, polls and waits keep running, so staging memory is reclaimed.
   The app reads `DeviceHealth::out_of_memory_count` when it handles the error, frees memory, and
   passes the count to `DeviceHealth::clear_out_of_memory`. The device is then healthy again,

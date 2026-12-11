@@ -391,8 +391,9 @@ pub struct Winner<O> {
     pub drag_to_root: bool,
 }
 
-/// The winner among `shapes` at `point`: stack position first, then level, sub-level, stacking order, the nearest
-/// centre, the last registered. A press considers only shapes that sense a click or a drag.
+/// The winner among `shapes` at `point`: stack position first, then level, sub-level, stacking order, a part over its
+/// owner's own shape, the nearest centre, the last registered. A press considers only shapes that sense a click or a
+/// drag.
 pub fn resolve<O: Copy>(shapes: &[Shape<O>], point: Pos2, what: ResolveFor) -> Option<Winner<O>> {
     resolve_mapped(shapes, point, what, |_| point)
 }
@@ -407,8 +408,10 @@ pub fn resolve_mapped<O: Copy>(shapes: &[Shape<O>], point: Pos2, what: ResolveFo
         .filter(|(_, shape)| what == ResolveFor::Hover || shape.sense.takes_press())
         .filter(|(_, shape)| shape.hits(at(shape)))
         .max_by(|(ia, a), (ib, b)| {
-            (a.position, a.priority.level, a.priority.sub, a.stacking)
-                .cmp(&(b.position, b.priority.level, b.priority.sub, b.stacking))
+            // A part lies on its owner's own shape at the same rank (a member's rect): the part wins wherever both
+            // contain the point, whichever centre is nearer.
+            (a.position, a.priority.level, a.priority.sub, a.stacking, a.part.is_some())
+                .cmp(&(b.position, b.priority.level, b.priority.sub, b.stacking, b.part.is_some()))
                 .then_with(|| distance(b).partial_cmp(&distance(a)).unwrap_or(Ordering::Equal))
                 .then(ia.cmp(ib))
         })
@@ -465,6 +468,17 @@ mod tests {
         assert_eq!(owner(&[far(), near()]), Some(1), "unstacked, the nearer centre wins");
         assert_eq!(owner(&[far().stacking(1), near()]), Some(2), "the higher stacking order wins though the press is nearer the other's centre");
         assert_eq!(owner(&[near().stacking(1), far().stacking(1)]), Some(1), "one order: the nearest centre decides");
+    }
+
+    /// A part at its owner's own rank wins where both contain the press, though the owner's shape is centred nearer.
+    #[test]
+    fn a_part_wins_over_its_owners_own_shape_of_the_same_rank() {
+        let at = pos2(50.0, 50.0);
+        let part_won = |shapes: &[Shape<u8>]| resolve(shapes, at, ResolveFor::Press).map(|w| w.part.is_some());
+        let own = Shape::new(rect(40.0, 40.0, 20.0, 20.0), Sense::CLICK, 1, None, HitPriority::new(HitLevel::Body, 0), 0);
+        let part = shape(rect(0.0, 0.0, 200.0, 200.0), Sense::CLICK, 1, 0, HitLevel::Body, 0);
+        assert_eq!(part_won(&[own.clone(), part.clone()]), Some(true), "the part wins though the owner's centre is nearer");
+        assert_eq!(part_won(&[part, own]), Some(true), "whatever the registration order");
     }
 
     #[test]
