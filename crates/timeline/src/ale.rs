@@ -173,13 +173,13 @@ pub fn parse(text: &str) -> Result<AleDoc, String> {
     Ok(doc)
 }
 
-/// Start and end (exclusive) of a data row, in ticks at the heading's rate.
+/// Start and end (exclusive) of a data row, in ticks at the heading's rate. A label with `;` counts
+/// drop-frame, the way drop-frame timecode is written, so a drop-frame clip's range reads back as the
+/// frames it spans; a `:` label is non-drop.
 pub fn row_range(doc: &AleDoc, row: usize) -> Option<(Tick, Tick)> {
     let rate = doc.rate()?;
-    let format = TimeFormat::timecode(rate);
-    let a = parse_time(doc.get(row, "Start")?, &format, Tick::ZERO).ok()?;
-    let b = parse_time(doc.get(row, "End")?, &format, Tick::ZERO).ok()?;
-    Some((a, b))
+    let tick = |label: &str| parse_time(label, &TimeFormat::timecode(rate).drop_frame(label.contains(';')), Tick::ZERO).ok();
+    Some((tick(doc.get(row, "Start")?)?, tick(doc.get(row, "End")?)?))
 }
 
 #[cfg(test)]
@@ -193,6 +193,24 @@ pub(crate) mod tests {
         let doc = parse("\u{feff}Heading\r\nFPS\t24\r\n\r\nColumn\r\nName\tStart\r\n\r\nData\r\nA\t01:00:00:00\r\n").unwrap();
         assert_eq!(doc.columns, ["Name", "Start"]);
         assert_eq!(doc.rows.len(), 1);
+    }
+
+    /// A `;` label reads drop-frame, so a drop-frame clip's Start and End read back as the frames
+    /// they name; a `:` label stays non-drop.
+    #[trial]
+    fn drop_frame_labels_read_back_drop_frame() {
+        // (FPS, Start, End, start frame, end frame)
+        let cases = [
+            ("29.97", "00;00;59;29", "00;01;00;02", 1799, 1800),
+            ("29.97", "01;00;00;00", "01;00;00;10", 107_892, 107_902),
+            ("29.97", "00:00:59:29", "00:01:00:02", 1799, 1802),
+            ("25", "01:00:00:00", "01:00:00:10", 90_000, 90_010),
+        ];
+        for (fps, start, end, a, b) in cases {
+            let doc = parse(&format!("Heading\nFPS\t{fps}\n\nColumn\nName\tStart\tEnd\n\nData\nA\t{start}\t{end}\n")).unwrap();
+            let rate = doc.rate().unwrap();
+            assert_eq!(row_range(&doc, 0), Some((rate.tick_of(a), rate.tick_of(b))), "{start} {end}");
+        }
     }
 
     #[trial]
