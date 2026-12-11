@@ -1464,6 +1464,8 @@ lucide = "crosshair"
 phosphor = "crosshair"
 carbon = "target"  # near: rings without ticks
 tabler = "crosshair"
+# Every set draws a target centred in the box, and a sampler reads the colour under that centre.
+tip = { lucide = [12.0, 12.0], phosphor = [12.0, 12.0], carbon = [12.0, 12.0], tabler = [12.0, 12.0] }
 
 [[icon]]
 name = "scan"

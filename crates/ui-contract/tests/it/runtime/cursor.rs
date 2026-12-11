@@ -316,6 +316,38 @@ fn a_pen_pointer_puts_the_nib_of_every_icon_set_on_the_hotspot() {
     }
 }
 
+/// A sampler pointer puts the centre of every icon set's target on the hotspot, whatever corner the tool names: the
+/// colour comes from under the target's centre, not from a pipette's tip (photocraft#22807).
+#[trial]
+fn a_sampler_pointer_puts_the_centre_of_every_icon_sets_target_on_the_hotspot() {
+    // The pipette's corner, as the eyedropper names it.
+    let corner = Vec2::new(2.0, 22.0);
+    for pack in ["lucide", "phosphor", "carbon", "tabler"] {
+        for scale in [1.0, 2.0] {
+            let mut frames = frames(linux(), scale);
+            frames.root(RootEnv::new().library_theme(pack_theme(pack)).mode(ModeChoice::Dark));
+            let image = painted(&mut frames, PaintedCursor::tool(IconId::new("sampler"), corner, None)).image.unwrap();
+            let (mut min, mut max) = ([i32::MAX; 2], [i32::MIN; 2]);
+            for y in 0..i32::from(image.size[1]) {
+                for x in 0..i32::from(image.size[0]) {
+                    if pixel(&image, x, y)[3] > 0 {
+                        (min, max) = ([min[0].min(x), min[1].min(y)], [max[0].max(x), max[1].max(y)]);
+                    }
+                }
+            }
+            let centre = [f64::from(min[0] + max[0]) / 2.0, f64::from(min[1] + max[1]) / 2.0];
+            let [hx, hy] = image.hotspot.map(f64::from);
+            // Within a device pixel and a half, for the halo and the odd-sized image.
+            let reach = 1.5 * f64::from(scale);
+            assert!(
+                (hx - centre[0]).abs() <= reach && (hy - centre[1]).abs() <= reach,
+                "{pack} at {scale}: hotspot {:?} is not the drawing's centre {centre:?}",
+                image.hotspot
+            );
+        }
+    }
+}
+
 /// A painted pointer is drawn in `overlay.cursor`: a theme that pins it gets a tool's icon and the pointer's own marks
 /// in the pin, with no pixel in `overlay.stroke`, and a theme that does not gets them in `overlay.stroke`, which the
 /// cursor colour follows.
