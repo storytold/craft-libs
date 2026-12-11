@@ -1203,6 +1203,7 @@ impl<'p> Pass<'p> {
             }
             .step(step)
             .numeric_only(option.numeric_only())
+            .refuse_letters(option.refuse_letters())
             .clamp_display(option.clamp_display());
             if let Some(key) = &line.automation_key {
                 field = field.automation_key(key.clone());

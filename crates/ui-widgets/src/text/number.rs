@@ -327,6 +327,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Limit inserted text to decimal digits, the locale decimal mark and minus; parsing remains unchanged.
     #[prop]
     numeric_only: bool,
+    /// Limit inserted text to decimal digits, the locale decimal mark and the operators `+ - * /`, so letters are
+    /// refused and typed arithmetic still works; parsing remains unchanged (`NumberCodec::refuse_letters`).
+    #[prop]
+    refuse_letters: bool,
     /// Show, step and scrub from the bounded number without changing the binding or the gesture's original stored value.
     /// Relative text input still starts from that stored value, before display clamping.
     #[prop]
@@ -472,6 +476,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             whole_only: false,
             refuse_typed_decimal: false,
             numeric_only: false,
+            refuse_letters: false,
             clamp_display: false,
             fixed_decimals: None,
             explicit_plus: false,
@@ -774,6 +779,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     fn number_codec(&self, units: &Units) -> NumberCodec {
         let codec = self.own_codec(units).round_trip_f32(self.round_trip_f32);
         let codec = if self.numeric_only { codec.numeric_only() } else { codec };
+        let codec = if self.refuse_letters { codec.refuse_letters() } else { codec };
         let codec = if self.leading_plus_absolute { codec.leading_plus_absolute(true) } else { codec };
         let codec = if self.whole_percent_typing { codec.whole_percent_typing() } else { codec };
         if self.explicit_plus { codec.explicit_plus() } else { codec }
@@ -839,7 +845,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     fn ruled(&self, env: &EnvView<'_>, mixed: bool, names: Vec<(u32, String)>) -> Ruled<V> {
         let inner = self.number_codec(&env.units());
-        let numeric_only = inner.is_numeric_only();
+        // A letter-refusing field keeps its unit affixes and refuses preset-name letters as a numeric-only one does.
+        let numeric_only = inner.is_numeric_only() || inner.refuses_letters();
         Ruled {
             inner,
             rule: self.rule(),
