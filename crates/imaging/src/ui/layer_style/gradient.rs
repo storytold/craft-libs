@@ -1,6 +1,9 @@
 //! `GradientField`: a gradient thumbnail whose arrow opens the gradient presets in folders, with a gear menu and a
 //! New button; a click on the thumbnail asks the host for its Gradient Editor.
 
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
+
 use std::cell::{Cell, RefCell};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
