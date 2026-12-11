@@ -55,10 +55,12 @@ fn floating_six() -> DocumentWindows<u32> {
     windows
 }
 
-/// Tile with all six documents floating keeps them floating, one per cell of a 3 x 2 grid over the document area, the
-/// active one bottom right.
+/// Tile with all six documents floating keeps them floating, one per cell of a 3 x 2 grid over the document area: the
+/// other documents take the cells column by column in their floating order, and the active one the last cell, bottom
+/// right.
 #[trial]
 fn tile_lays_floating_windows_out_in_the_grid_and_keeps_them_floating() {
+    const COLUMN_ORDER: [(u32, u32); 6] = [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)];
     for active in [1_u32, 4, 6] {
         let mut windows = floating_six();
         let space = ArrangeSpace::new(AREA, Vec2::new(400.0, 300.0), 24.0, Some(active));
@@ -69,8 +71,13 @@ fn tile_lays_floating_windows_out_in_the_grid_and_keeps_them_floating() {
         let mut places: Vec<_> = windows.floating.iter().map(|(_, rect)| grid_place(*rect)).collect();
         let (_, active_rect) = windows.floating.iter().find(|(group, _)| group.documents == [active]).expect("the active window");
         assert_eq!(grid_place(*active_rect), (2, 1), "W{active} active: it takes the bottom-right cell");
+        let mut others = COLUMN_ORDER.iter().copied();
+        let expected: Vec<_> = (1..=6).map(|document| (document, if document == active { Some(COLUMN_ORDER[5]) } else { others.next() })).collect();
+        let cells: Vec<_> =
+            windows.floating.iter().map(|(group, rect)| (group.documents.first().copied().unwrap_or_default(), Some(grid_place(*rect)))).collect();
+        assert_eq!(cells, expected, "W{active} active: the others in floating order, column by column, then the active one");
         places.sort_unstable();
-        assert_eq!(places, [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)], "W{active} active: one window per cell");
+        assert_eq!(places, COLUMN_ORDER, "W{active} active: one window per cell");
         assert!(windows.floating.iter().all(|(_, rect)| AREA.contains_rect(*rect)), "W{active} active: {:?}", windows.floating);
     }
 }
