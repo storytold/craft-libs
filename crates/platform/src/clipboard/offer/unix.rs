@@ -174,7 +174,7 @@ impl State {
         self.targets_for(Asker::User)
     }
 
-    fn owner(&mut self) -> Option<u32> {
+    fn owner(&mut self) -> Result<Option<u32>, x11::Broken> {
         x11::owner_for_copy(&mut self.x11, Instant::now, x11::Targets::connect, x11::owner)
     }
 }
@@ -480,7 +480,7 @@ pub(super) fn write_arboard(handle: &mut arboard::Clipboard, state: &mut State, 
     let (index, _) = arboard_write(handle, plan)?;
     // On Wayland data-control arboard's offer carries no marker, and on X11 the owner may be
     // unreadable: `owns` can't tell then, and the caller compares content.
-    let recorded = if wayland_data_control { None } else { state.owner() };
+    let recorded = if wayland_data_control { None } else { state.owner().ok().flatten() };
     state.mark = recorded.map_or(Mark::Unmarked, Mark::X11);
     Ok(index)
 }
@@ -747,8 +747,7 @@ fn holds_encoded_for(state: &mut State, mime: &str, asker: Asker) -> Option<bool
 
 pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
     if let Mark::X11(recorded) = state.mark {
-        let current = state.owner();
-        return Some(current == Some(recorded));
+        return x11::owner_matches(recorded, state.owner());
     }
     if let Some(types) = wayland_types(state) {
         if matches!(state.mark, Mark::Unmarked) {
@@ -769,8 +768,7 @@ pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
         Mark::Unmarked => return None,
         Mark::X11(recorded) => recorded,
     };
-    let current = state.owner();
-    Some(current == Some(recorded))
+    x11::owner_matches(recorded, state.owner())
 }
 
 /// The X11 CLIPBOARD selection: its owner's `TARGETS` on a cached connection, and its content
@@ -830,6 +828,7 @@ mod x11 {
         pub(super) target: Atom,
         pub(super) property: Atom,
         pub(super) time: Timestamp,
+        pub(super) sent: bool,
     }
 
     /// The next event on the connection.
@@ -868,9 +867,9 @@ mod x11 {
         fn request(&self, window: Window) -> Result<Timestamp, Broken>;
         /// The next queued event, without waiting.
         fn poll(&self) -> Result<Polled, Broken>;
-        /// The answer property on `window`, at most `max` 32-bit units of it, deleted when it was
-        /// read whole.
-        fn read(&self, window: Window, max: u32) -> Result<AtomList, Broken>;
+        /// This reads at most `max` 32-bit units of the answer property on `window`, requesting
+        /// `type_`. A complete matching property is deleted.
+        fn read(&self, window: Window, max: u32, type_: Atom) -> Result<AtomList, Broken>;
         /// This returns the names of `atoms`, omitting invalid atoms and names that are not
         /// UTF-8. Send and transport failures return [`Broken`].
         fn atom_names(&self, atoms: &[Atom]) -> Result<Vec<String>, Broken>;
@@ -939,12 +938,12 @@ mod x11 {
         }
 
         /// The window that owns the CLIPBOARD selection; `None` when nobody does.
-        pub(super) fn owner(&self) -> Option<Window> {
+        pub(super) fn owner(&self) -> Result<Option<Window>, Broken> {
             match self.wire.owner() {
-                Ok(owner) => owner,
+                Ok(owner) => Ok(owner),
                 Err(Broken) => {
                     self.lose(BROKEN);
-                    None
+                    Err(Broken)
                 }
             }
         }
@@ -999,12 +998,12 @@ mod x11 {
                             && notify.time == time =>
                     {
                         if notify.property == NONE {
-                            return Asked::Refused;
+                            return if notify.sent { Asked::Refused } else { Asked::NoOwner };
                         }
                         if notify.property != names.property {
                             continue;
                         }
-                        let Ok(list) = self.wire.read(window, MAX_TARGETS) else { return Asked::Lost(BROKEN) };
+                        let Ok(list) = self.wire.read(window, MAX_TARGETS, AtomEnum::ATOM.into()) else { return Asked::Lost(BROKEN) };
                         if list.type_ == names.incr {
                             // The owner goes on writing pieces into the property: stop using the window.
                             return Asked::Lost("the owner sent its targets in pieces");
@@ -1074,19 +1073,23 @@ mod x11 {
         reopen: &mut Reopen<Probe<W>>,
         now: impl Fn() -> Instant,
         open: impl FnOnce() -> Option<Probe<W>>,
-        owner: impl FnOnce() -> Option<Window>,
-    ) -> Option<Window> {
+        owner: impl FnOnce() -> Result<Option<Window>, Broken>,
+    ) -> Result<Option<Window>, Broken> {
         match reopened(reopen, Asker::User, now, open) {
             Some(probe) => probe.owner(),
             None => owner(),
         }
     }
 
-    pub(super) fn owner() -> Option<Window> {
-        let (conn, _) = RustConnection::connect(None).ok()?;
-        let clipboard = atom(&conn, b"CLIPBOARD")?;
-        let reply = conn.get_selection_owner(clipboard).ok()?.reply().ok()?;
-        (reply.owner != NONE).then_some(reply.owner)
+    pub(super) fn owner_matches(recorded: Window, current: Result<Option<Window>, Broken>) -> Option<bool> {
+        current.ok().map(|owner| owner == Some(recorded))
+    }
+
+    pub(super) fn owner() -> Result<Option<Window>, Broken> {
+        let (conn, _) = RustConnection::connect(None).map_err(|_| Broken)?;
+        let clipboard = atom(&conn, b"CLIPBOARD").ok_or(Broken)?;
+        let reply = conn.get_selection_owner(clipboard).map_err(|_| Broken)?.reply().map_err(|_| Broken)?;
+        Ok((reply.owner != NONE).then_some(reply.owner))
     }
 
     /// An X11 connection for [`Probe`].
@@ -1203,15 +1206,15 @@ mod x11 {
                     target: event.target,
                     property: event.property,
                     time: event.time,
+                    sent: event.response_type & 0x80 != 0,
                 }),
                 Some(_) => Polled::Other,
                 None => Polled::Empty,
             })
         }
 
-        fn read(&self, window: Window, max: u32) -> Result<AtomList, Broken> {
-            let reply =
-                self.conn.get_property(true, window, self.names.property, AtomEnum::ANY, 0, max).map_err(|_| Broken)?.reply().map_err(|_| Broken)?;
+        fn read(&self, window: Window, max: u32, type_: Atom) -> Result<AtomList, Broken> {
+            let reply = self.conn.get_property(true, window, self.names.property, type_, 0, max).map_err(|_| Broken)?.reply().map_err(|_| Broken)?;
             let atoms = reply.value32().map(Iterator::collect).unwrap_or_default();
             Ok(AtomList { type_: reply.type_, format: reply.format, atoms, bytes_after: reply.bytes_after })
         }

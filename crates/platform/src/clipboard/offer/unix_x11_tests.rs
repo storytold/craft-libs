@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use x11rb::NONE;
 use x11rb::protocol::xproto::{Atom, AtomEnum, Window};
 
-use super::x11::{Asked, AtomList, Broken, Names, Notify, Polled, Probe, Wire, owner_for_copy, reopened};
+use super::x11::{Asked, AtomList, Broken, Names, Notify, Polled, Probe, Wire, owner_for_copy, owner_matches, reopened};
 use crate::clipboard::reopen::{Asker, FIRST_WAIT, Reopen};
 
 /// Atoms past the predefined ones, as the server interns them.
@@ -26,6 +26,7 @@ enum Owner {
     Answers,
     /// Sends a `SelectionNotify` with no property.
     Refuses,
+    Absent,
     /// Sends nothing.
     Silent,
 }
@@ -45,6 +46,7 @@ struct Shared {
     destroyed: RefCell<Vec<Window>>,
     requests: RefCell<Vec<Window>>,
     request_time: Cell<u32>,
+    deleted_properties: Cell<u32>,
 }
 
 impl Shared {
@@ -62,6 +64,7 @@ impl Shared {
             destroyed: RefCell::new(Vec::new()),
             requests: RefCell::new(Vec::new()),
             request_time: Cell::new(0),
+            deleted_properties: Cell::new(0),
         })
     }
 
@@ -88,7 +91,7 @@ impl Shared {
 
 /// A notification answering a request on `requestor` with `property`.
 fn notify(requestor: Window, property: Atom, time: u32) -> Notify {
-    Notify { requestor, selection: NAMES.clipboard, target: NAMES.targets, property, time }
+    Notify { requestor, selection: NAMES.clipboard, target: NAMES.targets, property, time, sent: true }
 }
 
 struct Fake(Rc<Shared>);
@@ -129,6 +132,7 @@ impl Wire for Fake {
         match self.0.answers.get() {
             Owner::Answers => self.0.queue(notify(window, NAMES.property, time)),
             Owner::Refuses => self.0.queue(notify(window, NONE, time)),
+            Owner::Absent => self.0.queue(Notify { sent: false, ..notify(window, NONE, time) }),
             Owner::Silent => {}
         }
         Ok(time)
@@ -139,11 +143,17 @@ impl Wire for Fake {
         Ok(self.0.events.borrow_mut().pop_front().unwrap_or(Polled::Empty))
     }
 
-    fn read(&self, _window: Window, max: u32) -> Result<AtomList, Broken> {
+    fn read(&self, _window: Window, max: u32, requested: Atom) -> Result<AtomList, Broken> {
         self.check()?;
         let (type_, format, atoms) = self.0.property.borrow().clone();
+        if requested != Atom::from(AtomEnum::ANY) && requested != type_ {
+            return Ok(AtomList { type_, format, atoms: Vec::new(), bytes_after: (atoms.len() * 4) as u32 });
+        }
         let take = atoms.len().min(max as usize);
         let bytes_after = ((atoms.len() - take) * 4) as u32;
+        if bytes_after == 0 {
+            self.0.deleted_properties.set(self.0.deleted_properties.get() + 1);
+        }
         Ok(AtomList { type_, format, atoms: atoms[..take].to_vec(), bytes_after })
     }
 
@@ -253,11 +263,14 @@ fn copy_reads_the_owner_during_a_targets_retry_wait() {
     assert!(matches!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(Asked::Lost(_))));
     assert!(check(&mut reopen, &shared, &opens).is_none());
     let requests = shared.requests();
-    let read_owner = || Fake(Rc::clone(&shared)).owner().ok().flatten();
+    let read_owner = || Fake(Rc::clone(&shared)).owner();
     let owner = owner_for_copy(&mut reopen, || shared.clock.get(), || Some(Probe::new(Fake(Rc::clone(&shared)))), read_owner);
-    assert_eq!(owner, Some(OWNER));
+    assert_eq!(owner.ok(), Some(Some(OWNER)));
     shared.owner.set(Some(OWNER + 1));
-    assert_ne!(owner_for_copy(&mut reopen, || shared.clock.get(), || Some(Probe::new(Fake(Rc::clone(&shared)))), read_owner), owner);
+    assert_eq!(
+        owner_for_copy(&mut reopen, || shared.clock.get(), || Some(Probe::new(Fake(Rc::clone(&shared)))), read_owner).ok(),
+        Some(Some(OWNER + 1))
+    );
     assert_eq!(shared.requests(), requests);
     assert!(check(&mut reopen, &shared, &opens).is_none());
     shared.clock.set(shared.clock.get() + FIRST_WAIT);
@@ -287,7 +300,56 @@ fn an_answer_sent_in_pieces_is_lost() {
     let (shared, probe) = probe();
     *shared.property.borrow_mut() = (NAMES.incr, 32, vec![4096]);
     assert!(matches!(probe.ask(), Asked::Lost(_)));
+    assert_eq!(shared.deleted_properties.get(), 0, "abandoning INCR must not acknowledge its header");
     assert_eq!(shared.destroyed(), shared.created(), "the owner may still write pieces to that window");
+}
+
+#[test]
+fn a_failed_owner_lookup_during_retry_keeps_ownership_unknown() {
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let shared = Shared::new();
+    let opens = Cell::new(0);
+    let mut reopen = Reopen::new(&LOGGED);
+    shared.answers.set(Owner::Silent);
+    assert!(matches!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(Asked::Lost(_))));
+    assert!(check(&mut reopen, &shared, &opens).is_none());
+    let lookup = || Fake(Rc::clone(&shared)).owner();
+    shared.broken.set(true);
+    let current = owner_for_copy(&mut reopen, || shared.clock.get(), || None, lookup);
+    assert_eq!(owner_matches(OWNER, current), None);
+    shared.broken.set(false);
+    for (owner, expected) in [(None, false), (Some(OWNER + 1), false), (Some(OWNER), true)] {
+        shared.owner.set(owner);
+        let current = owner_for_copy(&mut reopen, || shared.clock.get(), || None, lookup);
+        assert_eq!(owner_matches(OWNER, current), Some(expected));
+    }
+    shared.clock.set(shared.clock.get() + FIRST_WAIT);
+    shared.answers.set(Owner::Answers);
+    shared.holds(&[SVG]);
+    assert_eq!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(answered(&["image/svg+xml"])));
+}
+
+#[test]
+fn a_server_no_owner_notification_preserves_the_retry_wait() {
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let shared = Shared::new();
+    let opens = Cell::new(0);
+    let mut reopen = Reopen::new(&LOGGED);
+    shared.answers.set(Owner::Silent);
+    for wait in [FIRST_WAIT, FIRST_WAIT * 2] {
+        assert!(matches!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(Asked::Lost(_))));
+        shared.clock.set(shared.clock.get() + wait);
+    }
+    shared.answers.set(Owner::Absent);
+    assert!(check(&mut reopen, &shared, &opens).expect("the retry opens").offered().is_empty());
+    shared.answers.set(Owner::Silent);
+    assert!(matches!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(Asked::Lost(_))));
+    shared.clock.set(shared.clock.get() + FIRST_WAIT * 2);
+    assert!(check(&mut reopen, &shared, &opens).is_none());
+    shared.clock.set(shared.clock.get() + FIRST_WAIT * 2);
+    shared.answers.set(Owner::Answers);
+    shared.holds(&[SVG]);
+    assert_eq!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(answered(&["image/svg+xml"])));
 }
 
 #[test]
