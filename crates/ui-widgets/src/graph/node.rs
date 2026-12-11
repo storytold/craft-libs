@@ -403,8 +403,8 @@ impl<E: 'static> Component for Node<'_, E> {
         // A footer below the card is the graph's to paint (`NodeGraph::paint_body_over`), outside the card's clip.
         let footer = self.kind.footer().filter(|footer| !footer.below);
         let (bounds, zoom) = self.text;
-        let title_scale = NodeTextBounds::scale(bounds.title, style.text_sizes.0, zoom);
-        let footer_scale = NodeTextBounds::scale(bounds.footer, style.text_sizes.1, zoom);
+        let title_scale = bounds.scale(bounds.title, style.text_sizes.0, zoom);
+        let footer_scale = bounds.scale(bounds.footer, style.text_sizes.1, zoom);
         let over_part = (0..self.kind.port_count()).any(|port| cx.part(PORT.at(port as u64)).hovered) || (self.dot && cx.part(BODY).hovered);
         let hovered = cx.hit() || over_part;
         let mut below = Rect::from_min_max(Pos2::new(inner.left(), inner.top() + style.title_height), inner.max);

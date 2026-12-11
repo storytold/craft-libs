@@ -62,7 +62,7 @@ impl Image {
         filter: ResizeFilter,
         limits: &Limits,
         rows: NonZeroU32,
-        checkpoint: Y,
+        mut checkpoint: Y,
     ) -> Result<Option<Self>, ImageError>
     where
         Y: FnMut() -> Fut,
@@ -72,6 +72,42 @@ impl Image {
         let sampler = self.resize_rows(w, h, tile, filter, limits)?;
         if (w, h) == (self.width(), self.height()) {
             return Ok(Some(self.clone()));
+        }
+        if filter == ResizeFilter::AreaOrLinear && self.width().is_multiple_of(w) && self.height().is_multiple_of(h) {
+            let (fx, fy) = (self.width() / w, self.height() / h);
+            let inv = 1.0 / (f64::from(fx) * f64::from(fy));
+            let mut values = Vec::new();
+            values.try_reserve_exact(limits.check(w, h, self.kind())?).map_err(|_| ImageError::OutOfMemory(w, h))?;
+            const SAMPLES_PER_CHECKPOINT: usize = 4096;
+            let mut sampled = 0;
+            for y in 0..h {
+                if y != 0 && y.is_multiple_of(rows.get()) {
+                    if checkpoint().await.is_break() {
+                        return Ok(None);
+                    }
+                    sampled = 0;
+                }
+                for x in 0..w {
+                    let mut sum = [0.0f64; 4];
+                    for j in 0..fy {
+                        for i in 0..fx {
+                            if sampled == SAMPLES_PER_CHECKPOINT {
+                                if checkpoint().await.is_break() {
+                                    return Ok(None);
+                                }
+                                sampled = 0;
+                            }
+                            let pixel = self.get(i64::from(x * fx + i), i64::from(y * fy + j), tile);
+                            for (s, value) in sum.iter_mut().zip(pixel) {
+                                *s += f64::from(value);
+                            }
+                            sampled += 1;
+                        }
+                    }
+                    values.extend(sum[..self.kind().channels()].iter().map(|s| (s * inv) as f32));
+                }
+            }
+            return Self::from_data(w, h, self.kind(), values, limits).map(Some);
         }
         Self::try_generate_cooperatively(w, h, self.kind(), limits, rows, sampler.sample, checkpoint).await
     }
@@ -181,6 +217,22 @@ mod cooperative_tests {
         cell::Cell,
         task::{Context, Poll, Waker},
     };
+    #[test]
+    fn one_destination_pixel_can_cancel_during_area_accumulation() {
+        use std::task::{Context, Poll, Waker};
+        let image = Image::gray(256, 256, |x, y| (x ^ y) as f32);
+        let limits = Limits::default();
+        let resize = |control| {
+            image.resize_cooperatively([1, 1], false, ResizeFilter::AreaOrLinear, &limits, NonZeroU32::MIN, move || std::future::ready(control))
+        };
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(matches!(std::pin::pin!(resize(ControlFlow::Break(()))).as_mut().poll(&mut cx), Poll::Ready(Ok(None))));
+        let Poll::Ready(Ok(Some(result))) = std::pin::pin!(resize(ControlFlow::Continue(()))).as_mut().poll(&mut cx) else {
+            panic!("complete resize")
+        };
+        assert_eq!(result.data(), image.resize(1, 1, false).data());
+    }
+
     #[test]
     fn cancel_between_strips_drops_partial_pixels_and_the_next_resize_matches_the_oracle() {
         let src = Image::gray(17, 13, |x, y| (x + 3 * y) as f32);

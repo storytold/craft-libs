@@ -119,9 +119,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if access == "no-access" {
         rig.ctx().disable_accesskit();
     }
-    if detailed {
-        rig.record_paint();
-    }
+    rig.record_paint();
     rig.settle();
     if motion == "inspect" {
         let host = craft_ui_contract::runtime::windows::WindowHost::of(rig.ctx());

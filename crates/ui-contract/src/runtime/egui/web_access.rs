@@ -70,6 +70,9 @@ impl Drop for Bridge {
     }
 }
 
+mod selection;
+use selection::EditorRuns;
+
 type Listener = Closure<dyn FnMut(Event)>;
 struct DomLifetime {
     observer: MutationObserver,
@@ -91,6 +94,7 @@ struct Mirror {
     tree_root: Option<NodeId>,
     focus: Option<NodeId>,
     inbox: Rc<RefCell<Vec<ActionRequest>>>,
+    editors: Rc<RefCell<HashMap<NodeId, EditorRuns>>>,
     listeners: Vec<(&'static str, Listener)>,
     _lifetime: DomLifetime,
 }
@@ -133,23 +137,30 @@ impl Mirror {
             tree_root: None,
             focus: None,
             inbox: Default::default(),
+            editors: Default::default(),
             listeners: Vec::new(),
             _lifetime: DomLifetime { observer, _callback: callback },
         };
-        for event_name in ["click", "focusin", "input", "keydown"] {
+        for event_name in ["click", "focusin", "input", "keydown", "select", "selectionchange"] {
             let queue = host.inbox.clone();
+            let editors = host.editors.clone();
             let ctx = ctx.clone();
             let handler = Closure::wrap(Box::new(move |event: Event| {
                 let Some(target) = event.target().and_then(|t| t.dyn_into::<Element>().ok()) else { return };
                 let Ok(Some(element)) = target.closest("[data-craft-node]") else { return };
                 let Some(node) = element.get_attribute("data-craft-node").and_then(|n| n.parse::<u64>().ok()) else { return };
-                if element.get_attribute("aria-disabled").as_deref() == Some("true") {
+                if element.closest("[inert]").ok().flatten().is_some() || element.get_attribute("aria-disabled").as_deref() == Some("true") {
                     return;
                 }
+                let activate =
+                    || [Action::Click, Action::Expand, Action::Collapse].into_iter().find(|a| element.has_attribute(&flag(*a))).map(|a| (a, None));
                 let action = match event_name {
-                    "click" => {
-                        [Action::Click, Action::Expand, Action::Collapse].into_iter().find(|a| element.has_attribute(&flag(*a))).map(|a| (a, None))
-                    }
+                    "click" => activate(),
+                    "select" | "selectionchange" => editors
+                        .borrow()
+                        .get(&NodeId(node))
+                        .and_then(|runs| runs.read(&element))
+                        .map(|s| (Action::SetTextSelection, Some(ActionData::SetTextSelection(s)))),
                     "focusin" => Some((Action::Focus, None)),
                     "input" if element.dyn_ref::<HtmlTextAreaElement>().is_some() => {
                         element.dyn_ref::<HtmlTextAreaElement>().map(|el| (Action::SetValue, Some(ActionData::Value(el.value().into_boxed_str()))))
@@ -169,7 +180,7 @@ impl Mirror {
                     }),
                     "keydown" => event.dyn_ref::<KeyboardEvent>().and_then(|key| match key.key().as_str() {
                         "Enter" | " " if element.dyn_ref::<HtmlInputElement>().is_none() && element.dyn_ref::<HtmlTextAreaElement>().is_none() => {
-                            Some((Action::Click, None))
+                            activate()
                         }
                         "ArrowUp" | "ArrowRight"
                             if element.dyn_ref::<HtmlInputElement>().is_none() && element.dyn_ref::<HtmlTextAreaElement>().is_none() =>
@@ -203,6 +214,7 @@ impl Mirror {
     }
     fn update(&mut self, update: &TreeUpdate) {
         let mut dirty = HashSet::new();
+        let mut changed = Vec::new();
         let mut replaced = Vec::new();
         let mut detached = Vec::new();
         let mut root_changed = false;
@@ -217,6 +229,7 @@ impl Mirror {
             if self.nodes.get(id).is_some_and(|(old, _)| old == node) {
                 continue;
             }
+            changed.push(*id);
             let (tag, input) = tag(node.role());
             let element = self.nodes.get(id).filter(|(_, e)| e.tag_name().eq_ignore_ascii_case(tag)).map(|(_, e)| e.clone());
             let el = match element {
@@ -261,6 +274,16 @@ impl Mirror {
             // A replacement element starts empty even when its AccessKit children are unchanged.
             dirty.insert(id);
         }
+        // Break old DOM ancestry before installing new edges, including when a child becomes its parent's parent.
+        for id in &detached {
+            if let Some((_, el)) = self.nodes.get(id) {
+                let expected =
+                    if Some(*id) == self.tree_root { Some(&self.root) } else { self.parents.get(id).and_then(|p| self.nodes.get(p)).map(|(_, e)| e) };
+                if el.parent_element().is_some_and(|p| Some(&p) != expected) {
+                    el.remove();
+                }
+            }
+        }
         if root_changed && let Some((_, el)) = self.tree_root.and_then(|id| self.nodes.get(&id)) {
             children(&self.root, std::iter::once(el));
         }
@@ -275,6 +298,7 @@ impl Mirror {
                 && let Some((node, el)) = self.nodes.remove(&id)
             {
                 el.remove();
+                self.editors.borrow_mut().remove(&id);
                 for child in node.children() {
                     if self.parents.get(child) == Some(&id) {
                         self.parents.remove(child);
@@ -283,11 +307,34 @@ impl Mirror {
                 }
             }
         }
+        let mut ancestors = HashSet::new();
+        for id in changed {
+            let mut at = Some(id);
+            while let Some(id) = at {
+                if !ancestors.insert(id) {
+                    break;
+                }
+                let Some((node, el)) = self.nodes.get(&id) else { break };
+                if node.supports_action(Action::SetTextSelection)
+                    && (el.dyn_ref::<HtmlInputElement>().is_some() || el.dyn_ref::<HtmlTextAreaElement>().is_some())
+                {
+                    {
+                        let runs = EditorRuns::new(node, &self.nodes);
+                        runs.write(el);
+                        self.editors.borrow_mut().insert(id, runs);
+                    }
+                    break;
+                }
+                self.editors.borrow_mut().remove(&id);
+                at = self.parents.get(&id).copied();
+            }
+        }
         let focus_changed = self.focus.replace(update.focus) != Some(update.focus);
         let active = self.doc.active_element();
         if focused_before.is_some()
             && (focus_changed || active != focused_before)
             && let Some((_, el)) = self.nodes.get(&update.focus)
+            && el.closest("[inert]").ok().flatten().is_none()
             && active.as_ref() != Some(el)
             && let Some(html) = el.dyn_ref::<HtmlElement>()
         {
@@ -301,6 +348,7 @@ impl Mirror {
         attr(e, "role", role(n.role()));
         attr(e, "aria-label", n.label());
         attr(e, "aria-description", n.description());
+        attr(e, "inert", n.is_hidden().then_some(""));
         attr(e, "aria-hidden", n.is_hidden().then_some("true"));
         attr(e, "aria-disabled", n.is_disabled().then_some("true"));
         attr(e, "aria-readonly", n.is_read_only().then_some("true"));
@@ -335,7 +383,16 @@ impl Mirror {
         }
         attr(e, "aria-valuetext", n.value().filter(|_| n.numeric_value().is_some()));
         attr(e, "tabindex", n.supports_action(Action::Focus).then_some("0"));
-        for action in [Action::Focus, Action::Click, Action::SetValue, Action::Increment, Action::Decrement, Action::Expand, Action::Collapse] {
+        for action in [
+            Action::Focus,
+            Action::Click,
+            Action::SetValue,
+            Action::SetTextSelection,
+            Action::Increment,
+            Action::Decrement,
+            Action::Expand,
+            Action::Collapse,
+        ] {
             attr(e, &flag(action), n.supports_action(action).then_some(""));
         }
         if let Some(input) = input

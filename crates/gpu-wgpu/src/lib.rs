@@ -104,7 +104,7 @@ mod native {
         let _guard = DISCOVERY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut instances: Vec<_> = instance_with_backends(selected - wgpu::Backends::GL).into_iter().collect();
         if selected.contains(wgpu::Backends::GL) {
-            if !instances.is_empty() {
+            if best_adapter(&instances).is_some_and(|a| a.get_info().device_type == wgpu::DeviceType::DiscreteGpu) {
                 let primary = open(&instances);
                 // Auto ranks a discrete GPU first, breaking ties by discovery order. GL follows
                 // native backends and cannot displace this choice. Other results need both inventories.

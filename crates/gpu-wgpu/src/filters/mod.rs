@@ -12,7 +12,11 @@ use craft_texture::{
     Image, ImageBacking, ImageError, Kind, Limits, StoredSamples,
     filters::{FilterPlan, GrayFilter, NormalOutput, Precision},
 };
-use std::{collections::VecDeque, sync::mpsc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::mpsc,
+    time::Duration,
+};
 use wgpu::{Buffer, BufferUsages as Usage};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +69,7 @@ pub struct GrayFilters {
     resident_budget: u64,
     working_budget: u64,
     kernels: Option<Kernels>,
-    fused_math: bool,
+    fused_math: Option<bool>,
     draining: Option<wgpu::SubmissionIndex>,
 }
 
@@ -109,7 +113,8 @@ impl GrayFilters {
     /// Create a worker on an existing compatible device with its health owner.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, health: DeviceHealth, resident_budget: u64, working_budget: u64) -> Option<Self> {
         let l = device.limits();
-        if !health.is_ok()
+        if device.adapter_info().backend == wgpu::Backend::Noop
+            || !health.is_ok()
             || l.max_dynamic_uniform_buffers_per_pipeline_layout == 0
             || l.max_storage_buffers_per_shader_stage < 4
             || l.max_compute_invocations_per_workgroup < 64
@@ -119,7 +124,7 @@ impl GrayFilters {
             return None;
         }
         // Drivers may lower WGSL fma to two rounded operations on any native backend.
-        let fused_math = fused_probe::matches_host(&device, &queue, &health).unwrap_or(false);
+        let fused_math = fused_probe::matches_host(&device, &queue, &health);
         Some(Self {
             fused_math,
             device,
@@ -155,17 +160,22 @@ impl GrayFilters {
         self.resident.retain(|e| e.source.is_live());
         self.resident.iter().map(|e| e.buffer.size()).sum()
     }
-    fn remember(&mut self, image: &Image, buffer: &Buffer) {
-        if buffer.size() > self.resident_budget {
-            return;
+    fn remember(&mut self, entries: Vec<Resident>) {
+        let refreshed: HashSet<_> = entries.iter().map(|entry| &entry.source).collect();
+        self.resident.retain(|entry| entry.source.is_live() && !refreshed.contains(&entry.source));
+        let mut total: u64 = self.resident.iter().map(|entry| entry.buffer.size()).sum();
+        for entry in entries {
+            let bytes = entry.buffer.size();
+            if bytes > self.resident_budget {
+                continue;
+            }
+            while total > self.resident_budget - bytes {
+                let Some(old) = self.resident.pop_front() else { break };
+                total -= old.buffer.size();
+            }
+            total += bytes;
+            self.resident.push_back(entry);
         }
-        self.resident.retain(|e| e.source.is_live() && !e.source.matches(image));
-        let mut total = self.resident_bytes();
-        while total > self.resident_budget - buffer.size() {
-            let Some(old) = self.resident.pop_front() else { break };
-            total -= old.buffer.size();
-        }
-        self.resident.push_back(Resident { source: image.backing(), buffer: buffer.clone() });
     }
     fn lost(&self) -> bool {
         !self.health.is_ok() || self.display_lost.as_ref().is_some_and(|lost| lost())
@@ -202,8 +212,13 @@ impl GrayFilters {
         limits: &Limits,
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Option<(Image, Transfers)> {
-        if !self.fused_math && plan.passes().iter().any(|pass| needs_fused_math(pass.filter)) {
-            return None;
+        if plan.passes().iter().any(|pass| needs_fused_math(pass.filter)) {
+            if self.fused_math.is_none() {
+                self.fused_math = fused_probe::matches_host(&self.device, &self.queue, &self.health);
+            }
+            if self.fused_math != Some(true) {
+                return None;
+            }
         }
 
         if !self.ready(cancelled) {
@@ -287,15 +302,21 @@ impl GrayFilters {
         let uniform = initialized_buffer(device, "Filter group settings", Usage::UNIFORM, &settings)?;
         let settings_binding = wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &uniform, offset: 0, size: wgpu::BufferSize::new(32) });
         let mut stats = Transfers { scratch_bytes: scratch, ..Default::default() };
-        let mut buffers: Vec<Buffer> = Vec::with_capacity(inputs.len() + plan.working_planes());
-        let mut unique: Vec<(&Image, usize)> = Vec::new();
-        for &image in inputs {
+        let mut buffers: Vec<Option<Buffer>> = vec![None; inputs.len()];
+        let mut unique = HashMap::<ImageBacking, Buffer>::new();
+        let resident: HashMap<_, _> = self.resident.iter().map(|e| (&e.source, &e.buffer)).collect();
+        let mut refreshed = Vec::new();
+        for slot in plan.passes().iter().flat_map(|pass| pass.sources).filter(|&slot| slot < inputs.len()) {
+            if buffers[slot].is_some() {
+                continue;
+            }
+            let image = inputs[slot];
             if cancelled() {
                 return None;
             }
             let key = image.backing();
-            if let Some((_, previous)) = unique.iter().find(|(im, _)| key.matches(im)) {
-                buffers.push(buffers[*previous].clone());
+            if let Some(previous) = unique.get(&key) {
+                buffers[slot] = Some(previous.clone());
                 continue;
             }
             let (encoding, bytes) = native_samples(image)?;
@@ -303,9 +324,9 @@ impl GrayFilters {
             if plane > l.max_buffer_size.min(l.max_storage_buffer_binding_size) {
                 return None;
             }
-            let buffer = if let Some(entry) = self.resident.iter().find(|e| e.source.matches(image)) {
+            let buffer = if let Some(&previous) = resident.get(&key) {
                 stats.reused_bytes += plane;
-                entry.buffer.clone()
+                previous.clone()
             } else {
                 if working.checked_add(stats.uploaded_bytes)?.checked_add(plane)? > self.working_budget {
                     return None;
@@ -321,13 +342,14 @@ impl GrayFilters {
                 stats.uploaded_bytes += plane;
                 buffer
             };
-            unique.push((image, buffers.len()));
-            buffers.push(buffer);
+            unique.insert(key.clone(), buffer.clone());
+            refreshed.push(Resident { source: key, buffer: buffer.clone() });
+            buffers[slot] = Some(buffer);
         }
         let buffer =
             |label, size, usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false });
         for size in sizes {
-            buffers.push(buffer("Gray filter scratch", size, Usage::STORAGE | Usage::COPY_SRC));
+            buffers.push(Some(buffer("Gray filter scratch", size, Usage::STORAGE | Usage::COPY_SRC)));
         }
         let mut encoder = device.create_command_encoder(&Default::default());
         for (index, pass) in plan.passes().iter().enumerate() {
@@ -339,7 +361,7 @@ impl GrayFilters {
                 GrayFilter::Blend { .. } => kernels.pipeline(device, &kernels.blend, "blend_switch"),
             };
             let [a, b] = pass.sources;
-            let data = [&buffers[a], &buffers[b], &buffers[pass.destination], &kernels.normalized];
+            let data = [buffers[a].as_ref()?, buffers[b].as_ref()?, buffers[pass.destination].as_ref()?, &kernels.normalized];
             let bindings = bindings(device, pipeline, settings_binding.clone(), data);
             let mut compute = encoder.begin_compute_pass(&Default::default());
             compute.set_pipeline(pipeline);
@@ -350,7 +372,7 @@ impl GrayFilters {
             compute.dispatch_workgroups(columns.div_ceil(8), rows.div_ceil(8), 1);
             stats.dispatches += 1;
         }
-        let gray = &buffers[plan.output()];
+        let gray = buffers[plan.output()].as_ref()?;
         let normal_buffer;
         let output = if normal.is_some() {
             normal_buffer = buffer("Terminal normal", delivery, Usage::STORAGE | Usage::COPY_SRC);
@@ -376,7 +398,9 @@ impl GrayFilters {
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = sent.send(result);
         });
-        match self.health.wait_timeout_cancelable(device, index.clone(), Duration::from_secs(30), cancelled) {
+        let timeout = Duration::from_secs(30);
+        let started = std::time::Instant::now();
+        match self.health.wait_timeout_cancelable(device, index.clone(), timeout, cancelled) {
             WaitOutcome::Finished => {}
             WaitOutcome::Canceled => {
                 self.draining = Some(index);
@@ -394,19 +418,17 @@ impl GrayFilters {
         if cancelled() {
             return None;
         }
-        received.try_recv().ok()?.ok()?;
+        mapped_before(&received, started, timeout, cancelled)?;
         let (image, corrected) = result.decode(&slice.get_mapped_range().ok()?, limits)?;
         stats.corrected_normal_pixels = corrected;
         readback.unmap();
         if cancelled() {
             return None;
         }
-        for (source, i) in unique {
-            self.remember(source, &buffers[i]);
-        }
         if normal.is_none() {
-            self.remember(&image, output);
+            refreshed.push(Resident { source: image.backing(), buffer: output.clone() });
         }
+        self.remember(refreshed);
         stats.readbacks = 1;
         stats.readback_bytes = delivery;
         Some((image, stats))
@@ -503,6 +525,25 @@ impl Kernels {
     }
 }
 
+fn mapped_before(
+    rx: &mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    start: std::time::Instant,
+    timeout: Duration,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<()> {
+    loop {
+        if cancelled() {
+            return None;
+        }
+        let left = timeout.checked_sub(start.elapsed())?;
+        match rx.recv_timeout(left.min(Duration::from_millis(5))) {
+            Ok(result) => return result.ok(),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -527,7 +568,7 @@ mod tests {
             let plan = FilterPlan::new(2, &[step], 2).unwrap();
             let cpu = plan.evaluate(&inputs, &limits).unwrap().unwrap();
             let (gpu, route) = worker.evaluate(&plan, &inputs, &limits, &|| false).unwrap().unwrap();
-            if !worker.fused_math {
+            if worker.fused_math != Some(true) {
                 assert_eq!(route, Route::Cpu);
             } else {
                 assert!(matches!(route, Route::Device(work) if work.dispatches == 1 && work.readbacks == 1));
@@ -548,7 +589,7 @@ mod tests {
         let plane = |code| Image::from_unorm16(8, 8, Kind::Gray, vec![code; 64], &limits).unwrap();
         let (foreground, background) = (plane(34755), plane(23345));
         let inputs = [&foreground, &background];
-        worker.fused_math = false;
+        worker.fused_math = Some(false);
         for opacity in [0.2713, 0.0, 1.0] {
             let pass = GrayFilter::Blend { foreground: 0, background: 1, opacity, precision: Precision::U16 };
             let plan = FilterPlan::new(2, &[pass], 2).unwrap();
@@ -639,7 +680,7 @@ mod tests {
             Image::from_unorm16(w, 32, Kind::Gray, (0..w * 32).map(|i| i.wrapping_mul(16771 + seed) as u16).collect(), &l).unwrap()
         };
         let (a, b) = (image(64, 7), image(64, 31));
-        let (ops, last) = fanout(device.fused_math);
+        let (ops, last) = fanout(device.fused_math == Some(true));
         let plan = FilterPlan::new(2, &ops, last).unwrap();
         let expected = plan.evaluate(&[&a, &b], &l).unwrap().unwrap();
         let packed_bytes = a.storage_bytes() + b.storage_bytes();

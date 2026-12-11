@@ -304,12 +304,14 @@ fn bounded_node_text_keeps_its_screen_size_at_any_zoom() {
     let kind = Kind { footer: Some("Flat"), ..Kind::new("Blend", ["in", "out"]) };
     let bounds = NodeTextBounds::default().title(9.0, 14.0).footer(8.0, 12.0);
     let heights = |zoom: f32, bounds: NodeTextBounds| {
-        let rig = rig(Setup { zoom, bounds, ..Setup::cards(vec![kind.clone()], vec![Pos2::new(20.0, 20.0)]) });
+        let rig = rig(Setup { zoom, bounds, sizes: vec![CARD / zoom.min(1.0)], ..Setup::cards(vec![kind.clone()], vec![Pos2::new(20.0, 20.0)]) });
         let height = |text: &str| rig.fixture.texts().iter().find(|run| run.text == text).map_or(0.0, |run| run.rect.height());
         (height("Blend"), height("Flat"))
     };
     let (free, held) = (heights(0.25, NodeTextBounds::default()), heights(0.25, bounds));
     assert!(held.0 > free.0 && held.1 > free.1, "zoomed out, bounded text is larger than zoomed text: {held:?} against {free:?}");
+    let (held, limited) = (heights(0.05, bounds), heights(0.05, bounds.max_local_size(96.0)));
+    assert!(held.0 > limited.0 && held.1 > limited.1, "overview shaping limits apply when requested: {held:?} against {limited:?}");
     let (free, held) = (heights(3.0, NodeTextBounds::default()), heights(3.0, bounds));
     assert!(held.0 < free.0 && held.1 < free.1, "zoomed in, bounded text is smaller than zoomed text: {held:?} against {free:?}");
 }

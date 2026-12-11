@@ -607,6 +607,10 @@ impl Image {
     pub fn sample_count(&self) -> usize {
         self.pixel_count() * self.layout.channels()
     }
+    pub(crate) fn pixel_capacity(&self) -> usize {
+        self.data.capacity()
+    }
+
     /// Raw interleaved native-endian bytes.
     pub fn data(&self) -> &[u8] {
         &self.data

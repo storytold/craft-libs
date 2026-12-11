@@ -69,7 +69,13 @@ impl StagedFile {
                 #[cfg(target_os = "macos")]
                 super::anchored::keep_attributes_at(&fd, &self.name, &self.file)?;
             }
-            #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple")))]
+            #[cfg(windows)]
+            if exists {
+                let previous = windows_metadata_file(&self.dir, &self.name)?.metadata()?;
+                self.file.set_permissions(previous.permissions())?;
+                super::keep_attributes(&self.file, Some((Path::new(&self.name), &previous)))?;
+            }
+            #[cfg(not(any(windows, target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple")))]
             if exists {
                 self.file.set_permissions(self.dir.open(&self.name)?.into_std().metadata()?.permissions())?;
             }
@@ -87,7 +93,7 @@ impl StagedFile {
         self.cleanup = false;
         #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
         {
-            let fd = self.dir.try_clone()?.into_std_file().into();
+            let fd = self.dir.try_clone().map_err(|e| super::written_error(e, Path::new(&self.name)))?.into_std_file().into();
             super::anchored::flushed(super::anchored::flush_folder(&fd), Path::new(&self.name))?;
         }
         Ok(())
@@ -140,9 +146,13 @@ impl StagedFile {
             options.mode(permissions.mode());
         }
         let mut destination = self.dir.open_with(&self.name, &options)?.into_std();
-        let result = io::copy(&mut source, &mut destination)
-            .and_then(|_| destination.set_permissions(permissions))
-            .and_then(|()| super::sync_file(&destination));
+        let result = (|| {
+            if destination.metadata()?.permissions() != permissions {
+                destination.set_permissions(permissions)?;
+            }
+            io::copy(&mut source, &mut destination)?;
+            super::sync_file(&destination)
+        })();
         if result.is_err() && self.owns(&self.name, &destination)? {
             self.remove(&self.name)?;
         }
@@ -170,10 +180,17 @@ impl StagedFile {
         }
         #[cfg(windows)]
         {
-            same_file(&self.dir.open(name)?.into_std(), file)
+            same_file(&windows_metadata_file(&self.dir, name)?, file)
         }
     }
 }
+#[cfg(windows)]
+fn windows_metadata_file(dir: &Dir, name: &OsStr) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    std::fs::OpenOptions::new().access_mode(0).custom_flags(OPEN_REPARSE_POINT).open(windows_directory_path(dir)?.join(name))
+}
+
 #[cfg(windows)]
 fn windows_directory_path(dir: &Dir) -> io::Result<std::path::PathBuf> {
     // cap-std 4 strips the verbatim UNC prefix when it builds paths for rename and unlink
@@ -204,6 +221,15 @@ fn target_exists(dir: &Dir, name: &OsStr, mode: PublishMode) -> io::Result<bool>
         Ok(_) if mode == PublishMode::CreateNew => Err(io::ErrorKind::AlreadyExists.into()),
         Ok(m) if !m.is_file() => Err(invalid()),
         Ok(_) => {
+            #[cfg(unix)]
+            {
+                use rustix::fs::{Mode, OFlags, openat};
+                let flags = OFlags::WRONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+                if !File::from(openat(dir, name, flags, Mode::empty())?).metadata()?.is_file() {
+                    return Err(invalid());
+                }
+            }
+            #[cfg(windows)]
             dir.open_with(name, cap_std::fs::OpenOptions::new().write(true))?;
             Ok(true)
         }

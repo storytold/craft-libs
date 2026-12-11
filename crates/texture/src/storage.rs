@@ -86,6 +86,18 @@ impl std::ops::Deref for Backing {
 #[derive(Debug, Clone)]
 pub struct ImageBacking(Weak<Backing>);
 
+impl PartialEq for ImageBacking {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+impl Eq for ImageBacking {}
+impl std::hash::Hash for ImageBacking {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&self.0.as_ptr(), state);
+    }
+}
+
 impl ImageBacking {
     /// Whether an image still uses this exact immutable allocation.
     pub fn matches(&self, image: &Image) -> bool {
@@ -162,13 +174,11 @@ impl Image {
 
     /// Consume a plane and transform each channel. A uniquely owned float buffer is edited in place.
     pub fn map_channels(mut self, f: impl Fn(f32) -> f32 + Sync) -> Self {
-        let mut pixels = match Arc::try_unwrap(self.data) {
-            Ok(backing) => match backing.samples {
-                Samples::Float(v) => v,
-                _ => Arc::clone(backing.floats()),
-            },
-            Err(backing) => Arc::clone(backing.floats()),
+        let mut pixels = match &self.data.samples {
+            Samples::Float(values) => Arc::clone(values),
+            _ => Arc::new((0..self.data.len()).map(|i| self.data.channel(i)).collect()),
         };
+        drop(self.data);
         let slice = Arc::make_mut(&mut pixels).as_mut_slice();
         #[cfg(feature = "parallel")]
         {
@@ -177,6 +187,7 @@ impl Image {
         }
         #[cfg(not(feature = "parallel"))]
         slice.iter_mut().for_each(|v| *v = f(*v));
+        self.integer_sampling = false;
         self.data = Backing::float(pixels);
         self
     }
@@ -189,7 +200,7 @@ impl Image {
                 StoredSamples::U8(v) => summarize(v, gray, |v| f32::from(v) / 255.0),
                 StoredSamples::U16(v) => summarize(v, gray, |v| f32::from(v) / 65535.0),
             };
-            let mean = total.sum.map(|v| (v / (f64::from(self.w) * f64::from(self.h))) as f32);
+            let mean = std::array::from_fn(|i| ((total.sum[i] + total.residual[i]) / (f64::from(self.w) * f64::from(self.h))) as f32);
             Statistics {
                 mean: if gray { [mean[0], mean[0], mean[0], 1.0] } else { mean },
                 range: if total.lo > total.hi { (0.0, 0.0) } else { (total.lo, total.hi) },
@@ -231,6 +242,7 @@ impl Image {
 
 struct Totals {
     sum: [f64; 4],
+    residual: [f64; 4],
     lo: f32,
     hi: f32,
     normalized: bool,
@@ -239,7 +251,16 @@ struct Totals {
 
 impl Totals {
     fn empty() -> Self {
-        Self { sum: [0.0; 4], lo: f32::INFINITY, hi: f32::NEG_INFINITY, normalized: true, portable: true }
+        Self { sum: [0.0; 4], residual: [0.0; 4], lo: f32::INFINITY, hi: f32::NEG_INFINITY, normalized: true, portable: true }
+    }
+
+    fn add(&mut self, channel: usize, value: f64) {
+        let previous = self.sum[channel];
+        let sum = previous + value;
+        if sum.is_finite() {
+            self.residual[channel] += if previous.abs() >= value.abs() { (previous - sum) + value } else { (value - sum) + previous };
+        }
+        self.sum[channel] = sum;
     }
 
     fn scan<const CHANNELS: usize, T: Copy>(samples: &[T], decode: impl Fn(T) -> f32) -> Self {
@@ -247,7 +268,7 @@ impl Totals {
         for pixel in samples.as_chunks::<CHANNELS>().0 {
             for (k, sample) in pixel.iter().enumerate() {
                 let v = decode(*sample);
-                total.sum[k] += f64::from(v);
+                total.add(k, f64::from(v));
                 total.normalized &= (0.0..=1.0).contains(&v);
                 total.portable &= v.to_bits() <= 1.0f32.to_bits() && !v.is_subnormal();
                 if k != 3 {
@@ -260,8 +281,9 @@ impl Totals {
     }
 
     fn merge(mut self, other: Self) -> Self {
-        for (a, b) in self.sum.iter_mut().zip(other.sum) {
-            *a += b;
+        for channel in 0..4 {
+            self.add(channel, other.sum[channel]);
+            self.residual[channel] += other.residual[channel];
         }
         self.lo = self.lo.min(other.lo);
         self.hi = self.hi.max(other.hi);
@@ -298,6 +320,26 @@ mod tests {
         let different = Image::from_unorm16(2, 1, Kind::Gray, vec![17 * 257 + 1, 65535], &l).unwrap();
         assert_ne!(a, different);
         assert_eq!((a.storage_bytes(), b.storage_bytes()), bytes);
+    }
+
+    #[test]
+    fn mapping_a_shared_packed_plane_preserves_its_storage_and_resets_sampling() {
+        let packed = Image::from_unorm8(2, 1, Kind::Gray, vec![0, 255], &Limits::default()).unwrap();
+        let before = packed.storage_bytes();
+        let mapped = packed.clone().map_channels(|v| v + 0.25);
+        assert_eq!(mapped.data(), [0.25, 1.25]);
+        assert!(!mapped.integer_sampling() && packed.integer_sampling());
+        assert_eq!(packed.storage_bytes(), before);
+    }
+
+    #[test]
+    fn small_samples_survive_cancellation_across_statistics_chunks() {
+        let image = Image::gray(256, 256, |x, y| match (x, y) {
+            (0, 0) => 1e20,
+            (0, 64) => -1e20,
+            _ => 1.0,
+        });
+        assert_eq!(image.mean()[0], (65536.0 - 2.0) / 65536.0);
     }
 
     #[test]

@@ -113,7 +113,14 @@ impl FilterPlan {
         if output >= count || output < input_count {
             return None;
         }
-        let mut depth = vec![0usize; count];
+        // Size every input-indexed allocation before initializing planes. Oversized public plans decline.
+        fn reserved<T>(len: usize) -> Option<Vec<T>> {
+            let mut values = Vec::new();
+            values.try_reserve_exact(len).ok()?;
+            Some(values)
+        }
+        let mut depth = reserved(count)?;
+        depth.resize(count, 0usize);
         for (i, &filter) in filters.iter().enumerate() {
             let [a, b] = filter.inputs();
             let dest = input_count + i;
@@ -122,10 +129,13 @@ impl FilterPlan {
             }
             depth[dest] = 1 + depth[a].max(depth[b]);
         }
-        let mut order = Vec::new();
-        let mut seen = vec![false; count];
-        let mut stack = vec![(output, false)];
-        let mut reads = vec![0usize; count];
+        let mut order = reserved(filters.len())?;
+        let mut seen = reserved(count)?;
+        seen.resize(count, false);
+        let mut stack = reserved(filters.len().checked_mul(2)?.checked_add(1)?)?;
+        stack.push((output, false));
+        let mut reads = reserved(count)?;
+        reads.resize(count, 0usize);
         while let Some((id, expanded)) = stack.pop() {
             if id < input_count {
                 continue;
@@ -145,10 +155,11 @@ impl FilterPlan {
             stack.push((other, false));
             stack.push((deep, false));
         }
-        let mut physical: Vec<_> = (0..count).collect();
+        let mut physical = reserved(count)?;
+        physical.extend(0..count);
         let mut next = input_count;
-        let mut free = Vec::new();
-        let mut passes = Vec::with_capacity(order.len());
+        let mut free = reserved(order.len())?;
+        let mut passes = reserved(order.len())?;
         for id in order {
             let filter = filters[id - input_count];
             let args = filter.inputs();
@@ -221,6 +232,15 @@ impl FilterPlan {
 mod tests {
     use super::*;
     #[test]
+    fn oversized_plans_decline_and_extreme_slopes_retain_direction() {
+        let op = GrayFilter::Blend { foreground: 0, background: 0, opacity: 0.5, precision: Precision::U16 };
+        assert!(FilterPlan::new(usize::MAX - 1, &[op], usize::MAX - 1).is_none());
+        let normal = NormalOutput { strength: f32::MAX, repeat: [false; 2], green_down: false, height_in_alpha: false, precision: Precision::U16 };
+        let slope = normal.stored(1.0, 0.0, 0.0);
+        assert!(slope[0] < 0.2 && slope[1] > 0.8 && slope[2] < 0.51);
+    }
+
+    #[test]
     fn interleaving_four_samples_limits_live_planes_and_preserves_operand_order() {
         let warp = GrayFilter::Warp { source: 0, map: 1, uv_step: [0.0; 2], repeat: [true, false], precision: Precision::U16 };
         let mut filters = vec![warp; 4];
@@ -279,6 +299,19 @@ impl NormalOutput {
         let nx = -(h - left) * self.strength;
         let ny = (h - above) * self.strength;
         let len = (nx * nx + ny * ny + 1.0).sqrt();
+        if !len.is_finite() {
+            let x = (f64::from(left) - f64::from(h)) * f64::from(self.strength);
+            let y = (f64::from(h) - f64::from(above)) * f64::from(self.strength);
+            let length = x.hypot(y).hypot(1.0);
+            let y = if self.green_down { -y } else { y };
+            return [
+                (x / length * 0.5 + 0.5) as f32,
+                (y / length * 0.5 + 0.5) as f32,
+                (0.5 / length + 0.5) as f32,
+                if self.height_in_alpha { h } else { 1.0 },
+            ]
+            .map(|v| self.precision.store(v));
+        }
         let ny = if self.green_down { -ny } else { ny };
         [nx / len * 0.5 + 0.5, ny / len * 0.5 + 0.5, 1.0 / len * 0.5 + 0.5, if self.height_in_alpha { h } else { 1.0 }]
             .map(|v| self.precision.store(v))

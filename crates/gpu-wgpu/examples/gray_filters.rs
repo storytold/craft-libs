@@ -17,7 +17,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         time::Instant,
     };
     let args: Vec<_> = env::args().skip(1).collect();
-    let side = args.first().map(String::as_str).unwrap_or("512").parse::<u32>()?;
+    let side =
+        args.iter().find(|arg| !matches!(arg.as_str(), "--checkpoint" | "--height-only")).map(String::as_str).unwrap_or("512").parse::<u32>()?;
     let checkpoint = |stage: &str| -> io::Result<()> {
         println!("phase {stage}");
         io::stdout().flush()?;

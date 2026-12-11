@@ -489,3 +489,22 @@ fn asset_inputs_survive_catalog_reload_and_retired_work_cannot_overwrite_the_new
     thumb_frame(&mut frames, &thumbs, &source, 0);
     assert_eq!(source.runs.load(Ordering::Relaxed), 2);
 }
+
+#[trial]
+fn retiring_unread_results_allows_the_same_key_and_revision_to_be_requested_again() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let (loader, jobs) = loader_with(&ctx, 1, 8);
+    let runs = Arc::new(AtomicUsize::new(0));
+    let request = || loader.request(&ctx, &7, Revision::new(1), Priority::VISIBLE, || failing(&runs));
+    frame(&mut frames, || {
+        request();
+    });
+    jobs.run_all();
+    loader.retain(&ctx, |_| false);
+    frame(&mut frames, || {
+        request();
+    });
+    jobs.run_all();
+    assert_eq!(runs.load(Ordering::Relaxed), 2);
+}

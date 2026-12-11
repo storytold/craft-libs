@@ -54,6 +54,20 @@ fn invalid(why: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why.to_string())
 }
 
+fn validate_reference(name: &str) -> io::Result<()> {
+    if quick_xml::escape::resolve_xml_entity(name).is_some() {
+        return Ok(());
+    }
+    let value = if let Some(hex) = name.strip_prefix("#x") {
+        (!hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| u32::from_str_radix(hex, 16).ok()).flatten()
+    } else {
+        name.strip_prefix('#')
+            .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|digits| digits.parse().ok())
+    };
+    if value.and_then(char::from_u32).is_some_and(craft_xml::is_xml_char) { Ok(()) } else { Err(invalid("invalid XML reference")) }
+}
+
 /// Visit the original, borrowed events in order. The reader retains one bounded event and the open
 /// element names. The visitor can copy, index or spool its own records, or return an error to stop.
 pub fn visit<R: BufRead>(source: R, limits: Limits, mut visitor: impl FnMut(Event<'_>) -> io::Result<()>) -> io::Result<()> {
@@ -63,6 +77,7 @@ pub fn visit<R: BufRead>(source: R, limits: Limits, mut visitor: impl FnMut(Even
     let mut depth = 0u32;
     let mut seen = false;
     let mut nodes = 0u32;
+    let mut at_start = true;
     loop {
         xml.get_mut().event = limits.event_bytes;
         data.clear();
@@ -70,6 +85,10 @@ pub fn visit<R: BufRead>(source: R, limits: Limits, mut visitor: impl FnMut(Even
         std::str::from_utf8(&event).map_err(invalid)?;
         match &event {
             Event::Start(e) | Event::Empty(e) => {
+                let name = e.name();
+                if !craft_xml::is_name(std::str::from_utf8(name.as_ref()).map_err(invalid)?) {
+                    return Err(invalid("invalid XML element name"));
+                }
                 if depth == 0 {
                     if seen || e.local_name().as_ref() != b"package" {
                         return Err(invalid("expected one SBS package root"));
@@ -77,13 +96,24 @@ pub fn visit<R: BufRead>(source: R, limits: Limits, mut visitor: impl FnMut(Even
                     seen = true;
                 }
                 for attr in e.attributes() {
-                    attr.map_err(invalid)?;
+                    let attr = attr.map_err(invalid)?;
+                    if !craft_xml::is_name(std::str::from_utf8(attr.key.as_ref()).map_err(invalid)?) {
+                        return Err(invalid("invalid XML attribute name"));
+                    }
+                    if attr.value.contains(&b'&') {
+                        for part in attr.value.split(|&b| b == b'&').skip(1) {
+                            let end = part.iter().position(|&b| b == b';').ok_or_else(|| invalid("unclosed XML reference"))?;
+                            validate_reference(std::str::from_utf8(&part[..end]).map_err(invalid)?)?;
+                        }
+                    }
                 }
                 if matches!(event, Event::Start(_)) {
                     depth = depth.checked_add(1).ok_or_else(|| invalid("XML nesting overflow"))?;
                 }
             }
             Event::End(_) => depth = depth.checked_sub(1).ok_or_else(|| invalid("unexpected closing element"))?,
+            Event::Decl(_) if !at_start => return Err(invalid("misplaced XML declaration")),
+            Event::GeneralRef(reference) if depth != 0 => validate_reference(std::str::from_utf8(reference).map_err(invalid)?)?,
             Event::DocType(_) => return Err(invalid("SBS document types are disabled")),
             Event::Text(t) if depth == 0 && !t.iter().all(u8::is_ascii_whitespace) => return Err(invalid("text outside the SBS package")),
             Event::CData(_) | Event::GeneralRef(_) if depth == 0 => return Err(invalid("content outside the SBS package")),
@@ -93,6 +123,7 @@ pub fn visit<R: BufRead>(source: R, limits: Limits, mut visitor: impl FnMut(Even
         if !matches!(event, Event::End(_) | Event::Decl(_)) {
             nodes = nodes.checked_add(1).filter(|n| *n <= limits.nodes).ok_or_else(|| invalid("SBS node budget exceeded"))?;
         }
+        at_start = false;
         visitor(event)?;
     }
 }
@@ -169,7 +200,24 @@ mod tests {
 
     #[test]
     fn rejects_partial_and_over_budget_streams_before_publishing_a_record() {
-        for invalid in ["<package><node>", "<package/><package/>", "<!DOCTYPE package><package/>", "<package x='1' x='2'/>"] {
+        assert!(
+            visit(
+                br#"<?xml version="1.0"?><package><node name="a&amp;b">&#x1F642;&#65;&lt;</node></package>"#.as_slice(),
+                Limits::default(),
+                |_| Ok(())
+            )
+            .is_ok()
+        );
+        for invalid in [
+            "<package><?xml version='1.0'?></package>",
+            "<package><1bad/></package>",
+            "<package>&missing;</package>",
+            "<package a='&#0;'/>",
+            "<package><node>",
+            "<package/><package/>",
+            "<!DOCTYPE package><package/>",
+            "<package x='1' x='2'/>",
+        ] {
             assert!(visit(invalid.as_bytes(), Limits::default(), |_| Ok(())).is_err());
         }
         for limits in

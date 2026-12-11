@@ -326,7 +326,13 @@ impl<K: TextureKey> TextureLoader<K> {
         let removed: std::collections::HashSet<_> = keys.into_iter().filter(|k| !keep(k)).collect();
         self.with(ctx, |p| p.asked.retain(|k, _| !removed.contains(k)));
         self.queue.reprioritize(|k, priority| (!removed.contains(k)).then_some(priority));
-        self.waiting.lock().unwrap_or_else(PoisonError::into_inner).retain(|(k, _, _, _)| !removed.contains(k));
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        while let Some(finished) = self.queue.try_recv() {
+            let (revision, result, guard) = finished.result;
+            waiting.push((finished.key, revision, result, guard));
+        }
+        waiting.retain(|(k, _, _, _)| !removed.contains(k));
+        drop(waiting);
         self.store.retain(ctx, keep);
     }
 

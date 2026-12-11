@@ -5,6 +5,15 @@ use std::{sync::mpsc, time::Duration};
 use wgpu::BufferUsages as Usage;
 
 pub(super) fn matches_host(device: &wgpu::Device, queue: &wgpu::Queue, health: &DeviceHealth) -> Option<bool> {
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let allocation = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let result = probe(device, queue, health);
+    let errors = [pollster::block_on(allocation.pop()), pollster::block_on(validation.pop()), pollster::block_on(internal.pop())];
+    if errors.iter().any(Option::is_some) { None } else { result }
+}
+
+fn probe(device: &wgpu::Device, queue: &wgpu::Queue, health: &DeviceHealth) -> Option<bool> {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Filter arithmetic probe"),
         source: wgpu::ShaderSource::Wgsl(
@@ -46,10 +55,12 @@ pub(super) fn matches_host(device: &wgpu::Device, queue: &wgpu::Queue, health: &
     slice.map_async(wgpu::MapMode::Read, move |r| {
         let _ = tx.send(r);
     });
-    if health.wait_timeout_cancelable(device, index, Duration::from_secs(5), &|| false) != WaitOutcome::Finished {
+    let timeout = Duration::from_secs(5);
+    let started = std::time::Instant::now();
+    if health.wait_timeout_cancelable(device, index, timeout, &|| false) != WaitOutcome::Finished {
         return None;
     }
-    rx.try_recv().ok()?.ok()?;
+    super::mapped_before(&rx, started, timeout, &|| false)?;
     let observed = f32::from_le_bytes(slice.get_mapped_range().ok()?.as_ref().try_into().ok()?);
     result.unmap();
     Some(observed.to_bits() == expected.to_bits())

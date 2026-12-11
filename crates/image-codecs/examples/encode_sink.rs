@@ -21,6 +21,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let [codec, route, side, path] = args.as_slice() else {
         return Err("usage: encode_sink <png|exr> <vector|writer> <side> <path>, or verify <a> <b>".into());
     };
+    let writer = match route.as_str() {
+        "writer" => true,
+        "vector" => false,
+        _ => return Err("expected vector or writer".into()),
+    };
     let side: u32 = side.parse()?;
     let count = (side as usize).checked_mul(side as usize).and_then(|v| v.checked_mul(3)).ok_or("image size overflow")?;
     let (format, sample) = match codec.as_str() {
@@ -42,10 +47,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let opts = EncodeOptions::default();
     let start = Instant::now();
     let mut out = File::create(path)?;
-    match route.as_str() {
-        "vector" => out.write_all(&encode(&image, format, &opts)?)?,
-        "writer" => encode_to_seekable(&mut out, &image, format, &opts)?,
-        _ => return Err("expected vector or writer".into()),
+    if writer {
+        encode_to_seekable(&mut out, &image, format, &opts)?;
+    } else {
+        out.write_all(&encode(&image, format, &opts)?)?;
     }
     out.sync_all()?;
     println!("{} {} {}x{} {:.3} s, {} bytes", codec, route, side, side, start.elapsed().as_secs_f64(), out.metadata()?.len());

@@ -428,7 +428,7 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
         let scale = self.zoom.scale.max(f32::MIN_POSITIVE);
         let local = |p: Pos2| ((p - origin - self.zoom.offset) / scale).to_pos2();
         // Keep the hit halo and the one-device-pixel minimum stroke at overview zoom.
-        Rect::from_two_pos(local(clip.min), local(clip.max)).expand(12.0 / scale)
+        Rect::from_two_pos(local(clip.min), local(clip.max)).expand((12.0 / scale).max(craft_behavior::hit::LINE_REACH))
     }
 
     /// A primary drag from empty space sweeps a marquee: the nodes it touches and the wires it crosses become the
@@ -437,7 +437,7 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
     fn sweep_marquee(&mut self, cx: &mut Cx<'_, Self>, own: PressState) {
         let (PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. }) = own.phase else { return };
         let origin = cx.rect.min;
-        let to_rows = |at: Pos2| origin + ((at - origin - self.zoom.offset) / self.zoom.scale.max(f32::EPSILON));
+        let to_rows = |at: Pos2| origin + ((at - origin - self.zoom.offset) / self.zoom.scale.max(f32::MIN_POSITIVE));
         let (from, to) = (to_rows(start.origin), to_rows(pos));
         let local_from = (from - origin).to_pos2();
         if start.button != PointerButton::Primary {
@@ -751,7 +751,7 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
             state.flags.set(Flags::SELECTED, picked);
             let color = if hot { cx.style.hot } else { state.resolve(&cx.style.wire) };
             // The zoom scales the stroke with the nodes; zoomed out, a wire still keeps one device pixel.
-            let width = width.max(draw.width(StrokeWidth::Hairline) / self.zoom.scale.max(f32::EPSILON));
+            let width = width.max(draw.width(StrokeWidth::Hairline) / self.zoom.scale.max(f32::MIN_POSITIVE));
             draw.stroke_path(points, DataWidth::points(width), color);
         }
     }
@@ -763,7 +763,7 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
         let style = cx.style;
         {
             let draw = ui.draw();
-            let scale = NodeTextBounds::scale(self.text_bounds.footer, style.caption_size, self.zoom.scale);
+            let scale = self.text_bounds.scale(self.text_bounds.footer, style.caption_size, self.zoom.scale);
             for (kind, rect) in self.kinds.iter().zip(self.positions) {
                 let Some(footer) = kind.footer().filter(|footer| footer.below) else { continue };
                 let band = Rect::from_min_size(rect.left_bottom() + origin, Vec2::new(rect.width(), footer.height));

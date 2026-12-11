@@ -138,7 +138,7 @@ fn image_size(image: &Image) -> usize {
         .chain(meta.extra_samples.iter().map(|e| e.data.capacity()))
         .chain(meta.xmp.iter().map(String::capacity))
         .chain(meta.text.iter().flat_map(|(k, v)| [k.capacity(), v.capacity()]));
-    extra.fold(image.data().len(), usize::saturating_add)
+    extra.fold(image.pixel_capacity(), usize::saturating_add)
 }
 
 #[cfg(test)]
@@ -153,6 +153,16 @@ mod tests {
     fn pixel(v: u8) -> Image {
         Image::from_raw(1, 1, ChannelLayout::Gray, SampleType::U8, vec![v]).unwrap()
     }
+    #[test]
+    fn spare_pixel_capacity_is_charged_before_admission() {
+        let cache = DecodeCache::new(128, 2, Default::default());
+        let mut data = Vec::with_capacity(1024);
+        data.push(9);
+        let first = cache.decode_with(b"test", 0, |_, _| Image::from_raw(1, 1, ChannelLayout::Gray, SampleType::U8, data)).unwrap();
+        let next = cache.decode_with(b"test", 0, |_, _| Ok(pixel(4))).unwrap();
+        assert_ne!(first.unwrap().data(), next.unwrap().data());
+    }
+
     #[test]
     fn simultaneous_decodes_coalesce_and_revisions_and_interpretations_split() {
         let cache = DecodeCache::new(2, 2, Default::default());

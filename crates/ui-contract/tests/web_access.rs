@@ -189,3 +189,137 @@ fn replacing_a_control_keeps_its_live_sibling_and_drops_the_removed_subtree() {
     frames.ctx.on_exit();
     canvas.remove();
 }
+
+#[wasm_bindgen_test]
+fn multiline_selection_round_trips_between_run_characters_and_browser_utf16() {
+    use accesskit::{Action, ActionData, Role, TextPosition, TextSelection};
+    let (canvas, mut frames) = mirror();
+    let a = egui::Id::unique("run-a");
+    let b = egui::Id::unique("run-b");
+    let end = |id: egui::Id, character_index| TextPosition { node: id.accesskit_id(), character_index };
+    let mut selected = TextSelection { anchor: end(b, 1), focus: end(a, 1) };
+    let render = |frames: &mut Frames, selected: &mut TextSelection| {
+        frames.frame(vec![], |ui| {
+            let owner = ui.allocate_response(egui::vec2(100.0, 30.0), egui::Sense::click()).id;
+            ui.input(|i| {
+                for r in i.accesskit_action_requests(owner, Action::SetTextSelection) {
+                    if let Some(ActionData::SetTextSelection(s)) = r.data {
+                        *selected = s;
+                    }
+                }
+            });
+            ui.ctx().accesskit_node_builder(owner, |n| {
+                n.set_role(Role::MultilineTextInput);
+                n.set_label("Notes");
+                n.set_value("a🌲b\ncd");
+                n.set_text_selection(*selected);
+                n.add_action(Action::SetTextSelection);
+            });
+            for (id, text) in [(a, "a🌲b"), (b, "cd")] {
+                ui.ctx().register_accesskit_parent(id, owner);
+                ui.ctx().accesskit_node_builder(id, |n| {
+                    n.set_role(Role::TextRun);
+                    n.set_value(text);
+                    n.set_character_lengths(text.chars().map(|c| c.len_utf8() as u8).collect::<Vec<_>>());
+                });
+            }
+        });
+    };
+    render(&mut frames, &mut selected);
+    let root = canvas.next_element_sibling().unwrap();
+    let area = root.query_selector("textarea[aria-label=Notes]").unwrap().unwrap().dyn_into::<web_sys::HtmlTextAreaElement>().unwrap();
+    assert_eq!((area.selection_start().unwrap(), area.selection_end().unwrap()), (Some(1), Some(6)));
+    assert_eq!(area.selection_direction().unwrap().as_deref(), Some("backward"));
+    area.set_selection_range_with_direction(3, 7, "forward").unwrap();
+    let select = web_sys::Event::new("select").unwrap();
+    select.init_event_with_bubbles("select", true);
+    area.dispatch_event(&select).unwrap();
+    render(&mut frames, &mut selected);
+    assert_eq!(selected, TextSelection { anchor: end(a, 2), focus: end(b, 2) });
+    frames.ctx.on_exit();
+    canvas.remove();
+}
+
+#[wasm_bindgen_test]
+fn hidden_editors_are_inert_and_disclosure_uses_its_keyboard_action() {
+    use accesskit::{Action, Role};
+    let (canvas, mut frames) = mirror();
+    let mut expanded = false;
+    let render = |frames: &mut Frames, expanded: &mut bool| {
+        frames.frame(vec![], |ui| {
+            let root = ui.allocate_response(egui::vec2(100.0, 24.0), egui::Sense::click()).id;
+            ui.input(|i| {
+                if i.accesskit_action_requests(root, Action::Expand).next().is_some() {
+                    *expanded = true;
+                }
+                if i.accesskit_action_requests(root, Action::Collapse).next().is_some() {
+                    *expanded = false;
+                }
+            });
+            ui.ctx().accesskit_node_builder(root, |n| {
+                n.set_label("Details");
+                n.set_role(Role::DisclosureTriangle);
+                n.set_expanded(*expanded);
+                n.remove_action(Action::Click);
+                n.add_action(if *expanded { Action::Collapse } else { Action::Expand });
+            });
+            let hidden = ui.allocate_response(egui::vec2(100.0, 24.0), egui::Sense::focusable_noninteractive()).id;
+            ui.ctx().accesskit_node_builder(hidden, |n| {
+                n.set_hidden();
+                n.set_role(Role::TextInput);
+                n.set_label("Folded editor");
+                n.add_action(Action::Focus);
+            });
+        });
+    };
+    render(&mut frames, &mut expanded);
+    let root = canvas.next_element_sibling().unwrap();
+    let hidden = root.query_selector("input[aria-label='Folded editor']").unwrap().unwrap();
+    hidden.dyn_ref::<web_sys::HtmlElement>().unwrap().focus().unwrap();
+    assert_ne!(canvas.owner_document().unwrap().active_element(), Some(hidden));
+    let disclosure = root.query_selector("[aria-label=Details]").unwrap().unwrap();
+    for (key, expected) in [("Enter", true), (" ", false)] {
+        let init = web_sys::KeyboardEventInit::new();
+        init.set_key(key);
+        init.set_bubbles(true);
+        init.set_cancelable(true);
+        let event = web_sys::KeyboardEvent::new_with_keyboard_event_init_dict("keydown", &init).unwrap();
+        disclosure.dispatch_event(&event).unwrap();
+        render(&mut frames, &mut expanded);
+        assert_eq!(expanded, expected);
+    }
+    frames.ctx.on_exit();
+    canvas.remove();
+}
+
+#[wasm_bindgen_test]
+fn reversed_parent_edges_move_the_original_dom_elements() {
+    use accesskit::Role;
+    let (canvas, mut frames) = mirror();
+    let render = |frames: &mut Frames, reverse: bool| {
+        frames.frame(vec![], |ui| {
+            let root = ui.allocate_response(egui::vec2(100.0, 24.0), egui::Sense::hover()).id;
+            let (a, b) = (root.with("A"), root.with("B"));
+            let (outer, inner) = if reverse { (b, a) } else { (a, b) };
+            ui.ctx().register_accesskit_parent(outer, root);
+            ui.ctx().register_accesskit_parent(inner, outer);
+            for id in [outer, inner] {
+                let name = if id == a { "A" } else { "B" };
+                ui.ctx().accesskit_node_builder(id, |n| {
+                    n.set_role(Role::Group);
+                    n.set_label(name);
+                });
+            }
+        });
+    };
+    render(&mut frames, false);
+    let root = canvas.next_element_sibling().unwrap();
+    let a = root.query_selector("[aria-label=A]").unwrap().unwrap();
+    let b = root.query_selector("[aria-label=B]").unwrap().unwrap();
+    assert_eq!(b.parent_element().as_ref(), Some(&a));
+    render(&mut frames, true);
+    assert_eq!(a.parent_element().as_ref(), Some(&b));
+    assert!(root.contains(Some(&a)) && root.contains(Some(&b)));
+    frames.ctx.on_exit();
+    canvas.remove();
+}

@@ -3003,6 +3003,21 @@ fn staged_output_follows_the_open_directory_through_a_rename() {
 
 #[cfg(windows)]
 #[test]
+fn staged_replacement_keeps_the_files_creation_time() {
+    use std::os::windows::fs::FileTimesExt;
+    let dir = TempDir::new("staged-created");
+    let path = dir.0.join("map");
+    let old = File::create(&path).unwrap();
+    let created = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(172800);
+    old.set_times(std::fs::FileTimes::new().set_created(created)).unwrap();
+    assert_eq!(old.metadata().unwrap().created().unwrap(), created, "the volume stores the fixture creation time");
+    drop(old);
+    crate::StagedFile::prepare(&path, crate::PublishMode::Replace, |f| f.write_all(b"new")).unwrap().commit().unwrap();
+    assert_eq!(std::fs::metadata(path).unwrap().created().unwrap(), created);
+}
+
+#[cfg(windows)]
+#[test]
 fn a_reader_that_denies_delete_sharing_preserves_the_old_file_until_retry() {
     use crate::{PublishMode, StagedFile};
     use std::os::windows::fs::OpenOptionsExt;
