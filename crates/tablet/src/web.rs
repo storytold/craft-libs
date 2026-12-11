@@ -74,18 +74,26 @@ impl PenPressure {
 /// One canvas's pen contact. Only a press on this canvas claims its pointer ID; document events from any
 /// other pointer (including a pen that started on a different canvas) cannot change its pressure.
 #[derive(Default)]
-#[cfg(any(all(target_arch = "wasm32", feature = "egui"), test))]
+#[cfg(any(all(target_arch = "wasm32", feature = "web"), test))]
 struct CanvasPressure {
     active: Option<i32>,
     pressure: PenPressure,
 }
 
-#[cfg(any(all(target_arch = "wasm32", feature = "egui"), test))]
+#[cfg(any(all(target_arch = "wasm32", feature = "web"), test))]
 impl CanvasPressure {
-    fn event(&mut self, id: i32, kind: &str, phase: Phase, force: f32) {
-        if phase == Phase::Down {
-            self.active = (kind == "pen").then_some(id);
-        } else if self.active != Some(id) {
+    fn event(&mut self, id: i32, kind: &str, phase: Phase, force: f32, on_canvas: bool) {
+        if kind != "pen" {
+            if on_canvas {
+                // The frame belongs to this other pointer now, but a pen that
+                // is still down may resume reporting on its next move.
+                self.pressure.event(kind, phase, force);
+            }
+            return;
+        }
+        if phase == Phase::Down && on_canvas {
+            self.active = Some(id);
+        } else if phase == Phase::Down || self.active != Some(id) {
             return;
         } else if phase == Phase::End {
             self.active = None;
@@ -113,61 +121,40 @@ mod page {
     use super::Phase;
 
     thread_local! {
-        /// The press the pointer events belong to, and the pressure waiting for the next frame.
-        static PRESS: RefCell<super::PenPressure> = RefCell::default();
+        static LEGACY: RefCell<Option<CanvasReader>> = const { RefCell::new(None) };
     }
 
-    /// Listen to the pointer presses on the canvas, and to the moves and releases on its page, for the life of the
-    /// page. The listeners run in the capture phase, ahead of eframe's own, which can run the app's frame from inside
-    /// a press or release; and a pen dragged off the canvas without pointer capture still reports its pressure and
-    /// its release there, as eframe, which listens for moves and releases on the document, does.
+    /// Install the page's legacy pen reader for one canvas. A successful reinstall replaces the old reader.
+    /// The listeners run in capture phase so pressure is ready before eframe handles the corresponding input.
     pub fn install(canvas: &web_sys::HtmlCanvasElement) -> Result<(), wasm_bindgen::JsValue> {
-        let listener = Closure::<dyn Fn(web_sys::PointerEvent)>::new(move |e: web_sys::PointerEvent| {
-            let phase = match e.type_().as_str() {
-                "pointerdown" => Phase::Down,
-                "pointermove" => Phase::Move,
-                _ => Phase::End,
-            };
-            PRESS.with_borrow_mut(|press| press.event(&e.pointer_type(), phase, e.pressure()));
-        });
-        let listener_fn = listener.as_ref().unchecked_ref();
-        let canvas_target: &web_sys::EventTarget = canvas;
-        let document = canvas.owner_document();
-        let page: &web_sys::EventTarget = match &document {
-            Some(document) => document,
-            None => canvas,
-        };
-        // Listeners already added keep the closure, so it is forgotten on every path.
-        let added = [(canvas_target, "pointerdown"), (page, "pointermove"), (page, "pointerup"), (page, "pointercancel")]
-            .into_iter()
-            .try_for_each(|(target, kind)| target.add_event_listener_with_callback_and_bool(kind, listener_fn, true));
-        listener.forget();
-        added
+        let reader = CanvasReader::install(canvas)?;
+        LEGACY.with_borrow_mut(|current| *current = Some(reader));
+        Ok(())
     }
 
-    #[cfg(feature = "egui")]
     pub(crate) struct CanvasReader {
         pressure: std::rc::Rc<RefCell<super::CanvasPressure>>,
         listener: Closure<dyn Fn(web_sys::PointerEvent)>,
         targets: Vec<(web_sys::EventTarget, &'static str)>,
     }
 
-    #[cfg(feature = "egui")]
     impl CanvasReader {
         pub(crate) fn install(canvas: &web_sys::HtmlCanvasElement) -> Result<Self, wasm_bindgen::JsValue> {
             use std::rc::Rc;
             let pressure: Rc<RefCell<super::CanvasPressure>> = Rc::default();
             let shared = Rc::clone(&pressure);
+            let canvas_target: web_sys::EventTarget = canvas.clone().into();
+            let own_target = canvas_target.clone();
             let listener = Closure::<dyn Fn(web_sys::PointerEvent)>::new(move |event: web_sys::PointerEvent| {
                 let phase = match event.type_().as_str() {
                     "pointerdown" => Phase::Down,
                     "pointermove" => Phase::Move,
                     _ => Phase::End,
                 };
-                shared.borrow_mut().event(event.pointer_id(), &event.pointer_type(), phase, event.pressure());
+                let on_canvas = event.target().as_ref() == Some(&own_target);
+                shared.borrow_mut().event(event.pointer_id(), &event.pointer_type(), phase, event.pressure(), on_canvas);
             });
             let mut reader = Self { pressure, listener, targets: Vec::new() };
-            let canvas_target: web_sys::EventTarget = canvas.clone().into();
             let page = canvas.owner_document().map_or_else(|| canvas_target.clone(), Into::into);
             // Only down is canvas-local. An active contact keeps reporting from outside the canvas.
             for (target, kind) in
@@ -184,7 +171,6 @@ mod page {
         }
     }
 
-    #[cfg(feature = "egui")]
     impl Drop for CanvasReader {
         fn drop(&mut self) {
             // Also removes any listeners installed before a partial install failed.
@@ -196,7 +182,7 @@ mod page {
 
     /// The pen pressure for the frame about to draw: the latest since the last frame, if any.
     pub fn take() -> Option<f32> {
-        PRESS.with_borrow_mut(super::PenPressure::take)
+        LEGACY.with_borrow_mut(|reader| reader.as_mut().and_then(CanvasReader::take))
     }
 }
 
