@@ -140,6 +140,8 @@ impl GrayFilters {
     }
 
     /// Reuse the presentation device and observe its owner's loss flag without replacing any callbacks.
+    /// The `display-device` feature needs egui-wgpu with `RenderState::is_device_lost`
+    /// (Storytold egui `c4550042` or later). Use the standalone worker with older pins.
     #[cfg(feature = "display-device")]
     pub fn from_display(display: &egui_wgpu::RenderState, resident_budget: u64, working_budget: u64) -> Option<Self> {
         if display.is_device_lost() {

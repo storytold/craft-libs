@@ -29,22 +29,13 @@ impl Bridge {
             }
         });
     }
-    pub(super) fn output(&self, ctx: &Context, update: &TreeUpdate) {
+    pub(super) fn output(&self, update: &TreeUpdate) {
         if update.tree_id != TreeId::ROOT {
             return;
         }
         HOSTS.with_borrow_mut(|hosts| {
             if hosts.get(&self.0).is_some_and(|h| !h.canvas.is_connected()) {
                 hosts.remove(&self.0);
-            }
-            if !hosts.contains_key(&self.0)
-                && let Some(doc) = web_sys::window().and_then(|w| w.document())
-                && let Ok(canvases) = doc.query_selector_all("canvas")
-                && canvases.length() == 1
-                && let Some(canvas) = canvases.item(0).and_then(|c| c.dyn_into::<Element>().ok())
-                && let Some(mirror) = Mirror::new(self.0, &canvas, ctx)
-            {
-                hosts.insert(self.0, mirror);
             }
             if let Some(host) = hosts.get_mut(&self.0) {
                 host.update(update);

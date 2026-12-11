@@ -39,7 +39,7 @@ impl Plugin for RuntimePlugin {
         crate::runtime::egui::access::settle_output(ctx, output);
         #[cfg(target_arch = "wasm32")]
         if let Some(update) = &output.platform_output.accesskit_update {
-            self.access.output(ctx, update);
+            self.access.output(update);
         }
         crate::runtime::egui::output::open_requested(ctx, output);
     }
@@ -56,13 +56,17 @@ pub(crate) fn is_registered(ctx: &Context) -> bool {
 
 /// Adds the runtime plugin to `ctx`.
 pub(crate) fn register(ctx: &Context) {
-    #[cfg(target_arch = "wasm32")]
-    ctx.enable_accesskit();
     ctx.add_plugin(RuntimePlugin::default());
 }
 
-/// Select this runtime's canvas explicitly on a page hosting several applications.
+/// Opt this runtime into browser accessibility for its own canvas.
+/// Call after registering the runtime and attaching the canvas to the document.
 #[cfg(target_arch = "wasm32")]
 pub fn attach_accessibility_canvas(ctx: &Context, canvas: &web_sys::HtmlCanvasElement) -> bool {
-    ctx.plugin_opt::<RuntimePlugin>().is_some_and(|plugin| plugin.lock().access.attach(ctx, canvas))
+    let attached = ctx.plugin_opt::<RuntimePlugin>().is_some_and(|plugin| plugin.lock().access.attach(ctx, canvas));
+    if attached {
+        ctx.enable_accesskit();
+        ctx.request_repaint();
+    }
+    attached
 }

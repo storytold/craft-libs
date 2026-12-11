@@ -11,6 +11,10 @@ fn a_browser_accessibility_activation_updates_the_same_egui_control_and_closes_c
     let canvas = doc.create_element("canvas").unwrap().dyn_into::<web_sys::HtmlCanvasElement>().unwrap();
     doc.body().unwrap().append_child(&canvas).unwrap();
     let mut frames = Frames::new();
+    frames.frame(vec![], |ui| {
+        ui.label("Runtime without a registered canvas");
+    });
+    assert!(doc.query_selector("[data-craft-accessibility]").unwrap().is_none(), "a browser runtime must not adopt the only canvas by default");
     assert!(craft_ui_contract::runtime::egui::plugin::attach_accessibility_canvas(&frames.ctx, &canvas));
     let mut count = 0;
     let mut render = |frames: &mut Frames| {
