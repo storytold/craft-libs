@@ -5,6 +5,47 @@ use super::units::{length_pt, parse_color, size_of};
 use super::{Align, Document, FBlock, Flow, Fmt, Inline, Kind, ListInfo, Para, model};
 use craft_math::latex_text::latex_to_linear;
 
+// Each visit in the two backward bookmark scans, not the number of source bytes.
+#[cfg(test)]
+std::thread_local! {
+    static LABEL_SCAN_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// Each byte read while looking for an optional argument's `[`, its `]` and the text after it.
+#[cfg(test)]
+std::thread_local! {
+    static OPT_ARG_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` bytes read while reading optional arguments (tests check that they stay linear).
+fn opt_arg_reads(n: usize) {
+    #[cfg(test)]
+    OPT_ARG_READS.with(|reads| reads.set(reads.get().saturating_add(n)));
+    #[cfg(not(test))]
+    let _ = n;
+}
+
+// Each token visited while looking for the `}` that closes a `{…}` argument.
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static ARG_TOKEN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` tokens visited while looking for an argument's closing `}`.
+fn arg_token_reads(n: usize) {
+    #[cfg(test)]
+    ARG_TOKEN_READS.with(|reads| reads.set(reads.get().saturating_add(n)));
+    #[cfg(not(test))]
+    let _ = n;
+}
+
+/// `s` without its leading whitespace. Counts the whitespace and the byte after it as read.
+fn skip_blank(s: &str) -> &str {
+    let rest = s.trim_start();
+    opt_arg_reads(s.len().saturating_sub(rest.len()).saturating_add(1));
+    rest
+}
+
 // =============================================================================================
 // Import
 
@@ -16,100 +57,111 @@ pub fn import(bytes: &[u8]) -> Document {
     d
 }
 
-/// Commands dropped together with their arguments (layout and definitions, not text).
-const DROP_WITH_ARGS: &[&str] = &[
-    "documentclass",
-    "usepackage",
-    "RequirePackage",
-    "newcommand",
-    "renewcommand",
-    "providecommand",
-    "newcommand*",
-    "renewcommand*",
-    "providecommand*",
-    "newenvironment",
-    "renewenvironment",
-    "DeclareMathOperator",
-    "DeclareMathOperator*",
-    "def",
-    "let",
-    "setlength",
-    "addtolength",
-    "setcounter",
-    "addtocounter",
-    "stepcounter",
-    "refstepcounter",
-    "vspace",
-    "vspace*",
-    "hspace",
-    "hspace*",
-    "vskip",
-    "hskip",
-    "pagestyle",
-    "thispagestyle",
-    "pagenumbering",
-    "bibliographystyle",
-    "bibliography",
-    "addbibresource",
-    "printbibliography",
-    "input",
-    "include",
-    "includeonly",
-    "graphicspath",
-    "hypersetup",
-    "definecolor",
-    "geometry",
-    "numberwithin",
-    "newtheorem",
-    "newtheorem*",
-    "theoremstyle",
-    "phantom",
-    "hphantom",
-    "vphantom",
-    "index",
-    "nocite",
-    "addcontentsline",
-    "markboth",
-    "markright",
-    "linespread",
-    "setstretch",
-    "fancyhf",
-    "fancyhead",
-    "fancyfoot",
-    "lstset",
-    "captionsetup",
-    "setmainfont",
-    "setsansfont",
-    "setmonofont",
-    "newfontfamily",
-    "date",
-    "thanks",
-    "maketitle*",
-    "tableofcontents",
-    "listoffigures",
-    "listoftables",
-    "appendix",
-    "frontmatter",
-    "mainmatter",
-    "backmatter",
-    "cline",
-    "hline",
-    "toprule",
-    "midrule",
-    "bottomrule",
-    "cmidrule",
-    "addlinespace",
-    "endhead",
-    "endfirsthead",
-    "endfoot",
-    "endlastfoot",
-    "rowcolor",
-    "arraystretch",
-    "smallskip",
-    "medskip",
-    "bigskip",
-    "today",
-    "and",
+/// Commands dropped together with their arguments (layout and definitions, not text), each with
+/// the arguments it takes in order: `m` is one `{…}` group or command, and `o` is every `[…]` there.
+/// Text after the last argument stays text.
+pub(super) const DROP_WITH_ARGS: &[(&str, &str)] = &[
+    ("documentclass", "omo"),
+    ("usepackage", "omo"),
+    ("RequirePackage", "omo"),
+    ("newcommand", "mom"),
+    ("renewcommand", "mom"),
+    ("providecommand", "mom"),
+    ("newcommand*", "mom"),
+    ("renewcommand*", "mom"),
+    ("providecommand*", "mom"),
+    ("newenvironment", "momm"),
+    ("renewenvironment", "momm"),
+    ("DeclareMathOperator", "mm"),
+    ("DeclareMathOperator*", "mm"),
+    ("def", "m"),
+    ("let", ""),
+    ("setlength", "mm"),
+    ("addtolength", "mm"),
+    ("setcounter", "mm"),
+    ("addtocounter", "mm"),
+    ("stepcounter", "m"),
+    ("refstepcounter", "m"),
+    ("vspace", "m"),
+    ("vspace*", "m"),
+    ("hspace", "m"),
+    ("hspace*", "m"),
+    ("vskip", "m"),
+    ("hskip", "m"),
+    ("pagestyle", "m"),
+    ("thispagestyle", "m"),
+    ("pagenumbering", "m"),
+    ("bibliographystyle", "m"),
+    ("bibliography", "m"),
+    ("addbibresource", "om"),
+    ("printbibliography", "o"),
+    ("input", "m"),
+    ("include", "m"),
+    ("includeonly", "m"),
+    ("graphicspath", "m"),
+    ("hypersetup", "m"),
+    ("definecolor", "ommm"),
+    ("geometry", "m"),
+    ("numberwithin", "omm"),
+    ("newtheorem", "momo"),
+    ("newtheorem*", "mm"),
+    ("theoremstyle", "m"),
+    ("phantom", "m"),
+    ("hphantom", "m"),
+    ("vphantom", "m"),
+    ("index", "om"),
+    ("nocite", "m"),
+    ("addcontentsline", "mmm"),
+    ("markboth", "mm"),
+    ("markright", "m"),
+    ("linespread", "m"),
+    ("setstretch", "m"),
+    ("fancyhf", "om"),
+    ("fancyhead", "om"),
+    ("fancyfoot", "om"),
+    ("lstset", "m"),
+    ("captionsetup", "om"),
+    ("setmainfont", "omo"),
+    ("setsansfont", "omo"),
+    ("setmonofont", "omo"),
+    ("newfontfamily", "momo"),
+    ("date", "m"),
+    ("thanks", "m"),
+    ("hyphenation", "m"),
+    ("addvspace", "m"),
+    ("enlargethispage", "m"),
+    ("enlargethispage*", "m"),
+    ("selectlanguage", "m"),
+    ("newcounter", "mo"),
+    ("settowidth", "mm"),
+    ("settoheight", "mm"),
+    ("settodepth", "mm"),
+    ("maketitle*", ""),
+    ("tableofcontents", ""),
+    ("listoffigures", ""),
+    ("listoftables", ""),
+    ("appendix", ""),
+    ("frontmatter", ""),
+    ("mainmatter", ""),
+    ("backmatter", ""),
+    ("cline", "m"),
+    ("hline", ""),
+    ("toprule", "o"),
+    ("midrule", "o"),
+    ("bottomrule", "o"),
+    ("cmidrule", "om"),
+    ("addlinespace", "o"),
+    ("endhead", ""),
+    ("endfirsthead", ""),
+    ("endfoot", ""),
+    ("endlastfoot", ""),
+    ("rowcolor", "omo"),
+    ("arraystretch", ""),
+    ("smallskip", ""),
+    ("medskip", ""),
+    ("bigskip", ""),
+    ("today", ""),
+    ("and", ""),
 ];
 
 /// Paragraph-level context from the enclosing environments.
@@ -128,8 +180,9 @@ pub(super) struct Parser<'a> {
     fmt: Fmt,
     /// Paragraph context of the enclosing environments.
     ctx: Ctx,
-    /// Text that followed an optional argument's `]` in the same token, emitted next.
-    pending: Option<String>,
+    /// Text that followed an optional argument's `]` in the same token, emitted next. A slice
+    /// of the token, so reading `[]` after `[]` copies nothing.
+    pending: Option<&'a str>,
     /// Open lists: ordered?
     lists: Vec<bool>,
     page_break: bool,
@@ -172,7 +225,18 @@ impl<'a> Parser<'a> {
     /// [`MAX_ANCHOR_RUN`] in a row further ones are left out (thousands of labels with no text
     /// between them made reading a file take time quadratic in its size).
     fn anchor(&mut self, name: String) {
-        let run = self.para.inlines.iter().rev().take(MAX_ANCHOR_RUN).take_while(|i| matches!(i, Inline::Anchor(_))).count();
+        let run = self
+            .para
+            .inlines
+            .iter()
+            .rev()
+            .take(MAX_ANCHOR_RUN)
+            .take_while(|i| {
+                #[cfg(test)]
+                LABEL_SCAN_STEPS.with(|steps| steps.set(steps.get().saturating_add(1)));
+                matches!(i, Inline::Anchor(_))
+            })
+            .count();
         if run < MAX_ANCHOR_RUN {
             self.para.inlines.push(Inline::Anchor(name));
         }
@@ -180,7 +244,11 @@ impl<'a> Parser<'a> {
 
     fn text(&mut self, s: &str) {
         // Spaces collapse, and none start a paragraph (as in TeX).
-        let after_space = match self.para.inlines.iter().rev().find(|i| !matches!(i, Inline::Anchor(_))) {
+        let after_space = match self.para.inlines.iter().rev().find(|i| {
+            #[cfg(test)]
+            LABEL_SCAN_STEPS.with(|steps| steps.set(steps.get().saturating_add(1)));
+            !matches!(i, Inline::Anchor(_))
+        }) {
             Some(Inline::Text(t, _)) => t.is_empty() || t.ends_with([' ', '\n']),
             Some(_) => false,
             None => true,
@@ -228,48 +296,80 @@ impl<'a> Parser<'a> {
 
     /// The tokens of an optional `[…]` argument, if one follows.
     pub(super) fn opt_arg(&mut self) -> Option<String> {
-        let save = self.pos;
-        self.skip_spaces();
-        let Some(Tok::Text(s)) = self.t.get(self.pos) else {
-            self.pos = save;
-            return None;
-        };
-        if !s.starts_with('[') {
-            self.pos = save;
-            return None;
+        let t = self.t;
+        let mut out = String::new();
+        if let Some(p) = self.pending.take() {
+            // Text left after the previous argument's `]` comes first: in `\makebox[3cm][l]` the
+            // second argument is in the first one's token and waits there.
+            let Some(body) = skip_blank(p).strip_prefix('[') else {
+                self.pending = Some(p);
+                return None;
+            };
+            if self.close_opt(body, &mut out) {
+                return Some(out);
+            }
+        } else {
+            let save = self.pos;
+            self.skip_spaces();
+            let Some(Tok::Text(s)) = t.get(self.pos) else {
+                self.pos = save;
+                return None;
+            };
+            // LaTeX skips spaces before an optional argument, and in `\\begin{figure} [h]` the
+            // space and the `[` share one text token.
+            let Some(body) = skip_blank(s).strip_prefix('[') else {
+                self.pos = save;
+                return None;
+            };
+            self.pos += 1;
+            if self.close_opt(body, &mut out) {
+                return Some(out);
+            }
         }
         // Collect raw text up to the matching `]` (no nested brackets across tokens).
-        let mut out = String::new();
-        let mut first = true;
-        while let Some(tok) = self.t.get(self.pos) {
+        while let Some(tok) = t.get(self.pos) {
+            if matches!(tok, Tok::Par) {
+                break;
+            }
+            self.pos += 1;
             match tok {
                 Tok::Text(s) => {
-                    let s = if first { s.get(1..).unwrap_or("") } else { s.as_str() };
-                    first = false;
-                    if let Some(end) = s.find(']') {
-                        out.push_str(s.get(..end).unwrap_or(""));
-                        let rest = s.get(end + 1..).unwrap_or("").to_string();
-                        self.pos += 1;
-                        if !rest.trim().is_empty() {
-                            // The text after `]` comes next (tokens are shared, so it waits here).
-                            self.pending = Some(rest);
-                        }
+                    if self.close_opt(s, &mut out) {
                         return Some(out);
                     }
-                    out.push_str(s);
                 }
                 Tok::Open => out.push('{'),
                 Tok::Close => out.push('}'),
+                // A control space (`\ `, or `\` before a tab or a line end) is a space, as TeX
+                // sets it in a label.
+                Tok::Cmd(c) if c == " " => out.push(' '),
                 Tok::Cmd(c) => {
                     out.push('\\');
                     out.push_str(c);
                 }
-                Tok::Par => break,
                 _ => {}
             }
-            self.pos += 1;
         }
         Some(out)
+    }
+
+    /// Adds `s` to an optional argument's text up to its `]`. True when the `]` was there; the
+    /// text after it then comes next (tokens are shared, so it waits in `pending`).
+    fn close_opt(&mut self, s: &'a str, out: &mut String) -> bool {
+        let Some(end) = s.find(']') else {
+            opt_arg_reads(s.len());
+            out.push_str(s);
+            return false;
+        };
+        opt_arg_reads(end + 1);
+        out.push_str(s.get(..end).unwrap_or(""));
+        let rest = s.get(end + 1..).unwrap_or("");
+        // Checked from the start only: a no-break space stays in its token, so the end can be a
+        // long run of whitespace that every argument in a row would read again.
+        if !skip_blank(rest).is_empty() {
+            self.pending = Some(rest);
+        }
+        true
     }
 
     /// The tokens of a `{…}` argument (or a single token), consumed.
@@ -286,6 +386,7 @@ impl<'a> Parser<'a> {
                         Tok::Close => {
                             depth -= 1;
                             if depth == 0 {
+                                arg_token_reads(i + 1 - self.pos);
                                 self.pos = i + 1;
                                 return self.t.get(start..i).unwrap_or_default();
                             }
@@ -294,6 +395,7 @@ impl<'a> Parser<'a> {
                     }
                     i += 1;
                 }
+                arg_token_reads(i - self.pos);
                 self.pos = self.t.len();
                 self.t.get(start..).unwrap_or_default()
             }
@@ -355,45 +457,44 @@ impl<'a> Parser<'a> {
         self.fmt = saved_fmt;
     }
 
-    /// Skip every `[…]` and `{…}` argument that follows (and, for definitions, the macro name).
+    /// Skip a dropped command's arguments, as its `DROP_WITH_ARGS` entry lists them.
     fn drop_args(&mut self, name: &str) {
-        if matches!(name, "newcommand" | "renewcommand" | "providecommand" | "newcommand*" | "renewcommand*" | "providecommand*" | "def" | "let") {
-            self.skip_spaces();
-            if matches!(self.t.get(self.pos), Some(Tok::Cmd(_))) {
-                self.pos += 1;
-            }
-            if name == "let" {
+        if name == "let" {
+            for _ in 0..2 {
                 self.skip_spaces();
                 if matches!(self.t.get(self.pos), Some(Tok::Cmd(_))) {
                     self.pos += 1;
                 }
-                return;
             }
-            if name == "def" {
-                // `\def\x#1{…}`: the parameter text, then the body.
-                while matches!(self.t.get(self.pos), Some(Tok::Text(_))) {
-                    self.pos += 1;
-                }
+            return;
+        }
+        if name == "def" {
+            // `\def\x#1{…}`: the macro name and its parameter text come before the body.
+            self.skip_spaces();
+            if matches!(self.t.get(self.pos), Some(Tok::Cmd(_))) {
+                self.pos += 1;
+            }
+            while matches!(self.t.get(self.pos), Some(Tok::Text(_))) {
+                self.pos += 1;
             }
         }
-        loop {
+        let args = DROP_WITH_ARGS.iter().find(|(n, _)| *n == name).map_or("", |(_, a)| *a);
+        for kind in args.chars() {
+            if kind == 'o' {
+                // Text after a `]` waits in `pending`: another `[…]`, or the text that follows.
+                while self.opt_arg().is_some() {}
+                continue;
+            }
+            if self.pending.is_some() {
+                return;
+            }
             let save = self.pos;
             self.skip_spaces();
-            match self.t.get(self.pos) {
-                Some(Tok::Open) => {
-                    let _ = self.arg_tokens();
-                }
-                Some(Tok::Text(s)) if s.starts_with('[') => {
-                    let _ = self.opt_arg();
-                    if self.pending.is_some() {
-                        return;
-                    }
-                }
-                _ => {
-                    self.pos = save;
-                    return;
-                }
+            if !matches!(self.t.get(self.pos), Some(Tok::Open | Tok::Cmd(_))) {
+                self.pos = save;
+                return;
             }
+            let _ = self.arg_tokens();
         }
     }
 
@@ -409,7 +510,7 @@ impl<'a> Parser<'a> {
     /// Parse until `\end{env}` (when given), a closing brace at this level, or the end.
     fn flush_pending(&mut self) {
         if let Some(p) = self.pending.take() {
-            self.text(&ligatures(&p));
+            self.text(&ligatures(p));
         }
     }
 
@@ -512,7 +613,7 @@ impl<'a> Parser<'a> {
                     let mut chars = t.chars();
                     let first = chars.next().map(String::from).unwrap_or_default();
                     if !chars.as_str().is_empty() {
-                        self.pending = Some(chars.as_str().to_string());
+                        self.pending = Some(chars.as_str());
                     }
                     first
                 }
@@ -707,6 +808,36 @@ impl<'a> Parser<'a> {
                 self.flush();
                 self.text(&format!("[{}] ", label.unwrap_or(key)));
             }
+            "parbox" | "raisebox" | "scalebox" | "resizebox" | "resizebox*" | "rotatebox" => {
+                // The box's position, size, scale or angle place it; only its last argument is
+                // text.
+                match name {
+                    "parbox" => {
+                        let _ = self.opt_arg();
+                        let _ = self.opt_arg();
+                        let _ = self.opt_arg();
+                        let _ = self.arg_raw();
+                    }
+                    "raisebox" => {
+                        let _ = self.arg_raw();
+                        let _ = self.opt_arg();
+                        let _ = self.opt_arg();
+                    }
+                    "scalebox" => {
+                        let _ = self.arg_raw();
+                        let _ = self.opt_arg();
+                    }
+                    "rotatebox" => {
+                        let _ = self.opt_arg();
+                        let _ = self.arg_raw();
+                    }
+                    _ => {
+                        let _ = self.arg_raw();
+                        let _ = self.arg_raw();
+                    }
+                }
+                self.with_arg(|_| {});
+            }
             "multicolumn" | "multirow" => {
                 // Outside a tabular: keep the content.
                 let _ = self.arg_raw();
@@ -715,7 +846,7 @@ impl<'a> Parser<'a> {
                 self.with_arg(|_| {});
             }
             "begin" | "end" => {}
-            n if DROP_WITH_ARGS.contains(&n) => self.drop_args(n),
+            n if DROP_WITH_ARGS.iter().any(|(d, _)| *d == n) => self.drop_args(n),
             _ => {
                 // Unknown: drop the command, keep its arguments' text.
                 let _ = self.opt_arg();
@@ -815,6 +946,11 @@ impl<'a> Parser<'a> {
             | "proposition" => {
                 // Floats and boxes: their content, in order.
                 let _ = self.opt_arg();
+                if name == "minipage" {
+                    // `[position][height][inner position]`.
+                    let _ = self.opt_arg();
+                    let _ = self.opt_arg();
+                }
                 if matches!(name, "minipage" | "subfigure" | "multicols" | "multicols*") {
                     let _ = self.arg_raw();
                 }
@@ -911,4 +1047,85 @@ pub fn parse(src: &str) -> Flow {
 
 fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The backward bookmark scans grow linearly with a run of labels.
+    /// Count the actual scan visits so machine speed cannot decide whether this test passes.
+    #[test]
+    fn latex_labels_in_a_row_are_read_in_linear_time() -> Result<(), &'static str> {
+        let counted = |src: &str| {
+            LABEL_SCAN_STEPS.with(|steps| steps.set(0));
+            assert!(import(src.as_bytes()).body.len() <= 2);
+            LABEL_SCAN_STEPS.with(std::cell::Cell::get)
+        };
+        let cases: [fn(usize) -> String; 3] =
+            [|n| "\\label{a} ".repeat(n) + "x", |n| "\\label{a}".repeat(n) + "x", |n| "\\hypertarget{a}{} ".repeat(n)];
+        let counts: Vec<_> = cases
+            .into_iter()
+            .map(|make| {
+                let n = 128;
+                (counted(&make(n)), counted(&make(n * 8)))
+            })
+            .collect();
+        let d = import("\\label{one}First \\label{two}second \\label{three}third.".as_bytes());
+        let p = d.para_at(&craft_wordmodel::Pos::body(0, 0)).ok_or("the imported paragraph is missing")?;
+        let names: Vec<&str> = p
+            .objects
+            .iter()
+            .filter_map(|o| if let craft_wordmodel::InlineObject::BookmarkStart { name } = o { Some(name.as_str()) } else { None })
+            .collect();
+        assert_eq!(names, ["one", "two", "three"]);
+        assert_eq!(d.plain_text(craft_wordmodel::StoryRef::Body).replace('\u{FFFC}', ""), "First second third.");
+        for (shape, (small, large)) in counts.into_iter().enumerate() {
+            // Eight times the labels may double the linear ratio while the bounded scans
+            // reach their steady state; a quadratic rescan instead approaches 64 times.
+            assert!(small > 0 && large > small && large <= small * 16, "label shape {shape}: {small} scan visits at n, {large} at 8n");
+        }
+        Ok(())
+    }
+
+    /// Empty optional arguments in a row after a definition are skipped in linear time: the text after
+    /// each `]` is read where it lies in the token, not copied, and a run of no-break spaces at the
+    /// token's end is not read again for each argument. The bytes read are counted, not timed.
+    #[test]
+    fn latex_optional_arguments_in_a_row_are_read_in_linear_time() {
+        let counted = |src: &str| {
+            OPT_ARG_READS.with(|reads| reads.set(0));
+            assert!(import(src.as_bytes()).body.len() <= 2);
+            OPT_ARG_READS.with(std::cell::Cell::get)
+        };
+        let cases: [fn(usize) -> String; 3] = [
+            |n| "\\newcommand{\\foo}".to_string() + &"[]".repeat(n) + "x",
+            |n| "\\usepackage".to_string() + &"[] ".repeat(n) + "x",
+            |n| "\\newcommand{\\foo}".to_string() + &"[]".repeat(n) + &"\u{a0}".repeat(n) + "\n\nx",
+        ];
+        for (shape, make) in cases.into_iter().enumerate() {
+            assert_eq!(import(make(3).as_bytes()).plain_text(Default::default()), "x", "shape {shape}");
+            let (small, large) = (counted(&make(1_000)), counted(&make(8_000)));
+            // Each source byte is read a few times at most; a rescan of the rest of the token for
+            // each argument reads millions of bytes at 8,000 arguments.
+            let size = make(8_000).len();
+            assert!(small > 0 && large <= size * 3, "shape {shape}: {large} bytes read for a source of {size}");
+            assert!(large <= small * 16, "shape {shape}: {small} bytes read at 1,000 arguments, {large} at 8,000");
+        }
+    }
+
+    /// A run of `\begin{` never closed is read in linear time: the search for each one's `}` reads
+    /// a bounded number of bytes, counted here rather than timed.
+    #[test]
+    fn unclosed_begin_braces_in_a_row_are_read_in_linear_time() {
+        use crate::lex::ENV_NAME_READS;
+        let counted = |n: usize| {
+            ENV_NAME_READS.with(|reads| reads.set(0));
+            let _ = import("\\begin{".repeat(n).as_bytes());
+            ENV_NAME_READS.with(std::cell::Cell::get)
+        };
+        let (small, large) = (counted(1_000), counted(8_000));
+        assert!(small > 0 && large <= 8_000 * 65, "{large} bytes read for 8,000 unclosed braces");
+        assert!(large <= small * 16, "{small} bytes read for 1,000 unclosed braces, {large} for 8,000");
+    }
 }

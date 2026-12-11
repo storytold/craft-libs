@@ -56,8 +56,17 @@ pub(crate) fn iter(grpprl: &[u8]) -> impl Iterator<Item = Prl<'_>> {
         }?;
         let operand = after.get(..len)?;
         rest = &after[len.min(after.len())..];
+        #[cfg(test)]
+        DECODED.with(|n| n.set(n.get() + 1));
         Some(Prl { op, operand })
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The Prls [`iter`] has decoded on this thread: the reader's work, which a trial can bound
+    /// where wall time would depend on the machine's load.
+    pub(crate) static DECODED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A ToggleOperand value: 0 = off, 1 = on, 0x80 = leave unchanged, 0x81 = invert.
@@ -86,6 +95,8 @@ pub(crate) fn from_prm0(isprm: u8) -> Option<u16> {
         0x09 => 0x2407, // sprmPFPageBreakBefore
         0x33 => 0x2435, // sprmPWidowControl (low byte of the operand is the value)
         0x78 => 0x2640, // sprmPOutLvl
+        0x41 => 0x0800, // sprmCFRMarkDel
+        0x42 => 0x0801, // sprmCFRMarkIns
         0x4D => 0x2A0C, // sprmCHighlight
         0x55 => 0x0835, // sprmCFBold
         0x56 => 0x0836, // sprmCFItalic

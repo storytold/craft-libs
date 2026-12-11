@@ -1,6 +1,7 @@
 //! Reading: the pull reader over `quick-xml`, the tree builder on top of it, and streaming.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use quick_xml::Reader;
@@ -8,10 +9,14 @@ use quick_xml::events::{BytesStart, Event as Q};
 
 use crate::Error;
 use crate::tree::{El, Node, Pat, local_of};
-use crate::write::is_xml_char;
+use crate::write::{is_name, is_xml_char};
 
 /// The namespace the `xml` prefix is always bound to.
 pub const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+/// [`Events::scope_ids`] id of the XML namespace, bound to `xml:` without a declaration.
+const XML_NS_ID: usize = usize::MAX;
+/// Expanded-name id of an attribute in no namespace (or with an undeclared prefix).
+const NO_NS_ID: usize = usize::MAX - 1;
 
 /// What the reader refuses to exceed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,7 +187,8 @@ pub struct Options<'a> {
     /// element whatever its name, an end tag with nothing open is skipped, elements still open
     /// at the end of the input are closed, reading stops when the root element ends, a
     /// malformed attribute is skipped, and bytes that are not UTF-8 become U+FFFD. Strict: each
-    /// of those is an error, as are a second root element and text outside the root.
+    /// of those is an error, as are a second root element, text outside the root, and an
+    /// ampersand that starts no reference in text or an attribute value.
     pub strict: bool,
     /// Require closing tags to match their opening tags, and reject unclosed elements at EOF,
     /// while keeping the other lenient behaviors (including stopping after the first root).
@@ -197,8 +203,9 @@ pub struct Options<'a> {
     pub pis: bool,
     /// Keep comments inside the root element as [`Node::Comment`].
     pub comments: bool,
-    /// Drop the text of an element that has child elements when all of it is whitespace: the
-    /// indentation of an indented document.
+    /// If an element has child elements and all of its character data consists of spaces, tabs,
+    /// carriage returns, or line feeds, the reader drops its ordinary text nodes. CDATA nodes retained
+    /// by [`Self::cdata`] remain.
     pub drop_blank_text: bool,
     /// For [`Options::parse_streaming`]: how far below the root an element may be and still be
     /// handed out. 2 by default: children and grandchildren of the root.
@@ -342,8 +349,10 @@ fn doctype_refused(input: &[u8], policy: Doctype) -> bool {
     let mut at = 0;
     while at < input.len() {
         let Some(rel) = input.get(at..).and_then(|bytes| bytes.iter().position(|b| *b == b'<')) else {
+            scanned(input.len() - at);
             break;
         };
+        scanned(rel + 1);
         at += rel;
         let Some(rest) = input.get(at..) else { break };
         if rest.starts_with(b"<!--") {
@@ -371,13 +380,43 @@ fn doctype_refused(input: &[u8], policy: Doctype) -> bool {
 fn after(input: &[u8], start: usize, terminator: &[u8]) -> usize {
     input
         .get(start..)
-        .and_then(|rest| rest.windows(terminator.len()).position(|w| w == terminator))
+        .and_then(|rest| {
+            rest.windows(terminator.len()).position(|w| {
+                scanned(1);
+                w == terminator
+            })
+        })
         .map_or(input.len(), |i| start + i + terminator.len())
+}
+
+// The places of the input `doctype_refused` and its helpers look at on this thread: each byte one
+// of them reads, or each window `after` compares. Past the limit a test sets, the count fails the
+// test at once rather than after the rest of the work.
+#[cfg(test)]
+std::thread_local! {
+    static SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SCAN_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+#[inline]
+fn scanned(count: usize) {
+    #[cfg(test)]
+    {
+        let read = SCANNED.with(|scanned| {
+            scanned.set(scanned.get().saturating_add(count));
+            scanned.get()
+        });
+        let limit = SCAN_LIMIT.with(std::cell::Cell::get);
+        assert!(read <= limit, "{read} places read, more than the {limit} allowed");
+    }
+    #[cfg(not(test))]
+    let _ = count;
 }
 
 fn after_instruction(input: &[u8], mut at: usize) -> usize {
     let mut quote = None;
     while let Some(&byte) = input.get(at) {
+        scanned(1);
         if let Some(q) = quote {
             if byte == q {
                 quote = None;
@@ -396,6 +435,7 @@ fn doctype_end(input: &[u8], mut at: usize) -> (usize, bool) {
     let mut quote = None;
     let mut subset = false;
     while let Some(&byte) = input.get(at) {
+        scanned(1);
         if let Some(q) = quote {
             if byte == q {
                 quote = None;
@@ -415,6 +455,7 @@ fn doctype_end(input: &[u8], mut at: usize) -> (usize, bool) {
 fn after_markup(input: &[u8], mut at: usize) -> usize {
     let mut quote = None;
     while let Some(&byte) = input.get(at) {
+        scanned(1);
         if let Some(q) = quote {
             if byte == q {
                 quote = None;
@@ -469,6 +510,10 @@ pub struct Events<'o, 'i> {
     end_names: bool,
     open: Vec<Open>,
     scope: Vec<(String, String)>,
+    /// For each binding in `scope`, an id shared by every binding of an equal URI (the index of
+    /// the first such binding, or [`XML_NS_ID`]), with the URI's hash. Strict reads compare
+    /// expanded attribute names by this id instead of copying the URI for each attribute.
+    scope_ids: Vec<(u64, usize)>,
     /// The end of an empty element, due after its start.
     pending: bool,
     /// Whether a root element has started.
@@ -496,11 +541,11 @@ impl<'o, 'i> Events<'o, 'i> {
         // The checks a strict read wants are made here, where the answer can be lenient.
         cfg.check_end_names = false;
         cfg.allow_unmatched_ends = true;
-        cfg.allow_dangling_amp = true;
+        cfg.allow_dangling_amp = !opts.strict;
         cfg.trim_text_start = false;
         cfg.trim_text_end = false;
         cfg.expand_empty_elements = false;
-        Events { reader, opts, end_names, open: Vec::new(), scope: Vec::new(), pending: false, rooted: false, span: 0..0 }
+        Events { reader, opts, end_names, open: Vec::new(), scope: Vec::new(), scope_ids: Vec::new(), pending: false, rooted: false, span: 0..0 }
     }
 
     /// The bytes of the input the last event was read from. Both events of an empty element
@@ -580,6 +625,9 @@ impl<'o, 'i> Events<'o, 'i> {
             Q::CData(t) => Event::CData(line_ends(self.decode(&t)?)),
             Q::GeneralRef(r) => {
                 let name = self.decode(&r)?;
+                if self.opts.strict && !reference_token(&name) {
+                    return self.syntax("an ampersand starts no reference");
+                }
                 match entity(&name) {
                     Some(c) => Event::Text(c.to_string()),
                     None => match self.unknown(&name)? {
@@ -614,6 +662,7 @@ impl<'o, 'i> Events<'o, 'i> {
     fn end(&mut self) -> Event {
         let (scope, name) = self.open.pop().map_or((0, String::new()), |o| (o.scope, o.name));
         self.scope.truncate(scope);
+        self.scope_ids.truncate(scope);
         Event::End { name }
     }
 
@@ -652,7 +701,13 @@ impl<'o, 'i> Events<'o, 'i> {
     }
 
     fn attr_value(&self, raw: &[u8]) -> Result<String, Error> {
-        match decode_refs(&self.decode(raw)?, true, self.opts.unknown_entity) {
+        let value = self.decode(raw)?;
+        // References cannot cross another ampersand. Check disjoint segments so hostile runs
+        // stay linear, independently of how complete undefined references are handled below.
+        if self.opts.strict && value.split('&').skip(1).any(|part| !part.split_once(';').is_some_and(|(name, _)| reference_token(name))) {
+            return self.syntax("an ampersand starts no reference");
+        }
+        match decode_refs(&value, true, self.opts.unknown_entity) {
             Ok(v) => Ok(v),
             Err(name) => Err(Error::UnknownEntity { at: self.span.start, name }),
         }
@@ -669,6 +724,7 @@ impl<'o, 'i> Events<'o, 'i> {
             if is_ns_decl(key) {
                 let prefix = self.decode(key.get(6..).unwrap_or_default())?.into_owned();
                 let uri = self.attr_value(&a.value)?;
+                self.scope_ids.push(self.uri_id(&uri));
                 self.scope.push((prefix, uri));
             }
         }
@@ -678,6 +734,20 @@ impl<'o, 'i> Events<'o, 'i> {
             return Err(Error::TooManyAttrs(self.opts.limits.max_attrs));
         }
         Ok(())
+    }
+
+    /// The id an expanded name uses for `uri`: one hash and at most one full comparison per
+    /// declaration, so a long URI costs its length once however many attributes use it.
+    fn uri_id(&self, uri: &str) -> (u64, usize) {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        uri.hash(&mut h);
+        let hash = h.finish();
+        if uri == XML_NS {
+            return (hash, XML_NS_ID);
+        }
+        let first = self.scope_ids.iter().zip(&self.scope).position(|((h, _), (_, u))| *h == hash && u == uri);
+        (hash, first.map_or(self.scope.len(), |i| self.scope_ids.get(i).map_or(i, |(_, id)| *id)))
     }
 
     /// In a strict read: is the reader before or after the root element?
@@ -699,7 +769,7 @@ impl<'o, 'i> Events<'o, 'i> {
             _ => None,
         };
         let scope = self.scope.len();
-        if canonical.is_some() {
+        if canonical.is_some() || self.opts.strict {
             self.declare(e)?;
         }
         let raw = e.name();
@@ -707,6 +777,8 @@ impl<'o, 'i> Events<'o, 'i> {
         let mut out = Vec::new();
         let mut attrs = e.attributes();
         attrs.with_checks(false);
+        let mut raw_names = BTreeSet::new();
+        let mut expanded_names = BTreeSet::new();
         for (seen, a) in attrs.enumerate() {
             if seen >= limits.max_attrs {
                 return Err(Error::TooManyAttrs(limits.max_attrs));
@@ -718,6 +790,30 @@ impl<'o, 'i> Events<'o, 'i> {
             };
             let key = a.key.as_ref();
             let decl = is_ns_decl(key);
+            if self.opts.strict {
+                let raw_key = self.decode(key)?;
+                if !raw_names.insert(raw_key.to_string()) {
+                    return self.syntax(format!("duplicate attribute `{raw_key}`"));
+                }
+                if !decl {
+                    // Default namespaces do not apply to attributes. Keep undeclared prefixes
+                    // distinct so standalone fragments retain the reader's existing behaviour.
+                    let expanded = match raw_key.split_once(':') {
+                        Some(("xml", local)) => (XML_NS_ID, local),
+                        Some((prefix, local)) => self
+                            .scope
+                            .iter()
+                            .zip(&self.scope_ids)
+                            .rev()
+                            .find(|((p, _), _)| p == prefix)
+                            .map_or((NO_NS_ID, raw_key.as_ref()), |(_, (_, id))| (*id, local)),
+                        None => (NO_NS_ID, raw_key.as_ref()),
+                    };
+                    if !expanded_names.insert((expanded.0, expanded.1.to_string())) {
+                        return self.syntax(format!("duplicate expanded attribute `{raw_key}`"));
+                    }
+                }
+            }
             if decl && !self.opts.ns_decls {
                 continue;
             }
@@ -838,7 +934,10 @@ impl Builder<'_, '_> {
         let (mark, attrs_mark, elements_mark) = self.marks.pop().unwrap_or((0, 0, 0));
         if self.opts.drop_blank_text && el.children.iter().any(|n| matches!(n, Node::El(_))) {
             let is_text = |n: &Node| matches!(n, Node::Text(_));
-            if el.children.iter().all(|n| !is_text(n) || matches!(n, Node::Text(t) if t.trim().is_empty())) {
+            if el.children.iter().all(|node| match node {
+                Node::Text(text) | Node::CData(text) => text.trim_matches([' ', '\t', '\r', '\n']).is_empty(),
+                _ => true,
+            }) {
                 let before = el.children.len();
                 el.children.retain(|n| !is_text(n));
                 self.kept = self.kept.saturating_sub(before - el.children.len());
@@ -903,6 +1002,16 @@ pub fn entity(name: &str) -> Option<char> {
     char::from_u32(code).filter(|c| is_xml_char(*c))
 }
 
+// Syntax and resolution are separate: a well-spelled reference may still be unknown or
+// name a character XML cannot carry. Keep that decision with the existing entity policy.
+fn reference_token(name: &str) -> bool {
+    if let Some(number) = name.strip_prefix('#') {
+        let (digits, hex) = number.strip_prefix('x').map_or((number, false), |digits| (digits, true));
+        return !digits.is_empty() && digits.bytes().all(|b| if hex { b.is_ascii_hexdigit() } else { b.is_ascii_digit() });
+    }
+    is_name(name)
+}
+
 /// Resolves the references in `s`, and with `attr` turns literal whitespace into spaces as
 /// attribute-value normalisation does. An `&` that starts no reference stays as it is. `Err` is
 /// the name of an unknown entity under [`UnknownEntity::Error`].
@@ -947,4 +1056,24 @@ fn decode_refs(s: &str, attr: bool, unknown: UnknownEntity) -> Result<String, St
 /// starts with `&` stays as it is.
 pub fn unescape(s: &str) -> String {
     decode_refs(s, false, UnknownEntity::Literal).unwrap_or_else(|_| s.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Looking for an internal subset reads each place of the input once, however many markers a
+    /// comment holds or how many never close.
+    #[test]
+    fn looking_for_an_internal_subset_is_linear_in_the_input() {
+        let marker = "<!DOCTYPE ";
+        let in_comment = format!("<!--{}--><x/>", marker.repeat(100_000));
+        let unclosed = format!("<x>{}", marker.repeat(100_000));
+        for input in [in_comment, unclosed] {
+            SCANNED.with(|scanned| scanned.set(0));
+            SCAN_LIMIT.with(|limit| limit.set(input.len()));
+            assert!(!doctype_refused(input.as_bytes(), Doctype::RejectInternalSubset));
+            SCAN_LIMIT.with(|limit| limit.set(usize::MAX));
+        }
+    }
 }

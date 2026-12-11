@@ -35,15 +35,19 @@ struct RawLvl {
     xst: Vec<u16>,
 }
 
-/// A bullet level's character, with the 0xF000 flag bits stripped and the common
-/// Symbol/Wingdings glyphs mapped to their Unicode equivalents so every font renders them.
+/// A bullet level's character: a symbol-font character (0xF000 to 0xF0FF, the font's own code
+/// in the low byte) with the common Symbol/Wingdings glyphs mapped to their Unicode equivalents
+/// so every font renders them; any other character is itself.
 fn bullet_char(c: u16) -> char {
-    match c & 0x0FFF {
+    if !(0xF000..=0xF0FF).contains(&c) {
+        return char::from_u32(u32::from(c)).unwrap_or('\u{2022}');
+    }
+    match c & 0x00FF {
         0xB7 => '\u{2022}',        // Symbol bullet
         0xA7 => '\u{25AA}',        // Wingdings small square
         0x6F => '\u{25CB}',        // Symbol open circle
         0x77 | 0x78 => '\u{25CF}', // Wingdings filled circles
-        other => char::from_u32(other as u32).unwrap_or('\u{2022}'),
+        other => char::from_u32(u32::from(other)).unwrap_or('\u{2022}'),
     }
 }
 
@@ -51,7 +55,7 @@ fn bullet_char(c: u16) -> char {
 /// 0x00 to 0x27 run in the order of ST_NumberFormat (decimal, upperRoman … 0x16 decimalZero, 0x17
 /// bullet … 0x25 chineseCounting, 0x26 chineseLegalSimplified, 0x27 chineseCountingThousand);
 /// later codes are drawn as decimal.
-fn num_format(nfc: u8) -> NumFormat {
+pub(crate) fn num_format(nfc: u8) -> NumFormat {
     match nfc {
         0xFF => NumFormat::None,
         0x00..=0x27 => NumFormat::ALL.get(nfc as usize).copied().unwrap_or(NumFormat::Decimal),
@@ -103,13 +107,15 @@ fn parse_plf_lst(table: &[u8], fc: u32) -> Vec<ListDef> {
     let at = fc as usize;
     let Some(c_lst) = table.get(at..at.saturating_add(2)).map(|b| u16::from_le_bytes([b[0], b[1]])) else { return Vec::new() };
     let c_lst = c_lst as usize;
-    if c_lst == 0 || c_lst > MAX_LISTS {
+    if c_lst == 0 {
         return Vec::new();
     }
-    let mut defs = Vec::with_capacity(c_lst);
+    // Past the cap only the first MAX_LISTS lists are kept; the LVLs still follow all cLst LSTFs.
+    let kept = c_lst.min(MAX_LISTS);
+    let mut defs = Vec::with_capacity(kept);
     // LSTF: lsid i32, tplc, rgistdPara[9], flags byte (bit 0 = fSimpleList), grfhic.
-    let mut counts = Vec::with_capacity(c_lst);
-    for i in 0..c_lst {
+    let mut counts = Vec::with_capacity(kept);
+    for i in 0..kept {
         let f = at.saturating_add(2).saturating_add(i.saturating_mul(28));
         let lsid = table.get(f..f.saturating_add(4)).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]])).unwrap_or(-1);
         let simple = table.get(f.saturating_add(26)).copied().unwrap_or(0) & 1 != 0;
@@ -163,10 +169,11 @@ fn parse_lvl(table: &[u8], at: usize) -> Option<(RawLvl, usize)> {
 fn parse_plf_lfo(table: &[u8], fc: u32, defs: &[ListDef], numbering: &mut Numbering, fonts: &[String]) {
     let at = fc as usize;
     let Some(lfo_mac) = table.get(at..at.saturating_add(4)).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])) else { return };
-    let lfo_mac = lfo_mac.min(MAX_LISTS as u32) as usize;
-    let mut lsids = Vec::with_capacity(lfo_mac);
-    let mut clfolvls = Vec::with_capacity(lfo_mac);
-    for i in 0..lfo_mac {
+    let lfo_mac = lfo_mac as usize;
+    let kept = lfo_mac.min(MAX_LISTS);
+    let mut lsids = Vec::with_capacity(kept);
+    let mut clfolvls = Vec::with_capacity(kept);
+    for i in 0..kept {
         let f = at.saturating_add(4).saturating_add(i.saturating_mul(16));
         let lsid = table.get(f..f.saturating_add(4)).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]])).unwrap_or(-1);
         let clfolvl = table.get(f.saturating_add(12)).copied().unwrap_or(0);
@@ -175,15 +182,15 @@ fn parse_plf_lfo(table: &[u8], fc: u32, defs: &[ListDef], numbering: &mut Number
     }
     let mut off = at.saturating_add(4).saturating_add(lfo_mac.saturating_mul(16));
     for (i, (&lsid, &clfolvl)) in lsids.iter().zip(&clfolvls).enumerate() {
+        // Every LFOData begins with a CP, even when its list was dropped or it has no levels.
+        off = off.saturating_add(4);
         let Some(def) = defs.iter().position(|d| d.lsid == lsid) else {
             // Keep the LFOData walk in step even for unknown lists.
             off = skip_lfodatas(table, off, clfolvl);
             continue;
         };
-        // LFOData: cp u32, then clfolvl × LFOLVL.
         let mut start_overrides = Vec::new();
         let mut overrides = Vec::new();
-        off = off.saturating_add(4);
         for _ in 0..(clfolvl as usize).min(MAX_LFO_LVL) {
             let Some(hdr) = table.get(off..off.saturating_add(8)) else { break };
             let i_start = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
