@@ -1,19 +1,28 @@
 //! Stories of `Timeline`: a 30 s sequence at 29.97 drop-frame over an in-memory model: V1 and V2 with four clips (one
-//! selected, one disabled), A1 and A2 with two, a marker, In and Out set and the playhead at 5 s.
+//! selected, one disabled), A1 and A2 with two, a marker, In and Out set and the playhead at 5 s. The titled stories add
+//! transitions, picked edit points and a gap, value lines, a tool chooser, a locked track and drops to that sequence.
 
 use super::{Timeline, TimelineEdit, TopStrip};
-use crate::clips::ClipEdit;
+use crate::clips::{ClipEdge, ClipEdit, TrimKind};
 use crate::markers::{Marker, MarkerColor, MarkerId};
-use crate::model::{ClipId, ClipInfo, TimelineModel, TrackId, TrackInfo, TrackKind};
+use crate::model::{ClipId, ClipInfo, EditPointInfo, TimelineModel, TrackId, TrackInfo, TrackKind, ValueKey, ValueLineInfo};
 use crate::rates::FrameRate;
 use crate::time::{Tick, TimeRange, TimeView};
 use crate::timecode::TimeFormat;
-use craft_behavior::{ColumnWidth, Proposal, Selection, SelectionModel as _};
-use craft_ui::contract::{Show as _, ShowContainer as _};
+use crate::ui::clips::TimelineTool;
+use crate::ui::drops::{DropHover, DropPreview};
+use crate::ui::transition::{TransitionEdit, TransitionInfo};
+use craft_behavior::{ColumnWidth, IconId, Proposal, Selection, SelectionModel as _};
+use craft_ui::buttons::ToggleButton;
+use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
+use craft_ui::layout_components::Row;
+use craft_ui::primitives::IconSpec;
+use craft_ui::runtime::drag::OsFiles;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
-use egui::Ui;
-use std::sync::{Arc, Mutex};
+use egui::{Rect, Ui};
+use std::cell::Cell;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 const RATE: FrameRate = FrameRate::FPS_29_97;
 const SEQUENCE_SECONDS: f64 = 30.0;
@@ -50,8 +59,36 @@ struct ClipData {
     enabled: bool,
 }
 
-/// The sample sequence: the model the panel reads and the edits are applied to.
-struct Sequence {
+/// The points and keys of a value line.
+struct LineData {
+    points: Vec<(Tick, f32)>,
+    keys: Vec<ValueKey>,
+}
+
+impl LineData {
+    /// A line through `points` with a key at each inner point.
+    fn through(points: &[(f64, f32)]) -> Self {
+        let points: Vec<(Tick, f32)> = points.iter().map(|&(at, position)| (secs(at), position)).collect();
+        let inner = points.len().saturating_sub(1);
+        let keys = points.iter().take(inner).skip(1).map(|&(at, position)| ValueKey::new(at, position)).collect();
+        LineData { points, keys }
+    }
+
+    fn info(&self, key: &'static str) -> ValueLineInfo<'_> {
+        ValueLineInfo::new(&self.points, &self.keys, key).name("Volume")
+    }
+}
+
+/// A clip a story drags onto the tracks.
+#[derive(Clone, Debug)]
+struct MediaItem(&'static str);
+
+/// How long a dropped item's clip is.
+const MEDIA_SECONDS: f64 = 4.0;
+
+/// The sample sequence: the model the panel reads and the edits are applied to, and the model the pattern's
+/// registration probe names.
+pub(super) struct Sequence {
     tracks: Vec<TrackData>,
     clips: Vec<ClipData>,
     markers: Vec<Marker>,
@@ -60,6 +97,11 @@ struct Sequence {
     playhead: Tick,
     header_width: Option<ColumnWidth>,
     divider: Option<f32>,
+    transitions: Vec<(TrackId, TransitionInfo)>,
+    edit_picks: Vec<EditPointInfo>,
+    gap: Option<(TrackId, TimeRange)>,
+    clip_level: Option<(ClipId, LineData)>,
+    track_level: Option<(TrackId, LineData)>,
 }
 
 impl TimelineModel for Sequence {
@@ -97,6 +139,9 @@ impl TimelineModel for Sequence {
                     enabled: Some(true),
                     muted: audio.then_some(t.muted),
                     solo: audio.then_some(false),
+                    source_patch: None,
+                    actions: &[],
+                    detail: None,
                 }
             })
             .collect()
@@ -114,6 +159,7 @@ impl TimelineModel for Sequence {
                 label: Some(MarkerColor(c.label)),
                 enabled: c.enabled,
                 source: Some(span((c.range.start.seconds() - 3.0).max(0.0), c.range.end().seconds() + 3.0)),
+                ..Default::default()
             })
             .collect()
     }
@@ -135,6 +181,28 @@ impl TimelineModel for Sequence {
 
     fn in_out(&self) -> (Option<Tick>, Option<Tick>) {
         (Some(secs(2.0)), Some(secs(22.0)))
+    }
+
+    fn edit_point_selection(&self) -> Vec<EditPointInfo> {
+        self.edit_picks.clone()
+    }
+
+    fn selected_gap(&self) -> Option<(TrackId, TimeRange)> {
+        self.gap
+    }
+
+    fn clip_line(&self, clip: ClipId) -> Option<ValueLineInfo<'_>> {
+        let (_, line) = self.clip_level.as_ref().filter(|(id, _)| *id == clip)?;
+        Some(line.info("clip.volume"))
+    }
+
+    fn track_line(&self, track: TrackId) -> Option<ValueLineInfo<'_>> {
+        let (_, line) = self.track_level.as_ref().filter(|(id, _)| *id == track)?;
+        Some(line.info("track.volume"))
+    }
+
+    fn transitions(&self, track: TrackId, visible: TimeRange) -> Vec<TransitionInfo> {
+        self.transitions.iter().filter(|(on, t)| *on == track && t.span.overlaps(&visible)).map(|(_, t)| t.clone()).collect()
     }
 }
 
@@ -163,13 +231,55 @@ fn sample_sequence(points_per_second: f64) -> Sequence {
             name: "Check this cut".into(),
             comment: String::new(),
             color: MarkerColor(0),
+            custom: None,
         }],
         selection: Selection::single(ClipId(2)),
         view: TimeView::new(Tick::ZERO, points_per_second),
         playhead: secs(5.0),
         header_width: None,
         divider: None,
+        transitions: Vec::new(),
+        edit_picks: Vec::new(),
+        gap: None,
+        clip_level: None,
+        track_level: None,
     }
+}
+
+/// The sample with a dissolve across V1's cut and a selected dip at the end of V2's title.
+fn with_transitions(points_per_second: f64) -> Sequence {
+    let mut sequence = sample_sequence(points_per_second);
+    sequence.transitions = vec![
+        (V1, TransitionInfo::new(1, span(11.0, 13.0), secs(12.0)).name("Cross Dissolve")),
+        (V2, TransitionInfo::new(2, span(8.0, 9.0), secs(9.0)).name("Dip to Black").selected(true)),
+    ];
+    sequence
+}
+
+/// The sample with V1's cut picked as a roll and the gap between V2's clips picked.
+fn with_edit_points(points_per_second: f64) -> Sequence {
+    let mut sequence = sample_sequence(points_per_second);
+    sequence.edit_picks =
+        vec![EditPointInfo::new(ClipId(1), ClipEdge::Out, TrimKind::Roll), EditPointInfo::new(ClipId(2), ClipEdge::In, TrimKind::Roll)];
+    sequence.gap = Some((V2, span(9.0, 14.0)));
+    sequence
+}
+
+/// The sample with a volume line on A1's clip and one on the A2 track.
+fn with_lines(points_per_second: f64) -> Sequence {
+    let mut sequence = sample_sequence(points_per_second);
+    sequence.clip_level = Some((ClipId(5), LineData::through(&[(0.0, 0.6), (10.0, 0.6), (12.0, 0.3), (22.0, 0.3)])));
+    sequence.track_level = Some((A2, LineData::through(&[(1.0, 0.5), (15.0, 0.7), (29.0, 0.5)])));
+    sequence
+}
+
+/// The sample with V2 locked.
+fn with_locked_track(points_per_second: f64) -> Sequence {
+    let mut sequence = sample_sequence(points_per_second);
+    for track in sequence.tracks.iter_mut().filter(|track| track.id == V2) {
+        track.locked = true;
+    }
+    sequence
 }
 
 impl Sequence {
@@ -193,6 +303,27 @@ impl Sequence {
                     }
                 }
             }
+            TimelineEdit::Transition(event) => {
+                if let Some(TransitionEdit::Span { id, span, .. }) = event.value()
+                    && let Some((_, transition)) = self.transitions.iter_mut().find(|(_, t)| t.id == *id)
+                {
+                    transition.span = *span;
+                }
+            }
+            TimelineEdit::EditPoint { point, add, .. } => {
+                if !*add {
+                    self.edit_picks.clear();
+                }
+                self.edit_picks.push(point.clone());
+            }
+            TimelineEdit::Drop(drop) => {
+                // The story's own items become clips where they land; the OS's files are only shown as a placeholder.
+                if let (Some(item), Some(track)) = (drop.payload.downcast_ref::<MediaItem>(), drop.track) {
+                    let id = ClipId(self.clips.iter().map(|c| c.id.0).max().unwrap_or(0) + 1);
+                    let range = TimeRange::from_bounds(drop.at, drop.at + secs(MEDIA_SECONDS));
+                    self.clips.push(ClipData { id, track, range, name: item.0, label: 4, enabled: true });
+                }
+            }
             _ => {}
         }
     }
@@ -208,25 +339,125 @@ impl PartialEq for Shared {
     }
 }
 
-#[story(Timeline<'static, super::EmptySequence>, covers = [Default, Many], drive = Drive::Never)]
-fn timeline_panel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    // The panel fills its dock pane: the story gives it the stage.
+/// The stage the panel fills, as its dock pane would, and the story's sequence, made by `make` for the stage's width.
+fn staged(ui: &mut Ui, data: &mut StoryData, make: fn(f64) -> Sequence) -> (Rect, Shared) {
     let room = craft_ui::testing::stage(ui);
     let width = f64::from(room.width());
-    let shared = data.value("sequence", Shared(Arc::new(Mutex::new(sample_sequence(width / SHOWN_SECONDS))))).clone();
-    let mut sequence = shared.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let shared = data.value("sequence", Shared(Arc::new(Mutex::new(make(width / SHOWN_SECONDS))))).clone();
+    (room, shared)
+}
+
+fn lock(shared: &Shared) -> MutexGuard<'_, Sequence> {
+    shared.0.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The panel over `sequence`, with the header width and the divider share the sequence keeps.
+fn panel(sequence: &mut Sequence) -> Timeline<'_, Sequence> {
     let (header_width, divider) = (sequence.header_width, sequence.divider);
-    let mut timeline = Timeline::new("Timeline", &mut *sequence);
+    let mut timeline = Timeline::new("Timeline", sequence);
     if let Some(width) = header_width {
         timeline = timeline.header_width(width);
     }
     if let Some(share) = divider {
         timeline = timeline.divider(share);
     }
-    let out = timeline.show_at(ui, room);
-    for edit in &out.edits {
+    timeline
+}
+
+/// Applies the pass's edits as the app would.
+fn apply_all(sequence: &mut Sequence, edits: &[TimelineEdit]) {
+    for edit in edits {
         sequence.apply(edit);
     }
+}
+
+/// The panel over `make`'s sequence, as it comes.
+fn plain_story(ui: &mut Ui, data: &mut StoryData, make: fn(f64) -> Sequence) -> StoryOutput {
+    let (room, shared) = staged(ui, data, make);
+    let mut sequence = lock(&shared);
+    let out = panel(&mut sequence).show_at(ui, room);
+    apply_all(&mut sequence, &out.edits);
+    out.into()
+}
+
+#[story(Timeline<'static, Sequence>, covers = [Default, Many], drive = Drive::Never)]
+fn timeline_panel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    plain_story(ui, data, sample_sequence)
+}
+
+/// A dissolve across V1's cut and a selected dip on V2; a drag of a span moves it.
+#[story(Timeline<'static, Sequence>, covers = [], drive = Drive::Never, title = "Transitions")]
+fn timeline_transitions(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    plain_story(ui, data, with_transitions)
+}
+
+/// V1's cut picked on both sides as a roll, and the gap on V2 picked.
+#[story(Timeline<'static, Sequence>, covers = [], drive = Drive::Never, title = "Edit points and gap")]
+fn timeline_edit_points(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    plain_story(ui, data, with_edit_points)
+}
+
+/// A volume line on A1's clip and a track line on A2, which hides A2's clip lines.
+#[story(Timeline<'static, Sequence>, covers = [], drive = Drive::Never, title = "Value lines (clip and track)")]
+fn timeline_value_lines(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    plain_story(ui, data, with_lines)
+}
+
+/// The tools a press in the lanes changes with: each tool's name and icon. The catalog has no track-select or remix
+/// glyph yet, so those three show the nearest catalog icons.
+const TOOLS: [(TimelineTool, &str, &str); 6] = [
+    (TimelineTool::TrackSelectForward, "Track Select Forward", "chevrons_right"),
+    (TimelineTool::TrackSelectBackward, "Track Select Backward", "chevrons_left"),
+    (TimelineTool::Remix, "Remix", "gauge"),
+    (TimelineTool::Pen, "Pen", "pen_tool"),
+    (TimelineTool::Hand, "Hand", "hand"),
+    (TimelineTool::Zoom, "Zoom", "zoom_in"),
+];
+
+/// One icon toggle per tool in [`TOOLS`]; turning one on picks it.
+fn tool_choice(ui: &mut Ui, chosen: &Cell<TimelineTool>) {
+    for (tool, name, icon) in TOOLS {
+        let shown = ToggleButton::new(name, Bind::given(chosen.get() == tool)).icon(IconSpec::svg(IconId::new(icon))).icon_only().show(ui);
+        if shown.value() == Some(&true) {
+            chosen.set(tool);
+        }
+    }
+}
+
+/// The tools beyond Selection over the sample with value lines: a row of tool toggles over the panel picks the tool,
+/// as an app's tools panel does; the panel's own toolbar keeps only its own members.
+#[story(Timeline<'static, Sequence>, covers = [], drive = Drive::Never, title = "Tools (Track Select, Remix, Pen, Hand, Zoom)")]
+fn timeline_tools(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let chosen = Cell::new(*data.value("tool", TimelineTool::TrackSelectForward));
+    Row::new().show(ui, |ui, _| tool_choice(ui, &chosen));
+    let (room, shared) = staged(ui, data, with_lines);
+    let mut sequence = lock(&shared);
+    let out = panel(&mut sequence).tool(chosen.get()).show_at(ui, room);
+    apply_all(&mut sequence, &out.edits);
+    *data.value("tool", TimelineTool::TrackSelectForward) = chosen.get();
+    out.into()
+}
+
+/// V2 locked: its clips are striped and take no drag.
+#[story(Timeline<'static, Sequence>, covers = [], drive = Drive::Never, title = "Locked track")]
+fn timeline_locked_track(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    plain_story(ui, data, with_locked_track)
+}
+
+/// The panes take the story's media items and the OS's files: an item over a track shows the clip it would make, files
+/// show a placeholder, and a released item becomes a clip.
+#[story(Timeline<'static, Sequence>, covers = [], drive = Drive::Never, title = "Drops over the tracks")]
+fn timeline_drops(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (room, shared) = staged(ui, data, sample_sequence);
+    let mut sequence = lock(&shared);
+    let out = panel(&mut sequence)
+        .drops(|hover: &DropHover<'_, MediaItem>| {
+            let track = hover.track?;
+            Some(DropPreview::outline(track, TimeRange::from_bounds(hover.at, hover.at + secs(MEDIA_SECONDS))))
+        })
+        .drops(|hover: &DropHover<'_, OsFiles>| Some(DropPreview::placeholder(hover.track, hover.at, "Import files")))
+        .show_at(ui, room);
+    apply_all(&mut sequence, &out.edits);
     out.into()
 }
 
