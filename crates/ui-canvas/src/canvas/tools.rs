@@ -207,9 +207,9 @@ impl ViewTarget {
         Self { origin: bounds.origin(), ..Self::new(bounds.size()) }
     }
 
-    /// The document's bounds, in document units: its size from its origin.
+    /// The document's bounds, in document units: its size from its origin, preserving signed dimensions.
     pub fn bounds(&self) -> Rect {
-        Rect::from_origin_size(self.origin, self.document)
+        Rect::new(self.origin.x, self.origin.y, self.origin.x + self.document.width, self.origin.y + self.document.height)
     }
 
     /// The view's edges that chrome drawn over the canvas covers (a document window's scroll bars): fitting and the

@@ -280,7 +280,7 @@ pub fn wrapped_canvas(view: &CanvasView, document: Size, canvas: ScreenRect) -> 
 /// Fill Screen: centre the document and zoom until it covers `view.rect`; one axis may extend
 /// past the canvas.
 pub fn fill(view: &mut CanvasView, size: Size, pixels_per_point: f32, scheme: &ZoomScheme) {
-    fill_rect(view, Rect::from_origin_size(Point::ORIGIN, size), pixels_per_point, scheme);
+    fill_rect(view, Rect::new(0.0, 0.0, size.width, size.height), pixels_per_point, scheme);
 }
 
 /// [`fill`] for a document that covers `document`, which may start anywhere.
@@ -319,7 +319,7 @@ pub fn anchor(view: &mut CanvasView, screen: Pos2, doc: Point, device_zoom: f64,
 /// the window after a few notches; Photoshop keeps it in view). Clamped in document space, so a
 /// turned or mirrored view behaves the same.
 pub fn wheel_anchor(view: &CanvasView, screen: Pos2, size: Size) -> Pos2 {
-    wheel_anchor_in(view, screen, Rect::from_origin_size(Point::ORIGIN, size))
+    wheel_anchor_in(view, screen, Rect::new(0.0, 0.0, size.width, size.height))
 }
 
 /// [`wheel_anchor`] for a document that covers `document`, which may start anywhere.

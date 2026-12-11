@@ -25,7 +25,7 @@ pub use turn::{TurnAxis, wheel_turn};
 pub use wheel::{WheelAction, WheelInput, WheelNavigation};
 
 use super::frame_step;
-use craft_behavior::kurbo::{Point as DocPoint, Rect as DocRect, Size, Vec2 as DocVec};
+use craft_behavior::kurbo::{Rect as DocRect, Size, Vec2 as DocVec};
 use craft_behavior::{CanvasView, Wheel, WheelPhase, WheelUnit};
 use egui::{Rect, Vec2};
 
@@ -366,7 +366,7 @@ impl Autoscroll {
     /// view already past a limit is not pulled back). Returns the move in document units, or `None` when the view did
     /// not move.
     pub fn scroll(view: &mut CanvasView, step: Vec2, size: Size) -> Option<DocVec> {
-        Self::scroll_in(view, step, DocRect::from_origin_size(DocPoint::ZERO, size))
+        Self::scroll_in(view, step, DocRect::new(0.0, 0.0, size.width, size.height))
     }
 
     /// [`scroll`](Self::scroll) for a document that covers `document`, which may start anywhere.

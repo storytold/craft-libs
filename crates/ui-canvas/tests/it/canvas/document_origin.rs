@@ -172,3 +172,64 @@ fn a_zoom_keeps_the_same_point() {
         rig.fixture.frame(vec![pointer::release(to)]);
     });
 }
+
+#[trial]
+fn size_adapters_preserve_signed_document_extents() {
+    use craft_behavior::kurbo::Size;
+    use craft_ui::canvas::CanvasSpace;
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, ROOM), Point::ZERO, 1.0);
+    for size in [Size::new(100.0, 200.0), Size::new(-100.0, 200.0), Size::new(100.0, -200.0), Size::ZERO] {
+        let space = CanvasSpace::new(view, 1.0).with_document(Some(size));
+        assert_eq!(space.document(), Some(size));
+        assert_eq!(ViewTarget::new(size).bounds().size(), size);
+    }
+    assert_eq!(CanvasSpace::new(view, 1.0).with_document(None).document_bounds(), None);
+}
+
+#[trial]
+fn size_adapters_reject_invalid_navigation_extents() {
+    use craft_behavior::ZoomScheme;
+    use craft_behavior::kurbo::Size;
+    use craft_ui::canvas::{WheelAction, WheelNavigation};
+    let scheme = ZoomScheme::PHOTOSHOP;
+    let start = CanvasView::new(Rect::from_min_size(Pos2::ZERO, ROOM), Point::new(500.0, 400.0), 1.0);
+    let pointer = start.to_screen(Point::new(-50.0, 250.0));
+    let options = NavigationOptions::default();
+    for size in [Size::new(-1000.0, 2000.0), Size::new(1000.0, -2000.0), Size::ZERO, Size::new(f64::INFINITY, 2000.0)] {
+        let mut view = start;
+        assert_eq!(Autoscroll::scroll(&mut view, vec2(100.0, 100.0), size), None);
+        assert!(!PageKey::EndLimit.apply(&mut view, size));
+        assert_eq!(view, start);
+        let action = WheelAction::Zoom(0.001);
+        assert_eq!(WheelNavigation::zoom_anchor(&view, action, pointer, size, &options), Some(pointer));
+        let mut expected = start;
+        craft_behavior::canvas::zoom::about(&mut expected, pointer, scheme.clamp(0.001, size), false, 1.0);
+        WheelNavigation::apply(&mut view, action, pointer, size, 1.0, &scheme, &options);
+        assert_eq!(view, expected, "{size:?}");
+    }
+    let mut view = start;
+    assert!(Autoscroll::scroll(&mut view, vec2(100.0, 100.0), Size::new(2000.0, 2000.0)).is_some());
+    assert!(PageKey::End.apply(&mut view, Size::new(-1000.0, 2000.0)));
+    assert!(view.to_screen(Point::new(-1000.0, 2000.0)).distance(view.rect.max) < 0.01);
+}
+
+#[trial]
+fn size_adapters_keep_invalid_zoom_rectangles_on_the_fit_path() {
+    use craft_behavior::ZoomScheme;
+    use craft_behavior::kurbo::Size;
+    use craft_ui::canvas::ZoomDrag;
+    let scheme = ZoomScheme::PHOTOSHOP;
+    let start = CanvasView::new(Rect::from_min_size(Pos2::ZERO, ROOM), Point::new(-500.0, 1000.0), 1.0);
+    for size in [Size::new(-2000.0, 2000.0), Size::new(2000.0, -2000.0), Size::ZERO] {
+        let mut results = [start; 2];
+        for (view, fill) in results.iter_mut().zip([false, true]) {
+            let middle = view.rect.center();
+            let mut drag = ZoomDrag::begin(view, middle - vec2(150.0, 50.0), false, 1.0);
+            drag.drag(view, middle + vec2(150.0, 50.0), size, 1.0, &scheme);
+            drag.fill(fill);
+            drag.release(view, false, size, 1.0, 2.0, &scheme);
+        }
+        assert_eq!(results[0], results[1], "{size:?}");
+        assert!(results[0].zoom > start.zoom);
+    }
+}

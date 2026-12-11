@@ -192,7 +192,7 @@ impl CanvasSpace {
     /// lower limit and the zoom tools read.
     #[must_use]
     pub fn with_document(self, document: Option<Size>) -> Self {
-        self.with_document_bounds(document.map(|size| Rect::from_origin_size(Point::ZERO, size)))
+        self.with_document_bounds(document.map(|size| Rect::new(0.0, 0.0, size.width, size.height)))
     }
 
     /// [`with_document`](Self::with_document) for a document that covers `bounds`, which may start anywhere.

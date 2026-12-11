@@ -7,7 +7,7 @@
 
 use super::{NavigationOptions, WheelScheme};
 use craft_behavior::canvas::zoom;
-use craft_behavior::kurbo::{Point as DocPoint, Rect as DocRect, Size};
+use craft_behavior::kurbo::{Rect as DocRect, Size};
 use craft_behavior::{CanvasView, GESTURE_GAP, Wheel, WheelNotch, WheelUnit, ZoomScheme};
 use craft_keymap::{Mods, Platform};
 use egui::{Pos2, Vec2};
@@ -308,7 +308,7 @@ impl WheelNavigation {
         scheme: &ZoomScheme,
         options: &NavigationOptions,
     ) -> bool {
-        Self::apply_in(view, action, pointer, DocRect::from_origin_size(DocPoint::ZERO, size), pixels_per_point, scheme, options)
+        Self::apply_in(view, action, pointer, DocRect::new(0.0, 0.0, size.width, size.height), pixels_per_point, scheme, options)
     }
 
     /// [`apply`](Self::apply) for a document that covers `document`, which may start anywhere.
@@ -348,7 +348,7 @@ impl WheelNavigation {
     /// The screen point [`apply`](Self::apply) keeps still when `action` zooms `view` with the pointer at `pointer`, for
     /// a document of `size` under `options`; `None` for a pan.
     pub fn zoom_anchor(view: &CanvasView, action: WheelAction, pointer: Pos2, size: Size, options: &NavigationOptions) -> Option<Pos2> {
-        Self::zoom_anchor_in(view, action, pointer, DocRect::from_origin_size(DocPoint::ZERO, size), options)
+        Self::zoom_anchor_in(view, action, pointer, DocRect::new(0.0, 0.0, size.width, size.height), options)
     }
 
     /// [`zoom_anchor`](Self::zoom_anchor) for a document that covers `document`, which may start anywhere.

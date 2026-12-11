@@ -489,7 +489,7 @@ impl ZoomDrag {
     /// `out` steps the zoom out about the press point; a scrub has nothing left to do. A rectangle narrower or shorter than `least` points is too small to zoom to:
     /// the view stays.
     pub fn release(self, view: &mut CanvasView, out: bool, size: Size, pixels_per_point: f32, least: f32, scheme: &ZoomScheme) {
-        self.release_in(view, out, DocRect::from_origin_size(Point::ZERO, size), pixels_per_point, least, scheme);
+        self.release_in(view, out, DocRect::new(0.0, 0.0, size.width, size.height), pixels_per_point, least, scheme);
     }
 
     /// [`release`](Self::release) for a document that covers `document`, which may start anywhere.

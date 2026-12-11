@@ -55,7 +55,7 @@ impl PageKey {
     /// stays. End leaves an already-visible corner in place. With Overscroll off the caller keeps an explicit limit
     /// jump and clamps other moves with the canvas's scroll limits. Returns whether the view changed.
     pub fn apply(self, view: &mut CanvasView, size: Size) -> bool {
-        self.apply_in(view, Rect::from_origin_size(Point::ORIGIN, size))
+        self.apply_in(view, Rect::new(0.0, 0.0, size.width, size.height))
     }
 
     /// [`apply`](Self::apply) for a document that covers `document`, which may start anywhere.
