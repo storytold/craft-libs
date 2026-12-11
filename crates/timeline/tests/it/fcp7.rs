@@ -864,6 +864,23 @@ fn dissolve(s: i64) -> String {
 const TAKES_FILE: &str = r#"<file id="file-1"><name>takes.mov</name><pathurl>file://localhost/Volumes/S/takes.mov</pathurl><rate><timebase>30</timebase><ntsc>FALSE</ntsc></rate><duration>3000</duration><media><video><samplecharacteristics><width>1920</width><height>1080</height></samplecharacteristics></video></media></file>"#;
 const TAKES_REF: &str = r#"<file id="file-1"/>"#;
 
+/// A span over both handles is still no change of speed when it is not exact to the tick: Premiere's
+/// ticks a little off the frame grid, a span one frame out, and a 29.97 clip in a 30 fps sequence.
+#[trial]
+fn a_source_span_near_the_whole_transition_is_no_change_of_speed() {
+    let speeds = |first: String| {
+        let track = [first, dissolve(90), take(2, (-1, 198), (50, 158), TAKES_REF)].concat();
+        let (imp, _) = fcp7_import(&takes_doc(&track), None);
+        let s = imp.project.sequence(only_seq(&imp)).unwrap();
+        s.video_tracks[0].items.iter().map(|c| c.speed).collect::<Vec<_>>()
+    };
+    let ticks = format!("<pproTicksIn>0</pproTicksIn><pproTicksOut>{}</pproTicksOut>{TAKES_FILE}", 102 * 8_467_200_000_i64 - 1_000);
+    assert_eq!(speeds(take(1, (0, -1), (0, 102), &ticks)), [1.0, 1.0], "ticks off the frame grid");
+    assert_eq!(speeds(take(1, (0, -1), (0, 103), TAKES_FILE)), [1.0, 1.0], "one frame out");
+    let ntsc = take(1, (0, -1), (0, 102), TAKES_FILE).replacen("<ntsc>FALSE</ntsc>", "<ntsc>TRUE</ntsc>", 1);
+    assert_eq!(speeds(ntsc), [1.0, 1.0], "29.97 in 30");
+}
+
 /// filmcraft#1687: a clip edge under a transition is written as -1 (Premiere and Resolve both do),
 /// meaning the neighbouring `transitionitem` defines it: the edge is the transition's cut, and
 /// `in` / `out` are the source at the transition's start. Six takes joined by five centred

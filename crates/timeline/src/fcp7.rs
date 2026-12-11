@@ -579,10 +579,18 @@ impl<'a> Imp<'a, '_, '_> {
         // format's own example (a clip whose `out` is extended to the transition's end): the span
         // then fits the clip with both handles, and is no change of speed. Resolve writes the
         // span as long as the clip between its cuts instead.
-        let with_handles =
-            (in_shift > 0 || out_shift > 0) && !hold && unscaled(src_len, speed) == dur + seq_rate.tick_of(in_shift) + seq_rate.tick_of(out_shift);
-        if !remap.has_remap && !hold && !with_handles && src_len != dur && src_len > Tick::ZERO {
-            speed = (src_len.0 as f64 / dur.0 as f64 * 10_000.0).round() / 10_000.0;
+        // Premiere's ticks can be up to a frame off the frame counts (audio is not on the frame
+        // grid), and an odd transition has no middle frame, so a frame's difference is still that
+        // span; a little more is a clip of a nearby rate (29.97 in 30).
+        let full = dur + seq_rate.tick_of(in_shift) + seq_rate.tick_of(out_shift);
+        let span = unscaled(src_len, speed);
+        let off = (span - full).abs();
+        let frame_len = seq_rate.tick_of(1).max(rate.tick_of(1));
+        let with_handles = (in_shift > 0 || out_shift > 0) && !hold && span != dur && off <= frame_len + Tick(full.0 / 900);
+        let shown = if with_handles { full } else { dur };
+        let same = if with_handles { off <= frame_len } else { src_len == dur };
+        if !remap.has_remap && !hold && !same && src_len > Tick::ZERO {
+            speed = (src_len.0 as f64 / shown.0 as f64 * 10_000.0).round() / 10_000.0;
         }
         // The handle before a transition-defined start: sequence frames, at the clip's speed (only
         // known here when it comes from the source span), and against the source's direction for a
