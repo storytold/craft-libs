@@ -195,4 +195,15 @@ fn the_side_typed_last_stands_until_the_size_changes_otherwise() {
     assert_eq!(typed(&size), Some((true, 5.0, UnitKind::Inches)));
     size.set_resolution(144.0);
     assert_eq!(typed(&size), None, "the pixels followed the resolution");
+
+    // A value outside the side's range is clamped to the limit; it no longer describes the size, so it is not reported.
+    let mut size = document();
+    size.set_width(400_000.0);
+    assert_eq!(size.pixels().width, 300_000, "the width is clamped to the limit");
+    assert_eq!(typed(&size), None, "a value over the limit is not what was applied");
+    size.set_width(0.0);
+    assert_eq!(size.pixels().width, 1, "the width is clamped to one pixel");
+    assert_eq!(typed(&size), None, "a value under the range is not what was applied");
+    size.set_height(300_000.0);
+    assert_eq!(typed(&size), Some((false, 300_000.0, UnitKind::Pixels)), "the limit itself is in range");
 }

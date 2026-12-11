@@ -512,7 +512,12 @@ impl LinkedSize {
         self.remember(side, value);
     }
 
+    /// Keeps what was typed to show and report it back, unless `value` is outside the side's range: the size was then
+    /// clamped, and the value no longer describes it.
     fn remember(&mut self, side: Side, value: f64) {
+        if !self.range(side).contains(&value) {
+            return;
+        }
         self.typed = Some(Typed { side, value, unit: self.side_unit(side), relative: self.relative, size: self.current, ppi: self.ppi });
     }
 
