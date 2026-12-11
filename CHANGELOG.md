@@ -90,6 +90,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Hosts must pass the Out mark itself, not the span's end. A host that passes the span's end gets the lanes' wash and
   a waveform strip's shade one frame too long, as the ruler's band already was, and Out's snap one frame late.
 
+### craft-media-source: a video stream's Dolby Vision configuration
+
+- `VideoStreamInfo::dolby_vision`, an `Option<craft_media::dolby_vision::DolbyVisionSummary>`, is the Dolby Vision
+  configuration a source read from the video track it decodes. `None` says only that none was read, not that the
+  track has none (the field's documentation lists why), so a caller that must know reads the track again.
+  `DolbyVisionSummary::base_layer` says what its base layer shows as without the Dolby Vision metadata, and
+  `base_layer_compatible` is true only for a base layer known to display without it. False means unknown only for
+  a base layer whose compatibility ID is reserved or unlisted; for ID 0 (as in profile 5) or a stream with no base
+  layer, it means none displays without the metadata. Saved stream information leaves the key out when it is
+  `None` and reads a missing key as `None`, so information saved earlier loads unchanged, its configuration unknown.
+  craft-media-source turns on craft-media's `serde` feature (storytold/craft-libs#7109).
+- **Breaking:** a `VideoStreamInfo` written as a struct literal adds `dolby_vision`: the configuration the source
+  reads from the track it decodes, or `None` when it reads none, as craft-libs' Y4M and offline test sources do
+  (their formats can't carry one). Of the apps, only EffectCraft builds one, in `crates/media/src/craft_source.rs`
+  and `crates/media/src/craft_source/raw_avi.rs`. FilmCraft and craft-libs' `timeline` crate have
+  `VideoStreamInfo` types of their own.
+
 ### craft-naming: file-name templates (new crate)
 
 - LightCraft's file-name template engine, moved here unchanged and no longer tied to its catalog: tokens
