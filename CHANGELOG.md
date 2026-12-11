@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels: a panel's least width can follow its content
+
+- `PanelSpec::least_width_from_content` keeps the panel's group at least as wide as the group measures at its least
+  with the panel shown, padding included. `DockArea` measures it in each pass that runs the panel's group and applies
+  it to the splits, dock columns and floating windows that hold the panel from the next pass, on top of
+  `PanelSpec::limits`. A minimized group, a group the host's `group_view` shows and a `host_body` panel are not
+  measured, and a stepped column (a panel with a `PanelSpec::grid`) keeps the widths of its steps.
+
 ### X11 tool windows stay off the taskbar
 
 - Repinned egui at `131f0f905fe8836407e92f2d7a3628133e2bcb6e`, the head of egui's `next` branch and
