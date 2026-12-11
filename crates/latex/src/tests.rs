@@ -716,6 +716,20 @@ fn newtheorem_environments_get_their_heading_and_title() {
 }
 
 #[test]
+fn a_proof_title_replaces_its_heading_and_an_empty_one_removes_it() {
+    let doc = |env: &str| texts(&format!("\\begin{{document}}{env}\\end{{document}}"));
+    let custom = doc("\\begin{proof}[Custom] Body.\\end{proof}");
+    assert!(custom[0].starts_with("Custom. ") && !custom[0].contains("Proof"), "{custom:?}");
+    let empty = doc("\\begin{proof}[] Body.\\end{proof}");
+    assert!(!empty[0].contains("Proof") && empty[0].contains("Body"), "{empty:?}");
+    let plain = doc("\\begin{proof} Body.\\end{proof}");
+    assert!(plain[0].starts_with("Proof. "), "{plain:?}");
+    // A theorem keeps its name and shows the note in parentheses.
+    let theorem = doc("\\begin{theorem}[Note] Body.\\end{theorem}");
+    assert!(theorem[0].starts_with("Theorem (Note). "), "{theorem:?}");
+}
+
+#[test]
 fn a_newtheorem_inside_another_ones_title_is_not_a_definition() {
     let body = "\\begin{document}\\begin{inner} x\\end{inner}\\begin{outer} y\\end{outer}\\end{document}";
     let nested = texts(&format!("\\newtheorem{{outer}}{{Outer \\newtheorem{{inner}}{{Inner}}}}{body}"));

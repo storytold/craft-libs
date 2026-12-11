@@ -1001,14 +1001,22 @@ impl<'a> Parser<'a> {
                 .then(|| name.chars().take(1).flat_map(char::to_uppercase).chain(name.chars().skip(1)).collect())
         });
         if let Some(mut label) = heading {
-            // `\begin{thm}[Univalence]`: the optional title follows the name.
-            if let Some(title) = opt.map(|o| shown_text(&tokenize(&o), self.depth + 1)).filter(|t| !t.is_empty()) {
+            let title = opt.map(|o| shown_text(&tokenize(&o), self.depth + 1));
+            if name == "proof" && !self.theorems.contains_key(name) {
+                // amsthm: `\begin{proof}[Custom]` replaces the heading, `[]` removes it.
+                if let Some(t) = title {
+                    label = t;
+                }
+            } else if let Some(title) = title.filter(|t| !t.is_empty()) {
+                // `\begin{thm}[Univalence]`: the optional title follows the name.
                 label.push_str(" (");
                 label.push_str(&title);
                 label.push(')');
             }
-            label.push_str(". ");
-            self.para.push_text(&label, &Fmt { bold: name != "proof", italic: name == "proof", ..Default::default() });
+            if !label.is_empty() {
+                label.push_str(". ");
+                self.para.push_text(&label, &Fmt { bold: name != "proof", italic: name == "proof", ..Default::default() });
+            }
         }
         let (saved_fmt, saved_ctx) = (self.fmt.clone(), self.ctx);
         if let Some(s) = size_of(name) {
