@@ -4,14 +4,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### Timeline ruler focus ring, and arrows a canvas leaves to the app
+### craft-pathops adds checked Boolean operations
 
-- craft-timeline: a mouse press on a `TimelineRuler` no longer leads to its focus ring; a key pressed during a scrub or
-  after it draws none. Tab to the ruler still shows it. Any component can ask for this with the new
-  `KeyUse::quiet_press` (`KeyUse::with_quiet_press`).
-- craft-ui-canvas: `Canvas::arrows_to_app(true)` leaves the arrows to the app's shortcuts, with the
-  canvas focused or nothing focused. An app's own canvas (`focus::host_canvas`) does the same with the new
-  `KeyUse::without_nudges`. Both are opt-in.
+- `try_boolean_checked` returns an error when winding checks cannot verify the result or precision cleanup removes a contour.
 
 ### Opening Windows menus releases held keys
 
@@ -61,6 +56,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   end.
 - Hosts must pass the Out mark itself, not the span's end. A host that passes the span's end gets the lanes' wash and
   a waveform strip's shade one frame too long, as the ruler's band already was, and Out's snap one frame late.
+
+### Timeline ruler focus ring, and arrows a canvas leaves to the app
+
+- craft-timeline: a mouse press on a `TimelineRuler` no longer leads to its focus ring; a key pressed during a scrub or
+  after it draws none. Tab to the ruler still shows it. Any component can ask for this with the new
+  `KeyUse::quiet_press` (`KeyUse::with_quiet_press`).
+- craft-ui-canvas: `Canvas::arrows_to_app(true)` leaves the arrows to the app's shortcuts, with the
+  canvas focused or nothing focused. An app's own canvas (`focus::host_canvas`) does the same with the new
+  `KeyUse::without_nudges`. Both are opt-in.
 
 ### craft-naming: file-name templates (new crate)
 
@@ -259,6 +263,13 @@ Breaking (migrate as shown):
 - Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the
   unmodified upstream 0.6.9 revision. Adapted bridge conversions to preserve DWG compatibility,
   including table styles, proxy objects and text across DXF round trips.
+- A hatch's elliptic boundary edge angles (DXF groups 50 and 51) are circular angles in degrees
+  in the DXF, and acadrust converts them to and from the ellipse parameter the DWG keeps (0.6.7
+  and 0.6.8). Callers that converted these angles themselves for 0.6.6 must remove that
+  conversion, or the angles are converted twice.
+- DWG 2004, 2010, 2013 and 2018 output includes acadrust's AC18 section map fix
+  (hakanaktt/acadrust#280, commit `9338f744`: the named sections are numbered from 1 after an
+  empty descriptor), which 0.6.6 to 0.6.8 lack. It is relevant to storytold/cadcraft#3688.
 
 ### Windowless root
 
