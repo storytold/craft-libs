@@ -21,8 +21,8 @@ use crate::buttons::IconButton;
 use crate::contract::{
     Access, Animate as _, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps,
     ContextMenuRequest, Cx, DropKind, DropMark, Entry, ListDrag, Meta, Name, NoValue, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
-    Pointer as _, PopupKind, Props as _, Remember as _, Role, RowState, SelectMode, ShowContainer as _, ShowShape, Sizing, WindowDropTarget,
-    WordSetCx as _, spec,
+    Pointer as _, PopupKind, PressAreaCx, Props as _, Remember as _, Role, RowState, SelectMode, ShowContainer as _, ShowShape, Sizing,
+    WindowDropTarget, WordSetCx as _, spec,
 };
 use crate::list::{DropTest, RowTest};
 use crate::menu::Menu;
@@ -863,12 +863,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
 
     /// A strip that passes its empty room takes presses over its tabs alone: the end items and the overflow button are
     /// parts with presses of their own, and the empty room is left to what lies beneath.
-    fn press_area(&self, _: Rect, content_rect: Rect, rtl: bool) -> Option<Rect> {
+    fn press_area(&self, cx: &PressAreaCx) -> Option<Rect> {
         if !self.passes_empty_room {
             return None;
         }
         let report = self.report();
-        Some(Flow::new(content_rect, rtl).take_end(report.ends_room).1.take_start(report.tabs_end).0)
+        Some(Flow::new(cx.content_rect, cx.rtl).take_end(report.ends_room).1.take_start(report.tabs_end).0)
     }
 
     /// The end items at the end of the row, a focus stop each, and the overflow button, at the end of the room the

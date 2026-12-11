@@ -78,7 +78,8 @@ pub use craft_ui_macros::{CommandSet, Component, Pattern, PlainData, Props, regi
 #[doc(hidden)]
 pub use cx::THUMB;
 pub use cx::{
-    Accessible, Activation, BodyCx, Cx, CxCore, Edit, Focus, ItemCx, ItemOpener, MeasureCx, PartBuilder, PartsCx, Pointer, Styled, WordSetCx,
+    Accessible, Activation, BodyCx, Cx, CxCore, Edit, Focus, ItemCx, ItemOpener, MeasureCx, PartBuilder, PartsCx, Pointer, PressAreaCx, Styled,
+    WordSetCx,
 };
 pub use entry::{Entry, step_stop, step_stops};
 #[doc(hidden)]
@@ -469,12 +470,12 @@ pub trait Component: Meta + Sized {
         if Self::CANVAS_CONTROL { Sense::empty() } else { <Self::Shape as ShowShape>::DEFAULT_SENSE }
     }
 
-    /// Where the root's own shape takes the presses its sense asks for, when that is less than its rect (`rect`, with
-    /// `content_rect` inside its padding): `None`, the default, for the whole rect. Elsewhere the root only hovers, so a
+    /// Where the root's own shape takes the presses its sense asks for, when that is less than its rect (`cx.rect`, with
+    /// `cx.content_rect` inside its padding): `None`, the default, for the whole rect. Elsewhere the root only hovers, so a
     /// press there goes to what lies beneath it, such as a title bar's move band under a tab strip's empty room. The
     /// root's parts and members keep their own shapes. Read after the parts step.
-    fn press_area(&self, rect: Rect, content_rect: Rect, rtl: bool) -> Option<Rect> {
-        let _ = (rect, content_rect, rtl);
+    fn press_area(&self, cx: &PressAreaCx) -> Option<Rect> {
+        let _ = cx;
         None
     }
 

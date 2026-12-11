@@ -2,7 +2,7 @@
 //! differs by shape (the body step, the item step, the size of a body or collection) goes through `ShapeHooks`; what
 //! differs by component type goes through `Erased` and `ErasedPass` (`typed`), so the pipeline is compiled once.
 
-use super::cx::PartsCx;
+use super::cx::{PartsCx, PressAreaCx};
 use super::steps::{self, MeasureIn, PartsStep, ShapeKind, Step, StopsIn, Trace};
 use super::{Activation, Common, Component, Cx, CxCore, OverlayUi, PaintUi, Resolved, TipFn, ValueOf};
 use super::{overlay, tooltip};
@@ -560,7 +560,7 @@ pub(crate) trait ErasedPass<'a> {
     /// The component's own sense.
     fn comp_sense(&self) -> Sense;
     /// `Component::press_area`.
-    fn press_area(&self, rect: Rect, content_rect: Rect, rtl: bool) -> Option<Rect>;
+    fn press_area(&self, cx: &PressAreaCx) -> Option<Rect>;
     /// `Component::wheel_notch`.
     fn wheel_notch(&self) -> craft_behavior::WheelNotch;
     /// Whether the component is bound, and whether its binding has a reset value.
@@ -1070,7 +1070,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     if cut {
         ui.set_clip_rect(Rect::NOTHING);
     }
-    let press_area = if inert { None } else { e.press_area(hit, content_rect, rtl) };
+    let press_area = if inert { None } else { e.press_area(&PressAreaCx::new(hit, content_rect, rtl)) };
     let sensing::RootResult { mut response, parts: results, press, activation, activated_member, sense: root_sense } =
         sense_root(ui, member, RootSpec { id, rect: hit, press: press_area, own_sense: own, own: decls, enabled }, arena);
     if label.is_some() {

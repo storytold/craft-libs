@@ -4,7 +4,7 @@
 
 use super::{Erased, ErasedPass, Host, HostCx, LeafHooks, Measuring, ShapeHooks, ShowAt, TypeFacts, blank_core, paint_ui};
 use crate::contract::PaintUi;
-use crate::contract::cx::{CxCore, PartsCx, gesture_key};
+use crate::contract::cx::{CxCore, PartsCx, PressAreaCx, gesture_key};
 use crate::contract::steps::{self, MeasureIn, PartsStep, ShapeKind};
 use crate::contract::{
     Access, BodyCx, Collection, Common, Component, Container, Cx, Inner, Internal, ItemFn, Meta, OverlayUi, Resolved, Show, TipFn, Validity, ValueOf,
@@ -297,8 +297,8 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         self.comp.sense()
     }
 
-    fn press_area(&self, rect: Rect, content_rect: Rect, rtl: bool) -> Option<Rect> {
-        self.comp.press_area(rect, content_rect, rtl)
+    fn press_area(&self, cx: &PressAreaCx) -> Option<Rect> {
+        self.comp.press_area(cx)
     }
 
     fn wheel_notch(&self) -> craft_behavior::WheelNotch {

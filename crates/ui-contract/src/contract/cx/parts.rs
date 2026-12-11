@@ -288,6 +288,24 @@ impl PartBuilder<'_> {
     }
 }
 
+/// What `Component::press_area` reads: the root's rect and where its content lies. It can grow without a break.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct PressAreaCx {
+    /// The root's rect.
+    pub rect: Rect,
+    /// The rect minus padding, mirrored for right-to-left.
+    pub content_rect: Rect,
+    /// Whether the root lays out right to left.
+    pub rtl: bool,
+}
+
+impl PressAreaCx {
+    pub(crate) fn new(rect: Rect, content_rect: Rect, rtl: bool) -> Self {
+        Self { rect, content_rect, rtl }
+    }
+}
+
 /// Step 7's context: the step-5 read view plus the rect geometry and the part builders.
 #[non_exhaustive]
 pub struct PartsCx<'a, C: Component> {
