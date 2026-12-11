@@ -307,6 +307,12 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// 2.5 commits 3.
     #[prop(flag)]
     step_keeps_decimals: bool,
+    /// An Up or Down key pressed over a typed draft steps from the typed number, also on a field with presets or a
+    /// popup slider: the draft applies first, as on a plain field, while typed numbers still apply as they are typed
+    /// (unlike `commit_typed`). A blank draft steps from blank; a draft that is no number is dropped and the step
+    /// starts from the applied value. After each key step the whole text is selected, so typing replaces it.
+    #[prop(flag)]
+    step_from_typed: bool,
     /// The decimals a committed value is rounded to; the display keeps the codec's, except that a percent field with no
     /// decimals of its own shows none when this is 0 ("10%").
     #[prop]
@@ -458,6 +464,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             round_trip_f32: false,
             truncate_typed: false,
             step_keeps_decimals: false,
+            step_from_typed: false,
             automatic: false,
             mixed_word: false,
             derived: false,
@@ -945,8 +952,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     /// One step of `notches` (up positive) scaled by `scale`, from the applied value or from blank, by the stepper when
     /// the field has one and by the rule otherwise. A wheel run commits first and the step starts from the value it
-    /// showed.
-    fn step_by(&mut self, cx: &mut Cx<'_, Self>, notches: i32, scale: f64) {
+    /// showed. Whether it set a value.
+    fn step_by(&mut self, cx: &mut Cx<'_, Self>, notches: i32, scale: f64) -> bool {
         self.stepped = true;
         if cx.in_wheel_run() {
             cx.commit();
@@ -959,9 +966,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             None if self.step_keeps_decimals => rule.offset(from, notches, scale),
             None => rule.stepped(from, notches, scale),
         };
-        if let Some(next) = self.write_number(self.to_stored(next)) {
+        let next = self.write_number(self.to_stored(next));
+        if let Some(next) = next {
             cx.set(V::of_number(next));
         }
+        next.is_some()
     }
 
     /// The rect of the inside label's glyph, the text, the unit and the chevrons inside `rect`.
@@ -1152,7 +1161,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let text = placed.text;
         // The look's alignment, face and role were set by `settle`.
         self.options.steps_value = self.presets.is_none() && self.popup_slider.is_none();
-        self.options.commit_before_step = self.commit_typed;
+        self.options.commit_before_step = self.commit_typed || self.step_from_typed;
         self.options.step_parts = STEP_HALVES;
         self.options.refuse_keys = self.whole_percent_typing;
         self.options.submits |= cx.env.get::<NumberEnter>() == NumberEnter::Commits;
@@ -1300,7 +1309,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             frame::request_repaint_after(&ctx, hold.next_repeat(now) - now);
         }
         while let Some((mv, mods, keyed)) = cx.intents().take_keyed_move() {
-            if cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid) {
+            // Up and Down of a field that steps from typed text step over a draft that is no number too.
+            let from_typed = self.step_from_typed && matches!(mv, NavMove::Up | NavMove::Down);
+            let invalid = cx.text(&text_part::<V>()).is_some_and(|outcome| outcome.invalid);
+            if invalid && !from_typed {
                 continue;
             }
             let (notches, scale) = match mv {
@@ -1314,7 +1326,14 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 NavMove::Back if !keyed => (-1, 1.0),
                 _ => continue,
             };
-            self.step_by(cx, notches, scale);
+            let stepped = self.step_by(cx, notches, scale);
+            if from_typed {
+                // A draft that is no number goes: the step starts from the applied value and its text replaces it.
+                if invalid && stepped {
+                    cx.set_draft(None);
+                }
+                cx.select_all_text();
+            }
         }
         if let Some(wheel) = cx.take_wheel() {
             let from = self.shown_number(cx.value()).unwrap_or_else(|| rule.blank());
