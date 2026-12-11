@@ -365,17 +365,18 @@ impl Strip<'_> {
         batch.claimed.len() > claims || batch.menu.len() > menu_keys
     }
 
-    /// A lone Alt press, pressed and released with no other key, pointer press, wheel turn, touch or Shift, Ctrl or Cmd
-    /// between, goes to the tool that claims it on every OS, else focuses the menu bar off a Mac (9.7). In a field that
-    /// holds drafts it only alerts, so the draft keeps its focus (L-52). A release that ended an Alt+numpad code is no
-    /// lone Alt: the code's digits were the keys between. Nor is one the window loses the focus with, before or after it
-    /// in the frame: Alt+Tab switched windows, and its Tab never came. A bar registered without Alt
-    /// (`menu_bar_without_alt`) is not focused, and a field that holds drafts does not alert.
+    /// A lone Alt press, pressed with no pointer button held and released with no other key, pointer press, wheel turn,
+    /// touch or Shift, Ctrl or Cmd between, goes to the tool that claims it on every OS, else focuses the menu bar off a
+    /// Mac (9.7). In a field that holds drafts it only alerts, so the draft keeps its focus (L-52). A release that ended
+    /// an Alt+numpad code is no lone Alt: the code's digits were the keys between. Nor is one the window loses the focus
+    /// with, before or after it in the frame: Alt+Tab switched windows, and its Tab never came. A bar registered without
+    /// Alt (`menu_bar_without_alt`) is not focused, and a field that holds drafts does not alert.
     fn alt_change(&self, batch: &mut Batch, alt: &mut AltTrack, held: Mods, arrival: Arrival) {
         // An Alt reported held while the window is away, or in the frame the focus comes back, is a hold that began in
         // another window (Alt+Tab and back with Alt still down), not a press here: its release is no lone Alt.
+        // An Alt pressed during a drag modifies the drag.
         if held.alt && !alt.down {
-            alt.other_key = alt.right || alt.away || arrival.focus_gained;
+            alt.other_key = alt.right || alt.away || arrival.focus_gained || !alt.buttons.is_empty();
         }
         // Alt with Shift, Ctrl or Cmd is a chord (Windows reads Alt+Shift as the input-language switch).
         if held.alt && (held.shift || held.ctrl || held.cmd) {
@@ -747,6 +748,34 @@ pub(super) fn chrome_toggle_of(ctx: &Context, input: &KeyInput) -> Option<Chrome
     commands::resolve(ctx, command).enabled.then_some(command.toggle())
 }
 
+/// Starts a pass's buttons for the Alt rules from `held`, the buttons egui holds, less the stale ones from a lost
+/// focus or an ended touch contact. A button egui no longer holds is no longer marked.
+fn seed_alt_buttons(alt: &mut AltTrack, held: &[egui::PointerButton]) {
+    alt.stale.retain(|button| held.contains(button));
+    alt.buttons = held.iter().copied().filter(|button| !alt.stale.contains(button)).collect();
+}
+
+/// Follows `event` into the buttons held for the Alt rules. A press or release of a button ends its stale mark, and a
+/// lost focus marks every button held, since its release can go to another window. When `ends_touch`, the event ends
+/// the pointer contact, and a primary press still counted is marked stale: egui may still hold it.
+fn follow_alt_buttons(alt: &mut AltTrack, event: &egui::Event, ends_touch: bool) {
+    match *event {
+        egui::Event::PointerButton { button, pressed, .. } => {
+            alt.stale.retain(|held| *held != button);
+            alt.buttons.retain(|held| *held != button);
+            if pressed {
+                alt.buttons.push(button);
+            }
+        }
+        egui::Event::WindowFocused(false) => alt.stale.append(&mut alt.buttons),
+        _ => {}
+    }
+    if ends_touch && alt.buttons.contains(&egui::PointerButton::Primary) {
+        alt.buttons.retain(|button| *button != egui::PointerButton::Primary);
+        alt.stale.push(egui::PointerButton::Primary);
+    }
+}
+
 /// The input hook's key steps (H3) on `events`, the input's events with their arrival times. Reads only `RawInput`
 /// and records keyed by `input.viewport_id`. Returns whether it removed an event, so the hook asks for a repaint, and
 /// the events that wait for the next frame (`Strip::ends_pass`), in order.
@@ -757,6 +786,20 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
     let alt_code_ended = raw_input::take_alt_code_ended(ctx, viewport);
     // The canvas a modal layer keeps open takes the events its reach admits and nothing else (`runtime::sampler`).
     let (hole, trimmed) = sampler::hook(ctx, input, events);
+    // The buttons egui holds from the passes before, so a release the window hook added after this stage (a button the
+    // platform let go, or the end of a move or resize the OS ran) counts as one. A button the system already reports up
+    // is let go before this input's events, though the window hook adds its release after them, unless the input has a
+    // button event of its own, whose place among the events says when the button went up. A touch contact keeps its
+    // primary press until the event that ends the contact, whether or not the input has button events or the system
+    // reports its buttons, unless the system or an injected hold keeps the primary button down. A press egui still
+    // holds after the contact ends is marked stale, so later passes do not seed it again.
+    let mut buttons_held: Vec<egui::PointerButton> =
+        ctx.input_for(viewport, |state| raw_input::ALL_BUTTONS.into_iter().filter(|button| state.pointer.button_down(*button)).collect());
+    if !events.iter().any(|arrived| matches!(arrived.event, egui::Event::PointerButton { .. })) {
+        let let_go = crate::runtime::windows::let_go_before_input(ctx, viewport, &buttons_held);
+        buttons_held.retain(|button| !let_go.contains(button));
+    }
+    let touch_end = crate::runtime::windows::let_go_at_touch_end(ctx, viewport, events);
     // A modal layer in another viewport blocks this one (app-modal, 15.5): nothing below reaches the key stage.
     if overlay::modal_elsewhere(ctx, viewport) {
         let pointer = ctx.input_for(viewport, |state| state.pointer.latest_pos());
@@ -764,7 +807,9 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         // still move the pointer and let keys go.
         let os = crate::runtime::windows::os_of(ctx);
         with(ctx, viewport, |stage| {
-            for arrived in events.iter() {
+            seed_alt_buttons(&mut stage.alt, &buttons_held);
+            for (place, arrived) in events.iter().enumerate() {
+                follow_alt_buttons(&mut stage.alt, &arrived.event, touch_end == Some(place));
                 if let egui::Event::PointerMoved(at) | egui::Event::PointerButton { pos: at, .. } = arrived.event {
                     stage.pointer = Some(at);
                 }
@@ -883,6 +928,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
         stage.textless_paste = false;
         stage.fired_before.clone_from(&stage.fired_down);
         stage.hold_ends.clear();
+        seed_alt_buttons(&mut stage.alt, &buttons_held);
         let mut place = 0;
         // Where the pointer last was, kept past the pointer leaving the window; each move or button event among the
         // pass's events updates it for a release after it.
@@ -1002,6 +1048,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             }
             let arrival =
                 Arrival { at: arrived.at, ime_next, press_next, focus_lost_next: focus_loss.is_some_and(|loss| loss > batch.place), focus_gained };
+            follow_alt_buttons(&mut stage.alt, &arrived.event, touch_end == Some(batch.place));
             let kept = strip.event(&mut batch, &mut stage.alt, &mut stage.consumed, &down, read, arrival);
             quiet_text &= batch.last_press.is_some();
             batch.egui_events += usize::from(kept);

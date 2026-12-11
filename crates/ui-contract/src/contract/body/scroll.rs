@@ -340,8 +340,10 @@ impl<'b> BodyHooks<'b> {
         let thickness = scroll_bar_thickness(tokens);
         let (v_on, h_on) = (scroll.vertical_on(), scroll.horizontal_on());
         let (ex, ey) = self.last_extent;
-        // An overlay bar's outer edge is the container's: the padding past the view's end edge holds it.
-        let past = if scroll.has_overlay() { self.pads(props, tokens) } else { Vec2::ZERO };
+        // An overlay bar's outer edge is the container's: the padding past the view's end edge holds it, and a vertical
+        // bar keeps clear of the end edge within that padding.
+        let mut past = if scroll.has_overlay() { self.pads(props, tokens) } else { Vec2::ZERO };
+        past.x -= scroll.clear.max(0.0).min(past.x);
         let mut bars = Vec::new();
         if v_on && !scroll.has_strips() {
             let track = if rtl {

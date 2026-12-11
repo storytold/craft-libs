@@ -25,8 +25,8 @@ that codec crates use to describe a file and configure a decoder.
 | `mxf` | `craft_media::mxf` | `chrono` |
 | `mpegts` | `craft_media::mpegts` | none |
 | `vmd` | `craft_media::vmd` | none |
-| (none) | `Container`, `CodecId`, `CodecParams`, `PcmFormat`, `xiph_lace`, `ByteSource`, `ReadSeekSource`, `craft_media::interleave` | none |
-| `serde` | `Serialize`/`Deserialize` on `Container`, `CodecId`, `CodecParams` and `PcmFormat` | `serde` |
+| (none) | `Container`, `CodecId`, `CodecParams`, `PcmFormat`, `xiph_lace`, `ByteSource`, `ReadSeekSource`, `craft_media::interleave`, `craft_media::dolby_vision` | none |
+| `serde` | `Serialize`/`Deserialize` on `Container`, `CodecId`, `CodecParams`, `PcmFormat` and `DolbyVisionSummary` | `serde` |
 
 `default = ["isobmff"]`, so `bitstream` and `isobmff` build. `matroska` is opt-in: it is about as
 much code as `isobmff`, and most users of MP4/MOV (LightCraft, FigCraft, SoundCraft, EffectCraft)
@@ -241,9 +241,11 @@ also reads a `dvcC`, `dvvC` or `dvwC` box into `VideoParams::dolby_vision`, a `D
 - `version_major()`, `version_minor()`, `profile()`, `level()`, `rpu_present()`, `el_present()`,
   `bl_present()` and `bl_signal_compatibility_id()` decode the record's first five bytes. The
   bits after the compatibility ID are kept verbatim and not interpreted.
-- `base_layer_compatible()` is true when there is a base layer and its compatibility ID is HDR10
-  (1), SDR (2), HLG (4) or Ultra HD Blu-ray HDR (6). Profile 5 (ID 0) has no such base layer.
-  craft-media only reports this; refusing a stream is the application's decision.
+- `summary()` gives the same fields as a `craft_media::dolby_vision::DolbyVisionSummary`, which
+  also says what the base layer shows as (see [Dolby Vision summary](#dolby-vision-summary)). The
+  accessors above read through it, and `base_layer_compatible()` is the summary's: true when
+  there is a base layer and its compatibility ID is HDR10 (1), SDR (2), HLG (4) or Ultra HD
+  Blu-ray HDR (6). Profile 5 (ID 0) has no such base layer.
 - `DolbyVisionConfig::new` builds a version 1.0 record for a new stream: 24 bytes, zero after the
   compatibility ID, in `dvcC` up to profile 7, `dvvC` for 8 to 10 and `dvwC` above. Entries built
   with the `SampleEntry` constructors have no Dolby Vision configuration. An encode that copies a
@@ -257,8 +259,8 @@ specification of Dolby Vision in ISO BMFF was not publicly readable, so the fiel
 ones confirmed by real files: an iPhone recording's 24-byte `dvvC` (profile 8, level 4, RPU and
 base layer present, compatibility ID 4) and the records ffmpeg writes. ffmpeg puts profiles 4, 5
 and 7 in `dvcC`, 8, 9 and 10 in `dvvC` and 11 and 20 in `dvwC`, and `DolbyVisionConfig::new`
-follows that split. Matroska's Dolby Vision mapping, RPU parsing and enhancement layers are not
-supported.
+follows that split. RPU parsing and enhancement layers are not supported. Matroska keeps the same
+record in a block addition mapping, which the Matroska reader reads (see [`matroska`](#matroska)).
 
 #### Robustness
 The parser does not panic on malformed input; every error comes back as an `Error`. Table counts are
@@ -453,7 +455,28 @@ while let Some(p) = d.next_packet()? {        // file order, all tracks
   CodecPrivate, CodecName, `CodecDelay`, `SeekPreRoll`; `VideoInfo` (pixel and display size, crop,
   interlacing, stereo, alpha mode, `pixel_aspect()`, `display_rotation()`), `Color` (matrix,
   range, transfer, primaries, subsampling and siting, MaxCLL/MaxFALL, SMPTE 2086 mastering
-  metadata); `AudioInfo` (rate, output rate, channels, bit depth); `ContentEncoding`s.
+  metadata); `AudioInfo` (rate, output rate, channels, bit depth); `ContentEncoding`s; the Dolby
+  Vision configuration.
+- **Dolby Vision:** `Track::dolby_vision` is a video track's Dolby Vision configuration, as a
+  `craft_media::dolby_vision::DolbyVisionSummary` (see [Dolby Vision summary](#dolby-vision-summary)).
+  It is read from the `BlockAddIDExtraData` of the track's `BlockAdditionMapping` whose
+  `BlockAddIDType` is `dvcC`, `dvvC` or `dvwC` (an unsigned integer, so at most 8 bytes), a record
+  of 5 to 24 bytes as in ISO BMFF. It reads only when the track states one such configuration
+  unambiguously: the track entry and the one mapping that could be a Dolby Vision one are each
+  whole — they state a size and hold every byte they state — as is every child of that mapping,
+  all of which decode and state a size, with its type and record each stated once; a sibling
+  mapping is set aside as not a Dolby Vision one only when it is whole with children that all decode
+  and state a size and a type that is whole and not one, or is cut short after holding 8 bytes — its
+  whole then declares more than an unsigned integer holds (RFC 8794 §7.2). An element cut short, or
+  stating no size (which EBML allows only for a master its schema marks for streaming, RFC 8794
+  §6.2), doesn't say which bytes after it are its own, so what it lacks or takes in could be a
+  second mapping, type or record; a header that doesn't decode hides what follows it for the same
+  reason. Otherwise the track reads as without a Dolby Vision configuration.
+  `MkvWriter` writes no block addition mappings (`TrackSpec` has none), so a file it writes has
+  no Dolby Vision configuration.
+  Sources: RFC 9559 §5.1.4.1.17 for the elements, and the Block Additional Mappings of the
+  Matroska codec specifications (draft-ietf-cellar-codec §6.2.7 to §6.2.9, and matroska.org) for
+  the three types.
 - **Content encodings:** header stripping is undone in every packet and in `read_sample`. zlib,
   bzlib and lzo compression and encryption are reported (`Track::frames_readable() == false`);
   packets are then returned as stored and `read_sample` fails with `Unsupported`.
@@ -1141,6 +1164,37 @@ Always built, with no dependencies, so codec crates share them:
   `avcC`/`hvcC`/`av1C`/`apvC` record for video, the 816-byte file header for VMD video and sound.
 
 All are `#[non_exhaustive]`: new formats and fields are minor changes.
+
+## Dolby Vision summary
+
+`craft_media::dolby_vision` (always built) reads what a Dolby Vision decoder configuration record
+says, whichever container carries it, so stream information can report it without the record or a
+container feature:
+
+- `DolbyVisionSummary::from_record(bytes)` gives the profile, level, the RPU, EL and BL present
+  flags and the base layer's signal compatibility ID from a record of 5 to 24 bytes, the limits
+  both container readers read with; a shorter or longer record gives `None`.
+  `isobmff::DolbyVisionConfig::summary()` gives the summary of a sample entry's record, and
+  `matroska::Track::dolby_vision` is that of a Matroska video track's block addition mapping (see
+  [Matroska](#matroska)). It is `Copy`, with `Serialize`/`Deserialize` behind `serde`;
+  craft-media-source's `VideoStreamInfo::dolby_vision` carries it.
+- `base_layer()` says what the base layer shows as without the Dolby Vision metadata, as a
+  `BaseLayer`: `None` (ID 0, as in profile 5, or no base layer), `Hdr10` (1), `Sdr` (2), `Hlg` (4),
+  `UltraHdBlurayHdr` (6), `Reserved(id)` (3, 5, 7, 15) or `Unlisted(id)` (8 to 14).
+- `base_layer_compatible()` is true only for an HDR10, SDR, HLG or Ultra HD Blu-ray HDR base
+  layer. For a reserved or unlisted base layer it is false because its ID's meaning isn't published,
+  not because the layer is known not to display. craft-media only reports it; refusing a stream,
+  and the words an app refuses it with, are the application's.
+- `BaseLayer::name()` is the base layer's English name ("HDR10 base layer", "SDR base layer",
+  "HLG base layer", "Ultra HD Blu-ray HDR base layer", "no compatible base layer", "reserved base
+  layer" or "unlisted base layer"), which an app uses as its translation key. Each kind has its own
+  name, and every variant is named in craft-media, so an app needs no `_` arm to show one.
+  `BaseLayer::NAMES` lists all seven, the keys a label can ask an app to translate, for its
+  catalogue.
+- `label(translate)` names the configuration the way Dolby numbers it, such as
+  "8.4 (HLG base layer)": the profile, a dot, the compatibility ID, and the base layer's name in
+  brackets as `translate` gives it (`String::from` keeps it English). The caption an app shows it
+  under, such as "Dolby Vision", and the name's translations are the application's.
 
 ## `ByteSource`
 
