@@ -83,7 +83,8 @@ fn param_cell_steps(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     ParamCell::new("Filter", ParamControl::Steps(data.bind("filter", 0usize), &choices)).show(ui).into()
 }
 
-/// A plugin's parameters as a six-column grid of cells, dials and choices mixed, as a device panel lays them out.
+/// A plugin's parameters as a six-column grid of cells, dials and choices mixed, as a device panel lays them out. Each
+/// cell is keyed `plugin.<parameter>` (`ParamCell::automation_key`), so a script finds and drives it by name.
 #[story(ParamCell<'static>, covers = [], drive = Drive::Never)]
 fn param_cell_grid(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     const DIALS: [(&str, &str, f64); 5] =
@@ -91,11 +92,11 @@ fn param_cell_grid(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let shapes: [Label; 3] = ["Sine".into(), "Square".into(), "Saw".into()];
     let modes: [Label; 2] = ["Stereo".into(), "Mono".into()];
     let shown = Grid::new(&[ColumnWidth::Content; 6]).show(ui, |ui, _| {
-        ParamCell::new("Shape", ParamControl::Steps(data.bind("shape", 0usize), &shapes)).show(ui);
+        ParamCell::new("Shape", ParamControl::Steps(data.bind("shape", 0usize), &shapes)).automation_key("plugin.shape").show(ui);
         for (label, name, at) in DIALS {
-            ParamCell::new(label, ParamControl::Dial(data.bind(name, at), 0.0..=1.0)).show(ui);
+            ParamCell::new(label, ParamControl::Dial(data.bind(name, at), 0.0..=1.0)).automation_key(format!("plugin.{name}")).show(ui);
         }
-        ParamCell::new("Mode", ParamControl::Steps(data.bind("mode", 0usize), &modes)).show(ui);
+        ParamCell::new("Mode", ParamControl::Steps(data.bind("mode", 0usize), &modes)).automation_key("plugin.mode").show(ui);
     });
     shown.output.into()
 }

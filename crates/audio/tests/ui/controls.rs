@@ -170,6 +170,37 @@ fn surround_fields_write_their_bindings_and_report_commits() {
     assert_eq!(*center.borrow(), before, "the binding's check still refuses the edit");
 }
 
+/// A keyed parameter cell names its control with the key: a script finds the dial of a dial cell and the button of a
+/// choice cell by key, each once and named by the cell's caption, and a click at the keyed button steps the choice.
+#[trial]
+fn a_keyed_param_cell_is_found_and_driven_by_its_key() {
+    use craft_audio::ui::controls::{ParamCell, ParamControl};
+    use craft_ui::contract::Bind;
+    use craft_ui::runtime::env::Label;
+    use std::{cell::Cell, rc::Rc};
+    let shape = Rc::new(Cell::new(0_usize));
+    let bound = shape.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let shapes: [Label; 3] = ["Sine".into(), "Square".into(), "Saw".into()];
+        let mut drive = 0.3_f64;
+        ParamCell::new("Drive", ParamControl::Dial(Bind::bound(&mut drive), 0.0..=1.0)).automation_key("plugin.drive").show(ui);
+        let mut at = bound.get();
+        ParamCell::new("Shape", ParamControl::Steps(Bind::bound(&mut at), &shapes)).automation_key("plugin.shape").show(ui);
+        bound.set(at);
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    for (key, label) in [("plugin.drive", "Drive"), ("plugin.shape", "Shape")] {
+        let found = tree.find_key(key);
+        assert_eq!(found.len(), 1, "one node carries {key}");
+        let name = tree.name_of(found[0]).unwrap_or_default();
+        assert!(name.starts_with(label), "{key} names the {label} cell's control: {name:?}");
+    }
+    let button = tree.find_key("plugin.shape").first().and_then(|node| tree.bounds_of(*node)).expect("the keyed button has bounds");
+    fixture.click_at(button.center()).settle();
+    assert_ne!(shape.get(), 0, "a click at the keyed button steps the choice");
+}
+
 /// In a strip's width both fields stand beside the square, each a text line high rather than a control high, so the
 /// column stays near the square's height instead of pushing the strip's controls below down.
 #[trial]

@@ -127,6 +127,7 @@ impl<'a> Fader<'a> {
 pub struct ParamCell<'a> {
     label: Label,
     control: ParamControl<'a>,
+    key: Option<Arc<str>>,
     /// The text under the control.
     #[prop(into)]
     value_text: Option<Label>,
@@ -135,12 +136,19 @@ pub struct ParamCell<'a> {
 impl<'a> ParamCell<'a> {
     /// A cell captioned `label` around `control`.
     pub fn new(label: impl Into<Label>, control: ParamControl<'a>) -> Self {
-        Self { label: label.into(), control, value_text: None }
+        Self { label: label.into(), control, key: None, value_text: None }
+    }
+
+    /// Names the cell's control for automation, as `Fader` and `PanKnob` name theirs: the dial of a `Dial` cell or the
+    /// button of a `Steps` cell takes the key whole, and the dial keys its own parts under it.
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
     }
 
     /// Draws the cell and reports the edit; a `Steps` edit is reported as its index.
     pub fn show(self, ui: &mut Ui) -> EditResponse<f64> {
-        let ParamCell { label, mut control, value_text } = self;
+        let ParamCell { label, mut control, key, value_text } = self;
         let stack = Stack::new().gap(Gap::None).show(ui, |ui, _| {
             centred(ui, |ui| {
                 Text::new(label.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
@@ -148,14 +156,16 @@ impl<'a> ParamCell<'a> {
             let edit = centred(ui, |ui| match &mut control {
                 ParamControl::Dial(value, range) => {
                     // The reset is the binding's and the double click's reset is the dial's own, so none is set here.
-                    let mut dial =
-                        AngleDial::new(value.reborrowed()).label(label.clone()).range(range.clone()).drag(DialDrag::Relative).sweep(135.0);
+                    let mut dial = AngleDial::new(value.reborrowed()).label(label.clone()).range(range.clone()).drag(DialDrag::Relative).sweep(135.0);
                     if let Some(text) = &value_text {
                         dial = dial.value_text(text.clone());
                     }
+                    if let Some(key) = &key {
+                        dial = dial.automation_key(key.clone());
+                    }
                     dial.show(ui)
                 }
-                ParamControl::Steps(index, choices) => steps(ui, &label, index, *choices),
+                ParamControl::Steps(index, choices) => steps(ui, &label, key.as_ref(), index, *choices),
             });
             if let Some(text) = &value_text {
                 centred(ui, |ui| {
@@ -187,7 +197,7 @@ fn step_choice(at: usize, count: usize, forward: bool) -> Option<usize> {
 /// The `Steps` control: a button in the accent look that shows the chosen label and steps to the next choice on a click
 /// or an activation key, and to the one before on a request for its context menu. A pass reports only the activation
 /// its own input made, so a second pass of a frame steps nothing.
-fn steps(ui: &mut Ui, label: &Label, index: &mut Bind<'_, usize>, choices: &[Label]) -> EditResponse<f64> {
+fn steps(ui: &mut Ui, label: &Label, key: Option<&Arc<str>>, index: &mut Bind<'_, usize>, choices: &[Label]) -> EditResponse<f64> {
     let at = match index.reborrow().get() {
         Some(Mixed::Same(at)) => at.min(choices.len().saturating_sub(1)),
         _ => 0,
@@ -196,6 +206,9 @@ fn steps(ui: &mut Ui, label: &Label, index: &mut Bind<'_, usize>, choices: &[Lab
     let mut button = Button::new(label.clone()).variant(Variant::look(Emphasis::Outline, Tone::Accent));
     if let Some(chosen) = choices.get(at) {
         button = button.painted(chosen.clone()).description(env.view().resolve(chosen).as_str().to_owned());
+    }
+    if let Some(key) = key {
+        button = button.automation_key(key.clone());
     }
     let output = button.show(ui);
     let picked = match (output.clicks > 0, output.context) {
