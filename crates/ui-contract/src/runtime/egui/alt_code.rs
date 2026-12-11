@@ -6,7 +6,7 @@
 //! stages, so every field and the canvas read the result as typed text, and only the first pass of a frame gets the
 //! frame's events, so each one is folded once.
 
-use crate::runtime::env::AltCodePages;
+use crate::runtime::env::{AltCodeKeys, AltCodePages};
 use craft_host::target::Os;
 use egui::{Event, Key, Modifiers};
 
@@ -64,15 +64,25 @@ impl Echo {
     }
 }
 
-/// Folds Alt+numpad entry out of `events` and into text events, decoding with `pages`. `os` is the platform the events
+/// Folds Alt+numpad entry out of `events` and into text events, decoding with `pages`; `keys` names the digits that
+/// start or extend a code, and any other digit ends the code under way like any other key. `os` is the platform the events
 /// come from: on Windows (a browser on Windows too) the platform composes a keypad code itself and sends its character
 /// after the Alt release. Returns whether an Alt release in `events` ended a hold in which digits were typed (a code,
 /// or one a focus loss dropped), so the key stage does not take it for a lone Alt. The caller does not call it on macOS, where Option+digit types its own characters.
 ///
 /// `claimed` tells whether the key stage takes a press as a chord the key target claims (the focused component, or with
 /// nothing focused the window's document canvas) or a capture holds: such an Alt+digit is its owner's, as an app's
-/// shortcut goes before Alt-code entry, and it ends the entry like any other key.
-pub(crate) fn fold(entry: &mut AltCodeEntry, events: &mut Vec<Event>, pages: AltCodePages, os: Os, claimed: &dyn Fn(&Event) -> bool) -> bool {
+/// shortcut goes before Alt-code entry, and it ends the entry like any other key. With `AltCodeKeys::Keypad` a keypad
+/// digit starts or extends a code even when a chord claims it or a capture holds it, and only the top-row digits stay
+/// the owner's.
+pub(crate) fn fold(
+    entry: &mut AltCodeEntry,
+    events: &mut Vec<Event>,
+    pages: AltCodePages,
+    keys: AltCodeKeys,
+    os: Os,
+    claimed: &dyn Fn(&Event) -> bool,
+) -> bool {
     let composes = os == Os::Windows;
     let mut ended = false;
     let mut out = Vec::with_capacity(events.len() + 1);
@@ -101,7 +111,9 @@ pub(crate) fn fold(entry: &mut AltCodeEntry, events: &mut Vec<Event>, pages: Alt
                 if !*repeat {
                     entry.carrier = None;
                 }
-                match digit(*key).filter(|_| alt_only(modifiers) && !claimed(&event)) {
+                // Under `Keypad` a claimed chord or a capture keeps only the top-row digits, which start no code there.
+                let code_digit = || alt_only(modifiers) && starts(keys, *physical_key) && (keys == AltCodeKeys::Keypad || !claimed(&event));
+                match digit(*key).filter(|_| code_digit()) {
                     Some(d) => {
                         // A held digit's auto-repeat adds nothing, as on Windows.
                         if !*repeat && entry.code.len() < MAX_DIGITS {
@@ -184,8 +196,52 @@ pub(crate) fn fold(entry: &mut AltCodeEntry, events: &mut Vec<Event>, pages: Alt
     ended
 }
 
+/// Whether an Alt release in `events` ends the Alt hold whose digits the host took out of the input
+/// (`input::alt_code_digits_taken`); `held` tells whether there is one and is cleared at its release. A focus loss
+/// before the release clears it too, since the release then goes to another window.
+pub(crate) fn host_hold_ended(held: &mut bool, events: &[Event]) -> bool {
+    if !*held {
+        return false;
+    }
+    for event in events {
+        if matches!(event, Event::WindowFocused(false)) {
+            *held = false;
+            return false;
+        }
+        if alt_released(event) {
+            *held = false;
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a digit press whose physical key is `physical` starts or extends a code under `keys`: with
+/// `AltCodeKeys::Keypad`, only a press whose physical key is a keypad digit does.
+fn starts(keys: AltCodeKeys, physical: Option<Key>) -> bool {
+    match keys {
+        AltCodeKeys::AllDigits => true,
+        AltCodeKeys::Keypad => physical.is_some_and(|physical| {
+            matches!(
+                physical,
+                Key::Numpad0
+                    | Key::Numpad1
+                    | Key::Numpad2
+                    | Key::Numpad3
+                    | Key::Numpad4
+                    | Key::Numpad5
+                    | Key::Numpad6
+                    | Key::Numpad7
+                    | Key::Numpad8
+                    | Key::Numpad9
+            )
+        }),
+    }
+}
+
 /// The digit `key` adds to a code. egui's logical key is the same for keypad and top-row digits (`Key::Num0`…`Num9`),
-/// so the top-row digits compose codes too; with Alt alone held they type nothing else.
+/// so the top-row digits compose codes too unless the app keeps codes to the keypad (`starts`); with Alt alone held
+/// they type nothing else.
 fn digit(key: Key) -> Option<char> {
     let n = match key {
         Key::Num0 => 0,

@@ -149,6 +149,28 @@ fn caption_events_from_the_window_procedure_drive_the_maximize_button() {
     assert!(!button.clicked() && !button.is_pointer_button_down_on(), "a press that ended away from the button is no click");
 }
 
+/// A growing window shows its own surface until the app's next frame reaches the new area; the window procedure fills
+/// it with the background the sink reports. The sink takes the window's background from each pass, so a theme change
+/// reaches the fill with the next pass.
+#[trial]
+fn the_hit_sink_reports_the_windows_background_from_each_pass() {
+    use craft_window::native::Hits;
+
+    let windows = Windows::new();
+    let sink = WindowHost::of(&windows.ctx).install_hit_sink(ViewportId::ROOT);
+    let fill = |windows: &Windows| windows.ctx.global_style().visuals.panel_fill;
+    windows.ctx.set_visuals(egui::Visuals::dark());
+    windows.frame(vec![], vec![], |_| {});
+    let dark = fill(&windows);
+    assert_eq!(sink.background(), Some([dark.r(), dark.g(), dark.b()]), "the pass's background");
+
+    windows.ctx.set_visuals(egui::Visuals::light());
+    windows.frame(vec![], vec![], |_| {});
+    let light = fill(&windows);
+    assert_ne!(light, dark);
+    assert_eq!(sink.background(), Some([light.r(), light.g(), light.b()]), "the next pass's background");
+}
+
 /// The root window of an app on Windows that draws its own frame and hands the runtime its native window
 /// (`embed::before_ui`), so the hit sink is installed: the platform's hit test finds a corner resize 3 points inside the
 /// window's corner and the move area on the title bar, so the OS starts both at the press. A drag on the corner then

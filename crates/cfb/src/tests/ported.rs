@@ -664,3 +664,19 @@ fn a_stream_cut_off_inside_its_last_mini_sector_fails_instead_of_coming_back_sho
     assert_eq!(cf.read_path("a").unwrap(), data_a);
     assert!(cf.read_path("b").is_err());
 }
+
+#[test]
+fn seekable_range_follows_noncontiguous_sectors() {
+    let data: Vec<u8> = (0..10).flat_map(|sector| std::iter::repeat_n(sector, 512)).collect();
+    let mut bytes = foreign_file(&[("audio", &data)]);
+    let at = dir_at(&bytes, 1) + 116;
+    let first = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    // Reorder the second and third sectors in the logical stream.
+    for (from, to) in [(0, 2), (2, 1), (1, 3)] {
+        put_u32(&mut bytes, 512 + (first + from) as usize * 4, first + to);
+    }
+    let cf = CompoundFile::open_reader(std::io::Cursor::new(bytes), Limits::default()).unwrap();
+    let mut out = Vec::new();
+    cf.copy_stream_range(cf.find("audio").unwrap(), 510, 517, &mut out).unwrap();
+    assert_eq!(out, [&data[510..512], &data[1024..1536], &data[512..515]].concat());
+}

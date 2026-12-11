@@ -72,8 +72,8 @@ pub use crate::image::{ChannelLayout, DecodeWarning, ExtraSample, Image, MAX_EXT
 pub use crate::image::{CryptomatteBuffer, CryptomatteLayer, DeepChannel, DeepImage, ExrChannelInfo, ExrPartInfo};
 pub use crate::inspection::{RasterColorType, RasterInspection, ToneClass, classify_tone, embedded_icc, inspect_raster};
 pub use crate::options::{
-    DdsCompression, DdsOptions, DecodeOptions, DpxBits, EncodeOptions, ExrCompression, JpegFormat, Limits, PngCompression, PngStereo,
-    TIFF_PYRAMID_MIN, TiffCompression,
+    DdsCompression, DdsOptions, DecodeOptions, DpxBits, EncodeOptions, ExrCompression, JpegFormat, JpegQuantisationTables, Limits, PngCompression,
+    PngStereo, TIFF_PYRAMID_MIN, TiffCompression,
 };
 pub use crate::orientation::{OrientSteps, exif_orientation, upright_exif, upright_xmp};
 pub use crate::resolution::{exif_resolution, export_exif, export_xmp, photoshop_resolution, xmp_resolution};
@@ -389,6 +389,8 @@ pub fn xpm_named_color_rgb(name: &str) -> Option<[f32; 3]> {
     let rgb = codecs::xpm::exact_x11_name(name)?;
     Some(rgb.map(|channel| f32::from(channel) / 255.0))
 }
+
+pub use crate::codecs::jpeg::JpegBands;
 
 /// The colour table of a GIF's first frame (its Local Color Table, else the Global one) and the
 /// entry its Graphic Control Extension makes transparent, read without decoding pixels.

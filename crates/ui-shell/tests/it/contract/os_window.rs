@@ -109,4 +109,17 @@ fn a_dialog_in_its_own_window_moves_it_by_its_title_row() {
     // The close action at the row's end keeps its press: the platform does not move the window from it.
     let on_close = Pos2::new(title.get().right() - 20.0, title.get().top() + 16.0);
     assert_eq!(regions.hit(on_close), None, "the close action is no drag area at {on_close:?}: {regions:?}");
+    // The window's whole top strip moves it, as a title bar does (photocraft#22763): coming in from the top edge, and
+    // from the start edge beside the title, the first thing past the edge's resize zone is a drag area, with no dead
+    // padding between them.
+    let past_edge = |from: Pos2, step: Vec2| {
+        (0..80).map(|i| from + step * i as f32).find(|at| !matches!(regions.hit(*at), Some(WindowHit::Resize(_)))).map(|at| (at, regions.hit(at)))
+    };
+    let down = past_edge(Pos2::new(title.get().center().x, title.get().top() + 0.5), vec2(0.0, 1.0));
+    let (below_edge, hit) = down.expect("the top edge's resize zone ends");
+    assert_eq!(hit, Some(WindowHit::Move), "right under the top edge's resize zone the window moves, at {below_edge:?}: {regions:?}");
+    let band = regions.moves.iter().find(|band| band.contains(below_edge)).expect("the drag area under the top edge");
+    let across = past_edge(Pos2::new(title.get().left() + 0.5, band.center().y), vec2(1.0, 0.0));
+    let (beside_edge, hit) = across.expect("the start edge's resize zone ends");
+    assert_eq!(hit, Some(WindowHit::Move), "right beside the start edge's resize zone the window moves, at {beside_edge:?}: {regions:?}");
 }

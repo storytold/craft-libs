@@ -131,6 +131,12 @@ pub(super) fn parse_profile(bytes: &[u8]) -> Result<Profile, CmsError> {
     };
     let a2b = [lut(b"A2B0", true)?, lut(b"A2B1", true)?, lut(b"A2B2", true)?];
     let b2a = [lut(b"B2A0", false)?, lut(b"B2A1", false)?, lut(b"B2A2", false)?];
+    // ICC.1 stores `gamt` as lut8, lut16 or lutBToA only, mapping the PCS to one channel. The
+    // header is checked before the table is decoded.
+    let gamut = match tag_data(b"gamt") {
+        Ok(Some(d)) if !d.starts_with(b"mAB ") && d.get(8..10) == Some(&[3, 1]) => parse_lut(d, false).ok(),
+        _ => None,
+    };
     let description = tag_data(b"desc")?.map(parse_text).unwrap_or_default();
     let copyright = tag_data(b"cprt")?.map(parse_text).unwrap_or_default();
 
@@ -150,6 +156,7 @@ pub(super) fn parse_profile(bytes: &[u8]) -> Result<Profile, CmsError> {
         gray_trc,
         a2b,
         b2a,
+        gamut,
         bytes: None,
         hash: Default::default(),
     };
