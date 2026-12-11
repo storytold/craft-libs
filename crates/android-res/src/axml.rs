@@ -210,13 +210,8 @@ fn cesu8_to_string(bytes: &[u8]) -> String {
                     }
                 }
             }
-            if (0xd800..=0xdfff).contains(&cp) {
-                // Lone surrogate half: nothing to combine with.
-                out.push('\u{fffd}');
-                i += 3;
-                continue;
-            }
-            // Below U+0800 the 3-byte form is overlong; leave it to the replacement path.
+            // Below U+0800 the 3-byte form is overlong, and a lone surrogate half has no
+            // scalar value; leave both to the replacement path.
             if cp >= 0x800
                 && let Some(c) = char::from_u32(cp)
             {
@@ -240,8 +235,37 @@ fn cesu8_to_string(bytes: &[u8]) -> String {
                 continue;
             }
         }
+        // Invalid sequence: replace its maximal valid prefix with one U+FFFD, the way
+        // `String::from_utf8_lossy` does.
+        let second_ok = |range: std::ops::RangeInclusive<u8>| bytes.get(i + 1).is_some_and(|b| range.contains(b));
+        let third_ok = bytes.get(i + 2).is_some_and(|&b| is_cont(b));
+        let prefix = match b0 {
+            0xe0..=0xef => {
+                let range = match b0 {
+                    0xe0 => 0xa0..=0xbf,
+                    0xed => 0x80..=0x9f,
+                    _ => 0x80..=0xbf,
+                };
+                1 + usize::from(second_ok(range))
+            }
+            0xf0..=0xf4 => {
+                let range = match b0 {
+                    0xf0 => 0x90..=0xbf,
+                    0xf4 => 0x80..=0x8f,
+                    _ => 0x80..=0xbf,
+                };
+                if !second_ok(range) {
+                    1
+                } else if third_ok {
+                    3
+                } else {
+                    2
+                }
+            }
+            _ => 1,
+        };
         out.push('\u{fffd}');
-        i += 1;
+        i += prefix;
     }
     out
 }
@@ -848,6 +872,28 @@ mod tests {
         assert_eq!(pool.get(0), Some("a\u{fffd}\u{fffd}\u{fffd}b"));
         // The shortest 3-byte and 4-byte forms and CESU-8 surrogate pairs still decode.
         assert_eq!(cesu8_to_string(b"\xe0\xa0\x80\xf0\x90\x80\x80\xed\xa0\xbd\xed\xb8\x80"), "\u{800}\u{10000}\u{1f600}");
+    }
+
+    #[test]
+    fn malformed_pool_sequences_get_the_same_replacements_as_from_utf8_lossy() {
+        for bad in [
+            &b"\xed\xa0\x80"[..],
+            b"\xed\xb8\x80",
+            b"\xed\xa0\xbd\x41",
+            b"\xe2\x82A",
+            b"\xe2\x82",
+            b"\xe2",
+            b"\xf0\x9f\x98A",
+            b"\xf0\x9f\x98",
+            b"\xf0\x9f",
+            b"\xf4\x90\x80\x80",
+            b"\xc3A",
+            b"\xc0\x80",
+            b"\xff\xfe",
+        ] {
+            let bytes = [b"a", bad, b"b"].concat();
+            assert_eq!(cesu8_to_string(&bytes), String::from_utf8_lossy(&bytes), "{bad:02x?}");
+        }
     }
 
     #[test]
