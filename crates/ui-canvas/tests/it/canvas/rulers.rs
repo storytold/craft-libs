@@ -4,8 +4,8 @@ use craft_behavior::geometry::{SnapOptions, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{CancelReason, CanvasView, Mixed, RulerUnits, TickLabels, Ticks};
 use craft_ui::canvas::{
-    CENTIMETRE_LABEL_STEP_MIN, Canvas, CanvasTool, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, PageFrame, Pasteboard, RulerText, Rulers, Snap,
-    StepLadder, TickRule, ToolAction, ToolContext, ToolPath, ToolPointer,
+    CENTIMETRE_LABEL_STEP_MIN, Canvas, CanvasTool, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, LockedZeroMark, PageFrame, Pasteboard,
+    RulerNumbers, RulerText, Rulers, Snap, StepLadder, TickRule, ToolAction, ToolContext, ToolPath, ToolPointer,
 };
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::primitives::TickRank;
@@ -173,6 +173,37 @@ fn signed_tick_labels_carry_the_sign_and_drop_trailing_zeros() {
     }
 }
 
+/// The top strip's furthest labelled value over a pixel ruler whose rulers count `scale` of their units per canvas unit
+/// along x, and the fixture, its strips keyed `rulers.top` and `rulers.left`.
+fn scaled_top_reach(scale: f64) -> (f64, Fixture) {
+    let room = Vec2::new(800.0, 600.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(400.0, 300.0), 1.0);
+    let text = RulerText::new(RulerUnits::new(1.0, Ticks::decimal(true)).with_labels(TickLabels::Signed), UnitKind::Pixels);
+    let mut zero = Point::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero)).top_key("rulers.top").left_key("rulers.left").unit_scale((scale, 1.0));
+        let _ = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
+    });
+    fixture.room(room).settle();
+    let top = fixture.tree().find_key("rulers.top");
+    let strip = top.first().and_then(|node| fixture.tree().bounds_of(*node)).expect("the keyed top strip");
+    let reach =
+        fixture.texts().iter().filter(|run| strip.contains_rect(run.rect)).filter_map(|run| run.text.parse::<f64>().ok()).fold(f64::MIN, f64::max);
+    (reach, fixture)
+}
+
+/// The host's keys name the two strips, and a top ruler that counts two of its units per canvas unit labels twice the
+/// reach over the same strip; the left ruler is unchanged.
+#[trial]
+fn a_scaled_top_ruler_counts_further_over_the_same_strip_and_the_strips_take_the_hosts_keys() {
+    let (plain, _) = scaled_top_reach(1.0);
+    let (scaled, fixture) = scaled_top_reach(2.0);
+    assert!(plain > 0.0, "the plain ruler labels the strip: {plain}");
+    assert!(scaled > plain * 1.5, "the scaled ruler reaches further ({scaled}) than the plain one ({plain})");
+    let (top, left) = (fixture.tree().find_key("rulers.top"), fixture.tree().find_key("rulers.left"));
+    assert!(top.len() == 1 && left.len() == 1 && top != left, "each strip takes its own key");
+}
+
 /// A host table that labels every unit, whatever the zoom.
 fn every_unit(_: f64) -> (f64, u32) {
     (1.0, 1)
@@ -252,6 +283,62 @@ fn no_tick_cuts_a_stacked_vertical_label() {
         assert!(crossing.is_empty(), "the label {label:?} at {run:?} is crossed by {crossing:?}");
     }
     assert!(runs.iter().any(|(run, label)| top(run) && label.len() == 2), "two-digit labels stay across the top: {runs:?}");
+}
+
+/// The shapes a settled frame of rulers draws, their zero point `locked` or not, under the app's `mark`.
+fn ruler_shapes(locked: bool, mark: LockedZeroMark) -> usize {
+    let room = Vec2::new(800.0, 600.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(400.0, 300.0), 1.0);
+    let text = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    let mut zero = Point::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero)).origin_locked(locked);
+        let _ = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
+    });
+    fixture.root_value(mark).room(room).settle();
+    fixture.frame_shapes().len()
+}
+
+/// The corner of rulers whose zero point is locked keeps its "+" by default; under `LockedZeroMark::Hidden` it shows
+/// none, while an unlocked zero point keeps its "+" under either.
+#[trial]
+fn a_locked_zero_point_keeps_its_corner_mark_unless_the_app_hides_it() {
+    let shown = ruler_shapes(true, LockedZeroMark::Shown);
+    assert_eq!(shown, ruler_shapes(false, LockedZeroMark::Shown), "by default a locked zero point's corner is drawn as an unlocked one's");
+    assert!(ruler_shapes(true, LockedZeroMark::Hidden) < shown, "a hidden mark draws fewer shapes in the corner");
+    assert_eq!(ruler_shapes(false, LockedZeroMark::Hidden), shown, "an unlocked zero point keeps its mark");
+}
+
+/// Upright numbers read across the left strip, so the strip holds a three-digit number whole: a picture's rows in the
+/// hundreds read as written, not cut to their first two digits at the strip's edge.
+#[trial]
+fn an_upright_left_strip_holds_three_digit_numbers_whole() {
+    let room = Vec2::new(800.0, 900.0);
+    let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, room), Point::new(400.0, 450.0), 1.0);
+    let text = RulerText::new(RulerUnits::pixels(), UnitKind::Pixels);
+    let content = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&content);
+    let mut zero = Point::ZERO;
+    let mut fixture = Fixture::new(move |ui| {
+        let strips = Rulers::new("Rulers", Bind::bound(&mut zero));
+        let shown = Canvas::new("Document").view(view).with_rulers(Some(strips)).rulers(text, text).show(ui, |_, _| {});
+        if let Some(rulers) = shown.output.rulers {
+            seen.set(rulers.content_rect());
+        }
+    });
+    fixture.root_value(RulerNumbers::Upright).room(room);
+    fixture.settle();
+    let content = content.get();
+    let left: Vec<(Rect, String)> = fixture
+        .texts()
+        .iter()
+        .filter(|run| run.rect.min.x < content.min.x && run.rect.min.y >= content.min.y)
+        .map(|run| (run.rect, run.text.clone()))
+        .collect();
+    assert!(left.iter().any(|(_, label)| label.len() == 3), "the left strip labels rows in the hundreds: {left:?}");
+    for (run, label) in left.iter().filter(|(_, label)| label.len() <= 3) {
+        assert!(run.max.x <= content.min.x + 0.5, "the upright {label:?} at {run:?} runs past the strip's edge at {}", content.min.x);
+    }
 }
 
 /// How far past the canvas the tool's fill and the marquee reach.

@@ -2,6 +2,7 @@ use super::{
     Arc, Blocks, Comment, DocxError, El, HashMap, MAX_PARTS, MAX_SOURCES, MAX_TEMPLATE_PATH, NoteKind, NumFormat, Paragraph, PartKind, Reader, Rels,
     Seen, StoryCtx, Zoom, ZoomFit, int, math, on_off, para_block, props, tw, u32_of,
 };
+use std::collections::{BTreeSet, HashSet};
 
 impl Reader<'_> {
     pub(super) fn read_settings(&mut self, path: &str) -> Result<(), DocxError> {
@@ -286,6 +287,7 @@ impl Reader<'_> {
         {
             let mut root_scope = Vec::new();
             declare(&mut root_scope, &x);
+            let root_rules = process_rules(&x, &root_scope);
             for e in x.elements().filter(|e| e.local() == "commentExtensible") {
                 let mut scope = root_scope.clone();
                 declare(&mut scope, e);
@@ -297,7 +299,7 @@ impl Reader<'_> {
                     c.date_utc = Some(date.to_string());
                 }
                 if let Some(ext) = e.elements().find(|k| k.local() == "extLst")
-                    && let Some(markup) = standalone(ext, &[&x, e])
+                    && let Some(markup) = standalone(ext, &[&x, e], &root_rules, self.chunks.extensions)
                 {
                     // Only a list that is kept is charged, so one over what is left of the budget
                     // does not shut out the smaller ones after it.
@@ -422,13 +424,19 @@ fn cex_attr<'a>(e: &'a craft_xml::El, scope: &[(&str, &str)], name: &str) -> Opt
 /// (`mc:Ignorable`) join its own, each under a prefix that still names it there. `None`
 /// when it uses a prefix nothing declares, which a save could only write as markup no reader
 /// accepts, or when the declarations it gets would take it past the attributes a reader takes
-/// on one element ([`crate::xml::MAX_ATTRS`]), which a save could not write either.
-fn standalone(ext: &craft_xml::El, parents: &[&craft_xml::El]) -> Option<String> {
+/// on one element ([`crate::xml::MAX_ATTRS`]), which a save could not write either. The names a
+/// parent lists in `mc:ProcessContent` that name an element of `ext` go along with the marks;
+/// `root_rules` holds the first parent's, resolved once for all its descendants
+/// ([`process_rules`]). `limit` is the remaining extension budget in bytes: `None` when the
+/// `ProcessContent` names `ext` takes would be longer than that.
+fn standalone<'a>(ext: &'a craft_xml::El, parents: &[&'a craft_xml::El], root_rules: &HashSet<(&'a str, &'a str)>, limit: usize) -> Option<String> {
     let mut scope: Vec<(&str, &str)> = Vec::new();
     // Each namespace a parent marks ignorable, with the prefix that named it there: the mark is
     // on the namespace, not on the prefix's spelling.
     let mut marked: Vec<(&str, &str)> = Vec::new();
-    for e in parents {
+    // The `ProcessContent` names of the parents after the first.
+    let mut rules: HashSet<(&str, &str)> = HashSet::new();
+    for (i, e) in parents.iter().enumerate() {
         declare(&mut scope, e);
         let tokens = e.attrs.iter().find(|(k, _)| is_ignorable(k, &scope)).map(|(_, v)| v.split_whitespace());
         for t in tokens.into_iter().flatten() {
@@ -438,6 +446,15 @@ fn standalone(ext: &craft_xml::El, parents: &[&craft_xml::El]) -> Option<String>
                 marked.push(binding);
             }
         }
+        if i == 0 {
+            continue;
+        }
+        rules.extend(process_rules(e, &scope));
+    }
+    let mut processed: BTreeSet<(&str, &str)> = BTreeSet::new();
+    if !root_rules.is_empty() || !rules.is_empty() {
+        let mut outer = scope.clone();
+        element_names(ext, &mut outer, &[root_rules, &rules], &mut processed);
     }
     let mut needed: Vec<&str> = Vec::new();
     if !uses(ext, &scope, &mut Vec::new(), &mut needed) {
@@ -454,41 +471,68 @@ fn standalone(ext: &craft_xml::El, parents: &[&craft_xml::El]) -> Option<String>
     let inner: Vec<(&str, &str)> = ext.descendants().flat_map(craft_xml::El::ns_decls).collect();
     let mut ignorable: Vec<String> = Vec::new();
     let mut fresh: Vec<(String, &str)> = Vec::new();
+    // Each marked namespace that `ext` can name, with the prefix it lists it under.
+    let mut named: Vec<(&str, String)> = Vec::new();
     for &(p, uri) in &marked {
         let bound = if ext_scope.contains(&(p, uri)) { Some(p) } else { ext_scope.iter().find(|(o, u)| *u == uri && !o.is_empty()).map(|(o, _)| *o) };
         if let Some(o) = bound {
             ignorable.push(o.to_string());
+            named.push((uri, o.to_string()));
             needed.push(o);
         } else if let Some(&(o, _)) = ext_scope.iter().chain(&inner).find(|(_, u)| *u == uri) {
             // `Ignorable` lists prefixes, so a default namespace gets one.
             let name = free_prefix(if o.is_empty() { "ns" } else { o }, uri, &ext_scope, &inner, &fresh);
             ignorable.push(name.clone());
+            named.push((uri, name.clone()));
             fresh.push((name, uri));
         }
     }
     for (name, uri) in &fresh {
         el.attrs.push((format!("xmlns:{name}"), (*uri).to_string()));
     }
-    if !ignorable.is_empty() {
-        match el.attrs.iter_mut().find(|(k, _)| is_ignorable(k, &ext_scope)) {
+    // A parent's `ProcessContent` names an ignorable wrapper whose content a reader still reads;
+    // it goes along with the mark, so a reader that skips the wrapper keeps its children.
+    let tokens = processed.iter().filter_map(|(uri, local)| named.iter().find(|(u, _)| u == uri).map(|(_, o)| (o, local)));
+    let mut remaining = limit;
+    for (i, (prefix, local)) in tokens.clone().enumerate() {
+        remaining = remaining.checked_sub(prefix.len())?.checked_sub(1)?.checked_sub(local.len())?.checked_sub(usize::from(i != 0))?;
+    }
+    let process: Vec<String> = tokens.map(|(prefix, local)| format!("{prefix}:{local}")).collect();
+    let mut mc: Option<String> = None;
+    for (local, values) in [("Ignorable", &ignorable), ("ProcessContent", &process)] {
+        if values.is_empty() {
+            continue;
+        }
+        match el.attrs.iter_mut().find(|(k, _)| is_mc_attr(k, local, &ext_scope)) {
             Some((_, v)) => {
                 let mut tokens: Vec<&str> = v.split_whitespace().collect();
-                tokens.extend(ignorable.iter().map(String::as_str).filter(|t| !v.split_whitespace().any(|o| o == *t)));
+                let mut present: HashSet<&str> = tokens.iter().copied().collect();
+                tokens.extend(values.iter().map(String::as_str).filter(|t| present.insert(t)));
                 *v = tokens.join(" ");
             }
-            None => match ext_scope.iter().find(|(p, u)| *u == MCE && !p.is_empty()).map(|(p, _)| *p) {
-                Some(p) => {
-                    el.attrs.push((format!("{p}:Ignorable"), ignorable.join(" ")));
-                    needed.push(p);
-                }
-                // `ext` binds every prefix that named Markup Compatibility to something else, so
-                // it gets a prefix of its own for it.
-                None => {
-                    let free = free_prefix("mc", MCE, &ext_scope, &inner, &fresh);
-                    el.attrs.push((format!("xmlns:{free}"), MCE.to_string()));
-                    el.attrs.push((format!("{free}:Ignorable"), ignorable.join(" ")));
-                }
-            },
+            None => {
+                let p = match &mc {
+                    Some(p) => p.clone(),
+                    None => {
+                        let p = match ext_scope.iter().find(|(p, u)| *u == MCE && !p.is_empty()).map(|(p, _)| *p) {
+                            Some(p) => {
+                                needed.push(p);
+                                p.to_string()
+                            }
+                            // `ext` binds every prefix that named Markup Compatibility to something
+                            // else, so it gets a prefix of its own for it.
+                            None => {
+                                let free = free_prefix("mc", MCE, &ext_scope, &inner, &fresh);
+                                el.attrs.push((format!("xmlns:{free}"), MCE.to_string()));
+                                free
+                            }
+                        };
+                        mc = Some(p.clone());
+                        p
+                    }
+                };
+                el.attrs.push((format!("{p}:{local}"), values.join(" ")));
+            }
         }
     }
     for (prefix, uri) in scope.iter().filter(|(p, _)| needed.contains(p) && !own.contains(p)) {
@@ -506,6 +550,45 @@ fn standalone(ext: &craft_xml::El, parents: &[&craft_xml::El]) -> Option<String>
 fn free_prefix(base: &str, uri: &str, scope: &[(&str, &str)], inner: &[(&str, &str)], fresh: &[(String, &str)]) -> String {
     let taken = |p: &str| scope.iter().any(|(s, _)| *s == p) || fresh.iter().any(|(f, _)| f == p) || inner.iter().any(|(i, u)| *i == p && *u != uri);
     std::iter::once(base.to_string()).chain((1..).map(|i| format!("{base}{i}"))).find(|p| !taken(p)).unwrap_or_default()
+}
+
+/// The names `e` lists in Markup Compatibility's `ProcessContent`, as namespace and local name
+/// by the declarations in `scope` (which include `e`'s own), each name once. A name whose prefix
+/// nothing declares is left out.
+fn process_rules<'a>(e: &'a craft_xml::El, scope: &[(&'a str, &'a str)]) -> HashSet<(&'a str, &'a str)> {
+    let names = e.attrs.iter().find(|(k, _)| is_mc_attr(k, "ProcessContent", scope)).map(|(_, v)| v.split_whitespace());
+    names
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            let (p, local) = t.split_once(':')?;
+            scope.iter().rev().find(|(s, _)| *s == p).map(|&(_, uri)| (uri, local))
+        })
+        .collect()
+}
+
+/// The `ProcessContent` names in any of `rules` that name `e` or an element inside it, added to
+/// `out`, with prefixes resolved against `scope` and the declarations on the way down.
+fn element_names<'a>(
+    e: &'a craft_xml::El,
+    scope: &mut Vec<(&'a str, &'a str)>,
+    rules: &[&HashSet<(&'a str, &'a str)>],
+    out: &mut BTreeSet<(&'a str, &'a str)>,
+) {
+    let mark = scope.len();
+    scope.extend(e.ns_decls());
+    let (p, local) = e.name.split_once(':').unwrap_or(("", e.name.as_str()));
+    if let Some(&(_, uri)) = scope.iter().rev().find(|(s, _)| *s == p) {
+        for name in [(uri, local), (uri, "*")] {
+            if rules.iter().any(|r| r.contains(&name)) {
+                out.insert(name);
+            }
+        }
+    }
+    for k in e.elements() {
+        element_names(k, scope, rules, out);
+    }
+    scope.truncate(mark);
 }
 
 /// `e`'s namespace declarations added to `scope`, each replacing what its prefix named before.
@@ -529,7 +612,12 @@ fn is_mce(p: &str, scope: &[(&str, &str)]) -> bool {
 
 /// Is the attribute named `k` Markup Compatibility's `Ignorable`, by the prefixes in `scope`?
 fn is_ignorable(k: &str, scope: &[(&str, &str)]) -> bool {
-    k.split_once(':').is_some_and(|(p, local)| local == "Ignorable" && is_mce(p, scope))
+    is_mc_attr(k, "Ignorable", scope)
+}
+
+/// Is the attribute named `k` Markup Compatibility's attribute `name`, by the prefixes in `scope`?
+fn is_mc_attr(k: &str, name: &str, scope: &[(&str, &str)]) -> bool {
+    k.split_once(':').is_some_and(|(p, local)| local == name && is_mce(p, scope))
 }
 
 /// The prefixes `e`'s Markup Compatibility attributes name, by the declarations in `scope`:

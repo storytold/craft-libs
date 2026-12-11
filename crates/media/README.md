@@ -268,6 +268,26 @@ fragments) is capped at 2²⁶ samples.
 `moov`/`moof` are capped at 1 GiB. Compressed movie headers (`cmov`) are rejected with
 `Error::Unsupported`.
 
+A file cut short (a recording that stopped, a download that did not finish) opens when its `moov` is
+whole: the scan of top-level boxes ends at the box, or the box header, that the file ends inside. Four
+zero bytes after the last box are the QuickTime terminator, not a cut; any other trailer shorter than
+a box header is the start of a header the file ends inside.
+In a fragmented file, a `moof` the file ends inside is left out, since the media data its runs point to
+follows it (`fragment_count` counts only the `moof`s read). When the cut falls in the media data of the
+last `moof`, each track ends at the last of its samples in that `moof` whose bytes are in the file.
+A run there with no per-sample fields (all its samples of the default size) lists only the samples
+whose bytes are in the file, as a constant-size `stsz` count is clamped to what fits in the file; the
+samples it leaves out keep their place, so the runs after them start where they would, and the file
+counts as cut short, also when it ends right after that `moof`.
+Each track of a fragmented file cut short lasts from the decode time of its first sample until the
+last of the samples it holds stops being shown, and at least as long as their summed durations: with
+B-frames, the cut can lose pictures shown before one it holds. The movie lasts as long as its longest
+track. Both hold even where `mdhd` and `mvhd` declare more, as they may for the fragments the cut
+lost. A whole fragmented file lasts as long as the summed durations of its samples, or as long as
+`mdhd` and `mvhd` declare where that is longer; a file that ends exactly where a fragment's media data
+ends cannot be told from a whole one and is read the same way. Samples listed in `moov` (all of a progressive file's) are kept as listed: `read_sample` of
+one the cut lost fails with `Truncated`.
+
 ### Muxing
 
 ```rust
@@ -513,7 +533,10 @@ reached. `OggFile::read_packet_into` reads a packet into a reused buffer.
 `VorbisTiming` gives each Vorbis packet's start and duration (from the block sizes of the modes that
 `VorbisModes` reads from the setup header), the samples to discard before a negative starting
 position, the offset of a stream that starts after 0, and the end trimming of the final page
-(Vorbis I §4.3.8 and §A.2).
+(Vorbis I §4.3.8 and §A.2). A first page whose granule position lies above the next page's is
+placed to end where that page starts and is reported in `first_damaged`.
+`VorbisTiming::of_with_durations` takes the packet durations from a decoder instead, as
+`OpusTiming::of_with_durations` does.
 
 The muxer side is `PageWriter`, from FilmCraft's `filmcraft-oggmux` by @JordyUSA
 (storytold/filmcraft#4481): it laces the packets of one logical stream into pages (continued
@@ -1174,6 +1197,12 @@ than the stream's previous packet.
   sequential reader against `open`, Opus timing (end trimming, hostile granules) and the codec parameters of each codec.
 - `tests/roundtrip.rs`: property tests that write random multi-track files (progressive and
   fragmented) and read them back.
+- `tests/fragment_cut.rs`: a fragmented file cut at every length after its `moov` opens and lists
+  exactly the samples whose `moof` and bytes are in the file, also when its last `moof` gives them
+  one default size, and lasts until the last of them stops being shown, also after B-frames the cut
+  lost and even where `mdhd` and `mvhd` declare more; a whole file that ends with the four zero bytes
+  of the QuickTime terminator keeps the durations they declare, while any other trailer shorter than
+  a box header counts as a cut; damage before the end of the file still fails to open, or stays listed.
 - `tests/oracle_demux.rs` and `tests/oracle_mux.rs` compare the demuxer and muxer with ffprobe and
   ffmpeg on generated fixtures in `target/fixtures/isobmff/` (`$CRAFT_MEDIA_FIXTURES_DIR`
   overrides it). Fixtures are never committed. `chapters_are_listed_by_ffprobe` checks that

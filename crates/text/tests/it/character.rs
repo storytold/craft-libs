@@ -4,6 +4,30 @@ use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, vec2};
 
 #[trial]
+fn character_leading_accepts_its_own_display_unit() {
+    use craft_text::ui::{DocUnit, character::CharacterChange};
+    use craft_ui::runtime::env::UnitKind;
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc};
+
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { size: Some(18.0), leading: Some(Leading::Fixed(36.0)), ..CharacterValues::default() };
+        let output = CharacterControls::new("Character", &values, &[], &[])
+            .unit(DocUnit::new(UnitKind::Inches, 72.0))
+            .leading_unit(DocUnit::new(UnitKind::Millimetres, 72.0))
+            .show(ui);
+        sink.borrow_mut().extend(output.edits.iter().filter_map(|edit| edit.value().cloned()));
+    });
+    fixture.room(vec2(402.0, 800.0)).settle();
+    let leading = fixture.by_label("Leading").expect("the leading field");
+    fixture.click(&leading).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("25.4").key(Key::Enter, Modifiers::NONE).settle();
+    assert!(edits.borrow().contains(&CharacterChange::Leading(Leading::Fixed(72.0))));
+}
+
+#[trial]
 fn character_fields_are_readable_when_the_panel_is_narrowed() {
     let mut fixture = Fixture::new(|ui| {
         let values =
@@ -43,6 +67,127 @@ fn the_properties_rows_leave_out_baseline_shift_and_the_style_toggles() {
         for label in ["Baseline shift", "All Caps"] {
             assert_eq!(fixture.by_label(label).is_some(), shown, "{label} shown with {rows:?}");
         }
+    }
+}
+
+/// A value typed into a number field and not yet committed belongs to the edit target it was typed for: when the
+/// target changes, the controls drop it, though the new target has the same values, and Enter commits nothing.
+#[trial]
+fn changing_the_edit_target_drops_an_unfinished_value_in_every_number_field() {
+    use craft_text::ui::character::CharacterChange;
+    use egui::{Key, Modifiers};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    let rows =
+        CharacterRows::default().with(CharacterRows::ROTATION, true).with(CharacterRows::EAST_ASIAN, true).with(CharacterRows::MIDDLE_EASTERN, true);
+    let values = CharacterValues {
+        size: Some(12.0),
+        leading: Some(Leading::Fixed(20.0)),
+        kerning: Some(Kerning::Manual(10.0)),
+        tracking: Some(10.0),
+        vertical_scale: Some(100.0),
+        horizontal_scale: Some(100.0),
+        baseline_shift: Some(2.0),
+        rotation: Some(5.0),
+        aki_left: Some(10.0),
+        aki_right: Some(10.0),
+        tsume: Some(10.0),
+        diacritic_x: Some(10.0),
+        diacritic_y: Some(10.0),
+        ..CharacterValues::default()
+    };
+    let labels = [
+        "Font size",
+        "Leading",
+        "Kerning",
+        "Tracking",
+        "Vertical scale",
+        "Horizontal scale",
+        "Baseline shift",
+        "Rotation",
+        "Insert Aki Left",
+        "Insert Aki Right",
+        "Tsume",
+        "Horizontal Diacritic Position",
+        "Vertical Diacritic Position",
+    ];
+    for label in labels {
+        let target = Rc::new(Cell::new(0_u32));
+        let edits: Rc<RefCell<Vec<(u32, CharacterChange)>>> = Rc::new(RefCell::new(Vec::new()));
+        let (shown_target, sink, shown_values) = (target.clone(), edits.clone(), values.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let current = shown_target.get();
+            let out = CharacterControls::new("Character", &shown_values, &[], &[]).rows(rows).edit_target(current).show(ui);
+            sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().cloned()).map(|change| (current, change)));
+        });
+        fixture.room(vec2(402.0, 1200.0)).settle();
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown"));
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("3+").settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "3+"), "{label}: the typed value is shown");
+
+        target.set(1);
+        fixture.settle();
+        assert!(!fixture.texts().iter().any(|text| text.text == "3+"), "{label}: the new target drops the typed value");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*edits.borrow(), [], "{label}: Enter commits nothing to the new target");
+
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("3+1").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(edits.borrow().iter().map(|(at, _)| *at).collect::<Vec<_>>(), [1], "{label}: a value typed for the new target commits to it");
+    }
+}
+
+/// The controls' edit target reaches the number fields of the variable-font axes, shown as sliders or behind their
+/// button: a value typed into one and not yet committed is dropped when the target changes, and Enter commits nothing.
+#[cfg(feature = "font-picker")]
+#[trial]
+fn changing_the_edit_target_drops_an_unfinished_axis_value() {
+    use craft_font_manager::axes::FontAxis;
+    use craft_text::ui::character::{AxesLayout, CharacterChange, FaceAxes};
+    use craft_ui::contract::Role;
+    use egui::{Key, Modifiers};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    for layout in [AxesLayout::Sliders, AxesLayout::Button] {
+        let target = Rc::new(Cell::new(0_u32));
+        let edits: Rc<RefCell<Vec<(u32, CharacterChange)>>> = Rc::new(RefCell::new(Vec::new()));
+        let (shown_target, sink) = (target.clone(), edits.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let current = shown_target.get();
+            let values = CharacterValues { axes: Some(vec![(*b"wght", 400.0)]), ..CharacterValues::default() };
+            let axes = [FontAxis::new(*b"wght", "Weight", 100.0, 400.0, 900.0)];
+            let out = CharacterControls::new("Character", &values, &[], &[])
+                .axes(FaceAxes::new(&axes, &[]))
+                .axes_layout(layout)
+                .edit_target(current)
+                .show(ui);
+            sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().cloned()).map(|change| (current, change)));
+        });
+        fixture.room(vec2(402.0, 1200.0)).settle();
+        if matches!(layout, AxesLayout::Button) {
+            let button = fixture.by_label("Variable Font").unwrap_or_else(|| panic!("the axes button is shown"));
+            fixture.click(&button).settle();
+        }
+        let weight = {
+            let tree = fixture.tree();
+            let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some("Weight") && tree.role_of(*key) == Some(Role::SPIN_BUTTON));
+            key.and_then(|key| fixture.target(key)).unwrap_or_else(|| panic!("{layout:?}: the Weight field is shown"))
+        };
+        fixture.click(&weight).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("500+").settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "500+"), "{layout:?}: the typed value is shown");
+
+        target.set(1);
+        fixture.settle();
+        assert!(!fixture.texts().iter().any(|text| text.text == "500+"), "{layout:?}: the new target drops the typed value");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(*edits.borrow(), [], "{layout:?}: Enter commits nothing to the new target");
+
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("500+10").key(Key::Enter, Modifiers::NONE).settle();
+        let committed: Vec<(u32, CharacterChange)> = edits.borrow().clone();
+        assert_eq!(committed, [(1, CharacterChange::Axes(vec![(*b"wght", 510.0)]))], "{layout:?}: a value typed for the new target commits to it");
     }
 }
 
@@ -106,6 +251,42 @@ fn character_fields_line_up_in_their_columns_at_every_width_and_text_size() {
                 assert!(!text.elided && text.clip.expand(EDGE).contains_rect(text.rect), "{value} fits inside its field {at}: {text:?}");
             }
         }
+    }
+}
+
+/// A container measured around the controls and then shown at the measured width, as a pop-out shows its body: the
+/// controls' group spans the room, so the fields that fill it are inside the group and not cut at its edge.
+#[trial]
+fn character_fields_stay_inside_the_controls_in_a_measured_container() {
+    use craft_behavior::Proposal;
+    use craft_ui::contract::{Props as _, ShowContainer as _};
+    use craft_ui::layout_components::Stack;
+
+    const WIDTH: f32 = 290.0;
+    let families = vec!["Inter".to_owned()];
+    let styles = vec!["Regular".to_owned()];
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues {
+            family: Some("Inter".to_owned()),
+            style: Some("Regular".to_owned()),
+            size: Some(12.0),
+            leading: Some(Leading::Auto),
+            kerning: Some(Kerning::Metrics),
+            ..CharacterValues::default()
+        };
+        let controls = |ui: &mut egui::Ui| {
+            CharacterControls::new("Character", &values, &families, &styles).show(ui);
+        };
+        let _ = Stack::new().id_salt("measured").measure_in(ui, Proposal::Width(WIDTH), |ui, _| controls(ui));
+        let room = Rect::from_min_size(ui.max_rect().min, vec2(WIDTH, 2000.0));
+        Stack::new().id_salt("measured").fill_width().show_at(ui, room, |ui, _| controls(ui));
+    });
+    fixture.room(vec2(800.0, 2000.0)).settle();
+    let group = fixture.by_label("Character").expect("the controls' group is shown").rect;
+    assert!(group.width() >= WIDTH - EDGE, "the controls span the {WIDTH} pt room: {group:?}");
+    for label in ["Font family", "Style", "Font size", "Leading", "Kerning", "Tracking", "Horizontal scale"] {
+        let field = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).rect;
+        assert!(group.expand(EDGE).contains_rect(field), "{label} {field:?} is inside the controls {group:?}");
     }
 }
 

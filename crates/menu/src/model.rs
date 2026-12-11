@@ -67,6 +67,8 @@ pub struct Menu {
     pub role: MenuRole,
     /// The menu's entries, top to bottom.
     pub children: Vec<Node>,
+    /// The automation key of the title in the in-window bar, as [`Item::key`] is a row's; native menus ignore it.
+    pub key: Option<String>,
 }
 
 /// What a top-level menu is for, set by the app. macOS treats the app, Window and Help menus
@@ -141,6 +143,7 @@ impl BitOr for Platforms {
 /// One entry of a menu.
 #[derive(Clone, Debug, PartialEq, craft_ui::contract::MemoProps, craft_ui::contract::PlainData)]
 #[non_exhaustive]
+#[allow(clippy::large_enum_variant)] // `Node::Item(Item)` is the shape every app matches and builds
 pub enum Node {
     /// An item the user can choose.
     Item(Item),
@@ -160,8 +163,19 @@ pub enum Node {
         /// The platforms it is shown on.
         platforms: Platforms,
         /// Whether it can be opened. A disabled submenu shows its row greyed and never opens
-        /// (Open Recent with nothing to list); one whose rows are all disabled is greyed too.
+        /// (Open Recent with nothing to list); one whose rows are all disabled is greyed too,
+        /// unless `open_with_disabled_children` opts in to showing those rows.
         enabled: bool,
+        /// The automation key of the submenu's head in the in-window bar; native menus ignore it.
+        key: Option<String>,
+        /// Keep this nonempty submenu reachable when its children are disabled. Off by default;
+        /// does not enable any child or override this submenu's own `enabled` flag.
+        open_with_disabled_children: bool,
+        /// The key of content the app draws as the submenu's body in the in-window bar, in place of `children`
+        /// ([`Node::custom_content`], [`MenuBarUi::custom_content`](crate::MenuBarUi::custom_content)). `children` stay the
+        /// fallback: the native macOS menu, context menus and a bar given no drawer show them, and a native submenu
+        /// with none shows as a disabled row.
+        custom: Option<String>,
     },
     /// A caption over the rows that follow it. Never a command.
     Heading(String),
@@ -209,12 +223,21 @@ pub struct Item {
     /// accessible description; the native macOS menu ignores it (muda has no handle on the
     /// `NSMenuItem`'s tool tip).
     pub tooltip: Option<String>,
+    /// Why the item can't be chosen. While the row is disabled, the in-window bar shows it as the row's tooltip (in
+    /// place of `tooltip`) and reports it as the row's accessible description, and the row stays a keyboard stop so
+    /// the reason can be read; an enabled row ignores it. The native macOS menu ignores it, as it ignores `tooltip`.
+    pub disabled_reason: Option<String>,
     /// The command the item runs instead while its modifiers are held as it is chosen.
     pub alternate: Option<Alternate>,
     /// A small painted sample shown in the row, its width `aspect` times the row's text height
     /// (in-window bar only; the native menu ignores it, as it ignores `tint`).
     // PLAN: mn.M6 gives `Option<FacePaint>`, but the row's cell (mn.M14) needs the aspect too; the sheet follows q182.
     pub sample: Option<(ThumbAspect, FacePaint)>,
+    /// A colour mark shown in the row's mark column by the in-window bar; the native macOS menu
+    /// ignores it. Unlike [`Item::tint`] it does not shade the row's background.
+    pub swatch: Option<Srgba>,
+    /// The automation key of the row in the in-window bar; native menus ignore it.
+    pub key: Option<String>,
 }
 
 /// A plain item, or one with a checked state.
@@ -226,16 +249,22 @@ pub enum ItemKind {
     Plain,
     /// A check item, and whether it is checked.
     Check(bool),
+    /// A check item in the mixed state: the in-window bar shows the mixed dash and reports the mixed state, for a
+    /// command that is on for some of the targets and off for others. The native macOS menu has no dash and shows it
+    /// as a checked item.
+    Mixed,
     /// One choice of a group: the radio items next to each other between separators. Whether it
     /// is the selected one. macOS shows it as a check item.
     Radio(bool),
 }
 
 impl ItemKind {
-    /// The checked or selected state, `None` for a plain item.
+    /// The checked or selected state, `None` for a plain item. A mixed item reads as checked: its dash is how the
+    /// in-window bar shows that state, and the native menu has no dash.
     pub fn checked(self) -> Option<bool> {
         match self {
             ItemKind::Plain => None,
+            ItemKind::Mixed => Some(true),
             ItemKind::Check(on) | ItemKind::Radio(on) => Some(on),
         }
     }
@@ -279,6 +308,20 @@ pub enum Standard {
     BringAllToFront,
     #[allow(missing_docs)]
     CloseWindow,
+    /// Undo, run by the system panel that has the keys.
+    Undo,
+    /// Redo, run by the system panel that has the keys.
+    Redo,
+    /// Cut, run by the system panel that has the keys.
+    Cut,
+    /// Copy, run by the system panel that has the keys.
+    Copy,
+    /// Paste, run by the system panel that has the keys.
+    Paste,
+    /// Delete, run by the system panel that has the keys.
+    Delete,
+    /// Select All, run by the system panel that has the keys.
+    SelectAll,
 }
 
 impl Standard {
@@ -291,6 +334,13 @@ impl Standard {
             Standard::Zoom => "Zoom",
             Standard::BringAllToFront => "Bring All to Front",
             Standard::CloseWindow => "Close Window",
+            Standard::Undo => "Undo",
+            Standard::Redo => "Redo",
+            Standard::Cut => "Cut",
+            Standard::Copy => "Copy",
+            Standard::Paste => "Paste",
+            Standard::Delete => "Delete",
+            Standard::SelectAll => "Select All",
         }
     }
 }
@@ -358,9 +408,24 @@ impl Item {
             layout_shortcut: false,
             tint: None,
             tooltip: None,
+            disabled_reason: None,
             alternate: None,
             sample: None,
+            swatch: None,
+            key: None,
         }
+    }
+
+    /// Mark the row with `color` in the in-window bar's mark column.
+    pub fn swatch(mut self, color: impl Into<Srgba>) -> Item {
+        self.swatch = Some(color.into());
+        self
+    }
+
+    /// Give the row an automation key in the in-window bar.
+    pub fn key(mut self, key: impl Into<String>) -> Item {
+        self.key = Some(key.into());
+        self
     }
 
     /// Set the command that runs instead while the alternate's modifiers are held as the item is chosen.
@@ -384,6 +449,12 @@ impl Item {
     /// Make this a check item.
     pub fn check(mut self, checked: bool) -> Item {
         self.kind = ItemKind::Check(checked);
+        self
+    }
+
+    /// Make this a check item in the mixed state: the dash, for a command on for some targets and off for others.
+    pub fn mixed(mut self) -> Item {
+        self.kind = ItemKind::Mixed;
         self
     }
 
@@ -423,6 +494,13 @@ impl Item {
         self
     }
 
+    /// Say why the item can't be chosen: the in-window bar shows `text` while the row is disabled
+    /// ([`Item::disabled_reason`](Item#structfield.disabled_reason)).
+    pub fn disabled_reason(mut self, text: impl Into<String>) -> Item {
+        self.disabled_reason = Some(text.into());
+        self
+    }
+
     /// Show `face` in the row, painted by the in-window bar in a cell `aspect` times as wide as the row's text is high.
     pub fn sample(mut self, aspect: ThumbAspect, face: FacePaint) -> Item {
         self.sample = Some((aspect, face));
@@ -444,7 +522,27 @@ impl Node {
 
     /// An enabled submenu shown on every platform.
     pub fn submenu(label: impl Into<String>, children: Vec<Node>) -> Node {
-        Node::Submenu { label: label.into(), english: None, children, role: None, platforms: Platforms::ALL, enabled: true }
+        Node::Submenu {
+            label: label.into(),
+            english: None,
+            children,
+            role: None,
+            platforms: Platforms::ALL,
+            enabled: true,
+            open_with_disabled_children: false,
+            key: None,
+            custom: None,
+        }
+    }
+
+    /// Give an item or a submenu an automation key in the in-window bar.
+    pub fn keyed(mut self, key: impl Into<String>) -> Node {
+        match &mut self {
+            Node::Item(it) => it.key = Some(key.into()),
+            Node::Submenu { key: k, .. } => *k = Some(key.into()),
+            Node::Separator | Node::Heading(_) | Node::Standard { .. } => {}
+        }
+        self
     }
 
     /// Set the English name of an item's label or a submenu's title.
@@ -473,6 +571,26 @@ impl Node {
         self
     }
 
+    /// Let the app draw a submenu's body in the in-window bar: `key` names the content for the bar's drawer
+    /// ([`MenuBarUi::custom_content`](crate::MenuBarUi::custom_content)), which runs every frame the submenu is open, so
+    /// its content can change each frame (a search field over a list). The submenu's children are the fallback where no
+    /// drawer draws it. Other node kinds are unchanged.
+    pub fn custom_content(mut self, key: impl Into<String>) -> Node {
+        if let Node::Submenu { custom, .. } = &mut self {
+            *custom = Some(key.into());
+        }
+        self
+    }
+
+    /// Let a nonempty submenu open to display its disabled children. Its own disabled state
+    /// still wins, and its children remain disabled. Other node kinds are unchanged.
+    pub fn open_with_disabled_children(mut self, on: bool) -> Node {
+        if let Node::Submenu { open_with_disabled_children, .. } = &mut self {
+            *open_with_disabled_children = on;
+        }
+        self
+    }
+
     /// Give an item or a submenu a role: `Node::submenu("Theme", pages).role(ItemRole::Appearance)`.
     pub fn role(mut self, role: ItemRole) -> Node {
         match &mut self {
@@ -497,7 +615,7 @@ impl Node {
 impl Menu {
     /// A menu with no special role.
     pub fn new(title: impl Into<String>, children: Vec<Node>) -> Menu {
-        Menu { title: title.into(), english: None, role: MenuRole::Other, children }
+        Menu { title: title.into(), english: None, role: MenuRole::Other, children, key: None }
     }
 
     /// Set the title's English name ([`Menu::english`] field).
@@ -635,6 +753,8 @@ pub struct Row {
     pub tooltip: Option<String>,
     /// The command the row runs while the alternate's modifiers are held as it is chosen.
     pub alternate: Option<Alternate>,
+    /// A colour mark shown in the row's mark column by the in-window bar.
+    pub swatch: Option<Srgba>,
 }
 
 impl Row {
@@ -651,7 +771,14 @@ impl Row {
             tint: None,
             tooltip: None,
             alternate: None,
+            swatch: None,
         }
+    }
+
+    /// Mark the row with `color` in the in-window bar's mark column.
+    pub fn swatch(mut self, color: impl Into<Srgba>) -> Row {
+        self.swatch = Some(color.into());
+        self
     }
 
     /// Set the label's English name.
@@ -739,6 +866,7 @@ pub fn from_items(tops: &[&str], rows: &[Row]) -> MenuBar {
                     tint: it.tint,
                     tooltip: it.tooltip.clone(),
                     alternate: it.alternate.clone(),
+                    swatch: it.swatch,
                     ..Item::new(it.command.clone(), it.label.clone())
                 })),
                 Slot::Group(name, members) => out.push(Node::submenu(name, level(&members, depth + 1))),
@@ -758,7 +886,7 @@ pub fn from_items(tops: &[&str], rows: &[Row]) -> MenuBar {
 }
 
 /// Drop separators at the start or end of a level and collapse runs of them, drop empty
-/// submenus, and drop a heading with no item or submenu after it before the next separator or the
+/// submenus (but not one the app draws, [`Node::custom_content`]), and drop a heading with no item or submenu after it before the next separator or the
 /// end of its level, at every depth, in place. A submenu holding only a disabled placeholder (`No Recent
 /// Files`) stays.
 pub fn tidy(nodes: &mut Vec<Node>) {
@@ -766,10 +894,11 @@ pub fn tidy(nodes: &mut Vec<Node>) {
     nodes.reverse();
     let mut item_after = false;
     nodes.retain_mut(|node| match node {
-        Node::Submenu { children, .. } => {
+        Node::Submenu { children, custom, .. } => {
             tidy(children);
-            item_after |= !children.is_empty();
-            !children.is_empty()
+            let keep = !children.is_empty() || custom.is_some();
+            item_after |= keep;
+            keep
         }
         Node::Item(_) => {
             item_after = true;
@@ -840,8 +969,8 @@ fn hash_nodes(nodes: &[Node], h: &mut DefaultHasher) {
             Node::Separator => '-'.hash(h),
             // A native submenu is enabled only through its children (see `mac::lower_nodes`), so its
             // enabled state is structure.
-            Node::Submenu { label, children, role, enabled, .. } => {
-                ('[', label, role, enabled).hash(h);
+            Node::Submenu { label, children, role, enabled, open_with_disabled_children, .. } => {
+                ('[', label, role, enabled, open_with_disabled_children).hash(h);
                 hash_nodes(children, h);
                 ']'.hash(h);
             }

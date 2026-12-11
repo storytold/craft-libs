@@ -691,3 +691,41 @@ fn a_fitted_bar_drops_its_trailing_members_by_rank_before_the_leading_content_na
     }
     assert!(dropped_alone, "rank 1 never left alone");
 }
+
+/// The top of the open list of a select at each end of a bar that keeps its popups below, and the bar's bottom edge.
+fn list_tops() -> (f32, f32, f32) {
+    use craft_ui::contract::{Bind, Entry, Props as _, Show as _};
+    use craft_ui::pickers::{Select, SelectLook};
+    let bar = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&bar);
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(0u8, "Editing"), Entry::new(1u8, "Color")];
+        let pick = |ui: &mut Ui, name: &str| {
+            let _ = Select::new(name.to_owned(), Bind::given(0u8), &entries).look(SelectLook::Caption).size(craft_theme::ControlSize::Sm).show(ui);
+        };
+        let shown = TitleBar::new().popups_below().title_when_native().show_titled(
+            ui,
+            Title::new("Landscape.psd"),
+            |ui, _| pick(ui, "Leading"),
+            |ui, _| pick(ui, "Trailing"),
+        );
+        seen.set(shown.response.rect);
+    });
+    fixture.room(vec2(600.0, 300.0)).settle();
+    let mut top = |name: &str| {
+        let select = fixture.by_label(name).expect("the select shows");
+        fixture.click(&select).settle();
+        let row = fixture.by_label("Color").expect("its list is open").rect;
+        fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+        row.top()
+    };
+    let (leading, trailing) = (top("Leading"), top("Trailing"));
+    (leading, trailing, bar.get().bottom())
+}
+
+/// A bar that keeps its popups below opens its controls' lists under its bottom edge, from either end.
+#[trial]
+fn a_bar_that_keeps_its_popups_below_opens_them_under_its_bottom_edge() {
+    let (leading, trailing, bottom) = list_tops();
+    assert!(leading >= bottom && trailing >= bottom, "the lists open under the bar's bottom {bottom}: {leading}, {trailing}");
+}

@@ -7,16 +7,18 @@ use std::sync::Arc;
 
 use craft_behavior::geometry::{Constraint, SnapKind, SnapKinds};
 use craft_behavior::kurbo::Point;
-use craft_behavior::{CancelReason, Cursor, CursorIcon, EditEvent, GestureId, IconId, Mixed, PaintedCursor, PointerGlyph};
+use craft_behavior::{CancelReason, CanvasView, Cursor, CursorIcon, EditEvent, GestureId, IconId, Mixed, PaintedCursor, PointerGlyph};
 use craft_theme::variant::Tone;
 use craft_ui::canvas::{CanvasTool, CropShield, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::patterns::form_dialogs::{Param, ParamDialog, ParamKind};
 use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Env;
-use egui::Pos2;
+use egui::{CornerRadius, Pos2, Rect, Vec2};
 
-use super::perspective_crop::{PerspectiveCropOutput, PerspectiveCropQuad, PerspectiveQuad, grid_color, grid_lines, grid_step, is_valid, ordered};
+use super::perspective_crop::{
+    PerspectiveCropOutput, PerspectiveCropQuad, PerspectiveQuad, grid_color, grid_lines, grid_step, grid_steps, is_valid, ordered,
+};
 use super::session::{CropDocKey, DocOwner};
 use super::words::CropWords;
 
@@ -25,6 +27,10 @@ const PERSPECTIVE_TO_KEY: &str = "draw.crop.perspectiveTo";
 
 /// The keys of the form's four corner rows, clockwise from the top left.
 const CORNER_KEYS: [&str; 4] = ["topLeft", "topRight", "bottomRight", "bottomLeft"];
+
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "perspective_click_handles_tests.rs"]
+pub(crate) mod click_handles_tests;
 
 /// What the Perspective Crop tool reports, from [`PerspectiveCropTool::take_events`].
 #[derive(Clone, Debug, PartialEq)]
@@ -289,21 +295,20 @@ impl CanvasTool for PerspectiveCropPass<'_> {
         };
         if let Some(quad) = preview {
             let ok = clicks.len() == 2 || is_valid(&quad);
-            if ok && self.input.show_grid {
-                let grid = grid_color(style);
-                for [a, b] in grid_lines(view, &quad, grid_step(style)) {
-                    draw.stroke(&PaintShape::Path(vec![a, b]), StrokeWidth::Thin, grid);
-                }
+            let grid = grid_color(style);
+            for [a, b] in preview_grid_lines(view, &quad, clicks.len() == 2, ok && self.input.show_grid, grid_step(style)) {
+                draw.stroke(&PaintShape::Path(vec![a, b]), StrokeWidth::Thin, grid);
             }
             let outline = PaintShape::Polygon(quad.iter().map(|p| view.to_screen(*p)).collect());
             draw.stroke(&outline, StrokeWidth::Medium, if ok { line } else { style.tone(Tone::Bad) });
         } else if clicks.len() > 1 {
             draw.stroke(&PaintShape::Path(clicks.iter().map(|c| view.to_screen(*c)).collect()), StrokeWidth::Medium, line);
         }
-        for click in clicks {
-            let shape = PaintShape::Circle(view.to_screen(*click), handle.side / 2.0);
+        // The preview's final corner is the pointer, even when the two-click preview repeats it.
+        for corner in clicks.iter().copied().chain(preview.map(|quad| quad[3])) {
+            let shape = PaintShape::Rect(Rect::from_center_size(view.to_screen(corner), Vec2::splat(handle.side)), CornerRadius::ZERO);
             draw.fill(&shape, handle.fill.off.rest);
-            draw.stroke(&shape, StrokeWidth::Thin, line);
+            draw.stroke(&shape, StrokeWidth::Thin, handle.stroke);
         }
     }
 
@@ -320,6 +325,32 @@ impl CanvasTool for PerspectiveCropPass<'_> {
     }
 }
 
+/// The two-click preview collapses the far edge onto the pointer. Its grid converges there instead of
+/// asking the quad's homography to map onto a triangle.
+fn preview_grid_lines(view: &CanvasView, quad: &[Point; 4], two_clicks: bool, show_grid: bool, step: f32) -> Vec<[Pos2; 2]> {
+    if !show_grid {
+        return Vec::new();
+    }
+    if !two_clicks {
+        return grid_lines(view, quad, step);
+    }
+
+    let [a, b, tip, _] = quad.map(|p| view.to_screen(p));
+    let (edge, to_tip) = (b - a, tip - a);
+    let area = edge.x * to_tip.y - edge.y * to_tip.x;
+    if !area.is_finite() || area.abs() <= f32::EPSILON {
+        return Vec::new();
+    }
+    let steps = grid_steps(edge.length().max(b.distance(tip)).max(to_tip.length()), step);
+    let mut lines = Vec::with_capacity(2 * (steps - 1));
+    for k in 1..steps {
+        let t = k as f32 / steps as f32;
+        lines.push([a + edge * t, tip]);
+        lines.push([a + to_tip * t, b + (tip - b) * t]);
+    }
+    lines
+}
+
 /// The Perspective Crop To... command's form: the four corners of `quad`, clockwise from the top left, in document
 /// units. Without a quad the corners start at the origin.
 pub fn perspective_to_form(words: &CropWords, quad: &PerspectiveQuad) -> ParamDialog<'static> {
@@ -333,3 +364,7 @@ pub fn perspective_to_form(words: &CropWords, quad: &PerspectiveQuad) -> ParamDi
         .collect();
     ParamDialog::command(PERSPECTIVE_TO_KEY, words.perspective_crop_to.clone(), params)
 }
+
+#[cfg(test)]
+#[path = "perspective_two_click_grid_tests.rs"]
+pub(crate) mod perspective_two_click_grid_tests;

@@ -18,6 +18,15 @@
 #[cfg(unix)]
 pub(crate) mod tests;
 
+pub(crate) mod media;
+#[cfg(any(test, unix))]
+pub(crate) mod options;
+#[cfg(unix)]
+pub use media::imageable::paper_margins;
+#[cfg(unix)]
+pub use media::media_catalog;
+pub use media::{CustomMediaRange, MediaCatalog, MediaSize, media_catalog_at, parse_ppd_media};
+
 use super::{Duplex, Error, Job, Printer, Scaling};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
@@ -450,36 +459,70 @@ pub fn submit_at(endpoints: &[Server], destination: &Destination, pdf: &[u8], jo
 /// As [`submit_at`], with the user name supplied by the application, never inferred from
 /// process credentials. Once any request bytes may have been sent, no other endpoint is tried.
 pub fn submit_as_at(endpoints: &[Server], destination: &Destination, pdf: &[u8], job: &Job, user: &str) -> Result<u32, Error> {
-    let path = destination_path(destination)?;
+    let receipt = submit_with_receipt_at(endpoints, destination, pdf, job, user).map_err(|e| Error::Spool(e.to_string()))?;
+    match receipt.job_id {
+        Some(crate::submission::JobId::Ipp(id)) => Ok(id),
+        _ => Err(Error::Spool("CUPS accepted the job without a usable job id; do not resubmit".into())),
+    }
+}
+
+/// Submit a PDF once to the selected CUPS queue or class and retain the scheduler's response.
+/// Endpoints are tried only when connecting fails before a print request can be sent.
+pub fn submit_with_receipt_at(endpoints: &[Server], destination: &Destination, pdf: &[u8], job: &Job, user: &str) -> crate::submission::Outcome {
+    use crate::submission::{Failure, JobId, NativeStatus, Receipt};
+
+    let path = destination_path(destination).map_err(|e| Failure::not_submitted(e.to_string()))?;
     if user.len() > MAX_JOB_NAME || user.chars().any(char::is_control) {
-        return Err(Error::Spool("invalid CUPS user name".into()));
+        return Err(Failure::not_submitted("invalid CUPS user name"));
     }
     if job.copies == 0 || job.copies > 999 {
-        return Err(Error::Spool("copies must be between 1 and 999".into()));
+        return Err(Failure::not_submitted("copies must be between 1 and 999"));
     }
-    let mut last = Error::Spool("no CUPS endpoint selected".into());
+    // This transport builds fresh IPP job attributes; it cannot encode a driver DEVMODE,
+    // password-protected print or a user-selected hold policy. Fail before opening a connection.
+    if job.driver_settings.is_some() || job.options.iter().any(|(name, value)| protected_option(name, value)) {
+        return Err(Failure::not_submitted("this CUPS transport cannot preserve the selected secure or held print settings"));
+    }
+    let mut last = Failure::not_submitted("no CUPS endpoint selected");
     for endpoint in endpoints {
         let mut stream = match connect(endpoint) {
             Ok(stream) => stream,
             Err(error) => {
-                last = Error::Spool(format!("CUPS connection failed: {error}"));
+                last = Failure::not_submitted(format!("CUPS connection failed: {error}"));
                 continue;
             }
         };
         let authority = endpoint.authority();
         let request = print_job_request_for(&authority, &path, pdf, job, user);
         // Never retry exchange errors: the scheduler may already have accepted the job.
-        let reply = exchange(&mut stream, &authority, &path, &request, JOB_TIMEOUT)?;
-        let parsed = parse_reply(&reply)?;
+        let reply = exchange(&mut stream, &authority, &path, &request, JOB_TIMEOUT).map_err(|e| Failure::unknown(e.to_string()))?;
+        let parsed = parse_reply(&reply).map_err(|e| Failure::unknown(e.to_string()))?;
+        let status = Some(NativeStatus::Ipp(parsed.status));
+        let id = parsed.job_id.filter(|id| *id != 0 && *id <= i32::MAX as u32);
+        let receipt = Receipt {
+            message: id.map_or_else(|| "CUPS accepted the job".into(), |id| format!("CUPS accepted job {id}")),
+            job_id: id.map(JobId::Ipp),
+            status,
+        };
         if !status_ok(parsed.status) {
-            return Err(refused(parsed.status));
+            let message = refused(parsed.status).to_string();
+            return Err(if id.is_some() {
+                Failure::OutcomeUnknown { message, status, receipt: Some(receipt) }
+            } else {
+                Failure::not_submitted(message).with_status(status)
+            });
         }
-        return parsed
-            .job_id
-            .filter(|id| *id != 0 && *id <= i32::MAX as u32)
-            .ok_or_else(|| Error::Spool("CUPS accepted the job without a usable job id; do not resubmit".into()));
+        return Ok(receipt);
     }
     Err(last)
+}
+
+fn protected_option(name: &str, value: &str) -> bool {
+    ["job-password", "job-password-encryption", "job-hold-until", "SecurePrint", "JobPIN", "JobPassword"]
+        .iter()
+        .any(|option| name.eq_ignore_ascii_case(option))
+        || (["JobType", "OutputMethod"].iter().any(|option| name.eq_ignore_ascii_case(option))
+            && ["SecurePrint", "Secure", "PrivatePrint", "Hold"].iter().any(|choice| value.eq_ignore_ascii_case(choice)))
 }
 
 /// Encode one destination as a URI path segment, never as routing syntax. Names from
@@ -817,6 +860,8 @@ fn print_job_request_for(authority: &str, path: &str, pdf: &[u8], job: &Job, use
     }
     if job.grayscale {
         r.attribute(TAG_KEYWORD, "print-color-mode", b"monochrome");
+    } else if job.output_color() == Some(crate::OutputColor::Color) {
+        r.attribute(TAG_KEYWORD, "print-color-mode", b"color");
     }
     // PWG 5100.13 §6.2.5: `none` keeps every sheet at its size, `auto-fit` shrinks only
     // oversized ones — the same choices `lp`'s fit-to-page and print-scaling options make.
@@ -877,6 +922,16 @@ impl<'a> Reader<'a> {
     fn u16(&mut self) -> Option<u16> {
         self.array::<2>().map(u16::from_be_bytes)
     }
+
+    fn attribute(&mut self) -> Option<(&'a str, &'a [u8])> {
+        let name_len = usize::from(self.u16()?);
+        if name_len > MAX_NAME {
+            return None;
+        }
+        let name = std::str::from_utf8(self.take(name_len)?).ok()?;
+        let value_len = usize::from(self.u16()?);
+        Some((name, self.take(value_len)?))
+    }
 }
 
 fn check_queue_limit(max_queues: usize) -> Result<(), Error> {
@@ -928,14 +983,7 @@ fn parse_reply_with_limit(reply: &[u8], max_queues: usize) -> Result<Reply, Erro
             // are ignored). Group tags not in the registry and collections (the attributes
             // requested here are never collections) are refused, not guessed.
             0x10..=0x33 | 0x35..=0x4A => {
-                let name_len = r.u16().ok_or_else(malformed)?;
-                if usize::from(name_len) > MAX_NAME {
-                    return Err(malformed());
-                }
-                let name_bytes = r.take(usize::from(name_len)).ok_or_else(malformed)?;
-                let name = std::str::from_utf8(name_bytes).map_err(|_| malformed())?;
-                let value_len = r.u16().ok_or_else(malformed)?;
-                let value = r.take(usize::from(value_len)).ok_or_else(malformed)?;
+                let (name, value) = r.attribute().ok_or_else(malformed)?;
                 match (group, name, tag) {
                     (GROUP_PRINTER, "printer-name", TAG_NAME) => {
                         if let Some(printer) = std::str::from_utf8(value).ok().filter(|n| !n.is_empty() && n.len() <= MAX_NAME) {

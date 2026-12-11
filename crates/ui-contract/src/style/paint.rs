@@ -123,15 +123,15 @@ pub struct HandleLook {
     pub stroke_width: f32,
 }
 
-pub(crate) fn handle_look(tokens: &UiTokens) -> HandleLook {
+pub(crate) fn handle_look(tokens: &UiTokens, hover: super::HandleHover) -> HandleLook {
     let c = &tokens.color;
-    let fill = Stateful::new(style_color(c.overlay.handle_fill))
-        .off(craft_theme::States::new(
-            style_color(c.overlay.handle_fill),
-            style_color(c.accent.hover),
-            style_color(c.accent.pressed),
-            style_color(c.state.disabled_fill),
-        ))
+    let rest = style_color(c.overlay.handle_fill);
+    let (hovered, pressed) = match hover {
+        super::HandleHover::Tint => (style_color(c.accent.hover), style_color(c.accent.pressed)),
+        super::HandleHover::Plain => (rest, rest),
+    };
+    let fill = Stateful::new(rest)
+        .off(craft_theme::States::new(rest, hovered, pressed, style_color(c.state.disabled_fill)))
         .when(craft_theme::Flags::SELECTED, style_color(c.accent.solid));
     HandleLook { side: tokens.size.handle.md, fill, stroke: style_color(c.overlay.handle_stroke), stroke_width: tokens.stroke.thin }
 }
@@ -202,6 +202,23 @@ pub struct ScrollBarLook {
     pub thumb_width: Stateful<f32>,
     /// The shortest the thumb gets along the bar.
     pub min_thumb: f32,
+    /// The round grips at the thumb's ends when its ends zoom ([`ZoomEnds::Grips`](super::ZoomEnds)): their fill
+    /// and ring, and the ring's width. `None` draws no grips.
+    pub grips: Option<(StyleColor, StyleColor, f32)>,
+}
+
+impl ScrollBarLook {
+    /// This look with a round grip at each end of a thumb whose ends zoom, under [`ZoomEnds::Grips`](super::ZoomEnds).
+    pub fn zoom_ends(mut self, tokens: &UiTokens, ends: super::ZoomEnds) -> Self {
+        self.grips = (ends == super::ZoomEnds::Grips)
+            .then(|| (style_color(tokens.color.surface.chrome), style_color(tokens.color.text.normal), tokens.stroke.thick));
+        // Each grip stands in a bar-thick end of the thumb, so a thumb with grips is at least two grips long and half a
+        // grip more: both ends show, with a part of the thumb between them that lights under the pointer.
+        if self.grips.is_some() {
+            self.min_thumb = self.min_thumb.max(2.5 * self.thickness);
+        }
+        self
+    }
 }
 
 /// The shortest a scroll bar's thumb gets along the bar, whatever the bar's kind.
@@ -209,8 +226,42 @@ pub(crate) fn min_thumb(tokens: &UiTokens) -> f32 {
     tokens.size.handle.md * 2.0
 }
 
-pub(crate) fn scroll_bar_look(tokens: &UiTokens) -> ScrollBarLook {
-    scroll_bar_look_of(tokens, ScrollBarKind::Floating)
+/// A scroll area's bar's thickness, the room it takes at its view's edge, at either rest.
+pub(crate) fn scroll_bar_thickness(tokens: &UiTokens) -> f32 {
+    scroll_bar_look_of(tokens, ScrollBarKind::Floating).thickness
+}
+
+/// A scroll area's bar: the floating look, at the app's `rest`. Its thickness is the same at either rest.
+pub(crate) fn scroll_bar_look(tokens: &UiTokens, rest: super::ScrollBarRest) -> ScrollBarLook {
+    let look = scroll_bar_look_of(tokens, ScrollBarKind::Floating);
+    match rest {
+        super::ScrollBarRest::Thin => look,
+        super::ScrollBarRest::Solid => {
+            // A bar that always shows stays quiet as the docked bar's thumb does, on a tinted track.
+            ScrollBarLook {
+                track: solid_track(tokens),
+                thumb: scroll_bar_look_of(tokens, ScrollBarKind::Docked).thumb,
+                thumb_width: Stateful::new(look.thickness),
+                ..look
+            }
+        }
+    }
+}
+
+/// A bar of `kind` at the app's `rest`: under [`ScrollBarRest::Solid`](super::ScrollBarRest) a docked bar (a
+/// timeline's zoom bar) lies on the same tinted track as a scroll area's bar, so the app's bars share one track.
+pub(crate) fn scroll_bar_look_at(tokens: &UiTokens, kind: ScrollBarKind, rest: super::ScrollBarRest) -> ScrollBarLook {
+    let look = scroll_bar_look_of(tokens, kind);
+    match (kind, rest) {
+        (ScrollBarKind::Docked, super::ScrollBarRest::Solid) => ScrollBarLook { track: solid_track(tokens), ..look },
+        _ => look,
+    }
+}
+
+/// The tinted track of a bar that always shows (`ScrollBarRest::Solid`): the hover fill in every state. Under the
+/// pointer only the thumb lights; the track stays at rest.
+fn solid_track(tokens: &UiTokens) -> Stateful<StyleColor> {
+    Stateful::new(style_color(tokens.color.state.hover))
 }
 
 pub(crate) fn scroll_bar_look_of(tokens: &UiTokens, kind: ScrollBarKind) -> ScrollBarLook {
@@ -249,6 +300,7 @@ pub(crate) fn scroll_bar_look_of(tokens: &UiTokens, kind: ScrollBarKind) -> Scro
         thickness,
         thumb_width: Stateful::new(rest).off(craft_theme::States::new(rest, thickness, thickness, rest)),
         min_thumb: min_thumb(tokens),
+        grips: None,
     }
 }
 
@@ -321,7 +373,13 @@ pub fn ink_color(tokens: &UiTokens, ink: super::key::Ink) -> Color32 {
     })
 }
 
-/// The colour of the scrim behind a modal layer.
-pub(crate) fn scrim_color(tokens: &UiTokens) -> Color32 {
-    color(tokens.color.surface.scrim)
+/// The colour of the scrim behind a modal layer in `env`: `surface.scrim`, nothing under
+/// [`ModalBackdrop::Clear`](super::ModalBackdrop::Clear), or the black of a
+/// [`ModalBackdrop::Shade`](super::ModalBackdrop::Shade).
+pub(crate) fn scrim_color(env: &crate::runtime::env::Env) -> Color32 {
+    match env.get::<super::ModalBackdrop>() {
+        super::ModalBackdrop::Dim => color(env.tokens.color.surface.scrim),
+        super::ModalBackdrop::Clear => Color32::TRANSPARENT,
+        super::ModalBackdrop::Shade(alpha) => Color32::from_black_alpha(alpha),
+    }
 }

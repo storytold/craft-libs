@@ -21,7 +21,7 @@ pub(crate) mod named;
 pub(crate) mod picker;
 
 pub use crate::tile_grid::GroupHeads;
-pub use browser::{BrowserBand, BrowserTools, PresetBrowser, PresetDrop, PresetItemCommands, PresetReorder, RowItems};
+pub use browser::{BrowserBand, BrowserTools, PresetBrowser, PresetDrop, PresetItemCommands, PresetMark, PresetReorder, RowItems};
 pub use event::{PresetEvent, PresetOutput};
 pub use files::{PresetExport, PresetFileEvent, PresetFileFailure, PresetFileRequest, PresetFiles};
 pub use footer::{PresetFooter, PresetFooterEvent, PresetFooterOptions, PresetFooterOutput};
@@ -30,7 +30,10 @@ pub use model::{
     CellShape, GroupPath, PresetChange, PresetError, PresetGroup, PresetId, PresetItem, PresetKey, PresetKind, PresetLibrary, PresetListStyle,
     PresetNames, PresetRow, PresetRowMenu, PresetTiles, Preview, ThumbInfo, children_end, has_captions, nest_allowed,
 };
-pub use named::{NameCheck, NameRefuses, NamedPresetCommands, NamedPresetEvent, NamedPresetOutput, NamedPresetRow, NamedPresetStyle, Naming};
+pub use named::{
+    BuiltInMark, NameCheck, NameRefuses, NamedPresetCommands, NamedPresetEvent, NamedPresetIconOrder, NamedPresetOutput, NamedPresetRow,
+    NamedPresetStyle, Naming,
+};
 pub use panel_menu::{PresetCommands, PresetMenuAction, PresetPanelMenu};
 pub use picker::{PickerField, PickerHead, PresetPicker, PresetPickerOutput, PresetPickerStyle};
 pub use source::{AcceptsFn, PresetFns, PresetSource, ThumbFn};

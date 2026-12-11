@@ -299,6 +299,47 @@ fn installed_and_removed_fonts_are_seen_without_a_restart() {
     assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), (None, Some("Later".into())));
 }
 
+/// On Windows a font registered from a folder no scan has read is a change, also for an app that lists the font
+/// service's files itself and turns the service off; with the registry off it is not read.
+#[test]
+fn a_font_registered_outside_the_scanned_folders_is_a_change_with_the_font_service_off() {
+    let root = temp("registered");
+    let file = root.join("elsewhere/Registered.ttf");
+    write(&file, font(&spec("Registered Sans", "Regular", 400)));
+    let catalog = |registry: bool| Catalog::new(FontEnv { os: Os::Windows, ..linux_env(&root) }).with_font_service(false).with_registry(registry);
+    crate::registry::REGISTERED.set(Some(Vec::new()));
+    let (on, off) = (catalog(true), catalog(false));
+    on.rescan();
+    off.rescan();
+    assert!(!on.installed_fonts_changed());
+    crate::registry::REGISTERED.set(Some(vec![file.clone()]));
+    assert!(on.installed_fonts_changed(), "a font registered since the scan");
+    assert!(!off.installed_fonts_changed(), "with the registry off its list is not compared");
+    on.rescan();
+    off.rescan();
+    assert_eq!(on.family("registered sans").as_deref(), Some("Registered Sans"));
+    assert!(!on.installed_fonts_changed());
+    assert_eq!(off.family("registered sans"), None, "with the registry off its fonts are not read");
+    crate::registry::REGISTERED.set(None);
+}
+
+#[test]
+fn metric_candidates_leave_catalog_matching_explicit() {
+    let root = temp("metric-opt-in");
+    let fonts = root.join("usr/share/fonts/test");
+    write(&fonts.join("Substitute-Regular.ttf"), font(&spec("Liberation Sans", "Regular", 400)));
+    write(&fonts.join("Substitute-Bold.ttf"), font(&spec("Liberation Sans", "Bold", 700)));
+    let catalog = Catalog::new(linux_env(&root)).with_font_service(false);
+    catalog.rescan();
+
+    assert!(catalog.resolve("Arial", "Bold").is_none());
+    let replacement = metric_family_candidates("  aRiAl  ").iter().find_map(|name| catalog.resolve(name, "Bold"));
+    let (face, matched) = replacement.expect("explicit lookup finds the installed replacement");
+    assert_eq!(face.weight, 700.0);
+    assert_eq!(matched, Match::Exact);
+    assert!(catalog.resolve("Arial", "Bold").is_none());
+}
+
 #[test]
 fn a_rescan_with_no_changes_keeps_the_generation() {
     let root = temp("rescan-same");
@@ -312,6 +353,576 @@ fn a_rescan_with_no_changes_keeps_the_generation() {
     write(&root.join("home/.local/share/fonts/Other-Regular.ttf"), font(&spec("Other", "Regular", 400)));
     cat.rescan();
     assert!(cat.generation() > generation, "a new font file publishes a new generation");
+}
+
+/// Overwrites the file at `path` in place (same file, no rename), as a font editor exporting over the same name does,
+/// and moves its modification time `later` past the old one.
+fn rewrite_in_place(path: &Path, data: &[u8], later: Duration) {
+    use std::io::Write as _;
+    let before = std::fs::metadata(path).unwrap().modified().unwrap();
+    let mut file = std::fs::OpenOptions::new().write(true).truncate(true).open(path).unwrap();
+    file.write_all(data).unwrap();
+    file.set_modified(before + later).unwrap();
+}
+
+#[test]
+fn a_font_saved_again_in_place_is_a_change_and_loads_its_new_bytes() {
+    let root = temp("in-place");
+    let picked = root.join("picked");
+    let file = picked.join("Draft-Regular.ttf");
+    write(&file, font(&spec("Draft Sans", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked.clone()]);
+    cat.rescan();
+    let generation = cat.generation();
+    let old = cat.load_family("Draft Sans");
+    assert_eq!(old.len(), 1);
+    assert!(!cat.installed_fonts_changed());
+
+    // The same names and the same size: only the bytes and the modification time differ.
+    let new = font(&Spec { fs_type: 8, ..spec("Draft Sans", "Regular", 400) });
+    assert_eq!(new.len(), old[0].data.bytes.len());
+    assert_ne!(&new[..], &old[0].data.bytes[..]);
+    let folder = std::fs::metadata(&picked).unwrap().modified().unwrap();
+    rewrite_in_place(&file, &new, Duration::from_secs(2));
+    assert_eq!(std::fs::metadata(&picked).unwrap().modified().unwrap(), folder, "the folder's time stays as it was");
+
+    assert!(cat.installed_fonts_changed(), "a font file saved again in place is a change");
+    assert!(cat.rescan_if_changed());
+    assert_eq!(cat.changes_since(generation).changed, ["Draft Sans"]);
+    assert!(!cat.installed_fonts_changed());
+    // The old faces are still held, as a document's text keeps them; the new load reads the file again.
+    let again = cat.load_family("Draft Sans");
+    assert_eq!(&again[0].data.bytes[..], &new[..]);
+    assert_eq!(old[0].info.fs_type, 0);
+    assert_eq!(again[0].info.fs_type, 8);
+}
+
+#[test]
+fn a_font_file_read_while_it_was_being_written_is_read_again_once_finished() {
+    let root = temp("half-written");
+    let picked = root.join("picked");
+    let file = picked.join("Draft-Bold.otf");
+    write(&file, b"OTTO\0\x10");
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked]);
+    cat.rescan();
+    assert_eq!(cat.family("Draft Bold Sans"), None);
+    rewrite_in_place(&file, &font(&spec("Draft Bold Sans", "Bold", 700)), Duration::from_secs(2));
+    assert!(cat.rescan_if_changed(), "the finished file is a change");
+    assert_eq!(cat.family("Draft Bold Sans").as_deref(), Some("Draft Bold Sans"));
+}
+
+/// A face added from a file wins over the scanned face of the same file, so the family's signature follows the added
+/// face: saving the file again in place still lists the family as changed.
+#[test]
+fn a_font_file_added_over_its_scanned_copy_and_saved_again_is_a_change() {
+    let root = temp("in-place-added");
+    let picked = root.join("picked");
+    let file = picked.join("Draft-Regular.ttf");
+    write(&file, font(&spec("Draft Sans", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked]);
+    cat.rescan();
+    cat.add_file(&file, Source::Document, &Limits::default()).unwrap();
+    assert_eq!(cat.styles("Draft Sans")[0].source, Source::Document);
+    let generation = cat.generation();
+
+    let new = font(&Spec { fs_type: 8, ..spec("Draft Sans", "Regular", 400) });
+    rewrite_in_place(&file, &new, Duration::from_secs(2));
+    assert!(cat.rescan_if_changed());
+    assert_eq!(cat.changes_since(generation).changed, ["Draft Sans"], "the added face's file was saved again");
+    let again = cat.load_family("Draft Sans");
+    assert_eq!(again[0].info.source, Source::Document);
+    assert_eq!(again[0].info.fs_type, 8, "the added face was read again");
+    assert_eq!(&again[0].data.bytes[..], &new[..]);
+}
+
+/// A scan reads again a font file added from outside the scanned folders once it was saved again, so its faces match
+/// the new bytes; until then the faces loaded from the old bytes stay as they were.
+#[test]
+fn a_rescan_reads_again_an_added_font_file_saved_since() {
+    let root = temp("in-place-added-outside");
+    let file = root.join("elsewhere/Draft-Regular.ttf");
+    write(&file, font(&spec("Draft Sans", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    cat.add_file(&file, Source::Document, &Limits::default()).unwrap();
+    let old = cat.load_family("Draft Sans");
+    let generation = cat.generation();
+    cat.rescan();
+    assert_eq!(cat.generation(), generation, "nothing changed");
+
+    let new = font(&Spec { fs_type: 8, ..spec("Draft Sans", "Regular", 400) });
+    rewrite_in_place(&file, &new, Duration::from_secs(2));
+    cat.rescan();
+    assert_eq!(cat.changes_since(generation).changed, ["Draft Sans"]);
+    let again = cat.load_family("Draft Sans");
+    assert_eq!((old[0].info.fs_type, again[0].info.fs_type), (0, 8));
+    assert_eq!(&again[0].data.bytes[..], &new[..]);
+    assert_eq!(cat.styles("Draft Sans").len(), 1, "the old face was replaced, not kept beside the new one");
+
+    // A file that holds no font now (one being written) keeps its faces until it does.
+    let generation = cat.generation();
+    rewrite_in_place(&file, b"OTTO\0\x10", Duration::from_secs(4));
+    cat.rescan();
+    assert_eq!(cat.generation(), generation);
+    assert_eq!(cat.styles("Draft Sans")[0].fs_type, 8);
+}
+
+/// An added collection read again while one of its fonts couldn't be read gets that font back once the file is
+/// complete: a scan keeps as many fonts as the file was added with, not as many as it holds now.
+#[test]
+fn an_added_collection_gets_back_a_font_a_partial_save_left_out() {
+    let root = temp("in-place-added-collection");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("elsewhere/Draft.ttc");
+    let sans = font(&spec("Draft Sans", "Regular", 400));
+    let serif = font(&spec("Draft Serif", "Regular", 400));
+    write(&file, collection(&[sans.clone(), serif.clone()]));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    cat.add_file(&file, Source::Document, &Limits::default()).unwrap();
+    assert!(cat.family("Draft Serif").is_some());
+
+    let unreadable = font(&Spec { outlines: false, ..spec("Draft Serif", "Regular", 400) });
+    rewrite_in_place(&file, &collection(&[sans.clone(), unreadable]), Duration::from_secs(2));
+    cat.rescan();
+    assert_eq!(cat.family("Draft Serif"), None, "the font the partial save left out is gone");
+
+    rewrite_in_place(&file, &collection(&[sans, serif]), Duration::from_secs(4));
+    cat.rescan();
+    assert_eq!(cat.family("Draft Serif").as_deref(), Some("Draft Serif"), "the completed file's second font is back");
+}
+
+/// A scan that reads an added file again keeps it within the limits it was added with: a file saved again with named
+/// instances does not take the added faces past [`Limits::max_added_faces`], and a file now larger than
+/// [`Limits::max_file_bytes`] keeps its faces.
+#[test]
+fn an_added_font_file_read_again_keeps_the_limits_it_was_added_with() {
+    let root = temp("in-place-added-limits");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("elsewhere/Draft-Regular.ttf");
+    let plain = font(&spec("Draft Sans", "Regular", 400));
+    write(&file, &plain);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    let limits = Limits { max_added_faces: 1, max_file_bytes: plain.len() as u64 + 4096, ..Limits::default() };
+    cat.add_file(&file, Source::Document, &limits).unwrap();
+
+    let variable = font(&Spec { fs_type: 8, instances: vec![("Thin", 100.0), ("Black", 900.0)], ..spec("Draft Sans", "Regular", 400) });
+    rewrite_in_place(&file, &variable, Duration::from_secs(2));
+    assert!(read_faces(&file, Source::Document).len() > 1, "the new file holds named instances");
+    cat.rescan();
+    let styles = cat.styles("Draft Sans");
+    assert_eq!(styles.len(), 1, "the added faces stay within max_added_faces");
+    assert_eq!(styles[0].fs_type, 8, "the file was read again");
+
+    let mut large = font(&spec("Draft Sans", "Bold", 700));
+    large.resize(plain.len() + 8192, 0);
+    rewrite_in_place(&file, &large, Duration::from_secs(4));
+    cat.rescan();
+    assert_eq!(cat.styles("Draft Sans")[0].fs_type, 8, "a file past max_file_bytes keeps its faces");
+}
+
+/// Under [`Limits::max_added_faces`], a file read again keeps as many faces as it had, gets the faces another file
+/// gave up in the same scan, and gets the faces it left out once a later scan has room for them.
+#[test]
+fn added_font_files_read_again_share_the_added_face_limit() {
+    let root = temp("in-place-added-budget");
+    let _remove = RemoveOnDrop(root.clone());
+    let one = |family, fs_type| font(&Spec { fs_type, ..spec(family, "Regular", 400) });
+    let two = |family, fs_type| font(&Spec { fs_type, instances: vec![("Bold", 700.0)], ..spec(family, "Regular", 400) });
+    let (a, b, c) = (root.join("elsewhere/A.ttf"), root.join("elsewhere/B.ttf"), root.join("elsewhere/C.ttf"));
+    write(&a, two("Alpha Sans", 0));
+    write(&b, one("Beta Sans", 0));
+    assert_eq!(read_faces(&a, Source::Document).len(), 2);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    cat.add_file(&a, Source::Document, &Limits { max_added_faces: 2, ..Limits::default() }).unwrap();
+    cat.add_file(&b, Source::Document, &Limits { max_added_faces: 3, ..Limits::default() }).unwrap();
+
+    // Saved again with the same faces, the file keeps both, though the faces of other files now fill its limit.
+    rewrite_in_place(&a, &two("Alpha Sans", 8), Duration::from_secs(2));
+    cat.rescan();
+    let styles = cat.styles("Alpha Sans");
+    assert_eq!((styles.len(), styles[0].fs_type), (2, 8), "the file keeps the faces it had");
+    assert_eq!(cat.remove_added(Source::Document), 3);
+
+    // One file gains a face as the other loses one, in the same scan.
+    write(&a, one("Alpha Sans", 0));
+    write(&b, two("Beta Sans", 0));
+    let limits = Limits { max_added_faces: 3, ..Limits::default() };
+    cat.add_file(&a, Source::Document, &limits).unwrap();
+    cat.add_file(&b, Source::Document, &limits).unwrap();
+    rewrite_in_place(&a, &two("Alpha Sans", 8), Duration::from_secs(2));
+    rewrite_in_place(&b, &one("Beta Sans", 8), Duration::from_secs(2));
+    cat.rescan();
+    assert_eq!(cat.styles("Alpha Sans").len(), 2, "the face the other file gave up goes to this one");
+    assert_eq!(cat.styles("Beta Sans").len(), 1);
+    assert_eq!(cat.remove_added(Source::Document), 3);
+
+    // A file that left out a face for the limit gets it once there is room, without being saved again.
+    write(&a, one("Alpha Sans", 0));
+    write(&c, one("Gamma Sans", 0));
+    let limits = Limits { max_added_faces: 2, ..Limits::default() };
+    cat.add_file(&a, Source::Document, &limits).unwrap();
+    cat.add_file(&c, Source::User, &limits).unwrap();
+    rewrite_in_place(&a, &two("Alpha Sans", 8), Duration::from_secs(2));
+    cat.rescan();
+    assert_eq!(cat.styles("Alpha Sans").len(), 1, "no room for the new face");
+    assert_eq!(cat.remove_added(Source::User), 1);
+    cat.rescan();
+    assert_eq!(cat.styles("Alpha Sans").len(), 2, "the left-out face is added once there is room");
+    let generation = cat.generation();
+    cat.rescan();
+    assert_eq!(cat.generation(), generation, "a file with every face is not read again");
+}
+
+/// A file read again only for room it was waiting for keeps its faces when the read finds fewer, and the faces it keeps
+/// still count toward [`Limits::max_added_faces`] for the other files read again in the same scan.
+#[test]
+fn a_file_read_again_for_room_that_keeps_its_faces_still_counts_them() {
+    let root = temp("in-place-added-retry");
+    let _remove = RemoveOnDrop(root.clone());
+    let faces = |family, fs_type, instances: Vec<(&'static str, f64)>| font(&Spec { fs_type, instances, ..spec(family, "Regular", 400) });
+    let (a, b, c) = (root.join("elsewhere/A.ttf"), root.join("elsewhere/B.ttf"), root.join("elsewhere/C.ttf"));
+    write(&a, faces("Alpha Sans", 0, vec![("Bold", 700.0)]));
+    write(&b, faces("Beta Sans", 0, vec![]));
+    write(&c, faces("Gamma Sans", 0, vec![]));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    let limits = Limits { max_added_faces: 4, ..Limits::default() };
+    cat.add_file(&a, Source::Document, &limits).unwrap();
+    cat.add_file(&b, Source::Document, &limits).unwrap();
+    cat.add_file(&c, Source::User, &limits).unwrap();
+
+    // A gains a face it has no room for; then room opens.
+    let three = faces("Alpha Sans", 8, vec![("Bold", 700.0), ("Black", 900.0)]);
+    let probe = root.join("elsewhere/Probe.ttf");
+    write(&probe, &three);
+    assert_eq!(read_faces(&probe, Source::Document).len(), 3);
+    rewrite_in_place(&a, &three, Duration::from_secs(2));
+    cat.rescan();
+    assert_eq!(cat.styles("Alpha Sans").len(), 2, "no room for the third face");
+    assert_eq!(cat.remove_added(Source::User), 1);
+
+    // A, with the same size and modification time, now reads one face; B gains two.
+    let mut one = faces("Alpha Sans", 8, vec![]);
+    assert!(one.len() <= three.len());
+    one.resize(three.len(), 0);
+    rewrite_in_place(&a, &one, Duration::ZERO);
+    rewrite_in_place(&b, &faces("Beta Sans", 8, vec![("Bold", 700.0), ("Black", 900.0)]), Duration::from_secs(2));
+    cat.rescan();
+    let (alpha, beta) = (cat.styles("Alpha Sans").len(), cat.styles("Beta Sans").len());
+    assert_eq!(alpha, 2, "the file read again for room keeps its faces");
+    assert!(alpha + beta <= 4, "the added faces stay within max_added_faces: {alpha} + {beta}");
+}
+
+/// An added collection that fills its share of [`Limits::max_added_faces`] gets back a font a partial save left out
+/// before it keeps a named instance the save added to another of its fonts.
+#[test]
+fn an_added_collection_gets_back_its_fonts_before_new_named_instances() {
+    let root = temp("in-place-added-collection-instances");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("elsewhere/Draft.ttc");
+    let sans = font(&spec("Draft Sans", "Regular", 400));
+    let serif = font(&spec("Draft Serif", "Regular", 400));
+    write(&file, collection(&[sans, serif.clone()]));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    cat.add_file(&file, Source::Document, &Limits { max_added_faces: 2, ..Limits::default() }).unwrap();
+
+    let variable = font(&Spec { instances: vec![("Bold", 700.0)], ..spec("Draft Sans", "Regular", 400) });
+    let unreadable = font(&Spec { outlines: false, ..spec("Draft Serif", "Regular", 400) });
+    rewrite_in_place(&file, &collection(&[variable.clone(), unreadable]), Duration::from_secs(2));
+    cat.rescan();
+    assert_eq!(cat.family("Draft Serif"), None, "the font the partial save left out is gone");
+
+    rewrite_in_place(&file, &collection(&[variable, serif]), Duration::from_secs(4));
+    cat.rescan();
+    assert_eq!(cat.family("Draft Serif").as_deref(), Some("Draft Serif"), "the completed file's second font is back");
+    assert_eq!(cat.styles("Draft Sans").len() + cat.styles("Draft Serif").len(), 2, "the added faces stay within max_added_faces");
+}
+
+/// A file added twice for the same source is read again for each time it was added, so removing the source removes as
+/// many faces as before the file was saved again.
+#[test]
+fn a_file_added_twice_is_read_again_for_each_time() {
+    let root = temp("in-place-added-twice");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("elsewhere/Draft-Regular.ttf");
+    write(&file, font(&spec("Draft Sans", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    cat.add_file(&file, Source::Document, &Limits::default()).unwrap();
+    cat.add_file(&file, Source::Document, &Limits::default()).unwrap();
+
+    rewrite_in_place(&file, &font(&Spec { fs_type: 8, ..spec("Draft Sans", "Regular", 400) }), Duration::from_secs(2));
+    cat.rescan();
+    assert_eq!(cat.styles("Draft Sans")[0].fs_type, 8, "the file was read again");
+    assert_eq!(cat.remove_added(Source::Document), 2, "each time the file was added still has its face");
+
+    // Added once with one of a collection's fonts and once with both, each time keeps as many faces as it had.
+    let collected = root.join("elsewhere/Draft.ttc");
+    let sans = font(&spec("Draft Sans", "Regular", 400));
+    write(&collected, collection(&[sans.clone(), font(&spec("Draft Serif", "Regular", 400))]));
+    cat.add_file(&collected, Source::Document, &Limits { max_faces_per_file: 1, max_added_faces: 3, ..Limits::default() }).unwrap();
+    cat.add_file(&collected, Source::Document, &Limits { max_faces_per_file: 2, max_added_faces: 3, ..Limits::default() }).unwrap();
+    let serif = font(&Spec { fs_type: 8, ..spec("Draft Serif", "Regular", 400) });
+    rewrite_in_place(&collected, &collection(&[sans, serif]), Duration::from_secs(2));
+    cat.rescan();
+    assert_eq!(cat.styles("Draft Serif").first().map(|s| s.fs_type), Some(8), "the second font was read again and kept");
+    assert_eq!(cat.remove_added(Source::Document), 3);
+}
+
+/// A scan does not open an added font's path once it names a FIFO, which would block the scan until something writes
+/// to it, and the file keeps its faces. [`Catalog::add_file`] refuses the FIFO without opening it.
+#[cfg(unix)]
+#[test]
+fn a_rescan_does_not_open_an_added_font_path_that_is_now_a_fifo() {
+    let root = temp("in-place-added-fifo");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("elsewhere/Draft-Regular.ttf");
+    write(&file, font(&spec("Draft Sans", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    cat.add_file(&file, Source::Document, &Limits::default()).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&file).status().is_ok_and(|s| s.success());
+    assert!(made, "mkfifo made the FIFO");
+    // Opening the FIFO would block here; the gate's timeout ends a hang.
+    cat.rescan();
+    assert_eq!(cat.styles("Draft Sans").len(), 1, "the added face stays");
+    let added = cat.add_file(&file, Source::Document, &Limits::default());
+    assert!(matches!(added, Err(FontFileError::NotAFont)), "add_file refuses a FIFO as not a font");
+    // A FIFO swapped in after a caller's check is read as no font without waiting for a writer, on the targets whose
+    // `O_NONBLOCK` the open sets.
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly",
+        target_os = "haiku"
+    ))]
+    assert!(read_faces(&file, Source::Document).is_empty());
+}
+
+/// Loading a face whose file is now a FIFO does not wait for a writer: bytes still held are used, as for a removed
+/// file, and with none held the load fails.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "dragonfly",
+    target_os = "haiku"
+))]
+#[test]
+fn loading_a_face_whose_file_is_now_a_fifo_does_not_wait() {
+    use std::sync::atomic::AtomicBool;
+    let root = temp("load-fifo");
+    let _remove = RemoveOnDrop(root.clone());
+    let picked = root.join("picked");
+    let file = picked.join("Draft-Regular.ttf");
+    let data = font(&spec("Draft Sans", "Regular", 400));
+    write(&file, &data);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked]);
+    cat.rescan();
+    let face = cat.styles("Draft Sans")[0].clone();
+    let held = cat.load(&face).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&file).status().is_ok_and(|s| s.success());
+    assert!(made, "mkfifo made the FIFO");
+    // A writer that only gets in once something opens the FIFO for reading. A blocking open by the load lets it in, and
+    // the load's read ends only after it closes, so its mark is there by the time the load returns.
+    let opened = Arc::new(AtomicBool::new(false));
+    {
+        let (file, opened) = (file.clone(), Arc::clone(&opened));
+        std::thread::spawn(move || {
+            if let Ok(writer) = std::fs::OpenOptions::new().write(true).open(&file) {
+                opened.store(true, Ordering::Release);
+                drop(writer);
+            }
+        });
+    }
+    let again = cat.load(&face);
+    assert!(!opened.load(Ordering::Acquire), "the load did not open the FIFO");
+    assert_eq!(&again.unwrap().bytes[..], &data[..], "the held bytes are used");
+    drop(held);
+    assert!(cat.load(&face).is_err(), "with no bytes held the load fails");
+}
+
+/// Loading a face whose file was saved again but can't be read now uses the bytes still held, as for a removed file.
+#[cfg(unix)]
+#[test]
+fn loading_a_changed_unreadable_file_uses_held_bytes() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp("load-unreadable");
+    let _remove = RemoveOnDrop(root.clone());
+    let picked = root.join("picked");
+    let file = picked.join("Draft-Regular.ttf");
+    let data = font(&spec("Draft Sans", "Regular", 400));
+    write(&file, &data);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked]);
+    cat.rescan();
+    let face = cat.styles("Draft Sans")[0].clone();
+    let held = cat.load(&face).unwrap();
+
+    std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_len(data.len() as u64 + 1).unwrap();
+    let permissions = std::fs::metadata(&file).unwrap().permissions();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // A privileged process can still open the file, so this test skips the assertion in that case.
+    let again = std::fs::File::open(&file).err().map(|_| cat.load(&face));
+    std::fs::set_permissions(&file, permissions).unwrap();
+    if let Some(again) = again {
+        assert!(Arc::ptr_eq(&held.bytes, &again.unwrap().bytes));
+    }
+}
+
+/// A load returns the file error when the held bytes predate the indexed collection.
+#[test]
+fn loading_a_rescanned_face_rejects_held_bytes_from_the_old_file() {
+    let root = temp("load-rescanned");
+    let _remove = RemoveOnDrop(root.clone());
+    let picked = root.join("picked");
+    let file = picked.join("Draft.ttc");
+    let draft = font(&spec("Draft Sans", "Regular", 400));
+    write(&file, collection(std::slice::from_ref(&draft)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked]);
+    cat.rescan();
+    let old_face = cat.styles("Draft Sans")[0].clone();
+    let held = cat.load(&old_face).unwrap();
+
+    write(&file, collection(&[font(&spec("Other Sans", "Regular", 400)), draft]));
+    cat.rescan();
+    let face = cat.styles("Draft Sans")[0].clone();
+    assert_ne!(face.index, old_face.index, "the rescan finds the moved face");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let permissions = std::fs::metadata(&file).unwrap().permissions();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let again = std::fs::File::open(&file).err().map(|_| cat.load(&face));
+        std::fs::set_permissions(&file, permissions).unwrap();
+        if let Some(again) = again {
+            assert!(matches!(again, Err(FontFileError::Io(error)) if error.kind() == std::io::ErrorKind::PermissionDenied));
+        }
+    }
+
+    std::fs::remove_file(&file).unwrap();
+    let again = cat.load(&face);
+    assert!(matches!(again, Err(FontFileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound));
+    drop(held);
+}
+
+#[test]
+fn loading_the_new_face_at_a_reused_index_finds_its_held_bytes() {
+    let root = temp("load-reused-index");
+    let _remove = RemoveOnDrop(root.clone());
+    let file = root.join("Draft.ttc");
+    let draft = font(&spec("Draft Sans", "Regular", 400));
+    write(&file, collection(std::slice::from_ref(&draft)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let limits = Limits::default();
+    let first = cat.add_file(&file, Source::App, &limits).unwrap();
+
+    write(&file, collection(&[font(&spec("Other Sans", "Regular", 400)), draft]));
+    let second = cat.add_file(&file, Source::App, &limits).unwrap();
+    assert_eq!(first[0].index, second[0].index);
+    let held = cat.load(&second[0]).unwrap();
+    std::fs::remove_file(&file).unwrap();
+
+    assert!(Arc::ptr_eq(&held.bytes, &cat.load(&second[0]).unwrap().bytes));
+    assert!(matches!(cat.load(&first[0]), Err(FontFileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound));
+}
+
+#[test]
+fn loading_a_readded_face_keeps_fallback_for_its_indexed_version() {
+    let root = temp("load-readded-version");
+    let _remove = RemoveOnDrop(root.clone());
+    let path = root.join("Draft.ttf");
+    write(&path, font(&spec("Draft Sans", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let limits = Limits::default();
+    let independently_read = read_faces(&path, Source::App);
+    let first = cat.add_file(&path, Source::App, &limits).unwrap();
+    let held = cat.load(&first[0]).unwrap();
+    let times = std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH);
+    std::fs::File::options().write(true).open(&path).unwrap().set_times(times).unwrap();
+    let second = cat.add_file(&path, Source::App, &limits).unwrap();
+    assert_eq!(first[0], second[0]);
+    std::fs::remove_file(&path).unwrap();
+
+    assert!(Arc::ptr_eq(&held.bytes, &cat.load(&first[0]).unwrap().bytes));
+    assert!(Arc::ptr_eq(&held.bytes, &cat.load(&independently_read[0]).unwrap().bytes));
+    assert!(matches!(cat.load(&second[0]), Err(FontFileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound));
+}
+
+/// Each time a file was added, the faces a scan read again take that time's place among the added faces, so a face
+/// added from another file in between still wins the same match.
+#[test]
+fn a_file_added_twice_keeps_each_place_among_the_added_faces() {
+    let root = temp("in-place-added-order");
+    let _remove = RemoveOnDrop(root.clone());
+    let (a, b) = (root.join("elsewhere/A.ttc"), root.join("elsewhere/B.ttf"));
+    let shared = font(&spec("Shared Sans", "Regular", 400));
+    write(&a, collection(&[font(&spec("Alpha Sans", "Regular", 400)), shared.clone()]));
+    write(&b, &shared);
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.rescan();
+    cat.add_file(&a, Source::Document, &Limits { max_faces_per_file: 1, max_added_faces: 4, ..Limits::default() }).unwrap();
+    cat.add_file(&b, Source::Document, &Limits { max_added_faces: 4, ..Limits::default() }).unwrap();
+    cat.add_file(&a, Source::Document, &Limits { max_added_faces: 4, ..Limits::default() }).unwrap();
+    let winner = cat.styles("Shared Sans")[0].path.clone();
+
+    let alpha = font(&Spec { fs_type: 8, ..spec("Alpha Sans", "Regular", 400) });
+    rewrite_in_place(&a, &collection(&[alpha, shared]), Duration::from_secs(2));
+    cat.rescan();
+    assert_eq!(cat.styles("Alpha Sans")[0].fs_type, 8, "the file was read again");
+    assert_eq!(cat.styles("Shared Sans")[0].path, winner, "the same file still wins the match");
+}
+
+/// Removes a test's folder when dropped, also when the test fails.
+struct RemoveOnDrop(PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The app's folders come first among the files a change check compares, also an app folder inside a system font
+/// folder that the scan walked first, where its files are found as system files.
+#[test]
+fn an_app_folder_inside_a_system_folder_comes_first_among_the_compared_files() {
+    let root = temp("in-place-nested");
+    let _remove = RemoveOnDrop(root.clone());
+    let system = root.join("home/.local/share/fonts");
+    // More files than a change check compares, all sorting before the app's folder.
+    for n in 0..8200 {
+        write(&system.join(format!("a{n:05}.ttf")), b"not a font");
+    }
+    let picked = system.join("zz-picked");
+    let file = picked.join("Draft-Regular.ttf");
+    write(&file, font(&spec("Draft Sans", "Regular", 400)));
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.set_app_dirs(vec![picked]);
+    cat.rescan();
+    assert_eq!(cat.styles("Draft Sans")[0].source, Source::System, "the system folder was walked first");
+    assert!(!cat.installed_fonts_changed());
+
+    rewrite_in_place(&file, &font(&Spec { fs_type: 8, ..spec("Draft Sans", "Regular", 400) }), Duration::from_secs(2));
+    assert!(cat.installed_fonts_changed(), "a font in the app's folder saved again in place is a change");
 }
 
 #[test]
@@ -467,13 +1078,45 @@ fn repeated_name_records_are_bounded_before_pairing() {
 /// A read stops at its cap, whatever the file has grown to since its size was checked.
 #[test]
 fn a_read_is_capped_where_the_file_has_grown() {
-    use crate::catalog::read_capped;
+    use crate::catalog::{FileStamp, read_capped};
     let path = std::env::temp_dir().join(format!("craft-font-catalog-cap-{}", std::process::id()));
     std::fs::write(&path, b"0123456789").unwrap();
-    assert_eq!(read_capped(&path, 10).unwrap(), b"0123456789");
-    assert!(matches!(read_capped(&path, 9), Err(FontFileError::TooLarge { size: 10, max: 9 })));
-    assert!(matches!(read_capped(&path.with_extension("missing"), 9), Err(FontFileError::Io(_))));
+    let stamp = FileStamp::now(&path).unwrap();
+    assert_eq!(read_capped(&path, 10, stamp).unwrap(), b"0123456789");
+    assert!(matches!(read_capped(&path, 9, stamp), Err(FontFileError::TooLarge { size: 10, max: 9 })));
+    assert!(matches!(read_capped(&path.with_extension("missing"), 9, stamp), Err(FontFileError::Io(_))));
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_read_rejects_a_file_replaced_after_its_stamp_was_checked() {
+    use crate::catalog::{FileStamp, read_capped};
+    let root = temp("load-replaced-before-open");
+    let _remove = RemoveOnDrop(root.clone());
+    let path = root.join("Draft.ttf");
+    write(&path, b"old");
+    let stamp = FileStamp::now(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    write(&path, b"replacement");
+
+    assert!(matches!(read_capped(&path, 32, stamp), Err(FontFileError::Io(_))));
+}
+
+#[test]
+fn parsing_a_replacement_file_does_not_assign_the_earlier_version_for_fallback() {
+    use crate::catalog::FileStamp;
+    let root = temp("parse-replaced-before-open");
+    let _remove = RemoveOnDrop(root.clone());
+    let path = root.join("Draft.ttc");
+    let draft = font(&spec("Draft Sans", "Regular", 400));
+    write(&path, collection(std::slice::from_ref(&draft)));
+    let earlier = FileStamp::now(&path).unwrap();
+    write(&path, collection(&[font(&spec("Other Sans", "Regular", 400)), draft]));
+    let mut faces = crate::scan::file_faces(&path, Limits::default().max_file_bytes, Source::App);
+    earlier.record_parse(&path, &mut faces);
+
+    assert_eq!(faces[0].info.family, "Other Sans");
+    assert!(faces[0].info.indexed_stamp.for_fallback().is_none());
 }
 
 #[test]
@@ -660,4 +1303,231 @@ fn adding_fonts_does_not_wait_for_the_installed_fonts() {
     assert_eq!(cat.remove_added(Source::Bundled), 2);
     assert_eq!(cat.rescan(), with_added - 1, "only the added face no installed file has was counted");
     assert!(cat.versions(&bold[0]).is_empty());
+}
+
+#[test]
+fn notify_when_ready_fires_once_scan_completes_and_immediately_afterward() {
+    let root = temp("notify_ready");
+    drop(system(&root));
+    let (entered, scan_entered) = mpsc::channel();
+    let (release, scan_released) = mpsc::channel::<()>();
+    let scan_released = std::sync::Mutex::new(scan_released);
+    let lister: Lister = Arc::new(move || {
+        let _ = entered.send(());
+        let _ = scan_released.lock().unwrap().recv();
+        Vec::new()
+    });
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(lister));
+    let (woke_tx, woke_rx) = mpsc::channel();
+    cat.notify_when_ready(move || {
+        let _ = woke_tx.send(1u32);
+    });
+    let handle = cat.start_background_scan().expect("starts scan");
+    scan_entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(woke_rx.try_recv().is_err(), "callback waits until scan completes");
+
+    release.send(()).unwrap();
+    drop(release);
+    handle.join().unwrap();
+    assert_eq!(woke_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+
+    let immediate = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&immediate);
+    cat.notify_when_ready(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+    });
+    assert_eq!(immediate.load(Ordering::Relaxed), 1, "ready catalog invokes callback immediately");
+}
+
+#[test]
+fn notify_when_ready_drains_on_sync_ensure_and_survives_panic_until_retry_succeeds() {
+    let root = temp("notify_ready_sync_and_panic");
+    drop(system(&root));
+    let sync_cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(Arc::new(Vec::new)));
+    let sync_ran = Arc::new(AtomicUsize::new(0));
+    let sync_flag = Arc::clone(&sync_ran);
+    sync_cat.notify_when_ready(move || {
+        sync_flag.fetch_add(1, Ordering::Relaxed);
+    });
+    assert_eq!(sync_ran.load(Ordering::Relaxed), 0);
+    sync_cat.rescan();
+    assert!(sync_cat.is_ready());
+    assert_eq!(sync_ran.load(Ordering::Relaxed), 1, "rescan completing initial scan drains queued waiter");
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let panic_lister: Lister = Arc::new(move || {
+        assert!(counted.fetch_add(1, Ordering::Relaxed) > 0, "first attempt panics");
+        Vec::new()
+    });
+    let cat = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false).with_lister(panic_lister));
+    let ready_calls = Arc::new(AtomicUsize::new(0));
+    let ready_seen_during_call = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let failed_calls = Arc::new(AtomicUsize::new(0));
+    let cat_for_cb = Arc::clone(&cat);
+    let r_calls = Arc::clone(&ready_calls);
+    let r_flag = Arc::clone(&ready_seen_during_call);
+    let f_calls = Arc::clone(&failed_calls);
+    cat.notify_when_ready(move || {
+        r_calls.fetch_add(1, Ordering::Relaxed);
+        r_flag.store(cat_for_cb.is_ready(), Ordering::Relaxed);
+    });
+    cat.notify_scan_failure(move || {
+        f_calls.fetch_add(1, Ordering::Relaxed);
+    });
+    let first = cat.start_background_scan().expect("starts panicking scan");
+    assert!(first.join().is_err());
+    assert!(!cat.is_ready());
+    assert_eq!(failed_calls.load(Ordering::Relaxed), 1, "failure wakeup notifies on panic");
+    assert_eq!(ready_calls.load(Ordering::Relaxed), 0, "readiness callback stays pending after panic");
+
+    let retry = cat.start_background_scan().expect("starts retry scan");
+    retry.join().unwrap();
+    assert!(cat.is_ready());
+    assert_eq!(ready_calls.load(Ordering::Relaxed), 1, "pending readiness callback fires after successful retry");
+    assert!(ready_seen_during_call.load(Ordering::Relaxed), "catalog is ready when readiness callback runs");
+}
+
+/// An app's own fonts are in its binary: the catalog lists them from those bytes without a copy, and reads their faces
+/// only when a lookup needs them.
+#[test]
+fn static_fonts_are_used_in_place_and_read_on_the_first_lookup() {
+    let root = temp("static");
+    let regular: &'static [u8] = Box::leak(font(&spec("Static Sans", "Regular", 400)).into_boxed_slice());
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    let generation = cat.generation();
+    cat.add_static(regular, Source::Bundled).unwrap();
+    assert_eq!(cat.generation(), generation, "adding read no face and built no index");
+    assert!(!cat.is_ready(), "adding started no scan");
+    // The same font added as bytes afterwards is a later version: the static face stays the one listed.
+    cat.add_bytes(regular.to_vec(), Source::Document, &Limits::default()).unwrap();
+    let (face, matched) = cat.resolve("Static Sans", "Regular").unwrap();
+    assert_eq!((face.source, matched), (Source::Bundled, Match::Exact));
+    assert_eq!(cat.versions(&face).len(), 2);
+    let data = cat.face_data(&face).unwrap();
+    assert_eq!(data.bytes().as_ptr(), regular.as_ptr(), "the face uses the static bytes themselves");
+    assert!(data.skrifa().is_some());
+    // `load` gives an owned copy, shared while it is held.
+    let (first, second) = (cat.load(&face).unwrap(), cat.load(&face).unwrap());
+    assert!(Arc::ptr_eq(&first.bytes, &second.bytes));
+    assert_eq!(&*first.bytes, regular);
+
+    // Added after the first scan, a static font is read by the next change check, so caches keyed on the generation
+    // see it.
+    let bold: &'static [u8] = Box::leak(font(&spec("Static Sans", "Bold", 700)).into_boxed_slice());
+    let before = cat.generation();
+    cat.add_static(bold, Source::Bundled).unwrap();
+    assert!(cat.generation() > before);
+    assert_eq!(cat.changes_since(before).changed, ["Static Sans"]);
+    assert_eq!(cat.styles("Static Sans").len(), 2);
+    // No face limit applies: every face of a large collection is listed.
+    let fonts: Vec<Vec<u8>> = (0..300).map(|i| font(&spec(Box::leak(format!("Many {i}").into_boxed_str()), "Regular", 400))).collect();
+    cat.add_static(Box::leak(collection(&fonts).into_boxed_slice()), Source::Bundled).unwrap();
+    assert_eq!(cat.family("many 299").as_deref(), Some("Many 299"));
+
+    // A background scan reads them on its own thread: the lookup after it has nothing left to read.
+    let other = Arc::new(Catalog::new(linux_env(&root)).with_font_service(false));
+    other.add_static(regular, Source::Bundled).unwrap();
+    other.start_background_scan().expect("a scan thread").join().unwrap();
+    let scanned = other.generation();
+    assert_eq!(other.styles("Static Sans").len(), 1);
+    assert_eq!(other.generation(), scanned, "the lookup built no index");
+
+    assert!(matches!(cat.add_static(b"not a font", Source::Bundled), Err(FontFileError::NotAFont)));
+    // A source removed before its static fonts were read takes them along.
+    let late: &'static [u8] = Box::leak(font(&spec("Late Sans", "Regular", 400)).into_boxed_slice());
+    cat.add_static(late, Source::User).unwrap();
+    assert_eq!(cat.remove_added(Source::User), 0);
+    assert_eq!(cat.family("Late Sans"), None);
+}
+
+/// With a complete lister, a system face found in a font folder that the lister does not name (a font the system keeps
+/// for documents, or one the user turned off) is hidden: font lists leave its family out while lookups find it. The
+/// font store's fonts, a family with one named face, and a scan where the lister names nothing keep every family listed.
+#[test]
+fn a_complete_lister_hides_the_unnamed_system_fonts_which_still_resolve() {
+    let root = temp("complete");
+    let env = FontEnv { os: Os::MacOs, root: root.clone(), home: Some(root.join("home")), ..Default::default() };
+    let fonts = root.join("System/Library/Fonts");
+    let listed = fonts.join("Listed.ttf");
+    let mixed = fonts.join("MixedSans-Regular.ttf");
+    let user = root.join("home/Library/Fonts/TurnedOff.ttf");
+    write(&listed, font(&spec("Listed Sans", "Regular", 400)));
+    write(&mixed, font(&spec("Mixed Sans", "Regular", 400)));
+    write(&fonts.join("MixedSans-Bold.ttf"), font(&spec("Mixed Sans", "Bold", 700)));
+    write(&fonts.join("Supplemental/DocOnly.ttf"), font(&spec("Doc Only Serif", "Regular", 400)));
+    write(&fonts.join("Private.ttf"), font(&spec(".Private UI", "Regular", 400)));
+    write(&user, font(&spec("Turned Off", "Regular", 400)));
+    write(&font_store_dir(&env).unwrap().join("Store.ttf"), font(&spec("Store Sans", "Regular", 400)));
+    // Two copies of one face; the platform lists the one that sorts last.
+    write(&fonts.join("A/Dup.ttf"), font(&spec("Dup Sans", "Regular", 400)));
+    write(&fonts.join("B/Dup.ttf"), font(&spec("Dup Sans", "Regular", 400)));
+    let named = Arc::new(std::sync::Mutex::new(vec![listed, mixed, fonts.join("Private.ttf"), fonts.join("B/Dup.ttf")]));
+    let lister = Arc::clone(&named);
+    let cat = Catalog::new(env).with_font_service(false).with_complete_lister(Arc::new(move || lister.lock().unwrap().clone()));
+
+    assert_eq!(&*cat.listed_families(), ["Dup Sans", "Listed Sans", "Mixed Sans", "Store Sans"]);
+    assert!(cat.families().len() == 7 && cat.families().iter().any(|f| f == "Doc Only Serif"), "{:?}", cat.families());
+    let dup = cat.faces().iter().find(|f| f.family == "Dup Sans").cloned().unwrap();
+    assert!(!dup.is_hidden() && dup.path.as_deref() == Some(fonts.join("B/Dup.ttf").as_path()), "the listed copy is the one cataloged");
+    assert_eq!(cat.versions(&dup).len(), 2);
+    let (doc, matched) = cat.resolve("Doc Only Serif", "Regular").expect("a hidden family still resolves");
+    assert!(doc.is_hidden() && matched == Match::Exact);
+    assert!(cat.by_postscript_name("TurnedOff-Regular").is_some_and(|f| f.is_hidden()));
+    assert!(!cat.resolve("Listed Sans", "Regular").unwrap().0.is_hidden());
+    let styles = cat.styles("Mixed Sans");
+    assert_eq!(styles.iter().map(|f| (f.style.as_str(), f.is_hidden())).collect::<Vec<_>>(), [("Regular", false), ("Bold", true)]);
+
+    // Turning a font back on changes no file: the rescan still lists it, with a new generation.
+    let before = cat.generation();
+    named.lock().unwrap().push(user);
+    cat.rescan();
+    assert!(cat.listed_families().iter().any(|f| f == "Turned Off") && cat.generation() > before);
+
+    // A platform that lists nothing hides nothing.
+    named.lock().unwrap().clear();
+    cat.rescan();
+    assert_eq!(cat.listed_families().len(), 6, "{:?}", cat.listed_families());
+}
+
+/// A link inside a folder a complete lister names lists the font it leads to, also when that font lies outside the
+/// folder and the walk of the font folders found the folder or the font first.
+#[cfg(unix)]
+#[test]
+fn a_complete_lister_lists_the_fonts_linked_from_a_named_folder() {
+    let root = temp("complete-links");
+    let env = FontEnv { os: Os::MacOs, root: root.clone(), home: Some(root.join("home")), ..Default::default() };
+    let fonts = root.join("System/Library/Fonts");
+    let outside = root.join("available");
+    let inside = fonts.join("Named");
+    write(&fonts.join("Targets/Outer.ttf"), font(&spec("Outer Sans", "Regular", 400)));
+    write(&fonts.join("Targets/Inner.ttf"), font(&spec("Inner Sans", "Regular", 400)));
+    write(&fonts.join("Hidden.ttf"), font(&spec("Hidden Sans", "Regular", 400)));
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&inside).unwrap();
+    std::os::unix::fs::symlink(fonts.join("Targets/Outer.ttf"), outside.join("Outer.ttf")).unwrap();
+    std::os::unix::fs::symlink(fonts.join("Targets/Inner.ttf"), inside.join("Inner.ttf")).unwrap();
+    let named = vec![outside, inside];
+    let cat = Catalog::new(env).with_font_service(false).with_complete_lister(Arc::new(move || named.clone()));
+
+    assert_eq!(&*cat.listed_families(), ["Inner Sans", "Outer Sans"]);
+    assert!(cat.resolve("Hidden Sans", "Regular").is_some_and(|(f, _)| f.is_hidden()));
+}
+
+#[test]
+fn static_faces_do_not_count_toward_the_added_face_limit() {
+    let root = temp("static-limit");
+    let regular: &'static [u8] = Box::leak(font(&spec("Static Sans", "Regular", 400)).into_boxed_slice());
+    let cat = Catalog::new(linux_env(&root)).with_font_service(false);
+    cat.add_static(regular, Source::Bundled).unwrap();
+    assert!(cat.resolve("Static Sans", "Regular").is_some());
+
+    let limits = Limits { max_added_faces: 1, ..Limits::default() };
+    cat.add_bytes(regular.to_vec(), Source::Document, &limits).unwrap();
+    assert!(matches!(cat.add_bytes(regular.to_vec(), Source::Document, &limits), Err(FontFileError::TooManyFaces { .. })));
+
+    assert_eq!(cat.remove_added(Source::Bundled), 1);
+    assert!(matches!(cat.add_bytes(regular.to_vec(), Source::Document, &limits), Err(FontFileError::TooManyFaces { .. })));
+    assert_eq!(cat.remove_added(Source::Document), 1);
+    cat.add_bytes(regular.to_vec(), Source::Document, &limits).unwrap();
 }

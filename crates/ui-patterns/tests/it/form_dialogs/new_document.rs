@@ -1,9 +1,9 @@
 //! New Document: saved presets, the Save Document Preset pane, Bitmap's depth, the Web and Mobile cards' Artboards, the
 //! pixel aspect ratio, the card layout and the tabs a `Presets` dialog shows.
 
-use craft_behavior::MotionMode;
-use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Role, SaveKey, Show as _, clicked};
+use craft_behavior::{IconId, MotionMode};
+use craft_ui::buttons::{Button, IconButton};
+use craft_ui::contract::{Bind, Props as _, Role, SaveKey, Show as _, clicked};
 use craft_ui::dialog::DialogHost;
 use craft_ui::display::Text;
 use craft_ui::patterns::form_dialogs::{
@@ -19,7 +19,7 @@ use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// Opens the Save Document Preset pane with the icon on the Name row, types `name` over the proposed one and saves.
+/// Opens the Save Document Preset pane with the icon on the Document Name row, types `name` over the proposed one and saves.
 fn save_preset(fixture: &mut Fixture, name: &str) {
     let save = fixture.by_label("Save Document Preset").expect("the Save Document Preset button");
     fixture.click(&save).idle(10);
@@ -205,6 +205,53 @@ fn the_orientation_turns_the_built_in_cards() {
     pick(&mut fixture, "Art & Illustration", "1080p");
     let (width, height) = page(&shared);
     assert!(width > height, "a landscape card stays wider than tall: {width} x {height}");
+}
+
+#[trial]
+fn replacing_hosted_saved_presets_keeps_the_draft() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    let ctx = fixture.ctx().clone();
+    let mut saved = PresetLibrary::new();
+    saved.add(&GroupPath::root(), "Accepted", DocumentOptions::default()).unwrap();
+    let dialog =
+        HostedNewDocument::new(&ctx, DocumentOptions::default(), |options| NewDocumentDialog::new(Bind::bound(options))).saved(saved.clone());
+    host.borrow_mut().open(dialog);
+    fixture.idle(30);
+    save_preset(&mut fixture, "Rejected");
+    assert_eq!(card_selected(&fixture, "Rejected"), Some(true));
+
+    let draft = {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedNewDocument>().unwrap();
+        assert!(matches!(dialog.take_preset_events().as_slice(), [NamedPresetEvent::Create { name, .. }] if name == "Rejected"));
+        let draft = dialog.options().clone();
+        dialog.set_saved_presets(saved.clone());
+        draft
+    };
+    fixture.idle(10);
+    assert_eq!(card_selected(&fixture, "Accepted"), Some(true));
+    assert!(!shows(&fixture, "Rejected"));
+    {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedNewDocument>().unwrap();
+        assert_eq!(dialog.options(), &draft);
+        assert!(dialog.take_preset_events().is_empty());
+    }
+
+    save_preset(&mut fixture, "Superseded");
+    assert_eq!(card_selected(&fixture, "Superseded"), Some(true));
+    {
+        let mut host = host.borrow_mut();
+        let dialog = host.get_mut::<HostedNewDocument>().unwrap();
+        dialog.set_saved_presets(saved);
+        assert!(dialog.take_preset_events().is_empty(), "replacement drops edits to the previous library");
+    }
+    fixture.idle(10);
+    assert_eq!(card_selected(&fixture, "Accepted"), Some(true));
+    assert!(!shows(&fixture, "Superseded"));
 }
 
 #[trial]
@@ -664,8 +711,9 @@ fn the_details_column_keeps_compact_values_and_its_buttons_under_it() {
     let (height, artboards) = (rect(&fixture, "Height"), rect(&fixture, "Artboards"));
     assert!((height.top() - artboards.top()).abs() < 1.0, "Artboards shares the Height row");
     assert!(height.right() <= artboards.left(), "Artboards follows Height");
-    assert!(!shows(&fixture, "Name"), "the name field has no caption");
-    assert!(fixture.by_label("Name").is_some(), "the name field keeps its name");
+    assert!(!shows(&fixture, "Document Name"), "the name field has no caption");
+    assert!(fixture.by_label("Document Name").is_some(), "the name field is named Document Name");
+    assert!(fixture.by_label("Name").is_none(), "no control is named plain Name");
 
     let details = rect(&fixture, "Preset Details");
     // The painted words: the title band's close box carries no text.
@@ -679,8 +727,32 @@ fn the_details_column_keeps_compact_values_and_its_buttons_under_it() {
     assert!(dialog.width() > dialog.height(), "the dialog opens wider than tall: {dialog:?}");
 }
 
-/// The fields run Name, size, Color Mode, Background Contents, then the advanced Color Profile and Pixel Aspect Ratio; the
-/// save icon (no text) sits at the end of the Name row.
+/// The details fields line up in columns: Height is as wide as the Width number above it, and Background Contents shares
+/// the Color Mode and Depth columns, its list as wide as Color Mode and its swatch, at its own size, under Depth.
+#[trial]
+fn the_details_fields_line_up_with_the_fields_above_them() {
+    let mut options = DocumentOptions::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("the {label} control")).rect;
+    let same = |a: f32, b: f32| (a - b).abs() < 1.0;
+    let (width, height) = (rect("Width"), rect("Height"));
+    assert!(same(height.left(), width.left()) && same(height.right(), width.right()), "Height lines up with the Width number: {width:?} {height:?}");
+    let (mode, depth, background) = (rect("Color Mode"), rect("Depth"), rect("Background Contents"));
+    assert!(background.top() > mode.bottom(), "Background Contents is under Color Mode: {mode:?} {background:?}");
+    assert!(
+        same(background.left(), mode.left()) && same(background.right(), mode.right()),
+        "the list is as wide as Color Mode: {mode:?} {background:?}"
+    );
+    let swatch = rect("Custom background color");
+    assert!(same(swatch.left(), depth.left()), "the swatch stands under Depth: {depth:?} {swatch:?}");
+    assert!(swatch.width() < depth.width(), "the swatch keeps its own size: {depth:?} {swatch:?}");
+}
+
+/// The fields run Document Name, size, Color Mode, Background Contents, then the advanced Color Profile and Pixel Aspect
+/// Ratio; the save icon (no text) sits at the end of the Document Name row.
 #[trial]
 fn the_new_document_fields_run_background_before_the_advanced_ones_and_save_sits_on_the_name_row() {
     let mut options = DocumentOptions::default();
@@ -693,11 +765,89 @@ fn the_new_document_fields_run_background_before_the_advanced_ones_and_save_sits
     let (profile, aspect) = (top(&fixture, "Color Profile"), top(&fixture, "Pixel Aspect Ratio"));
     assert!(mode < background && background < profile && profile < aspect, "Background Contents comes before the advanced fields");
 
-    let name = fixture.by_label("Name").expect("the Name field").rect;
+    let name = fixture.by_label("Document Name").expect("the Document Name field").rect;
     let save = fixture.by_label("Save Document Preset").expect("the save action").rect;
-    assert!(save.top() < name.bottom() && name.top() < save.bottom(), "the save icon shares the Name row");
+    assert!(save.top() < name.bottom() && name.top() < save.bottom(), "the save icon shares the Document Name row");
     assert!(name.right() <= save.left(), "the save icon is at the end of the Name field");
     assert!(!fixture.texts().iter().any(|run| run.text.starts_with("Save ")), "the save control is an icon, with no text");
+}
+
+/// The images of the textured meshes centred in `rect`, as the recorded frames uploaded them; the font atlas is left out.
+/// Icons share atlas pages, so each image is the region of its page that the mesh's UVs cover, after every upload to that page.
+fn icon_images(fixture: &mut Fixture, rect: egui::Rect) -> Vec<std::sync::Arc<egui::ColorImage>> {
+    fn meshes(shapes: &[egui::Shape], rect: egui::Rect, out: &mut Vec<(egui::TextureId, egui::Rect)>) {
+        for shape in shapes {
+            match shape {
+                egui::Shape::Vec(inner) => meshes(inner, rect, out),
+                egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() && rect.contains(mesh.calc_bounds().center()) => {
+                    let uv = egui::Rect::from_points(&mesh.vertices.iter().map(|vertex| vertex.uv).collect::<Vec<_>>());
+                    out.push((mesh.texture_id, uv))
+                }
+                _ => {}
+            }
+        }
+    }
+    /// The page that `deltas` leave: a whole-texture upload replaces it, and a patch is copied in at its position.
+    fn page(deltas: &[egui::epaint::ImageDelta]) -> Option<egui::ColorImage> {
+        let mut page: Option<egui::ColorImage> = None;
+        for delta in deltas {
+            let egui::ImageData::Color(image) = &delta.image;
+            match (delta.pos, page.as_mut()) {
+                (None, _) => page = Some(egui::ColorImage::clone(image)),
+                (Some([x, y]), Some(page)) => {
+                    for row in 0..image.size[1] {
+                        let to = (y + row) * page.size[0] + x;
+                        page.pixels[to..to + image.size[0]].copy_from_slice(&image.pixels[row * image.size[0]..(row + 1) * image.size[0]]);
+                    }
+                }
+                (Some(_), None) => return None,
+            }
+        }
+        page
+    }
+    let paint = fixture.take_paint().expect("recorded paint");
+    let mut textures = Vec::new();
+    for clipped in &paint.shapes {
+        meshes(std::slice::from_ref(&clipped.shape), rect, &mut textures);
+    }
+    let images = textures
+        .iter()
+        .filter_map(|(texture, uv)| paint.textures_delta.set.get(texture).and_then(|deltas| page(deltas)).map(|page| (page, *uv)))
+        .map(|(page, uv)| {
+            let [width, height] = page.size.map(|side| side as f32);
+            let (x, y) = ((uv.min.x * width).round() as usize, (uv.min.y * height).round() as usize);
+            let (w, h) = ((uv.max.x * width).round() as usize - x, (uv.max.y * height).round() as usize - y);
+            std::sync::Arc::new(page.region_by_pixels([x, y], [w, h]))
+        })
+        .collect();
+    paint.drop_without_applying_deltas();
+    images
+}
+
+/// The image a lone icon button paints for the catalog icon `name`.
+fn lone_icon(name: &'static str) -> Vec<std::sync::Arc<egui::ColorImage>> {
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = IconButton::new(IconId::new(name)).label("Probe").show(ui);
+    });
+    fixture.record_paint().room(Vec2::new(200.0, 200.0)).idle(4);
+    let button = fixture.by_label("Probe").expect("the probe button").rect;
+    icon_images(&mut fixture, button)
+}
+
+/// Save Document Preset paints the catalog's save icon, not the add icon a new item uses.
+#[trial]
+fn the_save_document_preset_button_paints_the_save_icon() {
+    let mut options = DocumentOptions::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).show(ui);
+    });
+    fixture.record_paint().room(Vec2::new(1400.0, 1000.0)).idle(30);
+    let save = fixture.by_label("Save Document Preset").expect("the save action").rect;
+    let painted = icon_images(&mut fixture, save);
+    let (disk, add) = (lone_icon("save"), lone_icon("square_plus"));
+    assert_eq!(painted.len(), 1, "the save action paints one icon");
+    assert_ne!(disk, add, "the two icons paint apart");
+    assert_eq!(painted, disk, "the save action paints the save icon");
 }
 
 /// The caption role sets its text in capitals when it paints; the label stays as written.
@@ -885,6 +1035,45 @@ fn the_pixel_grids_keep_their_pixels_at_the_print_resolution() {
     assert_eq!((video.size.width, video.size.height, video.pixels_per_inch, video.unit), (1280, 720, 96.0, UnitKind::Pixels));
 }
 
+/// An ISO preset shows its paper exactly in millimetres, though its pixels are rounded: A3 reads 297 x 420 mm, not
+/// 297.01 x 420.03, also turned to landscape and at another print resolution.
+#[trial]
+fn iso_presets_show_their_paper_exactly_in_millimetres() {
+    use craft_ui::patterns::form_dialogs::{LinkedSize, Orientation};
+    use craft_ui::runtime::env::UnitKind;
+    let a3 = standard_preset("print", "A3");
+    for (preset, print, (width, height)) in
+        [(a3.clone(), 300.0, (297.0, 420.0)), (a3.turned(Orientation::Landscape), 300.0, (420.0, 297.0)), (a3.clone(), 200.0, (297.0, 420.0))]
+    {
+        let options = preset.options(print, 72.0);
+        let mut size = LinkedSize::new(options.size).opening_resolution(options.pixels_per_inch).paper(options.paper);
+        size.set_unit(UnitKind::Millimetres);
+        let near = |actual: f64, expected: f64| (actual - expected).abs() < 1e-6;
+        assert!(near(size.width(), width) && near(size.height(), height), "{print} ppi: {} x {} mm", size.width(), size.height());
+    }
+
+    let mut options = a3.options(300.0, 72.0);
+    options.unit = UnitKind::Millimetres;
+    let mut tab = "print".to_owned();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).tab(Bind::bound(&mut tab)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert!(shows(&fixture, "297 × 420 mm @ 300 ppi"), "the A3 card reads its paper in millimetres");
+    assert!(shows(&fixture, "210 × 297 mm @ 300 ppi"), "so does A4");
+
+    let mut options = DocumentOptions::default();
+    options.unit = UnitKind::Millimetres;
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    pick(&mut fixture, "Print", "A3");
+    fixture.idle(10);
+    assert!(shows(&fixture, "297") && shows(&fixture, "420"), "picking the A3 card fills the fields with its paper");
+    assert!(!shows(&fixture, "297.01"), "not its pixels converted");
+}
+
 #[trial]
 fn the_art_tab_shows_the_grids_in_pixels_and_the_postcard_in_inches() {
     let mut options = DocumentOptions::default();
@@ -896,6 +1085,65 @@ fn the_art_tab_shows_the_grids_in_pixels_and_the_postcard_in_inches() {
     fixture.click(&art).idle(10);
     assert!(shows(&fixture, "1000 × 1000 px @ 300 ppi"), "the grid's card is in pixels");
     assert!(shows(&fixture, "4 × 6 in @ 300 ppi"), "the postcard's card is in inches");
+}
+
+/// Whether the card or row whose accessible name starts with `title` is shown selected; `None` when no such node is
+/// listed.
+fn card_selected(fixture: &Fixture, title: &str) -> Option<bool> {
+    let tree = fixture.tree();
+    tree.with_role(Role::LIST_ITEM)
+        .into_iter()
+        .find(|key| tree.name_of(*key).is_some_and(|name| name.starts_with(title)))
+        .map(|key| tree.selected_of(key) == Some(true))
+}
+
+/// A category tab opened on settings that one of its cards makes shows that card selected, as Recent does for a
+/// recent document.
+#[trial]
+fn a_category_tab_selects_the_card_the_settings_came_from() {
+    let mut options = standard_preset("print", "A4").options(300.0, 72.0);
+    let mut tab = "print".to_owned();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options)).tab(Bind::bound(&mut tab)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert_eq!(card_selected(&fixture, "A4"), Some(true), "the A4 card the settings came from is selected");
+    assert_eq!(card_selected(&fixture, "Letter"), Some(false), "only one card is selected");
+}
+
+/// Of two saved presets that make the same document, the one whose settings equal the details is selected, not the
+/// first listed.
+#[trial]
+fn the_card_equal_to_the_settings_wins_over_an_earlier_same_document() {
+    let mut library = PresetLibrary::new();
+    for name in ["First", "Second"] {
+        library.add(&GroupPath::root(), name, Counted { name: name.to_owned(), count: 2 }).expect("a free name");
+    }
+    let mut options = Counted { name: "Second".to_owned(), count: 2 };
+    let mut tab = "saved".to_owned();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::over(Bind::bound(&mut options)).saved(Bind::bound(&mut library)).tab(Bind::bound(&mut tab)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert_eq!(card_selected(&fixture, "Second"), Some(true), "the preset equal to the settings is selected");
+    assert_eq!(card_selected(&fixture, "First"), Some(false), "the earlier preset with the same count is not");
+}
+
+/// A click on the card shown selected because the details match it still applies the card.
+#[trial]
+fn clicking_the_matched_card_applies_it() {
+    let mut library = PresetLibrary::new();
+    library.add(&GroupPath::root(), "First", Counted { name: "First".to_owned(), count: 2 }).expect("a free name");
+    let mut options = Counted { name: "Untitled".to_owned(), count: 2 };
+    let mut tab = "saved".to_owned();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::over(Bind::bound(&mut options)).saved(Bind::bound(&mut library)).tab(Bind::bound(&mut tab)).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert_eq!(card_selected(&fixture, "First"), Some(true), "the preset with the same count is shown selected");
+    assert!(shows(&fixture, "Noted "), "no card is applied before the click");
+    pick(&mut fixture, "Saved", "First");
+    assert!(shows(&fixture, "Noted card"), "the click applies the selected preset");
 }
 
 /// The tab titles left to right, as painted.
@@ -1022,9 +1270,10 @@ fn the_preset_cards_fill_the_column_and_show_their_size_lines_whole() {
 }
 
 /// A `Presets` dialog lists the category tabs alone and opens on the first, refusing a bound `recent`, and offers no Save
-/// Document Preset; with no categories it lists one tab.
+/// Document Preset; with no categories it lists one tab, which holds the default size cards.
 #[trial]
 fn presets_only_tabs_drop_recent_saved_and_the_save_pane_and_an_empty_list_shows_one_tab() {
+    use craft_behavior::PixelSize;
     use craft_ui::patterns::form_dialogs::{DocumentTabs, PresetCategory};
     use craft_ui::runtime::access::Role;
 
@@ -1057,6 +1306,26 @@ fn presets_only_tabs_drop_recent_saved_and_the_save_pane_and_an_empty_list_shows
     fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
     let names = tab_names(&fixture);
     assert_eq!(names.len(), 1, "one tab without categories: {names:?}");
+    let card_names = |fixture: &Fixture| -> Vec<String> {
+        let tree = fixture.tree();
+        tree.with_role(Role::LIST_ITEM).into_iter().filter_map(|key| tree.name_of(key).filter(|name| !name.is_empty()).map(str::to_owned)).collect()
+    };
+    let defaults = card_names(&fixture);
+    assert!(!defaults.is_empty(), "the one tab lists the default size cards");
+
+    // A recent document of a default size and a clipboard image add no card and hide none.
+    let mut options = DocumentOptions::default();
+    let mut recents = vec![DocumentOptions::default()];
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = NewDocumentDialog::new(Bind::bound(&mut options))
+            .categories(Vec::new())
+            .tabs(DocumentTabs::Presets)
+            .clipboard(PixelSize::new(1200, 900))
+            .recent(Bind::bound(&mut recents))
+            .show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert_eq!(card_names(&fixture), defaults, "recent documents and the clipboard stay out of the one tab");
 }
 
 /// Settings made from a picture template: the template id, which also names its picture.

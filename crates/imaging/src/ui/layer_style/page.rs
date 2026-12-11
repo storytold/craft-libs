@@ -14,9 +14,9 @@ use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::patterns::presets::{PresetPicker, PresetSource, PresetState};
 use craft_ui::pickers::Select;
-use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
+use craft_ui::runtime::env::{Env, Label, UnitKind, Units, WheelScope, with_env};
 use craft_ui::runtime::requests::ColorRequest;
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, RangeAlert};
 use craft_ui::value_drag::AngleDial;
 use egui::Ui;
 
@@ -99,6 +99,8 @@ pub(super) struct PageOutput {
     /// A value the page shows from a default the instance lacks (a Pattern page with an empty value shows the first
     /// pattern): the parameter's key and the value. It is not an edit.
     pub fill_default: Option<(String, StyleValue)>,
+    /// A clamped numeric input and the editing stop to restore after the alert.
+    pub range_alert: Option<(RangeAlert, egui::Id)>,
 }
 
 /// Draws the page body: each field of `input.spec` in order, showing the spec's defaults under the instance's values
@@ -196,6 +198,10 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             });
             if let Some(slider) = slider.inner {
                 push_edit(&mut out.edit, style_edit(&slider, input.style, |v| param(StyleValue::Number(v.round()))));
+                if let Some(alert) = slider.out_of_range {
+                    // In the inline SliderField, the number editor is the `field` child, after the track.
+                    out.range_alert = Some((alert, slider.edit.response.id.with("field")));
+                }
             }
         }
         FieldKind::Angle { min, max, reset_alignment } => {
@@ -215,8 +221,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                             .unit_kind(UnitKind::Degrees)
                             .range(*min..=*max)
                             .id_salt("field")
-                            .show(ui)
-                            .edit;
+                            .show(ui);
                         let reset =
                             reset_alignment.is_some() && clicked(&Button::new(words.reset_alignment.clone()).id_salt("resetAlignment").show(ui));
                         (dial, number, reset)
@@ -225,6 +230,10 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 else {
                     return;
                 };
+                if let Some(alert) = number.out_of_range {
+                    out.range_alert = Some((alert, number.edit.response.id));
+                }
+                let number = number.edit;
                 // A wrapped value stands for the stored one: an edit's value before (and a cancel's) is the stored
                 // style, so undo puts back 200, not −160. A drag runs over several passes and the host applies its
                 // previews, so the wrapped value and the stored angle it stood for when the gesture began are kept
@@ -285,7 +294,9 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             if !entries.iter().any(|entry| entry.value().is_some_and(|value| value == current)) {
                 entries.push(Entry::new(current.to_owned(), current.to_owned()));
             }
-            if let Some(response) = pick(ui, key, &label, current, &entries) {
+            // The wheel over the dropdown steps the mode without a click first, as Photoshop's does.
+            let picked = with_env(ui, |scope| scope.wheel = Some(WheelScope::Free), |ui| pick(ui, key, &label, current, &entries));
+            if let Some(response) = picked {
                 push_edit(&mut out.edit, style_edit(&response, input.style, |v| param(StyleValue::Text(v.clone()))));
             }
         }

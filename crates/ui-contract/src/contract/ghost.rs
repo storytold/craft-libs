@@ -112,21 +112,29 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
     use craft_behavior::{Cursor, PaintedCursor};
     let Some(at) = areas::pointer_pos(ctx) else { return };
     let Some(Cursor::Painted(cursor)) = cursor::current(ctx).filter(|_| cursor::paints(ctx)) else { return };
-    let closed = pointer::frame_raw(ctx).buttons.contains(craft_behavior::Buttons::PRIMARY);
-    let tip = matches!(cursor, PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. });
+    // The hand closes while the primary or the middle button is down: a middle-button pan holds the view too.
+    let closed = pointer::frame_raw(ctx).buttons.intersects(craft_behavior::Buttons::PRIMARY | craft_behavior::Buttons::MIDDLE);
+    let tip = matches!(cursor, PaintedCursor::Circle { .. } | PaintedCursor::Outline { .. } | PaintedCursor::SmallTip { .. });
     let whole = pointer_art(env, &cursor, closed, false);
     // A brush tip is canvas geometry at the canvas's zoom; any other pointer takes the interface zoom only where it
     // follows it.
     let whole = if tip { whole } else { whole.scaled(cursor::art_scale(ctx)) };
     let confined = cursor::current_region(ctx).filter(|region| tip && !shows_whole(ctx, region, &whole, at));
     let ring = |painter: &egui::Painter| {
-        let art = pointer_art(env, &cursor.clone().marked(false, None), closed, false);
+        // The ring pass paints the rings alone: a small tip's arms, like a ring's centre cross and badge, stay with the
+        // marks.
+        let rings = match &cursor {
+            PaintedCursor::SmallTip { rings, weight, tone, .. } => PaintedCursor::outline(rings.clone()).weighted(*weight).toned(*tone),
+            other => other.clone().marked(false, None),
+        };
+        let art = pointer_art(env, &rings, closed, false);
         match confined {
             Some(region) => paint_in_region(ctx, region, &art, at),
             None => art.paint(painter, at),
         }
     };
-    let target = cursor::image_target(ctx).filter(|_| !matches!(cursor, PaintedCursor::Badged { .. }));
+    let tool_scale = if tip { cursor::WindowsToolCursorScale::Continuous } else { env.get() };
+    let target = cursor::image_target(ctx, tool_scale).filter(|_| !matches!(cursor, PaintedCursor::Badged { .. }));
     if let Some(target) = target {
         if confined.is_none() && cursor::show_image(ctx, &whole, target) {
             return;
@@ -148,7 +156,7 @@ fn paint_pointer(ctx: &Context, env: &Env, painter: &egui::Painter) {
 /// Whether `art` at the pointer `at` lies inside `region` with no layer above the region's layer over it.
 fn shows_whole(ctx: &Context, region: &cursor::CursorRegion, art: &Art, at: Pos2) -> bool {
     let Some(bounds) = art.bounds().map(|bounds| bounds.translate(at.to_vec2())) else { return true };
-    region.clip.contains_rect(bounds) && !areas::rects_over(ctx, region.layer, None).iter().any(|over| over.intersects(bounds))
+    region.clip.contains_rect(bounds) && !areas::rects_over(ctx, region.layer, &[]).iter().any(|over| over.intersects(bounds))
 }
 
 /// Paints `art` at the pointer `at` (screen space) on `region`'s layer, clipped to the region.

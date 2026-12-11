@@ -1,7 +1,7 @@
 //! `PartsCx` and `PartBuilder`: step 7's part declarations.
 
 use super::measure::MeasureCx;
-use super::scroll::{ScrollDecl, THUMB, thumb_covers_centre};
+use super::scroll::{ScrollDecl, THUMB, THUMB_END, THUMB_START, thumb_covers_centre};
 use crate::contract::{Component, Tooltip};
 use crate::primitives::sensing::PartDecl;
 use crate::runtime::focus::FocusShape;
@@ -86,11 +86,14 @@ pub(crate) struct PartExtras {
     pub selected: bool,
     pub default_stop: bool,
     pub nudges: bool,
+    pub deletes: bool,
     pub toggles: Option<crate::contract::overlay::ToggleDecl>,
     /// A header part at the end edge: its stop registers after the header's children.
     pub after_header: bool,
     /// The part reports an access node of this role and name though no face is painted for it.
     pub node: Option<(crate::runtime::access::Role, String)>,
+    /// The whole key that node carries (`SubNode::full_key`).
+    pub node_key: Option<std::sync::Arc<str>>,
 }
 
 impl PartBuilder<'_> {
@@ -163,6 +166,13 @@ impl PartBuilder<'_> {
     /// wherever it sits: in a collection item too.
     pub fn nudges(self) -> Self {
         self.declared.nudges = true;
+        self
+    }
+
+    /// The focused part takes Delete and Backspace as deletion intents. Under `DeleteRouting::Declared` only a part
+    /// that declares it does; by default every focused part of a component that acts on Delete (`KeyUse::deletes`) does.
+    pub fn deletes(self) -> Self {
+        self.declared.deletes = true;
         self
     }
 
@@ -253,6 +263,12 @@ impl PartBuilder<'_> {
         self
     }
 
+    /// The node [`node`](Self::node) declares carries `key` as a whole: the key a host gives the body step's parts.
+    pub(in crate::contract) fn full_key(self, key: std::sync::Arc<str>) -> Self {
+        self.declared.node_key = Some(key);
+        self
+    }
+
     /// A part with no focus stop names its keyboard path: the intent or command that does the same.
     pub fn pointer_only(self, reason: &'static str) -> Self {
         self.declared.pointer_only = Some(reason);
@@ -303,7 +319,7 @@ pub struct PartsCx<'a, C: Component> {
     pub(crate) gesture_running: bool,
     pub(crate) measure: MeasureCx<'a, C>,
     /// What the shape laid out before `parts`: a collection's rows as the item step places them this pass, a
-    /// container's header slots.
+    /// container's part slots.
     pub(crate) items: Option<std::rc::Rc<dyn std::any::Any>>,
     /// The component's memory and id, for `press_slot`; none for a collection's member.
     pub(crate) stage: Option<(&'a MemoryStage, Id)>,
@@ -313,11 +329,17 @@ impl<C: crate::contract::Container> PartsCx<'_, C> {
     /// The slot at `edge` of the header's line that `Container::header_parts` keeps for the container's own parts;
     /// `None` when it keeps none there.
     pub fn header_slot(&self, edge: crate::contract::HeaderEdge) -> Option<Rect> {
-        let slots = self.items.as_ref()?.downcast_ref::<crate::contract::body::HeaderSlots>()?;
+        let slots = self.items.as_ref()?.downcast_ref::<crate::contract::body::PartSlots>()?;
         match edge {
             crate::contract::HeaderEdge::Start => slots.start,
             crate::contract::HeaderEdge::End => slots.end,
         }
+    }
+
+    /// The band under the body that `Container::footer_parts` keeps for the container's own parts, across the body's
+    /// width; `None` when it keeps none. A part declared in it with `part` takes no room from the body.
+    pub fn footer_band(&self) -> Option<Rect> {
+        self.items.as_ref()?.downcast_ref::<crate::contract::body::PartSlots>()?.footer
     }
 
     /// Declares a part in the header slot at `edge`. Its stop sits where the part sits: at the start edge before the
@@ -441,7 +463,7 @@ impl<C: Component> PartsCx<'_, C> {
 
     /// Declares one axis's scroll bar: the track as part `key` and the thumb as part `key.at(THUMB)`, inside
     /// `rect`. The pipeline runs thumb drag, end drag when the span resizes its ends, and page press on the
-    /// track; `Pointer::scroll_moved(key)` reads the range the part moved to. Both parts take a secondary press
+    /// track; `Pointer::scroll_moved(key)` reads the range the part moved to. All parts take a secondary press
     /// (`Sense::CONTEXT_CLICK`), which pages nothing: a right-click on a bar is its component's, not the content's
     /// beneath it.
     pub fn scroll(&mut self, key: PartKey, rect: Rect, axis: Axis, span: ScrollSpan) {
@@ -457,6 +479,46 @@ impl<C: Component> PartsCx<'_, C> {
             .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
             .priority(HitPriority::new(HitLevel::Body, 1))
             .pointer_only("Page Up and Page Down scroll the region");
-        self.scrolls.push(ScrollDecl { key, axis, rtl, track: rect, thumb, span, min_thumb });
+        let ends = span.resize_ends.as_ref().map(|_| {
+            let length = if axis == Axis::X { thumb.width() } else { thumb.height() };
+            let zone = self.measure.tokens.size.hit.target.min(length / 3.0);
+            let (first, last, cursor) = if axis == Axis::X {
+                (
+                    Rect::from_min_max(thumb.min, egui::pos2(thumb.min.x + zone, thumb.max.y)),
+                    Rect::from_min_max(egui::pos2(thumb.max.x - zone, thumb.min.y), thumb.max),
+                    CursorIcon::ResizeHorizontal,
+                )
+            } else {
+                (
+                    Rect::from_min_max(thumb.min, egui::pos2(thumb.max.x, thumb.min.y + zone)),
+                    Rect::from_min_max(egui::pos2(thumb.min.x, thumb.max.y - zone), thumb.max),
+                    CursorIcon::ResizeVertical,
+                )
+            };
+            let ends = if axis == Axis::X && rtl { [last, first] } else { [first, last] };
+            // Like the thumb, the ends are pointer-only: paging keys scroll rather than resize.
+            for (index, rect) in [(THUMB_START, ends[0]), (THUMB_END, ends[1])] {
+                self.part(key.at(index), rect)
+                    .sense(Sense::DRAG | Sense::CONTEXT_CLICK)
+                    .priority(HitPriority::new(HitLevel::Body, 2))
+                    .exact_hit()
+                    .cursor(cursor)
+                    .drag_cursor(cursor)
+                    .pointer_only("Page Up and Page Down scroll the region");
+            }
+            ends
+        });
+        self.scrolls.push(ScrollDecl { key, axis, rtl, track: rect, thumb, ends, span, min_thumb });
+    }
+
+    /// Notes a region the component scrolls itself: `view` shows it and cuts what lies outside, `content` is the whole
+    /// of what scrolls through it, laid out where the scroll puts it. A text the view cuts lies in the region, not
+    /// past the component's edge, as with a scroll area the framework shows. A bar declared with
+    /// [`PartsCx::scroll`] moves the region; this names what it moves.
+    pub fn scroll_view(&mut self, view: Rect, content: Rect) {
+        let ui = self.measure.ui;
+        if !ui.is_sizing_pass() {
+            crate::runtime::egui::widgets::note_scroll_region(ui.ctx(), view.intersect(ui.clip_rect()), content);
+        }
     }
 }

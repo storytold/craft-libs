@@ -43,8 +43,9 @@ impl Body<'_> {
         }
     }
 
-    /// The proxy with its warnings beside it, then the rows. The warnings sit in the proxy's own height, so the
-    /// layout under them holds still when one appears.
+    /// The proxy with its warnings beside it, then the rows. The warnings sit in the proxy's own height, and their
+    /// column keeps a chip's width without one, so neither the layout under them nor the rows beside them move when
+    /// one appears.
     fn top(&mut self, ui: &mut Ui, hidden: bool) {
         let enabled = self.enabled();
         let shown = self.inputs.shown;
@@ -119,13 +120,13 @@ impl Body<'_> {
         }
     }
 
-    /// The hex field: an entry sets the colour with the edited colour's alpha.
+    /// The hex field: an entry sets the colour with the edited colour's alpha. It is empty for a host's `edited(None)`.
     fn hex(&mut self, ui: &mut Ui) {
         let color = self.color();
-        let words = self.words;
+        let (words, shown) = (self.words, self.shown(color.to_rgba()));
         let edit = Field::new(words.hex_color.clone())
-            .side(HexField::hash_label())
-            .show(ui, |ui, _| TextField::hex(words.hex_color.clone(), Bind::given(color.to_rgba())).show(ui))
+            .side(HexField::hash_label_in(ui))
+            .show(ui, |ui, _| TextField::hex(words.hex_color.clone(), Bind::given(shown)).show(ui))
             .inner;
         for event in edit.into_iter().flat_map(|edit| edit.events) {
             self.push_from_complete(self.target, event.map(|rgba| PickedColor::rgb(Srgba::from(rgba).with_alpha(color.a))));
@@ -170,7 +171,11 @@ impl Body<'_> {
         }
         let swatches: Vec<(Label, Srgba)> = recent.iter().map(|color| (Label::from(color.to_hex()), *color)).collect();
         let mut current = self.color();
-        let mut palette = SwatchPalette::new(self.words.recent_colors.clone(), Bind::bound(&mut current), &swatches).spacing(SwatchSpacing::Spaced);
+        // Small cells that wrap under the panel's controls: each applied color adds a cell, not panel width.
+        let mut palette = SwatchPalette::new(self.words.recent_colors.clone(), Bind::bound(&mut current), &swatches)
+            .spacing(SwatchSpacing::Spaced)
+            .wells(false)
+            .follow_width(true);
         if let Some(setup) = self.inputs.recent_setup {
             palette = setup(palette);
         }

@@ -1,15 +1,15 @@
 //! Stories of `Tile` and `ThumbnailSlider`.
 
 use super::{
-    BadgeKind, BadgeSlot, BadgeVisibility, CaptionPlace, CaptionType, CardText, GlyphLayout, StackLook, ThumbnailSlider, Tile, TileBadge, TileFlag,
-    TileMark, TilePartEvent, TileStatus, TileZoom,
+    BadgeKind, BadgeLook, BadgeSlot, BadgeVisibility, CaptionPlace, CaptionType, CardText, GlyphLayout, StackLook, ThumbnailSlider, Tile, TileBadge,
+    TileFlag, TileMark, TilePartEvent, TileStatus, TileZoom,
 };
 use crate::contract::{Props as _, Show as _, Validity};
 use crate::list::{ThumbAspect, ToggleState};
 use crate::runtime::env::Message;
 use crate::style::DataColor;
 use crate::testing::pictures::StoryPictures;
-use crate::testing::{Drive, Fixture, StoryData, StoryOutput, pointer, story};
+use crate::testing::{Drive, Fixture, Grip, StoryData, StoryOutput, pointer, story};
 use craft_behavior::{IconId, Mixed};
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
@@ -127,11 +127,37 @@ fn tile_hue(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tile::new("Quarterly report.pdf").icon(IconId::new("file")).hue(DataColor::new(Color32::from_rgb(196, 64, 52))).show(ui).into()
 }
 
+/// A library card (`CardText::Library`): a template's picture with its name in the body type and its category under it,
+/// at the reading start, as FilmCraft's graphics templates show them.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_library_card(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Lower Third – Slab")
+        .card()
+        .card_text(CardText::Library)
+        .detail("Lower Thirds")
+        .thumb(ThumbAspect::new(16, 9), StoryPictures::of(ui.ctx()).thumb(2))
+        .show(ui)
+        .into()
+}
+
 /// A page card (`CardText::Page`): a letter-size page on its shadow on a flat card, its name on up to two lines, as
 /// VectorCraft's New Document presets and page templates show it.
 #[story(Tile<'static>, covers = [], drive = Drive::Never)]
 fn tile_page(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tile::new("Social Square Post 1080×1080").card().card_text(CardText::Page).detail("1080 × 1080 px").page(1080.0, 1080.0).show(ui).into()
+}
+
+/// A source card (`CardText::Source`): the source's glyph in the accent at the reading start, its strong name and
+/// detail under it, on a flat card, as FilmCraft's Import page offers its sources.
+#[story(Tile<'static>, covers = [], drive = Drive::Never, title = "Source card")]
+fn tile_source(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Browse files…")
+        .card()
+        .card_text(CardText::Source)
+        .detail("Movies, audio and stills from disk")
+        .icon(IconId::new("folder"))
+        .show(ui)
+        .into()
 }
 
 /// A page card on a resting tile (`CardText::PageTile`): the same page and name on a light veil of the scrim.
@@ -175,6 +201,21 @@ fn tile_unreadable_folder(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 }
 
 #[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_offline_with_reason(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Interview.mov").status(TileStatus::Offline(Some("Media moved".into()))).status_tip("Reconnect the media".into()).show(ui).into()
+}
+
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_unreadable_with_reason(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Scans").status(TileStatus::Unreadable).status_tip("Permission denied".into()).show(ui).into()
+}
+
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_with_a_cut_caption(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("A very long recording name that cannot fit in its tile caption.mov").show(ui).into()
+}
+
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
 fn tile_icon_face(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Tile::new("Settings").icon(IconId::new("settings")).show(ui).into()
 }
@@ -186,6 +227,39 @@ fn tile_start_caption(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .thumb(ThumbAspect::new(16, 9), StoryPictures::of(ui.ctx()).thumb(7))
         .hidden()
         .mark(TileMark::new(IconId::new("play"), "Has animations"))
+        .show(ui)
+        .into()
+}
+
+/// An inline caption (`CaptionPlace::BelowInline`), as a media bin's clip cards set it: the label's swatch and the
+/// name at the reading start, the duration at the end, the name cut to leave the duration room.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_inline_caption(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Tile::new("Interview_Camera_B_take_03.mov")
+        .caption(CaptionPlace::BelowInline)
+        .thumb(ThumbAspect::new(16, 9), StoryPictures::of(ui.ctx()).thumb(3))
+        .label_color(Srgba::rgb(0.31, 0.47, 0.86))
+        .label_name("Iris")
+        .detail("00:01:12:05")
+        .show(ui)
+        .into()
+}
+
+/// Glyph badges on plates (`BadgeLook::Plate`), as a media bin marks a clip's kinds: small, side by side along the
+/// picture's bottom edge from its end corner, beside a text badge in the top corner.
+#[story(Tile<'static>, covers = [], drive = Drive::Never)]
+fn tile_plate_badges(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let glyph = |icon: &'static str, tip: &'static str| {
+        TileBadge::new(BadgeSlot::EndBottom, BadgeKind::Glyph(IconId::new(icon)), Tone::Neutral, Some(tip.into()))
+    };
+    Tile::new("Interview_Camera_B_take_03.mov")
+        .caption(CaptionPlace::BelowInline)
+        .thumb(ThumbAspect::new(16, 9), StoryPictures::of(ui.ctx()).thumb(3))
+        .detail("00:01:12:05")
+        .badge(glyph("film", "Video"))
+        .badge(glyph("audio", "Audio"))
+        .badge(TileBadge::new(BadgeSlot::EndTop, BadgeKind::Text("P".into()), Tone::Neutral, Some("Proxy attached".into())))
+        .badge_look(BadgeLook::Plate)
         .show(ui)
         .into()
 }
@@ -245,6 +319,12 @@ fn thumbnail_slider(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(ThumbnailSlider<'static>, covers = [], drive = Drive::Custom(larger))]
 fn thumbnail_slider_range(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     ThumbnailSlider::new("Thumbnail Size", data.bind("zoom", 1.0), ZOOM_RANGE).show(ui).into()
+}
+
+/// `ThumbnailSlider::bare`: the track alone, as a media bin's footer shows it. Its thumb drags the size.
+#[story(ThumbnailSlider<'static>, covers = [], drive = Drive::DragChild(Grip::new(crate::value_drag::Slider::THUMB)))]
+fn thumbnail_slider_bare(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    ThumbnailSlider::bare("Thumbnail Size", data.bind("zoom", 1.0), ZOOM_RANGE).show(ui).into()
 }
 
 #[story(ThumbnailSlider<'static>, covers = [Mixed], drive = Drive::Never)]

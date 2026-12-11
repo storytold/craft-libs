@@ -5,6 +5,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use super::outline::line_run;
 use super::words::CanvasControlWords;
 use crate::canvas::{MARCH_SECONDS, MARCH_TICK, canvas_space, march_shift};
 use crate::contract::{Access, Common, Component, Cx, MeasureCx, Meta as _, PaintUi, Props as _, Role, WordSetCx as _};
@@ -196,7 +197,8 @@ impl Marquee {
 }
 
 fn line(points: &[Pos2], closed: bool, stroke: Stroke) -> Shape {
-    if closed { Shape::closed_line(points.to_vec(), stroke) } else { Shape::line(points.to_vec(), stroke) }
+    let (points, closed) = line_run(points.to_vec(), closed);
+    if closed { Shape::closed_line(points, stroke) } else { Shape::line(points, stroke) }
 }
 
 fn paint_band(painter: &ContentPainterCx<'_>, run: &Run, style: &MarqueeStyle) {

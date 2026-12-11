@@ -29,8 +29,8 @@ kurbo = { workspace = true }
 roxmltree = "0.21.2"
 thiserror = { workspace = true }
 # The geometry reader (`paths`) builds and cleans its outlines with these.
-vectorcraft-geom = { workspace = true, optional = true }
-vectorcraft-pathops = { workspace = true, optional = true }
+craft-geom = { workspace = true, optional = true }
+craft-pathops = { workspace = true, optional = true }
 # The full SVG parser (Apache-2.0 OR MIT). The one version every Craft app uses: apps depend on
 # craft-svg's `tree` feature and take usvg from its re-export, never directly.
 usvg = { version = "=0.48.1", default-features = false, optional = true }
@@ -48,9 +48,9 @@ image-webp = { version = "=0.2.4", optional = true }
 [features]
 default = ["paths"]
 # `craft_svg::paths`: the geometry reader (Bézier paths in millimetres) for cutters, plotters and
-# CAD import. Off, the crate is SVG text, guards, path data, colours and the writer only, with no
-# app crates (vectorcraft) among its dependencies.
-paths = ["dep:vectorcraft-geom", "dep:vectorcraft-pathops"]
+# CAD import. Off, the crate is SVG text, guards, path data, colours and the writer only, without
+# the in-tree `craft-geom` and `craft-pathops` kernel crates.
+paths = ["dep:craft-geom", "dep:craft-pathops"]
 # `craft_svg::tree` without images: usvg behind the bounded entry point, the preflight, the
 # limits and the draw check. For a caller that parses SVG it trusts no `<image>` in (UI icons).
 tree-core = ["paths", "dep:usvg"]

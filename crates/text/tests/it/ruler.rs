@@ -54,6 +54,23 @@ fn the_ruler_is_one_tab_stop_whose_page_keys_pick_and_arrows_move() {
     assert_eq!(focused(&fixture, &labels), Some("After"), "Tab leaves the ruler: its markers and stops are one stop");
 }
 
+/// A marker's press area is a least size, centred on the drawn marker, and the strip is taller than a Caption line.
+#[trial]
+fn markers_press_areas_are_at_least_the_grab_size_and_the_strip_is_taller_than_a_caption_line() {
+    let values = Rc::new(RefCell::new(RulerValues { stops: vec![TabStop::new(72.0, TabAlign::Left, TabLeader::None)], ..Default::default() }));
+    let mut fixture = Fixture::new(move |ui| {
+        TextRuler::new("Ruler", Bind::bound(&mut *values.borrow_mut()), 300.0).show(ui);
+    });
+    fixture.idle(4);
+    let tokens = craft_ui::testing::style::tokens(craft_theme::Mode::Light, craft_theme::Contrast::Standard);
+    let grab = tokens.size.hit.grab;
+    for name in ["First Line Indent", "Hanging Indent"] {
+        let rect = fixture.by_label(name).expect("the marker is a part").rect;
+        assert!(rect.width() >= grab && rect.height() >= grab, "{name} is {:?}, less than {grab} px", rect.size());
+    }
+    assert!(ruler_rect(&fixture).height() > tokens.typography.get(craft_ui::style::TypeRole::Caption).line_height);
+}
+
 /// The model controls the selector's cycle and the one list used by paint, parts, hits and keyboard focus.
 #[trial]
 fn a_text_box_ruler_cycles_four_kinds_and_has_neither_the_right_marker_nor_its_part() {

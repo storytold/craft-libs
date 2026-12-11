@@ -101,9 +101,15 @@ pub enum PortLabels {
     Hidden,
     /// Beside each port while the pointer is over the node.
     OnHover,
+    /// Outward from each port, outside the node, while the pointer is over the node: the graph paints them over every
+    /// node, so a name reaches past the card into the space beside it.
+    Outside,
 }
 
 /// A node's header: a data-tone band with a rule under it, the elided title in it and the icon at its end.
+///
+/// By default the title starts at the band's start in the theme's ink that reads on the band, and an overlay header's
+/// band and title both clear while the pointer is over the node.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct NodeHeader {
@@ -113,18 +119,54 @@ pub struct NodeHeader {
     pub height: f32,
     /// The icon at the band's end.
     pub icon: Option<IconSpec<'static>>,
+    /// The band lies over the top of the body instead of above it, and clears while the pointer is over the node, so
+    /// the whole body shows (a node's picture).
+    pub overlay: bool,
+    /// The title's ink, painted as given, instead of the theme's ink that reads on the band. A fixed ink skips the
+    /// theme's text-contrast floor (high-contrast mode included), so its contrast with the band is the app's to keep.
+    pub ink: Option<DataColor>,
+    /// The title centres in the band instead of starting at its start.
+    pub centered: bool,
+    /// While the pointer is over the node, an overlay header clears its band alone: its title stays over the body,
+    /// with a coarse shadow of the opposite lightness under it so it reads on any picture.
+    pub keeps_title: bool,
 }
 
 impl NodeHeader {
     /// A header band of `tone`, `height` document units high.
     pub fn new(tone: DataColor, height: f32) -> Self {
-        NodeHeader { tone, height, icon: None }
+        NodeHeader { tone, height, icon: None, overlay: false, ink: None, centered: false, keeps_title: false }
+    }
+
+    /// The band lies over the top of the body and clears while the pointer is over the node.
+    #[must_use]
+    pub fn overlay(self) -> Self {
+        NodeHeader { overlay: true, ..self }
     }
 
     /// The header shows `icon` at its end.
     #[must_use]
     pub fn icon(self, icon: IconSpec<'static>) -> Self {
         NodeHeader { icon: Some(icon), ..self }
+    }
+
+    /// The title is painted in `ink`, as given, whatever the band's tone. The theme's text-contrast floor does not apply
+    /// to it: the app takes on the contrast of `ink` against the band.
+    #[must_use]
+    pub fn ink(self, ink: DataColor) -> Self {
+        NodeHeader { ink: Some(ink), ..self }
+    }
+
+    /// The title centres in the band.
+    #[must_use]
+    pub fn centered(self) -> Self {
+        NodeHeader { centered: true, ..self }
+    }
+
+    /// An overlay header keeps its title, shadowed, while its band clears under the pointer.
+    #[must_use]
+    pub fn keeps_title(self) -> Self {
+        NodeHeader { keeps_title: true, ..self }
     }
 }
 
@@ -136,12 +178,21 @@ pub struct NodeFooter<'a> {
     pub text: &'a str,
     /// The footer's height, in document units.
     pub height: f32,
+    /// The caption sits outside the card, under its bottom edge, and takes none of the card's height: the graph paints
+    /// it over every node.
+    pub below: bool,
 }
 
 impl<'a> NodeFooter<'a> {
     /// A footer of `text`, `height` document units high.
     pub fn new(text: &'a str, height: f32) -> Self {
-        NodeFooter { text, height }
+        NodeFooter { text, height, below: false }
+    }
+
+    /// The caption sits under the card, outside it.
+    #[must_use]
+    pub fn below(self) -> Self {
+        NodeFooter { below: true, ..self }
     }
 }
 

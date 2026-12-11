@@ -1,7 +1,6 @@
 //! The side label as a leaf component: its node, press state, reset dot and colon.
 
-use super::props::{AfterInk, CaptionInk, FieldLayout, Glyph, GlyphColon, LabelKind, LabelScheme, LinkLabelInk, LinkLabelUnderline};
-use super::step::LabelIn;
+use super::props::{AfterInk, CaptionInk, FieldLayout, Glyph, GlyphColon, LabelKind, LabelScheme, LinkLabelInk, LinkLabelUnderline, SideLabel};
 use crate::contract::InBar;
 use crate::contract::{Component, Props};
 use crate::contract::{Cx, MeasureCx, PaintUi, PartsCx, Styled as _};
@@ -90,6 +89,8 @@ pub(super) struct LabelLeaf {
     /// and wraps in its room instead of eliding.
     #[style_key]
     pub(super) after: bool,
+    /// A beside label in a bounded shared column wraps at the column's width.
+    pub(super) wrap_name: bool,
     /// The label is a link (`LabelPress::Link`): its name reads in the link look and is underlined.
     #[style_key]
     pub(super) link: bool,
@@ -135,6 +136,7 @@ impl LabelLeaf {
             baseline: Cell::new(0.0),
             first_line: Cell::new(0.0),
             after: false,
+            wrap_name: false,
             link: false,
             claimed: false,
             trailing: Vec2::ZERO,
@@ -176,7 +178,12 @@ impl Component for LabelLeaf {
             // A caption reads as secondary; a check box's or a radio's text after it is the control's own.
             name: {
                 let text = &cx.tokens.color.text;
-                let caption = if cx.env::<CaptionInk>() == CaptionInk::Normal { text.normal } else { text.muted };
+                let caption = match cx.env::<CaptionInk>() {
+                    CaptionInk::Normal => text.normal,
+                    // The faint ink only where it still reads as text on every surface a label sits on, as `AfterInk::Muted`.
+                    CaptionInk::Faint if legible_on_surfaces(cx, text.faint) => text.faint,
+                    _ => text.muted,
+                };
                 // The label stays clickable, so the muted ink must still pass text contrast on every surface a label sits on;
                 // in a theme where it would not, the label keeps the full ink.
                 let min = craft_theme::text_contrast_min(cx.contrast());
@@ -241,7 +248,7 @@ impl Component for LabelLeaf {
         let trailing = self.trailing_width(cx.style.gap);
         // A name wider than the room the icon, colon, content and slot leave wraps there.
         let mut name = name;
-        if self.after
+        if (self.after || self.wrap_name)
             && let Some(room) = room
         {
             let left = (room - self.slot - icon - colon - trailing).max(0.0);
@@ -334,7 +341,7 @@ impl Component for LabelLeaf {
         // A wrapped name starts on the first line, which the icon and the content share; a one-line label sits at the
         // row's vertical centre.
         let line = draw.layout(&TextRun::new(cx.core.resolved.label).role(cx.style.name.role), f32::INFINITY).size();
-        let wrapped = self.after && self.glyph.is_none() && {
+        let wrapped = (self.after || self.wrap_name) && self.glyph.is_none() && {
             let colon = self.colon.as_deref().map_or(0.0, |colon| draw.layout(&TextRun::new(colon).role(cx.style.name.role), f32::INFINITY).size().x);
             let icon = if self.icon.is_some() { cx.style.icon + cx.style.gap } else { 0.0 };
             line.x > rest.rect().width() - self.trailing_width(cx.style.gap) - icon - colon
@@ -401,7 +408,7 @@ impl Component for LabelLeaf {
             let after = match colon {
                 Some(run) => {
                     let (colon_rect, after) = after.take_start(colon_width);
-                    draw.text(centred(colon_rect, name.y), &run);
+                    draw.text(centred(colon_rect, if wrapped { line } else { name.y }), &run);
                     after
                 }
                 None => after,
@@ -440,12 +447,13 @@ impl Component for LabelLeaf {
 /// The colon a beside label draws after its shown text in a form (`LabelScheme::Form`), unless that text ends in one:
 /// a text label's, in a bar a glyph text's as well ("X:"), and under `GlyphColon::Form` a glyph caption's. An
 /// inspector's labels draw none. The label's node and the control keep the name as given.
-pub(super) fn colon(env: &Env, input: &LabelIn<'_>) -> Option<String> {
-    if input.side.layout != FieldLayout::Beside || env.values.get::<LabelScheme>() == LabelScheme::Inspector {
+pub(super) fn colon(env: &Env, side: &SideLabel, text: &Label) -> Option<String> {
+    if side.layout != FieldLayout::Beside || env.values.get::<LabelScheme>() == LabelScheme::Inspector {
         return None;
     }
-    let text = match &input.side.kind {
-        LabelKind::Text | LabelKind::Short(_) => env.view().resolve(input.side.kind.shown(input.text)),
+    let text = match &side.kind {
+        LabelKind::Text | LabelKind::Short(_) if env.values.get::<super::props::CaptionColon>() == super::props::CaptionColon::Bare => return None,
+        LabelKind::Text | LabelKind::Short(_) => env.view().resolve(side.kind.shown(text)),
         LabelKind::Glyph(glyph) if env.values.get::<InBar>().0 || (glyph.caption && env.values.get::<GlyphColon>() == GlyphColon::Form) => {
             match glyph.resolved(env.view()) {
                 Glyph::Text(text) => text,
@@ -461,6 +469,14 @@ pub(super) fn colon(env: &Env, input: &LabelIn<'_>) -> Option<String> {
 }
 
 /// `text` in `ink`, or in the run's own ink without one.
+/// Whether `ink` passes text contrast on every surface a label sits on: chrome, background, panel, dialog and popup.
+fn legible_on_surfaces(cx: &StyleCx<'_>, ink: craft_theme::Rgba) -> bool {
+    let min = craft_theme::text_contrast_min(cx.contrast());
+    [SurfaceKind::Chrome, SurfaceKind::Background, SurfaceKind::Panel, SurfaceKind::Dialog, SurfaceKind::Popup]
+        .iter()
+        .all(|&kind| craft_theme::contrast_ratio(ink, craft_theme::Rgba::from(cx.surface(kind).fill)) >= min)
+}
+
 fn inked(text: &str, ink: Option<StyleColor>) -> TextRun<'_> {
     ink.map_or_else(|| TextRun::new(text), |ink| TextRun::new(text).color(ink))
 }

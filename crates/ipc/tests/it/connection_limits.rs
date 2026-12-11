@@ -93,6 +93,18 @@ fn read_text(stream: &mut UnixStream, secs: u64) -> String {
     text
 }
 
+/// Like [`read_text`], and also whether the server closed the connection. `false` means the read
+/// timeout passed with the connection still open.
+fn read_until_closed(stream: &mut UnixStream, secs: u64) -> (String, bool) {
+    arm_read_timeout(stream, secs);
+    let mut text = String::new();
+    let closed = match stream.read_to_string(&mut text) {
+        Ok(_) => true,
+        Err(err) => !matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut),
+    };
+    (text, closed)
+}
+
 fn next_line(reader: &mut BufReader<UnixStream>) -> String {
     let mut line = String::new();
     arm_read_timeout(reader.get_ref(), 5);
@@ -171,7 +183,7 @@ fn silent_connection_is_closed_at_the_auth_deadline() {
     let text = read_text(&mut s, 6);
     let waited = start.elapsed();
     assert!(text.contains("authentication required"), "{text:?}");
-    assert!(waited < Duration::from_secs(4), "closed after {waited:?}");
+    assert!(waited < Duration::from_secs(4), "closed after {waited:?}"); // time-bound: allow(the 2 s default auth deadline is the subject)
     assert!(waited >= Duration::from_millis(1500), "closed too early: {waited:?}");
     drop(server);
     let _ = std::fs::remove_dir_all(dir);
@@ -206,10 +218,11 @@ fn a_stalled_partial_line_is_closed() {
     let mut s = UnixStream::connect(&socket).unwrap();
     s.write_all(auth_line(&token).as_bytes()).unwrap();
     s.write_all(b"{\"id\":1,\"method\":\"link.he").unwrap();
-    let start = std::time::Instant::now();
-    let text = read_text(&mut s, 6);
+    // The 10 s default partial-line limit would outlast the 4 s read timeout.
+    let (text, closed) = read_until_closed(&mut s, 4);
     assert!(text.contains("authenticated"), "{text:?}");
-    assert!(start.elapsed() < Duration::from_secs(4), "the stalled line stayed open for {:?}", start.elapsed());
+    assert!(text.contains("request line not finished in time"), "{text:?}");
+    assert!(closed, "the stalled line stayed open: {text:?}");
     drop(server);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -225,10 +238,11 @@ fn idle_connections_are_closed_but_subscribers_stay() {
     let mut sub = UnixStream::connect(&socket).unwrap();
     sub.write_all(auth_line(&token).as_bytes()).unwrap();
     sub.write_all(b"{\"id\":2,\"method\":\"events.subscribe\",\"params\":{\"events\":[\"doc.changed\"]}}\n").unwrap();
-    let start = std::time::Instant::now();
-    let text = read_text(&mut idle, 6);
+    // The one-hour default idle limit would outlast the 4 s read timeout.
+    let (text, closed) = read_until_closed(&mut idle, 4);
     assert!(text.contains("authenticated"), "{text:?}");
-    assert!(start.elapsed() < Duration::from_secs(4), "idle connection stayed open for {:?}", start.elapsed());
+    assert!(text.contains("idle connection closed"), "{text:?}");
+    assert!(closed, "the idle connection stayed open: {text:?}");
     // The subscriber is still served after the idle limit passed.
     std::thread::sleep(Duration::from_millis(300));
     sub.write_all(HELLO.as_bytes()).unwrap();

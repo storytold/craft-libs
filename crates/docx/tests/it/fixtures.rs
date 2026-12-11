@@ -385,7 +385,10 @@ fn toc_complex_field_spanning_paragraphs() {
     let p = paras(&d);
     assert_eq!(p.len(), 5);
     assert_eq!(p[0].text, "\u{FFFC}Intro\t\u{FFFC}");
-    assert_eq!(p[0].objects[0], InlineObject::FieldStart { instr: r#"TOC \o "1-3" \h \z \u"#.into(), locked: false, dirty: false });
+    assert_eq!(
+        p[0].objects[0],
+        InlineObject::FieldStart { instr: r#"TOC \o "1-3" \h \z \u"#.into(), locked: false, dirty: false, form: String::new() }
+    );
     assert_eq!(
         p[0].objects[1],
         InlineObject::Field {
@@ -508,6 +511,19 @@ fn a_sym_character_round_trips_as_w_sym() {
     let again = craft_docx::read(&bytes).unwrap();
     assert_eq!(paras(&again)[0].shown_text(), "Done \u{2713}\u{3B1}");
     assert_eq!(sym_elements(&craft_docx::write(&again).unwrap()), sym_elements(&bytes));
+}
+
+#[test]
+fn a_symbol_at_a_hyphen_code_keeps_its_font_through_a_save() {
+    for code in ["2011", "00AD"] {
+        let body = format!(r#"<w:p><w:r><w:t>a</w:t></w:r><w:r><w:sym w:font="Synthetic Symbols" w:char="{code}"/></w:r></w:p>"#);
+        let d = craft_docx::read(&docx(&body, &[], &[])).unwrap();
+        let again = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+        let (p, q) = (paras(&d)[0], paras(&again)[0]);
+        assert_eq!(q.plain_text(), p.plain_text(), "{code}");
+        assert!(p.props_of_char(1).sym_font.is_some(), "{code}");
+        assert_eq!(q.props_of_char(1).sym_font, p.props_of_char(1).sym_font, "{code}");
+    }
 }
 
 #[test]
@@ -2809,6 +2825,63 @@ fn note_separators_and_continuation_notice_round_trip() {
     check(&craft_docx::read(&out).unwrap());
 }
 
+// Synthetic numbering parts written from ISO/IEC 29500-1 §17.9.25, not a third-party document.
+fn list_start_fixture(start: &str, instance_override: &str) -> Document {
+    let numbering = format!(
+        r#"<w:numbering {W_NS}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0">{start}<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/>{instance_override}</w:num></w:numbering>"#
+    );
+    let body = r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>"#.repeat(3);
+    craft_docx::read(&docx(&body, &[("rId1", "numbering", "numbering.xml")], &[("word/numbering.xml", &numbering)])).unwrap()
+}
+
+fn list_start_labels(doc: &Document) -> Vec<String> {
+    let mut counters = craft_wordmodel::numbering::Counters::default();
+    paras(doc).iter().filter_map(|p| p.props.numbering).map(|n| counters.next_label(&doc.numbering, n.num, n.level).unwrap().0).collect()
+}
+
+#[test]
+fn missing_list_start_reads_as_zero_and_round_trips() {
+    for (start, first) in [("", 0), (r#"<w:start w:val="0"/>"#, 0), (r#"<w:start w:val="1"/>"#, 1)] {
+        let doc = list_start_fixture(start, "");
+        let expected: Vec<_> = (first..first + 3).map(|n| format!("{n}.")).collect();
+        assert_eq!(list_start_labels(&doc), expected, "{start}");
+        let back = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        assert_eq!(list_start_labels(&back), expected, "{start}");
+    }
+}
+
+#[test]
+fn missing_list_start_keeps_instance_overrides() {
+    for (definition, explicit_override, first) in [
+        ("", "", 0),
+        ("", r#"<w:startOverride w:val="0"/>"#, 0),
+        ("", r#"<w:startOverride w:val="1"/>"#, 1),
+        (r#"<w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>"#, "", 0),
+        (r#"<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>"#, "", 1),
+        (r#"<w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>"#, r#"<w:startOverride w:val="5"/>"#, 5),
+    ] {
+        let instance = format!(r#"<w:lvlOverride w:ilvl="0">{explicit_override}{definition}</w:lvlOverride>"#);
+        let doc = list_start_fixture("", &instance);
+        let expected: Vec<_> = (first..first + 3).map(|n| format!("{n}.")).collect();
+        assert_eq!(list_start_labels(&doc), expected, "{instance}");
+        let back = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        assert_eq!(list_start_labels(&back), expected, "{instance}");
+    }
+}
+
+#[test]
+fn malformed_present_list_start_keeps_existing_fallback() {
+    for start in ["<w:start/>", r#"<w:start w:val=""/>"#, r#"<w:start w:val="bad"/>"#] {
+        assert_eq!(list_start_labels(&list_start_fixture(start, "")), ["1.", "2.", "3."], "{start}");
+    }
+    // This import-only default must not change the starts authored by the native model.
+    let mut doc = Document::new();
+    let num = Arc::make_mut(&mut doc.numbering).add_list(craft_wordmodel::numbering::ListKind::Numbered);
+    let back = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+    let label = craft_wordmodel::numbering::Counters::default().next_label(&back.numbering, num, 0).unwrap().0;
+    assert_eq!(label, "1.");
+}
+
 /// Issue #534: East Asian number formats are read, labelled and written back as they were; a
 /// value the format doesn't define is decimal, and a level without `w:ind` has no indent.
 #[test]
@@ -2934,7 +3007,10 @@ fn includepicture_keeps_its_embedded_picture() {
             let p = paras(d);
             let objs = &p[0].objects;
             assert_eq!(objs.len(), 3, "{objs:?}");
-            assert_eq!(objs[0], InlineObject::FieldStart { instr: "INCLUDEPICTURE \"picture.png\"".into(), locked, dirty: false });
+            assert_eq!(
+                objs[0],
+                InlineObject::FieldStart { instr: "INCLUDEPICTURE \"picture.png\"".into(), locked, dirty: false, form: String::new() }
+            );
             let InlineObject::Image { media, .. } = &objs[1] else { panic!("{objs:?}") };
             assert_eq!(d.media.get(media).unwrap().as_slice(), png);
             assert_eq!(objs[2], InlineObject::FieldEnd);
@@ -4513,6 +4589,31 @@ fn bidi_theme_slots_follow_the_theme_font_language() {
         let fonts: Vec<_> = paras(&d).iter().map(|p| p.runs[0].props.font.clone().unwrap_or_default()).collect();
         assert_eq!(fonts, [want[0], want[1], "Verdana"], "case {i}");
     }
+}
+
+#[test]
+fn east_asian_theme_script_follows_theme_font_language() {
+    let cases = [
+        (None, None),
+        (Some(r#"w:val="en-US""#), None),
+        (Some(r#"w:eastAsia="en-US""#), None),
+        (Some(r#"w:eastAsia="   ""#), None),
+        (Some(r#"w:eastAsia="zh-CN""#), Some("Hans")),
+        (Some(r#"w:eastAsia="zh-TW""#), Some("Hant")),
+        (Some(r#"w:eastAsia="zh-Hant-CN""#), Some("Hant")),
+        (Some(r#"w:eastAsia="ja-JP""#), Some("Jpan")),
+        (Some(r#"w:eastAsia="ko-KR""#), Some("Hang")),
+    ];
+    for (lang, want) in cases {
+        let font_lang = lang.map(|l| format!("<w:themeFontLang {l}/>")).unwrap_or_default();
+        let settings = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings {W_NS}>{font_lang}</w:settings>"#);
+        let rels = [("rId7", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings", "settings.xml")];
+        let parts = [("word/settings.xml", settings.as_str())];
+        let d = craft_docx::read(&docx("<w:p/>", &rels, &parts)).unwrap();
+        assert_eq!(d.settings.theme_ea_script.as_deref(), want, "lang={lang:?}");
+    }
+    assert_eq!(craft_docx::lang_script("zh-Hant-CN"), "Hant");
+    assert_eq!(craft_docx::lang_script("ja-JP"), "Jpan");
 }
 
 /// A `w:rFonts` fallback list longer than the reader keeps is cut at the last complete family

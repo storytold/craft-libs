@@ -104,7 +104,7 @@ impl WheelInput {
 /// - A wheel line pans the canvas [`NavigationOptions::wheel_line`] points; a zoom is one notch a line whatever the
 ///   wheel line.
 /// - [`WheelScheme::Zoom`] (Zoom with Scroll Wheel) swaps them: the wheel zooms, Alt + wheel scrolls, Shift + wheel
-///   steps the ladder.
+///   steps the ladder. On Windows and Linux, whole Ctrl mouse-wheel lines follow these zoom gestures too.
 /// - [`WheelScheme::Acrobat`]: Cmd/Ctrl + wheel zooms about the pointer, [`WheelScheme::ACROBAT_NOTCH`] a line;
 ///   Shift + wheel scrolls sideways; there is no ladder step.
 /// - A trackpad pinch zooms about the pointer (Zoom with Trackpad Pinch).
@@ -205,15 +205,29 @@ impl WheelNavigation {
     }
 
     /// [`classify`](Self::classify) before `invert_wheel_zoom`.
-    fn classify_upright(&mut self, input: WheelInput, options: &NavigationOptions) -> Option<WheelAction> {
+    fn classify_upright(&mut self, mut input: WheelInput, options: &NavigationOptions) -> Option<WheelAction> {
         let notch = if input.notch.is_finite() && input.notch > 0.0 { input.notch } else { 1.0 };
+        let modifier_wheel = input.mods.cmd || input.mods.ctrl;
+        let ctrl_zooms = options.wheel == WheelScheme::Zoom
+            && matches!(input.os, Platform::Windows | Platform::Linux)
+            && modifier_wheel
+            && !input.mods.alt
+            && !input.fingers
+            && input.scroll.x == 0.0
+            && input.zoom_lines.x == 0.0;
+        let mut sideways = self.sideways_zoom_wheel(&input, options);
+        if ctrl_zooms && !self.fine_zoom && input.zoom_lines.y != 0.0 {
+            // egui's zoom modifier carries these notches outside `scroll`. Give them to the Zoom scheme's shared
+            // factor and ladder rules, so Ctrl+Shift reaches the ladder and a notch uses that scheme's 1.1 factor.
+            input.scroll.y += input.zoom_lines.y * notch;
+            input.zoom = 1.0;
+            sideways = None;
+        }
         // The fingers' pinch counts only with Enable Gestures; the trackpad's whatever it says.
         let factor = input.zoom * if options.touch_gestures { input.touch_zoom } else { 1.0 };
         let pinch = factor.is_finite() && factor > 0.0 && factor != 1.0;
-        // The wheel under the zoom modifier (Cmd or Ctrl) arrives as a factor too, never as scroll; Zoom with Trackpad
-        // Pinch does not turn it off.
-        let modifier_wheel = input.mods.cmd || input.mods.ctrl;
-        if let Some(pan) = self.sideways_zoom_wheel(&input, options) {
+        // Zoom-modifier input left as a factor still zooms with Zoom with Trackpad Pinch off.
+        if let Some(pan) = sideways {
             self.residual = 0.0;
             return Some(WheelAction::Pan(pan));
         }
@@ -231,7 +245,7 @@ impl WheelNavigation {
         // Whether the modifiers zoom, the zoom factor of one line, and whether Shift turns the zoom into ladder steps.
         let (zooms, line_factor, ladder) = match options.wheel {
             WheelScheme::Scroll => (Self::alt_gesture(input.mods, input.os), Self::NOTCH, true),
-            WheelScheme::Zoom => (plain && !input.mods.alt, Self::NOTCH, true),
+            WheelScheme::Zoom => ((plain || ctrl_zooms) && !input.mods.alt, Self::NOTCH, true),
             WheelScheme::Acrobat => (!plain, WheelScheme::ACROBAT_NOTCH, false),
             WheelScheme::Document => return self.classify_document(input, notch, scroll_finite),
         };

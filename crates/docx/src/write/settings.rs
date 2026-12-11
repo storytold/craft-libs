@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::parts::push_part;
 use super::{CT_WML, Document, PartRels, W, Writer, math, rt, story, xml};
 
@@ -181,6 +183,20 @@ pub(crate) fn durable_id_ok(d: &str) -> bool {
     d.len() <= 8 && u32::from_str_radix(d, 16).is_ok_and(|v| v != 0 && v < 0x7FFF_FFFF)
 }
 
+/// Whether `id` was already given to a comment written before.
+fn durable_id_used(used: &HashSet<String>, id: &str) -> bool {
+    #[cfg(test)]
+    super::save_cost::step(&super::save_cost::DURABLE_ID_USED_STEPS);
+    used.contains(id)
+}
+
+/// Whether `id` is a durable id some comment carries from the file.
+fn durable_id_reserved(reserved: &HashSet<&str>, id: &str) -> bool {
+    #[cfg(test)]
+    super::save_cost::step(&super::save_cost::DURABLE_ID_RESERVED_STEPS);
+    reserved.contains(id)
+}
+
 /// `commentsIds.xml` (paragraph id → durable id) and `commentsExtensible.xml` (durable id → UTC
 /// date) for the comments that got paragraph ids. Durable ids read from the file are kept (unique
 /// ones); comments without one get the next free id. Word uses them to keep tracking a comment
@@ -196,19 +212,19 @@ pub(super) fn write_comment_ids(
         return;
     }
     // Keep the existing exact-string reservation rule, including comments without a written part.
-    let reserved: std::collections::HashSet<&str> = doc.comments.values().filter_map(|c| c.durable_id.as_deref()).collect();
-    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let reserved: HashSet<&str> = doc.comments.values().filter_map(|c| c.durable_id.as_deref()).collect();
+    let mut used = HashSet::new();
     let mut next = 0x1000_0000u32;
     let mut rows: Vec<(String, String, Option<String>, Option<String>)> = Vec::new();
     for (cid, pid) in comment_paras {
         let Some(c) = doc.comments.get(cid) else { continue };
         let kept = c.durable_id.as_deref().filter(|d| durable_id_ok(d)).map(|d| format!("{:08X}", u32::from_str_radix(d, 16).unwrap_or(0)));
-        let durable = match kept.filter(|d| !used.contains(d)) {
+        let durable = match kept.filter(|d| !durable_id_used(&used, d)) {
             Some(d) => d,
             None => loop {
                 next = next.saturating_add(1);
                 let d = format!("{next:08X}");
-                if !used.contains(&d) && !reserved.contains(d.as_str()) {
+                if !durable_id_used(&used, &d) && !durable_id_reserved(&reserved, &d) {
                     break d;
                 }
             },
