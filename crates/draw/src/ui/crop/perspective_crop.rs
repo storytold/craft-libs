@@ -432,8 +432,8 @@ impl Component for PerspectiveCropQuad<'_> {
         let draw = ui.draw();
         let screen: Vec<Pos2> = quad.iter().map(|p| view.to_screen(*p)).collect();
         // The shield dims the bounds, or the whole document, outside a quad that can be committed, before the grid.
-        if valid && let (Some(shield), Some(document)) = (&self.shield, space.document()) {
-            let area = self.bounds.unwrap_or_else(|| DocRect::new(0.0, 0.0, document.width, document.height));
+        if valid && let (Some(shield), Some(document)) = (&self.shield, space.document_bounds()) {
+            let area = self.bounds.unwrap_or(document);
             let canvas = [Point::new(area.x0, area.y0), Point::new(area.x1, area.y0), Point::new(area.x1, area.y1), Point::new(area.x0, area.y1)]
                 .map(|p| view.to_screen(p));
             if let Some(fill) = shield.fill_on(&space, style.canvas.egui(), self.report.dragging) {

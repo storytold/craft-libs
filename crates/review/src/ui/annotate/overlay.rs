@@ -286,9 +286,7 @@ impl Component for AnnotationOverlay<'_> {
         if scale > 0.0 {
             let icon_side = f64::from(cx.style.icon_side) / scale;
             let room = cx.response.rect;
-            let page = space
-                .document()
-                .map_or_else(|| Rect::from_points(view.to_doc(room.min), view.to_doc(room.max)), |size| Rect::from_origin_size(Point::ZERO, size));
+            let page = space.document_bounds().unwrap_or_else(|| Rect::from_points(view.to_doc(room.min), view.to_doc(room.max)));
             for a in &shown {
                 if let Some(marker) = marker_rect(a, page, icon_side) {
                     paint_marker(&draw, a, screen_rect(marker, &to_screen), &to_screen);
