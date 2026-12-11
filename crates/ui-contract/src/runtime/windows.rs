@@ -35,7 +35,7 @@ pub use hit::{CaptionRegions, HitSink, ResizeEdge, WindowHit};
 pub(crate) use hit::{hit_sink_installed, note_exclusive};
 use hit::{publish_regions, replay_caption_events};
 pub use host::{KeyEquivalent, WindowFacts, WindowHost};
-pub(crate) use host::{clear_source_pointer, note_moved_pointer, note_source_pointer, system_pointer};
+pub(crate) use host::{clear_source_pointer, note_moved_pointer, note_source_pointer, system_pointer, system_primary_held};
 #[cfg(windows)]
 #[doc(hidden)]
 pub use native::route_root;
@@ -228,7 +228,8 @@ pub(crate) struct Record {
     /// now; the facts the root's input lists for it can be passes older (wordcraft#8838), so a known place taken from a
     /// maximized window is never read as a normal window that moved.
     known_held: bool,
-    /// The place the window's own pass last saw.
+    /// The place the window's own pass last saw. Where the platform tells no window position (Wayland) its corner is
+    /// the origin and its size is the pass's content rect's.
     seen: Option<Rect>,
     /// The smallest inner size its caller asks for, as the window's builder carries it.
     min_size: Option<Vec2>,
@@ -270,6 +271,8 @@ struct Geometry {
     inner: Rect,
     outer: Option<Rect>,
     scale: Option<f32>,
+    /// The interface zoom the rects are recorded at.
+    zoom: f32,
     maximized: bool,
     fullscreen: bool,
 }
@@ -319,6 +322,7 @@ pub(crate) fn install(
         shared.app_id = app_id;
         shared.system = Some(system);
         shared.store = store;
+        shared.input_zoom = None;
         match frame.zip(layouts) {
             Some((decision, layouts)) => keep_root_frame(shared, decision, layouts),
             None => {
@@ -345,7 +349,7 @@ fn keep_root_frame(shared: &mut Shared, decision: Decision, layouts: LayoutWatch
 
 /// Before the pass, from `set_input`, outside every egui lock: reads the OS services and refreshes the window
 /// info of every viewport the last root input reported. The system tells the pointer in its own points; egui's are
-/// those divided by the interface zoom.
+/// those divided by the interface zoom, the one the coming frame's window facts were measured at.
 pub(crate) fn set_input(ctx: &Context) {
     let system = shared(ctx, |shared| shared.system.clone());
     let zoom = ctx.zoom_factor();

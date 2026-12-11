@@ -4,12 +4,159 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops adds checked Boolean operations
+
+- `try_boolean_checked` returns an error when winding checks cannot verify the result or precision cleanup removes a contour.
+
+### Opening Windows menus releases held keys
+
+- Opening a Windows menu sends release events for held keys ([winit#67](https://github.com/storytold/winit/pull/67)).
+
+### craft-scraft-format: recording identity on session sources (breaking)
+
+- `Source` gains three optional fields, absent in existing sessions and not written when empty: `media_identity`
+  (the new `MediaIdentity`: a managed WAV's Broadcast Wave UMID, or an MXF file package with its AAF slot, MXF track
+  and material package), `original_media_identity` (provenance kept when a new file is written: bundle export keeps
+  one that is already there, and otherwise copies `media_identity` to it), and `reference` (the new `SourceReference`:
+  linked in place, the content digest of the last verified file, and a resolved location that is never saved). Bundle
+  export clears `reference`, since the bundle's WAV is a new managed file.
+- `FileFormat` gains `Mxf`, set by hosts for audio read from an MXF file. A session holding one declares format
+  version 3 (`Session::FORMAT_VERSION` is now 3), so older readers refuse it by version. So does a session with a
+  source linked in place (`reference.external`), which an older build would otherwise save as managed media.
+- Breaking: code that builds a `Source` with a struct literal must add the three fields (SoundCraft, about eight places,
+  at its next pin). No exhaustive `match` on `FileFormat` breaks there. Part of storytold/soundcraft#1946.
+
+### craft-avid-media-composer: import a bin's clips
+
+- New `import` and `import_with_checkpoint` map a bin's listed master clips and subclips onto craft-timeline's shared
+  `interchange::Project`, ported from FilmCraft's Avid bin import (storytold/filmcraft#1056). Masters are offline media
+  found by identity, never by a guessed path. Their mob and source identities, and each subclip's track routing, are
+  kept under the `"avid"` key of the item's `ext`. A master only a subclip uses goes in a "Referenced Sources" sub-bin.
+  Sequences, effect templates, group clips and motion effects are reported, not imported. See the crate README.
+
+### craft-audio: waveform overviews saved to disk
+
+- `peak_file` (feature `peaks`): a versioned file of a source's waveform overview at several zoom levels (min, max
+  and mean square per bucket), tied to the source by its length, modification time, a fingerprint of both ends,
+  sample rate, channels and frames. `PeakFile::open` checks the header, layout, length and chunk table, and refuses a stale,
+  truncated, damaged or oversized file; `PeakFile::read` reads any run of buckets of a level and
+  checks the bucket data of only the chunks it touches, returning `Corrupt` for a damaged one
+  (storytold/soundcraft#2229).
+
+### craft-timeline: one reading of In and Out
+
+- In and Out each name a frame and both frames are in the marked span, which ends one frame after the Out mark at the
+  axis's frame rate. `TimelineModel::in_out` and the `in_out` props of `TimelineRuler` and `WaveformStrip` say so,
+  and every widget reads the marks this way, as the ruler's band always did: the Timeline panel's lanes wash the same
+  frames the ruler's band shades, In on Out washes one frame instead of none, and `WaveformStrip` shades through the
+  Out frame (storytold/craft-libs#7326).
+- Snapping lands on In and on the span's end, where the band ends: with the panel's snap targets, and with the Shift
+  snap of a `TimelineRuler` given no snap targets. That Shift snap used to land on the Out mark itself, so a Shift
+  scrub to Out on a monitor ruler, or on the panel's ruler with snapping off, now lands one frame later, at the band's
+  end.
+- Hosts must pass the Out mark itself, not the span's end. A host that passes the span's end gets the lanes' wash and
+  a waveform strip's shade one frame too long, as the ruler's band already was, and Out's snap one frame late.
+
+### craft-naming: file-name templates (new crate)
+
+- LightCraft's file-name template engine, moved here unchanged and no longer tied to its catalog: tokens
+  for the original name, its trailing number, a padded sequence number, the date in any format, the folder
+  name and photo metadata, expanded from a `NameInput` into a file name or into safe folder levels
+  (storytold/photocraft#21758).
+- Names from parts (`NamePart`): the document name in three cases, a 1- to 6-digit serial number, serial
+  letters, seven date orders and typed text, with one serial counter across a list of files, the begin
+  number padded to the serial's width, the next begin number after a save and the example name for a save
+  dialog (storytold/photocraft#21758).
+
+### craft-ui: shared defaults restored after the FilmCraft UI port
+
+craft-libs#5715 changed some shared defaults for FilmCraft's look; they are back for every app, and FilmCraft's look is
+an app root value (`RootEnv::values`) it sets:
+
+- A layer (menu, pick list, popover, dialog) keeps its opener's control size again, so a pick list opened from a status
+  bar's small select has small rows. New `runtime::env::LayerSize`: `Opener` (default) or `Root`, which starts every
+  layer at the medium size (FilmCraft).
+- A point picker's well is a plot at its least again. New `value_drag::PointPickerLeast`: `Plot` (default) or `Grab`,
+  which lets the well narrow to the square that grabs the point (FilmCraft). A picker with its own `least` side (the
+  surround panner) narrows to it either way.
+- A row given its width counts a body unit (a column, a captioned field) in the room it has left of its line again, so
+  what the unit holds measures as it then runs: a picture at the width it shows (VectorCraft's 3D light sphere) and the
+  controls of a floating panel window as they stand. New `layout::RowUnitCount`: `Room` (default) or `Asked`, which
+  counts the unit at the width it asks for, unbounded along x, so a narrow footer moves its trailing actions below its
+  leading controls (FilmCraft).
+- The Data Recovery question is listed with no key again (control channel `key: null`). New
+  `StackDialog::look_key`, the key `DialogHost::key_env` reads, which is the dialog's `key` unless it names another;
+  `RecoveryDialog` names `recovery` there, so `key_env("recovery")` still reaches it.
+
+### API changes from the FilmCraft UI port (storytold/craft-libs#5715)
+
+#5715 changed some public signatures without saying so. Where the old form can stand beside the new one, it is back,
+deprecated; the rest are breaking and listed with their migration. No app other than FilmCraft used any of the broken
+items at the time of writing (checked against the `main` branches of PhotoCraft, VectorCraft, PDFCraft, AniCraft,
+SoundCraft, DeckCraft, LightCraft, EffectCraft, DesignCraft, GridCraft, WordCraft, CADCraft, StencilCraft,
+TextureCraft and MaterialCraft); FilmCraft already uses the new forms.
+
+Back, deprecated beside the new form:
+
+- craft-timeline: `TimeView::zoom_about(factor, anchor, width)` zooms as before, clamped only to `MIN_ZOOM`. The form
+  that also stops zooming out where content ending at `end` fills the view is `TimeView::zoom_about_within(factor,
+  anchor, width, end)`.
+- craft-timeline: `snap_time(targets, t, view, tolerance)` keeps its four arguments and snaps to every target, as
+  before (not deprecated). `snap_time_except(targets, t, view, tolerance, except)` skips the targets the clips in
+  `except` own (`SnapTargets::owned`).
+- craft-automation: `synthetic::At::resolve(map, controls)` resolves as before; a node point (new in #5715) is the
+  error `synthetic::NO_NODES`. `At::resolve_with_nodes(map, controls, nodes)` also places a node point.
+- craft-imaging: the associated `CurveRules::can_delete(points, i)` and `CurveRules::delete(points, i)` keep the tone
+  curve rules. The `&self` methods that follow the rules' `CurveDomain` are `CurveRules::can_delete_point` and
+  `CurveRules::delete_point`.
+
+Breaking (migrate as shown):
+
+- craft-timeline: `SnapTargets::times` returns `impl Iterator<Item = Tick>` instead of `&[Tick]`, since a target can
+  now have an owner. Iterate it (items are `Tick`, not `&Tick`), or `.collect::<Vec<_>>()` for a slice.
+- craft-timeline: the paint closure of `ui::ClipContent::new` takes the clip's `&ClipFace` instead of the body `Rect`:
+  `|cx, body, visible, clip|` becomes `|cx, face, visible, clip|`, drawing the waveform or thumbnails in
+  `face.picture` (the body below the name band on a tall clip, the whole body on a compact one).
+- craft-timeline: `ui::ClipLane` is a `Component`: show it with `.show(ui)` and read its `ClipLaneOutput`. Its public
+  `parts`, `access`, `update` and `paint(lane, axis, look, cx)` are gone; a host that drove a lane inside its own
+  component shows the lane as a child instead. `ClipLane::tool` takes `impl Into<Option<TimelineTool>>`, so
+  `.tool(TimelineTool::Selection)` still compiles; `.tool(None)` shows the clips without editing.
+- craft-behavior: `ScrollSpan::resize_ends` takes the visible lengths an end drag may give
+  (`resize_ends(lengths: RangeInclusive<f64>)`) instead of `on: bool`, and the field is
+  `Option<RangeInclusive<f64>>`. `resize_ends(true)` becomes `resize_ends(min..=max)`; drop `resize_ends(false)`;
+  read the field with `resize_ends.is_some()`. `scroll::resize_end` applies the range.
+- craft-imaging: the histogram paint functions take the plot's direction. `level_x`, `level_at`, `outline`,
+  `tone_mesh`, `rgb_mesh`, `marker_shapes` and `outline_shapes` take a last `HistogramAxis`, and `plot_shapes` and
+  `paint_bins` a last `PlotOrientation`. Pass `HistogramAxis::LevelsAcross` and `PlotOrientation::default()` for the
+  plot as it was.
+- craft-ui-widgets: `text::WordRun::new` binds `Option<WordRange<K>>` instead of `Option<K>`, and
+  `WordRunOutput::edit` carries `Option<WordRange<K>>`: a run selects a range of words. Bind
+  `Some(WordRange::one(key))` for one word and read `range.first()` (or `anchor`/`end`) back.
+- craft-ui-contract: `testing::Fixture::opened` and `testing::Frames::opened` return `&[runtime::open::OpenRequest]`
+  instead of `&[(String, bool)]`, since a frame can also ask to open a file or reveal one. A URL is
+  `OpenRequest::Url { url, new_tab, .. }`.
+
+### craft-layers
+
+- No Thumbnails: a pixel layer's row shows a brush glyph where its picture was, a video layer's a play mark,
+  so every layer row keeps a glyph of its kind (photocraft#20345).
+- `ThumbBadge::Video`: a film-strip badge in a video layer's thumbnail corner, so a blank video layer is told
+  from an empty pixel layer. The row's description names the layer a video layer (photocraft#20359).
+- A frame row's shape cell shows its picture (grey until it comes) with the frame badge in the corner; an empty
+  frame's content cell is a plain white placeholder, and a filled one carries `LayerInfo::thumb_badge`. A frame
+  targeted as a whole is marked on its shape cell (storytold/photocraft#20356).
+
+### craft-video
+
+- Decode ProRes alpha coded only for the visible lines of a partial bottom row, preserving full-buffer terminal-difference compatibility.
+
 ### craft-win32: displays and their colour profiles
 
 - `display::displays()` lists the displays attached to the desktop, the primary one first, with their device name,
-  name (the monitor's, or the display adapter's when Windows lists no monitor or names it blank), frame in physical
-  pixels and ICC profile file: the one Windows Color System associates with the monitor (in the current user's scope
-  first when the monitor uses per-user profiles, then system-wide), else the one GDI colour-manages the display with.
+  the active target's friendly name when it is unambiguous and nonblank, or the child monitor's label. The name is
+  empty when neither is available. The frame is in physical pixels. The ICC profile file is the one Windows Color
+  System associates with the monitor (in the current user's scope first when the monitor uses per-user profiles,
+  then system-wide), else the one GDI colour-manages the display with.
   A failed Windows Color System lookup is reported in `profile_error` instead of falling back to another profile. A
   display whose monitor Windows doesn't list gets the GDI profile without a lookup, even if the monitor has an
   association. A display that has no association and no profile from GDI has `profile: None` and no
@@ -44,12 +191,33 @@ All crates share the workspace version. See [the versioning policy](docs/version
   generation (a rescan reads it again). Both are documented on `Typing::steps` and `read_shape`; the panic wrapper around
   a read now says why it stays.
 
+### craft-prproj: panel colour labels and the media path order (part of storytold/craft-libs#6756)
+
+- `ProjectEntry::color_label` holds a project panel item's colour label index (0 to 15) and `import` sets the
+  matching `Label` on panel items (media, generated media, adjustment layers, subclips and sequences), so each
+  keeps the label Premiere shows instead of the importer's default. `Item::color_label` does the same for a
+  timeline clip, which keeps the label it had when placed. When the stored label is absent or not one of the
+  sixteen labels, the item or clip keeps the importer's default, so do not expect every imported item and clip
+  to carry a stored label. `ProjectEntry` and `Item` gain a field: code that builds one by hand adds
+  `color_label: None`. When two non-subclip panel entries resolve to one item only the first entry's label
+  applies: file media match by resolved path, generated media by generated code and Media object UID, and
+  adjustment layers by master clip UID. A subclip always keeps its own label.
+- A media path is `FilePath`, else `ActualMediaFilePath` (it was the other way round). Premiere opens the
+  `FilePath` copy when that file exists; when it is missing its choice follows its own media cache, so the
+  reader keeps a static `FilePath`-first order.
+
 ### craft-prproj (new)
 
 - `read` turns a Premiere project (`.prproj`, gzip or plain XML) into an app-free `Document`: bins and project items,
   sequences, tracks, clips with exact ticks, links, transitions, markers, captions, and Motion, intrinsic audio and
   Lumetri scalar controls as stored. Bounded against hostile input. Moved from FilmCraft (storytold/filmcraft#4504,
   building on storytold/filmcraft#2312) with its history; FilmCraft's own mapping stays in FilmCraft.
+  Projects saved in old XML formats (around CS6) keep their tracks, clips, Motion and project panel media.
+- `import` and `import_with_report_limit` read project bytes; `import_document` accepts a parsed `Document`.
+  Both entry points map onto craft-timeline's shared
+  `interchange::Project`, as its FCP7 XML, FCPXML and OTIO readers do: bins, media, generated media, subclips,
+  adjustment layers, every sequence with nested clips, links, markers, Motion, levels in dB, Lumetri through the
+  app's catalog and joined transitions. What the model has no place for is reported or kept in `ext` under `"prproj"`.
 
 ### craft-ui-panels: one unsaved-changes dialog
 
@@ -63,6 +231,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Removed the style knobs `document_wording`, `title`, `message`, `note`, `icon` and `dont_save_label`, and the words
   `unsaved.yes` and `unsaved.no`. Apps drop those calls. `CloseAnswer` and `CloseScope` are re-exported from
   `craft_ui::dialog`.
+
+### craft-idml
+
+- `TransparencySetting` reads and writes Inner Shadow, Outer Glow, Inner Glow, Bevel and Emboss and Satin
+  (`InnerShadowValues`, `OuterGlowValues`, `InnerGlowValues`, `BevelAndEmbossValues`, `SatinValues`), so they are no
+  longer lost. A `TransparencySetting` written as a struct literal adds `inner_shadow`, `outer_glow`, `inner_glow`,
+  `bevel_and_emboss` and `satin`, or ends with `..Default::default()`.
 
 ### craft-cdr
 
@@ -79,6 +254,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the
   unmodified upstream 0.6.9 revision. Adapted bridge conversions to preserve DWG compatibility,
   including table styles, proxy objects and text across DXF round trips.
+- A hatch's elliptic boundary edge angles (DXF groups 50 and 51) are circular angles in degrees
+  in the DXF, and acadrust converts them to and from the ellipse parameter the DWG keeps (0.6.7
+  and 0.6.8). Callers that converted these angles themselves for 0.6.6 must remove that
+  conversion, or the angles are converted twice.
+- DWG 2004, 2010, 2013 and 2018 output includes acadrust's AC18 section map fix
+  (hakanaktt/acadrust#280, commit `9338f744`: the named sections are numbered from 1 after an
+  empty descriptor), which 0.6.6 to 0.6.8 lack. It is relevant to storytold/cadcraft#3688.
 
 ### Windowless root
 
@@ -94,6 +276,29 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `WindowSpec::transparent` and its builder set whether a window is transparent where its content draws nothing.
   `WindowSpec::popup` sets it, so a popup's rounded corners show the windows behind it. On X11 without a compositing
   window manager the corners stay opaque.
+
+### macOS live resize of immediate viewports
+
+- Repinned egui at `c81dc5608eb54a4c3ab3894ac1bc4401a1c1befe`, the head of egui's `next` branch and
+  `craft::egui_fork::REV`, and winit at `af79913e39d1d2dba01352646c7b4780cc7e7f31`, the head of winit's
+  `craft/0.30.13` branch and `craft::egui_fork::WINIT_REV`. On macOS, winit now delivers queued events while the
+  user drags a window edge (storytold/winit#65), and eframe paints an immediate viewport at its new size during the
+  drag (storytold/egui#111), so a floating panel no longer stays at its old size until the mouse button is released
+  (storytold/vectorcraft#11571).
+- eframe's wgpu renderer skips redundant paints of unchanged immediate viewports (storytold/egui#112). Viewports containing
+  paint callbacks or user textures repaint on every pass, including nested shapes (storytold/egui#115).
+- The egui pin also brings storytold/egui#104 (serde_json 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650), #105
+  (a mesh whose GPU upload fails is skipped instead of panicking), #109 (opt-in native key tokens and a Windows
+  clipboard publisher), and #110 (a failed Cut keeps the selected text). Apps that patch egui and winit set `rev`
+  to these full revisions and update their lockfiles to select `serde_json` `1.0.157` or later.
+
+### egui paste with copied files
+
+- Repinned egui at `c4550042e06a4bb43b2c453464b21e247e295dff` (storytold/egui#103), `craft::egui_fork::REV`. A
+  paste shortcut whose clipboard holds neither text nor an image (only a file list, as a file copied in Windows
+  Explorer, or on Wayland only a `text/uri-list`) now sends an empty `Event::Paste` instead of nothing, so an app can read the files itself
+  (storytold/photocraft#21741). Text and image pastes are unchanged; `TextEdit` ignores an empty paste.
+- craft-ui-contract reads that empty paste as a paste with no text, so `keys::textless_paste` is true for it.
 
 ### egui window surfaces
 

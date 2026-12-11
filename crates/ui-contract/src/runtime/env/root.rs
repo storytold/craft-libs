@@ -42,8 +42,12 @@ pub struct RootEnv {
     /// closes it, modal or modeless, the field keeps the focus, and an Escape it does not take for its typing closes
     /// the dialog.
     pub escape_leaves_fields: bool,
-    /// Whether a held key's repeats run the command its chord binds again (`FirePhase::Repeat`), as a held Cmd+= keeps
-    /// zooming in. A key with a hold binding, and a key held down while a modal layer opened or closed, repeat nothing.
+    /// Whether held shortcuts repeat by default in viewports without a `CommandInput::shortcut_repeats` override.
+    ///
+    /// When true, a held key can run the command its chord binds again (`FirePhase::Repeat`), as a held Cmd+= keeps
+    /// zooming in. The default is false. A non-empty viewport override can enable repeats for its listed commands
+    /// even when this is false, and an empty override disables repeats in that viewport. A key with a hold binding,
+    /// and a key held down while a modal layer opened or closed, repeat nothing.
     pub shortcuts_repeat: bool,
     /// Which Tab stops a dialog's Tab order visits.
     pub dialog_tab: TabReach,

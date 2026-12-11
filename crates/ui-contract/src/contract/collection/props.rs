@@ -253,6 +253,10 @@ pub struct CollectionProps {
     /// A double click on the label of a renamable item opens its rename editor instead of activating it; a double
     /// click elsewhere on the row activates it, on the release.
     pub label_double_click_rename: bool,
+    /// A double click on the `rename_column` renames only on the item's painted name (`ItemOutput::name_rect`); a
+    /// double click on the rest of the column activates the item. An item that reports no name rect, or one with no
+    /// width (an empty label), still renames across the whole column. Off, the whole column renames for every item.
+    pub rename_on_name_only: bool,
     /// Empty: no columns and no header row.
     pub columns: Vec<ColumnSpec>,
     /// The sorted column and direction; `None` while the rows are unsorted.
@@ -437,6 +441,7 @@ impl CollectionProps {
             rename_column: None,
             slow_click_rename: false,
             label_double_click_rename: false,
+            rename_on_name_only: false,
             columns: Vec::new(),
             sort: None,
             empty: None,
@@ -586,6 +591,14 @@ impl CollectionProps {
     #[must_use]
     pub const fn label_double_click_rename(mut self, on: bool) -> Self {
         self.label_double_click_rename = on;
+        self
+    }
+
+    /// A double click on the `rename_column` renames only on the item's painted name; on the rest of the column it
+    /// activates the item. An item that reports no name rect, or an empty one, renames across the whole column.
+    #[must_use]
+    pub const fn rename_on_name_only(mut self, on: bool) -> Self {
+        self.rename_on_name_only = on;
         self
     }
 

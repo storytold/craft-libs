@@ -702,6 +702,9 @@ pub(crate) struct RowOptions {
     step_arrows: Option<StepArrows>,
     /// A number row takes whole numbers only ([`Param::whole_only`]).
     whole_only: bool,
+    numeric_only: bool,
+    clamp_display: bool,
+    alert_decimals: Option<usize>,
     /// A number row writes every decimal of its step, zeros included ([`Param::keep_decimals`]).
     keep_decimals: bool,
     /// An uncaptioned read-only row is the dialog's content, not a note ([`Param::content_line`]).
@@ -1332,7 +1335,7 @@ impl Param {
         self
     }
 
-    /// Sets the `Number` row's codec.
+    /// Sets the codec of a `Number` row, or of a `Range` row with a popup slider.
     #[must_use]
     pub fn codec(mut self, codec: NumberCodec) -> Self {
         self.options.get_or_insert_default().codec = Some(codec);
@@ -1343,6 +1346,27 @@ impl Param {
     #[must_use]
     pub fn step_arrows(mut self, arrows: StepArrows) -> Self {
         self.options.get_or_insert_default().step_arrows = Some(arrows);
+        self
+    }
+
+    /// Limits plain number-row insertions to decimal digits, the locale decimal mark and minus. The parser is unchanged.
+    #[must_use]
+    pub fn numeric_only(mut self) -> Self {
+        self.options.get_or_insert_default().numeric_only = true;
+        self
+    }
+
+    /// Shows a plain number row held to its bounds, retaining an untouched stored value in the result.
+    #[must_use]
+    pub fn clamp_display(mut self) -> Self {
+        self.options.get_or_insert_default().clamp_display = true;
+        self
+    }
+
+    /// Writes a plain number row's range-alert bounds with exactly these decimal places (at most twelve).
+    #[must_use]
+    pub fn alert_decimals(mut self, places: usize) -> Self {
+        self.options.get_or_insert_default().alert_decimals = Some(places.min(12));
         self
     }
 
@@ -1943,6 +1967,18 @@ impl RowOptions {
     /// `None` for the controls' own.
     pub(crate) fn range_step(&self) -> Option<f64> {
         self.range_step.or_else(|| self.range_decimals.map(|places| 10f64.powi(-(places as i32))))
+    }
+
+    pub(crate) fn numeric_only(&self) -> bool {
+        self.numeric_only
+    }
+
+    pub(crate) fn clamp_display(&self) -> bool {
+        self.clamp_display
+    }
+
+    pub(crate) fn alert_decimals(&self) -> Option<usize> {
+        self.alert_decimals
     }
 
     /// Whether an int row has a Random button.
