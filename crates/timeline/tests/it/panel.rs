@@ -73,6 +73,8 @@ struct Sequence {
     height: Option<f32>,
     /// The height of each of these tracks, over `height`.
     heights: Vec<(TrackId, f32)>,
+    /// The host sets the heights the panel reports, as it reports them.
+    sizes_tracks: bool,
     /// The track that receives a source track.
     source_patch: Option<TrackId>,
     /// The host buttons in each track's header.
@@ -266,6 +268,11 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
                     sequence.playhead = *at;
                 }
             }
+            TimelineEdit::TrackHeight { track, height, from } if sequence.sizes_tracks => {
+                let height = height.value().copied().unwrap_or(*from);
+                sequence.heights.retain(|(id, _)| id != track);
+                sequence.heights.push((*track, height));
+            }
             _ => {}
         }
     }
@@ -300,6 +307,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         locked: Vec::new(),
         height: None,
         heights: Vec::new(),
+        sizes_tracks: false,
         source_patch: None,
         actions: Vec::new(),
         scroll: None,
@@ -837,6 +845,8 @@ const TALL_SCROLLED_TRACKS: u64 = 4 * SCROLLED_TRACKS;
 const WIDE_BAR_REACH: f32 = 9.0;
 /// How far in from a pane's end edge, and from an end of its thumb, a grip of that bar is.
 const BAR_MIDDLE: f32 = 6.0;
+/// How far from its start the last grip of a thumb no longer than its grips let it be is.
+const SHORT_THUMB_GRIP: f32 = 6.0 * BAR_MIDDLE;
 /// Track heights the panel clamps to its least and its most.
 const SHORTEST: f32 = 1.0;
 const TALLEST: f32 = 10_000.0;
@@ -1350,6 +1360,92 @@ fn a_scroll_bar_zoom_keeps_the_far_edge_on_its_row_past_a_track_that_is_full() {
         assert!((share(&panel) - 0.5).abs() < 0.05, "from the start {at_start}: the edge stays in the middle of {still:?}: {}", share(&panel));
         panel.fixture.release_at(grip);
     }
+}
+
+/// When a zoom by a pane's scroll bar ends, the pane stays on the row it held while the host puts the last heights in
+/// place: Escape shows the rows where they were, and a release leaves them as the drag showed them.
+#[trial]
+fn a_pane_stays_on_its_row_when_a_scroll_bar_zoom_ends() {
+    for (at_start, cancels) in [(false, true), (true, true), (false, false)] {
+        let mut panel = panel_with(many(2, TALL_SCROLLED_TRACKS), None);
+        panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video).room(TALL_ROOM).settle();
+        panel.set(|sequence| (sequence.sizes_tracks, sequence.scroll) = (true, Some([0.0, 0.0])));
+        let rows = |panel: &Panel| -> Vec<_> {
+            panel.sequence.borrow().rows.iter().filter(|row| row.kind == TrackKind::Audio && row.visible.height() > 0.0).cloned().collect()
+        };
+        let pane = rows(&panel).into_iter().fold(Rect::NOTHING, |all, row| all.union(row.visible));
+        let tall = panel.shown_row(A1).rect.height();
+        let extent = tall * TALL_SCROLLED_TRACKS as f32;
+        // The view stands in the middle of the rows, its edges inside a row.
+        let scroll = (extent - pane.height()) / 2.0;
+        panel.set(|sequence| sequence.scroll = Some([0.0, scroll]));
+        let before = rows(&panel);
+        let end = if at_start { scroll } else { scroll + pane.height() } * pane.height() / extent;
+        let grip = Pos2::new(pane.right() - BAR_MIDDLE, pane.top() + end + if at_start { BAR_MIDDLE } else { -BAR_MIDDLE });
+        let by = Vec2::new(0.0, if at_start { DRAG_TRAVEL } else { -DRAG_TRAVEL });
+        panel.fixture.drag_hold_at(grip, by);
+        panel.fixture.settle();
+        let zoomed = rows(&panel);
+        assert!(zoomed[0].rect.height() > tall + SLACK, "premise: the tracks grew: {zoomed:?}");
+        if cancels {
+            panel.escape();
+        }
+        panel.fixture.release_at(grip + by);
+        panel.fixture.settle();
+        let kept = if cancels { before } else { zoomed };
+        let ends: Vec<_> = rows(&panel).iter().map(|row| (row.track, row.rect.top())).collect();
+        let same = |row: &TimelineRow| ends.iter().any(|(track, top)| *track == row.track && (top - row.rect.top()).abs() < SLACK);
+        assert!(kept.iter().all(same), "start {at_start}, Escape {cancels}: the rows stay at {kept:?}, not {ends:?}");
+    }
+}
+
+/// A look without the panes' zoom bars, taken up while one is dragged, puts the tracks back, and a later drag on the
+/// other pane's bar begins anew with that pane's tracks.
+#[trial]
+fn a_scroll_bar_zoom_ends_with_the_look_that_gives_it() {
+    let mut panel = panel_with(many(TALL_SCROLLED_TRACKS, TALL_SCROLLED_TRACKS), None);
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video).settle();
+    let a1 = panel.shown_row(A1).rect;
+    let audio_end = Pos2::new(a1.right() - BAR_MIDDLE, a1.top() + BAR_MIDDLE);
+    panel.fixture.drag_hold_at(audio_end, Vec2::new(0.0, DRAG_TRAVEL));
+    let dragged: Vec<TrackId> = panel.heights().into_iter().map(|(track, _)| track).collect();
+    assert!(!dragged.is_empty(), "premise: the drag zooms the audio tracks");
+    panel.clear();
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Standard).settle();
+    let back =
+        panel.edits().iter().filter(|edit| matches!(edit, TimelineEdit::TrackHeight { height: craft_timeline::ui::DragEvent::Cancel, .. })).count();
+    assert!(back > 0, "the tracks go back to their heights");
+    panel.fixture.release_at(audio_end);
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video).settle();
+    panel.clear();
+    // Both panes stand at their start, so the thumb's first end is at the pane's top.
+    let video_end = panel
+        .sequence
+        .borrow()
+        .rows
+        .iter()
+        .filter(|row| row.kind == TrackKind::Video)
+        .fold(Rect::NOTHING, |all, row| all.union(row.visible))
+        .right_top()
+        + Vec2::new(-BAR_MIDDLE, BAR_MIDDLE);
+    panel.fixture.drag_hold_at(video_end, Vec2::new(0.0, DRAG_TRAVEL));
+    let video = panel.heights();
+    assert!(!video.is_empty() && video.iter().all(|(track, _)| !dragged.contains(track)), "the video tracks alone zoom: {video:?}");
+    panel.fixture.release_at(video_end);
+}
+
+/// A grip drawn at the end of a thumb as short as a bar's grips let it be takes the press, where a thumb without grips
+/// would be shorter.
+#[trial]
+fn a_grip_of_a_short_scroll_bar_thumb_takes_the_press() {
+    let mut panel = panel_with(many(2, 4 * TALL_SCROLLED_TRACKS), None);
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video).root_value(craft_ui::style::ZoomEnds::Grips).settle();
+    let a1 = panel.shown_row(A1).rect;
+    panel.clear();
+    let grip = Pos2::new(a1.right() - BAR_MIDDLE, a1.top() + SHORT_THUMB_GRIP);
+    panel.fixture.drag_hold_at(grip, Vec2::new(0.0, -DRAG_TRAVEL));
+    assert!(!panel.heights().is_empty(), "the thumb's last grip zooms the tracks");
+    panel.fixture.release_at(grip);
 }
 
 /// A marquee's fixed corner stays on the content it began on while its pane scrolls under it, so the clip of the row

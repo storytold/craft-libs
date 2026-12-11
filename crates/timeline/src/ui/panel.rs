@@ -614,8 +614,8 @@ struct Memory {
     action_menu: Option<(TrackId, ActionId, Rect)>,
     /// Whether that menu shows.
     action_open: bool,
-    /// The heights the tracks of a pane had when the drag of its scroll bar's end that zooms them began.
-    bar_zoom: Option<Vec<(TrackId, f32)>>,
+    /// The pane whose scroll bar's end is dragged to zoom its tracks, and the heights they had when that began.
+    bar_zoom: Option<(Side, Vec<(TrackId, f32)>)>,
     /// The scroll of each pane in [`PANES`] order that the model keeps none of: the panel binds every pane, so a pan
     /// moves a pane the same way whoever keeps its scroll.
     pane_scrolls: [ScrollPos; 3],
@@ -629,6 +629,17 @@ struct MoveCapture {
     sources: Vec<RowGeom>,
     before: Mixed<ClipEdit>,
     await_selection: bool,
+}
+
+/// Whether the panes' scroll bars zoom their tracks: a video editor's do.
+fn zoom_bars(ui: &Ui) -> bool {
+    Env::of(ui).get::<TimelineLook>() == TimelineLook::Video
+}
+
+/// Puts back the tracks' heights from before the drag of a pane's scroll bar that zooms them.
+fn cancel_bar_zoom(edits: &mut Vec<TimelineEdit>, memory: &mut Memory) {
+    let Some((_, heights)) = memory.bar_zoom.take() else { return };
+    edits.extend(heights.into_iter().map(|(track, from)| TimelineEdit::TrackHeight { track, height: DragEvent::Cancel, from }));
 }
 
 /// What a press holds from its `Down` to its release or cancel, in the panel body's press slot.
@@ -782,7 +793,7 @@ impl Panes<'_, '_> {
             Side::Lower => "Audio",
         };
         let mut stack = TrackStack::new(label, &self.header.for_tracks(pane), self.words).tracks(pane);
-        let video = Env::of(ui).get::<TimelineLook>() == TimelineLook::Video;
+        let video = zoom_bars(ui);
         if video {
             stack = stack.docked_bar();
             // The caption tracks' pane is as tall as its rows, so its bar only scrolls.
@@ -949,15 +960,19 @@ impl Mapping<'_> {
 
     /// A drag of an end of the pane's scroll bar: the pane's tracks are so many times as tall as when it began.
     fn bar_zoom(&self, zoom: BarZoom, edits: &mut Vec<TimelineEdit>, memory: &mut Memory) {
+        if memory.bar_zoom.as_ref().is_some_and(|(side, _)| *side != self.side) {
+            cancel_bar_zoom(edits, memory);
+        }
         let begins = memory.bar_zoom.is_none();
-        let from = memory.bar_zoom.get_or_insert_with(|| self.pane.iter().map(|track| (track.id, self.sizes.height_of(track))).collect());
+        let heights = || self.pane.iter().map(|track| (track.id, self.sizes.height_of(track))).collect();
+        let (_, from) = memory.bar_zoom.get_or_insert_with(|| (self.side, heights()));
         for (track, from) in from.iter().copied() {
             let tall = |factor: f32| (from * factor).clamp(self.sizes.least, self.sizes.most);
             let height = match zoom {
                 BarZoom::Update(factor) if begins => DragEvent::Begin(tall(factor)),
                 BarZoom::Update(factor) => DragEvent::Update(tall(factor)),
                 BarZoom::Commit(factor) => DragEvent::Commit(tall(factor)),
-                _ => DragEvent::Cancel,
+                _ => return cancel_bar_zoom(edits, memory),
             };
             edits.push(TimelineEdit::TrackHeight { track, height, from });
         }
@@ -1322,6 +1337,10 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 let mut pressed = false;
                 let both = !panes[1].1.is_empty() && !panes[2].1.is_empty();
                 let share = divider.filter(|share| share.is_finite()).map_or(DIVIDER_SHARE_DEFAULT, |share| share.clamp(0.0, 1.0));
+                // A look without the bars that zoom ends a drag of one.
+                if memory.bar_zoom.is_some() && !zoom_bars(ui) {
+                    cancel_bar_zoom(&mut edits, &mut memory);
+                }
                 // With both panes, the Mix row stands in the audio pane's frame of the split, so the divider shares the
                 // room under the captions with it in (FilmCraft `timeline.rs:326`): the video pane gets half of it all.
                 let mut show_pane = |ui: &mut Ui, side: Side, indices: &[usize], mix: bool| {
