@@ -533,4 +533,8 @@ impl<K> ItemSource<K> for Filtered<'_, K> {
     fn sub_row(&self, at: usize) -> Option<usize> {
         self.source.sub_row(self.at[at])
     }
+
+    fn menu_on_click(&self, at: usize) -> bool {
+        self.source.menu_on_click(self.at[at])
+    }
 }

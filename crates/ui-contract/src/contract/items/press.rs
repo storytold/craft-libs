@@ -308,7 +308,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         .hover
                         .find(|hit| hit.part.is_some() && hit.sense.takes_press())
                         .is_none()
-                    && let Some(row) = layout.hit(local(pos), offset).filter(|&row| self.source.enabled(row) && layout.shown(row))
+                    && let Some(row) =
+                        layout.hit(local(pos), offset).filter(|&row| self.source.enabled(row) && layout.shown(row) && self.source.menu_on_click(row))
                 {
                     // Recorded as a context request at the pointer, so a `Trigger::Context` menu on the collection
                     // opens there as it does for a secondary click.

@@ -1289,6 +1289,48 @@ fn a_plain_click_opens_the_row_menu_at_the_pointer_under_menu_on_click() {
     assert!(menu.is_none() && key.is_none(), "without the option a plain click opens no menu: {menu:?} {key:?}");
 }
 
+/// Under `menu_on_click` a source that turns the option off for some rows (`ItemSource::menu_on_click`) keeps their
+/// plain click to activating: only the last row's click opens the host's menu, as a rack's empty effect slot does.
+#[trial]
+fn a_plain_click_opens_the_menu_only_on_the_rows_the_source_allows() {
+    use craft_ui::contract::{ActivateOn, Entry, Role};
+    use craft_ui::menu::Menu;
+    let clicked = |row: usize| {
+        let reported = Rc::new(RefCell::new(None::<usize>));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (menu_of, events) = (reported.clone(), seen.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key)
+                .with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]))
+                .with_menu_on_click(|at| at + 1 == keys.len());
+            let out =
+                List::new("Slots").activate(ActivateOn::Click).menu_on_click(true).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+            *menu_of.borrow_mut() = out.menu.as_ref().map(|request| request.key);
+            events.borrow_mut().extend(out.events);
+            if out.menu.is_some() {
+                let entries = [Entry::new(String::from("delay"), "Delay"), Entry::new(String::from("reverb"), "Reverb")];
+                let _ = Menu::context("Slot", &out.response).pick(ui, &entries);
+            }
+        });
+        fixture.room(Vec2::new(400.0, 300.0));
+        fixture.settle();
+        let at = fixture.by_label(NAMES[row]).expect("the row shows").rect.center();
+        fixture.click_at(at).settle();
+        let menu = !fixture.by_role(Role::MENU).is_empty();
+        let key = *reported.borrow();
+        let activated = seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Activate(key) if *key == row));
+        (menu, key, activated)
+    };
+    let (menu, key, _) = clicked(2);
+    assert!(menu && key == Some(2), "the allowed row's click opens its menu: {menu} {key:?}");
+    for row in [0, 1] {
+        let (menu, key, activated) = clicked(row);
+        assert!(!menu && key.is_none(), "row {row}'s click opens no menu: {menu} {key:?}");
+        assert!(activated, "row {row}'s click still activates it");
+    }
+}
+
 /// A cell field shows in its column's cell in place of the cell's text, and in the label's column in the label's place
 /// with the label still the row's name; a click on it takes the focus and its edit reaches the output.
 #[trial]

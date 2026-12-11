@@ -592,6 +592,29 @@ fn list_menu_on_click(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     out.into()
 }
 
+/// A rack's effect slots: three loaded effects and the empty slot after them. The source turns `menu_on_click` off for
+/// the loaded ones (`ItemSource::menu_on_click`), so a plain click on one only activates it (opens its editor), and
+/// only a click on the empty slot opens the menu of effects to load. A secondary click opens the menu on any slot.
+#[story(List<'static, usize>, covers = [], drive = Drive::Never, title = "Menu on click, some rows")]
+fn list_menu_on_click_some_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let slots = [String::from("Delay"), String::from("Reverb"), String::from("Chorus"), String::from("Empty slot")];
+    let loaded = slots.len() - 1;
+    let keys: Vec<usize> = (0..slots.len()).collect();
+    let source = craft_behavior::keyed(&keys, |at: &usize| *at).with_text(|at| Cow::Owned(slots[*at].clone())).with_menu_on_click(|at| at >= loaded);
+    let out = List::<usize>::new("Effect slots")
+        .select(SelectMode::Single)
+        .activate(crate::contract::ActivateOn::Click)
+        .menu_on_click(true)
+        .selection(data.bind("selection", Selection::<usize>::default()))
+        .show_items(ui, &source, &mut |key, _| ListRow::new(slots[*key].clone()));
+    if let Some(slot) = out.menu.as_ref().map(|request| request.key) {
+        let entries =
+            [Entry::new(String::from("delay"), "Delay"), Entry::new(String::from("reverb"), "Reverb"), Entry::new(String::from("chorus"), "Chorus")];
+        let _ = Menu::context(slots[slot].clone(), &out.response).pick(ui, &entries);
+    }
+    out.into()
+}
+
 /// A search for "Chapter" that hides "Notes": the button renames "Notes" anyway, as an app names a bookmark it just
 /// created during a search. The row stays listed while its rename runs and goes once the new name is committed, unless
 /// that name matches.
