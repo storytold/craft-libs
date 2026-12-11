@@ -200,6 +200,10 @@ pub struct Run {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Paragraph {
     pub align: Align,
+    /// The distance between lines as a fraction of the font's own line height (1.0 is 100 %), from
+    /// version 16 text (R94); `None` where the file gives none. The reader has no font metrics: the
+    /// application applies the fraction to the line height of the run's font.
+    pub line_spacing: Option<f64>,
     /// In reading order.
     pub runs: Vec<Run>,
 }
@@ -338,13 +342,16 @@ pub struct Page {
 /// What was left out or changed while reading. Each kind is listed once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Warning {
-    /// Text before version 7 or from version 16, bitmaps before version 6 or in color models not
+    /// Text before version 7, bitmaps before version 6 or in color models not
     /// read, splines and other objects not read yet; text set along a path, which is read as
     /// straight text; and characters turned or shifted by their style, which are read in place.
     /// Underlines, overlines, strikethrough, superscript, subscript, nonzero paragraph indents and
     /// the tab, bullet, hyphenation and drop cap entries of paragraph styles in text are not read,
-    /// nor are bytes of a multibyte character set, which read as Windows-1252. The case (all
-    /// capitals, small capitals) and paragraph spacing are not read either, and give no warning.
+    /// nor are bytes of a multibyte character set, which read as Windows-1252. In text of version
+    /// 16 and later the spacing between characters and words, indents, bullets, drop caps,
+    /// hyphenation, tab characters, dashed text outlines and text colors with a palette or tint are
+    /// not read either, and text set along a path leaves the text out. The case (all capitals,
+    /// small capitals) and paragraph spacing before version 16 are not read, and give no warning.
     /// [`Drawing::left_out`] counts the objects left out by kind; text set along a path, turned or
     /// shifted characters and the text formatting not read belong to objects that are read, and
     /// it does not count them.
@@ -378,7 +385,7 @@ pub enum Warning {
 /// chunk or object limits. The too-deep warning is listed for them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LeftOut {
-    /// Text objects the reader leaves out: those before version 7 or from version 16, and those
+    /// Text objects the reader leaves out: those before version 7, and those
     /// without a `txsm` chunk, with a damaged one, or past the text limits.
     pub text: usize,
     /// Bitmap objects the reader leaves out: those before version 6, and those whose bitmap is

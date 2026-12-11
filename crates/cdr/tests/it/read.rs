@@ -2034,7 +2034,7 @@ fn objects_left_out_are_counted_by_kind() {
     assert_eq!(shapes(&d.pages[0].layers[0].objects).len(), 1);
     assert_eq!(d.left_out, LeftOut { text: 2, bitmaps: 0, linked_groups: 1, other: 2, emptied_clips: 0 });
     assert_eq!(d.left_out.objects(), 5);
-    // From version 16 neither kind of text is read, and both count as text.
+    // From version 16 text without its `txsm` chunk is left out, and both kinds count as text.
     let v = V(1600);
     let raw = |kind: u32| synth::object(v, kind, &[(30, vec![0; 8])], None);
     let d = read(&clip_drawing(1600, Vec::new(), vec![raw(4), raw(6)]), Limits::default()).unwrap();
@@ -2747,6 +2747,178 @@ fn paragraph_text_opens_in_its_frame() {
         assert!((w - 200.0).abs() < 0.01 && (h - 100.0).abs() < 0.01, "{version}: {w} {h}");
         let words: Vec<&str> = text.paragraphs.iter().flat_map(|p| p.runs.iter().map(|r| r.text.as_str())).collect();
         assert_eq!(words, ["one", "two"], "{version} {frame_34}");
+    }
+}
+
+/// The versions whose version 16 and later text layouts differ (R90): the JSON in UTF-16, in
+/// UTF-8, and with the trailing word.
+const TEXT16_VERSIONS: [u16; 5] = [1600, 1700, 2100, 2200, 2400];
+
+fn look16(font: &str, size: f64, weight: u32) -> synth::Tx16Look {
+    synth::Tx16Look { font: Some(font.into()), size: Some(size), weight: Some(weight), ..synth::Tx16Look::default() }
+}
+
+fn text16_drawing(version: u16, kind: u32, t: &synth::Tx16Text) -> Vec<u8> {
+    let v = V(version);
+    let frame = if kind == 6 { synth::frame_arg(v, 200.0, 100.0) } else { (30, [v.coord(0.0), v.coord(0.0)].concat()) };
+    let object = synth::text_object16(v, kind, &[(20, 1u32.to_le_bytes().to_vec()), frame], Some([1.0, 0.0, 0.0, 1.0, 10.0, -20.0]), t);
+    text_drawing(version, vec![object])
+}
+
+/// Artistic text of version 16 and later opens as text: each character takes the font, size,
+/// weight, style and color of its style entry over its paragraph's style, wide characters decode as
+/// UTF-16, a carriage return is a line break, and the paragraph's alignment and line spacing apply.
+#[test]
+fn json_styled_text_opens_with_its_fonts_sizes_and_colors() {
+    use synth::{Tx16Look, Tx16Para, Tx16Text, TxChar};
+    for version in TEXT16_VERSIONS {
+        let bytes = |s: &[u8], style: u8| s.iter().map(move |b| (style, TxChar::Byte(*b))).collect::<Vec<_>>();
+        let mut chars = bytes(b"Hi ", 0);
+        chars.extend(bytes(&[0xE9], 1));
+        chars.push((1, TxChar::Wide(0x2019)));
+        chars.extend(bytes(b"\r", 0));
+        chars.extend(bytes(b"B", 2));
+        let italic = Tx16Look { italic: Some(true), fill: Some("RGB255,USER,255,0,0,100,x".into()), ..Tx16Look::default() };
+        let bold = Tx16Look { weight: Some(4096), outline: Some((2.0, "RGB255,USER,0,0,255,100,x".into())), ..Tx16Look::default() };
+        let first = Tx16Para {
+            base: look16("Face One", 24.0, 64),
+            justify: Some(2),
+            line_spacing: Some(560_000),
+            entries: vec![Tx16Look::default(), italic, bold],
+            chars,
+            ..Tx16Para::default()
+        };
+        let second =
+            Tx16Para { base: look16("Face Two", 10.0, 64), entries: vec![Tx16Look::default()], chars: bytes(b"x", 0), ..Tx16Para::default() };
+        let t = Tx16Text { artistic: true, paras: vec![first, second], on_path: false };
+        let d = read(&text16_drawing(version, 4, &t), Limits::default()).unwrap_or_else(|e| panic!("{version}: {e}"));
+        assert_eq!(d.warnings, Vec::<Warning>::new(), "{version}");
+        assert_eq!(d.left_out.text, 0, "{version}");
+        let [text] = texts(&d)[..] else { panic!("{version}: {:?}", d.pages[0].layers[0].objects) };
+        let [_, _, _, _, x, y] = text.matrix.0;
+        assert!((x - 10.0).abs() < 0.01 && (y + 20.0).abs() < 0.01, "{version}: {:?}", text.matrix);
+        let [first, second] = text.paragraphs.as_slice() else { panic!("{version}: {:?}", text.paragraphs) };
+        assert_eq!((first.align, second.align), (Align::Center, Align::None), "{version}");
+        assert!(matches!(first.line_spacing, Some(s) if (s - 0.56).abs() < 1e-9), "{version}: {:?}", first.line_spacing);
+        assert_eq!(second.line_spacing, None, "{version}");
+        let runs: Vec<(&str, u16, bool)> = first.runs.iter().map(|r| (r.text.as_str(), r.weight, r.italic)).collect();
+        assert_eq!(runs, [("Hi ", 400, false), ("\u{e9}\u{2019}", 400, true), ("\n", 400, false), ("B", 700, false)], "{version}");
+        assert!(first.runs.iter().all(|r| r.font.as_deref() == Some("Face One")), "{version}");
+        // Runs of one font share its name.
+        assert!(std::sync::Arc::ptr_eq(first.runs[0].font.as_ref().unwrap(), first.runs[1].font.as_ref().unwrap()), "{version}");
+        assert!(first.runs.iter().all(|r| (r.size.unwrap() - 24.0).abs() < 0.01), "{version}");
+        assert!((second.runs[0].size.unwrap() - 10.0).abs() < 0.01, "{version}");
+        // The entry that sets no fill takes the object's; the one that does, its own.
+        assert_eq!(first.runs[0].fill, Some(Color::Cmyk([0.0, 0.0, 0.0, 1.0])), "{version}");
+        assert!(matches!(first.runs[1].fill, Some(Color::Rgb([r, g, b])) if r > 0.99 && g < 0.01 && b < 0.01), "{version}: {:?}", first.runs[1].fill);
+        assert!(first.runs[0].outline.is_none() && first.runs[1].outline.is_none(), "{version}");
+        let outline = first.runs[3].outline.as_ref().unwrap_or_else(|| panic!("{version}: no outline"));
+        assert!((outline.width - 2.0).abs() < 0.01, "{version}: {}", outline.width);
+    }
+}
+
+/// Paragraph text of version 16 and later carries the frame of its object, and styles that say
+/// nothing give runs that inherit the paragraph's.
+#[test]
+fn json_styled_paragraph_text_has_its_frame() {
+    use synth::Tx16Text;
+    for version in TEXT16_VERSIONS {
+        let mut t = Tx16Text::plain("one", false);
+        t.paras[0].base = look16("Face One", 12.0, 64);
+        let d = read(&text16_drawing(version, 6, &t), Limits::default()).unwrap_or_else(|e| panic!("{version}: {e}"));
+        assert_eq!(d.warnings, Vec::<Warning>::new(), "{version}");
+        let [text] = texts(&d)[..] else { panic!("{version}: {:?}", d.pages[0].layers[0].objects) };
+        let (w, h) = text.frame.unwrap();
+        assert!((w - 200.0).abs() < 0.01 && (h - 100.0).abs() < 0.01, "{version}: {w} {h}");
+        let run = &text.paragraphs[0].runs[0];
+        assert_eq!((run.text.as_str(), run.font.as_deref(), run.weight), ("one", Some("Face One"), 400), "{version}");
+    }
+}
+
+/// What a style asks for and is not read is told, not dropped: an underline, a shift, another
+/// spacing, a palette color, an unknown color model, a tab, and an unread fill.
+#[test]
+fn json_styled_text_tells_what_it_does_not_read() {
+    use synth::{Tx16Look, Tx16Text};
+    let check = |label: &str, edit: &dyn Fn(&mut Tx16Text), expect: Vec<Warning>| {
+        let mut t = Tx16Text::plain("ab", true);
+        edit(&mut t);
+        assert_eq!(read(&text16_drawing(2400, 4, &t), Limits::default()).unwrap().warnings, expect, "{label}");
+    };
+    check("clean", &|_| {}, vec![]);
+    check("tab", &|t| t.paras[0].chars[0].1 = synth::TxChar::Byte(b'\t'), vec![Warning::UnsupportedObjects]);
+    check("underline", &|t| t.paras[0].entries[0] = Tx16Look { underline: true, ..Tx16Look::default() }, vec![Warning::UnsupportedObjects]);
+    check("shift", &|t| t.paras[0].base = Tx16Look { shift: true, ..Tx16Look::default() }, vec![Warning::UnsupportedObjects]);
+    check("palette", &|t| t.paras[0].base.fill = Some("CMYK,PANTONE,0,0,0,100,100,x".into()), vec![Warning::UnsupportedObjects]);
+    check("model", &|t| t.paras[0].base.fill = Some("LAB,USER,1,2,3,100,x".into()), vec![Warning::UnknownColors]);
+    check("spacing", &|t| t.paras[0].extra = "\"interCharSpacing\":\"280000\"".into(), vec![Warning::UnsupportedObjects]);
+    check("indent", &|t| t.paras[0].extra = "\"leftMargin\":\"5\"".into(), vec![Warning::UnsupportedObjects]);
+    check("default word spacing", &|t| t.paras[0].extra = "\"interWordSpacing\":\"1000000\"".into(), vec![]);
+    check("no fill", &|t| t.paras[0].base.fill = Some(String::new()), vec![]);
+}
+
+/// Text set along a path, whose layout is not known, is left out and counted, and a chunk that is
+/// cut or damaged is a damaged object, not a panic or a partial text.
+#[test]
+fn json_styled_text_that_cannot_be_read_is_left_out() {
+    use synth::Tx16Text;
+    let mut t = Tx16Text::plain("abc", true);
+    t.on_path = true;
+    let d = read(&text16_drawing(2400, 4, &t), Limits::default()).unwrap();
+    assert!(texts(&d).is_empty());
+    assert_eq!((d.left_out.text, d.warnings), (1, vec![Warning::UnsupportedObjects]));
+    let t = Tx16Text::plain("abc", true);
+    let v = V(2400);
+    let whole = synth::txsm16(v, &t);
+    for cut in [0, 1, 0x61, 0x77, whole.len() / 2, whole.len() - 1] {
+        let object = synth::object(v, 4, &[(20, 1u32.to_le_bytes().to_vec()), (30, [v.coord(0.0), v.coord(0.0)].concat())], None);
+        let synth::Node::List(form, mut kids) = object else { panic!("not a list") };
+        kids.push(chunk(b"txsm", whole[..cut].to_vec()));
+        let d = read(&text_drawing(2400, vec![synth::Node::List(form, kids)]), Limits::default()).unwrap();
+        assert!(texts(&d).is_empty(), "{cut}");
+        assert_eq!(d.left_out.text, 1, "{cut}");
+        assert!(!d.warnings.is_empty(), "{cut}");
+    }
+}
+
+/// The text limit counts the paragraphs, styles and characters of version 16 and later text before
+/// they are built.
+#[test]
+fn json_styled_text_is_bounded_by_the_text_limit() {
+    use synth::Tx16Text;
+    let t = Tx16Text::plain(&"a".repeat(500), true);
+    let bytes = text16_drawing(2400, 4, &t);
+    let ok = read(&bytes, Limits::default()).unwrap();
+    assert_eq!(texts(&ok).len(), 1);
+    let tight = Limits { text: 100, ..Limits::default() };
+    let d = read(&bytes, tight).unwrap();
+    assert!(texts(&d).is_empty());
+    assert!(d.warnings.contains(&Warning::TooDeep), "{:?}", d.warnings);
+}
+
+proptest! {
+    /// Any edit of the `txsm` chunk of version 16 and later text is read or left out, never a panic.
+    #[test]
+    fn never_panics_on_mutated_json_styled_text(
+        version in prop::sample::select(TEXT16_VERSIONS.to_vec()),
+        artistic: bool,
+        cut in any::<usize>(),
+        edits in prop::collection::vec((any::<usize>(), any::<u8>()), 0..16),
+    ) {
+        let v = V(version);
+        let mut t = synth::Tx16Text::plain("some text", artistic);
+        t.paras[0].entries.push(look16("Face", 12.0, 256));
+        t.paras[0].chars[2].0 = 1;
+        let mut body = synth::txsm16(v, &t);
+        let n = body.len();
+        for (at, b) in edits {
+            body[at % n] = b;
+        }
+        body.truncate(cut % (n + 1));
+        let kind = if artistic { 4 } else { 6 };
+        let synth::Node::List(form, mut kids) = synth::object(v, kind, &[(30, vec![0; 8])], None) else { panic!("not a list") };
+        kids.push(chunk(b"txsm", body));
+        let _ = read(&text_drawing(version, vec![synth::Node::List(form, kids)]), Limits::default());
     }
 }
 

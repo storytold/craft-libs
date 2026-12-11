@@ -3,7 +3,7 @@
 //! packages of versions 14 on with their data streams, then pages, layers, guidelines, groups,
 //! curves, rectangles, ellipses, arcs and polygons with uniform fills and outlines, bitmaps
 //! from version 6 with their transparency masks, and the artistic and paragraph text of versions
-//! 7 to 15. It also reads
+//! 7 and later. It also reads
 //! `.cmx` exchange files with 32-bit coordinates ([`read_cmx`]): their pages, layers, groups and
 //! curves with uniform fills and outlines. [`preview()`] gives the picture a `.cdr` file keeps of its
 //! drawing, without reading the drawing.
@@ -26,6 +26,7 @@ mod cmx;
 mod cmx_write;
 mod geometry;
 mod inline;
+mod json;
 mod layout;
 mod limits;
 pub mod model;
@@ -39,6 +40,7 @@ pub mod synth;
 #[cfg(any(test, feature = "synth"))]
 pub mod synth_cmx;
 mod text;
+mod text16;
 mod wl;
 mod write;
 mod zip;

@@ -846,6 +846,200 @@ pub fn text_object(v: V, kind: u32, args: &[(u32, Vec<u8>)], matrix: Option<[f64
     }
 }
 
+/// What a character style entry of a [`Tx16Para`] sets as `character` members (R92 to R93).
+#[derive(Clone, Debug, Default)]
+pub struct Tx16Look {
+    pub font: Option<String>,
+    /// Points.
+    pub size: Option<f64>,
+    /// In CorelDRAW's own weights: 64 regular, 4096 bold.
+    pub weight: Option<u32>,
+    pub italic: Option<bool>,
+    pub charset: Option<u16>,
+    pub underline: bool,
+    /// A horizontal shift, which the reader does not read.
+    pub shift: bool,
+    /// The fill's `primaryColor` text, such as `RGB255,USER,255,0,0,100,id`; `Some("")` writes a
+    /// fill of type 0 (none).
+    pub fill: Option<String>,
+    /// The outline's width in points and its `color` text.
+    pub outline: Option<(f64, String)>,
+}
+
+impl Tx16Look {
+    fn json(&self, paragraph: &str) -> String {
+        let q = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
+        let mut latin = Vec::new();
+        if let Some(f) = &self.font {
+            latin.push(format!("\"font\":{}", q(f)));
+        }
+        if let Some(c) = self.charset {
+            latin.push(format!("\"charset\":\"{c}\""));
+        }
+        if let Some(s) = self.size {
+            latin.push(format!("\"size\":\"{}\"", (s * 254_000.0 / 72.0).round()));
+        }
+        if let Some(w) = self.weight {
+            latin.push(format!("\"weight\":\"{w}\""));
+        }
+        if let Some(i) = self.italic {
+            latin.push(format!("\"italic\":\"{}\"", u8::from(i)));
+        }
+        if self.underline {
+            latin.push("\"underline\":\"1\"".to_string());
+        }
+        let mut character = Vec::new();
+        if !latin.is_empty() {
+            character.push(format!("\"latin\":{{{}}}", latin.join(",")));
+        }
+        match self.fill.as_deref() {
+            Some("") => character.push("\"fill\":{\"type\":\"0\"}".to_string()),
+            Some(c) => character.push(format!("\"fill\":{{\"type\":\"1\",\"primaryColor\":{}}}", q(c))),
+            None => {}
+        }
+        if let Some((w, c)) = &self.outline {
+            character.push(format!("\"outline\":{{\"width\":\"{}\",\"color\":{}}}", (w * 254_000.0 / 72.0).round(), q(c)));
+        }
+        if self.shift {
+            character.push("\"h_shift\":\"59\"".to_string());
+        }
+        let mut members = vec![format!("\"character\":{{{}}}", character.join(","))];
+        if !paragraph.is_empty() {
+            members.push(format!("\"paragraph\":{{{paragraph}}}"));
+        }
+        format!("{{{}}}", members.join(","))
+    }
+}
+
+/// A paragraph of a [`Tx16Text`]: its own style, its character style entries (the first is the
+/// paragraph's own) and each character with the number of its entry.
+#[derive(Clone, Debug, Default)]
+pub struct Tx16Para {
+    pub base: Tx16Look,
+    /// The `justify` member.
+    pub justify: Option<u32>,
+    /// The `interLineSpacing` member, in millionths.
+    pub line_spacing: Option<u32>,
+    /// Further `paragraph` members, as `"name":"value"` text separated by commas.
+    pub extra: String,
+    pub entries: Vec<Tx16Look>,
+    pub chars: Vec<(u8, TxChar)>,
+}
+
+/// The text of a [`txsm16`] chunk.
+#[derive(Clone, Debug, Default)]
+pub struct Tx16Text {
+    pub artistic: bool,
+    pub paras: Vec<Tx16Para>,
+    /// The byte after each paragraph that puts text on a path.
+    pub on_path: bool,
+}
+
+impl Tx16Text {
+    /// One paragraph holding `text` as bytes, in one entry that sets nothing.
+    pub fn plain(text: &str, artistic: bool) -> Tx16Text {
+        let para =
+            Tx16Para { entries: vec![Tx16Look::default()], chars: text.bytes().map(|b| (0, TxChar::Byte(b))).collect(), ..Tx16Para::default() };
+        Tx16Text { artistic, paras: vec![para], on_path: false }
+    }
+}
+
+/// The body of a `txsm` chunk of `v` (16 and later) holding `t` (R90, R91): JSON texts in UTF-16
+/// in version 16 and in UTF-8 after it.
+pub fn txsm16(v: V, t: &Tx16Text) -> Vec<u8> {
+    let u32s = |vals: &[u32]| -> Vec<u8> { vals.iter().flat_map(|x| x.to_le_bytes()).collect() };
+    let format = match v.0 {
+        ..1700 => 12,
+        1700..2200 => 13,
+        _ => 14,
+    };
+    let doc = |json: &str| -> Vec<u8> {
+        if v.0 < 1700 {
+            let units: Vec<u16> = json.encode_utf16().collect();
+            let mut b = (units.len() as u32).to_le_bytes().to_vec();
+            b.extend(units.iter().flat_map(|u| u.to_le_bytes()));
+            b
+        } else {
+            let mut b = (json.len() as u32).to_le_bytes().to_vec();
+            b.extend(json.as_bytes());
+            b
+        }
+    };
+    let mut b = u32s(&[if t.artistic { u32::MAX } else { 0 }, 1, 0, 1, 8, format, 0, 3, 0, 1800, 256, 256]);
+    b.push(0);
+    for m in [1.0f64, 0.0, 0.0, 0.0, 1.0, 0.0] {
+        b.extend(m.to_le_bytes());
+    }
+    let count = t.paras.len() as u32;
+    if t.artistic {
+        b.extend([0; 12]);
+        b.extend(u32s(&[count, 1]));
+        b.extend([0; 2]);
+    } else {
+        b.extend([0; 28]);
+        b.extend(doc("{\"frame\":{\"columns\":\"1000,0\"}}"));
+        b.extend(u32s(&[count, 1]));
+        b.push(0);
+    }
+    for (n, p) in t.paras.iter().enumerate() {
+        let mut paragraph = Vec::new();
+        if let Some(j) = p.justify {
+            paragraph.push(format!("\"justify\":\"{j}\""));
+        }
+        if let Some(s) = p.line_spacing {
+            paragraph.push(format!("\"interLineSpacing\":\"{s}\""));
+        }
+        if !p.extra.is_empty() {
+            paragraph.push(p.extra.clone());
+        }
+        b.extend(doc(&p.base.json(&paragraph.join(","))));
+        b.extend(u32s(&[p.entries.len() as u32]));
+        for (i, e) in p.entries.iter().enumerate() {
+            let chars = p.chars.iter().filter(|c| usize::from(c.0) == i).count() + usize::from(i == 0);
+            b.extend((chars as u16).to_le_bytes());
+            if i == 0 {
+                b.extend([0, 0, 4, 0]);
+                b.extend(u32s(&[3]));
+                b.extend("ENU".encode_utf16().flat_map(u16::to_le_bytes));
+            } else {
+                b.extend([0xff, 0x3f, 0x10, 0]);
+            }
+            b.extend(doc(&e.json("")));
+        }
+        b.extend(u32s(&[p.chars.len() as u32]));
+        let mut text = Vec::new();
+        for (style, c) in &p.chars {
+            b.extend([u8::from(matches!(c, TxChar::Wide(_))), 0, style << 1, 0, 0, 0, 0, 0]);
+            match c {
+                TxChar::Byte(x) => text.push(*x),
+                TxChar::Wide(u) => text.extend(u.to_le_bytes()),
+            }
+        }
+        b.extend(u32s(&[text.len() as u32]));
+        b.extend(text);
+        b.push(u8::from(t.on_path));
+        if n + 1 < t.paras.len() {
+            b.extend(u32s(&[n as u32 + 2]));
+            b.push(0);
+        }
+    }
+    if format >= 14 {
+        b.extend(u32s(&[0]));
+    }
+    b
+}
+
+/// A text object list of `v` (16 and later) like [`text_object`], whose `txsm` chunk holds `t`.
+pub fn text_object16(v: V, kind: u32, args: &[(u32, Vec<u8>)], matrix: Option<[f64; 6]>, t: &Tx16Text) -> Node {
+    match object(v, kind, args, matrix) {
+        Node::List(form, mut kids) => {
+            kids.push(chunk(b"txsm", txsm16(v, t)));
+            Node::List(form, kids)
+        }
+        other => other,
+    }
+}
+
 /// The coordinates argument (30) of a paragraph text's frame of `w` × `h` points (R81): 4 bytes,
 /// then the width and height.
 pub fn frame_arg(v: V, w: f64, h: f64) -> (u32, Vec<u8>) {

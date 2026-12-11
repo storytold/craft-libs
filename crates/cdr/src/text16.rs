@@ -1,0 +1,407 @@
+//! Artistic and paragraph text of versions 16 and later: a `txsm` chunk whose paragraph and
+//! character styles are JSON texts (R90 to R94). The chunk's header, paragraphs, style entries and
+//! characters are read as R90 and R91 say, the styles' members as R92 to R94 say.
+//!
+//! Each paragraph holds its own style (`character` and `paragraph` members), a list of character
+//! style entries whose `character` members replace the paragraph's, and its characters, each with
+//! the number of the entry it takes. An entry's value for a member is looked up first in the entry,
+//! then in the paragraph's style.
+
+use crate::bytes::Rd;
+use crate::json::{self, Value};
+use crate::model::{Cap, Color, Join, Outline};
+use crate::records::MAX_NAME;
+use crate::text::{Refused, Unit};
+
+/// The first version whose text is read here (R90).
+pub(crate) const FIRST: u16 = 1600;
+/// The byte of the chunk where the matrix ends and the version-dependent header starts (R90).
+const AFTER_MATRIX: usize = 0x61;
+/// The format word's offset (R90), and the first format that ends its chunk with a u32.
+const FORMAT_AT: usize = 0x14;
+const FORMAT_WITH_TAIL: u32 = 14;
+/// Most bytes (or UTF-16 units, in version 16) of one JSON text, and most values it may hold.
+const MAX_JSON: usize = 1 << 20;
+const MAX_NODES: usize = 1 << 16;
+/// The smallest paragraph (R90): a style of `{}`, three counts, the path byte.
+const MIN_PARAGRAPH: usize = 4 + 2 + 4 + 4 + 4 + 1;
+/// The smallest style entry (R91): the u16 count, two u16 flags, a JSON length and `{}`.
+const MIN_ENTRY: usize = 6 + 4 + 2;
+/// The units of CorelDRAW's lengths in an inch (R5).
+const UNITS_PER_INCH: f64 = 254_000.0;
+
+/// What a style says about the fill or outline.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Paint<T> {
+    /// It says nothing: the object's own paint applies.
+    Inherit,
+    /// None.
+    Clear,
+    Set(T),
+    /// A kind of paint that is not read.
+    Unread,
+}
+
+/// What one character style entry gives its characters, over its paragraph's style (R92).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Look {
+    pub(crate) font: Option<String>,
+    /// The Windows character set of the Latin script (R92), which reads the characters stored as
+    /// bytes.
+    pub(crate) charset: u16,
+    /// In points.
+    pub(crate) size: Option<f64>,
+    pub(crate) weight: u16,
+    pub(crate) italic: bool,
+    pub(crate) fill: Paint<Color>,
+    pub(crate) outline: Paint<Outline>,
+    /// Turned or shifted characters, or an underline, overline, strikethrough or script position:
+    /// not read.
+    pub(crate) moved: bool,
+    pub(crate) decorated: bool,
+    /// A color in a model that is not read (shown black), and one whose palette or tint is not
+    /// read (shown at full strength).
+    pub(crate) unknown_color: bool,
+    pub(crate) inexact_color: bool,
+}
+
+/// A paragraph of version 16 or later text.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Para {
+    /// The paragraph style's `justify` (R94).
+    pub(crate) align: Option<u32>,
+    /// The paragraph style's line spacing as a fraction of the font's line height (R94).
+    pub(crate) line_spacing: Option<f64>,
+    /// Spacing, indents, bullets, drop caps or hyphenation that are not read.
+    pub(crate) unread: bool,
+    /// One for each style entry; a paragraph without entries has its style's own.
+    pub(crate) looks: Vec<Look>,
+    pub(crate) chars: Vec<(usize, Unit)>,
+}
+
+/// The paragraphs of a chunk, and what they take of the read's text limit.
+pub(crate) struct Read {
+    pub(crate) paras: Vec<Para>,
+    pub(crate) taken: usize,
+}
+
+/// What a parse may still take of the text limit, counted before the data is read.
+struct Count {
+    left: usize,
+    over: bool,
+}
+
+impl Count {
+    fn take(&mut self, n: usize) -> Result<(), Refused> {
+        match self.left.checked_sub(n) {
+            Some(left) => {
+                self.left = left;
+                Ok(())
+            }
+            None => {
+                self.over = true;
+                Err(Refused::Limit)
+            }
+        }
+    }
+}
+
+fn num(v: Option<&Value>) -> Option<f64> {
+    v?.as_str()?.trim().parse::<f64>().ok().filter(|n| n.is_finite())
+}
+
+fn nonzero(v: Option<&Value>) -> bool {
+    num(v).is_some_and(|n| n != 0.0)
+}
+
+/// A JSON text: a u32 length, in bytes, or in UTF-16 units when the text starts with `{` and a zero
+/// byte (version 16), then the text up to a NUL (R92).
+fn document(r: &mut Rd, count: &mut Count) -> Result<Value, Refused> {
+    let n = r.u32().ok_or(Refused::Damaged)? as usize;
+    if !(2..=MAX_JSON).contains(&n) {
+        return Err(Refused::Damaged);
+    }
+    // Each text takes one unit of the limit, and one more for every KiB.
+    count.take(1 + n / 1024)?;
+    let wide = r.clone().bytes(2).is_some_and(|b| b[1] == 0);
+    let raw = r.bytes(if wide { n * 2 } else { n }).ok_or(Refused::Damaged)?;
+    let text = if wide {
+        let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|u| *u != 0).collect();
+        String::from_utf16(&units).map_err(|_| Refused::Damaged)?
+    } else {
+        let end = raw.iter().position(|b| *b == 0).unwrap_or(raw.len());
+        std::str::from_utf8(raw.get(..end).ok_or(Refused::Damaged)?).map_err(|_| Refused::Damaged)?.to_string()
+    };
+    json::parse(&text, MAX_NODES).ok_or(Refused::Damaged)
+}
+
+/// The `chars` bytes of a paragraph (R91): a byte for each character, two for one whose flags have
+/// bit 0 set, which is a UTF-16LE unit. The sum must be the text's length.
+fn units(descs: &[u8], text: &[u8]) -> Option<Vec<(usize, Unit)>> {
+    let descs = descs.as_chunks::<8>().0;
+    let size = descs.iter().try_fold(0usize, |n, d| n.checked_add(if d[0] & 1 != 0 { 2 } else { 1 }))?;
+    if size != text.len() {
+        return None;
+    }
+    let mut r = Rd::new(text);
+    descs
+        .iter()
+        .map(|d| {
+            let unit = if d[0] & 1 != 0 { Unit::Wide(r.u16()?) } else { Unit::Byte(r.u8()?) };
+            Some((usize::from(d[2] >> 1), unit))
+        })
+        .collect()
+}
+
+/// The chunk `b` (R90), against the `left` paragraphs, style entries, JSON texts and characters
+/// the read may still take.
+pub(crate) fn txsm(b: &[u8], left: usize) -> Result<Read, Refused> {
+    let mut count = Count { left, over: false };
+    match parse(b, &mut count) {
+        Ok(paras) => Ok(Read { paras, taken: left - count.left }),
+        Err(Refused::Damaged) if count.over => Err(Refused::Limit),
+        Err(e) => Err(e),
+    }
+}
+
+fn parse(b: &[u8], count: &mut Count) -> Result<Vec<Para>, Refused> {
+    let damaged = Refused::Damaged;
+    let mut r = Rd::new(b);
+    let artistic = r.u32().ok_or(damaged)? != 0;
+    let format = Rd::at(b, FORMAT_AT).u32().ok_or(damaged)?;
+    r.skip(AFTER_MATRIX - 4).ok_or(damaged)?;
+    if artistic {
+        r.skip(12).ok_or(damaged)?;
+    } else {
+        r.skip(28).ok_or(damaged)?;
+        // The frame's own JSON (R90).
+        document(&mut r, count)?;
+    }
+    let paragraphs = r.u32().ok_or(damaged)? as usize;
+    // A paragraph number, then a byte, or in artistic text two.
+    r.skip(if artistic { 6 } else { 5 }).ok_or(damaged)?;
+    if paragraphs > r.left() / MIN_PARAGRAPH {
+        return Err(damaged);
+    }
+    count.take(paragraphs)?;
+    let mut paras = Vec::with_capacity(paragraphs);
+    for n in 0..paragraphs {
+        let style = document(&mut r, count)?;
+        let entries = r.u32().ok_or(damaged)? as usize;
+        if entries > r.left() / MIN_ENTRY {
+            return Err(damaged);
+        }
+        count.take(entries)?;
+        let mut looks = Vec::with_capacity(entries.max(1));
+        for _ in 0..entries {
+            // The count of characters, the flags of the members the entry sets, and flags of which
+            // bit 2 says a locale follows: a u32 length and that many UTF-16 units.
+            let flags = r.skip(4).and_then(|()| r.u16()).ok_or(damaged)?;
+            if flags & 4 != 0 {
+                let units = r.u32().ok_or(damaged)? as usize;
+                r.skip(units.checked_mul(2).ok_or(damaged)?).ok_or(damaged)?;
+            }
+            let entry = document(&mut r, count)?;
+            looks.push(look(&style, &entry));
+        }
+        if looks.is_empty() {
+            looks.push(look(&style, &style));
+        }
+        let chars = r.u32().ok_or(damaged)? as usize;
+        if chars > r.left() / 8 {
+            return Err(damaged);
+        }
+        count.take(chars)?;
+        let descs = r.bytes(chars * 8).ok_or(damaged)?;
+        let size = r.u32().ok_or(damaged)? as usize;
+        let text = r.bytes(size).ok_or(damaged)?;
+        let chars = units(descs, text).ok_or(damaged)?;
+        // The byte that puts text on a path, whose layout no sample shows (R90).
+        if r.u8().ok_or(damaged)? != 0 {
+            return Err(Refused::Unsupported);
+        }
+        if n + 1 < paragraphs {
+            r.skip(5).ok_or(damaged)?;
+        }
+        let paragraph = style.get("paragraph");
+        let align = num(paragraph.and_then(|p| p.get("justify"))).filter(|a| (0.0..64.0).contains(a)).map(|a| a as u32);
+        let by_percent = !nonzero(paragraph.and_then(|p| p.get("spacingMethod")));
+        let line_spacing = num(paragraph.and_then(|p| p.get("interLineSpacing"))).map(|s| s / 1e6).filter(|s| *s > 0.0 && by_percent);
+        paras.push(Para { align, line_spacing, unread: unread(paragraph, by_percent), looks, chars });
+    }
+    if format >= FORMAT_WITH_TAIL && r.u32().ok_or(damaged)? != 0 {
+        return Err(Refused::Unsupported);
+    }
+    if r.left() != 0 {
+        return Err(damaged);
+    }
+    Ok(paras)
+}
+
+/// Whether a paragraph's style asks for what the reader does not read (R94): a spacing in other
+/// than percent, spacing between characters or words, indents, a bullet, a drop cap or hyphenation.
+fn unread(p: Option<&Value>, by_percent: bool) -> bool {
+    let Some(p) = p else { return false };
+    let word = num(p.get("interWordSpacing")).is_some_and(|w| w != 1e6);
+    !by_percent
+        || word
+        || [
+            "interCharSpacing",
+            "bulletOn",
+            "dropCapOn",
+            "autoHyphenate",
+            "leftMargin",
+            "rightMargin",
+            "firstLineIndent",
+            "hangingIndent",
+            "restOfLinesIndent",
+        ]
+        .iter()
+        .any(|k| nonzero(p.get(k)))
+}
+
+/// A member of a style's `character`: the entry's, else the paragraph style's.
+fn pick<'a>(entry: &'a Value, base: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    let find = |root: &'a Value| path.iter().try_fold(root.get("character")?, |v, k| v.get(k));
+    find(entry).or_else(|| find(base))
+}
+
+/// CorelDRAW's weight (powers of four, 64 regular) as 100 to 900.
+fn css_weight(w: f64) -> u16 {
+    if !(w.is_finite() && w >= 1.0) {
+        return 400;
+    }
+    100 + 100 * (w.log2() / 2.0).round().clamp(0.0, 8.0) as u16
+}
+
+/// A color written `MODEL,PALETTE,values...,tint,id` (R93), with whether its palette is the user's
+/// and its tint 100.
+fn color(text: &str) -> Option<(Color, bool)> {
+    let mut parts = text.split(',');
+    let model = parts.next()?;
+    let palette = parts.next()?;
+    let (count, max) = match model {
+        "RGB255" => (3, 255.0),
+        "CMYK" => (4, 100.0),
+        "CMYK255" => (4, 255.0),
+        _ => return None,
+    };
+    let mut values = [0f32; 4];
+    for v in values.iter_mut().take(count) {
+        *v = (parts.next()?.trim().parse::<f32>().ok().filter(|v| v.is_finite())? / max).clamp(0.0, 1.0);
+    }
+    let tint = parts.next().and_then(|t| t.trim().parse::<f64>().ok());
+    let color = match model {
+        "RGB255" => Color::Rgb([values[0], values[1], values[2]]),
+        _ => Color::Cmyk(values),
+    };
+    Some((color, palette == "USER" && tint == Some(100.0)))
+}
+
+fn look(base: &Value, entry: &Value) -> Look {
+    let at = |path: &[&str]| pick(entry, base, path);
+    let text = |path: &[&str]| at(path).and_then(Value::as_str);
+    let mut out = Look {
+        font: text(&["latin", "font"]).map(|f| f.chars().take(MAX_NAME).collect()),
+        charset: num(at(&["latin", "charset"])).filter(|c| (0.0..=65535.0).contains(c)).map_or(0, |c| c as u16),
+        size: num(at(&["latin", "size"])).map(|s| s * 72.0 / UNITS_PER_INCH).filter(|s| *s > 0.0),
+        weight: css_weight(num(at(&["latin", "weight"])).unwrap_or(64.0)),
+        italic: nonzero(at(&["latin", "italic"])),
+        fill: Paint::Inherit,
+        outline: Paint::Inherit,
+        moved: ["h_shift", "v_shift", "angle"].iter().any(|k| nonzero(at(&[*k]))),
+        decorated: ["underline", "overline", "strikeout", "script"].iter().any(|k| nonzero(at(&["latin", *k]))),
+        unknown_color: false,
+        inexact_color: false,
+    };
+    let (mut unknown, mut inexact) = (false, false);
+    let mut paint = |text: Option<&str>| match text.and_then(color) {
+        Some((c, exact)) => {
+            inexact |= !exact;
+            c
+        }
+        None => {
+            unknown = true;
+            Color::Rgb([0.0; 3])
+        }
+    };
+    match text(&["fill", "type"]) {
+        Some("0") => out.fill = Paint::Clear,
+        Some("1") => out.fill = Paint::Set(paint(text(&["fill", "primaryColor"]))),
+        Some(_) => out.fill = Paint::Unread,
+        None => {}
+    }
+    if let Some(width) = num(at(&["outline", "width"])) {
+        out.outline = if width <= 0.0 {
+            Paint::Clear
+        } else {
+            let color = paint(text(&["outline", "color"]));
+            Paint::Set(Outline {
+                width: width * 72.0 / UNITS_PER_INCH,
+                color,
+                cap: match num(at(&["outline", "endCaps"])) {
+                    Some(1.0) => Cap::Round,
+                    Some(2.0) => Cap::Square,
+                    _ => Cap::Butt,
+                },
+                join: match num(at(&["outline", "joinType"])) {
+                    Some(1.0) => Join::Round,
+                    Some(2.0) => Join::Bevel,
+                    _ => Join::Miter,
+                },
+                dashes: Vec::new(),
+                behind_fill: nonzero(at(&["outline", "behindFill"])),
+                scale_with: nonzero(at(&["outline", "scaleWithObject"])),
+            })
+        };
+    }
+    // A dash pattern is not read.
+    if nonzero(at(&["outline", "dashDotSpec"])) && matches!(out.outline, Paint::Set(_)) {
+        out.decorated = true;
+    }
+    out.unknown_color = unknown;
+    out.inexact_color = inexact;
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn weights_are_powers_of_four() {
+        assert_eq!([1.0, 16.0, 64.0, 256.0, 1024.0, 4096.0, 65536.0].map(css_weight), [100, 300, 400, 500, 600, 700, 900]);
+        assert_eq!(css_weight(f64::NAN), 400);
+        assert_eq!(css_weight(1e300), 900);
+    }
+
+    #[test]
+    fn colors_read_by_model() {
+        assert_eq!(color("RGB255,USER,255,0,51,100,x"), Some((Color::Rgb([1.0, 0.0, 0.2]), true)));
+        assert_eq!(color("CMYK,USER,0,50,100,10,100,x"), Some((Color::Cmyk([0.0, 0.5, 1.0, 0.1]), true)));
+        assert_eq!(color("CMYK255,USER,255,0,0,0,100,x").map(|c| c.1), Some(true));
+        // Another palette or a tint is read but not exactly.
+        assert_eq!(color("CMYK,LIB,0,0,0,100,100,x").map(|c| c.1), Some(false));
+        assert_eq!(color("CMYK,USER,0,0,0,100,50,x").map(|c| c.1), Some(false));
+        for bad in ["", "RGB255", "LAB,USER,1,2,3,100", "RGB255,USER,1,2", "RGB255,USER,a,2,3,100"] {
+            assert_eq!(color(bad), None, "{bad:?}");
+        }
+    }
+
+    proptest! {
+        /// Any bytes, and any edit of a chunk that reads, end in a result without a panic.
+        #[test]
+        fn never_panics(bytes in proptest::collection::vec(any::<u8>(), 0..800), version in 1600u16..2800, edits in proptest::collection::vec((any::<usize>(), any::<u8>()), 0..8)) {
+            let _ = txsm(&bytes, usize::MAX);
+            let t = crate::synth::Tx16Text::plain("text", true);
+            let mut b = crate::synth::txsm16(crate::synth::V(version), &t);
+            prop_assert!(txsm(&b, usize::MAX).is_ok());
+            let n = b.len();
+            for (at, v) in edits {
+                b[at % n] = v;
+            }
+            let _ = txsm(&b, usize::MAX);
+        }
+    }
+}
