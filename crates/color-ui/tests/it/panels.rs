@@ -2330,3 +2330,32 @@ fn the_info_panel_shows_memory_sizes_only_for_a_document_that_supplies_them() {
         assert!(fixture.by_label(expected).is_some(), "the readout is available to assistive technology");
     }
 }
+
+/// The host's status lines take the document line's place, in the host's order, before the samplers; an empty list
+/// shows no status line at all.
+#[trial]
+fn the_info_panel_shows_the_hosts_status_lines_in_place_of_the_document_line() {
+    use craft_color_ui::ui::{InfoDocumentSizes, InfoPanel, InfoReadings};
+
+    let painted = |lines: Option<Vec<Label>>| {
+        let mut fixture = Fixture::new(move |ui| {
+            let sizes = Some(InfoDocumentSizes::new("351.6K", "468.8K"));
+            let readings = InfoReadings::new().document(Some([400, 300])).document_sizes(sizes).status_lines(lines.as_deref());
+            let _ = InfoPanel::new("Info", &readings).show(ui);
+        });
+        fixture.room(COLOR_ROOM).settle();
+        fixture.texts().iter().map(|run| (run.text.clone(), run.rect)).collect::<Vec<_>>()
+    };
+    let find = |runs: &[(String, egui::Rect)], text: &str| runs.iter().find(|(run, _)| run == text).map(|(_, rect)| *rect);
+
+    let runs = painted(Some(vec![Label::from("Doc: 351.6K/468.8K"), Label::from("2 Layers"), Label::from("Brush")]));
+    let rects: Vec<_> =
+        ["Doc: 351.6K/468.8K", "2 Layers", "Brush"].iter().map(|text| find(&runs, text).unwrap_or_else(|| panic!("{text} shows"))).collect();
+    assert!(rects.windows(2).all(|pair| pair[1].top() >= pair[0].bottom()), "the lines stack in the host's order: {rects:?}");
+    let layers_alone = painted(Some(vec![Label::from("2 Layers")]));
+    assert!(find(&layers_alone, "2 Layers").is_some(), "a host's line shows");
+    assert!(!layers_alone.iter().any(|(text, _)| text.starts_with("Doc:")), "the host's lines replace the document line");
+    let none = painted(Some(Vec::new()));
+    assert!(!none.iter().any(|(text, _)| text.starts_with("Doc:")), "an empty list shows no status line");
+    assert!(find(&painted(None), "Doc: 351.6K/468.8K").is_some(), "without host lines the document line stays");
+}

@@ -154,6 +154,9 @@ pub struct InfoReadings<'a> {
     pub document: Option<[u32; 2]>,
     /// The document's memory sizes to show in place of its dimensions, when a document is present.
     pub document_sizes: Option<InfoDocumentSizes>,
+    /// The host's status lines, in order, to show in place of the document line; `None` keeps the document line and
+    /// an empty list shows no status lines at all.
+    pub status_lines: Option<&'a [Label]>,
     /// The colour samplers' readouts with their position labels.
     pub samplers: &'a [(SamplerReadout, [Label; 2])],
 }
@@ -206,6 +209,13 @@ impl<'a> InfoReadings<'a> {
         self
     }
 
+    /// Sets the status lines shown in place of the document line, or `None` for the document line.
+    #[must_use]
+    pub fn status_lines(mut self, lines: Option<&'a [Label]>) -> Self {
+        self.status_lines = lines;
+        self
+    }
+
     /// Sets the samplers.
     #[must_use]
     pub fn samplers(mut self, samplers: &'a [(SamplerReadout, [Label; 2])]) -> Self {
@@ -230,8 +240,9 @@ impl InfoDocumentSizes {
 
 /// A read-only panel of blocks, a rule between them, each block two equal halves of labelled readouts: RGB beside CMYK
 /// (in percent), the Ruler tool's measure (the angle A beside the length L, or a protractor's arms L1 and L2 stacked
-/// beside it), X/Y beside W/H, the document's dimensions or memory sizes, then a position block and a colour block per
-/// sampler; a dash for a missing value; `document: None` shows "No document" as a centred notice in place of the blocks.
+/// beside it), X/Y beside W/H, the document's dimensions or memory sizes (or the host's status lines in their place),
+/// then a position block and a colour block per sampler; a dash for a missing value; `document: None` shows
+/// "No document" as a centred notice in place of the blocks.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern)]
 pub struct InfoPanel<'a> {
@@ -403,12 +414,21 @@ impl<'a> InfoPanel<'a> {
                         block(ui, readings);
                     }
                 }
-                let size = match &readings.document_sizes {
-                    Some(sizes) => words.document_sizes.fill(&[("flattened", sizes.flattened.as_str()), ("layered", sizes.layered.as_str())]),
-                    None => words.document.fill(&[("width", &width.to_string()), ("height", &height.to_string())]),
-                };
-                Divider::horizontal().show(ui);
-                Text::new(Label::from(size)).show(ui);
+                if let Some(lines) = readings.status_lines {
+                    if !lines.is_empty() {
+                        Divider::horizontal().show(ui);
+                    }
+                    for line in lines {
+                        Text::new(line.clone()).show(ui);
+                    }
+                } else {
+                    let size = match &readings.document_sizes {
+                        Some(sizes) => words.document_sizes.fill(&[("flattened", sizes.flattened.as_str()), ("layered", sizes.layered.as_str())]),
+                        None => words.document.fill(&[("width", &width.to_string()), ("height", &height.to_string())]),
+                    };
+                    Divider::horizontal().show(ui);
+                    Text::new(Label::from(size)).show(ui);
+                }
                 for (readout, position) in readings.samplers {
                     Divider::horizontal().show(ui);
                     Text::new(Label::from(format!("#{}", readout.number))).show(ui);
