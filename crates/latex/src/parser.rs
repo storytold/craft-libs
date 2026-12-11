@@ -171,6 +171,9 @@ struct Ctx {
     align: Option<Align>,
 }
 
+/// The document's `\newtheorem` display names, shared by the parsers of its table cells.
+pub(super) type Theorems = std::rc::Rc<std::collections::HashMap<String, String>>;
+
 pub(super) struct Parser<'a> {
     pub(super) t: &'a [Tok],
     pub(super) pos: usize,
@@ -191,10 +194,17 @@ pub(super) struct Parser<'a> {
     /// Sectioning levels in use: `\part`/`\chapter` push `\section` down.
     top: u8,
     /// Display names of the document's `\newtheorem` environments, by environment name.
-    theorems: std::collections::HashMap<String, String>,
+    theorems: Theorems,
 }
 
 impl<'a> Parser<'a> {
+    /// A parser for part of the same document (a table cell), which knows its `\newtheorem` names.
+    pub(super) fn with_theorems(t: &'a [Tok], depth: usize, theorems: &Theorems) -> Parser<'a> {
+        let mut p = Parser::new(t, depth);
+        p.theorems = Theorems::clone(theorems);
+        p
+    }
+
     pub(super) fn new(t: &'a [Tok], depth: usize) -> Parser<'a> {
         Parser {
             t,
@@ -209,7 +219,7 @@ impl<'a> Parser<'a> {
             depth,
             meta: Default::default(),
             top: 0,
-            theorems: std::collections::HashMap::new(),
+            theorems: std::rc::Rc::default(),
         }
     }
 
@@ -299,6 +309,15 @@ impl<'a> Parser<'a> {
 
     /// The tokens of an optional `[…]` argument, if one follows.
     pub(super) fn opt_arg(&mut self) -> Option<String> {
+        self.opt_arg_in(false)
+    }
+
+    /// [`Self::opt_arg`] that keeps inline and display math as `$…$`, for a title shown as text.
+    fn opt_arg_with_math(&mut self) -> Option<String> {
+        self.opt_arg_in(true)
+    }
+
+    fn opt_arg_in(&mut self, keep_math: bool) -> Option<String> {
         let t = self.t;
         let mut out = String::new();
         if let Some(p) = self.pending.take() {
@@ -343,6 +362,11 @@ impl<'a> Parser<'a> {
                 }
                 Tok::Open => out.push('{'),
                 Tok::Close => out.push('}'),
+                Tok::Math(m, _) if keep_math => {
+                    out.push('$');
+                    out.push_str(m);
+                    out.push('$');
+                }
                 // A control space (`\ `, or `\` before a tab or a line end) is a space, as TeX
                 // sets it in a label.
                 Tok::Cmd(c) if c == " " => out.push(' '),
@@ -924,7 +948,7 @@ impl<'a> Parser<'a> {
                 let spec: String = self.arg_source().chars().take(MAX_SPEC).collect();
                 let toks = self.until_end(name);
                 self.flush();
-                let t = table(toks, &spec, self.depth);
+                let t = table(toks, &spec, self.depth, &self.theorems);
                 if !t.rows.is_empty() {
                     self.blocks.push(FBlock::Table(t));
                 }
@@ -957,7 +981,7 @@ impl<'a> Parser<'a> {
     /// A float, box or theorem-like environment: its content in order, after the heading a
     /// theorem-like one gets.
     fn boxed(&mut self, name: &str) {
-        let opt = self.opt_arg();
+        let opt = self.opt_arg_with_math();
         if name == "minipage" {
             // `[position][height][inner position]`.
             let _ = self.opt_arg();
@@ -1093,7 +1117,7 @@ pub fn parse(src: &str) -> Flow {
     }
     let mut p = Parser::new(body, 0);
     p.meta = meta;
-    p.theorems = theorem_names(&toks);
+    p.theorems = std::rc::Rc::new(theorem_names(&toks));
     // `\part` and `\chapter` put `\section` one level down each.
     let uses = |names: [&str; 2]| body.iter().any(|t| matches!(t, Tok::Cmd(c) if names.contains(&c.as_str())));
     p.top = u8::from(uses(["part", "part*"])) + u8::from(uses(["chapter", "chapter*"]));

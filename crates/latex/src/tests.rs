@@ -660,7 +660,7 @@ fn a_tabular_row_keeps_the_cells_a_table_row_holds() {
     // document keeps MAX_COLS cells a row, so the rest are left out while parsing.
     let wide = vec!["\\multicolumn{63}{c}{x}"; 5000].join("&");
     let toks = tokenize(&format!("{wide}\\\\ a & b \\\\"));
-    let t = table::table(&toks, "", 0);
+    let t = table::table(&toks, "", 0, &Default::default());
     assert_eq!(t.rows.first().map(Vec::len), Some(craft_wordmodel::table::MAX_COLS));
     assert_eq!(t.rows.get(1).map(Vec::len), Some(2));
 }
@@ -745,4 +745,24 @@ fn many_nested_or_unclosed_newtheorems_stay_bounded() {
 fn a_built_in_theorem_keeps_its_optional_title() {
     let ps = texts("\\begin{document}\\begin{theorem}[Univalence] Equivalent types are equal.\\end{theorem}\\end{document}");
     assert!(ps[0].starts_with("Theorem (Univalence). "), "{ps:?}");
+}
+
+#[test]
+fn a_theorem_title_keeps_its_math() {
+    let built_in = texts("\\begin{document}\\begin{theorem}[Lemma of $x$] Body.\\end{theorem}\\end{document}");
+    assert!(built_in[0].starts_with("Theorem (Lemma of x"), "{built_in:?}");
+    let declared = texts("\\newtheorem{thm}{Theorem}\\begin{document}\\begin{thm}[$y$] Body.\\end{thm}\\end{document}");
+    assert!(declared[0].starts_with("Theorem (y"), "{declared:?}");
+    // Other optional arguments still read as before: math in an item label is not shown as `$…$`.
+    let item = texts("\\begin{document}\\begin{itemize}\\item[$\\bullet$] a\\end{itemize}\\end{document}");
+    assert!(item.iter().all(|t| !t.contains('$')), "{item:?}");
+}
+
+#[test]
+fn a_declared_theorem_in_a_table_cell_keeps_its_heading() {
+    let src = "\\newtheorem{thm}{Theorem}\\begin{document}\\begin{tabular}{l}\\begin{thm} Cell body.\\end{thm}\\end{tabular}\\end{document}";
+    let flow = parse(src);
+    let Some(FBlock::Table(t)) = flow.blocks.first() else { panic!("{:?}", flow.blocks) };
+    let text = t.rows[0][0].text();
+    assert!(text.contains("Theorem") && text.contains("Cell body"), "{text:?}");
 }
