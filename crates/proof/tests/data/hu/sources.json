@@ -1,5 +1,5 @@
 {
-  "origin": "Original synthetic test data written for craft-libs; no third-party rows",
+  "origin": "Word/value pairs exercised against the synthetic pack in crates/proof/tests/hungarian.rs; see README.md for overlap with the earlier recorded corpus",
   "fixtures": {
     "extended.tsv": {
       "kind": "spelling verdicts: case and Unicode normalization",
@@ -23,7 +23,7 @@
     }
   },
   "external_corpus_validation": {
-    "status": "pending policy approval; not fetched or published",
+    "status": "pending policy approval; not fetched or run by the TSV tests",
     "hunspell": {
       "version": "1.7.5",
       "source_archive_sha256": "833ee0cb129f7b933def265ea907f9ba4d0cfc5b52d838678eafceeec1adaa53"
@@ -37,5 +37,14 @@
       "MPL-2.0 (Magyar Ispell words)",
       "MPL-1.1 (Huhyphn breaks)"
     ]
+  },
+  "comparison_to_earlier_corpus": {
+    "earlier_revision": "88aab31cb43e1bdc487c39bb178d846fc24c45dd",
+    "replacement_revision": "07011ab66cac4563eddc04dab390a85ee21548e5",
+    "checked_in_rows": 69,
+    "matching_spelling_rows": 5,
+    "matching_hyphenation_rows": 3,
+    "matching_suggestion_rows": 0,
+    "scope": "Exact word/value match across the five TSVs, not an authorship or licence determination"
   }
 }

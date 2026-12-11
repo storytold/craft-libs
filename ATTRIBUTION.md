@@ -143,13 +143,21 @@ and the exact transfer revision are recorded in each vendored crate's SOURCE.jso
 
 ### Hungarian proofing regression data
 
-`crates/proof/tests/data/hu/` retains the small recorded test cases prepared for
-DesignCraft #1484 by Veress Róbert (macrobi), with AI assistance and human DTP
-review. They are test fixtures, not bundled dictionaries. Magyar Ispell-derived
-words use MPL-2.0; Huhyphn-derived break results use MPL-1.1. Source authors,
-oracle versions, checksums and full licence texts are recorded beside the TSVs.
-Production Hungarian data comes only from the independently pinned hu Language
-pack in craft-i18n, including that pack's original author and licence notices.
+`crates/proof/tests/data/hu/` contains 69 small test rows for the synthetic
+pack defined in `crates/proof/tests/hungarian.rs`, not bundled dictionaries.
+Commit `07011ab66cac4563eddc04dab390a85ee21548e5` replaced the larger recorded
+corpus from DesignCraft #1484, prepared by Veress Róbert (macrobi) with AI
+assistance and human DTP review. Eight current word/value pairs also appear in
+that earlier corpus; the [fixture README](crates/proof/tests/data/hu/README.md)
+and [source record](crates/proof/tests/data/hu/sources.json) describe the
+overlap and the test inputs.
+
+The larger external corpus is not part of the current test inputs. Its
+proposed oracle validation is pending policy approval. The adjacent source
+credits and MPL-2.0 (Magyar Ispell) and MPL-1.1 (Huhyphn) texts are retained
+for that historical/proposed work. Production Hungarian data comes separately
+from the pinned hu Language pack in craft-i18n, with that pack's own source and
+licence notices.
 
 ## Binary Apple property lists
 
