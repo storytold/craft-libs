@@ -1669,6 +1669,56 @@ fn enter_over_a_fraction_in_a_whole_only_row_raises_the_alert_and_holds_ok() {
     assert_eq!((opacity_of(&answered), alerts.get()), (Some(20.5), 0), "a row that is not whole-only answers the fraction");
 }
 
+// A row with its own unit menu forwards the refusal to its number field: "2.5" typed is 25; without the option the
+// field keeps the point.
+#[trial]
+fn a_row_with_its_own_unit_menu_refuses_a_typed_decimal() {
+    let opacity_of = |answered: &Answered| answered.borrow().as_ref().and_then(|fields| fields.number("opacity"));
+    let row = |refuse: bool| {
+        let units = vec![NumberUnit::new("percent", UnitKind::Percent, "Percent", 1.0)];
+        let row = Param::number_with_units("opacity", "Opacity", 100.0, 1.0, 1, units);
+        if refuse { row.refuse_typed_decimal() } else { row }
+    };
+    for (refuse, expected) in [(true, 25.0), (false, 2.5)] {
+        let (mut fixture, answered, _alerts) = opacity_row(row(refuse));
+        fixture.settle();
+        let field = fixture.by_label("Opacity").expect("the opacity row has a field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("2.5");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(opacity_of(&answered), Some(expected), "refuse {refuse}");
+    }
+}
+
+// A whole-only row that also refuses a typed decimal drops the "." as typed ("2.5" is 25, no alert); a pasted fraction
+// still reaches the commit, rounds and raises the alert.
+#[trial]
+fn a_whole_only_row_that_refuses_a_typed_decimal_ignores_it_and_rounds_a_paste() {
+    let opacity_of = |answered: &Answered| answered.borrow().as_ref().and_then(|fields| fields.number("opacity"));
+    let enter_with = |fixture: &mut Fixture, entry: &dyn Fn(&mut Fixture)| {
+        let field = fixture.by_label("Opacity").expect("the opacity row has a field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND);
+        entry(fixture);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+    };
+    let (mut fixture, answered, alerts) = opacity_row(opacity().whole_only().refuse_typed_decimal());
+    fixture.settle();
+    enter_with(&mut fixture, &|fixture| {
+        fixture.type_text("2.5");
+    });
+    assert_eq!((opacity_of(&answered), alerts.get()), (Some(25.0), 0), "a typed point is ignored");
+
+    let (mut fixture, answered, alerts) = opacity_row(opacity().whole_only().refuse_typed_decimal());
+    fixture.settle();
+    enter_with(&mut fixture, &|fixture| {
+        fixture.frame(vec![egui::Event::Paste("20.5".into())]);
+    });
+    assert_eq!((alerts.get(), answered.borrow().is_none()), (1, true), "a pasted fraction raises the alert");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(opacity_of(&answered), Some(21.0), "and the next Enter answers it rounded");
+}
+
 // Shift+Enter in a row's field confirms the dialog with the typed value.
 #[trial]
 fn shift_enter_in_a_row_answers_ok() {
