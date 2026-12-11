@@ -1053,9 +1053,10 @@ pub struct FontPicker<'a> {
     #[style_key]
     #[prop]
     compact: bool,
-    /// The caller's preferred field width, as finite positive f32 bits for the style key.
+    /// The width the field asks for, in characters ([`width_chars`](Self::width_chars)); `None` keeps the bar or form
+    /// width.
     #[style_key]
-    width_bits: Option<u32>,
+    width_chars: Option<u16>,
 }
 
 /// How many times a closed [`FontPicker`] built its stop list on `ctx`, for regression trials.
@@ -1107,20 +1108,21 @@ impl<'a> FontPicker<'a> {
             current_host: None,
             host_picked: None,
             compact: false,
-            width_bits: None,
+            width_chars: None,
         }
         .label(label)
         .tooltip(Word::keyed("fontPicker.search", "Search and select fonts"))
         .enabled(catalog.is_ready())
     }
 
-    /// The preferred width of the closed field, in points, including its padding and adornments.
-    /// The field may narrow where its row lacks room, retaining the theme's minimum geometry.
-    /// Without an override, bars keep their compact width and forms keep their usual width.
-    /// A non-positive or non-finite width clears the override.
+    /// The width the closed field asks for, in characters: `chars` times the width of a `0` in the body face, plus the
+    /// field's padding (`FieldStyle::chars_width`), so it follows the text size and the face. Its adornments sit within
+    /// that width. It is the width the field asks for, not a fixed one: a row that lacks room still narrows it, never
+    /// below the theme's shortest field length (`size.length.short`), and a request below that length holds the field at
+    /// it. Without it, bars keep their compact width and forms keep their usual width. `0` clears the request.
     #[must_use]
-    pub fn width(mut self, width: f32) -> Self {
-        self.width_bits = (width.is_finite() && width > 0.0).then_some(width.to_bits());
+    pub fn width_chars(mut self, chars: u16) -> Self {
+        self.width_chars = (chars > 0).then_some(chars);
         self
     }
 
@@ -1411,8 +1413,8 @@ impl Component for FontPicker<'_> {
         let field = FieldStyle::at(cx);
         let in_bar = cx.env::<InBar>().0;
         let ribbon = cx.env::<ControlPlace>() == ControlPlace::Ribbon;
-        let field = if let Some(width) = key.width_bits {
-            field.held_at(f32::from_bits(width))
+        let field = if let Some(chars) = key.width_chars {
+            field.held_at(FieldStyle::chars_width(cx, chars))
         } else if key.compact || ribbon || in_bar {
             field.held_at(cx.tokens.size.length.field.sm)
         } else {
@@ -1449,12 +1451,11 @@ impl Component for FontPicker<'_> {
         let host = self.host_name();
         let current = host.as_deref().or(cx.value().map(String::as_str)).unwrap_or("");
         let compact = self.compact || cx.env.get::<ControlPlace>() == ControlPlace::Ribbon || cx.env.get::<InBar>().0;
-        let width = self.width_bits.map(f32::from_bits);
         // At its least (a row or a value column too narrow for the whole name), the field is as a text field and a combo
         // box at theirs: only its adornments count, and it shows the start of the name in the room it is given, so a
         // row keeps its label beside it and a property row keeps it in its value column.
         let least = cx.proposal == craft_behavior::Proposal::Min;
-        let widest = if compact || width.is_some() {
+        let widest = if compact || self.width_chars.is_some() {
             let height = cx.field_text(&TextRun::new(if current.is_empty() { " " } else { current })).y;
             Vec2::new(cx.tokens.size.length.short, height)
         } else {
@@ -1464,9 +1465,10 @@ impl Component for FontPicker<'_> {
         let name = cx.words::<FontPickerWords>().list.clone();
         let has_note = self.missing_face(current).is_some();
         let reserved = reserve(&cx.style.field, &[], &Self::trailing(name, has_note, cx.env.get()));
-        let text_width = if let Some(width) = width {
-            // The requested width includes the adornments and padding that the layout adds.
-            // Keep at least one glyph of text, even if the caller asks for a very narrow field.
+        let text_width = if self.width_chars.is_some() {
+            // The held width includes the adornments and padding that the layout adds.
+            // Keep at least one glyph of text, even if the request is very narrow.
+            let width = cx.style.field.metrics().ideal_width;
             let padding = cx.style.field.metrics().padding;
             let glyph = cx.field_text(&TextRun::new("0")).x;
             widest.x.min((width - padding.start - padding.end - reserved).max(glyph))
