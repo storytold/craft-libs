@@ -6,11 +6,11 @@ use craft_ui::canvas::{NUDGE, NUDGE_FAR};
 use craft_ui::contract::{Cx, Edit as _, Focus as _};
 
 use super::parts::line_part;
-use super::parts::{part_ref, selection_of};
+use super::parts::part_ref;
 use super::{CMD_ENTER, ENTER, GradientOverlay, INSERT, SPACE};
 use crate::ui::gradient::{GradientLine, LineGradient, LinePart};
 use craft_color_ui::ui::gradient::stops::{self, STOP_STEP, STOP_STEP_FAR, round_location};
-use craft_color_ui::ui::gradient::{Sampler, StopRow, default_sampler};
+use craft_color_ui::ui::gradient::{Sampler, StopRef, StopRow, default_sampler};
 
 impl GradientOverlay<'_> {
     /// Selection follows the focus. While focused: the keys of the picked part (the line when none is picked).
@@ -19,7 +19,7 @@ impl GradientOverlay<'_> {
         let picked = active.and_then(line_part);
         // Focus arriving at a part selects it, unless a press holds the part (the press selects by its own rule).
         if let Some(part) = cx.focus_arrived_by_key()
-            && let Some(selected) = line_part(part).and_then(selection_of)
+            && let Some(selected) = line_part(part).and_then(|part| self.selection_of(shown, part))
         {
             self.select(cx, Some(selected));
         }
@@ -55,6 +55,7 @@ impl GradientOverlay<'_> {
         let delete =
             cx.intents().take_exact(&Intent::delete(true, Granularity::Unit)) | cx.intents().take_exact(&Intent::delete(false, Granularity::Unit));
         let nudge = cx.intents().take_nudge();
+        let selected = self.selection(cx);
         match part {
             LinePart::Stop(i) | LinePart::Midpoint(i) if i < value.stops.color.len() => {
                 if delete && matches!(part, LinePart::Stop(_)) {
@@ -80,6 +81,10 @@ impl GradientOverlay<'_> {
                     }
                 }
             }
+            LinePart::Start | LinePart::End if delete && self.end_stop(&value, part).map(StopRef::Color) == selected => {
+                // The stop at an end stays: the host removes the whole gradient.
+                self.report.delete_requested = true;
+            }
             LinePart::Line | LinePart::Start | LinePart::End => {
                 if let Some((direction, mods)) = nudge {
                     let step = if mods.shift { NUDGE_FAR } else { NUDGE };
@@ -95,8 +100,9 @@ impl GradientOverlay<'_> {
             _ => {}
         }
         if value != *shown {
+            let selected = self.selection_of(&value, part);
             cx.set(value);
-            if let Some(selected) = selection_of(part) {
+            if let Some(selected) = selected {
                 self.select(cx, Some(selected));
             }
             if part != picked.unwrap_or(LinePart::Line) {

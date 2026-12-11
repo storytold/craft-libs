@@ -32,13 +32,16 @@ struct Shown {
     selected: Rc<RefCell<Option<StopRef>>>,
     /// How many color requests the overlay made.
     requested: Rc<RefCell<usize>>,
+    /// How many times the overlay asked for the gradient's removal.
+    deleted: Rc<RefCell<usize>>,
 }
 
 fn shown() -> Shown {
     let value = Rc::new(RefCell::new(gradient()));
     let selected = Rc::new(RefCell::new(None));
     let requested = Rc::new(RefCell::new(0));
-    let (held, chosen, asked) = (Rc::clone(&value), Rc::clone(&selected), Rc::clone(&requested));
+    let deleted = Rc::new(RefCell::new(0));
+    let (held, chosen, asked, removed) = (Rc::clone(&value), Rc::clone(&selected), Rc::clone(&requested), Rc::clone(&deleted));
     let mut fixture = Fixture::new(move |ui| {
         let room = ui.available_rect_before_wrap();
         let view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
@@ -48,11 +51,43 @@ fn shown() -> Shown {
             let out =
                 GradientOverlay::new("Gradient", Bind::bound(&mut *value)).shared_selection(Bind::bound(&mut *selection)).show_at(ui, body.rect);
             *asked.borrow_mut() += usize::from(out.color_requested.is_some());
+            *removed.borrow_mut() += usize::from(out.delete_requested);
             out
         });
     });
     fixture.settle();
-    Shown { fixture, value, selected, requested }
+    Shown { fixture, value, selected, requested, deleted }
+}
+
+/// A click on an end selects the colour stop there, and Delete or Backspace then asks for the whole gradient's removal
+/// instead of removing that stop; a middle stop still removes itself, and a drag of an end still moves the end.
+#[trial]
+fn a_click_on_an_end_selects_its_stop_and_delete_then_asks_to_remove_the_gradient() {
+    let mut s = shown();
+    let before = s.value.borrow().clone();
+    let last = before.stops.color.len() - 1;
+    for (label, stop, key) in [("Start point", 0, Key::Delete), ("End point", last, Key::Backspace)] {
+        let end = s.fixture.by_label(label).expect("the overlay shows its ends as parts");
+        let asked = *s.deleted.borrow();
+        s.fixture.click(&end).settle();
+        assert_eq!(*s.selected.borrow(), Some(StopRef::Color(stop)), "a click on the {label} selects the stop there");
+        s.fixture.key(key, Modifiers::NONE).settle();
+        assert!(*s.deleted.borrow() > asked, "{key:?} on the {label} asks for the gradient's removal");
+        assert_eq!(*s.value.borrow(), before, "{key:?} on the {label} keeps its stop");
+        s.fixture.advance(1.0);
+    }
+
+    let asked = *s.deleted.borrow();
+    let middle = s.fixture.by_label("Color stop 2 of 3").expect("the overlay shows its stops as parts");
+    s.fixture.click(&middle).settle();
+    s.fixture.key(Key::Delete, Modifiers::NONE).settle();
+    assert!(s.value.borrow().stops.color.len() < before.stops.color.len(), "Delete on a middle stop removes it");
+    assert_eq!(*s.deleted.borrow(), asked, "a middle stop asks for no removal");
+
+    s.fixture.advance(1.0);
+    let end = s.fixture.by_label("End point").expect("the overlay shows its ends as parts");
+    s.fixture.drag(&end, egui::vec2(0.0, 30.0)).settle();
+    assert_ne!(s.value.borrow().line.end, before.line.end, "a drag of the end moves it");
 }
 
 /// The pointer drifting while the second press of a double click on a stop is held asks for its color and moves
