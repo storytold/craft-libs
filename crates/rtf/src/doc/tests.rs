@@ -2509,3 +2509,26 @@ fn parent_row_definitions_are_read_at_the_explicit_table_depth() {
     assert_eq!(merged.colspan, 2);
     assert!(matches!(merged.blocks.first(), Some(FBlock::Table(_))));
 }
+
+#[test]
+fn late_parent_row_definitions_keep_text_in_a_previously_merged_column() {
+    let rtf = br"{\rtf1\ansi
+\trowd\clmgf\cellx2000\clmrg\cellx4000 merged\cell\cell\row
+\pard\intbl\itap2 child\nestcell
+{\*\nesttableprops\trowd\itap2\cellx1000\nestrow}
+\pard\intbl\itap1\trowd\cellx2000\cellx4000
+parent left\cell parent right\cell\row}";
+    let check = |flow: Flow| {
+        let FBlock::Table(outer) = &flow.blocks[0] else { panic!("outer table") };
+        assert_eq!(outer.rows.len(), 2);
+        assert_eq!(outer.rows[0][0].colspan, 2);
+        let [left, right] = outer.rows[1].as_slice() else { panic!("expected two unmerged cells") };
+        assert_eq!(right.text(), "parent right");
+        let [FBlock::Table(inner), FBlock::Para(parent)] = left.blocks.as_slice() else { panic!("nested table and paragraph in the left cell") };
+        assert_eq!(parent.text(), "parent left");
+        assert_eq!(inner.rows[0][0].text(), "child");
+    };
+    check(parse(rtf).unwrap());
+    let doc = import(rtf).unwrap();
+    check(parse(export(&doc).as_bytes()).unwrap());
+}
