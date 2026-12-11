@@ -1,7 +1,7 @@
 //! Band-at-a-time decoding of sequential Huffman-coded 8-bit JPEG: see [`Bands`].
 
 use crate::huffman::{Bits, Huffman, HuffmanScan};
-use crate::idct::{Across, Idct, blend, idct_basis, idct_block, is_ycc, to_color, to_u8, upsample_map, ycc_to_rgb};
+use crate::idct::{Across, Idct, blend, idct_basis, idct_basis_n, idct_block, idct_block_scaled, is_ycc, to_color, to_u8, upsample_map, ycc_to_rgb};
 use crate::parse::{Header, Tables, be16, check_frame, parse_dac, parse_dht, parse_dqt, parse_header};
 use crate::scan::{ScanDecoder, parse_scan, scan_end};
 use crate::{Decoded, Error, Limits, Samples, err, unsupported};
@@ -12,7 +12,8 @@ struct Comp {
     /// when it is the scan's only component.
     hb: usize,
     vb: usize,
-    /// Samples per row of an MCU row's plane: the blocks of a line of MCUs, × 8.
+    /// Samples per row of an MCU row's plane: the blocks of a line of MCUs, × the samples of a
+    /// block across ([`Bands`]' `n`).
     stride: usize,
     /// The quantization table (zigzag order) as it was at the scan.
     q: [u16; 64],
@@ -52,8 +53,12 @@ struct Comp {
 pub struct Bands<'a> {
     /// The file from the scan's entropy-coded data on.
     data: &'a [u8],
+    /// The output's size: the frame's, or reduced by `2^shrink` (each side rounded up).
     width: usize,
     height: usize,
+    /// Samples across (and down) each block reconstructs into: 8, or `8 >> shrink` for a
+    /// reduced decode ([`decode_whole`]), which uses the reduced inverse transform.
+    n: usize,
     /// In frame order (the output's channel order).
     comps: Vec<Comp>,
     /// The scan's components in scan order: frame index, DC and AC table.
@@ -83,6 +88,14 @@ impl<'a> Bands<'a> {
     /// `adobe_transform` is the transform byte of the APP14 `Adobe` segment, as for
     /// [`decode`](crate::decode).
     pub fn new(bytes: &'a [u8], limits: &Limits, adobe_transform: Option<u8>) -> Result<Self, Error> {
+        Self::scaled(bytes, limits, adobe_transform, 0)
+    }
+
+    /// [`Bands::new`] of the image reduced by `2^shrink` (`shrink` in `0..=MAX_SHRINK`), as
+    /// [`decode_reduced`](crate::decode_reduced) reduces it: each block reconstructed into
+    /// `8 >> shrink` samples across and down by the reduced inverse transform, then upsampled and
+    /// colour converted at the reduced size.
+    fn scaled(bytes: &'a [u8], limits: &Limits, adobe_transform: Option<u8>, shrink: u8) -> Result<Self, Error> {
         if bytes.get(..2) != Some(&[0xFF, 0xD8]) {
             return Err(err("not a JPEG stream"));
         }
@@ -132,7 +145,7 @@ impl<'a> Bands<'a> {
                 0xDA => {
                     let hd = header.ok_or_else(|| err("scan before the frame header"))?;
                     let data = bytes.get(i..).unwrap_or_default();
-                    return Self::open(data, hd, seg, &tables, limits, adobe_transform);
+                    return Self::open(data, hd, seg, &tables, limits, adobe_transform, shrink);
                 }
                 _ => {}
             }
@@ -141,8 +154,17 @@ impl<'a> Bands<'a> {
     }
 
     /// The bands of the frame `hd` and its first scan `sos`, with the tables in effect at the
-    /// scan; checked against `limits` before any buffer is sized from the headers.
-    fn open(data: &'a [u8], hd: Header, sos: &[u8], tables: &Tables, limits: &Limits, adobe_transform: Option<u8>) -> Result<Self, Error> {
+    /// scan, reduced by `2^shrink`; checked against `limits` before any buffer is sized from the
+    /// headers.
+    fn open(
+        data: &'a [u8],
+        hd: Header,
+        sos: &[u8],
+        tables: &Tables,
+        limits: &Limits,
+        adobe_transform: Option<u8>,
+        shrink: u8,
+    ) -> Result<Self, Error> {
         let ids: Vec<u8> = hd.comps.iter().map(|c| c.0).collect();
         let scan = parse_scan(sos, &ids, false)?;
         let mut seen = [false; 4];
@@ -164,6 +186,10 @@ impl<'a> Bands<'a> {
         if pixels > limits.max_pixels {
             return Err(Error::LimitExceeded(format!("{pixels} pixels exceed max {}", limits.max_pixels)));
         }
+        // A reduced decode's output, and the samples of each block and component, at `1 / 2^shrink`.
+        let n = 8 >> shrink;
+        let reduce = |v: usize| v.div_ceil(1 << shrink);
+        let (width, height) = (reduce(width), reduce(height));
         let single = scan.comps.len() == 1;
         let (mcux, mcuy) = match hd.comps.first() {
             Some(&(_, h, v, _)) if single => {
@@ -172,13 +198,13 @@ impl<'a> Bands<'a> {
             }
             _ => (hd.mcux, hd.mcuy),
         };
-        let band_rows = if single { 8 } else { 8 * hd.vmax };
+        let band_rows = if single { n } else { n * hd.vmax };
         let mut comps = Vec::with_capacity(hd.comps.len());
         for &(_, h, v, tq) in &hd.comps {
             let (hb, vb) = if single { (1, 1) } else { (h, v) };
             let q = tables.quant.get(tq).copied().flatten().ok_or_else(|| err("scan uses an undefined quantization table"))?;
             // The interpolation maps are made once the limit check below has passed.
-            comps.push(Comp { hb, vb, stride: mcux * hb * 8, q, xs: None, ys: None });
+            comps.push(Comp { hb, vb, stride: mcux * hb * n, q, xs: None, ys: None });
         }
         let mut coding = Vec::with_capacity(scan.comps.len());
         for &(ci, td, ta) in &scan.comps {
@@ -191,6 +217,7 @@ impl<'a> Bands<'a> {
             data,
             width,
             height,
+            n,
             comps,
             scan: coding,
             mcux,
@@ -215,6 +242,7 @@ impl<'a> Bands<'a> {
         }
         for (&(_, h, v, _), c) in hd.comps.iter().zip(&mut bands.comps) {
             let (cw, ch) = hd.samples(h, v);
+            let (cw, ch) = (reduce(cw), reduce(ch));
             c.xs = (h != hd.hmax).then(|| upsample_map(width, cw, h, hd.hmax));
             c.ys = (v != hd.vmax).then(|| upsample_map(height, ch, v, hd.vmax));
         }
@@ -226,7 +254,7 @@ impl<'a> Bands<'a> {
         self.width as u32
     }
 
-    /// The image's height in pixels: the frame's (a `DNL` height is not supported).
+    /// The image's height in pixels (a `DNL` height is not supported).
     pub fn height(&self) -> u32 {
         self.height as u32
     }
@@ -267,7 +295,7 @@ impl<'a> Bands<'a> {
     /// subsampled across) and a band of samples.
     pub fn reader_bytes(&self) -> u64 {
         let slots = (2 * self.lag + 1) as u64;
-        let planes: u64 = self.comps.iter().map(|c| slots * (c.vb * 8 * c.stride) as u64 * 4).sum();
+        let planes: u64 = self.comps.iter().map(|c| slots * (c.vb * self.n * c.stride) as u64 * 4).sum();
         let hd = &self.header;
         let rows = self.comps.len() + 2 * hd.comps.iter().filter(|c| c.1 != hd.hmax).count();
         let lines = (rows * self.width) as u64 * 4;
@@ -329,11 +357,12 @@ impl<'a> Bands<'a> {
         let slots = 2 * self.lag + 1;
         Reader {
             dec: HuffmanScan { bits: Bits::new(self.data), tables: self.scan.iter().map(|(_, dc, ac)| (dc, ac)).collect(), pred: [0; 4], last: 0 },
-            planes: self.comps.iter().map(|c| vec![0f32; slots * c.vb * 8 * c.stride]).collect(),
+            planes: self.comps.iter().map(|c| vec![0f32; slots * c.vb * self.n * c.stride]).collect(),
             lines: self.comps.iter().map(|c| if c.xs.is_some() || c.ys.is_some() { vec![0f32; self.width] } else { Vec::new() }).collect(),
             across: self.comps.iter().map(|c| Across::new(c.xs.as_deref(), self.width)).collect(),
             out: vec![0u8; self.band_bytes()],
             idct: idct_basis(),
+            scaled: (self.n < 8).then(|| idct_basis_n(self.n)),
             bands: self,
             decoded: 0,
             next: 0,
@@ -372,6 +401,9 @@ pub struct Reader<'b> {
     across: Vec<Across>,
     out: Vec<u8>,
     idct: Idct,
+    /// The reduced inverse transform's basis when blocks reconstruct into fewer than 8 samples
+    /// across.
+    scaled: Option<Vec<Vec<f32>>>,
     /// The next MCU line to decode and the next band to hand out.
     decoded: usize,
     next: usize,
@@ -439,7 +471,7 @@ impl<'b> Reader<'b> {
     /// Entropy-decodes MCU line `m` and reconstructs its blocks into the planes.
     fn decode_line(&mut self, m: usize) -> Result<(), Error> {
         let b = self.bands;
-        let slots = 2 * b.lag + 1;
+        let (slots, n) = (2 * b.lag + 1, b.n);
         let shift = 128.0;
         for mx in 0..b.mcux {
             let i = m * b.mcux + mx;
@@ -449,14 +481,15 @@ impl<'b> Reader<'b> {
             self.fresh = false;
             for (sc, &(ci, _, _)) in b.scan.iter().enumerate() {
                 let (Some(c), Some(plane)) = (b.comps.get(ci), self.planes.get_mut(ci)) else { return Err(err("bad scan component")) };
-                let base = (m % slots) * c.vb * 8 * c.stride;
+                let base = (m % slots) * c.vb * n * c.stride;
                 for by in 0..c.vb {
                     for bx in 0..c.hb {
-                        let at = base + by * 8 * c.stride + (mx * c.hb + bx) * 8;
+                        let at = base + by * n * c.stride + (mx * c.hb + bx) * n;
                         let out = plane.get_mut(at..).unwrap_or_default();
                         if i < self.skip_to {
-                            for y in 0..8 {
-                                if let Some(row) = out.get_mut(y * c.stride..y * c.stride + 8) {
+                            // Zero coefficients: every sample is the level shift, at any size.
+                            for y in 0..n {
+                                if let Some(row) = out.get_mut(y * c.stride..y * c.stride + n) {
                                     row.fill(shift);
                                 }
                             }
@@ -471,10 +504,13 @@ impl<'b> Reader<'b> {
                             self.skip_to = match b.restart {
                                 0 => usize::MAX,
                                 _ if !self.resume => usize::MAX,
-                                n => (i / n + 1) * n,
+                                interval => (i / interval + 1) * interval,
                             };
                         }
-                        idct_block(&blk, self.dec.last, &c.q, &self.idct, 255.0, out, c.stride);
+                        match &self.scaled {
+                            None => idct_block(&blk, self.dec.last, &c.q, &self.idct, 255.0, out, c.stride),
+                            Some(basis) => idct_block_scaled(&blk, &c.q, basis, 255.0, out, c.stride, n),
+                        }
                     }
                 }
             }
@@ -551,18 +587,24 @@ impl<'b> Reader<'b> {
     }
 }
 
-/// [`decode`](crate::decode) of a frame [`Bands`] decodes, a band at a time: the same samples
-/// without the whole-image buffers of coefficients and reconstructed samples, which cost more
-/// to fill than the decoding itself. `None` wherever the whole-image decode could give
-/// something else, which then decodes the file itself: when it would refuse the frame against
-/// `limits`, when the output and a reader's buffers together would pass `limits.max_alloc`, when
-/// the data fails at its first MCU (which it refuses), or when anything after the scan would
-/// change its result (another scan or frame, a segment it cannot parse or that runs
-/// past the end). Damaged data past the first MCU is decoded here as there: the rest of the scan
-/// at zero coefficients (no resuming at restart markers), [`Decoded::damaged`] set. Data left
-/// over after the last MCU, which [`Reader::damaged`] reports, is not damage to it.
-pub(crate) fn decode_whole(bytes: &[u8], limits: &Limits, adobe_transform: Option<u8>) -> Option<Decoded> {
-    let bands = Bands::new(bytes, limits, adobe_transform).ok()?;
+/// [`decode`](crate::decode) of a frame [`Bands`] decodes, a band at a time, or with `shrink`
+/// above 0 [`decode_reduced`](crate::decode_reduced) of it: the same samples without the
+/// whole-image buffers of coefficients and reconstructed samples, which cost more to fill than
+/// the decoding itself. `None` wherever the whole-image decode could give something else, which
+/// then decodes the file itself: when it would refuse the frame against `limits`, when the
+/// output and a reader's buffers together would pass `limits.max_alloc`, when the data fails at
+/// its first MCU (which it refuses), or when anything after the scan would change its result
+/// (another scan or frame, a segment it cannot parse or that runs past the end). Damaged data past
+/// the first MCU is decoded here as there: the rest of the scan at zero coefficients (no resuming
+/// at restart markers), [`Decoded::damaged`] set. Data left over after the last MCU, which
+/// [`Reader::damaged`] reports, is not damage to it.
+///
+/// The whole-image decode checks the frame against `limits` at its full size whatever the
+/// reduction (it holds every block's coefficients), and so does this: a frame either refuses is
+/// refused by both, with that decode's error. What a reduced decode holds here is the reduced
+/// output and a reader's buffers, much less than that check counts.
+pub(crate) fn decode_whole(bytes: &[u8], limits: &Limits, adobe_transform: Option<u8>, shrink: u8) -> Option<Decoded> {
+    let bands = Bands::scaled(bytes, limits, adobe_transform, shrink).ok()?;
     check_frame(&bands.header, limits).ok()?;
     let scan = bytes.len() - bands.data.len();
     if !inert_after(bytes, scan_end(bytes, scan)) {
@@ -690,7 +732,7 @@ pub(crate) fn convert_row(src: &[&[f32]; 4], nc: usize, ycc: bool, out: &mut [u8
 /// MCU lines before `decoded`; empty when that line isn't held, which a band never asks for.
 fn plane_row<'p>(b: &Bands<'_>, planes: &'p [Vec<f32>], decoded: usize, c: usize, r: usize) -> &'p [f32] {
     let (Some(comp), Some(plane)) = (b.comps.get(c), planes.get(c)) else { return &[] };
-    let rows = comp.vb * 8;
+    let rows = comp.vb * b.n;
     let (m, k) = (r / rows, r % rows);
     let slots = 2 * b.lag + 1;
     if m >= decoded || m + slots < decoded {
