@@ -245,17 +245,21 @@ pub struct Resize {
     /// OS window the app runs the grips' drag, reports each step, and the OS offers no resize of its own; the window
     /// takes the size the caller places. A layer resizes as any other and reports the same steps.
     pub by_caller: bool,
+    /// Only the corner grips stand, never the grips along the edges: a layer with `RIGHT` and `BOTTOM` resizes by its
+    /// bottom right corner alone. Off by default. Keyboard Size mode still moves the edges, and an OS window that the
+    /// OS resizes keeps the OS's own edges.
+    pub corners_only: bool,
 }
 
 impl Resize {
     /// The layer keeps its size.
-    pub const NONE: Resize = Resize { edges: ResizeEdges::NONE, by_caller: false };
+    pub const NONE: Resize = Resize { edges: ResizeEdges::NONE, by_caller: false, corners_only: false };
     /// Grips on every free edge and corner.
-    pub const GRIPS: Resize = Resize { edges: ResizeEdges::ALL, by_caller: false };
+    pub const GRIPS: Resize = Resize { edges: ResizeEdges::ALL, by_caller: false, corners_only: false };
 
     /// Grips on the given edges only.
     pub fn edges(edges: ResizeEdges) -> Resize {
-        Resize { edges, by_caller: false }
+        Resize { edges, by_caller: false, corners_only: false }
     }
 }
 
