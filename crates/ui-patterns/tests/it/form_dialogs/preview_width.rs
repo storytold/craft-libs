@@ -52,7 +52,7 @@ fn a_document_thumbnail_override_is_scoped_and_window_bounded() {
             }
             pane.show(ui);
         });
-        fixture.room(room).settle();
+        fixture.window(room).settle();
         fixture.by_label("Page preview").expect("the preview").rect
     }
     let normal = vec2(1000.0, 800.0);

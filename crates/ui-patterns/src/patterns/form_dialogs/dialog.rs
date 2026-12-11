@@ -377,7 +377,7 @@ pub struct ParamDialog<'a> {
     #[prop]
     preview_pager: Option<PanePager>,
     /// Optional document thumbnail width in points, bounded by the window; other layouts ignore it.
-    #[prop]
+    #[prop(quantity = "points, from the host's document thumbnail preference")]
     document_preview_width: Option<f32>,
     /// The host's drawing over the picture of a `Ready` preview.
     #[prop(func = "FnOnce(&ContentPainterCx, CanvasTransform, Rect)")]

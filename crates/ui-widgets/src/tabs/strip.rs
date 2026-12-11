@@ -130,6 +130,10 @@ pub struct TabStripStyle {
     underline_height: Option<f32>,
 }
 
+/// What wheel browsing keeps for a viewport: the tab shown when it last ran, the first tab it displays, and the scroll
+/// short of a notch.
+type Browsed<K> = (Option<K>, Option<usize>, f32);
+
 /// Where the fit put one end item: its position in `TabStrip::trailing`, its distance from the start edge, its width
 /// and whether it shows its icon only.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -641,7 +645,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
     fn browse(&self, cx: &mut Cx<'_, Self>, id: egui::Id) {
         let report = self.report();
         let ctx = cx.core.ctx.clone();
-        let (shown, mut first, mut carry) = ctx.data(|d| d.get_temp::<(Option<K>, Option<usize>, f32)>(id)).unwrap_or_default();
+        let (shown, mut first, mut carry) = crate::runtime::memory::with_session(&ctx, id, |kept: &mut Browsed<K>| kept.clone());
         if self.shown != shown || report.hidden.is_empty() {
             first = None;
             carry = 0.0;
@@ -671,7 +675,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
                 }
             }
         }
-        ctx.data_mut(|d| d.insert_temp(id, (self.shown.clone(), first, carry)));
+        crate::runtime::memory::with_session(&ctx, id, |kept: &mut Browsed<K>| *kept = (self.shown.clone(), first, carry));
     }
 
     /// With `wheel_selects`, the wheel's whole notches step the shown tab through the tabs in the source's order:
@@ -1071,7 +1075,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
         let look = cx.env::<super::DocumentTabLook>();
         let first = self
             .wheel_browse
-            .and_then(|id| cx.frame_ctx().data(|d| d.get_temp::<(Option<K>, Option<usize>, f32)>(id)))
+            .map(|id| crate::runtime::memory::with_session(cx.frame_ctx(), id, |kept: &mut Browsed<K>| kept.clone()))
             .filter(|(shown, _, _)| shown == &self.shown)
             .and_then(|(_, first, _)| first);
         let fitting = Fitting { first, selected, mode: self.kind.fit_mode_in(look), kept, ends, gap: cx.tokens.space.gap.inline, ghosts, departed };
