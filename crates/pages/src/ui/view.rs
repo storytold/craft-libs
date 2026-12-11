@@ -1100,7 +1100,7 @@ fn run_pass(
         // of its height above the view's top, as the fit scales the page; a top in the gap above the page keeps its
         // distance from the page.
         let top_kept = |(x, _): (f64, f64)| {
-            let under = page_on_line(&previous.layout, state.offset.1);
+            let under = page_under_top(&previous, state.offset.1);
             let (before, after) = (previous.layout.rects.get(under)?, geo.layout.rects.get(under)?);
             let into = state.offset.1 - before.y0;
             let ratio = after.height() / before.height();
@@ -2089,6 +2089,20 @@ fn shown_most(layout: &PagedLayout, current: usize, top: f64, height: f64) -> us
 fn page_on_line(layout: &PagedLayout, y: f64) -> usize {
     let last = layout.rects.len().saturating_sub(1);
     layout.rects.iter().zip(&layout.bands).position(|(r, &(_, bottom))| r.y0 + bottom + 0.5 > y).unwrap_or(last)
+}
+
+/// The displayed page (every page when continuous, else the current row's) whose shown band holds the line `y`
+/// (content coordinates), the first of a spread; with none, the first displayed page that ends below `y`, else the
+/// last displayed page.
+fn page_under_top(placed: &Placed, y: f64) -> usize {
+    let layout = &placed.layout;
+    let band = |page: usize| layout.rects.get(page).zip(layout.bands.get(page)).map(|(r, &(top, bottom))| (r.y0 + top, r.y0 + bottom + 0.5));
+    let shown = placed.row.clone();
+    shown
+        .clone()
+        .find(|&page| band(page).is_some_and(|(top, bottom)| top <= y && y < bottom))
+        .or_else(|| shown.clone().find(|&page| band(page).is_some_and(|(_, bottom)| bottom > y)))
+        .unwrap_or_else(|| shown.end.saturating_sub(1))
 }
 
 /// Shown heights (screen points) closer than this are equal: one page size can meet the view a fraction of a point

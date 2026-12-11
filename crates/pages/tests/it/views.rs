@@ -1166,6 +1166,59 @@ fn resizing_a_fitted_view_scrolled_far_down_a_page_keeps_the_place_on_the_page_u
     }
 }
 
+/// In a two-up spread of a short and a tall page, a view's top on the tall page above the short one (centred on it)
+/// keeps its place on the tall page as a resize rescales the spread.
+#[trial]
+fn resizing_a_fitted_two_up_view_keeps_the_place_on_the_tall_page_of_a_spread() {
+    let (short, tall) = (kurbo::Size::new(612.0, 200.0), kurbo::Size::new(612.0, 1000.0));
+    let sizes = vec![short, tall, LETTER, LETTER, LETTER, LETTER];
+    let source = Recording::new(DemoPages::new(sizes.len()), sizes, &Rc::default());
+    let start = state_with(|s| {
+        s.fit = Fit::Width;
+        s.display = PageDisplay::TwoUp;
+    });
+    let Rig { mut fixture, state, out, .. } = rig_over(source, start, NavigationOptions::default(), true);
+    let rects = out.borrow().rects.clone();
+    assert!((rects[0].y0 - rects[1].y0).abs() > 1.0, "precondition: the short page is centred on the tall one in one spread");
+    state.borrow_mut().offset.1 = rects[1].y0 + rects[1].height() * 0.25;
+    fixture.idle(3);
+    let before = share_above_top(&out.borrow(), 1);
+    assert!(out.borrow().offset.1 < out.borrow().rects[0].y0, "precondition: the view's top is above the short page: {before}");
+    let height = out.borrow().rects[1].height();
+    fixture.room(vec2(700.0, 500.0));
+    fixture.idle(3);
+    let out = out.borrow();
+    assert!((out.rects[1].height() - height).abs() > 1.0, "precondition: the fit rescaled the pages");
+    let after = share_above_top(&out, 1);
+    assert!((after - before).abs() * out.rects[1].height() < 1.0, "the place on the tall page stays: {before} then {after}");
+}
+
+/// A view that is not continuous, gone to a page, keeps the margin above that page as a resize rescales it, though
+/// the margin reaches into the undisplayed page before it.
+#[trial]
+fn resizing_a_fitted_view_that_is_not_continuous_keeps_the_margin_above_the_shown_page() {
+    let mut view = rig(
+        4,
+        state_with(|s| {
+            s.continuous = false;
+            s.fit = Fit::Width;
+        }),
+    );
+    view.state.borrow_mut().go_to(1);
+    view.fixture.idle(3);
+    let above = |out: &Out| out.rects[1].y0 - out.offset.1;
+    let before = above(&view.out.borrow());
+    assert_eq!(view.state.borrow().current, 1, "precondition: the second page shows");
+    assert!(view.out.borrow().offset.1 < view.out.borrow().rects[0].y1, "precondition: the view's top is inside the first page's rectangle");
+    let height = view.out.borrow().rects[1].height();
+    view.fixture.room(vec2(450.0, 400.0));
+    view.fixture.idle(3);
+    let out = view.out.borrow();
+    assert!((out.rects[1].height() - height).abs() > 1.0, "precondition: the fit rescaled the pages");
+    let after = above(&out);
+    assert!((after - before).abs() < 0.5, "the margin above the shown page stays: {before} then {after}");
+}
+
 #[trial]
 fn an_eased_notch_settles_at_the_same_page_position_as_an_immediate_notch() {
     let run = |eased| {
