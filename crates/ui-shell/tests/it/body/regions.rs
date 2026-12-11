@@ -474,3 +474,31 @@ fn a_tall_trailing_control_keeps_the_room_under_a_ruled_header() {
     assert!(below > EDGE_SLACK, "the control stands off the rule: {below} between them");
     assert!((above - below).abs() <= EDGE_SLACK, "the row stands centered between the top edge and the rule: {above} above, {below} below");
 }
+
+#[trial]
+fn a_padded_header_keeps_its_upper_rule_above_its_content() {
+    use craft_ui::contract::Pad;
+    let took = RefCell::new(HeaderTook::default());
+    let props = ContainerProps::new().sizing(Sizing::Fill).pad(Pad::Regular).header(HeaderRegion::new().rule(true).rule_above(true));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        RuledHeader { common: Common::new(), props: props.clone(), header: Vec2::new(100.0, 20.0), controls: Vec2::ZERO, took: &took }.show_at(
+            ui,
+            AREA,
+            |_, _| (),
+        );
+    };
+    frames.idle(2, &mut show);
+    let shapes = frames.frame_shapes(&mut show);
+    let header = took.borrow().header.expect("the header took its block");
+    let rules: Vec<_> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::LineSegment { points: [a, b], stroke } if (a.y - b.y).abs() < 1e-3 => Some((a.y, stroke.width)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rules.len(), 2, "both header rules are painted");
+    let upper = rules.iter().min_by(|a, b| a.0.total_cmp(&b.0)).expect("the upper rule");
+    assert!(upper.0 + upper.1 / 2.0 <= header.top() + EDGE_SLACK, "the upper rule {upper:?} stays above the header {header:?}");
+}

@@ -202,13 +202,14 @@ fn title_band(ui: &Ui, pad: Pad) {
     }
     let tokens = &env.tokens;
     let colors = &tokens.color;
+    let pad_y = if pad == Pad::Message { tokens.tokens().space.pad.message_y } else { crate::contract::pad_of(tokens, pad) };
     let pad = crate::contract::pad_of(tokens, pad);
     let region = ui.max_rect();
     // Inside the dialog's one-point edge, which stays drawn round the band.
     let edge = tokens.stroke.thin;
     let band = egui::Rect::from_min_max(
-        egui::pos2(region.min.x - pad + edge, region.min.y - pad + edge),
-        egui::pos2(region.max.x + pad - edge, region.max.y + pad),
+        egui::pos2(region.min.x - pad + edge, region.min.y - pad_y + edge),
+        egui::pos2(region.max.x + pad - edge, region.max.y + pad_y),
     );
     if !band.is_positive() {
         return;

@@ -519,17 +519,15 @@ impl Component for TitleRow<'_> {
         let subtitle = self.subtitle.as_ref().map_or(0.0, |subtitle| width(&subtitle_run(subtitle.as_str(), cx.style.subtitle.role)));
         let parts = usize::from(self.has_lead()) + self.commands.len() + self.actions.len();
         let glyphs = usize::from(self.icon.is_some()) + usize::from(self.handle);
-        // The parts are square on the row's height, which the height token can raise above the text's.
-        let side = title.y.max(cx.style.metrics.min_size.y).max(cx.style.line);
+        let centre = cx.layout(&TextRun::new("H").role(role)).galley.mesh_bounds.center().y;
+        let height = title.y.max(2.0 * centre).max(2.0 * (title.y - centre)).max(cx.style.line).max(cx.style.metrics.min_size.y);
+        let side = cx.style.action.min(height);
         let text = title.x + note + subtitle;
-        let lead = if self.has_lead() { self.lead_side(side, cx.style.icon.side) - side } else { 0.0 };
+        let lead = if self.has_lead() { self.lead_side(height, cx.style.icon.side) - side } else { 0.0 };
         let natural = text + (side + cx.gap()) * parts as f32 + (cx.style.icon.side + cx.gap()) * glyphs as f32 + lead;
         // A row takes the room it is offered, a filling row all of it, and never more: the title elides to what is left.
         let width = cx.room.map_or(natural, |room| if self.fill { room } else { natural.min(room) });
-        // The middle of the title's capitals sits on the row's center line, so a row no taller than its text (a text row,
-        // or a title bar under a large text size) holds it there.
-        let centre = cx.layout(&TextRun::new("H").role(role)).galley.mesh_bounds.center().y;
-        Vec2::new(width, title.y.max(2.0 * centre).max(2.0 * (title.y - centre)).max(cx.style.line))
+        Vec2::new(width, height)
     }
 
     fn sense(&self) -> Sense {

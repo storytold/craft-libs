@@ -19,6 +19,25 @@ fn title_note_remains_accessible_when_the_row_is_narrow() {
     assert!(fixture.texts().iter().any(|run| run.text.contains('·')), "the note is painted even when it is cut");
 }
 
+#[trial]
+fn a_content_sized_title_row_reserves_its_actions_without_eliding() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::sections::{HeaderAction, HeaderStrength, QuietTitleRow, TitleRow};
+    let mut fixture = Fixture::new(|ui| {
+        TitleRow::new("Properties").strength(HeaderStrength::Quiet).fill(false).actions([HeaderAction::Close]).show(ui);
+    });
+    let mut definitions = craft_ui::fonts::deflated_default_definitions();
+    for face in definitions.font_data.values_mut() {
+        std::sync::Arc::make_mut(face).tweak.y_offset = 6.0;
+    }
+    craft_ui::fonts::load(fixture.ctx(), definitions);
+    fixture.root_value(QuietTitleRow::Text).text_size(craft_theme::TextSize::Large).settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "Properties" && !run.elided), "the title fits beside its action at its measured width");
+    let title = fixture.by_role(Role::HEADING).first().map(|node| node.rect).expect("the title is accessible");
+    let close = fixture.by_label("Close").expect("the close action").rect;
+    assert!(close.left() >= title.left(), "the action stays inside the title row");
+}
+
 /// In either action look an action part is a square, so its hover fill and edge read as one; a command part keeps the
 /// row's height.
 #[trial]
