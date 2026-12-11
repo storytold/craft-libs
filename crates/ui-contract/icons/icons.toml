@@ -43,7 +43,7 @@ stroke_drawings = [
     "dash-align-corners", "dash-align-exact", "direct-select", "distribute-bottom", "distribute-hcenter",
     "distribute-horizontal", "distribute-left", "distribute-right", "distribute-top", "distribute-vcenter",
     "distribute-vertical", "eraser-background", "eraser-magic", "extract-clip", "extract-clip-box", "eye-outline", "film-audio",
-    "flip-horizontal", "flip-vertical", "font-similar", "freeform-view", "fx", "fx-box", "fx-large", "fx-off", "gap-horizontal",
+    "flip-horizontal", "flip-vertical", "folder-up", "font-similar", "freeform-view", "fx", "fx-box", "fx-large", "fx-off", "gap-horizontal",
     "gap-vertical", "go-to-in", "go-to-out", "gradient-angle", "gradient-diamond", "gradient-linear", "gradient-radial", "gradient-reflected", "gradient-swatch",
     "insert-clip", "insert-clip-box", "key-auto-bezier", "key-bezier", "key-continuous-bezier", "key-ease-in", "key-ease-out",
     "key-hold", "key-linear", "key-linear-filled", "key-next", "key-previous", "keyframe-auto-bezier", "keyframe-bezier",
@@ -2264,6 +2264,11 @@ carbon = "arrow--down"
 tabler = "arrow-down"
 
 # The suite's drawings (ATTRIBUTION.md): the other sets omit them and show the base set's file.
+[[icon]]
+name = "folder_up"
+directional = false
+phosphor = "folder-up"
+
 [[icon]]
 name = "eye_outline"
 directional = false
