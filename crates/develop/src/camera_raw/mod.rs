@@ -1670,7 +1670,7 @@ mod tests {
         };
 
         // Luminance Contrast and Color Smoothness above the middle blur again, wider: their reach is in the input too.
-        let wider = cr! { detail => noise_luminance_contrast: 100.0, noise_color_smoothness: 90.0 };
+        let wider = cr! { detail.clone() => noise_luminance_contrast: 100.0, noise_color_smoothness: 90.0 };
         for p in [detail.clone(), cr! { detail => whites: 32.0, blacks: -28.0, contrast: 25.0 }, wider] {
             let points = PreparedRegionDevelop::new(&frame, frame_size, &p, &inputs);
             let mut whole = frame.clone();
