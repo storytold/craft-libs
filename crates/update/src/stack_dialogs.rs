@@ -622,6 +622,12 @@ impl UpdateCheckDialog {
         if let Some(installs) = self.known_eligibility() {
             return installs;
         }
+        // Without a release on show the choices do not depend on it, so the host is not read.
+        if self.shown_release().is_none() {
+            self.release_installs = true;
+            self.installs_read_for = None;
+            return false;
+        }
         let self_updating = match self.self_updating {
             Some(given) => given,
             None => *self.detected.get_or_insert_with(|| app.is_some_and(self_update::is_self_updating)),
