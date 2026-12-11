@@ -655,6 +655,8 @@ pub struct TrackEvent {
     pub open: Option<ClipId>,
     /// A context menu on a clip, with the clip's rect and the pointer's position when a secondary click asked for it.
     pub context: Option<(ContextTarget, Rect, Option<Pos2>)>,
+    /// The time `context` asked about, as the lane reports it ([`ClipLaneEvents::context_at`]).
+    pub context_at: Option<Tick>,
     /// A click on a host header button: its id, its rect and whether the click was secondary (the Menu key or
     /// Shift+F10 on the focused button counts as one). The row holds no menu state: the panel opens the button's menu.
     pub action: Option<(ActionId, Rect, bool)>,
@@ -1460,6 +1462,7 @@ impl Component for TrackRow<'_> {
             self.event.unlinked = events.unlinked;
             self.event.open = events.open;
             self.event.context = events.context;
+            self.event.context_at = events.context_at;
             self.event.edit_point = events.edit_point;
             self.event.gap = events.gap;
             self.event.track_select = events.track_select;

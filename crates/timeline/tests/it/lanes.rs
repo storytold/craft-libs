@@ -276,6 +276,56 @@ enum Stop {
     Disabled,
 }
 
+/// A secondary click on a lane reports the time under it with what it asked about, under a tool and under none: on a
+/// clip the time lies inside the clip, later for a click further on; on the empty lane it is the gap's own time.
+#[trial]
+fn a_secondary_click_reports_its_time_under_every_tool() {
+    use craft_timeline::ui::{ClipLane, ContextTarget, TimelineTool};
+    use craft_timeline::{ClipId, ClipInfo, TrackId};
+    for tool in [Some(TimelineTool::Selection), None] {
+        let seen: Rc<RefCell<Vec<(ContextTarget, Option<Tick>)>>> = Rc::new(RefCell::new(Vec::new()));
+        let shown: Rc<std::cell::Cell<Rect>> = Rc::new(std::cell::Cell::new(Rect::NOTHING));
+        let (captured, placed) = (seen.clone(), shown.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let clip = ClipInfo {
+                id: ClipId(4),
+                track: TrackId(1),
+                range: TimeRange::from_bounds(seconds(1.0), seconds(4.0)),
+                name: "Standalone",
+                enabled: true,
+                ..Default::default()
+            };
+            let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
+            TimelineView::new("Timeline", view, format(), seconds(10.0)).strip().show(ui, |ui, _| {
+                let out = ClipLane::new(std::slice::from_ref(&clip)).track(TrackId(1)).tool(tool).show(ui);
+                placed.set(out.response.rect);
+                if let Some((target, ..)) = out.events.context {
+                    captured.borrow_mut().push((target, out.events.context_at));
+                }
+            });
+        });
+        fixture.room(vec2(900.0, 160.0)).settle();
+        // The view shows 80 points a second from zero: the clip spans x 80 to 320 from the lane's left.
+        let lane = shown.get();
+        let right_click = |fixture: &mut Fixture, at: egui::Pos2| {
+            fixture.frame(vec![craft_ui::testing::pointer::moved(at)]);
+            fixture.frame(vec![craft_ui::testing::pointer::secondary(at, true)]);
+            fixture.frame(vec![craft_ui::testing::pointer::secondary(at, false)]);
+            fixture.settle();
+        };
+        for x in [lane.left() + 120.0, lane.left() + 240.0, lane.left() + 480.0] {
+            right_click(&mut fixture, pos2(x, lane.center().y));
+        }
+        let seen = seen.borrow();
+        let [(first, Some(early)), (second, Some(late)), (gap, Some(empty))] = seen.as_slice() else {
+            panic!("{tool:?}: each secondary click reports a target and a time: {seen:?}")
+        };
+        assert!(matches!((first, second), (ContextTarget::Clip(_), ContextTarget::Clip(_))), "{tool:?}: the first two are on the clip");
+        assert!(*early > seconds(1.0) && early < late && *late < seconds(4.0), "{tool:?}: the clip's times lie inside it, in order");
+        assert!(matches!(gap, ContextTarget::Gap { at, .. } if at == empty), "{tool:?}: the gap's time is the click's: {gap:?} {empty:?}");
+    }
+}
+
 /// A lane's level scale stands its names in a gutter at the start edge, clear of the track line: every name ends before
 /// the line's band begins, the time area the lane reports starts after the gutter, and no name is cut.
 #[trial]

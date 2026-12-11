@@ -578,6 +578,10 @@ pub struct ClipLaneEvents {
     /// What asked for its menu, a rect at the place to open it, and the pointer's position when the menu came from a
     /// secondary click (none for a key).
     pub context: Option<(ContextTarget, Rect, Option<Pos2>)>,
+    /// The time [`context`](Self::context) asked about: a value line key's own time, else the time under the pointer
+    /// of the secondary click; none for a menu the keyboard or a clip's menu arrow asked for. Set under every tool,
+    /// [`tool(None)`](ClipLane::tool) included.
+    pub context_at: Option<Tick>,
     /// An edge click picked this edit point; `true` when Shift adds it to the selection.
     pub edit_point: Option<(EditPointInfo, bool)>,
     /// A click on the lane's backdrop picked the gap at this time.
@@ -1007,7 +1011,9 @@ impl<'a> ClipLane<'a> {
     }
 
     /// The tool that decides what a press does; [`TimelineTool::Selection`] by default. `None` shows the clips with no
-    /// editing: the lane declares no parts and takes no press (a clip bar above an editor's own rows).
+    /// editing (a clip bar above an editor's own rows, a lane that only traces a line): the lane takes no press but the
+    /// secondary click, which reports what lies under it in [`ClipLaneEvents::context`] and its time in
+    /// [`ClipLaneEvents::context_at`].
     pub fn tool(mut self, tool: impl Into<Option<TimelineTool>>) -> Self {
         match tool.into() {
             Some(tool) => (self.tool, self.base_tool, self.editing) = (tool, tool, true),
@@ -1160,6 +1166,11 @@ impl<'a> ClipLane<'a> {
     /// click picks and a drag is refused on.
     pub(super) fn lane_parts<C: Component>(&mut self, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut PartsCx<'_, C>) {
         if !self.editing {
+            // A lane that only shows its clips still takes the secondary click that asks for a menu of what is there.
+            cx.part(BACKDROP, lane)
+                .sense(Sense::CONTEXT_CLICK)
+                .priority(BACKDROP_PRIORITY)
+                .pointer_only("the host's menus act on the lane without the pointer");
             return;
         }
         // The parts and their cursors are the tool's that a press now would take.
@@ -1370,6 +1381,9 @@ impl<'a> ClipLane<'a> {
             events.handle = Some((drag.clip, EditEvent::cancel(drag.id, PressCancel::Disabled.into(), Some(Mixed::Same(drag.rest)))));
         }
         if !self.editing {
+            let geometry = self.geometry(axis, lane, look);
+            self.run_context(cx, &geometry, &mut events);
+            events.context_at = context_time(&geometry, events.context.as_ref());
             return events;
         }
         // The press of this pass: on a clip's parts, else on the empty lane space.
@@ -1423,6 +1437,7 @@ impl<'a> ClipLane<'a> {
         self.run_marquee(cx, &geometry, &mut events);
         self.run_menu(cx, &geometry, &mut events);
         self.run_context(cx, &geometry, &mut events);
+        events.context_at = context_time(&geometry, events.context.as_ref());
         events
     }
 
@@ -2163,6 +2178,15 @@ impl Component for ClipLane<'_> {
     fn finish(self, cx: Cx<'_, Self>) -> ClipLaneOutput {
         let time_area = self.time_area(cx.rect);
         ClipLaneOutput { response: cx.response.clone(), edit: self.edit, events: self.events, time_area }
+    }
+}
+
+/// The time a menu request asks about ([`ClipLaneEvents::context_at`]): a key's own time, else the time under the
+/// pointer of a secondary click; none for a request with no pointer.
+fn context_time(geometry: &Lane<'_>, context: Option<&(ContextTarget, Rect, Option<Pos2>)>) -> Option<Tick> {
+    match context? {
+        (ContextTarget::Key { at, .. }, ..) => Some(*at),
+        (.., pointer) => pointer.map(|pointer| geometry.axis.tick_at(pointer.x, geometry.lane.left())),
     }
 }
 
