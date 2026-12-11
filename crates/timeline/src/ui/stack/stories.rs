@@ -71,7 +71,7 @@ fn stack_with<'a>(
     let acted = out
         .events
         .iter()
-        .any(|event| matches!(event, CollectionEvent::Item(_, row) if row.label_menu || row.height.is_some() || row.action.is_some() || row.name_activated));
+        .any(|event| matches!(event, CollectionEvent::Item(_, row) if row.label_menu.is_some() || row.height.is_some() || row.action.is_some() || row.name_activated));
     let mut facts = StoryOutput::from(out);
     facts.clicked |= acted;
     facts

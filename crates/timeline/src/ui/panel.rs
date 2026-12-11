@@ -866,7 +866,7 @@ impl Mapping<'_> {
                     }
                     reports.refused |= row.refused;
                     edits.extend(row.height.clone().map(|height| TimelineEdit::TrackHeight { track: *track, height, from: row.height_from }));
-                    if row.label_menu {
+                    if row.label_menu.is_some() {
                         memory.label_menu = Some(*track);
                         memory.label_open = true;
                     }

@@ -252,6 +252,21 @@ fn a_row_below_two_lines_keeps_its_name_and_mute_only() {
     assert_eq!(rig.seen.borrow().menus, vec![KEYS], "a secondary click on the short row's header asks for its menu");
 }
 
+/// A click on a row's colour strip asks for the label menu with the strip's rect, for the host to hang the menu from:
+/// the rect holds the click and lies in the row.
+#[trial]
+fn a_click_on_the_colour_strip_reports_the_strips_rect() {
+    let mut rig = rows(AltWheel::Zoom);
+    let tree = rig.fixture.tree();
+    let strip = tree.find_key("track.Bass.color");
+    let strip = rig.fixture.target(*strip.first().expect("Bass's colour strip is a node keyed <track key>.color")).expect("its target");
+    rig.clear();
+    rig.fixture.click(&strip);
+    let reported: Vec<Rect> = rig.seen.borrow().events.iter().filter(|(key, _)| *key == BASS).filter_map(|(_, event)| event.label_menu).collect();
+    let rect = *reported.first().expect("the click asks for the label menu");
+    assert!(rect.contains(strip.center()) && rig.row(BASS).expand(SLACK).contains_rect(rect), "the strip's rect {rect:?} holds the click");
+}
+
 /// A double click or Enter on the name asks for a rename and leaves the height; a single click asks for neither; a
 /// double click on the header outside the name still toggles the height.
 #[trial]

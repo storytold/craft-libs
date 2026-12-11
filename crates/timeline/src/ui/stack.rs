@@ -689,8 +689,8 @@ pub struct TrackEvent {
     pub activate_at: Option<Tick>,
     /// A press the lock or the host's `allows` refused.
     pub refused: bool,
-    /// The colour strip was clicked: the app shows the label menu.
-    pub label_menu: bool,
+    /// The colour strip was clicked: its rect, which the app hangs the label menu from (`Anchor::Rect`).
+    pub label_menu: Option<Rect>,
     /// A drag of the row's edge, or a double click on the header.
     pub height: Option<DragEvent<f32>>,
     /// The row's height before the `height` gesture began, which a cancelled drag goes back to.
@@ -1412,7 +1412,7 @@ impl Component for TrackRow<'_> {
             }
         }
         if cx.part_activated(LABEL).is_some() {
-            self.event.label_menu = true;
+            self.event.label_menu = cx.part_if_declared(LABEL).map(|result| result.rect);
         }
         // A host button reports every click with its rect; a secondary click, or the Menu key on the focused button,
         // is a menu request, which the panel turns into the button's menu or the button's own id. The menu request is
