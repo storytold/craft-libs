@@ -4,7 +4,7 @@ use crate::contract::IdSource;
 use crate::runtime::egui::pass;
 use crate::runtime::frame::{PerViewport, Stamped};
 use crate::runtime::inspect;
-use egui::{Context, Id, IdMap, IdSet, Ui};
+use egui::{Context, Id, IdMap, IdSet, Ui, ViewportId};
 use std::any::TypeId;
 
 /// The `Auto` ordinals and the ids registered in one pass of one viewport.
@@ -18,7 +18,7 @@ pub(crate) struct IdPass {
 /// Runs `f` as a measuring run that leaves the `Auto` ordinals as it found them, so the run that follows in the same
 /// pass gives every component the id the measuring run gave it.
 pub(in crate::contract) fn measuring<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
-    keeping_ids(ctx, || (crate::runtime::measure::run(ctx, f), true))
+    keeping_ids(ctx, || (crate::runtime::measure::measuring(ctx, f), true))
 }
 
 /// Runs the measuring run `run` as a draft (`layout_memory::draft`) whose `Auto` ordinals go with it: taken back, it leaves
@@ -36,27 +36,30 @@ pub(crate) fn draft<R>(ctx: &Context, run: impl FnOnce() -> R, keep: impl FnOnce
 pub(crate) fn keeping_ids<R>(ctx: &Context, f: impl FnOnce() -> (R, bool)) -> R {
     let viewport = pass::current_viewport(ctx);
     let pass_nr = pass::pass_nr(ctx, viewport);
-    let ordinals = |take: Option<IdMap<u32>>| {
-        PerViewport::<Stamped<IdPass>>::with_pass(
-            ctx,
-            viewport,
-            pass_nr,
-            |pass, _| *pass = IdPass::default(),
-            |pass| match take {
-                Some(next) => {
-                    pass.next = next;
-                    None
-                }
-                None => Some(pass.next.clone()),
-            },
-        )
-    };
-    let kept = ordinals(None);
+    let kept = ordinals(ctx, viewport, pass_nr, None);
     let (out, restore) = f();
     if restore {
-        ordinals(kept);
+        ordinals(ctx, viewport, pass_nr, kept);
     }
     out
+}
+
+/// The `Auto` ordinals of pass `pass_nr` of `viewport`: puts `take` in their place and returns `None`, or returns a
+/// copy of them when `take` is `None`. It is not generic, so `keeping_ids` instances share one copy.
+fn ordinals(ctx: &Context, viewport: ViewportId, pass_nr: u64, take: Option<IdMap<u32>>) -> Option<IdMap<u32>> {
+    PerViewport::<Stamped<IdPass>>::with_pass(
+        ctx,
+        viewport,
+        pass_nr,
+        |pass, _| *pass = IdPass::default(),
+        |pass| match take {
+            Some(next) => {
+                pass.next = next;
+                None
+            }
+            None => Some(pass.next.clone()),
+        },
+    )
 }
 
 /// Step 3, id.

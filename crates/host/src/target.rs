@@ -146,7 +146,9 @@ bitflags::bitflags! {
         const THREADS = 1 << 3;
         /// Screen capture.
         const SCREEN_CAPTURE = 1 << 4;
-        /// The app sets the system cursor.
+        /// The app sets the system cursor. A host that cannot (Wayland with no cursor theme, where winit sets no
+        /// pointer and a hidden one never comes back) leaves it out: the system pointer stays, and no painted cursor
+        /// shows in its place.
         const SYSTEM_CURSOR = 1 << 5;
         /// A native menu bar.
         const NATIVE_MENU_BAR = 1 << 6;
@@ -383,4 +385,27 @@ impl Default for ShellInfo {
     fn default() -> Self {
         ShellInfo::current()
     }
+}
+
+/// Whether the environment requests X11 on a desktop that supports the choice.
+pub fn prefer_x11() -> bool {
+    cfg!(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))
+        && std::env::var_os("DISPLAY").is_some()
+        && std::env::var_os("CRAFT_WAYLAND").is_none()
+}
+
+/// Applies the native platform's event-loop settings for automation and the chosen backend.
+#[cfg(all(feature = "winit-adapter", not(target_arch = "wasm32")))]
+pub fn configure_event_loop<T: 'static>(builder: &mut winit::event_loop::EventLoopBuilder<T>, automated: bool, prefer_x11: bool) {
+    #[cfg(target_os = "macos")]
+    if automated {
+        use winit::platform::macos::EventLoopBuilderExtMacOS;
+        builder.with_activate_ignoring_other_apps(false);
+    }
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
+    if prefer_x11 {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        builder.with_x11();
+    }
+    let _ = (builder, automated, prefer_x11);
 }

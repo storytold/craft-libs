@@ -200,24 +200,8 @@ pub(super) fn parse_header(marker: u8, seg: &[u8]) -> Result<Header, Error> {
 /// buffer for every block of every component.
 pub(super) fn parse_frame(marker: u8, seg: &[u8], limits: &Limits) -> Result<Frame, Error> {
     let hd = parse_header(marker, seg)?;
+    check_frame(&hd, limits)?;
     let (width, height, mcux, mcuy) = (hd.width, hd.height, hd.mcux, hd.mcuy);
-    let bytes_per_pixel = hd.comps.len() as u64 * if hd.precision > 8 { 2 } else { 1 };
-    limits.check(width, height, bytes_per_pixel)?;
-    // `render` holds the coefficients (4 bytes) and the reconstructed plane (4 bytes) of every
-    // padded sample, and a column and a row map for upsampling each component, while it writes
-    // the output, so all of them count against `max_alloc` together.
-    let mut total = (width as u64 * height as u64).saturating_mul(bytes_per_pixel);
-    let maps = (width as u64 + height as u64).saturating_mul(size_of::<UpsampleStep>() as u64);
-    for &(_, h, v, _) in &hd.comps {
-        let samples = (mcux * h * 8) as u64 * (mcuy * v * 8) as u64;
-        total = total.saturating_add(samples.saturating_mul(8)).saturating_add(maps);
-    }
-    // No allocation may pass `isize::MAX` bytes, which matters on 32-bit targets when a caller
-    // raises `max_alloc`.
-    let cap = limits.max_alloc.min(isize::MAX as u64);
-    if total > cap {
-        return Err(Error::LimitExceeded(format!("{total} bytes of decoder buffers and output exceed the limit of {cap}")));
-    }
     let mut comps = Vec::with_capacity(hd.comps.len());
     for &(id, h, v, tq) in &hd.comps {
         let (bw, bh) = (mcux * h, mcuy * v);
@@ -227,4 +211,38 @@ pub(super) fn parse_frame(marker: u8, seg: &[u8], limits: &Limits) -> Result<Fra
     }
     let Header { arithmetic, progressive, precision, hmax, vmax, .. } = hd;
     Ok(Frame { arithmetic, progressive, precision, width, height, hmax, vmax, mcux, mcuy, comps })
+}
+
+/// The whole-image decode's check of the frame `hd` against `limits`.
+pub(super) fn check_frame(hd: &Header, limits: &Limits) -> Result<(), Error> {
+    let (width, height, mcux, mcuy) = (hd.width, hd.height, hd.mcux, hd.mcuy);
+    let bytes_per_pixel = hd.comps.len() as u64 * if hd.precision > 8 { 2 } else { 1 };
+    limits.check(width, height, bytes_per_pixel)?;
+    // `render` holds the coefficients (4 bytes) and the reconstructed plane (4 bytes) of every
+    // padded sample while it writes the output, and for each component subsampled across (down)
+    // a column (row) map and the output rows `emit` interpolates into: two rows of `f32` across,
+    // one down. All of them count against `max_alloc` together. The limit is checked against the
+    // larger of that and the estimate this check made before (both maps for every component, no
+    // rows), which is the larger one for the usual layouts (4:2:0, 4:2:2, 4:4:0): a frame is
+    // refused there exactly where it was before, with the same message.
+    let step = size_of::<UpsampleStep>() as u64;
+    let line = (width as u64).saturating_mul(size_of::<f32>() as u64);
+    let output = (width as u64 * height as u64).saturating_mul(bytes_per_pixel);
+    let (mut held, mut before) = (output, output);
+    for &(_, h, v, _) in &hd.comps {
+        let samples = ((mcux * h * 8) as u64 * (mcuy * v * 8) as u64).saturating_mul(8);
+        let (across, down) = (h != hd.hmax, v != hd.vmax);
+        let maps = u64::from(across) * width as u64 * step + u64::from(down) * height as u64 * step;
+        let rows = (2 * u64::from(across) + u64::from(down)).saturating_mul(line);
+        held = held.saturating_add(samples).saturating_add(maps).saturating_add(rows);
+        before = before.saturating_add(samples).saturating_add((width as u64 + height as u64).saturating_mul(step));
+    }
+    let total = held.max(before);
+    // No allocation may pass `isize::MAX` bytes, which matters on 32-bit targets when a caller
+    // raises `max_alloc`.
+    let cap = limits.max_alloc.min(isize::MAX as u64);
+    if total > cap {
+        return Err(Error::LimitExceeded(format!("{total} bytes of decoder buffers and output exceed the limit of {cap}")));
+    }
+    Ok(())
 }

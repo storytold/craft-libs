@@ -42,7 +42,7 @@ impl AgentsWords {
         match problem {
             LinkProblem::NotAllowed => self.not_allowed.as_str().to_owned(),
             LinkProblem::NoSettingsFolder => self.no_settings_folder.fill(&[("app", app)]),
-            LinkProblem::TokenFile(error) => self.token_file.fill(&[("error", error)]),
+            LinkProblem::TokenFile(error) | LinkProblem::TokenFileTimeout(error) => self.token_file.fill(&[("error", error)]),
             LinkProblem::Listen { port, error } => self.listen.fill(&[("port", &port.to_string()), ("error", error)]),
             LinkProblem::PortOutOfRange(port) => self.port_out_of_range.fill(&[("port", &port.to_string())]),
             LinkProblem::Publish(error) => self.publish.fill(&[("error", error)]),

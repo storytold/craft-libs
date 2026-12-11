@@ -54,8 +54,9 @@ impl std::fmt::Debug for Adopted {
 pub struct FaceRecord {
     /// The part the face looks for.
     pub part: PartRef,
-    /// The instance's resolved label, the full text when elided.
-    pub name: String,
+    /// The name the face's `access` declared (a `Kbd` names itself by its chord spoken), with `Name::FromLabel` and an
+    /// empty text resolved to the instance's label, the full text when elided.
+    pub name: crate::runtime::access::Name,
     /// The face's value flags.
     pub flags: crate::style::Flags,
     /// The face's role.
@@ -72,6 +73,8 @@ pub struct FaceRecord {
     pub value: Option<String>,
     /// The face's colour, from its `access`; step 16 gives it to the part's sub-node.
     pub color: Option<craft_theme::Srgba>,
+    /// The face's orientation, from its `access`; step 16 gives it to the part's sub-node.
+    pub orientation: Option<craft_behavior::Axis>,
 }
 
 /// The base id of the face painted for `part` of the composite `id`: owned by the composite, so the face's hover
