@@ -3,9 +3,10 @@
 use super::BodyHooks;
 use super::placement::{Placement, PlacementSlot, overlay_of};
 use super::regions::Regions;
+use super::view::BodyParts;
 use crate::contract::cx::CxCore;
 use crate::contract::overlay::{PlacementChange, PlacementKind, ResizeEdges};
-use crate::contract::{Container, ContainerProps, Cx, Mount, PartsCx};
+use crate::contract::{Container, ContainerProps, Cx, Mount};
 use crate::runtime::commands::{self, CommandSet as _, WindowCommand};
 use crate::runtime::egui::pass;
 use crate::runtime::egui::viewports;
@@ -18,10 +19,42 @@ use craft_behavior::{CursorIcon, GesturePhase, HitLevel, HitPriority, PartKey, P
 use craft_host::target::{Caps, WindowChrome, WindowState};
 use craft_keymap::{Chord, Key, Mods};
 use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
+use std::sync::Arc;
 
 pub(crate) use crate::runtime::pointer::MOVE_BAND;
 
 const GRIP: PartKey = PartKey::new("resize_grip");
+
+/// The automation keys a host gives the access nodes of a window or layer mount's move band and resize grips
+/// (`ContainerProps::window_keys`): a floating dock window's sources, which scripts find by the host's names. Each key
+/// goes whole on the node of its part; a part with no key, or with no node (no name), carries none.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct WindowKeys {
+    /// The key of the move band.
+    pub band: Option<Arc<str>>,
+    /// The key of each resize grip, by the edge or corner it moves.
+    pub grips: Vec<(ResizeEdge, Arc<str>)>,
+}
+
+impl WindowKeys {
+    /// Keys from `band` for the move band and from `grip` for the grip of each edge and corner the body step stands.
+    pub fn new(band: Option<Arc<str>>, mut grip: impl FnMut(ResizeEdge) -> Option<Arc<str>>) -> Self {
+        let grips = GRIPS
+            .iter()
+            .filter_map(|&(dx, dy, _)| {
+                let edge = edge_of(dx, dy);
+                Some((edge, grip(edge)?))
+            })
+            .collect();
+        WindowKeys { band, grips }
+    }
+
+    /// The key of the grip that moves `edge`.
+    fn grip(&self, edge: ResizeEdge) -> Option<&Arc<str>> {
+        self.grips.iter().find(|(at, _)| *at == edge).map(|(_, key)| key)
+    }
+}
 
 /// Which move and resize parts of the body step stand for the OS window of `viewport` (16.3, 21.2): the one rule
 /// every move band and grip of an OS window reads. Both need a frame the app draws (the chrome is not `Native`). The
@@ -58,7 +91,7 @@ impl WindowParts {
 pub(super) fn top_band(props: &ContainerProps, ctx: &Context, id: Id, tokens: &UiTokens) -> f32 {
     let overlay = match &props.mount {
         Mount::Layer(overlay) => overlay,
-        Mount::Viewport { fallback, .. } if !windows::mount_window(ctx, id) => fallback,
+        Mount::Viewport { fallback, spec } if !windows::mount_window(ctx, id, spec.as_ref()) => fallback,
         _ => return 0.0,
     };
     if !props.header.is_some_and(|header| !header.inline) || overlay.moves_window {
@@ -91,7 +124,7 @@ fn answered_by_platform(ctx: &Context, viewport: ViewportId) -> bool {
 pub(super) fn os_window(props: &ContainerProps, ctx: &Context, id: Id, env: &EnvView<'_>) -> Option<ViewportId> {
     let embedded = env.get::<ShellEntry>().0.is_some_and(|shell| shell.region().is_some());
     match &props.mount {
-        Mount::Viewport { .. } if windows::mount_window(ctx, id) => Some(viewports::viewport_id(id)),
+        Mount::Viewport { spec, .. } if windows::mount_window(ctx, id, spec.as_ref()) => Some(viewports::viewport_id(id)),
         Mount::Window { .. } | Mount::Pane(_) | Mount::Inline if !embedded => Some(pass::current_viewport(ctx)),
         Mount::Window { .. } | Mount::Pane(_) | Mount::Inline | Mount::Viewport { .. } | Mount::Layer(_) | Mount::FullWindow => None,
     }
@@ -787,10 +820,11 @@ impl BodyHooks<'_> {
     /// join it, or the sink would move the OS window from a dialog inside it, except the band of a layer that moves the
     /// window it is shown in (`Overlay::moves_window`): that band is a drag area of the window. `held` is the grip a
     /// drag holds (`WindowMode::held`), which stays declared until its release.
-    pub(super) fn move_parts<C: Container>(props: &ContainerProps, regions: &Regions, rect: Rect, held: Option<usize>, pcx: &mut PartsCx<'_, C>) {
-        let ctx = pcx.ui.ctx().clone();
+    pub(super) fn move_parts(props: &ContainerProps, regions: &Regions, rect: Rect, held: Option<usize>, pcx: &mut dyn BodyParts<'_>) {
+        let at = pcx.at();
+        let ctx = at.ui.ctx().clone();
         let reason = "the Move and Size commands of the window command set do the same";
-        let os = os_window(props, &ctx, pcx.id, &pcx.env);
+        let os = os_window(props, &ctx, at.id, &at.env);
         let stands = match (&props.mount, os) {
             (_, Some(viewport)) => WindowParts::of(&ctx, viewport),
             (Mount::Layer(_) | Mount::Viewport { .. } | Mount::FullWindow, None) => WindowParts::LAYER,
@@ -812,19 +846,29 @@ impl BodyHooks<'_> {
             Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => overlay.movable && stands.band,
             _ => props.header.is_some_and(|header| header.band == crate::contract::DragBand::Move) && stands.band,
         };
-        // A layer's band reaches its frame's edges; an OS window's stays in its header, clear of the edges the
-        // platform hit-tests for resizing.
-        let band = move_band(props, regions, rect, os.is_none() && !moves_window);
+        // A layer's band reaches its frame's edges, and so does the band of a viewport mount in an OS window of its own:
+        // the window's whole top strip moves it, as a title bar does, and its edges and corners still resize it, for an
+        // edge wins over a drag area in the hit test (`CaptionRegions::hit`) and a grip lies over the band
+        // (photocraft#22763). Another OS window's band (an app shell's title row) stays in its header.
+        let own_window = os.is_some() && matches!(&props.mount, Mount::Viewport { .. });
+        let band = move_band(props, regions, rect, (os.is_none() && !moves_window) || own_window);
         if props.header.is_some() && movable && band.is_positive() {
             // The band lies under the line's own parts and children, like the reorder band, so they keep their presses.
             // On a window the OS frames (macOS `Inset`) it keeps the arrow, as an OS title bar does: the OS's resize
             // areas cover its ends and top edge, and a cursor set over them fights the OS's.
             let moved = os.or(moves_window.then(|| pass::current_viewport(&ctx)));
             let os_bar = moved.is_some_and(|viewport| windows::shell_of(&ctx, viewport).window.chrome == WindowChrome::Inset);
-            let hand = pcx.env.get::<crate::contract::MoveBandCursor>() == crate::contract::MoveBandCursor::Hand;
+            let band_name = props.move_name.as_ref().map(|name| at.env.resolve(name).as_str().to_owned());
+            let hand = at.env.get::<crate::contract::MoveBandCursor>() == crate::contract::MoveBandCursor::Hand;
             let mut part = pcx.part(MOVE_BAND, band).sense(craft_behavior::Sense::DRAG).pointer_only(reason);
             if !os_bar && hand {
                 part = part.cursor(CursorIcon::Grab).drag_cursor(CursorIcon::Grabbing);
+            }
+            if let Some(name) = band_name {
+                part = part.node(crate::runtime::access::Role::BUTTON, name);
+            }
+            if let Some(key) = &props.window_keys.band {
+                part = part.full_key(key.clone());
             }
             if let Some(hit) = exclusive(WindowHit::Move).or(moves_window.then_some(WindowHit::Move)) {
                 part.exclusive(hit);
@@ -833,7 +877,7 @@ impl BodyHooks<'_> {
             // move begins in this pass from the window's own rect (`window_drag`). Only a layer can: the OS gives an
             // OS window no press that went down in another window.
             if let Some(grab) = overlay_of(props).and_then(|overlay| overlay.continue_move).filter(|_| os.is_none() && !moves_window) {
-                crate::primitives::sensing::hand_over_press(&ctx, pcx.id, MOVE_BAND.into(), rect.min + grab);
+                crate::primitives::sensing::hand_over_press(&ctx, at.id, MOVE_BAND.into(), rect.min + grab);
             }
         }
         let edges = match &props.mount {
@@ -850,12 +894,12 @@ impl BodyHooks<'_> {
         // They stack above the body (`over`), so a root in the body never covers them (8.3), and each takes exactly its
         // rect (`exact_hit`), as the platform's hit test does for an exclusive grip. The top corners of a layer that
         // keeps a band over its header (`top_band`) are only as tall as the band, so no grip lies over the header.
-        let handle = grip_band(pcx.tokens);
+        let handle = grip_band(at.tokens);
         let corner = 2.0 * handle;
-        let top = top_band(props, &ctx, pcx.id, pcx.tokens);
-        let pinned = overlay_of(props).map_or(Pinned::NONE, |overlay| Pinned::of(overlay, &ctx, pcx.id, pcx.env.text_direction().is_rtl()));
+        let top = top_band(props, &ctx, at.id, at.tokens);
+        let pinned = overlay_of(props).map_or(Pinned::NONE, |overlay| Pinned::of(overlay, &ctx, at.id, at.env.text_direction().is_rtl()));
         let caller_sizes = overlay_of(props).is_some_and(|overlay| overlay.resize.by_caller);
-        let grip_name = props.resize_name.as_ref().map(|name| pcx.env.resolve(name).as_str().to_owned());
+        let grip_name = props.resize_name.as_ref().map(|name| at.env.resolve(name).as_str().to_owned());
         for (index, (dx, dy, cursor)) in GRIPS.into_iter().enumerate() {
             if held != Some(index) && !grip_stands(edges, pinned, dx, dy) {
                 continue;
@@ -881,6 +925,10 @@ impl BodyHooks<'_> {
                 .over();
             let part = match &grip_name {
                 Some(name) => part.node(crate::runtime::access::Role::SPLITTER, name.as_str()),
+                None => part,
+            };
+            let part = match props.window_keys.grip(edge_of(dx, dy)) {
+                Some(key) => part.full_key(key.clone()),
                 None => part,
             };
             // The grips of a window its caller sizes are the app's (`window_resize`), never the platform's.
@@ -917,7 +965,8 @@ impl BodyHooks<'_> {
 
 /// The move band of a container whose header drags: an inline header's band spans the header's whole line (header,
 /// body and end region), beneath the line's children, so every free point of the line drags; a header on a line of
-/// its own is the band. With `to_edges` (a layer: a dialog, a floating group) a header on a line of its own drags
+/// its own is the band. With `to_edges` (a layer: a dialog, a floating group; or a dialog in an OS window of its own) a
+/// header on a line of its own drags
 /// from the frame's top and side edges down to where the body starts, so the padding around the title moves the
 /// layer as a title bar does, not only the title's line (photocraft#17112).
 fn move_band(props: &ContainerProps, regions: &Regions, rect: Rect, to_edges: bool) -> Rect {

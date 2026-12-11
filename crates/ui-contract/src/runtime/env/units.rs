@@ -19,6 +19,8 @@ craft_ui::words! {
         points: unit "units.points" = "{n} pt";
         times: unit "units.times" = "{n}×";
         inches: unit "units.inches" = "{n} in";
+        /// Inches under `InchSpelling::Mark`.
+        inches_mark: unit "units.inchesMark" = "{n}″";
         centimetres: unit "units.centimetres" = "{n} cm";
         millimetres: unit "units.millimetres" = "{n} mm";
         picas: unit "units.picas" = "{n} pica";
@@ -36,6 +38,13 @@ craft_ui::words! {
         hyphens: unit "units.hyphens" = "{n} hyphens";
         minutes: unit "units.minutes" = "{n} min";
         columns: unit "units.columns" = "{n} col";
+        frames: unit "units.frames" = "{n} fr";
+        frames_per_second: unit "units.framesPerSecond" = "{n} fps";
+        decibels: unit "units.decibels" = "{n} dB";
+        seconds_name: "units.secondsName" = "Seconds";
+        frames_name: "units.framesName" = "Frames";
+        frames_per_second_name: "units.framesPerSecondName" = "Frames/Second";
+        decibels_name: "units.decibelsName" = "Decibels";
         per_inch: unit "units.perInch" = "{n}/in";
         milliseconds: unit "units.milliseconds" = "{n} ms";
         pixels_name: "units.pixelsName" = "Pixels";
@@ -124,6 +133,55 @@ impl EnvValue for craft_behavior::ZoomScheme {
     }
 }
 
+/// How a number of inches spells its unit. An app sets it once on its root env with `RootEnv::values`; `Units` writes
+/// inches with it, and under `Mark` reads typed inches in either spelling.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, crate::contract::MemoProps)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum InchSpelling {
+    /// The abbreviation: `2.5 in`.
+    #[default]
+    Abbreviation,
+    /// The inch mark against the number: `2.5″` (a slide editor's lengths).
+    Mark,
+}
+
+impl EnvValue for InchSpelling {
+    fn root() -> Self {
+        InchSpelling::default()
+    }
+}
+
+/// How a unit that is one sign (percent, degrees) stands after its number. An app sets it once on its root env with
+/// `RootEnv::values`; `Units` writes those units with it. A language whose words already space the sign keeps them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, crate::contract::MemoProps)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum SignSpacing {
+    /// Against the number: `12%`, `45°`.
+    #[default]
+    Attached,
+    /// After a space, as its other units stand: `12 %`, `45 °` (FilmCraft's numbers).
+    Spaced,
+}
+
+impl EnvValue for SignSpacing {
+    fn root() -> Self {
+        SignSpacing::default()
+    }
+}
+
+impl SignSpacing {
+    /// `unit` after a number as this spacing writes it: a space before a lone sign under `Spaced`. A multiplication
+    /// sign is a factor, not a unit, and stands against its number under both (`1.5×`).
+    pub fn suffix(self, unit: &str) -> String {
+        let mut chars = unit.chars();
+        let first = chars.next();
+        let sign = first.is_some_and(|c| !c.is_alphanumeric() && !c.is_whitespace()) && chars.next().is_none();
+        if sign && (self == SignSpacing::Attached || first == Some('×')) { unit.to_owned() } else { format!(" {unit}") }
+    }
+}
+
 /// What a number counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, craft_ui_macros::PlainData)]
 #[serde(rename_all = "camelCase")]
@@ -177,6 +235,14 @@ pub enum UnitKind {
     Letters,
     /// `{n} hyphens`: a hyphenation setting counted in hyphens.
     Hyphens,
+    /// `{n} s`.
+    Seconds,
+    /// `{n} fr`.
+    Frames,
+    /// `{n} fps`.
+    FramesPerSecond,
+    /// `{n} dB`.
+    Decibels,
     /// `{n}/in`: how many of something fall in an inch of length, such as the points a distortion adds along a path.
     /// It is a count, not a length: [`per_inch`](Self::per_inch) answers `None` for it.
     PerInch,
@@ -195,7 +261,7 @@ impl UnitKind {
         Self::ALL.get(tag as usize).copied()
     }
 
-    const ALL: [UnitKind; 25] = [
+    const ALL: [UnitKind; 29] = [
         UnitKind::Pixels,
         UnitKind::Percent,
         UnitKind::Degrees,
@@ -219,6 +285,10 @@ impl UnitKind {
         UnitKind::Ha,
         UnitKind::Letters,
         UnitKind::Hyphens,
+        UnitKind::Seconds,
+        UnitKind::Frames,
+        UnitKind::FramesPerSecond,
+        UnitKind::Decibels,
         UnitKind::PerInch,
         UnitKind::Milliseconds,
     ];
@@ -226,9 +296,10 @@ impl UnitKind {
     /// The digits after the decimal mark a number of this kind shows by default, at most.
     pub const fn decimals(self) -> RangeInclusive<usize> {
         match self {
-            UnitKind::Pixels | UnitKind::Minutes | UnitKind::Letters | UnitKind::Hyphens | UnitKind::Milliseconds => 0..=0,
-            UnitKind::Percent | UnitKind::Degrees | UnitKind::Points => 0..=1,
-            UnitKind::Q | UnitKind::Ha => 0..=2,
+            UnitKind::Pixels | UnitKind::Minutes | UnitKind::Letters | UnitKind::Hyphens | UnitKind::Frames | UnitKind::Milliseconds => 0..=0,
+            UnitKind::Percent | UnitKind::Degrees | UnitKind::Points | UnitKind::Decibels => 0..=1,
+            UnitKind::Q | UnitKind::Ha | UnitKind::Seconds => 0..=2,
+            UnitKind::FramesPerSecond => 0..=3,
             UnitKind::Feet | UnitKind::FeetInches | UnitKind::Yards | UnitKind::Metres => 0..=4,
             UnitKind::Times
             | UnitKind::Centimetres
@@ -402,6 +473,18 @@ fn english_words() -> Arc<UnitWords> {
     ENGLISH.get_or_init(|| Arc::new(UnitWords::english())).clone()
 }
 
+#[cfg(feature = "testing")]
+thread_local! {
+    static READER_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many number readers `Units` has built on this thread.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn reader_builds() -> u64 {
+    READER_BUILDS.with(std::cell::Cell::get)
+}
+
 /// Reads and writes numbers with their unit in the user's language and digits. Build it with `Env::units` or
 /// `EnvView::units`.
 #[derive(Clone, Debug)]
@@ -414,16 +497,20 @@ pub struct Units {
     readers: Arc<[OnceLock<Reader>; UnitKind::ALL.len() + 1]>,
     /// The scope's point size: what `reader` and `points_per_inch` use for Points and Picas.
     point_size: PointSize,
+    /// The scope's spelling of inches.
+    inches: InchSpelling,
     /// The decimals a zoom shows (`zoom_codec`).
     zoom: ZoomPrecision,
+    /// How a sign unit stands after its number.
+    signs: SignSpacing,
 }
 
 /// What every number it reads and writes depends on: the format, the unit words and the scope's words (each by its
 /// generation) and the point size.
 impl crate::contract::MemoProps for Units {
     fn key(&self, key: &mut crate::contract::MemoKey) {
-        let Units { format, words, scope_words, readers: _, point_size, zoom } = self;
-        crate::contract::MemoProps::key(&(format, words, scope_words, point_size, zoom), key);
+        let Units { format, words, scope_words, readers: _, point_size, inches, zoom, signs } = self;
+        crate::contract::MemoProps::key(&(format, words, scope_words, point_size, inches, zoom, signs), key);
     }
 }
 
@@ -452,7 +539,31 @@ const ZOOM_DECIMALS: usize = 2;
 impl Units {
     #[doc(hidden)]
     pub fn new(format: Arc<Format>, words: Arc<UnitWords>, scope_words: Arc<Words>, point_size: PointSize) -> Units {
-        Units { format, words, scope_words, readers: Arc::default(), point_size, zoom: ZoomPrecision::default() }
+        Units {
+            format,
+            words,
+            scope_words,
+            readers: Arc::default(),
+            point_size,
+            inches: InchSpelling::default(),
+            zoom: ZoomPrecision::default(),
+            signs: SignSpacing::default(),
+        }
+    }
+
+    /// These units with sign units spaced as `signs` says.
+    pub(crate) fn sign_spacing(mut self, signs: SignSpacing) -> Units {
+        self.signs = signs;
+        self
+    }
+
+    /// These units with inches spelled `inches`. Units with another spelling start with no readers built.
+    pub(crate) fn inches(mut self, inches: InchSpelling) -> Units {
+        if self.inches != inches {
+            self.readers = Arc::default();
+        }
+        self.inches = inches;
+        self
     }
 
     /// The same units with `zoom` as the decimals a zoom shows: the env's [`ZoomPrecision`].
@@ -467,7 +578,22 @@ impl Units {
         self.point_size.points_per_inch()
     }
 
-    fn template(&self, kind: UnitKind) -> &str {
+    /// The unit's words with `{n}` where the number goes, a sign unit spaced as the units' [`SignSpacing`] says.
+    fn template(&self, kind: UnitKind) -> std::borrow::Cow<'_, str> {
+        let words = self.words_template(kind);
+        if self.signs == SignSpacing::Spaced
+            && matches!(kind, UnitKind::Percent | UnitKind::Degrees)
+            && let Some((before, after)) = words.split_once("{n}")
+            && !after.is_empty()
+            && !after.starts_with(char::is_whitespace)
+        {
+            return std::borrow::Cow::Owned(format!("{before}{{n}}{}", self.signs.suffix(after)));
+        }
+        std::borrow::Cow::Borrowed(words)
+    }
+
+    /// The unit's words as the language spells them.
+    fn words_template(&self, kind: UnitKind) -> &str {
         let words = &*self.words;
         match kind {
             UnitKind::Pixels => words.pixels.as_str(),
@@ -475,7 +601,10 @@ impl Units {
             UnitKind::Degrees => words.degrees.as_str(),
             UnitKind::Points => words.points.as_str(),
             UnitKind::Times => words.times.as_str(),
-            UnitKind::Inches => words.inches.as_str(),
+            UnitKind::Inches => match self.inches {
+                InchSpelling::Abbreviation => words.inches.as_str(),
+                InchSpelling::Mark => words.inches_mark.as_str(),
+            },
             UnitKind::Centimetres => words.centimetres.as_str(),
             UnitKind::Millimetres => words.millimetres.as_str(),
             UnitKind::Picas => words.picas.as_str(),
@@ -492,6 +621,10 @@ impl Units {
             UnitKind::Ha => words.ha.as_str(),
             UnitKind::Letters => words.letters.as_str(),
             UnitKind::Hyphens => words.hyphens.as_str(),
+            UnitKind::Seconds => words.seconds.as_str(),
+            UnitKind::Frames => words.frames.as_str(),
+            UnitKind::FramesPerSecond => words.frames_per_second.as_str(),
+            UnitKind::Decibels => words.decibels.as_str(),
             UnitKind::PerInch => words.per_inch.as_str(),
             UnitKind::Milliseconds => words.milliseconds.as_str(),
         }
@@ -524,6 +657,10 @@ impl Units {
             UnitKind::Ha => &words.ha_name,
             UnitKind::Letters => &words.letters_name,
             UnitKind::Hyphens => &words.hyphens_name,
+            UnitKind::Seconds => &words.seconds_name,
+            UnitKind::Frames => &words.frames_name,
+            UnitKind::FramesPerSecond => &words.frames_per_second_name,
+            UnitKind::Decibels => &words.decibels_name,
             UnitKind::PerInch => &words.per_inch_name,
             UnitKind::Milliseconds => &words.milliseconds_name,
         };
@@ -538,7 +675,7 @@ impl Units {
     /// The text before and after the number in the user's language, spacing included: `("", " mm")`, `("", "%")`.
     pub fn affixes(&self, kind: UnitKind) -> (String, String) {
         let template = self.template(kind);
-        template.split_once("{n}").map_or_else(|| (String::new(), template.to_owned()), |(before, after)| (before.to_owned(), after.to_owned()))
+        template.split_once("{n}").map_or_else(|| (String::new(), template.to_string()), |(before, after)| (before.to_owned(), after.to_owned()))
     }
 
     /// The digits after the decimal mark `n` needs within `decimals`: the fewest that show it as it rounds at the most.
@@ -558,7 +695,7 @@ impl Units {
     /// language and digits.
     pub fn text(&self, kind: UnitKind, n: f64, decimals: RangeInclusive<usize>) -> String {
         let number = self.format.number_ungrouped(n, Self::digits(n, &decimals));
-        craft_i18n::fmt(self.template(kind), &[("n", &number)])
+        craft_i18n::fmt(&self.template(kind), &[("n", &number)])
     }
 
     /// `n` of `kind` with its default digits ([`UnitKind::decimals`]).
@@ -689,18 +826,24 @@ impl Units {
     /// language and in English) reading as that many of the reader's own unit. `own`'s spellings come first, so a
     /// spelling two kinds share (`ft` for Feet and Feet & Inches) names `own` when it is one of them.
     fn reader_over(&self, own: Option<UnitKind>, factor: impl Fn(UnitKind) -> Option<f64>) -> Reader {
+        #[cfg(feature = "testing")]
+        READER_BUILDS.with(|builds| builds.set(builds.get() + 1));
         let (decimal, group) = self.format.separators();
         let mut reader = Reader::new().decimal(decimal);
         if let Some(group) = group {
             reader = reader.group(group);
         }
-        let english = Units::new(self.format.clone(), english_words(), Arc::new(Words::english()), self.point_size);
+        let english = Units::new(self.format.clone(), english_words(), Arc::new(Words::english()), self.point_size).inches(self.inches);
+        // Under the inch mark a typed abbreviation still reads as inches.
+        let abbreviations = (self.inches == InchSpelling::Mark)
+            .then(|| [self.clone(), english.clone()].map(|units| units.inches(InchSpelling::Abbreviation).symbol(UnitKind::Inches)));
         let points = factor(UnitKind::Points);
         let order = own.into_iter().chain(UnitKind::ALL.into_iter().filter(|other| Some(*other) != own));
         for other in order {
             let Some(tag) = UnitKind::ALL.iter().position(|kind| *kind == other) else { continue };
             let Some(factor) = factor(other) else { continue };
-            for spelling in [self.symbol(other), english.symbol(other)] {
+            let abbreviated = abbreviations.iter().filter(|_| other == UnitKind::Inches).flatten().cloned();
+            for spelling in [self.symbol(other), english.symbol(other)].into_iter().chain(abbreviated) {
                 if is_unit_spelling(&spelling) {
                     reader = reader.unit_tagged(&spelling, factor, tag as u32);
                 }

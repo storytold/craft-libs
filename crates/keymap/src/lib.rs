@@ -149,6 +149,7 @@ pub mod egui;
 pub mod global;
 pub mod import;
 pub mod keymap;
+pub mod keytips;
 pub mod layout;
 mod matcher;
 pub mod mnemonic;
