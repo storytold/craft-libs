@@ -6,7 +6,7 @@ use craft_color_ui::ui::gradient::GradientEditor;
 use craft_theme::variant::Tone;
 use craft_theme::{Srgba, TypeRole};
 use craft_ui::buttons::Button;
-use craft_ui::choice::{Checkbox, Swatch};
+use craft_ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
@@ -16,6 +16,7 @@ use craft_ui::patterns::presets::{PresetPicker, PresetSource, PresetState};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label, UnitKind, Units, WheelScope, with_env};
 use craft_ui::runtime::requests::ColorRequest;
+use craft_ui::sections::{HeaderStrength, Section};
 use craft_ui::text::{NumberField, RangeAlert};
 use craft_ui::value_drag::AngleDial;
 use egui::Ui;
@@ -115,6 +116,7 @@ pub(super) struct PageOutput {
 /// - `Color`: a `Swatch`; a click or Space reports `pick_color`.
 /// - `Blend`: a `Select` over `blend_modes`; a value missing from the list shows as its key.
 /// - `Choice`: a `Select` over the options; a missing value shows the first.
+/// - `Radio`: a `RadioGroup` of the options in one row; a missing value selects the first.
 /// - `Gradient`: a `GradientEditor` under a `Select` of the host's gradient presets (none without presets), with Custom
 ///   first while the stops match no preset; a pick is one edit of the stops, an editor click on a stop's colour reports
 ///   `pick_color` keyed `"{instance id}/{parameter key}/{stop index}"`.
@@ -123,6 +125,8 @@ pub(super) struct PageOutput {
 ///   `fill_default`, not as an edit.
 /// - `Contour`: a [`ContourField`] with the Anti-aliased check of the field's `anti_alias` key.
 /// - `Check`: a `Checkbox`.
+/// - `Group`: a `Section` titled with the row's label around the rows under it, up to the next `Group`. Rows before
+///   the first `Group` sit outside any section.
 ///
 /// Under the fields, Make Default and Reset to Default at the trailing end. A value of the wrong type for its field
 /// (only reachable when the host builds a bad draft) shows one line, [`LayerStyleWords::invalid_value`] naming the
@@ -139,8 +143,23 @@ pub(super) fn effect_page(ui: &mut Ui, input: &PageInput<'_>) -> PageOutput {
             return;
         }
         let shown = input.instance.params.over(&input.spec.defaults);
-        for field in &input.spec.fields {
+        let is_group = |field: &EffectField| matches!(field.kind, FieldKind::Group);
+        let fields = input.spec.fields.as_slice();
+        let (lead, mut groups) = fields.split_at(fields.iter().position(is_group).unwrap_or(fields.len()));
+        for field in lead {
             field_row(ui, input, field, &shown, &mut out);
+        }
+        while let Some((title, rest)) = groups.split_first() {
+            let (members, next) = rest.split_at(rest.iter().position(is_group).unwrap_or(rest.len()));
+            let name = field_label(input, title);
+            Section::fixed(name.clone()).strength(HeaderStrength::Caption).id_salt(title.key.as_ref()).show(ui, |ui, _| {
+                FieldGroup::new(name.clone()).show(ui, |ui, _| {
+                    for field in members {
+                        field_row(ui, input, field, &shown, &mut out);
+                    }
+                });
+            });
+            groups = next;
         }
         Row::new().fill_width().align(RowAlign::End).wrap(true).show(ui, |ui, _| {
             if clicked(&Button::new(input.words.reset_to_default.clone()).id_salt("reset").show(ui)) {
@@ -268,6 +287,24 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 push_edit(&mut out.edit, style_edit(&response, input.style, |v| param(StyleValue::Text(v.clone()))));
             }
         }
+        FieldKind::Radio(choices) => {
+            let Some(first) = choices.first() else { return };
+            let current = text_of(shown.get(key)).unwrap_or(&first.value).to_owned();
+            let group = Field::new(label.clone()).id_salt(key).show(ui, |ui, _| {
+                RadioGroup::new(label.clone(), Bind::given(current.clone())).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        for c in choices.iter() {
+                            let name = words.choice(&c.value).cloned().unwrap_or_else(|| Label::from(c.label.to_string()));
+                            Radio::new(c.value.to_string()).label(name).show(ui);
+                        }
+                    });
+                })
+            });
+            if let Some(group) = group.inner {
+                push_edit(&mut out.edit, style_edit(&group.output, input.style, |v| param(StyleValue::Text(v.clone()))));
+            }
+        }
+        FieldKind::Group => {}
         FieldKind::Gradient => {
             let stops = match shown.get(key) {
                 Some(StyleValue::Gradient(stops)) => stops.clone(),
@@ -387,7 +424,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
 }
 
 /// The first field of `spec` whose value in `params` has the wrong type: a slider or angle not a number, a check not a
-/// bool, a colour not a colour, a contour not a contour, a choice, blend or pattern not text. Missing keys are fine
+/// bool, a colour not a colour, a contour not a contour, a choice, radio, blend or pattern not text. Missing keys are fine
 /// (the defaults show). A contour's Anti-aliased key is held to a bool as well.
 fn first_invalid<'s>(spec: &'s EffectSpec, params: &StyleParams) -> Option<&'s EffectField> {
     let wrong = |key: &str, ok: fn(&StyleValue) -> bool| params.get(key).is_some_and(|v| !ok(v));
@@ -396,12 +433,13 @@ fn first_invalid<'s>(spec: &'s EffectSpec, params: &StyleParams) -> Option<&'s E
         FieldKind::Check => wrong(&field.key, |v| matches!(v, StyleValue::Bool(_))),
         FieldKind::Color => wrong(&field.key, |v| matches!(v, StyleValue::Color(_))),
         FieldKind::Gradient => wrong(&field.key, |v| matches!(v, StyleValue::Gradient(_))),
-        FieldKind::Blend | FieldKind::Choice(_) | FieldKind::GradientMethod | FieldKind::Pattern => {
+        FieldKind::Blend | FieldKind::Choice(_) | FieldKind::Radio(_) | FieldKind::GradientMethod | FieldKind::Pattern => {
             wrong(&field.key, |v| matches!(v, StyleValue::Text(_)))
         }
         FieldKind::Contour { anti_alias } => {
             wrong(&field.key, |v| matches!(v, StyleValue::Contour(_)))
                 || anti_alias.as_deref().is_some_and(|k| wrong(k, |v| matches!(v, StyleValue::Bool(_))))
         }
+        FieldKind::Group => false,
     })
 }
