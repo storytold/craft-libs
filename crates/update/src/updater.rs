@@ -989,6 +989,9 @@ impl Updater {
                 }
             }
         }
+        if let Some(check) = dialogs.get_mut::<UpdateCheckDialog>() {
+            check.set_app(self.app);
+        }
         self.sync(dialogs);
         action
     }
@@ -1008,6 +1011,7 @@ impl Updater {
                 check.withdraw_for_offer();
             }
             let mut dialog = UpdatePromptDialog::new(offer.release.clone(), self.version.clone(), offer.installs_itself);
+            dialog.set_app(self.app);
             offer.feed(&mut dialog, installing, message);
             dialogs.enqueue(StartupStage::Update, dialog);
             if let Some(offer) = &mut self.prompt {
