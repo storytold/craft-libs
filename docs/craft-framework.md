@@ -140,35 +140,61 @@ An app with its own eframe `App` calls the hooks in `craft::ui::shell::embed`. `
 
 | When | eframe method | Call |
 | --- | --- | --- |
-| Once, when the app is created | with the `CreationContext` | `embed::install(ctx, InstallSpec, &UiFonts)`: the runtime, then the app's fonts. Returns the font `Stack`. |
-| Each frame | `raw_input_hook` | `embed::before_input(ctx, \|output\| { ...; input })`: the closure receives the `FrameOutput` of the frame before (fired commands, announcements, chrome toggles) and returns the `FrameInput` for this frame (`RootEnv`, command states, the `Host`). |
+| Once, when the app is created | with the `CreationContext` | `embed::install(ctx, InstallSpec, &UiFonts)`: the runtime, then the app's fonts. Returns the font `Stack`. With feature `app`, `listed_monitors(cc)` supplies the optional window system passed in `InstallSpec`: it lists the monitors again each second, with the work area the taskbar leaves free on Windows, and lists none on macOS while the displays have different scales. |
+| Each frame | `raw_input_hook` | `embed::before_input(ctx, \|output\| { ...; input })`: the closure receives the `FrameOutput` of the frame before (fired commands, announcements, chrome toggles) and returns the `FrameInput` for this frame (`RootEnv`, command states, the `Host`). The hook first opens the requests the passes made (`Cx::open_url`, `open::request_open`) through `open::run`, which opens only `http`, `https` and `mailto` URLs; every failed open, a refused scheme or a `Reveal` worker's late failure, arrives in `FrameOutput::open_failures`, and `opened` arrives empty. The `Driver` logs the failures before `ShellApp::output`; a host with its own loop shows them here. eframe runs the hook for the main window only: an app that drops the window system's input there (an agent-driven session) sets `FrameInput::window_input(WindowInput::Dropped)` too, and the runtime drops it in every OS window it hosts, including the root, before injected input joins. macOS Control+Click is the runtime's in every window; the app does not map it. |
 | Each frame | `logic`, after the app's own logic | `embed::logic(ctx, \|\| decision)`: the root window's close path. The closure runs only when the root window was asked to close, and returns `CloseDecision::Close` or `Hold`. |
 | Each pass | `ui`, before the app's UI | `embed::before_ui(ctx, frame)`: hands the runtime the root's native window (eframe's `Frame`, or any `raw_window_handle::HasWindowHandle`) on Windows, where the runtime answers the window's hit test (resize edges, the title bar's move area, snap layouts on the maximize button), and fits the root window to its monitor once. Native only; it needs no eframe feature of the facade. |
-| Each pass | `ui`, where the app draws its own document canvas | Optional: `ui::runtime::focus::host_canvas(ctx, id, KeyUse::CANVAS)` declares it as the window's canvas (Tab row below). |
+| Each pass | `ui`, where the app draws its own document canvas | Optional: `ui::runtime::focus::host_canvas(ctx, id, KeyUse::CANVAS)` declares it as the window's canvas (Tab row below). `id` is the id of the focusable, enabled egui widget the app draws for the canvas in that pass (`Sense::click()`, `Sense::drag()`): egui drops the focus of any other id, so Tab would lose the focus there, and the pass reports the finding `canvas-without-widget`. Every other focusable egui widget the app draws is a Tab stop with no call: the window's one Tab order holds it among the framework's stops, in the order the pass draws them. |
 | Each pass | `ui`, last | Optional: `ui::runtime::keys::with_window_intents(ctx, rtl, \|intents\| ...)` reads the keys no component took (below). |
 
 `install` takes over these parts of the context for the whole window, not only for framework components:
 
 | What | Effect on the app's own egui code |
 | --- | --- |
-| Tab | Bare Tab moves framework focus and never reaches egui, unless the focused framework stop keeps Tab or an app's own widget has the focus (below), or nothing has the focus in a window that registered no focus stop: egui then moves its own focus into the app's widgets. A window with stops but no Tab entry (on the Mac, where Tab reaches only text fields by default) keeps the Tab from egui, which would otherwise focus framework controls the platform's rule skips. With `RootEnv::tab_toggles_chrome`, Tab toggles the chrome in a window that shows a document canvas, with nothing focused or the canvas focused, and arrives in `FrameOutput::chrome_toggles`. The canvas is a framework canvas, or the app's own egui canvas declared each pass with `ui::runtime::focus::host_canvas`. With nothing focused, the canvas is the key target: a canvas that keeps Tab (`KeyUse::CANVAS.with_keep(KeepKeys::Tab)`) gets the press in egui's input, as when it is focused, and nothing toggles. A focused canvas whose editor part keeps Tab reads Shift+Tab as `Intent::BackTab` (`EditorInput::BackTab`); no other stop gets it as an intent, and a text field keeps Shift+Tab as a focus move. |
-| F6 | F6 and Shift+F6 move between panes and never reach egui. They are the defaults of the commands `window.nextPane` and `window.previousPane` (`NavCommand`): a default chord that another command binds is that command's, and the overrides move or unbind them (`CommandInput::overrides`). An app whose own shortcut table keeps F6 unbinds them there. |
-| Escape | Plain Escape (Alt and Shift may be held) goes to the focused framework stop and its scopes; with no framework stop focused, it goes to the window as `Intent::Cancel`. It reaches egui only while an app's own widget has the focus (below). An Escape the runtime takes outside a captured framework press also ends egui's own drag in that pass, as egui's Escape does. |
-| F10, Alt+letter | Taken while a framework menu bar is registered: F10 (`window.focusMenuBar`, bound and yielded as F6 is) focuses the bar, Alt+letter opens a menu (not on macOS). |
+| Tab | Bare Tab moves focus over the window's one Tab order and never reaches egui, unless the focused framework stop keeps Tab, the app's own focused widget keeps it by its egui key filter (a multi-line `TextEdit` with `lock_focus`, a code editor), or an egui popup is open (below). The order holds the framework's stops and every focusable egui widget the app draws (egui's focus candidates of the pass), in the order the pass registers and draws them, each inside the framework scope it was drawn in; a `TextEdit` is a text stop. So the app's own menu bar, buttons and fields are reached where it draws them, with no registration. A window with stops but no Tab entry (on the Mac, where Tab reaches only text fields by default) keeps the Tab from egui, which would otherwise focus controls the platform's rule skips. A window that registered no stop, with nothing focused, has nowhere to move the focus: its Tab and Shift+Tab stay in egui's input for the app's own binding. With `RootEnv::tab_toggles_chrome`, Tab toggles the chrome in a window that shows a document canvas, with nothing focused or the canvas focused, and arrives in `FrameOutput::chrome_toggles`. The canvas is a framework canvas, or the app's own egui canvas declared each pass with `ui::runtime::focus::host_canvas`, which takes the canvas's keys at the canvas's place in the order. A canvas that keeps Tab (`KeyUse::CANVAS.with_keep(KeepKeys::Tab)`) gets the press in egui's input only while it has the focus; with nothing focused, Tab moves focus into the window or toggles the chrome, so the canvas cannot trap keyboard navigation. A focused canvas whose editor part keeps Tab reads Shift+Tab as `Intent::BackTab` (`EditorInput::BackTab`); no other stop gets it as an intent, and a text field keeps Shift+Tab as a focus move. |
+| F6 | F6 and Shift+F6 move between panes and never reach egui. They are the defaults of the commands `NavCommand::NextPane` and `NavCommand::PreviousPane` (ids `window.next_pane` and `window.previous_pane`; name them by `NavCommand::NextPane.id()` in code): a default chord that another command binds is that command's, and the overrides move or unbind them (`CommandInput::overrides`). An app whose own shortcut table keeps F6 unbinds them there. |
+| Escape | Plain Escape (Alt and Shift may be held) goes to the focused framework stop and its scopes; with no framework stop focused, it goes to the window as `Intent::Cancel`. A held Escape cancels once: its repeats raise no `Cancel`. It reaches egui only while an app's own widget has the focus (below). An Escape the runtime takes outside a captured framework press also ends egui's own drag in that pass, as egui's Escape does. |
+| F10, Alt+letter | Taken while a framework menu bar is registered: F10 (`NavCommand::FocusMenuBar`, id `window.focus_menu_bar`, bound and yielded as F6 is) focuses the bar, Alt+letter opens a menu (not on macOS) unless the keymap binds it to an enabled command, which runs instead. |
+| Claimed chords | The chords the app's canvas claims (`KeyUse::CANVAS.with_claims(..)` in `host_canvas`) stay in egui's input for it while it has the focus and, with nothing focused, while it is the window's key target; no command fires with them. On Windows and Linux, Alt+numpad code entry takes every other Alt+digit (egui reports keypad and top-row digits alike), so an app's Alt+digit shortcut works only when its canvas claims the chord. |
 | Edit chords | Taken while a framework editor is focused. With nothing focused, the edit chords and egui's copy, cut and paste events of the commands in the window canvas's edit set (`KeyUse::edits`, `host_canvas`) stay in egui's input for it, and no command fires with them. Otherwise egui's copy, cut and paste events become the ⌘C/X/V chord for the app's commands, unless an app's own widget has the focus (below). While egui holds a label text selection, copy and cut stay egui's, and egui copies the selection. |
 | IME | Taken while a framework editor owns the IME: its events and `PlatformOutput.ime` are the runtime's. Otherwise they stay egui's, for the app's own `TextEdit` or IME code. |
-| An app's own focused widget | While egui focus is on a widget no framework component made, or an egui popup is open, and no framework press or drag is captured, Tab, Shift+Tab, Escape and egui's clipboard events stay in egui's input for it, and the runtime routes nothing for them. While egui focus is on such a widget, the arrows and Tab move egui focus among the app's widgets as egui does; while a framework stop has the focus, egui's arrow moves are off. |
+| An app's own focused widget | While egui focus is on a widget no framework component made, or an egui popup is open, and no framework press or drag is captured, Escape, the plain Enter and egui's clipboard events stay in egui's input for it, and the runtime routes nothing for them; Tab and Shift+Tab are the window's focus moves (Tab row) unless the widget keeps Tab or the popup is open. While egui focus is on such a widget, the arrows move egui focus among the app's widgets as egui does; while a framework stop has the focus, egui's arrow moves are off. |
 | Releases | The release of every key the runtime took is taken too. |
-| Focus surrender | The runtime moves its own focus on press (8.3): a press a framework component takes moves focus to it; a press no component takes drops the framework's focus. egui's click-away never takes the framework's focus. egui's surrender option (`InputOptions::surrender_focus_on`) stays the app's and governs the focus of the app's own widgets, as in egui alone: a press no component takes leaves that focus to egui's rule. |
+| Focus surrender | The runtime moves its own focus on press (8.3): a press a framework component takes moves focus to it; a press no component takes drops the framework's focus, and leaves the app's document canvas (`host_canvas`) focused, whoever gave it the focus and whatever egui's option says. egui's click-away never takes the framework's focus. egui's surrender option (`InputOptions::surrender_focus_on`) stays the app's and governs the focus of the app's own widgets, however they got it (the app's code, a click, Tab, F6, a framework request), as in egui alone: a press no component takes leaves that focus to egui's rule, except that a press that gives the focus, and its release, never take it back: the next press or click elsewhere does. Escape releases it too, unless the widget's egui key filter keeps Escape. |
 | Clicks | egui's click options (`InputOptions::max_click_dist`, `max_click_duration`) stay the app's, for its own widgets. A framework component clicks and drags by the framework's press lifecycle: a release within the slop (`HitSizes::slop`), whatever its duration. Read a component's click with `contract::clicked(&response)` or its output's `clicked()`; egui's `Response::clicked()` on a component's response also needs a click by egui's options. |
-| Zoom keys | egui's keyboard zoom is off. The interface scale is `RootEnv::scale`. |
-| Quit shortcuts | egui's quit shortcuts are cleared. Quit goes through the close path. |
-| Close path | The runtime's window host owns the root window's close request. `embed::logic` asks the app through its closure, then hands the close to the platform quit where there is one (macOS). |
-| Input pacing | One press per pass: extra presses in one frame wait for the next passes. A press outside an open framework menu closes the menu and goes no further. After an OS resize of the window, the held pointer is released. |
+| Zoom keys | egui's keyboard zoom is off and nothing takes its place: the interface scale is `RootEnv::scale`, and an app whose ⌘= and ⌘- changed it binds them itself. |
+| Quit | egui's quit shortcuts are cleared. ⌘Q (Ctrl+Q on Windows and Linux) is the default of the command `QuitCommand::Quit` (id `window.quit`), which the runtime runs from any source: it asks the root window to close through the close path below, so the app's close decision asks about unsaved work. It fires with a modal open; the close path then refuses under an app-modal layer. Its default is bound and yielded as F6 is; an app whose own shortcut table reads its quit key from egui unbinds it there. |
+| Close path | The runtime's window host owns the root window's close request (with a windowless root, the root's close from quit or from its last document window, [below](#the-root-is-a-windowless-logical-root)). `embed::logic` asks the app through its closure, then hands the close to the platform quit where there is one (macOS). Open requests instead run in `embed::before_input`, which hands the host their failures in `FrameOutput::open_failures`. |
+| Wheel | `RootEnv::wheel_speed` scales each wheel delta once; a Ctrl or Cmd wheel keeps the device's distance. The install's `WheelModifiers` set egui's zoom and sideways modifiers. On Windows and Linux, a Ctrl+wheel in fractions of a notch (a point-unit one on Linux) is a touchpad pinch and arrives as `Event::Zoom`, at egui's Ctrl-scroll zoom speed: Windows hands a precision touchpad's pinch to apps only that way. Whole notches stay wheel events, except within 0.25 s of a pinch step. An app whose Ctrl+wheel does something else, or zooms at its own rate, sets `RootEnv::ctrl_wheel_pinch(false)` and reads the wheel events itself. |
+| App modals | A modal the app draws with its own egui code blocks nothing outside egui by itself. While one shows, the app names its window each frame with `FrameInput::app_modal(Some(viewport))`: the app's other windows, panels floated into windows of their own among them, are then blocked as under a framework app-modal layer (their presses, keys, wheel and text are dropped, a press there brings the modal's window forward, they refuse to close, and the modal's window takes the keyboard if one of them has it when the modal opens). |
+| Input pacing | One press per pass: extra presses in one frame wait for the next passes. A press outside an open framework menu closes the menus that were open when it was made; a primary press goes no further, and a secondary or middle press reaches what it lands on, so a right-click opens that part's menu. After an OS resize of the window, the held pointer is released. |
 
-The window's keys are the ones the runtime routes to no component: an Escape or a plain Enter while no framework stop is focused, and the arrows' nudge. `with_window_intents` offers them to its closure while nothing has framework focus. The closure takes what it handles (`Intents::take(Intent::Cancel)`; `Intent` and the other types `Intents` reads are in `ui::runtime::keys`) and returns whether it took anything; the rest stays for later readers. A framework scope that ran earlier in the pass takes them first (an open dialog takes the Escape that closes it), so the app reads them last in its UI to see what no component took. App code that read `Key::Escape`, `Key::Tab`, F6 or F10 from egui while none of its own widgets had focus reads these intents and `FrameOutput::chrome_toggles` instead; its own focused widgets and popups keep reading Tab and Escape from egui.
+The window's keys are the ones the runtime routes to no component: an Escape or a plain Enter while nothing has the focus, neither a framework stop nor one of the app's own widgets or popups, and the arrows' nudge. The window's plain Enter also stays in egui's input. `with_window_intents` offers them to its closure while nothing has framework focus. The closure takes what it handles (`Intents::take(Intent::Cancel)`; `Intent` and the other types `Intents` reads are in `ui::runtime::keys`) and returns whether it took anything; the rest stays for later readers. A framework scope that ran earlier in the pass takes them first (an open dialog takes the Escape that closes it), so the app reads them last in its UI to see what no component took. App code that read `Key::Escape`, `Key::Tab`, F6 or F10 from egui while none of its own widgets had focus reads these intents and `FrameOutput::chrome_toggles` instead; its own focused widgets and popups keep reading Escape and the plain Enter from egui (Tab only where the widget keeps it or a popup is open), and no window intent comes of them. An Escape pressed in the OS window of a floated dock panel that nothing there takes, not even a reader of that window's intents, is the Cancel of the window the dock is in, in its next pass, so the app reads it where it reads its own; a popup or a modal open over the panel keeps it, and any other OS window (an app's own viewport, a dialog or document window) keeps its Escape to itself (`WindowSpec::hands_on_cancel`).
 
 Framework dialogs the app keeps as values run on a `DialogHost`: the app calls `run(ui)` once per pass after its own UI and reads results with `take`.
+
+#### The root is a windowless logical root
+
+A native app that has one window per document runs eframe's windowless root (`RootViewportMode::Windowless`): the root viewport (`ViewportId::ROOT`) runs the app's logic and `App::ui` but is never created as an OS window, never painted and never shown, on every platform. Every window of the app, the first document's included, is a child viewport (`DocumentWindow`, `ViewportWindow`). Closing a document window closes that window and no other, and nothing adopts another document into it: the window the user closed is the one that goes. The web has one canvas, which is the root and draws the document itself, so it is out of scope. The design is ADR 0001 of WordCraft (`docs/adr/0001-hidden-root-window.md`). It builds on the GNOME Wayland prototype of bmh129 in craft-libs#584, which showed that an app can run on a root that is never shown; storytold/egui#91 made that an opt-in mode of the egui fork.
+
+| Where | What |
+| --- | --- |
+| Opt in | `AppSpec::windowless_root()` for `app::run`; an app with its own eframe `App` sets `NativeOptions::root_viewport_mode` to `RootViewportMode::Windowless` and `InstallSpec::windowless_root()`, both, so the runtime and eframe agree. |
+| End of the app | The app ends when its last document window closes (`WindowKind::Document`; tool and dialog windows do not count) or on quit. The framework asks the root to close once no document window is left after one was shown, and `embed::logic` puts that close to the app's `close_requested` like any quit. The ask waits while an app-modal layer in another window blocks the root, and does not fire before the first document window shows. |
+| Close decision | `CloseDecision::Hold` brings the document window that has the focus forward. An app that holds a close while it asks keeps its document windows open; it ends by closing them. |
+| Root output | eframe drops a windowless root's platform output and every root viewport command but `Close` and `CancelClose`. The runtime sends them to the child that has the focus, else the one focused last, else the first document: window actions (`act` and `WindowHost::act` on `ViewportId::ROOT`, `Focus`, raise, `RequestPaste`, show or hide, paint while hidden), and a copy or open-URL asked in a root pass (held, sent in the next pass of that window). IME and cursor are not routed: they belong to the pointer and focus of one window, and the root has neither. |
+| Placement | The root has no window to place: the `main` placement entry is not written for it. The app places its first document window itself. |
+| Failed open | A window that could not be attached is not shown: the runtime uses `try_show_viewport_immediate`, skips the body, logs it and asks its container to close. `App::on_viewport_open_failed` is not forwarded yet. |
+
+What an app must not do with the root:
+
+- Draw anything in the root's `ui` that the user is to see: nobody sees it. Show a document window for it.
+- Wait for the root to have focus, a size, a monitor or a native handle (`before_ui` does nothing for a windowless root), or send it window commands other than `Close` and `CancelClose` directly with `ctx.send_viewport_cmd`: they are dropped. Use `WindowAction` (routed) or send to the document viewport.
+- Request a screenshot of `ViewportId::ROOT`: request it of a document viewport.
+- Start without opening a document window: the app is then running with nothing to close.
+- Depend on the root's `Visible` or focus facts: it reports none.
+
+A Linux session that is not Wayland (X11, XWayland), Glow on Wayland without `EGL_KHR_surfaceless_context`, Android and iOS stop the run with eframe's `UnsupportedConfiguration` error; there is no visible root to fall back to.
 
 ### 2.3 Build, test and render a component
 
@@ -225,7 +251,7 @@ graph TD
 | Crate | Layer | Holds | Also depends on |
 | --- | --- | --- | --- |
 | `craft-ui-contract` | 2 to 4 | The runtime (per-pass services and the one egui adapter), style, fonts, primitives, the component contract and its pipeline, layout services, and the test kit (`testing`) | `craft-host`, `craft-keymap`, `craft-window`, `craft-quit`, `craft-i18n`, `craft-font-catalog`, `craft-fonts-build`, `craft-ui-macros` |
-| `craft-ui-widgets` | 5 | Components: buttons, choices, display, forms, lists, menus, notices, text fields, value drags, pickers, tabs, tables, graphs, bars, and the layout components `Stack`, `Row`, `Grid` | |
+| `craft-ui-widgets` | 5 | Components: buttons, choices, display, forms, lists, menus, notices, text fields, value drags, pickers, tabs, tables, graphs, bars, level meters, and the layout components `Stack`, `Row`, `Grid` | |
 | `craft-ui-panels` | 5 | Sections, dialogs and the dialog host, docking, rails, and the canvas data patterns read without the canvas | `craft-quit` |
 | `craft-ui-canvas` | 5 and 6 | `Canvas` with its tool host, tools, rulers and navigator; the canvas controls; the full-window dialogs that show a canvas | |
 | `craft-ui-patterns` | 6 | Ready-made dialogs (form dialogs, PDF export), presets, preferences, dock areas and panels | `craft-pdf` (the PDF export dialog) |
@@ -256,10 +282,10 @@ Native-only modules use `#[cfg(not(target_arch = "wasm32"))]`. A crate that cann
 | Domain families | Features with core logic and egui UI | `craft-color-ui`, `craft-draw`, `craft-imaging`, `craft-layers`, `craft-browse`, `craft-text`, `craft-font-manager`, `craft-pages`, `craft-review`, `craft-table`, `craft-timeline`; planned: `craft-code` |
 | Infrastructure services | Egui-free logic that families and apps share | `craft-theme`, `craft-theme-store`, `craft-host`, `craft-i18n`, `craft-settings`, `craft-keymap`, `craft-menu`, `craft-automation`, `craft-update`, `craft-cms`, `craft-ai-core`, `craft-atomic`, `craft-docpath`, `craft-font-catalog`, `craft-font-store`, `craft-font-subset`, `craft-pdf`, `craft-prepress`, `craft-proof` |
 | Formats and codecs | Clean-room readers and writers | `craft-audio`, `craft-crw`, `craft-jpeg`, `craft-media`, `craft-doc`, `craft-ecproj-format`, `craft-pcraft-format`, `craft-vectorcraft-format` |
-| Platform adapters | One operating-system, window-system or browser service each | `craft-platform`, `craft-dialogs`, `craft-window`, `craft-win32`, `craft-quit`, `craft-print`, `craft-web-api`, `craft-web-host`; next: `craft-gpu` |
+| Platform adapters | One operating-system, window-system or browser service each | `craft-platform`, `craft-dialogs`, `craft-window`, `craft-win32`, `craft-font-os-windows`, `craft-quit`, `craft-print`, `craft-web-api`, `craft-web-host`; next: `craft-gpu` |
 | Tooling | Not shipped in apps | `craft-ui-gallery`, `story-render`, `feature-root`, `craft-ui-bench`, `craft-ui-test-kit`, `craft-design-lint`, `craft-plate-test`, `craft-fonts-build`, `craft-media-testkit` |
 
-One crate allows `unsafe` code, wrapping foreign calls behind a safe API so no other crate needs `unsafe`: `craft-win32` (the Win32 window-procedure subclassing and window-handle calls). The workspace lint table sets `unsafe_code = "forbid"`; craft-win32 sets it to `deny` and allows it in `lib.rs`, and the design-lint rule `contract/unsafe-allow` names it. The benchmark's counting allocator (`craft-ui-bench`, `src/alloc.rs`) is the other allowed site. The HarfBuzz FFI behind `craft-font-subset` is outside the workspace ([craft-font-subset](#craft-font-subset)).
+Two crates allow `unsafe` code, wrapping foreign calls behind a safe API so no other crate needs `unsafe`: `craft-win32` (the Win32 window-procedure subclassing and window-handle calls) and `craft-font-os-windows` (the Win32 font registration calls). The workspace lint table sets `unsafe_code = "forbid"`; both set it to `deny` and allow it in `lib.rs`, and the design-lint rule `contract/unsafe-allow` names craft-win32 (craft-font-os-windows is not among the paths it checks). The benchmark's counting allocator (`craft-ui-bench`, `src/alloc.rs`) is the other allowed site. The HarfBuzz FFI behind `craft-font-subset` is outside the workspace ([craft-font-subset](#craft-font-subset)).
 
 Services and adapters may carry a `ui` feature (`craft-keymap`, `craft-update`, `craft-dialogs`) but name no document concept. Module tables: [Appendix B](#appendix-b-crate-and-module-layout).
 
@@ -319,9 +345,11 @@ while let Some(Finished { key, result }) = queue.try_recv() { show(key, result) 
 
 A pass shows the whole UI once. egui may repeat a pass within a frame (a discard pass); only the frame's last pass is painted. Within a pass, a container's contents run twice: a measuring run, then the real run. Both runs of a pass give the same result.
 
+Host code that does work once per shown frame (a frame count, a screenshot's settle count) skips it while `runtime::frame::will_rerun` is true. egui's `Context::will_discard` is not enough: layout memory requests its discard pass from egui at the end of the pass, so during the app's UI `will_discard` is still false in a pass that a changed size runs again.
+
 Content runs in every pass, and its sizes come from this pass. Layouts also read some state earlier passes left, for example a scroll area's offset and its last view and extent (step 4 and the scroll bars read them) and the sizes layout memory keeps (`runtime::layout_memory`; a changed size asks for a discard pass). The one exception to running in every pass is out-of-view content.
 
-**Layout memory.** A record of layout memory holds a measure or a text. A body whose inputs did not change takes its kept measurement instead of running a measuring run. A text that a measuring run found for content outside the body (a value readout beside a story, for example) is kept with the measurement: `layout_memory::emit_text` hands it forward, `layout_memory::text` reads it, and a body that takes its kept measurement gives the text its measuring run found. A real run that finds another text marks the kept transcript as changed.
+**Layout memory.** A record of layout memory holds a measure, a text or a width. A body whose inputs did not change takes its kept measurement instead of running a measuring run. A text that a measuring run found for content outside the body (a value readout beside a story, for example) is kept with the measurement: `layout_memory::emit_text` hands it forward, `layout_memory::text` reads it, and a body that takes its kept measurement gives the text its measuring run found. A real run that finds another text marks the kept transcript as changed. `layout_memory::emit_width` and `layout_memory::width` hand forward a measured width the same way, for a step that sizes by content it runs before (a dock group's header parts keep room for the items the host adds to its header). A real run that finds a width that differs by more than the measuring tolerance marks the kept transcript as changed.
 
 **Memoized views.** A memoized view (`MemoView::new(id, props, show).show(ui)`) runs only when one of its inputs changed, and otherwise adds its last real run to the pass again: its paint, widgets, accessibility nodes, focus stops and the other per-pass registrations, and the value its run returned. Its content is a `fn` that captures nothing, and its props (`#[derive(MemoProps)]`) hold every app input it reads, so the compiler checks that the framework sees them; large app data goes in a `Tracked<T>`, which keys by revision. The view runs when its props key differs from its last run's, when its place or environment differs (room, clip, layer, scale, theme, density, language, the scope's inherited values), when a framework input it read moved (modifiers, pointer, keymap, focus, a bound value, a command state), when it is engaged (the pointer over it, focus in it, a press or drag in it, an intent routed to it), and while something in it still moves (an animation, a loading texture, a repaint asked in its run with `frame::request_repaint`, a wake time). Input elsewhere in the window and repaint requests outside every view run no view: what changed reaches a view through its props. Content outside every memoized view runs in every pass.
 
@@ -340,7 +368,7 @@ Content runs in every pass, and its sizes come from this pass. Layouts also read
 
 ### 3.7 One egui revision
 
-`craft-libs` pins one revision of an egui fork for every egui crate (`[patch.crates-io]` in the root `Cargo.toml`). Two revisions in one build would give two incompatible `Tokens` and `Ui` types. `craft::egui_fork::{GIT, REV}` name the fork and revision, and `craft::egui_fork::check_lockfile` checks that an app's `Cargo.lock` takes every egui package from them; an app's `xtask` calls it. An app must also patch egui to the same fork, because `[patch]` applies only at the workspace root.
+`craft-libs` pins one revision of an egui fork for every egui crate (`[patch.crates-io]` in the root `Cargo.toml`). Two revisions in one build would give two incompatible `Tokens` and `Ui` types. `craft::egui_fork::{GIT, REV}` name the fork and revision, and `craft::egui_fork::check_lockfile` checks that an app's `Cargo.lock` takes every egui package from them; an app's `xtask` calls it. The egui revision's egui-winit calls `with_tool_window`, which only the pinned winit fork revision has, so `craft::egui_fork::{WINIT_GIT, WINIT_REV}` name that winit revision and `check_lockfile` checks winit too. An app must also patch egui and winit to the same forks, because `[patch]` applies only at the workspace root. An app that moves its egui pin without moving its winit pin fails to compile on Windows.
 
 **The fork.** The library pins `github.com/storytold/egui` branch `next` at `dcd4de1f`. That revision is the storytold egui fork's revision on craft-libs `main` (`6d518fc7`) plus 28 commits the framework needs:
 
@@ -421,7 +449,7 @@ A shell composes a whole window. It orders slots (title bar, top bars, rails, bo
 | --- | --- |
 | Canvas: fixed document canvas, document tabs, tool rail, panel dock. Photo, vector, design, figure, PDF and CAD apps | Built |
 | Workspace: equal panels in named workspaces. Film, effects and sound apps | Planned |
-| Office-style: ribbon in the top slot, backstage view, task panes | Planned |
+| Office-style: ribbon in the top slot, backstage view, task panes | Backstage view built in craft-menu's `ribbon`; the rest planned |
 
 Docking details are in [Appendix A](#docking-details).
 
@@ -449,7 +477,7 @@ Use the first step that works.
 
 ### 4.7 Themes
 
-Ten built-in themes with 17 mode variants; the suite default is ArtCraft. A two-mode theme is one theme with a variant per mode, and a mode can carry a partial `seeds` override so each mode derives its own colours. Picking a two-variant theme sets both modes. A theme can name an icon pack that replaces the base icons it covers. The gallery is also the base of a theme editor. The themes are listed in [Appendix A](#built-in-themes).
+Seventeen built-in themes with 28 mode variants; the suite default is ArtCraft. A two-mode theme is one theme with a variant per mode, and a mode can carry a partial `seeds` override so each mode derives its own colours. Picking a two-variant theme sets both modes. A theme can name an icon pack that replaces the base icons it covers. The gallery is also the base of a theme editor. The themes are listed in [Appendix A](#built-in-themes).
 
 ## 5. Foundations
 
@@ -582,7 +610,7 @@ This section points to the component index. Examples and every state of each com
 
 Fill propagates down a column whose width is given: a content-sized container (a `Stack::new()`) shown in a `Stack` given its width passes that width on, so a child that fills takes it, and the container with it. Where the width comes from content (a menu, popover or dialog body, a `Row`, a `Grid`, a fill container held in such a column) the column is a content column: it holds the children that fill, they never set its width, and they are shown across the width it settles on. A leaf declares that it fills with `fills()`; a container declares it with `Sizing`. A content-sized container may name a least width (`ContainerProps::least_width`) and a wrap width (`ContainerProps::wrap_width`) from size roles: its content is at least the one, and a wrapping text inside breaks its lines at the other where its room is wider, so a dialog opens at one width and only content that cannot wrap widens it. A host that shows arbitrary components (the gallery, a dialog body) offers them fill width with `fill_width()`, and a story that fills both axes takes its room from `testing::stage`, and a canvas story as tall as its content (a text being edited) from `testing::stage_fitting`.
 
-Along a height its parent sizes from its content, a container that fills takes its content height, at most the room it is offered. Content taller than that room takes the room, and the children that fill share it, so a list scrolls above the bar under it. Inside a scrolling body the room is unbounded; a host offers a finite one with `room_height` (a gallery card offers the view's height). A `Stack` body that scrolls along y and is given its height shares its view: the children that fill its height take what the view leaves while the content is shorter than the view, and their least where it is longer, past which the body scrolls.
+Along a height its parent sizes from its content, a container that fills takes its content height, at most the room it is offered. Content taller than that room takes the room, and the children that fill share it, so a list scrolls above the bar under it. Inside a scrolling body the room is unbounded; a host offers a finite one with `room_height` (a gallery card offers the view's height). A `Stack` body that scrolls along y and is given its height shares its view: the children that fill its height take what the view leaves while the content is shorter than the view, and their least where it is longer, past which the body scrolls. A child that fills the main axis of a `Stack` or `Row` may take `fill_weight(w)` shares of that room instead of one (two panels split 55 : 45); an unset, non-finite or non-positive weight is 1.
 
 ### 6.2 Index
 
@@ -863,7 +891,7 @@ The library replaces upstream's `craft-ui` crate, and changes public items in `c
 
 | Area | State |
 | --- | --- |
-| Token model, ten built-in themes, store, bridge | built |
+| Token model, seventeen built-in themes, store, bridge | built |
 | Primitives, controls, composites, patterns | built |
 | Canvas shell, docking with iconic column and flyouts, title bar | built |
 | Dialog frame, prompts, full-window dialogs, preferences window, typed dialog stack | built |
@@ -916,7 +944,7 @@ The strong accent pair fills the menu highlight, primary buttons and solid accen
 
 | Setting | Options | Changes | Stored |
 | --- | --- | --- | --- |
-| Theme | 10 built-ins or a JSON file, per mode (`theme_light`, `theme_dark`) | Colours; shape for four themes | Suite |
+| Theme | 17 built-ins or a JSON file, per mode (`theme_light`, `theme_dark`) | Colours; shape for seven themes | Suite |
 | Mode | light, dark, system | Palette | Suite |
 | Contrast | standard, high, system (default) | Contrast minimums | Suite |
 | Size | Compact, Comfortable | Heights, padding, gaps, type, corners | Suite |
@@ -930,7 +958,7 @@ UI scaling omits sizes that would shrink the window below the app's minimum on t
 
 ### Built-in themes
 
-Ten themes, 17 mode variants. The suite default is ArtCraft.
+Seventeen themes, 28 mode variants. The suite default is ArtCraft.
 
 | Theme | Modes | Look |
 | --- | --- | --- |
@@ -944,6 +972,13 @@ Ten themes, 17 mode variants. The suite default is ArtCraft.
 | Breeze | light, dark | Flat; 5 px corners |
 | Soft | light, dark | Low contrast (declared); corners rounder by +1 / +2 / +2 |
 | Classic | light | Square, bevelled; 1 pt bevel, all radii 0 |
+| VectorCraft Modern | light, dark | Cool blue-grey, coral accent; bar grips |
+| VectorCraft Modern Medium | light, dark | VectorCraft Modern with mid-tone panels |
+| Solarized Light | light | Warm cream, the light side of Solarized |
+| Tokyo Night | light, dark | Deep navy with bright blue in dark, light blue-grey with deeper blue in light; from a published palette |
+| Nord | dark | Cool arctic blue-greys, from a published palette |
+| One Dark | dark | Blue-grey with soft syntax colours, from a published palette
+| Gruvbox | light, dark | Warm browns and creams, from a published palette |
 
 ### Generic or family placement
 
@@ -987,11 +1022,13 @@ A theme with its own shape replaces the radii or adds an offset to control, surf
 | Role | Components |
 | --- | --- |
 | `size.control.sm`, `size.control.md` | Controls, fields, buttons |
+| `size.button` | A standard push button's height (`Button`, `SplitButton`, `ToggleButton` faces); follows an app's `size.control.md` unless the app sets it |
 | `size.icon.sm`, `size.icon.md`, `size.icon.lg` | Icons; `md` is the glyph of a tool strip and of a panel footer's actions (`GlyphRole::Tool`), `lg` of a tool rail (`GlyphRole::ToolRail`). A stroke-set icon draws its line `stroke.icon` of its side |
 | `size.icon.glyph_sm`, `size.icon.glyph_md` | The glyph in an icon-only button (`GlyphRole::Control`, the default; a container sets another with `ContainerProps::child_glyphs`) |
-| `size.bar.title`, `size.bar.tab`, `size.bar.status`, `size.bar.options`, `size.bar.options_narrow` | Title bar, document tab bar, status bar, options bar |
+| `size.bar.title`, `size.bar.tab`, `size.bar.tab_large`, `size.bar.status`, `size.bar.options`, `size.bar.options_narrow`, `size.bar.column` | Title bar, document tab bar, document tab bar with large tabs, status bar, options bar, a dock column's bar (`size.control.sm` in the built-in sets) |
 | `size.panel_header` | Panel headers |
 | `size.popup_min` | Least width of a popup surface (menus only; popup lists such as Select and ComboBox take their anchor's width) |
+| `size.popover_max` | Most width of a popover that names it (`Popover::max_width(LeastWidth::Popover)`): its content elides or wraps to it |
 | `size.groove` | Groove of a value track |
 | `size.ramp.bar` | Colour band: a gradient ramp drawn as a bar of its own (levels output bar, gradient thumb row) or as the face of a triangle-pointer channel slider |
 | `size.ramp.groove` | Gradient drawn as the groove of a value track (faced sliders) and the span between two thumbs of a gradient's thumb row |
@@ -999,15 +1036,21 @@ A theme with its own shape replaces the radii or adds an offset to control, surf
 | `size.length.field.sm`, `size.length.field.md` | Text or value field, one width per control size: a field in a small options bar is narrower than one in a dialog |
 | `size.length.number.sm`, `size.length.number.md` | Number field and the number cell over a slider, one width per control size |
 | `size.length.track`, `size.length.short` | Value track, short field |
+| `size.length.strip` | A mixer's channel strip width |
 | `size.row.text` | A row that shows text only: one body line and `space.gap.tight`; read-only display tables take it, lists the user picks from keep control-high rows |
+| `size.row.menu` | A menu row's height at the medium control size (`MenuItem`); follows an app's `size.control.md` unless the app sets it |
 | `size.dialog.least`, `size.dialog.wrap` | A dialog's content: the least width it opens at, and the line length its paragraphs wrap at (`LeastWidth::Dialog`, `WrapWidth::Dialog`); content that cannot wrap widens it past that |
+| `size.dialog.columns` | The least room a preferences page lays its groups out in two columns in (`PageArrangement::Two`); a narrower room stacks them |
 | `size.dialog.button`, `size.dialog.side_button` | Least width of a dialog's footer button and of a button in its column beside the body |
+| `size.dialog.button_height` | Height of a dialog's footer buttons (`LeastWidth::DialogButton`, `LeastWidth::DialogSideButton`); follows an app's `size.button` unless the app sets it |
+| `size.hit.grab` | The least press side of a small marker or grip, centred on it: a ruler's indent marker, tab stop, column marker and row grip (WCAG 2.5.8's 24 px) |
 | `size.hit.edge` | The band inside the edge of a canvas's view in which a tool that autoscrolls on hover scrolls the view (a Polygonal Lasso's rubber band), at most a quarter of the view's shorter side |
 | `size.thumb.card` | The picture side of a tile card at zoom 1 (tile grids, preset browsers, the start screen) |
 | `size.thumb.sample.sm`, `size.thumb.sample.md`, `size.thumb.sample.lg` | The sample beside each thumbnail size choice in a panel's options dialog (Layers, Channels, Paths): larger than the panel's thumbnails, so the choices read apart (`PictureSize::Sample`) |
-| `space.gap.*`, `space.pad.*` | Gaps between and padding inside components |
+| `size.thumb.fit.sm`, `size.thumb.fit.md`, `size.thumb.fit.lg` | The square box a fitted thumbnail's picture fits within at its own shape: the picture's longer side is the box's, and the frame hugs the picture, not the box (a 2:1 picture at 30 points is 30 x 15 in a 30 x 15 frame; `ListRow::thumb_fit`, a Layers panel's layer pictures) |
+| `space.gap.*`, `space.pad.*` | Gaps between and padding inside components. `space.pad.dialog` pads a dialog frame (`Pad::Dialog`) and follows an app's `space.pad.regular` unless the app sets it |
 
-Both size sets (`crates/theme/sizes/compact.json` and `comfortable.json`) hold every role above. A field holds a number of characters, so `size.length.field`, `size.length.number` and `size.length.short` grow with the text size by the same factor as the type; `size.length.track` holds no text and keeps its length. NumberField is at least `size.length.number` at its control size wide; apps set other widths per field.
+Both size sets (`crates/theme/sizes/compact.json` and `comfortable.json`) hold every role above. A field holds a number of characters, so `size.length.field`, `size.length.number` and `size.length.short` grow with the text size by the same factor as the type; `size.length.track` and `size.length.strip` keep their length. NumberField is at least `size.length.number` at its control size wide; apps set other widths per field.
 
 ## Appendix B. Crate and module layout
 
@@ -1093,21 +1136,20 @@ Crash-safe atomic file writing. One module at the root; exists.
 
 #### craft-audio
 
-Audio file I/O and codecs (WAV and AIFF read and write, FLAC encoding) and waveform peaks, from upstream ([README](../crates/audio/README.md)). Step 8 adds the audio device, meter ballistics and the mixer UI.
+Audio file I/O and codecs (WAV and AIFF read and write, FLAC encoding) and waveform peaks, from upstream ([README](../crates/audio/README.md)). Step 8 adds the audio device and the mixer UI. The level meter and its peak hold are in `craft-ui-widgets` (`meter`).
 
 | Module | Holds | State |
 | --- | --- | --- |
 | `buffer`, `layout`, `pcm`, `read`, `track`, `wav`, `write` | Sample buffers, channel layouts, file reading and writing | exists |
 | `peaks` | Waveform peaks | exists |
 | `db` | dB value text | planned, step 8 |
-| `meter` | Meter ballistics | planned, step 8 |
 | `output` | Output stream and device setup | planned, step 8 |
-| `ui::controls` | Fader and pan knob | planned, step 8 |
-| `ui::meter` | Level meter | planned, step 8 |
-| `ui::mixer` | Channel strip mixer | planned, step 8 |
-| `ui::panner` | Surround panner | planned, step 8 |
+| `ui::controls` | Fader and pan knob | exists |
+| `ui::meter` | Level meters and the dB-scale bridge of several (upstream's `LevelMeter` is in `craft-ui-widgets`, `meter`) | exists |
+| `ui::mixer` | Channel strip mixer | exists |
+| `ui::panner` | Surround panner | exists |
 | `ui::piano_roll` | Piano-roll note editor | planned, step 8 |
-| `ui::response` | Frequency response plot and editor | planned, step 8 |
+| `ui::response` | Frequency response plot and editor | exists |
 | `ui::waveform` | Waveform view | planned, step 8 |
 
 #### craft-automation
@@ -1124,7 +1166,7 @@ Control channel, screenshot queue, profiler and recorded actions for tests and s
 | `server` | Loopback JSON-lines TCP transport (native): `listen`, `serve`, stopped by dropping its `Listening` | exists |
 | `agents`, `ui::agents` | AI agents in the open window: the agent settings, the ArtCraft Launcher's switch, the connection file and the CLI's live client (re-exported from `craft-control`), the link host and the Agents page of Preferences | exists |
 | `client` | JSON-lines client for tests and command-line tools (native) | exists |
-| `synthetic` | Synthetic pointer and keyboard input: `ui.click`, `ui.move`, `ui.key`, `ui.type` | exists |
+| `synthetic` | Synthetic pointer and keyboard input: `ui.click`, `ui.move`, `ui.drag`, `ui.key`, `ui.type` | exists |
 | `dialogs` | `ui.dialog.set`, `ui.dialog.confirm` and `ui.dialog.cancel` over a `DialogHost` | exists |
 | `profiler` | Frame profiler | exists |
 | `screenshot` | Screenshot request queue | exists |
@@ -1256,6 +1298,7 @@ Vector and shape tools, pen, stroke, gradient, crop, measure, symmetry, brush pr
 | `ui::crop` | Crop frame and crop tool | exists |
 | `ui::gradient` | Gradient swatch, palette and on-canvas gradient line | exists |
 | `ui::measure` | Ruler tool, bar and box distances | exists |
+| `ui::offset` | Offset controls | exists |
 | `ui::pattern`, `ui::picture_fill` | Pattern fill picker; picture fill options | exists |
 | `ui::pen` | Pen draft and bezier paths | exists |
 | `ui::shape`, `ui::shape_drag` | Shape properties panel and options bar; shape drag tool and Create Shape dialog | exists |
@@ -1292,6 +1335,10 @@ Search and filters over font indexes, installed fonts by family, and the font ma
 | `picker` | Font picker: families, filters, previews, stars, recents, similar fonts (feature `font-picker`) | exists |
 | `store` | What the panel needs from the font store | exists |
 
+#### craft-font-os-windows
+
+The Win32 calls craft-font-store needs to make a font available to every app of the user (the per-user font registry, `AddFontResourceW`, `WM_FONTCHANGE`), behind a safe API; empty on other platforms. It allows `unsafe` code ([3.4](#34-crate-taxonomy)).
+
 #### craft-font-store
 
 The font store: indexes, exact lookup, verified installs into the suite's font folder. Exists.
@@ -1301,7 +1348,7 @@ The font store: indexes, exact lookup, verified installs into the suite's font f
 | `http` | The one HTTPS client | exists |
 | `index`, `source`, `sources` | Font indexes, one source's file and URLs, built-in sources | exists |
 | `pin` | The index commit and hash this build trusts | exists |
-| `store` | Store folder, consent, installs, manifest, removal | exists |
+| `store` | Store folder, consent, installs, manifest, removal, copies in the OS user font folder | exists |
 | `verify` | Checks a file against its index entry | exists |
 
 #### craft-font-subset
@@ -1334,6 +1381,7 @@ GPU device, diagnostics and memory budget, plus the GPU canvas surface. New crat
 | `canvas` | GPU canvas display surface | next |
 | `device` | Device setup and diagnostics | next |
 | `health` | Device loss, fallback and upload guard | next |
+| `startup` | Graphics startup ladder and backend probing | exists |
 | `vector` | Vector canvas renderer | next |
 
 #### craft-host
@@ -1444,10 +1492,10 @@ Menus for macOS, Windows, Linux and the web, with shortcuts from `craft-keymap`.
 | `keytips` | Alt keytips | planned, step 8 |
 | `layout` | Platform layouts of an app's menus | exists |
 | `mac` | macOS menu bar | exists |
-| `model` | Menu tree and flat rows | exists |
+| `model` | Menu tree and flat rows; platform text items for the Edit menu while a system panel has keys | exists |
 | `palette` | Menu commands as command-palette entries | exists |
 | `recent` | Recent files, over the host's files | planned, step 3 |
-| `ribbon` | Ribbon with backstage, gallery, customize dialog and quick access toolbar | planned, step 8 |
+| `ribbon` | Ribbon with backstage, gallery, customize dialog and quick access toolbar | backstage built; the rest planned, step 8 |
 
 #### craft-pages
 
@@ -1501,17 +1549,16 @@ Small platform lifecycle services, one cargo feature per service. No craft-ui.
 | Module | Holds | State |
 | --- | --- | --- |
 | `appearance` | Desktop colour, contrast and motion preferences | exists |
-| `autosave` | Autosave | exists |
-| `clock` | Clock service | exists |
+| `autosave` | Autosave timer on native and web, including discard retries | exists |
 | `ui::recovery` | Crash recovery | planned, step 4 |
-| `browser` | Browser downloads | exists |
+| `browser`, `browser_files` | Paced browser downloads and by-reference file picks | exists |
 | `clipboard` | Clipboard with synthetic input and size limits | exists |
 | `clock` | Injectable clock | exists |
 | `default_app` | Default app registration | exists |
 | `dialog_outcome`, `dialogs` | Dialog results with evidence; picker creation on the UI thread | exists |
 | `job` | Background jobs and preview jobs | planned, step 4 |
 | `logs` | Crash and command logs | exists |
-| `open` | OS open requests, drops, open and reveal | exists |
+| `open` | OS and host open requests, drops, open and reveal | exists |
 | `pacing` | Frame pacing and work budgeting | exists |
 | `pen` | Pen input: pressure, tilt, eraser end | planned, step 3 |
 | `process` | Bounded output capture for one-shot programs | exists |
@@ -1519,7 +1566,7 @@ Small platform lifecycle services, one cargo feature per service. No craft-ui.
 | `session` | Reopen last session | exists |
 | `temp` | Private temp files | exists |
 | `usage` | Resource usage readout | exists |
-| `watch` | File change watcher | exists |
+| `watch` | File and folder change watcher | exists |
 
 #### craft-prepress
 
@@ -1628,7 +1675,7 @@ The theme model: colour, scale and token primitives, semantic tokens, contrast r
 | Module | Holds | State |
 | --- | --- | --- |
 | `app_sizes` | An app's size overrides (`sizes.json`) | exists |
-| `builtins` | The ten built-in themes | exists |
+| `builtins` | The seventeen built-in themes | exists |
 | `color`, `color_model` | sRGB, OKLab and OKLCH with gamut mapping; colour models a picker edits in; hex helpers | exists |
 | `contrast` | WCAG contrast and repair | exists |
 | `derive`, `ramp` | Seeds to ramps to tokens; 12-step ramps | exists |
@@ -1673,9 +1720,11 @@ Time, clips, keyframes, markers, frame cache, playback clock, and timeline UI. N
 | `ui::overview` | Overview strip | exists |
 | `ui::panel` | Timeline panel with track headers | exists |
 | `ui::preview` | Video frame painter and preview panel | exists |
+| `ui::property_rows` | Timeline property rows | exists |
 | `ui::render_queue` | Render queue list | exists |
 | `ui::ruler` | Time ruler | exists |
 | `ui::timecode` | Timecode fields and readout | exists |
+| `ui::transition` | Transition controls | exists |
 | `ui::transport` | Transport bar | exists |
 
 #### craft-ui
@@ -1743,7 +1792,7 @@ The derives and macros of the UI library: `Component`, `Props`, `ComponentStyle`
 | `patterns::dock` | `DockArea`, `DockPanels`, `PaneArea`, `WorkspaceSwitcher` | exists |
 | `patterns::blend_keys` | Blend-mode key picker | exists |
 | `patterns::form_dialogs` | Form dialogs, among them `PdfExportDialog` over `craft-pdf`'s settings; `FileListPicker`, `FileList`, `FileListMode`, `FileListPickerOutput`, `FileListWords` | exists |
-| `patterns::panels` | `Inspector`, `CommandPalette`, `Tour`, `HistoryPanel`, `ModifierKeysPanel` | exists |
+| `patterns::panels` | `Inspector`, `CommandPalette`, `Tour`, `HistoryPanel`, `ModifierKeysPanel`, `EventsPanel` | exists |
 | `patterns::preferences` | `PreferencesWindow` and its pages | exists |
 | `patterns::presets` | The preset browser over a generic preset library model | exists |
 
@@ -1751,7 +1800,7 @@ The derives and macros of the UI library: `Component`, `Props`, `ComponentStyle`
 
 | Module | Holds | State |
 | --- | --- | --- |
-| `shell` | `AppShell` and its presets, `TitleBar`, captions, `ScreenMode`, `ToastHost`; with `app`, `app::run` | exists; office-style preset planned, step 8 |
+| `shell` | `AppShell` and its presets, `TitleBar`, captions, `ScreenMode`, `ToastHost`; with `app`, `app::run`, `AppSpec` icon, automated and X11-for-drops options, and `native_options` | exists; office-style preset planned, step 8 |
 
 #### craft-ui-test-kit
 
@@ -1765,13 +1814,14 @@ Test kits the library crates' integration binaries share: components written wit
 | `buttons` | `Button`, `IconButton`, `ToggleButton`, `SplitButton`, `Link` | exists |
 | `choice` | `Checkbox`, `Switch`, `RadioGroup`, `Segmented`, `Rating` | exists |
 | `controls` | `Disclosure` | exists |
-| `display` | `Badge`, `Kbd`, `Progress`, `Spinner`, `Text`, `Icon`, `Picture`, `Divider` | exists |
+| `display` | `Badge`, `Kbd`, `Progress`, `Spinner`, `Text`, `Icon`, `Picture`, `Divider`, `StatusCard` | exists |
 | `edit` | Undo adapters over `EditHistory`, panel events and `DialogValue` | exists |
 | `form` | `Field`, `FieldGroup`, `SliderField` | exists |
 | `graph` | `NodeGraph`, `Node`, `NodeKind` | exists |
 | `layout_components` | `Stack`, `Row`, `Grid` | exists |
 | `list` | `List` and its rows: `ListRow`, `FindingsList`, `EventList`, `UndoList` | exists |
 | `menu` | Menu presets with `MenuItem` rows, menu-bar keys and mnemonics | exists |
+| `meter` | `LevelMeter` on a `MeterScale`, `PeakHold`, `amplitude_to_db`, `db_to_amplitude` | exists |
 | `notices` | `Notice`, the settings notices and the notice center | exists |
 | `pickers` | `Select`, `ComboBox`, `TreePicker`, `Autocomplete`, `DatePicker`, `IconPicker` | exists |
 | `popover` | `Popover`, `PopupList`, `Tooltip`, `DropVeil` | exists |
@@ -1797,7 +1847,7 @@ Release checking, downloading, installing and self-updating for the app suite an
 
 #### craft-win32
 
-The Win32 window-procedure subclassing and window-handle calls that need `unsafe`, behind a safe API; empty on other platforms. It is the one crate that allows `unsafe` code ([3.4](#34-crate-taxonomy)).
+The Win32 window-procedure subclassing and window-handle calls that need `unsafe`, behind a safe API; empty on other platforms. It is one of the two crates that allow `unsafe` code ([3.4](#34-crate-taxonomy)).
 
 #### craft-window
 
@@ -1812,5 +1862,7 @@ Decides who draws the window frame, makes an app-drawn strip act as the title ba
 | `place` | Cascaded placement kept on screen | exists |
 | `policy` | Frame policy | exists |
 | `restore` | Window restore | exists |
+| `native_menu` | `NativeBar::system_panel_has_keys` and platform text items | exists |
+| `color_panel` | System colour panel sessions, state and errors | exists |
 | `title_bar` | An app strip as the title bar | exists |
 | `viewports` | Immediate viewports per window | exists |

@@ -22,7 +22,9 @@ mod model;
 mod search;
 
 pub use document::{CustomSettings, PageInfo, RuleKind, SettingRule, SettingsDocument, SettingsDraft, StandardPage, setting_label};
-pub use model::{Closed, GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesModel, PreferencesOutput, RowKind, RowSpec};
+pub use model::{
+    Closed, GroupSpec, PageArrangement, PageSpec, PrefValue, PreferencesDraft, PreferencesModel, PreferencesOutput, RowKind, RowSpec, UnitChoice,
+};
 pub use search::{Listed, list_pages, matches, row_matches, row_shown, shown_position};
 pub use words::{PreferencesWords, SettingsDocumentWords};
 
@@ -32,8 +34,8 @@ pub(crate) mod path_setting;
 mod rows;
 pub(crate) mod window;
 
-pub use page::{PreferencesPage, PreferencesPageOutput};
+pub use page::{PreferencesLayout, PreferencesPage, PreferencesPageOutput};
 
 pub use path_setting::{PathSetting, PathSettingOutput};
 
-pub use window::{DEFAULT_SIZE, MIN_SIZE, PreferencesState, PreferencesWindow};
+pub use window::{DEFAULT_SIZE, MIN_SIZE, PreferencesMode, PreferencesState, PreferencesWindow};

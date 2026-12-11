@@ -3,9 +3,10 @@
 use super::BodyHooks;
 use super::placement::{Placement, PlacementSlot, overlay_of};
 use super::regions::Regions;
+use super::view::BodyParts;
 use crate::contract::cx::CxCore;
 use crate::contract::overlay::{PlacementChange, PlacementKind, ResizeEdges};
-use crate::contract::{Container, ContainerProps, Cx, Mount, PartsCx};
+use crate::contract::{Container, ContainerProps, Cx, Mount};
 use crate::runtime::commands::{self, CommandSet as _, WindowCommand};
 use crate::runtime::egui::pass;
 use crate::runtime::egui::viewports;
@@ -13,15 +14,47 @@ use crate::runtime::env::{EnvView, ShellEntry};
 use crate::runtime::memory::sub;
 use crate::runtime::windows::{self, ResizeEdge, WindowAction, WindowHit};
 use crate::runtime::{keys, pointer};
-use crate::style::{ComponentStyle as _, UiTokens};
-use craft_behavior::{CursorIcon, GesturePhase, HitLevel, HitPriority, PartKey, PointerEvent, PressPhase};
-use craft_host::target::{Caps, WindowChrome, WindowState};
+use crate::style::UiTokens;
+use craft_behavior::{CursorIcon, GesturePhase, HitLevel, HitPriority, PartKey, PointerEvent, PointerKind, PressPhase};
+use craft_host::target::{Caps, Os, WindowChrome, WindowState};
 use craft_keymap::{Chord, Key, Mods};
 use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
+use std::sync::Arc;
 
-pub(crate) const MOVE_BAND: PartKey = PartKey::new("move_band");
+pub(crate) use crate::runtime::pointer::MOVE_BAND;
 
 const GRIP: PartKey = PartKey::new("resize_grip");
+
+/// The automation keys a host gives the access nodes of a window or layer mount's move band and resize grips
+/// (`ContainerProps::window_keys`): a floating dock window's sources, which scripts find by the host's names. Each key
+/// goes whole on the node of its part; a part with no key, or with no node (no name), carries none.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct WindowKeys {
+    /// The key of the move band.
+    pub band: Option<Arc<str>>,
+    /// The key of each resize grip, by the edge or corner it moves.
+    pub grips: Vec<(ResizeEdge, Arc<str>)>,
+}
+
+impl WindowKeys {
+    /// Keys from `band` for the move band and from `grip` for the grip of each edge and corner the body step stands.
+    pub fn new(band: Option<Arc<str>>, mut grip: impl FnMut(ResizeEdge) -> Option<Arc<str>>) -> Self {
+        let grips = GRIPS
+            .iter()
+            .filter_map(|&(dx, dy, _)| {
+                let edge = edge_of(dx, dy);
+                Some((edge, grip(edge)?))
+            })
+            .collect();
+        WindowKeys { band, grips }
+    }
+
+    /// The key of the grip that moves `edge`.
+    fn grip(&self, edge: ResizeEdge) -> Option<&Arc<str>> {
+        self.grips.iter().find(|(at, _)| *at == edge).map(|(_, key)| key)
+    }
+}
 
 /// Which move and resize parts of the body step stand for the OS window of `viewport` (16.3, 21.2): the one rule
 /// every move band and grip of an OS window reads. Both need a frame the app draws (the chrome is not `Native`). The
@@ -58,7 +91,7 @@ impl WindowParts {
 pub(super) fn top_band(props: &ContainerProps, ctx: &Context, id: Id, tokens: &UiTokens) -> f32 {
     let overlay = match &props.mount {
         Mount::Layer(overlay) => overlay,
-        Mount::Viewport { fallback, .. } if !windows::mount_window(ctx, id) => fallback,
+        Mount::Viewport { fallback, spec } if !windows::mount_window(ctx, id, spec.as_ref()) => fallback,
         _ => return 0.0,
     };
     if !props.header.is_some_and(|header| !header.inline) || overlay.moves_window {
@@ -91,7 +124,7 @@ fn answered_by_platform(ctx: &Context, viewport: ViewportId) -> bool {
 pub(super) fn os_window(props: &ContainerProps, ctx: &Context, id: Id, env: &EnvView<'_>) -> Option<ViewportId> {
     let embedded = env.get::<ShellEntry>().0.is_some_and(|shell| shell.region().is_some());
     match &props.mount {
-        Mount::Viewport { .. } if windows::mount_window(ctx, id) => Some(viewports::viewport_id(id)),
+        Mount::Viewport { spec, .. } if windows::mount_window(ctx, id, spec.as_ref()) => Some(viewports::viewport_id(id)),
         Mount::Window { .. } | Mount::Pane(_) | Mount::Inline if !embedded => Some(pass::current_viewport(ctx)),
         Mount::Window { .. } | Mount::Pane(_) | Mount::Inline | Mount::Viewport { .. } | Mount::Layer(_) | Mount::FullWindow => None,
     }
@@ -170,8 +203,12 @@ struct WindowMove {
     at: Rect,
     /// The OS moves the window and the app follows the system pointer ([`Caps::OS_MOVES_TRACKED`]).
     tracked: bool,
-    /// The pointer has passed the click distance from the press, and the move is reported. A tracked move is handed
-    /// to the OS on the press, and stays a click, which moves and docks nothing, until then.
+    mouse: bool,
+    /// The OS took the move from the press (macOS): a cancel leaves the window where the OS put it. Every other move
+    /// puts the window back where it began on a cancel.
+    from_press: bool,
+    /// The pointer has passed the click distance from the press, and the move is reported. A tracked move on macOS is
+    /// handed to the OS on the press, and stays a click, which moves and docks nothing, until then.
     begun: bool,
 }
 
@@ -213,9 +250,10 @@ fn resized_edge(before: Rect, after: Rect) -> Option<ResizeEdge> {
 }
 
 /// `rect` moved, at its size, the least distance that puts it inside `bounds`: the one keep rule for a layer's
-/// bounds, whether the user moves the layer or the host places it. On an axis where it is longer than the bounds, its
+/// bounds, whether the user moves the layer or the host places it, and the window's under the default
+/// [`DragBounds::Inside`](crate::contract::overlay::DragBounds::Inside). On an axis where it is longer than the bounds, its
 /// low edge sits on theirs.
-pub(crate) fn keep_inside(rect: Rect, bounds: Rect) -> Rect {
+pub fn keep_inside(rect: Rect, bounds: Rect) -> Rect {
     let keep = |low: f32, high: f32, bounds_low: f32, bounds_high: f32| low.min(bounds_high - (high - low)).max(bounds_low) - low;
     rect.translate(Vec2::new(keep(rect.min.x, rect.max.x, bounds.min.x, bounds.max.x), keep(rect.min.y, rect.max.y, bounds.min.y, bounds.max.y)))
 }
@@ -270,6 +308,31 @@ fn edge_of(dx: i8, dy: i8) -> ResizeEdge {
         (-1, 1) => ResizeEdge::BottomLeft,
         (1, 1) => ResizeEdge::BottomRight,
         _ => ResizeEdge::Bottom,
+    }
+}
+
+/// The move band and the resize grips the body step declared for a container this pass, for a host that names them
+/// (an automation interface that drives a window by its grips). Each comes with the id of its accessibility node, the
+/// id [`focused_node`](crate::runtime::access::focused_node) reports while it holds focus.
+impl<C: Container> Cx<'_, C> {
+    /// The band the container is moved by, `None` when it has none this pass (no header, not movable).
+    pub fn move_band(&self) -> Option<(Rect, Id)> {
+        let band = self.core.results.get(&(MOVE_BAND, None))?;
+        Some((band.rect, crate::runtime::access::sub_node_id(self.core.id, MOVE_BAND.into())))
+    }
+
+    /// The edge and corner grips the container is resized by, each with the edge or corner it moves; none when it does
+    /// not resize this pass (minimized, maximized, or a window the platform resizes from its own frame).
+    pub fn resize_grips(&self) -> Vec<(ResizeEdge, Rect, Id)> {
+        GRIPS
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, (dx, dy, _))| {
+                let part = GRIP.at(index as u64);
+                let grip = self.core.results.get(&(GRIP, Some(index as u64)))?;
+                Some((edge_of(dx, dy), grip.rect, crate::runtime::access::sub_node_id(self.core.id, part)))
+            })
+            .collect()
     }
 }
 
@@ -377,17 +440,17 @@ impl BodyHooks<'_> {
     /// resize by a step (Shift: four steps), Enter, the command again or a primary press keeps the placement, Escape
     /// restores it, and focus leaving the container ends the mode. The mode holds its chords through the key stage, so no
     /// component under focus sees them. Each step is reported as a `PlacementKind::Keyboard` change.
-    pub(super) fn window_keys<C: Container>(&mut self, props: &ContainerProps, cx: &mut Cx<'_, C>) {
-        let (id, ctx) = (cx.core.id, cx.core.ctx.clone());
+    pub(super) fn window_keys(&mut self, props: &ContainerProps, core: &mut CxCore<'_>, style_min: Vec2) {
+        let (id, ctx) = (core.id, core.ctx.clone());
         let (Some(window), Some(overlay)) = (window_instance(props, id), overlay_of(props)) else { return };
         let overlay = overlay.in_screen(crate::runtime::overlay::parent_space(&ctx, id));
         let overlay = &*overlay;
-        let limits = Limits::new(overlay, window_min(props, cx.style.metrics().min_size));
-        let rect = cx.core.rect;
-        let rtl = cx.core.env.direction().is_rtl();
-        let mut slot = PlacementSlot::new(&mut *cx.core.memory, id, self.save.as_ref(), overlay);
+        let limits = Limits::new(overlay, window_min(props, style_min));
+        let rect = core.rect;
+        let rtl = core.env.direction().is_rtl();
+        let mut slot = PlacementSlot::new(&mut *core.memory, id, self.save.as_ref(), overlay);
         let current = slot.read();
-        let step = |rect: Rect, phase: GesturePhase| PlacementChange { rect, phase, pointer: None, kind: PlacementKind::Keyboard };
+        let step = |rect: Rect, phase: GesturePhase| PlacementChange { rect, phase, pointer: None, kind: PlacementKind::Keyboard, continued: false };
         let started = commands::take_for_instance(&ctx, Some(window), false, WindowCommand::from_ref).map(|(command, _)| command);
         let mut mode = self.mode.clone();
         if let Some(command) = started {
@@ -455,21 +518,21 @@ impl BodyHooks<'_> {
     /// A drag of the move band or a grip of a layer (not an OS window): the layer follows the pointer within the
     /// limits, and each step is reported. The drag runs from the rect the layer had when the press went down. Escape,
     /// which cancels the press, restores the placement from before.
-    pub(super) fn window_drag<C: Container>(&mut self, props: &ContainerProps, cx: &mut Cx<'_, C>) {
+    pub(super) fn window_drag(&mut self, props: &ContainerProps, core: &mut CxCore<'_>, style_min: Vec2) {
         let Some(overlay) = overlay_of(props) else { return };
         // A band that moves the window below starts the OS move of the window the layer is shown in.
         if overlay.moves_window {
-            let viewport = pass::current_viewport(&cx.core.ctx);
-            self.window_os(viewport, props, cx);
+            let viewport = pass::current_viewport(&core.ctx);
+            self.window_os(viewport, props, core, style_min);
             return;
         }
-        let id = cx.core.id;
-        let overlay = overlay.in_screen(crate::runtime::overlay::parent_space(&cx.core.ctx, id));
+        let id = core.id;
+        let overlay = overlay.in_screen(crate::runtime::overlay::parent_space(&core.ctx, id));
         let overlay = &*overlay;
-        let limits = Limits::new(overlay, window_min(props, cx.style.metrics().min_size));
-        let rect = cx.core.rect;
+        let limits = Limits::new(overlay, window_min(props, style_min));
+        let rect = core.rect;
         // A part the container did not declare this pass (no band, no grips) has no result.
-        let phase = |key: (PartKey, Option<u64>)| cx.core.results.get(&key).map(|result| result.press.phase);
+        let phase = |key: (PartKey, Option<u64>)| core.results.get(&key).map(|result| result.press.phase);
         let mut pressed = vec![(None, phase((MOVE_BAND, None)))];
         pressed.extend((0..GRIPS.len()).map(|index| (Some(index), phase((GRIP, Some(index as u64))))));
         let Some((grip, phase)) = pressed.into_iter().find_map(|(grip, phase)| match phase? {
@@ -482,26 +545,30 @@ impl BodyHooks<'_> {
         }) else {
             return;
         };
-        let mut slot = PlacementSlot::new(&mut *cx.core.memory, id, self.save.as_ref(), overlay);
+        let mut slot = PlacementSlot::new(&mut *core.memory, id, self.save.as_ref(), overlay);
         let current = slot.read();
-        let (origin, pos, gesture) = match phase {
+        // Where the layer stands: at the placement's size, where it is shown, which the window's keep rule
+        // (`Overlay::drag_bounds`) may have moved from the stored position a drag past the window's edge left.
+        let shown = Rect::from_min_size(rect.min, current.rect_over(rect).size());
+        let (start, pos, gesture) = match phase {
             PressPhase::Down { .. } => {
-                self.mode.pressed = Some(current.rect_over(rect));
+                self.mode.pressed = Some(shown);
                 return;
             }
             PressPhase::DragStart { start, pos, .. } => {
                 // The layer host shows this pass at the step's rect already (`running_move`): the drag runs from where
                 // the layer stood at the press.
-                self.mode.began = Some(self.mode.pressed.unwrap_or_else(|| current.rect_over(rect)));
+                self.mode.began = Some(self.mode.pressed.unwrap_or(shown));
                 self.mode.restore = current.clone();
                 self.mode.held = grip;
-                (start.origin, Some(pos), GesturePhase::Begin)
+                (start, Some(pos), GesturePhase::Begin)
             }
-            PressPhase::Drag { start, pos, .. } => (start.origin, Some(pos), GesturePhase::Update),
-            PressPhase::Release { start, pos, .. } => (start.origin, Some(pos), GesturePhase::Commit),
-            PressPhase::Cancel { start, .. } => (start.origin, None, GesturePhase::Cancel),
+            PressPhase::Drag { start, pos, .. } => (start, Some(pos), GesturePhase::Update),
+            PressPhase::Release { start, pos, .. } => (start, Some(pos), GesturePhase::Commit),
+            PressPhase::Cancel { start, .. } => (start, None, GesturePhase::Cancel),
             _ => return,
         };
+        let origin = start.origin;
         if matches!(gesture, GesturePhase::Commit | GesturePhase::Cancel) {
             self.mode.pressed = None;
         }
@@ -513,7 +580,9 @@ impl BodyHooks<'_> {
             Some(pos) => limits.moved(began, pos - origin),
             None => began,
         };
-        let change = |rect: Rect, phase: GesturePhase| PlacementChange { rect, phase, pointer: pos, kind };
+        // A move band press another component handed over (`Overlay::continue_move`) continues that component's drag.
+        let continued = grip.is_none() && start.handed;
+        let change = |rect: Rect, phase: GesturePhase| PlacementChange { rect, phase, pointer: pos, kind, continued };
         if gesture == GesturePhase::Begin {
             self.reports.push(change(began, GesturePhase::Begin));
         }
@@ -535,30 +604,30 @@ impl BodyHooks<'_> {
     /// caller sizes that resize ([`Self::window_resize`]). Where the platform answers the hit test
     /// (`answered_by_platform`), the parts it takes stand for its sink only; the grips of a window its caller sizes
     /// are never its.
-    pub(super) fn window_os<C: Container>(&mut self, viewport: ViewportId, props: &ContainerProps, cx: &mut Cx<'_, C>) {
+    pub(super) fn window_os(&mut self, viewport: ViewportId, props: &ContainerProps, core: &mut CxCore<'_>, style_min: Vec2) {
         let by_caller = overlay_of(props).is_some_and(|overlay| overlay.resize.by_caller);
         if by_caller {
-            let limits = overlay_of(props).map(|overlay| Limits::new(overlay, window_min(props, cx.style.metrics().min_size)));
+            let limits = overlay_of(props).map(|overlay| Limits::new(overlay, window_min(props, style_min)));
             if let Some(limits) = limits {
-                self.window_resize(viewport, &limits, cx.core);
+                self.window_resize(viewport, &limits, core);
             }
         }
-        if answered_by_platform(&cx.core.ctx, viewport) {
+        if answered_by_platform(&core.ctx, viewport) {
             return;
         }
-        let app_moves = windows::app_moves(&cx.core.ctx, viewport);
+        let app_moves = windows::app_moves(&core.ctx, viewport);
         if app_moves {
-            self.window_move(viewport, cx.core);
+            self.window_move(viewport, core);
         }
         // The parts stand only by `WindowParts`, and the results of a part not registered this pass are gone.
         let started =
-            |key: (PartKey, Option<u64>)| cx.core.results.get(&key).is_some_and(|result| matches!(result.press.phase, PressPhase::DragStart { .. }));
+            |key: (PartKey, Option<u64>)| core.results.get(&key).is_some_and(|result| matches!(result.press.phase, PressPhase::DragStart { .. }));
         if !app_moves && started((MOVE_BAND, None)) {
-            windows::act(&cx.core.ctx, viewport, WindowAction::StartMove);
+            windows::act(&core.ctx, viewport, WindowAction::StartMove);
         }
         for (index, (dx, dy, _)) in GRIPS.into_iter().enumerate() {
             if !by_caller && started((GRIP, Some(index as u64))) {
-                windows::act(&cx.core.ctx, viewport, WindowAction::StartResize(edge_of(dx, dy)));
+                windows::act(&core.ctx, viewport, WindowAction::StartResize(edge_of(dx, dy)));
             }
         }
     }
@@ -575,7 +644,7 @@ impl BodyHooks<'_> {
         let phase = |index: usize| core.results.get(&(GRIP, Some(index as u64))).map(|result| result.press.phase);
         let change = |rect: Rect, phase: GesturePhase, grip: usize| {
             let (dx, dy, _) = GRIPS[grip];
-            PlacementChange { rect, phase, pointer: None, kind: PlacementKind::Size(edge_of(dx, dy)) }
+            PlacementChange { rect, phase, pointer: None, kind: PlacementKind::Size(edge_of(dx, dy)), continued: false }
         };
         let resized = |sizing: &WindowSize, desktop: Pos2| {
             let (dx, dy, _) = GRIPS[sizing.grip];
@@ -622,10 +691,14 @@ impl BodyHooks<'_> {
     /// The move of an OS window whose app runs it (`Overlay::moved_by_app`): a drag of the move band keeps the
     /// pressed point under the pointer, and each step is reported through `placement_changed` as a layer's move is,
     /// from Begin to Commit or Cancel. Where the platform tracks the OS's moves ([`Caps::OS_MOVES_TRACKED`]) the OS
-    /// moves the window, from the press: `StartMove` hands it the press event, which a later pass no longer has. The
-    /// window is where the system pointer is less the pressed point, and the move is reported once the pointer has
-    /// passed the click distance, so a click on the band moves and docks nothing; it ends with the release the window
-    /// host adds once the system tells the button is up. Elsewhere the move starts past the click distance, the app
+    /// moves the window. On macOS it takes the move from the press: `StartMove` hands it the press event, which a later
+    /// pass no longer has, and the move is reported once the pointer has passed the click distance, so a click on the
+    /// band moves and docks nothing. On Windows the move starts past the click distance: the app puts the pressed point
+    /// under the pointer, then hands the mouse move to the OS. Touch and pen contacts stay app-controlled. The move
+    /// ends with the OS window's final rect on the release the window host adds once the system tells the button is
+    /// up (or the one the OS sends). A release that comes while the system still holds the button is the OS
+    /// canceling the move (Escape in the Windows move loop): the window goes back to where the move began, and the
+    /// move ends with Cancel. Elsewhere the move starts past the click distance, the app
     /// moves the window to this pass's pointer, relative to where the window reports itself, and Escape puts it back.
     /// The drag's desktop pointer is the pressed point of the window where the move put it.
     fn window_move(&mut self, viewport: ViewportId, core: &mut CxCore<'_>) {
@@ -636,26 +709,35 @@ impl BodyHooks<'_> {
         let outer = facts.outer.unwrap_or(facts.inner);
         // Where the inner area lies in the outer rect.
         let inset = facts.inner.min - outer.min;
-        let change = |rect: Rect, phase: GesturePhase| PlacementChange { rect, phase, pointer: None, kind: PlacementKind::Move };
+        let change = |rect: Rect, phase: GesturePhase| PlacementChange { rect, phase, pointer: None, kind: PlacementKind::Move, continued: false };
         let pointer_of = |moving: &WindowMove| moving.at.min + inset + moving.grab;
         let Some(mut moving) = self.mode.moving else {
-            let tracked = windows::shell_of(&ctx, viewport).caps.contains(Caps::OS_MOVES_TRACKED);
-            let mut moving = WindowMove { grab: Vec2::ZERO, start: outer, at: outer, tracked, begun: !tracked };
+            let shell = windows::shell_of(&ctx, viewport);
+            let mouse = pointer::pass_pointer(&ctx).frame.as_ref().is_some_and(|frame| frame.kind == PointerKind::Mouse);
+            let tracked = shell.caps.contains(Caps::OS_MOVES_TRACKED) && mouse;
+            // AppKit's drag takes the press event. The Windows move loop starts from the pointer and needs the button
+            // held, so it is handed the move once the drag has started.
+            let from_press = tracked && shell.os == Os::Mac;
+            let mut moving = WindowMove { grab: Vec2::ZERO, start: outer, at: outer, tracked, mouse, from_press, begun: !from_press };
             match phase {
-                PressPhase::Down { start, .. } if tracked => {
+                PressPhase::Down { start, .. } if from_press => {
                     moving.grab = start.origin.to_vec2();
                     windows::act(&ctx, viewport, WindowAction::StartMove);
                 }
-                PressPhase::DragStart { start, pos, .. } if !tracked => {
+                PressPhase::DragStart { start, pos, .. } if !from_press => {
                     moving.grab = start.origin.to_vec2();
                     self.reports.push(change(outer, GesturePhase::Begin));
                     // As every later step: from the system pointer where the platform tells it (see below).
-                    moving.at = match windows::system_pointer(&ctx) {
+                    moving.at = match mouse.then(|| windows::system_pointer(&ctx)).flatten() {
                         Some(pointer) => Rect::from_min_size(pointer - moving.grab - inset, outer.size()),
                         None => outer.translate(pos - start.origin),
                     };
                     windows::act(&ctx, viewport, WindowAction::SetOuterPosition(moving.at.min));
                     self.reports.push(change(moving.at, GesturePhase::Update));
+                    // The window is now under the pointer with the pressed point, and the OS moves it from there.
+                    if tracked {
+                        windows::act(&ctx, viewport, WindowAction::StartMove);
+                    }
                 }
                 _ => return,
             }
@@ -663,18 +745,35 @@ impl BodyHooks<'_> {
             self.mode.moving = Some(moving);
             return;
         };
+        let pressed = matches!(phase, PressPhase::Down { .. } | PressPhase::Drag { .. } | PressPhase::Held { .. } | PressPhase::DragStart { .. });
+        // A release that comes while the system still holds the button ended a move the OS ran without the button's
+        // release: Escape canceled the Windows move loop, which put the window back where the loop began.
+        let os_canceled = moving.tracked && !pressed && !matches!(phase, PressPhase::Cancel { .. }) && windows::system_primary_held(&ctx);
         let ended = match phase {
             PressPhase::Cancel { .. } => Some(GesturePhase::Cancel),
-            PressPhase::Down { .. } | PressPhase::Drag { .. } | PressPhase::Held { .. } | PressPhase::DragStart { .. } => None,
+            _ if pressed => None,
+            _ if os_canceled => Some(GesturePhase::Cancel),
             // A release, or a press that ended in a pass the container did not run.
             _ => Some(GesturePhase::Commit),
         };
         if let Some(ended) = ended {
-            if ended == GesturePhase::Cancel && !moving.tracked {
+            if ended == GesturePhase::Cancel && !moving.from_press {
                 windows::act(&ctx, viewport, WindowAction::SetOuterPosition(moving.start.min));
                 moving.at = moving.start;
+            } else if moving.tracked && moving.begun {
+                moving.at = outer;
+            } else if moving.begun
+                && !moving.mouse
+                && let PressPhase::Release { pos, .. } = phase
+            {
+                let to = facts.inner.min + (pos.to_vec2() - moving.grab) - inset;
+                if to != moving.at.min {
+                    windows::act(&ctx, viewport, WindowAction::SetOuterPosition(to));
+                    moving.at = Rect::from_min_size(to, moving.at.size());
+                }
             } else if moving.begun
                 && !moving.tracked
+                && moving.mouse
                 && let Some(to) = windows::system_pointer(&ctx).map(|pointer| pointer - moving.grab - inset).filter(|to| *to != moving.at.min)
             {
                 // The release lands the window where the pointer let go, past the last pass that moved it.
@@ -689,10 +788,10 @@ impl BodyHooks<'_> {
             return;
         }
         let to = if moving.tracked {
-            // AppKit sends no pointer events while it moves the window: the next pass reads the system pointer again.
+            // The OS sends no pointer events while it moves the window: the next pass reads the system pointer again.
             crate::runtime::egui::repaint::request(&ctx);
             host.desktop_pointer().map(|pointer| pointer - moving.grab - inset)
-        } else if let Some(pointer) = windows::system_pointer(&ctx) {
+        } else if let Some(pointer) = moving.mouse.then(|| windows::system_pointer(&ctx)).flatten() {
             // The system pointer is in desktop points and does not depend on where the window is, so the window lands
             // with the pressed point under it whatever moves the platform has applied by now. A pointer event is
             // relative to the window as it was when the system sent it; the window moves between passes, so a place
@@ -747,7 +846,7 @@ impl BodyHooks<'_> {
         if matches!(kind, PlacementKind::Size(_)) && overlay_of(props).is_some_and(|overlay| overlay.resize.by_caller) {
             return;
         }
-        self.reports.push(PlacementChange { rect: now, phase: GesturePhase::Commit, pointer: None, kind });
+        self.reports.push(PlacementChange { rect: now, phase: GesturePhase::Commit, pointer: None, kind, continued: false });
     }
 
     /// The move band and the grips (16.3). A layer's move and resize the layer; those of an OS window (`os_window`)
@@ -755,10 +854,11 @@ impl BodyHooks<'_> {
     /// join it, or the sink would move the OS window from a dialog inside it, except the band of a layer that moves the
     /// window it is shown in (`Overlay::moves_window`): that band is a drag area of the window. `held` is the grip a
     /// drag holds (`WindowMode::held`), which stays declared until its release.
-    pub(super) fn move_parts<C: Container>(props: &ContainerProps, regions: &Regions, rect: Rect, held: Option<usize>, pcx: &mut PartsCx<'_, C>) {
-        let ctx = pcx.ui.ctx().clone();
+    pub(super) fn move_parts(props: &ContainerProps, regions: &Regions, rect: Rect, held: Option<usize>, pcx: &mut dyn BodyParts<'_>) {
+        let at = pcx.at();
+        let ctx = at.ui.ctx().clone();
         let reason = "the Move and Size commands of the window command set do the same";
-        let os = os_window(props, &ctx, pcx.id, &pcx.env);
+        let os = os_window(props, &ctx, at.id, &at.env);
         let stands = match (&props.mount, os) {
             (_, Some(viewport)) => WindowParts::of(&ctx, viewport),
             (Mount::Layer(_) | Mount::Viewport { .. } | Mount::FullWindow, None) => WindowParts::LAYER,
@@ -767,30 +867,55 @@ impl BodyHooks<'_> {
         };
         let exclusive = |hit: WindowHit| os.is_some().then_some(hit);
         let moves_window = matches!(&props.mount, Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } if overlay.moves_window);
+        // A full-window container in an OS window of its own: its fallback layer covers the main window, so neither
+        // moves nor resizes, but the window is one the user moves by its title row and sizes by its edges, as any
+        // window. Without them a window the app frames had no band and no grips (photocraft#16905).
+        let own_full_window = os.is_some() && matches!(&props.mount, Mount::Viewport { fallback, .. } if fallback.is_full_window());
         // A layer moves when its overlay says so; other mounts follow the header's band.
         let movable = match &props.mount {
             // A band that moves the window below follows the rule of the window's own band (a title bar's); where the
             // platform answers the hit test, the sink reads it from the exclusive list.
             _ if moves_window => WindowParts::of(&ctx, pass::current_viewport(&ctx)).band,
+            _ if own_full_window => stands.band,
             Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => overlay.movable && stands.band,
             _ => props.header.is_some_and(|header| header.band == crate::contract::DragBand::Move) && stands.band,
         };
-        let band = move_band(props, regions, rect);
+        // A layer's band reaches its frame's edges, and so does the band of a viewport mount in an OS window of its own:
+        // the window's whole top strip moves it, as a title bar does, and its edges and corners still resize it, for an
+        // edge wins over a drag area in the hit test (`CaptionRegions::hit`) and a grip lies over the band
+        // (photocraft#22763). Another OS window's band (an app shell's title row) stays in its header.
+        let own_window = os.is_some() && matches!(&props.mount, Mount::Viewport { .. });
+        let band = move_band(props, regions, rect, (os.is_none() && !moves_window) || own_window);
         if props.header.is_some() && movable && band.is_positive() {
             // The band lies under the line's own parts and children, like the reorder band, so they keep their presses.
             // On a window the OS frames (macOS `Inset`) it keeps the arrow, as an OS title bar does: the OS's resize
             // areas cover its ends and top edge, and a cursor set over them fights the OS's.
             let moved = os.or(moves_window.then(|| pass::current_viewport(&ctx)));
             let os_bar = moved.is_some_and(|viewport| windows::shell_of(&ctx, viewport).window.chrome == WindowChrome::Inset);
+            let band_name = props.move_name.as_ref().map(|name| at.env.resolve(name).as_str().to_owned());
+            let hand = at.env.get::<crate::contract::MoveBandCursor>() == crate::contract::MoveBandCursor::Hand;
             let mut part = pcx.part(MOVE_BAND, band).sense(craft_behavior::Sense::DRAG).pointer_only(reason);
-            if !os_bar {
+            if !os_bar && hand {
                 part = part.cursor(CursorIcon::Grab).drag_cursor(CursorIcon::Grabbing);
+            }
+            if let Some(name) = band_name {
+                part = part.node(crate::runtime::access::Role::BUTTON, name);
+            }
+            if let Some(key) = &props.window_keys.band {
+                part = part.full_key(key.clone());
             }
             if let Some(hit) = exclusive(WindowHit::Move).or(moves_window.then_some(WindowHit::Move)) {
                 part.exclusive(hit);
             }
+            // A layer that continues a press begun elsewhere takes it before step 8 reads this pass's presses, so its
+            // move begins in this pass from the window's own rect (`window_drag`). Only a layer can: the OS gives an
+            // OS window no press that went down in another window.
+            if let Some(grab) = overlay_of(props).and_then(|overlay| overlay.continue_move).filter(|_| os.is_none() && !moves_window) {
+                crate::primitives::sensing::hand_over_press(&ctx, at.id, MOVE_BAND.into(), rect.min + grab);
+            }
         }
         let edges = match &props.mount {
+            _ if own_full_window => ResizeEdges::ALL,
             Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => overlay.resize.edges,
             Mount::Window { resize } => resize.edges,
             _ => ResizeEdges::NONE,
@@ -803,11 +928,12 @@ impl BodyHooks<'_> {
         // They stack above the body (`over`), so a root in the body never covers them (8.3), and each takes exactly its
         // rect (`exact_hit`), as the platform's hit test does for an exclusive grip. The top corners of a layer that
         // keeps a band over its header (`top_band`) are only as tall as the band, so no grip lies over the header.
-        let handle = grip_band(pcx.tokens);
+        let handle = grip_band(at.tokens);
         let corner = 2.0 * handle;
-        let top = top_band(props, &ctx, pcx.id, pcx.tokens);
-        let pinned = overlay_of(props).map_or(Pinned::NONE, |overlay| Pinned::of(overlay, &ctx, pcx.id, pcx.env.direction().is_rtl()));
+        let top = top_band(props, &ctx, at.id, at.tokens);
+        let pinned = overlay_of(props).map_or(Pinned::NONE, |overlay| Pinned::of(overlay, &ctx, at.id, at.env.text_direction().is_rtl()));
         let caller_sizes = overlay_of(props).is_some_and(|overlay| overlay.resize.by_caller);
+        let grip_name = props.resize_name.as_ref().map(|name| at.env.resolve(name).as_str().to_owned());
         for (index, (dx, dy, cursor)) in GRIPS.into_iter().enumerate() {
             if held != Some(index) && !grip_stands(edges, pinned, dx, dy) {
                 continue;
@@ -831,6 +957,14 @@ impl BodyHooks<'_> {
                 .pointer_only(reason)
                 .exact_hit()
                 .over();
+            let part = match &grip_name {
+                Some(name) => part.node(crate::runtime::access::Role::SPLITTER, name.as_str()),
+                None => part,
+            };
+            let part = match props.window_keys.grip(edge_of(dx, dy)) {
+                Some(key) => part.full_key(key.clone()),
+                None => part,
+            };
             // The grips of a window its caller sizes are the app's (`window_resize`), never the platform's.
             if let Some(hit) = exclusive(WindowHit::Resize(edge_of(dx, dy))).filter(|_| !caller_sizes) {
                 part.exclusive(hit);
@@ -865,10 +999,17 @@ impl BodyHooks<'_> {
 
 /// The move band of a container whose header drags: an inline header's band spans the header's whole line (header,
 /// body and end region), beneath the line's children, so every free point of the line drags; a header on a line of
-/// its own is the band.
-fn move_band(props: &ContainerProps, regions: &Regions, rect: Rect) -> Rect {
+/// its own is the band. With `to_edges` (a layer: a dialog, a floating group; or a dialog in an OS window of its own) a
+/// header on a line of its own drags
+/// from the frame's top and side edges down to where the body starts, so the padding around the title moves the
+/// layer as a title bar does, not only the title's line (photocraft#17112).
+fn move_band(props: &ContainerProps, regions: &Regions, rect: Rect, to_edges: bool) -> Rect {
     if !props.header.is_some_and(|header| header.inline) {
-        return regions.header;
+        if !to_edges {
+            return regions.header;
+        }
+        let bottom = regions.header.max.y.max(regions.body.min.y.min(rect.max.y));
+        return Rect::from_min_max(rect.min, Pos2::new(rect.max.x, bottom)).intersect(rect);
     }
     let line = regions.header.union(regions.body);
     let line = if props.end.is_some() { line.union(regions.end) } else { line };

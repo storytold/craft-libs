@@ -77,7 +77,10 @@ fn form_dialog_close(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let output = FormDialog::new("Mark Entry", entry_at.bind(&mut *entry))
         .opened(open_at.bind(&mut *open))
         .buttons(FormButtons::Close)
-        .extra_buttons([FooterButton::new("Mark", DialogRole::Accept), FooterButton::new("Mark All", DialogRole::Other)])
+        .extra_buttons([
+            FooterButton::new("Mark", DialogRole::Accept).stays_open(true),
+            FooterButton::new("Mark All", DialogRole::Other).stays_open(true),
+        ])
         .show(ui, |ui, _, value| {
             TextField::new("Entry", Bind::bound(value)).show(ui);
             true
