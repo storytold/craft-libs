@@ -9,7 +9,7 @@ use craft_ui::style::DataColor;
 use egui::Color32;
 
 use super::filter::{EffectKind, FilterBy, LayerAttribute, LayerFilter, SmartKind, SmartSource};
-use super::panel::MenuTarget;
+use super::panel::{LayerMove, LayerPosition, MenuTarget};
 use super::tree::LayerRowKey;
 use super::tree::{
     LayerInfo, LayerKind, LayerLocks, LayerPart, LayerProperties, LayerSelection, LayerTree, LayerView, LayersFooterState, MaskInfo, SubRow,
@@ -47,6 +47,10 @@ pub struct FakeLayers {
     pub selection: LayerSelection<u32>,
     /// The layer under the pointer on the canvas.
     pub hovered: Option<u32>,
+    /// Refuse a move below a Background row.
+    pub keep_background_at_bottom: bool,
+    /// Refuse one named layer destination, independently of the displayed row slot.
+    pub refused_layer_move: Option<(u32, LayerPosition)>,
     /// The layers with no visible pixels, which only the app knows: the Attribute filter's Empty.
     pub empty: Vec<u32>,
     /// The linked smart objects whose file is not there, which only the app knows: the Smart Object
@@ -400,6 +404,11 @@ fn command(label: &str, command: &str) -> Entry<String> {
 
 impl LayerTree for FakeLayers {
     type Id = u32;
+
+    fn accepts_layer_move(&self, movement: &LayerMove<u32>) -> bool {
+        self.refused_layer_move != Some((movement.target, movement.position))
+            && (!self.keep_background_at_bottom || movement.position != LayerPosition::After || !self.info(&movement.target).background)
+    }
 
     fn children(&self, parent: Option<&u32>) -> Vec<u32> {
         self.layers.iter().filter(|layer| layer.parent.as_ref() == parent).map(|layer| layer.id).collect()

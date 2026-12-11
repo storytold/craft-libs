@@ -656,6 +656,9 @@ pub trait Container: Component + HasProps + Meta<Shape = shape::Body> {
     fn placement_changed(&mut self, _change: &overlay::PlacementChange) {}
 }
 
+/// Decides whether the collection may mark and report a resolved reorder.
+pub type ReorderFilter<'a, K> = dyn Fn(&ReorderMove<K>) -> bool + 'a;
+
 /// A component that shows an item per visible entry of a source.
 pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// The item key.
@@ -848,6 +851,12 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// the item the pointer is on, none over an empty collection). A refused spot shows no drop mark.
     fn accepts(&self, _drag: &ListDrag<Self::Key>, _over: Option<&Self::Key>, _insert: usize) -> bool {
         true
+    }
+
+    /// A filter on a resolved reorder, including its new parent, rather than the raw pointer slot.
+    /// A refused move shows no marker, enters no preview and emits no reorder event.
+    fn reorder_filter(&self) -> Option<&ReorderFilter<'_, Self::Key>> {
+        None
     }
 
     /// What the collection takes from drags that did not start in it, in order: the first kind that takes the drag's

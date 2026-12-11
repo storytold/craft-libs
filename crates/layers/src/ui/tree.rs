@@ -17,7 +17,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::style::DataColor;
 
 use super::filter::{EffectKind, LayerFilter, SmartSource};
-use super::panel::MenuTarget;
+use super::panel::{LayerMove, MenuTarget};
 
 /// The app's model of its layers, held in a [`Tracked`](craft_ui::contract::Tracked) the panel reads
 /// (`LayersPanel::new(&Tracked<T>)`). It is plain data, so every edit moves the tracked revision, which keys what
@@ -112,6 +112,13 @@ pub trait LayerTree: PlainData {
     /// Cmd/Ctrl, read from `mods`). Accepts every drop by default.
     fn accepts_drop(&self, mv: &ReorderMove<LayerRowKey<Self::Id>>, mods: Mods) -> bool {
         let _ = (mv, mods);
+        true
+    }
+
+    /// Whether the layer move may land at its named target and position.
+    /// The panel consults this for the drop marker, canvas preview and reported row move.
+    /// Use this when acceptance depends on actual layers rather than display row indices.
+    fn accepts_layer_move(&self, _movement: &LayerMove<Self::Id>) -> bool {
         true
     }
 

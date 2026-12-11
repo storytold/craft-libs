@@ -124,7 +124,7 @@ pub(super) fn map_events<T: LayerTree>(
             CollectionEvent::EmptyContextMenu { .. } => {
                 session.menu = Some(OpenMenu::Row(MenuTarget::new(None)));
             }
-            CollectionEvent::Reorder(edit) => events.extend(drop_event(edit, order, parent_of, filtered)),
+            CollectionEvent::Reorder(edit) => events.extend(drop_event(tree, edit, order, filtered)),
             CollectionEvent::Dropped { at, op, payload, .. } => match payload.get::<LayersDrag<T::Id>>() {
                 Some(drag) => events.extend(part_drop_event(cx.list, drag, &at, op, Arc::from(cx.words.list.as_str()))),
                 // Only the host's payload type is taken besides the panel's own drag.

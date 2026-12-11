@@ -175,25 +175,37 @@ pub(super) fn layer_drop<K: Clone + PartialEq>(
     (slot != *from || mv.copy).then(|| LayerDrop::SubRows(SubRowMove { layer: owner.clone(), group, from: *from, to: slot, copy: mv.copy }))
 }
 
-/// Whether the dragged rows may land before position `insert` of the display order, with the
-/// modifiers held during the hover (Alt copies, as the list's reorder rule does).
+/// Resolves a row drop and applies the host's layer-destination rule. Effects and filter moves
+/// keep their own acceptance rules.
+pub(super) fn accepted_layer_drop<T: LayerTree>(
+    tree: &T,
+    mv: &ReorderMove<LayerRowKey<T::Id>>,
+    order: &[LayerRowKey<T::Id>],
+    relaxed: bool,
+) -> Option<LayerDrop<T::Id>> {
+    let drop = layer_drop(mv, order, &|id| tree.parent(id), relaxed)?;
+    match &drop {
+        LayerDrop::Layers(movement) if !tree.accepts_layer_move(movement) => None,
+        _ => Some(drop),
+    }
+}
+
+/// Whether the resolved row reorder is allowed by the host.
 pub(super) fn accepts_drop<T: LayerTree>(
     tree: &T,
-    drag: &ListDrag<LayerRowKey<T::Id>>,
+    mv: &ReorderMove<LayerRowKey<T::Id>>,
     order: &[LayerRowKey<T::Id>],
-    insert: usize,
+    filtered: bool,
     mods: Mods,
 ) -> bool {
-    let moved_before = order[..insert.min(order.len())].iter().filter(|key| drag.keys.contains(key)).count();
-    let mv = ReorderMove::new(drag.grabbed.clone(), drag.keys.clone(), insert.saturating_sub(moved_before), mods.alt);
-    let parent_of = |id: &T::Id| tree.parent(id);
-    match layer_drop(&mv, order, &parent_of, true) {
+    match accepted_layer_drop(tree, mv, order, filtered) {
         Some(LayerDrop::Layers(layers)) => {
             let parent = match layers.position {
                 LayerPosition::Into => Some(layers.target.clone()),
                 LayerPosition::Before | LayerPosition::After => tree.parent(&layers.target),
             };
-            tree.accepts_drop(&mv.in_group(parent.map(LayerRowKey::Layer)), mods)
+            let parent = parent.map(LayerRowKey::Layer);
+            if mv.parent == parent { tree.accepts_drop(mv, mods) } else { tree.accepts_drop(&mv.clone().in_group(parent), mods) }
         }
         // Smart Filters go only onto a smart object; Photoshop takes no others.
         Some(LayerDrop::Transfer(transfer)) => {
@@ -264,15 +276,15 @@ pub(super) fn clip_cursor<T: LayerTree>(tree: &T, above: &LayerRowKey<T::Id>, be
 const CLIP_HOTSPOT: [f32; 2] = [15.0, 16.0];
 
 /// The reorder event of the list as the panel reports it: one `Set` per drop.
-pub(super) fn drop_event<K: Clone + PartialEq>(
-    edit: EditEvent<ReorderMove<LayerRowKey<K>>>,
-    order: &[LayerRowKey<K>],
-    parent_of: &dyn Fn(&K) -> Option<K>,
+pub(super) fn drop_event<T: LayerTree>(
+    tree: &T,
+    edit: EditEvent<ReorderMove<LayerRowKey<T::Id>>>,
+    order: &[LayerRowKey<T::Id>],
     relaxed: bool,
-) -> Option<LayersEvent<K>> {
+) -> Option<LayersEvent<T::Id>> {
     match edit {
         EditEvent::Set { after, label, .. } => {
-            let drop = layer_drop(&after, order, parent_of, relaxed)?;
+            let drop = accepted_layer_drop(tree, &after, order, relaxed)?;
             Some(LayersEvent::Drop(EditEvent::set(Mixed::Mixed, drop, label, None)))
         }
         _ => None,

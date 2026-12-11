@@ -986,6 +986,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         .filter(|spot| !groups || !self.inside_dragged(&payload, spot.parent))
                 };
                 let copy = rule.copy;
+                if let Some(filter) = comp.reorder_filter() {
+                    let op = drag::current_operation(&cx.core.ctx, copy.unwrap_or_default());
+                    spot = spot.filter(|&spot| self.own_move(&payload, Landed { spot, op }, groups).is_some_and(|(_, after)| filter(&after)));
+                }
                 let ordinal = drag::next_ordinal(&cx.core.ctx, cx.core.id);
                 if let Some(landed) = cx.drop_target::<ListDrag<C::Key>, _>(&RowDrop { spot, copy }) {
                     self.land(cx, &payload, landed, groups);
@@ -1047,6 +1051,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         let before = ReorderMove::new(key.clone(), keys.clone(), from, false).in_group(held);
         let after = ReorderMove::new(key, keys, to, false).in_group(parent);
+        if comp.reorder_filter().is_some_and(|filter| !filter(&after)) {
+            return;
+        }
         self.events.push(CollectionEvent::Reorder(EditEvent::set(Mixed::Same(before), after, cx.core.label_arc(), None)));
     }
 
