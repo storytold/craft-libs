@@ -816,9 +816,9 @@ pub(crate) fn pressed_elsewhere(ctx: &Context, family: &[ViewportId], appeared: 
         })
 }
 
-/// Whether a press after the root layer `id` opens lands outside the root window and its popup windows.
+/// Whether a press after the layer `id` of `window` opens lands outside that window and its popup windows.
 /// `any_button` includes secondary and middle presses.
-pub(crate) fn pressed_outside_root(ctx: &Context, id: Id, any_button: bool) -> bool {
+pub(crate) fn pressed_outside_window(ctx: &Context, id: Id, window: ViewportId, any_button: bool) -> bool {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Press);
     let Some(opened) = overlay::appeared_at(ctx, id) else { return false };
     let frame = pass::root_frame_nr(ctx);
@@ -827,7 +827,7 @@ pub(crate) fn pressed_outside_root(ctx: &Context, id: Id, any_button: bool) -> b
         at > opened
             && (at.0 == frame || at.0 + 1 == frame)
             && (any_button || button == egui::PointerButton::Primary)
-            && !in_family(ctx, viewport, ViewportId::ROOT)
+            && !in_family(ctx, viewport, window)
     })
 }
 
