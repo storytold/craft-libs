@@ -515,18 +515,20 @@ fn vector_segment_styles_only_warn_when_they_differ_from_the_layer() {
         segments: (0..3).map(|i| crate::network::Segment { style: 7, a: i, ta: (0.0, 0.0), b: (i + 1) % 3, tb: (0.0, 0.0) }).collect(),
         regions: vec![crate::network::Region { style: 0, non_zero: true, loops: vec![vec![0, 1, 2]] }],
     });
-    // The row of a styled segment: the defaults, except the join asked for.
-    let row = |join: &'static str| {
+    // The row of a styled segment.
+    let styled = |join: &'static str, radius: f64, smoothing: f64, cap_size: Kv<'static>| {
         o(vec![
             ("styleID", u(7)),
-            ("cornerRadius", f(0.0)),
+            ("cornerRadius", f(radius)),
             ("strokeCap", e("NONE")),
-            ("strokeCapSize", o(vec![("value", f(0.0))])),
+            ("strokeCapSize", o(vec![("value", cap_size)])),
             ("strokeJoin", e(join)),
             ("handleMirroring", e("NONE")),
-            ("cornerSmoothing", f(0.0)),
+            ("cornerSmoothing", f(smoothing)),
         ])
     };
+    // The defaults, except the join asked for.
+    let row = |join: &'static str| styled(join, 0.0, 0.0, f(0.0));
     let mapped_with = |row: Kv<'static>| {
         let vd = o(vec![("vectorNetworkBlob", u(0)), ("normalizedSize", xy(1.0, 1.0)), ("styleOverrideTable", arr(vec![row]))]);
         let nodes = vec![
@@ -542,6 +544,33 @@ fn vector_segment_styles_only_warn_when_they_differ_from_the_layer() {
     // A row setting something else (here a ROUND join on a MITER layer) still warns.
     let round = mapped_with(row("ROUND"));
     assert!(round.warnings.iter().any(|w| w.contains("style settings of some vector segments aren't supported")), "{:?}", round.warnings);
+    // A value of the wrong type is not a default, even one that reads as zero.
+    let wrong_type = mapped_with(styled("MITER", 0.0, 0.0, Kv::Bool(false)));
+    assert!(wrong_type.warnings.iter().any(|w| w.contains("vector segments")), "{:?}", wrong_type.warnings);
+    // In a scaled instance the row's radius scales like the layer's, and smoothing (a ratio) like neither.
+    let rounded = styled("MITER", 4.0, 0.5, f(0.0));
+    let vd = o(vec![("vectorNetworkBlob", u(0)), ("normalizedSize", xy(1.0, 1.0)), ("styleOverrideTable", arr(vec![rounded]))]);
+    let nodes = vec![
+        node(0, None, "DOCUMENT", "D", vec![]),
+        node(1, Some((0, "!")), "CANVAS", "P", vec![]),
+        node(2, Some((1, "!")), "SYMBOL", "Main", vec![("size", xy(20.0, 10.0))]),
+        node(
+            3,
+            Some((2, "!")),
+            "VECTOR",
+            "V",
+            vec![("size", xy(20.0, 10.0)), ("cornerRadius", f(4.0)), ("cornerSmoothing", f(0.5)), ("vectorData", vd)],
+        ),
+        node(
+            4,
+            Some((1, "\"")),
+            "INSTANCE",
+            "Twice",
+            vec![("size", xy(40.0, 20.0)), ("symbolData", o(vec![("symbolID", g(2)), ("uniformScaleFactor", f(2.0))]))],
+        ),
+    ];
+    let scaled = mapped(&o(vec![("nodeChanges", arr(nodes)), ("blobs", arr(vec![o(vec![("bytes", Kv::Bytes(blob.clone()))])]))]));
+    assert!(!scaled.warnings.iter().any(|w| w.contains("vector segments")), "{:?}", scaled.warnings);
 }
 
 /// Records the connector ends it is asked to route, and routes them straight.

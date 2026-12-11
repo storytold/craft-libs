@@ -750,7 +750,7 @@ impl<'a> Mapper<'a> {
             vd.get("styleOverrideTable").map(Kv::list).unwrap_or_default().iter().filter_map(|s| Some((num(s, "styleID")? as u64, s))).collect();
         // A row only costs a warning when it sets something the layer does not already draw;
         // checked once per row, not once per segment.
-        let overriding: BTreeSet<u64> = styles.iter().filter(|(_, row)| !row_sets_only_defaults(row, v)).map(|(id, _)| *id).collect();
+        let overriding: BTreeSet<u64> = styles.iter().filter(|(_, row)| !row_sets_only_defaults(row, v, radius_scale)).map(|(id, _)| *id).collect();
         let mut has_uninterpreted = false;
         let mut has_missing = false;
         for segment in &net.segments {
@@ -928,17 +928,20 @@ impl<'a> Mapper<'a> {
 /// Whether a `styleOverrideTable` row only holds values the layer already draws (the defaults:
 /// no corner radius or smoothing, `NONE` caps, `MITER` joins, no mirroring), so a segment taking
 /// this row loses nothing. Any other field, or a value of an unexpected type, is not harmless.
-fn row_sets_only_defaults(row: &Kv<'_>, v: &View<'_>) -> bool {
+/// `radius_scale`: the factor the row's lengths take (that of the layer holding the vector data).
+fn row_sets_only_defaults(row: &Kv<'_>, v: &View<'_>, radius_scale: f64) -> bool {
     let Kv::Object(fields) = row else { return false };
+    // Only a number counts: `Kv::f64` also reads a boolean.
+    let number = |x: &Kv<'_>| matches!(x, Kv::Float(_) | Kv::Int(_) | Kv::Uint(_)).then(|| x.f64()).flatten();
     fields.iter().all(|(name, value)| match *name {
         // The row's own id, and an editing hint that draws nothing on a segment.
         "styleID" | "handleMirroring" => true,
-        "cornerRadius" | "cornerSmoothing" => {
-            matches!(value, Kv::Float(_) | Kv::Int(_) | Kv::Uint(_)) && value.f64() == Some(v.len(name).unwrap_or(0.0))
-        }
+        "cornerRadius" => number(value).and_then(|r| scaled(r, radius_scale)) == Some(v.len(name).unwrap_or(0.0)),
+        // A ratio, not a length: no scale.
+        "cornerSmoothing" => number(value) == Some(v.num(name).unwrap_or(0.0)),
         "strokeCap" => matches!(value, Kv::Str(_) | Kv::Enum(_)) && value.str() == Some(v.str("strokeCap").unwrap_or("NONE")),
         "strokeJoin" => matches!(value, Kv::Str(_) | Kv::Enum(_)) && value.str() == Some(v.str("strokeJoin").unwrap_or("MITER")),
-        "strokeCapSize" => num(value, "value") == Some(0.0),
+        "strokeCapSize" => value.get("value").and_then(number) == Some(0.0),
         _ => false,
     })
 }
