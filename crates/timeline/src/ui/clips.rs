@@ -961,7 +961,7 @@ impl<'a> ClipLane<'a> {
                 // The zone being dragged stays declared where the preview carries its transition away, as a held edge does.
                 let dragged = held == Some((info.id, key));
                 let area = if dragged && !area.is_positive() { row } else { area };
-                if area.is_positive() && (dragged || self.cut_grab(info, key, craft_keymap::Mods::default()).is_some()) {
+                if area.is_positive() && (dragged || self.cut_grab(info, key, false, craft_keymap::Mods::default()).is_some()) {
                     cx.part(key.at(info.id), area)
                         .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK)
                         .priority(HitPriority::new(HitLevel::Edge, 2))
@@ -972,11 +972,12 @@ impl<'a> ClipLane<'a> {
         }
     }
 
-    /// What a press on `zone` of the transition `info` with `mods` held grabs: the end of the clip before the cut, the
-    /// start of the one after it, or the cut between them. An edge trims as it does away from a transition: a plain trim
+    /// What a press on `zone` of the transition `info`, `after` its cut or before it, with `mods` held grabs: the end of
+    /// the clip before the cut, the start of the one after it, or the cut between them. With Alt held the Selection tool
+    /// grabs one clip on the cut too, the one the pointer is over. An edge trims as it does away from a transition: a plain trim
     /// that parts the clips takes the transition off the cut. `None` when the clips that meet there are not both in the
     /// lane.
-    fn cut_grab(&self, info: &TransitionInfo, zone: PartKey, mods: craft_keymap::Mods) -> Option<Grab> {
+    fn cut_grab(&self, info: &TransitionInfo, zone: PartKey, after: bool, mods: craft_keymap::Mods) -> Option<Grab> {
         let left = self.clips.iter().find(|clip| clip.range.end() == info.cut)?.id;
         let right = self.clips.iter().find(|clip| clip.range.start == info.cut)?.id;
         let side = || match self.tool {
@@ -986,9 +987,10 @@ impl<'a> ClipLane<'a> {
             _ if mods.cmd || self.no_modifier_trims => TrimKind::Ripple,
             _ => TrimKind::Trim,
         };
-        let (clip, edge, kind, partner) = if zone == TRANSITION_TRIM_OUT {
+        let alone = zone == TRANSITION_CUT && mods.alt && self.tool == TimelineTool::Selection && !self.no_modifier_trims;
+        let (clip, edge, kind, partner) = if zone == TRANSITION_TRIM_OUT || alone && !after {
             (left, ClipEdge::Out, side(), right)
-        } else if zone == TRANSITION_TRIM_IN {
+        } else if zone == TRANSITION_TRIM_IN || alone {
             (right, ClipEdge::In, side(), left)
         } else if zone == TRANSITION_CUT {
             (left, ClipEdge::Out, TrimKind::Roll, right)
@@ -1079,7 +1081,7 @@ impl<'a> ClipLane<'a> {
             pressing = Some((None, result.press));
         }
         // A press on a transition's cut is one on the clips that meet there.
-        let cut_press = if self.locked || pressing.is_some() { None } else { self.cut_press(cx) };
+        let cut_press = if self.locked || pressing.is_some() { None } else { self.cut_press(cx, &geometry) };
         match pressing {
             Some((clip, press)) => self.run_press(cx, &geometry, clip, None, press, &mut events),
             None if cut_press.is_some() => {
@@ -1111,7 +1113,7 @@ impl<'a> ClipLane<'a> {
 
     /// The press on a zone round a transition's cut: the transition and zone, what it grabs, the clip it is on and the
     /// press. A drag under way keeps the clip it grabbed, wherever its preview has carried the clips since.
-    fn cut_press<C: Component>(&self, cx: &mut Cx<'_, C>) -> Option<(CutPress, ClipId, PressState)> {
+    fn cut_press<C: Component>(&self, cx: &mut Cx<'_, C>, geometry: &Lane<'_>) -> Option<(CutPress, ClipId, PressState)> {
         // The drag under way comes first: the transition it is on may be out of view.
         if let Some(Pressed { grab: grab @ Grab::Edge { clip, .. }, cut: Some(zone), .. }) = cx.press_slot::<Pressed>().clone()
             && let Some(press) = cx.part_if_declared(zone.1.at(zone.0)).map(|result| result.press)
@@ -1123,7 +1125,8 @@ impl<'a> ClipLane<'a> {
             for key in CUT_ZONES {
                 let Some(press) = cx.part_if_declared(key.at(info.id)).map(|result| result.press) else { continue };
                 if press.phase.is_press()
-                    && let Some(grab @ Grab::Edge { clip, .. }) = self.cut_grab(info, key, press.mods)
+                    && let Some(start) = press.phase.start()
+                    && let Some(grab @ Grab::Edge { clip, .. }) = self.cut_grab(info, key, geometry.after(info.cut, start.origin), press.mods)
                 {
                     return Some((CutPress { zone: (info.id, key), grab }, clip, press));
                 }
@@ -1144,6 +1147,17 @@ impl<'a> ClipLane<'a> {
                 let Some(pos) = cx.hover_pos(part) else { continue };
                 let grab = geometry.grab(pos.x, mods);
                 if let Some(cursor) = grab.cursor(self.tool).filter(|_| matches!(grab, Grab::Edge { .. })) {
+                    cx.cursor(cursor, CursorPriority::Part);
+                }
+            }
+        }
+        for info in self.transitions.iter().filter(|info| !info.copy) {
+            for key in CUT_ZONES {
+                let part = key.at(info.id);
+                let Some(result) = cx.part_if_declared(part).filter(|result| result.hovered && !result.press.phase.button_down()) else { continue };
+                let mods = result.press.mods;
+                let Some(pos) = cx.hover_pos(part) else { continue };
+                if let Some(cursor) = self.cut_grab(info, key, geometry.after(info.cut, pos), mods).and_then(|grab| grab.cursor(self.tool)) {
                     cx.cursor(cursor, CursorPriority::Part);
                 }
             }
@@ -1269,10 +1283,7 @@ impl<'a> ClipLane<'a> {
                 _ => Vec::new(),
             };
             let held = geometry.clips.iter().map(|info| Held { id: info.id, range: info.range, source: info.source }).collect();
-            let cursor = match cut {
-                Some(cut) => Some(cut_cursor(cut.zone.1, self.tool)),
-                None => grab.cursor(self.tool),
-            };
+            let cursor = grab.cursor(self.tool);
             *cx.press_slot::<Pressed>() = Some(Pressed { grab, cut: cut.map(|cut| cut.zone), cursor, from, moving, linked: !mods.alt, held });
         }
         let Some(pressed) = cx.press_slot::<Pressed>().clone() else { return };
@@ -1635,7 +1646,8 @@ impl<'a> ClipLane<'a> {
                 let Some(result) = cx.part_if_declared(key.at(info.id)) else { continue };
                 if result.hovered
                     && !result.press.phase.button_down()
-                    && let Some(Grab::Edge { clip, edge, kind, .. }) = self.cut_grab(info, key, result.press.mods)
+                    && let Some(pos) = cx.hover_pos(key.at(info.id))
+                    && let Some(Grab::Edge { clip, edge, kind, .. }) = self.cut_grab(info, key, geometry.after(info.cut, pos), result.press.mods)
                 {
                     draw.faded(Opacity::DISABLED, |draw| geometry.brackets(draw, clip, edge, kind, look));
                     return;
@@ -1954,6 +1966,11 @@ impl Lane<'_> {
     /// on a cut between two clips, close enough to it to roll it.
     fn no_modifier(&self, hit: &EdgeHit) -> bool {
         self.no_modifier_trims || (self.cuts_roll && hit.distance <= self.zones.roll && self.partner(hit.clip, hit.edge).is_some())
+    }
+
+    /// Whether `pos` is after the time `cut`.
+    fn after(&self, cut: Tick, pos: Pos2) -> bool {
+        pos.x >= self.axis.x_of(cut, self.lane.left())
     }
 
     /// What a press of the tool at `x` grabs (FilmCraft `timeline_hit.rs:283` `grab_at`): the edge and the trim

@@ -245,6 +245,26 @@ fn a_drag_round_the_cut_under_a_transition_trims_or_rolls_the_clips() {
     assert_eq!(grabbed(30.0), None, "farther off the press is the transition's own");
 }
 
+/// With Alt held a drag on the cut under a transition trims one clip, the one under the pointer, as it does on a cut no
+/// transition covers.
+#[trial]
+fn an_alt_drag_on_the_cut_under_a_transition_trims_one_clip() {
+    for (dx, clip, edge) in [(-1.0, ClipId(1), ClipEdge::Out), (1.0, ClipId(2), ClipEdge::In)] {
+        let (mut fixture, edits) = cut_under_a_transition(&Rc::default());
+        let span = fixture.by_label("Dissolve").expect("the transition is visible").rect;
+        let at = pos2(span.center().x + dx, span.bottom() - 2.0);
+        fixture.hold(egui::Modifiers::ALT).drag_at(at, vec2(30.0, 0.0));
+        let made = clip_edit(&edits);
+        assert!(
+            matches!(made, Some(ClipEdit::Trim { clip: trimmed, edge: at, kind: TrimKind::Trim, delta, .. }) if trimmed == clip && at == edge && delta > Tick::ZERO),
+            "{dx} from the cut: {made:?}"
+        );
+        fixture.hold(egui::Modifiers::NONE).drag_at(at, vec2(30.0, 0.0));
+        let made = edits.borrow().iter().filter(|event| matches!(event, EditEvent::Commit { after: ClipEdit::Roll { .. }, .. })).count();
+        assert_eq!(made, 1, "without Alt the same drag rolls");
+    }
+}
+
 /// A trim begun at the cut under a transition ends at its release though its preview takes the transition off the cut.
 #[trial]
 fn a_trim_under_a_transition_outlasts_it() {
