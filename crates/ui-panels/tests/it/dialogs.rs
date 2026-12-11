@@ -1099,23 +1099,179 @@ fn an_app_can_take_the_close_x_off_every_dialog() {
     assert!(fixture.by_label("OK").is_some(), "the dialog still has its buttons");
 }
 
-/// A dialog's close x is a framed square: a standard-size outlined icon button, as wide as it is tall and centered on
-/// the title.
+/// The look of a dialog's close x: a standard-size icon button, bare by default and outlined under
+/// `DialogCloseLook::Framed`, a square either way.
 #[trial]
-fn a_dialogs_close_x_is_a_framed_square_centered_on_the_title() {
+fn a_dialogs_close_x_is_bare_unless_the_app_frames_it() {
+    use craft_theme::{ControlSize, Variant};
+    for (look, framed) in [(None, false), (Some(craft_ui::dialog::DialogCloseLook::Framed), true)] {
+        let mut fixture = Fixture::new(|ui| {
+            let _ = Dialog::new("Plain").buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |_, _| {});
+        });
+        if let Some(look) = look {
+            fixture.root_value(look);
+        }
+        fixture.idle(4);
+        let close = fixture.by_label("Close").expect("the close x").rect;
+        assert!((close.width() - close.height()).abs() < 0.5, "the close x is square: {close:?}");
+        let styles = fixture.styles_of(std::any::type_name::<craft_ui::buttons::IconButton<'static>>());
+        let close_style = styles.iter().find(|style| style.size == ControlSize::Md).expect("the close x is a standard-size icon button");
+        assert_eq!(close_style.variant == Variant::SECONDARY, framed, "{look:?}: the close x is outlined only when the app frames it");
+    }
+}
+
+/// A dialog's close x stands in the corner: no farther from the dialog's top edge than from its end edge, on the middle
+/// of the title's capitals, in a dialog, a prompt, a dialog under the title band and a framed close x, whose outline
+/// shows whole inside the clip it is painted under.
+#[trial]
+fn a_dialogs_close_x_stands_in_the_corner_on_the_title_capitals() {
+    use craft_ui::dialog::{DialogCloseLook, DialogHeaderLook, Prompt};
+    // The title in capitals only, so its ink spans exactly its capitals.
+    const TITLE: &str = "GRID";
+    for case in ["dialog", "prompt", "band", "framed"] {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = true;
+            if case == "prompt" {
+                let _ = Prompt::new(TITLE, "Snap to grid?")
+                    .answers([FooterButton::new("OK", DialogRole::Accept)])
+                    .opened(Bind::bound(&mut open))
+                    .show(ui);
+            } else {
+                Dialog::new(TITLE).opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+                    Text::new("Snap to grid").show(ui);
+                });
+            }
+        });
+        match case {
+            "band" => fixture.root_value(DialogHeaderLook::Band),
+            "framed" => fixture.root_value(DialogCloseLook::Framed),
+            _ => &mut fixture,
+        };
+        fixture.settle().record_paint();
+        fixture.frame(Vec::new());
+        let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+        let close = fixture.by_label("Close").expect("the close x").rect;
+        // The x's glyph is centered in its square part, so the part's gaps to the edges are the glyph's less one inset.
+        let (top_gap, end_gap) = (close.top() - dialog.top(), dialog.right() - close.right());
+        assert!(top_gap >= 0.0 && end_gap >= 0.0, "{case}: the x lies inside the dialog: {top_gap} {end_gap}");
+        assert!(top_gap <= end_gap + 0.01, "{case}: the x stands no farther from the top edge than from the end edge: {top_gap} {end_gap}");
+        let mut painted = Vec::new();
+        for clipped in fixture.take_paint().map(|paint| paint.shapes).unwrap_or_default() {
+            flatten(clipped.clip_rect, clipped.shape, &mut painted);
+        }
+        let capitals = painted
+            .iter()
+            .find_map(|(_, shape)| match shape {
+                egui::Shape::Text(text) if text.galley.text() == TITLE => Some(text.galley.mesh_bounds.translate(text.pos.to_vec2())),
+                _ => None,
+            })
+            .expect("the title is painted");
+        assert!((close.center().y - capitals.center().y).abs() < 0.5, "{case}: the x stands on the capitals' middle: {close:?} {capitals:?}");
+        if case == "framed" {
+            let (clip, outline) = painted
+                .iter()
+                .find_map(|(clip, shape)| match shape {
+                    egui::Shape::Rect(rect) if rect.stroke.width > 0.0 && close.expand(1.0).contains_rect(rect.rect) => {
+                        Some((*clip, rect.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .expect("the framed x's outline is painted");
+            assert!(clip.contains_rect(outline), "the framed x's outline shows whole: {outline:?} under the clip {clip:?}");
+        }
+    }
+}
+
+/// Under `DialogHeaderLook::Band` the title band reaches down to the header's rule, across the room the header keeps
+/// under its row, so no unfilled strip shows between the band and the rule.
+#[trial]
+fn a_dialogs_title_band_reaches_its_rule() {
+    use craft_ui::dialog::DialogHeaderLook;
     let mut fixture = Fixture::new(|ui| {
-        let _ = Dialog::new("Plain").buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |_, _| {});
+        let mut open = true;
+        Dialog::new("Grid").opened(Bind::bound(&mut open)).buttons([FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+            Text::new("Snap to grid").show(ui);
+        });
     });
-    fixture.idle(4);
-    let close = fixture.by_label("Close").expect("the close x").rect;
-    let title = fixture.texts().iter().find(|run| run.text == "Plain").expect("the title text").rect;
-    assert!((close.width() - close.height()).abs() < 0.5, "the close x is square: {close:?}");
-    assert!((close.center().y - title.center().y).abs() < 1.5, "the close x is centered on the title: {close:?} {title:?}");
-    let styles = fixture.styles_of(std::any::type_name::<craft_ui::buttons::IconButton<'static>>());
-    assert!(
-        styles.iter().any(|style| style.variant == craft_theme::Variant::SECONDARY && style.size == craft_theme::ControlSize::Md),
-        "the close x is an outlined standard-size icon button"
-    );
+    fixture.root_value(DialogHeaderLook::Band);
+    fixture.settle().record_paint();
+    fixture.frame(Vec::new());
+    let dialog = fixture.by_role(craft_ui::contract::Role::DIALOG).first().map(|d| d.rect).expect("the dialog is shown");
+    let title = fixture.by_role(craft_ui::contract::Role::HEADING).first().map(|d| d.rect).expect("the title is shown");
+    let body = fixture.by_label("Snap to grid").expect("the body text").rect;
+    let mut painted = Vec::new();
+    for clipped in fixture.take_paint().map(|paint| paint.shapes).unwrap_or_default() {
+        flatten(clipped.clip_rect, clipped.shape, &mut painted);
+    }
+    let between = |rect: Rect| rect.bottom() > title.bottom() - 0.5 && rect.bottom() < body.top();
+    let band = painted
+        .iter()
+        .find_map(|(_, shape)| match shape {
+            egui::Shape::Rect(rect) if rect.fill.a() > 0 && rect.rect.width() >= dialog.width() / 2.0 && between(rect.rect) => Some(rect.rect),
+            _ => None,
+        })
+        .expect("the title band is painted");
+    let rule = painted
+        .iter()
+        .map(|(_, shape)| shape.visual_bounding_rect())
+        .filter(|rect| rect.is_positive() && rect.height() <= 2.5 && rect.width() >= title.width() / 2.0 && rect.top() >= title.bottom() - 0.5)
+        .filter(|rect| rect.bottom() < body.top())
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("the header's rule is painted");
+    assert!(band.bottom() >= rule.top() - 0.5, "the band reaches the rule: band {band:?}, rule {rule:?}");
+    assert!(band.bottom() <= rule.bottom() + 0.5, "the band ends at the rule: band {band:?}, rule {rule:?}");
+}
+
+#[trial]
+fn a_message_padded_dialog_band_ends_at_its_rule() {
+    use craft_ui::contract::Pad;
+    use craft_ui::dialog::{DialogFrame, DialogHeaderLook};
+    let mut sizes = craft_theme::AppSizes::default();
+    sizes.all.insert("space.pad.message_x".to_owned(), craft_theme::SizeValue::Number(28.0));
+    sizes.all.insert("space.pad.message_y".to_owned(), craft_theme::SizeValue::Number(24.0));
+    let mut root = craft_ui::runtime::env::RootEnv::default();
+    root.sizes = Arc::new(sizes);
+    let mut fixture = Fixture::new(|ui| {
+        DialogFrame::new("Grid").pad(Pad::Message).show(ui, |ui, _| {
+            Text::new("Snap to grid").show(ui);
+        });
+    });
+    fixture.root(root).root_value(DialogHeaderLook::Band);
+    fixture.settle().record_paint();
+    fixture.frame(Vec::new());
+    let title = fixture.by_role(Role::HEADING).first().map(|node| node.rect).expect("the title is shown");
+    let body = fixture.by_label("Snap to grid").expect("the body text").rect;
+    let mut painted = Vec::new();
+    for clipped in fixture.take_paint().map(|paint| paint.shapes).unwrap_or_default() {
+        flatten(clipped.clip_rect, clipped.shape, &mut painted);
+    }
+    let band = painted
+        .iter()
+        .find_map(|(_, shape)| match shape {
+            egui::Shape::Rect(rect)
+                if rect.fill.a() > 0 && rect.rect.top() < title.top() && rect.rect.bottom() > title.bottom() && rect.rect.bottom() < body.top() =>
+            {
+                Some(rect.rect)
+            }
+            _ => None,
+        })
+        .expect("the title band is painted");
+    let rule = painted
+        .iter()
+        .map(|(_, shape)| shape.visual_bounding_rect())
+        .filter(|rect| rect.is_positive() && rect.height() <= 2.5 && rect.width() >= title.width() / 2.0 && rect.top() >= title.bottom() - 0.5)
+        .filter(|rect| rect.bottom() < body.top())
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("the header rule is painted");
+    assert!(band.bottom() >= rule.top() - 0.5 && band.bottom() <= rule.bottom() + 0.5, "the band {band:?} ends at the rule {rule:?}");
+}
+
+/// Every shape `shape` holds, each with the clip it is painted under.
+fn flatten(clip: Rect, shape: egui::Shape, out: &mut Vec<(Rect, egui::Shape)>) {
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.into_iter().for_each(|shape| flatten(clip, shape, out)),
+        shape => out.push((clip, shape)),
+    }
 }
 
 /// The title of the hosted modal the nudge and popup trials open.
@@ -1893,16 +2049,16 @@ fn header_rects(look: Option<craft_ui::dialog::DialogHeaderLook>) -> (Rect, Rect
     (dialog, title, body)
 }
 
-/// FilmCraft's title bar (`DialogHeaderLook::Band`): the title row a control high, and the body nearer the dialog's top
-/// than under the default ruled title row.
+/// FilmCraft's title bar (`DialogHeaderLook::Band`): the title row as high as the ruled one's, and the body nearer the
+/// dialog's top than under the default ruled title row.
 #[trial]
-fn a_band_header_is_a_control_high_and_tighter_than_the_ruled_one() {
+fn a_band_header_is_tighter_than_the_ruled_one() {
     let (dialog, title, body) = header_rects(None);
     let (band_dialog, band_title, band_body) = header_rects(Some(craft_ui::dialog::DialogHeaderLook::Band));
     let ruled_gap = body.top() - dialog.top();
     let band_gap = band_body.top() - band_dialog.top();
-    assert!(band_title.height() < title.height(), "the band's title row is shorter: {band_title:?} against {title:?}");
-    assert!(band_gap + 8.0 <= ruled_gap, "the body stands nearer the top: {band_gap} against {ruled_gap}");
+    assert!((band_title.height() - title.height()).abs() < 0.5, "the title rows are as high: {band_title:?} against {title:?}");
+    assert!(band_gap < ruled_gap, "the body stands nearer the top: {band_gap} against {ruled_gap}");
     assert!(band_title.center().y < band_body.top(), "the title stands over the body: {band_title:?} {band_body:?}");
 }
 
