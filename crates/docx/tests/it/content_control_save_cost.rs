@@ -1,11 +1,10 @@
-//! What saving a document with many content controls costs (#13).
+//! Where saving a document with many content controls writes them (#13).
 //!
 //! A form-shaped document: a control per paragraph, inline, or a control around two paragraphs.
 //! The writer used to look for each paragraph's markers in the whole set of markers, once per
 //! paragraph, and to compare every control with every other one, so the save was quadratic in the
-//! number of controls.
-
-use std::time::Instant;
+//! number of controls. The unit tests in `src/write/save_cost.rs` count the steps of a save; these
+//! tests check that the output stayed the same.
 
 use craft_docx::write;
 use craft_wordmodel::control::{ContentControl, ControlKind};
@@ -47,68 +46,6 @@ fn block_controls(n: usize) -> Document {
         doc.body.push(para_block(close));
     }
     doc
-}
-
-/// How much more saving the bigger document costs than the smaller one, for the bigger one
-/// `scale` times the size of the smaller one's: ~`scale` when linear, ~`scale`² when quadratic.
-/// Each is the cheapest of several runs after a warm-up, the runs alternating so a busy spell
-/// slows both sizes alike; the smaller document is saved `scale` times over per run, so both
-/// timings are long against the clock's resolution.
-fn cost_ratio(scale: usize, mut small: impl FnMut(), mut big: impl FnMut()) -> (f64, f64, f64) {
-    small();
-    big();
-    let mut small_scaled = || (0..scale).for_each(|_| small());
-    let (mut t1, mut tk) = (f64::INFINITY, f64::INFINITY);
-    for _ in 0..5 {
-        let a = Instant::now();
-        small_scaled();
-        t1 = t1.min(a.elapsed().as_secs_f64() / scale as f64);
-        let b = Instant::now();
-        big();
-        tk = tk.min(b.elapsed().as_secs_f64());
-    }
-    (t1, tk, tk / t1.max(1e-9))
-}
-
-/// A document with many inline content controls saves in the time the controls take: the writer
-/// looked for each paragraph's markers in the whole set of markers, once per paragraph, so a
-/// document with 32,000 controls took four seconds to save where it takes a tenth of one now.
-#[test]
-fn a_document_with_many_inline_content_controls_saves_in_linear_time() {
-    let scale = 4;
-    let small = inline_controls(8_000);
-    let big = inline_controls(8_000 * scale);
-    let (t1, tk, ratio) = cost_ratio(
-        scale,
-        || {
-            write(&small).expect("write");
-        },
-        || {
-            write(&big).expect("write");
-        },
-    );
-    eprintln!("t(n) {t1:.4} s, t(4n) {tk:.4} s, ratio {ratio:.1}");
-    assert!(ratio < 8.0, "four times the controls took {ratio:.1}x the time ({t1:.4} s → {tk:.4} s): not linear");
-}
-
-/// The same for the controls written around whole paragraphs: the writer compared every control
-/// with every other one to find the ones that clash, so the save was quadratic in their number.
-#[test]
-fn a_document_with_many_block_content_controls_saves_in_linear_time() {
-    let scale = 4;
-    let small = block_controls(8_000);
-    let big = block_controls(8_000 * scale);
-    let (t1, tk, ratio) = cost_ratio(
-        scale,
-        || {
-            write(&small).expect("write");
-        },
-        || {
-            write(&big).expect("write");
-        },
-    );
-    eprintln!("t(n) {t1:.4} s, t(4n) {tk:.4} s, ratio {ratio:.1}");
-    assert!(ratio < 8.0, "four times the controls took {ratio:.1}x the time ({t1:.4} s → {tk:.4} s): not linear");
 }
 
 /// The controls are written where they were: the plan that decides whether a control is written

@@ -8,6 +8,31 @@ use craft_ui::testing::{Frames, trial};
 use craft_ui::text::{NumberField, TextField};
 use std::cell::Cell;
 
+#[trial]
+fn a_growing_text_takes_the_largest_role_that_fits() {
+    use craft_ui::display::Text;
+    use craft_ui::style::TypeRole;
+    use craft_ui::testing::Fixture;
+    use egui::{Rect, pos2, vec2};
+
+    let mut fixture = Fixture::new(|ui| {
+        let show = |ui: &mut egui::Ui, label, rect, grow| {
+            let text = Text::new(label).role(TypeRole::Body).id_salt(label);
+            let text = if grow { text.grow_to(TypeRole::Heading) } else { text };
+            text.show_at(ui, rect);
+        };
+        show(ui, "base", Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 100.0)), false);
+        show(ui, "large", Rect::from_min_size(pos2(0.0, 110.0), vec2(300.0, 100.0)), true);
+        show(ui, "short", Rect::from_min_size(pos2(0.0, 220.0), vec2(300.0, 1.0)), true);
+        Text::new("cap").role(TypeRole::Heading).show_at(ui, Rect::from_min_size(pos2(0.0, 230.0), vec2(300.0, 100.0)));
+    });
+    fixture.settle();
+    let height = |name| fixture.texts().iter().find(|text| text.text == name).expect("painted text").rect.height();
+    assert!(height("large") > height("base"), "a larger room permits a larger role");
+    assert!((height("short") - height("base")).abs() < 0.1, "a short room falls back to the original role");
+    assert!(height("large") <= height("cap") + 0.1, "growth stops at the largest role");
+}
+
 /// The widths of a text field, a select and a number field shown at `size` in a wide row.
 fn widths(size: ControlSize) -> [f32; 3] {
     let mut frames = Frames::new();
@@ -29,6 +54,34 @@ fn a_small_field_is_narrower_than_a_standard_one() {
     for (name, (small, standard)) in ["text field", "select", "number field"].into_iter().zip(small.into_iter().zip(standard)) {
         assert!(small > 0.0 && small < standard, "a small {name} is narrower than a standard one: {small} against {standard}");
     }
+}
+
+/// A field asked for a width in characters takes it over the field length: 48 characters are wider than the field
+/// length, the width grows with the count, and `0` keeps the field length.
+#[trial]
+fn a_field_takes_the_width_of_the_characters_it_asks_for() {
+    let mut frames = Frames::new();
+    let shown = Cell::new([0.0; 4]);
+    let mut text = String::from("CONFIDENTIAL");
+    frames.idle(3, |ui| {
+        let width = |ui: &mut egui::Ui, text: &mut String, salt: &str, chars: Option<u16>| {
+            let field = TextField::new("Text", Bind::bound(text)).id_salt(salt);
+            let field = match chars {
+                Some(chars) => field.width_chars(chars),
+                None => field,
+            };
+            field.show(ui).response.rect.width()
+        };
+        let plain = width(ui, &mut text, "plain", None);
+        let zero = width(ui, &mut text, "zero", Some(0));
+        let wide = width(ui, &mut text, "wide", Some(48));
+        let wider = width(ui, &mut text, "wider", Some(64));
+        shown.set([plain, zero, wide, wider]);
+    });
+    let [plain, zero, wide, wider] = shown.get();
+    assert!((zero - plain).abs() < 0.01, "0 characters keep the field length: {zero} against {plain}");
+    assert!(wide > plain, "48 characters are wider than the field length: {wide} against {plain}");
+    assert!(wider > wide, "the width grows with the count: {wider} against {wide}");
 }
 
 /// A small number field with a pop-up slider shows "100%" whole before its chevron, and is no wider than its content
@@ -62,7 +115,7 @@ fn a_small_percent_field_shows_its_value_whole_beside_the_chevron() {
     fixture.settle();
     let chevron = fixture.by_role(Role::BUTTON).first().unwrap_or_else(|| panic!("the field shows its chevron")).rect;
     let painted = |text: &str| fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect);
-    let value = painted("100").unwrap_or_else(|| panic!("the field shows its value"));
+    let value = painted("100.0").unwrap_or_else(|| panic!("the field shows its value"));
     let unit = painted("%").unwrap_or_else(|| panic!("the field shows its unit"));
     assert!(value.max.x <= unit.min.x, "the value ends before its unit: {value:?} {unit:?}");
     assert!(unit.max.x <= chevron.min.x, "the unit ends before the chevron: {unit:?} {chevron:?}");

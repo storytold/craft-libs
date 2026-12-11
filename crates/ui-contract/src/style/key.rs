@@ -11,7 +11,7 @@ use std::hash::{Hash, Hasher};
 pub trait StyleKey: Copy + Eq + Hash + Send + Sync + 'static {}
 
 /// The text and icon colour that reads on a surface, resolved at step 12.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum Ink {
     /// On panels, raised and sunken surfaces: the normal text colour.
@@ -21,10 +21,45 @@ pub enum Ink {
     OnDark,
     /// Accent-coloured text on panels and sunken surfaces: a prominent readout.
     Accent,
+    /// The secondary text colour on panels and sunken surfaces: a glyph that marks its neighbour without drawing the
+    /// eye, such as a sampler's eyedropper beside its swatch.
+    Muted,
+}
+
+/// How strongly a control's text reads, on whatever surface ink it has: one idea for a list row's label and a
+/// button's (a bypassed effect slot that stays on and enabled reads muted).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TextInk {
+    /// `text.normal`.
+    #[default]
+    Normal,
+    /// `text.muted`: a secondary item that is still on.
+    Muted,
+    /// `text.faint`: a hidden item.
+    Dimmed,
+    /// `text.disabled`, exempt from the text contrast minimum: an item that is out of effect but still takes a
+    /// press, read clearly apart from `Dimmed`'s faint (an undone history step under `RedoStepInk::Disabled`).
+    Disabled,
+    /// `accent.text` for a row's label, with its icon and text cells in `text.normal`: a row that reads as a link,
+    /// such as a start page's recent file. Elsewhere it reads as `Normal`.
+    Accent,
+}
+
+impl TextInk {
+    /// The colour of this ink among the theme's `text` colours.
+    pub fn color(self, text: &craft_theme::TextColors) -> craft_theme::Rgba {
+        match self {
+            TextInk::Normal | TextInk::Accent => text.normal,
+            TextInk::Muted => text.muted,
+            TextInk::Dimmed => text.faint,
+            TextInk::Disabled => text.disabled,
+        }
+    }
 }
 
 /// The key of everything a style depends on besides its own key: tokens, direction, scale, the OS, the window's
-/// active state and the style-affecting app values.
+/// active state, the style-affecting app values and the language of the built-in words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct EnvKey(u64);
 
@@ -44,6 +79,12 @@ impl EnvKey {
     /// This key with the line height per point of the interface stack's leading face folded in: control heights follow it.
     pub(crate) fn with_line(self, line_ratio: f32) -> Self {
         self.folded(u64::from(line_ratio.to_bits()))
+    }
+
+    /// This key with the generation of the scope's built-in words folded in (`Words::generation`): text, and with it
+    /// sizes, follow the language.
+    pub(crate) fn with_words(self, generation: u64) -> Self {
+        self.folded(generation)
     }
 
     /// This key with one more input folded in: a face's styles depend on the host's ink as well.

@@ -10,6 +10,8 @@ pub mod cos;
 pub mod crypt;
 #[cfg(feature = "filters")]
 pub mod filters;
+#[cfg(feature = "cos")]
+pub mod spool_raster;
 #[cfg(feature = "interpret")]
 pub use hayro_interpret as interpret;
 mod link;
@@ -36,6 +38,9 @@ pub mod write_raster;
 
 /// Low-level, direct-to-output framing of new classic-xref PDF files.
 pub mod classic;
+/// PDF single-byte encodings (ISO 32000-2 Annex D), WinAnsi/Unicode CMap helpers, and Standard-14 metrics.
+#[cfg(feature = "fonts")]
+pub mod fonts;
 
 #[cfg(test)]
 extern crate self as craft_pdf;

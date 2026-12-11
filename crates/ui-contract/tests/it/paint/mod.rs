@@ -1,9 +1,15 @@
-mod backdrop;
+pub(crate) mod backdrop;
 
-mod painters;
+pub(crate) mod chunk_members;
 
-mod surround;
+pub(crate) mod draw_place;
 
-mod text_place;
+pub(crate) mod painters;
 
-mod texture_store;
+pub(crate) mod scroll_fades;
+
+pub(crate) mod surround;
+
+pub(crate) mod text_place;
+
+pub(crate) mod texture_store;

@@ -4,8 +4,8 @@
 //! list: folders open and close with Left, Right, Enter and a click, and an item is picked with Enter or a click.
 //! Typing lists the items whose path holds every typed word instead of the tree.
 
-#[cfg(feature = "testing")]
-mod stories;
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
 
 use super::SelectFace;
 use super::face::toggle_on_key;
@@ -342,9 +342,14 @@ impl<K: Value + Eq + Hash + 'static> Component for TreePicker<'_, K> {
         let separator = cx.words::<CommonWords>().path_separator.clone();
         let no_matches = cx.words::<PickerWords>().no_matches.clone();
         let folder = cx.env.folder();
+        // Under `ChosenOption::Accent` the chosen row's fill alone marks it: the rows keep no mark column.
+        let marked = cx.env.get::<crate::list::ChosenOption>() != crate::list::ChosenOption::Accent;
         let row = |at: usize, open: Option<bool>| {
             let entry = &entries[at];
-            let mut row = ListRow::new(labels[at].clone()).option().check(chosen.as_ref() == Some(entry.key()));
+            let mut row = ListRow::new(labels[at].clone()).option();
+            if marked {
+                row = row.check(chosen.as_ref() == Some(entry.key()));
+            }
             if let Some(open) = open {
                 row = row.group(open);
             }
@@ -357,10 +362,10 @@ impl<K: Value + Eq + Hash + 'static> Component for TreePicker<'_, K> {
             }
         };
         // Folders open and close inside the popup, so activating one must not close it: a pick closes it below.
-        let overlay = Overlay::dropdown().dismiss(Dismiss::new());
+        let list_id = cx.id.with("tree");
+        let overlay = Overlay::dropdown().dismiss(Dismiss::new()).list(list_id);
         let events = ui.show(popup, overlay, |ui, body| {
             let fresh = Popup::opening(popup, cx);
-            let list_id = ui.scope_id().with("tree");
             let query = search::show(ui, body, popup, cx, &name, list_id);
             if fresh {
                 cx.memory::<Browsing<K>>().open = tree.opened_for(chosen.as_ref());

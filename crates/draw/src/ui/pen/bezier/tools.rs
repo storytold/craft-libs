@@ -1,22 +1,28 @@
 //! The Add Anchor Point, Delete Anchor Point, Auto Add/Delete and Curvature tools of [`BezierOverlay`](super::BezierOverlay):
 //! which parts each tool takes a press on, what a click reports and what the hover mark shows.
 
-use craft_behavior::{Cursor, CursorBadge, PaintedCursor};
+use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor};
 use craft_keymap::Mods;
 use craft_ui::primitives::ToolIcon;
 use egui::Vec2;
 
-use super::{AnchorDelete, BezierHit, BezierTool, PathSelection, Report};
+use super::{AnchorDelete, BezierHit, BezierTool, PathSelection, PathTool, Report};
 use crate::ui::pen::tool::ICON_BOX;
 
+/// Resolving the edit tool must not discard Delete Anchor's cursor under the command modifier. The source hint
+/// affects only that temporary Direct mode; in particular, it never turns a Direct press into anchor deletion.
+pub(super) fn cursor_tool(tool: BezierTool, source: Option<PathTool>, mods: Mods) -> BezierTool {
+    if tool == BezierTool::Direct && source == Some(PathTool::DeleteAnchor) && mods.cmd { BezierTool::DeleteAnchor } else { tool }
+}
+
 impl BezierTool {
-    /// The tool a press acts as: [`BezierTool::AddAnchor`] and [`BezierTool::DeleteAnchor`] swap while ⌥ is held;
-    /// every other tool is itself. (⌘ making the pointer Direct Selection is the host's, through
+    /// The tool a press acts as: [`BezierTool::DeleteAnchor`] acts as [`BezierTool::AddAnchor`] while ⌥ is held;
+    /// every other tool is itself. Add Anchor keeps itself under ⌥, where a segment press takes the whole subpath
+    /// ([`BezierTool::takes_subpath`]). (⌘ making the pointer Direct Selection is the host's, through
     /// [`PathMode`](crate::ui::pen::PathMode).)
     pub(super) fn acting(self, mods: Mods) -> BezierTool {
-        // pc: crates/ui-egui/src/tools/anchor_tools.rs:27-35 `effective`.
+        // pc: crates/ui-egui/src/tools/anchor_tools.rs:27-35 `effective`; Add Anchor with ⌥ (PhotoCraft #12709).
         match (self, mods.alt) {
-            (BezierTool::AddAnchor, true) => BezierTool::DeleteAnchor,
             (BezierTool::DeleteAnchor, true) => BezierTool::AddAnchor,
             (tool, _) => tool,
         }
@@ -27,8 +33,8 @@ impl BezierTool {
     ///
     /// - Direct: every part. Convert: anchors and handles, and a straight segment (a drag bends it, or moves a fully
     ///   selected path); never a curved one.
-    /// - Add Anchor: a segment, or an anchor (the press is taken so it starts no path; it reports nothing). Delete
-    ///   Anchor: an anchor, or a segment (taken, nothing reported). Handles are never taken.
+    /// - Add Anchor: every part: a segment adds an anchor, an anchor or a shown handle is selected and dragged as
+    ///   under Direct. Delete Anchor: an anchor, or a segment (a drag bends it). Delete Anchor never takes a handle.
     /// - Auto Add/Delete: a segment, or an anchor that is not the first or last of an open subpath (those are the
     ///   pen draft's: the first closes, the last retracts). Nothing else, so the pen draft starts a path on empty
     ///   canvas.
@@ -37,16 +43,18 @@ impl BezierTool {
     pub(super) fn takes(self, hit: &BezierHit, interior: bool, straight: bool) -> bool {
         // pc: crates/ui-egui/src/tools/anchor_tools.rs:37-48 `target`, :57-84 `pen_auto` (ends excluded :74-78);
         // crates/ui-egui/src/tools/direct_select.rs:368-376 `curvature_target`.
-        match self {
-            BezierTool::Direct => true,
-            BezierTool::Convert => straight || !matches!(hit, BezierHit::Segment { .. }),
-            BezierTool::Anchors => false,
-            // The swap with ⌥ changes what a press reports, not what it takes.
-            BezierTool::AddAnchor | BezierTool::DeleteAnchor | BezierTool::Curvature => !matches!(hit, BezierHit::Handle { .. }),
-            BezierTool::AutoAddDelete => match hit {
-                BezierHit::Handle { .. } => false,
-                BezierHit::Segment { .. } => true,
-                BezierHit::Anchor { .. } => interior,
+        match hit {
+            BezierHit::Fill { .. } => false,
+            BezierHit::Handle { .. } => matches!(self, BezierTool::Direct | BezierTool::Convert | BezierTool::AddAnchor),
+            BezierHit::Anchor { .. } => match self {
+                BezierTool::Anchors => false,
+                BezierTool::AutoAddDelete => interior,
+                _ => true,
+            },
+            BezierHit::Segment { .. } => match self {
+                BezierTool::Anchors => false,
+                BezierTool::Convert => straight,
+                _ => true,
             },
         }
     }
@@ -56,7 +64,7 @@ impl BezierTool {
         matches!(self, BezierTool::AddAnchor | BezierTool::DeleteAnchor | BezierTool::AutoAddDelete)
     }
 
-    /// Whether the tool has the arrow, ⌘A and Esc keys: Direct, Convert and Curvature. Add and Delete have Delete
+    /// Whether the tool has the arrow and ⌘A keys: Direct, Convert and Curvature. Add and Delete have Delete
     /// only, Auto Add/Delete none.
     pub(super) fn keyed(self) -> bool {
         matches!(self, BezierTool::Direct | BezierTool::Convert | BezierTool::Curvature)
@@ -74,9 +82,15 @@ impl BezierTool {
         self == BezierTool::DeleteAnchor && mods.alt
     }
 
-    /// Whether a press on a segment adds an anchor: Add Anchor, or Auto Add/Delete, unless ⌥ swaps Add for Delete.
+    /// Whether a press on a segment adds an anchor: Add Anchor without ⌥, Delete Anchor with ⌥, or Auto Add/Delete.
     pub(super) fn adds(self, mods: Mods) -> bool {
-        matches!(self.acting(mods), BezierTool::AddAnchor | BezierTool::AutoAddDelete)
+        matches!(self.acting(mods), BezierTool::AddAnchor | BezierTool::AutoAddDelete) && !self.takes_subpath(mods)
+    }
+
+    /// Whether a press on a segment takes its whole subpath instead, as Direct's ⌥ does: Add Anchor with ⌥, where a
+    /// click selects the subpath and a drag moves a copy of it, as in the reference application.
+    pub(super) fn takes_subpath(self, mods: Mods) -> bool {
+        self == BezierTool::AddAnchor && mods.alt
     }
 
     /// Whether the tool shows the hover mark of what a press would take.
@@ -106,44 +120,51 @@ pub(super) fn anchor_click(tool: BezierTool, hit: BezierHit, mods: Mods, selecti
     }
 }
 
-/// The part the hover mark shows for `hit` with `mods` held: what a press would edit. Under Add an anchor and under
-/// Delete a segment are taken and do nothing (PhotoCraft draws no mark there), nor is a hidden anchor under Delete,
-/// which a click only shows. Curvature marks every part it takes.
+/// The part the hover mark shows for `hit` with `mods` held: what a press would add or delete. Under Add an anchor or
+/// a handle (which a press selects and drags as Direct does) and under Delete a segment get no mark (PhotoCraft draws
+/// none there), nor does a hidden anchor under Delete, which a click only shows. Curvature marks every part it takes.
 pub(super) fn hover_mark(tool: BezierTool, hit: BezierHit, mods: Mods, selection: &PathSelection) -> Option<BezierHit> {
     // pc: crates/ui-egui/src/tools/anchor_tools.rs:152-169 `draw_hover`, `draw_pen_hover`;
     // crates/ui-egui/src/tools/direct_select.rs:378-389 `curvature_hover`.
     if !tool.marks() || mods.cmd {
         return None;
     }
-    if tool == BezierTool::Curvature {
-        return Some(match hit {
-            BezierHit::Segment { path, segment, t } => BezierHit::Segment { path, segment, t: curvature_t(t) },
-            other => other,
-        });
-    }
-    let marked = match hit {
-        BezierHit::Segment { .. } => tool.adds(mods),
+    match hit {
+        BezierHit::Fill { .. } => None,
+        BezierHit::Segment { path, segment, t } if tool == BezierTool::Curvature => Some(BezierHit::Segment { path, segment, t: curvature_t(t) }),
+        _ if tool == BezierTool::Curvature => Some(hit),
+        BezierHit::Segment { .. } => tool.adds(mods).then_some(hit),
         _ => {
             let mut would = Report::default();
             anchor_click(tool, hit, mods, selection, &mut would);
-            would.delete.is_some()
+            would.delete.is_some().then_some(hit)
         }
-    };
-    marked.then_some(hit)
+    }
 }
 
-/// The cursor over `hit`, a part the tool takes, with `mods` held; `precise` is the canvas's precise cursor
-/// ([`CanvasSpace::precise`](craft_ui::canvas::CanvasSpace::precise)). Add Anchor shows the pen with "+" over a
-/// segment a click splits and the arrow over an anchor, the crosshair when precise. Under ⌥ (Delete Anchor) and ⌘ the
-/// cursor stays the host tool's, as it does off the parts.
-pub(super) fn hover_cursor(tool: BezierTool, hit: BezierHit, mods: Mods, precise: bool) -> Option<Cursor> {
-    // pc: crates/ui-egui/src/canvas/tool_cursor.rs, crates/ui-egui/src/tools/anchor_tools.rs (#12729).
-    if tool.acting(mods) != BezierTool::AddAnchor || mods.cmd {
-        return None;
+/// The cursor over the hit. Delete Anchor shows a minus over a shown anchor, a plus over a segment under Alt,
+/// and Direct Selection's arrow under the command modifier. Add Anchor keeps its part cursors. Precise stays a crosshair.
+pub(super) fn hover_cursor(tool: BezierTool, hit: BezierHit, mods: Mods, precise: bool, selection: &PathSelection) -> Option<Cursor> {
+    if tool == BezierTool::DeleteAnchor {
+        let cursor = match hit {
+            _ if precise => PaintedCursor::Crosshair,
+            _ if mods.cmd => PaintedCursor::arrow(false),
+            BezierHit::Anchor { .. } if mods.alt => PaintedCursor::arrow(true),
+            BezierHit::Anchor { path, knot } if selection.shows(path, knot.subpath) => {
+                PaintedCursor::tool(ToolIcon::Pen.icon(), Vec2::Y * ICON_BOX, Some(CursorBadge::Subtract))
+            }
+            BezierHit::Segment { .. } if mods.alt => PaintedCursor::tool(ToolIcon::Pen.icon(), Vec2::Y * ICON_BOX, Some(CursorBadge::Add)),
+            _ => PaintedCursor::arrow(false),
+        };
+        return Some(Cursor::Painted(cursor));
     }
+    // pc: crates/ui-egui/src/canvas/tool_cursor.rs, crates/ui-egui/src/tools/anchor_tools.rs (#12729, #12709).
     let cursor = match hit {
+        BezierHit::Fill { .. } => PaintedCursor::arrow(false),
+        _ if tool.acting(mods) != BezierTool::AddAnchor || mods.cmd => return None,
         _ if precise => PaintedCursor::Crosshair,
-        // The pen's tip is the bottom left corner of the icon's box.
+        _ if tool.takes_subpath(mods) => PaintedCursor::badged(CursorIcon::Default, CursorBadge::Add),
+        // The pen's tip where an icon set names none; each set's own drawing names where its nib is.
         BezierHit::Segment { .. } => PaintedCursor::tool(ToolIcon::Pen.icon(), Vec2::Y * ICON_BOX, Some(CursorBadge::Add)),
         BezierHit::Anchor { .. } | BezierHit::Handle { .. } => PaintedCursor::arrow(false),
     };

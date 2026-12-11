@@ -37,6 +37,7 @@ the app's pins (`apps.<id>`), then the theme's high-contrast pins, then the app'
   "id": "user.navy", "name": "Navy", "version": 1,
   "variants": "both",
   "contrast_intent": "standard",
+  "icon_pack": "craft.carbon",
   "seeds": { "neutral": "#535353", "accent": "#78ADF6",
              "status": { "good": "#85DC6A", "warn": "#E8B046", "bad": "#FF8080", "info": "#78ADF6" } },
   "shape": null,
@@ -55,11 +56,12 @@ the app's pins (`apps.<id>`), then the theme's high-contrast pins, then the app'
 | `version` | no | the author's revision, default 1 |
 | `variants` | no | `"both"` (default), `"light"` or `"dark"` |
 | `contrast_intent` | no | `"standard"` (default) or `"low"`: the theme is meant to be soft, and pickers label it "Low contrast" |
+| `icon_pack` | no | the id of the icon pack the theme draws its icons from (same form as `id`); absent or `null` draws the suite's default set (Lucide). `craft.lucide`, `craft.phosphor`, `craft.carbon` and `craft.tabler` are the built-in sets, which fall back to Phosphor for icons they lack; other ids name packs in the suite library. A pack that is not installed draws the default icons; it is not a file error |
 | `seeds` | yes | `neutral`, `accent` and `status.good/warn/bad/info`, all required |
 | `shape` | no | `null`, or `{ "radius": { control, popup, window, panel, button, pill? }, "radius_offset": { control?, popup?, window? }, "edge": "flat" or {"bevel": {"width": 1}}, "knob": "round" or "tab", "wells": "square" or "round" }`; `knob` is the shape of a value track's thumb (default `"round"`; Classic's `"tab"` is an upright tab); `wells` is the shape of a colour well that stands on its own, SwatchPair's (default `"square"`; Adwaita, Breeze and Soft are `"round"`); a radius is a number or `"full"`; `radius` needs the first five keys when present and fixes the radii at every Size; `radius_offset` (numbers, negative allowed, missing keys 0) is added to the control, popup and window radii in force, so the theme keeps its own shape at every Size (Soft: control +1, popup +2, window +2, which makes 7/10/14 at Comfortable and 4/6/8 at Compact); a "full" radius and `panel`, `button` and `pill` are not offset, and a sum below 0 is 0; `pill` (switch, slider, progress and badge shapes, clamped to half the part's height) defaults to `"full"`, and Classic sets it to 0 |
 | `light`, `dark` | no | colour pins: dotted token path to `#RRGGBB`, `#RRGGBBAA` or a reference `"{token.path}"` (see References); surfaces (`surface.*` except `surface.scrim`) must be opaque. A `seeds` key holds that mode's seed overrides: `neutral`, `accent` and `status.good/warn/bad/info`, each optional; a field it names replaces the theme's `seeds` value in that mode and the rest fall through |
 | `high_contrast` | no | `{ "light": {...}, "dark": {...} }`, pins used only in high contrast; no `seeds` key (it is an error there and in `apps`) |
-| `apps` | no | per-app `{ light, dark, high_contrast }`, applied over the theme's values for that app; its `high_contrast` pins apply after the theme's |
+| `apps` | no | per-app `{ light, dark, high_contrast, shape }`, applied over the theme's values for that app; its `high_contrast` pins apply after the theme's; its `shape` (as the theme's `shape`) replaces the theme's whole for that app, and `null` or no key keeps the theme's |
 
 - JSON, at most 256 KiB. `schema_version` is the format; `version` is the author's revision.
 - Paths are flat dotted strings (`"surface.panel"`), never nested objects.
@@ -78,8 +80,9 @@ the app's pins (`apps.<id>`), then the theme's high-contrast pins, then the app'
 ### Built-in themes
 
 `craft.artcraft`, `craft.graphite`, `craft.studio`, `craft.adwaita`, `craft.breeze`, `craft.pro`,
-`craft.soft` (both variants); `craft.pro-light-gray`, `craft.classic` (light only);
-`craft.solarized-dark` (dark only). `craft.soft` has `contrast_intent: low`. `craft.app-default` is not a theme: it stands for the
+`craft.soft`, `craft.tokyo-night`, `craft.gruvbox`, `craft.vectorcraft-modern`,
+`craft.vectorcraft-modern-medium` (both variants); `craft.pro-light-gray`, `craft.classic`, `craft.solarized-light` (light only);
+`craft.solarized-dark`, `craft.nord`, `craft.one-dark` (dark only). `craft.soft` has `contrast_intent: low`. `craft.app-default` is not a theme: it stands for the
 app's own palette, and settings lists it beside the others. High contrast is a setting, not a
 theme. `SUITE_DEFAULT` is `craft.artcraft`.
 
@@ -91,12 +94,12 @@ High contrast meets every minimum below: it moves pinned values that miss one. S
 
 | Pair | Standard | High |
 |---|---|---|
-| `text.normal`, `text.muted`, `text.faint` on surfaces (background, panel, chrome, raised, sunken), `state.hover` and `state.pressed` | 4.5 | 7 |
-| `text.on_selected` on `state.selected` and `state.selected_hover` | 4.5 | 7 |
+| `text.normal`, `text.muted`, `text.faint` on surfaces (background, panel, chrome, raised, sunken, control), `state.hover` and `state.pressed` | 4.5 | 7 |
+| `text.on_selected` on `state.selected` and `state.selected_hover`; `text.on_inverse` on `surface.inverse` | 4.5 | 7 |
 | `accent.text` on `surface.panel`, `surface.raised` and `surface.sunken`; `accent.on_soft` on `accent.soft` | 4.5 | 7 |
 | Status text (`status.good.fg` ...) on `surface.panel`, `surface.raised` and its own `status.*.bg` | 4.5 | 7 |
 | `text.on_accent` on `accent.solid`, `accent.hover` and `accent.pressed`; `text.on_strong` on `accent.strong`, `accent.strong_hover` and `accent.strong_pressed`; `text.on_status` on the status solids and their hover and pressed steps | 4.5 | 7 |
-| `line.focus` on the surfaces; `accent.solid` on the control surfaces (panel, raised, sunken: checked and selected marks); `line.mark` (slider marks and ticks, the badge ring) on the control surfaces, `state.hover` and `state.pressed`; `overlay.stroke` on `overlay.halo` over black and over white | 3 | 4.5 |
+| `line.focus` on the surfaces; `accent.solid` on the control surfaces (panel, raised, sunken: checked and selected marks); `line.mark` (slider marks and ticks, the badge ring) on the control surfaces, `state.hover` and `state.pressed`; `overlay.stroke`, `overlay.cursor` and `overlay.caret` (the text caret of an editor on the canvas, which follows `overlay.stroke` unless a theme pins it) on `overlay.halo` over black and over white | 3 | 4.5 |
 | State cues: `accent.border` (the outline of a selected or on control) on the control surfaces; `overlay.handle_stroke` on `overlay.handle_fill` (a selected anchor against a hollow one); the data channel colours (`data.red` ... `data.yellow`) on `surface.sunken` (a curve editor's plot) | 0 (listed, never warned) | 4.5 |
 | The thumb of a canvas scroll bar (`text.faint`, `text.muted`) on its track (`surface.chrome`) | 0 (listed, never warned) | 3 |
 
@@ -104,8 +107,10 @@ Component styles in `craft-ui` derive their state fills from these tokens. In hi
 
 Hover, pressed, dividers and disabled text have no rule, and control edges have none in Standard, so they take their derived
 or pinned values in Standard contrast (and in High contrast, for hover, pressed, dividers and disabled text), as do the guide colours and `overlay.line`, the bare accent
-line of a transform box, path outlines, a pen draft and warp boundaries: a bare line on an image
-can't promise a ratio. `overlay.handle_stroke` follows `overlay.stroke`, pinned or not, and the
+line of a transform box, path outlines, a pen draft and warp boundaries, and `overlay.ghost`, the
+draft a drag shows before it commits (a shape being drawn, moved layers), which follows
+`overlay.line` unless a theme pins it: a bare line on an image can't promise a ratio. A pinned
+`overlay.ghost` or `overlay.caret`, like a pinned `overlay.cursor`, keeps its pin under a user's accent. `overlay.handle_stroke` follows `overlay.stroke`, pinned or not, and the
 contrast pass moves it from there as far as `overlay.handle_fill` needs; so a theme that pins an
 `overlay.stroke` failing on the white handle fill gets handle outlines off its pin, and no
 warning names them. A translucent fill is measured over `surface.panel`.
@@ -227,6 +232,9 @@ Library operations take the same lock and bump `library_revision`:
 
 - **Import** validates the file and writes its original bytes to `library/<id>.json`, never
   replacing a file (`IdExists`); "import as copy" picks the first free `<id>-2`, `<id>-3` ...
+- **Save** replaces a library theme with new bytes when its file still has the stamp the caller
+  loaded it with; a file another app replaced since is `Changed` and stays as it is. Built-ins
+  are refused (`BuiltIn`).
 - **Delete** refuses built-ins and a theme in either suite slot (`InUse`).
 - **Export** returns a library theme's stored bytes, or a built-in written as a theme file.
 
@@ -242,8 +250,8 @@ use every 500 ms, compares bytes every 10 s, and lists the library only when `li
 changes or on `Op::Rescan`. Each change publishes a snapshot and calls `wake` once.
 
 Each frame the app compares `generation()` (one atomic load) with its cache key and rebuilds its
-styles only when it changed. Changes go through `request(Op)`: `Update`, `Import`, `Delete`,
-`Export`, `Rescan` and `AppTheme`; the result appears in `snapshot().result(id)`. `SuiteWatch::memory()`
+styles only when it changed. Changes go through `request(Op)`: `Update`, `Import`, `Save`,
+`Delete`, `Export`, `Rescan` and `AppTheme`; the result appears in `snapshot().result(id)`. `SuiteWatch::memory()`
 runs without a thread, applying each request before it returns.
 
 The lock file and revision protocol follow

@@ -3,10 +3,12 @@
 //! Shared text processing for the Craft apps. It sits below the composer: layout code calls it on
 //! plain text and a language before it shapes and places glyphs.
 //!
+//! [`embed`] is always available and classifies supplied OS/2 `fsType` flags using VectorCraft's
+//! outline-embedding compatibility policy. See its documentation for the caller's table-data
+//! responsibilities.
+//!
 //! Modules, each behind the cargo feature of the same name where they need a dependency of their
 //! own (`quotes`, `styles` and `lists` are always built):
-//! - [`hyphen`] (default): hyphenation points, with bundled US English data and optional
-//!   hypher patterns for 47 more languages (Slovak, under the GPL, only with `slovak-gpl`).
 //! - [`segment`] (default): line-break opportunities (UAX #14 with kinsoku), and word breaks for
 //!   Thai, Lao, Khmer and Burmese with their language features.
 //! - [`bidi`] (default): bidirectional text (UAX #9): embedding levels, line reordering and
@@ -25,9 +27,11 @@
 //!   and Hyperlink dialogs, the find bar and the Find and Replace dialog. With `font-picker`, the
 //!   Character controls' family field is craft-font-manager's font picker.
 //!
-//! Language features (`spanish`, `german`, …, `all-languages`) add data for that language and
-//! turn on the modules that use it.
+//! Language features (`thai`, `lao`, `khmer`, `burmese`, `all-languages`) enable `segment`
+//! and add ICU4X word-break data for the selected languages.
 #![warn(missing_docs)]
+
+pub mod embed;
 
 #[cfg(feature = "positioned")]
 pub mod positioned;
@@ -37,20 +41,18 @@ pub mod bidi;
 #[cfg(feature = "find")]
 pub mod find;
 #[cfg(all(test, feature = "find"))]
-mod find_tests;
-#[cfg(feature = "hyphen")]
-pub mod hyphen;
+pub(crate) mod find_tests;
 pub mod linebreak;
 pub mod lists;
 #[cfg(test)]
-mod lists_tests;
+pub(crate) mod lists_tests;
 pub mod quotes;
 #[cfg(feature = "segment")]
 pub mod segment;
 #[cfg(feature = "spell")]
 pub mod spell;
 #[cfg(all(test, feature = "spell"))]
-mod spell_tests;
+pub(crate) mod spell_tests;
 pub mod styles;
 #[cfg(feature = "ui")]
 pub mod ui;
@@ -58,18 +60,21 @@ pub mod ui;
 /// The stories and trials of the crate's UI, registered in craft-ui's registry.
 #[cfg(feature = "screen-testing")]
 pub mod testing {
-    craft_ui::testing_registered!();
+
+    #[cfg(feature = "suite")]
+    craft_ui::registry!();
 }
 
 #[cfg(all(test, feature = "screen-testing"))]
 extern crate self as craft_text;
 #[cfg(all(test, feature = "screen-testing"))]
 #[path = "../tests/it/main.rs"]
-mod integration;
+pub(crate) mod integration;
 
 #[cfg(test)]
 fn main() {
-    craft_ui::testing::run(module_path!(), env!("CARGO_PKG_NAME"), &craft_ui::testing::registered_in(env!("CARGO_PKG_NAME")));
+    craft_ui::registry!();
+    craft_ui::testing::run(module_path!(), env!("CARGO_PKG_NAME"), &craft_ui::testing::Registry::of(&[register]));
 }
 
 /// Paragraph-wide line composition with stateful line measurement.

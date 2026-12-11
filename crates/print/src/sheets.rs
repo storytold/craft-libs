@@ -46,9 +46,9 @@ mod xref;
 
 pub(crate) use plan::{Edit, Fit, plan};
 pub(crate) use read::{Sheet, Sheets, read};
-#[cfg(windows)]
+#[cfg(any(test, windows))]
 pub(crate) use update::Repeat;
 
 #[cfg(test)]
 #[path = "tests/pdf_bounds.rs"]
-mod tests;
+pub(crate) mod tests;

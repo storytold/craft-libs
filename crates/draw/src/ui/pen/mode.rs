@@ -13,6 +13,9 @@ pub enum PenMode {
     /// The Curvature Pen: clicks add smooth anchors the curve flows through; handles follow
     /// [`curvature_handles`](crate::geometry::curvature::curvature_handles).
     Curvature,
+    /// Every press adds a corner anchor and a drag pulls no handle; closing, Enter, Escape, Backspace, Delete and the
+    /// draft look are the Pen's. The host sets it on the tool; [`PathMode::resolve`] never yields it.
+    Corners,
 }
 
 /// The host's path tool, the input of [`PathMode::resolve`]. The Path Selection and Freeform Pen tools are the
@@ -62,7 +65,7 @@ impl PathMode {
     /// | Pen | ⇧ or ⌥, drawing; ⇧, not drawing | `Anchors` | `Pen` | true |
     /// | Curvature | none or ⇧ or ⌥, not drawing | `Curvature` | `Curvature` | true |
     /// | Curvature | drawing | `Anchors` | `Curvature` | true |
-    /// | Add Anchor, Delete Anchor | no ⌘ | `AddAnchor`, `DeleteAnchor` (the overlay swaps them with ⌥) | `Pen` if `drawing` (shown, not sensing), else `None` | false |
+    /// | Add Anchor, Delete Anchor | no ⌘ | `AddAnchor`, `DeleteAnchor` (with ⌥ the overlay makes Delete add and Add take whole subpaths) | `Pen` if `drawing` (shown, not sensing), else `None` | false |
     /// | Convert Point | no ⌘ | `Convert` | as Add Anchor | false |
     /// | Direct Selection | any | `Direct` | as Add Anchor | false |
     ///

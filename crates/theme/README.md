@@ -18,19 +18,34 @@ let resolved = resolve(theme, appearance, None);
 // resolved.tokens: colours, shape, size, space and type tokens; resolved.warnings: contrast misses.
 ```
 
+## Opt-in palettes
+
+`palettes::definition` supplies cached Flat and Quiet definitions at four brightness tones.
+The definitions retain their original VectorCraft theme ids and palette values. They are not
+added to `builtins()` and do not change the suite default. The host registers its chosen
+definition and keeps its preference parsing and brightness mapping.
+
+The definitions are deliberately soft (`ContrastIntent::Low`, so a picker can label them): their
+pinned control edge and accent text miss the Standard minimums on some tones, and a Standard
+resolve reports those pairs in `Resolved::warnings`. The `vectorcraft.` prefix stays because
+VectorCraft saved those ids in its users' preferences.
+
+`palettes::apply_corners` applies the selected corner scale to a host's cached `AppSizes`
+without replacing its other size, spacing or type overrides. Call it while constructing the
+size sets, not on every frame. Quiet changes palette and shape tokens; this API does not draw
+panel separators, remove panel cards or integrate segmented dock tabs.
+
 ## Tokens
 
-Three layers, each derived from the one before:
+Two layers, the second derived from the first:
 
 1. **Primitives**: sRGB and OKLCH colour, WCAG contrast, 12-step colour ramps, fixed scales
    (space, radius, stroke, opacity, duration, easing, elevation).
 2. **Semantic tokens**: surface, text, line, state, accent, status, overlay, data and caption
    colours; shape, size, space, motion and type tokens. Seeds (neutral, accent, four status
    colours) generate ramps, and ramps fill the tokens.
-3. **Component tokens**: one struct per component family (button, badge, check box, radio button and switch, text and number field, guide, handle, icon button, kbd, list box, marquee, progress bar, readout, ruler, segmented control, slider, swatch, toggle button, tooltip), with curated overrides.
 
-A theme sets **seeds** and may **pin** any colour token (`"surface.panel": "#F0F0F0"`), or a
-component field, per mode. Pins win over derivation. Apps can pin per app (`apps.<id>`).
+A theme sets **seeds** and may **pin** any colour token (`"surface.panel": "#F0F0F0"`) per mode. Pins win over derivation. Apps can pin per app (`apps.<id>`).
 
 ## Contrast
 
@@ -43,12 +58,31 @@ neither have guide and smart-guide colours, which are the user's choice, nor `ov
 bare accent line of boxes, paths and meshes on the canvas. In standard contrast an unpinned colour is moved to the minimum and
 a failing pin is kept and reported, with every component pair it makes fail; in high contrast every colour is fixed, pins included.
 
+An app section selects `ControlDerivation::Distinct` with `"controls": "distinct"` under
+`apps.<id>` (`AppOverrides::controls`). ArtCraft's DeckCraft section selects this option. It derives
+`surface.control` from the panel, keeping the resting, hover and pressed fills distinct, and
+includes `line.control_edge` on the panel, raised and sunken surfaces in the contrast pass
+(3:1 standard, 4.5:1 high). It also requires the handle boundary to reach 3:1 in standard
+contrast so the app section meets the overlay minimum checked by `assert_meets_spec`.
+Its pins are starting values: the existing contrast pass corrects failing foregrounds and solid
+fills at the selected appearance's minima, including 4.5:1 text (7:1 high).
+No arbitrary control-fill or edge colour pins are needed. The selector survives a theme-file
+read and write.
+
+An absent `controls` field selects `ControlDerivation::Preserve`: `surface.control` keeps its
+hover alias and standard contrast preserves pins. Preserved pins can miss standard minima;
+ArtCraft's faint-text/pressed pair is one example. These failures remain reported warnings.
+The app-section guard exempts a pair only when its foreground is pinned and the resolver reports
+that same failing foreground/background pair under `Preserve` in standard contrast. The handle
+boundary retains the default rule's standard minimum unless `Distinct` is selected.
+High contrast and `Distinct` have no preserved-pin exceptions.
+
 ## Files, built-ins, selection
 
 | Module | What it is |
 |---|---|
 | `format` | the `craft-design-theme` v1 file: `parse`, `write`, `to_file`; every error with its path |
-| `builtins()` | twelve `craft.*` themes, embedded from `themes/*.json` |
+| `builtins()` | seventeen `craft.*` themes, embedded from `themes/*.json` |
 | `selection` | `Selection`, `SuiteChoice`, `AppChoice` (an app's own theme, mode and size over the suite's), `AppDefaults` (with the app's `AppSizes`), `resolve_selection`: what the user picked, filled in and resolved against what the OS reports |
 | `ThemeId`, `AppId`, `APP_DEFAULT`, `SUITE_DEFAULT` | ids `[a-z0-9][a-z0-9._-]{1,63}`; `craft.` is reserved for built-ins |
 

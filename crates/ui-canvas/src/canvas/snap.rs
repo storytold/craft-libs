@@ -1,11 +1,14 @@
 //! `Snap`: a canvas's snapping of a coordinate the pointer sets.
 
 use crate::runtime::env::{AppValues, EnvValue, EnvView};
-use craft_behavior::geometry::{SNAP_PX, SnapLine, SnapOptions, SnapTargets};
+use craft_behavior::geometry::{SNAP_PX, SnapLine, SnapOptions, SnapSuspend, SnapTargets};
 use craft_behavior::kurbo::{Point, Vec2};
 use craft_behavior::{Axis, CanvasView};
 use craft_keymap::{Mods, Platform};
 use std::sync::Arc;
+
+/// How far apart two coordinates may be and still line up: boards and layers sit on whole pixels.
+const ALIGNED: f64 = 1e-6;
 
 /// A canvas's snapping of a coordinate the pointer sets (View > Snap To), as data over the document's [`SnapTargets`]:
 /// the axis a guide at the coordinate would run along (an x coordinate is across `Axis::Y`), the document coordinate
@@ -23,20 +26,20 @@ pub struct Snap {
     whole_pixels: bool,
 }
 
-/// The gesture's snap options in one argument: whether the gesture reads Control itself, and a kind filter.
+/// The gesture's snap options in one argument: whether the gesture reads the suspend key itself, and a kind filter.
 #[derive(Clone, Copy, Debug, Default)]
 #[non_exhaustive]
 pub struct GestureSnap {
-    /// Whether the gesture reads the Control key itself, so Control does not suspend snapping.
-    pub reads_control: bool,
+    /// Whether the gesture reads the suspend key itself, so that key does not suspend snapping.
+    pub reads_suspend_key: bool,
     /// The kinds of target the gesture snaps to (an explicit Distort snaps its corners to guides only).
     pub kinds: craft_behavior::geometry::SnapKinds,
 }
 
 impl GestureSnap {
-    /// These options with the gesture reading Control itself when `reads_control`.
-    pub fn reads_control(mut self, reads_control: bool) -> Self {
-        self.reads_control = reads_control;
+    /// These options with the gesture reading the suspend key itself when `reads_suspend_key`.
+    pub fn reads_suspend_key(mut self, reads_suspend_key: bool) -> Self {
+        self.reads_suspend_key = reads_suspend_key;
         self
     }
 
@@ -55,7 +58,7 @@ impl Snap {
 
     /// This snap rounding every point it gives to whole document units when `on`: the pixel grid for drawn points and
     /// transform boxes (Preferences > Tools > Snap Vector Tools and Transforms to Pixel Grid, as the app decides it
-    /// applies). The rounding follows the target snap and holds with snapping off or suspended by Control.
+    /// applies). The rounding follows the target snap and holds with snapping off or suspended by its key.
     #[must_use]
     pub fn whole_pixels(mut self, on: bool) -> Self {
         self.whole_pixels = on;
@@ -73,8 +76,14 @@ impl Snap {
 
     /// `position` across a guide running `along`, snapped.
     pub fn apply(&self, along: Axis, position: f64, mods: Mods) -> f64 {
+        self.apply_of(along, position, mods, craft_behavior::geometry::SnapKinds::ALL)
+    }
+
+    /// [`apply`](Self::apply) to the targets of a kind in `kinds` only. As in `apply`, a target's span does not limit
+    /// it.
+    pub fn apply_of(&self, along: Axis, position: f64, mods: Mods, kinds: craft_behavior::geometry::SnapKinds) -> f64 {
         let snapped = match self.reach(mods, false) {
-            Some(tolerance) => self.targets.nearest(along, position, tolerance).map_or(position, |target| target.position),
+            Some(tolerance) => self.targets.nearest_of(along, position, tolerance, kinds).map_or(position, |target| target.position),
             None => position,
         };
         self.rounded(snapped)
@@ -83,7 +92,7 @@ impl Snap {
     /// `point` snapped on both axes to the targets of `gesture.kinds`, with the lines to draw; the input and no lines
     /// when snapping is off.
     pub fn point(&self, point: Point, mods: Mods, gesture: GestureSnap) -> (Point, Vec<SnapLine>) {
-        let (at, lines) = match self.reach(mods, gesture.reads_control) {
+        let (at, lines) = match self.reach(mods, gesture.reads_suspend_key) {
             Some(tolerance) => self.targets.snap_point_of(point, tolerance, gesture.kinds),
             None => (point, Vec::new()),
         };
@@ -103,11 +112,38 @@ impl Snap {
         }
     }
 
+    /// [`rect_of`](Self::rect_of) by the rect's edges only, to the lines that run along an axis in `along`
+    /// ([`SnapTargets::snap_rect_edges_of`]).
+    pub fn rect_edges_of(
+        &self,
+        rect: craft_behavior::kurbo::Rect,
+        mods: Mods,
+        kinds: craft_behavior::geometry::SnapKinds,
+        along: &[Axis],
+    ) -> (Vec2, Vec<SnapLine>) {
+        match self.reach(mods, false) {
+            Some(tolerance) => self.targets.snap_rect_edges_of(rect, tolerance, kinds, along),
+            None => (Vec2::ZERO, Vec::new()),
+        }
+    }
+
+    /// The lines of the edges and centre of `rect` that already sit on a target, `rect` itself staying put: what a box
+    /// placed by its own snapping (a drawn board's snapped corners, a board moved by its snapped edges) lines up with.
+    /// None for an edge near a target but not on it, and none when snapping is off or suspended.
+    pub fn aligned(&self, rect: craft_behavior::kurbo::Rect, mods: Mods) -> Vec<SnapLine> {
+        if self.reach(mods, false).is_none() {
+            return Vec::new();
+        }
+        // A reach of next to nothing: only what sits on a target counts, and the lines' spans run to `rect` itself,
+        // never to a box moved on another axis.
+        self.targets.snap_rect_of(rect, ALIGNED, craft_behavior::geometry::SnapKinds::ALL).1
+    }
+
     /// The snapping distance in document units for this pass, or `None` when snapping is off, the canvas has not given
-    /// this snap its pass (`at`) or the Control key suspends it (unless `reads_control`): the one gate of
+    /// this snap its pass (`at`) or the suspend key suspends it (unless `reads_key`): the one gate of
     /// `apply`, `point` and `rect`, and the reach a gesture's snapped lines were found with.
-    pub fn reach(&self, mods: Mods, reads_control: bool) -> Option<f64> {
-        self.tolerance.filter(|_| self.options.on && !snap_suspended(mods, self.os, reads_control))
+    pub fn reach(&self, mods: Mods, reads_key: bool) -> Option<f64> {
+        self.tolerance.filter(|_| self.options.on && !snap_suspended(mods, self.os, self.options.suspend, reads_key))
     }
 
     /// The View > Snap To options this snap was built with.
@@ -145,21 +181,21 @@ impl std::fmt::Debug for Snap {
     }
 }
 
-/// Whether the modifiers held now turn snapping off: the Control key (Control without ⌘ on macOS, Ctrl elsewhere)
-/// suspends it while held, Photoshop's rule, unless the gesture reads that key itself (`tool_reads_control`: off macOS
+/// Whether the modifiers held now turn snapping off: the `suspend` key ([`SnapSuspend::is_held`]; Control by default,
+/// Photoshop's rule) suspends it while held, unless the gesture reads that key itself (`gesture_reads_key`: off macOS
 /// Ctrl on a transform box corner distorts). Every snapped drag applies it, whatever its targets are.
-pub fn snap_suspended(mods: Mods, os: Platform, tool_reads_control: bool) -> bool {
-    let control = if os.is_mac() { mods.ctrl && !mods.cmd } else { mods.cmd };
-    control && !tool_reads_control
+pub fn snap_suspended(mods: Mods, os: Platform, suspend: SnapSuspend, gesture_reads_key: bool) -> bool {
+    suspend.is_held(mods, os) && !gesture_reads_key
 }
 
 /// How far, in document units under `view`, a dragged point still snaps to a target: [`SNAP_PX`] screen points, or
 /// `None` while [`snap_suspended`] holds.
-pub fn snap_tolerance(view: &CanvasView, mods: Mods, os: Platform, tool_reads_control: bool) -> Option<f64> {
-    (!snap_suspended(mods, os, tool_reads_control)).then(|| view.doc_len(SNAP_PX as f32))
+pub fn snap_tolerance(view: &CanvasView, mods: Mods, os: Platform, suspend: SnapSuspend, gesture_reads_key: bool) -> Option<f64> {
+    (!snap_suspended(mods, os, suspend, gesture_reads_key)).then(|| view.doc_len(SNAP_PX as f32))
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, crate::contract::MemoProps)]
+#[memo_props(every_pass = "a context the canvas rebuilds each pass")]
 struct InCanvasSnap(Option<Snap>);
 
 impl EnvValue for InCanvasSnap {

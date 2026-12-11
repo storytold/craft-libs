@@ -1,9 +1,23 @@
 //! Tables written (ODF 1.3 §9.1): columns, rows, cells and their borders, padding and shading.
 
-use super::{Border, BorderStyle, Borders, FBlock, FTable, Rgb, VAlign, Writer, model, odf_border, pt, x};
+use super::{Align, Border, BorderStyle, Borders, FBlock, FTable, Rgb, VAlign, Writer, model, odf_border, pt, x};
 
 /// Word's default cell margins (top, left, bottom, right), points.
 pub(in crate::text) const WORD_CELL_MARGINS: [f32; 4] = [0.0, 5.4, 0.0, 5.4];
+
+/// A table's `table:align` (§20.300): the page's side, where the model's alignment is the
+/// table's own (a right-to-left table starts at the right). One narrower than the text (`narrow`)
+/// with no alignment stands at its start; else it fills the margins.
+pub(super) fn odf_align(align: Option<Align>, narrow: bool, rtl: bool) -> &'static str {
+    let (start, end) = if rtl { ("right", "left") } else { ("left", "right") };
+    match align {
+        Some(Align::Left) => start,
+        Some(Align::Center) => "center",
+        Some(Align::Right) => end,
+        _ if narrow => start,
+        _ => "margins",
+    }
+}
 
 /// The cell of `row` that starts at grid column `g`.
 pub(in crate::text) fn cell_starting_at(row: &[model::Cell], g: usize) -> Option<&model::Cell> {
@@ -23,8 +37,14 @@ pub(in crate::text) fn cell_starting_at(row: &[model::Cell], g: usize) -> Option
 pub(in crate::text) fn cell_props(t: &FTable, ri: usize, g0: usize, c: &model::Cell, cols: usize) -> String {
     let grid = (!t.borderless).then_some(Border { style: BorderStyle::Single, width: 0.5, color: Some(Rgb(0, 0, 0)), space: 0.0 });
     let line = |c: &model::Cell, pick: fn(&Borders) -> Option<Border>| match c.borders.as_ref().and_then(pick) {
-        Some(b) => Some(b).filter(|b| b.is_visible()),
+        Some(b) => Some(b).filter(Border::is_drawn),
         None => grid,
+    };
+    // An edge two cells share: a line with a width wins over one of width 0, whichever cell
+    // states it, so a neighbour's line isn't lost to a hairline.
+    let shared = |own: Option<Border>, other: Option<Border>| match (own, other) {
+        (Some(a), Some(b)) if !a.is_visible() && b.is_visible() => Some(b),
+        (a, b) => a.or(b),
     };
     let row = t.rows.get(ri).map(Vec::as_slice).unwrap_or(&[]);
     let left_cell = g0.checked_sub(1).and_then(|g| {
@@ -37,11 +57,18 @@ pub(in crate::text) fn cell_props(t: &FTable, ri: usize, g0: usize, c: &model::C
         })
     });
     let below = t.rows.get(ri + 1).and_then(|r| cell_starting_at(r, g0));
-    let left = line(c, |b| b.left).or_else(|| left_cell.and_then(|l| line(l, |b| b.right)));
-    let bottom = line(c, |b| b.bottom).or_else(|| below.and_then(|b| line(b, |x| x.top)));
+    let left = shared(line(c, |b| b.left), left_cell.and_then(|l| line(l, |b| b.right)));
+    let bottom = shared(line(c, |b| b.bottom), below.and_then(|b| line(b, |x| x.top)));
     let top = if ri == 0 { line(c, |b| b.top) } else { None };
     let right = if g0 + c.colspan.clamp(1, 63) as usize >= cols { line(c, |b| b.right) } else { None };
-    let m = c.margins.filter(|m| m.iter().all(|v| v.is_finite())).unwrap_or(WORD_CELL_MARGINS);
+    let mut m = c.margins.filter(|m| m.iter().all(|v| v.is_finite())).unwrap_or(WORD_CELL_MARGINS);
+    // A right-to-left table's cells have their sides by its direction; ODF's are the page's.
+    let (left, right) = if t.extra.as_ref().is_some_and(|x| x.rtl) {
+        m.swap(1, 3);
+        (right, left)
+    } else {
+        (left, right)
+    };
     let mut p = format!(
         " fo:padding-top=\"{}\" fo:padding-left=\"{}\" fo:padding-bottom=\"{}\" fo:padding-right=\"{}\"",
         pt(m[0].max(0.0)),
@@ -70,6 +97,7 @@ pub(in crate::text) fn cell_props(t: &FTable, ri: usize, g0: usize, c: &model::C
         craft_wordmodel::props::TextDirection::Horizontal => "",
         craft_wordmodel::props::TextDirection::Down => " style:writing-mode=\"tb-rl\"",
         craft_wordmodel::props::TextDirection::Up => " loext:writing-mode=\"bt-lr\"",
+        craft_wordmodel::props::TextDirection::DownLeftToRight => " style:writing-mode=\"tb-lr\"",
     });
     p
 }
@@ -144,6 +172,7 @@ impl Writer {
         // Its first paragraph starting a page: the table does (§20.191).
         let first = t.rows.first().and_then(|r| r.first()).and_then(|c| c.blocks.first());
         self.table_spaces.push(t.extra.as_ref().map(|x| x.space).unwrap_or_default());
+        self.table_dirs.push(t.extra.as_ref().is_some_and(|x| x.rtl));
         self.table_breaks.push(matches!(first, Some(FBlock::Para(p)) if p.page_break));
         self.table_starts.push(self.master.take());
         let tn = format!("{}{}", self.prefix, self.tables.len());

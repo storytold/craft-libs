@@ -4,8 +4,8 @@ use craft_behavior::edit_history::Step;
 use craft_behavior::{EditEvent, EditHistory, Mixed, SelectionChange};
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::panel::{LayerColumn, LayerDrop, LayerPosition, LayerToggle, LayersEvent, LayersPanel};
-use craft_layers::ui::tree::{LayerKind, LayerPart, LayerSelection};
-use craft_ui::contract::Lazy;
+use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerSelection};
+use craft_ui::contract::{MemoProps, MemoView, Outbox, Tracked};
 use craft_ui::testing::access::focused_key;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 /// The app around the panel: the tree it shows and what it reported.
 struct App {
-    tree: FakeLayers,
+    tree: Tracked<FakeLayers>,
     events: Vec<LayersEvent<u32>>,
 }
 
@@ -66,9 +66,11 @@ fn apply(tree: &mut FakeLayers, event: &LayersEvent<u32>) {
     }
 }
 
-fn show(ui: &mut Ui, app: &mut App) {
+fn show(ui: &mut Ui, app: &mut App, focus_rows_on_press: Option<bool>) {
     let App { tree, events } = app;
-    let out = LayersPanel::new(&*tree).show(ui);
+    let panel = LayersPanel::new(tree);
+    let panel = if let Some(on) = focus_rows_on_press { panel.focus_rows_on_press(on) } else { panel };
+    let out = panel.show(ui);
     for event in &out.events {
         apply(tree, event);
     }
@@ -77,9 +79,13 @@ fn show(ui: &mut Ui, app: &mut App) {
 
 /// The panel over `tree`, in a room tall enough for every row.
 fn rig(tree: FakeLayers) -> (Fixture, Shared) {
-    let app = Rc::new(RefCell::new(App { tree, events: Vec::new() }));
+    rig_with_focus_on_press(tree, None)
+}
+
+fn rig_with_focus_on_press(tree: FakeLayers, focus_rows_on_press: Option<bool>) -> (Fixture, Shared) {
+    let app = Rc::new(RefCell::new(App { tree: Tracked::new(tree), events: Vec::new() }));
     let shared = Rc::clone(&app);
-    let mut fixture = Fixture::new(move |ui| show(ui, &mut shared.borrow_mut()));
+    let mut fixture = Fixture::new(move |ui| show(ui, &mut shared.borrow_mut(), focus_rows_on_press));
     fixture.room(PANEL);
     fixture.settle();
     (fixture, app)
@@ -230,6 +236,32 @@ fn drop_zones_into_before_and_after_the_last_row() {
     assert_eq!(dropped(&mut fixture, &app, from, below), Some((vec![8], 9, LayerPosition::After, false)), "the space below the last row");
 }
 
+#[trial]
+fn sublayer_center_drops_include_empty_sublayers_and_keep_sibling_edges() {
+    let mut tree = FakeLayers::default();
+    let layer = tree.add(None, LayerInfo::new("Layer", LayerKind::Layer), true);
+    let empty = tree.add(Some(layer), LayerInfo::new("Empty sublayer", LayerKind::Layer), false);
+    let group = tree.add(Some(layer), LayerInfo::new("Empty group", LayerKind::Group), false);
+    let populated = tree.add(Some(layer), LayerInfo::new("Populated sublayer", LayerKind::Layer), true);
+    tree.add(Some(populated), LayerInfo::new("Resident", LayerKind::Shape), false);
+    let source = tree.add(Some(layer), LayerInfo::new("Dragged artwork", LayerKind::Shape), false);
+    let (mut fixture, app) = rig(tree);
+    let from = row(&fixture, "Dragged artwork").center();
+
+    for (name, share, target, position) in [
+        ("Populated sublayer", 0.5, populated, LayerPosition::Into),
+        ("Empty sublayer", 0.5, empty, LayerPosition::Into),
+        // The gap above the first child is the parent's first slot.
+        ("Empty sublayer", 0.1, layer, LayerPosition::Into),
+        ("Empty sublayer", 0.9, group, LayerPosition::Before),
+        ("Empty group", 0.1, group, LayerPosition::Before),
+        ("Empty group", 0.5, populated, LayerPosition::Before),
+    ] {
+        let to = at(&row(&fixture, name), share);
+        assert_eq!(dropped(&mut fixture, &app, from, to), Some((vec![source], target, position, false)), "{name} at {share}");
+    }
+}
+
 /// With the rows focused on a layer that has effects, Shift+Right opens its effects and Shift+Left closes them.
 #[trial]
 fn shift_right_and_left_open_and_close_the_active_layers_effects() {
@@ -246,22 +278,56 @@ fn shift_right_and_left_open_and_close_the_active_layers_effects() {
     assert_eq!(fx(take(&app)), [(7, false)], "Shift+Left closes them");
 }
 
+#[trial]
+fn pointer_selection_can_leave_keyboard_focus_outside_the_layers_rows() {
+    for setting in [None, Some(false)] {
+        let (mut fixture, app) = rig_with_focus_on_press(FakeLayers::sample(), setting);
+        let styled = row(&fixture, "Styled");
+        fixture.click(&styled).idle(2);
+        assert_eq!(app.borrow().tree.selection.active, Some(7), "click selects the layer");
+        assert_eq!(fixture.focused_stop().is_some(), setting.is_none(), "only the default takes focus on click");
+        if setting.is_some() {
+            fixture.key(Key::ArrowDown, Modifiers::NONE).idle(2);
+            assert_eq!(app.borrow().tree.selection.active, Some(7), "unfocused rows do not take the arrow");
+        }
+        fixture.access(AccessActionKind::Focus, &styled).idle(2);
+        assert_eq!(focused_key(fixture.tree()), styled.node, "explicit row focus still works");
+        fixture.key(Key::ArrowDown, Modifiers::NONE).idle(2);
+        assert_eq!(app.borrow().tree.selection.active, Some(8), "focused rows navigate to the next layer");
+    }
+}
+
+/// A memoized view of the panel over the app's model; it applies what the panel reports to the model and sends it on.
+#[derive(MemoProps)]
+struct PanelView<'a> {
+    model: &'a mut Tracked<FakeLayers>,
+    events: Outbox<'a, LayersEvent<u32>>,
+}
+
+fn panel_view(props: &mut PanelView<'_>, ui: &mut Ui) {
+    let out = LayersPanel::new(props.model).show(ui);
+    for event in out.events {
+        apply(props.model, &event);
+        props.events.send(event);
+    }
+}
+
 /// A row's access focus action, as a screen reader or a test driver gives it, puts key focus in the rows with the
 /// lead on that row: the access focus lands on the row's node.
-/// So does it while the panel is a settled region that replays its last run.
+/// So does it while the panel is a settled memoized view that replays its last run.
 #[trial]
 fn a_rows_access_focus_action_leads_the_focused_rows_to_it() {
     let settled = || {
-        let app = Rc::new(RefCell::new(App { tree: FakeLayers::sample(), events: Vec::new() }));
-        let shared = Rc::clone(&app);
+        let mut model = Tracked::new(FakeLayers::sample());
+        let mut events = Vec::new();
         let mut fixture = Fixture::new(move |ui| {
-            Lazy::new("layers", 0.0).settles(true).show(ui, |ui| show(ui, &mut shared.borrow_mut()));
+            MemoView::new("layers", PanelView { model: &mut model, events: Outbox::new(&mut events) }, panel_view).show(ui);
         });
         fixture.room(PANEL);
         fixture.settle();
-        (fixture, app)
+        fixture
     };
-    for (mut fixture, _app) in [rig(FakeLayers::sample()), settled()] {
+    for mut fixture in [rig(FakeLayers::sample()).0, settled()] {
         let styled = row(&fixture, "Styled");
         fixture.access(AccessActionKind::Focus, &styled).idle(2);
         assert!(fixture.focused_stop().is_some(), "the rows hold key focus");

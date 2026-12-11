@@ -34,8 +34,8 @@ use super::{InfoColor, SampleSize, SampleSizeSelect};
 use craft_ui::style::{ComponentStyle, StyleColor, StyleCx};
 use egui::{Pos2, Response, Ui, Vec2, vec2};
 
-#[cfg(feature = "screen-testing")]
-mod stories;
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
 
 craft_ui::words! {
     /// The colour samplers' words, English by default.
@@ -394,8 +394,9 @@ impl ColorSamplerPass<'_> {
         Some([x, y])
     }
 
-    /// The point under `pos`, within the pointer's reach.
-    fn hit(&self, cx: &ToolContext<'_>, pos: Pos2) -> Option<usize> {
+    /// The point under `pos`, within the pointer's reach: the point a press there carries. Another tool that carries
+    /// the points too (the Eyedropper's Command press, photocraft#11749) asks it before it presses through the pass.
+    pub fn hit(&self, cx: &ToolContext<'_>, pos: Pos2) -> Option<usize> {
         let space = cx.space()?;
         let at = Self::doc_at(cx, pos)?;
         self.samplers.hit(at, space.view.doc_len(cx.reach()))

@@ -13,6 +13,8 @@ fn write_test_dictionaries(dir: &std::path::Path) {
         ("ru_RU", ru::test_dict::AFF, ru::test_dict::DIC),
         ("cs_CZ", cs::test_dict::AFF, cs::test_dict::DIC),
         ("id_ID", id::test_dict::AFF, id::test_dict::DIC),
+        ("gu_IN", gu::test_dict::AFF, gu::test_dict::DIC),
+        ("hi_IN", hi::test_dict::AFF, hi::test_dict::DIC),
         ("es_ES", es::test_dict::AFF, es::test_dict::DIC),
         ("es_MX", es::test_dict::AFF, es::test_dict::DIC_AMERICAS),
         ("es_419", es::test_dict::AFF, es::test_dict::DIC_AMERICAS),
@@ -226,11 +228,13 @@ fn regional_text_reads_its_own_regions_pack() {
     let (pt_br, pt_pt) = (pack("pt-br"), pack("pt-pt"));
     packs::reload();
     assert_eq!(chosen_dictionary(tag("pt-PT"), &system), Some(pt_pt.clone()));
+    assert_eq!(chosen_dictionary(tag("pt-AO"), &system), Some(pt_pt.clone()), "Angola writes like Portugal");
     assert_eq!(chosen_dictionary(tag("pt-BR"), &system), Some(pt_br.clone()));
     std::fs::remove_dir_all(pt_br.parent().unwrap()).unwrap();
     let sys_pt_br = sys("pt_BR");
     packs::reload();
     assert_eq!(chosen_dictionary(tag("pt-PT"), &system), Some(pt_pt.clone()));
+    assert_eq!(chosen_dictionary(tag("pt-MZ"), &system), Some(pt_pt.clone()), "never the system's Brazilian one");
     assert_eq!(chosen_dictionary(tag("pt-BR"), &system), Some(sys_pt_br), "another region's pack after the system's right region");
     std::fs::remove_dir_all(&packs_dir).unwrap();
 
@@ -625,11 +629,47 @@ fn mixed_language_paragraphs_check_each_run_in_its_language() {
     assert!(v.iter().all(|i| i.lang == ProofLang::It && i.message == "Possibile errore di ortografia"), "{v:?}");
 }
 
+/// Every [`ProofLang`], for `mixed_spans_never_panic` to draw from. `fr` stands for the
+/// [`ProofLang::Pack`] languages (and runs the French grammar rules, which need no dictionary).
+fn every_lang() -> Vec<ProofLang> {
+    use ProofLang as L;
+    // Stops compiling when a language is added: add it to the list below too.
+    let _ = |l: L| match l {
+        L::En | L::EnGb | L::EnAu | L::EnCa | L::Pl | L::Bg | L::Pt | L::It | L::Hr | L::Tr | L::Ru | L::Cs | L::Id => (),
+        L::Es | L::EsMx | L::Es419 | L::EsUy | L::Gu | L::Hi | L::De | L::Pack(_) | L::Other => (),
+    };
+    let fr = ProofLang::from_tag(Some("fr"));
+    assert!(matches!(fr, L::Pack(_)), "{fr:?}");
+    vec![
+        L::En,
+        L::EnGb,
+        L::EnAu,
+        L::EnCa,
+        L::Pl,
+        L::Bg,
+        L::Pt,
+        L::It,
+        L::Hr,
+        L::Tr,
+        L::Ru,
+        L::Cs,
+        L::Id,
+        L::Es,
+        L::EsMx,
+        L::Es419,
+        L::EsUy,
+        L::Gu,
+        L::Hi,
+        L::De,
+        fr,
+        L::Other,
+    ]
+}
+
 proptest::proptest! {
     #[test]
-    fn mixed_spans_never_panic(s in "\\PC{0,60}", cuts in proptest::collection::vec((0usize..80, 0usize..80, 0u8..15), 0..6)) {
-        let langs = [ProofLang::En, ProofLang::EnGb, ProofLang::EnCa, ProofLang::Pl, ProofLang::Pt, ProofLang::It, ProofLang::Tr, ProofLang::Ru, ProofLang::Cs, ProofLang::Id, ProofLang::Es, ProofLang::EsMx, ProofLang::Es419, ProofLang::EsUy, ProofLang::Other];
-        let spans: Vec<(Range<usize>, ProofLang)> = cuts.iter().map(|&(a, b, l)| (a.min(b)..a.max(b), langs[l as usize % langs.len()])).collect();
+    fn mixed_spans_never_panic(s in "\\PC{0,60}", cuts in proptest::collection::vec((0usize..80, 0usize..80, proptest::sample::select(every_lang())), 0..6)) {
+        let spans: Vec<(Range<usize>, ProofLang)> = cuts.iter().map(|&(a, b, l)| (a.min(b)..a.max(b), l)).collect();
         for i in check_text(&s, &spans) {
             proptest::prop_assert!(i.start <= i.end && i.end <= s.len());
         }

@@ -6,7 +6,7 @@ use crate::fonts::stack_facts;
 use crate::primitives::TextEnv;
 use crate::primitives::{TextRun, Wrap};
 use crate::runtime::env::{Env, Label};
-use crate::style::{ComponentStyle, Insets, StyleCx, TextLook, TypeRole, ink_color};
+use crate::style::{ComponentStyle, Insets, StyleCx, TextLook, TypeRole, UiTokens, control_metrics, ink_color};
 use craft_behavior::{Metrics, Sense};
 use craft_theme::Stateful;
 use egui::{Id, Rect, Response, Ui, Vec2};
@@ -47,19 +47,34 @@ impl EmptyText {
 /// The empty text's type role.
 const ROLE: TypeRole = TypeRole::Body;
 
-/// The height the empty text of `props.empty` takes at `width`, padding included.
-pub(in crate::contract) fn height(ui: &Ui, text: &Label, width: f32) -> f32 {
-    let env = Env::of(ui);
-    let text = env.view().resolve(text);
-    let layout_env =
-        TextEnv { tokens: &env.tokens, direction: env.text_direction, ink: ink_color(&env.tokens, env.ink), fonts: stack_facts(ui.ctx()) };
-    let pad = EmptyText::padding(&env.tokens, env.control(env.size).pad_x);
-    EmptyText::run(text.as_str()).layout(ui.ctx(), &layout_env, (width - pad.start - pad.end).max(0.0)).size().y + pad.top + pad.bottom
+/// The height the empty text of `props.empty` takes at `width`, padding included, in `tokens`: the collection's, which
+/// its own token scope sets.
+pub(in crate::contract) fn height(ui: &Ui, tokens: &UiTokens, text: &Label, width: f32) -> f32 {
+    let (size, pad) = laid_out(ui, tokens, text, |pad| (width - pad.start - pad.end).max(0.0));
+    size.y + pad.top + pad.bottom
 }
 
-/// Shows the empty text of `props.empty` in `rect`.
+/// The width the empty text of `props.empty` takes on one line, padding included, in `tokens`: what a collection that
+/// takes its width from its content asks for while it has no rows.
+pub(in crate::contract) fn width(ui: &Ui, tokens: &UiTokens, text: &Label) -> f32 {
+    let (size, pad) = laid_out(ui, tokens, text, |_| f32::INFINITY);
+    size.x + pad.start + pad.end
+}
+
+/// The size of `text` laid out at the width `within` gives for the padding, and the padding.
+fn laid_out(ui: &Ui, tokens: &UiTokens, text: &Label, within: impl FnOnce(&Insets) -> f32) -> (Vec2, Insets) {
+    let env = Env::of(ui);
+    let text = env.view().resolve(text);
+    let layout_env = TextEnv { tokens, direction: env.text_direction, ink: ink_color(tokens, env.ink), fonts: stack_facts(ui.ctx()) };
+    let pad = EmptyText::padding(tokens, control_metrics(tokens, env.size, env.line_ratio).pad_x);
+    (EmptyText::run(text.as_str()).layout(ui.ctx(), &layout_env, within(&pad)).size(), pad)
+}
+
+/// Shows the empty text of `props.empty` at the top of the collection's body `rect`: it reads from the reading start
+/// as the first row would, however tall the body is.
 pub(in crate::contract) fn show(ui: &mut Ui, id: Id, text: Label, rect: Rect) {
-    EmptyText::new(text).id(id).show_at(ui, rect);
+    let tall = height(ui, &Env::of(ui).tokens, &text, rect.width()).min(rect.height());
+    EmptyText::new(text).id(id).show_at(ui, Rect::from_min_size(rect.min, Vec2::new(rect.width(), tall)));
 }
 
 impl Component for EmptyText {

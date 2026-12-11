@@ -2,8 +2,8 @@
 
 use super::words::PanelWords;
 use crate::contract::{
-    Bind, CollectionEvent, ColumnSpec, ListDrag, NoValue, Outcome, Pattern, Props as _, SelectMode, Show as _, ShowCollection as _,
-    ShowContainer as _, Sizing, ToggleColumn, request_rename,
+    Bind, CollectionEvent, ColumnSpec, ListDrag, NoValue, Outcome, Pattern, Props as _, RowHeight, ScrollAnchor, SelectMode, Show as _,
+    ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, request_rename,
 };
 use crate::layout_components::Stack;
 use crate::list::{List, ListRow, RowInk, ThumbSize, ToggleCell, ToggleState};
@@ -11,7 +11,6 @@ use crate::menu::{Menu, MenuItem};
 use crate::primitives::IconSpec;
 use crate::primitives::textures::{Priority, ThumbPaint, ThumbRequest, ThumbSource, Thumbnails};
 use crate::runtime::env::{Env, Label};
-use crate::runtime::memory::Remember as _;
 use crate::sections::{FooterAction, FooterBar};
 use craft_behavior::{ColumnKey, ColumnWidth, GesturePhase, IconId, Selection, SelectionChange, keyed};
 use craft_keymap::Mods;
@@ -20,8 +19,8 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-#[cfg(feature = "testing")]
-mod stories;
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
 
 /// The column of the source marks.
 const SOURCE: ColumnKey = ColumnKey::new("historySource");
@@ -29,6 +28,20 @@ const SOURCE: ColumnKey = ColumnKey::new("historySource");
 const NAME: ColumnKey = ColumnKey::new("historyName");
 /// The width in points a snapshot's picture is requested for.
 const THUMB_POINTS: f32 = 32.0;
+
+/// The ink of the steps Redo would bring back. An app sets it once at its root (`RootEnv::values`); the default is
+/// the faint ink, held to the text contrast minimum.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum RedoStepInk {
+    /// `text.faint` (`RowInk::Dimmed`).
+    #[default]
+    Faint,
+    /// `text.disabled` (`RowInk::Disabled`): the undone steps read clearly apart from the done ones, as FilmCraft's
+    /// production History panel greyed them.
+    Disabled,
+}
 
 /// What a history row stands for: a named snapshot or a state of the undo stack, by number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -52,11 +65,22 @@ pub struct HistoryRow {
     pub icon: Option<IconId>,
     /// The state is one that was undone and can be redone.
     pub redo: bool,
+    /// The name in italics, on top of whatever ink the row has.
+    pub italic: bool,
+    /// The row's script name, which the row's list row takes as its automation key; without one the row has no key.
+    pub automation_key: Option<Arc<str>>,
 }
 
 impl HistoryRow {
     fn new(key: HistoryKey, label: Label) -> Self {
-        HistoryRow { key, label, icon: None, redo: false }
+        HistoryRow { key, label, icon: None, redo: false, italic: false, automation_key: None }
+    }
+
+    /// Sets the row's script name, which its list row takes as its automation key.
+    #[must_use]
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.automation_key = Some(key.into());
+        self
     }
 
     /// A row for the snapshot `id` named `label`.
@@ -80,6 +104,13 @@ impl HistoryRow {
     #[must_use]
     pub fn redo(mut self, redo: bool) -> Self {
         self.redo = redo;
+        self
+    }
+
+    /// Draws the name in italics; it composes with [`HistoryRow::redo`], which dims the row, and it changes no ink.
+    #[must_use]
+    pub fn italic(mut self, italic: bool) -> Self {
+        self.italic = italic;
         self
     }
 }
@@ -173,12 +204,8 @@ impl Outcome for HistoryPanelOutput {
     }
 }
 
-/// The row a context menu was asked for; it lives in the panel's stack memory while the menu is open.
 /// Whether a row may be deleted.
 type DeletePredicate<'a> = Box<dyn Fn(&HistoryKey) -> bool + 'a>;
-
-#[derive(Clone, Copy, Default)]
-struct MenuTarget(Option<HistoryKey>);
 
 /// The footer buttons, in the order they stand.
 #[derive(Clone, Copy)]
@@ -332,18 +359,24 @@ impl<'a> HistoryPanel<'a> {
             });
         }
 
-        let shown = stack.show(ui, |ui, stack| {
-            let mut target = stack.memory::<MenuTarget>().0;
+        let shown = stack.show(ui, |ui, _| {
+            // The row menu holds Rename and Delete only, so it opens only where one of them applies.
+            let renamable = |key: &HistoryKey| enabled && matches!(key, HistoryKey::Snapshot(_));
+            let removable = |key: &HistoryKey| enabled && deletable.contains(key);
             let mut held = current.map_or_else(Selection::default, Selection::single);
             let set = Arc::clone(&deletable);
+            // The steps, as a tree's rows, take the tree row height (`size.row.tree`, which follows `size.row.item`
+            // unless the app sets it).
             let mut list = List::<HistoryKey>::new(words.history_list.clone())
                 .id(list_id)
+                .row_height(RowHeight::Tree)
                 .select(SelectMode::Single)
                 .rename(true)
                 .can_rename(|key: &HistoryKey| matches!(key, HistoryKey::Snapshot(_)))
                 .empty(words.history_empty.clone())
                 .selection(Bind::bound(&mut held))
                 .sizing(Sizing::Fill)
+                .scroll_anchor(ScrollAnchor::End)
                 .enabled(enabled)
                 .drag_payload(move |drag: &ListDrag<HistoryKey>| set.contains(&drag.grabbed).then(|| drag.clone()));
             if has_source {
@@ -355,15 +388,29 @@ impl<'a> HistoryPanel<'a> {
             if let Some(key) = reveal {
                 list = list.reveal(key);
             }
+            let iconed = rows.iter().any(|row| row.icon.is_some());
+            let redo_ink = match Env::of(ui).get::<RedoStepInk>() {
+                RedoStepInk::Disabled => RowInk::Disabled,
+                _ => RowInk::Dimmed,
+            };
             let items = keyed(rows, |row: &HistoryRow| row.key).with_toggled(move |row, _| source == Some(row.key));
             let out = list.show_items(ui, &items, &mut |_, icx| {
                 let row = &rows[icx.at];
                 let mut item = ListRow::new(row.label.clone()).cells(icx.cells()).state(icx.row.clone());
+                if let Some(key) = &row.automation_key {
+                    item = item.automation_key(key.clone());
+                }
                 if let Some(icon) = row.icon.clone() {
                     item = item.icon(IconSpec::svg(icon));
+                } else if iconed {
+                    // A step without an icon ('Open') keeps the icon column, so every step's name starts in one column.
+                    item = item.lead_painter(|_, _| {});
                 }
                 if row.redo {
-                    item = item.ink(RowInk::Dimmed);
+                    item = item.ink(redo_ink);
+                }
+                if row.italic {
+                    item = item.italic(true);
                 }
                 if has_source {
                     let on = ToggleState::of(source == Some(row.key));
@@ -379,10 +426,12 @@ impl<'a> HistoryPanel<'a> {
                 item
             });
             let response = out.response.clone();
+            // The row whose menu is open, as the list keeps it while the menu stays open.
+            let mut target = out.menu.as_ref().map(|request| request.key);
             let mut picked = events.borrow_mut();
             for event in out.events {
                 match event {
-                    CollectionEvent::Selection(SelectionChange::Set(keys)) => {
+                    CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                         if let Some(key) = keys.last() {
                             picked.push(HistoryEvent::Select(*key));
                         }
@@ -411,17 +460,19 @@ impl<'a> HistoryPanel<'a> {
                     CollectionEvent::Delete(keys) => {
                         picked.extend(keys.into_iter().filter(|key| deletable.contains(key)).map(|key| HistoryEvent::Delete(Some(key))));
                     }
-                    CollectionEvent::ContextMenu(request) => target = Some(request.key),
+                    CollectionEvent::ContextMenu(request) if renamable(&request.key) || removable(&request.key) => {
+                        target = Some(request.key);
+                    }
                     _ => {}
                 }
             }
             drop(picked);
 
             if let Some(key) = target {
-                let renamable = enabled && matches!(key, HistoryKey::Snapshot(_));
-                let removable = enabled && deletable.contains(&key);
+                let renamable = renamable(&key);
+                let removable = removable(&key);
                 let mut deleted = false;
-                let menu = Menu::context(words.history_list.clone(), &response).show(ui, |ui, _| {
+                Menu::context(words.history_list.clone(), &response).show(ui, |ui, _| {
                     if MenuItem::new(words.history_rename.clone()).enabled(renamable).show(ui).ran {
                         request_rename(&ctx, list_id, &key);
                     }
@@ -432,11 +483,7 @@ impl<'a> HistoryPanel<'a> {
                 if deleted {
                     events.borrow_mut().push(HistoryEvent::Delete(Some(key)));
                 }
-                if menu.output.closed.is_some() {
-                    target = None;
-                }
             }
-            stack.memory::<MenuTarget>().0 = target;
         });
         HistoryPanelOutput { response: shown.output, events: events.into_inner() }
     }

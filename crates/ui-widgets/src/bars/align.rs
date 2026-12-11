@@ -10,8 +10,8 @@ use crate::style::GlyphRole;
 use craft_behavior::fit::FitKeep;
 use egui::{Response, Ui};
 
-#[cfg(feature = "testing")]
-mod stories;
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
 
 /// One align or distribute command. The commands are app commands: the app gates them with command state and takes
 /// them when they run, from a button, the menu or a chord.
@@ -131,7 +131,7 @@ impl AlignBar {
             .enumerate()
             .flat_map(|(section, row)| row.into_iter().map(move |action| BarItem::new(action).section(section as _)));
         let menu_only = AlignAction::DISTRIBUTE[..6].iter().copied().map(|action| BarItem::new(action).section(2).keep(FitKeep::Menu));
-        let response = BarItems::new(buttons.chain(menu_only).collect()).label(name).more(MoreMenu::Every).glyphs(GlyphRole::Tool).show(ui);
+        let response = BarItems::new(buttons.chain(menu_only).collect()).label(name).more(MoreMenu::Every).glyphs(GlyphRole::Tool).show(ui).response;
         AlignBarOutput { response }
     }
 }
