@@ -3,6 +3,7 @@
 use craft_behavior::geometry::{SnapOptions, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{CancelReason, CanvasView, Mixed, RulerUnits, TickLabels, Ticks};
+use craft_i18n::WordSet as _;
 use craft_ui::canvas::{
     CENTIMETRE_LABEL_STEP_MIN, Canvas, CanvasTool, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, LockedZeroMark, PageFrame, Pasteboard,
     RulerNumbers, RulerText, Rulers, Snap, StepLadder, TickRule, ToolAction, ToolContext, ToolPath, ToolPointer,
@@ -10,13 +11,14 @@ use craft_ui::canvas::{
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::primitives::TickRank;
 use craft_ui::primitives::{Draw, PaintShape};
-use craft_ui::runtime::env::{Env, UnitKind};
+use craft_ui::runtime::env::{PointSize, UnitKind, UnitWords, Units};
 use craft_ui::style::StyleColor;
-use craft_ui::testing::{Fixture, Frames, ToolFixture, trial};
+use craft_ui::testing::{Fixture, ToolFixture, trial};
 use egui::{Color32, CornerRadius, Pos2, Rect, Shape, Vec2};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Screen points per document unit, from far out to deep in.
 const ZOOMS: [f64; 10] = [0.01, 0.0625, 0.25, 1.0 / 3.0, 1.0, 3.7, 16.0, 64.0, 320.0, 3200.0];
@@ -410,10 +412,9 @@ fn with_rulers_on_the_tool_and_a_canvas_control_paint_inside_the_view_and_the_ru
 /// does not: millimetres at one decimal read finer or coarser than the default, and the default is unchanged.
 #[trial]
 fn a_value_shows_the_hosts_decimals_and_the_units_own_without() {
-    let mut frames = Frames::new();
-    let mut numbers = None;
-    frames.frame(vec![], |ui| numbers = Some(Env::of(ui).units()));
-    let numbers = numbers.expect("the frame ran");
+    // A fixed en-US format, not the system's: a German system would write the decimal point as a comma.
+    let format = craft_i18n::Format::new(&craft_i18n::Region::default(), craft_i18n::Digits::Latin);
+    let numbers = Units::new(Arc::new(format), Arc::new(UnitWords::english()), Arc::new(craft_i18n::Words::english()), PointSize::default());
     let mm = RulerText::new(RulerUnits::new(25.4 / 72.0, Ticks::decimal(false)), UnitKind::Millimetres);
     let digits = |text: RulerText| {
         text.format_value(&numbers, 100.0, 0.0).split_once('.').map_or(0, |(_, rest)| rest.chars().take_while(char::is_ascii_digit).count())
