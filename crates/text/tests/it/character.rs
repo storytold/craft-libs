@@ -4,6 +4,30 @@ use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, vec2};
 
 #[trial]
+fn character_leading_accepts_its_own_display_unit() {
+    use craft_text::ui::{DocUnit, character::CharacterChange};
+    use craft_ui::runtime::env::UnitKind;
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc};
+
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { size: Some(18.0), leading: Some(Leading::Fixed(36.0)), ..CharacterValues::default() };
+        let output = CharacterControls::new("Character", &values, &[], &[])
+            .unit(DocUnit::new(UnitKind::Inches, 72.0))
+            .leading_unit(DocUnit::new(UnitKind::Millimetres, 72.0))
+            .show(ui);
+        sink.borrow_mut().extend(output.edits.iter().filter_map(|edit| edit.value().cloned()));
+    });
+    fixture.room(vec2(402.0, 800.0)).settle();
+    let leading = fixture.by_label("Leading").expect("the leading field");
+    fixture.click(&leading).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("25.4").key(Key::Enter, Modifiers::NONE).settle();
+    assert!(edits.borrow().contains(&CharacterChange::Leading(Leading::Fixed(72.0))));
+}
+
+#[trial]
 fn character_fields_are_readable_when_the_panel_is_narrowed() {
     let mut fixture = Fixture::new(|ui| {
         let values =
