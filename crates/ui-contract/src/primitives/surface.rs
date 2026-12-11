@@ -55,26 +55,45 @@ const MOST_FRAMES: usize = 32;
 #[derive(Default)]
 pub(crate) struct Limits(Vec<(crate::runtime::egui::areas::Layer, Rect)>);
 
-/// Keeps the surfaces painted from here on in `layer`, their shadows included, inside `rect`; `None` lets them cast
-/// their shadows over the whole window again. The layer host sets it for each layer it shows.
-pub(crate) fn limit_surfaces(ctx: &egui::Context, layer: crate::runtime::egui::areas::Layer, rect: Option<Rect>) {
+/// The guard keeps a layer's surface limit active while its host runs.
+#[must_use]
+pub(crate) struct LimitScope {
+    ctx: Option<egui::Context>,
+    layer: crate::runtime::egui::areas::Layer,
+    previous: Option<(usize, Rect)>,
+}
+
+impl Drop for LimitScope {
+    fn drop(&mut self) {
+        let Some(ctx) = &self.ctx else { return };
+        crate::runtime::pass_state::with::<Limits, _>(ctx, |limits| {
+            limits.0.retain(|(at, _)| *at != self.layer);
+            if let Some((index, rect)) = self.previous {
+                limits.0.insert(index.min(limits.0.len()), (self.layer, rect));
+            }
+        });
+    }
+}
+
+/// The surfaces of `layer`, including their shadows, stay inside `rect` while the returned scope is held.
+/// With `None`, the surfaces can cast shadows over the whole window. The scope restores the previous limit on exit.
+pub(crate) fn limit_surfaces(ctx: &egui::Context, layer: crate::runtime::egui::areas::Layer, rect: Option<Rect>) -> LimitScope {
     // A measuring run paints nothing.
     if crate::runtime::measure::active(ctx) {
-        return;
+        return LimitScope { ctx: None, layer, previous: None };
     }
-    crate::runtime::pass_state::with::<Limits, _>(ctx, |limits| {
-        limits.0.retain(|(at, _)| *at != layer);
+    let previous = crate::runtime::pass_state::with::<Limits, _>(ctx, |limits| {
+        let previous = limits.0.iter().position(|(at, _)| *at == layer).map(|index| (index, limits.0.remove(index).1));
         if let Some(rect) = rect {
-            if limits.0.len() >= MOST_FRAMES {
-                limits.0.remove(0);
-            }
             limits.0.push((layer, rect));
         }
+        previous
     });
+    LimitScope { ctx: Some(ctx.clone()), layer, previous }
 }
 
 /// The rect the surfaces of `layer` stay inside ([`limit_surfaces`]), if it has one.
-fn surface_limit(ctx: &egui::Context, layer: crate::runtime::egui::areas::Layer) -> Option<Rect> {
+pub(crate) fn surface_limit(ctx: &egui::Context, layer: crate::runtime::egui::areas::Layer) -> Option<Rect> {
     // A measuring run paints nothing.
     if crate::runtime::measure::active(ctx) {
         return None;

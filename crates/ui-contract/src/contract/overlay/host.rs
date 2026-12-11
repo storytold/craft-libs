@@ -240,7 +240,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         if let Some(own) = limit {
             ui.set_clip_rect(ui.clip_rect().intersect(own));
         }
-        crate::primitives::limit_surfaces(ctx, ui.layer_id(), limit);
+        let _surface_limit = crate::primitives::limit_surfaces(ctx, ui.layer_id(), limit);
         areas::fade(ui, layer.fade * overlay.opacity);
         // The layer is not inside its opener's arena, roving group, scroll, row or label scope: its content starts
         // from the opener's inherited env with the layer-local fields fresh, and outside the opener's scopes.
@@ -461,7 +461,7 @@ fn show_in_popup(
         if let Some(own) = limit {
             ui.set_clip_rect(ui.clip_rect().intersect(own));
         }
-        crate::primitives::limit_surfaces(&ctx, ui.layer_id(), limit);
+        let _surface_limit = crate::primitives::limit_surfaces(&ctx, ui.layer_id(), limit);
         areas::fade(ui, layer.fade * overlay.opacity);
         let installed = Env::install_for(ui, env.clone());
         let real = !ui.is_sizing_pass();
