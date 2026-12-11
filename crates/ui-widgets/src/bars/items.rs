@@ -452,7 +452,7 @@ impl Component for BarItems {
         let axis = self.axis;
         let present = self.present(cx);
         let sizes = self.sizes(cx, &present);
-        let (gap, joint, rtl, os) = (cx.gap(), cx.style.joint, cx.flow.is_rtl(), cx.env.shell().os);
+        let (gap, joint, rtl, os) = (cx.gap(), cx.style.joint, cx.flow.is_rtl(), cx.env.os());
         let group_gap = self.group_gap(cx.style, &sizes);
         let more_length = along(axis, sizes.more);
         let groups = self.groups(&sizes, &present, gap);

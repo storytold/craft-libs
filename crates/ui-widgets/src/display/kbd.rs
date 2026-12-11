@@ -217,7 +217,7 @@ impl Component for Kbd {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let keys = self.keys(cx.command(), cx.env.shell().os, cx.env.keyboard_layout(), &cx.words::<DisplayWords>());
+        let keys = self.keys(cx.command(), cx.env.os(), cx.env.keyboard_layout(), &cx.words::<DisplayWords>());
         let size = |text: &str| cx.layout(&ChordText::new(text).run().role(cx.style.text.role)).size();
         if !self.keycap || self.single {
             return size(&keys.text());
@@ -239,12 +239,12 @@ impl Component for Kbd {
         if self.single {
             access.role(Role::None);
         } else if cx.command.is_some() || self.shown.is_some() {
-            access.name(Name::Text(self.spoken(cx.command.as_deref(), cx.env.shell().os)));
+            access.name(Name::Text(self.spoken(cx.command.as_deref(), cx.env.os())));
         }
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let keys = self.keys(cx.command.as_deref(), cx.env.shell().os, cx.env.keyboard_layout(), &cx.words::<DisplayWords>());
+        let keys = self.keys(cx.command.as_deref(), cx.env.os(), cx.env.keyboard_layout(), &cx.words::<DisplayWords>());
         if keys.parts.is_empty() {
             return;
         }
