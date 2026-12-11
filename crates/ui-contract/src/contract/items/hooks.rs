@@ -972,7 +972,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         let slot = core.memory.press::<HeldZoom>(id);
         if matches!(press.phase, PressPhase::Down { .. }) {
-            *slot = Some(HeldZoom { extent, before: self.offset - least, after: most - self.offset });
+            let edge = if at_start { self.offset + view } else { self.offset };
+            *slot = Some(HeldZoom { extent, edge: self.zoom_edge(edge, rect.size()) });
         }
         let held = slot.clone()?;
         let ends = matches!(press.phase, PressPhase::Release { .. } | PressPhase::Cancel { .. });
@@ -994,8 +995,40 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if let Some(event) = event.filter(|_| !quiet) {
             self.events.push(CollectionEvent::BarZoom(event));
         }
-        let grown = if held.extent > 0.0 { extent / held.extent } else { 1.0 };
-        Some(if at_start { most - held.after * grown } else { least + held.before * grown })
+        let edge = self.zoom_edge_at(held.edge);
+        Some(if at_start { edge - view } else { edge })
+    }
+
+    /// What lies at `edge` of the rows' coordinates, in a view of `size`.
+    fn zoom_edge(&self, edge: f64, size: Vec2) -> ZoomEdge {
+        let lead = f64::from(self.lead_room);
+        if edge < 0.0 {
+            return if lead > 0.0 { ZoomEdge::Lead(-edge / lead) } else { ZoomEdge::Before(-edge) };
+        }
+        let row = self.layout.as_ref().and_then(|layout| {
+            let mut near = Vec::new();
+            layout.visible(ScrollPos { x: 0.0, y: edge }, size, &mut near);
+            // Where two rows meet, the edge is on the second.
+            let mut spans = near.into_iter().filter(|&at| layout.shown(at)).map(|at| (at, layout.rect(at, ScrollPos::default()).y_range()));
+            spans.rfind(|(_, span)| f64::from(span.min) <= edge && edge <= f64::from(span.max) && span.span() > 0.0)
+        });
+        match row {
+            Some((at, span)) => ZoomEdge::Row(at, (edge - f64::from(span.min)) / f64::from(span.span())),
+            None => ZoomEdge::After(edge - f64::from(self.content.y)),
+        }
+    }
+
+    /// Where `edge` lies in the rows' coordinates now.
+    fn zoom_edge_at(&self, edge: ZoomEdge) -> f64 {
+        match edge {
+            ZoomEdge::Lead(share) => -share * f64::from(self.lead_room),
+            ZoomEdge::Before(by) => -by,
+            ZoomEdge::Row(at, share) => self.layout.as_ref().filter(|layout| at < self.source.len() && layout.shown(at)).map_or(0.0, |layout| {
+                let span = layout.rect(at, ScrollPos::default()).y_range();
+                f64::from(span.min) + share * f64::from(span.span())
+            }),
+            ZoomEdge::After(by) => f64::from(self.content.y) + by,
+        }
     }
 
     /// After the rows of the real run were built in the rows rect `rect`, at the offset the run read: the anchor rule
@@ -1153,10 +1186,27 @@ struct RowsFrame {
 struct HeldZoom {
     /// How tall the scroll range's content was.
     extent: f64,
-    /// How much of it lay before the view.
-    before: f64,
-    /// How much of it lay after the view.
-    after: f64,
+    /// What lay at the edge of the view that stays where it is.
+    edge: ZoomEdge,
+}
+
+/// A place among the rows that stays on what it is on as they grow.
+#[derive(Clone, Copy)]
+enum ZoomEdge {
+    /// This share of the lead room before the first row.
+    Lead(f64),
+    /// This far before the first row.
+    Before(f64),
+    /// In this row, this share of its height down.
+    Row(usize, f64),
+    /// This far after the last row.
+    After(f64),
+}
+
+impl Default for ZoomEdge {
+    fn default() -> Self {
+        ZoomEdge::Before(0.0)
+    }
 }
 
 /// `span` of a collection's scroll bar, whose thumb's ends are dragged too when it `zooms` the rows.

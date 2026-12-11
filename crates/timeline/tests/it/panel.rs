@@ -71,6 +71,8 @@ struct Sequence {
     locked: Vec<TrackId>,
     /// Every track's height; the kind's default with `None`.
     height: Option<f32>,
+    /// The height of each of these tracks, over `height`.
+    heights: Vec<(TrackId, f32)>,
     /// The track that receives a source track.
     source_patch: Option<TrackId>,
     /// The host buttons in each track's header.
@@ -148,7 +150,7 @@ impl TimelineModel for Sequence {
                 id: *id,
                 kind: *kind,
                 name,
-                height: self.height,
+                height: self.heights.iter().find(|(track, _)| track == id).map(|(_, height)| *height).or(self.height),
                 depth: 0,
                 label: None,
                 locked: Some(self.locked.contains(id)),
@@ -297,6 +299,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         media: Vec::new(),
         locked: Vec::new(),
         height: None,
+        heights: Vec::new(),
         source_patch: None,
         actions: Vec::new(),
         scroll: None,
@@ -1300,6 +1303,53 @@ fn an_end_of_a_panes_scroll_bar_zooms_its_tracks() {
         .collect();
     assert!(!back.is_empty() && back.iter().all(|from| (from - a1.height()).abs() < SLACK), "Escape goes back to {}: {back:?}", a1.height());
     panel.fixture.release_at(end);
+}
+
+/// The edge of a pane away from the pointer stays on the row it was on while an end of the scroll bar zooms the tracks,
+/// also past a track that is as tall as a track gets and grows no more.
+#[trial]
+fn a_scroll_bar_zoom_keeps_the_far_edge_on_its_row_past_a_track_that_is_full() {
+    for at_start in [false, true] {
+        let mut panel = panel_with(many(2, SCROLLED_TRACKS), None);
+        panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video).room(TALL_ROOM).settle();
+        panel.set(|sequence| {
+            // The first track and the last are at their most; the panel clamps them.
+            sequence.heights = vec![(A1, TALLEST), (audio(SCROLLED_TRACKS), TALLEST)];
+            sequence.scroll = Some([0.0, 0.0]);
+        });
+        let full = panel.shown_row(A1).rect.height();
+        let pane =
+            panel.sequence.borrow().rows.iter().filter(|row| row.kind == TrackKind::Audio).fold(Rect::NOTHING, |all, row| all.union(row.visible));
+        let least = panel.sequence.borrow().rows.iter().find(|row| row.track == audio(2)).map(|row| row.rect.height());
+        let least = least.unwrap_or_else(|| panic!("premise: the pane {pane:?} shows more than its first track, {full} tall"));
+        let extent = 2.0 * full + (SCROLLED_TRACKS - 2) as f32 * least;
+        // The edge that is to stay is a little past the full track's: into A2 from the top, or into the last but one.
+        let into = least / 2.0;
+        let scroll = if at_start { extent - full - into - pane.height() } else { full + into };
+        panel.set(|sequence| sequence.scroll = Some([0.0, scroll]));
+        let still = if at_start { audio(SCROLLED_TRACKS - 1) } else { audio(2) };
+        // How far down its height the row is at the pane's edge.
+        let share = |panel: &Panel| {
+            let row = panel.shown_row(still).rect;
+            let edge = if at_start { pane.bottom() } else { pane.top() };
+            (edge - row.top()) / row.height()
+        };
+        assert!((share(&panel) - 0.5).abs() < 0.05, "premise: the edge is in the middle of {still:?}: {}", share(&panel));
+
+        let end = if at_start { scroll } else { scroll + pane.height() } * pane.height() / extent;
+        let grip = Pos2::new(pane.right() - BAR_MIDDLE, pane.top() + end + if at_start { BAR_MIDDLE } else { -BAR_MIDDLE });
+        panel.clear();
+        panel.fixture.drag_hold_at(grip, Vec2::new(0.0, if at_start { DRAG_TRAVEL } else { -DRAG_TRAVEL }));
+        let mut heights = panel.heights();
+        heights.reverse();
+        assert!(
+            heights.iter().find(|(track, _)| *track == still).is_some_and(|(_, height)| *height > least),
+            "premise: {still:?} grows: {heights:?}"
+        );
+        panel.set(|sequence| sequence.heights = heights);
+        assert!((share(&panel) - 0.5).abs() < 0.05, "from the start {at_start}: the edge stays in the middle of {still:?}: {}", share(&panel));
+        panel.fixture.release_at(grip);
+    }
 }
 
 /// A marquee's fixed corner stays on the content it began on while its pane scrolls under it, so the clip of the row
