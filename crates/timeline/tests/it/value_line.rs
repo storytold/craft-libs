@@ -34,6 +34,8 @@ struct Model {
     height: Option<f32>,
     /// A second clip, without a line, lies on the first over this time: a drag's preview carried it there.
     over: Option<(f64, f64)>,
+    /// A third clip, without a line, listed after the second, over this time.
+    next: Option<(f64, f64)>,
 }
 
 impl Model {
@@ -91,7 +93,8 @@ impl TimelineModel for Model {
         }
         let clip = |id, name, range| ClipInfo { id, track: A1, range, name, label: None, enabled: true, source: None, ..Default::default() };
         let over = self.over.map(|(start, end)| clip(ClipId(2), "beta", TimeRange::from_bounds(seconds(start), seconds(end))));
-        std::iter::once(clip(ALPHA, "alpha", range)).chain(over).collect()
+        let next = self.next.map(|(start, end)| clip(ClipId(3), "gamma", TimeRange::from_bounds(seconds(start), seconds(end))));
+        std::iter::once(clip(ALPHA, "alpha", range)).chain(over).chain(next).collect()
     }
 
     fn selection(&self) -> &[ClipId] {
@@ -124,6 +127,7 @@ fn panel() -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) {
         on_track: false,
         height: None,
         over: None,
+        next: None,
     };
     model.redraw();
     let model = Rc::new(RefCell::new(model));
@@ -465,6 +469,30 @@ fn a_key_at_a_clips_end_shows_over_the_next_clip() {
     model.borrow_mut().over = Some((CLIP_END, CLIP_END + 2.0));
     fixture.settle();
     let next = fixture.by_label("beta").expect("the next clip is in view").rect;
+    let shapes = painted(&fixture.frame_shapes());
+    let face = shapes
+        .iter()
+        .rposition(|shape| matches!(shape, Shape::Rect(face) if face.fill != Color32::TRANSPARENT && face.rect.contains_rect(next.shrink(1.0))));
+    let key = shapes.iter().rposition(|shape| {
+        let rect = shape.visual_bounding_rect();
+        let (width, middle) = (rect.width(), (rect.center().x - next.left()).abs());
+        middle < 1.0 && width > 4.0 && width < next.width() / 2.0
+    });
+    assert!(key.is_some() && face.is_some(), "premise: the key and the next clip are painted: {key:?} {face:?}");
+    assert!(key > face, "the key is painted after the clip it reaches over: {key:?} {face:?}");
+}
+
+/// A key at a clip's end shows whole over a clip that starts there, also when a clip listed between them lies on the
+/// first clip, which paints that clip's line before it.
+#[trial]
+fn a_key_at_a_covered_clips_end_shows_over_the_next_clip() {
+    let (mut fixture, model, _) = panel();
+    model.borrow_mut().keys.push(ValueKey::new(seconds(CLIP_END), LEVEL));
+    model.borrow_mut().redraw();
+    model.borrow_mut().over = Some((3.5, 4.5));
+    model.borrow_mut().next = Some((CLIP_END, CLIP_END + 2.0));
+    fixture.settle();
+    let next = fixture.by_label("gamma").expect("the next clip is in view").rect;
     let shapes = painted(&fixture.frame_shapes());
     let face = shapes
         .iter()

@@ -579,20 +579,32 @@ struct Pressed {
 /// A clip of the lane as it stood when the press began.
 /// The value lines of the clips painted so far that none painted after them lies over, by their clips' times: those
 /// never overlap, as a clip takes the ones it covers out.
-#[derive(Default)]
-struct LinesOnTop<'a>(BTreeMap<Tick, (Tick, &'a ValueLine<'a>)>);
+struct LinesOnTop<T>(BTreeMap<Tick, (Tick, T)>);
 
-impl<'a> LinesOnTop<'a> {
-    /// Takes out the lines of the clips a clip over `range` lies on, each to `paint` before it.
-    fn covered_by(&mut self, range: TimeRange, paint: impl Fn(&ValueLine<'a>)) {
-        while let Some((&start, &(_, line))) = self.0.range(..Self::end(range)).next_back().filter(|(_, (end, _))| *end > range.start) {
-            paint(line);
+impl<T> Default for LinesOnTop<T> {
+    fn default() -> Self {
+        LinesOnTop(BTreeMap::new())
+    }
+}
+
+impl<T: Copy> LinesOnTop<T> {
+    /// Takes out the lines of the clips a clip over `range` lies on, each to `paint` before it, with the start and end
+    /// of its clip.
+    fn covered_by(&mut self, range: TimeRange, mut paint: impl FnMut(Tick, Tick, T)) {
+        while let Some((&start, &(end, line))) = self.0.range(..Self::end(range)).next_back().filter(|(_, (end, _))| *end > range.start) {
+            paint(start, end, line);
             self.0.remove(&start);
         }
     }
 
-    fn add(&mut self, range: TimeRange, line: &'a ValueLine<'a>) {
+    fn add(&mut self, range: TimeRange, line: T) {
         self.0.insert(range.start, (Self::end(range), line));
+    }
+
+    /// The start and end of the clips whose lines a clip over `range` would take out.
+    fn under(&self, range: TimeRange) -> Vec<(Tick, Tick)> {
+        let reached = self.0.range(..Self::end(range)).rev().take_while(|(_, (end, _))| *end > range.start);
+        reached.map(|(&start, &(end, _))| (start, end)).collect()
     }
 
     /// A clip of no length still takes its own time, so it covers one that starts where it does.
@@ -600,9 +612,48 @@ impl<'a> LinesOnTop<'a> {
         range.end().max(range.start + Tick(1))
     }
 
-    fn lines(&self) -> impl Iterator<Item = &'a ValueLine<'a>> + '_ {
+    fn lines(&self) -> impl Iterator<Item = T> + '_ {
         self.0.values().map(|(_, line)| *line)
     }
+}
+
+/// The order a lane paints its clips in: the model's, except that a clip after one that covers a clip with a line, and
+/// that only touches the covered clip, paints before the covering one. The covered clip's line lies over the first and
+/// under the second, so its key at that edge, which reaches past the clip, shows whole. A moved clip shares no time
+/// with a clip it now passes, so none of those moves changes what covers what.
+fn paint_order(ranges: &[TimeRange], has_line: &[bool]) -> Vec<usize> {
+    let span = |range: TimeRange| (range.start, LinesOnTop::<()>::end(range));
+    let overlap = |a: (Tick, Tick), b: (Tick, Tick)| a.0 < b.1 && b.0 < a.1;
+    let mut order = Vec::with_capacity(ranges.len());
+    let mut placed = vec![false; ranges.len()];
+    let mut pending = LinesOnTop::<()>::default();
+    for i in 0..ranges.len() {
+        if placed[i] {
+            continue;
+        }
+        let mut moved: Vec<usize> = pending
+            .under(ranges[i])
+            .into_iter()
+            .flat_map(|clip| {
+                (i + 1..ranges.len())
+                    .filter(|&j| !placed[j] && ranges[j].start <= clip.1 && ranges[j].end() >= clip.0)
+                    .filter(|&j| !overlap(span(ranges[j]), clip))
+                    .filter(|&j| (i..j).all(|k| placed[k] || !overlap(span(ranges[j]), span(ranges[k]))))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        moved.sort_unstable();
+        moved.dedup();
+        for j in moved.into_iter().chain([i]) {
+            pending.covered_by(ranges[j], |_, _, ()| {});
+            if has_line[j] {
+                pending.add(ranges[j], ());
+            }
+            placed[j] = true;
+            order.push(j);
+        }
+    }
+    order
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1366,14 +1417,22 @@ impl<'a> ClipLane<'a> {
             shown.filter_map(|(clip, ghost)| Some((clip, ghost, geometry.body(clip)?, geometry.face(clip, fill_of(clip), hairline)))).collect();
         let lines: Vec<(LineOwner, ValueLine<'_>)> =
             self.value_lines(&geometry).into_iter().map(|(owner, info, band)| (owner, ValueLine::new(owner, info, band))).collect();
+        // The lines are in the clips' order, a clip without one left out.
         let mut clip_lines = lines.iter().filter(|(owner, _)| matches!(owner, LineOwner::Clip(_))).peekable();
+        let face_lines: Vec<Option<&ValueLine<'_>>> = faces
+            .iter()
+            .map(|(clip, ghost, _, _)| clip_lines.next_if(|(owner, _)| !*ghost && *owner == LineOwner::Clip(clip.id)).map(|(_, line)| line))
+            .collect();
+        let ranges: Vec<TimeRange> = faces.iter().map(|(clip, ..)| clip.range).collect();
+        let has_line: Vec<bool> = face_lines.iter().map(Option::is_some).collect();
         let mut on_top = LinesOnTop::default();
         {
             let draw = ui.draw();
             // Each clip paints whole, in the model's order, so a later clip covers an earlier one where they meet: a
             // clip a drag carries over another, which the model lists last, hides the one under it and that one's line.
-            for (clip, ghost, body, face) in &faces {
-                on_top.covered_by(clip.range, |line| line.paint(ui, axis, &look.lines, cx));
+            for i in paint_order(&ranges, &has_line) {
+                let (clip, ghost, body, face) = &faces[i];
+                on_top.covered_by(clip.range, |_, _, line: &ValueLine<'_>| line.paint(ui, axis, &look.lines, cx));
                 // A ghost shares its clip's id, so it paints in no part's state: the clip's hover is not its own.
                 let face_draw = if *ghost { ui.draw() } else { ui.draw_part(CLIP.at(clip.id.0)) };
                 face_draw.data_fill(&PaintShape::Rect(*body, CornerRadius::ZERO), fill_of(clip));
@@ -1403,8 +1462,7 @@ impl<'a> ClipLane<'a> {
                 if geometry.axis.x_of(clip.range.start, lane.left()) >= lane.left() {
                     draw.stroke(&PaintShape::Path(vec![body.left_top(), body.left_bottom()]), StrokeWidth::Hairline, look.separator);
                 }
-                // The lines are in the clips' order, a clip without one left out.
-                if let Some((_, line)) = clip_lines.next_if(|(owner, _)| !*ghost && *owner == LineOwner::Clip(clip.id)) {
+                if let Some(line) = face_lines[i] {
                     on_top.add(clip.range, line);
                 }
                 // A ghost is outlined as a selected clip is, as production drew the copy a drag will make.
