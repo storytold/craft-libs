@@ -50,6 +50,9 @@ struct Shared {
     owner_delay: Cell<Duration>,
     owner_changes: RefCell<VecDeque<Window>>,
     deadline: Cell<Option<Instant>>,
+    minimum_time: Cell<Option<u32>>,
+    connections: RefCell<Vec<Rc<Cell<bool>>>>,
+    stale_on_fallback: Cell<bool>,
 }
 
 impl Shared {
@@ -71,6 +74,9 @@ impl Shared {
             owner_delay: Cell::new(Duration::ZERO),
             owner_changes: RefCell::new(VecDeque::new()),
             deadline: Cell::new(None),
+            minimum_time: Cell::new(None),
+            connections: RefCell::new(Vec::new()),
+            stale_on_fallback: Cell::new(false),
         })
     }
 
@@ -100,9 +106,15 @@ fn notify(requestor: Window, property: Atom, time: u32) -> Notify {
     Notify { requestor, selection: NAMES.clipboard, target: NAMES.targets, property, time, sent: true }
 }
 
-struct Fake(Rc<Shared>);
+struct Fake(Rc<Shared>, Rc<Cell<bool>>);
 
 impl Fake {
+    fn new(shared: Rc<Shared>) -> Self {
+        let closed = Rc::new(Cell::new(false));
+        shared.connections.borrow_mut().push(Rc::clone(&closed));
+        Self(shared, closed)
+    }
+
     fn check(&self) -> Result<(), Broken> {
         if self.0.broken.get() { Err(Broken) } else { Ok(()) }
     }
@@ -131,12 +143,25 @@ impl Wire for Fake {
         self.0.destroyed.borrow_mut().push(window);
     }
 
-    fn request(&self, window: Window, end: Instant) -> Result<u32, Broken> {
+    fn close(&self) {
+        self.1.set(true);
+    }
+
+    fn request(&self, window: Window, end: Instant, current_time: bool) -> Result<u32, Broken> {
         self.check()?;
         self.0.deadline.set(Some(end));
         self.0.requests.borrow_mut().push(window);
-        let time = self.0.request_time.get() + 1;
+        let time = if current_time { x11rb::CURRENT_TIME } else { self.0.request_time.get().wrapping_add(1) };
         self.0.request_time.set(time);
+        if current_time && self.0.stale_on_fallback.get() {
+            let previous = self.0.requests.borrow().iter().rev().nth(1).copied().unwrap();
+            self.0.queue(notify(previous, NAMES.property, time));
+            return Ok(time);
+        }
+        if self.0.minimum_time.get().is_some_and(|minimum| time != x11rb::CURRENT_TIME && time < minimum) {
+            self.0.queue(notify(window, NONE, time));
+            return Ok(time);
+        }
         if let Some(owner) = self.0.owner_changes.borrow_mut().pop_front() {
             self.0.owner.set(Some(owner));
             self.0.queue(notify(window, NONE, time));
@@ -197,7 +222,7 @@ impl Wire for Fake {
 
 fn probe() -> (Rc<Shared>, Probe<Fake>) {
     let shared = Shared::new();
-    let probe = Probe::new(Fake(Rc::clone(&shared)));
+    let probe = Probe::new(Fake::new(Rc::clone(&shared)));
     (shared, probe)
 }
 
@@ -229,14 +254,14 @@ fn every_check_asks_afresh_on_one_window() {
 }
 
 #[test]
-fn a_refusal_keeps_the_window() {
+fn a_refusal_keeps_the_replacement_window() {
     let (shared, probe) = probe();
     shared.answers.set(Owner::Refuses);
     assert_eq!(probe.ask(), Asked::Refused);
     shared.answers.set(Owner::Answers);
     assert_eq!(probe.ask(), answered(&["image/png"]));
-    assert_eq!(shared.created().len(), 1);
-    assert!(shared.destroyed().is_empty());
+    assert_eq!(shared.created().len(), 2);
+    assert_eq!(shared.destroyed(), vec![shared.created()[0]]);
 }
 
 #[test]
@@ -278,7 +303,7 @@ fn copy_reads_the_owner_during_a_targets_retry_wait() {
     assert!(check(&mut reopen, &shared, &opens).is_none());
     let requests = shared.requests();
     let mut owner_cache = Reopen::new(&LOGGED);
-    let read_owner = || Some(Probe::new(Fake(Rc::clone(&shared))));
+    let read_owner = || Some(Probe::new(Fake::new(Rc::clone(&shared))));
     let owner = owner_for_copy(&mut owner_cache, || shared.clock.get(), read_owner);
     assert_eq!(owner.ok(), Some(Some(OWNER)));
     shared.owner.set(Some(OWNER + 1));
@@ -294,17 +319,18 @@ fn copy_reads_the_owner_during_a_targets_retry_wait() {
 #[test]
 fn an_answer_to_another_selection_target_or_property_is_not_taken() {
     let (shared, probe) = probe();
-    // A refused first request makes the window and keeps it; the stray answers name it.
+    // The refusal leaves a replacement window for the stray answers.
     shared.answers.set(Owner::Refuses);
     assert_eq!(probe.ask(), Asked::Refused);
     shared.answers.set(Owner::Silent);
-    let window = shared.created()[0];
+    let windows = shared.created();
+    let window = *windows.last().unwrap();
     let time = shared.request_time.get() + 1;
     shared.queue(Notify { selection: 99, ..notify(window, NAMES.property, time) });
     shared.queue(Notify { target: 99, ..notify(window, NAMES.property, time) });
     shared.queue(notify(window, 99, time));
     assert!(matches!(probe.ask(), Asked::Lost(_)));
-    assert_eq!(shared.created(), vec![window]);
+    assert_eq!(shared.created(), windows);
 }
 
 #[test]
@@ -326,7 +352,7 @@ fn a_failed_owner_lookup_during_retry_keeps_ownership_unknown() {
     assert!(matches!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(Asked::Lost(_))));
     assert!(check(&mut reopen, &shared, &opens).is_none());
     let mut owner_cache = Reopen::new(&LOGGED);
-    let lookup = || Some(Probe::new(Fake(Rc::clone(&shared))));
+    let lookup = || Some(Probe::new(Fake::new(Rc::clone(&shared))));
     shared.broken.set(true);
     let current = owner_for_copy(&mut owner_cache, || shared.clock.get(), lookup);
     assert_eq!(owner_matches(OWNER, current), None);
@@ -400,7 +426,7 @@ fn check<'a>(reopen: &'a mut Reopen<Probe<Fake>>, shared: &Rc<Shared>, opens: &C
     let clock = Rc::clone(shared);
     let open = || {
         opens.set(opens.get() + 1);
-        Some(Probe::new(Fake(Rc::clone(shared))))
+        Some(Probe::new(Fake::new(Rc::clone(shared))))
     };
     reopened(reopen, Asker::Probe, move || clock.clock.get(), open)
 }
@@ -413,6 +439,7 @@ fn a_lost_request_drops_the_connection_and_waits_before_another() {
     shared.answers.set(Owner::Silent);
     let lost = check(&mut reopen, &shared, &opens).map(Probe::ask);
     assert!(matches!(lost, Some(Asked::Lost(_))));
+    assert!(shared.connections.borrow()[0].get(), "the lost connection closes before another operation");
     // Checks four times a second for the next second: none opens a connection or a window.
     for _ in 0..3 {
         shared.clock.set(shared.clock.get() + Duration::from_millis(250));
@@ -429,6 +456,7 @@ fn a_lost_request_drops_the_connection_and_waits_before_another() {
     shared.clock.set(shared.clock.get() + FIRST_WAIT);
     shared.answers.set(Owner::Answers);
     assert_eq!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(answered(&["image/png"])));
+    assert!(!shared.connections.borrow().last().unwrap().get(), "the recovered connection starts open");
     shared.answers.set(Owner::Silent);
     assert!(matches!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(Asked::Lost(_))));
     shared.clock.set(shared.clock.get() + FIRST_WAIT);
@@ -602,7 +630,7 @@ fn owner_connections_are_reused_and_failed_opens_wait_before_retry() {
     let unavailable = Cell::new(true);
     let open = || {
         opens.set(opens.get() + 1);
-        (!unavailable.get()).then(|| Probe::new(Fake(Rc::clone(&shared))))
+        (!unavailable.get()).then(|| Probe::new(Fake::new(Rc::clone(&shared))))
     };
     for _ in 0..3 {
         assert!(owner_for_copy(&mut cache, || shared.clock.get(), open).is_err());
@@ -636,7 +664,7 @@ fn an_owner_change_retries_a_refusal_only_once() {
     assert_eq!(probe.ask(), Asked::Refused);
     assert_eq!(shared.requests().len(), 4);
     assert_eq!(probe.ask(), answered(&["image/svg+xml"]));
-    assert_eq!(shared.created().len(), 1);
+    assert_eq!(shared.created().len(), 3);
 }
 
 #[test]
@@ -645,6 +673,77 @@ fn reconnects_reuse_one_answer_property() {
     for _ in 0..32 {
         assert_eq!(super::x11_wire::answer_property().as_deref(), Some(property.as_str()));
     }
+}
+
+#[test]
+fn the_same_owner_can_reacquire_the_selection_before_conversion() {
+    let (shared, probe) = probe();
+    shared.holds(&[SVG]);
+    shared.owner_changes.borrow_mut().push_back(OWNER);
+    assert_eq!(probe.ask(), answered(&["image/svg+xml"]));
+    assert_eq!(shared.requests().len(), 2);
+    assert_ne!(shared.requests()[0], shared.requests()[1]);
+}
+
+#[test]
+fn a_wrapped_timestamp_uses_current_time_on_a_fresh_requestor() {
+    let (shared, probe) = probe();
+    shared.holds(&[SVG]);
+    shared.minimum_time.set(Some(0xffff_fff0));
+    shared.request_time.set(4);
+    assert_eq!(probe.ask(), answered(&["image/svg+xml"]));
+    assert_eq!(shared.request_time.get(), x11rb::CURRENT_TIME);
+    assert_eq!(shared.requests().len(), 2);
+    assert_ne!(shared.requests()[0], shared.requests()[1]);
+}
+
+#[test]
+fn connection_setup_runs_away_from_the_clipboard_caller() {
+    let connector = super::x11_wire::Connector::default();
+    let caller = std::thread::current().id();
+    let result = connector.run(Instant::now() + Duration::from_secs(30), move || {
+        assert_ne!(std::thread::current().id(), caller, "address resolution and socket setup must not block the caller");
+        Some(7)
+    });
+    assert_eq!(result, Some(7));
+}
+
+#[test]
+fn a_late_primary_answer_does_not_answer_the_current_time_fallback() {
+    let (shared, probe) = probe();
+    shared.owner_changes.borrow_mut().push_back(OWNER);
+    shared.stale_on_fallback.set(true);
+    assert!(matches!(probe.ask(), Asked::Lost(_)));
+    assert_eq!(shared.requests().len(), 2);
+    assert_ne!(shared.requests()[0], shared.requests()[1]);
+}
+
+#[test]
+fn expired_connection_setup_does_not_start_work() {
+    let connector = super::x11_wire::Connector::default();
+    assert_eq!(connector.run(Instant::now() - Duration::from_secs(1), || Some(7)), None);
+}
+
+#[test]
+fn a_blocked_connector_has_one_pending_attempt_and_recovers() {
+    let connector = super::x11_wire::Connector::default();
+    let end = Instant::now() + Duration::from_secs(30);
+    let (entered, started) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let blocked = connector
+        .start(end, move || {
+            entered.send(()).unwrap();
+            resume.recv().unwrap();
+            Some(7)
+        })
+        .unwrap();
+    started.recv().unwrap();
+    let queued = connector.start(end, || Some(8)).unwrap();
+    assert!(connector.start(end, || Some(9)).is_none());
+    assert_eq!(blocked.finish(Instant::now()), None);
+    release.send(()).unwrap();
+    assert_eq!(queued.finish(end), Some(8));
+    assert_eq!(connector.run(end, || Some(9)), Some(9));
 }
 
 #[test]
@@ -665,7 +764,7 @@ fn reconnects_do_not_reuse_a_requestor_id() {
 }
 
 #[test]
-#[ignore = "requires an isolated Xvfb display in DISPLAY and CRAFT_X11_TEST_DISPLAY"]
+#[ignore = "This test requires scripts/test-x11-clipboard.py."]
 fn native_x11_formats_and_grab_recovery() {
     use std::sync::{Arc, Mutex};
 

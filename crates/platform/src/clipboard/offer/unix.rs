@@ -871,7 +871,7 @@ mod x11 {
         fn close(&self) {}
         /// This deletes the answer property on `window` and asks the CLIPBOARD owner for its
         /// `TARGETS` there. The result is the timestamp supplied with the request.
-        fn request(&self, window: Window, end: Instant) -> Result<Timestamp, Broken>;
+        fn request(&self, window: Window, end: Instant, current_time: bool) -> Result<Timestamp, Broken>;
         /// The next queued event, without waiting.
         fn poll(&self) -> Result<Polled, Broken>;
         /// This reads at most `max` 32-bit units of the answer property on `window`, requesting
@@ -988,18 +988,18 @@ mod x11 {
         fn query(&self) -> Asked {
             let names = self.wire.names();
             let end = self.wire.now() + ANSWER_WAIT;
-            let mut owner = match self.wire.owner(end) {
-                Ok(Some(owner)) => owner,
+            match self.wire.owner(end) {
+                Ok(Some(_)) => {}
                 Ok(None) => return Asked::NoOwner,
                 Err(Broken) => return Asked::Lost(BROKEN),
-            };
-            let Ok(window) = self.requestor() else { return Asked::Lost(BROKEN) };
+            }
             let mut retried = false;
             'request: loop {
                 if self.wire.now() >= end {
                     return Asked::Lost("the owner did not answer in time");
                 }
-                let Ok(time) = self.wire.request(window, end) else { return Asked::Lost(BROKEN) };
+                let Ok(window) = self.requestor() else { return Asked::Lost(BROKEN) };
+                let Ok(time) = self.wire.request(window, end, retried) else { return Asked::Lost(BROKEN) };
                 while self.wire.now() < end {
                     match self.wire.poll() {
                         Err(Broken) => return Asked::Lost(BROKEN),
@@ -1013,17 +1013,11 @@ mod x11 {
                                 if !notify.sent {
                                     return Asked::NoOwner;
                                 }
-                                if !retried {
-                                    match self.wire.owner(end) {
-                                        Ok(Some(current)) if current != owner && self.wire.now() < end => {
-                                            owner = current;
-                                            retried = true;
-                                            continue 'request;
-                                        }
-                                        Ok(Some(_)) => {}
-                                        Ok(None) => return Asked::NoOwner,
-                                        Err(Broken) => return Asked::Lost(BROKEN),
-                                    }
+                                if !retried && self.wire.now() < end {
+                                    self.wire.destroy_requestor(window);
+                                    self.requestor.set(None);
+                                    retried = true;
+                                    continue 'request;
                                 }
                                 return Asked::Refused;
                             }
@@ -1220,9 +1214,9 @@ mod x11 {
             self.conn.stream().close();
         }
 
-        fn request(&self, window: Window, end: Instant) -> Result<Timestamp, Broken> {
+        fn request(&self, window: Window, end: Instant, current_time: bool) -> Result<Timestamp, Broken> {
             self.conn.stream().deadline(end);
-            let time = self.request_time(window, end)?;
+            let time = if current_time { CURRENT_TIME } else { self.request_time(window, end)? };
             self.conn.delete_property(window, self.names.property).map_err(|_| Broken)?;
             self.conn.convert_selection(window, self.names.clipboard, self.names.targets, self.names.property, time).map_err(|_| Broken)?;
             self.conn.flush().map_err(|_| Broken)?;

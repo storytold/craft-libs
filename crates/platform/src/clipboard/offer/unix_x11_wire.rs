@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::io::{self, IoSlice, Read};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
@@ -68,6 +69,68 @@ impl Stream for DeadlineStream {
 }
 
 pub(super) fn connect(end: Instant) -> Option<(Connection, usize)> {
+    static CONNECTOR: Connector = Connector { sender: Mutex::new(None) };
+    CONNECTOR.run(end, move || connect_direct(end))
+}
+
+#[derive(Default)]
+pub(super) struct Connector {
+    sender: Mutex<Option<SyncSender<ConnectJob>>>,
+}
+
+type ConnectJob = Box<dyn FnOnce() + Send>;
+
+impl Connector {
+    pub(super) fn run<T: Send + 'static>(&self, end: Instant, work: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
+        self.start(end, work)?.finish(end)
+    }
+
+    pub(super) fn start<T: Send + 'static>(&self, end: Instant, work: impl FnOnce() -> Option<T> + Send + 'static) -> Option<Connecting<T>> {
+        if Instant::now() >= end {
+            return None;
+        }
+        let (answer, receive) = mpsc::sync_channel(1);
+        let job: ConnectJob = Box::new(move || {
+            let result = if Instant::now() < end { work() } else { None };
+            let _ = answer.try_send(result);
+        });
+        {
+            let mut sender = self.sender.lock().unwrap_or_else(PoisonError::into_inner);
+            if sender.is_none() {
+                let (send, jobs) = mpsc::sync_channel::<ConnectJob>(1);
+                std::thread::Builder::new()
+                    .name("craft-x11-connect".to_string())
+                    .spawn(move || {
+                        for job in jobs {
+                            job();
+                        }
+                    })
+                    .ok()?;
+                *sender = Some(send);
+            }
+            match sender.as_ref()?.try_send(job) {
+                Ok(()) => {}
+                Err(TrySendError::Full(_)) => return None,
+                Err(TrySendError::Disconnected(_)) => {
+                    *sender = None;
+                    return None;
+                }
+            }
+        }
+        Some(Connecting(receive))
+    }
+}
+
+pub(super) struct Connecting<T>(Receiver<Option<T>>);
+
+impl<T> Connecting<T> {
+    pub(super) fn finish(self, end: Instant) -> Option<T> {
+        let result = self.0.recv_timeout(end.saturating_duration_since(Instant::now())).ok().flatten();
+        if Instant::now() < end { result } else { None }
+    }
+}
+
+fn connect_direct(end: Instant) -> Option<(Connection, usize)> {
     let display = parse_display::parse_display(None).ok()?;
     let screen = usize::from(display.screen);
     for address in display.connect_instruction() {
