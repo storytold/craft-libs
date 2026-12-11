@@ -109,6 +109,70 @@ fn cards_stack_down_a_page_in_anchor_order_without_overlap_and_a_late_anchor_kee
     assert!((late.top() - 420.0).abs() < 0.5, "a card whose anchor lies below the card before keeps its anchor: {late:?}");
 }
 
+/// Cards near the foot of a short page run past it; the next page's card, anchored near its top, goes below them in
+/// the shared column rather than over them, and every card stays at or below its anchor.
+#[trial]
+fn cards_that_run_past_a_page_push_the_next_pages_cards_down() {
+    let anchors = [(1, 0, 150.0), (2, 0, 160.0), (3, 0, 170.0), (4, 1, 5.0)];
+    let threads: Vec<(CommentThread, usize, f32)> = anchors.iter().map(|&(id, page, y)| (thread(id, "A comment"), page, y)).collect();
+    let pages = [
+        PlacedPage::new(0, Rect::from_min_size(pos2(20.0, 20.0), vec2(200.0, 200.0)), 1.0, (0.0, 200.0)),
+        PlacedPage::new(1, Rect::from_min_size(pos2(20.0, 230.0), vec2(200.0, 200.0)), 1.0, (0.0, 200.0)),
+    ];
+    let cards = Rc::new(RefCell::new(Vec::new()));
+    let shown_cards = cards.clone();
+    let shown_pages = pages.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let items: Vec<BalloonItem<'_>> = threads.iter().map(|(thread, page, y)| BalloonItem::thread(thread, *page, Pos2::new(30.0, *y))).collect();
+        let mut state = CommentsPanelState::default();
+        let out = CommentBalloons::new("Comments", &shown_pages, &items, &mut state).place(BalloonPlace::Column).now(Some(3_600)).show(ui);
+        *shown_cards.borrow_mut() = out.cards;
+    });
+    fixture.room(room()).settle();
+    let mut cards = cards.borrow().clone();
+    assert_eq!(cards.len(), anchors.len(), "every thread has a card: {cards:?}");
+    let anchor = |id: ThreadId| anchors.iter().find(|a| ThreadId(a.0) == id).map(|&(_, page, y)| pages[page].rect.top() + y).expect("an anchor");
+    assert!(
+        cards.iter().filter(|(id, _)| *id != ThreadId(4)).any(|(_, rect)| rect.bottom() > pages[1].rect.top()),
+        "the first page's cards run past its foot: {cards:?}"
+    );
+    cards.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+    for pair in cards.windows(2) {
+        assert!(pair[1].1.top() >= pair[0].1.bottom(), "no card lies over another: {cards:?}");
+    }
+    assert!(cards.iter().all(|(id, rect)| rect.top() + 0.5 >= anchor(*id)), "each card is at or below its anchor: {cards:?}");
+}
+
+/// Two pages side by side share one column: the right page's card, anchored near the top, keeps its place above the
+/// left page's cards that sit near the foot, and no card lies over another.
+#[trial]
+fn a_card_beside_a_spread_keeps_its_anchor_when_the_other_pages_cards_are_lower() {
+    let anchors = [(1, 0, 150.0), (2, 0, 160.0), (3, 1, 5.0)];
+    let threads: Vec<(CommentThread, usize, f32)> = anchors.iter().map(|&(id, page, y)| (thread(id, "A comment"), page, y)).collect();
+    let pages = [
+        PlacedPage::new(0, Rect::from_min_size(pos2(20.0, 20.0), vec2(200.0, 200.0)), 1.0, (0.0, 200.0)),
+        PlacedPage::new(1, Rect::from_min_size(pos2(230.0, 20.0), vec2(200.0, 200.0)), 1.0, (0.0, 200.0)),
+    ];
+    let cards = Rc::new(RefCell::new(Vec::new()));
+    let shown_cards = cards.clone();
+    let shown_pages = pages.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let items: Vec<BalloonItem<'_>> = threads.iter().map(|(thread, page, y)| BalloonItem::thread(thread, *page, Pos2::new(30.0, *y))).collect();
+        let mut state = CommentsPanelState::default();
+        let out = CommentBalloons::new("Comments", &shown_pages, &items, &mut state).place(BalloonPlace::Column).now(Some(3_600)).show(ui);
+        *shown_cards.borrow_mut() = out.cards;
+    });
+    fixture.room(room()).settle();
+    let mut cards = cards.borrow().clone();
+    assert_eq!(cards.len(), anchors.len(), "every thread has a card: {cards:?}");
+    let right = cards.iter().find(|(id, _)| *id == ThreadId(3)).map(|(_, rect)| *rect).expect("the right page's card");
+    assert!((right.top() - 25.0).abs() < 0.5, "the right page's card keeps its anchor: {cards:?}");
+    cards.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+    for pair in cards.windows(2) {
+        assert!(pair[1].1.top() >= pair[0].1.bottom(), "no card lies over another: {cards:?}");
+    }
+}
+
 /// Floating cards sit beside the page when the room allows and over its edge when it does not.
 #[trial]
 fn a_floating_card_sits_beside_the_page_when_there_is_room_and_over_its_edge_when_not() {
