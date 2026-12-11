@@ -21,8 +21,24 @@ const VELOCITY: [Option<f64>; 16] =
     [Some(1.0), None, Some(0.4), None, Some(0.8), None, Some(0.0), Some(0.6), Some(1.0), None, None, Some(0.3), Some(0.9), None, Some(0.5), None];
 
 /// Pans from left to right, some steps empty: a centred pan has a bar only its cap shows.
-const PAN: [Option<f64>; 16] =
-    [Some(-1.0), None, Some(-0.5), None, Some(0.0), None, Some(0.5), Some(1.0), Some(0.25), None, None, Some(-0.25), Some(0.0), None, Some(0.75), None];
+const PAN: [Option<f64>; 16] = [
+    Some(-1.0),
+    None,
+    Some(-0.5),
+    None,
+    Some(0.0),
+    None,
+    Some(0.5),
+    Some(1.0),
+    Some(0.25),
+    None,
+    None,
+    Some(-0.25),
+    Some(0.0),
+    None,
+    Some(0.75),
+    None,
+];
 
 /// Shows `lane` over the steps the story keeps under `name`, and applies what it reports, as a host does.
 fn hosted(ui: &mut Ui, data: &mut StoryData, name: &'static str, init: Vec<bool>, lane: impl FnOnce(StepLane<'_>) -> StepLane<'_>) -> StoryOutput {

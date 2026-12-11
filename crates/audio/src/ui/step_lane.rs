@@ -300,9 +300,7 @@ impl<'a> StepLane<'a> {
                 }
             }
             // A bar with no value takes no edit; its Up and Down still stay the step's, as `VerticalArrows` keeps them.
-            None => {
-                while cx.intents().take_move_where(|mv, mods| matches!(mv, NavMove::Up | NavMove::Down) && !mods.lead).is_some() {}
-            }
+            None => while cx.intents().take_move_where(|mv, mods| matches!(mv, NavMove::Up | NavMove::Down) && !mods.lead).is_some() {},
         }
     }
 }

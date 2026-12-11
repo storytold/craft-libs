@@ -479,7 +479,9 @@ fn a_click_on_the_clip_cell_clears_only_a_bound_latch() {
     });
     fixture.room(vec2(160.0, 260.0)).settle();
     assert!(fixture.tree().find_key("lamp.clip").is_empty(), "a clip light alone is no clip part");
-    let cell = |fixture: &Fixture| fixture.tree().find_key("latched.clip").first().and_then(|node| fixture.target(*node)).expect("a bound latch is a clip part");
+    let cell = |fixture: &Fixture| {
+        fixture.tree().find_key("latched.clip").first().and_then(|node| fixture.target(*node)).expect("a bound latch is a clip part")
+    };
     let target = cell(&fixture);
     assert!(latched_room.contains_rect(target.rect), "the clip cell stands in its meter: {:?}", target.rect);
     fixture.click(&target);

@@ -8,9 +8,7 @@ use craft_theme::{
     Mix as _, Stateful, Variant,
     variant::{Emphasis, Tone},
 };
-use craft_ui::contract::{
-    Access, Bind, Common, Component, Cx, MeasureCx, Name, Numeric, PaintUi, PartsCx, Props, Role, Styled as _, WordSetCx as _,
-};
+use craft_ui::contract::{Access, Bind, Common, Component, Cx, MeasureCx, Name, Numeric, PaintUi, PartsCx, Props, Role, Styled as _, WordSetCx as _};
 use craft_ui::primitives::{HAlign, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, Ink, StyleColor, StyleCx, TrackLook, TypeRole, UiTokens};
@@ -522,10 +520,8 @@ impl MeterBridge<'_> {
             pos2((room.max.x - inset).max(room.min.x + inset), (well_bottom - ends).max(room.min.y + ends)),
         );
         let bars_bottom = inner.max.y;
-        let scale = self
-            .scale
-            .as_ref()
-            .filter(|_| labelled && lo.is_finite() && hi.is_finite() && hi > lo && inner.width() >= min_bars + gap + label_width);
+        let scale =
+            self.scale.as_ref().filter(|_| labelled && lo.is_finite() && hi.is_finite() && hi > lo && inner.width() >= min_bars + gap + label_width);
         let available_height = (bars_bottom - inner.min.y).max(0.0);
         let step = scale.and_then(|scale| {
             scale.steps.iter().copied().find(|step| {

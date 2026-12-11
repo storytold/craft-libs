@@ -491,9 +491,14 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for ClipLauncher<'_
             let ring_room = 2.0 * style.ring + style.inset;
             let flow = Flow::new(laid.rect.shrink2(vec2(style.inset, 0.0)), cx.flow.is_rtl());
             let text = flow.span(0.0, (flow.rect().width() - ring_room).max(0.0));
-            let name = Rect::from_min_max(pos2(text.left(), laid.rect.top() + style.inset), pos2(text.right(), laid.rect.top() + style.inset + style.name_line));
-            let mode =
-                Rect::from_min_max(pos2(text.left(), laid.rect.bottom() - style.inset - style.caption_line), pos2(text.right(), laid.rect.bottom() - style.inset));
+            let name = Rect::from_min_max(
+                pos2(text.left(), laid.rect.top() + style.inset),
+                pos2(text.right(), laid.rect.top() + style.inset + style.name_line),
+            );
+            let mode = Rect::from_min_max(
+                pos2(text.left(), laid.rect.bottom() - style.inset - style.caption_line),
+                pos2(text.right(), laid.rect.bottom() - style.inset),
+            );
             draw.text(name, &TextRun::new(slot.name.as_str()).role(TypeRole::Body).color(ink).wrap(Wrap::Elide));
             draw.text(mode, &TextRun::new(slot.mode.as_str()).role(TypeRole::Caption).color(ink).wrap(Wrap::Elide));
             let ring_box = flow.span((flow.rect().width() - 2.0 * style.ring).max(0.0), 2.0 * style.ring);

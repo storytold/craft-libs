@@ -16,7 +16,8 @@ use craft_timeline::ui::{CellMove, TimeAxis, TimeKeys, TimelineRuler, TimelineRu
 use craft_timeline::{ClipEdge, ClipId, EdgeZones, SnapTargets, Tick, TimeDivisions, TimeRange, edge_at, snap_floor, snap_time_except};
 use craft_ui::buttons::{Button, ButtonOutput};
 use craft_ui::contract::{
-    Access, Bind, Common, Component, Cx, Focus as _, GridPlace, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props, Remember as _, Role,
+    Access, Bind, Common, Component, Cx, Focus as _, GridPlace, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props,
+    Remember as _, Role,
 };
 use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
 use craft_ui::runtime::commands::FireSource;

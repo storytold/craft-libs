@@ -369,10 +369,8 @@ impl Component for PianoKeys<'_> {
             .map(|key| (key.key, key.rect));
         // Enter and Space sound the focused key until they come up. An AccessKit click on a key, focused or not, sounds
         // that key: no key-up follows it, so it strikes and releases at once.
-        let clicked = laid
-            .iter()
-            .find(|key| matches!(cx.part_activated(KEY.at(u64::from(key.key))), Some(FireSource::Access)))
-            .map(|key| (key.key, key.rect));
+        let clicked =
+            laid.iter().find(|key| matches!(cx.part_activated(KEY.at(u64::from(key.key))), Some(FireSource::Access))).map(|key| (key.key, key.rect));
         let activated = clicked.is_some() || cx.activation().is_some_and(|activation| activation.by_key);
         let lead = clicked.or(lead);
         let events = Momentary::new().slides(true).read(&cx.ctx, &press, delta, |pos| key_at(&laid, pos), lead, activated);

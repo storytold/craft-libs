@@ -112,7 +112,12 @@ fn phases(events: &[EditEvent<StepEdit>]) -> Vec<GesturePhase> {
 
 /// Each `Update` of `events`, its changes in report order.
 fn updates(events: &[EditEvent<StepEdit>]) -> Vec<Vec<(usize, StepValue)>> {
-    events.iter().filter(|event| event.phase() == Some(GesturePhase::Update)).filter_map(|event| event.value()).map(|edit| edit.changed.clone()).collect()
+    events
+        .iter()
+        .filter(|event| event.phase() == Some(GesturePhase::Update))
+        .filter_map(|event| event.value())
+        .map(|edit| edit.changed.clone())
+        .collect()
 }
 
 /// A press that jumps over several steps in one pass reports each step it crossed and changed once, as one gesture; a
@@ -138,7 +143,8 @@ fn a_fast_sweep_sets_every_crossed_step_once_in_one_gesture_and_a_rerun_adds_not
     let phases = phases(&events);
     assert_eq!(phases.first(), Some(&GesturePhase::Begin), "the press begins the gesture: {phases:?}");
     assert_eq!(phases.last(), Some(&GesturePhase::Commit), "the release commits it: {phases:?}");
-    let (begins, commits) = (phases.iter().filter(|p| **p == GesturePhase::Begin).count(), phases.iter().filter(|p| **p == GesturePhase::Commit).count());
+    let (begins, commits) =
+        (phases.iter().filter(|p| **p == GesturePhase::Begin).count(), phases.iter().filter(|p| **p == GesturePhase::Commit).count());
     assert_eq!((begins, commits), (1, 1), "the whole press is one gesture: {phases:?}");
     let first = events.first().and_then(EditEvent::id);
     assert!(events.iter().all(|event| event.id() == first), "every event carries the press's gesture: {events:?}");
@@ -168,10 +174,7 @@ fn a_fast_sweep_sets_every_crossed_step_once_in_one_gesture_and_a_rerun_adds_not
     lane.fixture.frame(vec![pointer::secondary(to, false)]);
     lane.fixture.frame(Vec::new());
     let erased = lane.take();
-    assert!(
-        updates_and_commit(&erased).all(|(_, value)| *value == StepValue::On(false)),
-        "a secondary sweep switches steps off: {erased:?}"
-    );
+    assert!(updates_and_commit(&erased).all(|(_, value)| *value == StepValue::On(false)), "a secondary sweep switches steps off: {erased:?}");
     let after = lane.steps.borrow().clone();
     assert!((6..=9).all(|n| !after[n]) && (1..=5).all(|n| after[n]), "the secondary sweep erased what it crossed only: {after:?}");
 }
