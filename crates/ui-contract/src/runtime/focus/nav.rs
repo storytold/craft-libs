@@ -954,10 +954,12 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
         Initial::Field => Initial::FirstField,
         initial => initial,
     };
-    let in_body = (initial == Initial::FirstField)
+    let in_body = matches!(initial, Initial::FirstField | Initial::Control)
         .then(|| {
             let body = Lists { stops: &stops[..body.unwrap_or(stops.len()).min(stops.len())], ..lists };
-            body.entries(|_| true, true).into_iter().next().map(|entry| entry.arrival().clone())
+            let mut entries = body.entries(|_| true, true).into_iter().map(|entry| entry.arrival().clone());
+            // `Control` passes over the fields a key types into.
+            entries.find(|rec| initial != Initial::Control || !rec.stop.text)
         })
         .flatten();
     let pick = match initial {
@@ -968,6 +970,7 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
             stops.iter().find(|rec| rec.stop.text && !rec.stop.press_only).or_else(|| stops.iter().find(|rec| rec.stop.default)).or(in_body.as_ref())
         }
         Initial::Key(name) => stops.iter().find(|rec| rec.stop.name == Some(name)),
+        Initial::Control => in_body.as_ref(),
         _ => None,
     };
     match pick.cloned() {
@@ -1054,6 +1057,7 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
         keys,
         menu_bar: std::mem::take(&mut state.menu_bar),
         menu_bar_by_claim: std::mem::take(&mut state.menu_bar_by_claim),
+        menu_bar_without_alt: std::mem::take(&mut state.menu_bar_without_alt),
         canvas: if stop.is_none() { state.stops.iter().find(|rec| rec.stop.keys.chrome_key).map(|rec| rec.stop.id) } else { None },
         foreign: false,
         tab_in_egui: false,

@@ -6,6 +6,8 @@
 //!
 //! The filterbank is computed here, not loaded from a file.
 
+use std::sync::OnceLock;
+
 /// FFT size (25 ms).
 pub const N_FFT: usize = 400;
 /// Hop length (10 ms).
@@ -80,7 +82,7 @@ pub fn power_spectrum(audio: &[f32]) -> Result<(usize, Vec<f32>), String> {
         audio[j as usize]
     };
     let frames = n / HOP; // the last centred frame (n / HOP + 1) is dropped
-    let window: Vec<f32> = (0..N_FFT).map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / N_FFT as f64).cos()) as f32).collect();
+    let window = hann_window();
     let (cos, sin) = twiddles();
     let mut out = zeroed(cells(frames, N_BINS, "power spectrum")?, "power spectrum")?;
     let work = |f: usize, row: &mut [f32]| {
@@ -106,24 +108,50 @@ pub fn power_spectrum(audio: &[f32]) -> Result<(usize, Vec<f32>), String> {
     Ok((frames, out))
 }
 
-fn twiddles() -> (Vec<f32>, Vec<f32>) {
-    let mut c = vec![0f32; N_BINS * N_FFT];
-    let mut s = vec![0f32; N_BINS * N_FFT];
-    for k in 0..N_BINS {
-        for i in 0..N_FFT {
-            // index the angle table by (k·i mod N) so the f64 argument stays small and exact
-            let a = 2.0 * std::f64::consts::PI * ((k * i) % N_FFT) as f64 / N_FFT as f64;
-            c[k * N_FFT + i] = a.cos() as f32;
-            s[k * N_FFT + i] = -a.sin() as f32;
+fn hann_window() -> &'static [f32] {
+    static WINDOW: OnceLock<Vec<f32>> = OnceLock::new();
+    WINDOW.get_or_init(|| (0..N_FFT).map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / N_FFT as f64).cos()) as f32).collect())
+}
+
+fn twiddles() -> &'static (Vec<f32>, Vec<f32>) {
+    static TWIDDLES: OnceLock<(Vec<f32>, Vec<f32>)> = OnceLock::new();
+    TWIDDLES.get_or_init(|| {
+        let mut c = vec![0f32; N_BINS * N_FFT];
+        let mut s = vec![0f32; N_BINS * N_FFT];
+        for k in 0..N_BINS {
+            for i in 0..N_FFT {
+                // index the angle table by (k·i mod N) so the f64 argument stays small and exact
+                let a = 2.0 * std::f64::consts::PI * ((k * i) % N_FFT) as f64 / N_FFT as f64;
+                c[k * N_FFT + i] = a.cos() as f32;
+                s[k * N_FFT + i] = -a.sin() as f32;
+            }
         }
+        (c, s)
+    })
+}
+
+fn mel_filters_cached(n_mels: usize) -> std::borrow::Cow<'static, [f32]> {
+    match n_mels {
+        40 => {
+            static F40: OnceLock<Vec<f32>> = OnceLock::new();
+            std::borrow::Cow::Borrowed(F40.get_or_init(|| mel_filters(40)))
+        }
+        80 => {
+            static F80: OnceLock<Vec<f32>> = OnceLock::new();
+            std::borrow::Cow::Borrowed(F80.get_or_init(|| mel_filters(80)))
+        }
+        128 => {
+            static F128: OnceLock<Vec<f32>> = OnceLock::new();
+            std::borrow::Cow::Borrowed(F128.get_or_init(|| mel_filters(128)))
+        }
+        _ => std::borrow::Cow::Owned(mel_filters(n_mels)),
     }
-    (c, s)
 }
 
 /// Mel energies `n_mels × frames` (row-major by mel band, like Whisper's input) before the log.
 pub fn mel_energies(audio: &[f32], n_mels: usize) -> Result<(usize, Vec<f32>), String> {
     let (frames, pow) = power_spectrum(audio)?;
-    let filters = mel_filters(n_mels);
+    let filters = mel_filters_cached(n_mels);
     let mut out = zeroed(cells(n_mels, frames, "mel spectrogram")?, "mel spectrogram")?;
     for f in 0..frames {
         let p = &pow[f * N_BINS..(f + 1) * N_BINS];
