@@ -1,7 +1,7 @@
 //! Drag and drop: what a reorder of the list means for layers, effects and Smart Filters, the
 //! payload that footer buttons accept, and the stacking commands.
 
-use craft_behavior::{Cursor, DropOperation, EditEvent, IconId, Mixed, PaintedCursor};
+use craft_behavior::{Cursor, DisplayOrder, DropOperation, EditEvent, IconId, Mixed, PaintedCursor};
 use craft_keymap::Mods;
 use craft_ui::contract::{DropAt, ListDrag, ReorderMove};
 use std::sync::Arc;
@@ -189,23 +189,34 @@ pub(super) fn layer_drop<K: Clone + PartialEq>(
 }
 
 /// Whether the dragged rows may land before position `insert` of the display order, with the pointer over `over` and
-/// the modifiers held during the hover (Alt copies, as the list's reorder rule does). `center` tells whether a drop
-/// in the middle of the row at a position lands inside it.
+/// the modifiers held during the hover (Alt copies, as the list's reorder rule does). `rows` are the displayed rows,
+/// `order` their keys.
 pub(super) fn accepts_drop<T: LayerTree>(
     tree: &T,
     drag: &ListDrag<LayerRowKey<T::Id>>,
+    rows: &dyn DisplayOrder<LayerRowKey<T::Id>>,
     order: &[LayerRowKey<T::Id>],
     (over, insert): (Option<&LayerRowKey<T::Id>>, usize),
     mods: Mods,
-    center: &dyn Fn(usize) -> bool,
 ) -> bool {
     let moved_before = order[..insert.min(order.len())].iter().filter(|key| drag.keys.contains(key)).count();
     let mv = ReorderMove::new(drag.grabbed.clone(), drag.keys.clone(), insert.saturating_sub(moved_before), mods.alt);
+    // Below a layer's effects or Smart Filter rows, where a row at their depth follows, the list's gap has one depth
+    // and lands in the row that holds both: give the move that parent, so the drop checked is the one released (into a
+    // group at its first slot).
+    let level = insert
+        .checked_sub(1)
+        .filter(|&above| insert < order.len() && sub_row_owner(order.get(above), &drag.keys).is_some() && rows.depth(above) == rows.depth(insert));
+    let mv = match level.and_then(|above| (0..above).rev().find(|&row| rows.depth(row) < rows.depth(above))) {
+        Some(holder) => mv.in_group(Some(order[holder].clone())),
+        None => mv,
+    };
     // Layers land above or among a layer's effects or Smart Filter rows only by a drop onto that layer's row, which
     // goes into it.
     if let Some(owner) = sub_row_owner(order.get(insert), &drag.keys).filter(|_| drag.keys.iter().all(LayerRowKey::is_layer)) {
-        let onto =
-            insert.checked_sub(1).is_some_and(|row| over == Some(&order[row]) && over == Some(&LayerRowKey::Layer(owner.clone())) && center(row));
+        let onto = insert
+            .checked_sub(1)
+            .is_some_and(|row| over == Some(&order[row]) && over == Some(&LayerRowKey::Layer(owner.clone())) && rows.allows_center_drop(row));
         return onto && tree.accepts_drop(&mv.in_group(Some(LayerRowKey::Layer(owner.clone()))), mods);
     }
     let parent_of = |id: &T::Id| tree.parent(id);

@@ -2,10 +2,11 @@
 
 use craft_behavior::edit_history::Step;
 use craft_behavior::{EditEvent, EditHistory, Mixed, SelectionChange};
+use craft_keymap::Mods;
 use craft_layers::ui::mock::{FakeLayers, effects};
 use craft_layers::ui::panel::{LayerColumn, LayerDrop, LayerPosition, LayerToggle, LayersEvent, LayersPanel};
-use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerSelection};
-use craft_ui::contract::{MemoProps, MemoView, Outbox, Tracked};
+use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerProperties, LayerRowKey, LayerSelection, LayerTree, SubRowGroup, SubRows};
+use craft_ui::contract::{Entry, MemoProps, MemoView, Outbox, PlainData, ReorderMove, Tracked};
 use craft_ui::runtime::drag::{self, DropMark};
 use craft_ui::testing::access::focused_key;
 use craft_ui::testing::focus::AccessActionKind;
@@ -419,5 +420,76 @@ fn below_an_open_groups_effects_a_drop_lands_first_inside_it() {
     for (name, share) in [("Stroke", 0.9), ("Inside", 0.1)] {
         let to = at(&row(&fixture, name), share);
         assert_eq!(dropped(&mut fixture, &app, from, to), Some((vec![source], group, LayerPosition::Into, false)), "{name} at {share}");
+    }
+}
+
+/// A host that takes no layer into `group` and every other drop.
+#[derive(PlainData)]
+struct RefusesGroup {
+    tree: FakeLayers,
+    group: u32,
+}
+
+impl LayerTree for RefusesGroup {
+    type Id = u32;
+
+    fn children(&self, parent: Option<&u32>) -> Vec<u32> {
+        self.tree.children(parent)
+    }
+
+    fn parent(&self, id: &u32) -> Option<u32> {
+        self.tree.parent(id)
+    }
+
+    fn is_open(&self, id: &u32) -> bool {
+        self.tree.is_open(id)
+    }
+
+    fn effects_open(&self, id: &u32) -> bool {
+        self.tree.effects_open(id)
+    }
+
+    fn info(&self, id: &u32) -> LayerInfo {
+        self.tree.info(id)
+    }
+
+    fn selection(&self) -> LayerSelection<u32> {
+        self.tree.selection()
+    }
+
+    fn sub_rows(&self, id: &u32, group: SubRowGroup) -> Option<SubRows> {
+        self.tree.sub_rows(id, group)
+    }
+
+    fn properties(&self) -> Option<LayerProperties> {
+        self.tree.properties()
+    }
+
+    fn blend_modes(&self, group: bool, current: &str) -> Vec<Entry<String>> {
+        self.tree.blend_modes(group, current)
+    }
+
+    fn accepts_drop(&self, mv: &ReorderMove<LayerRowKey<u32>>, _mods: Mods) -> bool {
+        mv.parent != Some(LayerRowKey::Layer(self.group))
+    }
+}
+
+/// Below an open group's effects rows the drop the host is asked about is the one released: a host that takes nothing
+/// into the group gets no drop there, where the release would land inside it. (storytold/photocraft#21376)
+#[trial]
+fn below_a_groups_effects_the_host_is_asked_about_the_drop_released() {
+    let (tree, group, _) = styled_group(true);
+    let tree = Tracked::new(RefusesGroup { tree, group });
+    let events: Rc<RefCell<Vec<LayersEvent<u32>>>> = Rc::default();
+    let sink = Rc::clone(&events);
+    let mut fixture = Fixture::new(move |ui| sink.borrow_mut().extend(LayersPanel::new(&tree).show(ui).events));
+    fixture.room(PANEL);
+    fixture.settle();
+    let from = row(&fixture, "Dragged").center();
+    for (name, share) in [("Stroke", 0.9), ("Inside", 0.1)] {
+        events.borrow_mut().clear();
+        let to = at(&row(&fixture, name), share);
+        drag_to(&mut fixture, from, to);
+        assert_eq!(layer_drop(&events.borrow()), None, "{name} at {share}");
     }
 }
