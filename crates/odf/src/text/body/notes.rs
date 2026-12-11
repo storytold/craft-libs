@@ -93,6 +93,13 @@ pub(in crate::text) struct OpenNote {
     pub(in crate::text) tables: usize,
     pub(in crate::text) cells: usize,
     pub(in crate::text) lists_saved: usize,
+    /// The index entries open in the paragraph put aside, which its own text doesn't end.
+    pub(in crate::text) index_marks: Vec<(String, (Option<String>, Option<String>), (usize, usize))>,
+    /// The drawing ids of the shapes in the text put aside (see [`super::Body::story_shapes`]):
+    /// a connector in this note's text is glued only to shapes in it.
+    pub(in crate::text) story_shapes: std::collections::HashSet<u32>,
+    /// The text box this one (a shape's text) is in, put aside while it is read.
+    pub(in crate::text) outer: Option<Box<OpenNote>>,
 }
 
 /// A text field being read ([`super::fields`]).
@@ -214,6 +221,8 @@ impl Body<'_> {
             comment: None,
             text_box: None,
             para: self.para.take(),
+            index_marks: std::mem::take(&mut self.index_marks),
+            story_shapes: std::mem::take(&mut self.story_shapes),
             fmt: std::mem::take(&mut self.fmt),
             xml_space_end: std::mem::take(&mut self.xml_space_end),
             para_cont: std::mem::take(&mut self.para_cont),
@@ -224,6 +233,7 @@ impl Body<'_> {
             tables: self.tables.len(),
             cells: self.cells.len(),
             lists_saved: self.lists_saved.len(),
+            outer: self.note.take().map(Box::new),
         };
         self.containers.push(Vec::new());
         self.note = Some(note);
@@ -233,7 +243,9 @@ impl Body<'_> {
     /// aside, which goes on. Tables and cells the note left open (malformed) are dropped.
     pub(in crate::text) fn end_note(&mut self) {
         self.end_para();
-        let Some(n) = self.note.take() else { return };
+        let Some(mut n) = self.note.take() else { return };
+        // A shape's text in a text box ended: the text box's goes on.
+        self.note = n.outer.take().map(|o| *o);
         self.tables.truncate(n.tables);
         self.cells.truncate(n.cells);
         self.formulas.truncate(n.cells);
@@ -242,6 +254,8 @@ impl Body<'_> {
         self.containers.truncate(n.containers + 1);
         let blocks = if self.containers.len() > n.containers { self.containers.pop().unwrap_or_default() } else { Vec::new() };
         self.para = n.para;
+        self.index_marks = n.index_marks;
+        self.story_shapes = n.story_shapes;
         self.fmt = n.fmt;
         self.xml_space_end = n.xml_space_end;
         self.para_cont = n.para_cont;
