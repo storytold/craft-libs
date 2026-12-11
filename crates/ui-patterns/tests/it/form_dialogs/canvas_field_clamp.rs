@@ -1,6 +1,7 @@
 //! Keyboard commits in Canvas Size keep the field and resulting pixel size in agreement.
 
 use craft_behavior::PixelSize;
+use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{CanvasSize, CanvasSizeValues, HostedCanvasSize};
 use craft_ui::runtime::env::UnitKind;
@@ -12,10 +13,14 @@ use std::rc::Rc;
 /// A 400 × 300 px document at the dialog's default 72 ppi, measured in photocraft#14580.
 const SIZE: PixelSize = PixelSize::new(400, 300);
 
+fn build_canvas(values: Bind<'_, CanvasSizeValues>) -> CanvasSize<'_> {
+    CanvasSize::new(values)
+}
+
 fn check_fields(unit: UnitKind, relative: bool, cases: &[(&str, &str, f64)], expected: PixelSize) {
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let values = CanvasSizeValues::new(SIZE).unit(unit).relative(relative);
-    host.borrow_mut().open(HostedCanvasSize::new(values, |values| CanvasSize::new(values)));
+    host.borrow_mut().open(HostedCanvasSize::new(values, build_canvas));
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
     fixture.room(vec2(1400.0, 1000.0)).idle(10);
