@@ -218,10 +218,9 @@ pub fn filter_work(tree: &usvg::Tree, ts: Transform, max_work: u64, max_visits: 
 /// `ts` maps document coordinates to pixels; do not apply the node's ancestors a second time.
 /// Sibling nodes outside the selection are not charged.
 pub fn check_node_filter_cost(node: &usvg::Node, ts: Transform, max_work: u64, max_visits: usize, max_depth: usize) -> Result<u64, Refusal> {
-    let mut visits = max_visits.saturating_sub(1);
-    if visits == 0 {
-        return checked_filter_work(u64::MAX, visits, max_work);
-    }
+    let Some(mut visits) = max_visits.checked_sub(1) else {
+        return checked_filter_work(u64::MAX, 0, max_work);
+    };
     let children = match node {
         usvg::Node::Group(group) => filter_cost(group, ts, 0, &mut visits, max_depth),
         _ => 0,
@@ -301,6 +300,8 @@ fn referenced_filter_cost(node: &usvg::Node, base: Transform, rec: usize, visits
                 }
             }
         }
+        // usvg already embeds the text's absolute transform in its flattened outlines.
+        usvg::Node::Text(text) => visit(text.flattened(), base),
         _ => node.subroots(|root| visit(root, world)),
     }
     cost
@@ -604,7 +605,8 @@ mod filter_work_tests {
         let ts = Transform::default();
         let visits = 100;
         let depth = 10;
-        assert_eq!(check_node_filter_cost(plain, ts, 0, visits, depth), Ok(0));
+        assert_eq!(check_node_filter_cost(plain, ts, 0, 1, depth), Ok(0));
+        assert!(check_node_filter_cost(plain, ts, 0, 0, depth).is_err());
         assert!(filter_work(&tree, ts, 0, visits, depth).is_err());
         let cost = check_node_filter_cost(filtered, ts, 1_000_000_000, visits, depth).unwrap();
         assert!(cost > 0);
@@ -633,6 +635,38 @@ mod filter_work_tests {
         let ts = Transform::default();
         assert!(check_node_filter_cost(path, ts, 1_000_000_000, 100, 10).unwrap() > 0);
         assert!(check_node_filter_cost(path, ts, u64::MAX, 100, 0).is_err());
+    }
+
+    #[cfg(feature = "tree-render")]
+    #[test]
+    fn flattened_text_and_paths_charge_patterns_at_the_same_document_scale() {
+        let mut options = usvg::Options::default();
+        options.fontdb_mut().load_font_data(include_bytes!("../../../font-subset/tests/data/abel/Abel-Regular.ttf").to_vec());
+        let tree = usvg::Tree::from_str(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+              <defs>
+                <filter id="soft" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                  <feMorphology operator="dilate" radius="20"/>
+                </filter>
+                <pattern id="tile" patternUnits="userSpaceOnUse" width="64" height="64">
+                  <g filter="url(#soft)"><rect width="64" height="64"/></g>
+                </pattern>
+              </defs>
+              <g transform="scale(0.5)">
+                <rect id="path" width="48" height="48" fill="url(#tile)"/>
+                <text id="text" x="24" y="48" font-family="Abel" font-size="32" fill="url(#tile)">A</text>
+              </g>
+            </svg>"#,
+            &options,
+        )
+        .unwrap();
+        let text = tree.node_by_id("text").unwrap();
+        assert!(matches!(text, usvg::Node::Text(_)), "use usvg's actual flattened text path");
+        let path = tree.node_by_id("path").unwrap();
+        let ts = Transform::default();
+        let work = check_node_filter_cost(path, ts, 1_000_000, 100, 10).unwrap();
+        assert!(work > 0);
+        assert_eq!(check_node_filter_cost(text, ts, 1_000_000, 100, 10), Ok(work));
     }
 
     #[test]
