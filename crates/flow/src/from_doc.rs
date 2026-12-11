@@ -310,7 +310,7 @@ fn rich_inlines(doc: &Document, o: &InlineObject, f: &Fmt, opts: FlowOpts, links
         InlineObject::NoteRef { kind, id, custom } if opts.notes => {
             // The note's content without its own mark (a note holds no notes).
             let story = doc.parts.get(id).map(|part| &part.blocks);
-            let mut blocks = story.map(|b| flow_blocks(doc, b, 0, FlowOpts { notes: false, ..opts }, links)).unwrap_or_default();
+            let mut blocks = story.map(|b| flow_blocks(doc, b, 0, FlowOpts { notes: false, ..opts }, None, links)).unwrap_or_default();
             // The space after the mark is the mark's (see `to_doc`'s `note`); a tab or more
             // spaces there are the note's own.
             if let Some(FBlock::Para(first)) = blocks.first_mut() {
@@ -410,7 +410,7 @@ fn drawing_inline(doc: &Document, o: &InlineObject, opts: FlowOpts, depth: usize
             };
             let inner = FlowOpts { notes: false, comments: false, boxes: false, ..opts };
             let part = story.and_then(|id| doc.parts.get(&id));
-            let blocks = part.map(|p| flow_blocks(doc, &p.blocks, 0, inner, links)).unwrap_or_default();
+            let blocks = part.map(|p| flow_blocks(doc, &p.blocks, 0, inner, None, links)).unwrap_or_default();
             let look = BoxLook {
                 fill: fill.clone().filter(|_| kind != ShapeKind::Line),
                 line: stroke.filter(|_| stroke_width.is_finite() && *stroke_width > 0.0).map(|c| (c, stroke_width.min(12.0))),
@@ -479,7 +479,7 @@ fn kept_float(f: &craft_wordmodel::para::Float) -> Option<Box<craft_wordmodel::p
 
 fn flow_comment(doc: &Document, c: &craft_wordmodel::Comment, parent: Option<u32>, opts: FlowOpts, links: &mut DrawingLinks) -> FComment {
     let story = doc.parts.get(&c.part).map(|p| &p.blocks);
-    let blocks = story.map(|b| flow_blocks(doc, b, 0, FlowOpts { notes: false, comments: false, ..opts }, links)).unwrap_or_default();
+    let blocks = story.map(|b| flow_blocks(doc, b, 0, FlowOpts { notes: false, comments: false, ..opts }, None, links)).unwrap_or_default();
     FComment { author: c.author.clone(), initials: c.initials.clone(), date: c.date.clone(), resolved: c.resolved, parent, blocks }
 }
 
@@ -510,6 +510,32 @@ fn flow_list(doc: &Document, kind: Kind, list: Option<ListInfo>, p: &Paragraph, 
     Some(li)
 }
 
+/// The spacing, line spacing and indents a paragraph has as they resolve in its document: the
+/// document defaults, the table style's paragraph formatting in a table cell (`table`), the style
+/// chain and the paragraph's own formatting, as layout resolves them. Formats that don't carry the
+/// document's styles (HTML, RTF) need these to show it the same. A list paragraph leaves its
+/// indents to the list.
+fn resolved_spacing(doc: &Document, p: &Paragraph, listed: bool, table: Option<&ParaProps>) -> Spacing {
+    let r = doc.styles.resolve_para_in(&p.props, table);
+    let pt = |v: f32| v.is_finite().then(|| v.clamp(-1584.0, 1584.0));
+    let indent = |v: f32| if listed { None } else { pt(v) };
+    Spacing {
+        before: pt(r.space_before),
+        after: pt(r.space_after),
+        line: Some(r.line_spacing),
+        left: indent(r.indent_left),
+        right: indent(r.indent_right),
+        first: indent(r.indent_first),
+        before_auto: r.before_auto,
+        after_auto: r.after_auto,
+    }
+}
+
+/// [`resolved_spacing`] when `opts` asks for it, else what the paragraph sets itself.
+fn para_spacing(doc: &Document, p: &Paragraph, listed: bool, table: Option<&ParaProps>, opts: FlowOpts) -> Spacing {
+    if opts.spacing { resolved_spacing(doc, p, listed, table) } else { direct_spacing(&p.props) }
+}
+
 /// The spacing and indents a paragraph sets itself (its style's are not included).
 fn direct_spacing(p: &craft_wordmodel::props::ParaProps) -> Spacing {
     Spacing {
@@ -534,15 +560,16 @@ fn shown_text(o: &InlineObject) -> &str {
 }
 
 pub fn flow_paras(doc: &Document, p: &Paragraph) -> Vec<Para> {
-    flow_paras_in(doc, p, FlowOpts::default(), &mut DrawingLinks::default())
+    flow_paras_in(doc, p, FlowOpts::default(), None, &mut DrawingLinks::default())
 }
 
 /// [`flow_paras`]; `tracked` keeps tracked changes: deleted text stays, and text carries its
 /// insertion and deletion marks.
-fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut DrawingLinks) -> Vec<Para> {
+fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, table: Option<&ParaProps>, links: &mut DrawingLinks) -> Vec<Para> {
     let tracked = opts.tracked;
     let (kind, list) = para_kind(doc, p);
     let list = flow_list(doc, kind, list, p, opts);
+    let spacing = para_spacing(doc, p, list.is_some(), table, opts);
     let mut done: Vec<Para> = Vec::new();
     // A side of width 0 (a DOCX border without `w:sz`) is drawn at the thinnest line here: no
     // format below has a border that is drawn and still takes no room (storytold/wordcraft#5065).
@@ -556,7 +583,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
         page_break: p.props.page_break_before.unwrap_or(false),
         keep_next: p.props.keep_next.unwrap_or(false),
         inlines: Vec::new(),
-        spacing: direct_spacing(&p.props),
+        spacing,
         borders,
         section: None,
         mark_ins: None,
@@ -607,7 +634,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
                         page_break: true,
                         keep_next: p.props.keep_next.unwrap_or(false),
                         inlines: Vec::new(),
-                        spacing: direct_spacing(&p.props),
+                        spacing,
                         borders,
                         section: None,
                         mark_ins: None,
@@ -1010,11 +1037,11 @@ type ItemText = [Option<f32>; 9];
 /// item's text: one moved out of it (Enter, then Decrease Indent to the margin, the ruler, the
 /// Paragraph dialog…) is body text after the list. Asked of the paragraph itself, so whichever
 /// command moved it, the paragraph is where it shows.
-fn flow_paras_at(doc: &Document, p: &Paragraph, opts: FlowOpts, at: &mut ItemText, links: &mut DrawingLinks) -> Vec<Para> {
+fn flow_paras_at(doc: &Document, p: &Paragraph, opts: FlowOpts, table: Option<&ParaProps>, at: &mut ItemText, links: &mut DrawingLinks) -> Vec<Para> {
     let rp = doc.styles.resolve_para(&p.props);
     // (Its own indent, or its style's.)
     let left = rp.indent_left;
-    let mut paras = flow_paras_in(doc, p, opts, links);
+    let mut paras = flow_paras_in(doc, p, opts, table, links);
     if let Some(n) = rp.numbering.filter(|n| n.num != 0) {
         // The paragraph's own indent, else its level's, else its style's (as Word places it).
         let level = doc.numbering.level(n.num, n.level).map(|l| l.indent);
@@ -1043,7 +1070,7 @@ fn flow_paras_at(doc: &Document, p: &Paragraph, opts: FlowOpts, at: &mut ItemTex
     paras
 }
 
-fn flow_blocks(doc: &Document, bl: &Blocks, depth: usize, tracked: FlowOpts, links: &mut DrawingLinks) -> Vec<FBlock> {
+fn flow_blocks(doc: &Document, bl: &Blocks, depth: usize, tracked: FlowOpts, table: Option<&ParaProps>, links: &mut DrawingLinks) -> Vec<FBlock> {
     let mut out = Vec::new();
     let mut skip = 0usize;
     let mut at: ItemText = [None; 9];
@@ -1061,7 +1088,7 @@ fn flow_blocks(doc: &Document, bl: &Blocks, depth: usize, tracked: FlowOpts, lin
             let from = out.len();
             for b in bl.get(i..i + ix.0).unwrap_or(&[]) {
                 if let Block::Para(p) = &**b {
-                    out.extend(flow_paras_at(doc, p, tracked, &mut at, links).into_iter().map(FBlock::Para));
+                    out.extend(flow_paras_at(doc, p, tracked, table, &mut at, links).into_iter().map(FBlock::Para));
                 }
             }
             let n = out.len() - from;
@@ -1072,12 +1099,13 @@ fn flow_blocks(doc: &Document, bl: &Blocks, depth: usize, tracked: FlowOpts, lin
             continue;
         }
         match &**b {
-            Block::Para(p) => out.extend(flow_paras_at(doc, p, tracked, &mut at, links).into_iter().map(FBlock::Para)),
+            Block::Para(p) => out.extend(flow_paras_at(doc, p, tracked, table, &mut at, links).into_iter().map(FBlock::Para)),
             Block::Table(t) if depth < MAX_DEPTH => out.push(FBlock::Table(flow_table(doc, t, depth, tracked, links))),
             Block::Table(t) => {
+                let style = t.props.style.as_deref().and_then(|id| doc.styles.table_style(id)).map(|s| s.para);
                 for r in &t.rows {
                     for c in &r.cells {
-                        out.extend(flow_blocks(doc, &c.blocks, depth, tracked, links));
+                        out.extend(flow_blocks(doc, &c.blocks, depth, tracked, style.as_ref(), links));
                     }
                 }
             }
@@ -1212,6 +1240,7 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts, links:
     let mut rows = Vec::new();
     // Formats that keep cell formatting get the table style's and the table's borders cell by cell.
     let style = t.props.style.as_deref().and_then(|id| doc.styles.table_style(id));
+    let table_para = style.as_ref().map(|s| s.para.clone());
     let bake = tracked.paras;
     let ncols =
         t.rows.iter().map(|r| r.first_grid() + r.cells.iter().map(|c| c.span()).sum::<usize>() + r.grid_after()).max().unwrap_or(0).max(t.grid.len());
@@ -1238,8 +1267,10 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts, links:
                 }
             }
             let blocks = match &styled {
-                Some(st) => flow_blocks(doc, &with_cell_text(doc, &c.blocks, &st.chr, st.align, &st.para), depth + 1, tracked, links),
-                None => flow_blocks(doc, &c.blocks, depth + 1, tracked, links),
+                Some(st) => {
+                    flow_blocks(doc, &with_cell_text(doc, &c.blocks, &st.chr, st.align, &st.para), depth + 1, tracked, table_para.as_ref(), links)
+                }
+                None => flow_blocks(doc, &c.blocks, depth + 1, tracked, table_para.as_ref(), links),
             };
             cells.push(Cell {
                 blocks,
@@ -1333,13 +1364,13 @@ pub fn from_doc_with(doc: &Document, opts: FlowOpts) -> Flow {
 
 /// `blocks` of `doc` (a header, footer or note) as flow blocks, keeping what `opts` asks for.
 pub fn part_flow(doc: &Document, blocks: &Blocks, opts: FlowOpts) -> Vec<FBlock> {
-    flow_blocks(doc, blocks, 0, opts, &mut DrawingLinks::default())
+    flow_blocks(doc, blocks, 0, opts, None, &mut DrawingLinks::default())
 }
 
 fn flow_of(doc: &Document, tracked: FlowOpts) -> Flow {
     let c = &doc.core;
     Flow {
-        blocks: flow_blocks(doc, &doc.body, 0, tracked, &mut DrawingLinks::default()),
+        blocks: flow_blocks(doc, &doc.body, 0, tracked, None, &mut DrawingLinks::default()),
         meta: Meta {
             title: c.title.clone(),
             author: c.creator.clone(),
@@ -1453,7 +1484,7 @@ mod drawing_link_tests {
         // Use the real conversion consumer near its existing limit, without a
         // 64 MiB fixture. Both groups and both paragraphs share this same counter.
         let mut links = DrawingLinks { bytes: MAX_RUN_STRINGS - 14 };
-        let blocks = flow_blocks(&doc, &doc.body, 0, FlowOpts { boxes: true, paras: true, ..Default::default() }, &mut links);
+        let blocks = flow_blocks(&doc, &doc.body, 0, FlowOpts { boxes: true, paras: true, ..Default::default() }, None, &mut links);
         assert_eq!(blocks.len(), 2);
         let FBlock::Para(first) = &blocks[0] else { panic!() };
         let FBlock::Para(second) = &blocks[1] else { panic!() };

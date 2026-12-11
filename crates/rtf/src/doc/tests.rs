@@ -2342,7 +2342,8 @@ fn saving_keeps_prior_paragraph_spacing() {
             assert_eq!(doc.revisions, revisions);
             let p = doc.body[0].as_para().unwrap();
             assert_eq!(p.props.align, Some(Align::Center));
-            assert_eq!(p.props.space_before, None, "old properties must not become current properties");
+            // The current paragraph writes its own resolved spacing, never the old one.
+            assert_ne!(p.props.line_spacing, expected.line_spacing, "old properties must not become current properties");
             assert_eq!(doc.body[1].as_para().unwrap().text, "Neighbor");
         }
     }
@@ -2368,8 +2369,12 @@ fn prior_zero_line_spacing_is_explicit_and_scoped() {
         let mut doc = prior_layout_document(words);
         for _ in 0..3 {
             assert_eq!(prior_props(&doc).line_spacing, expected, "{words}");
-            assert_eq!(doc.body[0].as_para().unwrap().props.line_spacing, None);
-            assert_eq!(doc.body[1].as_para().unwrap().props.line_spacing, None);
+            // The paragraphs write their own resolved line spacing, never the old one.
+            for p in &doc.body {
+                if expected.is_some() {
+                    assert_ne!(p.as_para().unwrap().props.line_spacing, expected, "{words}");
+                }
+            }
             doc = import(export(&doc).as_bytes()).unwrap();
         }
     }
@@ -2386,7 +2391,7 @@ fn prior_exact_spacing_below_the_supported_minimum_keeps_its_rule() {
         for _ in 0..2 {
             doc = import(export(&doc).as_bytes()).unwrap();
             assert_eq!(prior_props(&doc).line_spacing, Some(LineSpacing::Exactly(0.7)), "{value}");
-            assert_eq!(doc.body[0].as_para().unwrap().props.line_spacing, None);
+            assert_ne!(doc.body[0].as_para().unwrap().props.line_spacing, Some(LineSpacing::Exactly(0.7)), "the old rule is not the current one");
             assert_eq!(doc.body[1].as_para().unwrap().text, "Neighbor");
         }
     }
@@ -2434,4 +2439,97 @@ fn metadata_text_controls_keep_punctuation_and_use_the_selected_font_code_page()
             .unwrap();
     assert_eq!(flow.meta.title, "A—аà");
     assert_eq!(texts(&flow), ["Normal:Body"]);
+}
+
+/// The RTF writes each paragraph's resolved spacing, line spacing and indents, and reading it back
+/// gives the same ones, including where they come from the style and the table style.
+#[test]
+fn spacing_resolved_from_styles_survives_a_save() {
+    use craft_wordmodel::props::LineSpacing;
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+    let mut d = Document::new();
+    if let Some(normal) = Arc::make_mut(&mut d.styles).styles.iter_mut().find(|s| s.id == "Normal") {
+        normal.para.space_before = Some(7.0);
+        normal.para.indent_right = Some(9.0);
+    }
+    let mut own = Paragraph::with_text("own", CharProps::default());
+    own.props.line_spacing = Some(LineSpacing::AtLeast(16.0));
+    own.props.indent_first = Some(-12.0);
+    let mut table = Table::new(1, 1, 200.0);
+    table.props.style = Some("TableGrid".into());
+    if let Some(c) = table.rows.first_mut().and_then(|r| r.cells.first_mut()) {
+        c.blocks = vec![para_block(Paragraph::with_text("cell", CharProps::default()))];
+    }
+    d.body = vec![para_block(own), Arc::new(Block::Table(table)), para_block(Paragraph::with_text("after", CharProps::default()))];
+    let back = import(export(&d).as_bytes()).unwrap();
+    let resolved = |doc: &Document, text: &str| {
+        let mut found = None;
+        let mut visit = |p: &Paragraph| {
+            if p.text == text {
+                found = Some(doc.styles.resolve_para(&p.props));
+            }
+        };
+        for b in &doc.body {
+            match &**b {
+                Block::Para(p) => visit(p),
+                Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks).for_each(|b| {
+                    if let Block::Para(p) = &**b {
+                        visit(p);
+                    }
+                }),
+            }
+        }
+        found.map(|r| (r.space_before, r.space_after, r.line_spacing, r.indent_right, r.indent_first))
+    };
+    let tables = |doc: &Document, text: &str| {
+        let flow = craft_flow::from_doc_with(doc, craft_flow::FlowOpts { spacing: true, ..Default::default() });
+        let mut sp = None;
+        for b in &flow.blocks {
+            match b {
+                FBlock::Para(p) if p.text() == text => sp = Some(p.spacing),
+                FBlock::Table(t) => {
+                    for p in t.rows.iter().flatten().flat_map(|c| &c.blocks) {
+                        if let FBlock::Para(p) = p
+                            && p.text() == text
+                        {
+                            sp = Some(p.spacing);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        sp
+    };
+    for text in ["own", "after"] {
+        assert_eq!(resolved(&back, text), resolved(&d, text), "{text}");
+    }
+    let key = |s: Option<craft_flow::Spacing>| s.map(|s| (s.before, s.after, s.line));
+    let (before, after) = (key(tables(&d, "cell")), key(tables(&back, "cell")));
+    assert!(before.is_some_and(|s| s.1.is_some()));
+    assert_eq!(before, after, "the table style's spacing");
+}
+
+/// A table cell's paragraph is written with its table style's spacing, not the document's: Table
+/// Grid's no space after and single line spacing, against the defaults' space after.
+#[test]
+fn a_table_cell_is_saved_with_its_table_styles_spacing() {
+    use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+    let mut d = Document::new();
+    let mut table = Table::new(1, 1, 200.0);
+    table.props.style = Some("TableGrid".into());
+    if let Some(c) = table.rows.first_mut().and_then(|r| r.cells.first_mut()) {
+        c.blocks = vec![para_block(Paragraph::with_text("cell", CharProps::default()))];
+    }
+    d.body = vec![Arc::new(Block::Table(table)), para_block(Paragraph::with_text("body", CharProps::default()))];
+    let rtf = export(&d);
+    let words_of = |text: &str| {
+        let end = rtf.find(&format!(" {text}")).unwrap_or(rtf.len());
+        let start = rtf[..end].rfind("\\pard").unwrap_or(0);
+        rtf[start..end].to_string()
+    };
+    let (cell, body) = (words_of("cell"), words_of("body"));
+    assert!(cell.contains("\\sa0") && cell.contains("\\slmult1"), "{cell}");
+    assert!(!body.contains("\\sa0\\") && body.contains("\\sa"), "{body}");
+    assert_ne!(cell, body);
 }

@@ -363,4 +363,48 @@ mod tests {
         let got = items(&from_doc_with(&doc, FlowOpts { paras: true, ..Default::default() }).blocks);
         assert_eq!(got.iter().find(|r| r.0 == "Cont").map(|r| r.1), Some(Some(0)), "{got:?}");
     }
+
+    /// A paragraph's spacing is what it resolves to in its document: the style's and the
+    /// defaults' where it sets nothing, the table style's in a table cell (Table Grid's single
+    /// spacing against the document's), its own over those, and a list's indents are the list's.
+    #[test]
+    fn spacing_is_what_the_paragraph_resolves_to() {
+        use craft_wordmodel::props::LineSpacing;
+        use craft_wordmodel::{Block, CharProps, Paragraph, Table, para_block};
+        let plain = |t: &str| Paragraph::with_text(t, CharProps::default());
+        let mut doc = craft_wordmodel::Document::new();
+        let mut table = Table::new(1, 1, 200.0);
+        table.props.style = Some("TableGrid".into());
+        if let Some(c) = table.rows.first_mut().and_then(|r| r.cells.first_mut()) {
+            c.blocks = vec![para_block(plain("cell"))];
+        }
+        let mut own = plain("own");
+        own.props.indent_left = Some(40.0);
+        own.props.line_spacing = Some(LineSpacing::Exactly(15.0));
+        let num = std::sync::Arc::make_mut(&mut doc.numbering).add_list(craft_wordmodel::ListKind::Bullet);
+        let mut item = plain("item").styled("ListParagraph");
+        item.props.numbering = Some(NumRef { num, level: 0 });
+        item.props.indent_left = Some(55.0);
+        doc.body = vec![std::sync::Arc::new(Block::Table(table)), para_block(plain("body")), para_block(own), para_block(item)];
+        let flow = from_doc_with(&doc, FlowOpts { spacing: true, ..Default::default() });
+        let spacing = |text: &str, blocks: &[FBlock]| {
+            blocks.iter().find_map(|b| match b {
+                FBlock::Para(p) if p.text() == text => Some(p.spacing),
+                _ => None,
+            })
+        };
+        let Some(FBlock::Table(t)) = flow.blocks.first() else { panic!("no table") };
+        let cell = t.rows.first().and_then(|r| r.first()).and_then(|c| spacing("cell", &c.blocks));
+        let (cell, body) = (cell.unwrap_or_default(), spacing("body", &flow.blocks).unwrap_or_default());
+        assert!(cell.after.is_some() && body.after.is_some() && cell.line.is_some() && body.line.is_some());
+        assert!(cell.after < body.after && cell != body, "the table style's spacing, not the defaults': {cell:?} {body:?}");
+        let own = spacing("own", &flow.blocks).unwrap_or_default();
+        assert_eq!((own.left, own.line), (Some(40.0), Some(LineSpacing::Exactly(15.0))), "its own formatting");
+        assert_eq!(own.after, body.after, "the rest as the body's");
+        let direct = from_doc(&doc);
+        assert_eq!(spacing("body", &direct.blocks).unwrap_or_default(), Default::default(), "by default only what the paragraph sets");
+        let item = spacing("item", &flow.blocks).unwrap_or_default();
+        assert_eq!((item.left, item.right, item.first), (None, None, None), "a list item's indents are the list's");
+        assert!(item.after.is_some());
+    }
 }
