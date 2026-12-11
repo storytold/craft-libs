@@ -192,7 +192,11 @@ mod native {
             ));
         }
         written.map_err(|e| format!("DWG→DXF: {e}"))?;
-        Ok((add_summary_var(add_header_vars(out.buf, &doc.header), &doc.summary_info), notes))
+        let (dxf, summary_note) = add_summary_var(add_header_vars(out.buf, &doc.header), &doc.summary_info);
+        if let Some(note) = summary_note {
+            notes.push(note);
+        }
+        Ok((dxf, notes))
     }
 
     /// The xdata application CADCraft keeps its own data under (DXF APPID `CADCRAFT`).
@@ -1540,12 +1544,12 @@ mod native {
                 let txt = std::str::from_utf8(pair).ok()?;
                 u8::from_str_radix(txt, 16).ok()
             };
-            if bytes[i] == b'%' {
-                if let Some(b) = hex(i + 1) {
-                    out.push(b);
-                    i += 3;
-                    continue;
-                }
+            if bytes.get(i) == Some(&b'%')
+                && let Some(b) = hex(i + 1)
+            {
+                out.push(b);
+                i += 3;
+                continue;
             }
             out.push(bytes[i]);
             i += 1;
@@ -1553,10 +1557,11 @@ mod native {
         String::from_utf8_lossy(&out).into_owned()
     }
 
-    /// The bridge payload for a DWG SummaryInfo, or `None` when it is empty (nothing to
-    /// carry): the eight fixed fields then the custom properties, `|`-joined, each
-    /// percent-encoded; a property is `name=value` after its own encoding.
-    fn summary_payload(info: &acadrust::document::SummaryInfo) -> Option<String> {
+    /// The bridge payload for a DWG SummaryInfo: `Ok(None)` when it is empty (nothing to
+    /// carry), `Err` when the encoded payload exceeds the size cap. The eight fixed fields
+    /// then the custom properties, `|`-joined, each percent-encoded; a property is
+    /// `name=value` after its own encoding.
+    pub(super) fn summary_payload(info: &acadrust::document::SummaryInfo) -> Result<Option<String>, ()> {
         let fields = [
             &info.title,
             &info.subject,
@@ -1568,17 +1573,17 @@ mod native {
             &info.hyperlink_base,
         ];
         if fields.iter().all(|f| f.is_empty()) && info.custom_properties.is_empty() {
-            return None;
+            return Ok(None);
         }
         let mut parts: Vec<String> = fields.iter().map(|f| pct_encode(f)).collect();
         for (name, value) in &info.custom_properties {
             parts.push(format!("{}={}", pct_encode(name), pct_encode(value)));
         }
         let payload = parts.join("|");
-        (payload.len() <= 100_000).then_some(payload)
+        if payload.len() <= 100_000 { Ok(Some(payload)) } else { Err(()) }
     }
 
-    fn parse_summary_payload(payload: &str) -> Option<acadrust::document::SummaryInfo> {
+    pub(super) fn parse_summary_payload(payload: &str) -> Option<acadrust::document::SummaryInfo> {
         if payload.len() > 200_000 {
             return None;
         }
@@ -1595,7 +1600,7 @@ mod native {
             hyperlink_base: field(&mut it),
             custom_properties: Vec::new(),
         };
-        for part in it.by_ref().take(4096) {
+        for part in it {
             if let Some((name, value)) = part.split_once('=') {
                 info.custom_properties.push((pct_decode(name), pct_decode(value)));
             }
@@ -1606,16 +1611,29 @@ mod native {
     /// Add the `$CADCRAFT_SUMMARY` header variable carrying `info` to the HEADER section of
     /// a bridge DXF, before its ENDSEC (the same splice as [`add_header_vars`]); unchanged
     /// when the summary is empty, already present, or the text is of another layout.
-    fn add_summary_var(mut dxf: Vec<u8>, info: &acadrust::document::SummaryInfo) -> Vec<u8> {
-        let Some(payload) = summary_payload(info) else { return dxf };
+    /// Returns a note when a non-empty summary could not be carried (too large, or the
+    /// header layout was not recognized), so the loss is reported on the notes channel.
+    pub(super) fn add_summary_var(mut dxf: Vec<u8>, info: &acadrust::document::SummaryInfo) -> (Vec<u8>, Option<String>) {
+        let payload = match summary_payload(info) {
+            Ok(Some(payload)) => payload,
+            Ok(None) => return (dxf, None),
+            Err(()) => {
+                return (dxf, Some("DWG: summary information was too large to carry over the DXF bridge".into()));
+            }
+        };
         const START: &[u8] = b"  0\r\nSECTION\r\n  2\r\nHEADER\r\n";
         const END: &[u8] = b"\r\n  0\r\nENDSEC\r\n";
-        if !dxf.starts_with(START) || dxf.windows(b"$CADCRAFT_SUMMARY".len()).any(|w| w == b"$CADCRAFT_SUMMARY") {
-            return dxf;
+        if dxf.windows(b"$CADCRAFT_SUMMARY".len()).any(|w| w == b"$CADCRAFT_SUMMARY") {
+            return (dxf, None);
         }
-        let Some(end) = dxf.windows(END.len()).position(|w| w == END).map(|p| p + 2) else { return dxf };
+        if !dxf.starts_with(START) {
+            return (dxf, Some("DWG: summary information could not be spliced into the DXF header".into()));
+        }
+        let Some(end) = dxf.windows(END.len()).position(|w| w == END).map(|p| p + 2) else {
+            return (dxf, Some("DWG: summary information could not be spliced into the DXF header".into()));
+        };
         dxf.splice(end..end, format!("  9\r\n$CADCRAFT_SUMMARY\r\n  1\r\n{payload}\r\n").into_bytes());
-        dxf
+        (dxf, None)
     }
 
     /// Collects the DXF text and fails the write once it would grow past `limit`.
@@ -3723,6 +3741,22 @@ mod tests {
                 ("weird |=%\nname".to_string(), "v|=%\u{1}w".to_string()),
             ]
         );
+        // More custom properties than any fixed parse cap: all of them round-trip
+        // through the payload (the DWG storage itself caps at 256, so this is
+        // asserted at payload level, where the count limit lives).
+        let mut info = acadrust::CadDocument::with_version(acadrust::DxfVersion::AC1032).summary_info;
+        info.custom_properties = (0..5000).map(|i| (format!("p{i}"), format!("v{i}"))).collect();
+        let payload = super::native::summary_payload(&info).unwrap().unwrap();
+        assert_eq!(super::native::parse_summary_payload(&payload).unwrap().custom_properties.len(), 5000);
+        // An oversized summary is reported, not dropped silently (asserted at the
+        // splice function: the DWG writer truncates long fields itself, so the
+        // oversized payload is unreachable through a DWG round trip).
+        let mut big = acadrust::CadDocument::with_version(acadrust::DxfVersion::AC1032).summary_info;
+        big.title = "x".repeat(100_001);
+        let dxf = b"  0\r\nSECTION\r\n  2\r\nHEADER\r\n  0\r\nENDSEC\r\n".to_vec();
+        let (out, note) = super::native::add_summary_var(dxf.clone(), &big);
+        assert_eq!(out, dxf, "the DXF is left unchanged");
+        assert!(note.as_deref().is_some_and(|n| n.contains("too large")), "{note:?}");
         // An empty summary injects nothing.
         let plain = acadrust::CadDocument::with_version(acadrust::DxfVersion::AC1032);
         let dxf = dwg_to_dxf(&acadrust::DwgWriter::write_to_vec(&plain).unwrap()).unwrap();
