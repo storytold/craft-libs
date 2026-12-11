@@ -2081,6 +2081,35 @@ fn momentary_keys_can_be_passed_on_per_canvas_or_subtree() {
     assert!(space_reaches_app(Target::Subtree(true), false, false), "with_env(PassedOn) passes Space through a canvas without a ToolHost");
 }
 
+/// `Canvas::momentary_keys` is the canvas's own: a canvas nested in the body of a canvas that passes Space on still
+/// keeps Space, as `Taken` is its default.
+#[trial]
+fn momentary_keys_of_a_canvas_do_not_reach_a_canvas_nested_in_its_body() {
+    const PLAY: &str = "spaceNestedTrial.play";
+    let inner = Rc::new(Cell::new(Id::NULL));
+    let shown_inner = Rc::clone(&inner);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = Canvas::new("Outer").document(DOCUMENT).momentary_keys(MomentaryKeys::PassedOn).show(ui, |ui, _| {
+            let nested = Canvas::new("Inner").document(DOCUMENT).show(ui, |_, _| {});
+            shown_inner.set(nested.output.response.id);
+        });
+    });
+    let space = Binding::parse("Space").expect("the trial's chord parses");
+    let catalog = AppCatalog::new(vec![CommandDef::new(PLAY, "Play", Scope::app()).with_default(space)], 1).expect("the trial's catalog is taken");
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    for _ in 0..4 {
+        if fixture.focused() == Some(inner.get()) {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).settle().idle(4);
+    }
+    assert_eq!(fixture.focused(), Some(inner.get()), "Tab reaches the nested canvas");
+    frame::take_output(fixture.ctx());
+    fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]).frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+    let reached = frame::take_output(fixture.ctx()).fired.iter().any(|fired| fired.command.id.as_str() == PLAY);
+    assert!(!reached, "the nested canvas keeps Space");
+}
+
 /// A canvas under a dialog that keeps the canvas: returns the fixture, the app's view and the canvas's rect.
 fn kept_canvas<T: CanvasTool + 'static>(tool: Rc<RefCell<T>>) -> CanvasRig<Rect> {
     let view = Rc::new(Cell::new(None::<CanvasView>));

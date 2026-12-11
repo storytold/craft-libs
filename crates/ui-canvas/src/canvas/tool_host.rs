@@ -667,7 +667,7 @@ impl<'m> ToolHost<'m> {
         let input = pointer::frame(&ctx);
         // Under `MomentaryKeys::PassedOn` the momentary keys are the canvas's only while the host runs a momentary set;
         // elsewhere they are disabled, so the board passes their keys on to the next binding (a monitor's Space plays).
-        if env.view().get::<super::MomentaryKeys>() == super::MomentaryKeys::PassedOn {
+        if pass.momentary_keys == super::MomentaryKeys::PassedOn {
             for command in MomentaryCommands::ALL {
                 let state = commands::CommandState::new().enabled(momentary.is_some());
                 commands::publish_around(&ctx, pass.id, env.view().command_chain(), &command.into(), state);

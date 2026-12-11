@@ -1188,7 +1188,13 @@ impl<'a> Canvas<'a> {
             placed_inputs: self.placed_inputs.clone(),
             editor: cx.editor_handle(),
             pasted: self.pasted.clone(),
+            momentary_keys: self.effective_momentary_keys(cx),
         }
+    }
+
+    /// This canvas's [`MomentaryKeys`]: its own, else the one it inherits from outside.
+    fn effective_momentary_keys(&self, cx: &Cx<'_, Self>) -> MomentaryKeys {
+        self.momentary_keys.unwrap_or_else(|| cx.env.get::<MomentaryKeys>())
     }
 
     /// Shows the body zoomed and moved by `transform`, so controls and members keep canvas-space geometry.
@@ -1301,6 +1307,9 @@ pub struct ToolPass {
     /// or the one a Paste command asks the platform for. The framework takes that event out of egui's input, and the
     /// platform's read can succeed where the installed clipboard can't be opened. `None` in a pass without one.
     pub pasted: Option<Arc<str>>,
+    /// The canvas's own [`MomentaryKeys`]: its [`Canvas::momentary_keys`] or else the one it inherits. It is not
+    /// published to the body's env, so it never reaches a canvas nested in the body.
+    pub(crate) momentary_keys: MomentaryKeys,
 }
 
 impl ToolPass {
@@ -1486,9 +1495,6 @@ impl Component for Canvas<'_> {
     /// The canvas's [`CanvasSpace`] and [`ToolPass`] for its body; a canvas without a view hides an outer canvas's
     /// space.
     fn content_env(&self, cx: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
-        if let Some(keys) = self.momentary_keys {
-            values.set(keys);
-        }
         let pass = self.tool_pass(cx);
         space::publish(values, pass.space);
         crate::contract::publish_canvas_underlay(values, self.underlay);
@@ -1531,8 +1537,10 @@ impl Component for Canvas<'_> {
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> CanvasOutput {
-        let momentary_keys = self.momentary_keys.unwrap_or_else(|| cx.env.get::<MomentaryKeys>());
-        if !measure::active(&cx.response.ctx) && momentary_keys == MomentaryKeys::PassedOn && !tool_host::ran_in_pass(&cx.response.ctx, cx.core.id) {
+        if !measure::active(&cx.response.ctx)
+            && self.effective_momentary_keys(&cx) == MomentaryKeys::PassedOn
+            && !tool_host::ran_in_pass(&cx.response.ctx, cx.core.id)
+        {
             for command in MomentaryCommands::ALL {
                 commands::publish_around(&cx.response.ctx, cx.core.id, cx.env.command_chain(), &command.into(), CommandState::new().enabled(false));
             }
