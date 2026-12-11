@@ -251,11 +251,14 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let root = target.as_ref().filter(|rec| rec.stop.root != rec.stop.id && !rec.stop.text).map(|rec| rec.stop.root);
     let record = focus::record(ctx, crate::runtime::egui::pass::current_viewport(ctx));
     let (menu, menu_bar) = (record.menu, record.menu_bar);
+    let pressed = |command: EditCommand| batch.clips.iter().any(|&(other, _, repeat)| other == command && !repeat);
+    let repeated_edits: Vec<EditCommand> =
+        batch.clips.iter().filter(|&&(command, _, repeat)| repeat && !pressed(command)).map(|&(command, ..)| command).collect();
     // The web sends a chord's key press and its clipboard event: the command reaches the component once, in the
     // press's place among the frame's events, so an editor reads a paste in order with the keys and texts around it.
     let mut clips = batch.clips.clone();
-    clips.dedup_by_key(|(command, _)| *command);
-    for (command, place) in clips {
+    clips.dedup_by_key(|(command, ..)| *command);
+    for (command, place, _) in clips {
         let source = Some(Source { place, shift: false, mods: Mods::NONE });
         routed.entry(focused).or_default().items.push(Item { intent: Intent::Edit(command), horizontal: false, source, reported: None });
     }
@@ -370,6 +373,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         }
         stage.shortcuts = shortcuts;
         stage.left_clips = batch.left_clips;
+        stage.repeated_edits = repeated_edits;
         stage.passed = batch.passed;
         if !stage.shortcuts.keys.is_empty() {
             stage.shortcuts.layout = stage.layout.clone();
@@ -940,6 +944,12 @@ fn leave_clip(clip: LeftClip, took: impl Fn(&KeyInput) -> Option<Key>, down: &mu
     if !down.contains(&key) {
         down.push(key);
     }
+}
+
+/// Whether `command` reached the focused component of the running viewport in this pass only as an auto-repeat that a
+/// shortcut would not run again, so one its part has no step for does not go on to the app.
+pub(crate) fn repeated_edit(ctx: &Context, command: EditCommand) -> bool {
+    current(ctx, |stage| stage.repeated_edits.contains(&command))
 }
 
 /// Asks the focused component of the running viewport to take `command` as `Intent::Edit`: in this pass when no

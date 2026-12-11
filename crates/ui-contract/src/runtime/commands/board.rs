@@ -1972,6 +1972,10 @@ fn queue(ctx: &Context, fired: Fired) {
 /// modal rule hold, so an undo in a dialog's field never undoes the document under the dialog. When `place` is `Some`,
 /// the fired entry keeps the originating key event's place so focused editors interleave it in event order.
 pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>) {
+    // A held key's repeats stop at the focused part: once it has no steps left they would undo the app's document.
+    if keys::repeated_edit(ctx, command) {
+        return;
+    }
     let Some(command) = EditCommands::of(command) else { return };
     let command = CommandRef::from(command);
     // The focused component already declined the command: it answers for it no more.
