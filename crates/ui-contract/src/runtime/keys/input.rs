@@ -778,7 +778,8 @@ fn follow_alt_buttons(alt: &mut AltTrack, event: &egui::Event, ends_touch: bool)
 
 /// The input hook's key steps (H3) on `events`, the input's events with their arrival times. Reads only `RawInput`
 /// and records keyed by `input.viewport_id`. Returns whether it removed an event, so the hook asks for a repaint, and
-/// the events that wait for the next frame (`Strip::ends_pass`), in order.
+/// the events that wait for the next frame (`Strip::ends_pass`), in order. A release resolves the held key it ends
+/// once ([`released_key`]), and `pressed` and `down` both drop that same key.
 pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arrived>) -> (bool, Vec<Arrived>, Option<usize>) {
     let viewport = input.viewport_id;
     // Taken first, before any early return: the raw-input step set it in this hook call, and it must not reach a later
@@ -815,7 +816,9 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
                 }
                 let read = raw_input::key_event(&arrived.event, os, &input.latin_layout_chars, stage.alt.last.unwrap_or(Mods::NONE));
                 if matches!(read, KeyEvent::Release { .. }) || matches!(arrived.event, egui::Event::WindowFocused(false)) {
+                    let released = released_key(&stage.pressed, &read);
                     note_pressed(&mut stage.pressed, &arrived.event, &read);
+                    note_down(&mut stage.down, &read, released);
                 }
                 // An Alt hold the modal cut into is no lone Alt. Alt goes up and down here as the platform says, and up
                 // with the focus, so the first modifier change after the modal closes reads no stale hold. The last
@@ -1028,11 +1031,12 @@ pub(crate) fn input_hook(ctx: &Context, input: &RawInput, events: &mut Vec<Arriv
             {
                 batch.releases.push(Released { key, pointer, place: batch.place });
             }
+            let released = released_key(&stage.pressed, &read);
             note_pressed(&mut stage.pressed, &arrived.event, &read);
             // The right Alt key's own release lets go of no other key; a lost focus (read as the same event) lets go of
             // them all.
             if !matches!(arrived.event, egui::Event::Key { physical_key: Some(egui::Key::AltRight), pressed: false, .. }) {
-                note_down(&mut stage.down, &read);
+                note_down(&mut stage.down, &read, released);
             }
             note_fired_up(&mut stage.fired_down, &mut stage.hold_ends, batch.egui_events, &read);
             if batch.focus_lost {
@@ -1185,6 +1189,13 @@ fn released_at(pressed: &[(Key, Option<Key>)], input: &KeyInput) -> Option<usize
     }
 }
 
+/// The held key the release `event` ends, read before `note_pressed` removes it: the key of the press in `pressed` it
+/// matches ([`released_at`]), else its physical key or, without one, its typed key. `None` for any other event.
+fn released_key(pressed: &[(Key, Option<Key>)], event: &KeyEvent) -> Option<Key> {
+    let KeyEvent::Release { input } = event else { return None };
+    released_at(pressed, input).and_then(|at| pressed.get(at)).map(|(key, _)| *key).or(input.physical).or(input.typed)
+}
+
 /// Whether the event at `place` among `events` is a key press that auto-repeats; `None` when no key press has that
 /// place.
 pub(super) fn press_repeat_at(events: &[(usize, egui::Event)], place: usize) -> Option<bool> {
@@ -1192,16 +1203,17 @@ pub(super) fn press_repeat_at(events: &[(usize, egui::Event)], place: usize) -> 
     matches!(event, egui::Event::Key { pressed: true, .. }).then(|| matches!(event, egui::Event::Key { repeat: true, .. }))
 }
 
-/// Updates the keys held after `event`: a press adds its key, a release removes it, and the window losing focus
-/// (which also reads as the right Alt coming up) forgets them all, since their releases go to another window.
-fn note_down(down: &mut Vec<Key>, event: &KeyEvent) {
+/// Updates the keys held after `event`: a press adds its key, a release removes `released` (its [`released_key`]),
+/// and the window losing focus (which also reads as the right Alt coming up) forgets them all, since their releases go
+/// to another window.
+fn note_down(down: &mut Vec<Key>, event: &KeyEvent, released: Option<Key>) {
     match event {
         KeyEvent::Press { input, .. } => {
             if let Some(key) = input.physical.or(input.typed).filter(|key| !down.contains(key)) {
                 down.push(key);
             }
         }
-        KeyEvent::Release { input } => down.retain(|key| Some(*key) != input.physical.or(input.typed)),
+        KeyEvent::Release { .. } => down.retain(|key| Some(*key) != released),
         KeyEvent::RightAlt(false) => down.clear(),
         _ => {}
     }
@@ -1241,6 +1253,12 @@ pub fn held(ctx: &Context) -> Vec<Key> {
         }
     }
     down
+}
+
+/// The keys the input hook of `viewport` read a first press of and no release yet, each as its physical key (or typed
+/// key without one) and its typed key.
+pub(crate) fn pressed_in(ctx: &Context, viewport: ViewportId) -> Vec<(Key, Option<Key>)> {
+    with(ctx, viewport, |stage| stage.pressed.clone())
 }
 
 /// The key state, as the tracked input `Keys` compares it: the keys down, whether a key arrived, whether a paste with no

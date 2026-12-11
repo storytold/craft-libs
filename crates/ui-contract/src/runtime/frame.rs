@@ -888,6 +888,9 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     // H0: one press per pass.
     let frame = pass::frame_nr(ctx, viewport);
     let held_back = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| raw_input::hold_back_presses(&mut events, frame, &mut record.held));
+    // H0e: a key the system reports up that the window never received the release of is let go, before the key stage.
+    let held_keys = PerViewport::<ViewportRecord>::with(ctx, viewport, |record| record.held.key_events_and_focus_loss());
+    let let_go = windows::let_go_keys(ctx, viewport, &mut events, &held_keys);
     // H4's touch contact is followed here when a modal layer in another viewport drops the touch events.
     if overlay::modal_elsewhere(ctx, viewport) {
         windows::follow_contact_under_modal(ctx, viewport, &events);
@@ -909,7 +912,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) {
     let absorbed = overlay::absorb_presses(ctx, input);
     // H4: release after an OS resize.
     let released = windows::input_hook(ctx, input);
-    if injected || held_back || stripped || absorbed || released {
+    if injected || held_back || let_go || stripped || absorbed || released {
         raw_input::request_repaint_of(ctx, viewport);
     }
 }

@@ -86,6 +86,15 @@ impl HeldInput {
         !self.events.is_empty()
     }
 
+    /// The key events and focus losses that wait for a later frame, in arrival order.
+    pub(crate) fn key_events_and_focus_loss(&self) -> Vec<Event> {
+        self.events
+            .iter()
+            .filter(|arrived| matches!(arrived.event, Event::Key { .. } | Event::WindowFocused(false)))
+            .map(|arrived| arrived.event.clone())
+            .collect()
+    }
+
     /// The held events the frame `frame`'s input gets: none once that frame took them.
     pub(crate) fn delivered_in(&self, frame: u64) -> Vec<Event> {
         if self.frame == Some(frame) { Vec::new() } else { self.events.iter().map(|arrived| arrived.event.clone()).collect() }
@@ -1029,6 +1038,95 @@ pub(crate) fn drop_under_modal(events: &mut Vec<Arrived>, keep: Option<&crate::r
 /// Adds a release of `button` at `pos` after the events of `input`; it carries no modifiers.
 pub(crate) fn push_release(input: &mut RawInput, button: egui::PointerButton, pos: Pos2) {
     input.events.push(Event::PointerButton { pos, button, pressed: false, modifiers: egui::Modifiers::NONE });
+}
+
+/// The release of the held key `physical` (its physical key, or its typed key without one), whose press typed `typed`,
+/// with `modifiers` held: a release the window did not receive.
+pub(crate) fn key_release_of(physical: Key, typed: Option<Key>, modifiers: egui::Modifiers) -> Event {
+    Event::Key { key: typed.unwrap_or(physical), physical_key: Some(physical), pressed: false, repeat: false, modifiers }
+}
+
+/// Where in `held` the held key that the key event `event` belongs to is, each held key as its physical key (or typed
+/// key without one) and its typed key, matched as the key stage matches a release to its press: by the event's
+/// physical key when craft-keymap has it, else by its typed key against every typed key first and then against every
+/// physical key. `None` for any other event, or a key event of no held key.
+pub(crate) fn held_key_of(event: &Event, held: &[(Key, Option<Key>)]) -> Option<usize> {
+    let Event::Key { key, physical_key, .. } = *event else { return None };
+    let key = craft_keymap::Key::from_egui(key).map(craft_keymap::Key::to_egui);
+    match physical_key.and_then(craft_keymap::Key::from_egui).map(craft_keymap::Key::to_egui) {
+        Some(physical) => held.iter().position(|(held, _)| *held == physical),
+        None => {
+            let key = key?;
+            held.iter().position(|(_, typed)| *typed == Some(key)).or_else(|| held.iter().position(|(held, _)| *held == key))
+        }
+    }
+}
+
+/// Whether `event` is a key release.
+pub(crate) fn is_key_release(event: &Event) -> bool {
+    matches!(event, Event::Key { pressed: false, .. })
+}
+
+/// Whether a release in `events` ends the hold at `target` in `held`. Each intervening release consumes its matched
+/// hold, so a later typed-only release matches the holds that remain, as in the key stage. A focus loss stops the
+/// lookahead and returns false.
+pub(crate) fn key_release_follows<'a>(events: impl IntoIterator<Item = &'a Event>, held: &[(Key, Option<Key>)], mut target: usize) -> bool {
+    let mut remaining = held.to_vec();
+    for event in events {
+        if matches!(event, Event::WindowFocused(false)) {
+            return false;
+        }
+        if !is_key_release(event) {
+            continue;
+        }
+        let Some(at) = held_key_of(event, &remaining) else { continue };
+        if at == target {
+            return true;
+        }
+        remaining.remove(at);
+        if at < target {
+            target -= 1;
+        }
+    }
+    false
+}
+
+/// The craft-keymap physical key (or typed key without one) of a press in `event` that matches no live hold.
+/// The repeat flag does not identify a new hold: native auto-repeats can arrive before egui sets that flag.
+pub(crate) fn first_press_key(event: &Event, live: &[(Key, Option<Key>)]) -> Option<Key> {
+    if held_key_of(event, live).is_some() {
+        return None;
+    }
+    match *event {
+        Event::Key { key, physical_key, pressed: true, .. } => {
+            physical_key.and_then(craft_keymap::Key::from_egui).or_else(|| craft_keymap::Key::from_egui(key)).map(craft_keymap::Key::to_egui)
+        }
+        _ => None,
+    }
+}
+
+/// The held identity of a press that matches no hold in `live`: its [`first_press_key`] and its typed key as
+/// craft-keymap has it. A matching live hold makes the press a repeat, whatever its repeat flag. Released records
+/// need an injected hold, a current platform down read or a later release in the same input before this identity
+/// starts a new hold.
+pub(crate) fn first_press_hold(event: &Event, live: &[(Key, Option<Key>)]) -> Option<(Key, Option<Key>)> {
+    let held = first_press_key(event, live)?;
+    let Event::Key { key, .. } = *event else { return None };
+    Some((held, craft_keymap::Key::from_egui(key).map(craft_keymap::Key::to_egui)))
+}
+
+/// Marks a press admitted by an injected hold, a current platform down read or a later release in the same input as
+/// a new hold, so the key stage records it even if the platform sets its repeat flag. Returns whether the flag changes.
+pub(crate) fn start_key_hold(event: &mut Event) -> bool {
+    if let Event::Key { pressed: true, repeat, .. } = event {
+        return std::mem::replace(repeat, false);
+    }
+    false
+}
+
+/// Whether `event` is a key press or release.
+pub(crate) fn is_key_event(event: &Event) -> bool {
+    matches!(event, Event::Key { .. })
 }
 
 /// Follows the buttons and the pointer through `events`: `down` ends as the buttons held and `last` as the last
