@@ -1139,6 +1139,33 @@ fn wheel(fixture: &mut Fixture, lines: f32) {
     }]);
 }
 
+/// A view scrolled (not jumped) far down a page makes the next page current; a resize still keeps the page under the
+/// view's top, at the same place on it.
+#[trial]
+fn resizing_a_fitted_view_scrolled_far_down_a_page_keeps_the_place_on_the_page_under_the_top() {
+    for room in [vec2(700.0, 500.0), vec2(1200.0, 700.0)] {
+        let mut view = rig(5, state_with(|s| s.fit = Fit::Width));
+        view.state.borrow_mut().go_to_fraction(2, 0.5);
+        view.fixture.idle(3);
+        let mut notches = 0;
+        while view.state.borrow().current == 2 && notches < 200 {
+            wheel(&mut view.fixture, -1.0);
+            view.fixture.idle(3);
+            notches += 1;
+        }
+        let before = share_above_top(&view.out.borrow(), 2);
+        assert_eq!(view.state.borrow().current, 3, "precondition: the scroll made the fourth page current");
+        assert!(before > 0.5 && before < 1.0, "precondition: the view's top is still on the third page: {before}");
+        let height = view.out.borrow().rects[2].height();
+        view.fixture.room(room);
+        view.fixture.idle(3);
+        let out = view.out.borrow();
+        assert!((out.rects[2].height() - height).abs() > 1.0, "precondition: the fit rescaled the pages in {room:?}");
+        let after = share_above_top(&out, 2);
+        assert!((after - before).abs() * out.rects[2].height() < 1.0, "the place on the page stays in {room:?}: {before} then {after}");
+    }
+}
+
 #[trial]
 fn an_eased_notch_settles_at_the_same_page_position_as_an_immediate_notch() {
     let run = |eased| {
