@@ -10,11 +10,12 @@ pub use crate::runtime::egui::surface::{
 #[crate::testing::trial]
 fn active_surface_limits_restore_same_layer_and_release_on_return_and_unwind() {
     use crate::primitives::{limit_surfaces, surface_limit};
+    use crate::runtime::egui::areas::{Tier, layer_of};
     use crate::runtime::memory::global;
-    use egui::{Context, LayerId, Order, Pos2, Rect, Vec2};
+    use egui::{Context, Pos2, Rect, Vec2};
 
     let ctx = Context::default();
-    let layer = LayerId::new(Order::Foreground, global("surface limit trial", "outer"));
+    let layer = layer_of(Tier::Foreground, global("surface limit trial", "outer"));
     let outer = Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0));
     let inner = outer.shrink(10.0);
     {
@@ -49,20 +50,21 @@ fn active_surface_limits_restore_same_layer_and_release_on_return_and_unwind() {
 #[crate::testing::trial]
 fn active_surface_limits_keep_ancestors_available_while_descendants_run() {
     use crate::primitives::{limit_surfaces, surface_limit};
+    use crate::runtime::egui::areas::{Tier, layer_of};
     use crate::runtime::memory::global;
-    use egui::{Context, LayerId, Order, Pos2, Rect, Vec2};
+    use egui::{Context, Pos2, Rect, Vec2};
 
     let ctx = Context::default();
-    let layer = LayerId::new(Order::Foreground, global("surface limit trial", "ancestor"));
+    let layer = layer_of(Tier::Foreground, global("surface limit trial", "ancestor"));
     let outer = Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.0));
     let mut guards = vec![limit_surfaces(&ctx, layer, Some(outer))];
     for index in 0..33 {
-        guards.push(limit_surfaces(&ctx, LayerId::new(Order::Foreground, global("surface limit descendant", index)), Some(outer.shrink(10.0))));
+        guards.push(limit_surfaces(&ctx, layer_of(Tier::Foreground, global("surface limit descendant", index)), Some(outer.shrink(10.0))));
     }
     assert_eq!(surface_limit(&ctx, layer), Some(outer), "an ancestor stays available while its descendants run");
     drop(guards);
     assert_eq!(surface_limit(&ctx, layer), None, "completed hosts leave no limit");
     for index in 0..33 {
-        assert_eq!(surface_limit(&ctx, LayerId::new(Order::Foreground, global("surface limit descendant", index))), None);
+        assert_eq!(surface_limit(&ctx, layer_of(Tier::Foreground, global("surface limit descendant", index))), None);
     }
 }
