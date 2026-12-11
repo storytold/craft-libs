@@ -776,6 +776,28 @@ fn long_take(take_id: u64, view: ScriptView) -> Doc {
     doc
 }
 
+/// A selected take's outline runs around its whole candle: no edge of it crosses the candle where two rows meet.
+#[trial]
+fn a_selected_candles_outline_crosses_no_row() {
+    let mut doc = Doc::of(&["One.", "Two.", "Three.", "Four."]).setup(1, 0, vec![take(1, 0, 3, &[])]);
+    doc.take = Some(1);
+    let (mut fixture, _, _) = script(doc, vec2(900.0, 500.0));
+    let candle = |row: usize| must(&fixture, &format!("script.take.1.line.{}", row_id(row)));
+    let (first, last) = (candle(0), candle(3));
+    let outlines: Vec<Rect> = fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(shape) if shape.stroke.width > 0.0 => Some(shape.rect),
+            _ => None,
+        })
+        .filter(|rect| near(rect.center().x, first.center().x) && rect.bottom() > first.center().y)
+        .collect();
+    assert!(outlines.iter().any(|rect| near(rect.top(), first.top()) && near(rect.bottom(), last.bottom())), "an outline spans it: {outlines:?}");
+    let inside = first.top() + 1.0..last.bottom() - 1.0;
+    assert!(outlines.iter().all(|rect| !inside.contains(&rect.top()) && !inside.contains(&rect.bottom())), "no edge crosses it: {outlines:?}");
+}
+
 /// A take number hangs under its thumbnail, so it stays in the body a little after the thumbnail has scrolled out of
 /// it: it is still painted then, as its node says.
 #[trial]
