@@ -573,7 +573,7 @@ impl<'a> Builder<'a> {
             // The same goes for an item whose list kind changed (numbered to bulleted or back).
             let old_num = match (c.old.list, p.list, list_num) {
                 (Some(old), Some(now), Some(num)) if old.ordered == now.ordered => Some(num),
-                (Some(old), _, _) => Some(self.new_list(&[old])),
+                (Some(old), _, _) => self.new_list(&[old]),
                 _ => None,
             };
             let old = para_props(&c.old, old_num);
