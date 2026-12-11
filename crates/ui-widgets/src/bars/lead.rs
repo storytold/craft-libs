@@ -1,7 +1,7 @@
 //! `BarHome` and `BarTool`: the parts an options bar starts with, before the tool's options.
 
-use crate::buttons::{ButtonOutput, IconButton, ToggleButton};
-use crate::contract::{Bind, EditResponse, NoValue, Outcome, Props as _, Show as _};
+use crate::buttons::{IconButton, PopupMark, ToggleButton};
+use crate::contract::{Bind, EditResponse, NoValue, Outcome, PopupKind, Props as _, Show as _};
 use crate::controls::disclosure::DisclosureGlyph;
 use crate::display::{Divider, Icon};
 use crate::primitives::IconSpec;
@@ -36,16 +36,16 @@ impl<'a> BarHome<'a> {
     pub fn show(self, ui: &mut Ui) -> EditResponse<bool> {
         let shown = ToggleButton::new(self.label, self.on).icon(IconSpec::svg(IconId::new("home"))).icon_only().enabled(self.enabled).show(ui);
         Divider::vertical().show(ui);
-        shown
+        shown.edit
     }
 }
 
-/// What a [`BarTool`] reports: the tool icon's response, which the host gives its context menu (Reset Tool, Reset All
-/// Tools) with `Menu::context`.
+/// What a [`BarTool`] reports: the tool button's response. The host can open a picker on activation and attach a
+/// context menu (Reset Tool, Reset All Tools) with `Menu::context`.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct BarToolOutput {
-    /// The tool icon's response.
+    /// The tool button's response.
     pub response: Response,
 }
 
@@ -58,19 +58,21 @@ impl Outcome for BarToolOutput {
 }
 
 /// The active tool's icon at the start of an options bar, after Home: the icon, the dropdown arrow that tells it has
-/// a menu, then a rule. A click does nothing; the host attaches the tool's context menu to the icon's response.
+/// a menu, then a rule. The host attaches the tool's context menu to the response. With [`Self::preset_picker`],
+/// the icon and arrow activate one named button for the host's picker.
 #[must_use = "show the icon with `show`"]
 #[derive(crate::contract::Pattern)]
 pub struct BarTool {
     icon: IconId,
     label: Label,
     enabled: bool,
+    picker_open: Option<bool>,
 }
 
 impl BarTool {
     /// The icon `icon` of the tool named `label`.
     pub fn new(icon: IconId, label: impl Into<Label>) -> Self {
-        BarTool { icon, label: label.into(), enabled: true }
+        BarTool { icon, label: label.into(), enabled: true, picker_open: None }
     }
 
     /// Whether the icon takes input; it is enabled by default. The arrow draws in the disabled look with it.
@@ -79,10 +81,24 @@ impl BarTool {
         self
     }
 
+    /// Puts the arrow in the picker button's hit area and reports whether the picker's dialog is open.
+    /// The accessible name stays available without showing it as a hover tooltip.
+    pub fn preset_picker(mut self, open: bool) -> Self {
+        self.picker_open = Some(open);
+        self
+    }
+
     /// Shows the icon, its arrow and the rule after them.
     pub fn show(self, ui: &mut Ui) -> BarToolOutput {
-        let shown: ButtonOutput = IconButton::new(self.icon).label(self.label).enabled(self.enabled).show(ui);
-        Icon::new(DisclosureGlyph::dropdown_of(crate::runtime::env::Env::of(ui).get())).enabled(self.enabled).show(ui);
+        let button = IconButton::new(self.icon).label(self.label).enabled(self.enabled);
+        let shown = if let Some(open) = self.picker_open {
+            // An explicit empty tooltip suppresses the icon button's implicit label tooltip.
+            button.popup(PopupKind::Dialog).popup_mark(PopupMark::Beside).expanded(open).tooltip("").show(ui)
+        } else {
+            let shown = button.show(ui);
+            Icon::new(DisclosureGlyph::dropdown_of(crate::runtime::env::Env::of(ui).get())).enabled(self.enabled).show(ui);
+            shown
+        };
         Divider::vertical().show(ui);
         BarToolOutput { response: shown.response }
     }

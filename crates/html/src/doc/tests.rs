@@ -45,6 +45,24 @@ fn a_declared_charset_decodes_the_page() {
     assert_eq!(decode_as("é".as_bytes(), Some("utf-16")), "é");
 }
 
+#[test]
+fn charset_declarations_preserve_visible_imported_text() {
+    let utf8 = "<!-- charset=windows-1251 --><meta charset=utf-8><p>Café naïve résumé.</p>";
+    let flow = parse(&decode_as(utf8.as_bytes(), None));
+    assert_eq!(paras(&flow)[0].text(), "Café naïve résumé.");
+
+    let gbk = b"<meta charset=gbk><p>\xc4\xe3\xba\xc3 \xca\xc0\xbd\xe7\xa1\xa3</p>";
+    let flow = parse(&decode_as(gbk, None));
+    assert_eq!(paras(&flow)[0].text(), "你好 世界。");
+}
+
+#[test]
+fn a_legacy_content_charset_decodes_visible_text_without_a_semicolon() {
+    let html = b"<meta http-equiv=content-type content=\"text/html charset=windows-1251\"><p>\xe0</p>";
+    let flow = parse(&decode_as(html, None));
+    assert_eq!(paras(&flow)[0].text(), "а");
+}
+
 fn texts(f: &Flow) -> Vec<String> {
     f.blocks
         .iter()
@@ -588,14 +606,13 @@ fn table_cell_vertical_alignment() {
 }
 
 #[test]
-fn many_formatted_leading_breaks_trim_quickly() {
+fn many_formatted_leading_breaks_are_trimmed() {
     // #3705: a paragraph opening with alternating bold and italic `<br>` was trimmed one
-    // span at a time with `Vec::remove(0)`.
-    let html = format!("<p>{}x</p>", "<b><br></b><i><br></i>".repeat(100_000));
-    let t = std::time::Instant::now();
+    // span at a time with `Vec::remove(0)`. craft-flow's
+    // `trim_drops_a_long_run_of_blank_spans_in_linear_time` counts the spans `Para::trim_with`
+    // handles; this checks that the HTML paragraph is trimmed to its text.
+    let html = format!("<p>{}x</p>", "<b><br></b><i><br></i>".repeat(1_000));
     let f = parse(&html);
-    // About a second on a loaded machine; trimming one span at a time ran past 6 minutes.
-    assert!(t.elapsed() < std::time::Duration::from_secs(20), "{:?}", t.elapsed());
     let texts: Vec<String> = f.blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some(p.text()) } else { None }).collect();
     assert_eq!(texts, ["x"]);
 }

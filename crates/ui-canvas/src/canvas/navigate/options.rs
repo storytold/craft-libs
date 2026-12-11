@@ -16,6 +16,8 @@ pub struct NavigationOptions {
     pub zoom_resizes_windows: bool,
     /// General, Zoom Clicked Point to Center: a Zoom tool click centres the clicked point. Off.
     pub zoom_clicked_point_to_center: bool,
+    /// A Zoom tool zoom-out click at the minimum steps up once. Off.
+    pub zoom_out_click_toggles_minimum: bool,
     /// Tools, Enable Flick Panning: a Hand drag released while moving glides on. On.
     pub flick_panning: bool,
     /// Tools, Overscroll: the view may scroll the document past the canvas edge. Off.
@@ -32,6 +34,9 @@ pub struct NavigationOptions {
     pub touch_gestures: bool,
     /// What a plain and a modified wheel do. `Scroll`.
     pub wheel: WheelScheme,
+    /// Under the `Scroll` and `Zoom` schemes, a Cmd/Ctrl mouse wheel scrolls sideways by whole notches instead of
+    /// zooming; a trackpad and motion finer than a notch still zoom. Off.
+    pub ctrl_wheel_sideways: bool,
     /// How many points a wheel line moves the view. 16.
     pub wheel_line: f32,
     /// How many points a key move of the view steps. [`PageKey::SMALL_STEP`].
@@ -47,8 +52,13 @@ pub struct NavigationOptions {
     pub middle_button: craft_behavior::MiddleButton,
     /// The middle-button scroll runs the other way. Off.
     pub invert_middle: bool,
+    /// Wheel and pinch zoom run the other way, on a canvas without a view too. Off.
+    pub invert_wheel_zoom: bool,
     /// How a middle-button autoscroll feels under [`MiddleButton::AutoScroll`]. [`MiddleAutoscrollFeel::Edge`].
     pub middle_autoscroll: MiddleAutoscrollFeel,
+    /// A wheel or pinch zoom with the pointer off the document (on the pasteboard) keeps the point under the pointer
+    /// still instead of the document's nearest point. Off.
+    pub zoom_at_pointer_off_document: bool,
 }
 
 /// How a middle-button autoscroll runs: its speed, what its release does and what ends it.
@@ -92,6 +102,7 @@ impl Default for NavigationOptions {
             animated_zoom: true,
             zoom_resizes_windows: false,
             zoom_clicked_point_to_center: false,
+            zoom_out_click_toggles_minimum: false,
             flick_panning: true,
             overscroll: false,
             scrubby_zoom: true,
@@ -100,6 +111,7 @@ impl Default for NavigationOptions {
             trackpad_rotate: false,
             touch_gestures: true,
             wheel: WheelScheme::default(),
+            ctrl_wheel_sideways: false,
             wheel_line: 16.0,
             key_line: PageKey::SMALL_STEP,
             eased_wheel: false,
@@ -107,7 +119,9 @@ impl Default for NavigationOptions {
             touchpad_glide: false,
             middle_button: craft_behavior::MiddleButton::default(),
             invert_middle: false,
+            invert_wheel_zoom: false,
             middle_autoscroll: MiddleAutoscrollFeel::Edge,
+            zoom_at_pointer_off_document: false,
         }
     }
 }

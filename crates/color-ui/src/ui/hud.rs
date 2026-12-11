@@ -6,7 +6,7 @@ use crate::AreaMode;
 use craft_behavior::{EditEvent, EditEvents, Metrics, PartKey, Sense};
 use craft_theme::Srgba;
 use craft_ui::contract::{
-    Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, EscapeEdit, MeasureCx, Outcome, POPUP_PAD, PaintUi, PartsCx,
+    Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, EscapeEdit, MeasureCx, Outcome, POPOVER_PAD, PaintUi, PartsCx,
     Pattern, Props as _, Role, Show as _, ShowContainer as _, pad_of,
 };
 use craft_ui::popover::Popover;
@@ -77,7 +77,7 @@ fn start_point(geometry: Geometry, start: Option<Srgba>) -> Pos2 {
 /// The popover's top left, so that the start colour's point in the area sits at `at`.
 fn origin(tokens: &UiTokens, at: Pos2, start: Option<Srgba>) -> Pos2 {
     let point = start_point(Geometry::of(tokens), start);
-    let pad = pad_of(tokens, POPUP_PAD);
+    let pad = pad_of(tokens, POPOVER_PAD);
     pos2(at.x - pad - point.x, at.y - pad - point.y)
 }
 
