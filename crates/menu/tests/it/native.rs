@@ -1,5 +1,5 @@
 //! The driver between a platform menu and the app: the gate, display-only shortcuts, key
-//! equivalents, clipboard keys, closing an open menu and reporting one opening. A fake backend stands
+//! equivalents and the window they go to, clipboard keys, closing an open menu and reporting one opening. A fake backend stands
 //! in for the platform, so the trials run everywhere.
 
 use std::cell::{Cell, RefCell};
@@ -7,17 +7,26 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use craft_behavior::{EditCommand, Input, Intent};
 use craft_keymap::Mods;
 use craft_menu::{
-    Alternate, Attempt, Backend, Builtin, Chord, ClipboardKeys, CommandRef, Dispatch, Event, Gate, ItemState, LayoutOptions, MenuBar, NativeMenu,
-    REBUILD_RETRY, RebuildRetry, apply_state, mac_layout, structure_key,
+    Alternate, Attempt, Backend, Builtin, Chord, ClipboardKeys, CommandRef, Dispatch, Event, Gate, Item, ItemKind, ItemState, LayoutOptions, Menu,
+    MenuBar, NativeMenu, REBUILD_RETRY, RebuildRetry, apply_state, mac_layout, structure_key,
 };
-use craft_ui::contract::{Props as _, Show as _, Tracked};
-use craft_ui::testing::focus::key_release;
+use craft_ui::contract::{
+    Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, Show as _, ShowContainer as _, Tracked,
+};
+use craft_ui::runtime::focus::{self, FocusTarget, KeyUse};
+use craft_ui::runtime::keys::intents_of;
+use craft_ui::runtime::windows::{WindowHost, WindowSpec};
+use craft_ui::style::StyleCx;
+use craft_ui::testing::focus::{Stop, key_release, named_id, register_stop, widget};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::click;
 use craft_ui::testing::{Frames, trial};
 use craft_ui::text::SelectableText;
+use craft_ui_test_kit::contract::PlainStyle;
+use craft_ui_test_kit::windows::Windows;
 use egui::{Key, Modifiers};
 
 use crate::sample::{chord, cmd, held, sample, typing};
@@ -34,6 +43,7 @@ struct Fake {
     events: Rc<RefCell<Vec<Event>>>,
     tracking: Rc<Cell<bool>>,
     cancels: Rc<Cell<usize>>,
+    panel_keys: Rc<Cell<bool>>,
     /// What the backend's menu event handler would call.
     dispatch: Rc<RefCell<Option<Dispatch>>>,
 }
@@ -48,12 +58,68 @@ impl Backend for Fake {
     fn tracking(&self) -> bool {
         self.tracking.get()
     }
+    fn system_panel_has_keys(&self) -> bool {
+        self.panel_keys.get()
+    }
     fn cancel_tracking(&mut self) {
         self.cancels.set(self.cancels.get() + 1);
         self.tracking.set(false);
     }
     fn attach(&mut self, dispatch: Dispatch) {
         *self.dispatch.borrow_mut() = Some(dispatch);
+    }
+}
+
+#[trial]
+fn a_system_panel_with_the_keys_gets_the_platform_edit_items() {
+    let fake = Fake::default();
+    let synced = fake.synced.clone();
+    let panel = fake.panel_keys.clone();
+    let mut menu = NativeMenu::new(Box::new(fake));
+    let translate = |label| format!("translated {label}");
+    let opts = LayoutOptions::new("Sample").label(&translate);
+    let builds = Cell::new(0);
+    menu.sync_with(&1_u64, || {
+        builds.set(builds.get() + 1);
+        mac_layout(&sample(false, true), &opts)
+    });
+    panel.set(true);
+    menu.poll(&egui::Context::default());
+    panel.set(false);
+    menu.poll(&egui::Context::default());
+    let synced = synced.borrow();
+    assert_eq!(builds.get(), 1);
+    assert_eq!(synced.len(), 3);
+    let edit = |bar: &MenuBar| bar.menus.iter().position(|m| m.role == craft_menu::MenuRole::Edit).unwrap();
+    let index = edit(&synced[0]);
+    let kinds: Vec<_> = synced[1].menus[index]
+        .children
+        .iter()
+        .map(|node| match node {
+            craft_menu::Node::Standard { kind, label, .. } => {
+                assert!(label.starts_with("translated "));
+                *kind
+            }
+            _ => panic!("the panel gets platform text items"),
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            craft_menu::Standard::Undo,
+            craft_menu::Standard::Redo,
+            craft_menu::Standard::Cut,
+            craft_menu::Standard::Copy,
+            craft_menu::Standard::Paste,
+            craft_menu::Standard::Delete,
+            craft_menu::Standard::SelectAll
+        ]
+    );
+    assert_eq!(synced[0], synced[2]);
+    for (i, original) in synced[0].menus.iter().enumerate() {
+        if i != index {
+            assert_eq!(original, &synced[1].menus[i]);
+        }
     }
 }
 
@@ -170,11 +236,13 @@ fn a_modal_gate_greys_the_apps_items() {
     assert_eq!(synced[3], synced[0], "text editing greys nothing");
 }
 
-/// AppKit takes a key equivalent's key-down but winit still delivers the key-up: the menu adds
-/// only the press, before a key-up already queued, so the shortcut runs once. (⌘V as a key, as
-/// an app taking the raw clipboard keys gets it.) The press carries the modifiers that were held.
+/// AppKit takes a key equivalent's key-down, and egui-winit drops its key-up (it pairs each key-up
+/// with a key-down it delivered): the menu adds the press and its release, so the shortcut runs
+/// once and leaves nothing held. A key-up already queued stands for the release, so there is one
+/// release, not two. (⌘V as a key, as an app taking the raw clipboard keys gets it.) The press
+/// carries the modifiers that were held.
 #[trial]
-fn key_equivalents_become_one_key_press() {
+fn key_equivalents_become_one_key_tap() {
     let mut frames = Frames::new();
     let events = Rc::new(RefCell::new(Vec::new()));
     let mut menu = NativeMenu::new(Box::new(Fake { events: events.clone(), ..Default::default() })).clipboard_keys(ClipboardKeys::Raw);
@@ -184,17 +252,99 @@ fn key_equivalents_become_one_key_press() {
 
     events.borrow_mut().push(Event::Key(paste));
     let seen = through(&mut menu, &mut frames, vec![egui::Event::ModifiersChanged(Modifiers::COMMAND), release.clone()]);
-    assert_eq!(seen, [egui::Event::ModifiersChanged(Modifiers::COMMAND), pressed.clone(), release]);
+    assert_eq!(seen, [egui::Event::ModifiersChanged(Modifiers::COMMAND), pressed.clone(), release], "a queued key-up is the release");
 
     events.borrow_mut().push(Event::Key(paste));
     let seen = through(&mut menu, &mut frames, vec![]);
-    assert_eq!(seen, [pressed], "no made-up release: the real one comes in a later frame");
+    assert_eq!(seen, [pressed, key(Key::V, false, mac_cmd(false))], "no key-up follows: the menu adds the release");
 
     // ⌘⇧Z and ⌃⌘M: ⌘ and ⌃ stay distinct.
     events.borrow_mut().extend([Event::Key(chord("Shift+Cmd+Z")), Event::Key(chord("Ctrl+Cmd+M"))]);
     let seen = through(&mut menu, &mut frames, vec![]);
     let ctrl_cmd = Modifiers { ctrl: true, ..mac_cmd(false) };
-    assert_eq!(seen, [key(Key::Z, true, mac_cmd(true)), key(Key::M, true, ctrl_cmd)]);
+    assert_eq!(
+        seen,
+        [key(Key::Z, true, mac_cmd(true)), key(Key::Z, false, mac_cmd(true)), key(Key::M, true, ctrl_cmd), key(Key::M, false, ctrl_cmd)]
+    );
+}
+
+/// Each key-up is one press's release: two ⌘Z in one poll, with ⌘S between them and no key-up
+/// delivered, are whole taps in the order they came; a key-up of Z the window delivered is the
+/// release of the first ⌘Z only, which goes ahead of it, and the second is a whole tap after it.
+#[trial]
+fn two_taps_of_a_key_in_one_frame_keep_their_own_releases() {
+    let mut frames = Frames::new();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let mut menu = NativeMenu::new(Box::new(Fake { events: events.clone(), ..Default::default() }));
+    let cmd = mac_cmd(false);
+    let tap = |k: Key| [key(k, true, cmd), key(k, false, cmd)];
+
+    events.borrow_mut().extend([Event::Key(chord("Cmd+Z")), Event::Key(chord("Cmd+S")), Event::Key(chord("Cmd+Z"))]);
+    let seen = through(&mut menu, &mut frames, vec![]);
+    assert_eq!(seen, [tap(Key::Z), tap(Key::S), tap(Key::Z)].concat());
+
+    events.borrow_mut().extend([Event::Key(chord("Cmd+Z")), Event::Key(chord("Cmd+Z"))]);
+    let delivered = key(Key::Z, false, Modifiers::COMMAND);
+    let seen = through(&mut menu, &mut frames, vec![delivered.clone()]);
+    assert_eq!(seen, [vec![key(Key::Z, true, cmd), delivered.clone()], tap(Key::Z).to_vec()].concat());
+
+    // ⌘Z, ⌘Z, ⌘S with key-ups of Z and S delivered: the second ⌘Z finds none and waits for ⌘S, going ahead of it.
+    // Undo, Undo, Save, as they were pressed.
+    events.borrow_mut().extend([Event::Key(chord("Cmd+Z")), Event::Key(chord("Cmd+Z")), Event::Key(chord("Cmd+S"))]);
+    let s_up = key(Key::S, false, Modifiers::COMMAND);
+    let seen = through(&mut menu, &mut frames, vec![delivered.clone(), s_up.clone()]);
+    assert_eq!(seen, [vec![key(Key::Z, true, cmd), delivered.clone()], tap(Key::Z).to_vec(), vec![key(Key::S, true, cmd), s_up.clone()]].concat());
+
+    // ⌘Z, ⌘S with S's key-up delivered and S pressed again after it: the key-up stays ahead of that press, so S is
+    // held at the end of the frame, as it is on the keyboard.
+    events.borrow_mut().extend([Event::Key(chord("Cmd+Z")), Event::Key(chord("Cmd+S"))]);
+    let s_down = key(Key::S, true, Modifiers::NONE);
+    let seen = through(&mut menu, &mut frames, vec![s_up.clone(), egui::Event::ModifiersChanged(Modifiers::NONE), s_down.clone()]);
+    let after = [egui::Event::ModifiersChanged(Modifiers::NONE), s_down];
+    assert_eq!(seen, [tap(Key::Z).to_vec(), vec![key(Key::S, true, cmd), s_up.clone()], after.to_vec()].concat());
+
+    // S is let go.
+    through(&mut menu, &mut frames, vec![key(Key::S, false, Modifiers::NONE)]);
+
+    // Key-ups delivered in the other order than the presses were queued: each press goes no later than its key-up
+    // and the queued order holds. ⌘Z, ⌘S, ⌘P with P's key-up before S's: Undo, Save, Print, all ahead of P's key-up.
+    events.borrow_mut().extend([Event::Key(chord("Cmd+Z")), Event::Key(chord("Cmd+S")), Event::Key(chord("Cmd+P"))]);
+    let p_up = key(Key::P, false, Modifiers::COMMAND);
+    let seen = through(&mut menu, &mut frames, vec![p_up.clone(), s_up.clone()]);
+    let presses = vec![key(Key::Z, true, cmd), key(Key::Z, false, cmd), key(Key::S, true, cmd), key(Key::P, true, cmd)];
+    assert_eq!(seen, [presses, vec![p_up, s_up.clone()]].concat());
+
+    // ⌘Z, ⌘Z, ⌘S with S's key-up before Z's: Undo, Undo, Save. The first ⌘Z goes ahead of the second, so it gets its
+    // own release (else the second would be a repeat), and Z's delivered key-up releases nothing.
+    events.borrow_mut().extend([Event::Key(chord("Cmd+Z")), Event::Key(chord("Cmd+Z")), Event::Key(chord("Cmd+S"))]);
+    let seen = through(&mut menu, &mut frames, vec![s_up.clone(), delivered.clone()]);
+    let presses = [tap(Key::Z), tap(Key::Z)].concat();
+    assert_eq!(seen, [presses, vec![key(Key::S, true, cmd), s_up, delivered]].concat());
+}
+
+/// #3895: ⌘Z twice, each through the menu with no key-up of Z reaching egui, as AppKit and
+/// egui-winit deliver it: both are presses, not a press and a repeat, and Z is not held after
+/// either. With the press alone the runtime kept Z held, so the second ⌘Z was a repeat and undid
+/// nothing until the window lost focus.
+#[trial]
+fn a_key_equivalent_pressed_twice_fires_twice() {
+    let mut frames = Frames::new();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let mut menu = NativeMenu::new(Box::new(Fake { events: events.clone(), ..Default::default() }));
+    let undo = chord("Cmd+Z");
+    for n in 1..=3 {
+        through(&mut menu, &mut frames, vec![egui::Event::ModifiersChanged(Modifiers::COMMAND)]);
+        events.borrow_mut().push(Event::Key(undo));
+        let seen = through(&mut menu, &mut frames, vec![]);
+        let presses: Vec<bool> = seen
+            .iter()
+            .filter_map(|e| if let egui::Event::Key { key: Key::Z, pressed: true, repeat, .. } = e { Some(*repeat) } else { None })
+            .collect();
+        assert_eq!(presses, [false], "⌘Z number {n} is one press, not a repeat");
+        let mut held = Vec::new();
+        through_in(&mut menu, &mut frames, vec![egui::Event::ModifiersChanged(Modifiers::NONE)], |ui| held = craft_ui::runtime::keys::held(ui.ctx()));
+        assert!(!held.contains(&craft_keymap::Key::Z), "Z is not held after ⌘Z number {n}");
+    }
 }
 
 /// A press while a menu is open closes it and is kept from egui, so it starts no canvas gesture;
@@ -231,7 +381,8 @@ fn clipboard_key_equivalents_reach_text_fields() {
     events.borrow_mut().extend([equivalent("Cmd+C"), equivalent("Cmd+Shift+V")]);
     let seen = through_in(&mut menu, &mut frames, vec![], &mut show);
     assert_eq!(frames.copied(), ["read me"], "⌘C copies the focused field's selection");
-    assert_eq!(seen, [key(Key::V, true, mac_cmd(true))], "⌘C is the runtime's; ⌘⇧V is an app shortcut and reaches egui once");
+    let paste_text = [key(Key::V, true, mac_cmd(true)), key(Key::V, false, mac_cmd(true))];
+    assert_eq!(seen, paste_text, "⌘C is the runtime's; ⌘⇧V is an app shortcut and reaches egui once, with its release");
 
     events.borrow_mut().push(equivalent("Cmd+V"));
     let seen = through_in(&mut menu, &mut frames, vec![], &mut show);
@@ -248,7 +399,134 @@ fn clipboard_key_equivalents_reach_text_fields() {
     events.borrow_mut().extend([equivalent("Cmd+C"), equivalent("Cmd+V")]);
     let mut frames = Frames::new();
     let seen = through(&mut menu, &mut frames, vec![]);
-    assert_eq!(seen, [key(Key::C, true, mac_cmd(false)), key(Key::V, true, mac_cmd(false))]);
+    let cmd = mac_cmd(false);
+    assert_eq!(seen, [key(Key::C, true, cmd), key(Key::C, false, cmd), key(Key::V, true, cmd), key(Key::V, false, cmd)]);
+}
+
+/// A container in an OS window of its own that opens as `spec`, with a body the trial gives it.
+#[derive(craft_ui::contract::Component)]
+#[component(container)]
+struct Window {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+}
+
+impl Window {
+    fn new(title: &'static str, spec: WindowSpec) -> Self {
+        let mount = Mount::viewport_with(Overlay::floating(), spec);
+        Window { common: Common::new(), props: ContainerProps::new().mount(mount) }.label(title).id_salt(title)
+    }
+}
+
+impl Component for Window {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &StyleCx<'_>, _: WindowStyleKey) -> PlainStyle {
+        PlainStyle::min(egui::vec2(120.0, 60.0))
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
+    }
+}
+
+impl Container for Window {}
+
+/// Which windows saw a ⌘Z press in their input: the main window's (a press that is no repeat), then the other
+/// window's; and whether the main window holds Z down after the frame.
+struct ZSeen {
+    root: bool,
+    window: bool,
+    root_held: bool,
+}
+
+/// With the main window unfocused and a window opened as `spec` focused, polls a ⌘Z key equivalent into a frame under
+/// `gate` and returns where it arrived: with nothing focused in the window, again after the key-up reached that
+/// window, and then with a text field focused there.
+fn cmd_z_with_focused(spec: WindowSpec, gate: Gate) -> [ZSeen; 3] {
+    let windows = Windows::new();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let mut menu = NativeMenu::new(Box::new(Fake { events: events.clone(), ..Default::default() }));
+    menu.set_gate(gate);
+    let focused = |on| egui::ViewportInfo {
+        focused: Some(on),
+        inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(300.0))),
+        ..Default::default()
+    };
+    windows.root_info(focused(false));
+    windows.child_info(focused(true));
+    let field = named_id("field");
+    let focus_field = Cell::new(false);
+    // The key press, or the text field's Undo the runtime made of it.
+    let undo = |ctx: &egui::Context, id: egui::Id| {
+        let pressed = ctx.input(|input| input.raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Z, pressed: true, .. })));
+        pressed | intents_of(ctx, Some(id), false).take(Intent::Edit(EditCommand::Undo))
+    };
+    let fresh_z =
+        |input: &egui::InputState| input.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Z, pressed: true, repeat: false, .. }));
+    let frame_with = |child: Vec<egui::Event>| {
+        let (root, window, root_held) = (Cell::new(false), Cell::new(false), Cell::new(false));
+        windows.frame(vec![], child, |ui| {
+            root.set(ui.ctx().input(fresh_z));
+            root_held.set(ui.ctx().input(|input| input.keys_down.contains(&Key::Z)));
+            Window::new("window", spec.clone()).show(ui, |ui, _| {
+                let ctx = ui.ctx().clone();
+                widget(ui, field);
+                register_stop(&ctx, Stop::new(field, KeyUse::of(Input::Text)));
+                if focus_field.take() {
+                    focus::request(&ctx, FocusTarget::Id(field));
+                }
+                window.set(undo(&ctx, field));
+            });
+        });
+        ZSeen { root: root.get(), window: window.get(), root_held: root_held.get() }
+    };
+    let frame = || frame_with(vec![]);
+    let mut cmd_z = || {
+        events.borrow_mut().push(Event::Key(chord("Cmd+Z")));
+        windows.ctx.set_os(egui::os::OperatingSystem::Mac);
+        menu.poll(&windows.ctx);
+        frame()
+    };
+    for _ in 0..3 {
+        frame();
+    }
+    let host = WindowHost::of(&windows.ctx);
+    assert!(host.key_window() != egui::ViewportId::ROOT && !host.typing(), "the window has the keys, with nothing focused in it");
+    let unfocused = cmd_z();
+    // The platform delivers the key-up to the window that has the keys.
+    frame_with(vec![key(Key::Z, false, mac_cmd(false))]);
+    let again = cmd_z();
+    frame_with(vec![key(Key::Z, false, mac_cmd(false))]);
+    focus_field.set(true);
+    for _ in 0..3 {
+        frame();
+    }
+    assert!(host.typing(), "the window's text field has the keys");
+    [unfocused, again, cmd_z()]
+}
+
+/// A key equivalent made while a tool window has the keys goes to the main window, where the app's menu commands run,
+/// unless a text field in the tool window has the keys. A document window keeps its key equivalents, and so does a
+/// tool window while a shortcut is being recorded.
+#[trial]
+fn a_tool_windows_key_equivalent_goes_to_the_main_window_unless_it_is_typing() {
+    let [idle, again, typing] = cmd_z_with_focused(WindowSpec::tool(), Gate::default());
+    assert_eq!((idle.root, idle.window), (true, false), "⌘Z from a tool window with nothing typing reaches the main window only");
+    assert!(!idle.root_held, "the main window gets the release with the press, as the key-up goes to the tool window");
+    assert_eq!((again.root, again.window), (true, false), "a second ⌘Z is a new press in the main window, no repeat");
+    assert_eq!((typing.root, typing.window), (false, true), "⌘Z reaches the tool window's text field only");
+
+    let [idle, _, typing] = cmd_z_with_focused(WindowSpec::document(), Gate::default());
+    assert_eq!((idle.root, idle.window), (false, true), "a document window has its own key equivalents");
+    assert_eq!((typing.root, typing.window), (false, true), "and its text field's");
+
+    let [recording, _, _] = cmd_z_with_focused(WindowSpec::tool(), Gate::default().recording_shortcut(true));
+    assert_eq!((recording.root, recording.window), (false, true), "a shortcut recorder in a tool window gets ⌘Z");
 }
 
 /// The layout marks the shortcuts it gives (the app's key handling doesn't bind them), and a key
@@ -379,6 +657,20 @@ fn apply_state_with_no_change_keeps_the_revision() {
     let moved = model.revision();
     apply_state(&mut model, |command| ItemState::default().enabled(*command != cmd("file.new")));
     assert_eq!(model.revision(), moved, "and the same changed state again does not");
+}
+
+/// A frame's bool checked state sets a check item and leaves a mixed mark as the model gave it: the dash is the
+/// app's own statement, not something a plain checked state clears.
+#[trial]
+fn apply_state_sets_a_check_item_and_keeps_a_mixed_mark() {
+    let mut model = Tracked::new(MenuBar::new(vec![Menu::new(
+        "Edit",
+        vec![Item::new("edit.undo", "Undo").mixed().into(), Item::new("edit.redo", "Redo").check(false).into()],
+    )]));
+    let redo = cmd("edit.redo");
+    apply_state(&mut model, |command| ItemState::default().checked(Some(*command == redo)));
+    let kinds: Vec<ItemKind> = model.items().iter().map(|it| it.kind).collect();
+    assert_eq!(kinds, [ItemKind::Mixed, ItemKind::Check(true)], "the check item took the state and the mixed mark stayed dashed");
 }
 
 /// Menus whose build failed are not built again before their retry is due, are built once when it

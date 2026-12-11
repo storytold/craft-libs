@@ -421,7 +421,7 @@ fn memo_rail() -> (Fixture, Rc<RefCell<Seen>>) {
         });
         let mut seen = shared.borrow_mut();
         seen.selected.extend(out.select);
-        seen.edit_clicks += usize::from(out.edit_toolbar.as_ref().is_some_and(crate::contract::clicked));
+        seen.edit_clicks += usize::from(out.edit_toolbar_clicked);
         seen.edit_toolbar = out.edit_toolbar.map(|response| response.rect);
     });
     fixture.room(Vec2::new(200.0, 600.0)).settle();
@@ -636,4 +636,29 @@ fn a_tools_own_icon_paints_its_button_and_its_flyout_row() {
         "the open flyout's Brush row paints the glyph too: {shown:?}, button {button:?}, Pencil row {pencil:?}"
     );
     assert!(shown.iter().all(|at| !pencil.contains_rect(*at)), "the Pencil row keeps its command's icon: {shown:?} in {pencil:?}");
+}
+
+/// A rail's active look reaches the face of its current tool: under `ActiveLook::Solid` the current tool's fill and
+/// glyph both change from the accent look's, and its glyph reads on that fill.
+#[trial]
+fn the_solid_active_look_fills_the_current_tool_with_a_glyph_that_reads_on_it() {
+    use crate::buttons::{ActiveLook, IconButton};
+    let on_look = |look: ActiveLook| {
+        let (slots, last) = (Tracked::new(vec![ToolSlot::new(0, tools(&[0, 1]))]), Tracked::new(LastUsed::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            ToolRail::new("Tools", &slots, &0, &last).active_look(look).show_rail(ui, |_, _| {});
+        });
+        fixture.settle();
+        let seen = fixture.styles_of(std::any::type_name::<IconButton<'static>>());
+        let seen = seen.first().unwrap_or_else(|| panic!("the rail showed an icon button under {look:?}"));
+        let glyph = seen.looks.icons.first().and_then(|icon| icon.color.on.map(|on| on.rest.egui()));
+        let fill = seen.looks.surface.as_ref().and_then(|surface| surface.fill.on.map(|on| on.rest.egui()));
+        (fill.expect("the face has an on fill"), glyph.expect("the glyph has an on colour"))
+    };
+    let (accent, solid) = (on_look(ActiveLook::Accent), on_look(ActiveLook::Solid));
+    assert!(solid.0 != accent.0 && solid.1 != accent.1, "the solid look changes the fill and the glyph: {solid:?} against {accent:?}");
+    let rgba = |c: egui::Color32| craft_theme::Rgba::rgb(c.r(), c.g(), c.b());
+    let ratio = craft_theme::contrast_ratio(rgba(solid.0), rgba(solid.1));
+    let least = craft_theme::non_text_contrast_min(craft_theme::Contrast::Standard);
+    assert!(ratio >= least, "the glyph reads on the solid fill ({ratio:.2}:1, needs {least})");
 }
