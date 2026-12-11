@@ -316,6 +316,7 @@ pub struct CellProps {
 /// only the record: the cells stay as they are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct CellMergeChange {
     /// Index into `Document::revisions`.
     pub rev: u32,
@@ -323,6 +324,13 @@ pub struct CellMergeChange {
     pub v_merge: Option<MergeMark>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub v_merge_orig: Option<MergeMark>,
+}
+
+impl CellMergeChange {
+    /// A merge or split made by revision `rev`, with the vertical merge after it and before it.
+    pub fn new(rev: u32, v_merge: Option<MergeMark>, v_merge_orig: Option<MergeMark>) -> Self {
+        Self { rev, v_merge, v_merge_orig }
+    }
 }
 
 /// A cell's vertical merge in a tracked merge or split (`ST_AnnotationVMerge`): it continues the

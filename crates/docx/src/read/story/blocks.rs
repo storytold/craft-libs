@@ -401,7 +401,7 @@ impl Reader<'_> {
                     use craft_wordmodel::props::{CellMergeChange, MergeMark};
                     let mark = |a: &str| m.attr(a).and_then(MergeMark::from_ooxml);
                     let rev = self.revision(RevisionKind::Format, m);
-                    props.merge_change = Some(CellMergeChange { rev, v_merge: mark("w:vMerge"), v_merge_orig: mark("w:vMergeOrig") });
+                    props.merge_change = Some(CellMergeChange::new(rev, mark("w:vMerge"), mark("w:vMergeOrig")));
                 }
                 if hcont && let Some(prev) = row.cells.last_mut() {
                     prev.props.span = (prev.props.span + props.span.max(1)).min(63);
