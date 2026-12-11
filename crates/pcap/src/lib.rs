@@ -1197,6 +1197,9 @@ fn dns(msg: &[u8], d: &mut Decoded, label: &'static str, mdns_wire_format: bool)
             out.answers.push(DnsAnswer { name, rtype: qtype_name(rt), ttl, value });
             off = rd_off + usize::from(rdlen);
         }
+        if an > 64 {
+            out.incomplete = true;
+        }
     }
     out.incomplete |= flags & 0x0200 != 0;
     d.dns = Some(out);
@@ -1608,9 +1611,7 @@ pub fn summarize(data: &[u8], cancelled: &dyn Fn() -> bool) -> Result<Summary, F
             continue;
         };
         endpoints.add(ip.src.to_string());
-        if ip.dst != ip.src {
-            endpoints.add(ip.dst.to_string());
-        }
+        endpoints.add(ip.dst.to_string());
         if let Some((key, forward)) = d.flow_key()
             && let Some(id) = flows.id_for(key)
         {
@@ -1657,10 +1658,10 @@ pub fn summarize(data: &[u8], cancelled: &dyn Fn() -> bool) -> Result<Summary, F
                     queries.add(format!("{} ({})", q.name, q.qtype));
                 }
             }
-            for a in &dns.answers {
-                answers.add(format!("{} {} {}", a.name, a.rtype, a.value));
-            }
             if dns.response {
+                for a in &dns.answers {
+                    answers.add(format!("{} {} {}", a.name, a.rtype, a.value));
+                }
                 for a in dns.answers.iter().filter(|a| matches!(a.rtype.as_str(), "A" | "AAAA") && a.value.parse::<IpAddr>().is_ok()) {
                     // Questionless replies (including unsolicited mDNS) name the address in the answer.
                     let name = dns.questions.first().map_or(&a.name, |q| &q.name);

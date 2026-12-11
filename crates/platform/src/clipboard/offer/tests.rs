@@ -325,6 +325,21 @@ fn pieces_add_up_to_the_cap() {
     assert!(out.is_empty());
 }
 
+// Synchronous X11 INCR reads cap the total transfer wait at a short duration so a slow but steady
+// owner cannot stall the UI thread for 30 s, while deferred (`try_read_later`) offers keep the full
+// 30 s budget.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn synchronous_incr_wait_is_capped_shorter_than_deferred() {
+    use std::time::Duration;
+    let mut state = super::unix::State::new();
+    assert_eq!(state.pieces_wait(), Duration::from_secs(2));
+    state.set_deferred(true);
+    assert_eq!(state.pieces_wait(), Duration::from_secs(30));
+    state.set_deferred(false);
+    assert_eq!(state.pieces_wait(), Duration::from_secs(2));
+}
+
 // Lookups that share one list of the formats on offer ask the platform for it once, so a deferred
 // paste's checks ask an X11 owner for its targets once. A type the platform looks up by its own
 // format (PNG on Windows and macOS) takes that answer, even where the list names a bitmap

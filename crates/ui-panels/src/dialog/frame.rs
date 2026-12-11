@@ -394,7 +394,7 @@ pub(super) const REGION_GAP: Gap = Gap::Section;
 
 /// The header region of a dialog shell: the title row centred between the dialog's top edge and the rule under it, the
 /// whole padding above and under it (`HeaderRoom::Full`), so the close x stands as far from the top edge as from the end
-/// edge, and the region gap before the body.
+/// edge and off the rule by the dialog's padding (photocraft#22763), and the region gap before the body.
 #[doc(hidden)]
 pub const HEADER: HeaderRegion = HeaderRegion::new().rule(true).room(HeaderRoom::Full).gap(REGION_GAP);
 

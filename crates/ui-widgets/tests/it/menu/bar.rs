@@ -597,7 +597,11 @@ fn switching_sibling_submenus_paints_only_the_new_submenu() {
     use craft_ui::menu::Menu;
     use craft_ui::runtime::env::Scale;
     use craft_ui::testing::{MemoRun, last_frame_memo_runs, pointer};
-    use egui::Shape;
+    use egui::{Rect, Shape};
+
+    fn row_has_fill(shapes: &[Shape], target: Rect) -> bool {
+        shapes.iter().any(|shape| matches!(shape, Shape::Rect(row) if row.rect == target && row.fill.a() > 0))
+    }
 
     for motion in [MotionMode::Full, MotionMode::Off] {
         let mut fixture = Fixture::new(move |ui| {
@@ -629,8 +633,7 @@ fn switching_sibling_submenus_paints_only_the_new_submenu() {
             let painted = |label: &str| fixture.texts().iter().any(|run| run.text == label);
             assert!(painted(shown), "the switch frame paints {shown}");
             assert!(!painted(hidden), "the switch frame no longer paints {hidden}");
-            let highlighted = |target| shapes.iter().any(|shape| matches!(shape, Shape::Rect(row) if row.rect == target && row.fill.a() > 0));
-            assert!(highlighted(next.rect) && !highlighted(previous.rect), "only the new parent row is highlighted");
+            assert!(row_has_fill(&shapes, next.rect) && !row_has_fill(&shapes, previous.rect), "only the new parent row is highlighted");
             let child_surfaces = shapes.iter().filter(|shape| {
                 matches!(shape, Shape::Rect(surface)
                     if surface.rect.left() >= next.rect.right() && surface.corner_radius != egui::CornerRadius::ZERO && surface.fill.a() == 255
@@ -642,10 +645,16 @@ fn switching_sibling_submenus_paints_only_the_new_submenu() {
 
         // Moving diagonally across Sharpen toward the open Blur menu keeps Blur open.
         let toward_blur = egui::pos2(sharpen.rect.right() - 2.0, sharpen.center().y);
-        fixture.frame(vec![pointer::moved(toward_blur)]);
+        let crossed = fixture.frame_shapes_with(vec![pointer::moved(toward_blur)]);
         assert!(!fixture.texts().iter().any(|run| run.text == "Unsharp Mask"), "aiming into Blur does not switch menus");
+        assert!(row_has_fill(&crossed, sharpen.rect), "the crossed sibling can light while aiming");
         let blur_item = fixture.by_label("Gaussian Blur").expect("the Blur submenu is still open");
-        fixture.frame(vec![pointer::moved(blur_item.center())]);
+        let entered = fixture.frame_shapes_with(vec![pointer::moved(blur_item.center())]);
+        assert!(row_has_fill(&entered, blur.rect), "the open parent stays highlighted");
+        assert!(!row_has_fill(&entered, sharpen.rect), "entering the submenu clears the crossed sibling's fill");
+        fixture.advance(0.25);
+        let idle = fixture.frame_shapes();
+        assert!(row_has_fill(&idle, blur.rect) && !row_has_fill(&idle, sharpen.rect), "a stationary pointer keeps only the open parent lit");
 
         fixture.key(Key::Escape, Modifiers::NONE);
         assert_eq!(
@@ -658,6 +667,109 @@ fn switching_sibling_submenus_paints_only_the_new_submenu() {
         assert!(!fixture.texts().iter().any(|run| run.text == "Gaussian Blur"), "Escape finishes closing the submenu");
         assert!(fixture.by_label("Blur").is_some(), "Escape leaves the parent menu open");
     }
+}
+
+#[trial]
+fn leaving_a_submenu_fades_its_text_with_its_surface() {
+    use craft_behavior::MotionMode;
+    use craft_ui::display::Divider;
+    use craft_ui::menu::Menu;
+    use craft_ui::runtime::env::Scale;
+    use craft_ui::testing::pointer;
+    use egui::Shape;
+    use egui::epaint::{Mesh, TessellationOptions, Tessellator};
+
+    let mut mismatched = Vec::new();
+    let cases = [(MotionMode::Full, false), (MotionMode::Full, true), (MotionMode::Off, false), (MotionMode::Off, true)];
+    for (motion, from_child) in cases {
+        let mut fixture = Fixture::new(|ui| {
+            let titles = vec![MenuTitle::new("File", |ui| {
+                Menu::submenu_row(ui, "Open Recent", |ui, _| {
+                    MenuItem::new("Preferences review.pdf").show(ui);
+                    Divider::horizontal().show(ui);
+                    MenuItem::new("Clear Recent Files").show(ui);
+                });
+                MenuItem::new("Pin folder to Home…").show(ui);
+            })];
+            MenuBar::new("Main menu", titles).show(ui);
+        });
+        fixture.os(Os::Windows).room(egui::vec2(480.0, 320.0)).scale(Scale::new(1.25)).motion(motion).settle();
+        let file = fixture.by_label("File").expect("the File title");
+        fixture.click(&file).settle();
+        let recent = fixture.by_label("Open Recent").expect("the submenu row");
+        let pin = fixture.by_label("Pin folder to Home…").expect("the plain row below it");
+        fixture.frame(vec![pointer::moved(recent.center())]).advance(0.25).idle(1);
+        let report = fixture.by_label("Preferences review.pdf").expect("the submenu is open");
+        if from_child {
+            fixture.frame(vec![pointer::moved(report.center())]);
+        }
+        let open_shapes = fixture.frame_shapes();
+        let popup = open_shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Rect(surface)
+                    if surface.rect.left() >= pin.rect.right()
+                        && surface.rect.contains(report.center())
+                        && surface.corner_radius != egui::CornerRadius::ZERO
+                        && surface.blur_width == 0.0 =>
+                {
+                    Some(surface.rect)
+                }
+                _ => None,
+            })
+            .expect("the open submenu paints its surface");
+        let paint = |shapes: &[Shape]| {
+            let surface = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    Shape::Rect(surface)
+                        if surface.rect.left() >= pin.rect.right()
+                            && surface.rect.intersects(popup)
+                            && surface.corner_radius != egui::CornerRadius::ZERO
+                            && surface.blur_width == 0.0 =>
+                    {
+                        Some((surface.fill.a(), surface.rect))
+                    }
+                    _ => None,
+                })
+                .max_by_key(|(alpha, _)| *alpha)
+                .unwrap_or((0, egui::Rect::NOTHING));
+            let text = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    Shape::Text(text) if text.galley.text() == "Preferences review.pdf" => {
+                        let mut mesh = Mesh::default();
+                        let mut tessellator = Tessellator::new(text.galley.pixels_per_point, TessellationOptions::default(), [1, 1], Vec::new());
+                        tessellator.tessellate_shape(shape.clone(), &mut mesh);
+                        mesh.vertices.iter().map(|vertex| vertex.color.a()).max()
+                    }
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(0);
+            (f32::from(surface.0), f32::from(text), surface.1)
+        };
+        let (open_surface, open_text, open_rect) = paint(&open_shapes);
+        assert!(open_surface > 0.0 && open_text > 0.0, "the open submenu paints its contents and surface");
+
+        let mut shapes = fixture.frame_shapes_with(vec![pointer::moved(pin.center())]);
+        let mut faded = false;
+        for frame in 0..10 {
+            let (surface, text, rect) = paint(&shapes);
+            if (surface / open_surface - text / open_text).abs() > 0.04 {
+                mismatched.push((motion, from_child, frame, surface / open_surface, text / open_text));
+            }
+            if surface > 0.0 {
+                assert_eq!(rect, open_rect, "the submenu keeps its frame while fading");
+            }
+            faded |= surface > 0.0 && surface < open_surface;
+            fixture.advance(0.035);
+            shapes = fixture.frame_shapes();
+        }
+        assert_eq!(faded, motion == MotionMode::Full, "the submenu respects the motion preference");
+        assert_eq!(paint(&shapes), (0.0, 0.0, egui::Rect::NOTHING), "the submenu is gone after the transition");
+    }
+    assert!(mismatched.is_empty(), "submenu text and surface fade together (motion, from child, frame, surface, text): {mismatched:?}");
 }
 
 /// A menu bar in a memoized view underlines its mnemonics while Alt is held: the modifiers it paints by are a tracked
