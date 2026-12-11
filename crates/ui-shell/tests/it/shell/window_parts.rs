@@ -149,6 +149,117 @@ fn caption_events_from_the_window_procedure_drive_the_maximize_button() {
     assert!(!button.clicked() && !button.is_pointer_button_down_on(), "a press that ended away from the button is no click");
 }
 
+/// An integrated Windows bar may keep its captions in full screen. Restore and Close go back to the host.
+#[trial]
+fn a_windows_title_bar_can_keep_captions_in_full_screen() {
+    use craft_host::target::{Caps, Os, ShellInfo};
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::runtime::InstallSpec;
+    use craft_ui::shell::{CaptionFamily, Captions, Frame, TitleBar};
+    use craft_ui::testing::pointer::{moved, press, release};
+    use craft_ui::testing::windows::FakeSystem;
+    use craft_ui_test_kit::windows::Out;
+    use craft_window::policy::{Decision, Desktop, DesktopKind};
+    use egui::{ViewportCommand, ViewportInfo};
+
+    let frame = Frame::Integrated(Captions {
+        family: CaptionFamily::Windows,
+        layout: craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] },
+    });
+    let host = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+    let windows = Windows::with(InstallSpec::new(host, std::sync::Arc::new(FakeSystem::new())).frame(Decision {
+        frame: frame.clone(),
+        overridden: None,
+        desktop,
+    }));
+    let content = Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0));
+    windows.root_info(ViewportInfo {
+        focused: Some(true),
+        inner_rect: Some(content),
+        outer_rect: Some(content),
+        fullscreen: Some(true),
+        maximized: Some(false),
+        ..Default::default()
+    });
+    let render = |keep, events| {
+        let mut title = None;
+        let out = windows.frame(events, vec![], |ui| {
+            title = Some(TitleBar::new().frame(frame.clone()).full_screen_captions(keep).show(ui, |_, _| {}).output);
+        });
+        (out, title.expect("the title bar ran"))
+    };
+    let bounds = |out: &Out, name| {
+        let (_, tree) = out.trees.iter().rev().find(|(viewport, _)| *viewport == ViewportId::ROOT).expect("the root pass ran");
+        tree.with_role(Role::BUTTON).into_iter().find(|key| tree.name_of(*key) == Some(name)).and_then(|key| tree.bounds_of(key))
+    };
+    for _ in 0..3 {
+        render(false, vec![]);
+    }
+    let (out, _) = render(false, vec![]);
+    assert!(["Minimize", "Maximize", "Restore", "Close"].into_iter().all(|label| bounds(&out, label).is_none()));
+
+    for _ in 0..3 {
+        render(true, vec![]);
+    }
+    let (out, _) = render(true, vec![]);
+    assert!(bounds(&out, "Maximize").is_none());
+    let minimize = bounds(&out, "Minimize").expect("Minimize is visible");
+    let restore = bounds(&out, "Restore").expect("Restore is visible");
+    let close = bounds(&out, "Close").expect("Close is visible");
+    assert!(minimize.is_positive() && restore.is_positive() && close.is_positive());
+    assert!(minimize.right() <= restore.left() && restore.right() <= close.left());
+
+    let click = |at| {
+        render(true, vec![moved(at)]);
+        render(true, vec![press(at)]);
+        render(true, vec![release(at)])
+    };
+    let (out, picked) = click(restore.center());
+    assert_eq!(picked.caption_clicked, Some(Caption::Maximize));
+    assert!(picked.full_screen_restore_requested);
+    assert!(out.commands.iter().all(|(_, cmd)| !matches!(cmd, ViewportCommand::Fullscreen(_) | ViewportCommand::Maximized(_))));
+
+    let (out, picked) = click(close.center());
+    assert!(picked.close_requested && !picked.full_screen_restore_requested);
+    assert!(out.commands.iter().all(|(_, cmd)| !matches!(cmd, ViewportCommand::Close)));
+
+    let (out, picked) = click(minimize.center());
+    assert_eq!(picked.caption_clicked, Some(Caption::Minimize));
+    assert!(out.commands.contains(&(ViewportId::ROOT, ViewportCommand::Minimized(true))));
+
+    let band_commands = |at| {
+        [vec![moved(at)], vec![press(at)], vec![release(at)], vec![press(at)], vec![release(at)]]
+            .into_iter()
+            .flat_map(|events| {
+                let (out, picked) = render(true, events);
+                assert!(!picked.full_screen_restore_requested && picked.caption_clicked.is_none(), "the free band is not a caption");
+                out.commands
+            })
+            .filter(|(_, cmd)| matches!(cmd, ViewportCommand::Fullscreen(_) | ViewportCommand::Maximized(_)))
+            .collect::<Vec<_>>()
+    };
+    let (_, title) = render(true, vec![]);
+    let at = title.response.rect.center();
+    assert!(at.x < minimize.left(), "the double click is on the free band");
+    assert!(band_commands(at).is_empty(), "a full-screen double click sends no window command");
+
+    windows.root_info(ViewportInfo {
+        focused: Some(true),
+        inner_rect: Some(content),
+        outer_rect: Some(content),
+        fullscreen: Some(false),
+        maximized: Some(false),
+        ..Default::default()
+    });
+    for _ in 0..3 {
+        render(true, vec![]);
+    }
+    let (_, title) = render(true, vec![]);
+    let at = title.response.rect.center();
+    assert!(band_commands(at).contains(&(ViewportId::ROOT, ViewportCommand::Maximized(true))), "ordinary double-click zoom still works");
+}
+
 /// A growing window shows its own surface until the app's next frame reaches the new area; the window procedure fills
 /// it with the background the sink reports. The sink takes the window's background from each pass, so a theme change
 /// reaches the fill with the next pass.

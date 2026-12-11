@@ -19,7 +19,7 @@ use crate::runtime::env::Env;
 use crate::runtime::memory;
 use crate::runtime::windows::{self, WindowAction, WindowHost};
 use crate::shell::app_shell::RegionBody;
-use crate::shell::{Caption, CaptionButton, CaptionIcons, Frame, ShellWords, SlotSize};
+use crate::shell::{Caption, CaptionButton, CaptionFamily, CaptionIcons, Frame, ShellWords, SlotSize};
 use crate::style::{StyleCx, SurfaceKind};
 use craft_behavior::{PartKey, Sense};
 use craft_host::target::{DoubleClick, WindowState};
@@ -33,9 +33,11 @@ use std::sync::Arc;
 pub struct TitleBarOutput {
     /// The bar's response.
     pub response: Response,
-    /// The caption button clicked in this pass. Minimize and Maximize have already acted on the window, unless the bar
-    /// is in an embedded shell.
+    /// The caption button clicked in this pass. Minimize and Maximize act on the window in a live shell.
+    /// The Restore button in full screen reports a separate request for the host to handle.
     pub caption_clicked: Option<Caption>,
+    /// The Restore button was clicked in full screen. The host leaves full screen through its own screen-mode command.
+    pub full_screen_restore_requested: bool,
     /// The Close button was clicked. The bar never closes the window: the app runs its unsaved-documents path.
     pub close_requested: bool,
     /// The title was activated in this pass; only a title with an action can be.
@@ -68,8 +70,9 @@ impl Outcome for TitleBarOutput {
 /// An end with no caption buttons or lights keeps the content `space.pad.regular` off the window's edge. The leading
 /// controls, and the trailing controls of a fitted bar, stand `space.gap.item` apart.
 ///
-/// In full screen the bar shows no captions and reserves no room. The free area is the container's move band:
-/// pressing and dragging it moves the window, and a double click acts as above.
+/// In full screen the bar normally shows no captions. An integrated Windows title bar can keep its controls with
+/// [`full_screen_captions`](TitleBar::full_screen_captions). Outside full screen the free area can move the window and
+/// a double click acts as above.
 ///
 /// In an embedded shell (an app preview, a story) the bar is a picture of a window: it acts on no window and reads
 /// none. The captions show hover and report their clicks, but send no window command, and the bar has no move band. The body is the leading content; the
@@ -93,6 +96,9 @@ pub struct TitleBar<'a> {
     /// Whether a bar in a native frame shows the title.
     #[prop(flag)]
     title_when_native: bool,
+    /// Keeps the integrated Windows caption buttons visible in full screen. The host handles the Restore request.
+    #[prop]
+    full_screen_captions: bool,
     /// The content at the end of the bar, before the caption buttons.
     #[prop(func = "FnMut(&mut Ui, &mut crate::contract::BodyCx<'_>)")]
     trailing: Option<RegionBody<'a>>,
@@ -107,6 +113,7 @@ pub struct TitleBar<'a> {
     popups_below: bool,
     clicked: Option<Caption>,
     close: bool,
+    restore_full_screen: bool,
 }
 
 /// The facts of the window a pass of a bar or a page band reads.
@@ -119,7 +126,7 @@ pub(super) struct Window {
     pub(super) acts: bool,
     /// The frame was given in place of the running window's (a story, a preview).
     pub(super) given: bool,
-    /// The window the bar acts on is in OS full screen, where it has no ends.
+    /// The window the bar acts on is in OS full screen.
     pub(super) full_screen: bool,
 }
 
@@ -199,6 +206,7 @@ pub(super) fn show_end(ui: &mut Ui, cx: &BodyCx<'_>, end: &End, window: &Window)
         clicked = Some(slot.caption);
         match slot.caption {
             Caption::Minimize | Caption::Maximize if !window.acts => {}
+            Caption::Maximize if window.full_screen => {}
             Caption::Minimize => {
                 host.act(viewport, WindowAction::Minimize);
             }
@@ -228,12 +236,14 @@ impl<'a> TitleBar<'a> {
             frame: None,
             maximized: None,
             title_when_native: false,
+            full_screen_captions: false,
             trailing: None,
             title: None,
             title_centre: TitleCentre::Window,
             popups_below: false,
             clicked: None,
             close: false,
+            restore_full_screen: false,
         }
     }
 
@@ -287,11 +297,24 @@ impl<'a> TitleBar<'a> {
         .output
     }
 
-    /// Shows one end of the bar and records its clicked caption: Close is reported, never acted on.
+    fn window(&self, cx: &BodyCx<'_>) -> Window {
+        let mut window = window(cx, self.frame.clone(), self.maximized);
+        if self.full_screen_captions
+            && window.full_screen
+            && matches!(&window.frame, Frame::Integrated(captions) if captions.family == CaptionFamily::Windows)
+        {
+            window.ends = Ends::of(&window.frame, true, cx.env.direction().is_rtl());
+            window.maximized = true;
+        }
+        window
+    }
+
+    /// Shows one end of the bar and reports the requests the host handles.
     fn end_of(&mut self, ui: &mut Ui, cx: &BodyCx<'_>, end: &End, window: &Window) {
         if let Some(caption) = show_end(ui, cx, end, window) {
             self.clicked = Some(caption);
             self.close |= caption == Caption::Close;
+            self.restore_full_screen |= window.full_screen && caption == Caption::Maximize;
         }
     }
 }
@@ -337,16 +360,24 @@ impl Component for TitleBar<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> TitleBarOutput {
-        TitleBarOutput { response: cx.response.clone(), caption_clicked: self.clicked, close_requested: self.close, title_activated: false }
+        TitleBarOutput {
+            response: cx.response.clone(),
+            caption_clicked: self.clicked,
+            close_requested: self.close,
+            full_screen_restore_requested: self.restore_full_screen,
+            title_activated: false,
+        }
     }
 }
 
 impl Container for TitleBar<'_> {
-    /// The start end: the room for the traffic lights, or the captions at the start edge. A double click on the free
-    /// band acts here, once a pass.
+    /// The start end: the room for the traffic lights, or the captions at the start edge. Outside full screen
+    /// a double click on the free band acts here, once a pass.
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
-        let window = window(cx, self.frame.clone(), self.maximized);
-        act_on_double_click(cx, &window);
+        let window = self.window(cx);
+        if !window.full_screen {
+            act_on_double_click(cx, &window);
+        }
         self.end_of(ui, cx, &window.ends.start, &window);
     }
 
@@ -356,7 +387,7 @@ impl Container for TitleBar<'_> {
         if let Some(RegionBody(trailing)) = self.trailing.as_mut() {
             under_bar(ui, below, |ui| trailing(ui, cx));
         }
-        let window = window(cx, self.frame.clone(), self.maximized);
+        let window = self.window(cx);
         self.end_of(ui, cx, &window.ends.end, &window);
     }
 }
