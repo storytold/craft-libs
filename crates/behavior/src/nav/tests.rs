@@ -120,6 +120,33 @@ fn notched(notches: f32, mods: craft_keymap::Mods) -> crate::wheel::Wheel {
     wheel
 }
 
+/// `wheel_notches` reads a share as its direction, its whole notches and the modifiers' scale, and a scroll that is not
+/// a number as no notches; `wheel_step_by` steps by their product.
+#[test]
+fn wheel_notches_count_whole_lines_in_the_scroll_s_direction() {
+    use craft_keymap::Mods;
+    let steps = ValueSteps::new(50.0, 0.0, 100.0, 1.0, 10.0);
+    let notches = |lines: f32, mods: Mods| wheel_notches(&steps, ValueAxes::Both, &notched(lines, mods), false, WheelRule::Scaled);
+    let two_down = notches(-2.0, Mods::NONE).expect("two lines down are notches");
+    assert_eq!((two_down.direction, two_down.count, two_down.scale), (-1, 2.0, 1.0));
+    let shift = notches(1.0, Mods { shift: true, ..Mods::NONE }).expect("a Shift line is a notch");
+    assert_eq!((shift.direction, shift.count, shift.scale), (1, 1.0, 10.0));
+    assert_eq!(wheel_step_by(&steps, ValueAxes::Both, &notched(-2.0, Mods::NONE), false, WheelRule::Scaled), StepResult::Set(48.0));
+    let mut nan = notched(1.0, Mods::NONE);
+    nan.scroll = emath::Vec2::new(0.0, f32::NAN);
+    assert_eq!(wheel_notches(&steps, ValueAxes::Both, &nan, false, WheelRule::Scaled), None, "a scroll that is not a number steps nothing");
+    assert_eq!(wheel_step_by(&steps, ValueAxes::Both, &nan, false, WheelRule::Scaled), StepResult::Ignored);
+    let mut nan_lines = notched(1.0, Mods::NONE);
+    nan_lines.lines = emath::Vec2::new(0.0, f32::NAN);
+    for rule in [WheelRule::Bar, WheelRule::Scaled] {
+        assert_eq!(
+            wheel_notches(&steps, ValueAxes::Both, &nan_lines, false, rule),
+            None,
+            "{rule:?}: a line count that is not a number steps nothing"
+        );
+    }
+}
+
 /// photocraft#19749: in an options bar only whole notches step, Alt and Ctrl/Cmd step like a plain notch on a whole-step
 /// field (Opacity) and not at all on a fractional one (Feather), and Shift, with Ctrl/Cmd too, steps ten; elsewhere
 /// the wheel keeps its rule.

@@ -20,7 +20,7 @@ use crate::runtime::env::WheelScope;
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind, Units};
 use crate::runtime::frame;
 use crate::style::{ComponentStyle, Ink, Span, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
-use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, wheel_step_by};
+use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, wheel_notches, wheel_step_by};
 use craft_behavior::{
     Codec, ColumnKey, EditEvent, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey,
     PressPhase, Sense, ValueDrag, decimals_for_step,
@@ -35,6 +35,7 @@ mod rule;
 mod value;
 
 pub use rule::NumberStepper;
+pub(crate) use rule::{MOST_WHEEL_NOTCHES, walk_notches};
 use rule::{Rule, Ruled, in_f32_range, key_scale, round_to};
 pub use value::{NamedOr, NumberName, NumberOutput, NumberPick, NumberValue, RangeAlert};
 
@@ -1334,19 +1335,31 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             // the run.
             // In an options bar, part notches step nothing and Alt and Ctrl/Cmd follow the bar's rule (`WheelRule::Bar`).
             let wheel_rule = if cx.env.wheel() == WheelScope::Bar { WheelRule::Bar } else { WheelRule::Scaled };
-            let next = match wheel_step_by(&steps, ValueAxes::Both, &wheel, cx.env.direction().is_rtl(), wheel_rule) {
-                StepResult::Set(next) if !refused => {
-                    let next = next + origin;
-                    let next = match &self.stepper {
-                        Some(stepper) if next != from => stepper.next(from, if next > from { 1 } else { -1 }, 1.0),
-                        _ if self.round_trip_f32 => next,
-                        _ => round_to(next, decimals_for_step(rule.step / LARGE_STEPS)),
-                    };
-                    let next = rule.settle(next);
-                    self.write_number(self.to_stored(next)).filter(|next| *next != self.to_stored(from)).map(V::of_number)
+            let rtl = cx.env.direction().is_rtl();
+            // A stepper runs once per notch, each notch by the modifiers' scale as an arrow key's step is (Alt's tenth
+            // only where the decimals show it), so a share of several notches or a Shift notch on a ladder goes as far
+            // as that many key steps.
+            let next = match &self.stepper {
+                _ if refused => None,
+                Some(stepper) => wheel_notches(&steps, ValueAxes::Both, &wheel, rtl, wheel_rule).and_then(|turn| {
+                    let scale = if turn.scale < 1.0 && !fine_shows { 1.0 } else { turn.scale };
+                    let stored_from = cx.value().and_then(NumberValue::number).unwrap_or_else(|| self.to_stored(from));
+                    // Each notch reads the value back through storage, as a separate share does.
+                    walk_notches(stored_from, turn.count, |at| {
+                        let at = self.shown_number(Some(&V::of_number(at)))?;
+                        let next = rule.settle(stepper.next(at, turn.direction, scale));
+                        let stored = self.write_number(self.to_stored(next))?;
+                        V::of_number(stored).number()
+                    })
+                }),
+                None => match wheel_step_by(&steps, ValueAxes::Both, &wheel, rtl, wheel_rule) {
+                    StepResult::Set(next) if self.round_trip_f32 => Some(next + origin),
+                    StepResult::Set(next) => Some(round_to(next + origin, decimals_for_step(rule.step / LARGE_STEPS))),
+                    _ => None,
                 }
-                _ => None,
+                .and_then(|next| self.write_number(self.to_stored(rule.settle(next)))),
             };
+            let next = next.filter(|next| *next != self.to_stored(from)).map(V::of_number);
             self.stepped |= next.is_some();
             cx.wheel_run(wheel.phase, next);
         }

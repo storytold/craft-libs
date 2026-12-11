@@ -596,6 +596,201 @@ fn a_focused_bar_number_field_counts_whole_notches_and_reads_alt_by_its_step() {
     }
 }
 
+/// A ladder of whole numbers with one stop, 74.5, between 74 and 75: a step of `scale` goes that many whole numbers
+/// on, and stops at 74.5 when it passes it.
+fn half_stop_ladder(from: f64, direction: i32, scale: f64) -> f64 {
+    const STOP: f64 = 74.5;
+    let whole = if direction > 0 { (from + 1e-9).floor() + scale } else { (from - 1e-9).ceil() - scale };
+    let passes = if direction > 0 { from < STOP && whole > STOP } else { from > STOP && whole < STOP };
+    if passes { STOP } else { whole }
+}
+
+/// A focused number field with a stepper steps once per wheel notch, by the stepper, however the notches arrive: two
+/// line events in one frame or one event of two lines step as far as two frames of one notch each, Shift steps
+/// `LARGE_STEPS` steps, and Alt on a field that shows no decimals steps a whole step. In a bar scope and outside one.
+#[trial]
+fn a_focused_number_field_with_a_stepper_steps_once_per_wheel_notch() {
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::layout::in_region;
+    use craft_ui::text::NumberField;
+    use std::cell::Cell;
+
+    fn line(lines: f32, mods: Modifiers) -> egui::Event {
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, lines),
+            phase: egui::TouchPhase::Move,
+            modifiers: mods,
+            source: egui::MouseWheelSource::Wheel,
+        }
+    }
+
+    fn arrow_up(mods: Modifiers) -> egui::Event {
+        egui::Event::Key { key: Key::ArrowUp, physical_key: None, pressed: true, repeat: false, modifiers: mods }
+    }
+
+    /// The field's value after the wheel and key events `frames`, one inner list per frame, from `start`, the field focused,
+    /// in a bar scope or not, showing at most `decimals` decimals.
+    fn shown_after(bar: bool, decimals: Option<usize>, stepper: fn(f64, i32, f64) -> f64, start: f64, frames_of_events: &[Vec<egui::Event>]) -> f64 {
+        let value = RefCell::new(start);
+        let field = Cell::new(None);
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 40.0)), |ui| {
+                let body = |ui: &mut Ui| {
+                    let mut number = Some(*value.borrow());
+                    let weight = NumberField::new("Weight", Bind::bound(&mut number)).range(0.0..=10_000.0).step(1.0).stepper(stepper);
+                    let weight = match decimals {
+                        Some(decimals) => weight.max_decimals(decimals),
+                        None => weight,
+                    };
+                    let response = weight.show(ui).edit.response;
+                    *value.borrow_mut() = number.unwrap_or(start);
+                    field.set(Some((response.id, response.rect)));
+                };
+                if bar { with_env(ui, |set| set.wheel = Some(WheelScope::Bar), body) } else { body(ui) }
+            });
+        };
+        let mut frames = Frames::new();
+        frames.idle(3, &mut show);
+        let (id, rect) = field.get().expect("the field showed");
+        request(&frames.ctx, FocusTarget::Id(id));
+        frames.idle(2, &mut show);
+        frames.advance(1.0);
+        frames.frame(vec![pointer::moved(rect.center())], &mut show);
+        for events in frames_of_events {
+            frames.frame(events.clone(), &mut show);
+        }
+        frames.advance(1.0);
+        frames.idle(2, &mut show);
+        value.take()
+    }
+    let after = |bar: bool, start: f64, frames_of_events: &[Vec<egui::Event>]| shown_after(bar, None, half_stop_ladder, start, frames_of_events);
+    let up = || line(1.0, Modifiers::NONE);
+    let down = || line(-1.0, Modifiers::NONE);
+    for bar in [true, false] {
+        let one_per_frame = after(bar, 72.0, &(0..10).map(|_| vec![up()]).collect::<Vec<_>>());
+        let by_hand = (0..10).fold(72.0, |at, _| half_stop_ladder(at, 1, 1.0));
+        assert_eq!(one_per_frame, by_hand, "bar {bar}: ten notches, one a frame, take ten steps of the ladder");
+        let two_per_frame = after(bar, 72.0, &(0..5).map(|_| vec![up(), up()]).collect::<Vec<_>>());
+        assert_eq!(two_per_frame, one_per_frame, "bar {bar}: two notches in one frame step twice");
+        let two_lines = after(bar, 72.0, &(0..5).map(|_| vec![line(2.0, Modifiers::NONE)]).collect::<Vec<_>>());
+        assert_eq!(two_lines, one_per_frame, "bar {bar}: an event of two lines steps twice");
+        let down_two_per_frame = after(bar, 80.0, &(0..5).map(|_| vec![down(), down()]).collect::<Vec<_>>());
+        let down_by_hand = (0..10).fold(80.0, |at, _| half_stop_ladder(at, -1, 1.0));
+        assert_eq!(down_two_per_frame, down_by_hand, "bar {bar}: two notches down in one frame step twice");
+        let shift = after(bar, 76.0, &[vec![line(1.0, Modifiers::SHIFT)]]);
+        assert_eq!(shift, half_stop_ladder(76.0, 1, 10.0), "bar {bar}: a Shift notch steps the ladder ten steps");
+        let shift_key = after(bar, 76.0, &[vec![arrow_up(Modifiers::SHIFT)]]);
+        assert_eq!(shift, shift_key, "bar {bar}: a Shift notch steps as far as Shift+Up");
+        let shift_lines = after(bar, 60.0, &[vec![line(2.0, Modifiers::SHIFT)]]);
+        assert_eq!(shift_lines, half_stop_ladder(half_stop_ladder(60.0, 1, 10.0), 1, 10.0), "bar {bar}: two Shift notches step twice");
+        let alt = shown_after(bar, Some(0), half_stop_ladder, 76.0, &[vec![line(1.0, Modifiers::ALT)]]);
+        assert_eq!(alt, 77.0, "bar {bar}: Alt on a field that shows no decimals steps a whole step");
+        let alt_shown = after(bar, 76.0, &[vec![line(1.0, Modifiers::ALT)]]);
+        if bar {
+            assert_eq!(alt_shown, 77.0, "in a bar, Alt on a whole-step field steps like a plain notch");
+        } else {
+            assert!((alt_shown - 76.1).abs() < 1e-9, "outside a bar, Alt steps a tenth where the decimals show it: {alt_shown}");
+            let alt_key = after(bar, 76.0, &[vec![arrow_up(Modifiers::ALT)]]);
+            assert_eq!(alt_shown, alt_key, "outside a bar, an Alt notch steps as far as Alt+Up");
+        }
+        let at_end = after(bar, 9998.0, &[vec![line(5.0, Modifiers::NONE)]]);
+        assert_eq!(at_end, 10_000.0, "bar {bar}: the notches stop at the end of the range");
+        let flood = after(bar, 0.0, &[vec![line(5000.0, Modifiers::NONE)]]);
+        let most = (0..1000).fold(0.0, |at, _| half_stop_ladder(at, 1, 1.0));
+        assert_eq!(flood, most, "bar {bar}: one share steps at most 1000 notches");
+        // A stepper that gives a value that is not a number past 80: the notches before it stay.
+        let nan_past_80 = |from: f64, direction: i32, scale: f64| if from >= 80.0 { f64::NAN } else { half_stop_ladder(from, direction, scale) };
+        let stopped = shown_after(bar, None, nan_past_80, 78.0, &[vec![line(5.0, Modifiers::NONE)]]);
+        assert_eq!(stopped, 80.0, "bar {bar}: the notches stop at the stepper's first value that is not a number");
+        let unmoved = shown_after(bar, None, nan_past_80, 85.0, &[vec![line(5.0, Modifiers::NONE)]]);
+        assert_eq!(unmoved, 85.0, "bar {bar}: a stepper that gives no number on the first notch leaves the value");
+    }
+}
+
+/// A number field rounds each wheel notch through its stored f32 value, so batched notches step as far as separate shares.
+#[trial]
+fn a_focused_number_field_with_a_stepper_round_trips_each_wheel_notch_through_f32() {
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::text::NumberField;
+    use std::cell::Cell;
+
+    fn after(shares: &[f32]) -> f64 {
+        let start = f64::from(16_777_216_f32);
+        let value = Rc::new(RefCell::new(Some(start)));
+        let owner = Rc::new(Cell::new(None));
+        let shown = Rc::clone(&value);
+        let field_owner = Rc::clone(&owner);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut held = shown.borrow_mut();
+            let field = NumberField::new("Exact", Bind::bound(&mut *held))
+                .round_trip_f32(true)
+                .step(1.0)
+                .stepper(|from, direction, scale| from + f64::from(direction) * scale);
+            field_owner.set(Some(field.show(ui).response.id));
+        });
+        fixture.motion(MotionMode::Off).settle();
+        request(fixture.ctx(), FocusTarget::Id(owner.get().expect("the field showed")));
+        fixture.settle();
+        let field = fixture.by_label("Exact").expect("the exact field");
+        fixture.frame(vec![pointer::moved(field.rect.center())]);
+        for share in shares {
+            fixture.frame(vec![pointer::wheel_lines(*share)]);
+        }
+        fixture.settle();
+        let held = value.borrow();
+        held.expect("the field holds a number")
+    }
+
+    let separate = after(&[1.0, 1.0]);
+    assert_eq!(separate, f64::from(16_777_216_f32), "each increment rounds back to the stored f32 value");
+    assert_eq!(after(&[2.0]), separate, "two lines in one share round through storage as two separate shares do");
+}
+
+/// A slider with a stepper steps once per wheel notch: an event of two lines takes two steps of the ladder, so it goes
+/// past a stop that one step of two would stop at; two Shift lines take two steps of ten; and one share takes at most
+/// 1000 steps, as a number field's does.
+#[trial]
+fn a_slider_with_a_stepper_steps_once_per_wheel_notch() {
+    let value = Rc::new(RefCell::new(74.0));
+    let shown = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Slider::new(Bind::bound(&mut *shown.borrow_mut()), 0.0..=10_000.0).label("Weight").stepper(half_stop_ladder).show_at(ui, FIELD);
+    });
+    let shift_lines = |lines: f32| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: Vec2::new(0.0, lines),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::SHIFT,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    fixture.motion(MotionMode::Off).settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.frame(vec![pointer::moved(FIELD.center())]);
+    fixture.frame(vec![pointer::wheel_lines(2.0)]);
+    fixture.settle();
+    let two_steps = half_stop_ladder(half_stop_ladder(74.0, 1, 1.0), 1, 1.0);
+    assert_eq!(*value.borrow(), two_steps, "two lines take two steps of the ladder");
+    fixture.frame(vec![shift_lines(2.0)]);
+    fixture.settle();
+    let two_shift_steps = half_stop_ladder(half_stop_ladder(two_steps, 1, 10.0), 1, 10.0);
+    assert_eq!(*value.borrow(), two_shift_steps, "two Shift lines take two steps of ten");
+    *value.borrow_mut() = 0.0;
+    fixture.settle();
+    fixture.frame(vec![pointer::wheel_lines(5000.0)]);
+    fixture.settle();
+    let most = (0..1000).fold(0.0, |at, _| half_stop_ladder(at, 1, 1.0));
+    assert_eq!(*value.borrow(), most, "one share takes at most 1000 steps");
+    for start in [9999.0, 9998.0] {
+        *value.borrow_mut() = start;
+        fixture.settle();
+        fixture.frame(vec![pointer::wheel_lines(5.0)]);
+        fixture.settle();
+        assert_eq!(*value.borrow(), 10_000.0, "from {start}, a later notch at the ladder's end keeps the last valid step");
+    }
+}
+
 thread_local! {
     /// The id of the number field the bar view showed when it last ran.
     static BAR_FIELD: std::cell::Cell<egui::Id> = const { std::cell::Cell::new(egui::Id::NULL) };

@@ -20,7 +20,9 @@ pub struct NumberStepper<'a>(Box<dyn Fn(f64, i32, f64) -> f64 + 'a>);
 
 impl<'a> NumberStepper<'a> {
     /// The stepper that runs `next(from, direction, scale)`: `scale` is 1 for a plain arrow, wheel notch or AccessKit
-    /// step, `LARGE_STEPS` with Shift or a Page key, and a tenth with Alt where the field has one.
+    /// step, `LARGE_STEPS` with Shift or a Page key, and a tenth with Alt where the field has one. A wheel share of
+    /// several notches runs it once per notch, up to 1000 times, and stops at the first run that leaves the value
+    /// where it was or gives a value that is not a number.
     pub fn new(next: impl Fn(f64, i32, f64) -> f64 + 'a) -> Self {
         NumberStepper(Box::new(next))
     }
@@ -28,6 +30,30 @@ impl<'a> NumberStepper<'a> {
     pub(crate) fn next(&self, from: f64, direction: i32, scale: f64) -> f64 {
         (self.0)(from, direction, scale)
     }
+}
+
+/// The most notches one wheel share steps a stepper by; a share that carries more steps this many.
+pub(crate) const MOST_WHEEL_NOTCHES: f64 = 1000.0;
+
+/// The value after `count` notches from `from`, at most [`MOST_WHEEL_NOTCHES`], each one the value `notch` gives for
+/// the value before it. The walk stops at the first notch that gives `None`, a value that is not a number, or the
+/// value before that notch (the end of the range or of the ladder), and keeps the notches taken before it. `None` when
+/// the first notch does not move the value.
+pub(crate) fn walk_notches(from: f64, count: f64, notch: impl Fn(f64) -> Option<f64>) -> Option<f64> {
+    let mut at = from;
+    let mut moved = false;
+    let mut left = count.min(MOST_WHEEL_NOTCHES);
+    while left >= 1.0 {
+        match notch(at) {
+            Some(next) if next != at && !next.is_nan() => {
+                at = next;
+                moved = true;
+            }
+            _ => break,
+        }
+        left -= 1.0;
+    }
+    moved.then_some(at)
 }
 
 /// The most an f32 rounding may put a value off a multiple of the step, in steps, for the value to count as on it. A

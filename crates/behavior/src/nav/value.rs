@@ -138,10 +138,34 @@ pub fn wheel_step(steps: &ValueSteps, axes: ValueAxes, wheel: &Wheel, rtl: bool)
 
 /// [`wheel_step`] with part notches and modifiers read by `rule`.
 pub fn wheel_step_by(steps: &ValueSteps, axes: ValueAxes, wheel: &Wheel, rtl: bool, rule: WheelRule) -> StepResult {
+    let Some(turn) = wheel_notches(steps, axes, wheel, rtl, rule) else {
+        return StepResult::Ignored;
+    };
+    let delta = steps.notch * turn.scale * turn.count * f64::from(turn.direction);
+    StepResult::Set((steps.value + delta).clamp(steps.min, steps.max))
+}
+
+/// The notches a wheel share turns a single-value control by, as [`wheel_step_by`] reads them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct WheelNotches {
+    /// 1 for up (positive scroll), -1 for down.
+    pub direction: i32,
+    /// How many notches the share carries: a whole number, at least 1.
+    pub count: f64,
+    /// The size of each notch in notches of the control's step: `large / small` with Shift, `fine / small` with Alt,
+    /// and 1 otherwise, as `rule` reads the modifiers.
+    pub scale: f64,
+}
+
+/// The notches of a wheel share, read as [`wheel_step_by`] reads them: the direction, the count of notches and the
+/// scale of each. A control whose next value is not a fixed distance away (a stepper over a ladder of values) steps
+/// once per notch by the scale. `None` when the share steps nothing.
+pub fn wheel_notches(steps: &ValueSteps, axes: ValueAxes, wheel: &Wheel, rtl: bool, rule: WheelRule) -> Option<WheelNotches> {
     let (along, lines) = if wheel.scroll.y != 0.0 {
         (wheel.scroll.y, wheel.lines.y)
     } else if matches!(axes, ValueAxes::Vertical) || wheel.scroll.x == 0.0 {
-        return StepResult::Ignored;
+        return None;
     } else if rtl {
         (-wheel.scroll.x, wheel.lines.x)
     } else {
@@ -157,22 +181,33 @@ pub fn wheel_step_by(steps: &ValueSteps, axes: ValueAxes, wheel: &Wheel, rtl: bo
             let command = wheel.mods.cmd || wheel.mods.ctrl;
             match (wheel.mods.shift, wheel.mods.alt || command) {
                 (true, _) if !wheel.mods.alt && steps.small != 0.0 => steps.large / steps.small,
-                (false, true) if steps.small.fract() != 0.0 => return StepResult::Ignored,
+                (false, true) if steps.small.fract() != 0.0 => return None,
                 _ => 1.0,
             }
         }
     };
-    let notches = match rule {
+    // A line count that is not a number steps nothing.
+    if lines.is_nan() {
+        return None;
+    }
+    let count = match rule {
         WheelRule::Scaled => f64::from(lines.abs().trunc().max(1.0)),
         // Lines are zero for a share of points or pages: one notch, as `Scaled` takes it.
         WheelRule::Bar if lines == 0.0 => 1.0,
         WheelRule::Bar => f64::from(lines.abs().trunc()),
     };
-    if notches == 0.0 {
-        return StepResult::Ignored;
+    if count < 1.0 {
+        return None;
     }
-    let delta = steps.notch * scale * notches * f64::from(along.signum());
-    StepResult::Set((steps.value + delta).clamp(steps.min, steps.max))
+    // A scroll that is not a number has no direction.
+    let direction = if along > 0.0 {
+        1
+    } else if along < 0.0 {
+        -1
+    } else {
+        return None;
+    };
+    Some(WheelNotches { direction, count, scale })
 }
 
 /// How near a stop, in steps, a value counts as on it.

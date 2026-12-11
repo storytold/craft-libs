@@ -14,8 +14,9 @@ use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceStyle, TextLook, TrackLook};
 use crate::text::NumberStepper;
+use crate::text::number::{MOST_WHEEL_NOTCHES, walk_notches};
 use craft_behavior::intent::{MoveMods, NavMove};
-use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, step_value};
+use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, step_value, wheel_notches};
 use craft_behavior::{Axis, Flow, HitLevel, HitPriority, Metrics, PartKey, PressPhase, Proposal, Sense, WheelPhase};
 use craft_theme::{KnobShape, Stateful};
 use egui::{Pos2, Rect, Vec2};
@@ -626,10 +627,14 @@ impl Component for Slider<'_> {
             let next = if wheel.phase == WheelPhase::End {
                 None
             } else if let Some(stepper) = self.stepper.as_ref() {
-                match craft_behavior::wheel_step(&ladder_steps(), ValueAxes::Both, &wheel, rtl) {
-                    StepResult::Set(steps) => ladder_value(stepper, &scale, cx.value().copied(), steps),
-                    _ => None,
-                }
+                // The ladder steps once per notch, each by the modifiers' scale, at most `MOST_WHEEL_NOTCHES` in all.
+                wheel_notches(&ladder_steps(), ValueAxes::Both, &wheel, rtl, WheelRule::Scaled).and_then(|turn| {
+                    let steps = turn.scale * f64::from(turn.direction);
+                    let from = cx.value().copied();
+                    let first = ladder_value(stepper, &scale, from, steps)?;
+                    let rest = walk_notches(first, turn.count.min(MOST_WHEEL_NOTCHES) - 1.0, |at| ladder_value(stepper, &scale, Some(at), steps));
+                    Some(rest.unwrap_or(first))
+                })
             } else {
                 scale.wheeled(current(&*cx), bounds, &wheel, rtl, self.wheel_step)
             };
