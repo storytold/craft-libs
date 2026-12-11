@@ -111,7 +111,7 @@ use crate::contract::{
     Props as _, Role, Sizing,
 };
 use crate::primitives::{EditorPurpose, ImeStamp};
-use crate::runtime::commands::{CommandRef, CommandSet as _, CommandState, Commands as _, take_key_fired};
+use crate::runtime::commands::{self, CommandRef, CommandSet as _, CommandState, Commands as _, take_key_fired};
 use crate::runtime::env::Label;
 use crate::runtime::focus::{self, EditSet, FocusRequest, KeepKeys, KeyUse, NudgeMods};
 use crate::runtime::frame;
@@ -319,6 +319,11 @@ pub struct Canvas<'a> {
     /// the document), then takes it, and leaves the focus where it is when a text field or shortcut recorder holds it.
     #[prop(name = "focus_on_show")]
     shown: Option<u64>,
+    /// Where [`MomentaryCommands`] keys go at this canvas when it runs no momentary set. `Some(keys)` overrides
+    /// [`MomentaryKeys`] for this canvas (`Canvas::momentary_keys(MomentaryKeys::PassedOn)` lets Space reach the app's
+    /// binding); `None` inherits from an enclosing `with_env` or `RootEnv::values` (default [`MomentaryKeys::Taken`]).
+    #[prop]
+    momentary_keys: Option<MomentaryKeys>,
 }
 
 /// The key a canvas with `focus_on_show` last showed, and whether it still owes itself the keyboard for it.
@@ -420,6 +425,7 @@ impl<'a> Canvas<'a> {
             picture: None,
             underlay: None,
             shown: None,
+            momentary_keys: None,
         }
         .label(label)
         .ltr_axis()
@@ -1182,7 +1188,13 @@ impl<'a> Canvas<'a> {
             placed_inputs: self.placed_inputs.clone(),
             editor: cx.editor_handle(),
             pasted: self.pasted.clone(),
+            momentary_keys: self.effective_momentary_keys(cx),
         }
+    }
+
+    /// This canvas's [`MomentaryKeys`]: its own, else the one it inherits from outside.
+    fn effective_momentary_keys(&self, cx: &Cx<'_, Self>) -> MomentaryKeys {
+        self.momentary_keys.unwrap_or_else(|| cx.env.get::<MomentaryKeys>())
     }
 
     /// Shows the body zoomed and moved by `transform`, so controls and members keep canvas-space geometry.
@@ -1295,6 +1307,9 @@ pub struct ToolPass {
     /// or the one a Paste command asks the platform for. The framework takes that event out of egui's input, and the
     /// platform's read can succeed where the installed clipboard can't be opened. `None` in a pass without one.
     pub pasted: Option<Arc<str>>,
+    /// The canvas's own [`MomentaryKeys`]: its [`Canvas::momentary_keys`] or else the one it inherits. It is not
+    /// published to the body's env, so it never reaches a canvas nested in the body.
+    pub(crate) momentary_keys: MomentaryKeys,
 }
 
 impl ToolPass {
@@ -1522,6 +1537,14 @@ impl Component for Canvas<'_> {
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> CanvasOutput {
+        if !measure::active(&cx.response.ctx)
+            && self.effective_momentary_keys(&cx) == MomentaryKeys::PassedOn
+            && !tool_host::ran_in_pass(&cx.response.ctx, cx.core.id)
+        {
+            for command in MomentaryCommands::ALL {
+                commands::publish_around(&cx.response.ctx, cx.core.id, cx.env.command_chain(), &command.into(), CommandState::new().enabled(false));
+            }
+        }
         let children = crate::runtime::pointer::transformed_sublayers(&cx.response.ctx, cx.response.layer_id);
         remember_middle_canvas_children(&cx.response.ctx, cx.core.id, children);
         let pass = self.tool_pass(&cx);
