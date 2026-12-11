@@ -659,15 +659,33 @@ mod tests {
         assert_eq!(texts, vec!["AB", "AB\nCD"]);
     }
 
-    /// A paint-on caption arrives two characters a frame; it reads as one caption from its
-    /// first characters, not one per frame.
+    /// Paint-on text arrives two characters a frame: text added after the text shown reads as one
+    /// caption from its first characters. A correction (backspace, delete to end of row) still
+    /// starts a new caption, and roll-up captions read as before, one per line added.
     #[test]
-    fn decode_painton_as_one_caption() {
-        // RDC, PAC row 15, "AB", "CD"; cleared at 2 s
-        let scc = "Scenarist_SCC V1.0\n\n00:00:00;00\t9429 9429 94d0 94d0 c1c2 43c4\n\n00:00:02;00\t942c 942c\n";
-        let d = parse(scc).unwrap();
-        let got: Vec<(i64, i64, &str)> = d.cues.iter().map(|c| (RATE.frame_at(c.start), RATE.frame_at(c.end), c.text.as_str())).collect();
-        assert_eq!(got, vec![(4, 60, "ABCD")]);
+    fn decode_paint_on_and_roll_up() {
+        // (what, code words from 00:00:00, its cues as (first frame, end frame, text)); each is
+        // cleared at 00:00:02 (frame 60)
+        type Cues<'a> = &'a [(i64, i64, &'a str)];
+        let rows: [(&str, &str, Cues); 4] = [
+            // RDC, PAC row 15, "AB", "CD"
+            ("paint-on", "9429 9429 94d0 94d0 c1c2 43c4", &[(4, 60, "ABCD")]),
+            // RDC, PAC, "AB", "X", backspace, "C"
+            ("paint-on, backspace", "9429 9429 94d0 94d0 c1c2 5880 94a1 94a1 4380", &[(4, 6, "ABX"), (6, 60, "ABC")]),
+            // RDC, PAC, "AB", "CD", PAC back to column 0, delete to end of row, "XY"
+            ("paint-on, delete to end of row", "9429 9429 94d0 94d0 c1c2 43c4 94d0 94d0 94a4 94a4 58d9", &[(4, 8, "ABCD"), (10, 60, "XY")]),
+            // RU2, CR, "AB", CR, "CD"
+            ("roll-up", "9425 9425 94ad 94ad c1c2 94ad 94ad 4344", &[(4, 7, "AB"), (7, 60, "AB\nCD")]),
+        ];
+        let mut wrong = Vec::new();
+        for (what, words, want) in rows {
+            let d = parse(&format!("Scenarist_SCC V1.0\n\n00:00:00:00\t{words}\n\n00:00:02:00\t942c 942c\n")).unwrap();
+            let got: Vec<(i64, i64, &str)> = d.cues.iter().map(|c| (RATE.frame_at(c.start), RATE.frame_at(c.end), c.text.as_str())).collect();
+            if got != want {
+                wrong.push(format!("{what}: {got:?}, want {want:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]
