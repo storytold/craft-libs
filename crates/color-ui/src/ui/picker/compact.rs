@@ -139,6 +139,7 @@ impl<'a> Body<'a> {
         Row::new().gap(Gap::Item).show(ui, |ui, _| {
             let mut area = ColorArea::new(Label::from(mode.name()), mode, Bind::given(values))
                 .keep_primary_drag_on_escape(self.layout == ColorPickerLayout::Full)
+                .wheel_steps(self.layout != ColorPickerLayout::Full)
                 .names([channel_name(model, across, visible), channel_name(model, down, visible)])
                 .shape(shape)
                 .hide_marker_while_pressed(self.layout == ColorPickerLayout::Full)

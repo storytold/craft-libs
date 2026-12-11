@@ -63,6 +63,9 @@ pub struct ColorArea<'a> {
     /// Keeps the field's primary edit through bare Escape until its release.
     #[prop]
     keep_primary_drag_on_escape: bool,
+    /// Whether the mouse wheel steps the point over the field: on by default, off for the Full Color Picker's field.
+    #[prop]
+    wheel_steps: bool,
     /// Puts the colour the area reports on this many levels (at least two) per red, green and blue channel, whatever
     /// the mode: a web-safe field has 6. The pointer takes the nearest such colour to the point on the channels'
     /// steps, and a key step goes on by the channel's step until the colour is a different one. The field
@@ -112,6 +115,7 @@ impl<'a> ColorArea<'a> {
             mode,
             values,
             keep_primary_drag_on_escape: false,
+            wheel_steps: true,
             quantize: None,
             names: None,
             shape: AreaShape::Plot,
@@ -201,7 +205,7 @@ impl<'a> ColorArea<'a> {
         let y = *y.end()..=*y.start();
         let steps = [across, down].map(|channel| channel_step(model, channel));
         let (mode, levels) = (self.mode, self.levels());
-        let mut picker = PointPicker::new(Bind::given(point), x, y).steps(steps).mark(PointMark::Ring).wheel_steps(false);
+        let mut picker = PointPicker::new(Bind::given(point), x, y).steps(steps).mark(PointMark::Ring).wheel_steps(self.wheel_steps);
         if let Some(levels) = levels {
             let color = move |point: [f64; 2]| {
                 let mut values = base;
