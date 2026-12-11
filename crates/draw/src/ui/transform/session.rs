@@ -93,7 +93,7 @@ pub enum TransformEdit<W> {
     /// The bar's X, Y, W, H, angle and skew fields: the box and the V skew it reads with
     /// (`TransformFields`). Each report is built from the box at the run's start.
     Fields(EditEvent<TransformRow>),
-    /// The right-click menu's or Edit › Transform's mode. Scale picks [`TransformMode::Free`].
+    /// The right-click menu's or Edit › Transform's mode.
     Mode(TransformMode),
     /// Rotate 180°, Rotate 90° Clockwise or Counter Clockwise, Flip Horizontal or Vertical: turns
     /// the open box about the reference point without committing it (Photoshop; PhotoCraft
@@ -205,6 +205,8 @@ pub struct TransformSession<W = ()> {
     nudge_pause: Option<f64>,
     /// When the latest arrow nudge was applied (the `now` of [`apply`](Self::apply)).
     last_nudge: Option<f64>,
+    /// See [`revision`](Self::revision).
+    revision: u64,
 }
 
 impl<W: TransformWarp> TransformSession<W> {
@@ -230,6 +232,7 @@ impl<W: TransformWarp> TransformSession<W> {
             reference_point: false,
             nudge_pause: None,
             last_nudge: None,
+            revision: 0,
         }
     }
 
@@ -269,6 +272,12 @@ impl<W: TransformWarp> TransformSession<W> {
     /// The box.
     pub fn state(&self) -> &BoxState {
         &self.draft.state
+    }
+
+    /// The box without the running gesture's preview. During a drag or field edit it stays
+    /// where that gesture began. Otherwise it is the current draft box.
+    pub fn applied_state(&self) -> &BoxState {
+        &self.before.as_ref().unwrap_or(&self.draft).state
     }
 
     /// The box's corners, clockwise from the source frame's top left.
@@ -424,6 +433,7 @@ impl<W: TransformWarp> TransformSession<W> {
                 }
             }
             TransformEdit::Warp(warp) => {
+                self.revision += u64::from(self.draft.warp.is_none());
                 if self.draft.warp.is_none()
                     && let Some(frame) = warp.frame()
                 {
@@ -434,6 +444,7 @@ impl<W: TransformWarp> TransformSession<W> {
                 self.draft.warp = Some(warp);
             }
             TransformEdit::LeaveWarp => {
+                self.revision += u64::from(self.draft.warp.is_some());
                 if let Some((frame, state)) = self.draft.unwarped.take() {
                     self.draft.frame = frame;
                     self.draft.state = state;
@@ -498,6 +509,14 @@ impl<W: TransformWarp> TransformSession<W> {
         self.step(Step::Redo)
     }
 
+    /// Moves whenever what [`can_undo`](Self::can_undo), [`can_redo`](Self::can_redo) or whether a
+    /// [`warp`](Self::warp) is open report may change: an undo step recorded or taken, the Warp phase opened
+    /// or closed. A new session starts at 0, where nothing can be undone or redone and no warp is open, so
+    /// an app keys what it shows of those on this number.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// Whether [`undo`](Self::undo) has a step to take back.
     pub fn can_undo(&self) -> bool {
         self.history.can_undo()
@@ -510,8 +529,7 @@ impl<W: TransformWarp> TransformSession<W> {
 
     /// The box's right-click menu: Free Transform, Scale, Rotate, Skew, Distort, Perspective, Warp,
     /// a separator, Rotate 180°, Rotate 90° Clockwise, Rotate 90° Counter Clockwise, a separator,
-    /// Flip Horizontal, Flip Vertical. The current mode is checked (Scale counts as Free
-    /// Transform, LC10); modes the content refuses (Distort, Perspective under
+    /// Flip Horizontal, Flip Vertical. The current mode is checked; modes the content refuses (Distort, Perspective under
     /// `allow.distort == false`), Warp when the content refuses it (`allow.warp == false`) and every
     /// preset in the Warp phase are disabled. Puppet Warp and Content-Aware Scale rows are the app's to
     /// add, after Warp, with [`TransformOverlay::menu_rows`](super::TransformOverlay::menu_rows).
@@ -526,7 +544,7 @@ impl<W: TransformWarp> TransformSession<W> {
         let preset = |label: &Label, preset: TransformPreset| Entry::new(TransformChoice::Preset(preset), label.clone()).enabled(!warping);
         vec![
             mode(&words.free_transform, TransformMode::Free, true, free),
-            mode(&words.scale, TransformMode::Free, true, false),
+            mode(&words.scale, TransformMode::Scale, true, self.mode == TransformMode::Scale),
             mode(&words.rotate, TransformMode::Rotate, allow.rotate, self.mode == TransformMode::Rotate),
             mode(&words.skew, TransformMode::Skew, allow.skew, self.mode == TransformMode::Skew),
             mode(&words.distort, TransformMode::Distort, allow.distort, self.mode == TransformMode::Distort),
@@ -557,6 +575,7 @@ impl<W: TransformWarp> TransformSession<W> {
         let step = EditEvent::set(Mixed::Same(self.rested.clone()), self.draft.clone(), Arc::from(""), None);
         self.history.record(&step);
         self.rested = self.draft.clone();
+        self.revision += 1;
     }
 
     /// One box or field event. A Begin takes the draft as `before`; a Set outside a gesture is a
@@ -600,6 +619,7 @@ impl<W: TransformWarp> TransformSession<W> {
         let moved = self.history.step(&mut self.draft, step);
         self.rested = self.draft.clone();
         self.changed = false;
+        self.revision += u64::from(moved);
         moved
     }
 }

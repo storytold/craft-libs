@@ -12,13 +12,14 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod age;
-mod catalog;
+pub mod catalog;
 #[cfg(feature = "collate")]
 mod collate;
 mod date;
 mod fold;
 mod format;
 pub mod matcher;
+mod message;
 mod number;
 mod region;
 mod scripts;
@@ -34,6 +35,10 @@ use negotiation::posix_env_tags;
 use negotiation::{bare, candidates, is_region, marked, plural_rules};
 
 pub use bidi::{file_name, isolate, ltr, path, strip_isolates};
+pub use message::MessageMatch;
+use message::{KEPT_VALUE, MAX_MESSAGE_LEN, MESSAGE_DEPTH, Template, insert_template, sort_templates};
+
+mod blob;
 
 /// The CLDR number, plural and date data for every CLDR locale, from `data/generate.sh`.
 mod data {
@@ -50,7 +55,7 @@ mod data {
         static PROVIDER: OnceLock<Option<LocaleFallbackProvider<BlobDataProvider>>> = OnceLock::new();
         PROVIDER
             .get_or_init(|| {
-                let blob = BlobDataProvider::try_new_from_static_blob(include_bytes!("../data/numbers.postcard")).ok()?;
+                let blob = crate::blob::numbers().ok()?;
                 Some(LocaleFallbackProvider::new(blob, LocaleFallbacker::new().static_to_owned()))
             })
             .as_ref()
@@ -62,7 +67,7 @@ mod data {
         static PROVIDER: OnceLock<Option<LocaleFallbackProvider<BlobDataProvider>>> = OnceLock::new();
         PROVIDER
             .get_or_init(|| {
-                let blob = BlobDataProvider::try_new_from_static_blob(include_bytes!("../data/dates.postcard")).ok()?;
+                let blob = crate::blob::dates().ok()?;
                 Some(LocaleFallbackProvider::new(blob, LocaleFallbacker::new().static_to_owned()))
             })
             .as_ref()
@@ -84,7 +89,7 @@ pub use date::{
 };
 pub use fold::{Folded, Folder};
 pub use format::{Digits, Format};
-pub use number::{NumberError, parse_number};
+pub use number::{DecimalDigit, NumberError, ascii_digits, decimal_digit, parse_number};
 pub use region::{HourCycle, Measurement, Paper, Region};
 pub use scripts::{Direction, Han, Script, base_direction, direction, han, scripts};
 pub use size::{FileSize, SizeUnit};
@@ -93,6 +98,21 @@ pub use words::{Count, Counted, Word, WordRows, WordSet, WordTemplate, Words};
 /// The catalogs an app embeds, one entry per locale: (locale, shared catalog, the app's catalog).
 /// A missing catalog is `""`.
 pub type Embedded = [(&'static str, &'static str, &'static str)];
+
+/// Produces one locale's catalog text when the locale is first needed, for [`I18n::from_sources`]:
+/// the app's catalog (a compressed one unpacked, a file read), or why it can't be had. It runs at
+/// most once and is dropped after it runs. It must not look anything up in the [`I18n`] it belongs
+/// to: that lookup waits for the catalog the source is producing.
+/// A source reports a failure by returning `Err`. Where panics unwind, a source that panics counts
+/// as one that failed; where they abort (the default for `wasm32-unknown-unknown`), it stops the
+/// app.
+pub type CatalogSource = Box<dyn FnOnce() -> Result<String, String> + Send>;
+
+/// A locale's catalog text: held from the start, or produced by a [`CatalogSource`] on first use.
+enum CatalogText {
+    Ready { shared: Cow<'static, str>, app: Cow<'static, str> },
+    Later { source: Mutex<Option<CatalogSource>>, app: OnceLock<Result<String, String>> },
+}
 
 /// A language the interface can be shown in: English, the pseudo locale, or an embedded locale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -109,8 +129,7 @@ impl Lang {
 struct Locale {
     code: String,
     /// The shared and the app's catalog text, parsed on first use.
-    shared: Cow<'static, str>,
-    app: Cow<'static, str>,
+    text: CatalogText,
     /// Plural forms `@plural` rows must list, for [`catalog::parse`].
     forms: usize,
     parsed: OnceLock<Parsed>,
@@ -129,35 +148,114 @@ struct Locale {
 /// A locale's rows, app over shared, and what was wrong with the catalogs it came from.
 struct Parsed {
     rows: HashMap<String, HashMap<String, String>>,
+    /// The `@msg` rows without placeholders: the English message, its `{{` and `}}` read as `{`
+    /// and `}`, → its translation as written.
+    exact: HashMap<String, String>,
+    /// The `@msg` rows with placeholders and each English form of a `@msgplural` row, most
+    /// specific first.
+    templates: Vec<Template>,
     problems: Vec<String>,
 }
 
+/// A message's matched catalog entry: the locale that holds it, the English template, its
+/// translation forms and the values captured from the message.
+struct Found<'a> {
+    locale: &'a Locale,
+    english: &'a str,
+    forms: &'a [String],
+    captures: Vec<(&'a str, &'a str)>,
+}
+
+/// The index of `category` among a locale's plural `categories`. A category whole numbers up to
+/// 1000 never reach has no form of its own: Russian and Ukrainian decimals (`other`) take the `few`
+/// form (`1,5 файла`); any other (French `many` for a million) takes the last.
+fn plural_index(categories: &[PluralCategory], category: PluralCategory) -> usize {
+    categories
+        .iter()
+        .position(|c| *c == category)
+        .or_else(|| categories.iter().position(|c| *c == PluralCategory::Few))
+        .unwrap_or(categories.len().saturating_sub(1))
+}
+
 impl Locale {
+    /// The shared and the app's catalog text, and why the app's couldn't be had. A
+    /// [`CatalogSource`] runs on the first call; a failed one leaves the app's catalog empty.
+    fn texts(&self) -> (&str, &str, Option<&str>) {
+        match &self.text {
+            CatalogText::Ready { shared, app } => (shared, app, None),
+            CatalogText::Later { source, app } => match app.get_or_init(|| {
+                let source = source.lock().unwrap_or_else(PoisonError::into_inner).take();
+                let source = source.ok_or_else(|| "its source already ran".to_string())?;
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(source)).unwrap_or_else(|payload| {
+                    // A payload whose destructor panics would panic here, so it is dropped under a
+                    // second guard, and only a payload from that destructor is kept.
+                    if let Err(again) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(payload))) {
+                        std::mem::forget(again);
+                    }
+                    Err("its source panicked".to_string())
+                })
+            }) {
+                Ok(app) => ("", app, None),
+                Err(e) => ("", "", Some(e)),
+            },
+        }
+    }
+
     /// The rows; the catalogs are parsed on the first call and any problems logged then.
     fn parsed(&self) -> &Parsed {
         self.parsed.get_or_init(|| {
             let mut problems = Vec::new();
             let mut rows: HashMap<String, HashMap<String, String>> = HashMap::new();
-            for (name, text) in [("common", &self.shared), ("app", &self.app)] {
+            let mut exact = HashMap::new();
+            let mut templates = Vec::new();
+            let (shared, app, failed) = self.texts();
+            if let Some(e) = failed {
+                problems.push(format!("{}/app: the catalog can't be read ({e})", self.code));
+            }
+            for (name, text) in [("common", shared), ("app", app)] {
                 let (entries, errors) = catalog::parse(text, self.forms);
                 problems.extend(errors.into_iter().map(|e| format!("{}/{name}: {e}", self.code)));
                 for e in entries {
+                    match e.context.as_str() {
+                        "@msg" => {
+                            if let Some(template) = Template::parse(&e.source, vec![e.translation.clone()], false) {
+                                match template.exact_key() {
+                                    Some(key) => {
+                                        exact.insert(key, e.translation.clone());
+                                    }
+                                    None => insert_template(&mut templates, template),
+                                }
+                            }
+                        }
+                        "@msgplural" => {
+                            let forms: Vec<String> = e.translation.split('|').map(str::to_string).collect();
+                            for english in e.source.split('|') {
+                                if let Some(template) = Template::parse(english, forms.clone(), true) {
+                                    insert_template(&mut templates, template);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
                     rows.entry(e.context).or_default().insert(e.source, e.translation);
                 }
             }
+            sort_templates(&mut templates);
             for p in &problems {
                 log::warn!("translation catalog: {p}; row skipped");
             }
-            Parsed { rows, problems }
+            Parsed { rows, exact, templates, problems }
         })
     }
 
     /// The `@id language.name` row of the app's catalog, else the shared one, found by scanning the
-    /// text so the locale needn't be parsed.
+    /// text so the locale needn't be parsed. A name given to [`I18n::from_sources`] is used without
+    /// reading the catalog.
     fn language_name(&self) -> Option<&str> {
         self.name
             .get_or_init(|| {
-                [&*self.app, &*self.shared].into_iter().find_map(|text| {
+                let (shared, app, _) = self.texts();
+                [app, shared].into_iter().find_map(|text| {
                     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
                     text.split('\n')
                         .filter(|line| line.starts_with("@id\tlanguage.name\t"))
@@ -193,19 +291,41 @@ impl I18n {
     /// to log. A locale's bad rows are logged (`log::warn!`) when it is first looked up in, and
     /// [`I18n::check_all`] lists them all.
     pub fn new(embedded: &'static Embedded, offered: &[&str]) -> (I18n, Vec<String>) {
-        Self::build(embedded.iter().map(|&(code, shared, app)| (code.into(), shared.into(), app.into())), offered)
+        Self::build(
+            embedded.iter().map(|&(code, shared, app)| (code.into(), CatalogText::Ready { shared: shared.into(), app: app.into() }, None)),
+            offered,
+        )
     }
 
     /// [`I18n::new`] for catalogs the app holds as owned text (unpacked from a compressed bundle,
     /// read from disk): (locale, shared catalog, the app's catalog), `""` for a missing one.
     pub fn from_owned(catalogs: impl IntoIterator<Item = (String, String, String)>, offered: &[&str]) -> (I18n, Vec<String>) {
-        Self::build(catalogs.into_iter().map(|(code, shared, app)| (code.into(), shared.into(), app.into())), offered)
+        Self::build(
+            catalogs.into_iter().map(|(code, shared, app)| (code.into(), CatalogText::Ready { shared: shared.into(), app: app.into() }, None)),
+            offered,
+        )
     }
 
-    fn build(catalogs: impl Iterator<Item = (Cow<'static, str>, Cow<'static, str>, Cow<'static, str>)>, offered: &[&str]) -> (I18n, Vec<String>) {
+    /// [`I18n::new`] for catalogs produced only when a locale is first needed: (locale, its name in
+    /// itself if known, the source of the app's catalog). A locale's source runs on its first
+    /// lookup, so an app shown in English reads no catalog at all. With the name given,
+    /// [`I18n::name`] doesn't run the source; without it, the name is read from the catalog. A
+    /// source that fails leaves its catalog empty, so lookups fall back as for a missing row (to
+    /// the parent locale of a region, then English), and its error comes back from
+    /// [`I18n::check_all`]. An empty name counts as no name.
+    pub fn from_sources(catalogs: impl IntoIterator<Item = (String, Option<String>, CatalogSource)>, offered: &[&str]) -> (I18n, Vec<String>) {
+        Self::build(
+            catalogs
+                .into_iter()
+                .map(|(code, name, source)| (code.into(), CatalogText::Later { source: Mutex::new(Some(source)), app: OnceLock::new() }, name)),
+            offered,
+        )
+    }
+
+    fn build(catalogs: impl Iterator<Item = (Cow<'static, str>, CatalogText, Option<String>)>, offered: &[&str]) -> (I18n, Vec<String>) {
         let mut problems = Vec::new();
         let mut locales = vec![bare("en"), bare("pseudo")];
-        for (code, shared, app) in catalogs {
+        for (code, text, known_name) in catalogs {
             let code = code.to_ascii_lowercase();
             if locales.iter().any(|l| l.code == code) {
                 problems.push(format!("{code}: reserved or embedded twice; skipped"));
@@ -217,7 +337,11 @@ impl I18n {
             }
             let forms = plural.as_ref().map_or(1, |(_, c)| c.len());
             let offered = offered.iter().any(|o| o.eq_ignore_ascii_case(&code));
-            locales.push(Locale { code, shared, app, forms, parsed: OnceLock::new(), name: OnceLock::new(), chain: Vec::new(), plural, offered });
+            let name = OnceLock::new();
+            if let Some(known) = known_name.filter(|n| !n.trim().is_empty()) {
+                let _ = name.set(Some(known));
+            }
+            locales.push(Locale { code, text, forms, parsed: OnceLock::new(), name, chain: Vec::new(), plural, offered });
         }
         for i in 2..locales.len() {
             let mut chain = vec![i];
@@ -299,6 +423,119 @@ impl I18n {
         self.find(lang, &[("@id", id), ("", label)]).unwrap_or(label)
     }
 
+    /// Translates a filled-in English message. An exact `@msg` row wins; otherwise the first matching
+    /// template: those that start with text before those that start with a placeholder, then the
+    /// longest text before the first placeholder, then the most literal text. The plural form comes
+    /// from `{n}`. Captured values are translated in turn to a depth of 5; a value between quotes
+    /// at its own place stays, a value that starts with `{` is translated only by an exact row, and
+    /// one that starts with `[` only by a template that starts with `[` and an index of digits.
+    /// Messages over 2000 bytes are matched by an exact row only. Looks along the locale chain; a
+    /// message with no match is returned as it is.
+    pub fn message(&self, lang: Lang, s: &str) -> String {
+        self.message_with(lang, s, &|_, _, _| None)
+    }
+
+    /// As [`I18n::message`], with an app hook that sees each captured value (`key`, `value`) that
+    /// is not between quotes at its own place in the message, at every depth, before the default
+    /// rule. `Some(text)` replaces the value's translation.
+    pub fn message_with(&self, lang: Lang, s: &str, values: &dyn Fn(&MessageMatch<'_>, &str, &str) -> Option<String>) -> String {
+        if lang == Lang::PSEUDO {
+            return self.mark(s).to_string();
+        }
+        self.message_at(lang, s, false, MESSAGE_DEPTH, values)
+    }
+
+    /// The exact `@msg` row for a filled-in English message, its `{{` and `}}` shown as `{` and `}`,
+    /// or `None` when the catalog has no such row. Templates are not tried.
+    pub fn message_exact(&self, lang: Lang, s: &str) -> Option<String> {
+        let chain = self.locale(lang)?.chain.as_slice();
+        let translation = chain.iter().find_map(|&i| self.locales.get(i)?.parsed().exact.get(s))?;
+        Some(fill(translation, &[], false, true))
+    }
+
+    /// Translates a message around a kept span (placeholder U+FFFC): `before` and `after` as
+    /// [`I18n::message`] translates a message, `kept` (such as text a script threw) shown as it is,
+    /// even when it reads like a message that has a translation. The message is shown in English
+    /// when `before` or `after` already holds the placeholder, or the translation does not hold it
+    /// exactly once.
+    pub fn message_keeping(&self, lang: Lang, before: &str, kept: &str, after: &str) -> String {
+        let english = || format!("{before}{kept}{after}");
+        if before.contains(KEPT_VALUE) || after.contains(KEPT_VALUE) {
+            return english();
+        }
+        let shown = self.message(lang, &format!("{before}{KEPT_VALUE}{after}"));
+        match shown.split_once(KEPT_VALUE) {
+            Some((head, tail)) if !tail.contains(KEPT_VALUE) => format!("{head}{kept}{tail}"),
+            _ => english(),
+        }
+    }
+
+    /// The exact row or the first template `s` is an instance of, along `lang`'s chain. With
+    /// `indexed`, only a template that starts with `[` and an index of digits.
+    fn find_message<'a>(&'a self, lang: Lang, s: &'a str, indexed: bool) -> Option<Found<'a>> {
+        let chain = self.locale(lang)?.chain.as_slice();
+        chain.iter().find_map(|&i| {
+            let locale = self.locales.get(i)?;
+            let parsed = locale.parsed();
+            if let Some(translation) = parsed.exact.get(s) {
+                return Some(Found { locale, english: s, forms: std::slice::from_ref(translation), captures: Vec::new() });
+            }
+            if s.len() > MAX_MESSAGE_LEN {
+                return None;
+            }
+            parsed.templates.iter().find_map(|t| {
+                let captures = if indexed { t.indexed_captures(s)? } else { t.captures(s)? };
+                Some(Found { locale, english: &t.english, forms: &t.forms, captures })
+            })
+        })
+    }
+
+    /// `s` shown through the catalog entry it matches, its placeholder values translated in turn
+    /// while `depth` lasts.
+    fn message_at(
+        &self,
+        lang: Lang,
+        s: &str,
+        indexed: bool,
+        depth: usize,
+        values: &dyn Fn(&MessageMatch<'_>, &str, &str) -> Option<String>,
+    ) -> String {
+        let Some(Found { locale, english, forms, captures }) = self.find_message(lang, s, indexed) else { return s.to_string() };
+        let last = forms.len().saturating_sub(1);
+        let count = captures.iter().find(|(k, _)| *k == "n").and_then(|(_, v)| v.parse::<u64>().ok());
+        let index = match (count, &locale.plural) {
+            (Some(n), Some((rules, categories))) => plural_index(categories, rules.category_for(PluralOperands::from(n))).min(last),
+            _ => last,
+        };
+        let Some(template) = forms.get(index) else { return s.to_string() };
+        // A value is quoted when quotes surround it at its own place in `s`. The same text quoted at
+        // another place in `s` (a property named like the reason given for it) does not count.
+        let quoted = |v: &str| {
+            let at = (v.as_ptr() as usize).checked_sub(s.as_ptr() as usize);
+            let Some((before, after)) = at.and_then(|at| Some((s.get(..at)?, s.get(at + v.len()..)?))) else { return false };
+            [('"', '"'), ('“', '”'), ('\'', '\''), ('`', '`')].iter().any(|(a, b)| before.ends_with(*a) && after.starts_with(*b))
+        };
+        let matched = MessageMatch { english, captures: &captures };
+        let nested = |v: &str| {
+            if depth <= 1 || v.is_empty() {
+                v.to_string()
+            } else if v.starts_with('{') {
+                self.message_exact(lang, v).unwrap_or_else(|| v.to_string())
+            } else {
+                self.message_at(lang, v, v.starts_with('['), depth - 1, values)
+            }
+        };
+        let shown: Vec<(&str, String)> = captures
+            .iter()
+            .map(|&(k, v)| {
+                let text = if quoted(v) { v.to_string() } else { values(&matched, k, v).unwrap_or_else(|| nested(v)) };
+                (k, text)
+            })
+            .collect();
+        let args: Vec<(&str, &str)> = shown.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        fill(template, &args, false, true)
+    }
+
     /// A count's wording in `lang`, `{n}` filled in as [`I18n::format`] writes numbers: grouped and
     /// in the region's digits, as a left-to-right isolate ([`ltr`]) when the wording has a
     /// right-to-left letter. `one` and `other` are the English forms; they are also the key of the
@@ -338,15 +575,7 @@ impl I18n {
                 let forms = locale.parsed().rows.get("@plural")?.get(&key)?;
                 let (rules, categories) = locale.plural.as_ref()?;
                 let category = operands.map_or(PluralCategory::Other, |o| rules.category_for(o));
-                // A category whole numbers up to 1000 never reach has no form of its own. Russian
-                // and Ukrainian decimals (`other`) take the `few` form (`1,5 файла`); any other
-                // (French `many` for a million) takes the last.
-                let index = categories
-                    .iter()
-                    .position(|c| *c == category)
-                    .or_else(|| categories.iter().position(|c| *c == PluralCategory::Few))
-                    .unwrap_or(categories.len().saturating_sub(1));
-                forms.split('|').nth(index)
+                forms.split('|').nth(plural_index(categories, category))
             })
             .unwrap_or(if english_one { one } else { other });
         let text = fmt(text, &[("n", &ltr(n))]);
@@ -471,21 +700,35 @@ impl I18n {
 /// Other text gets no marks, and a value's own isolate is taken off. Unknown placeholders stay as written,
 /// and inserted values are never read as templates, so a file name containing `{n}` stays intact.
 pub fn fmt(template: &str, args: &[(&str, &str)]) -> String {
-    fill(template, args, true)
+    fill(template, args, true, false)
 }
 
 /// [`fmt`] without isolates, for text that goes where the marks would get in the way: file
 /// names, logs, terminals, text compared or parsed later. Every isolate mark is taken off, in
 /// the template and in the values.
 pub fn fmt_plain(template: &str, args: &[(&str, &str)]) -> String {
-    strip_isolates(&fill(template, args, false))
+    strip_isolates(&fill(template, args, false, false))
 }
 
-fn fill(template: &str, args: &[(&str, &str)], isolated: bool) -> String {
+/// The one filler behind [`fmt`], [`fmt_plain`] and message translation. With `escapes`, `{{` and
+/// `}}` are a literal `{` and `}`, as in a message template; without, braces are only placeholders.
+fn fill(template: &str, args: &[(&str, &str)], isolated: bool, escapes: bool) -> String {
     let mut pieces: Vec<(&str, bool)> = Vec::new();
     let mut rest = template;
-    while let Some((before, after_open)) = rest.split_once('{') {
+    while let Some(open) = rest.find(|c: char| c == '{' || (escapes && c == '}')) {
+        let (before, tail) = rest.split_at_checked(open).unwrap_or((rest, ""));
         pieces.push((before, false));
+        let after_open = tail.get(1..).unwrap_or("");
+        if tail.starts_with('}') {
+            pieces.push(("}", false));
+            rest = after_open.strip_prefix('}').unwrap_or(after_open);
+            continue;
+        }
+        if escapes && let Some(escaped) = after_open.strip_prefix('{') {
+            pieces.push(("{", false));
+            rest = escaped;
+            continue;
+        }
         let Some((name, after_close)) = after_open.split_once('}') else {
             pieces.push(("{", false));
             rest = after_open;
@@ -516,5 +759,15 @@ fn fill(template: &str, args: &[(&str, &str)], isolated: bool) -> String {
     out
 }
 
+/// The forms an `@plural` row of `locale`'s catalog lists, the `forms` of [`catalog::parse`]: one
+/// per category of `locale`'s CLDR plural rules that whole numbers 0 to 1000 reach (2 for `de`, 3
+/// for `ru`), or 1 for a language CLDR has no plural rules for. [`I18n`] checks rows with the same
+/// count.
+pub fn plural_forms(locale: &str) -> usize {
+    plural_rules(&locale.to_ascii_lowercase()).map_or(1, |(_, c)| c.len())
+}
+
+#[cfg(test)]
+mod message_tests;
 #[cfg(test)]
 mod tests;

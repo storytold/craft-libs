@@ -2,10 +2,11 @@
 
 use crate::contract::{Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, Styled as _};
 use crate::primitives::{DocRun, DocText, Span, TextRun, Wrap};
+use crate::runtime::access::{Access, Numeric};
 use crate::runtime::env::Label;
 use std::borrow::Cow;
 
-use crate::style::{ComponentStyle, StyleCx, TextLook, TypeRole};
+use crate::style::{ComponentStyle, StyleColor, StyleCx, TextLook, TypeRole};
 use craft_behavior::{Metrics, Proposal, Sense};
 use craft_theme::{Stateful, States, variant::Tone};
 use egui::{Response, Vec2};
@@ -26,6 +27,22 @@ pub enum Shade {
     Faint,
 }
 
+impl Shade {
+    /// The text colour of `self`, or of `tone` in its place: the one mapping every text component that takes a shade
+    /// and a tone colours with.
+    pub(crate) fn color(self, tone: Option<Tone>, cx: &StyleCx<'_>) -> StyleColor {
+        let text = &cx.tokens.color.text;
+        match tone {
+            Some(tone) => cx.tone(tone),
+            None => cx.color(match self {
+                Shade::Normal => text.normal,
+                Shade::Muted => text.muted,
+                Shade::Faint => text.faint,
+            }),
+        }
+    }
+}
+
 /// Where text that does not fit is cut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -41,6 +58,19 @@ pub enum Elide {
     Start,
     /// One line, a path that drops leading folders first so the name at its end stays.
     Path,
+}
+
+impl Elide {
+    /// The run wrap that cuts where `self` says: the one mapping every text component that elides lays out with.
+    pub(crate) const fn wrap(self) -> Wrap {
+        match self {
+            Elide::Off => Wrap::Wrap,
+            Elide::End => Wrap::Elide,
+            Elide::Middle => Wrap::ElideMiddle,
+            Elide::Start => Wrap::ElideStart,
+            Elide::Path => Wrap::ElidePath,
+        }
+    }
 }
 
 /// The style of static text.
@@ -80,8 +110,49 @@ pub struct Text {
     spans: Vec<DocRun<'static>>,
     /// The interface spans that replace the label's text, in the type role, shade and tone of the text; empty for plain text.
     styled: Vec<Span<'static>>,
+    /// Sets the text's ideal and least width to those of this text, so a readout keeps its width while its value changes.
+    #[prop(into)]
+    sample: Option<Label>,
     /// Whether every span is italic, a value set apart from the words around it.
     italic: bool,
+    /// Gives the text an accessible numeric value, `value`, so tests and assistive technology read a position or a count
+    /// without parsing the translated text.
+    #[prop(quantity = "an accessible numeric value: a position or a count")]
+    numeric: Option<f64>,
+    /// The largest role the text grows to when offered a finite room (`grow_to`).
+    #[prop(name = "grow_to")]
+    grow: Option<TypeRole>,
+}
+
+/// The role the text takes when it may grow from `own` to `largest`: the largest role between them whose line, as
+/// `fit` measures it, fits `room`. The one role-step rule, used by `Text::grow_to` and the timecode readout.
+pub fn grown_role(fit: impl Fn(TypeRole) -> Vec2, own: TypeRole, largest: TypeRole, room: Vec2, sizes: &craft_theme::TypeTokens) -> TypeRole {
+    let own_style = sizes.get(own);
+    let own_size = own_style.size;
+    let limit = sizes.get(largest).size;
+    let mut roles = [
+        TypeRole::Caption,
+        TypeRole::Label,
+        TypeRole::Body,
+        TypeRole::BodyStrong,
+        TypeRole::Title,
+        TypeRole::Heading,
+        TypeRole::BodyLarge,
+        TypeRole::Mono,
+        TypeRole::Display,
+    ];
+    roles.sort_by(|a, b| sizes.get(*b).size.total_cmp(&sizes.get(*a).size));
+    roles
+        .into_iter()
+        .filter(|role| {
+            let style = sizes.get(*role);
+            style.size > own_size && style.size <= limit
+        })
+        .find(|role| {
+            let size = fit(*role);
+            size.x <= room.x && size.y <= room.y
+        })
+        .unwrap_or(own)
 }
 
 impl Text {
@@ -95,7 +166,10 @@ impl Text {
             elide: Elide::Off,
             spans: Vec::new(),
             styled: Vec::new(),
+            sample: None,
             italic: false,
+            numeric: None,
+            grow: None,
         }
         .label(text)
     }
@@ -124,26 +198,6 @@ impl Text {
     pub fn italic(mut self) -> Self {
         self.italic = true;
         self
-    }
-
-    fn widest_word(&self, cx: &MeasureCx<'_, Self>) -> f32 {
-        let role = cx.style.text.role;
-        self.word_runs(role, cx.resolved.label).iter().map(|word| cx.layout_at(word, f32::INFINITY).size().x).fold(0.0, f32::max)
-    }
-
-    fn ideal_plain(&self, cx: &MeasureCx<'_, Self>, run: &TextRun<'_>, band: f32, widest: Option<f32>) -> Vec2 {
-        let mut layout = cx.layout_at(run, band);
-        // A row can offer less than a word. Its shrink step will make room for the word.
-        if self.elide == Elide::Off && layout.galley.rows.len() > 1 {
-            let widest = widest.unwrap_or_else(|| self.widest_word(cx));
-            if widest > band {
-                layout = cx.layout_at(run, widest);
-            }
-        }
-        match cx.room {
-            Some(room) if layout.elided => Vec2::new(room, layout.size().y),
-            _ => layout.size(),
-        }
     }
 
     fn doc(&self) -> DocText<'_> {
@@ -180,14 +234,7 @@ impl Text {
     }
 
     fn shaped<'a>(&self, run: TextRun<'a>, role: TypeRole) -> TextRun<'a> {
-        let wrap = match self.elide {
-            Elide::Off => Wrap::Wrap,
-            Elide::End => Wrap::Elide,
-            Elide::Middle => Wrap::ElideMiddle,
-            Elide::Start => Wrap::ElideStart,
-            Elide::Path => Wrap::ElidePath,
-        };
-        run.role(role).wrap(wrap)
+        run.role(role).wrap(self.elide.wrap())
     }
 }
 
@@ -200,16 +247,8 @@ impl Component for Text {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, key: TextStyleKey) -> TextStyle {
-        let text = &cx.tokens.color.text;
-        let color = match key.tone {
-            Some(tone) => cx.tone(tone),
-            None => cx.color(match key.shade {
-                Shade::Normal => text.normal,
-                Shade::Muted => text.muted,
-                Shade::Faint => text.faint,
-            }),
-        };
-        let off = States::new(color, color, color, cx.color(text.disabled));
+        let color = key.shade.color(key.tone, cx);
+        let off = States::new(color, color, color, cx.color(cx.tokens.color.text.disabled));
         TextStyle { metrics: Metrics::new(), text: TextLook::new(key.role, Stateful::new(color).off(off)) }
     }
 
@@ -223,33 +262,63 @@ impl Component for Text {
                 _ => layout.size(),
             };
         }
-        let run = self.run(cx.style.text.role, cx.resolved.label);
+        let own = cx.style.text.role;
+        let role = match (self.grow, cx.proposal) {
+            (Some(largest), Proposal::Size(room)) => grown_role(
+                |role| {
+                    let size = cx.layout_at(&self.run(role, cx.resolved.label), room.x).size();
+                    let width =
+                        self.sample.as_ref().map(|sample| cx.layout_at(&self.run(role, sample.as_str()), f32::INFINITY).size().x).unwrap_or(0.0);
+                    Vec2::new(size.x.max(width), size.y)
+                },
+                own,
+                largest,
+                room,
+                &cx.tokens.typography,
+            ),
+            _ => own,
+        };
+        let sample = self.sample.as_ref().map(|sample| cx.layout_at(&self.run(role, sample.as_str()), f32::INFINITY).size().x);
+        if let Some(width) = sample
+            && matches!(cx.proposal, Proposal::Ideal | Proposal::Min)
+        {
+            let height = cx.layout_at(&self.run(role, cx.resolved.label), f32::INFINITY).size().y;
+            return Vec2::new(width, height);
+        }
+        // A line breaks between words, never inside one: a wrapped text is never narrower than its widest word, up to
+        // an enclosing reading-width cap.
+        let widest = || {
+            self.word_runs(role, cx.resolved.label)
+                .iter()
+                .map(|word| cx.layout_at(word, f32::INFINITY).size().x)
+                .fold(0.0, f32::max)
+                .min(cx.wrap_limit().unwrap_or(f32::INFINITY))
+        };
+        if cx.proposal == Proposal::Min && self.elide == Elide::Off {
+            let widest = widest();
+            return Vec2::new(widest, cx.layout_at(&self.run(role, cx.resolved.label), widest).size().y);
+        }
+        // At its least an elided line is at its readable least.
         if cx.proposal == Proposal::Min {
-            if self.elide == Elide::Off {
-                let widest = self.widest_word(cx);
-                return Vec2::new(widest, cx.layout_at(&run, widest).size().y);
-            }
+            let run = self.run(role, cx.resolved.label);
             return cx.least(&run).size();
         }
-        self.ideal_plain(cx, &run, wrap.unwrap_or(f32::INFINITY), None)
-    }
-
-    const PAIRED_MEASURE: bool = true;
-
-    fn measure_pair(&mut self, ideal: &MeasureCx<'_, Self>, least: &MeasureCx<'_, Self>) -> Option<(Vec2, Vec2)> {
-        if !self.spans.is_empty() {
-            return None;
+        // A wrapping text is never narrower than its sample.
+        let band = wrap.unwrap_or(f32::INFINITY).max(if self.elide == Elide::Off { sample.unwrap_or(0.0) } else { 0.0 });
+        let mut layout = cx.layout_at(&self.run(role, cx.resolved.label), band);
+        // In a row the room is what the earlier siblings left, which can be less than a word; the row's shrink step
+        // then makes room for the word.
+        if self.elide == Elide::Off && layout.galley.rows.len() > 1 {
+            let widest = widest();
+            if widest > band {
+                layout = cx.layout_at(&self.run(role, cx.resolved.label), widest);
+            }
         }
-        let band = ideal.column_room().unwrap_or(f32::INFINITY);
-        let _ = least.column_room();
-        let run = self.run(ideal.style.text.role, ideal.resolved.label);
-        if self.elide == Elide::Off {
-            let widest = self.widest_word(least);
-            let ideal_size = self.ideal_plain(ideal, &run, band, Some(widest));
-            return Some((ideal_size, Vec2::new(widest, least.layout_at(&run, widest).size().y)));
+        // A cut line takes the whole room: its width must not follow where the last glyph happened to fit.
+        match cx.room {
+            Some(room) if layout.elided => Vec2::new(room, layout.size().y),
+            _ => layout.size(),
         }
-        let ideal_size = self.ideal_plain(ideal, &run, band, None);
-        Some((ideal_size, least.least(&run).size()))
     }
 
     fn cut_first(&self) -> bool {
@@ -260,12 +329,35 @@ impl Component for Text {
         super::display_sense(&self.common, self.elide != Elide::Off)
     }
 
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
+        if let Some(value) = self.numeric {
+            access.numeric(Numeric::new(value, value..=value).text(cx.resolved.label));
+        }
+    }
+
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if !self.spans.is_empty() {
             ui.draw().doc(cx.content_rect, &self.doc());
             return;
         }
-        ui.draw().text(cx.content_rect, &self.run(cx.style.text.role, cx.resolved.label).color(cx.resolve(&cx.style.text.color)));
+        let draw = ui.draw();
+        let room = cx.content_rect.size();
+        let own = cx.style.text.role;
+        let role = self.grow.map_or(own, |largest| {
+            grown_role(
+                |role| {
+                    let size = draw.layout(&self.run(role, cx.resolved.label), room.x).size();
+                    let width =
+                        self.sample.as_ref().map(|sample| draw.layout(&self.run(role, sample.as_str()), f32::INFINITY).size().x).unwrap_or(0.0);
+                    Vec2::new(size.x.max(width), size.y)
+                },
+                own,
+                largest,
+                room,
+                &ui.env.tokens.typography,
+            )
+        });
+        draw.text(cx.content_rect, &self.run(role, cx.resolved.label).color(cx.resolve(&cx.style.text.color)));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

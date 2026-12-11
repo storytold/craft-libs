@@ -70,6 +70,35 @@ fn near(a: Point, b: Point) -> bool {
 
 // Discard during a running gesture puts back the box the gesture began on.
 
+#[trial]
+fn applied_box_advances_only_when_a_gesture_finishes() {
+    let mut s = session();
+    let start = *s.state();
+    let first = moved(doc(15.0, 5.0));
+    let second = moved(doc(30.0, 15.0));
+    let first_drag = GestureId::new(1);
+    let second_drag = GestureId::new(2);
+
+    s.apply(TransformEdit::Box(begin(first_drag)), 0.0);
+    s.apply(TransformEdit::Box(update(first_drag, first)), 0.1);
+    assert_eq!(s.state(), &first);
+    assert_eq!(s.applied_state(), &start);
+    s.apply(TransformEdit::Box(commit(first_drag, first)), 0.2);
+    assert_eq!(s.applied_state(), &first);
+
+    // The caller has not settled history. The applied box still follows the actual drag boundary.
+    s.apply(TransformEdit::Box(begin(second_drag)), 0.3);
+    s.apply(TransformEdit::Box(update(second_drag, second)), 0.4);
+    assert_eq!(s.state(), &second);
+    assert_eq!(s.applied_state(), &first);
+    s.discard();
+    assert_eq!(s.state(), &first);
+    assert_eq!(s.applied_state(), &first);
+
+    s.apply(TransformEdit::Box(set(second)), 0.5);
+    assert_eq!(s.applied_state(), &second);
+}
+
 // WarpRequested answers NeedWarp with the current frame and box; Warp(w) enters the Warp phase;
 // one undo goes back to the Box phase with the box as it was.
 
@@ -184,4 +213,31 @@ fn a_warp_with_its_own_frame_takes_the_frame_and_gives_it_back() {
     assert_eq!(s.rect(), inner);
     s.apply(TransformEdit::LeaveWarp, 1.0);
     assert_eq!((s.rect(), s.state().quad), (FRAME, BoxState::from_rect(FRAME).quad));
+}
+
+// The revision moves with every change to what Undo, Redo and the Warp phase report, and stays through a drag's moves
+// and the view-like edits, so an app keys its Edit menu on it.
+#[trial]
+fn the_revision_follows_the_undo_steps_and_the_warp_phase() {
+    let mut s = session();
+    let start = s.revision();
+    let id = GestureId::new(1);
+    s.apply(TransformEdit::Box(begin(id)), 0.0);
+    s.apply(TransformEdit::Box(update(id, moved(doc(5.0, 0.0)))), 0.0);
+    s.apply(TransformEdit::Box(update(id, moved(doc(9.0, 0.0)))), 0.0);
+    assert_eq!(s.revision(), start, "a drag's moves record no step");
+    s.apply(TransformEdit::Box(commit(id, moved(doc(9.0, 0.0)))), 0.0);
+    s.settle(0.0, false);
+    let recorded = s.revision();
+    assert!(recorded != start && s.can_undo());
+    assert!(s.undo());
+    let undone = s.revision();
+    assert!(undone != recorded && s.can_redo());
+    s.apply(TransformEdit::Warp(Warp(false)), 0.0);
+    let warped = s.revision();
+    assert!(warped != undone && s.warp().is_some());
+    s.apply(TransformEdit::Warp(Warp(true)), 0.0);
+    assert_eq!(s.revision(), warped, "a warp edit inside the phase opens no phase");
+    s.apply(TransformEdit::LeaveWarp, 0.0);
+    assert!(s.revision() != warped && s.warp().is_none());
 }

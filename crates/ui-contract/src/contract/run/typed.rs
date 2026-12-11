@@ -12,7 +12,7 @@ use crate::contract::{
 use crate::primitives::{FaceRecord, face_id};
 use crate::runtime::access::{Politeness, SetPosition};
 use crate::runtime::commands::{self, ResolvedCommand};
-use crate::runtime::env::{AppValues, Env, Label, Message, ThemeScope};
+use crate::runtime::env::{AppValues, Env, Message, ThemeScope};
 use crate::runtime::focus;
 use crate::runtime::layout_memory::Inputs;
 use crate::runtime::memory::{MemoryStage, sub};
@@ -121,6 +121,10 @@ impl<'c, 'h, C: Component> Typed<'c, 'h, C> {
 }
 
 impl<C: Component> Erased for Typed<'_, '_, C> {
+    fn inert(&self) -> bool {
+        self.comp.get_ref().inert()
+    }
+
     fn facts(&self) -> TypeFacts {
         TypeFacts::of::<C>()
     }
@@ -131,13 +135,20 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
 
     fn take_common(&mut self) -> Common {
         let common = std::mem::take(self.comp.get().common_mut(Internal::new()));
-        // The sizing stays with the component: the layout hooks after step 1 read it through `Component::fills`.
-        self.comp.get().common_mut(Internal::new()).sizing = common.sizing;
+        // The sizing and the fill weight stay with the component: the layout hooks after step 1 read them
+        // (`Component::fills`, `layout::body::weight_of`).
+        let kept = self.comp.get().common_mut(Internal::new());
+        kept.sizing = common.sizing;
+        kept.fill_weight = common.fill_weight;
         common
     }
 
-    fn variants(&self, asked: Option<Variant>) -> (Variant, Variant) {
-        steps::variants::<C>(asked)
+    fn variants(&self, asked: Option<Variant>, env: &Env) -> (Variant, Variant) {
+        steps::variants::<C>(asked, env)
+    }
+
+    fn command_enabled(&self, command: &ResolvedCommand) -> bool {
+        self.comp.get_ref().command_enabled(command)
     }
 
     fn style(&mut self, ctx: &Context, scx: &StyleCx<'_>) -> Arc<dyn StyleView> {
@@ -167,6 +178,10 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
         self.comp.get_ref().fills()
     }
 
+    fn height_follows_width(&self) -> bool {
+        self.comp.get_ref().height_follows_width()
+    }
+
     fn cut_first(&self) -> bool {
         self.comp.get_ref().cut_first()
     }
@@ -174,11 +189,6 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
     fn measure_content(&mut self, input: &MeasureIn<'_>, resolved: &Resolved<'_>) -> (Vec2, Inputs) {
         let style = step_style(&self.style);
         steps::measure_content(self.comp.get(), input, style, resolved, self.shown.as_deref())
-    }
-
-    fn measure_content_pair(&mut self, ideal: &MeasureIn<'_>, least: &MeasureIn<'_>, resolved: &Resolved<'_>) -> Option<((Vec2, Vec2), Inputs)> {
-        let style = step_style(&self.style);
-        steps::measure_content_pair(self.comp.get(), ideal, least, style, resolved, self.shown.as_deref())
     }
 
     fn measured_extent(&mut self, at: &Measuring<'_, '_>, stage: &mut MemoryStage) -> Vec2 {
@@ -195,7 +205,7 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
 
     fn with_cx<'a>(&mut self, core: &'a mut CxCore<'a>, style: &'a dyn StyleView, rest: &mut dyn FnMut(&mut dyn ErasedPass<'a>) -> bool) {
         let mut cx = self.cx(core, style);
-        let real = rest(&mut TypedPass { comp: self.comp.get(), hooks: &mut *self.hooks, cx: &mut cx });
+        let real = rest(&mut TypedPass { comp: self.comp.get(), hooks: &mut *self.hooks, cx: &mut cx, parts_value: None });
         self.finish(cx, real);
     }
 
@@ -219,6 +229,10 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
         self.hooks.theme_scope(self.comp.get_ref())
     }
 
+    fn fit_rank(&self) -> Option<u8> {
+        self.hooks.fit_rank(self.comp.get_ref())
+    }
+
     fn memory_owner(&self) -> Option<Id> {
         self.hooks.memory_owner(self.comp.get_ref())
     }
@@ -235,16 +249,16 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
         self.hooks.overflow()
     }
 
-    fn sized(&self, ui: &Ui, id: Id, size: Vec2) -> Vec2 {
-        self.hooks.sized(self.comp.get_ref(), ui, id, size)
+    fn sized(&self, ui: &Ui, place: &Env, id: Id, size: Vec2) -> Vec2 {
+        self.hooks.sized(self.comp.get_ref(), ui, place, id, size)
     }
 
     fn arena(&self) -> bool {
         self.hooks.arena(self.comp.get_ref())
     }
 
-    fn extent(&mut self, ui: &Ui, at: ShowAt, id: Id, scx: &StyleCx<'_>) -> Vec2 {
-        self.hooks.extent(self.comp.get_ref(), ui, at, id, scx)
+    fn extent(&mut self, ui: &Ui, place: &Env, at: ShowAt, id: Id, scx: &StyleCx<'_>) -> Vec2 {
+        self.hooks.extent(self.comp.get_ref(), ui, place, at, id, scx)
     }
 
     fn pad(&self, tokens: &UiTokens) -> f32 {
@@ -265,6 +279,7 @@ struct TypedPass<'r, 'a, C: Component> {
     comp: &'r mut C,
     hooks: &'r mut dyn ShapeHooks<C>,
     cx: &'r mut Cx<'a, C>,
+    parts_value: Option<Arc<ValueOf<C>>>,
 }
 
 impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
@@ -286,7 +301,7 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     }
 
     fn keys(&self) -> focus::KeyUse {
-        self.comp.keys()
+        self.hooks.keys(self.comp, self.comp.keys())
     }
 
     fn sense(&self) -> Sense {
@@ -309,11 +324,16 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         C::paint_outset(tokens)
     }
 
+    fn fills(&self) -> Option<craft_behavior::Axis> {
+        self.comp.fills()
+    }
+
     fn padding(&self, rect: Rect) -> craft_behavior::Insets {
         self.comp.padding(rect, self.cx.style)
     }
 
     fn parts(&mut self, rect: Rect, flow: Flow, content_rect: Rect, parts: &mut PartsStep, input: &MeasureIn<'_>, rtl: bool) {
+        self.parts_value = self.cx.shown.clone();
         let id = self.cx.core.id;
         let last = self.cx.core.memory.shown::<steps::Shown<ValueOf<C>>>(id).state.last_state;
         let measure = steps::measure_cx::<C>(input, self.cx.style, self.cx.core.resolved, self.cx.shown.as_deref());
@@ -335,8 +355,20 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         self.hooks.parts(self.comp, rect, &mut pcx);
     }
 
+    fn parts_value_changed(&self) -> bool {
+        self.parts_value.as_deref() != self.cx.shown.as_deref()
+    }
+
+    fn refresh_text_target(&mut self, step: &crate::contract::text::TextStep) -> bool {
+        crate::contract::text::refresh_target(self.comp, self.cx, step)
+    }
+
+    fn block_edit_target_scrub(&mut self) {
+        steps::block_edit_target_scrub(self.comp, self.cx);
+    }
+
     fn text(&mut self, ui: &mut Ui, step: &mut crate::contract::text::TextStep, keys: focus::KeyUse, rtl: bool, ink: egui::Color32, underline: f32) {
-        crate::contract::text::run(self.cx, ui, step, keys, rtl, ink, underline);
+        crate::contract::text::run(self.cx, ui, step, keys, rtl, (ink, underline));
     }
 
     fn editor(&mut self, ui: &mut Ui, step: &mut crate::contract::text::TextStep, keys: focus::KeyUse) {
@@ -375,6 +407,10 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         steps::value_flags(self.comp, self.cx)
     }
 
+    fn shown_bool(&self) -> Option<bool> {
+        steps::shown_bool(self.cx)
+    }
+
     fn content_env(&self, values: &mut AppValues) {
         self.comp.content_env(self.cx, values);
     }
@@ -392,6 +428,8 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     }
 
     fn access(&self) -> (Access, Option<String>) {
+        #[cfg(feature = "testing")]
+        crate::runtime::measure::count_access_build(&self.cx.core.ctx);
         let mut access = Access::default();
         self.comp.access(&mut access, self.cx);
         (access, self.comp.value_text(self.cx))
@@ -437,8 +475,8 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
         self.hooks.focus(self.comp)
     }
 
-    fn sized(&self, ui: &Ui, id: Id, size: Vec2) -> Vec2 {
-        self.hooks.sized(self.comp, ui, id, size)
+    fn sized(&self, ui: &Ui, place: &Env, id: Id, size: Vec2) -> Vec2 {
+        self.hooks.sized(self.comp, ui, place, id, size)
     }
 
     fn fills_width(&self) -> bool {
@@ -530,129 +568,47 @@ fn measure_shape<C: Component>(
     super::measure_shape(&mut Typed::new(Held::Lent(comp), hooks), ui, id, proposal, under, purpose)
 }
 
-/// Step 1 and style from a measure immediately followed by a show of the same leaf.
-pub(crate) struct PreparedLeaf<C: Component> {
-    source: Env,
-    inputs: StepInputs,
-    style_key: C::StyleKey,
-    step1: steps::EnvStep,
-    style: Arc<C::Style>,
-}
-
-#[derive(PartialEq)]
-struct StepInputs {
-    label: Label,
-    enabled: Option<bool>,
-    read_only: Option<bool>,
-    size: Option<craft_theme::ControlSize>,
-    glyphs: Option<crate::style::GlyphRole>,
-    variant: Option<Variant>,
-}
-
-impl StepInputs {
-    fn of(common: &Common) -> Option<Self> {
-        // A command or catalogue word can change independently during measure; disabled children get a different
-        // inherited env in the label step. Those cases take the ordinary path.
-        if common.command.is_some() || matches!(&common.label, Label::Word(_)) || common.enabled == Some(false) {
-            return None;
-        }
-        Some(Self {
-            label: common.label.clone(),
-            enabled: common.enabled,
-            read_only: common.read_only,
-            size: common.size,
-            glyphs: common.glyphs,
-            variant: common.variant,
-        })
-    }
-}
-
-impl<C: Component> PreparedLeaf<C> {
-    pub(crate) fn matches(&self, child: &C, source: &Env) -> bool {
-        self.source.same_source(source)
-            && StepInputs::of(child.common(Internal::new())).as_ref() == Some(&self.inputs)
-            && child.style_key() == self.style_key
-    }
-}
-
-/// Measures a leaf and keeps its steps only when the same component and scope are still present afterwards.
-pub(crate) fn measure_under_prepared<C: Show>(
-    comp: &mut C,
-    ui: &Ui,
-    id: Id,
-    proposal: Proposal,
-    under: &crate::contract::cx::Under,
-) -> (Vec2, Option<PreparedLeaf<C>>) {
-    let Some(inputs) = StepInputs::of(comp.common(Internal::new())) else {
-        return (measure_under(comp, ui, Some(id), proposal, Some(under)), None);
-    };
-    let source = Env::of(ui);
-    let key = comp.style_key();
-    let mut hooks = LeafHooks { scope: None };
-    let mut typed = Typed::new(Held::Lent(comp), &mut hooks);
-    let (size, step1) = super::measure_shape_with(&mut typed, ui, Some(id), proposal, Some(under), super::MeasureFor::Component);
-    let style = typed.style.clone();
-    drop(typed);
-    let prepared = style.and_then(|style| {
-        (source.same_source(&Env::of(ui)) && StepInputs::of(comp.common(Internal::new())).as_ref() == Some(&inputs) && comp.style_key() == key)
-            .then_some(PreparedLeaf { source, inputs, style_key: key, step1, style })
-    });
-    (size, prepared)
-}
-
-/// Shows the same leaf with steps kept by `measure_under_prepared`.
-pub(crate) fn show_leaf_prepared<C: Show>(
-    slot: &mut Option<C>,
-    ui: &mut Ui,
-    at: ShowAt,
-    tip: Option<TipFn<'_>>,
-    prepared: PreparedLeaf<C>,
-) -> C::Output {
-    let PreparedLeaf { step1, style, .. } = prepared;
-    #[cfg(feature = "testing")]
-    {
-        crate::runtime::measure::count_prepared_leaf(ui.ctx());
-        let env = Env::of(ui);
-        let scx = steps::style_cx(ui.ctx(), &env, &step1);
-        crate::testing::style::record::<C>(ui.ctx(), &scx, held(slot).style_key(), &style);
-    }
-    let mut hooks = LeafHooks { scope: held(slot).common(Internal::new()).command_scope };
-    let mut typed = Typed::owned(slot, &mut hooks);
-    typed.style = Some(Arc::clone(&style));
-    let style: Arc<dyn StyleView> = style;
-    super::run_with(&mut typed, ui, at, tip, Some(super::PreparedStep { step1, style }));
-    typed.output()
-}
-
+/// Shows a leaf in `ui`, whose children are placed under `place` (the env installed for it).
 pub(crate) fn show_leaf<C: Component + Meta<Shape = crate::contract::shape::Leaf>>(
     slot: &mut Option<C>,
     ui: &mut Ui,
-    at: ShowAt,
+    (at, place): (ShowAt, Env),
     tip: Option<TipFn<'_>>,
 ) -> C::Output {
     let mut hooks = LeafHooks { scope: held(slot).common(Internal::new()).command_scope };
     let mut typed = Typed::owned(slot, &mut hooks);
-    super::run(&mut typed, ui, at, tip);
+    super::run(&mut typed, ui, at, tip, place);
     typed.output()
 }
 
 /// Shows a container at `rect` and takes the rect's room in the flow of `ui`, through the one helper that moves a
-/// parent's flow past a rect, so a sibling shown after it lies past it.
+/// parent's flow past a rect, so a sibling shown after it lies past it. An inert container leaves the flow as it was,
+/// unless it is the collection item its scope shows.
 pub(crate) fn show_container_taking<C: Container, R>(
     slot: &mut Option<C>,
     ui: &mut Ui,
     rect: Rect,
     body: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
 ) -> Inner<C::Output, R> {
-    let shown = show_container(slot, ui, ShowAt::Rect(rect), body, None);
-    crate::runtime::egui::alloc::advance_past(ui, rect);
+    let place = Env::of(ui);
+    let inert = {
+        let comp = held(slot);
+        let id = next_id(&*comp, ui);
+        !place.item_facts.as_ref().is_some_and(|item| item.item == id) && comp.inert()
+    };
+    let shown = show_container(slot, ui, (ShowAt::Rect(rect), place.clone()), body, None);
+    if !inert {
+        crate::layout::close_flow_start(ui.ctx(), &place);
+        crate::runtime::egui::alloc::advance_past(ui, rect);
+    }
     shown
 }
 
+/// Shows a container in `ui`, whose children are placed under `place` (the env installed for it).
 pub(crate) fn show_container<C: Container, R>(
     slot: &mut Option<C>,
     ui: &mut Ui,
-    at: ShowAt,
+    (at, place): (ShowAt, Env),
     body: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
     tip: Option<TipFn<'_>>,
 ) -> Inner<C::Output, R> {
@@ -666,13 +622,21 @@ pub(crate) fn show_container<C: Container, R>(
         ran |= !cx.memory.is_peek();
         inner = Some(body(ui, cx));
     };
+    held(slot).adapt(&place);
     let mut hooks = crate::contract::body::BodyHooks::of(held(slot), &mut call);
-    let mut typed = Typed::owned(slot, &mut hooks);
-    super::run(&mut typed, ui, at, tip);
+    let mut typed = Typed::owned(slot, &mut *hooks);
+    super::run(&mut typed, ui, at, tip, place);
     let output = typed.output();
     let id = crate::contract::Outcome::response(&output).id;
     let settle = ran.then(|| crate::contract::settle::SettleAt { ctx: ui.ctx().clone(), body: sub(id, "body"), owner: id });
     Inner { output, inner, settle }
+}
+
+/// The id the next `show` of `comp` in `ui` takes, read as `measure_in` reads it: nothing is registered and the
+/// `Auto` ordinals do not advance.
+pub(crate) fn next_id<C: Component>(comp: &C, ui: &Ui) -> Id {
+    let facts = TypeFacts::of::<C>();
+    steps::id(ui, &comp.common(Internal::new()).id, false, false, facts.style_key, facts.name)
 }
 
 /// A layer-like container that shows nothing this pass runs no pipeline: it takes its id as step 3 would, without
@@ -710,17 +674,18 @@ fn unshown<C: Container>(comp: &mut C, ui: &Ui) -> Option<C::Output> {
     Some(output)
 }
 
+/// The item step reads the collection's view of `source` (`Collection::filtered`) itself, so the view keeps the row
+/// whose rename runs.
 pub(crate) fn show_items<'r, C: Collection>(
     slot: &mut Option<C>,
     ui: &mut Ui,
     source: &dyn ItemSource<C::Key>,
     item: &mut ItemFn<'r, C>,
 ) -> C::Output {
-    let view = held(slot).filtered(source, &Env::of(ui));
-    let source = view.as_deref().unwrap_or(source);
     let mut hooks = crate::contract::items::ItemsHooks::<C>::new(source, item);
     let mut typed = Typed::owned(slot, &mut hooks);
-    super::run(&mut typed, ui, ShowAt::Flow, None);
+    let place = Env::of(ui);
+    super::run(&mut typed, ui, ShowAt::Flow, None, place);
     typed.output()
 }
 
@@ -754,8 +719,9 @@ pub(crate) fn measure_container<C: Container, R>(
     let mut call = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
         body(ui, cx);
     };
+    comp.adapt(&crate::runtime::env::Env::of(ui));
     let mut hooks = crate::contract::body::BodyHooks::of(comp, &mut call);
-    measure_shape(comp, ui, None, proposal, None, &mut hooks, super::MeasureFor::Component)
+    measure_shape(comp, ui, None, proposal, None, &mut *hooks, super::MeasureFor::Component)
 }
 
 /// A measuring run's extent: the shape's `measured_extent` under a `Cx` that senses nothing and writes only to the
@@ -777,13 +743,24 @@ pub(crate) fn measured_extent<C: Component>(
 }
 
 /// A face run is steps 1, 2, 4 (read only), 12 and 13 of the face component, inside the composite's step 13, under
-/// the composite's `env`. It registers no id, senses nothing, opens no memory stage and fires nothing. Returns the
-/// record step 16 fills the part's sub-node from, and the facts the face's `access` declared.
-pub(crate) fn paint_face<C: Show>(ui: &mut Ui, env: &Env, source: &super::FaceSource<'_>, part: PartRef, mut face: C) -> FaceRecord {
+/// the composite's `env` at the composite's resolved size (`PaintUi::face_with`). It registers no id, senses nothing, opens no memory stage and fires nothing. Returns the
+/// face's first text baseline, the full text of its first run the paint cut, and, for a reported face
+/// (`FaceSource::reported`), the record step 16 fills the part's sub-node from, with the facts the face's `access`
+/// declared.
+pub(crate) fn paint_face<C: Show>(
+    ui: &mut Ui,
+    env: &Env,
+    source: &super::FaceSource<'_>,
+    part: PartRef,
+    mut face: C,
+) -> (Option<f32>, Option<String>, Option<FaceRecord>) {
+    if face.inert() {
+        return (None, None, None);
+    }
     let ctx = ui.ctx().clone();
     let common = std::mem::take(face.common_mut(Internal::new()));
     debug_assert!(common.tooltip.is_none(), "a face instance carries no tooltip; use `PartBuilder::tooltip`");
-    let step1 = steps::env(&ctx, env, &common, steps::variants::<C>(common.variant));
+    let step1 = steps::env(&ctx, env, &common, steps::variants::<C>(common.variant, env), |command| face.command_enabled(command));
     let scx = steps::style_cx(&ctx, env, &step1);
     let scx = source.ink.map_or(scx, |ink| scx.hosted(ink, source.muted));
     let style = steps::style::<C>(&ctx, &scx, face.style_key());
@@ -838,19 +815,32 @@ pub(crate) fn paint_face<C: Show>(ui: &mut Ui, env: &Env, source: &super::FaceSo
             size: step1.size,
             selections: &[],
             fade: None,
+            node: false,
             kids: None,
         };
         face.paint(&mut pui, &cx);
     }
-    let (elided, baseline) = {
+    let (baseline, elided) = {
         let paint = cx.core.paint.borrow();
-        (paint.elided.clone(), paint.baseline)
+        (paint.baseline, paint.elided.clone())
     };
-    let name = elided.unwrap_or_else(|| step1.label.as_str().to_owned());
+    if !source.reported {
+        return (baseline, elided, None);
+    }
     // The face's own `access` adds its facts; the composite's step 16 fills the part's sub-node from the record.
     let mut access = Access::default();
+    #[cfg(feature = "testing")]
+    crate::runtime::measure::count_access_build(&ctx);
     face.access(&mut access, &cx);
-    FaceRecord {
+    // A face that names itself (a `Kbd` by its chord spoken) names its part's sub-node so, as it would its own node;
+    // a face that declares no text is named by its label, the full text when elided.
+    let label = || crate::runtime::access::Name::Text(elided.clone().unwrap_or_else(|| step1.label.as_str().to_owned()));
+    let name = match access.name {
+        crate::runtime::access::Name::FromLabel => label(),
+        crate::runtime::access::Name::Text(text) if text.is_empty() => label(),
+        name => name,
+    };
+    let record = FaceRecord {
         part,
         name,
         flags,
@@ -861,7 +851,9 @@ pub(crate) fn paint_face<C: Show>(ui: &mut Ui, env: &Env, source: &super::FaceSo
         baseline,
         value: access.value,
         color: access.color,
-    }
+        orientation: access.orientation,
+    };
+    (baseline, elided, Some(record))
 }
 
 /// A member of a collection's run (`Collection::MEMBERS`) after steps 1, 2, 4 (read only) and 7: what the batch join
@@ -886,7 +878,7 @@ pub(crate) fn member_prepare<C: Show>(ui: &Ui, env: &Env, id: Id, row: Rect, hov
     let ctx = ui.ctx();
     let mut common = std::mem::take(item.common_mut(Internal::new()));
     let tooltip = common.tooltip.take();
-    let step1 = steps::env(ctx, env, &common, steps::variants::<C>(common.variant));
+    let step1 = steps::env(ctx, env, &common, steps::variants::<C>(common.variant, env), |command| item.command_enabled(command));
     let style = steps::style::<C>(ctx, &steps::style_cx(ctx, env, &step1), item.style_key());
     let (shown, mixed) = steps::peek_value(&mut item, ctx, id, step1.command.as_deref());
     if let Some(key) = item.bind().and_then(|bind| bind.key(id)) {
@@ -932,6 +924,10 @@ pub(crate) struct MemberNode {
     pub enabled: bool,
     /// The member's sense as an item: whether its sub-node takes AccessKit focus and clicks, which the collection serves.
     pub item_sense: Sense,
+    /// The collection has a node this pass: the member's sub-node is written under it.
+    pub reported: bool,
+    /// The item component's `Props::automation_key`, written as the author id of the member node.
+    pub automation_key: Option<std::sync::Arc<str>>,
 }
 
 /// What a member's show leaves for the collection: its output, and its tooltip while the pointer rests on it.
@@ -967,6 +963,7 @@ pub(crate) fn member_show<C: Show>(
         sense,
         inactive: false,
         held: false,
+        body: false,
     };
     let part_state = steps::part_state(&result, enabled || faded, None);
     // A peek that opens no lifetime stage and is dropped without a write-back, as a face's.
@@ -979,10 +976,12 @@ pub(crate) fn member_show<C: Show>(
     core.content_rect = flow.inset(item.padding(row, &style));
     core.flow = flow;
     core.visible = row.intersect(ui.clip_rect());
+    core.clip = ui.clip_rect();
     core.part_cursors = crate::primitives::sensing::hovered_cursor(decls.parts(), &sensed.parts).into_iter().collect();
     core.results = sensed.parts;
     core.press = sensed.press;
     core.member_of = Some(node.owner);
+    core.node = node.reported;
     core.intents = crate::runtime::keys::intents_of(&ctx, Some(id), rtl);
     let mut cx = Cx::<C> { core: &mut core, style: &style, shown, mixed, events: Vec::new(), applied: 0, validity: Validity::Ok };
     let flags = part_state.flags | steps::value_flags(&item, &cx);
@@ -1002,10 +1001,12 @@ pub(crate) fn member_show<C: Show>(
     item.paint_over(&mut super::paint_ui(ui, env, cx.core, &*style), &cx);
     steps::unfade(ui, cx.core, fade);
     ui.set_clip_rect(outer_clip);
-    let mut access = Access::default();
-    item.access(&mut access, &cx);
-    let member_node = report_member(cx.core, &access, node, C::ROLE);
-    {
+    if node.reported {
+        let mut access = Access::default();
+        #[cfg(feature = "testing")]
+        crate::runtime::measure::count_access_build(&ctx);
+        item.access(&mut access, &cx);
+        let member_node = report_member(cx.core, &access, node, C::ROLE);
         let paint = cx.core.paint.borrow();
         steps::report_parts(cx.core, &decls, &access.nodes, &paint.faces, member_node);
     }
@@ -1028,17 +1029,25 @@ fn report_member(core: &CxCore<'_>, access: &Access, node: &MemberNode, role: cr
     sub.value = access.value.clone();
     sub.color = access.color;
     sub.numeric = access.numeric.clone();
+    sub.orientation = access.orientation;
     sub.expanded = access.expanded;
     sub.position = Some(node.position);
-    sub.flags = node.flags;
+    sub.flags = node.flags | (core.state.flags & Flags::READ_ONLY);
+    // The item's own key names the member node whole: the item has no node of its own to carry it.
+    if let Some(key) = &node.automation_key {
+        sub.full_key(key.clone());
+    }
     let decl = SubDecl {
         owner: node.owner,
         component: "",
         node: &sub,
         rect: core.rect,
+        clip: core.clip,
         enabled: node.enabled,
         focusable: node.enabled && node.item_sense.contains(Sense::FOCUS),
         clickable: node.enabled && node.item_sense.contains(Sense::CLICK),
+        // The collection serves a menu request for each of its items, as it does for a run row's node.
+        context_menu: node.enabled,
         active: false,
         face: None,
         label: "",

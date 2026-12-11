@@ -32,26 +32,6 @@ pub(crate) fn measure_content<C: Component>(
     layout_memory::measure_call(input.ui.ctx(), || comp.measure(&cx))
 }
 
-/// Asks a component that supports it for both measures in one call. Both answers share the inputs read by the call,
-/// so replay checks each answer under all of those inputs.
-pub(crate) fn measure_content_pair<C: Component>(
-    comp: &mut C,
-    ideal: &MeasureIn<'_>,
-    least: &MeasureIn<'_>,
-    style: &C::Style,
-    resolved: &Resolved<'_>,
-    value: Option<&ValueOf<C>>,
-) -> Option<((Vec2, Vec2), Inputs)> {
-    let ideal_cx = measure_cx::<C>(ideal, style, resolved, value);
-    let least_cx = measure_cx::<C>(least, style, resolved, value);
-    let (pair, inputs) = layout_memory::measure_call(ideal.ui.ctx(), || comp.measure_pair(&ideal_cx, &least_cx));
-    #[cfg(feature = "testing")]
-    if pair.is_some() {
-        crate::runtime::measure::count_measure_ask(ideal.ui.ctx(), std::any::type_name::<C>());
-    }
-    pair.map(|pair| (pair, inputs))
-}
-
 /// Step 5, measure: the `content` size plus padding, then `max(min_size)`, and for any proposal but `Min` at least the
 /// ideal width, up to the room, unless the component is sized to its content (`sizing`, a leaf's `Sizing::Content`).
 /// At `Min` a least width the style sets takes the place of `min_size`'s width. `extent` is what the shape adds to the
@@ -98,6 +78,7 @@ pub(crate) fn measure_cx<'a, C: Component>(
     let padding = padding(ComponentStyle::metrics(style).padding, resolved.pad);
     MeasureCx {
         env: input.env.view(),
+        scope: input.env,
         style,
         resolved,
         proposal: input.proposal,
@@ -112,13 +93,18 @@ pub(crate) fn measure_cx<'a, C: Component>(
 }
 
 /// The size guard: finite and at most `MAX_EXTENT` on both sides. A leaf or collection also needs both sides
-/// above zero; a zero size from a leaf means nothing to show.
-pub(crate) fn guard(size: Vec2, shape: ShapeKind) -> bool {
+/// above zero; a zero size from a leaf means nothing to show. A text editor (`caret`) needs one side above zero: its
+/// caret is a line across the other, as in a text box at a point before its first character.
+pub(crate) fn guard(size: Vec2, shape: ShapeKind, caret: bool) -> bool {
     let sane = size.x.is_finite()
         && size.y.is_finite()
         && size.x >= 0.0
         && size.y >= 0.0
         && size.x <= crate::contract::MAX_EXTENT
         && size.y <= crate::contract::MAX_EXTENT;
-    sane && (shape == ShapeKind::Body || size.x > 0.0 && size.y > 0.0)
+    sane && match shape {
+        ShapeKind::Body => true,
+        _ if caret => size.x > 0.0 || size.y > 0.0,
+        _ => size.x > 0.0 && size.y > 0.0,
+    }
 }

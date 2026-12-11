@@ -1,5 +1,6 @@
 use super::{
-    ChangeAttrs, CharProps, InlineObject, Paragraph, PartRels, Piece, PropChange, RevisionKind, W, Writer, open_change, ppr_inner, rpr, rpr_inner, rt,
+    ChangeAttrs, CharProps, InlineObject, Paragraph, PartRels, Piece, PropChange, RevisionKind, W, Writer, empty_change, open_change, ppr_inner, rpr,
+    rpr_inner, rt,
 };
 
 impl Writer<'_> {
@@ -37,12 +38,8 @@ impl Writer<'_> {
     fn write_mark_rpr(&mut self, w: &mut W, mark: &CharProps, mark_revs: &[(u32, &str)]) {
         w.open("w:rPr", &[]);
         for (idx, tag) in mark_revs {
-            let (id, author, date) = self.rev_attrs(*idx);
-            if date.is_empty() {
-                w.empty(tag, &[("w:id", &id), ("w:author", &author)]);
-            } else {
-                w.empty(tag, &[("w:id", &id), ("w:author", &author), ("w:date", &date)]);
-            }
+            let a = self.change_attrs(*idx);
+            empty_change(w, tag, &a);
         }
         rpr_inner(w, mark);
         if let Some(ch) = mark.fmt_change.as_deref() {
@@ -102,8 +99,10 @@ impl Writer<'_> {
         }
         // A note's first paragraph starts with its reference mark. When the paragraph holds the
         // note's reference to itself (notes read from a file, or made by references.footnote),
-        // the mark is written there instead, with that reference's formatting.
+        // the mark is written there instead, with that reference's formatting. A note cited only
+        // with a custom mark gets no automatic number.
         if !self.holds_own_ref(p)
+            && !self.custom_marked_note()
             && let Some(mark) = self.pending_mark.take()
         {
             w.raw("<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr>");
@@ -118,10 +117,10 @@ impl Writer<'_> {
         }
         // Taken before the content so a nested story (a text box in an entry) can't claim them.
         if std::mem::take(&mut self.toc_begin_here)
-            && let Some((instr, locked, dirty, props)) = self.toc_field.take()
+            && let Some((instr, locked, dirty, form, props)) = self.toc_field.take()
         {
             self.rev_open(w, &props);
-            self.field_start(w, &instr, locked, dirty, "", &props);
+            self.field_start(w, super::field::FieldData { instr: &instr, result: "", locked, dirty, form: &form }, &props);
             self.rev_close(w, &props);
         }
         let toc_end = std::mem::take(&mut self.toc_end_here);
@@ -157,25 +156,15 @@ impl Writer<'_> {
             let sym_font = props.sym_font.as_deref().filter(|f| !f.trim().is_empty());
             let mut buf = String::new();
             for (ci, c) in text.char_indices() {
-                let special = match c {
-                    '\t' => Some(Piece::Tab),
-                    '\n' => Some(Piece::Br(None)),
-                    '\u{000C}' => Some(Piece::Br(Some("page"))),
-                    '\u{000E}' => Some(Piece::Br(Some("column"))),
-                    '\u{2011}' => Some(Piece::NbHyphen),
-                    '\u{00AD}' => Some(Piece::SoftHyphen),
-                    craft_wordmodel::para::OBJ => {
-                        let o = p.objects.get(k);
-                        k += 1;
-                        Some(match o {
-                            Some(o) => Piece::Obj(o, base + ci),
-                            None => Piece::Text(String::new()),
-                        })
-                    }
-                    // `w:char` is a two-byte code (ST_ShortHexNumber) from U+0020, as the reader
-                    // takes it; anything else stays text.
-                    c if (0x20..=0xFFFF).contains(&u32::from(c)) => sym_font.map(|f| Piece::Sym(f, c)),
-                    _ => None,
+                let special = if c == craft_wordmodel::para::OBJ {
+                    let o = p.objects.get(k);
+                    k += 1;
+                    Some(match o {
+                        Some(o) => Piece::Obj(o, base + ci),
+                        None => Piece::Text(String::new()),
+                    })
+                } else {
+                    char_piece(c, sym_font)
                 };
                 match special {
                     Some(sp) => {
@@ -213,17 +202,24 @@ impl Writer<'_> {
                 i += 1;
                 continue;
             }
-            // Hyperlinks with different ScreenTips stay separate even if their target is shared.
-            let link = props
-                .link
-                .as_deref()
-                .filter(|target| !target.is_empty())
-                .map(|target| (target, props.link_tooltip.as_deref().and_then(crate::bounded_link_tooltip)));
+            // Hyperlinks with different ScreenTips or history settings stay separate even if their target is shared.
+            let base = link_target_and_tip;
+            // Text with no history of its own (typed into a link) takes the history of the link it
+            // is in: the open one, or else the first of the following text in the same link that has one.
+            let link = base(props).map(|(target, tip)| {
+                let history = match open_link {
+                    Some((open_target, open_tip, open_history)) if (open_target, open_tip) == (target, tip) => props.link_history.or(open_history),
+                    _ => props.link_history.or_else(|| {
+                        pieces.iter().skip(i + 1).map(|(_, p)| *p).take_while(|p| base(p) == Some((target, tip))).find_map(|p| p.link_history)
+                    }),
+                };
+                (target, tip, history)
+            });
             if link != open_link {
                 if open_link.is_some() {
                     w.close("w:hyperlink");
                 }
-                if let Some((link, tip)) = link {
+                if let Some((link, tip, hist)) = link {
                     let id;
                     let target = if let Some(anchor) = link.strip_prefix('#') {
                         ("w:anchor", anchor)
@@ -231,11 +227,19 @@ impl Writer<'_> {
                         id = rels.add(rt::HYPERLINK, link, true);
                         ("r:id", id.as_str())
                     };
-                    if let Some(tip) = tip {
-                        w.open("w:hyperlink", &[target, ("w:history", "1"), ("w:tooltip", tip)]);
-                    } else {
-                        w.open("w:hyperlink", &[target, ("w:history", "1")]);
+                    let mut attrs = [("", ""); 3];
+                    let mut n = 0;
+                    attrs[n] = target;
+                    n += 1;
+                    if let Some(h) = link_history_val(hist) {
+                        attrs[n] = ("w:history", h);
+                        n += 1;
                     }
+                    if let Some(tip) = tip {
+                        attrs[n] = ("w:tooltip", tip);
+                        n += 1;
+                    }
+                    w.open("w:hyperlink", &attrs[..n]);
                 }
                 open_link = link;
             }
@@ -300,21 +304,20 @@ impl Writer<'_> {
         }
     }
 
-    pub(super) fn rev_attrs(&mut self, idx: u32) -> (String, String, String) {
+    /// `w:id`, `w:author`, `w:date` and `w16du:dateUtc` of a tracked change by revision `idx`.
+    pub(crate) fn change_attrs(&mut self, idx: u32) -> ChangeAttrs {
         self.next_rev_id += 1;
         let r = self.doc.revisions.get(idx as usize);
         let author = crate::write::annotation_author(self.doc, r.map_or("", |r| r.author.as_str())).to_string();
-        // Remove date and time (§17.15.1.69): tracked changes are saved without `w:date`.
-        let date = if self.doc.settings.remove_date_time { String::new() } else { r.map(|r| r.date.clone()).unwrap_or_default() };
-        (self.next_rev_id.to_string(), author, date)
-    }
-
-    /// `w:id`, `w:author` and `w:date` of a tracked change by revision `idx`.
-    pub(crate) fn change_attrs(&mut self, idx: u32) -> ChangeAttrs {
-        let (id, author, date) = self.rev_attrs(idx);
-        let mut a = vec![("w:id", id), ("w:author", author)];
-        if !date.is_empty() {
-            a.push(("w:date", date));
+        let mut a = vec![("w:id", self.next_rev_id.to_string()), ("w:author", author)];
+        // Remove date and time (§17.15.1.69): tracked changes are saved without their dates.
+        if let Some(r) = r.filter(|_| !self.doc.settings.remove_date_time) {
+            if !r.date.is_empty() {
+                a.push(("w:date", r.date.clone()));
+            }
+            if let Some(utc) = r.date_utc.as_ref().filter(|d| !d.is_empty()) {
+                a.push(("w16du:dateUtc", utc.clone()));
+            }
         }
         a
     }
@@ -344,12 +347,8 @@ impl Writer<'_> {
                 continue;
             }
             let tag = self.rev_tag(idx, tag);
-            let (id, author, date) = self.rev_attrs(idx);
-            if date.is_empty() {
-                w.open(tag, &[("w:id", &id), ("w:author", &author)]);
-            } else {
-                w.open(tag, &[("w:id", &id), ("w:author", &author), ("w:date", &date)]);
-            }
+            let a = self.change_attrs(idx);
+            open_change(w, tag, &a);
         }
     }
 
@@ -361,5 +360,39 @@ impl Writer<'_> {
                 w.close(self.rev_tag(i, tag));
             }
         }
+    }
+}
+
+/// The element `c` is written as, when it is not plain text.
+fn char_piece(c: char, sym_font: Option<&str>) -> Option<Piece<'_>> {
+    match c {
+        '\t' => Some(Piece::Tab),
+        '\n' => Some(Piece::Br(None)),
+        '\u{000C}' => Some(Piece::Br(Some("page"))),
+        '\u{000E}' => Some(Piece::Br(Some("column"))),
+        // The hyphen elements have no font of their own, so in a symbol font these two stay
+        // `w:sym` below.
+        '\u{2011}' if sym_font.is_none() => Some(Piece::NbHyphen),
+        '\u{00AD}' if sym_font.is_none() => Some(Piece::SoftHyphen),
+        // `w:char` is a two-byte code (ST_ShortHexNumber) from U+0020, as the reader takes it;
+        // anything else stays text.
+        c if (0x20..=0xFFFF).contains(&u32::from(c)) => sym_font.map(|f| Piece::Sym(f, c)),
+        _ => None,
+    }
+}
+
+/// A run's hyperlink target and the ScreenTip it is written with, or `None` outside a link.
+fn link_target_and_tip(p: &CharProps) -> Option<(&str, Option<&str>)> {
+    p.link.as_deref().filter(|target| !target.is_empty()).map(|target| (target, p.link_tooltip.as_deref().and_then(crate::bounded_link_tooltip)))
+}
+
+/// The `w:history` value a hyperlink is written with: off or none when a .docx file gave that,
+/// otherwise on, as Word writes it for a new link.
+fn link_history_val(history: Option<craft_wordmodel::props::LinkHistory>) -> Option<&'static str> {
+    use craft_wordmodel::props::LinkHistory;
+    match history {
+        None => Some("1"),
+        Some(LinkHistory::Off) => Some("0"),
+        Some(LinkHistory::Omitted) => None,
     }
 }

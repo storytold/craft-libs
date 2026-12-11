@@ -1,0 +1,183 @@
+//! The value steps' view of a component: what steps 9, 11 and 15 call of its value, its binding and its scrub.
+//! `StepsOf` is written once per value type, and the step bodies that take `&mut dyn ValueSteps` compile once rather
+//! than once per component type.
+
+use super::apply::ValueEdit;
+use crate::contract::cx::{CxCore, ValueCx, gesture_key};
+use crate::contract::{BindMut, Component, Cx, Scrub, Validity, ValueOf};
+use craft_behavior::{CancelReason, Gesture, GesturePhase, PartRef, PressState, Value, ValueDrag};
+
+/// What a component lends the value steps of its value type: its binding and its scrub.
+pub(crate) trait Bound<V> {
+    /// `Component::bind`.
+    fn bind_of(&mut self) -> Option<BindMut<'_, V>>;
+    /// `Component::scrub`.
+    fn scrub_of(&self) -> Option<Scrub<V>>;
+}
+
+impl<C: Component> Bound<ValueOf<C>> for C {
+    fn bind_of(&mut self) -> Option<BindMut<'_, ValueOf<C>>> {
+        self.bind()
+    }
+
+    fn scrub_of(&self) -> Option<Scrub<ValueOf<C>>> {
+        self.scrub()
+    }
+}
+
+/// A scrub's sources, borrowed from the scrub apart from its value type.
+pub(crate) struct ScrubSources<'s> {
+    pub(crate) drag: &'s ValueDrag,
+    pub(crate) by_label: bool,
+    pub(crate) on_field: bool,
+    pub(crate) parts: &'s [(PartRef, ValueDrag)],
+}
+
+impl<'s> ScrubSources<'s> {
+    fn of<V>(scrub: &'s Scrub<V>) -> Self {
+        ScrubSources { drag: &scrub.drag, by_label: scrub.by_label, on_field: scrub.on_field, parts: &scrub.parts }
+    }
+}
+
+/// What the value steps call of a component's value, its binding and its scrub.
+pub(crate) trait ValueSteps<'a> {
+    fn core(&mut self) -> &mut CxCore<'a>;
+    fn core_ref(&self) -> &CxCore<'a>;
+    /// `Edit::gesture`.
+    fn gesture(&self) -> Option<GesturePhase>;
+    /// Whether the gesture stays canceled until its press is released.
+    fn gesture_dead(&mut self) -> bool;
+    /// `Edit::begin`.
+    fn begin(&mut self);
+    /// `Edit::commit`.
+    fn commit(&mut self);
+    /// `Edit::cancel`.
+    fn cancel(&mut self, reason: CancelReason);
+    /// Sets the binding's reset value, unless the value is already that.
+    fn reset(&mut self);
+    /// A gesture canceled under its press is live again once `held` is false.
+    fn revive_gesture(&mut self, held: bool);
+    /// Reads the component's scrub and keeps it for `kept_scrub`, `scrub_start` and `scrub_to`. False without one.
+    fn read_scrub(&mut self) -> bool;
+    /// The sources of the scrub `read_scrub` kept, with the pass core beside them. `None` before a scrub was kept.
+    fn kept_scrub(&mut self) -> Option<(ScrubSources<'_>, &mut CxCore<'a>)>;
+    /// Reads the component's scrub again and returns the press that carries it with the drag it scrubs by
+    /// (`label::press_of`). The kept scrub stays as it is.
+    fn scrub_press(&mut self) -> Option<(PressState, ValueDrag)>;
+    /// The number the kept scrub reads off the shown value. 0 without a kept scrub or a shown value.
+    fn scrub_start(&self) -> f64;
+    /// Proposes the value the kept scrub makes of `at`.
+    fn scrub_to(&mut self, at: f64);
+    /// The child edits adopted with `Edit::adopt` join the pass's events.
+    fn adopt_children(&mut self);
+    /// Steps 11 and 15: the events not yet applied are written to the binding.
+    fn apply_values(&mut self) -> ValueEdit;
+}
+
+/// The value steps' view of a component whose value is a `V`.
+pub(crate) struct StepsOf<'r, 'a, V> {
+    pub(crate) vals: ValueCx<'r, 'a, V>,
+    pub(crate) applied: &'r mut usize,
+    pub(crate) validity: &'r mut Validity<V>,
+    pub(crate) comp: &'r mut dyn Bound<V>,
+    scrub: Option<Scrub<V>>,
+}
+
+impl<'a, C: Component> Cx<'a, C> {
+    /// The value steps' view of this `Cx` and `comp`.
+    pub(crate) fn steps<'r>(&'r mut self, comp: &'r mut C) -> StepsOf<'r, 'a, ValueOf<C>> {
+        StepsOf {
+            vals: ValueCx { core: &mut *self.core, shown: &mut self.shown, mixed: &mut self.mixed, events: &mut self.events },
+            applied: &mut self.applied,
+            validity: &mut self.validity,
+            comp,
+            scrub: None,
+        }
+    }
+}
+
+impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
+    fn core(&mut self) -> &mut CxCore<'a> {
+        self.vals.core
+    }
+
+    fn core_ref(&self) -> &CxCore<'a> {
+        self.vals.core
+    }
+
+    fn gesture(&self) -> Option<GesturePhase> {
+        self.vals.gesture()
+    }
+
+    fn gesture_dead(&mut self) -> bool {
+        let slot = gesture_key(self.vals.core.id);
+        self.vals.core.memory.shown::<Gesture<V>>(slot).dead
+    }
+
+    fn begin(&mut self) {
+        self.vals.begin();
+    }
+
+    fn commit(&mut self) {
+        self.vals.commit();
+    }
+
+    fn cancel(&mut self, reason: CancelReason) {
+        self.vals.cancel(reason);
+    }
+
+    fn reset(&mut self) {
+        if let Some(reset) = self.comp.bind_of().and_then(|bind| bind.reset_value().cloned())
+            && self.vals.value() != Some(&reset)
+        {
+            self.vals.set(reset);
+        }
+    }
+
+    fn revive_gesture(&mut self, held: bool) {
+        let slot = gesture_key(self.vals.core.id);
+        let gesture = self.vals.core.memory.shown::<Gesture<V>>(slot);
+        if gesture.dead && !held {
+            gesture.dead = false;
+        }
+    }
+
+    fn read_scrub(&mut self) -> bool {
+        self.scrub = self.comp.scrub_of();
+        self.scrub.is_some()
+    }
+
+    fn kept_scrub(&mut self) -> Option<(ScrubSources<'_>, &mut CxCore<'a>)> {
+        let scrub = self.scrub.as_ref()?;
+        Some((ScrubSources::of(scrub), &mut *self.vals.core))
+    }
+
+    fn scrub_press(&mut self) -> Option<(PressState, ValueDrag)> {
+        let scrub = self.comp.scrub_of()?;
+        super::label::press_of(&ScrubSources::of(&scrub), self.vals.core)
+    }
+
+    fn scrub_start(&self) -> f64 {
+        let Some(scrub) = &self.scrub else { return 0.0 };
+        self.vals.value().map_or(0.0, |value| (scrub.read)(value))
+    }
+
+    fn scrub_to(&mut self, at: f64) {
+        let Some(scrub) = &self.scrub else { return };
+        let next = (scrub.write)(at);
+        self.vals.take_proposal(next);
+    }
+
+    fn adopt_children(&mut self) {
+        let adopted = std::mem::take(&mut self.vals.core.paint.borrow_mut().adopted);
+        for event in adopted.into_iter().filter_map(|adopted| adopted.take::<V>()) {
+            if let Some(event) = self.vals.absorb(event) {
+                self.vals.events.push(event);
+            }
+        }
+    }
+
+    fn apply_values(&mut self) -> ValueEdit {
+        super::apply::apply_of(self)
+    }
+}

@@ -50,9 +50,10 @@ use serde_json::Value;
 
 use craft_behavior::edit_history::Step;
 use craft_behavior::{CancelReason, EditEvent, EditHistory, Mixed};
+use craft_host::target::WindowChrome;
 use craft_ui::bars::StatusMessage;
 use craft_ui::canvas::{HandTool, NavigationOptions, PickStep, RasterSource, ToolHost, ViewCommands, ZoomTool, tool_pick};
-use craft_ui::contract::{Bind, Job, Pending, Remember as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Job, Pending, Remember as _, Show as _, ShowContainer as _, Tracked};
 use craft_ui::dialog::{
     FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView, FullWindowWorkspace,
     RasterOverlay, WorkspaceCx, WorkspacePass, serde_fields, set_serde_field,
@@ -187,12 +188,19 @@ pub enum VanishingPointEvent {
 }
 
 /// What the dialog's body keeps between passes: the view, the strip's memory and the canvas the tools run under.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct VanishingView {
     view: FullWindowView,
-    last_used: LastUsed<Pick>,
+    last_used: Tracked<LastUsed<Pick>>,
+    slots: Tracked<Vec<ToolSlot<Pick>>>,
     /// The canvas the tools run under, to cancel their gestures outside a pass.
     canvas: Option<Id>,
+}
+
+impl Default for VanishingView {
+    fn default() -> Self {
+        VanishingView { view: FullWindowView::default(), last_used: Tracked::default(), slots: Tracked::new(slots()), canvas: None }
+    }
 }
 
 /// The New Plane form's state.
@@ -368,14 +376,15 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
         let words = env.words::<VanishingPointWords>();
         let common = env.words::<CommonWords>();
         let title = FullWindowTitle::new(words.name.clone()).subject(self.subject.clone()).zoom(self.zoom_percent).label(&env);
-        let slots = slots();
         let status: RefCell<Option<Pending<PreviewDone, String>>> = RefCell::new(None);
         let events = RefCell::new(Vec::<VanishingPointEvent>::new());
         let shown_canvas = std::cell::Cell::new(None);
         let this = RefCell::new(&mut *self);
 
         let shown = FullWindowDialog::new(title)
-            .own_window(WindowSpec::dialog())
+            // The OS title bar and its window buttons: the dialog's header draws no minimize, maximize or close, so an
+            // inherited integrated frame (Windows) leaves a window that opens as large as the screen no way to shrink it.
+            .own_window(WindowSpec::dialog().chrome(WindowChrome::Native))
             .opened(open)
             .command_scope(VanishingPointCommands::SCOPE)
             .buttons([FooterButton::new(common.ok.clone(), DialogRole::Accept), FooterButton::new(common.cancel.clone(), DialogRole::Cancel)])
@@ -416,7 +425,7 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
                     }
                     // A tool key's release picks nothing.
                     let Some(pick) = command.pick().filter(|_| fired.phase != FirePhase::Release) else { continue };
-                    let slot = slots.iter().find(|slot| slot.tools.iter().any(|entry| entry.id == pick));
+                    let slot = state.slots.iter().find(|slot| slot.tools.iter().any(|entry| entry.id == pick));
                     let tools: Vec<_> = slot.into_iter().flat_map(|slot| slot.tools.iter()).collect();
                     let current = Pick::of(work.strip, work.editor.tool());
                     let picked = slot.and_then(|slot| {
@@ -464,9 +473,9 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
                 let shown = Row::new()
                     .fill()
                     .show(ui, |ui, _| {
-                        let rail = ToolRail::new(words.tools.clone(), &slots, &current, &state.last_used).show_column(ui, |_, _| {});
+                        let rail = ToolRail::new(words.tools.clone(), &state.slots, &current, &state.last_used).show_column(ui, |_, _| {});
                         if let Some(next) = rail.last_used {
-                            state.last_used = next;
+                            *state.last_used = next;
                         }
                         chosen = rail.select.filter(|pick| *pick != current);
                         let mut canvas = FullWindowCanvas::new(Bind::bound(&mut state.view), image)
@@ -633,12 +642,13 @@ impl VanishingPointWorkspace {
     /// Cancels the gesture the strip's tool holds with `reason`: the editor puts back what the press found (the
     /// Hand's and Zoom's drags go through the host).
     fn cancel_gesture(&mut self, ctx: &egui::Context, state: &VanishingView, reason: CancelReason, out: &mut Vec<VanishingPointEvent>) {
+        // The Hand and Zoom request no URLs, so the cancel response has nothing to open.
         match (self.strip, state.canvas) {
             (VanishingPointStripTool::Hand, Some(canvas)) => {
-                ToolHost::new().cancel(ctx, canvas, &mut self.hand, reason);
+                let _ = ToolHost::new().cancel(ctx, canvas, &mut self.hand, reason);
             }
             (VanishingPointStripTool::Zoom, Some(canvas)) => {
-                ToolHost::new().cancel(ctx, canvas, &mut self.zoom, reason);
+                let _ = ToolHost::new().cancel(ctx, canvas, &mut self.zoom, reason);
             }
             _ => self.editor.cancel(&mut self.session, reason),
         }

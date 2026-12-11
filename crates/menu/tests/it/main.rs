@@ -2,7 +2,16 @@
 
 #[cfg(target_os = "macos")]
 mod appkit;
+pub(crate) mod backstage;
+pub(crate) mod bar;
+mod custom_content;
+mod disabled_reason;
+mod driver;
+pub(crate) mod from_items;
+pub(crate) mod heading;
+pub(crate) mod help;
 pub(crate) mod keytips;
+pub(crate) mod language;
 pub(crate) mod layout;
 pub(crate) mod memo;
 pub(crate) mod mnemonic;
@@ -11,6 +20,7 @@ pub(crate) mod ribbon;
 pub(crate) mod ribbon_gallery;
 mod sample;
 pub(crate) mod shortcuts;
+pub(crate) mod title_bar;
 
 craft_ui::registry!();
 
