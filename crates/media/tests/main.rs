@@ -2,6 +2,8 @@
 
 #[cfg(any(feature = "isobmff", feature = "matroska", feature = "mpegts", feature = "mxf", feature = "ogg"))]
 mod common;
+#[cfg(any(feature = "isobmff", feature = "matroska"))]
+mod caption_probe;
 #[cfg(feature = "isobmff")]
 mod fragment_cut;
 #[cfg(feature = "isobmff")]
