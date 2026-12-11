@@ -2260,9 +2260,11 @@ mod native {
         }))
         .map_err(|_| "the DXF proxy class conversion failed".to_string())?;
         let data = if escapes { std::str::from_utf8(&data).ok().and_then(decode_escapes).map_or(data, String::into_bytes) } else { data };
+        refuse_exhausted_handles(&data)?;
         let mut doc = std::panic::catch_unwind(move || acadrust::DxfReader::from_reader(Cursor::new(data)).and_then(acadrust::DxfReader::read))
             .map_err(|_| "the DXF→DWG conversion failed".to_string())?
             .map_err(|e| format!("DXF: {e}"))?;
+        let allocator_start = doc.next_handle();
         match version {
             Some(v) => doc.version = v,
             // Without a version asked for, write at least AutoCAD 2004 (AC1018) DWG: R2000 DWG
@@ -2313,10 +2315,43 @@ mod native {
         if let Some(e) = margin_error {
             return Err(e);
         }
+        // acadrust's allocator adds one per record without checking, so a fix-up that runs out of
+        // handles wraps it back towards zero in a release build and the writer renumbers records
+        // that clash (cadcraft#4018). A count that went down means that happened.
+        if doc.next_handle() < allocator_start {
+            return Err(HANDLES_EXHAUSTED.to_string());
+        }
         let dwg = std::panic::catch_unwind(AssertUnwindSafe(|| acadrust::DwgWriter::write_to_vec(&doc)))
             .map_err(|_| "the DWG writer failed on this drawing".to_string())?
             .map_err(|e| format!("DWG write: {e}"))?;
         Ok((dwg, unwritten))
+    }
+
+    /// Handles kept free below `u64::MAX` for the records the reader and the fix-ups add. It is
+    /// the room CADCraft's own DXF writer reserves above its handle seed for generated records.
+    pub(super) const HANDLE_HEADROOM: u64 = 0x1000;
+
+    const HANDLES_EXHAUSTED: &str =
+        "DWG: this drawing's object handles are too close to the largest possible handle to add the records a DWG needs; save as DXF";
+
+    /// Refuses a DXF whose record handles (groups 5 and 105) leave less than [`HANDLE_HEADROOM`]
+    /// below `u64::MAX`. acadrust's reader sets its allocator one above the largest handle without
+    /// checking: at the top of the range that wraps to zero in a release build and the DWG
+    /// writer renumbers the records that clash, so the save would succeed with changed handles
+    /// (cadcraft#4018). A DXF the scan can't parse is left to the reader to report.
+    fn refuse_exhausted_handles(dxf: &[u8]) -> Result<(), String> {
+        let mut highest = 0u64;
+        let scanned = craft_dxf::visit_with_limit(dxf, craft_dxf::max_tags(), |tag| {
+            if let (5 | 105, craft_dxf::Value::Str(hex)) = (tag.code, &tag.value)
+                && let Ok(handle) = u64::from_str_radix(hex.trim(), 16)
+            {
+                highest = highest.max(handle);
+            }
+        });
+        if scanned.is_ok() && highest > u64::MAX - HANDLE_HEADROOM {
+            return Err(HANDLES_EXHAUSTED.to_string());
+        }
+        Ok(())
     }
 
     /// Before R14 (AC1014) a DWG has no LWPOLYLINE, so each one becomes the 2D POLYLINE those
@@ -3460,6 +3495,34 @@ mod tests {
         fn drop(&mut self) {
             PANIC_IN.with(|p| p.set(None));
         }
+    }
+
+    /// A DXF with a LINE at `handle`, in an otherwise minimal drawing.
+    #[cfg(not(no_dwg_bridge))]
+    fn line_at(handle: u64) -> String {
+        format!(
+            "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n  0\nSECTION\n  2\nENTITIES\n  0\nLINE\n  5\n{handle:X}\n  8\n0\n 10\n0\n 20\n0\n 30\n0\n 11\n1\n 21\n1\n 31\n0\n  0\nENDSEC\n  0\nEOF\n"
+        )
+    }
+
+    /// A record at the top of the handle range is refused by name, in release builds too, where
+    /// acadrust's allocator used to wrap and the save renumbered handles (cadcraft#4018). A debug
+    /// build failed before the fix only through an overflow panic, so the message is checked.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn a_drawing_without_handle_room_is_refused_by_name() {
+        let err = dxf_to_dwg(line_at(u64::MAX).as_bytes()).unwrap_err();
+        assert!(err.contains("handles are too close"), "{err}");
+    }
+
+    /// Below the headroom a large handle still saves and keeps its value.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn a_large_handle_with_room_keeps_its_value() {
+        let handle = u64::MAX - 2 * native::HANDLE_HEADROOM;
+        let dwg = dxf_to_dwg(line_at(handle).as_bytes()).unwrap();
+        let back = String::from_utf8(dwg_to_dxf(&dwg).unwrap()).unwrap();
+        assert!(back.lines().any(|l| l.trim() == format!("{handle:X}")), "handle {handle:X} is not in the reopened DXF");
     }
 
     /// The public read reports a panic in the post-read fix-ups as an error: this fails if the
