@@ -144,6 +144,20 @@ fn drag(rig: &mut ToolFixture<Marquee>, from: (f64, f64), to: (f64, f64), at_pre
     }
 }
 
+/// A press with no modifier, a move with Shift held, and the mouse-up after Shift is released, as separate events: the
+/// rectangle committed.
+fn released_shift(rig: &mut ToolFixture<Marquee>, from: (f64, f64), to: (f64, f64)) -> Rect {
+    let at = |p: (f64, f64)| pos2(p.0 as f32, p.1 as f32);
+    inject(rig, ToolInput::down(PointerButton::Primary, at(from)).mods(NONE));
+    inject(rig, ToolInput::moved(at(to)).mods(SHIFT));
+    inject(rig, ToolInput::up(at(to)).mods(NONE));
+    let events = rig.tool_mut().tool.get_mut().take_events();
+    match events.as_slice() {
+        [SelectEvent::Commit { shape: SelectionShape::Rectangle(rect), .. }] => *rect,
+        _ => panic!("one rectangle commit: {events:?}"),
+    }
+}
+
 fn size(rect: Rect) -> (f64, f64) {
     (rect.width(), rect.height())
 }
@@ -192,9 +206,8 @@ fn with_a_selection_shift_or_alt_at_the_press_pick_the_operation_without_squarin
 #[trial]
 fn fixed_ratio_fixed_size_a_released_shift_and_a_square_between_pixels_keep_their_behaviour() {
     let mut marquee = rig(None);
-    // Shift released before the mouse-up: the plain rectangle.
-    let (rect, _) = drag(&mut marquee, (100.5, 100.5), (300.5, 150.5), NONE, NONE);
-    assert_eq!(size(rect), (201.0, 51.0));
+    // Shift held on the move and released before the mouse-up: the plain rectangle.
+    assert_eq!(size(released_shift(&mut marquee, (100.5, 100.5), (300.5, 150.5))), (201.0, 51.0));
     // #5472: a square pressed between pixels has equal sides.
     let (rect, _) = drag(&mut marquee, (10.3, 10.7), (50.6, 30.2), NONE, SHIFT);
     assert!(rect.width() > 0.0 && rect.width() == rect.height(), "{rect:?}");
