@@ -27,11 +27,14 @@ struct Compact<'a> {
     page_type: Option<i64>,
     /// The PageHeader field whose struct `Context::Counts` is reading.
     counts_field: i64,
+    /// The value encoding in the v1 data page header, which Apache decodes a DATA_PAGE with.
     encoding: Option<i64>,
+    /// The value encoding in the v2 data page header, which Apache decodes a DATA_PAGE_V2 with.
+    encoding_v2: Option<i64>,
 }
 impl<'a> Compact<'a> {
     fn new(bytes: &'a [u8], limits: &'a TableLimits) -> Self {
-        Self { bytes, limits, pos: 0, uncompressed: None, compressed: None, page_type: None, counts_field: 0, encoding: None }
+        Self { bytes, limits, pos: 0, uncompressed: None, compressed: None, page_type: None, counts_field: 0, encoding: None, encoding_v2: None }
     }
     fn byte(&mut self) -> Result<u8> {
         let b = self.bytes.get(self.pos).copied().ok_or_else(|| invalid("Truncated Parquet metadata"))?;
@@ -120,8 +123,12 @@ impl<'a> Compact<'a> {
                         return Err(invalid("Invalid Parquet page value count"));
                     }
                     // DataPageHeader field 2 and DataPageHeaderV2 field 4 hold the value encoding.
-                    if (self.counts_field, id) == (5, 2) || (self.counts_field, id) == (8, 4) {
+                    // A page header can carry both structs, so each keeps its own.
+                    if (self.counts_field, id) == (5, 2) {
                         self.encoding = Some(value);
+                    }
+                    if (self.counts_field, id) == (8, 4) {
+                        self.encoding_v2 = Some(value);
                     }
                 }
             } else if matches!(context, Context::Page) && kind == 12 && matches!(id, 5 | 7 | 8) {
@@ -267,10 +274,16 @@ pub(crate) fn pages(bytes: &[u8], metadata: &ParquetMetaData, footer_start: usiz
                 let size = header.compressed.ok_or_else(|| invalid("Missing Parquet compressed-page size"))?;
                 let uncompressed = header.uncompressed.ok_or_else(|| invalid("Missing Parquet decoded-page size"))?;
                 // The decoder panics on a dictionary-encoded data page (PLAIN_DICTIONARY or
-                // RLE_DICTIONARY) that no dictionary page precedes.
+                // RLE_DICTIONARY) that no dictionary page precedes. Apache takes the encoding
+                // from the header that matches the page type and ignores the other one.
+                let encoding = match header.page_type {
+                    Some(DATA_PAGE) => header.encoding,
+                    Some(DATA_PAGE_V2) => header.encoding_v2,
+                    _ => None,
+                };
                 match header.page_type {
                     Some(DICTIONARY_PAGE) => dictionary = true,
-                    Some(DATA_PAGE | DATA_PAGE_V2) if matches!(header.encoding, Some(2 | 8)) && !dictionary => {
+                    Some(DATA_PAGE | DATA_PAGE_V2) if matches!(encoding, Some(2 | 8)) && !dictionary => {
                         return Err(invalid("A dictionary-encoded Parquet page has no dictionary page before it"));
                     }
                     _ => {}

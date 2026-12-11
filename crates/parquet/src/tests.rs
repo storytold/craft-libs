@@ -643,3 +643,64 @@ fn a_page_header_field_with_the_wrong_type_fails_instead_of_panicking() {
         assert!(result.expect("no panic").unwrap_err().to_string().contains("wrong type"));
     }
 }
+
+/// One REQUIRED INT64 column of 7, 7, 8 in a single PLAIN data page with no dictionary page.
+fn plain_int64_file() -> Vec<u8> {
+    let schema = Arc::new(parse_message_type("message test { REQUIRED INT64 n; }").unwrap());
+    let properties = Arc::new(WriterProperties::builder().set_dictionary_enabled(false).build());
+    let mut writer = SerializedFileWriter::new(Vec::new(), schema, properties).unwrap();
+    let mut group = writer.next_row_group().unwrap();
+    let mut col = group.next_column().unwrap().unwrap();
+    col.typed::<Int64Type>().write_batch(&[7, 7, 8], None, None).unwrap();
+    col.close().unwrap();
+    group.close().unwrap();
+    writer.into_inner().unwrap()
+}
+
+/// Every reader returns an error containing `expected`, and none panics.
+fn every_reader_fails(bytes: &[u8], expected: &str) {
+    let results = [
+        std::panic::catch_unwind(|| read(bytes).map(|_| ())),
+        std::panic::catch_unwind(|| read_rows(bytes, &LIMITS, |_| Ok(())).map(|_| ())),
+        std::panic::catch_unwind(|| read_owned_rows(bytes.to_vec(), &LIMITS, |_| Ok(())).map(|_| ())),
+    ];
+    for result in results {
+        let message = result.expect("no panic").unwrap_err().to_string();
+        assert!(message.contains(expected), "{message}");
+    }
+}
+
+#[test]
+fn a_data_page_is_checked_by_the_header_that_matches_its_type() {
+    let mut bytes = plain_int64_file();
+    assert_eq!(read(&bytes).unwrap().rows.len(), 3);
+    let reader = SerializedFileReader::new(Bytes::from(bytes.clone())).unwrap();
+    let column = reader.metadata().row_group(0).column(0);
+    let (start, length) = (column.data_page_offset() as usize, column.compressed_size() as usize);
+    // A v1 data page header (num_values 3, the given encoding, RLE levels) and a v2 one (3 values,
+    // no nulls, 3 rows, the given encoding, empty levels, uncompressed). Encodings are zigzag:
+    // PLAIN 0x00, PLAIN_DICTIONARY 0x04, RLE_DICTIONARY 0x10.
+    let v1 = |encoding: u8| vec![0x15, 0x06, 0x15, encoding, 0x15, 0x06, 0x15, 0x06, 0];
+    let v2 = |encoding: u8| vec![0x15, 0x06, 0x15, 0x00, 0x15, 0x06, 0x15, encoding, 0x15, 0x00, 0x15, 0x00, 0x12, 0];
+    // Each page carries both headers with the dictionary encoding in the one Apache decodes for
+    // its page type and PLAIN in the one that comes last. Field 5 is the v1 header and field 8
+    // the v2 one; 0x0c 0x0a is field 5 in the long form, after field 8.
+    let pages = [
+        (0x00, [&[0x2c][..], &v1(0x10), &[0x3c], &v2(0x00)].concat()),
+        (0x00, [&[0x2c][..], &v1(0x04), &[0x3c], &v2(0x00)].concat()),
+        (0x06, [&[0x5c][..], &v2(0x10), &[0x0c, 0x0a], &v1(0x00)].concat()),
+    ];
+    for (page_type, headers) in pages {
+        // Dictionary indices (bit width 1, one run of three zeros), padded to fill the chunk so
+        // the footer's offsets and sizes still hold.
+        let payload = length - 7 - headers.len();
+        assert!((3..64).contains(&payload));
+        let mut page = vec![0x15, page_type, 0x15, payload as u8 * 2, 0x15, payload as u8 * 2];
+        page.extend(headers);
+        page.push(0);
+        page.extend([0x01, 0x06, 0x00]);
+        page.resize(length, 0);
+        bytes[start..start + length].copy_from_slice(&page);
+        every_reader_fails(&bytes, "no dictionary page");
+    }
+}
