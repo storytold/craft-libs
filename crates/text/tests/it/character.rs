@@ -418,60 +418,110 @@ fn an_edit_over_auto_leading_reports_auto_as_its_before() {
     }
 }
 
-/// Typing a number over the "(Auto)" leading, clearing it and pressing Enter ends the gesture with a terminal event
-/// that leaves the leading Auto: a caller that applied the live updates gets the fixed leading taken back.
-#[trial]
-fn a_cleared_edit_over_auto_leading_ends_back_at_auto() {
-    // A mixed size (the field blank, "(Auto)") and one size (the field showing 36 × 120 % = 43.2).
-    for size in [None, Some(36.0)] {
-        cleared_edit_over_auto_leading_ends_back_at_auto(size);
-    }
-}
-
-fn cleared_edit_over_auto_leading_ends_back_at_auto(size: Option<f32>) {
-    use std::cell::RefCell;
+/// The Character panel over Auto leading at `size`, with a caller that applies every leading event it reports (a live
+/// update, a commit, a set, and a cancel's before) and shows the leading it then holds. `drive` edits the leading
+/// field; the result is the events and the leading the caller holds after them.
+fn applied_leading_edit(
+    size: Option<f32>,
+    drive: impl FnOnce(&mut Fixture),
+) -> (Vec<craft_behavior::EditEvent<craft_text::ui::character::CharacterChange>>, Leading) {
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     use craft_behavior::{EditEvent, Mixed};
     use craft_text::ui::character::CharacterChange;
-    use egui::{Key, Modifiers};
 
-    let values = CharacterValues { size, leading: Some(Leading::Auto), ..CharacterValues::default() };
+    let held = Rc::new(Cell::new(Leading::Auto));
     let edits = Rc::new(RefCell::new(Vec::new()));
-    let sink = edits.clone();
+    let (holds, sink) = (held.clone(), edits.clone());
     let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { size, leading: Some(holds.get()), ..CharacterValues::default() };
         let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
-        sink.borrow_mut().extend(out.edits);
+        for event in out.edits {
+            let landed = match &event {
+                EditEvent::Cancel { before: Some(Mixed::Same(CharacterChange::Leading(before))), .. } => Some(*before),
+                event => match event.value() {
+                    Some(CharacterChange::Leading(leading)) => Some(*leading),
+                    _ => None,
+                },
+            };
+            if let Some(landed) = landed {
+                holds.set(landed);
+            }
+            sink.borrow_mut().push(event);
+        }
     });
     fixture.room(vec2(402.0, 600.0)).settle();
     let leading = fixture.by_label("Leading").expect("the leading field is shown");
     fixture.click(&leading).settle();
-    fixture.type_text("30").settle();
-    fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
-    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    drive(&mut fixture);
+    let events = edits.borrow().clone();
+    (events, held.get())
+}
 
-    // The leading a caller holds after applying every event, starting from Auto.
-    let mut held = Leading::Auto;
-    let mut last = None;
-    for event in edits.borrow().iter() {
-        let landed = match event {
-            EditEvent::Cancel { before: Some(Mixed::Same(CharacterChange::Leading(before))), .. } => Some(*before),
-            EditEvent::Cancel { .. } => None,
-            event => match event.value() {
-                Some(CharacterChange::Leading(leading)) => Some(*leading),
+/// Typing a number over Auto leading and clearing it again proposes nothing for the blank: Enter on it commits no
+/// leading (the blank is no value, so the edit stays open to correct), and Escape then ends the gesture back at Auto,
+/// taking back the fixed leading the caller applied on the way. With a mixed size (the field reads "(Auto)") and with
+/// one size (it shows 36 × 120 % = 43.2).
+#[trial]
+fn a_cleared_edit_over_auto_leading_ends_back_at_auto() {
+    use craft_behavior::EditEvent;
+    use egui::{Key, Modifiers};
+
+    for size in [None, Some(36.0)] {
+        let (events, held) = applied_leading_edit(size, |fixture| {
+            fixture.type_text("30").settle();
+            fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+        });
+        assert!(
+            events.iter().all(|event| !matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. })),
+            "{size:?}: the blank commits nothing: {events:?}"
+        );
+        assert!(matches!(events.last(), Some(EditEvent::Update { .. })), "{size:?}: the edit stays open on the blank: {events:?}");
+
+        let (events, held_after_escape) = applied_leading_edit(size, |fixture| {
+            fixture.type_text("30").settle();
+            fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+        });
+        assert_eq!(held, Leading::Fixed(30.0), "{size:?}: the live update applied before the blank");
+        assert!(matches!(events.last(), Some(EditEvent::Cancel { .. })), "{size:?}: Escape ends the gesture: {events:?}");
+        assert_eq!(held_after_escape, Leading::Auto, "{size:?}: the leading is Auto again: {events:?}");
+    }
+}
+
+/// Once a caller has applied a live update (Auto, then a fixed 30 pt), the gesture still ends with Auto as its before:
+/// Escape takes the leading back to Auto, and Enter commits 30 pt over Auto, not over the fixed 43.2 pt the field showed
+/// for Auto at one size.
+#[trial]
+fn an_edit_after_a_live_update_keeps_auto_as_its_before() {
+    use craft_behavior::{EditEvent, Mixed};
+    use craft_text::ui::character::CharacterChange;
+    use egui::{Key, Modifiers};
+
+    let auto = Mixed::Same(CharacterChange::Leading(Leading::Auto));
+    for size in [None, Some(36.0)] {
+        for (finish, ends_at) in [(Key::Escape, Leading::Auto), (Key::Enter, Leading::Fixed(30.0))] {
+            let (events, held) = applied_leading_edit(size, |fixture| {
+                fixture.key(Key::A, Modifiers::COMMAND).type_text("30").settle();
+                fixture.key(finish, Modifiers::NONE).settle();
+            });
+            assert!(
+                events.iter().any(|event| matches!(event, EditEvent::Update { .. })),
+                "{size:?} {finish:?}: the caller applied a live update: {events:?}"
+            );
+            let terminal = events.iter().rev().find(|event| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. }));
+            let before = match terminal {
+                Some(EditEvent::Commit { before, .. }) => Some(before.clone()),
+                Some(EditEvent::Cancel { before, .. }) => before.clone(),
                 _ => None,
-            },
-        };
-        if let Some(landed) = landed {
-            held = landed;
-        }
-        if matches!(event.value(), Some(CharacterChange::Leading(_))) || matches!(event, EditEvent::Begin { .. } | EditEvent::Cancel { .. }) {
-            last = Some(event.clone());
+            };
+            assert_eq!(before, Some(auto.clone()), "{size:?} {finish:?}: the gesture ends with Auto as its before: {events:?}");
+            assert_eq!(held, ends_at, "{size:?} {finish:?}: {events:?}");
         }
     }
-    let events = edits.borrow().clone();
-    assert!(matches!(last, Some(EditEvent::Commit { .. } | EditEvent::Cancel { .. })), "{size:?}: the gesture ends: {events:?}");
-    assert_eq!(held, Leading::Auto, "{size:?}: the leading is Auto again: {events:?}");
 }
 
 #[trial]

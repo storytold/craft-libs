@@ -3,7 +3,7 @@
 use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::runtime::env::UnitKind;
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, NumberPick};
 use egui::{Key, Modifiers};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -125,4 +125,63 @@ fn a_blank_automatic_field_that_is_not_derived_reads_auto() {
     fixture.settle();
     let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
     assert!(texts.iter().any(|text| text == "Auto") && !texts.iter().any(|text| text == "(Auto)"), "plain Auto: {texts:?}");
+}
+
+/// The one name of the named leading field below, tied to its presets row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Auto;
+
+/// The presets row of [`Auto`].
+const AUTO_ROW: u32 = 0;
+
+impl craft_ui::text::NumberName for Auto {
+    fn id(self) -> u32 {
+        AUTO_ROW
+    }
+
+    fn from_id(id: u32) -> Option<Self> {
+        (id == AUTO_ROW).then_some(Auto)
+    }
+}
+
+/// A derived field over a name (an automatic leading over several font sizes, held as the Auto name) reads the name in
+/// parentheses, "(Auto)", with no unit after it; an edit starts from the plain name, and a number typed over it is the
+/// field's value. Without `derived` the name reads plain, as before.
+#[trial]
+fn a_derived_name_reads_in_parentheses() {
+    use craft_ui::contract::Entry;
+    use craft_ui::text::NamedOr;
+
+    for derived in [true, false] {
+        let value = Rc::new(Cell::new(NamedOr::Named(Auto)));
+        let id = Rc::new(Cell::new(egui::Id::NULL));
+        let (shown, seen) = (value.clone(), id.clone());
+        let presets = vec![Entry::new(NumberPick::Choice(AUTO_ROW), "Auto"), Entry::new(NumberPick::Number(12.0), "12")];
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = shown.get();
+            let out = NumberField::named("Leading", Bind::bound(&mut current))
+                .id_salt("leading")
+                .unit_kind(UnitKind::Points)
+                .presets(&presets)
+                .derived(derived)
+                .show(ui);
+            seen.set(out.response.id);
+            shown.set(current);
+        });
+        fixture.settle();
+        let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+        let reads = if derived { "(Auto)" } else { "Auto" };
+        assert!(texts.iter().any(|text| text == reads), "derived {derived}: the field reads {reads}: {texts:?}");
+        if !derived {
+            continue;
+        }
+        assert!(!texts.iter().any(|text| text == "pt"), "no unit follows the derived name: {texts:?}");
+        assert_eq!(fixture.tree().value(id.get()), Some("(Auto)"), "a screen reader reads (Auto) too");
+
+        let field = fixture.by_label("Leading").expect("the Leading number field");
+        fixture.click(&field).settle();
+        assert_eq!(fixture.tree().value(id.get()), Some("Auto"), "an edit starts from the plain name");
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("12").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(value.get(), NamedOr::Number(12.0), "a number typed over (Auto) is the field's value");
+    }
 }

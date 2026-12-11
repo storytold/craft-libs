@@ -331,7 +331,7 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Relative text input still starts from that stored value, before display clamping.
     #[prop]
     clamp_display: bool,
-    /// An empty field means automatic: it shows the "Auto" word as its placeholder. A `derived` field shows it in
+    /// An empty field means automatic: it shows the "Auto" word as its placeholder. A `derived` field shows it at rest in
     /// parentheses, "(Auto)", with no unit after it (an automatic leading with no one font size to work it out from).
     #[prop]
     automatic: bool,
@@ -344,8 +344,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// accessible value; the field draws no separate unit then, as the unit is in the text. Focus starts an edit from
     /// the plain number, without parentheses or unit. A committed edit reports the value as usual: it is the host's
     /// job to turn this off, as the value is no longer derived. Steppers, presets and the popup slider work as usual.
-    /// A mixed or named value is shown as it would be without this, and so is a blank one unless the field is also
-    /// `automatic`, which shows "(Auto)".
+    /// A named value shows at rest as its name in parentheses with no unit ("(Auto)"), and so does a blank one when the
+    /// field is also `automatic`, with the automatic word; any other blank and a mixed value show as they would without
+    /// this.
     #[prop]
     derived: bool,
     /// The field writes exactly this many decimals, zeros included ("1.00"), when it has no codec of its own.
@@ -644,10 +645,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     }
 
     /// The unit drawn apart inside the field after the number: [`Self::unit_label`], except where the number's run holds
-    /// it (the inline look), for a derived value, whose unit is in its parenthesised text, and for a derived automatic
-    /// blank, which reads "(Auto)" and has no number for a unit to follow.
+    /// it (the inline look), for a derived value, whose unit is in its parenthesised text, and for a derived word
+    /// ("(Auto)"), which has no number for a unit to follow.
     fn shown_unit(&self, units: &Units, value: Option<&V>) -> Option<Label> {
-        if self.look != NumberLook::Centred || self.derives(value) || self.derived_auto(value) { None } else { self.unit_label(units) }
+        if self.look != NumberLook::Centred || self.derives(value) || self.derived_word(value) { None } else { self.unit_label(units) }
     }
 
     fn floor_value_text(&self, value: Option<&V>, env: &EnvView<'_>) -> Option<String> {
@@ -669,10 +670,16 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.derived && !self.shows_blank(value) && value.is_some_and(|value| value.named().is_none() && value.number().is_some())
     }
 
-    /// Whether the field shows its automatic word in parentheses: it is `derived` and `automatic`, and `value` is a
-    /// blank, not a mixed value, a number or a name.
-    fn derived_auto(&self, value: Option<&V>) -> bool {
-        self.derived && self.automatic && value.is_some_and(|value| value.named().is_none() && value.number().is_none())
+    /// Whether the field shows a word in parentheses at rest: it is `derived` and `value` is a name, or a blank of an
+    /// `automatic` field, which reads the automatic word. Not a mixed value or a number.
+    fn derived_word(&self, value: Option<&V>) -> bool {
+        self.derived && value.is_some_and(|value| value.named().is_some() || (self.automatic && value.number().is_none()))
+    }
+
+    /// The text a [derived word](Self::derived_word) shows at rest: the name the field writes, `formatted`, or the
+    /// automatic word for a blank, in parentheses. `None` when `value` is no derived word.
+    fn derived_word_text(&self, value: &V, formatted: &str, automatic: &Label) -> Option<String> {
+        self.derived_word(Some(value)).then(|| format!("({})", if value.named().is_some() { formatted } else { automatic.as_str() }))
     }
 
     /// `number`, as the field writes it, as a derived value: in parentheses with its unit. The inline look's number
@@ -1150,7 +1157,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.value_width = cx.value().map_or(0.0, |value| {
             let text = self.floor_value_text(Some(value), &cx.env).unwrap_or_else(|| {
                 let text = self.ruled(&cx.env, false, names).format(value);
-                if self.derives(Some(value)) { self.derived_text(&text, &cx.env.units()) } else { text }
+                let word = self.derived_word_text(value, &text, &cx.words::<TextWords>().automatic);
+                if self.derives(Some(value)) { self.derived_text(&text, &cx.env.units()) } else { word.unwrap_or(text) }
             });
             // Measured in the role and face the text part paints it in.
             let span = Span::new(text.as_str());
@@ -1178,11 +1186,13 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
         let blank = V::blank().unwrap_or_else(|| V::of_number(self.rule().blank()));
         let ruled = self.ruled(&cx.env, shown.is_none(), names);
-        // A derived value shows in parentheses until the field is edited; the text part keeps the plain number for the
-        // edit to start from.
+        // A derived value shows in parentheses until the field is edited; the text part keeps the plain number (or name,
+        // or blank) for the edit to start from.
+        let automatic = cx.words::<TextWords>().automatic.clone();
         self.options.resting = self
             .floor_value_text(shown, &cx.env)
-            .or_else(|| shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_text(&ruled.format(value), &cx.env.units())));
+            .or_else(|| shown.filter(|value| self.derives(Some(*value))).map(|value| self.derived_text(&ruled.format(value), &cx.env.units())))
+            .or_else(|| shown.and_then(|value| self.derived_word_text(value, &ruled.format(value), &automatic)));
         let mut options = self.options.clone();
         if options.placeholder.is_none() {
             if self.mixed_word && shown.is_none() {
@@ -1190,8 +1200,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             } else if self.shows_blank(shown) {
                 options.placeholder = Some(BLANK.into());
             } else if self.automatic {
-                let automatic = cx.words::<TextWords>().automatic.clone();
-                options.placeholder = Some(if self.derived_auto(shown) { Label::from(derived_auto_text(&automatic)) } else { automatic });
+                options.placeholder = Some(automatic);
             }
         }
         cx.text(text_part::<V>(), text, &ruled, shown.unwrap_or(&blank), &options);
@@ -1402,10 +1411,6 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         if let Some(unit) = self.painted_unit(cx) {
             access.unit(cx.env.resolve(&unit).as_str());
         }
-        // A blank editor reads "(Auto)" as it shows it; typed text reads as typed.
-        if self.derived_auto(cx.value()) {
-            access.value(derived_auto_text(&cx.words::<TextWords>().automatic));
-        }
         for (key, shown) in [(PRESETS, self.presets.is_some()), (SLIDER, self.popup_slider.is_some())] {
             if shown {
                 access.node(key, Role::BUTTON);
@@ -1459,9 +1464,4 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             link: cx.link_activated(),
         }
     }
-}
-
-/// The automatic word in parentheses, as a derived automatic blank reads: "(Auto)".
-fn derived_auto_text(automatic: &Label) -> String {
-    format!("({})", automatic.as_str())
 }
