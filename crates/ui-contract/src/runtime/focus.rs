@@ -1305,7 +1305,7 @@ pub(crate) fn facts(ctx: &Context, id: Id) -> Facts {
         Some((focused, part)) if focused == id => {
             let (visible, arrived, arrived_origin) = with(ctx, |state| {
                 let arrival = state.arrived.filter(|(frame, key, _)| *frame == state.frame && key.0 == id);
-                (state.visible, arrival.and_then(|(_, key, _)| key.1), arrival.map(|(.., origin)| origin))
+                (state.ring_shows(), arrival.and_then(|(_, key, _)| key.1), arrival.map(|(.., origin)| origin))
             });
             Facts { focused: true, visible, part, arrived, arrived_origin, at }
         }
@@ -1320,9 +1320,10 @@ pub(crate) fn origin(ctx: &Context, rec: &StopRec) -> Option<FocusOrigin> {
     with(ctx, |state| state.arrived.filter(|(_, arrived, _)| *arrived == key).map(|(.., origin)| origin))
 }
 
-/// `is_focused` and focus arrived by keyboard, so the ring shows.
+/// `is_focused` and its ring shows: the last input was the keyboard's, and no quiet press (`KeyUse::quiet_press`) put
+/// the focus there.
 pub(crate) fn focus_visible(ctx: &Context, id: Id) -> bool {
-    is_focused(ctx, id) && with(ctx, |state| state.visible)
+    is_focused(ctx, id) && with(ctx, |state| state.ring_shows())
 }
 
 /// The part of `id` that is the focus stop, when one is.
@@ -1641,7 +1642,7 @@ pub(crate) fn scope_chain(ctx: &Context, rec: &StopRec) -> Vec<Id> {
 
 /// Where key focus is, as the tracked input `Focus` compares it: the focused widget and whether its ring shows.
 pub(crate) fn focus_state(ctx: &Context) -> (Option<Id>, bool) {
-    (egui_focus::focused(ctx), with(ctx, |state| state.visible))
+    (egui_focus::focused(ctx), with(ctx, |state| state.ring_shows()))
 }
 
 /// Whether focus sits inside a menu and arrived by keyboard.

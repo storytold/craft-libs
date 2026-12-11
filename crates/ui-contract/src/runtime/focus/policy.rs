@@ -374,6 +374,10 @@ pub struct KeyUse {
     /// The component keeps plain Tab (`KeepKeys::Tab`) but not Shift+Tab, which moves the focus out of it as from any
     /// stop: a canvas text editor whose host has no Tab keys of its own types Tab and leaves on Shift+Tab.
     pub shift_tab_leaves: bool,
+    /// A press that focuses the component leaves it without its focus ring, for the keys pressed after it too: the ring
+    /// shows once the keyboard moves the focus to it. For a surface the mouse scrubs and whose keys move what it
+    /// already draws (a timeline's ruler and its playhead).
+    pub quiet_press: bool,
 }
 
 /// Where a dialog with the default first focus (`Initial::FirstField`) puts the focus when it opens.
@@ -425,6 +429,7 @@ impl KeyUse {
         holds_drafts: false,
         command_keys: false,
         shift_tab_leaves: false,
+        quiet_press: false,
     };
     /// A divider between panes: it takes the arrows as moves of its value, but it is no document and no canvas tool, so
     /// it marks no window as showing a document and takes no nudges.
@@ -471,6 +476,7 @@ impl KeyUse {
             holds_drafts: false,
             command_keys: false,
             shift_tab_leaves: false,
+            quiet_press: false,
         }
     }
 
@@ -574,6 +580,20 @@ impl KeyUse {
     /// The same use with `nudge_mods` as the modifiers a document canvas acts on with the arrows.
     pub const fn with_nudge_mods(mut self, nudge_mods: NudgeMods) -> Self {
         self.nudge_mods = nudge_mods;
+        self
+    }
+
+    /// The same use leaving the arrows to the app's shortcuts, with the component focused or, for a document canvas,
+    /// nothing focused: none of them nudges its content.
+    pub const fn without_nudges(mut self) -> Self {
+        self.nudge = false;
+        self.nudge_mods = NudgeMods::NONE;
+        self
+    }
+
+    /// The same use showing no focus ring for a press that focuses the component (`quiet_press`).
+    pub const fn with_quiet_press(mut self) -> Self {
+        self.quiet_press = true;
         self
     }
 

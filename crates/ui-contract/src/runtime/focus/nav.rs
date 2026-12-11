@@ -233,6 +233,15 @@ impl State {
             .or_else(|| self.stops.iter().chain(&self.last_stops).find(|rec| rec.stop.root == root).cloned())
     }
 
+    /// Whether the focus stop shows its ring: the last input was the keyboard's, and the focus did not come to the stop
+    /// by a press that leaves it without one (`KeyUse::quiet_press`).
+    pub(super) fn ring_shows(&self) -> bool {
+        let quiet = |rec: StopRec| {
+            rec.stop.keys.quiet_press && self.arrived.is_some_and(|(_, key, origin)| key == rec.stop.key() && origin == FocusOrigin::Press)
+        };
+        self.visible && !self.stop_of_focus().is_some_and(quiet)
+    }
+
     /// Whether `id`, holding egui focus, is an app's own widget: as `made` says, no widget a component made
     /// (`pointer::made_by_component`), and the root of no stop but the one every focusable egui widget of the app has
     /// (`Stop::automatic`). The app's canvas (`host_canvas`, `KeyUse::chrome_key`) is none: its declared

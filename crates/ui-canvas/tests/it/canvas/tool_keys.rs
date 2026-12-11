@@ -14,18 +14,18 @@ use craft_behavior::kurbo::{Point, Rect};
 use craft_behavior::{CancelReason, CanvasView};
 use craft_keymap::{Chord, Key as ChordKey, Mods};
 use craft_ui::buttons::Button;
-use craft_ui::canvas::{CanvasTool, CropOverlay, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
+use craft_ui::canvas::{Canvas, CanvasTool, CropOverlay, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
 use craft_ui::popover::Popover;
 use craft_ui::primitives::Draw;
-use craft_ui::runtime::commands::{self, CommandSet as _, EditCommands, FireSource};
+use craft_ui::runtime::commands::{self, AppCatalog, Binding, CommandDef, CommandInput, CommandSet as _, EditCommands, FireSource, Scope};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::{AccessActionKind, key_release};
 use craft_ui::testing::input::key_press;
-use craft_ui::testing::{ToolFixture, pointer, trial};
+use craft_ui::testing::{Fixture, ToolFixture, pointer, trial};
 use egui::{Key, Modifiers};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -264,6 +264,35 @@ fn with_no_session_control_the_arrows_and_enter_reach_the_tool_with_nothing_focu
     canvas.fixture().key(Key::ArrowRight, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
     let seen = &canvas.tool().seen;
     assert!(matches!(seen[..], [ToolKey::Nudge { .. }, ToolKey::Submit]), "{seen:?}");
+}
+
+/// The app's command on the Right arrow runs over a canvas that leaves it the arrows, with nothing focused and with the
+/// canvas focused; a canvas that does not leaves it none.
+#[trial]
+fn a_canvas_that_leaves_the_arrows_to_the_app_runs_the_apps_command_on_one() {
+    const STEP: &str = "arrowTrial.step";
+    for leaves in [true, false] {
+        let mut fixture = Fixture::new(move |ui| {
+            Canvas::new("Picture").arrows_to_app(leaves).show(ui, |_, _| {});
+        });
+        let step = CommandDef::new(STEP, "Step", Scope::app()).with_default(Binding::parse("Right").expect("the chord parses"));
+        fixture.commands(CommandInput::new().catalog(AppCatalog::new(vec![step], 1).expect("the catalog is taken")));
+        fixture.settle();
+        let ran = |fixture: &mut Fixture| {
+            let focus = fixture.focused();
+            take_output(fixture.ctx());
+            fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+            assert_eq!(fixture.focused(), focus, "the arrow moves no focus");
+            take_output(fixture.ctx()).fired.iter().any(|fired| fired.command.id == STEP)
+        };
+        assert_eq!(fixture.focused(), None, "nothing is focused");
+        assert_eq!(ran(&mut fixture), leaves, "with nothing focused, the app's command on the arrow");
+        let at = fixture.by_label("Picture").expect("the canvas").rect.center();
+        fixture.click_at(at);
+        fixture.settle();
+        assert!(fixture.focused().is_some(), "the press focuses the canvas");
+        assert_eq!(ran(&mut fixture), leaves, "with the canvas focused, the app's command on the arrow");
+    }
 }
 
 /// A nudge carries the keys held when its arrow went down, in the order of the frame's events: a key let go after the

@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### Timeline ruler focus ring, and arrows a canvas leaves to the app
+
+- craft-timeline: a mouse press on a `TimelineRuler` no longer leads to its focus ring; a key pressed during a scrub or
+  after it draws none. Tab to the ruler still shows it. Any component can ask for this with the new
+  `KeyUse::quiet_press` (`KeyUse::with_quiet_press`).
+- craft-ui-canvas: `Canvas::arrows_to_app(true)` leaves the arrows to the app's shortcuts, with the
+  canvas focused or nothing focused. An app's own canvas (`focus::host_canvas`) does the same with the new
+  `KeyUse::without_nudges`. Both are opt-in.
+
 ### Opening Windows menus releases held keys
 
 - Opening a Windows menu sends release events for held keys ([winit#67](https://github.com/storytold/winit/pull/67)).
