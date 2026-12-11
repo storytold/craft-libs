@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 pub(crate) mod crop_grid_cell;
 pub(crate) mod crop_overlay_line_look;
+pub(crate) mod draw_start_snap;
 #[path = "../../../src/canvas/crop/handle_drag_lines_tests.rs"]
 pub(crate) mod handle_drag_lines_tests;
 
@@ -155,9 +156,6 @@ fn crop_body_shows_grab_and_grabbing_during_move() {
 /// keep theirs (photocraft#16823).
 /// A change to a test setup.
 type Tweak = fn(&mut Setup);
-
-#[path = "../../../src/canvas/crop/draw_start_snap_tests.rs"]
-pub(crate) mod draw_start_snap_tests;
 
 #[trial]
 fn where_a_press_draws_a_frame_the_cursor_carries_the_tools_icon() {
