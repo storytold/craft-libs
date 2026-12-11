@@ -18,7 +18,7 @@ use super::blending::{BlendingInput, blending_page};
 use super::contour::{ContourAction, ContourRequest, ContourSampler};
 use super::labels::LayerStyleWords;
 use super::list::{LayerStyleCommand, ListAction, effect_list};
-use super::page::{PageInput, effect_page, push_edit};
+use super::page::{PageInput, PatternPickerFn, effect_page, push_edit};
 use super::styles::styles_page;
 use craft_behavior::{EditEvent, EditEvents, Mixed};
 
@@ -129,6 +129,8 @@ pub struct LayerStyleDialog<'a> {
     blend_modes: &'a [Entry<String>],
     blending_options_modes: Option<&'a [Entry<String>]>,
     patterns: Option<&'a PresetSource<'a, String>>,
+    pattern_picker: Option<&'a PatternPickerFn>,
+    group_titles: Option<&'a HashMap<EffectKind, Label>>,
     user_contours: &'a [Contour],
     sampler: Option<ContourSampler>,
     style_presets: Option<&'a PresetSource<'a, String>>,
@@ -148,6 +150,8 @@ impl<'a> LayerStyleDialog<'a> {
             blend_modes: &[],
             blending_options_modes: None,
             patterns: None,
+            pattern_picker: None,
+            group_titles: None,
             user_contours: &[],
             sampler: None,
             style_presets: None,
@@ -194,6 +198,20 @@ impl<'a> LayerStyleDialog<'a> {
         self
     }
 
+    /// The host's settings for the picker of every Pattern field ([`PatternPickerFn`]): a gear menu, the field's
+    /// thumbnail size, groups closed when the presets open. Without them the picker keeps its defaults.
+    pub fn pattern_picker(mut self, adjust: &'a PatternPickerFn) -> Self {
+        self.pattern_picker = Some(adjust);
+        self
+    }
+
+    /// The title of an effect page's group by effect, in place of the effect's name that heads the page above it
+    /// (Pattern Overlay's group titled "Pattern"); an effect without one keeps its name.
+    pub fn group_titles(mut self, titles: &'a HashMap<EffectKind, Label>) -> Self {
+        self.group_titles = Some(titles);
+        self
+    }
+
     /// The host's contour library, after the built-in presets in every contour picker.
     pub fn user_contours(mut self, contours: &'a [Contour]) -> Self {
         self.user_contours = contours;
@@ -226,6 +244,8 @@ impl<'a> LayerStyleDialog<'a> {
             blend_modes,
             blending_options_modes,
             patterns,
+            pattern_picker,
+            group_titles,
             user_contours,
             sampler,
             style_presets,
@@ -261,6 +281,8 @@ impl<'a> LayerStyleDialog<'a> {
                     blend_modes,
                     blending_options_modes: blending_options_modes.unwrap_or(blend_modes),
                     patterns,
+                    pattern_picker,
+                    group_titles,
                     user_contours,
                     sampler,
                     gradient_presets,
@@ -371,6 +393,8 @@ struct PageEnv<'a> {
     blend_modes: &'a [Entry<String>],
     blending_options_modes: &'a [Entry<String>],
     patterns: &'a PresetSource<'a, String>,
+    pattern_picker: Option<&'a PatternPickerFn>,
+    group_titles: Option<&'a HashMap<EffectKind, Label>>,
     user_contours: &'a [Contour],
     sampler: Option<ContourSampler>,
     gradient_presets: &'a [(String, GradientStops)],
@@ -475,6 +499,8 @@ impl Work {
                     style: &draft.style,
                     blend_modes: env.blend_modes,
                     patterns: env.patterns,
+                    pattern_picker: env.pattern_picker,
+                    group_title: env.group_titles.and_then(|titles| titles.get(&instance.kind)),
                     user_contours: env.user_contours,
                     sampler: env.sampler,
                     gradient_presets: env.gradient_presets,

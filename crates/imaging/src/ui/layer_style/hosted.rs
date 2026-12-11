@@ -12,7 +12,7 @@ use craft_ui::contract::{
 };
 use craft_ui::dialog::{Alert, ButtonPlace, ChildDialog, DialogId, DialogResult, DialogStack, FieldRefusal, HostedAlert, StackDialog, dialog_id};
 use craft_ui::patterns::form_dialogs::FormDialog;
-use craft_ui::patterns::presets::PresetSource;
+use craft_ui::patterns::presets::{PresetPicker, PresetSource};
 use craft_ui::primitives::ContentPainterCx;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::{self, FocusTarget};
@@ -23,7 +23,7 @@ use egui::{Context, Rect, Response, Ui, Vec2};
 
 use super::contour::ContourSampler;
 use super::labels::LayerStyleWords;
-use super::{ContourAction, ContourRequest, LayerStyleDialog, LayerStyleOutput};
+use super::{ContourAction, ContourRequest, LayerStyleDialog, LayerStyleOutput, PatternPickerFn};
 use crate::layer_style::{
     Contour, EffectId, EffectKind, EffectSpec, FieldKind, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams, StyleValue,
 };
@@ -158,6 +158,8 @@ pub struct HostedLayerStyle {
     blend_modes: Vec<Entry<String>>,
     blending_options_modes: Option<Vec<Entry<String>>>,
     patterns: Option<PresetSource<'static, String>>,
+    pattern_picker: Option<Arc<PatternPickerFn>>,
+    group_titles: Option<HashMap<EffectKind, Label>>,
     user_contours: Vec<Contour>,
     sampler: Option<ContourSampler>,
     styles: Option<PresetSource<'static, String>>,
@@ -190,6 +192,8 @@ impl HostedLayerStyle {
             blend_modes: Vec::new(),
             blending_options_modes: None,
             patterns: None,
+            pattern_picker: None,
+            group_titles: None,
             user_contours: Vec::new(),
             sampler: None,
             styles: None,
@@ -236,6 +240,20 @@ impl HostedLayerStyle {
     #[must_use]
     pub fn patterns(mut self, patterns: PresetSource<'static, String>) -> Self {
         self.patterns = Some(patterns);
+        self
+    }
+
+    /// [`LayerStyleDialog::pattern_picker`].
+    #[must_use]
+    pub fn pattern_picker(mut self, adjust: impl for<'p> Fn(PresetPicker<'p, String>) -> PresetPicker<'p, String> + Send + Sync + 'static) -> Self {
+        self.pattern_picker = Some(Arc::new(adjust));
+        self
+    }
+
+    /// [`LayerStyleDialog::group_titles`].
+    #[must_use]
+    pub fn group_titles(mut self, titles: HashMap<EffectKind, Label>) -> Self {
+        self.group_titles = Some(titles);
         self
     }
 
@@ -348,6 +366,8 @@ impl StackDialog for HostedLayerStyle {
             blend_modes,
             blending_options_modes,
             patterns,
+            pattern_picker,
+            group_titles,
             user_contours,
             sampler,
             styles,
@@ -396,6 +416,12 @@ impl StackDialog for HostedLayerStyle {
                 }
                 if let Some(patterns) = patterns.as_ref() {
                     body = body.patterns(patterns);
+                }
+                if let Some(adjust) = pattern_picker.as_deref() {
+                    body = body.pattern_picker(adjust);
+                }
+                if let Some(titles) = group_titles.as_ref() {
+                    body = body.group_titles(titles);
                 }
                 if let Some(sampler) = *sampler {
                     body = body.sampler(sampler);

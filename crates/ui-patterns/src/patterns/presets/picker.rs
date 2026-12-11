@@ -22,6 +22,7 @@ use crate::contract::{
     Pointer as _, Props as _, Remember as _, Role, SaveKey, Show as _, ShowContainer as _, Tooltip, WordSetCx as _,
 };
 use crate::layout_components::Stack;
+use crate::list::ThumbSize;
 use crate::pickers::{FaceKind, SelectFace};
 use crate::popover::Popover;
 use crate::primitives::FacePaint;
@@ -241,6 +242,10 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// picked preset's preview.
     #[prop]
     face_thumb: Option<FacePaint>,
+    /// The side of the closed field's thumbnail in place of `size.thumb.sm` (`SelectFace::thumb_size`): a field whose
+    /// picture is the point of the pick, such as a pattern's tile.
+    #[prop]
+    face_thumb_size: Option<ThumbSize>,
     /// The columns of the popover's grid: the popover is as wide as this many tiles, at least its field.
     #[prop]
     columns: u16,
@@ -303,6 +308,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             edit_face: self.edit_face,
             action_rows: self.action_rows.clone(),
             face_thumb: self.face_thumb.clone(),
+            face_thumb_size: self.face_thumb_size,
             columns: self.columns,
             resizable: self.resizable.clone(),
             face_sizing: self.face_sizing,
@@ -357,6 +363,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             edit_face: false,
             action_rows: Vec::new(),
             face_thumb: None,
+            face_thumb_size: None,
             columns: 6,
             resizable: None,
             face_sizing: None,
@@ -419,6 +426,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             edit_face,
             action_rows,
             face_thumb,
+            face_thumb_size,
             columns,
             resizable,
             face_sizing,
@@ -450,6 +458,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                         caption: caption.clone(),
                         caption_range: caption_range.clone(),
                         face_thumb: face_thumb.clone(),
+                        face_thumb_size,
                         edit_face,
                         open,
                         toggle: false,
@@ -668,6 +677,7 @@ struct PickerFace<'a, K: Value + Eq + Hash + 'static> {
     caption: Option<Label>,
     caption_range: Option<(RangeInclusive<f64>, usize)>,
     face_thumb: Option<FacePaint>,
+    face_thumb_size: Option<ThumbSize>,
     edit_face: bool,
     open: bool,
     toggle: bool,
@@ -737,6 +747,10 @@ impl<K: Value + Eq + Hash + 'static> PickerFace<'_, K> {
     /// thumbnail. The measured candidates and the painted face are both built here.
     fn face_of(&self, text: Label, row: Option<&PresetRow<K>>, paint: bool, caption: Option<&Label>) -> SelectFace<'static> {
         let face = SelectFace::new(text);
+        let face = match self.face_thumb_size {
+            Some(size) => face.thumb_size(size),
+            None => face,
+        };
         if let Some(thumb) = self.face_thumb.as_ref().filter(|_| self.field != PickerField::Name) {
             let face = if row.is_some() { face } else { face.placeholder() };
             let draw = paint.then(|| thumb.clone());
