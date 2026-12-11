@@ -94,7 +94,8 @@ impl Options<'_> {
         if depth != 0 {
             return Err(Error::Syntax { at: reader.buffer_position() as usize, msg: "an element is not closed".into() });
         }
-        self.parse(&writer.into_inner().bytes)
+        // The capture is already bounded; decoded UTF-8 can be larger than the original input.
+        self.with_limits(crate::Limits { max_input: max_retained, ..self.limits }).parse(&writer.into_inner().bytes)
     }
 }
 
@@ -169,6 +170,25 @@ mod tests {
             let short = options.with_limits(Limits { max_input: xml.len() - 1, ..options.limits });
             assert_eq!(short.parse_projected(input(), &["info"], 64, 128), Err(Error::TooLarge(xml.len() - 1)));
         }
+    }
+
+    #[test]
+    fn projected_utf16_uses_separate_raw_and_retained_byte_limits() {
+        let label = "界".repeat(96);
+        let document = format!("<r><values>0</values><label>{label}</label></r>");
+        let raw: Vec<u8> = document.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let retained = format!("<r><label>{label}</label></r>").len();
+        assert!(retained > raw.len());
+
+        let options = Options::default().with_limits(Limits { max_input: raw.len(), ..Limits::DEFAULT });
+        let reference = options.parse(&raw).unwrap();
+        let projected = options.parse_projected(raw.as_slice(), &["label"], retained, retained).unwrap();
+        assert_eq!(projected.child("label"), reference.child("label"));
+        assert!(projected.child("values").is_none());
+
+        assert_eq!(options.parse_projected(raw.as_slice(), &["label"], retained, retained - 1), Err(Error::TooLarge(retained - 1)));
+        let raw_limited = options.with_limits(Limits { max_input: raw.len() - 1, ..options.limits });
+        assert_eq!(raw_limited.parse_projected(raw.as_slice(), &["label"], retained, retained), Err(Error::TooLarge(raw.len() - 1)));
     }
 
     #[test]
