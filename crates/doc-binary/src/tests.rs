@@ -1747,6 +1747,36 @@ fn bookmarks_in_headers_and_notes_land_in_their_parts() {
     assert_eq!(header, set(&["+head", "-head"]), "the header's bookmark is read, and no end of the footnote's");
 }
 
+/// A header bookmark that includes the story's last paragraph mark, or runs to the story's last
+/// CP, does not bring back the guard paragraph (#5922): its end moves into the paragraph before.
+#[test]
+fn header_bookmark_ending_at_the_guard_keeps_one_paragraph() {
+    for head_end in [26, 32, 33] {
+        let text = "See\u{2} here\r";
+        let ccp = text.chars().count() as u32;
+        let (starts, ends) = ([5, 10, 14, 20], [9, 14, 20, head_end]);
+        let spec = StructSpec {
+            text,
+            note_stories: vec!["Note body\r"],
+            header_stories: vec!["Header text\r\r"],
+            extra_pairs: vec![
+                (2, plc(&[3, ccp], &1u16.to_le_bytes())),
+                (3, plc(&[0, 10], &[])),
+                (21, sttbf_bkmk(&["body", "note", "tail", "head"])),
+                (22, plc(&[starts.as_slice(), &[34]].concat(), &[0; 16])),
+                (23, plc(&[ends.as_slice(), &[34]].concat(), &[0; 8])),
+            ],
+            ..structured_spec(text, ccp)
+        };
+        let doc = read(&struct_doc(&spec)).expect("opens");
+        let part = doc.parts.get(&doc.last_section.headers.default.expect("odd header part")).expect("header part");
+        let paras: Vec<_> = part.blocks.iter().filter_map(|b| b.as_para()).collect();
+        assert_eq!(paras.len(), 1, "end at {head_end}: no guard paragraph: {:?}", paras.iter().map(|p| &p.text).collect::<Vec<_>>());
+        let set = ["+head", "-head"].iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(bookmark_marks(&part.blocks), set, "end at {head_end}: the bookmark keeps both ends");
+    }
+}
+
 /// #3600 review: a header is walked once per section, so its bookmarks are copied again each
 /// time. The copies are paid from the work budget: once it is spent, later bookmarks are left
 /// out whole (no start without its end) and noted, and the walk goes on.

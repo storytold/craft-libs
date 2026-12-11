@@ -545,10 +545,28 @@ fn header_story_blocks(
         return Err(paragraph_limit(max_paragraphs));
     }
     let outside_table = |p: &table::ParaOut| p.row.as_ref().is_none_or(|r| !r.in_table && !r.ttp && !r.cell_mark);
+    // Bookmark boundaries at the guard's CP sit in the guard paragraph as U+FFFC objects. They
+    // do not make it content: they move to the previous paragraph, so the bookmark keeps its
+    // range, and the guard goes.
+    let is_mark = |o: &InlineObject| matches!(o, InlineObject::BookmarkStart { .. } | InlineObject::BookmarkEnd { .. });
     if let [.., prev, last] = paras.as_slice() {
-        let guard = outside_table(last) && last.para.text.is_empty() && last.para.objects.is_empty() && last.para.section.is_none();
-        if guard && outside_table(prev) {
-            paras.pop();
+        let only_marks = last.para.objects.iter().all(is_mark)
+            && last.para.text.chars().count() == last.para.objects.len()
+            && last.para.text.chars().all(|c| c == '\u{FFFC}');
+        let guard = outside_table(last) && only_marks && last.para.section.is_none();
+        if guard
+            && outside_table(prev)
+            && let Some(last) = paras.pop()
+            && let Some(prev) = paras.last_mut()
+        {
+            for run in last.para.runs {
+                match prev.para.runs.last_mut() {
+                    Some(r) if r.props == run.props => r.len += run.len,
+                    _ => prev.para.runs.push(run),
+                }
+            }
+            prev.para.text.push_str(&last.para.text);
+            prev.para.objects.extend(last.para.objects);
         }
     }
     Ok(table::assemble(paras))
