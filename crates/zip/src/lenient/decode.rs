@@ -10,7 +10,7 @@ use std::io::Write;
 
 /// Why a decode stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum DecompressError {
+pub enum DecompressError {
     #[error("the compressed stream is damaged")]
     Corrupt,
     #[error("the compressed stream ends early")]
@@ -205,9 +205,14 @@ pub(crate) fn lzma_zip(input: &[u8], expected_size: u64, has_end_marker: bool, m
 }
 
 #[cfg(feature = "lenient-bzip2")]
-/// Decompress a bzip2 stream, producing at most `max_out` bytes.
-pub(crate) fn bzip2(input: &[u8], max_out: u64) -> Result<Vec<u8>, DecompressError> {
-    read_capped(bzip2_rs::DecoderReader::new(input), cap_of(max_out))
+/// Decompress only the first bzip2 stream, producing at most `max_out` bytes.
+///
+/// Retains block CRC validation and the decoder's bounded block scratch. Compressed
+/// input is borrowed; output is capped before it is appended to the result. As with
+/// the previous decoder, the stream-footer combined CRC is not validated.
+pub fn bzip2(input: &[u8], max_out: u64) -> Result<Vec<u8>, DecompressError> {
+    let reader = bzip2_rs::SliceDecoderReader::new(input).map_err(|_| DecompressError::Corrupt)?;
+    read_capped(reader, cap_of(max_out))
 }
 
 #[cfg(feature = "lenient-zstd")]
@@ -309,6 +314,35 @@ mod tests {
         for len in 0..c.len() {
             let _ = bzip2(&c[..len], 1 << 20);
         }
+    }
+
+    #[cfg(feature = "lenient-bzip2")]
+    #[test]
+    fn expanded_bzip2_blocks_obey_the_decoder_output_budget() {
+        let input = include_bytes!("../../tests/fixtures/bzip2/full-block-1.bz2");
+        let plain = crate::lenient::tests::full_block_plain(100_000);
+        assert_eq!(bzip2(input, plain.len() as u64).unwrap(), plain);
+        for cap in [0, 1, plain.len() as u64 - 1] {
+            assert_eq!(bzip2(input, cap), Err(DecompressError::TooLarge));
+        }
+    }
+
+    #[cfg(feature = "lenient-bzip2")]
+    #[test]
+    fn bzip2_slice_reader_keeps_first_stream_and_integrity_checks() {
+        let first = fx::BZIP2_FIXTURE;
+        let mut concatenated = first.to_vec();
+        concatenated.extend_from_slice(first);
+        assert_eq!(crate::lenient::bzip2(&concatenated, fx::BZIP2_PLAIN.len() as u64).unwrap(), fx::BZIP2_PLAIN);
+        concatenated.truncate(first.len());
+        concatenated.extend_from_slice(b"trailing data");
+        assert_eq!(crate::lenient::bzip2(&concatenated, fx::BZIP2_PLAIN.len() as u64).unwrap(), fx::BZIP2_PLAIN);
+        for end in 0..first.len() {
+            assert_eq!(bzip2(&first[..end], 1 << 20), Err(DecompressError::Corrupt), "prefix {end}");
+        }
+        let mut bad_crc = first.to_vec();
+        bad_crc[10] ^= 1;
+        assert_eq!(bzip2(&bad_crc, 1 << 20), Err(DecompressError::Corrupt));
     }
 
     #[cfg(feature = "lenient-zstd")]

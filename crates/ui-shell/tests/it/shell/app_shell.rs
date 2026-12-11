@@ -18,7 +18,7 @@ use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::commands::{CommandScope, Commands as _};
 use craft_ui::runtime::env::{PageBandRoom, RevealEdge, WindowKey};
 use craft_ui::runtime::windows::{WindowHit, WindowHost};
-use craft_ui::shell::{AppShell, Caption, CaptionFamily, Captions, Frame, MacInset, Slot, SlotSize, Title, TitleBar, slots};
+use craft_ui::shell::{AppShell, Caption, CaptionFamily, Captions, Frame, MacInset, PageKind, Slot, SlotSize, Title, TitleBar, slots};
 use craft_ui::testing::in_audit_run;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::windows::NoWindows;
@@ -29,6 +29,43 @@ use egui::{Event, Key, Modifiers, Rect, Ui, Vec2, ViewportId};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+
+#[trial]
+fn windows_restore_outlines_stay_separated_on_device_pixels() {
+    use craft_ui::shell::CaptionButton;
+    use egui::{Pos2, Shape, pos2, vec2};
+
+    for scale in [1.0, 1.25, 1.5] {
+        let mut frames = Frames::new();
+        frames.pixels_per_point(scale);
+        let slot = Rect::from_min_size(pos2(17.25, 9.5), vec2(46.0, 34.0));
+        frames.record_paint();
+        frames.frame(Vec::new(), |ui| {
+            CaptionButton::new(Caption::Maximize, CaptionFamily::Windows).maximized(true).show_at(ui, slot);
+        });
+        let mut paint = frames.take_paint().expect("the caption paints");
+        paint.textures_delta.clear();
+        let ink: Vec<_> = paint
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Rect(part) if part.fill.a() > 0 && slot.contains_rect(part.rect) && part.rect.width() < slot.width() / 2.0 => Some(part.rect),
+                _ => None,
+            })
+            .collect();
+        let glyph = ink.iter().copied().reduce(Rect::union).expect("Restore has visible outlines");
+        let is_ink = |point: Pos2| ink.iter().any(|part| part.contains(point));
+        let pixel = 1.0 / scale;
+        let middle = glyph.center().x;
+        let column: Vec<_> =
+            (0..(glyph.height() * scale).round() as usize).map(|row| is_ink(pos2(middle, glyph.top() + (row as f32 + 0.5) * pixel))).collect();
+        assert_eq!(column.windows(2).filter(|pair| pair[0] != pair[1]).count(), 4, "three distinct edges through the glyph at {scale}: {column:?}");
+        assert!(!is_ink(glyph.center()), "the front square has a clear interior");
+        assert!(ink.iter().all(|part| {
+            [part.left(), part.right(), part.top(), part.bottom()].iter().all(|edge| (edge * scale - (edge * scale).round()).abs() < 0.01)
+        }));
+    }
+}
 
 /// What the options-bar trial saw: the slot, the bar, a member of the bar and a member of a row nested in it.
 #[derive(Clone, Copy)]
@@ -823,6 +860,67 @@ enum PageKeys {
 
 const PAGE: CommandScope = <PageKeys as CommandSet>::SCOPE;
 
+/// The title owns its edge before a BelowTitle page runs, and the page shares exactly the remaining body room.
+#[trial]
+fn a_page_below_the_title_keeps_the_title_slot_above_it() {
+    for kind in [PageKind::Window, PageKind::BelowTitle] {
+        let windows = framed(Frame::Inset(MacInset::default()));
+        let title = Cell::new(None);
+        let mut page = None;
+        let mut band = None;
+        let mut body = Rect::NOTHING;
+        let mut title_ran_first = false;
+        for _ in 0..3 {
+            title.set(None);
+            windows.frame(vec![], vec![], |ui| {
+                let out = AppShell::new(WindowKey::main())
+                    .title_bar(
+                        |_| None,
+                        |ui, cx, _: &mut ()| {
+                            title.set(Some(cx.rect));
+                            Text::new("Title").show(ui);
+                        },
+                    )
+                    .start(
+                        Slot::new("tools"),
+                        |_| None,
+                        |ui, _, _| {
+                            Text::new("Tools").show(ui);
+                        },
+                    )
+                    .page(
+                        true,
+                        CommandScope::APP,
+                        |_| None,
+                        |ui, cx, _| {
+                            title_ran_first = title.get().is_some();
+                            page = Some(cx.rect);
+                            band = cx.shell().and_then(|shell| shell.page_band());
+                            Text::new("Page").show(ui);
+                        },
+                    )
+                    .page_kind(kind)
+                    .show(ui, &mut ());
+                body = out.regions.body;
+                if kind == PageKind::BelowTitle {
+                    assert_eq!(out.regions.slots.len(), 1, "only the title claims room");
+                }
+            });
+        }
+        let page = page.expect("the page runs");
+        assert_eq!(page, body, "the page fills the body's shared room");
+        if kind == PageKind::BelowTitle {
+            let title = title.get().expect("the title keeps its slot");
+            assert!(title_ran_first, "the page can read controls the title registered this pass");
+            assert!(title.bottom() <= page.top(), "the page lies below the title");
+            assert!(band.is_none(), "the title provides the move band");
+        } else {
+            assert!(title.get().is_none(), "a Window page covers the title");
+            assert!(band.is_some(), "a Window page provides its own band");
+        }
+    }
+}
+
 /// With nothing focused and a page shown, the page takes the window's keys as a modal's root does: Enter reaches the
 /// command scope on the page, once per press.
 #[trial]
@@ -932,6 +1030,56 @@ fn popups_stop_above_the_bottom_slots_in_each_window() {
     }
 }
 
+/// A menu opened from the status bar opens right above its control, over the bottom slot inside the status bar, while
+/// a menu the body opens still ends above both bottom slots.
+#[trial]
+fn a_status_bar_menu_opens_over_the_bottom_slots_inside_it() {
+    let rects = Rc::new(RefCell::new((Rect::NOTHING, Rect::NOTHING)));
+    let seen = Rc::clone(&rects);
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = AppShell::new(WindowKey::main())
+            .status(
+                true,
+                |_| None,
+                |ui, _, _: &mut ()| {
+                    let opener = Button::new("Zoom").show(ui);
+                    Menu::new("Zoom levels").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                        for level in ["50%", "100%", "200%"] {
+                            MenuItem::new(level).show(ui);
+                        }
+                    });
+                },
+            )
+            .bottom(
+                Slot::new("helpBar"),
+                |_| None,
+                |ui, _, _: &mut ()| {
+                    Text::new("Hint").show(ui);
+                },
+            )
+            .body(|ui, _, _| button_menu(ui))
+            .show(ui, &mut ());
+        let rect_of = |name| shown.regions.slots.iter().find(|(key, _)| *key == name).map_or(Rect::NOTHING, |(_, rect)| *rect);
+        *seen.borrow_mut() = (rect_of(slots::STATUS), rect_of("helpBar"));
+    });
+    fixture.os(Os::Linux);
+    fixture.room(Vec2::new(400.0, 300.0)).settle();
+
+    let zoom = fixture.by_label("Zoom").expect("the status bar's control shows");
+    fixture.click(&zoom).settle();
+    let (status, help) = *rects.borrow();
+    assert!(help.height() > 0.0 && help.bottom() <= status.top() + 0.5, "the help slot {help:?} sits inside the status slot {status:?}");
+    let menu = fixture.by_role(Role::MENU).first().map(|node| node.rect).expect("the status bar's menu opens");
+    assert!(menu.bottom() <= zoom.rect.top() + 0.5, "the menu {menu:?} opens above its control {:?}", zoom.rect);
+    assert!(menu.bottom() > help.top(), "the menu {menu:?} reaches over the help slot {help:?}, right above its control");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+
+    let open = fixture.by_label("Open").expect("the body's opener shows");
+    fixture.click(&open).settle();
+    let menu = fixture.by_role(Role::MENU).first().map(|node| node.rect).expect("the body's menu opens");
+    assert!(menu.bottom() <= help.top() + 0.5, "the body's menu {menu:?} ends above the help slot {help:?}");
+}
+
 thread_local! {
     /// The rect the options bar's button took when it last ran.
     static MEMO_BUTTON: Cell<Rect> = const { Cell::new(Rect::NOTHING) };
@@ -970,4 +1118,75 @@ fn a_memoized_options_bar_centres_its_button_in_the_slot() {
         assert!(button.max.y <= slot.max.y + 0.01 && button.min.y >= slot.min.y - 0.01, "{ppp}: the button {button:?} lies inside the slot {slot:?}");
         assert!((button.center().y - slot.center().y).abs() <= 1.0, "{ppp}: the button {button:?} sits on the slot's middle {slot:?}");
     }
+}
+
+/// One frame with `events` of a window shell with a status bar that holds a button and a counter, and a body. Returns
+/// the status slot's rect, the button's rect, whether the button was clicked and the commands sent to the root window.
+fn status_frame(windows: &Windows, events: Vec<Event>) -> (Rect, Rect, bool, Vec<egui::ViewportCommand>) {
+    let (mut slot, mut button, mut clicked) = (Rect::NOTHING, Rect::NOTHING, false);
+    let out = windows.frame(events, vec![], |ui| {
+        let out = AppShell::new(WindowKey::main())
+            .status(
+                true,
+                |_| None,
+                |ui, _, _: &mut ()| {
+                    let shown = Button::new("Zoom").show(ui);
+                    (button, clicked) = (shown.rect, shown.clicked());
+                    Text::new("3 layers").show(ui);
+                },
+            )
+            .body(|ui, _, _| {
+                Text::new("Document").show(ui);
+            })
+            .show(ui, &mut ());
+        slot = out.regions.slots.iter().find(|(key, _)| *key == slots::STATUS).map_or(Rect::NOTHING, |(_, rect)| *rect);
+    });
+    let sent = out.commands.into_iter().filter(|(viewport, _)| *viewport == ViewportId::ROOT).map(|(_, command)| command).collect();
+    (slot, button, clicked, sent)
+}
+
+/// On macOS (an Inset frame) a drag on the status bar where it shows no control moves the window, as the title bar's
+/// band does, while its button keeps its click. Under an Integrated frame the status bar moves nothing.
+#[trial]
+fn on_macos_a_drag_of_the_free_status_bar_moves_the_window() {
+    let drag = |windows: &Windows, at: egui::Pos2| {
+        let to = at + egui::vec2(40.0, 0.0);
+        let mut sent = Vec::new();
+        let mut clicked = false;
+        for events in [vec![moved(at)], vec![press(at)], vec![moved(to)], vec![release(to)], vec![]] {
+            let (_, _, click, commands) = status_frame(windows, events);
+            clicked |= click;
+            sent.extend(commands);
+        }
+        (sent.contains(&egui::ViewportCommand::StartDrag), clicked)
+    };
+    let click = |windows: &Windows, at: egui::Pos2| {
+        let mut clicked = false;
+        let mut sent = Vec::new();
+        for events in [vec![moved(at)], vec![press(at)], vec![release(at)], vec![]] {
+            let (_, _, click, commands) = status_frame(windows, events);
+            clicked |= click;
+            sent.extend(commands);
+        }
+        (sent.contains(&egui::ViewportCommand::StartDrag), clicked)
+    };
+    let settle = |windows: &Windows| {
+        for _ in 0..3 {
+            status_frame(windows, vec![]);
+        }
+        let (slot, button, _, _) = status_frame(windows, vec![]);
+        assert!(slot.is_positive() && slot.contains_rect(button), "the status bar shows its button: {slot:?} {button:?}");
+        // The free part: past the button, toward the bar's far end.
+        (egui::pos2((button.right() + slot.right()) / 2.0, slot.center().y), button.center())
+    };
+
+    let mac = framed(Frame::Inset(MacInset::default()));
+    let (free, button) = settle(&mac);
+    assert_eq!(drag(&mac, free), (true, false), "a drag of the free status bar moves the window");
+    assert_eq!(click(&mac, button), (false, true), "a click on the bar's button is its click and moves nothing");
+
+    let layout = craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] };
+    let windows = framed(Frame::Integrated(Captions { family: CaptionFamily::Windows, layout }));
+    let (free, _) = settle(&windows);
+    assert!(!drag(&windows, free).0, "under an Integrated frame the status bar moves nothing");
 }
