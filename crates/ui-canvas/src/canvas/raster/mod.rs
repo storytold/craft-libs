@@ -34,11 +34,12 @@ use crate::style::{ComponentStyle, StyleCx};
 use craft_behavior::geometry::quad::Homography;
 use craft_behavior::kurbo::{Point as Point64, Rect as Rect64};
 use craft_behavior::{CanvasView, Metrics, PixelSize};
-use detail::{texel_extent, texel_origin};
+use detail::{outside, shares_texels, texel_extent, texel_origin};
 use egui::epaint::{Mesh, Vertex};
 use egui::{Color32, ColorImage, Context, Id, Pos2, Response, Shape, TextureFilter, TextureOptions, TextureWrapMode, Vec2, pos2};
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 /// The style of a raster display: it has no look of its own.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
@@ -198,13 +199,16 @@ enum Picture<'a> {
     Source(&'a dyn RasterSource),
     /// The app paints the document of `size` pixels itself, through the view it is given.
     Painted { size: PixelSize, paint: AppPaint<'a, CanvasView> },
+    /// The host's frame of a document of `size` pixels, asked each layout pass with the size in points the picture is
+    /// laid out at, so the host decodes at the size shown; `frame` is this pass's answer.
+    Provided { size: PixelSize, provider: Box<dyn FnMut(Vec2) -> Option<egui::TextureId> + 'a>, frame: Option<egui::TextureId> },
 }
 
 impl Picture<'_> {
     fn size(&self) -> PixelSize {
         match self {
             Picture::Source(source) => source.size(),
-            Picture::Painted { size, .. } => *size,
+            Picture::Painted { size, .. } | Picture::Provided { size, .. } => *size,
         }
     }
 }
@@ -232,7 +236,24 @@ struct Shown {
 /// The revision each texture of a display shows, which is what the source is asked about: what changed since then.
 /// It lives as long as the display does, so a pass the display skipped loses no damage.
 #[derive(Clone, Default)]
-struct Held(HashMap<Level, Revision>);
+struct Held {
+    revisions: HashMap<Level, Revision>,
+    /// The texels of the detail textures shown, so a new detail region reads only what they do not hold
+    /// ([`RasterDisplay::detail_image`]).
+    details: Vec<KeptDetail>,
+    /// Counts the display's updates: a detail gives its texels only to the regions of a later update.
+    update: u64,
+}
+
+/// The texels of a detail texture at the revision they show.
+#[derive(Clone)]
+struct KeptDetail {
+    plan: DetailPlan,
+    revision: Revision,
+    image: Arc<ColorImage>,
+    /// The update that put it.
+    update: u64,
+}
 
 /// What a display did in a pass.
 #[derive(Debug)]
@@ -365,9 +386,17 @@ impl<'a> RasterDisplay<'a> {
     /// A display named `label` of a document of `size` pixels that the app paints itself with `paint`, given the view
     /// on screen (its `rect` is the canvas rect). The app draws the document's pixels only: the display draws the
     /// checkerboard under them and the edge around them, as for a source. A picture that covers another area than
-    /// 0..size says where with [`mapped`](Self::mapped).
+    /// 0..size says where with [`mapped`](Self::mapped). Its accessibility node bounds the picture clipped to the canvas.
     pub fn painted(label: impl Into<Label>, size: PixelSize, paint: AppPaint<'a, CanvasView>) -> Self {
         Self::of(label, Picture::Painted { size, paint })
+    }
+
+    /// A display named `label` of a document of `size` pixels whose frame `provider` gives each layout pass, asked
+    /// with the size in points the picture is laid out at on screen (through the view and any
+    /// [`mapped`](Self::mapped) frame), so a monitor decodes at the size shown; `None` shows no picture. The display
+    /// draws the checkerboard and the edge as for a source.
+    pub fn provided(label: impl Into<Label>, size: PixelSize, provider: impl FnMut(Vec2) -> Option<egui::TextureId> + 'a) -> Self {
+        Self::of(label, Picture::Provided { size, provider: Box::new(provider), frame: None })
     }
 
     fn of(label: impl Into<Label>, picture: Picture<'a>) -> Self {
@@ -461,26 +490,75 @@ impl<'a> RasterDisplay<'a> {
         let current = state.shown().filter(|texture| [texture.size.width as usize, texture.size.height as usize] == expected);
         if let Some(texture) = current {
             if matches!(state, TextureState::Ready(_)) {
-                held.0.insert(level, revision);
+                held.revisions.insert(level, revision);
                 return (texture, PixelRect::default());
             }
-            if let Some(damage) = held.0.get(&level).and_then(|since| source.damage(*since)) {
+            if let Some((since, damage)) = held.revisions.get(&level).and_then(|since| Some((*since, source.damage(*since)?))) {
                 let dirty = snap_to_texels(damage.intersect(&region), origin, factor).intersect(&region);
-                let updated = if dirty.is_empty() {
+                let at = texel_origin(dirty, origin, factor);
+                let image = (!dirty.is_empty()).then(|| Self::read_region(source, dirty, factor));
+                let updated = match &image {
                     // The pixels changed elsewhere: no texel of this texture is new, and the entry takes the revision.
-                    store.put_region(ctx, &level, revision, [0, 0], ColorImage::new([0, 0], Vec::new())).map(|texture| (texture, dirty))
-                } else {
-                    let image = Self::read_region(source, dirty, factor);
-                    store.put_region(ctx, &level, revision, texel_origin(dirty, origin, factor), image).map(|texture| (texture, dirty))
+                    None => store.put_region(ctx, &level, revision, [0, 0], ColorImage::new([0, 0], Vec::new())),
+                    Some(image) => store.put_region(ctx, &level, revision, at, image.clone()),
                 };
-                if let Some(updated) = updated {
-                    held.0.insert(level, revision);
-                    return updated;
+                if let Some(texture) = updated {
+                    held.revisions.insert(level, revision);
+                    if let Level::Detail(plan) = level
+                        && let Some(kept) = held.details.iter_mut().find(|kept| kept.plan == plan && kept.revision == since)
+                    {
+                        if let Some(image) = &image {
+                            let size = [image.width(), image.height()];
+                            blit(Arc::make_mut(&mut kept.image), [at[0] as usize, at[1] as usize], image, [0, 0], size);
+                        }
+                        kept.revision = revision;
+                    }
+                    return (texture, dirty);
                 }
             }
         }
-        held.0.insert(level, revision);
-        (store.put(ctx, level, revision, Self::read_region(source, region, factor)), region)
+        held.revisions.insert(level, revision);
+        let (image, read) = match level {
+            Level::Detail(plan) => Self::detail_image(source, held, plan, revision),
+            Level::Base(_) => (Self::read_region(source, region, factor), region),
+        };
+        (store.put(ctx, level, revision, image), read)
+    }
+
+    /// The texels of detail `plan` at the source's `revision`, and the part of its region read for them. A detail kept
+    /// from an earlier update, of the same revision and factor, that overlaps it on the same texel grid gives the texels
+    /// the two share, and only the rest is read: a pan that moves the region by a step reads that step's strip, not the
+    /// whole view again (photocraft#21699). The details of one update (a wrapping display's copies) read on their own.
+    /// The texels are kept for the next region.
+    fn detail_image(source: &dyn RasterSource, held: &mut Held, plan: DetailPlan, revision: Revision) -> (ColorImage, PixelRect) {
+        let (region, factor) = (plan.region, plan.factor);
+        let origin = [region.x0, region.y0];
+        let shared = held
+            .details
+            .iter()
+            .filter(|kept| kept.update < held.update && kept.revision == revision && kept.plan.factor == factor)
+            .find_map(|kept| shares_texels(kept.plan.region, region, factor).map(|shared| (Arc::clone(&kept.image), kept.plan.region, shared)));
+        let (image, read) = match shared {
+            None => (Self::read_region(source, region, factor), region),
+            Some((kept, from, shared)) => {
+                let mut image = ColorImage::filled(texel_extent(region, factor), Color32::TRANSPARENT);
+                let [x, y] = texel_origin(shared, origin, factor);
+                let [kx, ky] = texel_origin(shared, [from.x0, from.y0], factor);
+                blit(&mut image, [x as usize, y as usize], &kept, [kx as usize, ky as usize], texel_extent(shared, factor));
+                let mut read = PixelRect::default();
+                for strip in outside(region, shared) {
+                    let part = Self::read_region(source, strip, factor);
+                    let [x, y] = texel_origin(strip, origin, factor);
+                    let size = [part.width(), part.height()];
+                    blit(&mut image, [x as usize, y as usize], &part, [0, 0], size);
+                    read = read.union(&strip);
+                }
+                (image, read)
+            }
+        };
+        held.details.retain(|kept| kept.plan != plan);
+        held.details.push(KeptDetail { plan, revision, image: Arc::new(image.clone()), update: held.update });
+        (image, read)
     }
 
     /// Drops every texture of this display.
@@ -499,7 +577,20 @@ impl<'a> RasterDisplay<'a> {
         for (sharp, wrap) in Self::samplings() {
             Self::store(ctx, id, sharp, wrap).retain(ctx, kept);
         }
-        held.0.retain(|level, _| kept(level));
+        held.revisions.retain(|level, _| kept(level));
+        held.details.retain(|detail| plans.contains(&detail.plan));
+    }
+}
+
+/// Copies the `size` texels of `src` at `from` into `dst` at `at`, cut to both images.
+fn blit(dst: &mut ColorImage, at: [usize; 2], src: &ColorImage, from: [usize; 2], size: [usize; 2]) {
+    let width = size[0].min(src.width().saturating_sub(from[0])).min(dst.width().saturating_sub(at[0]));
+    let height = size[1].min(src.height().saturating_sub(from[1])).min(dst.height().saturating_sub(at[1]));
+    let (dst_width, src_width) = (dst.width(), src.width());
+    for row in 0..height {
+        let d = (at[1] + row) * dst_width + at[0];
+        let s = (from[1] + row) * src_width + from[0];
+        dst.pixels[d..d + width].copy_from_slice(&src.pixels[s..s + width]);
     }
 }
 
@@ -521,6 +612,20 @@ impl Component for RasterDisplay<'_> {
         if cx.resolved.label.is_empty() {
             access.role(Role::None);
         }
+        if let Some(space) = canvas_space(&cx.env) {
+            let size = self.picture.size();
+            let corners = match self.mapping {
+                Some(mapping) => mapping.corners(&space.view),
+                None => Some(space.view.quad(Rect64::new(0.0, 0.0, f64::from(size.width), f64::from(size.height)))),
+            };
+            if let Some(corners) = corners {
+                let bounds = corners.into_iter().fold(egui::Rect::NOTHING, |mut rect, point| {
+                    rect.extend_with(point);
+                    rect
+                });
+                access.bounds(bounds.intersect(space.view.rect));
+            }
+        }
     }
 
     /// Reads what changed from a source and uploads it.
@@ -530,6 +635,15 @@ impl Component for RasterDisplay<'_> {
         let Some(space) = canvas_space(&cx.env) else { return };
         let (ctx, id) = (cx.ctx.clone(), cx.id);
         let size = self.picture.size();
+        if let Picture::Provided { provider, frame, .. } = &mut self.picture {
+            // The picture's laid-out size: the lengths of its top and left edges on screen.
+            let corners = match self.mapping {
+                Some(mapping) => mapping.corners(&space.view),
+                None => Some(space.view.quad(Rect64::new(0.0, 0.0, f64::from(size.width), f64::from(size.height)))),
+            };
+            let laid_out = corners.map_or(Vec2::ZERO, |corners| Vec2::new(corners[0].distance(corners[1]), corners[0].distance(corners[3])));
+            *frame = provider(laid_out);
+        }
         let document = PixelRect::of_size(size);
         let whole = Rect64::new(0.0, 0.0, f64::from(size.width), f64::from(size.height));
         let (bounds, tiles) = match (self.mapping, self.extent) {
@@ -541,6 +655,7 @@ impl Component for RasterDisplay<'_> {
             (None, Extent::Tiled) => (document, Tiles::covering(space.view.visible(), whole)),
         };
         let mut held = std::mem::take(cx.keep::<Held>());
+        held.update = held.update.wrapping_add(1);
         let source = match &self.picture {
             Picture::Source(source) if !document.is_empty() => *source,
             // An empty document, or a picture the app paints: the display holds no textures.
@@ -644,6 +759,11 @@ impl Component for RasterDisplay<'_> {
                     painter.painter.add(mapped_mesh(&shifted(shown.view, offset), texture, factor, shown.size, mapping));
                 }
             }
+            (Picture::Provided { frame: Some(texture), .. }, _, Some(mapping), _) => {
+                for offset in shown.tiles.offsets() {
+                    painter.painter.add(mapped_mesh_uv(&shifted(shown.view, offset), *texture, 1.0, 1.0, mapping));
+                }
+            }
             (Picture::Source(_), Some(textures), None, Some(area)) => {
                 // The base shows only where no detail does, and each detail only where no later, finer one does, so a
                 // translucent pixel is blended once.
@@ -683,6 +803,16 @@ impl Component for RasterDisplay<'_> {
                     let view = shifted(shown.view, offset);
                     match (&mut *picture, textures) {
                         (Picture::Painted { paint, .. }, _) => paint.paint(&painter, view),
+                        (Picture::Provided { frame, .. }, _) => {
+                            if let Some(texture) = frame {
+                                let corners = view.quad(Rect64::new(0.0, 0.0, f64::from(shown.size.width), f64::from(shown.size.height)));
+                                let uv = [pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)];
+                                let mut mesh = Mesh::with_texture(*texture);
+                                mesh.vertices.extend(corners.iter().zip(uv).map(|(pos, uv)| Vertex { pos: *pos, uv, color: UNTINTED }));
+                                mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+                                painter.painter.add(Shape::mesh(mesh));
+                            }
+                        }
                         (Picture::Source(_), Some(_)) => {
                             if let Some(parts) = &parts {
                                 for (texture, parts) in parts {
@@ -939,15 +1069,20 @@ fn wrapped_detail_footprints(texture: CachedTexture, plan: DetailPlan, size: Pix
 /// `texture`, which holds the whole document at one texel per `factor` pixels, as a mesh of `mapping.cells` squared
 /// cells through the mapping's frame. A cell whose centre lies outside the frame's unit square is left out.
 fn mapped_mesh(view: &CanvasView, texture: CachedTexture, factor: u32, size: PixelSize, mapping: &Mapping) -> Shape {
-    let n = mapping.cells;
     let (texels_x, texels_y) = (texture.size.width as f32 * factor as f32, texture.size.height as f32 * factor as f32);
     let (u, v) = (size.width as f32 / texels_x, size.height as f32 / texels_y);
+    mapped_mesh_uv(view, texture.id, u, v, mapping)
+}
+
+/// [`mapped_mesh`] of a texture whose document part spans `u` by `v` of its texture coordinates.
+fn mapped_mesh_uv(view: &CanvasView, texture: egui::TextureId, u: f32, v: f32, mapping: &Mapping) -> Shape {
+    let n = mapping.cells;
     let placed = mapping.placed;
     let at = |s: f64, t: f64| {
         let p = mapping.frame.apply(Point64::new(placed.x0 + s * placed.width(), placed.y0 + t * placed.height()));
         view.to_screen(p)
     };
-    let mut mesh = Mesh::with_texture(texture.id);
+    let mut mesh = Mesh::with_texture(texture);
     for j in 0..=n {
         for i in 0..=n {
             let (s, t) = (f64::from(i) / f64::from(n), f64::from(j) / f64::from(n));

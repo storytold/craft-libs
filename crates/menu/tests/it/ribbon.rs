@@ -151,10 +151,10 @@ fn the_scrolling_fit_keeps_every_group_whole_and_scrolls() {
     assert!(fixture.by_label("Scroll ribbon right").is_some(), "the end chevron reaches the groups past the room");
 }
 
-/// A scrolling row that overflows ends on a whole group: no label shows under the end chevron or cut by the row's
-/// edge, and the groups before it still show.
+/// A scrolling row that overflows cuts the group at its end short of the end chevron: that group shows in part, no
+/// label shows under the chevron, and the groups before it still show.
 #[trial]
-fn an_overflowing_scrolling_row_ends_on_a_whole_group_clear_of_the_chevron() {
+fn an_overflowing_scrolling_row_cuts_its_last_group_clear_of_the_chevron() {
     const GROUPS: [(&str, [&str; 3]); 5] = [
         ("one", ["One1", "One2", "One3"]),
         ("two", ["Two1", "Two2", "Two3"]),
@@ -184,9 +184,9 @@ fn an_overflowing_scrolling_row_ends_on_a_whole_group_clear_of_the_chevron() {
         .collect();
     assert!(shown.iter().any(|run| run.text == "One1"), "the first group shows");
     for run in &shown {
-        assert!(run.rect.right() <= chevron.left() + 0.5, "{} shows clear of the end chevron", run.text);
-        assert!(run.rect.right() <= run.clip.right() + 0.5, "{} shows whole, not cut by the row's edge", run.text);
+        assert!(run.rect.intersect(run.clip).right() <= chevron.left() + 0.5, "{} shows clear of the end chevron", run.text);
     }
+    assert!(shown.iter().any(|run| run.rect.right() > run.clip.right() + 0.5), "the group at the row's end shows in part, cut");
 }
 
 /// Five three-button groups in a scrolling row.
@@ -1115,4 +1115,113 @@ fn card_ribbon_context_menu_opens_from_margin_and_row_with_consistent_anchor() {
         (margin_at.x - row_at.x).abs() < 0.5 && (margin_at.y - row_at.y).abs() < 0.5,
         "both anchor on the outer Region rect: {margin_at:?} vs {row_at:?}"
     );
+}
+
+/// The ribbon's own record locates commands that show in its
+/// scrolling row, without substituting a holder for a hidden control.
+/// Multiple settled layouts and real scroll steps are needed to check
+/// geometry throughout the ribbon's transition, rather than one frame.
+#[trial]
+fn ribbon_command_hit_rects_follow_scrolling_and_resizing() {
+    fn command(label: &str) -> CommandRef {
+        if matches!(label, "One1" | "One2") { CommandRef::new("trial.shared") } else { CommandRef::new(format!("trial.{label}")) }
+    }
+
+    let controls: Controls = Rc::new(RefCell::new(None));
+    let out = controls.clone();
+
+    let mut fixture = Fixture::new(move |ui| {
+        let tabs = [RibbonTab::new(0_usize, "Home")];
+        let look = RibbonLook::default().fit(RibbonFit::Scroll);
+
+        let shown = Ribbon::new("Ribbon", &tabs, Bind::given(0_usize)).look(look).show(ui, |row, _| {
+            for (key, labels) in &FIVE {
+                row.group(RibbonGroup::new(*key, *key, IconId::new("list").into()), |ui| {
+                    for label in labels {
+                        Button::new(*label).command(command(label)).arrangement(Arrangement::Stacked).show(ui);
+                    }
+                });
+            }
+        });
+
+        if let Some(recorded) = shown.controls {
+            *out.borrow_mut() = Some(recorded);
+        }
+    });
+
+    let query = |fixture: &Fixture, label: &str| {
+        controls.borrow().as_ref().expect("the ribbon records its controls").command_hit_rects(fixture.ctx(), &command(label))
+    };
+
+    // The full row exposes both instances of the shared command.
+    fixture.room(vec2(2000.0, 300.0));
+    fixture.settle();
+
+    let shared = query(&fixture, "One1");
+
+    assert_eq!(shared.len(), 2, "COMMAND_QUERY: both controls bound to the command are returned",);
+
+    assert_ne!(shared[0], shared[1], "distinct controls keep separate geometry",);
+
+    assert!(shared.iter().all(|rect| rect.is_positive()));
+
+    let last = query(&fixture, "Five3");
+
+    assert_eq!(last.len(), 1);
+    assert!(last[0].is_positive());
+
+    assert!(query(&fixture, "missing").is_empty(), "COMMAND_QUERY: an unrecorded command has no geometry",);
+
+    // Narrow the window until the last group is outside the clip.
+    fixture.room(vec2(420.0, 300.0));
+    fixture.settle();
+
+    assert!(fixture.by_label("Scroll ribbon right").is_some(), "the ribbon genuinely overflows",);
+
+    assert!(painted(&fixture, "One1"));
+    assert!(!query(&fixture, "One1").is_empty());
+
+    assert!(!painted(&fixture, "Five3"));
+    assert!(query(&fixture, "Five3").is_empty(), "COMMAND_QUERY: a hidden command is not a click target",);
+
+    // Use the real ribbon scroll controls to reach the last group.
+    scroll_to_end(&mut fixture);
+
+    assert!(fixture.by_label("Scroll ribbon right").is_none(), "the ribbon has reached its end",);
+
+    assert!(painted(&fixture, "Five3"));
+
+    let last = query(&fixture, "Five3");
+
+    assert_eq!(last.len(), 1, "the newly revealed command has a hit rectangle",);
+
+    assert!(last[0].is_positive());
+
+    assert!(last[0].left() >= 0.0 && last[0].right() <= 420.0, "the returned rectangle is inside the window: {:?}", last[0],);
+
+    // Command-bound controls dispatch their command instead
+    // of reporting an ordinary clicked response.
+    use craft_ui::runtime::commands::FireSource;
+    use craft_ui::runtime::frame::take_output;
+
+    let _ = take_output(fixture.ctx());
+
+    let at = last[0].center();
+
+    println!("COMMAND_CLICK | rect={:?} at={at:?}", last[0]);
+
+    fixture.click_at(at).settle();
+
+    let fired: Vec<_> = take_output(fixture.ctx()).fired.into_iter().map(|fired| (fired.command, fired.source)).collect();
+
+    println!("COMMAND_DISPATCH | {fired:?}");
+
+    assert_eq!(fired, vec![(command("Five3"), FireSource::Pointer)], "COMMAND_DISPATCH: the reported rectangle fires its own command once",);
+
+    // Enlarging the room restores the commands' geometry.
+    fixture.room(vec2(2000.0, 300.0));
+    fixture.settle();
+
+    assert_eq!(query(&fixture, "One1").len(), 2);
+    assert_eq!(query(&fixture, "Five3").len(), 1);
 }

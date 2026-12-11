@@ -300,30 +300,31 @@ fn connections_past_the_limit_are_refused_with_the_reason() {
 }
 
 /// Peers refused at the connection limit that stay connected without sending anything do not hold up the refusals after
-/// them: each drain runs to its deadline on a thread of its own, and past the cap on drains at once a refused connection
-/// closes without one.
+/// them: each drain runs on a thread of its own, and past the cap on drains at once a refused connection closes without
+/// one. The server's clock stands still, so no drain reaches the end of its linger and each one lasts until its peer
+/// closes: a refusal that waited behind a drain, or for a free drain slot, would never arrive.
 #[trial]
 fn silent_refused_peers_do_not_delay_the_next_refusal() {
-    // The server's drain deadline for a refused connection (`CLOSE_LINGER`).
-    const DRAIN: Duration = Duration::from_millis(250);
-    let (rx, server) = server::listen(0, TOKEN.into(), host()).expect("started");
+    let (rx, server, ended) = serve_counting_ends();
     let connect = || {
         let stream = TcpStream::connect(server.addr).expect("connected");
-        stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+        stream.set_read_timeout(Some(HANG)).expect("timeout");
         stream
     };
-    // Unauthenticated, so each holds its place until the authentication deadline.
+    // Unauthenticated, so each holds its place until it closes.
     let open: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| connect()).collect();
-    // More silent peers than drains may run at once; drained one after another they would take seconds.
+    // More silent peers than drains may run at once, so the later ones are refused past the cap.
     let silent: Vec<TcpStream> = (0..2 * MAX_CONNECTIONS).map(|_| connect()).collect();
-    let started = motion::now();
+    // Each reads its refusal, sending nothing, so it stays silent and its drain (if it got one) runs on.
+    for (at, peer) in silent.iter().enumerate() {
+        let refused = read_json(&mut BufReader::new(peer)).expect("a silent peer's refusal");
+        assert_eq!(refused["error"], "connection limit reached", "silent peer {at}: {refused}");
+    }
     let mut reader = BufReader::new(connect());
-    let refused = read_json(&mut reader).expect("a refusal");
-    let waited = started.elapsed();
+    let refused = read_json(&mut reader).expect("a refusal while every drain slot is held");
     assert_eq!(refused["error"], "connection limit reached", "{refused}");
-    assert!(waited < DRAIN, "the refusal waited {waited:?} behind the silent peers");
-    assert!(rx.try_recv().is_err(), "nothing was dispatched");
-    drop((open, silent));
+    drop((reader, silent, open));
+    assert!(nothing_more_dispatched(&rx, server, &ended, MAX_CONNECTIONS), "nothing was dispatched");
 }
 
 /// A first frame that is not JSON, and one with a wrong token, each get the `authentication required` refusal and the
@@ -648,6 +649,24 @@ fn authenticated(addr: SocketAddr) -> (TcpStream, BufReader<TcpStream>) {
     (stream, reader)
 }
 
+/// A complete request at the byte limit reaches the app and receives its reply.
+#[trial]
+fn a_request_at_the_limit_is_served() {
+    let (rx, server) = server::listen(0, TOKEN.into(), host()).expect("started");
+    let handler = answer_one_ping(rx);
+    let (mut stream, mut reader) = authenticated(server.addr);
+    let prefix = r#"{"id":2,"method":"test.ping","params":{"padding":""#;
+    let suffix = "\"}}\n";
+    let padding = "x".repeat(MAX_REQUEST_BYTES - prefix.len() - suffix.len());
+    let line = format!("{prefix}{padding}{suffix}");
+    assert_eq!(line.len(), MAX_REQUEST_BYTES);
+    stream.write_all(line.as_bytes()).expect("written");
+    let reply = read_json(&mut reader).expect("reply");
+    assert_eq!(reply["id"], 2);
+    assert_eq!(reply["result"], "pong");
+    handler.join().expect("handler");
+}
+
 /// A reply over `MAX_RESPONSE_BYTES` becomes an error reply with the request's id on its own line, and the next
 /// request on the connection is still served.
 #[trial]
@@ -773,4 +792,17 @@ fn idle_unauthenticated_connections_are_limited() {
     assert_eq!(read_json(&mut reader).expect("a reply")["ok"], true, "a freed slot is admitted again");
     drop((stream, reader));
     assert!(nothing_more_dispatched(&rx, server, &ended, 1));
+}
+
+/// A request's reply is a plain `Sender<ControlResponse>`: an app may swap in its own channel (to read the answer
+/// itself and pass it on later) and send on the one it took out.
+#[trial]
+fn a_requests_reply_is_a_plain_sender_the_app_can_swap() {
+    let (mut req, original) = ControlRequest::new("ui.click", json!({}));
+    let (mine, answers): (std::sync::mpsc::Sender<ControlResponse>, Receiver<ControlResponse>) = channel();
+    let taken = std::mem::replace(&mut req.reply, mine);
+    req.reply.send(json!({"ok": true, "result": "first"})).expect("the swapped-in channel takes the reply");
+    assert_eq!(answers.recv_timeout(Duration::from_secs(1)), Ok(json!({"ok": true, "result": "first"})));
+    taken.send(json!({"ok": true, "result": "passed on"})).expect("the original sender still reaches the transport");
+    assert_eq!(original.recv_timeout(Duration::from_secs(1)), Ok(json!({"ok": true, "result": "passed on"})));
 }
