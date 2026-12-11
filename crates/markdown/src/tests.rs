@@ -791,6 +791,30 @@ fn nested_items_share_their_outline_but_adjacent_root_lists_do_not() {
 }
 
 #[test]
+fn nested_list_after_a_table_keeps_its_own_start_and_kind() {
+    use craft_wordmodel::section::NumFormat;
+
+    for (source_tail, start, bullet, expected) in [("8) B\n   9) C", 8, false, ["8. B", "9. C"]), ("- B\n   - C", 1, true, ["- B", "- C"])] {
+        let input = format!("1. Parent\n\n   3. A\n\n   | H |\n   | - |\n   | x |\n\n   {source_tail}\n2. Next\n");
+        let doc = import(&input);
+        assert!(matches!(&*doc.body[2], craft_wordmodel::Block::Table(_)));
+        let numbers: Vec<_> = doc.body.iter().filter_map(|block| block.as_para()?.props.numbering).collect();
+        let [root, a, b, c, next] = numbers.as_slice() else { panic!("expected five numbered paragraphs") };
+        assert_eq!((root.level, a.level, b.level, c.level, next.level), (0, 1, 1, 1, 0));
+        assert_eq!((a.num, next.num), (root.num, root.num));
+        assert_eq!(b.num, c.num);
+        assert_ne!(b.num, a.num);
+        assert_eq!(doc.numbering.level(a.num, a.level).unwrap().start, 3);
+        let b_level = doc.numbering.level(b.num, b.level).unwrap();
+        assert_eq!(b_level.start, start);
+        assert_eq!(b_level.format == NumFormat::Bullet, bullet);
+        let markdown = export(&doc);
+        let lines: Vec<_> = markdown.lines().map(str::trim_start).filter(|line| !line.is_empty()).collect();
+        assert_eq!(lines, ["1. Parent", "3. A", "| H |", "| --- |", "| x |", expected[0], expected[1], "2. Next"]);
+    }
+}
+
+#[test]
 fn many_adjacent_lists_make_distinct_word_numbering_instances() {
     let mut markdown = String::new();
     for index in 0..128 {
@@ -1126,8 +1150,20 @@ fn an_items_further_paragraph_round_trips() {
     assert!(md.contains("\n\n   More"), "{md}");
     assert_eq!(shape(&import(&md)), rows, "{md}");
     // A numbered sublist after an item's further paragraph starts again.
-    let md = export(&import("1. One\n    1. a\n    2. b\n\n   More\n\n    1. c\n"));
-    assert!(md.contains("\n    1. c"), "{md}");
+    let source = "1. One\n    1. a\n    2. b\n\n   More\n\n    1. c\n    2. d\n2. Two\n";
+    let d = import(source);
+    let rows = shape(&d);
+    let texts: Vec<_> = rows.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(texts, ["One", "a", "b", "More", "c", "d", "Two"]);
+    assert_eq!(rows[0].1, rows[6].1, "the root list continues");
+    assert_eq!(rows[0].1, rows[1].1, "the first sublist belongs to the root numbering outline");
+    assert_eq!(rows[1].1, rows[2].1, "the first sublist continues");
+    assert_eq!((rows[3].1, rows[3].2), (None, Some(36.0)), "More is still in the parent item");
+    assert_eq!(rows[4].1, rows[5].1, "the second sublist continues");
+    assert_ne!(rows[2].1, rows[4].1, "the second sublist restarts");
+    let md = export(&d);
+    assert!(md.contains("\n    1. a\n    2. b\n\n   More\n\n    1. c\n    2. d\n2. Two"), "{md}");
+    assert_eq!(shape(&import(&md)), rows, "{md}");
 }
 
 /// A code block, quote or heading inside a list item is no item of its own: it gets no number,

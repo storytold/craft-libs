@@ -427,6 +427,7 @@ fn code_para(line: &str) -> FBlock {
 
 /// Parse block structure within the given list item, if any.
 fn parse_blocks(lines: &[String], depth: usize, parent: Option<ListInfo>, refs: &Refs, state: &ParseState) -> Vec<FBlock> {
+    let mut independent_sublist = false;
     let mut out = Vec::new();
     let mut para: Vec<String> = Vec::new();
     let mut i = 0;
@@ -545,6 +546,7 @@ fn parse_blocks(lines: &[String], depth: usize, parent: Option<ListInfo>, refs: 
                 }
                 if !table.rows.is_empty() {
                     out.push(FBlock::Table(table));
+                    independent_sublist = true;
                 }
                 continue;
             }
@@ -553,7 +555,12 @@ fn parse_blocks(lines: &[String], depth: usize, parent: Option<ListInfo>, refs: 
             && (para.is_empty() || ((!m.ordered || m.start == 1) && !is_blank(t.get(m.len..).unwrap_or(""))))
         {
             flush_para(&mut para, &mut out, depth, refs);
+            // The first sublist can share its parent's outline. Another list in the
+            // same item starts a new run, even if it uses the same marker after prose.
+            // Tables also break the model's list run.
+            let parent = parent.map(|item| if independent_sublist { ListInfo { list: state.list_id(), ..item } } else { item });
             i = parse_list(lines, i, depth, parent, &mut out, refs, state);
+            independent_sublist = true;
             continue;
         }
         para.push(line.clone());
