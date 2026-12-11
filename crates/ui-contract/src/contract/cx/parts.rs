@@ -7,6 +7,7 @@ use crate::primitives::sensing::PartDecl;
 use crate::runtime::focus::FocusShape;
 use crate::runtime::memory::{MemoryStage, Slot};
 use craft_behavior::{Axis, Cursor, CursorIcon, Flow, HitLevel, HitPriority, HitShape, PartKey, PartRef, Roving, ScrollSpan, Sense};
+use craft_keymap::Mods;
 use craft_theme::Flags;
 use egui::{Id, Rect};
 use std::fmt::Debug;
@@ -97,6 +98,14 @@ pub(crate) struct PartExtras {
 }
 
 impl PartBuilder<'_> {
+    /// Takes only primary presses with exactly `mods` at button down; hover follows the held modifiers.
+    /// The rule is recorded with the shape, so a same-batch modifier release keeps its press route.
+    /// Other buttons and nonmatching primary presses reach the ordinary shapes underneath.
+    pub fn primary_modifiers(self, mods: Mods) -> Self {
+        self.decl.primary_modifiers = Some(mods);
+        self
+    }
+
     /// Send a passed drag to the enclosing arena root or one of its draggable parts, retaining clicks on this part.
     /// Declare `CLICK | PASSES_DRAG` as the part's sense.
     pub fn drag_to_root(self) -> Self {
