@@ -84,5 +84,9 @@ mod av1;
 #[path = "theora.rs"]
 mod theora;
 
+#[cfg(feature = "vc2")]
+#[path = "vc2.rs"]
+mod vc2;
+
 #[path = "track/main.rs"]
 mod track;
