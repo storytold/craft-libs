@@ -26,6 +26,7 @@ fn the_host_labels_replace_the_panel_numbering() {
     let hosted = shown(Some(vec![Some("Ctrl+~".into()), Some("Ctrl+1".into()), None]));
     assert!(hosted.iter().any(|text| text == "Ctrl+~") && hosted.iter().any(|text| text == "Ctrl+1"), "the host's labels show: {hosted:?}");
     assert!(!own.iter().any(|text| text == "Ctrl+~"), "the label came from the host");
-    let numbered = |texts: &[String]| texts.iter().filter(|text| text.chars().last().is_some_and(|c| c.is_ascii_digit()) && text.len() > 1).count();
-    assert!(numbered(&hosted) < numbered(&own), "a row the host leaves without a label shows none: {hosted:?} vs {own:?}");
+    // The Alpha row's own number (the third numbered row, 4) must not come back when the host leaves it unlabelled.
+    let alpha_default = own.iter().find(|text| text.ends_with('4')).expect("without labels Alpha 1 shows its own number");
+    assert!(!hosted.contains(alpha_default), "a row the host leaves without a label shows none: {hosted:?}");
 }
