@@ -1221,7 +1221,12 @@ impl Component for TrackRow<'_> {
             match events.step.take() {
                 Some(LaneStep::Set(edit)) => cx.set(edit),
                 Some(LaneStep::Propose(edit)) => cx.propose(edit),
-                Some(LaneStep::Commit) => cx.commit(),
+                Some(LaneStep::Commit(landed)) => {
+                    if let Some(edit) = landed {
+                        cx.propose(edit);
+                    }
+                    cx.commit();
+                }
                 Some(LaneStep::Cancel(reason)) => cx.cancel(reason.into()),
                 None => {}
             }
