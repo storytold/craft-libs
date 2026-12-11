@@ -244,6 +244,18 @@ fn the_windows_preview_names_the_finishing() {
     );
 }
 
+#[trial]
+fn a_saved_finishings_option_gives_way_to_the_jobs_staple_or_punch() {
+    let sent = |finishing: Finishing| {
+        let job = Job { options: vec![("Finishings".into(), "3".into())], ..job(finishing) };
+        crate::lp_args(&job).contains(&"Finishings=3".to_string())
+    };
+    assert!(sent(Finishing::default()));
+    assert!(sent(bin("face-down")));
+    assert!(!sent(staple(Staple::TopLeft)));
+    assert!(!sent(punch(Edge::Left, None)));
+}
+
 /// Bin names that Windows matches without case but that are not IPP keywords (RFC 8011 §5.1.4).
 const NOT_KEYWORDS: [&str; 6] = ["Stacker_1", "face-Down", "1tray", "-bin", ".bin", "_bin"];
 
