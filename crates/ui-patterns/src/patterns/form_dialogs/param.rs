@@ -705,6 +705,7 @@ pub(crate) struct RowOptions {
     /// A number row takes no typed decimal separator ([`Param::refuse_typed_decimal`]).
     refuse_typed_decimal: bool,
     numeric_only: bool,
+    refuse_letters: bool,
     clamp_display: bool,
     alert_decimals: Option<usize>,
     /// A number row writes every decimal of its step, zeros included ([`Param::keep_decimals`]).
@@ -1363,6 +1364,14 @@ impl Param {
         self
     }
 
+    /// Limits plain number-row insertions to decimal digits, the locale decimal mark and `+ - * /`: letters are refused,
+    /// typed arithmetic such as `100/2` still reads. The parser is unchanged.
+    #[must_use]
+    pub fn refuse_letters(mut self) -> Self {
+        self.options.get_or_insert_default().refuse_letters = true;
+        self
+    }
+
     /// Shows a plain number row held to its bounds, retaining an untouched stored value in the result.
     #[must_use]
     pub fn clamp_display(mut self) -> Self {
@@ -1994,6 +2003,10 @@ impl RowOptions {
 
     pub(crate) fn numeric_only(&self) -> bool {
         self.numeric_only
+    }
+
+    pub(crate) fn refuse_letters(&self) -> bool {
+        self.refuse_letters
     }
 
     pub(crate) fn clamp_display(&self) -> bool {

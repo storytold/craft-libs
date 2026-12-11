@@ -4538,3 +4538,32 @@ fn numeric_only_named_fields_filter_letters_and_leave_default_name_typing_availa
         }
     }
 }
+
+/// A letter-refusing field drops letters from typed and pasted text but keeps `+ - * /`, so typed arithmetic still reads.
+#[trial]
+fn refuse_letters_keeps_typed_and_pasted_arithmetic_and_drops_letters() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    for paste in [false, true] {
+        for (typed, draft, expected) in [("100/2", "100/2", 50.0), ("10+5", "10+5", 15.0), ("3*4", "3*4", 12.0), ("q1a0/b2", "10/2", 5.0)] {
+            let value = Rc::new(Cell::new(Some(START)));
+            let shown = value.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut now = shown.get();
+                NumberField::new("Opacity", Bind::bound(&mut now)).range(0.0..=1000.0).refuse_letters(true).show(ui);
+                shown.set(now);
+            });
+            fixture.settle();
+            let field = fixture.by_label("Opacity").expect("the number field");
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).settle();
+            if paste {
+                fixture.frame(vec![Event::Paste(typed.into())]).settle();
+            } else {
+                fixture.type_text(typed).settle();
+            }
+            assert_eq!(fixture.tree().value_of(field.node), Some(draft), "{typed:?}, paste {paste}");
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(value.get(), Some(expected), "{typed:?}, paste {paste}");
+        }
+    }
+}
