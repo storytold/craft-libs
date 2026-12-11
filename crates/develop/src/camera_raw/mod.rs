@@ -1671,14 +1671,16 @@ mod tests {
 
         // Luminance Contrast and Color Smoothness above the middle blur again, wider: their reach is in the input too.
         let wider = cr! { detail.clone() => noise_luminance_contrast: 100.0, noise_color_smoothness: 90.0 };
-        for p in [detail.clone(), cr! { detail => whites: 32.0, blacks: -28.0, contrast: 25.0 }, wider] {
+        // Color Smoothness's blur reaches past these crops' input to the frame's edge, so only the first two must start
+        // inside the frame.
+        for (k, p) in [detail.clone(), cr! { detail => whites: 32.0, blacks: -28.0, contrast: 25.0 }, wider].into_iter().enumerate() {
             let points = PreparedRegionDevelop::new(&frame, frame_size, &p, &inputs);
             let mut whole = frame.clone();
             super::develop(&mut whole, width, height, &p, &inputs, false);
             for (origin, size) in [([385, 377], [27, 22]), ([410, 388], [22, 25])] {
                 let output = DevelopRegion { frame_size, origin, size };
                 let input = output.required_input(&p, &inputs).unwrap();
-                assert!(input.origin.iter().all(|&x| x > 0), "this crop must exercise nonzero origins");
+                assert!(k == 2 || input.origin.iter().all(|&x| x > 0), "this crop must exercise nonzero origins");
                 let mut part = take(&frame, input);
                 let mut underpadded = input;
                 underpadded.origin[0] += 1;
