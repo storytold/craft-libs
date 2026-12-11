@@ -959,6 +959,8 @@ pub struct ClipLane<'a> {
     modifier_tools: Vec<(craft_keymap::Mods, TimelineTool)>,
     /// The track line's named levels ([`level_scale`](Self::level_scale)).
     levels: &'a [(f32, Label)],
+    /// Each clip's hint ([`hints`](Self::hints)).
+    hints: Option<&'a dyn Fn(ClipId) -> Option<Label>>,
     /// The width of the levels' gutter, measured from their names in the pass's `parts`.
     gutter: f32,
     /// What the lane on its own reported in its pass.
@@ -1002,6 +1004,7 @@ impl<'a> ClipLane<'a> {
             base_tool: TimelineTool::Selection,
             modifier_tools: Vec::new(),
             levels: &[],
+            hints: None,
             gutter: 0.0,
             events: ClipLaneEvents::default(),
             edit: None,
@@ -1029,6 +1032,16 @@ impl<'a> ClipLane<'a> {
     #[must_use]
     pub fn modifier_tool(mut self, mods: craft_keymap::Mods, tool: TimelineTool) -> Self {
         self.modifier_tools.push((mods, tool));
+        self
+    }
+
+    /// Each clip's hint, the host's text for what the clip is and does (a music editor's "Double-click to open the
+    /// pattern"): `hints` gives a clip's, or `None` for a clip with none. The hint is the tooltip of the clip's body, so
+    /// it is the frame's hovered hint while the pointer is on the clip (the hint well reads it) and the description of
+    /// the clip's access node.
+    #[must_use]
+    pub fn hints(mut self, hints: &'a dyn Fn(ClipId) -> Option<Label>) -> Self {
+        self.hints = Some(hints);
         self
     }
 
@@ -1203,6 +1216,10 @@ impl<'a> ClipLane<'a> {
                 Some(cursor) => part.cursor(cursor),
                 None => part,
             };
+            let part = match self.hints.and_then(|hints| hints(clip.id)) {
+                Some(hint) => part.tooltip(hint),
+                None => part,
+            };
             if self.selection.contains(&clip.id) {
                 part.selected();
             }
@@ -1299,6 +1316,9 @@ impl<'a> ClipLane<'a> {
             }
             node.name = Name::Text(clip.name.to_owned());
             node.value(format!("{} {}", format_time(clip.range.start, &axis.format), format_time(clip.range.duration, &axis.format)));
+            if let Some(hint) = self.hints.and_then(|hints| hints(clip.id)) {
+                node.description = Some(hint.as_str().to_owned());
+            }
         }
         // A copy's ghost has no parts: its node takes its bounds from the drawn body.
         for (clip, body) in self.copies.iter().filter_map(|clip| Some((clip, geometry.body(clip)?))) {

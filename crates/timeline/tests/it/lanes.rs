@@ -276,6 +276,41 @@ enum Stop {
     Disabled,
 }
 
+/// A clip's hint is the frame's hovered hint while the pointer rests on the clip, as a hint well reads it after the lane
+/// shows; a clip with no hint leaves the record empty.
+#[trial]
+fn a_clips_hint_is_the_hovered_hint_over_it() {
+    use craft_timeline::ui::ClipLane;
+    use craft_timeline::{ClipId, ClipInfo, TrackId};
+    use craft_ui::runtime::env::Label;
+    const HINT: &str = "Double-click to open the pattern";
+    let read: Rc<RefCell<Option<std::sync::Arc<str>>>> = Rc::new(RefCell::new(None));
+    let seen = read.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let clip = |id: u64, name: &'static str, from: f64, to: f64| ClipInfo {
+            id: ClipId(id),
+            track: TrackId(1),
+            range: TimeRange::from_bounds(seconds(from), seconds(to)),
+            name,
+            enabled: true,
+            ..Default::default()
+        };
+        let clips = [clip(1, "Hinted", 1.0, 3.0), clip(2, "Plain", 4.0, 6.0)];
+        let hint = |id: ClipId| (id == ClipId(1)).then(|| Label::from(HINT));
+        let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
+        TimelineView::new("Timeline", view, format(), seconds(10.0)).strip().show(ui, |ui, _| {
+            ClipLane::new(&clips).hints(&hint).show(ui);
+        });
+        *seen.borrow_mut() = craft_ui::contract::tooltip::hovered_hint(ui.ctx());
+    });
+    fixture.room(vec2(900.0, 160.0)).settle();
+    for (name, wanted) in [("Hinted", Some(HINT)), ("Plain", None)] {
+        let at = fixture.by_label(name).expect("the clip").rect.center();
+        fixture.frame(vec![craft_ui::testing::pointer::moved(at)]).idle(1);
+        assert_eq!(read.borrow().as_deref(), wanted, "over {name}");
+    }
+}
+
 /// A secondary click on a lane reports the time under it with what it asked about, under a tool and under none: on a
 /// clip the time lies inside the clip, later for a click further on; on the empty lane it is the gap's own time.
 #[trial]

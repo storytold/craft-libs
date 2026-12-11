@@ -133,6 +133,15 @@ fn clip_lane_level_scale(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .unwrap_or_default()
 }
 
+/// A lane whose clips carry the host's hints: resting on a clip shows its hint as the clip's tooltip and in the hint
+/// well; the second clip has none.
+#[story(ClipLane<'static>, covers = [], title = "Clip hints")]
+fn clip_lane_hints(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let clips = [clip(1, "Verse", 0.5, 4.5), clip(2, "Hit", 5.0, 6.0)];
+    let hint = |id: ClipId| (id == ClipId(1)).then(|| Label::from("Double-click to open the pattern"));
+    show_lane(ui, data, &clips, false, |lane| lane.hints(&hint))
+}
+
 /// A lane whose clips carry the menu arrow in their name band: a wide clip shows it at its band's end, and a clip too
 /// narrow for it shows none.
 #[story(ClipLane<'static>, covers = [], title = "Clip menu button")]
