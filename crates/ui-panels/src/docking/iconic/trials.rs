@@ -24,6 +24,7 @@ use crate::tabs::PanelTabLook;
 use crate::testing::memory::global;
 use crate::testing::relations::{equals_token, grows_with};
 use crate::testing::{Fixture, trial};
+use crate::text::TextField;
 use craft_behavior::dock::{Action, Column, DockEdge, Group, Layout, Node};
 use craft_behavior::overlay::Side;
 use craft_behavior::{DockSide, IconId};
@@ -295,16 +296,20 @@ fn a_key_command_leaves_the_open_flyout_and_the_focus_in_it() {
 }
 
 /// A group at `rect` with a host button in its header, before its tab strip (as an app's Cycle Display Sizes button
-/// shows there), and a button in its body; it reports the two buttons' ids.
+/// shows there), and a search field and a button in its body; it reports the two buttons' ids.
 fn host_group(ui: &mut egui::Ui, rect: Rect, header: &Cell<Option<Id>>, body: &Cell<Option<Id>>) {
     let titles = Titles::from_content(vec![PanelTitle::new(PanelKey::new(1), "Swatches")]);
     let group = DockGroup::new(1usize, titles, PanelKey::new(1))
         .extra(|ui, _| header.set(Some(IconButton::new(IconId::new("settings")).label("Cycle").show(ui).id)));
-    group.show_at(ui, rect, |ui, _| body.set(Some(Button::new("Snap").show(ui).id)));
+    group.show_at(ui, rect, |ui, _| {
+        let mut search = String::new();
+        TextField::new("Search", Bind::bound(&mut search)).show(ui);
+        body.set(Some(Button::new("Snap").show(ui).id));
+    });
 }
 
-/// A click on an icon opens its flyout with the focus on the first stop of the group's body, not on a host button
-/// before the tab strip in the group's header.
+/// A click on an icon opens its flyout with the focus on the first control of the group's body: not on a host button
+/// before the tab strip in the group's header, and not in a field a key would type into.
 #[trial]
 fn an_opened_flyout_focuses_its_panels_body_not_the_groups_header() {
     let (open, header, body) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(None)), Rc::new(Cell::new(None)));
@@ -331,7 +336,7 @@ fn an_opened_flyout_focuses_its_panels_body_not_the_groups_header() {
     let (header, body) = (header.get().expect("the group's header shows its host button"), body.get().expect("the body shows its stop"));
     let focused = fixture.focused_stop().map(|(id, _)| id);
     assert_ne!(focused, Some(header), "the header's host button does not take the focus");
-    assert_eq!(focused, Some(body), "the body's first stop takes the focus");
+    assert_eq!(focused, Some(body), "the body's first control after its search field takes the focus");
 }
 
 /// The button inside the popover the flyout's panel opens on the dialog host.

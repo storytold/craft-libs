@@ -5,6 +5,7 @@ use crate::contract::{
     BodyCx, Common, Component, Container, ContainerProps, Cx, Mount, NoValue, Outcome, Overlay, OverlayUi, Pad, PaintUi, PopupHandle, Role,
     SizeLimits, Sizing,
 };
+use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::style::{ComponentStyle, Corners, StyleCx, SurfaceKind};
 use craft_behavior::overlay::Side;
 use craft_behavior::{Metrics, Sense};
@@ -114,8 +115,10 @@ impl Flyout {
         let bounded = self.within.is_finite();
         let least = if bounded { self.least.min(self.within.size().max(Vec2::ZERO)) } else { self.least };
         // A float place as well as the caller's position: the placement pins no edge, so the edge set alone decides
-        // the grips. The host's binding opens and closes the flyout, so a command leaves it open.
+        // the grips. The host's binding opens and closes the flyout, so a command leaves it open. The flyout opens with
+        // the focus on its panel's first control, not in a text field, so the app's shortcuts keep working.
         let overlay = Overlay::popover()
+            .focus(FocusPolicy::POPUP.initial(Initial::Control))
             .place(Place::Float(FloatPlace::at(top_left)))
             .placed_at(top_left)
             .size_limits(SizeLimits::at_least(least))
