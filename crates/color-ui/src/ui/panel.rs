@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use craft_behavior::{EditEvent, GestureId, GesturePhase, IconId, Mixed};
 use craft_cms::convert::CmykConverter;
-use craft_theme::{ChannelPrecision, ColorModel, HsbModel, LabModel, ModelValues, RgbModel, Srgba};
+use craft_theme::{Channel, ChannelPrecision, ColorModel, HsbModel, LabModel, ModelValues, RgbModel, Srgba};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
     Bind, CommandSet, Gap, Held, LabelScheme, NoValue, Outcome, Pattern, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, Sizing,
@@ -421,17 +421,72 @@ struct Kept {
     colors_opening: Option<(GestureId, [PickedColor; 2])>,
     /// The ramp gesture in progress picks for the colour not edited.
     other: bool,
+    /// The channel drag that moves the other channels with it, while Shift or Command is held.
+    tandem: Option<Tandem>,
+}
+
+/// A channel drag that moved the other channels with Shift or Command held: while it is held, they follow the dragged
+/// one, scaled from the values the colour had when the modifier went down.
+#[derive(Clone, Copy, Debug)]
+struct Tandem {
+    /// The model, colour and channel dragged.
+    slot: (&'static str, usize, usize),
+    /// The values when the modifier went down; `None` once it went up again in the same drag.
+    anchor: Option<ModelValues>,
+}
+
+/// The rule of `ch`, a channel of `model`, as its row shows it: Web Color rows step by the web levels, on the 0 to 1
+/// scale for a model that keeps exact f32 values.
+fn row_rule(model: &dyn ColorModel, ch: &Channel, web: bool) -> ChannelRule {
+    let mut rule = ChannelRule::in_model(model, ch);
+    if web {
+        rule.step = WEB_STEP;
+        if rule.round_trip_f32 {
+            rule.range = 0.0..=1.0;
+            rule.step = 1.0 / (WEB_LEVELS - 1) as f64;
+        }
+    }
+    rule
+}
+
+/// `anchor` with channel `channel` at `x` and the others moved with it: scaled by the ratio the channel moved, or, for a
+/// channel that was at zero or when the dragged one was, shifted by the same amount. Each stays in its range and, for
+/// Web Color, on the web levels. Back at its start, the dragged channel gives back `anchor` itself, so a channel that
+/// was off the web levels returns where it was. The start is compared at the f32 precision `anchor` holds, as a level the
+/// slider gives in f64 (3/5, say) is not the f32 it was read from.
+fn tandem_values(model: &dyn ColorModel, anchor: ModelValues, channel: usize, x: f64, web: bool) -> ModelValues {
+    let from = f64::from(anchor.values[channel]);
+    if x as f32 == anchor.values[channel] {
+        return anchor;
+    }
+    let mut values = anchor;
+    for (j, ch) in model.channels().iter().enumerate() {
+        let v = if j == channel {
+            x
+        } else {
+            let v = f64::from(anchor.values[j]);
+            let v = if from > 0.0 && v > 0.0 { v * x / from } else { v + x - from };
+            let rule = row_rule(model, ch, web);
+            let v = if web { (v / rule.step).round() * rule.step } else { v };
+            let range = rule.range;
+            v.clamp(*range.start(), *range.end())
+        };
+        values.values[j] = v as f32;
+    }
+    values
 }
 
 /// The Color panel.
 ///
-/// - Wells: the foreground over the background (`SwatchPair`), the edited one framed; a click on the other well makes
+/// - Wells: the foreground and background (`SwatchPair`); `ForegroundBackground` keeps the foreground in front and
+///   frames the edited one, `FillStroke` draws the edited one in front; a click on the other well makes
 ///   it the edited one ([`ColorPanelState::background`]); a click on the edited one asks for the picker. The swap and default buttons
 ///   are the pair's.
 /// - Views: Hue Cube and Brightness Cube are `ColorArea` and `ColorStrip` (hue or brightness in the strip); Color
 ///   Wheel is `ColorWheel`; the slider modes are the channel rows of that model (Grayscale is [`GrayModel`], CMYK is
 ///   [`CmykModel`] through the converter, Web Color is RGB with sliders that snap to web colours). Slider values show
-///   rounded to whole numbers, as Photoshop's fields.
+///   rounded to whole numbers, as Photoshop's fields. In RGB, CMYK and Web Color, a slider dragged with Shift or
+///   Command held moves the other channels with it, in proportion, from the values when the modifier went down.
 /// - Warnings: in the slider modes, the out-of-gamut and web-colour chips under the wells, the cubes the gamut chip
 ///   only; a click takes the nearest colour.
 /// - Ramp: in the slider modes, a `ColorRamp` of the chosen kind; a press picks for the edited well, Alt picks for the
@@ -943,7 +998,7 @@ impl ColorPanelMenu {
 struct Body<'a> {
     /// The colour the panel edits.
     target: PanelTarget,
-    /// The well in front, which `target` follows.
+    /// The edited well, which `target` follows.
     active: Well,
     layout: ColorPanelLayout,
     colors: [Srgba; 2],
@@ -1021,6 +1076,12 @@ impl Body<'_> {
         self.inputs.edited.is_none_or(Option::is_some)
     }
 
+    /// `value` for a row, the hex field or the readout to show, or `Mixed` when the host gave `edited(None)`: the
+    /// fields then show no number, not the well's colour.
+    fn shown<T>(&self, value: T) -> Mixed<T> {
+        if self.enabled() { Mixed::Same(value) } else { Mixed::Mixed }
+    }
+
     fn push(&mut self, target: PanelTarget, event: EditEvent<PickedColor>) {
         self.events.push((target, event));
     }
@@ -1047,8 +1108,9 @@ impl Body<'_> {
         top.show(ui, |ui, _| {
             Stack::new().show(ui, |ui, _| {
                 self.wells(ui);
-                // The cubes show the out-of-gamut chip only: the web-colour chip is for Web Color.
-                if mode.is_sliders() || mode.is_cube() {
+                // The cubes show the out-of-gamut chip only: the web-colour chip is for Web Color. A host's
+                // `edited(None)` has no colour to warn about.
+                if self.enabled() && (mode.is_sliders() || mode.is_cube()) {
                     self.warnings(ui, mode == ColorPanelMode::WebColorSliders);
                 }
             });
@@ -1066,31 +1128,33 @@ impl Body<'_> {
     }
 
     /// The channel rows of the slider `mode`. They stand as close as Photoshop's, their letters, fields and units in
-    /// shared columns.
+    /// shared columns, disabled for a host's `edited(None)`.
     fn mode_rows(&mut self, ui: &mut Ui, mode: ColorPanelMode) {
-        let rgb = self.rgb;
-        FieldGroup::new(mode.label(self.words)).labels(LabelScheme::Inspector).gap(Gap::Tight).show(ui, |ui, _| match mode {
-            ColorPanelMode::GrayscaleSlider => self.rows(ui, &GrayModel, false),
-            ColorPanelMode::RgbSliders => self.rows(ui, rgb, false),
-            ColorPanelMode::CmykSliders => self.rows(ui, &CmykModel::new(self.converter.clone()), false),
-            ColorPanelMode::LabSliders => self.rows(ui, &LabModel, false),
-            ColorPanelMode::WebColorSliders => self.rows(ui, rgb, true),
-            _ => self.rows(ui, &HsbModel, false),
+        let (rgb, enabled) = (self.rgb, self.enabled());
+        let group = FieldGroup::new(mode.label(self.words)).labels(LabelScheme::Inspector).gap(Gap::Tight).enabled(enabled);
+        group.show(ui, |ui, _| match mode {
+            ColorPanelMode::GrayscaleSlider => self.rows(ui, &GrayModel, false, false),
+            ColorPanelMode::RgbSliders => self.rows(ui, rgb, false, true),
+            ColorPanelMode::CmykSliders => self.rows(ui, &CmykModel::new(self.converter.clone()), false, true),
+            ColorPanelMode::LabSliders => self.rows(ui, &LabModel, false, false),
+            ColorPanelMode::WebColorSliders => self.rows(ui, rgb, true, true),
+            _ => self.rows(ui, &HsbModel, false, false),
         });
     }
 
-    /// The foreground over the background (the host's wells when it gave them): a click on the other well edits it, a
-    /// click on the edited one asks for the picker. `FillStroke` adds the pair's swap and default buttons, named by the
-    /// host's [`ColorPanel::buttons`] when it gave them.
+    /// The foreground and background wells (the host's wells when it gave them): a click on the other well edits it, a
+    /// click on the edited one asks for the picker. `ForegroundBackground` keeps the foreground in front and frames the
+    /// edited chip; `FillStroke` draws the edited well in front and adds the pair's swap and default buttons, named by
+    /// the host's [`ColorPanel::buttons`] when it gave them.
     fn wells(&mut self, ui: &mut Ui) {
         let was = self.active;
         let mut active = was;
         let wells = self.inputs.wells.cloned().unwrap_or_else(|| {
             [PairWell::new(self.words.foreground.clone(), self.colors[0]), PairWell::new(self.words.background.clone(), self.colors[1])]
         });
-        let pair = SwatchPair::<()>::new(self.words.wells.clone(), wells, Bind::bound(&mut active)).popover(false).frame_active(true);
+        let pair = SwatchPair::<()>::new(self.words.wells.clone(), wells, Bind::bound(&mut active)).popover(false);
         let pair = match self.layout {
-            ColorPanelLayout::ForegroundBackground => pair,
+            ColorPanelLayout::ForegroundBackground => pair.frame_active(true),
             ColorPanelLayout::FillStroke => {
                 let [swap, default] =
                     self.inputs.buttons.cloned().unwrap_or_else(|| [self.words.swap_colors.clone(), self.words.default_colors.clone()]);
@@ -1113,6 +1177,8 @@ impl Body<'_> {
     }
 
     /// The out-of-gamut chip and, for Web Color, the web-colour chip under the wells, each its icon beside a small swatch.
+    /// With neither, the room of one chip stays empty, so the rows beside the wells do not move while a drag takes the
+    /// color in and out of gamut.
     fn warnings(&mut self, ui: &mut Ui, web: bool) {
         let color = self.color();
         let rgb = [color.r, color.g, color.b];
@@ -1125,6 +1191,9 @@ impl Body<'_> {
             warnings.push(ColorWarning::web_colors(self.dialog.not_web_color.clone(), nearest(near)));
         }
         Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+            if warnings.is_empty() {
+                let _ = ColorWarningChip::space().arrangement(ColorWarningArrangement::Beside).show(ui);
+            }
             for warning in warnings.clone() {
                 if ColorWarningChip::new(&warning).arrangement(ColorWarningArrangement::Beside).show(ui).clicked {
                     let picked = PickedColor { color: warning.nearest().with_alpha(color.a), model: None };
@@ -1235,31 +1304,88 @@ impl Body<'_> {
         );
     }
 
+    /// An edit of channel `channel` of `current` from a row whose other channels can follow it. While `together`
+    /// (Shift or Command held), a drag moves them with it, from the values when the modifier went down
+    /// ([`tandem_values`]); after the modifier goes up the channel moves alone again. A drag that moved them reports
+    /// the gesture's `start` as the before of its commit or cancel. Only a drag with the pointer `pressed` starts moving
+    /// them; a drag that never did, a wheel turn, a typed value and a key step move the channel alone.
+    fn tandem_event(
+        &mut self,
+        model: &dyn ColorModel,
+        (current, start): (ModelValues, ModelValues),
+        channel: usize,
+        (together, pressed): (bool, bool),
+        web: bool,
+        event: EditEvent<f64>,
+    ) {
+        let slot = (model.id(), self.target.index(), channel);
+        let kept = self.kept.tandem.filter(|tandem| tandem.slot == slot);
+        let anchor = if together { Some(kept.and_then(|tandem| tandem.anchor).unwrap_or(current)) } else { None };
+        let moved = |x: f64| match anchor {
+            Some(anchor) => tandem_values(model, anchor, channel, x, web),
+            None => {
+                let mut values = current;
+                values.values[channel] = x as f32;
+                values
+            }
+        };
+        let event = match event {
+            // A drag the pointer began with the modifier held is a tandem from its start, so a commit that comes with
+            // no update between still moves the other channels.
+            event @ EditEvent::Begin { .. } if together && pressed => {
+                self.kept.tandem = Some(Tandem { slot, anchor });
+                return self.channel_event(model, current, channel, event);
+            }
+            EditEvent::Update { id, value, .. } if (together && pressed) || kept.is_some() => {
+                self.kept.tandem = Some(Tandem { slot, anchor });
+                EditEvent::update(id, moved(value))
+            }
+            EditEvent::Commit { id, after, .. } if (together && pressed) || kept.is_some() => {
+                self.kept.tandem = None;
+                EditEvent::commit(id, Mixed::Same(start), moved(after))
+            }
+            // A cancel that moved the document (a host change) carries no before; one that did not restores the start.
+            EditEvent::Cancel { id, reason, before, .. } if kept.is_some() => {
+                self.kept.tandem = None;
+                EditEvent::cancel(id, reason, before.map(|_| Mixed::Same(start)))
+            }
+            event => {
+                self.kept.tandem = None;
+                return self.channel_event(model, current, channel, event);
+            }
+        };
+        self.model_event(model, event);
+    }
+
     /// The channel rows of `model`, one line each: the channel's letter, which scrubs the value, the slider over the
     /// channel's colours, and the number field with its unit. Web Color has sliders that step by the web levels.
-    fn rows(&mut self, ui: &mut Ui, model: &dyn ColorModel, web: bool) {
+    /// Where `tandem` is set, a drag with Shift or Command held moves the other channels with the dragged one.
+    fn rows(&mut self, ui: &mut Ui, model: &dyn ColorModel, web: bool, tandem: bool) {
         let current = self.values(model);
         // Dynamic Color Sliders off: the tracks keep the colours they had when a drag began.
         let slot = (model.id(), self.target.index());
         let held = self.kept.tracks.iter().find(|(id, target, _)| (*id, *target) == slot).map(|(_, _, values)| *values);
-        let basis = if self.dynamic || !self.kept.dragging { current } else { held.unwrap_or(current) };
+        let start = if self.kept.dragging { held.unwrap_or(current) } else { current };
+        let basis = if self.dynamic { current } else { start };
         if !self.kept.dragging {
             self.kept.tracks.retain(|(id, target, _)| (*id, *target) != slot);
             self.kept.tracks.push((slot.0, slot.1, current));
+            self.kept.tandem = None;
+        }
+        let together = tandem && ui.input(|input| input.modifiers.shift || input.modifiers.command);
+        // Only a pointer drag starts moving the channels together: a Shift wheel turn moves its channel alone. The
+        // release pass counts, so a quick drag whose only move comes with the release still moves them.
+        let pressed = ui.input(|input| input.pointer.primary_down() || input.pointer.primary_released());
+        if !together && let Some(kept) = self.kept.tandem.as_mut() {
+            // The modifier went up: the next press anchors on the colour then, even if the pointer has not moved.
+            kept.anchor = None;
         }
         // The R, G and B rows are not Web Color's. The units are read once, so a double click on one units cell
         // switches all three rows together, from the next pass.
         let rgb = !web && model.id() == self.rgb.id();
         let rgb_percent = self.now.rgb_percent;
         for (i, ch) in model.channels().iter().enumerate() {
-            let mut rule = ChannelRule::in_model(model, ch);
-            if web {
-                rule.step = WEB_STEP;
-                if rule.round_trip_f32 {
-                    rule.range = 0.0..=1.0;
-                    rule.step = 1.0 / (WEB_LEVELS - 1) as f64;
-                }
-            }
+            let mut rule = row_rule(model, ch, web);
             // Decimal RGB rows may count percents. Exact components stay in model units, avoiding a second
             // lossy f32 round trip through percentages.
             let percent = rgb && rgb_percent && !rule.round_trip_f32;
@@ -1280,7 +1406,7 @@ impl Body<'_> {
             let value = f64::from(current.values[i]) * scale;
             let shown = if rule.round_trip_f32 { value } else { (value * places).round() / places };
             let exact = rule.round_trip_f32;
-            let row = ChannelRow::new(channel_name(model, i, &[model]), Bind::given(shown), rule).short(ch.label).unit(unit).track(track);
+            let row = ChannelRow::new(channel_name(model, i, &[model]), Bind::given(self.shown(shown)), rule).short(ch.label).unit(unit).track(track);
             let edit = if rgb && self.rgb_units && !exact {
                 let row = row.show_with_units(ui);
                 if row.units_double_clicked {
@@ -1291,20 +1417,16 @@ impl Body<'_> {
                 row.show(ui)
             };
             for event in edit.into_iter().flat_map(|row| row.events) {
-                self.channel_event(
-                    model,
-                    current,
-                    i,
-                    event.map(|x| {
-                        let value = x / scale;
-                        if web && model.channel_precision() == ChannelPrecision::Float32 {
-                            let steps = (WEB_LEVELS - 1) as f64;
-                            (value.clamp(0.0, 1.0) * steps).round() / steps
-                        } else {
-                            value
-                        }
-                    }),
-                );
+                let channel = |x: f64| {
+                    let value = x / scale;
+                    if web && model.channel_precision() == ChannelPrecision::Float32 {
+                        let steps = (WEB_LEVELS - 1) as f64;
+                        (value.clamp(0.0, 1.0) * steps).round() / steps
+                    } else {
+                        value
+                    }
+                };
+                self.tandem_event(model, (current, start), i, (together, pressed), web, event.map(channel));
             }
         }
     }
@@ -1330,10 +1452,14 @@ impl Body<'_> {
         }
     }
 
-    /// The readout under the cubes: the hex field and the R, G and B number fields. Any of them sets the colour.
+    /// The readout under the cubes: the hex field and the R, G and B number fields. Any of them sets the colour. For a
+    /// host's `edited(None)` the fields are empty and disabled.
     fn readout(&mut self, ui: &mut Ui) {
         let color = self.color();
-        let edit = ColorReadout::new(self.words.hex_color.clone(), Bind::given(color.to_rgba())).show(ui);
+        let (label, shown) = (self.words.hex_color.clone(), self.shown(color.to_rgba()));
+        let readout =
+            Stack::new().fill_width().enabled(self.enabled()).show(ui, |ui, _| ColorReadout::new(label.clone(), Bind::given(shown)).show(ui));
+        let Some(edit) = readout.inner else { return };
         for event in edit.events {
             self.push_from_complete(self.target, event.map(|rgba| PickedColor { color: Srgba::from(rgba).with_alpha(color.a), model: None }));
         }
@@ -1507,14 +1633,23 @@ pub(crate) mod tests {
         for percent in [false, true] {
             let opening = Srgba::new(0.25, 2.000001, -0.125, 0.37);
             let (mut fixture, host) = float_rgb_panel(percent, opening);
-            type_rgb_channel(&mut fixture, 0, "0.12345679");
+            let typed = "0.12345679";
+            type_rgb_channel(&mut fixture, 0, typed);
             fixture.key(Key::Tab, Modifiers::NONE).settle();
             let after = host.get();
-            assert_eq!(after.r, 0.12345679_f32, "native component precision is independent of the stored percent setting");
+            assert_eq!(Some(after.r), typed.parse::<f32>().ok(), "native component precision is independent of the stored percent setting");
             assert_eq!([after.g, after.b, after.a], [opening.g, opening.b, opening.a]);
-            let tracks = fixture.by_role(craft_ui::contract::Role::SLIDER);
-            fixture.click_at(tracks[0].rect.center()).settle();
-            assert!((0.45..=0.55).contains(&host.get().r), "the Float RGB track still selects SDR components");
+            // The Float RGB track spans the SDR components, black to white, though the row holds an HDR value.
+            let track = fixture.by_role(craft_ui::contract::Role::SLIDER)[0].rect;
+            let inside = egui::vec2(1.0, 0.0);
+            fixture.click_at(track.left_center() + inside).settle();
+            let low = host.get().r;
+            fixture.click_at(track.right_center() - inside).settle();
+            let high = host.get().r;
+            fixture.click_at(track.center()).settle();
+            let middle = host.get().r;
+            assert_eq!([low, high], [Srgba::BLACK.r, Srgba::WHITE.r], "the Float RGB track's ends are SDR black and white");
+            assert!(low < middle && middle < high, "the track's middle selects an SDR component between its ends: {middle}");
             assert_eq!([host.get().g, host.get().b, host.get().a], [opening.g, opening.b, opening.a]);
         }
         for bounded in [false, true] {

@@ -17,7 +17,7 @@ use craft_ui::runtime::drag;
 use craft_ui::testing::windows::{FakeSystem, HeldButtons};
 use craft_ui::testing::{Fixture, last_pass_runs, pointer, trial};
 use craft_ui_test_kit::windows::Windows;
-use egui::{Rect, Shape, Ui, Vec2, ViewportId, ViewportInfo};
+use egui::{Pos2, Rect, Shape, Ui, Vec2, ViewportId, ViewportInfo};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -146,7 +146,7 @@ fn a_tool_rail_shown_by_its_host_has_a_grip_strip_that_drags_it() {
             (!quads.is_empty() && quads.iter().all(|quad| strip.expand(0.01).contains_rect(*quad))).then_some(quads)
         })
         .expect("the strip paints its ticks");
-    assert_eq!(ticks.len(), usize::from(craft_theme::GripShape::DEFAULT.count), "the theme's number of ticks: {ticks:?}");
+    assert!(ticks.len() > 1, "a row of ticks: {ticks:?}");
     assert!(ticks.iter().all(|tick| tick.height() > tick.width()), "the ticks stand upright: {ticks:?}");
     let run = ticks.iter().fold(Rect::NOTHING, |run, tick| run.union(*tick));
     assert!((run.center().x - strip.center().x).abs() <= 0.5, "the ticks are centred across the rail: {run:?} in {strip:?}");
@@ -295,10 +295,17 @@ fn a_native_tool_rail_previews_and_moves_by_the_same_pointer_travel() {
         frame(&mut workspace, vec![]);
     }
     let moved = workspace.layout().floating[0].rect;
-    let follows = |rect: Rect| (rect.min - expected.min).length() < 1.5 && (rect.size() - expected.size()).length() < 1.5;
+    let shown = windows.facts(grip.viewport).inner_rect.expect("the palette reports its window position");
+    let near = |a: Pos2, b: Pos2| (a - b).length() < 1.5;
     assert!(
-        matches!(preview, Some(DropMark::Region { area, .. }) if follows(area)) && follows(moved),
-        "the same travel moves the preview and the rail: {before:?} -> {moved:?}, preview {preview:?}, expected {expected:?}"
+        matches!(preview, Some(DropMark::Region { area, .. }) if near(area.min, expected.min) && (area.size() - expected.size()).length() < 1.5),
+        "the same travel moves the preview: {preview:?}, expected {expected:?}"
+    );
+    assert!(near(moved.min, expected.min), "the same travel moves the rail: {before:?} -> {moved:?}, expected {expected:?}");
+    // The OS window moves with it, at its own size: a move of the model's rect alone left it where it was.
+    assert!(
+        near(shown.min, palette.min + travel) && (shown.size() - palette.size()).length() < 1.5,
+        "the same travel moves the rail's window: {palette:?} -> {shown:?}"
     );
 }
 

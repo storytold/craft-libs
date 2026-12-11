@@ -5,29 +5,48 @@ pub(crate) mod readout;
 pub(crate) mod stories;
 
 use craft_behavior::nav::LARGE_STEPS;
-use craft_behavior::{Caret, Codec, IconId, NavMove, NotAValue, PartKey, Sense, ValueDrag};
+use craft_behavior::{Caret, Codec, IconId, NavMove, NotAValue, PartKey, Proposal, Sense, ValueDrag};
 use craft_theme::ControlSize;
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
-    Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Held, Input, MeasureCx, NoValue, Outcome, PartsCx, Props, Role, Scrub,
-    Show as _, ShowContainer as _, clicked,
+    Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Held, Input, MeasureCx, NoValue, Outcome, PartsCx, Props, Role,
+    Scroll, Scrub, Show as _, ShowContainer as _, clicked,
 };
 use craft_ui::display::Divider;
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::menu::{Menu, MenuItem};
-use craft_ui::primitives::{TextKey, TextOptions, TextRun};
+use craft_ui::primitives::{Span, TextKey, TextOptions, TextRun};
+use craft_ui::runtime::access::part_key;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::focus::KeyUse;
-use craft_ui::style::{Ink, StyleCx, TypeRole};
-use craft_ui::text::FieldStyle;
+use craft_ui::style::{GlyphRole, Ink, StyleCx, TypeRole};
+use craft_ui::text::{FieldLook, FieldStyle};
 use egui::{Rect, Response, Ui, Vec2};
 use std::borrow::Cow;
 use std::ops::Deref;
+use std::sync::Arc;
 
 use crate::time::Tick;
 use crate::timecode::{TimeDisplay, TimeFormat, TimecodeError, format_time, parse_time};
 use readout::TimecodeReadout;
+pub use readout::TimecodeScale;
+
+/// How the timecode fields and the Timecode panel read, app-wide. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum TimecodeLook {
+    /// A field keeps the focus after Enter commits; the large field is the timecode face in the accent ink; a panel
+    /// row's caption names the kind first ("Current Time \u{b7} Program").
+    #[default]
+    Standard,
+    /// FilmCraft's: Enter commits and gives up the focus, as Escape does; the large field is the large body type with
+    /// tabular figures; a panel row's caption names the monitor first ("Program \u{b7} Current Time"); a panel too
+    /// short for its rows shows the rows that fit and hides the rest, with no scroll bar, as production's did; the
+    /// panel's "+" is a tool glyph (`size.icon.md`), not a small control's.
+    Video,
+}
 
 /// Frames the Up and Down keys step a field.
 const STEP_FRAMES: i64 = 1;
@@ -61,6 +80,13 @@ craft_ui::words! {
         sequence_display: "timecodePanel.sequenceDisplay" = "Sequence Display";
         menu: "timecodePanel.menu" = "Row options";
         caption: template "timecodePanel.caption" = "{kind} \u{b7} {source}";
+        /// The caption under `TimecodeLook::Video`: the monitor first.
+        caption_source_first: template "timecodePanel.captionSourceFirst" = "{source} \u{b7} {kind}";
+        caption_subject: template "timecodePanel.captionSubject" = "{kind} \u{b7} {source} \u{b7} {subject}";
+        /// The caption with a subject under `TimecodeLook::Video`: the monitor first.
+        caption_subject_source_first: template "timecodePanel.captionSubjectSourceFirst" = "{source} \u{b7} {kind} \u{b7} {subject}";
+        /// An Active row that resolved to no monitor (nothing to read): the kind and what is missing.
+        caption_unresolved: template "timecodePanel.captionUnresolved" = "{kind} \u{b7} {subject}";
         spoken: template "timecodePanel.spoken" = "{caption}: {value}";
     }
 }
@@ -112,12 +138,13 @@ impl TimecodeWords {
 pub struct TimecodeCodec {
     format: TimeFormat,
     min: Tick,
+    max: Option<Tick>,
 }
 
 impl TimecodeCodec {
     /// A codec for times shown in `format`, from zero on.
     pub fn new(format: TimeFormat) -> Self {
-        TimecodeCodec { format, min: Tick::ZERO }
+        TimecodeCodec { format, min: Tick::ZERO, max: None }
     }
 
     /// The earliest time the codec reads, such as the sequence start.
@@ -125,6 +152,18 @@ impl TimecodeCodec {
     pub fn min(mut self, min: Tick) -> Self {
         self.min = min;
         self
+    }
+
+    /// The latest time the codec reads.
+    #[must_use]
+    pub fn max(mut self, max: Tick) -> Self {
+        self.max = Some(max);
+        self
+    }
+
+    fn clamp(&self, time: Tick) -> Tick {
+        let time = time.max(self.min);
+        self.max.map_or(time, |max| time.min(max))
     }
 }
 
@@ -137,9 +176,9 @@ impl Codec for TimecodeCodec {
 
     fn parse(&self, text: &str, start: &Tick) -> Result<Tick, NotAValue> {
         if text == self.format(start) {
-            return Ok(*start);
+            return Ok(self.clamp(*start));
         }
-        parse_time(text, &self.format, *start).map(|time| time.max(self.min)).map_err(|_| NotAValue)
+        parse_time(text, &self.format, *start).map(|time| self.clamp(time)).map_err(|_| NotAValue)
     }
 
     fn caret_on_focus(&self, _text: &str) -> Caret {
@@ -184,8 +223,10 @@ impl Outcome for TimecodeFieldOutput {
 /// A time as text: Premiere's timecode field, as wide as the widest time its display writes.
 ///
 /// - Click (or Tab) to type: the text is selected, and Left or Right on it start from its last digit; Enter or a click
-///   away commits through [`parse_time`] relative to the current value; Esc cancels. A time that does not parse commits nothing and is reported on
-///   [`TimecodeFieldOutput::error`].
+///   away commits through [`parse_time`] relative to the current value; Esc cancels, ending the edit and giving up the
+///   focus, as Enter does too under `TimecodeLook::Video`. A time that does not parse commits nothing and keeps its
+///   text: Enter keeps the focus too, and a click away leaves the text marked as no time. Either is reported on
+///   [`TimecodeFieldOutput::error`] until the text is a time or Esc puts the value back.
 /// - A drag on the field while it is not in edit, or on its side label, scrubs one frame per point, Shift ten, as a
 ///   gesture of `EditEvent<Tick>`s; a click without a drag edits, and in edit a drag selects text.
 /// - Never before `min` (the sequence start). One Tab stop; Up and Down step one frame, Shift ten.
@@ -199,6 +240,15 @@ pub struct TimecodeField<'a> {
     /// The earliest time the field accepts, such as the sequence start; zero by default.
     #[prop]
     min: Tick,
+    /// The latest time the field accepts; none by default.
+    #[prop]
+    max: Option<Tick>,
+    /// How the field shows itself at rest.
+    #[style_key]
+    #[prop]
+    look: FieldLook,
+    /// The large readout ([`large`](Self::large)).
+    large: bool,
     options: TextOptions,
 }
 
@@ -209,27 +259,46 @@ impl<'a> TimecodeField<'a> {
         options.mono = true;
         options.select_on_focus = true;
         options.submits = true;
+        options.keeps_rejected = true;
         options.steps_value = true;
         options.arrows_from_end = true;
-        TimecodeField { common: Common::new(), value, format, min: Tick::ZERO, options }.label(label)
+        TimecodeField { common: Common::new(), value, format, min: Tick::ZERO, max: None, look: FieldLook::default(), large: false, options }
+            .label(label)
     }
 
-    /// The large readout: the timecode face in the accent ink. The face keeps every digit one width, so the field's
-    /// widest time is its widest text and the readout holds still while the time runs.
+    /// The large readout: the timecode face in the accent ink (the large body type with tabular figures under
+    /// `TimecodeLook::Video`). Either keeps every digit one width, so the field's widest time is its widest text and
+    /// the readout holds still while the time runs.
     #[must_use]
     pub fn large(mut self) -> Self {
         self.options.ink = Some(Ink::Accent);
+        self.large = true;
         self
     }
 
+    /// The field's text options in the app's `look`.
+    fn options_in(&self, look: TimecodeLook) -> TextOptions {
+        let mut options = TextOptions { inline: self.look == FieldLook::Inline, ..self.options.clone() };
+        if look == TimecodeLook::Video {
+            options.enter_leaves = true;
+            if self.large {
+                options.role = TypeRole::BodyLarge;
+                options.mono = false;
+                options.tabular = true;
+            }
+        }
+        options
+    }
+
     fn codec(&self) -> TimecodeCodec {
-        TimecodeCodec::new(self.format).min(self.min)
+        let codec = TimecodeCodec::new(self.format).min(self.min);
+        self.max.map_or(codec.clone(), |max| codec.max(max))
     }
 
     /// The time `frames` frames from `from`, never before `min`.
     fn stepped(&self, from: Tick, frames: i64) -> Tick {
         let rate = self.format.rate;
-        rate.tick_of(rate.frame_at(from).saturating_add(frames)).max(self.min)
+        self.codec().clamp(rate.tick_of(rate.frame_at(from).saturating_add(frames)))
     }
 }
 
@@ -242,8 +311,8 @@ impl Component for TimecodeField<'_> {
     type Output = TimecodeFieldOutput;
 
     /// A field as wide as its widest time, as its `measure` gives it.
-    fn style(cx: &StyleCx<'_>, _: TimecodeFieldStyleKey) -> FieldStyle {
-        FieldStyle::at(cx).sized_by_content()
+    fn style(cx: &StyleCx<'_>, key: TimecodeFieldStyleKey) -> FieldStyle {
+        FieldStyle::at(cx).sized_by_content().look(cx, key.look)
     }
 
     /// A drag on the body scrubs a field that is not in edit.
@@ -254,14 +323,19 @@ impl Component for TimecodeField<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let codec = self.codec();
         let sample = codec.sample(cx.value().unwrap_or(&Tick::ZERO));
-        cx.field_text(&TextRun::new(sample.as_ref()).role(TypeRole::Mono))
+        let options = self.options_in(cx.env.get::<TimecodeLook>());
+        let span = Span::new(sample.as_ref());
+        let span = if options.tabular { span.tabular() } else { span };
+        let role = if options.mono { TypeRole::Mono } else { options.role };
+        cx.field_text(&TextRun::spans(vec![span]).role(role))
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let codec = self.codec();
         let rect = cx.content_rect;
         if let Some(value) = cx.value() {
-            cx.text(TextKey::new(TEXT), rect, &codec, value, &self.options);
+            let options = self.options_in(cx.env.get::<TimecodeLook>());
+            cx.text(TextKey::new(TEXT), rect, &codec, value, &options);
         }
     }
 
@@ -272,9 +346,11 @@ impl Component for TimecodeField<'_> {
     /// A drag on the field while it is not in edit, or on its side label, moves the time a frame per point.
     fn scrub(&self) -> Option<Scrub<Tick>> {
         let (rate, min) = (self.format.rate, self.min);
-        let frames = rate.frame_at(min) as f64..=rate.frame_at(Tick::MAX) as f64;
+        let codec = self.codec();
+        let frames = rate.frame_at(min) as f64..=rate.frame_at(self.max.unwrap_or(Tick::MAX)) as f64;
         let drag = ValueDrag::relative(1.0, frames).warp(true).hide_cursor(true).coarse(LARGE_STEPS);
-        let scrub = Scrub::new(drag, move |time: &Tick| rate.frame_at(*time) as f64, move |frames: f64| rate.tick_of(frames.round() as i64).max(min));
+        let scrub =
+            Scrub::new(drag, move |time: &Tick| rate.frame_at(*time) as f64, move |frames: f64| codec.clamp(rate.tick_of(frames.round() as i64)));
         Some(scrub.on_field().by_label())
     }
 
@@ -368,30 +444,78 @@ impl TimecodeRow {
 }
 
 /// The Timecode panel's rows, saved by the app with its panel state.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct TimecodePanelSettings {
     /// The rows, the first one emphasised.
     pub rows: Vec<TimecodeRow>,
+    /// Whether each row shows its caption under the value; off shows the value only.
+    pub captions: bool,
+}
+
+impl Default for TimecodePanelSettings {
+    fn default() -> Self {
+        TimecodePanelSettings { rows: Vec::new(), captions: true }
+    }
 }
 
 impl TimecodePanelSettings {
     /// Settings with `rows`.
     pub fn new(rows: Vec<TimecodeRow>) -> Self {
-        TimecodePanelSettings { rows }
+        TimecodePanelSettings { rows, captions: true }
+    }
+}
+
+/// What a row of the Timecode panel shows: its value, and what it reads beside the caption.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TimecodeShown {
+    /// The row's value.
+    pub value: String,
+    /// What the value belongs to, for the caption's `{subject}`; none by default.
+    pub subject: Option<String>,
+    /// The monitor the app read the row from: `Some(Some(m))` names `m` (an Active row resolved to Program or
+    /// Source), `Some(None)` says an Active row resolved to nothing; `None` names the row's own source.
+    pub monitor: Option<Option<TimecodeSource>>,
+}
+
+impl TimecodeShown {
+    /// A value with no subject.
+    pub fn new(value: impl Into<String>) -> Self {
+        Self { value: value.into(), subject: None, monitor: None }
+    }
+
+    /// What the value belongs to.
+    pub fn subject(mut self, subject: impl Into<String>) -> Self {
+        self.subject = Some(subject.into());
+        self
+    }
+
+    /// The monitor the row was read from, `None` when there was nothing to read; the caption names it first.
+    #[must_use]
+    pub fn monitor(mut self, monitor: Option<TimecodeSource>) -> Self {
+        self.monitor = Some(monitor);
+        self
+    }
+}
+
+impl From<String> for TimecodeShown {
+    /// The same as [`TimecodeShown::new`]: a closure that gives a `String` keeps working.
+    fn from(value: String) -> Self {
+        TimecodeShown::new(value)
     }
 }
 
 /// Gives the text of a [`TimecodeRow`]: the app knows the clip under the playhead.
-pub struct TimecodeText<'a>(Box<dyn Fn(&TimecodeRow) -> String + 'a>);
+pub struct TimecodeText<'a>(Box<dyn Fn(&TimecodeRow) -> TimecodeShown + 'a>);
 
 impl<'a> TimecodeText<'a> {
     /// The text `text` gives for a row.
-    pub fn new(text: impl Fn(&TimecodeRow) -> String + 'a) -> Self {
-        TimecodeText(Box::new(text))
+    pub fn new<T: Into<TimecodeShown>>(text: impl Fn(&TimecodeRow) -> T + 'a) -> Self {
+        TimecodeText(Box::new(move |row| text(row).into()))
     }
 
-    fn of(&self, row: &TimecodeRow) -> String {
+    fn of(&self, row: &TimecodeRow) -> TimecodeShown {
         (self.0)(row)
     }
 }
@@ -432,10 +556,18 @@ struct RowText {
 }
 
 /// A row's menu: its kind, its monitor, its display, and Remove Row while another row is left.
-fn row_menu(ui: &mut Ui, words: &TimecodeWords, row: &TimecodeRow, removable: bool) -> Option<RowCommand> {
+fn row_menu(ui: &mut Ui, words: &TimecodeWords, row: &TimecodeRow, removable: bool, key: Option<&str>) -> Option<RowCommand> {
     let mut ran = None;
-    let mut item = |ui: &mut Ui, label: &str, on: bool, command: RowCommand| {
-        if MenuItem::new(label.to_owned()).radio_mark(on).show(ui).ran {
+    // A choice carries the radio mark; a command (`on` none) carries no mark.
+    let mut item = |ui: &mut Ui, label: &str, on: Option<bool>, command: RowCommand, suffix: &str| {
+        let mut item = MenuItem::new(label.to_owned());
+        if let Some(on) = on {
+            item = item.radio_mark(on);
+        }
+        if let Some(key) = key {
+            item = item.automation_key(part_key(key, suffix));
+        }
+        if item.show(ui).ran {
             ran = Some(command);
         }
     };
@@ -446,25 +578,46 @@ fn row_menu(ui: &mut Ui, words: &TimecodeWords, row: &TimecodeRow, removable: bo
         TimecodeRowKind::InOutDuration,
         TimecodeRowKind::Remaining,
     ] {
-        item(ui, words.kind_name(kind), row.kind == kind, RowCommand::Kind(kind));
+        let suffix = match kind {
+            TimecodeRowKind::CurrentTime => "mode.current",
+            TimecodeRowKind::MediaTime => "mode.media",
+            TimecodeRowKind::Duration => "mode.duration",
+            TimecodeRowKind::InOutDuration => "mode.inOut",
+            TimecodeRowKind::Remaining => "mode.remaining",
+        };
+        item(ui, words.kind_name(kind), Some(row.kind == kind), RowCommand::Kind(kind), suffix);
     }
     Divider::horizontal().show(ui);
     for source in [TimecodeSource::Active, TimecodeSource::Program, TimecodeSource::Source] {
-        item(ui, words.source_name(source), row.source == source, RowCommand::Source(source));
+        let suffix = match source {
+            TimecodeSource::Active => "source.active",
+            TimecodeSource::Program => "source.program",
+            TimecodeSource::Source => "source.source",
+        };
+        item(ui, words.source_name(source), Some(row.source == source), RowCommand::Source(source), suffix);
     }
     Divider::horizontal().show(ui);
-    item(ui, words.sequence_display.as_str(), row.display.is_none(), RowCommand::Display(None));
+    item(ui, words.sequence_display.as_str(), Some(row.display.is_none()), RowCommand::Display(None), "display.sequence");
     for display in TimeDisplay::ALL {
-        item(ui, words.display_name(display), row.display == Some(display), RowCommand::Display(Some(display)));
+        let suffix = match display {
+            TimeDisplay::Timecode => "display.timecode",
+            TimeDisplay::Frames => "display.frames",
+            TimeDisplay::Feet16 => "display.feet16",
+            TimeDisplay::Feet35 => "display.feet35",
+            TimeDisplay::AudioSamples => "display.audioSamples",
+            TimeDisplay::Seconds => "display.seconds",
+        };
+        item(ui, words.display_name(display), Some(row.display == Some(display)), RowCommand::Display(Some(display)), suffix);
     }
     if removable {
         Divider::horizontal().show(ui);
-        item(ui, words.remove_row.as_str(), false, RowCommand::Remove);
+        item(ui, words.remove_row.as_str(), None, RowCommand::Remove, "remove");
     }
     ran
 }
 
-/// Premiere's Timecode panel: each row's time centred over its caption ("Current Time \u{b7} Program"), the first row
+/// Premiere's Timecode panel: each row's time centred over its caption ("Current Time \u{b7} Program", the monitor first
+/// under `TimecodeLook::Video`), the first row
 /// in the accent ink. The app gives each row's text. Rows are read-only readouts, each one Tab stop; a secondary click,
 /// the Menu key or Shift+F10 on a row opens its menu (kind, source, display with "Sequence Display" to follow the
 /// sequence again, Remove Row); a small "+" at the end edge under the rows adds a row.
@@ -473,55 +626,144 @@ pub struct TimecodePanel<'a> {
     label: Label,
     settings: Bind<'a, TimecodePanelSettings>,
     text: TimecodeText<'a>,
+    /// The prefix of the panel's automation keys; none: nothing is keyed.
+    key: Option<Arc<str>>,
+    /// How the panel sizes its times.
+    scale: TimecodeScale,
 }
 
 impl<'a> TimecodePanel<'a> {
     /// A panel named `label` over `settings`, with `text` giving each row's text.
     pub fn new(label: impl Into<Label>, settings: Bind<'a, TimecodePanelSettings>, text: TimecodeText<'a>) -> Self {
-        TimecodePanel { label: label.into(), settings, text }
+        TimecodePanel { label: label.into(), settings, text, key: None, scale: TimecodeScale::Fixed }
+    }
+
+    /// How the panel sizes its times ([`TimecodeScale`]).
+    #[must_use]
+    pub fn scale(mut self, scale: TimecodeScale) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    /// The prefix of the panel's automation keys: `k.row.<i>` for a readout, `k.row.<i>.mode.*`, `.source.*`,
+    /// `.display.*` and `.remove` for its menu, and `k.addRow`.
+    pub fn automation_key(mut self, key: impl Into<Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
     }
 
     /// Shows the panel and reports whether the settings changed.
     pub fn show(self, ui: &mut Ui) -> TimecodePanelOutput {
-        let TimecodePanel { label, settings, text } = self;
+        let TimecodePanel { label, settings, text, key, scale } = self;
         let words = Env::of(ui).words::<TimecodeWords>();
+        let source_first = Env::of(ui).get::<TimecodeLook>() == TimecodeLook::Video;
+        // Under the video look rows past the panel's height hide instead of scrolling into view.
+        let drop_past_room = source_first;
         let name = label.as_str().to_owned();
         let mut changed = false;
         let mut held = Held::new(settings);
-        let shown = Stack::new().label(label.clone()).show(ui, |ui, root| {
+        let shown = Stack::new().fill().label(label.clone()).show(ui, |ui, root| {
             let before = held.read(root).unwrap_or_default();
             let mut next = before.clone();
             let texts: Vec<RowText> = before
                 .rows
                 .iter()
                 .map(|row| {
-                    let value = text.of(row);
-                    let caption = words.caption.fill(&[("kind", words.kind_name(row.kind)), ("source", words.source_name(row.source))]);
+                    let shown = text.of(row);
+                    let value = shown.value;
+                    let kind = words.kind_name(row.kind);
+                    // The caption names the monitor first: the one an Active row resolved to, else the row's own. An
+                    // Active row the app resolved to nothing names no monitor.
+                    let monitor = match (row.source, shown.monitor) {
+                        (_, Some(Some(resolved))) => Some(resolved),
+                        (TimecodeSource::Active, Some(None)) => None,
+                        (source, _) => Some(source),
+                    };
+                    let caption = match (monitor.map(|source| words.source_name(source)), shown.subject.as_deref()) {
+                        (Some(source), Some(subject)) if source_first => {
+                            words.caption_subject_source_first.fill(&[("kind", kind), ("source", source), ("subject", subject)])
+                        }
+                        (Some(source), Some(subject)) => words.caption_subject.fill(&[("kind", kind), ("source", source), ("subject", subject)]),
+                        (Some(source), None) if source_first => words.caption_source_first.fill(&[("kind", kind), ("source", source)]),
+                        (Some(source), None) => words.caption.fill(&[("kind", kind), ("source", source)]),
+                        (None, Some(subject)) => words.caption_unresolved.fill(&[("kind", kind), ("subject", subject)]),
+                        (None, None) => kind.to_owned(),
+                    };
                     let spoken = words.spoken.fill(&[("caption", &caption), ("value", &value)]);
                     RowText { value, caption, spoken }
                 })
                 .collect();
             let removable = before.rows.len() > 1;
-            for (at, (row, shown)) in before.rows.iter().zip(&texts).enumerate() {
-                let readout = TimecodeReadout::new(shown.spoken.clone(), &shown.value, &shown.caption).accent(at == 0).show(ui);
-                let ran = Menu::context(words.menu.clone(), &readout).show(ui, |ui, _| row_menu(ui, &words, row, removable)).inner.flatten();
-                if let Some(command) = ran
-                    && let Some(row) = next.rows.get_mut(at)
-                {
-                    match command {
-                        RowCommand::Kind(kind) => row.kind = kind,
-                        RowCommand::Source(source) => row.source = source,
-                        RowCommand::Display(display) => row.display = display,
-                        RowCommand::Remove => {
-                            next.rows.remove(at);
+            let env = Env::of(ui);
+            let gap = env.tokens.space.gap.row;
+            let add_button = |ui: &mut Ui| {
+                let mut button = IconButton::new(IconId::new("plus")).label(words.add_row.clone()).size(ControlSize::Sm);
+                if env.get::<TimecodeLook>() == TimecodeLook::Video {
+                    button = button.glyphs(GlyphRole::Tool);
+                }
+                if let Some(key) = &key {
+                    button = button.automation_key(part_key(key, "addRow"));
+                }
+                button.show(ui).response
+            };
+            let add_height = Row::new().fill_width().align(RowAlign::End).measure_in(ui, Proposal::Min, |ui, _| add_button(ui)).y;
+            // A filling first row leaves the room of the row under it, as production's short panel kept two rows.
+            let second = texts.get(1).map_or(0.0, |shown| {
+                gap + TimecodeReadout::new(shown.spoken.clone(), &shown.value, &shown.caption)
+                    .captions(before.captions)
+                    .scale(scale)
+                    .measure_in(ui, Proposal::Min)
+                    .y
+            });
+            // The rows stack from the top of a view that scrolls: rows past the panel's height stay reachable, each with
+            // its readout and its menu. The "+" keeps to the panel's bottom end corner under them.
+            let room = ui.max_rect();
+            let split = (room.bottom() - add_height).max(room.top());
+            let rows_room = Rect::from_min_max(room.min, egui::pos2(room.right(), split));
+            // A filling first row leaves the room of the row under it in the rows' view.
+            let first_most = (rows_room.height() - second).max(0.0);
+            Stack::new().scroll(Scroll::vertical()).id_salt("timecodeRows").show_at(ui, rows_room, |ui, _| {
+                let mut bottom = rows_room.top();
+                for (at, (row, shown)) in before.rows.iter().zip(&texts).enumerate() {
+                    let mut readout = TimecodeReadout::new(shown.spoken.clone(), &shown.value, &shown.caption)
+                        .captions(before.captions)
+                        .accent(at == 0)
+                        .scale(scale);
+                    if at == 0 && scale == TimecodeScale::FillWidth {
+                        readout = readout.max_height(first_most);
+                    }
+                    // Under the video look the rows show while they fit the view, as production's: each row after the
+                    // first shows only while its least height still fits under the rows before it (half a point of
+                    // slack, as a filling first row leaves exactly the second row's room).
+                    if drop_past_room && at > 0 && bottom + gap + readout.measure_in(ui, Proposal::Min).y > rows_room.bottom() + 0.5 {
+                        break;
+                    }
+                    let row_key = key.as_ref().map(|key| part_key(key, &format!("row.{at}")));
+                    if let Some(key) = &row_key {
+                        readout = readout.automation_key(key.clone());
+                    }
+                    let readout = readout.show(ui);
+                    bottom = readout.rect.bottom();
+                    let ran = Menu::context(words.menu.clone(), &readout)
+                        .show(ui, |ui, _| row_menu(ui, &words, row, removable, row_key.as_deref()))
+                        .inner
+                        .flatten();
+                    if let Some(command) = ran
+                        && let Some(row) = next.rows.get_mut(at)
+                    {
+                        match command {
+                            RowCommand::Kind(kind) => row.kind = kind,
+                            RowCommand::Source(source) => row.source = source,
+                            RowCommand::Display(display) => row.display = display,
+                            RowCommand::Remove => {
+                                next.rows.remove(at);
+                            }
                         }
                     }
                 }
-            }
-            let add = Row::new()
-                .fill_width()
-                .align(RowAlign::End)
-                .show(ui, |ui, _| IconButton::new(IconId::new("plus")).label(words.add_row.clone()).size(ControlSize::Sm).show(ui).response);
+            });
+            let bottom = Rect::from_min_max(egui::pos2(room.left(), split), room.max);
+            let add = Row::new().fill_width().align(RowAlign::End).show_at_taking_room(ui, bottom, |ui, _| add_button(ui));
             if add.inner.as_ref().is_some_and(clicked) {
                 let from = next.rows.last().copied().unwrap_or_default();
                 next.rows.push(TimecodeRow { kind: TimecodeRowKind::Duration, ..from });

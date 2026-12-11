@@ -191,42 +191,71 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+const BOX_RESTART_STRIDE: usize = 64;
+
+fn box_mean(v: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+    box_mean_on_grid(v, w, h, r, None)
+}
+
 /// Box mean of a single-channel buffer (radius `r`, edge clamped): rows in parallel, then
 /// columns in parallel bands with running column sums (cache-friendly, no transposes).
-fn box_mean(v: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+/// With a frame origin, restart the running sums at the same frame coordinates for a full
+/// frame or a region. The region must supply the full window of the checkpoint before each
+/// retained output coordinate as well as the right and bottom support.
+fn box_mean_on_grid(v: &[f32], w: usize, h: usize, r: usize, origin: Option<[usize; 2]>) -> Vec<f32> {
     if r == 0 || w == 0 || h == 0 {
         return v.to_vec();
     }
     let n = (2 * r + 1) as f64;
     let mut tmp = vec![0.0f32; w * h];
-    par_rows(&mut tmp, w, 1, |y, row| {
-        let src = &v[y * w..(y + 1) * w];
-        let at = |k: i64| src[k.clamp(0, w as i64 - 1) as usize] as f64;
-        let mut acc: f64 = (-(r as i64)..=r as i64).map(at).sum();
-        for (x, o) in row.iter_mut().enumerate() {
-            *o = (acc / n) as f32;
-            acc += at(x as i64 + r as i64 + 1) - at(x as i64 - r as i64);
-        }
-    });
+    if w == 1 {
+        // Every horizontal tap reads the one column: its mean is the column itself.
+        tmp.copy_from_slice(v);
+    } else {
+        par_rows(&mut tmp, w, 1, |y, row| {
+            let src = &v[y * w..(y + 1) * w];
+            let at = |k: i64| src[k.clamp(0, w as i64 - 1) as usize] as f64;
+            let sum_at = |x: i64| (x - r as i64..=x + r as i64).map(at).sum::<f64>();
+            let mut acc = sum_at(0);
+            for (x, o) in row.iter_mut().enumerate() {
+                if x != 0 && origin.is_some_and(|[left, _]| (left + x) % BOX_RESTART_STRIDE == 0) {
+                    acc = sum_at(x as i64);
+                }
+                *o = (acc / n) as f32;
+                acc += at(x as i64 + r as i64 + 1) - at(x as i64 - r as i64);
+            }
+        });
+    }
+    if h == 1 {
+        // Every vertical tap reads the one row: its mean is the row itself.
+        return tmp;
+    }
     const BAND: usize = 256;
     let bands = util::par_map(w.div_ceil(BAND), |b| {
         let (x0, x1) = (b * BAND, ((b + 1) * BAND).min(w));
         let bw = x1 - x0;
         let row = |y: i64| &tmp[y.clamp(0, h as i64 - 1) as usize * w + x0..y.clamp(0, h as i64 - 1) as usize * w + x1];
-        let mut acc = vec![0.0f64; bw];
-        for y in -(r as i64)..=r as i64 {
-            for (a, v) in acc.iter_mut().zip(row(y)) {
-                *a += *v as f64;
+        let sum_at = |acc: &mut [f64], y: i64| {
+            acc.fill(0.0);
+            for y in y - r as i64..=y + r as i64 {
+                for (a, v) in acc.iter_mut().zip(row(y)) {
+                    *a += *v as f64;
+                }
             }
-        }
+        };
+        let mut acc = vec![0.0f64; bw];
+        sum_at(&mut acc, 0);
         let mut out = vec![0.0f32; bw * h];
         for y in 0..h {
+            if y != 0 && origin.is_some_and(|[_, top]| (top + y) % BOX_RESTART_STRIDE == 0) {
+                sum_at(&mut acc, y as i64);
+            }
             for (o, a) in out[y * bw..(y + 1) * bw].iter_mut().zip(&acc) {
                 *o = (*a / n) as f32;
             }
             let (add, sub) = (row(y as i64 + r as i64 + 1), row(y as i64 - r as i64));
             for ((a, p), m) in acc.iter_mut().zip(add).zip(sub) {
-                *a += (*p - *m) as f64;
+                *a += f64::from(*p) - f64::from(*m);
             }
         }
         out
@@ -251,10 +280,15 @@ fn gauss(v: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
 }
 
 /// Box means of radii `radii` in turn.
+#[cfg(test)]
 fn box_means(v: &[f32], w: usize, h: usize, radii: &[usize]) -> Vec<f32> {
+    box_means_on_grid(v, w, h, radii, None)
+}
+
+fn box_means_on_grid(v: &[f32], w: usize, h: usize, radii: &[usize], origin: Option<[usize; 2]>) -> Vec<f32> {
     let mut out = v.to_vec();
     for &r in radii {
-        out = box_mean(&out, w, h, r);
+        out = box_mean_on_grid(&out, w, h, r, origin);
     }
     out
 }
@@ -262,66 +296,121 @@ fn box_means(v: &[f32], w: usize, h: usize, radii: &[usize]) -> Vec<f32> {
 /// Fast guided filter (K. He, J. Sun, *Fast Guided Filter*, arXiv 2015): the linear
 /// coefficients are computed on a `s×` subsampled copy and upsampled bilinearly, which is
 /// visually equivalent for the large radii used by tone controls at a fraction of the cost.
-fn guided_fast(i: &[f32], p: &[f32], w: usize, h: usize, r: usize, eps: f32) -> Vec<f32> {
+fn guided_fast(i: &[f32], p: &[f32], region: DevelopRegion, r: usize, eps: f32, guide: ClarityGuideSource<'_>) -> Vec<f32> {
+    let [w, h] = region.size;
     let (s, rs) = spatial::fast_guided_steps(r);
     if s == 1 {
-        return guided(i, p, w, h, r, eps);
+        return guided_on_grid(i, p, w, h, r, eps, Some(region.origin));
     }
-    let (sw, sh) = (w.div_ceil(s), h.div_ceil(s));
-    let down = |v: &[f32]| -> Vec<f32> {
-        let mut o = vec![0.0f32; sw * sh];
-        let mut c = vec![0.0f32; sw * sh];
-        for y in 0..h {
-            for x in 0..w {
-                let k = (y / s) * sw + x / s;
-                o[k] += v[y * w + x];
-                c[k] += 1.0;
-            }
+    let local;
+    let coefficients = match guide {
+        ClarityGuideSource::Prepared(coefficients) => coefficients,
+        ClarityGuideSource::Keep(out) => out.insert(ClarityGuide::fit(i, p, region, s, rs, eps)),
+        ClarityGuideSource::Local => {
+            local = ClarityGuide::fit(i, p, region, s, rs, eps);
+            &local
         }
-        o.iter().zip(&c).map(|(a, b)| a / b.max(1.0)).collect()
     };
-    let (si, sp) = (down(i), down(p));
-    let mi = box_mean(&si, sw, sh, rs);
-    let mp = box_mean(&sp, sw, sh, rs);
-    let ip: Vec<f32> = si.iter().zip(&sp).map(|(a, b)| a * b).collect();
-    let ii: Vec<f32> = si.iter().map(|a| a * a).collect();
-    let mip = box_mean(&ip, sw, sh, rs);
-    let mii = box_mean(&ii, sw, sh, rs);
-    let a: Vec<f32> = (0..sw * sh).map(|k| (mip[k] - mi[k] * mp[k]) / (mii[k] - mi[k] * mi[k] + eps)).collect();
-    let b: Vec<f32> = (0..sw * sh).map(|k| mp[k] - a[k] * mi[k]).collect();
-    let (ma, mb) = (box_mean(&a, sw, sh, rs), box_mean(&b, sw, sh, rs));
-    let mut out = vec![0.0f32; w * h];
-    let sf = s as f32;
-    par_rows(&mut out, w, 1, |y, row| {
-        let fy = (y as f32 + 0.5) / sf - 0.5;
-        for (x, o) in row.iter_mut().enumerate() {
-            let fx = (x as f32 + 0.5) / sf - 0.5;
-            let av = util::bilinear(&ma, sw, sh, 1, 0, fx, fy);
-            let bv = util::bilinear(&mb, sw, sh, 1, 0, fx, fy);
-            *o = av * i[y * w + x] + bv;
-        }
-    });
-    out
+    coefficients.apply(i, region)
+}
+
+enum ClarityGuideSource<'a> {
+    Local,
+    Keep(&'a mut Option<ClarityGuide>),
+    Prepared(&'a ClarityGuide),
+}
+
+struct ClarityGuide {
+    step: usize,
+    origin: [usize; 2],
+    size: [usize; 2],
+    slope: Vec<f32>,
+    offset: Vec<f32>,
+}
+
+impl ClarityGuide {
+    fn fit(i: &[f32], p: &[f32], region: DevelopRegion, s: usize, rs: usize, eps: f32) -> Self {
+        let [w, h] = region.size;
+        let (sw, sh) = (w.div_ceil(s), h.div_ceil(s));
+        let [left, top] = region.origin.map(|v| v / s);
+        let mean = |values: &[f32]| box_mean_on_grid(values, sw, sh, rs, Some([left, top]));
+        let down = |v: &[f32]| -> Vec<f32> {
+            let mut o = vec![0.0f32; sw * sh];
+            let mut c = vec![0.0f32; sw * sh];
+            for y in 0..h {
+                for x in 0..w {
+                    let k = (y / s) * sw + x / s;
+                    o[k] += v[y * w + x];
+                    c[k] += 1.0;
+                }
+            }
+            o.iter().zip(&c).map(|(a, b)| a / b.max(1.0)).collect()
+        };
+        let (si, sp) = (down(i), down(p));
+        let mi = mean(&si);
+        let mp = mean(&sp);
+        let ip: Vec<f32> = si.iter().zip(&sp).map(|(a, b)| a * b).collect();
+        let ii: Vec<f32> = si.iter().map(|a| a * a).collect();
+        let mip = mean(&ip);
+        let mii = mean(&ii);
+        let a: Vec<f32> = (0..sw * sh).map(|k| (mip[k] - mi[k] * mp[k]) / ((mii[k] - mi[k] * mi[k]).max(0.0) + eps)).collect();
+        let b: Vec<f32> = (0..sw * sh).map(|k| mp[k] - a[k] * mi[k]).collect();
+        Self { step: s, origin: [left, top], size: [sw, sh], slope: mean(&a), offset: mean(&b) }
+    }
+
+    fn apply(&self, i: &[f32], region: DevelopRegion) -> Vec<f32> {
+        let [w, h] = region.size;
+        let [sw, sh] = self.size;
+        let [left, top] = self.origin;
+        let [frame_sw, frame_sh] = region.frame_size.map(|v| v.div_ceil(self.step));
+        let mut out = vec![0.0f32; w * h];
+        par_rows(&mut out, w, 1, |y, row| {
+            let (y0, y1, ty) = guide_axis(region.origin[1] + y, self.step, frame_sh);
+            let (y0, y1) = (y0.saturating_sub(top).min(sh - 1), y1.saturating_sub(top).min(sh - 1));
+            for (x, o) in row.iter_mut().enumerate() {
+                let (x0, x1, tx) = guide_axis(region.origin[0] + x, self.step, frame_sw);
+                let (x0, x1) = (x0.saturating_sub(left).min(sw - 1), x1.saturating_sub(left).min(sw - 1));
+                let sample = |v: &[f32]| {
+                    let a = v[y0 * sw + x0] + (v[y0 * sw + x1] - v[y0 * sw + x0]) * tx;
+                    let b = v[y1 * sw + x0] + (v[y1 * sw + x1] - v[y1 * sw + x0]) * tx;
+                    a + (b - a) * ty
+                };
+                *o = sample(&self.slope) * i[y * w + x] + sample(&self.offset);
+            }
+        });
+        out
+    }
+}
+
+fn guide_axis(at: usize, step: usize, length: usize) -> (usize, usize, f32) {
+    let sample = ((at as f32 + 0.5) / step as f32 - 0.5).clamp(0.0, (length - 1) as f32);
+    let a = (sample.floor() as usize).min(length - 1);
+    (a, (a + 1).min(length - 1), sample - a as f32)
 }
 
 /// Guided filter of `p` guided by `i` (He et al. 2010).
 fn guided(i: &[f32], p: &[f32], w: usize, h: usize, r: usize, eps: f32) -> Vec<f32> {
-    let mi = box_mean(i, w, h, r);
-    let mp = box_mean(p, w, h, r);
+    guided_on_grid(i, p, w, h, r, eps, None)
+}
+
+fn guided_on_grid(i: &[f32], p: &[f32], w: usize, h: usize, r: usize, eps: f32, origin: Option<[usize; 2]>) -> Vec<f32> {
+    let mean = |values: &[f32]| box_mean_on_grid(values, w, h, r, origin);
+    let mi = mean(i);
+    let mp = mean(p);
     let mip = {
         let ip: Vec<f32> = i.iter().zip(p).map(|(a, b)| a * b).collect();
-        box_mean(&ip, w, h, r)
+        mean(&ip)
     };
     let mii = {
         let ii: Vec<f32> = i.iter().map(|a| a * a).collect();
-        box_mean(&ii, w, h, r)
+        mean(&ii)
     };
-    let a: Vec<f32> = (0..w * h).map(|k| (mip[k] - mi[k] * mp[k]) / (mii[k] - mi[k] * mi[k] + eps)).collect();
+    let a: Vec<f32> = (0..w * h).map(|k| (mip[k] - mi[k] * mp[k]) / ((mii[k] - mi[k] * mi[k]).max(0.0) + eps)).collect();
     let b: Vec<f32> = (0..w * h).map(|k| mp[k] - a[k] * mi[k]).collect();
     drop((mi, mp, mip, mii));
-    let ma = box_mean(&a, w, h, r);
+    let ma = mean(&a);
     drop(a);
-    let mb = box_mean(&b, w, h, r);
+    let mb = mean(&b);
     drop(b);
     (0..w * h).map(|k| ma[k] * i[k] + mb[k]).collect()
 }
@@ -447,11 +536,6 @@ fn band_weights_wrap_equivalent_hues_in_both_directions() {
     assert_eq!(band_weights(680.0), weights);
 }
 
-/// Contrast, Highlights, Shadows, Texture and Clarity (the luminance stage) at rest.
-fn local_tone_neutral(p: &CameraRaw) -> bool {
-    [p.contrast, p.highlights, p.shadows, p.texture, p.clarity].iter().all(|v| *v == 0.0)
-}
-
 /// The Color Mixer at rest.
 pub(crate) fn hsl_neutral(p: &CameraRaw) -> bool {
     p.hsl_hue.iter().chain(&p.hsl_sat).chain(&p.hsl_lum).all(|v| *v == 0.0)
@@ -488,11 +572,357 @@ pub fn white_balance_gains(temperature: f32, tint: f32) -> [f32; 3] {
     [1.0 + 0.35 * t, 1.0 - 0.25 * tn, 1.0 - 0.35 * t]
 }
 
+/// A rectangular develop input in the coordinates of the whole image being developed.
+/// Use dimensions and offsets on the sampled grid, before applying [DevelopInputs::pixel_scale].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DevelopRegion {
+    /// Width and height of the whole image on the sampled grid.
+    pub frame_size: [usize; 2],
+    /// Left and top of the region relative to the whole image.
+    pub origin: [usize; 2],
+    /// Width and height of the supplied row-major pixel buffer.
+    pub size: [usize; 2],
+}
+
+impl DevelopRegion {
+    fn valid(self) -> bool {
+        (0..2).all(|axis| self.size[axis] != 0 && self.origin[axis].checked_add(self.size[axis]).is_some_and(|end| end <= self.frame_size[axis]))
+    }
+
+    fn valid_for(self, len: usize) -> bool {
+        self.valid() && self.size[0].checked_mul(self.size[1]) == Some(len)
+    }
+
+    fn axis(self, axis: usize) -> std::ops::Range<usize> {
+        self.origin[axis]..self.origin[axis] + self.size[axis]
+    }
+
+    // The caller validates both regions first.
+    fn includes(self, other: Self) -> bool {
+        self.frame_size == other.frame_size
+            && (0..2).all(|axis| self.origin[axis] <= other.origin[axis] && self.axis(axis).end >= other.axis(axis).end)
+    }
+
+    /// The input rectangle needed to develop this output rectangle, including support for Detail.
+    /// None means the output geometry is invalid or a frame-wide stage must be prepared.
+    /// When Whites or Blacks are active, also prepare the frame statistics separately.
+    pub fn required_input(self, p: &CameraRaw, inputs: &DevelopInputs) -> Option<Self> {
+        if p.dehaze != 0.0 || p.shadows != 0.0 || p.highlights != 0.0 {
+            return None;
+        }
+        self.required_input_after_preparation(p, inputs, false)
+    }
+
+    fn required_input_after_preparation(self, p: &CameraRaw, inputs: &DevelopInputs, has_clarity_guide: bool) -> Option<Self> {
+        if !self.valid() {
+            return None;
+        }
+        let [w, h] = self.frame_size;
+        let detail = Detail::new(p, inputs);
+        let clarity = if has_clarity_guide { None } else { Clarity::new(p, inputs, w, h) };
+        let texture = Texture::new(p, inputs, w, h);
+        let [x, y] = [0, 1].map(|axis| {
+            let limit = self.frame_size[axis];
+            let output = detail.as_ref().map_or_else(|| self.axis(axis), |d| detail_input_axis(d, self.axis(axis), limit));
+            tone_input_axis(clarity.as_ref(), texture.as_ref(), output, limit)
+        });
+        let input = Self { frame_size: self.frame_size, origin: [x.start, y.start], size: [x.len(), y.len()] };
+        if p.grain_amount > 0.0 && !grain_coordinates_fit(input, &Grain::new(p, inputs)) {
+            return None;
+        }
+        Some(input)
+    }
+}
+
+fn box_input_axis(mut output: std::ops::Range<usize>, radii: &[usize], limit: usize) -> std::ops::Range<usize> {
+    for &radius in radii.iter().rev().filter(|&&r| r != 0) {
+        // Each output depends on the preceding frame-aligned restart and all the way to its
+        // own trailing edge. Repeat the calculation backwards for each preceding box pass.
+        output.start = (output.start / BOX_RESTART_STRIDE * BOX_RESTART_STRIDE).saturating_sub(radius);
+        output.end = output.end.saturating_add(radius).min(limit);
+    }
+    output
+}
+
+fn detail_input_axis(d: &Detail, output: std::ops::Range<usize>, limit: usize) -> std::ops::Range<usize> {
+    let union = |a: std::ops::Range<usize>, b: std::ops::Range<usize>| a.start.min(b.start)..a.end.max(b.end);
+    let mut luminance = output.clone();
+    if let Some(sharpen) = &d.sharpen {
+        luminance = box_input_axis(luminance, &sharpen.radii, limit);
+        if let Some((radii, _)) = &sharpen.mask {
+            let gradient = output.start.saturating_sub(1)..output.end.saturating_add(1).min(limit);
+            luminance = union(luminance, box_input_axis(gradient, radii, limit));
+        }
+    }
+    if let Some(noise) = &d.luminance {
+        // The guided filter averages the input and then the coefficient field.
+        luminance = box_input_axis(luminance, &[noise.radius; 2], limit);
+    }
+    if let Some(chroma) = &d.color {
+        luminance = union(luminance, box_input_axis(output, &chroma.radii, limit));
+    }
+    luminance
+}
+
+fn tone_input_axis(clarity: Option<&Clarity>, texture: Option<&Texture>, output: std::ops::Range<usize>, limit: usize) -> std::ops::Range<usize> {
+    let texture_input = texture.map_or_else(|| output.clone(), |t| box_input_axis(output.clone(), &t.radii, limit));
+    let Some(c) = clarity else { return texture_input };
+    let s = c.subsample;
+    if s == 1 {
+        let guided = box_input_axis(output, &[c.radius; 2], limit);
+        return guided.start.min(texture_input.start)..guided.end.max(texture_input.end);
+    }
+    let length = limit.div_ceil(s);
+    let (first, _, _) = guide_axis(output.start, s, length);
+    let (_, last, _) = guide_axis(output.end - 1, s, length);
+    let coarse = box_input_axis(first..last + 1, &[c.sub_radius; 2], length);
+    // Expand to entire averaging cells and align the combined input on the coarse grid.
+    let start = (coarse.start * s).min(texture_input.start) / s * s;
+    let end = coarse.end.saturating_mul(s).min(limit).max(texture_input.end);
+    start..end
+}
+
+/// Whether these settings can be developed from a region without whole-image statistics or
+/// neighbouring pixels. Check this before choosing whether to read a region or the whole image.
+pub fn supports_region(p: &CameraRaw, inputs: &DevelopInputs) -> bool {
+    !has_whites_blacks(p) && !spatial_tone(p) && Detail::new(p, inputs).is_none()
+}
+
+/// Develops the region to match the corresponding pixels of a whole-image develop at the same scale.
+/// Grain uses the whole-image origin and Vignette uses the whole-image dimensions and region offset.
+/// Returns false and leaves the pixels untouched if the geometry is invalid or [supports_region]
+/// rejects the settings. The caller can then use a whole-image develop.
+#[must_use]
+pub fn develop_region(px: &mut [[f32; 4]], region: DevelopRegion, p: &CameraRaw, inputs: &DevelopInputs, float: bool) -> bool {
+    if !region.valid_for(px.len()) || !supports_region(p, inputs) {
+        return false;
+    }
+    develop_region_until(px, region, p, inputs, float, None, &|| false)
+}
+
+/// Develops a padded region and guarantees whole-frame equivalence only inside the requested
+/// output rectangle. Use [DevelopRegion::required_input] when reading the padding.
+/// Returns false without editing the input if the padding, settings or geometry are invalid.
+#[must_use]
+pub fn develop_padded_region(
+    px: &mut [[f32; 4]],
+    input: DevelopRegion,
+    output: DevelopRegion,
+    p: &CameraRaw,
+    inputs: &DevelopInputs,
+    float: bool,
+) -> bool {
+    develop_padded_region_until(px, input, output, p, inputs, float, &|| false)
+}
+
+/// [`develop_padded_region`], asking `stop` before each stage. Returns `false` when the input is
+/// invalid, with `px` untouched, or when `stop` ended it, with `px` part-way and not to be shown.
+#[must_use]
+pub fn develop_padded_region_until(
+    px: &mut [[f32; 4]],
+    input: DevelopRegion,
+    output: DevelopRegion,
+    p: &CameraRaw,
+    inputs: &DevelopInputs,
+    float: bool,
+    stop: &dyn Fn() -> bool,
+) -> bool {
+    if has_whites_blacks(p) || !usable_padding(px.len(), input, output.required_input(p, inputs), p, inputs, false) {
+        return false;
+    }
+    develop_region_until(px, input, p, inputs, float, None, stop)
+}
+
+fn usable_padding(
+    len: usize,
+    input: DevelopRegion,
+    required: Option<DevelopRegion>,
+    p: &CameraRaw,
+    inputs: &DevelopInputs,
+    has_clarity_guide: bool,
+) -> bool {
+    let [w, h] = input.frame_size;
+    let s = if has_clarity_guide { 1 } else { Clarity::new(p, inputs, w, h).map_or(1, |c| c.subsample) };
+    input.valid_for(len) && input.origin.iter().all(|origin| origin.is_multiple_of(s)) && required.is_some_and(|required| input.includes(required))
+}
+
+fn has_whites_blacks(p: &CameraRaw) -> bool {
+    p.whites != 0.0 || p.blacks != 0.0
+}
+
+struct PreparedStages {
+    dehaze: Option<DehazeFrame>,
+    local_tone: Option<local_tone::PreparedLocalTone>,
+    clarity_guide: Option<ClarityGuide>,
+    whites_blacks_points: Option<(f32, f32)>,
+}
+
+/// The frame-wide information for regional Camera Raw develop. Reuse it for parts of the same
+/// source frame. Prepare a new one when the source pixels, settings, or inputs change.
+pub struct PreparedRegionDevelop {
+    frame_size: [usize; 2],
+    settings: CameraRaw,
+    inputs: DevelopInputs,
+    stages: PreparedStages,
+}
+
+impl PreparedRegionDevelop {
+    /// Prepares frame-wide Dehaze, Shadows and Highlights, and Whites and Blacks in pipeline
+    /// order. Returns None when there is nothing to prepare or the frame buffer is invalid.
+    pub fn new(frame: &[[f32; 4]], frame_size: [usize; 2], p: &CameraRaw, inputs: &DevelopInputs) -> Option<Self> {
+        Self::new_until(frame, frame_size, p, inputs, &|| false)
+    }
+
+    /// [`Self::new`], asking `stop` between the frame-wide measurements. Also returns None when
+    /// `stop` ended it; ask `stop` again to tell that from nothing to prepare, which needs a `stop`
+    /// that stays true once it has said so (a cancellation flag, not one that is consumed).
+    pub fn new_until(frame: &[[f32; 4]], frame_size: [usize; 2], p: &CameraRaw, inputs: &DevelopInputs, stop: &dyn Fn() -> bool) -> Option<Self> {
+        let region = DevelopRegion { frame_size, origin: [0, 0], size: frame_size };
+        let points_active = has_whites_blacks(p);
+        if (!points_active && p.dehaze == 0.0 && p.shadows == 0.0 && p.highlights == 0.0) || !region.valid_for(frame.len()) {
+            return None;
+        }
+        let gains = per_pixel::gains(p);
+        let calibration = Calibration::new(p);
+        let before_dehaze = |q| {
+            let q = gains.map_or(q, |g| balance(q, g));
+            calibration.as_ref().map_or(q, |stage| stage.apply(q))
+        };
+        let [w, h] = frame_size;
+        let enc = Encoding::of(inputs.encoding_gamma);
+        if stop() {
+            return None;
+        }
+        let dehaze = Dehaze::new(p, w, h).map(|d| measure_dehaze(frame, w, h, &d, before_dehaze));
+        if stop() {
+            return None;
+        }
+        let before_local_tone = |x, y, q| {
+            let mut q = before_dehaze(q);
+            if let Some(d) = &dehaze {
+                d.apply_pixel(&mut q, x, y);
+            }
+            q
+        };
+        let local_tone = local_tone::LocalTone::new(p.shadows, p.highlights)
+            .and_then(|tone| local_tone::PreparedLocalTone::measure(frame, frame_size, &tone, enc, before_local_tone));
+        if stop() {
+            return None;
+        }
+        let mut clarity_guide = None;
+        let whites_blacks_points = points_active.then(|| {
+            let before_midtones = |x, y, q| {
+                let mut q = before_local_tone(x, y, q);
+                if let Some(tone) = &local_tone {
+                    tone.apply_pixel(&mut q, x, y);
+                }
+                q
+            };
+            if p.clarity != 0.0 || p.texture != 0.0 {
+                // These filters share the frame's luminance before the Whites and Blacks sample.
+                let mut pixels = frame.to_vec();
+                par_rows(&mut pixels, w, 1, |y, row| {
+                    for (x, q) in row.iter_mut().enumerate() {
+                        *q = before_midtones(x, y, *q);
+                    }
+                });
+                // The frame-wide sample already needs Clarity. Keep the small guide so a
+                // viewport can use these coefficients without paying for their padding again.
+                apply_midtones(&mut pixels, region, p, inputs, ClarityGuideSource::Keep(&mut clarity_guide));
+                luminance_points(&pixels, w, h, enc, |_, _, q| q)
+            } else {
+                let k_con = p.contrast / 100.0 * 0.6;
+                luminance_points(frame, w, h, enc, |x, y, q| {
+                    let q = before_midtones(x, y, q);
+                    if p.contrast != 0.0 { contrast(q, k_con) } else { q }
+                })
+            }
+        });
+        if stop() {
+            return None;
+        }
+        Some(Self {
+            frame_size,
+            settings: p.clone(),
+            inputs: *inputs,
+            stages: PreparedStages { dehaze, local_tone, clarity_guide, whites_blacks_points },
+        })
+    }
+
+    /// Returns the support needed for this output on the prepared frame.
+    pub fn required_input(&self, output: DevelopRegion) -> Option<DevelopRegion> {
+        if output.frame_size != self.frame_size {
+            return None;
+        }
+        output.required_input_after_preparation(&self.settings, &self.inputs, self.stages.clarity_guide.is_some())
+    }
+
+    /// Develops one part using the prepared frame's dimensions and statistics.
+    /// Returns false without editing an invalid region or one that requires padding.
+    #[must_use]
+    pub fn develop(&self, px: &mut [[f32; 4]], origin: [usize; 2], size: [usize; 2], float: bool) -> bool {
+        let region = DevelopRegion { frame_size: self.frame_size, origin, size };
+        self.develop_padded(px, region, region, float)
+    }
+
+    /// Develops a padded part of the same frame. The guarantee applies within the output rectangle;
+    /// [Self::required_input] returns the support needed for it.
+    #[must_use]
+    pub fn develop_padded(&self, px: &mut [[f32; 4]], input: DevelopRegion, output: DevelopRegion, float: bool) -> bool {
+        self.develop_padded_until(px, input, output, float, &|| false)
+    }
+
+    /// [`Self::develop_padded`], asking `stop` before each stage. Returns `false` when the input is
+    /// invalid, with `px` untouched, or when `stop` ended it, with `px` part-way and not to be shown.
+    #[must_use]
+    pub fn develop_padded_until(
+        &self,
+        px: &mut [[f32; 4]],
+        input: DevelopRegion,
+        output: DevelopRegion,
+        float: bool,
+        stop: &dyn Fn() -> bool,
+    ) -> bool {
+        if !usable_padding(px.len(), input, self.required_input(output), &self.settings, &self.inputs, self.stages.clarity_guide.is_some()) {
+            return false;
+        }
+        develop_region_until(px, input, &self.settings, &self.inputs, float, Some(&self.stages), stop)
+    }
+}
+
 /// Runs the Camera Raw pipeline on straight RGBA pixels (`w × h`, display-encoded RGB).
 /// `float` keeps values above 1 (32-bit documents). `inputs` are the job's scale, grain seed and encoding.
 pub fn develop(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw, inputs: &DevelopInputs, float: bool) {
+    develop_until(px, w, h, p, inputs, float, &|| false);
+}
+
+/// [`develop`], asking `stop` before each stage: a preview whose settings are no longer wanted ends
+/// early. Returns `false` when `stop` ended it, with `px` left part-way and not to be shown; `true`
+/// when every stage ran, with `px` as [`develop`] makes it.
+pub fn develop_until(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw, inputs: &DevelopInputs, float: bool, stop: &dyn Fn() -> bool) -> bool {
+    let size = [w, h];
+    develop_region_until(px, DevelopRegion { frame_size: size, origin: [0, 0], size }, p, inputs, float, None, stop)
+}
+
+fn develop_region_until(
+    px: &mut [[f32; 4]],
+    region: DevelopRegion,
+    p: &CameraRaw,
+    inputs: &DevelopInputs,
+    float: bool,
+    prepared: Option<&PreparedStages>,
+    stop: &dyn Fn() -> bool,
+) -> bool {
+    let [w, h] = region.size;
     if px.is_empty() || p.is_identity() {
-        return;
+        return true;
+    }
+    let grain = (p.grain_amount > 0.0).then(|| Grain::new(p, inputs));
+    if grain.as_ref().is_some_and(|g| !grain_coordinates_fit(region, g)) {
+        return false;
+    }
+    if stop() {
+        return false;
     }
     // 1. White balance + exposure in linear light.
     if let Some(g) = per_pixel::gains(p) {
@@ -502,62 +932,53 @@ pub fn develop(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw, inputs: &
             }
         });
     }
+    if stop() {
+        return false;
+    }
     // 1b. Calibration: the primaries turned and purer or greyer, and the shadows tinted, in
     // linear light (the camera's primaries are what Camera Raw's panel calibrates).
-    if !calibration_neutral(p) {
-        let primaries = p.calibration_hue.iter().chain(&p.calibration_sat).any(|v| *v != 0.0);
-        let tint = p.shadow_tint.clamp(-100.0, 100.0) / 100.0;
+    if let Some(calibration) = Calibration::new(p) {
         par_rows(px, w, 1, |_, row| {
             for q in row.iter_mut() {
-                let c = [srgb_to_linear(q[0]), srgb_to_linear(q[1]), srgb_to_linear(q[2])];
-                let mut o = if primaries { calibrate(c, p.calibration_hue, p.calibration_sat) } else { c };
-                if tint != 0.0 {
-                    o = shadow_tint(o, tint);
-                }
-                for k in 0..3 {
-                    q[k] = linear_to_srgb(o[k].max(0.0));
-                }
+                *q = calibration.apply(*q);
             }
         });
+    }
+    if stop() {
+        return false;
     }
     // 2. Dehaze.
-    if let Some(d) = Dehaze::new(p, w, h) {
+    if let Some(frame) = prepared.and_then(|stages| stages.dehaze.as_ref()) {
+        frame.apply(px, w, region.origin);
+    } else if let Some(d) = Dehaze::new(p, w, h) {
         dehaze(px, w, h, &d);
     }
+    if stop() {
+        return false;
+    }
     // 3. Tone. Highlights and Shadows: a local Laplacian filter (see `local_tone`).
-    if p.highlights != 0.0 || p.shadows != 0.0 {
+    if let Some(frame) = prepared.and_then(|stages| stages.local_tone.as_ref()) {
+        frame.apply(px, w, region.origin);
+    } else if p.highlights != 0.0 || p.shadows != 0.0 {
         local_tone::apply(px, w, h, p.shadows, p.highlights, Encoding::of(inputs.encoding_gamma));
     }
-    if !local_tone_neutral(p) && [p.contrast, p.texture, p.clarity].iter().any(|v| *v != 0.0) {
-        let l: Vec<f32> = px.iter().map(|q| luma([q[0], q[1], q[2]]).max(0.0)).collect();
-        let lc: Vec<f32> = l.iter().map(|v| v.min(1.0)).collect();
-        let clarity = Clarity::new(p, w, h);
-        let texture = Texture::new(p, inputs, w, h);
-        let clar = clarity.as_ref().map(|c| guided_fast(&lc, &lc, w, h, c.radius, spatial::CLARITY_EPS));
-        let tex = texture.as_ref().map(|t| box_means(&lc, w, h, &t.radii));
-        let k_con = p.contrast / 100.0 * 0.6;
-        par_rows(px, w, 1, |y, row| {
-            for (x, q) in row.iter_mut().enumerate() {
-                let i = y * w + x;
-                let l0 = l[i];
-                let mut lv = lc[i];
-                if let (Some(c), Some(k)) = (&clar, &clarity) {
-                    let mw = 1.0 - (2.0 * lv.clamp(0.0, 1.0) - 1.0).powi(2);
-                    lv += k.amount * (lc[i] - c[i]) * mw;
-                }
-                if let (Some(t), Some(k)) = (&tex, &texture) {
-                    lv += k.amount * (lc[i] - t[i]).clamp(-spatial::TEXTURE_LIMIT, spatial::TEXTURE_LIMIT);
-                }
-                *q = tone(*q, l0, lc[i], lv, k_con);
-            }
-        });
+    if stop() {
+        return false;
+    }
+    let guide = prepared.and_then(|stages| stages.clarity_guide.as_ref()).map_or(ClarityGuideSource::Local, ClarityGuideSource::Prepared);
+    apply_midtones(px, region, p, inputs, guide);
+    if stop() {
+        return false;
     }
     // 3b. Whites and Blacks: global curves adapted to the image's black and white points.
-    if p.whites != 0.0 || p.blacks != 0.0 {
+    if has_whites_blacks(p) {
         let enc = Encoding::of(inputs.encoding_gamma);
-        let (bp, wp) = luminance_points(px, w, h, enc, |q| q);
+        let (bp, wp) = prepared.and_then(|stages| stages.whites_blacks_points).unwrap_or_else(|| luminance_points(px, w, h, enc, |_, _, q| q));
         let (xw, xb) = whites_blacks::amounts(p.whites.clamp(-100.0, 100.0), p.blacks.clamp(-100.0, 100.0), bp, wp);
         whites_blacks::apply(px, w, xw, xb, enc);
+    }
+    if stop() {
+        return false;
     }
     // 4–7: per-pixel colour stages.
     let need_color = p.vibrance != 0.0 || p.saturation != 0.0 || !curves_neutral(p) || !hsl_neutral(p) || !grade_neutral(p);
@@ -637,21 +1058,30 @@ pub fn develop(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw, inputs: &
             }
         });
     }
+    if stop() {
+        return false;
+    }
     // 8. Detail.
     if let Some(d) = Detail::new(p, inputs) {
-        detail(px, w, h, &d);
+        detail(px, region, &d);
+    }
+    if stop() {
+        return false;
     }
     // 9. Effects.
     if p.vignette_amount != 0.0 {
-        vignette(px, w, h, p);
+        vignette(px, region, p);
     }
-    if p.grain_amount > 0.0 {
-        let Grain { cell, roughness: rough, amount: amt, seed, scale: pscale } = Grain::new(p, inputs);
+    if stop() {
+        return false;
+    }
+    if let Some(grain) = grain {
+        let Grain { roughness: rough, amount: amt, seed, .. } = grain;
         par_rows(px, w, 1, |y, row| {
             for (x, q) in row.iter_mut().enumerate() {
                 // Sample in full-resolution coordinates so previews match the result.
-                let (fx, fy) = (x as f32 * pscale / cell, y as f32 * pscale / cell);
-                let n = value_noise(fx, fy, seed) * (1.0 - rough) + (value_noise(fx * 2.3, fy * 2.3, seed + 7) - 0.0) * rough;
+                let (fx, fy) = (grain_coordinate(region.origin[0] + x, &grain), grain_coordinate(region.origin[1] + y, &grain));
+                let n = value_noise(fx, fy, seed) * (1.0 - rough) + value_noise(fx * GRAIN_FINE_OCTAVE, fy * GRAIN_FINE_OCTAVE, seed + 7) * rough;
                 let l = luma([q[0], q[1], q[2]]).clamp(0.0, 1.0);
                 let g = (n - 0.5) * 2.0 * amt * (0.4 + 2.4 * l * (1.0 - l));
                 for c in 0..3 {
@@ -667,11 +1097,70 @@ pub fn develop(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw, inputs: &
             }
         }
     }
+    true
+}
+
+/// Calibration of the camera primaries and shadow tint in linear light (stage 1b).
+struct Calibration {
+    primaries: Option<([f32; 3], [f32; 3])>,
+    tint: f32,
+}
+
+impl Calibration {
+    fn new(p: &CameraRaw) -> Option<Self> {
+        if calibration_neutral(p) {
+            return None;
+        }
+        let primaries = p.calibration_hue.iter().chain(&p.calibration_sat).any(|v| *v != 0.0).then_some((p.calibration_hue, p.calibration_sat));
+        Some(Self { primaries, tint: p.shadow_tint.clamp(-100.0, 100.0) / 100.0 })
+    }
+
+    fn apply(&self, mut q: [f32; 4]) -> [f32; 4] {
+        let c = [srgb_to_linear(q[0]), srgb_to_linear(q[1]), srgb_to_linear(q[2])];
+        let mut o = self.primaries.map_or(c, |(hue, sat)| calibrate(c, hue, sat));
+        if self.tint != 0.0 {
+            o = shadow_tint(o, self.tint);
+        }
+        for k in 0..3 {
+            q[k] = linear_to_srgb(o[k].max(0.0));
+        }
+        q
+    }
 }
 
 /// The end of stage 3 on one pixel: Contrast (strength `k_con`) on the luminance `lv` that
 /// Clarity and Texture left, then the pixel rescaled to it. `l0` is its luminance, `lc` that
 /// clipped to 1.
+fn apply_midtones(px: &mut [[f32; 4]], region: DevelopRegion, p: &CameraRaw, inputs: &DevelopInputs, guide: ClarityGuideSource<'_>) {
+    if p.contrast == 0.0 && p.texture == 0.0 && p.clarity == 0.0 {
+        return;
+    }
+    let [w, h] = region.size;
+    let l: Vec<f32> = px.iter().map(|q| luma([q[0], q[1], q[2]]).max(0.0)).collect();
+    let lc: Vec<f32> = l.iter().map(|v| v.min(1.0)).collect();
+    let [frame_w, frame_h] = region.frame_size;
+    let clarity = Clarity::new(p, inputs, frame_w, frame_h);
+    let texture = Texture::new(p, inputs, frame_w, frame_h);
+    let clar = clarity.as_ref().map(|c| guided_fast(&lc, &lc, region, c.radius, spatial::CLARITY_EPS, guide));
+    let tex = texture.as_ref().map(|t| box_means_on_grid(&lc, w, h, &t.radii, Some(region.origin)));
+    let k_con = p.contrast / 100.0 * 0.6;
+    par_rows(px, w, 1, |y, row| {
+        for (x, q) in row.iter_mut().enumerate() {
+            let i = y * w + x;
+            let l0 = l[i];
+            let mut lv = lc[i];
+            if let (Some(c), Some(k)) = (&clar, &clarity) {
+                let mw = 1.0 - (2.0 * lv.clamp(0.0, 1.0) - 1.0).powi(2);
+                lv += k.amount * (lc[i] - c[i]) * mw;
+            }
+            if let (Some(t), Some(k)) = (&tex, &texture) {
+                lv += k.amount * (lc[i] - t[i]).clamp(-spatial::TEXTURE_LIMIT, spatial::TEXTURE_LIMIT);
+            }
+            *q = tone(*q, l0, lc[i], lv, k_con);
+        }
+    });
+}
+
 fn tone(mut q: [f32; 4], l0: f32, lc: f32, mut lv: f32, k_con: f32) -> [f32; 4] {
     if k_con != 0.0 {
         let tau = std::f32::consts::TAU;
@@ -710,6 +1199,63 @@ pub fn quantile_rank(len: usize, q: f32) -> usize {
 
 #[cfg(test)]
 #[test]
+fn a_develop_told_to_stop_ends_at_the_next_stage() {
+    use std::cell::Cell;
+    let (w, h) = (24, 16);
+    let picture: Vec<[f32; 4]> = (0..w * h).map(|i| [(i % w) as f32 / w as f32, (i / w) as f32 / h as f32, 0.4, 1.0]).collect();
+    let p = CameraRaw { exposure: 0.5, shadows: 40.0, clarity: 30.0, vignette_amount: -20.0, ..CameraRaw::default() };
+    let inputs = DevelopInputs::default();
+    let mut whole = picture.clone();
+    develop(&mut whole, w, h, &p, &inputs, false);
+
+    let asks = Cell::new(0);
+    let mut kept = picture.clone();
+    assert!(
+        develop_until(&mut kept, w, h, &p, &inputs, false, &|| {
+            asks.set(asks.get() + 1);
+            false
+        }),
+        "a develop never told to stop finishes"
+    );
+    assert_eq!(kept, whole, "and makes what develop makes");
+    let stages = asks.get();
+    assert!(stages > 2, "it asks between its stages, not only at the start: {stages}");
+
+    asks.set(0);
+    let mut stopped = picture.clone();
+    let told = || {
+        asks.set(asks.get() + 1);
+        asks.get() >= 2
+    };
+    assert!(!develop_until(&mut stopped, w, h, &p, &inputs, false, &told), "a develop told to stop says it did not finish");
+    assert_eq!(asks.get(), 2, "and asks nothing more once told: the later stages do not run");
+}
+
+#[cfg(test)]
+#[test]
+fn a_prepared_region_develop_told_to_stop_ends_early() {
+    let (w, h) = (24, 16);
+    let frame: Vec<[f32; 4]> = (0..w * h).map(|i| [(i % w) as f32 / w as f32, (i / w) as f32 / h as f32, 0.4, 1.0]).collect();
+    let p = CameraRaw { dehaze: 30.0, shadows: 40.0, whites: 20.0, ..CameraRaw::default() };
+    let inputs = DevelopInputs::default();
+    assert!(PreparedRegionDevelop::new_until(&frame, [w, h], &p, &inputs, &|| true).is_none(), "a preparation told to stop keeps nothing");
+    let prepared = PreparedRegionDevelop::new_until(&frame, [w, h], &p, &inputs, &|| false).expect("never told to stop, it prepares");
+    let region = DevelopRegion { frame_size: [w, h], origin: [4, 2], size: [8, 6] };
+    let input = prepared.required_input(region).expect("the part has support");
+    let read = |r: DevelopRegion| -> Vec<[f32; 4]> {
+        (r.origin[1]..r.origin[1] + r.size[1])
+            .flat_map(|y| (r.origin[0]..r.origin[0] + r.size[0]).map(move |x| (x, y)))
+            .map(|(x, y)| frame[y * w + x])
+            .collect()
+    };
+    let mut part = read(input);
+    assert!(prepared.develop_padded_until(&mut part, input, region, false, &|| false), "never told to stop, it develops");
+    let mut stopped = read(input);
+    assert!(!prepared.develop_padded_until(&mut stopped, input, region, false, &|| true), "told to stop, it says it did not finish");
+}
+
+#[cfg(test)]
+#[test]
 fn quantile_rank_keeps_the_upper_endpoint_inside_the_sample() {
     // This last index rounds up when cast to f32.
     let len = 16_777_220;
@@ -721,7 +1267,7 @@ fn quantile_rank_keeps_the_upper_endpoint_inside_the_sample() {
 /// The image's black and white points as sRGB-encoded grey levels: the 3rd percentile of the
 /// luminance and the 99.5th of the brightest channel, on a copy at most 256 pixels across (so a
 /// preview proxy and the full image agree). `map` is applied to each pixel first.
-fn luminance_points(px: &[[f32; 4]], w: usize, h: usize, enc: Encoding, map: impl Fn([f32; 4]) -> [f32; 4] + Sync) -> (f32, f32) {
+fn luminance_points(px: &[[f32; 4]], w: usize, h: usize, enc: Encoding, map: impl Fn(usize, usize, [f32; 4]) -> [f32; 4] + Sync) -> (f32, f32) {
     let f = w.max(h).div_ceil(whites_blacks::POINTS_SIDE).max(1);
     let (sw, sh) = (w.div_ceil(f), h.div_ceil(f));
     // Each band of `f` rows sums into its own row of cells, in the same order as one pass would.
@@ -729,7 +1275,7 @@ fn luminance_points(px: &[[f32; 4]], w: usize, h: usize, enc: Encoding, map: imp
         let mut sum = vec![[0.0f64; 4]; sw];
         for y in sy * f..((sy + 1) * f).min(h) {
             for x in 0..w {
-                let q = map(px[y * w + x]);
+                let q = map(x, y, px[y * w + x]);
                 let s = &mut sum[x / f];
                 for c in 0..3 {
                     s[c] += f64::from(enc.decode(q[c]).clamp(0.0, 1.0));
@@ -750,6 +1296,21 @@ fn luminance_points(px: &[[f32; 4]], w: usize, h: usize, enc: Encoding, map: imp
     let bp = pct(cells.iter().map(|c| luma(*c)).collect(), whites_blacks::POINT_QUANTILES[0]);
     let wp = pct(cells.iter().map(|c| c[0].max(c[1]).max(c[2])).collect(), whites_blacks::POINT_QUANTILES[1]);
     (linear_to_srgb(bp), linear_to_srgb(wp))
+}
+
+const GRAIN_FINE_OCTAVE: f32 = 2.3;
+
+fn grain_coordinate(at: usize, grain: &Grain) -> f32 {
+    at as f32 * grain.scale / grain.cell
+}
+
+fn grain_coordinates_fit(region: DevelopRegion, grain: &Grain) -> bool {
+    // The finer octave travels farthest from zero. The upper endpoint rounds to 2^63
+    // in f32, so exclude it to leave space for the next lattice sample.
+    (0..2).all(|axis| {
+        let far = grain_coordinate(region.axis(axis).end.saturating_sub(1), grain) * GRAIN_FINE_OCTAVE;
+        far >= i64::MIN as f32 && far < i64::MAX as f32
+    })
 }
 
 fn value_noise(x: f32, y: f32, seed: u64) -> f32 {
@@ -784,10 +1345,41 @@ fn haze_cells(px: &[[f32; 4]], w: usize, h: usize, d: &Dehaze, map: impl Fn([f32
     bands.into_iter().flatten().collect()
 }
 
-fn dehaze(px: &mut [[f32; 4]], w: usize, h: usize, d: &Dehaze) {
+struct DehazeFrame {
+    transmission: Vec<f32>,
+    air: [f32; 3],
+    size: [usize; 2],
+    factor: f32,
+    amount: f32,
+}
+
+impl DehazeFrame {
+    fn apply_pixel(&self, q: &mut [f32; 4], x: usize, y: usize) {
+        let [sw, sh] = self.size;
+        let ks = self.factor;
+        let tv = util::bilinear(&self.transmission, sw, sh, 1, 0, (x as f32 + 0.5) / ks - 0.5, (y as f32 + 0.5) / ks - 0.5)
+            .clamp(spatial::DEHAZE_T_FLOOR, 1.0);
+        for (channel, air) in q.iter_mut().zip(self.air) {
+            let i = *channel;
+            let j = (i - air) / tv + air;
+            let amount = self.amount;
+            *channel = if amount >= 0.0 { i + (j - i) * amount } else { i + (air - i) * (-amount) * 0.5 * (1.0 - tv * 0.5) };
+        }
+    }
+
+    fn apply(&self, px: &mut [[f32; 4]], w: usize, origin: [usize; 2]) {
+        par_rows(px, w, 1, |y, row| {
+            for (x, q) in row.iter_mut().enumerate() {
+                self.apply_pixel(q, origin[0] + x, origin[1] + y);
+            }
+        });
+    }
+}
+
+fn measure_dehaze(px: &[[f32; 4]], w: usize, h: usize, d: &Dehaze, map: impl Fn([f32; 4]) -> [f32; 4] + Sync) -> DehazeFrame {
     // Transmission on a ≤ DEHAZE_SIDE px proxy, upsampled.
-    let (k, [sw, sh], r, amount) = (d.factor, d.size, d.radius, d.amount);
-    let small = haze_cells(px, w, h, d, |q| q);
+    let ([sw, sh], r) = (d.size, d.radius);
+    let small = haze_cells(px, w, h, d, map);
     // The minimum (or, with `f32::max`, maximum) over each (2r + 1)² window.
     let rank_filter = |v: &[f32], start: f32, pick: fn(f32, f32) -> f32| -> Vec<f32> {
         let mut a = vec![0.0f32; sw * sh];
@@ -833,18 +1425,12 @@ fn dehaze(px: &mut [[f32; 4]], w: usize, h: usize, d: &Dehaze) {
     let weight = spatial::DEHAZE_OMEGA * mean(&norm_dark) / mean(&opened).max(1e-6);
     let t_raw: Vec<f32> = opened.iter().map(|d| 1.0 - weight * d).collect();
     let guide: Vec<f32> = small.iter().map(|c| luma(*c)).collect();
-    let t = guided(&guide, &t_raw, sw, sh, d.guide_radius, spatial::DEHAZE_EPS);
-    let ks = k as f32;
-    par_rows(px, w, 1, |y, row| {
-        for (x, q) in row.iter_mut().enumerate() {
-            let tv = util::bilinear(&t, sw, sh, 1, 0, (x as f32 + 0.5) / ks - 0.5, (y as f32 + 0.5) / ks - 0.5).clamp(spatial::DEHAZE_T_FLOOR, 1.0);
-            for c in 0..3 {
-                let i = q[c];
-                let j = (i - air[c]) / tv + air[c];
-                q[c] = if amount >= 0.0 { i + (j - i) * amount } else { i + (air[c] - i) * (-amount) * 0.5 * (1.0 - tv * 0.5) };
-            }
-        }
-    });
+    let transmission = guided(&guide, &t_raw, sw, sh, d.guide_radius, spatial::DEHAZE_EPS);
+    DehazeFrame { transmission, air, size: d.size, factor: d.factor as f32, amount: d.amount }
+}
+
+fn dehaze(px: &mut [[f32; 4]], w: usize, h: usize, d: &Dehaze) {
+    measure_dehaze(px, w, h, d, |q| q).apply(px, w, [0, 0]);
 }
 
 fn sharpening_detail(detail: f32) -> f32 {
@@ -852,11 +1438,13 @@ fn sharpening_detail(detail: f32) -> f32 {
     detail / 100.0
 }
 
-fn detail(px: &mut [[f32; 4]], w: usize, h: usize, d: &Detail) {
+fn detail(px: &mut [[f32; 4]], region: DevelopRegion, d: &Detail) {
+    let [w, h] = region.size;
+    let origin = Some(region.origin);
     // Work in Y + chroma (BT.709 luma, B−Y, R−Y).
     let mut y: Vec<f32> = px.iter().map(|q| luma([q[0], q[1], q[2]])).collect();
     // Run the guided filter before allocating chroma. Both chroma planes still use the original luminance.
-    let luminance = d.luminance.as_ref().map(|n| (guided(&y, &y, w, h, n.radius, n.eps), n.keep));
+    let luminance = d.luminance.as_ref().map(|n| (guided_on_grid(&y, &y, w, h, n.radius, n.eps, origin), n.keep));
     let mut cb: Vec<f32> = px.iter().zip(&y).map(|(q, l)| q[2] - l).collect();
     let mut cr: Vec<f32> = px.iter().zip(&y).map(|(q, l)| q[0] - l).collect();
     if let Some((smooth, keep)) = luminance {
@@ -865,17 +1453,17 @@ fn detail(px: &mut [[f32; 4]], w: usize, h: usize, d: &Detail) {
         }
     }
     if let Some(c) = &d.color {
-        let (bcb, bcr) = (box_means(&cb, w, h, &c.radii), box_means(&cr, w, h, &c.radii));
+        let (bcb, bcr) = (box_means_on_grid(&cb, w, h, &c.radii, origin), box_means_on_grid(&cr, w, h, &c.radii, origin));
         for i in 0..w * h {
             cb[i] = bcb[i] + (cb[i] - bcb[i]) * c.keep;
             cr[i] = bcr[i] + (cr[i] - bcr[i]) * c.keep;
         }
     }
     if let Some(s) = &d.sharpen {
-        let blur = box_means(&y, w, h, &s.radii);
+        let blur = box_means_on_grid(&y, w, h, &s.radii, origin);
         // Masking: an edge mask from the gradient of a smoothed luminance.
         let mask: Option<Vec<f32>> = s.mask.as_ref().map(|(radii, [e0, e1])| {
-            let s = box_means(&y, w, h, radii);
+            let s = box_means_on_grid(&y, w, h, radii, origin);
             util::par_map(w * h, |i| {
                 let (x, yy) = (i % w, i / w);
                 let gx = s[yy * w + (x + 1).min(w - 1)] - s[yy * w + x.saturating_sub(1)];
@@ -900,11 +1488,14 @@ fn detail(px: &mut [[f32; 4]], w: usize, h: usize, d: &Detail) {
     }
 }
 
-fn vignette(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw) {
-    let Vignette { amount: amt, highlights: hl, style, centre: [cx, cy], axes: [ax, ay], power: pw, edges: [edge0, edge1] } = Vignette::new(w, h, p);
-    par_rows(px, w, 1, |y, row| {
+fn vignette(px: &mut [[f32; 4]], region: DevelopRegion, p: &CameraRaw) {
+    let [frame_w, frame_h] = region.frame_size;
+    let Vignette { amount: amt, highlights: hl, style, centre: [cx, cy], axes: [ax, ay], power: pw, edges: [edge0, edge1] } =
+        Vignette::new(frame_w, frame_h, p);
+    par_rows(px, region.size[0], 1, |y, row| {
         for (x, q) in row.iter_mut().enumerate() {
-            let (dx, dy) = (((x as f32 + 0.5 - cx) / ax).abs(), ((y as f32 + 0.5 - cy) / ay).abs());
+            let (x, y) = ((region.origin[0] + x) as f32, (region.origin[1] + y) as f32);
+            let (dx, dy) = (((x + 0.5 - cx) / ax).abs(), ((y + 0.5 - cy) / ay).abs());
             let r = (dx.powf(pw) + dy.powf(pw)).powf(1.0 / pw);
             let m = smoothstep(edge0, edge1, r);
             if m <= 0.0 {
@@ -963,6 +1554,399 @@ mod tests {
     /// [`super::develop`] with the default inputs (full scale, sRGB encoding, seed 0).
     fn develop(px: &mut [[f32; 4]], w: usize, h: usize, p: &CameraRaw, float: bool) {
         super::develop(px, w, h, p, &DevelopInputs::default(), float);
+    }
+
+    #[test]
+    fn region_grain_and_vignette_match_the_whole_frame() {
+        let frame: Vec<_> = (0..19 * 13).map(|i| [0.15 + (i % 7) as f32 * 0.07, 0.43, 0.59, 0.25]).collect();
+        let region = DevelopRegion { frame_size: [19, 13], origin: [2, 1], size: [7, 6] };
+        let crop = |px: &[[f32; 4]]| px.as_chunks::<19>().0.iter().skip(1).take(6).flat_map(|row| row[2..9].iter().copied()).collect::<Vec<_>>();
+        for pixel_scale in [1.0, 0.4] {
+            let inputs = DevelopInputs { seed: 17, pixel_scale, ..DevelopInputs::default() };
+            for p in [
+                cr! { grain_amount: 65.0, grain_size: 35.0, grain_roughness: 70.0 },
+                cr! { vignette_amount: -65.0, vignette_midpoint: 75.0, vignette_roundness: -35.0 },
+                cr! { grain_amount: 60.0, vignette_amount: 45.0, vignette_style: StoredVignetteStyle::PaintOverlay, saturation: 15.0 },
+            ] {
+                let mut whole = frame.clone();
+                super::develop(&mut whole, 19, 13, &p, &inputs, false);
+                let expected = crop(&whole);
+                let mut unanchored = crop(&frame);
+                super::develop(&mut unanchored, 7, 6, &p, &inputs, false);
+                assert_ne!(unanchored, expected, "the crop-alone control must differ at {pixel_scale}");
+                let mut part = crop(&frame);
+                assert!(develop_region(&mut part, region, &p, &inputs, false));
+                assert_eq!(part, expected, "the anchored crop must agree at {pixel_scale}");
+            }
+        }
+    }
+
+    #[test]
+    fn padded_region_clarity_and_texture_match_frame_coordinates() {
+        let [w, h] = [1235, 437];
+        let frame_size = [w, h];
+        let frame: Vec<_> = (0..w * h)
+            .map(|i| {
+                let hash = (i as u32).wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                [(hash % 223) as f32 / 223.0, (hash % 97) as f32 / 97.0, (hash % 241) as f32 / 241.0, 1.0]
+            })
+            .collect();
+        let p = cr! { clarity: 69.0, texture: -55.0, contrast: 30.0, grain_amount: 25.0 };
+        let inputs = DevelopInputs { pixel_scale: 0.55, ..DevelopInputs::default() };
+        let clarity = Clarity::new(&p, &inputs, w, h).unwrap();
+        assert!(clarity.subsample > 1, "exercise the downsampled guided pass");
+        let mut whole = frame.clone();
+        super::develop(&mut whole, w, h, &p, &inputs, false);
+        let take = |img: &[[f32; 4]], region: DevelopRegion| {
+            let x = region.axis(0);
+            region.axis(1).flat_map(|y| img[y * w + x.start..y * w + x.end].iter().copied()).collect::<Vec<_>>()
+        };
+        for (origin, size) in [([1001, 388], [19, 21]), ([1207, 419], [28, 18])] {
+            let output = DevelopRegion { frame_size, origin, size };
+            let input = output.required_input(&p, &inputs).unwrap();
+            assert!(input.origin.iter().all(|&at| at > 0 && at.is_multiple_of(clarity.subsample)));
+            let mut wrong = input;
+            wrong.origin[0] -= 1;
+            wrong.size[0] += 1;
+            let mut refused = take(&frame, wrong);
+            assert!(!develop_padded_region(&mut refused, wrong, output, &p, &inputs, false));
+            assert_eq!(refused, take(&frame, wrong), "the same support on a wrong grid must be untouched");
+            let mut part = take(&frame, input);
+            assert!(develop_padded_region(&mut part, input, output, &p, &inputs, false));
+            let relative_x = origin[0] - input.origin[0];
+            let relative_y = origin[1] - input.origin[1];
+            let retained: Vec<_> = (relative_y..relative_y + size[1])
+                .flat_map(|y| {
+                    let start = y * input.size[0] + relative_x;
+                    part[start..start + size[0]].iter().copied()
+                })
+                .collect();
+            assert_eq!(retained, take(&whole, output), "whole-frame equivalence at {origin:?}");
+        }
+    }
+
+    #[test]
+    fn padded_region_detail_matches_the_whole_frame() {
+        let [width, height] = [432, 413];
+        let frame: Vec<_> = (0..width * height)
+            .map(|i| {
+                let hash = (i as u32).wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                [(hash % 127) as f32 / 127.0, (hash % 449) as f32 / 449.0, (hash % 53) as f32 / 53.0, 0.6]
+            })
+            .collect();
+        let frame_size = [width, height];
+        let detail = cr! {
+            noise_luminance: 76.0, noise_color: 58.0, sharpen_amount: 75.0,
+            sharpen_radius: 2.5, sharpen_masking: 70.0, grain_amount: 35.0, vignette_amount: -50.0,
+        };
+        let inputs = DevelopInputs { seed: 23, ..DevelopInputs::default() };
+        let take = |img: &[[f32; 4]], region: DevelopRegion| {
+            let x = region.axis(0);
+            region.axis(1).flat_map(|y| img[y * width + x.start..y * width + x.end].iter().copied()).collect::<Vec<_>>()
+        };
+
+        for p in [detail.clone(), cr! { detail => whites: 32.0, blacks: -28.0, contrast: 25.0 }] {
+            let points = PreparedRegionDevelop::new(&frame, frame_size, &p, &inputs);
+            let mut whole = frame.clone();
+            super::develop(&mut whole, width, height, &p, &inputs, false);
+            for (origin, size) in [([385, 377], [27, 22]), ([410, 388], [22, 25])] {
+                let output = DevelopRegion { frame_size, origin, size };
+                let input = output.required_input(&p, &inputs).unwrap();
+                assert!(input.origin.iter().all(|&x| x > 0), "this crop must exercise nonzero origins");
+                let mut part = take(&frame, input);
+                let mut underpadded = input;
+                underpadded.origin[0] += 1;
+                underpadded.size[0] -= 1;
+                let mut refused = take(&frame, underpadded);
+                let initial = refused.clone();
+                let develop = |buf: &mut [[f32; 4]], region| {
+                    if let Some(points) = &points {
+                        points.develop_padded(buf, region, output, false)
+                    } else {
+                        develop_padded_region(buf, region, output, &p, &inputs, false)
+                    }
+                };
+                assert!(!develop(&mut refused, underpadded));
+                assert_eq!(refused, initial, "a rejected region must stay untouched");
+                assert!(develop(&mut part, input));
+                let [x, y] = [origin[0] - input.origin[0], origin[1] - input.origin[1]];
+                let retained: Vec<_> = (y..y + size[1])
+                    .flat_map(|y| {
+                        let start = y * input.size[0] + x;
+                        part[start..start + size[0]].iter().copied()
+                    })
+                    .collect();
+                assert_eq!(retained, take(&whole, output), "whole-frame equivalence at {origin:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn frame_aligned_box_passes_agree_inside_crops() {
+        const WIDTH: usize = 315;
+        const HEIGHT: usize = 309;
+        let source: Vec<_> = (0..WIDTH * HEIGHT)
+            .map(|i| {
+                let hash = (i as u32).wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let signed = hash as f32 / u32::MAX as f32 - 0.5;
+                signed * 2_f32.powi((hash % 29) as i32 - 14)
+            })
+            .collect();
+        let radii = [3, 1, 6];
+        let whole = box_means_on_grid(&source, WIDTH, HEIGHT, &radii, Some([0, 0]));
+
+        for (keep_left, keep_top, keep_right, keep_bottom) in [(203, 209, 281, 275), (281, 0, WIDTH, 37), (0, 271, 39, HEIGHT)] {
+            let previous_window = |at: usize, radius: usize| (at / BOX_RESTART_STRIDE * BOX_RESTART_STRIDE).saturating_sub(radius);
+            let left = radii.iter().rev().fold(keep_left, |at, &radius| previous_window(at, radius));
+            let top = radii.iter().rev().fold(keep_top, |at, &radius| previous_window(at, radius));
+            let reach = radii.iter().sum::<usize>();
+            let right = (keep_right + reach).min(WIDTH);
+            let bottom = (keep_bottom + reach).min(HEIGHT);
+            let (w, h) = (right - left, bottom - top);
+            let part: Vec<_> = (top..bottom).flat_map(|y| source[y * WIDTH + left..y * WIDTH + right].iter().copied()).collect();
+            let out = box_means_on_grid(&part, w, h, &radii, Some([left, top]));
+            for y in keep_top..keep_bottom {
+                let start = (y - top) * w + keep_left - left;
+                let expected = &whole[y * WIDTH + keep_left..y * WIDTH + keep_right];
+                assert_eq!(&out[start..start + expected.len()], expected, "kept row {y} at {keep_left}");
+            }
+        }
+    }
+
+    #[test]
+    fn prepared_whites_and_blacks_follow_calibrated_full_frame_points() {
+        let frame: Vec<_> = (0..1600)
+            .map(|i| {
+                let l = if i < 400 {
+                    0.03
+                } else if i > 1200 {
+                    0.91
+                } else {
+                    0.2 + (i % 9) as f32 * 0.02
+                };
+                [l, l * 0.83, l * 0.7, 0.7]
+            })
+            .collect();
+        let p = cr! {
+            whites: 35.0, blacks: -41.0, exposure: 0.35, temperature: 10.0, contrast: 30.0,
+            calibration_hue: [15.0, 0.0, -30.0], calibration_sat: [30.0, 0.0, -25.0], shadow_tint: 50.0,
+            vignette_amount: -48.0, grain_amount: 49.0,
+        };
+        for encoding_gamma in [0.0, 1.8] {
+            let inputs = DevelopInputs { encoding_gamma, ..DevelopInputs::default() };
+            let prepared = PreparedRegionDevelop::new(&frame, [40, 40], &p, &inputs).unwrap();
+            let mut whole = frame.clone();
+            super::develop(&mut whole, 40, 40, &p, &inputs, false);
+            for y in [14, 21] {
+                let crop =
+                    |px: &[[f32; 4]]| px.as_chunks::<40>().0.iter().skip(y).take(4).flat_map(|row| row[8..13].iter().copied()).collect::<Vec<_>>();
+                let original = crop(&frame);
+                let expected = crop(&whole);
+                let crop_prepared = PreparedRegionDevelop::new(&original, [5, 4], &p, &inputs).unwrap();
+                let mut wrong_points = original.clone();
+                let region = DevelopRegion { frame_size: [40, 40], origin: [8, y], size: [5, 4] };
+                assert!(develop_region_until(&mut wrong_points, region, &p, &inputs, false, Some(&crop_prepared.stages), &|| false));
+                assert_ne!(wrong_points, expected, "local statistics alone must change the result");
+                let mut part = original;
+                assert!(prepared.develop(&mut part, [8, y], [5, 4], false));
+                assert_eq!(part, expected, "frame points and geometry must compose at gamma {encoding_gamma}");
+            }
+        }
+    }
+
+    #[test]
+    fn prepared_dehaze_matches_whole_frame_with_whites_and_blacks() {
+        let [w, h] = [spatial::DEHAZE_SIDE + 3, 67];
+        let frame_size = [w, h];
+        let frame: Vec<_> = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                let v = (x as f32 / w as f32) * 0.43 + (y as f32 / h as f32) * 0.24 + (i % 11) as f32 * 0.015;
+                [v + 0.03, v * 0.88, v * 0.74 + 0.07, 0.4 + v * 0.5]
+            })
+            .collect();
+        let output = DevelopRegion { frame_size, origin: [w / 2 + 1, 19], size: [23, 17] };
+        let crop = |px: &[[f32; 4]], region: DevelopRegion| {
+            region.axis(1).flat_map(|y| px[y * w..(y + 1) * w][region.axis(0)].iter().copied()).collect::<Vec<_>>()
+        };
+        let initial = crop(&frame, output);
+        let inputs = DevelopInputs { encoding_gamma: 1.8, ..DevelopInputs::default() };
+        for (amount, whites, blacks) in [(61.0, 0.0, 0.0), (-47.0, 38.0, -35.0)] {
+            let p = cr! {
+                dehaze: amount, whites: whites, blacks: blacks, exposure: 0.4, temperature: 10.0, contrast: 26.0,
+                calibration_hue: [12.0, 0.0, -26.0], calibration_sat: [28.0, 0.0, -12.0],
+            };
+            let mut whole = frame.clone();
+            super::develop(&mut whole, w, h, &p, &inputs, true);
+            let expected = crop(&whole, output);
+            let mut part = initial.clone();
+            assert!(!develop_padded_region(&mut part, output, output, &p, &inputs, true));
+            assert_eq!(part, initial);
+            let prepared = PreparedRegionDevelop::new(&frame, frame_size, &p, &inputs).unwrap();
+            assert!(prepared.required_input(output).is_some_and(|r| r.origin == output.origin && r.size == output.size));
+            let mismatched = DevelopRegion { frame_size: [w - 1, h], ..output };
+            assert!(!prepared.develop_padded(&mut part, mismatched, output, true));
+            assert_eq!(part, initial);
+            assert!(prepared.develop(&mut part, output.origin, output.size, true));
+            assert_eq!(part, expected, "Dehaze {amount} with Whites {whites} and Blacks {blacks}");
+            assert_ne!(part, initial);
+        }
+        let p = cr! { dehaze: 30.0, whites: 20.0, clarity: 15.0 };
+        assert!(PreparedRegionDevelop::new(&frame[..frame.len() - 1], frame_size, &p, &inputs).is_none());
+    }
+
+    #[test]
+    fn prepared_shadows_and_highlights_match_direct_and_guided_frame_paths() {
+        let p = cr! { shadows: 70.0, highlights: -65.0 };
+        let inputs = DevelopInputs::default();
+        // The first image fits the working plane. The second has a partial cell on both
+        // axes and exercises interpolation at frame coordinates.
+        for [w, h] in [[173, 37], [local_tone::WORK_SIDE + 3, 37]] {
+            let frame_size = [w, h];
+            let frame: Vec<_> = (0..w * h)
+                .map(|i| {
+                    let x = (i % w) as f32 / w as f32;
+                    let y = (i / w) as f32 / h as f32;
+                    let v = if x > 0.57 { 0.74 + 0.14 * y } else { 0.02 + 0.31 * x * y };
+                    [v, v * 0.9, v * 0.7 + 0.07, 0.46]
+                })
+                .collect();
+            let prepared = PreparedRegionDevelop::new(&frame, frame_size, &p, &inputs).unwrap();
+            let mut whole = frame.clone();
+            super::develop(&mut whole, w, h, &p, &inputs, true);
+            assert_ne!(whole, frame);
+            for (origin, size) in [([w / 2 + 1, 9], [31, 15]), ([w - 1, h - 12], [1, 12])] {
+                let output = DevelopRegion { frame_size, origin, size };
+                let take = |px: &[[f32; 4]]| output.axis(1).flat_map(|y| px[y * w..(y + 1) * w][output.axis(0)].iter().copied()).collect::<Vec<_>>();
+                let mut part = take(&frame);
+                assert!(prepared.develop(&mut part, origin, size, true));
+                assert_eq!(part, take(&whole), "frame width {w}, crop origin {origin:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn prepared_whites_and_blacks_match_after_combined_spatial_tone() {
+        let [w, h] = [1259, 257];
+        let frame_size = [w, h];
+        let frame: Vec<_> = (0..w * h)
+            .map(|i| {
+                let v = (i as u32).wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let level = (i % w) as f32 / w as f32;
+                [0.06 + level * (v % 229) as f32 / 229.0, 0.05 + level * (v % 97) as f32 / 109.0, level * (v % 53) as f32 / 59.0, 0.68]
+            })
+            .collect();
+        let p = cr! {
+            dehaze: 26.0, highlights: -45.0, shadows: 55.0, contrast: 24.0, clarity: 51.0, texture: -42.0,
+            whites: 33.0, blacks: -69.0, sharpen_amount: 42.0, grain_amount: 30.0, vignette_amount: -35.0,
+        };
+        let inputs = DevelopInputs { pixel_scale: 0.55, encoding_gamma: 1.8, seed: 5 };
+        let prepared = PreparedRegionDevelop::new(&frame, frame_size, &p, &inputs).unwrap();
+        assert!(prepared.stages.clarity_guide.is_some());
+        let mut whole = frame.clone();
+        super::develop(&mut whole, w, h, &p, &inputs, false);
+        let mut whole_without_points = frame.clone();
+        super::develop(&mut whole_without_points, w, h, &cr! { p => whites: 0.0, blacks: 0.0 }, &inputs, false);
+        let output = DevelopRegion { frame_size, origin: [w - 59, h - 29], size: [33, 29] };
+        let input = prepared.required_input(output).unwrap();
+        let refitted = output.required_input_after_preparation(&prepared.settings, &inputs, false).unwrap();
+        assert!(input.size.iter().product::<usize>() < refitted.size.iter().product::<usize>(), "the prepared guide reduces source readback");
+        assert!(input.size.iter().product::<usize>() < w * h);
+        let take = |px: &[[f32; 4]], region: DevelopRegion, stride: usize| {
+            region.axis(1).flat_map(|y| px[y * stride..(y + 1) * stride][region.axis(0)].iter().copied()).collect::<Vec<_>>()
+        };
+        let expected = take(&whole, output, w);
+        assert_ne!(expected, take(&whole_without_points, output, w));
+        let mut part = take(&frame, input, w);
+        assert!(prepared.develop_padded(&mut part, input, output, false));
+        let relative = DevelopRegion {
+            frame_size: input.size,
+            origin: [output.origin[0] - input.origin[0], output.origin[1] - input.origin[1]],
+            size: output.size,
+        };
+        assert_eq!(take(&part, relative, input.size[0]), expected);
+    }
+
+    #[test]
+    fn a_bright_float_sample_does_not_leave_a_box_restart_seam() {
+        let mut column = [0.5; 66];
+        column[0] = 16_777_216.0;
+        let averages = box_mean_on_grid(&column, 1, column.len(), 1, Some([0, 0]));
+        assert!(averages[2..].iter().all(|&v| v == 0.5));
+    }
+
+    #[test]
+    fn a_lone_column_blurs_like_a_column_of_equal_rows_inside_crops() {
+        const HEIGHT: usize = 309;
+        let column: Vec<_> = (0..HEIGHT as u32)
+            .map(|i| {
+                let hash = i.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (hash as f32 / u32::MAX as f32 - 0.5) * 2_f32.powi((hash % 29) as i32 - 14)
+            })
+            .collect();
+        let radii = [7, 8, 8];
+        let rows: Vec<_> = column.iter().flat_map(|&v| [v; 3]).collect();
+        let reference: Vec<_> = box_means_on_grid(&rows, 3, HEIGHT, &radii, Some([5, 0])).chunks(3).map(|row| row[1]).collect();
+        assert_eq!(box_means_on_grid(&column, 1, HEIGHT, &radii, Some([0, 0])), reference);
+
+        let (keep_top, keep_bottom) = (203, 271);
+        let previous_window = |at: usize, radius: usize| (at / BOX_RESTART_STRIDE * BOX_RESTART_STRIDE).saturating_sub(radius);
+        let top = radii.iter().rev().fold(keep_top, |at, &radius| previous_window(at, radius));
+        let bottom = (keep_bottom + radii.iter().sum::<usize>()).min(HEIGHT);
+        let part = box_means_on_grid(&column[top..bottom], 1, bottom - top, &radii, Some([9, top]));
+        assert_eq!(part[keep_top - top..keep_bottom - top], reference[keep_top..keep_bottom]);
+    }
+
+    #[test]
+    fn texture_support_handles_a_very_wide_frame() {
+        let p = cr! { texture: 40.0 };
+        let output = DevelopRegion { frame_size: [12_000_000, 1], origin: [6_000_000, 0], size: [1, 1] };
+        let input = output.required_input(&p, &DevelopInputs::default()).unwrap();
+        assert!(input.includes(output));
+        // At sigma 24,000 the three boxes should include a narrower box, so
+        // their combined forward reach is below three radii of 24,000.
+        assert!((71_995..72_000).contains(&(input.axis(0).end - output.axis(0).end)));
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn clarity_support_handles_a_huge_frame_at_a_small_scale() {
+        let p = cr! { clarity: 40.0 };
+        let inputs = DevelopInputs { pixel_scale: 0.01, ..DevelopInputs::default() };
+        let output = DevelopRegion { frame_size: [3_000_000_000, 1], origin: [1_500_000_000, 0], size: [1, 1] };
+        let input = output.required_input(&p, &inputs).expect("the part has support");
+        assert!(input.includes(output));
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn grain_rejects_a_crop_outside_the_fine_octave_lattice_before_writing() {
+        let edge = 1usize << 62;
+        let p = cr! { grain_amount: 70.0, grain_size: 25.0, exposure: 1.0 };
+        let inputs = DevelopInputs { pixel_scale: 0.5, ..DevelopInputs::default() };
+        let output = DevelopRegion { frame_size: [edge + 1, 1], origin: [edge, 0], size: [1, 1] };
+        let original = [[0.2, 0.4, 0.7, 0.8]];
+        let mut pixels = original;
+        assert!(output.required_input(&p, &inputs).is_none());
+        assert!(!develop_region(&mut pixels, output, &p, &inputs, true));
+        assert_eq!(pixels, original);
+    }
+
+    #[test]
+    fn region_develop_refuses_invalid_geometry_and_frame_dependent_stages_without_writing() {
+        let initial = [[0.2, 0.4, 0.6, 0.8]; 6];
+        let mut part = initial;
+        let region = DevelopRegion { frame_size: [11, 7], origin: [4, 3], size: [3, 2] };
+        for invalid in [DevelopRegion { origin: [usize::MAX, 0], ..region }, DevelopRegion { size: [2, 2], ..region }] {
+            assert!(!develop_region(&mut part, invalid, &cr! { grain_amount: 70.0 }, &DevelopInputs::default(), true));
+            assert_eq!(part, initial);
+        }
+        for p in
+            [cr! { grain_amount: 70.0, whites: 10.0 }, cr! { grain_amount: 70.0, dehaze: 10.0 }, cr! { grain_amount: 70.0, sharpen_amount: 10.0 }]
+        {
+            assert!(!develop_region(&mut part, region, &p, &DevelopInputs::default(), true));
+            assert_eq!(part, initial);
+        }
     }
 
     /// [`super::per_pixel`] with the default inputs.
