@@ -5,8 +5,8 @@ use crate::buttons::Button;
 use crate::contract::{Show as _, ShowContainer as _};
 use crate::display::Text;
 use crate::layout_components::Row;
-use crate::shell::Title;
 use crate::shell::{Caption, CaptionFamily, Captions, Frame, MacInset};
+use crate::shell::{Title, UnsavedMark};
 use crate::style::SurfaceKind;
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use craft_window::Layout;
@@ -48,6 +48,15 @@ fn title_bar_windows(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 fn title_bar_windows_maximized(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let frame = captions(CaptionFamily::Windows, &[], &[Caption::Minimize, Caption::Maximize, Caption::Close]);
     TitleBar::new().frame(frame).maximized(true).show_titled(ui, Title::unsaved("Landscape.psd"), menu, tools).into()
+}
+
+#[story(TitleBar<'static>, covers = [], drive = Drive::Never)]
+fn title_bar_edited_mark(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    TitleBar::new()
+        .frame(Frame::Native)
+        .title_when_native()
+        .show_titled(ui, Title::unsaved("Landscape.psd").mark(UnsavedMark::Edited), menu, tools)
+        .into()
 }
 
 #[story(TitleBar<'static>, covers = [], drive = Drive::Never)]

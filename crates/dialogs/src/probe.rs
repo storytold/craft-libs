@@ -65,7 +65,7 @@ pub(crate) fn start() {
         STARTED.call_once(|| {
             let spawned = std::thread::Builder::new().name("file dialog probe".into()).spawn(|| {
                 let findings = Findings {
-                    libdbus: linker_cache_has("libdbus-1.so.3"),
+                    libdbus: craft_platform::libs::linker_cache_has("libdbus-1.so.3"),
                     file_chooser_portal: file_chooser_portal(),
                     zenity: std::env::var_os("PATH").is_some_and(|path| on_path("zenity", &path)),
                 };
@@ -76,54 +76,6 @@ pub(crate) fn start() {
             }
         });
     }
-}
-
-/// The `ldconfig -p` architecture tag for this build, when it is one we can tell apart from a
-/// 32-bit library of the same name (`libc6,x86-64` against plain `libc6` for i386).
-fn ldconfig_arch_tag() -> Option<&'static str> {
-    if cfg!(target_arch = "x86_64") {
-        Some("x86-64")
-    } else if cfg!(target_arch = "aarch64") {
-        Some("AArch64")
-    } else {
-        None
-    }
-}
-
-/// Whether `ldconfig -p` output lists `soname` for `arch_tag`. Lines look like
-/// `\tlibdbus-1.so.3 (libc6,x86-64) => /lib/x86_64-linux-gnu/libdbus-1.so.3`.
-// pc: apps/photocraft/src/linux_libs.rs:97 ldconfig_has
-fn ldconfig_has(output: &str, soname: &str, arch_tag: Option<&str>) -> bool {
-    output.lines().any(|line| {
-        let Some((name, rest)) = line.trim_start().split_once(' ') else { return false };
-        if name != soname {
-            return false;
-        }
-        arch_tag.is_none_or(|tag| {
-            let flags = rest.split_once('(').and_then(|(_, r)| r.split_once(')')).map_or("", |(f, _)| f);
-            flags.split(',').any(|f| f.trim() == tag)
-        })
-    })
-}
-
-/// A real `ldconfig -p` listing starts with "N libs found in cache": a count, then the cache's name.
-// pc: apps/photocraft/src/linux_libs.rs:116 ldconfig_output_is_valid
-fn ldconfig_output_is_valid(output: &str) -> bool {
-    output.lines().next().is_some_and(|l| l.split_whitespace().next().is_some_and(|n| n.parse::<u32>().is_ok()))
-}
-
-/// Whether the linker cache lists `soname`; `None` when the cache can't be read, which proves
-/// nothing (musl, NixOS, some containers).
-// pc: apps/photocraft/src/linux_libs.rs:247 read_ldconfig, :270 cached
-#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))]
-fn linker_cache_has(soname: &str) -> Option<bool> {
-    // `/sbin` isn't on a normal user's PATH on Debian. The listing is parsed, so it must be the
-    // untranslated one.
-    ["/sbin/ldconfig", "/usr/sbin/ldconfig", "ldconfig"].into_iter().find_map(|cmd| {
-        let out = std::process::Command::new(cmd).arg("-p").env("LC_ALL", "C").output().ok().filter(|out| out.status.success())?;
-        let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        ldconfig_output_is_valid(&text).then(|| ldconfig_has(&text, soname, ldconfig_arch_tag()))
-    })
 }
 
 /// Whether the portal's `FileChooser` interface is on the session bus: `Some(false)` only when the

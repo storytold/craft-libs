@@ -23,8 +23,9 @@ pub use footer::{LayersFooterAction, LayersFooterButton};
 pub use menu::{LayersMenuAction, LayersPanelCommands, LayersPanelKeys, panel_rows};
 #[cfg(feature = "screen-testing")]
 pub(crate) use row::FX_BADGE;
+pub use row::LAYER_THUMB_CHECKER;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use craft_ui::contract::{
     Bind, CommandSet as _, Commands as _, Entry, MemoProps, MemoView, NoValue, Outbox, Outcome, Show, ShowContainer as _, Tracked,
@@ -33,7 +34,7 @@ use craft_ui::layout_components::Stack;
 use craft_ui::list::ListWords;
 use craft_ui::menu::MenuRow;
 use craft_ui::primitives::textures::{ThumbSource, Thumbnails};
-use craft_ui::runtime::env::Env;
+use craft_ui::runtime::env::{Env, Label, with_env};
 use craft_ui::runtime::memory::Remember as _;
 use egui::{Response, Ui};
 
@@ -81,8 +82,11 @@ craft_ui::words! {
         kind_layer: "layersPanel.kindLayer" = "layer";
         kind_guide: "layersPanel.kindGuide" = "guide";
         kind_spine: "layersPanel.kindSpine" = "spine";
+        kind_video: "layersPanel.kindVideo" = "video layer";
         clipped: "layersPanel.clipped" = "clipped";
         locked: "layersPanel.locked" = "locked";
+        fully_locked: "layersPanel.fullyLocked" = "fully locked";
+        partly_locked: "layersPanel.partlyLocked" = "partly locked";
         linked: "layersPanel.linked" = "linked";
         layer_mask: "layersPanel.layerMask" = "layer mask";
         vector_mask: "layersPanel.vectorMask" = "vector mask";
@@ -105,6 +109,10 @@ craft_ui::words! {
         filter_options: "layersPanel.filterOptions" = "Filter Options";
         row_menu: "layersPanel.rowMenu" = "Layer";
         label_color_menu: "layersPanel.labelColorMenu" = "Label Color";
+        hide_this_layer: "layersPanel.hideThisLayer" = "Hide this layer";
+        show_this_layer: "layersPanel.showThisLayer" = "Show this layer";
+        show_hide_others: "layersPanel.showHideOthers" = "Show/Hide all other layers";
+        no_color: "layersPanel.noColor" = "No Color";
     }
 }
 
@@ -120,11 +128,13 @@ pub(super) struct Session<Id> {
     sweeps: Option<(LayerRowLook, ToggleSweeps)>,
     /// The filter the panel keeps when the app gives none.
     filter: LayerFilter,
+    /// Whether the previous rows pass had no matches, even while its search was unfocused.
+    no_matches: bool,
 }
 
 impl<Id> Default for Session<Id> {
     fn default() -> Self {
-        Session { anchor: None, produced: Vec::new(), menu: None, sweeps: None, filter: LayerFilter::default() }
+        Session { anchor: None, produced: Vec::new(), menu: None, sweeps: None, filter: LayerFilter::default(), no_matches: false }
     }
 }
 
@@ -169,7 +179,7 @@ type FooterFn<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 ///   commands ([`LayersPanelCommands`]).
 /// - **Pointer**: clicks select (Cmd/Ctrl toggles, Shift extends, the empty space clears), the eye
 ///   and lock columns sweep, Alt-click on an eye shows only that layer, the eye's right-click opens
-///   its colour menu, a modified thumbnail click is a [`LayersEvent::ThumbClick`], double clicks
+///   its menu (show or hide the row, show or hide the others, the label colours), a modified thumbnail click is a [`LayersEvent::ThumbClick`], double clicks
 ///   rename or activate, rows drag to reorder (Alt copies) and onto the footer, a mask thumbnail drags onto
 ///   another layer's row to move the mask there and the `fx` badge to move every effect (Alt copies). The empty space's
 ///   right-click opens the host's menu for no row ([`MenuTarget::row`] `None`). With Cmd/Ctrl held over a thumbnail
@@ -187,7 +197,13 @@ pub struct LayersPanel<'a, T: LayerTree> {
     visibility_key: Option<craft_keymap::Chord>,
     blend_rows: bool,
     filter_bar: bool,
+    blend_controls_enabled: bool,
+    filter_controls_enabled: bool,
+    lock_buttons_enabled: bool,
+    external_filter_search_focused: bool,
+    filter_enabled: bool,
     filter_types: Vec<FilterBy>,
+    no_matches_message: Option<Label>,
     find_name: bool,
     row_menu: Option<Box<RowMenu<'a, T::Id>>>,
     trailing: Option<Box<dyn TrailingCell<T::Id> + 'a>>,
@@ -198,6 +214,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     drops: Option<Box<dyn HostDrops<T::Id> + 'a>>,
     footer: Option<FooterFn<'a>>,
     deletable: bool,
+    focus_rows_on_press: bool,
 }
 
 /// How a layer row is drawn.
@@ -237,6 +254,10 @@ pub struct LayersOutput<Id> {
     pub hovered: Option<Id>,
     /// Key focus is in the rows this pass.
     pub focused: bool,
+    /// The pass's real run applied its one-time requests ([`start_rename`](LayersPanel::start_rename),
+    /// [`reveal`](LayersPanel::reveal), [`focus_filter_name`](LayersPanel::focus_filter_name)). A measuring run or a
+    /// replay applies none, so the host keeps them and passes them again until this is set.
+    pub requests_taken: bool,
     /// The panel.
     pub response: Response,
 }
@@ -262,7 +283,13 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             visibility_key: None,
             blend_rows: true,
             filter_bar: true,
+            blend_controls_enabled: true,
+            filter_controls_enabled: true,
+            lock_buttons_enabled: true,
+            external_filter_search_focused: false,
+            filter_enabled: true,
             filter_types: FilterBy::ALL.to_vec(),
+            no_matches_message: None,
             find_name: false,
             row_menu: None,
             trailing: None,
@@ -273,7 +300,17 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             drops: None,
             footer: None,
             deletable: false,
+            focus_rows_on_press: true,
         }
+    }
+
+    /// A host-localized label centred in the rows body when filtering leaves no rows listed.
+    /// Absent by default. An actually empty tree, an unfiltered tree and a filter with a match
+    /// show no message. The text is display-only; the list still owns its input and empty-area menu.
+    /// Entering no matches with search focus politely announces the host wording once, without moving focus.
+    pub fn no_matches_message(mut self, message: impl Into<Label>) -> Self {
+        self.no_matches_message = Some(message.into());
+        self
     }
 
     /// The panel's persisted section: the Panel Options and Show Filters. Without it the panel uses
@@ -304,6 +341,14 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Whether a pointer press in the rows takes keyboard focus (default on). Off leaves focus
+    /// where it is while pointer presses still select layers. Keyboard and accessibility focus
+    /// can still enter the rows and use their navigation keys.
+    pub fn focus_rows_on_press(mut self, on: bool) -> Self {
+        self.focus_rows_on_press = on;
+        self
+    }
+
     /// The app's key that flips the eyes of the selected layers as one gesture while the rows have focus (PhotoCraft's
     /// Cmd+, for Hide Layers), shown in the eye's tooltip.
     pub fn visibility_key(mut self, key: craft_keymap::Chord) -> Self {
@@ -317,10 +362,43 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Enables edits in the blend rows (default on), keeping their values visible.
+    pub fn blend_controls_enabled(mut self, enabled: bool) -> Self {
+        self.blend_controls_enabled = enabled;
+        self
+    }
+
+    /// Enables edits in the filter bar (default on), keeping the current criteria visible and applied.
+    pub fn filter_controls_enabled(mut self, enabled: bool) -> Self {
+        self.filter_controls_enabled = enabled;
+        self
+    }
+
+    /// Enables the header's lock buttons independently of its other controls (default on).
+    pub fn lock_buttons_enabled(mut self, enabled: bool) -> Self {
+        self.lock_buttons_enabled = enabled;
+        self
+    }
+
     /// Allows the filter bar (default on; it shows while Show Filters is on). An app that filters
     /// `children()` itself turns it off.
     pub fn filter_bar(mut self, filter_bar: bool) -> Self {
         self.filter_bar = filter_bar;
+        self
+    }
+
+    /// Reports search focus when the host draws its own filter bar.
+    /// Used by the empty-results announcement only when the panel's filter bar is off.
+    /// Report false when the external search is hidden or unfocused.
+    pub fn external_filter_search_focused(mut self, focused: bool) -> Self {
+        self.external_filter_search_focused = focused;
+        self
+    }
+
+    /// Takes edits in the filter bar (default on). Off, the bar is drawn greyed in its place: it shows the filter and
+    /// takes no edit, and the rows sit where they sit with the bar on.
+    pub fn filter_enabled(mut self, enabled: bool) -> Self {
+        self.filter_enabled = enabled;
         self
     }
 
@@ -333,7 +411,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     }
 
     /// Find Layers (PhotoCraft's Select › Find Layers): this pass the filter bar switches to Name and its field takes
-    /// the focus with its text selected, so typing replaces it. A hidden filter bar stays hidden and takes no focus.
+    /// the focus with its text selected, so typing replaces it. A hidden or greyed ([`Self::filter_enabled`]) filter bar
+    /// stays as it is and takes no focus.
     pub fn focus_filter_name(mut self) -> Self {
         self.find_name = true;
         self
@@ -414,7 +493,13 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             visibility_key,
             blend_rows,
             filter_bar,
+            blend_controls_enabled,
+            filter_controls_enabled,
+            lock_buttons_enabled,
+            external_filter_search_focused,
+            filter_enabled,
             filter_types,
+            no_matches_message,
             find_name,
             row_menu,
             trailing,
@@ -425,6 +510,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             drops,
             footer: mut host_footer,
             deletable,
+            focus_rows_on_press,
         } = self;
         let tree: &T = tracked;
         let env = Env::of(ui);
@@ -451,13 +537,15 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
             look,
             deletable,
+            focus_rows_on_press,
             drops: drops.as_deref(),
         };
         let events = RefCell::new(Vec::new());
         let current = RefCell::new(LayerFilter::default());
+        let filter_focused = Cell::new(!filter_bar && external_filter_search_focused);
         let unlock_label = words.unlock_layer.clone();
 
-        let shown = Stack::new()
+        let mut shown = Stack::new()
             .fill()
             .command_scope(LayersPanelKeys::SCOPE)
             .header(|ui, stack| {
@@ -471,24 +559,43 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                 let mut edited = false;
                 if filter_bar && settings.show_filters && !filter_types.is_empty() {
                     let modes = tree.blend_modes(false, &before.mode);
-                    match filter.as_mut() {
-                        Some(bind) => {
-                            let out = LayerFilterBar::new(bind.reborrowed())
-                                .filter_types(filter_types.as_slice())
-                                .blend_modes(&modes)
-                                .focus_name(find_name)
-                                .show(ui);
-                            edited = out.edit.is_some();
-                            events.borrow_mut().extend(out.edit.map(|edit| LayersEvent::Filter(Box::new(edit))));
-                        }
-                        None => {
-                            let own = &mut stack.memory::<Session<T::Id>>().filter;
-                            edited = LayerFilterBar::new(Bind::bound(own))
-                                .filter_types(filter_types.as_slice())
-                                .blend_modes(&modes)
-                                .focus_name(find_name)
-                                .show(ui)
-                                .changed;
+                    if !filter_enabled {
+                        // A greyed bar shows the filter and writes nothing back: no edit, no Find Layers switch and
+                        // no fallback to an offered type (the rows below still list by that fallback).
+                        with_env(
+                            ui,
+                            |set| set.enabled = Some(false),
+                            |ui| {
+                                let _ = LayerFilterBar::new(Bind::given(before.clone()))
+                                    .filter_types(filter_types.as_slice())
+                                    .blend_modes(&modes)
+                                    .show(ui);
+                            },
+                        );
+                    } else {
+                        match filter.as_mut() {
+                            Some(bind) => {
+                                let out = LayerFilterBar::new(bind.reborrowed())
+                                    .filter_types(filter_types.as_slice())
+                                    .blend_modes(&modes)
+                                    .focus_name(find_name)
+                                    .enabled(filter_controls_enabled)
+                                    .show(ui);
+                                filter_focused.set(out.search_focused);
+                                edited = out.edit.is_some();
+                                events.borrow_mut().extend(out.edit.map(|edit| LayersEvent::Filter(Box::new(edit))));
+                            }
+                            None => {
+                                let own = &mut stack.memory::<Session<T::Id>>().filter;
+                                let out = LayerFilterBar::new(Bind::bound(own))
+                                    .filter_types(filter_types.as_slice())
+                                    .blend_modes(&modes)
+                                    .focus_name(find_name)
+                                    .enabled(filter_controls_enabled)
+                                    .show(ui);
+                                filter_focused.set(out.search_focused);
+                                edited = out.changed;
+                            }
                         }
                     }
                 }
@@ -505,8 +612,21 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                     let properties = tree.properties();
                     let modes =
                         tree.blend_modes(properties.as_ref().is_some_and(|p| p.group), properties.as_ref().map_or("normal", |p| &p.blend_key));
+                    let background_percent_hover_only = properties.as_ref().is_some_and(|p| !p.editable)
+                        && cx
+                            .selection
+                            .active
+                            .as_ref()
+                            .is_some_and(|active| cx.selection.layers.as_slice() == std::slice::from_ref(active) && tree.info(active).background);
                     let mut edits = Vec::new();
-                    let props = BlendProps { properties: properties.as_ref(), modes: &modes, edits: Outbox::new(&mut edits) };
+                    let props = BlendProps {
+                        properties: properties.as_ref(),
+                        modes: &modes,
+                        background_percent_hover_only,
+                        enabled: blend_controls_enabled,
+                        lock_buttons_enabled,
+                        edits: Outbox::new(&mut edits),
+                    };
                     let _ = MemoView::new("layers-blend-rows", props, show_blend_rows).show(ui);
                     events.borrow_mut().extend(edits.into_iter().map(LayersEvent::Properties));
                 }
@@ -526,7 +646,15 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                 if let Some(layer) = rename.clone() {
                     start_rename(ui, list, layer);
                 }
-                let body = show_body(ui, &cx, &rows, session, &plan, rows.filtered(), &unlock_label);
+                let body = show_body(
+                    ui,
+                    &cx,
+                    &rows,
+                    session,
+                    &plan,
+                    no_matches_message.as_ref().map(|message| (message, filter_focused.get())),
+                    &unlock_label,
+                );
                 let menus = show_row_menus(ui, &cx, &body.response, row_menu.as_deref(), session);
                 let focused = body.response.has_focus();
                 let mut reported = body.events;
@@ -536,11 +664,12 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                 }
                 (reported, body.drop_preview, body.hovered, focused)
             });
+        let requests_taken = shown.settle(|_, _| ()).is_some();
         // Only the real run's result comes back, so the reveal's opens and the list's events are reported once.
         let mut events = events.into_inner();
         let (body, drop_preview, hovered, focused) = shown.inner.unwrap_or_default();
         events.extend(body);
-        LayersOutput { events, drop_preview, hovered, focused, response: shown.output }
+        LayersOutput { events, drop_preview, hovered, focused, requests_taken, response: shown.output }
     }
 }
 
@@ -552,11 +681,18 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
 struct BlendProps<'a> {
     properties: Option<&'a LayerProperties>,
     modes: &'a [Entry<String>],
+    background_percent_hover_only: bool,
+    enabled: bool,
+    lock_buttons_enabled: bool,
     edits: Outbox<'a, LayerPropertyEdit>,
 }
 
 fn show_blend_rows(props: &mut BlendProps<'_>, ui: &mut Ui) {
-    for edit in BlendRows::new(props.properties, props.modes).show(ui).events {
+    let rows = BlendRows::new(props.properties, props.modes)
+        .background_percent_hover_only(props.background_percent_hover_only)
+        .enabled(props.enabled)
+        .lock_buttons_enabled(props.lock_buttons_enabled);
+    for edit in rows.show(ui).events {
         props.edits.send(edit);
     }
 }

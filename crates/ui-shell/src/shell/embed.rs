@@ -1,6 +1,7 @@
 //! The hooks an app with its own eframe `App` calls to host the runtime: [`install`] once, then [`before_input`] and
 //! [`logic`] each frame and [`before_ui`] each pass, in that order. `app::run`'s driver is such an app and calls the
 //! same hooks. What the app calls where, and what the install takes over, is in docs/craft-framework.md section 2.2.
+//! With feature `app`, native apps can opt into `listed_monitors(cc)` as the window system in [`InstallSpec`].
 //!
 //! The window's keys that no component took (an Escape while nothing has framework focus) are read with
 //! [`crate::runtime::keys::with_window_intents`], last in the app's UI.
@@ -13,7 +14,8 @@ use crate::runtime::windows;
 use crate::runtime::{InstallError, InstallSpec};
 use egui::Context;
 
-/// What the app decides when the root window is asked to close.
+/// What the app decides when the root window is asked to close: the quit command, or with a windowless root also the
+/// last document window going.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CloseDecision {
@@ -21,7 +23,8 @@ pub enum CloseDecision {
     #[default]
     Close,
     /// The window stays open, brought forward, while the app asks (for example about unsaved documents) and closes
-    /// it with `WindowAction::Close` once the answer allows.
+    /// it with `WindowAction::Close` once the answer allows. With a windowless root, the document window that has the
+    /// focus comes forward, and the app ends by closing its document windows, as it does with its last one.
     Hold,
 }
 
@@ -33,12 +36,19 @@ pub fn install(ctx: &Context, spec: InstallSpec, fonts: &UiFonts<'_>) -> Result<
     Ok(fonts.install(ctx))
 }
 
-/// Before each frame, from eframe's `App::raw_input_hook`: hands `app` what the runtime accumulated since the last
-/// frame (fired commands, announcements, the chrome toggle) and gives the coming passes the input `app` returns
-/// (the root env, the command states, the host's services). The app reads the output first, so the input it returns
-/// already reflects it.
+/// Before each frame, from eframe's `App::raw_input_hook`: opens what the passes since the last frame asked to open
+/// (`Cx::open_url`, `open::request_open`) through `open::run`, hands `app` what the runtime accumulated (fired
+/// commands, announcements, the chrome toggle, and in `open_failures` every open that failed) and gives the coming
+/// passes the input `app` returns (the root env, the command states, the host's services). The app reads the output
+/// first, so the input it returns already reflects it. The output's `opened` is empty: its requests have run.
 pub fn before_input(ctx: &Context, app: impl FnOnce(FrameOutput) -> FrameInput) {
-    let input = app(take_output(ctx));
+    let mut output = take_output(ctx);
+    for request in std::mem::take(&mut output.opened) {
+        if let Err(error) = crate::runtime::open::run(ctx, &request) {
+            output.open_failures.push((request, error));
+        }
+    }
+    let input = app(output);
     set_input(ctx, input);
 }
 
@@ -47,8 +57,11 @@ pub fn before_input(ctx: &Context, app: impl FnOnce(FrameOutput) -> FrameInput) 
 /// takes the close where the platform has one. eframe runs `logic` while the window is minimized or hidden too, so
 /// the close path runs there and nowhere else.
 pub fn logic(ctx: &Context, close_requested: impl FnOnce() -> CloseDecision) {
-    if windows::root_close_requested(ctx) && close_requested() == CloseDecision::Hold {
-        windows::hold_close(ctx);
+    if windows::root_close_requested(ctx) {
+        match close_requested() {
+            CloseDecision::Hold => windows::hold_close(ctx),
+            _ => windows::let_close(ctx),
+        }
     }
     windows::logic(ctx);
 }
@@ -59,6 +72,10 @@ pub fn logic(ctx: &Context, close_requested: impl FnOnce() -> CloseDecision) {
 /// window.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn before_ui(ctx: &Context, window: &impl raw_window_handle::HasWindowHandle) {
+    // A windowless root has no native window to route or fit.
+    if windows::windowless_root(ctx) {
+        return;
+    }
     #[cfg(windows)]
     windows::route_root(ctx, || craft_window::native::NativeWindow::of_handle(window));
     #[cfg(not(windows))]
@@ -105,4 +122,59 @@ fn fit_first(ctx: &Context) -> bool {
         host.act(ViewportId::ROOT, WindowAction::SetMaximized(true));
     }
     true
+}
+
+/// An opt-in window system that lists the root window's distinct monitors through winit, again once
+/// [`RELIST_AFTER`](craft_window::system::RELIST_AFTER) has passed, so a display that is added, removed, moved or
+/// rescaled reaches placement. On Windows each monitor carries the work area the taskbar leaves free. See
+/// [`ListingWindows`](craft_window::system::ListingWindows) for macOS.
+#[cfg(all(feature = "app", not(target_arch = "wasm32")))]
+pub fn listed_monitors(cc: &eframe::CreationContext<'_>) -> std::sync::Arc<dyn craft_window::system::WindowSystem> {
+    use craft_window::system::ListingWindows;
+    use std::sync::{Arc, Weak};
+
+    let window = cc.winit_window().map_or_else(Weak::new, Arc::downgrade);
+    Arc::new(ListingWindows::new(move || {
+        let window = window.upgrade()?;
+        window_monitors(window.as_ref())
+    }))
+}
+
+#[cfg(all(feature = "app", not(target_arch = "wasm32")))]
+pub(crate) fn window_monitors(window: &winit::window::Window) -> Option<Vec<craft_behavior::Monitor>> {
+    use std::collections::BTreeSet;
+    // Wayland may repeat an output handle; distinct handles can have the same name and size.
+    let distinct = || -> Vec<_> { window.available_monitors().collect::<BTreeSet<_>>().into_iter().collect() };
+    #[cfg(windows)]
+    {
+        let handles = distinct();
+        // winit on Windows unwraps `GetMonitorInfo` for a monitor's name, position and size, which fails for a
+        // display that went away while it was listed; `displays_px` reads them without panicking.
+        use winit::platform::windows::MonitorHandleExtWindows;
+        let displays = craft_window::system::displays_px()?;
+        craft_window::system::monitors_of_displays(handles.into_iter().map(|handle| (handle.hmonitor(), handle.scale_factor() as f32)), &displays)
+    }
+    #[cfg(not(windows))]
+    {
+        use craft_behavior::{Monitor, MonitorKey};
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        // winit's X11 and macOS backends can panic when a display changes while it is listed.
+        catch_unwind(AssertUnwindSafe(|| {
+            distinct()
+                .into_iter()
+                .map(|handle| {
+                    let position = handle.position();
+                    let size = handle.size();
+                    let size_px = [size.width, size.height];
+                    Monitor::new(
+                        MonitorKey::new(handle.name().unwrap_or_default(), size_px),
+                        [position.x, position.y],
+                        size_px,
+                        handle.scale_factor() as f32,
+                    )
+                })
+                .collect()
+        }))
+        .ok()
+    }
 }

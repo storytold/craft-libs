@@ -98,6 +98,11 @@ pub enum ReferencePointKind {
     Alignment,
 }
 
+/// The step from one square's centre to the next in [`ReferencePointLook::Squares`], in points: VectorCraft's picker.
+const SQUARES_CELL: f32 = 9.0;
+/// A square's side in [`ReferencePointLook::Squares`], in points.
+const SQUARES_SQUARE: f32 = 5.0;
+
 /// How a [`ReferencePoint`] draws its nine points.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
 #[non_exhaustive]
@@ -107,7 +112,7 @@ pub enum ReferencePointLook {
     Dots,
     /// Eight outer squares joined by one line round the box and a lone centre square in the muted ink, the pick
     /// filled in the normal text ink, on the surface around the picker with no well of its own. The squares are
-    /// `shape.locator.square` on a side, `shape.locator.cell` apart, the same in the compact picker. Growth arrows are
+    /// `SQUARES_SQUARE` on a side, `SQUARES_CELL` apart, the same in the compact picker and in every theme. Growth arrows are
     /// in `Dots` only.
     Squares,
 }
@@ -231,7 +236,7 @@ impl Component for ReferencePoint<'_> {
             surface,
             focus: cx.focus_look(),
             cell: match (squares, key.compact) {
-                (true, _) => cx.tokens.shape.locator.cell,
+                (true, _) => SQUARES_CELL,
                 (false, true) => cx.tokens.size.icon.md / GRID as f32,
                 (false, false) => cx.tokens.size.control.md,
             },
@@ -241,7 +246,7 @@ impl Component for ReferencePoint<'_> {
             ink: look(cx.color(if squares { colors.text.normal } else { colors.accent.text })),
             arrow: cx.tokens.size.icon.sm,
             arrow_ink: look(cx.color(colors.text.muted)),
-            square: cx.tokens.shape.locator.square,
+            square: SQUARES_SQUARE,
             line: StrokeWidth::Thin,
             bar: cx.tokens.size.icon.sm,
             bar_short: cx.tokens.size.icon.sm * BAR_SHORT,

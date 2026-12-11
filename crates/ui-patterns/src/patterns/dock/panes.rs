@@ -170,6 +170,8 @@ const MOVES: [PaneCommands; 5] =
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct PaneSpec {
+    /// `false`: a docked pane has no header menu; a closable pane keeps Close.
+    pub menu: bool,
     /// The title; it may follow the selection.
     pub title: Label,
     /// The state used when the app keeps none.
@@ -224,6 +226,7 @@ impl PaneSpec {
     /// A movable, closable pane titled `title` with a title row and no size limits.
     pub fn new(title: impl Into<Label>, default_state: PaneState, float_size: Vec2) -> Self {
         PaneSpec {
+            menu: true,
             title: title.into(),
             default_state,
             limits: SizeLimits::default(),
@@ -782,13 +785,13 @@ fn within_limits<P>(pane: &Shown<P>, edge: PaneEdge, size: f32) -> f32 {
 /// Shows one docked pane and queues what the user did with it. Returns whether the pane holds focus.
 fn show_docked<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(ui: &mut Ui, pass: &Pass<'_, P>, pane: &Shown<P>, edge: PaneEdge) -> bool {
     let mut frame = PaneFrame::new(&pane.spec, edge, extent_of(pane, edge));
-    if pane.spec.movable || pane.spec.closable {
+    if pane.spec.menu && (pane.spec.movable || pane.spec.closable) {
         frame.actions.push(HeaderAction::Menu);
+        frame.menu = Some(MenuRows::new(|ui, menu| pane_menu(ui, menu, pane, &pass.content)));
     }
     if pane.spec.closable {
         frame.actions.push(HeaderAction::Close);
     }
-    frame.menu = Some(MenuRows::new(|ui, menu| pane_menu(ui, menu, pane, &pass.content)));
     let key = pane.key;
     frame.take_drop = Some(taker(|cx: &mut Cx<'_, PaneFrame<'_>>| {
         let zone = Zone::Over { pane: key, edge, rect: cx.rect };

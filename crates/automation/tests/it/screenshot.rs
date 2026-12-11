@@ -636,3 +636,44 @@ fn a_window_listed_without_a_size_keeps_its_request_waiting() {
     assert_eq!(captures.last_geometry(child()).map(|g| g.size_points), Some([CHILD_SIZE.x, CHILD_SIZE.y]));
     assert!(captures.drain(now, None).is_empty());
 }
+
+/// A hidden viewport gets one bounded paint with its screenshot, including when egui reruns the issuing pass.
+#[trial]
+fn a_hidden_window_screenshot_asks_for_a_paint_once_with_its_issue() {
+    let ctx = Context::default();
+    let now = motion::now();
+    let mut captures = Captures::default();
+    captures.note_geometry(ViewportId::ROOT, geometry(800.0, 600.0));
+    let _reply = admit(&mut captures, 101, now).expect("admitted");
+    for _ in 0..SETTLE_PASSES {
+        captures.note_pass();
+    }
+    assert!(captures.any_unissued(), "the queued request needs a paint");
+    let mut passes = 0;
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        assert!(captures.issue(&WindowHost::of(ui.ctx()), now, None).is_empty());
+        if passes == 0 {
+            ui.ctx().request_discard("rerun the issuing pass within this frame");
+        }
+        passes += 1;
+    });
+    output.textures_delta.clear();
+    let commands = &output.viewport_output[&ViewportId::ROOT].commands;
+    let paints = commands.iter().filter(|command| matches!(command, ViewportCommand::RequestPaintWhileHidden)).count();
+    let shots = screenshots(&output, ViewportId::ROOT).len();
+    assert_eq!(shots, 1, "the issuing frame sends one screenshot despite its rerun");
+    // WindowHost::screenshot emits both commands in runtime/egui/screenshot.rs::issue.
+    assert_eq!(paints, shots, "each screenshot asks for its one bounded hidden paint");
+    assert!(!captures.any_unissued(), "the screenshot callback owns the issued request");
+
+    let mut later = ctx.run_ui(Default::default(), |ui| {
+        captures.note_pass();
+        assert!(captures.issue(&WindowHost::of(ui.ctx()), now, None).is_empty());
+    });
+    later.textures_delta.clear();
+    assert!(screenshots(&later, ViewportId::ROOT).is_empty(), "an issued request is not reissued");
+    assert!(
+        later.viewport_output[&ViewportId::ROOT].commands.iter().all(|command| !matches!(command, ViewportCommand::RequestPaintWhileHidden)),
+        "waiting for completion does not force another hidden paint"
+    );
+}

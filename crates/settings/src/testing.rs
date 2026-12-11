@@ -15,19 +15,24 @@ pub use crate::store::retry_delay;
 /// fail until it is switched off, for the save-failure and retry cases.
 #[derive(Debug, Default)]
 pub struct MemoryFiles {
-    files: Mutex<BTreeMap<PathBuf, String>>,
+    files: Mutex<BTreeMap<PathBuf, Vec<u8>>>,
     fail_writes: AtomicBool,
 }
 
 impl MemoryFiles {
+    /// Supplies raw bytes, including invalid UTF-8, for legacy import trials.
+    pub fn put_bytes(&self, path: impl Into<PathBuf>, bytes: impl Into<Vec<u8>>) {
+        self.files().insert(path.into(), bytes.into());
+    }
+
     /// No files, writes succeed.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// The text last written to `path`; `None` when nothing was.
+    /// The text at `path`; `None` when absent or supplied raw bytes are not UTF-8.
     pub fn text(&self, path: &Path) -> Option<String> {
-        self.files().get(path).cloned()
+        self.files().get(path).and_then(|bytes| String::from_utf8(bytes.clone()).ok())
     }
 
     /// While `fail` is on, every write and backup fails with an I/O error and keeps the old text.
@@ -36,7 +41,7 @@ impl MemoryFiles {
     }
 
     /// A test that panicked while holding the lock leaves the map usable for the next one.
-    fn files(&self) -> MutexGuard<'_, BTreeMap<PathBuf, String>> {
+    fn files(&self) -> MutexGuard<'_, BTreeMap<PathBuf, Vec<u8>>> {
         self.files.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
@@ -49,13 +54,13 @@ impl MemoryFiles {
 }
 
 impl SettingsFiles for MemoryFiles {
-    fn read(&self, path: &Path) -> io::Result<Option<String>> {
+    fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
         Ok(self.files().get(path).cloned())
     }
 
     fn write(&self, path: &Path, text: &str) -> io::Result<()> {
         self.check_write()?;
-        self.files().insert(path.to_path_buf(), text.to_owned());
+        self.files().insert(path.to_path_buf(), text.as_bytes().to_vec());
         Ok(())
     }
 
@@ -79,7 +84,7 @@ impl SettingsFiles for MemoryFiles {
 
     fn write_backup(&self, path: &Path, text: &str) -> io::Result<()> {
         self.check_write()?;
-        self.files().insert(crate::recovery::backup_path(path), text.to_owned());
+        self.files().insert(crate::recovery::backup_path(path), text.as_bytes().to_vec());
         Ok(())
     }
 

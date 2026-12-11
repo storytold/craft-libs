@@ -74,17 +74,22 @@ impl Reader<'_> {
     pub(super) fn revision_named(&mut self, kind: RevisionKind, e: &El, move_name: Option<String>) -> u32 {
         let author = e.attr("w:author").unwrap_or("").chars().take(256).collect::<String>();
         let date = e.attr("w:date").unwrap_or("").chars().take(64).collect::<String>();
+        // Only the Word namespace's `dateUtc`: a bare one would be saved under that namespace
+        // without having come from it.
+        let date_utc = e.attr_exact("w16du:dateUtc").filter(|d| !d.is_empty()).map(|d| d.chars().take(64).collect::<String>());
         let k = match kind {
             RevisionKind::Insert => 0,
             RevisionKind::Delete => 1,
             RevisionKind::Format => 2,
         };
-        let key = (k, author.clone(), date.clone(), move_name.clone());
+        // Two changes with one local `w:date` (the hour the clocks go back over) are told apart
+        // by their UTC time.
+        let key = (k, author.clone(), date.clone(), move_name.clone(), date_utc.clone());
         if let Some(i) = self.revs.get(&key) {
             return *i;
         }
         let i = self.doc.revisions.len() as u32;
-        self.doc.revisions.push(Revision { kind, author, date, move_name });
+        self.doc.revisions.push(Revision { kind, author, date, move_name, date_utc });
         self.revs.insert(key, i);
         i
     }
@@ -261,10 +266,17 @@ impl Reader<'_> {
     }
 
     /// `w:settings/w:clrSchemeMapping`: which scheme colour text1, background1… stand for. Also
-    /// `w:themeFontLang/@w:bidi`, the language whose script picks the `…Bidi` theme fonts.
+    /// `w:themeFontLang/@w:bidi` and `@w:eastAsia`, the languages whose scripts pick the `…Bidi`
+    /// and East Asian per-script theme fonts.
     pub(super) fn read_color_mapping(&mut self, path: &str) {
         let Ok(Some(root)) = self.xml(path) else { return };
-        self.pc.bidi_script = root.child("w:themeFontLang").and_then(|l| l.attr("w:bidi")).filter(|v| !v.trim().is_empty()).map(props::lang_script);
+        if let Some(lang) = root.child("w:themeFontLang") {
+            self.pc.bidi_script = lang.attr("w:bidi").filter(|v| !v.trim().is_empty()).map(props::lang_script);
+            self.doc.settings.theme_ea_script = lang.attr("w:eastAsia").filter(|v| !v.trim().is_empty()).and_then(|v| match props::lang_script(v) {
+                s @ ("Hans" | "Hant" | "Jpan" | "Hang") => Some(s.to_string()),
+                _ => None,
+            });
+        }
         let Some(m) = root.child("w:clrSchemeMapping") else { return };
         let names = [
             "dark1",

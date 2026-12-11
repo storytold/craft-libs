@@ -85,6 +85,7 @@ pub(super) fn prepare(doc: &mut CadDocument) -> Vec<String> {
                         payload: data.payload.clone(),
                         text_payload,
                         object_ids: data.object_ids.clone(),
+                        dxf_data: Vec::new(),
                     })
                 }
                 _ => return Ok(None),
@@ -227,6 +228,71 @@ pub(super) fn text_pairs(dxf: &[u8]) -> Option<impl Iterator<Item = Option<(i32,
     }))
 }
 
+/// The class number each proxy of an ASCII DXF gives (its own group 91, after the
+/// `AcDbProxyEntity` or `AcDbProxyObject` subclass marker), by handle: 500 plus its class's place
+/// in the file's CLASSES. Empty for a binary DXF, whose proxies `proxy_classes` leaves out.
+pub(super) fn file_class_numbers(dxf: &[u8]) -> HashMap<u64, i32> {
+    let mut numbers = HashMap::new();
+    // Most drawings have no proxy: a byte scan is cheaper than decoding every pair.
+    if !dxf.windows(11).any(|w| w == b"ACAD_PROXY_") {
+        return numbers;
+    }
+    let Some(pairs) = text_pairs(dxf) else { return numbers };
+    let (mut proxy, mut handle, mut own) = (false, None, false);
+    for pair in pairs {
+        // A malformed pair names nothing; the pairs after it are still read.
+        let Some((code, value)) = pair else { continue };
+        match code {
+            0 => {
+                proxy = matches!(value.trim(), "ACAD_PROXY_ENTITY" | "ACAD_PROXY_OBJECT");
+                (handle, own) = (None, false);
+            }
+            5 if proxy && handle.is_none() => handle = u64::from_str_radix(value.trim(), 16).ok(),
+            100 if proxy => own = matches!(value.trim(), "AcDbProxyEntity" | "AcDbProxyObject"),
+            91 if proxy && own => {
+                if let (Some(handle), Ok(number)) = (handle, value.trim().parse::<i32>()) {
+                    numbers.entry(handle).or_insert(number);
+                }
+                own = false;
+            }
+            _ => {}
+        }
+    }
+    numbers
+}
+
+/// Give each proxy read from an ASCII DXF the class number the file gave it (`numbers`, from
+/// [`file_class_numbers`]); a proxy the file gave no number names no class (0). acadrust (0.6.9)
+/// numbers a proxy it reads by its class's place in the document's class table, found by
+/// name, and 0 when the number names no class of the file; [`restore_classes`] and
+/// `proxy_classes` map the file's own numbers, and only those tell apart two classes with one
+/// name. A binary DXF (`numbers` empty) keeps acadrust's numbers: its proxies are left out.
+pub(super) fn keep_file_class_numbers(doc: &mut CadDocument, numbers: &HashMap<u64, i32>) {
+    if numbers.is_empty() {
+        return;
+    }
+    let number = |handle: acadrust::Handle| numbers.get(&handle.value()).copied().unwrap_or(0);
+    let proxies: Vec<_> = doc
+        .entities()
+        .filter_map(|e| match e {
+            EntityType::Extended(e) if matches!(e.data, ExtendedEntityData::Proxy(_)) => Some(e.common.handle),
+            _ => None,
+        })
+        .collect();
+    for handle in proxies {
+        if let Some(EntityType::Extended(e)) = doc.get_entity_mut(handle)
+            && let ExtendedEntityData::Proxy(p) = &mut e.data
+        {
+            p.class_id = number(handle);
+        }
+    }
+    for (handle, object) in &mut doc.objects {
+        if let ObjectType::ProxyObject(p) = object {
+            p.class_id = number(*handle);
+        }
+    }
+}
+
 /// The CLASS records of an ASCII DXF, in CLASSES order and numbered by place from 500 (DXF
 /// Reference, CLASSES; a proxy's group 91 is that number). `None` for a binary DXF (the bridge's
 /// generated DXF is ASCII), and for one with a record that can't be written back as it is: no names,
@@ -350,6 +416,7 @@ mod tests {
                 payload: ProxyPayload::from_bits(&[0x80], 1),
                 text_payload: ProxyPayload::default(),
                 object_ids: vec![],
+                dxf_data: vec![],
             }),
         })))
         .unwrap();
@@ -579,6 +646,7 @@ mod string_stream_tests {
                         payload: payload.clone(),
                         text_payload: text.clone(),
                         object_ids: vec![],
+                        dxf_data: vec![],
                     }),
                 })))
                 .unwrap();

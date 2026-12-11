@@ -43,7 +43,7 @@ pub struct CollectionResponse<K, E> {
 }
 
 /// The drop a release would make on a collection now.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum PendingDrop<K> {
     /// The collection's own items move: the move `CollectionEvent::Reorder` would carry.
@@ -72,6 +72,31 @@ impl<K, E> CollectionResponse<K, E> {
             hovered,
             menu,
             auto_scrolling,
+        }
+    }
+
+    /// The output of a collection that did not run this pass, because the container around it ran no body (a
+    /// measuring run that only counts it): no rows and no events, under the container's `response`.
+    pub fn unshown(response: Response) -> Self {
+        Self::new(response, ItemsOut::default(), 0..0, Gestures::default())
+    }
+
+    /// Maps this collection's item events to another event type, dropping those `f` answers `None` for; every other
+    /// field is kept.
+    pub fn map_events<F>(self, f: impl FnMut(CollectionEvent<K, E>) -> Option<CollectionEvent<K, F>>) -> CollectionResponse<K, F> {
+        CollectionResponse {
+            response: self.response,
+            events: self.events.into_iter().filter_map(f).collect(),
+            visible: self.visible,
+            shown: self.shown,
+            select: self.select,
+            rename: self.rename,
+            reorder: self.reorder,
+            activation_clicks: self.activation_clicks,
+            pending_drop: self.pending_drop,
+            hovered: self.hovered,
+            menu: self.menu,
+            auto_scrolling: self.auto_scrolling,
         }
     }
 

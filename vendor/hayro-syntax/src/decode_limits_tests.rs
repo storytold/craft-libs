@@ -200,10 +200,59 @@ fn image_limits_default_and_caller_figures() {
     assert_eq!(raised.with_max_decoded_image(64).max_decoded_stream(), MAX_DECODED_STREAM);
     // A context made without a document keeps every limit it is given.
     for given in [limits, limits.with_max_decoded_stream(32), raised, limits.with_max_image_pixels(5)] {
-        assert_eq!(crate::reader::ReaderContext::dummy_with_limits(given).decode_limits(), given);
+        assert_eq!(ReaderContext::dummy_with_limits(given).decode_limits(), given);
     }
     let small = ImageDecodeParams { width: 64, height: 1, bpc: Some(8), num_components: Some(1), ..Default::default() };
     assert_eq!(crate::filter::decode_limit(&small, true, limits.with_max_decoded_image(100)), 100);
+}
+
+/// A document's pixel limit reaches the CCITT decoder: an 8 × 4 Group 4 image decodes with the
+/// default limit and with one of 32 pixels, and is refused with one of 31.
+#[cfg(feature = "images")]
+#[test]
+fn a_documents_pixel_limit_reaches_the_ccitt_decoder() {
+    // One horizontal-mode row, three V0 rows, then EOFB: all black.
+    const ALL_BLACK_8X4: [u8; 6] = [0x26, 0xa2, 0xfe, 0x00, 0x20, 0x02];
+    let (mut out, mut offsets) = base();
+    let mut image = format!("<< /Length {} /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 8 >> >>\nstream\n", ALL_BLACK_8X4.len()).into_bytes();
+    image.extend_from_slice(&ALL_BLACK_8X4);
+    image.extend_from_slice(b"\nendstream");
+    object(&mut out, &mut offsets, 4, &image);
+    table(&mut out, &offsets, "");
+    let params = ImageDecodeParams { width: 8, height: 4, ..Default::default() };
+    let decoded = |limits: DecodeLimits| {
+        let pdf = Pdf::new_with_limits(out.clone(), limits).unwrap();
+        let stream = pdf.xref().get::<Stream<'_>>(ObjectIdentifier::new(4, 0)).unwrap();
+        stream.decoded_image(&params).map(|r| r.data.len()).ok()
+    };
+    assert_eq!(decoded(DecodeLimits::default()), Some(32));
+    assert_eq!(decoded(DecodeLimits::default().with_max_image_pixels(32)), Some(32));
+    assert_eq!(decoded(DecodeLimits::default().with_max_image_pixels(31)), None);
+}
+
+/// A document's pixel limit reaches the JBIG2 decoder: an embedded 8 × 4 page decodes with the
+/// default limit and with one of 32 pixels, and is refused with one of 31.
+#[cfg(feature = "images")]
+#[test]
+fn a_documents_pixel_limit_reaches_the_jbig2_decoder() {
+    // A page information segment of 8 × 4 and nothing else: a blank page.
+    let mut page = Vec::from([0, 0, 0, 0, 48, 0, 1, 0, 0, 0, 19, 0, 0, 0, 8, 0, 0, 0, 4]);
+    page.extend_from_slice(&[0; 11]);
+    let (mut out, mut offsets) = base();
+    let mut image = format!("<< /Length {} /Filter /JBIG2Decode >>\nstream\n", page.len()).into_bytes();
+    image.extend_from_slice(&page);
+    image.extend_from_slice(b"\nendstream");
+    object(&mut out, &mut offsets, 4, &image);
+    table(&mut out, &offsets, "");
+    let params = ImageDecodeParams { width: 8, height: 4, ..Default::default() };
+    let decoded = |limits: DecodeLimits| {
+        let pdf = Pdf::new_with_limits(out.clone(), limits).unwrap();
+        let stream = pdf.xref().get::<Stream<'_>>(ObjectIdentifier::new(4, 0)).unwrap();
+        stream.decoded_image(&params).map(|r| r.data.len()).ok()
+    };
+    assert_eq!(decoded(DecodeLimits::default()), Some(32));
+    assert_eq!(decoded(DecodeLimits::default().with_max_image_pixels(32)), Some(32));
+    assert_eq!(decoded(DecodeLimits::default().with_max_image_pixels(31)), None);
 }
 
 #[test]
