@@ -19,6 +19,12 @@ pub(crate) mod slider_field_scrub;
 
 pub(crate) mod thumb_row;
 
+pub(crate) mod slider_field;
+
+pub(crate) mod thumb_shapes;
+
+pub(crate) mod faced_axis;
+
 use craft_behavior::{EditEvent, MotionMode};
 use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::testing::pointer;
@@ -31,6 +37,85 @@ use std::rc::Rc;
 const START: f64 = 50.0;
 
 const FIELD: Rect = Rect { min: Pos2::new(20.0, 20.0), max: Pos2::new(220.0, 50.0) };
+
+#[trial]
+fn a_table_scale_is_monotonic_and_round_trips() {
+    const TABLE: &[(f64, f64)] = &[(-60.0, 0.0), (-20.0, 0.3), (-6.0, 0.7), (12.0, 1.0)];
+    let range = -60.0..=12.0;
+    let scale = SliderScale::Table(TABLE);
+    let mut previous = f64::NEG_INFINITY;
+    for i in 0..=100 {
+        let value = range.start() + (range.end() - range.start()) * f64::from(i) / 100.0;
+        let position = scale.position(&range, value);
+        assert!(position >= previous);
+        assert!((scale.value_at(&range, position) - value).abs() < 1e-8);
+        previous = position;
+    }
+    assert_eq!(scale.position(&range, -100.0), scale.position(&range, *range.start()));
+    assert_eq!(scale.position(&range, 100.0), scale.position(&range, *range.end()));
+    assert_eq!(scale.value_at(&range, -1.0), scale.value_at(&range, 0.0));
+    assert_eq!(scale.value_at(&range, 2.0), scale.value_at(&range, 1.0));
+}
+
+#[trial]
+fn a_vertical_slider_rises_with_an_upward_drag_and_up_keys() {
+    let value = Rc::new(RefCell::new(50.0));
+    let shown = value.clone();
+    let rect = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(30.0, 200.0));
+    let mut fixture = Fixture::new(move |ui| {
+        Slider::new(Bind::bound(&mut *shown.borrow_mut()), 0.0..=100.0).axis(craft_behavior::Axis::Y).step(1.0).label("Level").show_at(ui, rect);
+    });
+    fixture.motion(MotionMode::Off).settle();
+    let from = rect.center();
+    fixture.frame(vec![pointer::moved(from)]);
+    fixture.frame(vec![pointer::press(from)]);
+    fixture.frame(vec![pointer::moved(from - Vec2::new(0.0, 30.0))]);
+    fixture.frame(vec![pointer::release(from - Vec2::new(0.0, 30.0))]);
+    fixture.settle();
+    let dragged = *value.borrow();
+    assert!(dragged > 50.0);
+    fixture.key(Key::ArrowUp, Modifiers::NONE);
+    let up = *value.borrow();
+    assert!(up > dragged);
+    fixture.key(Key::PageUp, Modifiers::NONE);
+    let page = *value.borrow();
+    assert!(page > up);
+    fixture.key(Key::ArrowDown, Modifiers::NONE);
+    assert!(*value.borrow() < page);
+}
+
+/// A field accepts a value beyond the slider's range, whose thumb stays at the end until dragged back.
+#[trial]
+fn a_typed_value_past_the_slider_range_is_kept_and_pins_the_thumb() {
+    use craft_ui::form::SliderField;
+    use craft_ui::runtime::access::Role;
+    let value = Rc::new(RefCell::new(100.0));
+    let shown = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        SliderField::new("Level", Bind::bound(&mut *shown.borrow_mut()), 0.0..=100.0).numeric_range(0.0..=200.0).show(ui);
+    });
+    fixture.motion(MotionMode::Off).settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("slider").rect;
+    let rects = |shapes: &[egui::Shape]| -> Vec<Rect> {
+        shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(rect) if track.contains_rect(rect.rect) && rect.rect.center().x > track.center().x => Some(rect.rect),
+                _ => None,
+            })
+            .collect()
+    };
+    let end = rects(&fixture.frame_shapes());
+    let field = fixture.by_label("Level").expect("number field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("150");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(*value.borrow() > 100.0, "typed value remains outside the slider range");
+    let pinned = rects(&fixture.frame_shapes());
+    assert!(!end.is_empty() && end == pinned, "slider geometry stays at the end");
+    fixture.drag_at(track.right_center() - Vec2::new(5.0, 0.0), Vec2::new(-track.width() * 0.4, 0.0)).settle();
+    assert!(*value.borrow() < 100.0, "drag returns the value to the slider range");
+}
 
 /// A slider shown in `FIELD` that holds its value and the edit events of every pass.
 struct Slide {
@@ -174,6 +259,25 @@ fn a_grabbed_slider_thumb_moves_by_the_pointer_travel_and_a_click_on_it_changes_
     assert_eq!(slide.value(), START, "a click on the thumb leaves the value");
 }
 
+/// A drag whose first move crosses the slop and lands on its target moves the value in that same pass: the pass that
+/// starts the drag proposes the value the pointer gives, not only the next move's.
+#[trial]
+fn a_slider_drags_first_move_moves_the_value_at_once() {
+    let slide = Slide::new(START);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| slide.show(ui);
+    frames.idle(3, &mut show);
+    let from = FIELD.center();
+    frames.frame(vec![pointer::moved(from)], &mut show);
+    frames.frame(vec![pointer::press(from)], &mut show);
+    frames.frame(vec![pointer::moved(from + Vec2::new(30.0, 0.0))], &mut show);
+    let moved = slide.value();
+    assert!(moved > START, "the first move of the drag moved the value: {moved}");
+    frames.frame(vec![pointer::release(from + Vec2::new(30.0, 0.0))], &mut show);
+    frames.idle(2, &mut show);
+    assert!((slide.value() - moved).abs() < 1e-6, "the release where the move landed keeps its value: {moved} then {}", slide.value());
+}
+
 /// A log slider changes its value by equal ratios for equal travels (a linear one by equal differences), and a travel
 /// far past either end lands on the range's end.
 #[trial]
@@ -263,7 +367,7 @@ fn a_leaf_at_a_degenerate_rect_neither_panics_nor_changes_its_value() {
 
 /// The wheel over a value control in a scrolling panel (a slider, a number field, a select) scrolls the panel while the
 /// control has no focus; it steps the control once the control has focus, or without focus inside a `WheelScope::Free`
-/// scope (an adjustment dialog, an options bar). An outer `WheelScope::Gated` scope (a card in the Overview) wins over a
+/// scope (an adjustment dialog). An outer `WheelScope::Gated` scope (a card in the Overview) wins over a
 /// free one inside it. A trackpad steps the control only while it has focus, in a free scope too.
 #[trial]
 fn the_wheel_steps_a_value_control_when_focused_or_freed_and_otherwise_scrolls_the_panel() {
@@ -350,6 +454,209 @@ fn the_wheel_steps_a_value_control_when_focused_or_freed_and_otherwise_scrolls_t
         let (value, panel) = turned(control, &[WheelScope::Free], true, pointer::trackpad);
         assert!(value != 0.0 && panel == 0.0, "{control:?} focused: a trackpad steps it ({value}, {panel})");
     }
+}
+
+/// In a `WheelScope::Bar` scope (an options bar) a number field takes the wheel only once it has focus, and then over
+/// the whole bar, also away from it; with the pointer over the canvas below, the plain wheel moves neither the field
+/// nor the canvas, and the field keeps its focus. A select in the same bar still steps without focus.
+#[trial]
+fn in_a_bar_scope_a_number_field_takes_the_wheel_only_focused_and_only_over_the_bar() {
+    use craft_ui::contract::{ContainerProps, Entry, Scroll, ShowContainer as _};
+    use craft_ui::pickers::Select;
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::layout::{Block, in_region};
+    use craft_ui::text::NumberField;
+    use craft_ui_test_kit::body::Slab;
+    use std::cell::Cell;
+
+    let bar = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(500.0, 40.0));
+    let canvas = Rect::from_min_size(Pos2::new(10.0, 60.0), Vec2::new(500.0, 200.0));
+    let (number, pick) = (RefCell::new(START), RefCell::new(50_u8));
+    let (top, field, select) = (Cell::new(0.0_f32), Cell::new(None), Cell::new(None));
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, bar, |ui| {
+            with_env(
+                ui,
+                |set| set.wheel = Some(WheelScope::Bar),
+                |ui| {
+                    ui.horizontal(|ui| {
+                        let mut value = Some(*number.borrow());
+                        let response = NumberField::new("Opacity", Bind::bound(&mut value)).show(ui).edit.response;
+                        *number.borrow_mut() = value.unwrap_or(START);
+                        field.set(Some((response.id, response.rect)));
+                        let entries: Vec<Entry<u8>> = (40..=60).map(|n| Entry::new(n, format!("{n} %"))).collect();
+                        let response = Select::new("Mode", Bind::bound(&mut *pick.borrow_mut()), &entries).show(ui).response;
+                        select.set(Some(response.rect));
+                    });
+                },
+            );
+        });
+        in_region(ui, canvas, |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("canvas").show(ui, |ui, _| {
+                top.set(ui.next_widget_position().y);
+                Block::new(Vec2::new(canvas.width(), 1000.0)).show(ui);
+            });
+        });
+    };
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show);
+    let (id, rect) = field.get().expect("the field showed");
+    let select = select.get().expect("the select showed");
+    /// One wheel notch with the pointer at `at`, a gesture of its own (the last one's gap has passed).
+    fn turn(at: Pos2, frames: &mut Frames, show: &mut impl FnMut(&mut Ui)) {
+        frames.advance(1.0);
+        frames.frame(vec![pointer::moved(at)], &mut *show);
+        frames.frame(vec![pointer::wheel(-40.0)], &mut *show);
+        frames.idle(2, &mut *show);
+    }
+    let unscrolled = top.get();
+    turn(canvas.center(), &mut frames, &mut show);
+    assert!(top.get() < unscrolled, "with no field focused the wheel scrolls the canvas");
+    turn(rect.center(), &mut frames, &mut show);
+    assert_eq!(*number.borrow(), START, "unfocused: the wheel over the field leaves it");
+    turn(select.center(), &mut frames, &mut show);
+    assert_ne!(*pick.borrow(), 50, "the select in the bar still steps without focus");
+    request(&frames.ctx, FocusTarget::Id(id));
+    frames.idle(2, &mut show);
+    let empty = Pos2::new(bar.right() - 20.0, bar.center().y);
+    turn(empty, &mut frames, &mut show);
+    let stepped = *number.borrow();
+    assert_ne!(stepped, START, "focused: the wheel over an empty part of the bar steps the field");
+    let canvas_top = top.get();
+    turn(canvas.center(), &mut frames, &mut show);
+    assert_eq!(*number.borrow(), stepped, "focused: the wheel over the canvas leaves the field");
+    assert_eq!(top.get(), canvas_top, "and the canvas does not scroll");
+    turn(empty, &mut frames, &mut show);
+    assert_ne!(*number.borrow(), stepped, "the field kept its focus: back over the bar, the wheel steps it again");
+}
+
+/// photocraft#19749: a focused number field in a `WheelScope::Bar` scope counts only whole wheel notches and steps
+/// under Alt as under no modifier when its step is whole, and not at all when its step is a fraction. Outside a bar the
+/// field keeps the general rule: a part notch counts one and Alt steps fine.
+#[trial]
+fn a_focused_bar_number_field_counts_whole_notches_and_reads_alt_by_its_step() {
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::layout::in_region;
+    use craft_ui::text::NumberField;
+    use std::cell::Cell;
+
+    /// The field's value after one wheel gesture of `notches` (each a line event of its own frame) under `mods`, the
+    /// field focused, in a bar scope or not, stepping by `step` from `start`.
+    fn after(bar: bool, step: f64, start: f64, notches: &[f32], mods: Modifiers) -> f64 {
+        let value = RefCell::new(start);
+        let field = Cell::new(None);
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 40.0)), |ui| {
+                let body = |ui: &mut Ui| {
+                    let mut number = Some(*value.borrow());
+                    let response = NumberField::new("Field", Bind::bound(&mut number)).range(0.0..=100.0).step(step).show(ui).edit.response;
+                    *value.borrow_mut() = number.unwrap_or(start);
+                    field.set(Some((response.id, response.rect)));
+                };
+                if bar { with_env(ui, |set| set.wheel = Some(WheelScope::Bar), body) } else { body(ui) }
+            });
+        };
+        let mut frames = Frames::new();
+        frames.idle(3, &mut show);
+        let (id, rect) = field.get().expect("the field showed");
+        request(&frames.ctx, FocusTarget::Id(id));
+        frames.idle(2, &mut show);
+        frames.advance(1.0);
+        frames.frame(vec![pointer::moved(rect.center())], &mut show);
+        for notch in notches {
+            let event = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, *notch),
+                phase: egui::TouchPhase::Move,
+                modifiers: mods,
+                source: egui::MouseWheelSource::Wheel,
+            };
+            frames.frame(vec![event], &mut show);
+        }
+        frames.idle(2, &mut show);
+        value.take()
+    }
+    let third = [1.0 / 3.0; 3];
+    for bar in [true, false] {
+        let plain = after(bar, 1.0, 50.0, &[1.0], Modifiers::NONE);
+        assert!(plain > 50.0, "bar {bar}: a plain notch steps the focused field");
+        let alt = after(bar, 1.0, 50.0, &[1.0], Modifiers::ALT);
+        let parts = after(bar, 1.0, 50.0, &third, Modifiers::NONE);
+        if bar {
+            assert_eq!(alt, plain, "in a bar, Alt on a whole-step field steps like a plain notch");
+            assert_eq!(after(bar, 0.1, 0.5, &[1.0], Modifiers::ALT), 0.5, "in a bar, Alt on a fractional-step field steps nothing");
+            assert_eq!(parts, 50.0, "in a bar, three thirds of a notch step nothing");
+            assert!(after(bar, 1.0, 50.0, &[2.0], Modifiers::NONE) > plain, "in a bar, two notches step two");
+        } else {
+            assert!(alt > 50.0 && alt < plain, "outside a bar, Alt steps fine: {alt}");
+            assert!(parts > 50.0, "outside a bar, a part notch still counts: {parts}");
+        }
+    }
+}
+
+thread_local! {
+    /// The id of the number field the bar view showed when it last ran.
+    static BAR_FIELD: std::cell::Cell<egui::Id> = const { std::cell::Cell::new(egui::Id::NULL) };
+}
+
+/// A memoized view holding a number field, which opens a `WheelScope::Bar` scope of its own when `opens_bar`.
+#[derive(craft_ui::contract::MemoProps)]
+struct BarView<'a> {
+    value: Bind<'a, Option<f64>>,
+    opens_bar: bool,
+}
+
+fn bar_view(props: &mut BarView<'_>, ui: &mut Ui) {
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::text::NumberField;
+    let opens_bar = props.opens_bar;
+    let value = props.value.reborrowed();
+    with_env(
+        ui,
+        |set| set.wheel = opens_bar.then_some(WheelScope::Bar),
+        |ui| BAR_FIELD.with(|field| field.set(NumberField::new("Opacity", value).show(ui).edit.response.id)),
+    );
+}
+
+/// Shows `view` in `room` with the number bound to it.
+fn show_bar_view(ui: &mut Ui, room: Rect, number: &RefCell<craft_ui::contract::Tracked<Option<f64>>>, opens_bar: bool) {
+    use craft_ui::contract::{MemoView, bind_tracked};
+    craft_ui::testing::layout::in_region(ui, room, |ui| {
+        let mut value = number.borrow_mut();
+        MemoView::new("bar", BarView { value: bind_tracked!(value), opens_bar }, bar_view).show(ui);
+    });
+}
+
+/// One wheel notch with the pointer at `at`, a gesture of its own, after idle frames that let the views settle.
+fn settled_turn(at: Pos2, frames: &mut Frames, show: &mut impl FnMut(&mut Ui)) {
+    frames.idle(30, &mut *show);
+    frames.advance(1.0);
+    frames.frame(vec![pointer::moved(at)], &mut *show);
+    frames.frame(vec![pointer::wheel(-40.0)], &mut *show);
+    frames.idle(2, &mut *show);
+}
+
+/// A settled view that opens an options bar of its own and moves is not replayed with the bar's area where it was:
+/// with the field focused, the wheel over the bar where it is now steps the field.
+#[trial]
+fn a_settled_view_that_opens_a_bar_and_moves_takes_the_wheel_over_the_bar_where_it_is() {
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use std::cell::Cell;
+    let size = Vec2::new(300.0, 40.0);
+    let at = Cell::new(Pos2::new(10.0, 10.0));
+    let number = RefCell::new(craft_ui::contract::Tracked::new(Some(START)));
+    let mut show = |ui: &mut Ui| show_bar_view(ui, Rect::from_min_size(at.get(), size), &number, true);
+    let mut frames = Frames::new();
+    frames.root(craft_ui::runtime::env::RootEnv::default().motion(MotionMode::Off));
+    frames.idle(3, &mut show);
+    request(&frames.ctx, FocusTarget::Id(BAR_FIELD.with(std::cell::Cell::get)));
+    frames.idle(3, &mut show);
+    at.set(Pos2::new(210.0, 10.0));
+    let only_now = Pos2::new(at.get().x + size.x - 20.0, at.get().y + size.y / 2.0);
+    settled_turn(only_now, &mut frames, &mut show);
+    assert_ne!(**number.borrow(), Some(START), "the wheel over the moved bar, past where it was, steps the field");
 }
 
 /// A wheel gesture that starts over a free control (the font field in an options bar) steps it; once the pointer

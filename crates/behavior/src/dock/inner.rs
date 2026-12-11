@@ -66,6 +66,21 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 }
                 Err(DockError::MissingPanel)
             }
+            Action::Reveal { panel } => {
+                let place = self.place(&panel).ok_or(DockError::MissingPanel)?;
+                if let Some(column) = self.column_mut(&place) {
+                    let group = column.groups.get_mut(place.group_index().ok_or(DockError::MissingPanel)?).ok_or(DockError::MissingPanel)?;
+                    group.active = group.panels.iter().position(|p| p == &panel).ok_or(DockError::MissingPanel)?;
+                    group.minimized = false;
+                    // The panel shows only once its column does: a column collapsed to icons expands.
+                    column.iconic = false;
+                    return Ok(());
+                }
+                if self.root.as_mut().is_some_and(|root| activate(root, &panel)) {
+                    return Ok(());
+                }
+                Err(DockError::MissingPanel)
+            }
             Action::Open { panel, anchor } => {
                 if self.contains(&panel) {
                     return self.apply_inner(Action::Activate { panel }, canvas);
@@ -179,6 +194,14 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 }
                 let entry = self.stack_entry_mut(&panel).ok_or(DockError::InvalidPlacement)?;
                 entry.height = height;
+                Ok(())
+            }
+            Action::ResizeFlyoutHeight { panel, height } => {
+                if !valid_height(height) {
+                    return Err(DockError::InvalidGeometry);
+                }
+                let place = self.place(&panel).ok_or(DockError::MissingPanel)?;
+                self.group_mut(&place).ok_or(DockError::InvalidPlacement)?.flyout_height = height;
                 Ok(())
             }
             Action::ResizeFlyoutWidth { panel, width } => {
@@ -406,6 +429,7 @@ pub(super) fn check_leaf<'a, P: Eq + Hash>(node: &'a Node<P>, seen: &mut HashSet
 pub(super) fn check_group<'a, P: Eq + Hash>(group: &'a Group<P>, seen: &mut HashSet<&'a P>) -> Result<(), DockError> {
     if group.panels.is_empty()
         || !valid_height(group.height)
+        || !valid_height(group.flyout_height)
         || group.flyout_width.is_some_and(|w| !valid_width(w))
         || group.flyout_offset.is_some_and(|o| !valid_offset(o))
     {
