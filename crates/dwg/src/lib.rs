@@ -2260,11 +2260,16 @@ mod native {
         }))
         .map_err(|_| "the DXF proxy class conversion failed".to_string())?;
         let data = if escapes { std::str::from_utf8(&data).ok().and_then(decode_escapes).map_or(data, String::into_bytes) } else { data };
-        refuse_exhausted_handles(&data)?;
+        let highest_handle = refuse_exhausted_handles(&data)?;
         let mut doc = std::panic::catch_unwind(move || acadrust::DxfReader::from_reader(Cursor::new(data)).and_then(acadrust::DxfReader::read))
             .map_err(|_| "the DXF→DWG conversion failed".to_string())?
             .map_err(|e| format!("DXF: {e}"))?;
-        let allocator_start = doc.next_handle();
+        // The reader gives handles too (to records without group 5, and one past the largest), and
+        // wraps without checking in a release build, so a count at or below the largest handle
+        // in the file means it wrapped during the read.
+        if doc.next_handle() <= highest_handle {
+            return Err(HANDLES_EXHAUSTED.to_string());
+        }
         match version {
             Some(v) => doc.version = v,
             // Without a version asked for, write at least AutoCAD 2004 (AC1018) DWG: R2000 DWG
@@ -2317,8 +2322,8 @@ mod native {
         }
         // acadrust's allocator adds one per record without checking, so a fix-up that runs out of
         // handles wraps it back towards zero in a release build and the writer renumbers records
-        // that clash (cadcraft#4018). A count that went down means that happened.
-        if doc.next_handle() < allocator_start {
+        // that clash (cadcraft#4018). A count at or below the largest handle means that happened.
+        if doc.next_handle() <= highest_handle {
             return Err(HANDLES_EXHAUSTED.to_string());
         }
         let dwg = std::panic::catch_unwind(AssertUnwindSafe(|| acadrust::DwgWriter::write_to_vec(&doc)))
@@ -2339,19 +2344,33 @@ mod native {
     /// checking: at the top of the range that wraps to zero in a release build and the DWG
     /// writer renumbers the records that clash, so the save would succeed with changed handles
     /// (cadcraft#4018). A DXF the scan can't parse is left to the reader to report.
-    fn refuse_exhausted_handles(dxf: &[u8]) -> Result<(), String> {
+    ///
+    /// Returns the highest record handle scanned (the header's `$HANDSEED` is not one: it is the
+    /// next handle to give, and acadrust's allocator may start below it). The allocator must stay
+    /// above that handle: a count at or below it means a wrap, which the reader's own
+    /// allocations can cause as well.
+    fn refuse_exhausted_handles(dxf: &[u8]) -> Result<u64, String> {
         let mut highest = 0u64;
+        let mut seed = 0u64;
+        let mut in_seed = false;
         let scanned = craft_dxf::visit_with_limit(dxf, craft_dxf::max_tags(), |tag| {
-            if let (5 | 105, craft_dxf::Value::Str(hex)) = (tag.code, &tag.value)
+            if tag.code == 9 {
+                in_seed = matches!(&tag.value, craft_dxf::Value::Str(name) if name.trim() == "$HANDSEED");
+            } else if let (5 | 105, craft_dxf::Value::Str(hex)) = (tag.code, &tag.value)
                 && let Ok(handle) = u64::from_str_radix(hex.trim(), 16)
             {
-                highest = highest.max(handle);
+                if tag.code == 5 && in_seed {
+                    seed = seed.max(handle);
+                } else {
+                    highest = highest.max(handle);
+                }
+                in_seed = false;
             }
         });
-        if scanned.is_ok() && highest > u64::MAX - HANDLE_HEADROOM {
+        if scanned.is_ok() && highest.max(seed) > u64::MAX - HANDLE_HEADROOM {
             return Err(HANDLES_EXHAUSTED.to_string());
         }
-        Ok(())
+        Ok(highest)
     }
 
     /// Before R14 (AC1014) a DWG has no LWPOLYLINE, so each one becomes the 2D POLYLINE those
@@ -3513,6 +3532,16 @@ mod tests {
     fn a_drawing_without_handle_room_is_refused_by_name() {
         let err = dxf_to_dwg(line_at(u64::MAX).as_bytes()).unwrap_err();
         assert!(err.contains("handles are too close"), "{err}");
+
+        // A file whose highest handle passes the scan, followed by more records without handles
+        // than the room left, makes the reader's own allocator wrap. A debug build fails through
+        // the reader's overflow panic instead, so the message is only checked in release.
+        let mut dxf = line_at(u64::MAX - 0x1800);
+        let bare = "  0\nLINE\n  8\n0\n 10\n0\n 20\n0\n 30\n0\n 11\n1\n 21\n1\n 31\n0\n";
+        let at = dxf.find("  0\nENDSEC\n  0\nEOF").unwrap();
+        dxf.insert_str(at, &bare.repeat(0x2000));
+        let err = dxf_to_dwg(dxf.as_bytes()).unwrap_err();
+        assert!(cfg!(debug_assertions) || err.contains("handles are too close"), "{err}");
     }
 
     /// Below the headroom a large handle still saves and keeps its value.
