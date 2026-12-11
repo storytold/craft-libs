@@ -27,6 +27,7 @@ craft-sqlite = { path = "crates/sqlite" }
 craft-shx = { path = "crates/shx" }
 craft-http-url = { path = "crates/http-url" }
 craft-usd = { path = "crates/usd" }
+craft-vdb = { path = "crates/vdb" }
 craft-smime = { path = "crates/smime" }
 craft-ssip = { path = "crates/ssip" }
 craft-ber = { path = "crates/ber" }
