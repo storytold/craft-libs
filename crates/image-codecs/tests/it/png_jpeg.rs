@@ -66,6 +66,27 @@ fn adam7_compressions() {
 }
 
 #[test]
+fn png_from_borrowed_rgba8_matches_encoding_an_image() {
+    let img = synth(37, 23, ChannelLayout::Rgba, SampleType::U8, 9042, 0.5);
+    for interlace in [false, true] {
+        let opts = EncodeOptions { png_interlaced: interlace, ..Default::default() };
+        let borrowed = encode_png_rgba8(img.width(), img.height(), img.data(), &opts).unwrap();
+        assert_eq!(borrowed, encode(&img, Format::Png, &opts).unwrap(), "interlaced {interlace}");
+        assert_eq!(decode(&borrowed).unwrap().data(), img.data());
+    }
+}
+
+#[test]
+fn png_from_borrowed_rgba8_rejects_a_buffer_of_the_wrong_size() {
+    let pixels = [0u8; 4 * 4 * 4];
+    let opts = EncodeOptions::default();
+    for (w, h, data) in [(4, 4, &pixels[..pixels.len() - 1]), (4, 3, &pixels[..]), (0, 4, &[][..])] {
+        let result = encode_png_rgba8(w, h, data, &opts);
+        assert!(matches!(result, Err(CodecError::InvalidImage(_))), "{w}x{h} with {} bytes: {result:?}", data.len());
+    }
+}
+
+#[test]
 fn png_palette_and_low_bit_depth_expand() {
     // Build a 2-bit gray PNG and a palette PNG with tRNS using the png crate.
     let mut out = Vec::new();
@@ -208,6 +229,7 @@ fn png_output_matches_oracle_all_layouts() {
 }
 
 #[test]
+#[cfg(feature = "tiff")]
 fn tiff_output_matches_oracle() {
     for l in [ChannelLayout::Gray, ChannelLayout::Rgb, ChannelLayout::Rgba] {
         for s in [SampleType::U8, SampleType::U16] {
@@ -220,6 +242,7 @@ fn tiff_output_matches_oracle() {
 }
 
 #[test]
+#[cfg(feature = "tiff")]
 fn tiff_f32_output_matches_oracle() {
     let img = test_image(ChannelLayout::Rgba, SampleType::F32);
     let b = encode(&img, Format::Tiff, &EncodeOptions { tiff_compression: TiffCompression::None, ..Default::default() }).unwrap();
@@ -509,7 +532,7 @@ fn png_rows_fail_like_decode_on_damaged_files() {
 
 #[cfg(feature = "corpus")]
 #[test]
-fn pngsuite_corpus_matches_oracle() {
+fn feature_config_pngsuite_corpus_matches_oracle() {
     let mut checked = 0;
     for (name, bytes) in common::pngsuite::pngs() {
         let oracle = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png);
@@ -616,7 +639,7 @@ fn png_preflight_uses_the_output_layout() {
 
 #[cfg(feature = "corpus")]
 #[test]
-fn png_rows_equal_decode_on_the_pngsuite_corpus() {
+fn feature_config_png_rows_equal_decode_on_the_pngsuite_corpus() {
     let mut checked = 0;
     for (name, bytes) in common::pngsuite::pngs() {
         assert_steps_equal_decode(&bytes, &name);
@@ -629,7 +652,7 @@ fn png_rows_equal_decode_on_the_pngsuite_corpus() {
 /// but the interlaced ones), and fails where `decode` fails.
 #[cfg(feature = "corpus")]
 #[test]
-fn pngsuite_corpus_rows_match_the_whole_decode() {
+fn feature_config_pngsuite_corpus_rows_match_the_whole_decode() {
     let opts = DecodeOptions { keep_orientation: true, ..Default::default() };
     let (mut streamed, mut refused, mut skipped) = (0, 0, 0);
     for (name, bytes) in common::pngsuite::pngs() {
