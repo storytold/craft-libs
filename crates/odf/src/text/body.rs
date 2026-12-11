@@ -121,7 +121,7 @@ pub(super) struct Body<'a> {
     /// The open cells' `table:number-columns-repeated`, in step with `cells`.
     cell_repeat: Vec<usize>,
     /// What the extra copies of repeated rows and cells may still weigh, in the whole document.
-    repeat_budget: usize,
+    pub(super) repeat_budget: usize,
     /// How many containers each open cell's content makes open (its top level, where sections
     /// are kept around the blocks as in the body's).
     cell_tops: Vec<usize>,

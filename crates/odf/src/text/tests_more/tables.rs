@@ -447,3 +447,33 @@ fn repeats_past_the_budget_are_kept_once() {
     assert!(all_cells(&f.blocks) <= super::super::limits::MAX_REPEAT_WEIGHT);
     assert_eq!(t.rows.last().map(|r| r[0].text()), Some("last".to_string()));
 }
+
+/// Cells in the wordmodel `blocks`, the tables nested in them counted too.
+fn model_cells(blocks: &[std::sync::Arc<Block>]) -> usize {
+    blocks.iter().filter_map(|b| b.as_table()).map(|t| t.rows.iter().flat_map(|r| &r.cells).map(|c| 1 + model_cells(&c.blocks)).sum::<usize>()).sum()
+}
+
+#[test]
+fn repeats_in_headers_and_footers_share_the_documents_budget() {
+    // Many master pages, each with a header and a footer holding the same nested repeated table:
+    // the budget is one for the whole file, not one per header or footer.
+    let inner = r#"<table:table><table:table-row table:number-rows-repeated="32767"><table:table-cell table:number-columns-repeated="63"><text:p>i</text:p></table:table-cell></table:table-row></table:table>"#;
+    let table = format!(
+        r#"<table:table><table:table-row table:number-rows-repeated="32767"><table:table-cell table:number-columns-repeated="63">{inner}</table:table-cell></table:table-row></table:table>"#
+    );
+    let masters: String = (0..20)
+        .map(|i| format!(r#"<style:master-page style:name="M{i}" style:page-layout-name="pm1"><style:header>{table}</style:header><style:footer>{table}</style:footer></style:master-page>"#))
+        .collect();
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:automatic-styles><style:page-layout style:name="pm1"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm"/></style:page-layout></office:automatic-styles><office:master-styles>{masters}</office:master-styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><text:p>x</text:p></office:text></office:body></office:document-content>"#
+    );
+    let d = import(&package(&content, Some(&styles))).unwrap();
+    let total: usize = d.parts.values().map(|p| model_cells(&p.blocks)).sum();
+    assert!(d.parts.len() > 1, "the headers and footers were read");
+    // The budget plus the one copy of each row and cell that is always kept.
+    let limit = super::super::limits::MAX_REPEAT_WEIGHT + 4 * d.parts.len();
+    assert!(total <= limit, "the headers and footers built {total} cells (limit {limit})");
+}
