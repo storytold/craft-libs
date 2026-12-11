@@ -1335,7 +1335,7 @@ impl Param {
         self
     }
 
-    /// Sets the `Number` row's codec.
+    /// Sets the codec of a `Number` row, or of a `Range` row with a popup slider.
     #[must_use]
     pub fn codec(mut self, codec: NumberCodec) -> Self {
         self.options.get_or_insert_default().codec = Some(codec);
