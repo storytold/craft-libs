@@ -115,11 +115,7 @@ mod mp4 {
         let stbl = atom(b"stbl", &[stsd, stts, stsc, stsz, stco].concat());
         let minf = atom(b"minf", &[atom(b"dinf", dinf), stbl].concat());
         let mdia = atom(b"mdia", &[atom(b"mdhd", header), atom(b"hdlr", &hdlr), minf].concat());
-        let kind = if role.is_empty() {
-            Vec::new()
-        } else {
-            atom(b"kind", &[b"\0\0\0\0urn:w3c:html5:kind\0".as_slice(), role, b"\0"].concat())
-        };
+        let kind = if role.is_empty() { Vec::new() } else { atom(b"kind", &[b"\0\0\0\0urn:w3c:html5:kind\0".as_slice(), role, b"\0"].concat()) };
         let track = atom(b"trak", &[atom(b"tkhd", &tkhd), mdia, kind].concat());
         out.extend(atom(b"moov", &[movie_payload.unwrap(), track.as_slice()].concat()));
         out

@@ -96,14 +96,7 @@ mod mp4 {
         found
     }
 
-    fn inspect_track(
-        bytes: &[u8],
-        trak: &[u8],
-        track: &Track,
-        media: &Range<usize>,
-        chapter: bool,
-        remaining: &mut usize,
-    ) -> Option<bool> {
+    fn inspect_track(bytes: &[u8], trak: &[u8], track: &Track, media: &Range<usize>, chapter: bool, remaining: &mut usize) -> Option<bool> {
         let mdia = box_of(trak, b"mdia")?.payload;
         let minf = box_of(mdia, b"minf")?.payload;
         let stbl = box_of(minf, b"stbl")?.payload;
@@ -332,9 +325,10 @@ mod mkv {
             }
             let samples = !track.samples.is_empty()
                 && track.frames_readable()
-                && track.samples.iter().all(|sample| {
-                    sample.size != 0 && sample.offset.checked_add(u64::from(sample.size)).is_some_and(|end| end <= bytes.len() as u64)
-                });
+                && track
+                    .samples
+                    .iter()
+                    .all(|sample| sample.size != 0 && sample.offset.checked_add(u64::from(sample.size)).is_some_and(|end| end <= bytes.len() as u64));
             match (track.kind, track.codec_id.as_str()) {
                 (TrackKind::Subtitle, "D_WEBVTT/CAPTIONS" | "D_WEBVTT/SUBTITLES" | "S_TEXT/UTF8" | "S_TEXT/WEBVTT" | "S_TEXT/ASS" | "S_TEXT/SSA")
                     if samples =>
