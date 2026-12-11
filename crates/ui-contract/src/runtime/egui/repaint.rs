@@ -196,7 +196,7 @@ pub(crate) fn request_of(ctx: &Context, viewport: egui::ViewportId) {
     ctx.request_repaint_of(viewport);
 }
 
-/// The wait [`request_next_frame`] asks for: the shortest wait egui takes as a timed request. eframe schedules it as
+/// The wait `request_next_frame` asks for: the shortest wait egui takes as a timed request. eframe schedules it as
 /// it does an immediate request, for the next frame.
 pub const NEXT_FRAME: std::time::Duration = std::time::Duration::from_nanos(1);
 
