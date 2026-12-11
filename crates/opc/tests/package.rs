@@ -433,15 +433,14 @@ fn projected_parts_share_the_lazy_package_budget() {
             r#"<worksheet xmlns="urn:test-sheet" xmlns:q="urn:test-compatibility"><sheetData>{rows}</sheetData><q:AlternateContent><q:Choice xmlns:alias="urn:known-extension" Requires="alias">{id}</q:Choice><q:Fallback/></q:AlternateContent><drawing name="sheet"/></worksheet>"#,
         )
     };
-    let present = sheet(r#"<controls><control id="checked"/></controls>"#);
+    let present = sheet(r#"<controls><control id="checked" label="café 雪"/></controls>"#);
     let removed = sheet("<controls/>");
-    for wide in [false, true] {
+    for encoding in [None, Some((true, true)), Some((true, false)), Some((false, false))] {
         let encode = |xml: &str| {
-            if wide {
-                [0xFF, 0xFE].into_iter().chain(xml.encode_utf16().flat_map(u16::to_le_bytes)).collect::<Vec<_>>()
-            } else {
-                xml.as_bytes().to_vec()
-            }
+            let Some((little_endian, bom)) = encoding else { return xml.as_bytes().to_vec() };
+            let mut bytes = if bom { vec![0xFF, 0xFE] } else { Vec::new() };
+            bytes.extend(xml.encode_utf16().flat_map(|unit| if little_endian { unit.to_le_bytes() } else { unit.to_be_bytes() }));
+            bytes
         };
         for (xml, linked) in [(&present, true), (&removed, false)] {
             let input = encode(xml);
@@ -461,7 +460,9 @@ fn projected_parts_share_the_lazy_package_budget() {
             assert_eq!(projected.child("mc:AlternateContent"), original.child("mc:AlternateContent"));
             let choice = projected.path(&["mc:AlternateContent", "mc:Choice"]).unwrap();
             assert_eq!(choice.attr("Requires"), Some("ext"));
-            assert_eq!(choice.path(&["controls", "control"]).and_then(|c| c.attr("id")), linked.then_some("checked"));
+            let control = choice.path(&["controls", "control"]);
+            assert_eq!(control.and_then(|c| c.attr("id")), linked.then_some("checked"));
+            assert_eq!(control.and_then(|c| c.attr("label")), linked.then_some("café 雪"));
             assert_eq!(pkg.spent(), size);
             assert_eq!(pkg.read("other.xml").unwrap().as_deref(), Some(&b"ok"[..]));
             assert_eq!(pkg.spent(), size + 2);

@@ -1,11 +1,12 @@
 //! Incremental reads of small metadata subtrees from a larger XML document.
 
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, Cursor, Read, Write};
 
-use quick_xml::encoding::DecodingReader;
+use quick_xml::encoding::{DecodingReader, DetectedEncoding};
 use quick_xml::events::Event;
 use quick_xml::{Reader, Writer};
 
+use crate::read::bomless_utf16_is_le;
 use crate::{Doctype, El, Error, Options};
 
 impl Options<'_> {
@@ -16,7 +17,21 @@ impl Options<'_> {
     /// input use the same projection path.
     pub fn parse_projected(&self, input: impl BufRead, keep: &[&str], max_token: usize, max_retained: usize) -> Result<El, Error> {
         let allowance = (self.limits.max_input as u64).saturating_add(1);
-        let mut reader = Reader::from_reader(TokenReader { inner: DecodingReader::new(input.take(allowance)), left: 0 });
+        let mut input = input.take(allowance);
+        let mut prefix = Vec::with_capacity(4);
+        let peek = (&mut input).take(4).read_to_end(&mut prefix);
+        if input.limit() == 0 {
+            return Err(Error::TooLarge(self.limits.max_input));
+        }
+        peek.map_err(|e| Error::Syntax { at: prefix.len(), msg: e.to_string() })?;
+        let encoding = bomless_utf16_is_le(&prefix);
+        // Replay the probe in front of the same limited reader. Only the raw input consumes budget.
+        let mut decoded = DecodingReader::new(Cursor::new(prefix).chain(input));
+        if let Some(little_endian) = encoding {
+            let encoding = if little_endian { DetectedEncoding::Utf16LeLike } else { DetectedEncoding::Utf16BeLike };
+            decoded.set_encoding(encoding.encoding());
+        }
+        let mut reader = Reader::from_reader(TokenReader { inner: decoded, left: 0 });
         let mut writer = Writer::new(Capture { bytes: Vec::new(), max: max_retained });
         let mut scratch = Vec::new();
         let mut depth = 0usize;
@@ -28,7 +43,7 @@ impl Options<'_> {
             reader.get_mut().left = max_token.saturating_add(1);
             let from = reader.buffer_position();
             let event = reader.read_event_into(&mut scratch);
-            if reader.get_ref().inner.get_ref().limit() == 0 {
+            if reader.get_ref().inner.get_ref().get_ref().1.limit() == 0 {
                 return Err(Error::TooLarge(self.limits.max_input));
             }
             if reader.get_ref().left == 0 || reader.buffer_position().saturating_sub(from) > max_token as u64 {
@@ -132,7 +147,29 @@ impl Write for Capture {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Error, Options};
+    use std::io::BufReader;
+
+    use crate::{Error, Limits, Options};
+
+    #[test]
+    fn projects_bomless_utf16_at_the_original_byte_limit() {
+        let document = r#"<worksheet><sheetData><row>ignored</row></sheetData><info name="café">雪 🧭</info></worksheet>"#;
+        for little_endian in [true, false] {
+            let xml: Vec<u8> = document.encode_utf16().flat_map(|unit| if little_endian { unit.to_le_bytes() } else { unit.to_be_bytes() }).collect();
+            let options = Options::default().with_limits(Limits { max_input: xml.len(), ..Limits::DEFAULT });
+            let baseline = options.parse(&xml).unwrap();
+            // One byte per underlying buffer forces both the probe and UTF-16 decoding to straddle chunks.
+            let input = || BufReader::with_capacity(1, xml.as_slice());
+            let projected = options.parse_projected(input(), &["info"], 64, 128).unwrap();
+            assert_eq!(projected.child("info"), baseline.child("info"));
+            assert_eq!(projected.child_attr("info", "name"), Some("café"));
+            assert_eq!(projected.child_text("info").as_deref(), Some("雪 🧭"));
+            assert!(projected.child("sheetData").is_none());
+
+            let short = options.with_limits(Limits { max_input: xml.len() - 1, ..options.limits });
+            assert_eq!(short.parse_projected(input(), &["info"], 64, 128), Err(Error::TooLarge(xml.len() - 1)));
+        }
+    }
 
     #[test]
     fn projected_read_caps_single_tokens_and_retained_metadata() {
