@@ -1055,6 +1055,46 @@ fn a_side_menus_row_shows_the_standard_icon() {
     assert!(menu > plain, "a side menu's icon is the standard one: {menu} against {plain}");
 }
 
+/// A side-menu `Button` measures with the same large icon side it paints (`style.icon.side`), so a content-sized row
+/// and a side-menu column grown to its widest row both paint their labels whole without eliding (#7812).
+#[trial]
+fn a_side_menus_button_measures_room_for_its_large_icon_without_eliding_its_label() {
+    use craft_ui::contract::{LeastWidth, Sizing};
+    use craft_ui::layout_components::Stack;
+    use craft_ui::primitives::HAlign;
+
+    let mut frames = Frames::new();
+    frames.idle(2, |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(ControlPlace::SideMenu);
+            },
+            |ui| {
+                let _ = Button::new("Print").icon(IconId::new("print")).variant(Variant::GHOST).align(HAlign::Start).show(ui);
+                let _ = Stack::new().least_width(LeastWidth::SideMenu).show(ui, |ui, _| {
+                    for label in ["Home", "Pin folder to Home…", "Send logs to support"] {
+                        let _ = Button::new(label)
+                            .icon(IconId::new("print"))
+                            .variant(Variant::GHOST)
+                            .sizing(Sizing::FillWidth)
+                            .align(HAlign::Start)
+                            .show(ui);
+                    }
+                });
+            },
+        );
+    });
+    let painted: Vec<(String, bool)> = frames.texts().iter().map(|text| (text.text.clone(), text.elided)).collect();
+    assert_eq!(painted.len(), 4, "every side-menu row painted its label: {painted:?}");
+    for expected in ["Print", "Home", "Pin folder to Home…", "Send logs to support"] {
+        assert!(
+            painted.iter().any(|(text, elided)| text == expected && !elided),
+            "side-menu label {expected:?} painted whole without eliding: {painted:?}"
+        );
+    }
+}
+
 /// An icon-only button in a side menu (WordCraft's Back arrow on the File rail) reads in the menu's ink, as a `Button`
 /// row's icon does, not in the dark ghost ink that vanished on the brand surface; elsewhere it keeps its own ink. A side
 /// menu reads in the ink of the surface it stands on: on a chrome rail (DeckCraft's File rail) that ink still reads
