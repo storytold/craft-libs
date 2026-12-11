@@ -155,6 +155,9 @@ fn a_numeric_focus_request_enters_the_first_editor_and_allows_tabbing_away() {
 
 #[trial]
 fn measuring_defers_numeric_focus_but_a_real_draw_without_an_editor_discards_it() {
+    use craft_behavior::Proposal;
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::layout_components::Stack;
     use craft_ui::runtime::measure;
 
     let mut reference_only = TransformGroups::NONE;
@@ -168,8 +171,7 @@ fn measuring_defers_numeric_focus_but_a_real_draw_without_an_editor_discards_it(
         let row = TransformRow::new(BoxState::from_rect(START), 0.0);
         let mut fixture = Fixture::new(move |ui| {
             let mut wanted = request.get();
-            let normal = show_normal.get();
-            let draw = |ui: &mut egui::Ui, pending: &mut bool| {
+            let draw = |ui: &mut egui::Ui, pending: &mut bool, normal| {
                 TransformFields::new("Transform", if normal || has_row { Bind::given(row) } else { Bind::kept() }, START, Bind::given(false))
                     .groups(if normal { TransformGroups::ALL } else { groups })
                     .enabled(normal || enabled)
@@ -177,10 +179,13 @@ fn measuring_defers_numeric_focus_but_a_real_draw_without_an_editor_discards_it(
                     .show(ui);
             };
             if measure_only.get() {
-                let ctx = ui.ctx().clone();
-                measure::run(&ctx, || draw(ui, &mut wanted));
+                let size = Stack::new().measure_in(ui, Proposal::Width(ui.available_width()), |sizing, _| {
+                    assert!(sizing.is_sizing_pass() && measure::active(sizing.ctx()), "the fields run inside the sizing pass");
+                    draw(sizing, &mut wanted, true);
+                });
+                assert!(size.x > 0.0 && size.y > 0.0, "measurement visits the enabled fields");
             } else {
-                draw(ui, &mut wanted);
+                draw(ui, &mut wanted, show_normal.get());
             }
             request.set(wanted);
         });
