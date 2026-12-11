@@ -4,6 +4,13 @@ fn inl(s: &str) -> Vec<Inline> {
     parse_inlines(s, &Fmt::default(), 0, &Refs::new())
 }
 
+/// What `f` returns, and the inline parsing work it did on this thread.
+fn with_work<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    inlines::INLINE_WORK.with(|w| w.set(0));
+    let out = f();
+    (out, inlines::INLINE_WORK.with(std::cell::Cell::get))
+}
+
 fn spans(s: &str) -> Vec<(String, bool, bool)> {
     inl(s).into_iter().filter_map(|i| if let Inline::Text(t, f) = i { Some((t, f.bold, f.italic)) } else { None }).collect()
 }
@@ -38,10 +45,11 @@ fn empty_html_anchor() {
 #[test]
 fn a_paragraph_of_anchor_tags_parses_in_linear_time() {
     let src = "<a x>".repeat(1_000_000);
-    let t = std::time::Instant::now();
-    inl(&src);
-    // Well under a second now; the per-tag copy took 40 s in a release build.
-    assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+    let (out, work) = with_work(|| inl(&src));
+    let text: String = out.iter().filter_map(|i| if let Inline::Text(t, _) = i { Some(t.as_str()) } else { None }).collect();
+    assert_eq!(text, src, "no tag here is an anchor");
+    // Each tag reads its own few bytes; a per-tag copy of the rest of the text reads about 2.5e12.
+    assert!(work <= 2 * src.len(), "{work} bytes read for {} bytes of tags", src.len());
 }
 
 #[test]
@@ -130,11 +138,11 @@ fn reference_links_resolve_and_their_definitions_leave_the_body() {
 fn nested_undefined_reference_labels_have_bounded_work() {
     let literal = format!("prefix {}x{} suffix", "[".repeat(128_000), "]".repeat(128_000));
     let src = format!("{literal}\n\n[other]: https://example.com/other\n");
-    let started = std::time::Instant::now();
-    let doc = import(&src);
-    let elapsed = started.elapsed();
+    let (doc, work) = with_work(|| import(&src));
     assert_eq!(doc.plain_text(craft_wordmodel::StoryRef::Body), literal);
-    assert!(elapsed < std::time::Duration::from_secs(10), "nested undefined references took {elapsed:?}");
+    // The scans and label lookups stop at the budget of eight bytes per byte of text; looking
+    // up every nested label reads about 1.6e10.
+    assert!(work <= 9 * src.len() + 8192, "{work} bytes read for {} bytes of text", src.len());
 }
 
 #[test]
@@ -660,6 +668,52 @@ fn ordered_list_keeps_start_number() {
     assert_eq!(export(&import("5. a\n6. b")).trim_end(), "5. a\n6. b");
 }
 
+#[test]
+fn nested_ordered_start_survives_two_markdown_exports() {
+    for quote in ["", "> "] {
+        let blank = quote.trim_end();
+        let source = format!("{quote}4. Parent A\n{blank}\n{quote}   8. Child start\n{quote}   9. Child next\n{quote}5. Parent B\n");
+        let first = export(&import(&source));
+        let second = export(&import(&first));
+        let boundary = format!("{quote}4. Parent A\n{blank}\n{quote}    8. Child start\n{quote}    9. Child next\n{quote}5. Parent B");
+        for md in [&first, &second] {
+            assert_eq!(md.trim_end(), boundary);
+            let rows: Vec<_> = parse(md)
+                .blocks
+                .iter()
+                .map(|block| {
+                    let FBlock::Para(p) = block else { panic!("expected a list paragraph") };
+                    let list = p.list.expect("each row remains a list item");
+                    (list.ordered, list.level, list.start, p.text())
+                })
+                .collect();
+            assert_eq!(
+                rows,
+                [
+                    (true, 0, 4, "Parent A".to_string()),
+                    (true, 1, 8, "Child start".to_string()),
+                    (true, 1, 8, "Child next".to_string()),
+                    (true, 0, 4, "Parent B".to_string()),
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn ordered_list_separator_preserves_compact_lists_and_hard_breaks() {
+    for want in [
+        "4. Parent A\n    1. Child start\n    2. Child next\n5. Parent B",
+        "4.\n    8. Child start\n    9. Child next\n5. Parent B",
+        "4. Top start\n5. Top next",
+        "4. Parent A\\\n   next line\n\n    8. Child start\n    9. Child next\n5. Parent B",
+    ] {
+        let first = export(&import(want));
+        assert_eq!(first.trim_end(), want);
+        assert_eq!(export(&import(&first)).trim_end(), want);
+    }
+}
+
 /// A list inside a block quote stays in the quote: its items were imported as quoted list
 /// paragraphs but written back without `>`, so the list moved out of the quote.
 #[test]
@@ -776,10 +830,9 @@ fn a_paragraph_of_delimiters_parses_in_linear_time() {
     // #3714: each delimiter's literal looked back for the text before it, to the start of
     // the paragraph when there was none (quadratic).
     let src = "*_".repeat(200_000);
-    let t = std::time::Instant::now();
-    let out = inl(&src);
-    // Under a second on a loaded machine; the backwards search ran past 6 minutes.
-    assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+    let (out, work) = with_work(|| inl(&src));
+    // A few stack entries and nodes per delimiter; a backwards search looks at about 2.7e10.
+    assert!(work <= 4 * src.len(), "{work} stack entries and nodes looked at for {} delimiters", src.len());
     let text: String = out.iter().filter_map(|i| if let Inline::Text(t, _) = i { Some(t.as_str()) } else { None }).collect();
     assert!(text.chars().all(|c| matches!(c, '*' | '_')), "only delimiters come out");
     // Literal delimiters still take the link of the text before them.

@@ -38,6 +38,79 @@ pub fn pan(view: &mut CanvasView, delta: Vec2) {
     }
 }
 
+/// `delta` screen points as the nearest whole number of device pixels at `pixels_per_point` device pixels a point, in
+/// points. A pan by it moves the picture by whole device pixels, so a host that keeps the last frame can shift it
+/// instead of drawing the whole frame again. `delta` is returned as it is when it or `pixels_per_point` is not finite,
+/// or `pixels_per_point` is not above zero.
+pub(crate) fn whole_device_pixels(delta: Vec2, pixels_per_point: f32) -> Vec2 {
+    if !(delta.is_finite() && pixels_per_point.is_finite() && pixels_per_point > 0.0) {
+        return delta;
+    }
+    Vec2::new((delta.x * pixels_per_point).round() / pixels_per_point, (delta.y * pixels_per_point).round() / pixels_per_point)
+}
+
+/// The part of a device pixel that whole-pixel pans ([`pan`](Self::pan)) have not moved yet. Each step moves the view
+/// by whole device pixels and keeps the rest for the next step, so steps under half a pixel (a glide slowing down, an
+/// eased wheel line, a trackpad) still add up. The rest is dropped when anything but the view's center changed since
+/// the last step (a zoom, a turn, a resize) or the device pixels a point did, and along a screen axis the center moved
+/// along since (a scroll limit, a view the app placed).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct PanRest {
+    /// Device pixels along the screen's axes, at most half a pixel each.
+    owed: Vec2,
+    /// The view the last step left, and the device pixels a point it ran at.
+    after: Option<(CanvasView, f32)>,
+}
+
+impl PanRest {
+    /// Moves `view` by `delta` screen points plus the rest the last step left, in whole device pixels at
+    /// `pixels_per_point`, and keeps what is left of a pixel. Without a usable `pixels_per_point` the view moves by
+    /// `delta` as it is. Returns the step taken, in points: zero while the rest is under half a pixel.
+    pub(crate) fn pan(&mut self, view: &mut CanvasView, delta: Vec2, pixels_per_point: f32) -> Vec2 {
+        let step = self.take(view, delta, pixels_per_point);
+        pan(view, step);
+        self.left(view, pixels_per_point);
+        step
+    }
+
+    /// The whole-device-pixel step, in points, for `delta` screen points on `view` with the rest owed to it; keeps the
+    /// new rest. Call [`left`](Self::left) with the view after the move.
+    pub(crate) fn take(&mut self, view: &CanvasView, delta: Vec2, pixels_per_point: f32) -> Vec2 {
+        if !(delta.is_finite() && pixels_per_point.is_finite() && pixels_per_point > 0.0) {
+            *self = Self::default();
+            return delta;
+        }
+        let owed = self.owed_on(view, pixels_per_point);
+        let total = owed + delta * pixels_per_point;
+        // Exactly half a pixel waits: rounding it away from zero would leave half a pixel the other way, and an axis
+        // with no new input would step back and forth.
+        let nearest = |t: f32| t.signum() * (t.abs() - 0.5).ceil().max(0.0);
+        let whole = Vec2::new(nearest(total.x), nearest(total.y));
+        self.owed = total - whole;
+        self.after = None;
+        whole / pixels_per_point
+    }
+
+    /// The rest still owed to `view` at `pixels_per_point`: none when anything but the center changed since the last
+    /// step, and none along a screen axis the center moved along since (a scroll limit stopped that axis).
+    fn owed_on(&self, view: &CanvasView, pixels_per_point: f32) -> Vec2 {
+        let Some((after, at)) = self.after else { return Vec2::ZERO };
+        let mut moved_only = after;
+        moved_only.center = view.center;
+        if at != pixels_per_point || moved_only != *view {
+            return Vec2::ZERO;
+        }
+        let shift = after.map_vec(view.center - after.center) * pixels_per_point;
+        let kept = |owed: f32, shift: f32| if shift.abs() < 1e-3 { owed } else { 0.0 };
+        Vec2::new(kept(self.owed.x, shift.x), kept(self.owed.y, shift.y))
+    }
+
+    /// Records `view` as the view the last step left, at `pixels_per_point`.
+    pub(crate) fn left(&mut self, view: &CanvasView, pixels_per_point: f32) {
+        self.after = Some((*view, pixels_per_point));
+    }
+}
+
 /// Flick panning: releasing a Hand drag (the selected Hand, the Space Hand or a middle-button drag) while the pointer
 /// still moves keeps the view gliding that way, slowing to a stop. A click, a new drag or a key stops it
 /// ([`stop`](Self::stop)). The Hand tool or the app keeps one per view.

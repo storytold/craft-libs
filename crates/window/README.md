@@ -150,6 +150,7 @@ rebuild that failed and left the menus as they were), and the `Handler` set with
 `install_app_menu_with` takes the titles as an `AppMenu`. Off macOS (and without the
 feature) every call does nothing, so callers need no platform check. craft-menu lowers its menu model to
 this description.
+The platform items include Undo, Redo, Cut, Copy, Paste, Delete and Select All. `NativeBar::system_panel_has_keys` reports whether a macOS system panel is the key window.
 
 ## Window restore
 
