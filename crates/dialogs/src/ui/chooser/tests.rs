@@ -303,7 +303,7 @@ fn an_empty_folder_says_there_are_no_items() {
     fixture.idle(10);
     assert!(fixture.by_label("No items to show.").is_some(), "empty-state hint shown");
 
-    let _ = host.borrow_mut().take::<FileChooser>();
+    // Opening another chooser replaces this one.
     host.borrow_mut().open(FileChooser::new(PickRequest::open("document").directory("/d/full").fallback(true), None, folders()));
     fixture.idle(10);
     assert!(fixture.by_label("chapter.docx").is_some(), "the file is listed");
