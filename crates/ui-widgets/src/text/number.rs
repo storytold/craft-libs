@@ -165,6 +165,12 @@ fn non_finite<V: NumberValue>(value: Option<&V>) -> bool {
     value.is_some_and(|v| v.named().is_none() && v.number().is_some_and(|number| !number.is_finite()))
 }
 
+/// Whether an options bar's field ([`NumberField::bar_steps`]) takes no step from `mv`: Page Up and Page Down never
+/// step it, and Up and Down don't with Ctrl held (`ctrl`).
+fn bar_skips(mv: NavMove, ctrl: bool) -> bool {
+    matches!(mv, NavMove::PageUp | NavMove::PageDown) || (matches!(mv, NavMove::Up | NavMove::Down) && ctrl)
+}
+
 /// Whether the host sized the field to its content (`Sizing::Content`).
 fn content_sized<C: Component>(cx: &MeasureCx<'_, C>) -> bool {
     cx.resolved.sizing() == Some(Sizing::Content)
@@ -1343,7 +1349,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 continue;
             }
             let vertical = matches!(mv, NavMove::Up | NavMove::Down);
-            if bar && (matches!(mv, NavMove::PageUp | NavMove::PageDown) || (vertical && (mods.lead || bar_ctrl))) {
+            if bar && bar_skips(mv, mods.lead || bar_ctrl) {
                 continue;
             }
             let (notches, scale) = match mv {
