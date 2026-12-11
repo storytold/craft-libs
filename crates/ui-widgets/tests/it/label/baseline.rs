@@ -129,6 +129,65 @@ fn a_label_lines_up_with_a_captioned_sliders_track() {
     }));
 }
 
+#[trial]
+fn a_reused_field_switches_between_a_text_baseline_and_a_slider_track() {
+    use craft_behavior::Mixed;
+    use craft_ui::contract::Role;
+    use craft_ui::form::{SliderField, SliderFieldLayout};
+    use craft_ui::value_drag::{RangeSlider, Slider};
+    let mode = std::rc::Rc::new(std::cell::Cell::new(0));
+    let shown = mode.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        FieldGroup::new("Parameters").show(ui, |ui, _| {
+            Field::new("Balance").id_salt("stable field").show(ui, |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    const ENDS: [(f64, &str); 2] = [(0.0, "Rasters"), (100.0, "Vectors")];
+                    match shown.get() {
+                        0 => {
+                            AngleDial::new(Bind::given(45.0)).label("Angle").show(ui);
+                            NumberField::new("Angle in degrees", Bind::given(Some(45.0))).show(ui);
+                        }
+                        1 => {
+                            SliderField::new("Balance", Bind::given(75.0), 0.0..=100.0)
+                                .layout(SliderFieldLayout::Inline)
+                                .marks_labelled(ENDS)
+                                .automation_key("balance")
+                                .show(ui);
+                        }
+                        2 => {
+                            Slider::new(Bind::given(75.0), 0.0..=100.0).marks_labelled(ENDS).label("Amount").automation_key("balance").show(ui);
+                        }
+                        _ => {
+                            RangeSlider::new(Bind::given((Mixed::Same(25.0), Mixed::Same(75.0))), 0.0..=100.0)
+                                .marks_labelled(ENDS)
+                                .label("Amount")
+                                .show(ui);
+                        }
+                    }
+                });
+            });
+        });
+    });
+    for kind in 1..=3 {
+        mode.set(0);
+        fixture.settle();
+        assert!((baseline_of(&fixture, "Balance") - baseline_of(&fixture, "45")).abs() <= SLACK);
+        for _ in 0..2 {
+            mode.set(kind);
+            fixture.settle();
+            let texts = fixture.texts();
+            let label = texts.iter().find(|run| run.text.trim() == "Balance").expect("the stable field label is painted").rect;
+            let keyed = fixture.tree().find_key("balance.track").first().and_then(|track| fixture.target(*track));
+            let track = keyed.or_else(|| fixture.by_role(Role::SLIDER).into_iter().next()).expect("the slider track is drawn").rect;
+            assert!((label.center().y - track.center().y).abs() <= SLACK, "slider {kind}: label {label:?}, track {track:?}");
+            assert_eq!(fixture.frame(Vec::new()).passes(), 1, "a settled slider does not keep requesting layout passes");
+            mode.set(0);
+            fixture.settle();
+            assert!((baseline_of(&fixture, "Balance") - baseline_of(&fixture, "45")).abs() <= SLACK);
+        }
+    }
+}
+
 /// A check box's label reads in body type, as a select's face does, and shares its baseline: in an options bar,
 /// "Anti-alias" after its box lines up with the select beside it. Guards against the label's text taking the caption
 /// role, which set it smaller and off the face's line.

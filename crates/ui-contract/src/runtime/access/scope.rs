@@ -711,7 +711,7 @@ pub(crate) fn finish(ctx: &Context, container: Id, merged: Option<Merged>) {
                 layout_memory::record_control_baseline(ctx, scope.container, scope.control_size, baseline - scope.control_top);
             }
             if let (None, Some(centre)) = (scope.baseline, scope.centre) {
-                layout_memory::record(ctx, sub(scope.container, "centre"), Vec2::new(0.0, centre - scope.control_top));
+                layout_memory::record_control_center(ctx, scope.container, centre - scope.control_top);
             }
             let slot = reset_slot(scope.container);
             match scope.reset {
