@@ -405,7 +405,12 @@ fn staggered(outline: &dyn NavOutline, state: &NavState, lead: usize, mv: NavMov
             Some((at, (gap >= 0.0, along.max(0.0) + gap.max(0.0), across)))
         })
         .min_by(|(_, a), (_, b)| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.total_cmp(&b.2)));
-    moved(nearest.map(|(at, _)| at))
+    let target = nearest.map(|(at, _)| at).or_else(|| match mv {
+        NavMove::Back if state.wrap => neighbour(outline, state, lead, false),
+        NavMove::Forward if state.wrap => neighbour(outline, state, lead, true),
+        _ => None,
+    });
+    moved(target)
 }
 
 /// Items at free positions: the nearest item whose centre lies beyond the lead's in the move's direction, with

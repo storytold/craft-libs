@@ -641,6 +641,21 @@ pub(super) fn fit_candidates(count: usize, most: usize, mut picture: impl FnMut(
 #[derive(Clone, Debug)]
 pub struct GridLayout {
     kind: Kind,
+    waterfall_recipe: Option<Arc<WaterfallRecipe>>,
+}
+
+/// Inputs that determine a Waterfall arrangement; matching recipes let scroll-only passes reuse it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct WaterfallRecipe {
+    pub(super) content: (Option<u64>, Option<u64>),
+    pub(super) width: f32,
+    pub(super) tiles: usize,
+    pub(super) side: f32,
+    pub(super) around: Around,
+    pub(super) spacing: ArrangeSpacing,
+    pub(super) header_scroll: HeaderScroll,
+    pub(super) groups: Vec<(usize, usize, bool)>,
+    pub(super) tail: (usize, f32),
 }
 
 #[derive(Clone, Debug)]
@@ -655,7 +670,7 @@ impl GridLayout {
     /// Equal cards of `card` in no group: `craft_behavior::TileLayout` inside `inset` on every side.
     pub fn equal<K>(source: &dyn ItemSource<K>, width: f32, inset: f32, card: Vec2, gap: f32) -> Self {
         let tiles = EqualTiles::new(source, (width - 2.0 * inset).max(1.0), card, gap);
-        GridLayout { kind: Kind::Equal { tiles, inset } }
+        GridLayout { kind: Kind::Equal { tiles, inset }, waterfall_recipe: None }
     }
 
     /// The layout `arrangement` makes in `width`; each card is its picture and `around`. The positions of the layout are
@@ -664,7 +679,16 @@ impl GridLayout {
     pub fn arranged(arrangement: TileArrangement, width: f32, around: Around) -> Self {
         let rows = if arrangement.waterfall.is_some() { Arc::default() } else { arrangement.outline_rows().into() };
         let starts = arrangement.starts.as_slice().into();
-        GridLayout { kind: Kind::Arranged { arrangement: Arc::new(arrangement), rows, starts, width, around } }
+        GridLayout { kind: Kind::Arranged { arrangement: Arc::new(arrangement), rows, starts, width, around }, waterfall_recipe: None }
+    }
+
+    pub(super) fn with_waterfall_recipe(mut self, recipe: WaterfallRecipe) -> Self {
+        self.waterfall_recipe = Some(Arc::new(recipe));
+        self
+    }
+
+    pub(super) fn matches_waterfall(&self, recipe: &WaterfallRecipe) -> bool {
+        self.waterfall_recipe.as_deref() == Some(recipe)
     }
 
     /// The arrangement behind the layout, when it is not a plain equal grid.

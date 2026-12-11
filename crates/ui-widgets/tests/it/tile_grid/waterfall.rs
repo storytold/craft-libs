@@ -1,9 +1,12 @@
 //! Waterfall placement, viewport lookup and keyboard focus through the grid.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use craft_behavior::{DisplayOrder, ItemLayout as _, ItemSource, ScrollPos, SizeHint};
 use craft_i18n::Direction;
 use craft_ui::contract::ShowCollection as _;
-use craft_ui::testing::{Fixture, access::focused_key, trial};
+use craft_ui::testing::{Fixture, access::focused_key, pointer, trial};
 use craft_ui::tile_grid::{Around, ArrangeSpacing, GridLayout, Tile, TileGrid, TileGroup, Tiling, arrange};
 use egui::{Key, Modifiers, Rect, pos2, vec2};
 
@@ -132,4 +135,77 @@ fn waterfall_arrows_follow_mirrored_geometry_and_focus_the_same_logical_items() 
         fixture.key(Key::End, Modifiers::NONE).idle(2);
         assert_eq!(focused_key(fixture.tree()), photo(&fixture, 3).node, "End follows the logical order");
     }
+}
+
+struct CountedPhotos {
+    count: usize,
+    hints: Rc<Cell<usize>>,
+}
+
+impl DisplayOrder<usize> for CountedPhotos {
+    fn len(&self) -> usize {
+        self.count
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < self.count).then_some(*key)
+    }
+}
+
+impl ItemSource<usize> for CountedPhotos {
+    fn size_hint(&self, at: usize) -> SizeHint {
+        self.hints.set(self.hints.get() + 1);
+        SizeHint::Aspect([0.6, 1.8, 1.0, 0.75][at % 4])
+    }
+}
+
+#[trial]
+fn waterfall_arrows_wrap_at_boundaries_when_enabled() {
+    let hints = Rc::new(Cell::new(0));
+    let mut fixture = Fixture::new(move |ui| {
+        let source = CountedPhotos { count: 2, hints: hints.clone() };
+        let _ = TileGrid::new("Library").waterfall().arrows_wrap(true).show_items(ui, &source, &mut |key, _| Tile::new(PHOTOS[*key]));
+    });
+    fixture.room(vec2(350.0, 300.0)).settle();
+    let first = fixture.by_label(PHOTOS[0]).expect("first photo").node;
+    let second = fixture.by_label(PHOTOS[1]).expect("second photo").node;
+    fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    fixture.key(Key::Home, Modifiers::NONE).idle(2);
+    assert_eq!(focused_key(fixture.tree()), first);
+    fixture.key(Key::ArrowRight, Modifiers::NONE).idle(2);
+    assert_eq!(focused_key(fixture.tree()), second);
+    fixture.key(Key::ArrowRight, Modifiers::NONE).idle(2);
+    assert_eq!(focused_key(fixture.tree()), first, "Forward wraps from the last tile to the first");
+    fixture.key(Key::ArrowLeft, Modifiers::NONE).idle(2);
+    assert_eq!(focused_key(fixture.tree()), second, "Back wraps from the first tile to the last");
+}
+
+#[trial]
+fn waterfall_reuses_its_arrangement_across_scroll_only_passes() {
+    let hints = Rc::new(Cell::new(0));
+    let stamp = Rc::new(Cell::new(1_u64));
+    let (hints_in, stamp_in) = (hints.clone(), stamp.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let source = CountedPhotos { count: 40, hints: hints_in.clone() };
+        let _ =
+            TileGrid::new("Library").waterfall().rows_stamp(stamp_in.get()).show_items(ui, &source, &mut |key, _| Tile::new(format!("Photo {key}")));
+    });
+    fixture.room(vec2(350.0, 260.0)).settle();
+    let initial_top = fixture.by_label("Photo 0").expect("first photo visible before scroll").rect.top();
+    let after_initial = hints.get();
+    assert!(after_initial >= 40, "initial layout reads size hints once");
+
+    let center = fixture.shown().center();
+    fixture.frame(vec![pointer::moved(center), pointer::wheel_lines(-3.0)]).idle(2);
+    let scrolled_top = fixture.by_label("Photo 0").map(|tile| tile.rect.top());
+    assert!(scrolled_top.is_none_or(|top| top < initial_top), "wheel input scrolled the Waterfall grid");
+    assert_eq!(hints.get(), after_initial, "scroll-only passes reuse the Waterfall arrangement without rescanning size hints");
+
+    stamp.set(2);
+    fixture.settle();
+    assert!(hints.get() > after_initial, "changing rows_stamp rebuilds the Waterfall arrangement");
 }

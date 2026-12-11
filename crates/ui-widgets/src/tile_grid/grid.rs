@@ -10,8 +10,8 @@ pub(crate) mod stories;
 
 use super::headers::Outline;
 use super::layout::{
-    Around, ArrangeSpacing, GridLayout, HeaderScroll, Slot, TailRow, TileGroup, Tiling, arrange, aspects_of, columns_in, fit_candidates,
-    normalize_columns, slot_at,
+    Around, ArrangeSpacing, GridLayout, HeaderScroll, Slot, TailRow, TileGroup, Tiling, WaterfallRecipe, arrange, aspects_of, columns_in,
+    fit_candidates, normalize_columns, slot_at,
 };
 use super::tile::{AroundPicture, PictureLook};
 use super::{CaptionPlace, CaptionType, CardMark, CardText, PictureEdge, Tile, TileActionPlace, TilePartEvent, TileZoom, ZoomStep};
@@ -528,7 +528,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
 
     /// Queries the grid arrangement in the supplied room through the same style and column rule.
     pub fn layout_in(&self, source: &dyn ItemSource<K>, room: Vec2, env: &crate::runtime::env::Env, ctx: &egui::Context) -> GridLayout {
-        self.laid_out(source, room, None, &StyleCx::of_env(ctx, env))
+        self.laid_out(None, source, room, None, &StyleCx::of_env(ctx, env))
     }
 
     /// A grid named `label`, with multiple selection and equal square cards of the card thumbnail. Space picks the lead and
@@ -711,7 +711,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
     }
 
     /// A card is the picture plus what the tile adds around it in every tiling.
-    fn laid_out(&self, source: &dyn ItemSource<K>, room: Vec2, item: Option<Vec2>, cx: &StyleCx<'_>) -> GridLayout {
+    fn laid_out(&self, previous: Option<GridLayout>, source: &dyn ItemSource<K>, room: Vec2, item: Option<Vec2>, cx: &StyleCx<'_>) -> GridLayout {
         let width = room.x.max(1.0);
         let style = GridSizes::of(cx, self);
         let mut spacing = self.arrange_spacing(&style);
@@ -721,6 +721,29 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
         let aspect = self.picture_aspect(item, around);
         let tail_height = self.items.row_height.of(cx);
         let groups = self.shown_groups();
+        // A rule has nothing to pin.
+        let header_scroll = if self.group_heads == GroupHeads::Rule { HeaderScroll::WithTiles } else { self.header_scroll };
+        let waterfall_recipe = if self.waterfall {
+            let content = (self.items.rows_stamp, source.revision());
+            (content.0.is_some() || content.1.is_some()).then(|| WaterfallRecipe {
+                content,
+                width,
+                tiles: source.len(),
+                side,
+                around,
+                spacing,
+                header_scroll,
+                groups: groups.iter().map(|group| (group.start, group.count, group.open)).collect(),
+                tail: (self.tail.len(), tail_height),
+            })
+        } else {
+            None
+        };
+        if let (Some(previous), Some(recipe)) = (previous, &waterfall_recipe)
+            && previous.matches_waterfall(recipe)
+        {
+            return previous;
+        }
         let rule = if self.justified || self.waterfall { ColumnRule::Zoom } else { self.column_rule };
         let arranged = self.waterfall || self.justified || !self.groups.is_empty() || !self.tail.is_empty() || rule != ColumnRule::Zoom;
         let aspects = if arranged { aspects_of(source) } else { Vec::new() };
@@ -776,8 +799,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             };
             let mut arrangement = arrange(&aspects, &groups, width, tiling, spacing, around);
             arrangement.add_tail(self.tail.len(), tail_height, width, spacing);
-            // A rule has nothing to pin.
-            arrangement.header_scroll = if self.group_heads == GroupHeads::Rule { HeaderScroll::WithTiles } else { self.header_scroll };
+            arrangement.header_scroll = header_scroll;
             if fitted {
                 let occupied = columns.unwrap_or(1) as f32 * (side + around.width()) + columns.unwrap_or(1).saturating_sub(1) as f32 * spacing.gap;
                 let by = vec2((width - occupied).max(0.0) / 2.0, (room.y - arrangement.height).max(0.0) / 2.0);
@@ -794,7 +816,11 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
                 }
                 arrangement.height += by.y;
             }
-            GridLayout::arranged(arrangement, width, around)
+            let layout = GridLayout::arranged(arrangement, width, around);
+            match waterfall_recipe {
+                Some(recipe) => layout.with_waterfall_recipe(recipe),
+                None => layout,
+            }
         } else {
             GridLayout::equal(source, width, spacing.inset, style.card(side, aspect, around), spacing.gap)
         }
@@ -1371,7 +1397,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     }
 
     fn item_layout(&self, source: &dyn ItemSource<K>, width: f32, cx: &StyleCx<'_>) -> GridLayout {
-        let layout = self.laid_out(source, vec2(width, f32::INFINITY), None, cx);
+        let layout = self.laid_out(None, source, vec2(width, f32::INFINITY), None, cx);
         *self.laid.borrow_mut() = Some(layout.clone());
         layout
     }
@@ -1429,13 +1455,13 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
 
     fn item_layout_in_room(
         &self,
-        _previous: Option<GridLayout>,
+        previous: Option<GridLayout>,
         source: &dyn ItemSource<K>,
         room: Vec2,
         item: Option<Vec2>,
         cx: &StyleCx<'_>,
     ) -> GridLayout {
-        let layout = self.laid_out(source, room, item, cx);
+        let layout = self.laid_out(previous, source, room, item, cx);
         *self.laid.borrow_mut() = Some(layout.clone());
         layout
     }
