@@ -209,7 +209,7 @@ struct Run {
 ///   follows the pointer while the button is down (past the click slop); a press on the first anchor of 3 or more
 ///   closes at once; a press on another anchor grabs and drags it; the second click of a double click on an anchor
 ///   toggles it between smooth and corner. Every change reflows the handles ([`EditSubpath::reflow_kept`] with
-///   [`kept`](Self::kept)). ⇧ puts a new anchor where a Pen ⇧-click would ([`added_anchor`]); ⌥ does nothing; the keys
+///   [`kept`](Self::kept)). ⇧ puts a new anchor where a Pen ⇧-click would, on a 45° ray from the last anchor; ⌥ does nothing; the keys
 ///   and the gesture are the Pen's, and a press on an open path's
 ///   end point resumes it. Hover: with two or more anchors a dashed
 ///   preview of the curve the next click makes, with one a dashed line; always drawn, whatever the rubber band
@@ -243,6 +243,9 @@ pub struct PenTool {
     /// The leading anchors of the draft that belong to the path a press continued: they keep their handles when the
     /// Curvature mode reflows the draft, and Undo, Backspace and Delete never take them back.
     pub(super) kept: usize,
+    /// The index of the anchor the last Curvature press appended with ⇧, which ⇧ may have put off the pointer; the
+    /// second press of a ⇧ double click takes it when it misses every anchor. `None` after any other press.
+    pub(super) shift_appended: Option<usize>,
     /// Whether the draft is open or closed by the host's rule.
     pub(super) shape: PenShape,
 }
@@ -295,6 +298,7 @@ impl PenTool {
             drag: None,
             events: Vec::new(),
             kept: 0,
+            shift_appended: None,
             shape: PenShape::default(),
         }
     }

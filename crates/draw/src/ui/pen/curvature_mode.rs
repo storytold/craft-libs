@@ -35,6 +35,7 @@ impl PenTool {
         self.carry_on_selected(pointer.pos, view, reach);
         let mut draft = self.shown.clone();
         let n = draft.knots.len();
+        let shift_appended = self.shift_appended.take();
         let under = draft
             .knots
             .iter()
@@ -43,7 +44,7 @@ impl PenTool {
             .filter(|&(_, d)| d <= reach)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
-            .or_else(|| shift_double_clicked(&draft, pointer, at, view, reach));
+            .or_else(|| shift_double_clicked(&draft, shift_appended, pointer, at, view, reach));
         if n == 0
             && let Some(&(path, knot, _)) = self.ends.iter().find(|(_, _, p)| view.to_screen(*p).distance(pointer.pos) <= reach)
         {
@@ -81,6 +82,7 @@ impl PenTool {
                 None => {
                     let at = super::tool::added_anchor(&draft, at, pointer.mods);
                     draft.knots.push(Knot { smooth: true, ..Knot::corner(at) });
+                    self.shift_appended = pointer.mods.shift.then_some(n);
                     n
                 }
             },
@@ -149,11 +151,19 @@ impl PenTool {
     }
 }
 
-/// The second press of a ⇧ double click that missed every anchor: the last anchor when the first press put it there,
-/// that is, when a ⇧-click at `at` from the anchor before it lands within `reach` of it. ⇧ moved that anchor off the
-/// pointer, so the raw hit test misses it; the double click still makes it a corner (photocraft#12751).
-fn shift_double_clicked(draft: &EditSubpath, pointer: &ToolPointer, at: Point, view: &CanvasView, reach: f32) -> Option<usize> {
-    if pointer.clicks != 2 || !pointer.mods.shift {
+/// The second press of a ⇧ double click that missed every anchor: the last anchor when the first press appended it
+/// with ⇧ (`shift_appended`) and a ⇧-click at `at` from the anchor before it lands within `reach` of it. ⇧ moved that
+/// anchor off the pointer, so the raw hit test misses it; the double click still makes it a corner (photocraft#12751).
+/// A first press that appended nothing (it took an anchor) leaves the last anchor alone.
+fn shift_double_clicked(
+    draft: &EditSubpath,
+    shift_appended: Option<usize>,
+    pointer: &ToolPointer,
+    at: Point,
+    view: &CanvasView,
+    reach: f32,
+) -> Option<usize> {
+    if pointer.clicks != 2 || !pointer.mods.shift || shift_appended.is_none_or(|i| i + 1 != draft.knots.len()) {
         return None;
     }
     let [.., from, last] = draft.knots.as_slice() else { return None };

@@ -1481,6 +1481,31 @@ fn a_curvature_shift_double_click_places_one_corner_anchor() {
     assert!(!draft.knots[1].smooth, "the second click made it a corner: {:?}", draft.knots[1]);
 }
 
+// A ⇧ double click whose first press took an anchor appended nothing, so its second press, off that anchor, leaves
+// the last anchor alone, even where a ⇧-click from the anchor before would land on it.
+#[trial]
+fn a_curvature_shift_double_click_off_a_taken_anchor_leaves_the_last_anchor_smooth() {
+    let mut pen = measured_curvature_pen();
+    for (x, y) in [(160.0, 380.0), (300.0, 335.0), (100.0, 300.0), (300.0, 300.0)] {
+        pen.click_doc(x, y);
+    }
+    let before = pen.draft();
+    assert_eq!(anchors_of(&before), vec![doc(160.0, 380.0), doc(300.0, 335.0), doc(100.0, 300.0), doc(300.0, 300.0)]);
+    assert!(before.knots[3].smooth, "the last anchor starts smooth");
+    // The first press is within the 3-point slop of (300, 335); the second, 2 points on, is past it.
+    for y in [337.0, 339.0] {
+        let at = pen.at(300.0, y);
+        pen.fixture.fixture().frame(vec![Event::PointerMoved(at)]);
+        pen.fixture.fixture().frame(vec![button(at, true, Modifiers::SHIFT)]);
+        pen.fixture.fixture().frame(vec![button(at, false, Modifiers::SHIFT)]);
+    }
+    pen.fixture.fixture().frame(Vec::new());
+    pen.sync();
+    let after = pen.draft();
+    assert_eq!(after.knots[..4].iter().map(|k| k.anchor).collect::<Vec<_>>(), anchors_of(&before), "the first four anchors stay put");
+    assert!(after.knots[3].smooth, "the last anchor the first press did not place stays smooth: {:?}", after.knots[3]);
+}
+
 // Guard test: without ⇧ the Curvature Pen's anchors land where clicked.
 #[trial]
 fn a_curvature_click_without_shift_places_the_anchor_at_the_pointer() {
