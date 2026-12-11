@@ -22,6 +22,7 @@ use egui::Ui;
 
 use super::blending::BlendingOp;
 use super::contour::{ContourAction, ContourField, ContourKey, ContourRequest, ContourSampler, contour_source};
+use super::gradient::{GradientAction, GradientField, GradientPresetGroup, GradientRequest};
 use super::labels::LayerStyleWords;
 use crate::layer_style::{
     Contour, EffectField, EffectId, EffectInstance, EffectSpec, FieldKind, FieldUnit, LayerStyle, LayerStyleDraft, StyleParams, StyleValue,
@@ -78,6 +79,8 @@ pub(super) struct PageInput<'a> {
     pub user_contours: &'a [Contour],
     pub sampler: Option<ContourSampler>,
     pub gradient_presets: &'a [(String, GradientStops)],
+    pub gradient_groups: &'a [GradientPresetGroup],
+    pub gradient_dialog: bool,
     pub words: &'a LayerStyleWords,
     pub units: &'a Units,
 }
@@ -94,6 +97,10 @@ pub(super) struct PageOutput {
     pub contour_action: Option<ContourAction>,
     /// A click on a contour field's thumbnail: the key `"{instance id}/{parameter key}"` and the contour.
     pub edit_contour: Option<ContourRequest>,
+    /// A click on a gradient field's thumbnail: the key `"{instance id}/{parameter key}"` and the gradient.
+    pub edit_gradient: Option<GradientRequest>,
+    /// A request for the host's gradient presets from a gradient field.
+    pub gradient_action: Option<GradientAction>,
     /// Make Default: the page's shown values (the defaults under the instance's).
     pub make_default: Option<StyleParams>,
     /// Reset to Default was pressed.
@@ -117,7 +124,9 @@ pub(super) struct PageOutput {
 /// - `Choice`: a `Select` over the options; a missing value shows the first.
 /// - `Gradient`: a `GradientEditor` under a `Select` of the host's gradient presets (none without presets), with Custom
 ///   first while the stops match no preset; a pick is one edit of the stops, an editor click on a stop's colour reports
-///   `pick_color` keyed `"{instance id}/{parameter key}/{stop index}"`.
+///   `pick_color` keyed `"{instance id}/{parameter key}/{stop index}"`. With `gradient_dialog`, a [`GradientField`]
+///   instead, over the host's preset folders, with the `Check` field that follows it (Reverse) beside it: a pick is
+///   one edit of the stops, a click on the thumbnail reports `edit_gradient` keyed `"{instance id}/{parameter key}"`.
 /// - `GradientMethod`: Smooth, Perceptual, Linear, Classic, with Custom first while the value names none of them.
 /// - `Pattern`: a `PresetPicker` over `patterns`; an empty value shows the first pattern and reports it as
 ///   `fill_default`, not as an edit.
@@ -139,8 +148,14 @@ pub(super) fn effect_page(ui: &mut Ui, input: &PageInput<'_>) -> PageOutput {
             return;
         }
         let shown = input.instance.params.over(&input.spec.defaults);
-        for field in &input.spec.fields {
-            field_row(ui, input, field, &shown, &mut out);
+        let mut fields = input.spec.fields.iter().peekable();
+        while let Some(field) = fields.next() {
+            if input.gradient_dialog && matches!(field.kind, FieldKind::Gradient) {
+                let beside = fields.next_if(|next| matches!(next.kind, FieldKind::Check));
+                gradient_row(ui, input, field, beside, &shown, &mut out);
+            } else {
+                field_row(ui, input, field, &shown, &mut out);
+            }
         }
         Row::new().fill_width().align(RowAlign::End).wrap(true).show(ui, |ui, _| {
             if clicked(&Button::new(input.words.reset_to_default.clone()).id_salt("reset").show(ui)) {
@@ -177,6 +192,49 @@ fn text_of(value: Option<&StyleValue>) -> Option<&str> {
 /// A `Select` over `entries` inside a field named `label`; its edit.
 fn pick(ui: &mut Ui, salt: &str, label: &Label, current: &str, entries: &[Entry<String>]) -> Option<EditResponse<String>> {
     Field::new(label.clone()).id_salt(salt).show(ui, |ui, _| Select::new(label.clone(), Bind::given(current.to_owned()), entries).show(ui)).inner
+}
+
+/// A [`GradientField`] for `field`, with the check box `beside` it after the arrow.
+fn gradient_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, beside: Option<&EffectField>, shown: &StyleParams, out: &mut PageOutput) {
+    let key = field.key.as_ref();
+    let label = field_label(input, field);
+    let id = input.instance.id;
+    let stops = match shown.get(key) {
+        Some(StyleValue::Gradient(stops)) => stops.clone(),
+        _ => GradientStops::default(),
+    };
+    // Presets given flat are one folder with no name: they list at the top level.
+    let flat;
+    let groups = if input.gradient_groups.is_empty() {
+        flat = [GradientPresetGroup::new("", input.gradient_presets.to_vec())];
+        &flat[..]
+    } else {
+        input.gradient_groups
+    };
+    let before = beside.map(|check| shown.bool(&check.key).unwrap_or(false));
+    let mut checked = before;
+    let shown_field = Field::new(label.clone())
+        .id_salt(key)
+        .show(ui, |ui, _| {
+            let mut gradient = GradientField::new(label.clone(), Bind::given(stops.clone()), groups);
+            if let Some(check) = beside {
+                gradient = gradient.reverse(field_label(input, check), Bind::bound(&mut checked));
+            }
+            gradient.show(ui)
+        })
+        .inner;
+    let Some(gradient) = shown_field else { return };
+    let param = |value: StyleValue| StyleOp::Param { id, key: key.to_owned(), value };
+    push_edit(&mut out.edit, style_edit(&gradient.edit, input.style, |v| param(StyleValue::Gradient(v.clone()))));
+    if let (Some(check), Some(on)) = (beside, checked.filter(|_| checked != before)) {
+        let op = StyleOp::Param { id, key: check.key.to_string(), value: StyleValue::Bool(on) };
+        push_edit(&mut out.edit, set_edit(input.style, &op, field_label(input, check).as_str()));
+    }
+    out.edit_gradient = gradient.edit_gradient.map(|mut asked| {
+        asked.key = format!("{}/{key}", id.key());
+        asked
+    });
+    out.gradient_action = gradient.action;
 }
 
 fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &StyleParams, out: &mut PageOutput) {

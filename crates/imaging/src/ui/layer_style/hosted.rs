@@ -22,6 +22,7 @@ use craft_ui::style::{ComponentStyle, StyleCx};
 use egui::{Context, Rect, Response, Ui, Vec2};
 
 use super::contour::ContourSampler;
+use super::gradient::{GradientAction, GradientPresetGroup, GradientRequest};
 use super::labels::LayerStyleWords;
 use super::{ContourAction, ContourRequest, LayerStyleDialog, LayerStyleOutput};
 use crate::layer_style::{
@@ -48,12 +49,27 @@ pub enum LayerStyleAsk {
     /// A contour thumbnail was clicked: the app opens a [`ContourEditorDialog`](super::ContourEditorDialog) as a child
     /// of this dialog and answers with [`HostedLayerStyle::set_contour`].
     EditContour(ContourRequest),
+    /// A gradient thumbnail was clicked (with [`HostedLayerStyle::gradient_dialog`]): the app opens its Gradient Editor
+    /// as a child of this dialog and answers OK with [`HostedLayerStyle::set_gradient`]; Cancel leaves the gradient.
+    EditGradient(GradientRequest),
+    /// A gradient presets request from a gradient field's gear menu or New button.
+    Gradient(GradientAction),
 }
 
 impl LayerStyleOutput {
     /// The asks of this pass, in the order [`LayerStyleAsk`] lists them.
     fn asks(self) -> impl Iterator<Item = LayerStyleAsk> {
-        let LayerStyleOutput { pick_color, apply_style, make_default, reset_to_default, contour_action, edit_contour, .. } = self;
+        let LayerStyleOutput {
+            pick_color,
+            apply_style,
+            make_default,
+            reset_to_default,
+            contour_action,
+            edit_contour,
+            edit_gradient,
+            gradient_action,
+            ..
+        } = self;
         [
             pick_color.map(LayerStyleAsk::PickColor),
             apply_style.map(LayerStyleAsk::ApplyStyle),
@@ -61,6 +77,8 @@ impl LayerStyleOutput {
             reset_to_default.map(LayerStyleAsk::ResetToDefault),
             contour_action.map(LayerStyleAsk::Contour),
             edit_contour.map(LayerStyleAsk::EditContour),
+            edit_gradient.map(LayerStyleAsk::EditGradient),
+            gradient_action.map(LayerStyleAsk::Gradient),
         ]
         .into_iter()
         .flatten()
@@ -162,6 +180,8 @@ pub struct HostedLayerStyle {
     sampler: Option<ContourSampler>,
     styles: Option<PresetSource<'static, String>>,
     gradient_presets: Vec<(String, GradientStops)>,
+    gradient_groups: Vec<GradientPresetGroup>,
+    gradient_dialog: bool,
     canvas: Option<egui::Id>,
     preview_thumb: Option<Arc<PreviewPaint>>,
     asks: Vec<LayerStyleAsk>,
@@ -194,6 +214,8 @@ impl HostedLayerStyle {
             sampler: None,
             styles: None,
             gradient_presets: Vec::new(),
+            gradient_groups: Vec::new(),
+            gradient_dialog: false,
             canvas: None,
             preview_thumb: None,
             asks: Vec::new(),
@@ -274,6 +296,20 @@ impl HostedLayerStyle {
         self
     }
 
+    /// [`LayerStyleDialog::gradient_groups`].
+    #[must_use]
+    pub fn gradient_groups(mut self, groups: Vec<GradientPresetGroup>) -> Self {
+        self.gradient_groups = groups;
+        self
+    }
+
+    /// [`LayerStyleDialog::gradient_dialog`]: the app answers [`LayerStyleAsk::EditGradient`].
+    #[must_use]
+    pub fn gradient_dialog(mut self, on: bool) -> Self {
+        self.gradient_dialog = on;
+        self
+    }
+
     /// The painter of the preview swatch: `paint` draws the draft's style into the swatch rect. Without one the footer
     /// has no swatch.
     #[must_use]
@@ -313,6 +349,11 @@ impl HostedLayerStyle {
         self.user_contours = contours;
     }
 
+    /// The gradient presets, after the app changed them for a [`LayerStyleAsk::Gradient`].
+    pub fn set_gradient_groups(&mut self, groups: Vec<GradientPresetGroup>) {
+        self.gradient_groups = groups;
+    }
+
     /// What the dialog asked of the app since the last call, in order.
     pub fn take_asks(&mut self) -> Vec<LayerStyleAsk> {
         std::mem::take(&mut self.asks)
@@ -326,6 +367,11 @@ impl HostedLayerStyle {
     /// Answers a [`LayerStyleAsk::EditContour`]: [`LayerStyleDialog::set_contour`] on the draft.
     pub fn set_contour(&mut self, key: &str, contour: Contour) -> bool {
         LayerStyleDialog::set_contour(&mut self.draft, key, contour)
+    }
+
+    /// Answers a [`LayerStyleAsk::EditGradient`]: [`LayerStyleDialog::set_gradient`] on the draft.
+    pub fn set_gradient(&mut self, key: &str, stops: GradientStops) -> bool {
+        LayerStyleDialog::set_gradient(&mut self.draft, key, stops)
     }
 }
 
@@ -352,6 +398,8 @@ impl StackDialog for HostedLayerStyle {
             sampler,
             styles,
             gradient_presets,
+            gradient_groups,
+            gradient_dialog,
             canvas,
             preview_thumb,
             asks,
@@ -390,7 +438,9 @@ impl StackDialog for HostedLayerStyle {
                 let mut body = LayerStyleDialog::new(label.clone(), draft, channel_names.as_slice())
                     .blend_modes(blend_modes.as_slice())
                     .user_contours(user_contours.as_slice())
-                    .gradient_presets(gradient_presets.as_slice());
+                    .gradient_presets(gradient_presets.as_slice())
+                    .gradient_groups(gradient_groups.as_slice())
+                    .gradient_dialog(*gradient_dialog);
                 if let Some(modes) = blending_options_modes.as_deref() {
                     body = body.blending_options_modes(modes);
                 }
@@ -498,7 +548,7 @@ impl StackDialog for HostedLayerStyle {
                 self.draft.preview = on;
                 Ok(())
             }
-            "editContour" => {
+            "editContour" | "editGradient" => {
                 let id = value.get("effect").and_then(serde_json::Value::as_str).and_then(EffectId::from_key);
                 let key = value.get("key").and_then(serde_json::Value::as_str);
                 let (Some(id), Some(key)) = (id, key) else { return rejected() };
@@ -511,15 +561,28 @@ impl StackDialog for HostedLayerStyle {
                         &owned
                     }
                 };
-                if !spec.field(key).is_some_and(|f| matches!(f.kind, FieldKind::Contour { .. })) {
+                let gradient = field == "editGradient";
+                let kind_fits =
+                    |kind: &FieldKind| if gradient { matches!(kind, FieldKind::Gradient) } else { matches!(kind, FieldKind::Contour { .. }) };
+                if !spec.field(key).is_some_and(|f| kind_fits(&f.kind)) {
                     return rejected();
                 }
                 let shown = instance.params.over(&spec.defaults);
-                let contour = match shown.get(key) {
-                    Some(StyleValue::Contour(contour)) => contour.clone(),
-                    _ => Contour::linear(),
+                let request = format!("{}/{key}", id.key());
+                let ask = if gradient {
+                    let stops = match shown.get(key) {
+                        Some(StyleValue::Gradient(stops)) => stops.clone(),
+                        _ => GradientStops::default(),
+                    };
+                    LayerStyleAsk::EditGradient(GradientRequest::new(request, stops))
+                } else {
+                    let contour = match shown.get(key) {
+                        Some(StyleValue::Contour(contour)) => contour.clone(),
+                        _ => Contour::linear(),
+                    };
+                    LayerStyleAsk::EditContour(ContourRequest::new(request, contour))
                 };
-                self.asks.push(LayerStyleAsk::EditContour(ContourRequest::new(format!("{}/{key}", id.key()), contour)));
+                self.asks.push(ask);
                 Ok(())
             }
             "effects" => Err(FieldRefusal::ReadOnly.message(field)),

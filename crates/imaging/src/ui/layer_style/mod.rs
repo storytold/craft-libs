@@ -26,6 +26,7 @@ pub(crate) mod blend_if;
 mod blending;
 pub(crate) mod contour;
 pub(crate) mod dialog;
+pub(crate) mod gradient;
 pub(crate) mod hosted;
 mod labels;
 mod list;
@@ -40,6 +41,9 @@ pub use contour::{
     from_curve, to_curve,
 };
 pub use dialog::{LayerStyleDialog, LayerStyleOutput};
+pub use gradient::{
+    GradientAction, GradientField, GradientFieldOutput, GradientFieldWords, GradientKey, GradientPresetGroup, GradientRequest, GradientView,
+};
 pub use hosted::{HostedLayerStyle, LayerStyleAsk};
 pub use labels::LayerStyleWords;
 pub use list::LayerStyleCommand;
