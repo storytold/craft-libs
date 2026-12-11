@@ -295,6 +295,7 @@ impl<'a> SwatchPalette<'a> {
                     .spacing(spacing)
                     .activate(ActivateOn::Click)
                     .space(SpaceAction::ActivateLead)
+                    .primary_picks(false)
                     .selection(Bind::bound(&mut current));
                 if let Some(columns) = per_row {
                     table = table.per_row(columns);
@@ -325,6 +326,7 @@ impl<'a> SwatchPalette<'a> {
                     .follow_width(follow_width)
                     .activate(ActivateOn::Click)
                     .space(SpaceAction::ActivateLead)
+                    .primary_picks(false)
                     .selection(Bind::bound(&mut current))
                     .show_all(ui);
                 if let Some((at, (_, picked))) = picked_cell(&row, ui).and_then(|at| recent_cells.get(at).map(|cell| (at, cell))) {

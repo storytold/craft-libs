@@ -379,7 +379,7 @@ fn show_tip(call: TipCall<'_>) {
         describes,
     } = call;
     let built = std::cell::OnceCell::new();
-    let text = || built.get_or_init(build).as_deref();
+    let text = || built.get_or_init(build).as_deref().filter(|text| !text.is_empty());
     // The hovered hint is the same text whether or not popups show, so it is written before the tooltips gate.
     if pointer_on && let Some(hint) = text() {
         note_hint(ctx, id, hint);

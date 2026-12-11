@@ -23,10 +23,10 @@ use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, FocusLook, Stateful, StyleColor, StyleCx, States, TextLook, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
-use super::DragEvent;
 use super::clips::LineOwner;
 use super::value_line::{ValueLine, ValueLineEdit, ValueLineLook};
 use super::view::{TimeAxis, TimelineLook, time_axis};
+use super::{DragEvent, marked_range};
 use crate::model::ValueLineInfo;
 use crate::time::TimeRange;
 
@@ -381,7 +381,9 @@ pub struct WaveformStrip<'a> {
     #[common]
     common: Common,
     data: WaveData<'a>,
-    /// The In and Out marks.
+    /// Mark In and Mark Out. Each names a frame, and both frames are in the marked span, so the span ends one frame
+    /// after the Out mark, at the axis's frame rate: pass the Out mark itself, not the span's end. The span is shaded;
+    /// with one mark set it runs from the start or to the end.
     #[prop]
     in_out: (Option<Tick>, Option<Tick>),
     /// The playhead the strip scrubs.
@@ -1085,11 +1087,10 @@ impl Component for WaveformStrip<'_> {
         {
             let draw = ui.draw();
             self.paint_regions(&draw, &axis, rect, cx);
-            if self.in_out.0.is_some() || self.in_out.1.is_some() {
-                let (from, to) = (self.in_out.0.unwrap_or(Tick::ZERO), self.in_out.1.unwrap_or(axis.end));
-                if let Some(span) = time_span(&axis, rect, from, to) {
-                    draw.fill(&PaintShape::Rect(span, CornerRadius::ZERO), cx.style.shade);
-                }
+            if let Some(range) = marked_range(self.in_out, axis.format.rate, axis.end)
+                && let Some(span) = time_span(&axis, rect, range.start, range.end())
+            {
+                draw.fill(&PaintShape::Rect(span, CornerRadius::ZERO), cx.style.shade);
             }
             if let Some(span) = self.selection.and_then(|range| time_span(&axis, rect, range.start, range.end())) {
                 draw.fill(&PaintShape::Rect(span, CornerRadius::ZERO), cx.style.shade);

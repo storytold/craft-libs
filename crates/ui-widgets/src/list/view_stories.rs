@@ -692,7 +692,7 @@ fn list_drag_badge_status(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
                     .drag_payload(|drag: &ListDrag<usize>| Some(DraggedRows(drag.keys.clone())))
                     .show_items(ui, &Names(&names), &mut |key, _| ListRow::new(names[*key].clone()))
                     .into();
-                let (takes, refuses) = (ui.id().with("takes rows"), ui.id().with("refuses rows"));
+                let (takes, refuses) = (ui.scope_id().with("takes rows"), ui.scope_id().with("refuses rows"));
                 drop_area(ui, takes, "Drop rows here", TakesRows);
                 drop_area(ui, refuses, "Rows cannot go here", |_| RefusesRows);
             });

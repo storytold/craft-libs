@@ -920,6 +920,8 @@ fn a_named_value_shows_its_row_label_and_the_typed_name_commits_it() {
 enum KeyField {
     /// Whole-percent typing on the field's own codec.
     WholePercent,
+    /// Whole-percent typing with an absolute leading plus.
+    AbsoluteWholePercent,
     /// Whole-percent typing on a zoom codec that takes no sign.
     Zoom,
     /// Whole-percent typing on a zoom codec that takes a minus.
@@ -950,6 +952,7 @@ fn key_over(kind: KeyField, key: &str) -> (bool, String, String) {
         let words = NumberField::named("Share", Bind::bound(&mut named)).id_salt("share").presets(&presets);
         let shown = match kind {
             KeyField::WholePercent => plain.whole_percent_typing(true).show(ui).response.id,
+            KeyField::AbsoluteWholePercent => plain.leading_plus_absolute(true).whole_percent_typing(true).show(ui).response.id,
             KeyField::Zoom => plain.codec(zoom(false)).whole_percent_typing(true).show(ui).response.id,
             KeyField::SignedZoom => plain.codec(zoom(true)).whole_percent_typing(true).show(ui).response.id,
             KeyField::Named => words.whole_percent_typing(true).show(ui).response.id,
@@ -975,9 +978,13 @@ fn key_over(kind: KeyField, key: &str) -> (bool, String, String) {
 /// typed without it (photocraft#17610).
 #[trial]
 fn a_whole_percent_field_takes_a_typed_key_only_if_its_draft_keeps_it() {
-    use KeyField::{Named, NamedOpen, SignedZoom, WholePercent, Zoom};
-    let rows: [(KeyField, &str, bool); 13] = [
+    use KeyField::{AbsoluteWholePercent, Named, NamedOpen, SignedZoom, WholePercent, Zoom};
+    let rows: [(KeyField, &str, bool); 17] = [
         (WholePercent, "7", true),
+        (WholePercent, "+", false),
+        (AbsoluteWholePercent, "+", true),
+        (AbsoluteWholePercent, "+7", true),
+        (AbsoluteWholePercent, ".", false),
         (WholePercent, "-", true),
         (WholePercent, "%", true),
         (WholePercent, ".", false),
