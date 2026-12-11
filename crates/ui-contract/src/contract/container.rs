@@ -866,11 +866,13 @@ pub struct Scroll {
     pub indicator: ScrollIndicator,
     /// Whether an overlay bar also shows while the pointer is away from the container.
     pub at_rest: bool,
+    /// The distance a vertical overlay bar keeps from the container's end edge, in points ([`Scroll::clear`]).
+    pub clear: f32,
 }
 
 impl Scroll {
     const fn on(axes: ScrollAxes) -> Scroll {
-        Scroll { axes, anchor: ScrollAnchor::Start, notch: Notch::Lines(3.0), indicator: ScrollIndicator::Bar, at_rest: false }
+        Scroll { axes, anchor: ScrollAnchor::Start, notch: Notch::Lines(3.0), indicator: ScrollIndicator::Bar, at_rest: false, clear: 0.0 }
     }
 
     /// Shows the overflow along y as scroll strips instead of a bar.
@@ -900,6 +902,14 @@ impl Scroll {
     /// another indicator already shows at rest.
     pub const fn at_rest(mut self) -> Scroll {
         self.at_rest = true;
+        self
+    }
+
+    /// Keeps a vertical overlay bar `clear` points inside the container's end edge, as far as the end padding reaches,
+    /// for a container whose edge something else takes the pointer at: a docked rail's lies under the divider that
+    /// resizes its column. A bar of another indicator stays at the edge.
+    pub const fn clear(mut self, clear: f32) -> Scroll {
+        self.clear = clear;
         self
     }
 
