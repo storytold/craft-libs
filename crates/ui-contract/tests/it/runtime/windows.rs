@@ -936,6 +936,41 @@ fn a_popup_window_opened_with_its_palette_stays_open() {
     assert!(popup_window(&outs[3], palette).is_some(), "the layer opened with its palette still shows in its popup window");
 }
 
+/// A popup window closes once the user moves or resizes the palette it was opened in: the OS takes the press on the
+/// palette's edge or title bar that starts it, which is outside the popup, before the app sees it. (A palette sized by
+/// its content changes size without the user: the other popup tests here keep their popups open through that.)
+#[trial]
+fn a_popup_window_closes_when_its_palette_moves_or_resizes() {
+    let at = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::splat(300.0));
+    let placed = |rect| ViewportInfo { inner_rect: Some(rect), outer_rect: Some(rect), ..focus(true) };
+    let moved = at.translate(Vec2::new(40.0, 0.0));
+    let resized = Rect::from_min_size(at.min, Vec2::new(300.0, 260.0));
+    for (change, to) in [("stays", at), ("moves", moved), ("resizes", resized)] {
+        let windows = on_x11();
+        windows.root_info(focus(false));
+        windows.child_info(placed(at));
+        let closed = RefCell::new(Vec::new());
+        let frame = || {
+            windows.frame(vec![], vec![], |ui| {
+                let overlay = Overlay::floating().resizable(true).fit(craft_ui::contract::overlay::OverlayFit::Resizable).size(at.size());
+                let props = ContainerProps::new().mount(Mount::viewport_with(overlay, WindowSpec::tool()));
+                Palette { common: Common::new(), props }.label("tool").id_salt("tool").show(ui, |ui, _| {
+                    Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("popup").show(ui, |_, _| {});
+                });
+            })
+        };
+        let outs: Vec<Out> = (0..4).map(|_| frame()).collect();
+        let palette = builder_titled(&outs[0], "tool").0;
+        assert!(popup_window(&outs[3], palette).is_some(), "the menu shows in a popup window");
+        windows.child_info(placed(to));
+        for _ in 0..4 {
+            frame();
+        }
+        let expected = if to == at { vec![] } else { vec![CloseReason::Outside] };
+        assert_eq!(closed.take(), expected, "the palette {change}");
+    }
+}
+
 /// A popup window opened in a palette stays inside the work area of the palette's monitor at interface zoom 2, where a
 /// scale-1 monitor 1080 pixels high is 540 of the palette's points high: a menu too tall to fit below its opener there
 /// opens where it fits.
