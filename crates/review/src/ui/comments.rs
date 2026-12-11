@@ -193,10 +193,11 @@ pub enum CommentEdit {
         /// The new text.
         text: String,
     },
-    /// Message `index` deleted; 0 deletes the thread. The panel has already moved
-    /// [`editing`](CommentsPanelState::editing) for the delete: an edit of a later message of the thread is one index
-    /// lower, and an edit of the deleted message, or of any message of a deleted thread, has ended. A host should not
-    /// move it again.
+    /// Message `index` deleted; 0 deletes the thread. For a delete from the [`CommentsPanel`], the panel has already
+    /// moved [`editing`](CommentsPanelState::editing): an edit of a later message of the thread is one index lower,
+    /// and an edit of the deleted message, or of any message of a deleted thread, has ended. A host should not move it
+    /// again for that delete. A delete from the thread popover does not touch the panel's `editing`, so a host that
+    /// shows the popover beside the panel moves it itself.
     #[non_exhaustive]
     Delete {
         #[allow(missing_docs)]
