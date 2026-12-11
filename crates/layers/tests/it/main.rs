@@ -19,6 +19,8 @@ pub(crate) mod panel_no_thumbnails;
 pub(crate) mod panel_order;
 pub(crate) mod panel_reveal;
 pub(crate) mod panel_rows;
+#[path = "../../src/ui/filter/switch_look_tests.rs"]
+mod switch_look_tests;
 
 craft_ui::registry!();
 

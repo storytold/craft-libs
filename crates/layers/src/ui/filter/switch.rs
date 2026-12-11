@@ -1,0 +1,105 @@
+//! The filter's on/off switch: a small vertical pill with a round knob, at the top while filtering is on and at the
+//! bottom while it is off. The knob takes the bad status colour while the filter has a criterion, the normal ink
+//! otherwise; hovering does not change the look.
+
+use craft_behavior::{Metrics, Sense};
+use craft_ui::contract::{Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, PaintUi, Pointer as _, Props as _, Role};
+use craft_ui::runtime::env::Label;
+use craft_ui::style::{ComponentStyle, FocusLook, StyleCx, SurfaceEdge, SurfaceStyle};
+use egui::{Color32, CornerRadius, Rect, Stroke, Vec2};
+
+/// The pill at 100 % UI scale.
+const PILL: Vec2 = Vec2::new(10.0, 19.0);
+
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+pub(crate) struct FilterSwitchStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
+    /// The pill: the track with its border.
+    track: SurfaceStyle,
+    /// Between the pill's edge and the knob.
+    inset: f32,
+    /// The knob while filtering by a criterion.
+    knob_on: Color32,
+    /// The knob otherwise: darker than the track in a light theme, lighter in a dark one.
+    knob_neutral: Color32,
+}
+
+#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
+#[component(unregistered)]
+pub(crate) struct FilterSwitch<'a> {
+    #[common]
+    common: Common,
+    value: Bind<'a, bool>,
+    /// The filter has a criterion, so the knob takes the on colour while the switch is on.
+    armed: bool,
+}
+
+impl<'a> FilterSwitch<'a> {
+    pub(crate) fn new(label: Label, value: Bind<'a, bool>, armed: bool) -> Self {
+        Self { common: Common::new(), value, armed }.label(label.clone()).tooltip(label)
+    }
+}
+
+impl Component for FilterSwitch<'_> {
+    const ROLE: Role = Role::SWITCH;
+    const SHOWS_LABEL: bool = false;
+    const PARTS: bool = false;
+    const OVERLAYS: bool = false;
+    type Style = FilterSwitchStyle;
+    type Output = EditResponse<bool>;
+
+    fn style(cx: &StyleCx<'_>, _: FilterSwitchStyleKey) -> FilterSwitchStyle {
+        let colors = &cx.tokens.color;
+        let border = Stroke::new(cx.tokens.stroke.thin, cx.color(colors.line.control_edge).egui());
+        FilterSwitchStyle {
+            metrics: Metrics::new().min_size(PILL),
+            focus: cx.focus_look(),
+            track: SurfaceStyle {
+                fill: cx.color(colors.surface.sunken).egui(),
+                radius: CornerRadius::same(u8::MAX),
+                edge: SurfaceEdge::Border(border),
+                shadow: None,
+            },
+            inset: cx.tokens.stroke.thin,
+            knob_on: cx.color(colors.status.bad.solid).egui(),
+            knob_neutral: cx.color(colors.text.normal).egui(),
+        }
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        PILL
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::CLICK | Sense::FOCUS
+    }
+
+    fn bind(&mut self) -> Option<BindMut<'_, bool>> {
+        Some(self.value.reborrow())
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if cx.activation().is_some() {
+            cx.set(!cx.value().copied().unwrap_or(false));
+        }
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let style = cx.style;
+        let pill = Rect::from_center_size(cx.rect.center(), PILL);
+        ui.draw().surface_styled(pill, &style.track);
+        let on = cx.value().copied().unwrap_or(false);
+        let side = pill.width() - style.inset * 2.0;
+        let y = if on { pill.top() + style.inset + side / 2.0 } else { pill.bottom() - style.inset - side / 2.0 };
+        let knob = Rect::from_center_size(egui::pos2(pill.center().x, y), Vec2::splat(side));
+        let fill = if on && self.armed { style.knob_on } else { style.knob_neutral };
+        ui.draw().surface_styled(knob, &SurfaceStyle { fill, radius: CornerRadius::same(u8::MAX), edge: SurfaceEdge::None, shadow: None });
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> EditResponse<bool> {
+        cx.edit_response()
+    }
+}
