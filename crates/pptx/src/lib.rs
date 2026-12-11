@@ -333,7 +333,8 @@ pub enum Geom {
     },
     /// Custom geometry: sub-paths in their own coordinate space (w, h) scaled to the shape, and
     /// the connection sites (`a:cxnLst`) a connector's ends glue to, as fractions of the shape's
-    /// box. A geometry with sites and no path draws nothing and only offers the sites.
+    /// box with the angle a connector leaves at. A geometry with sites and no path draws nothing
+    /// and only offers the sites.
     Custom {
         paths: Vec<CustomPath>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

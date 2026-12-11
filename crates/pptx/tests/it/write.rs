@@ -462,9 +462,9 @@ fn shape<'a>(p: &'a Presentation, name: &str) -> &'a Shape {
     p.slides[0].shapes.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("no shape {name}"))
 }
 
-/// Within rounding to whole EMU.
+/// Within rounding to whole EMU and to 60000ths of a degree.
 fn same_sites(a: &[ConnectionSite], b: &[ConnectionSite]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a.x - b.x).abs() < 1e-4 && (a.y - b.y).abs() < 1e-4)
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a.x - b.x).abs() < 1e-4 && (a.y - b.y).abs() < 1e-4 && (a.ang - b.ang).abs() < 1e-4)
 }
 
 /// Every element below `e` with the local name `local`, in document order.
@@ -479,11 +479,11 @@ fn descendants<'a>(e: &'a craft_xml::El, local: &str, out: &mut Vec<&'a craft_xm
 
 /// Connection sites are fractions of the shape's box in the model and positions in the shape's own
 /// space in the file (not the path's): a site on the right edge is written at the shape's width,
-/// and every site comes back as the fraction it left with, in order.
+/// and every site comes back as the fraction it left with, in order, with the angle it left with.
 #[test]
 fn custom_geometry_connection_sites_survive_writing_and_reading() {
     let mut p = deck();
-    let sites = vec![ConnectionSite::new(0.0, 0.5), ConnectionSite::new(1.0, 0.5), ConnectionSite::new(0.5, 1.25)];
+    let sites = vec![ConnectionSite::new(0.0, 0.5), ConnectionSite::new(1.0, 0.5).with_angle(90.0), ConnectionSite::new(0.5, 1.25)];
     // A path space unlike the shape's, so sites written in the wrong space would not come back.
     let path = craft_pptx::CustomPath { w: 10.0, h: 10.0, d: "M 0 0 L 10 0 L 10 10 Z".into(), ..Default::default() };
     add(
