@@ -704,3 +704,47 @@ fn a_data_page_is_checked_by_the_header_that_matches_its_type() {
         every_reader_fails(&bytes, "no dictionary page");
     }
 }
+
+#[test]
+fn a_footer_field_with_the_wrong_type_cannot_hide_a_schema_from_the_preflight() {
+    fn varint(out: &mut Vec<u8>, mut n: u64) {
+        while n > 0x7f {
+            out.push((n & 0x7f) as u8 | 0x80);
+            n >>= 7;
+        }
+        out.push(n as u8);
+    }
+    let clean = plain_int64_file();
+    assert_eq!(read(&clean).unwrap().rows.len(), 3);
+    let length = u32::from_le_bytes(clean[clean.len() - 8..clean.len() - 4].try_into().unwrap()) as usize;
+    let start = clean.len() - 8 - length;
+    let footer = &clean[start..clean.len() - 8];
+    // FileMetaData field 1 (version, an i32), then field 2 (the schema list).
+    assert_eq!((footer[0], footer[2]), (0x15, 0x19));
+    // A schema one column past the limit: a root, then INT64 REQUIRED leaves named "a".
+    let leaves = LIMITS.max_columns as usize + 1;
+    let mut schema = vec![0x19, 0xfc];
+    varint(&mut schema, leaves as u64 + 1);
+    schema.extend([0x48, 6]);
+    schema.extend(b"schema");
+    schema.push(0x15);
+    varint(&mut schema, leaves as u64 * 2);
+    schema.push(0);
+    for _ in 0..leaves {
+        schema.extend([0x15, 0x04, 0x25, 0x00, 0x18, 1, b'a', 0]);
+    }
+    // The version goes out as a binary holding that schema, which the preflight would skip and
+    // Apache would read as the version's varint followed by the fields inside. The real schema
+    // follows under field 2 in the long form, so both readers take it as field 2, and Apache
+    // would skip it because it already has a schema.
+    let mut bytes = clean[..start].to_vec();
+    bytes.push(0x18);
+    varint(&mut bytes, schema.len() as u64);
+    bytes.extend(&schema);
+    bytes.extend([0x09, 0x04]);
+    bytes.extend(&footer[3..]);
+    let new_length = bytes.len() - start;
+    bytes.extend((new_length as u32).to_le_bytes());
+    bytes.extend(b"PAR1");
+    every_reader_fails(&bytes, "wrong type");
+}

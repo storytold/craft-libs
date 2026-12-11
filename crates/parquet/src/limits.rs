@@ -197,16 +197,33 @@ impl<'a> Compact<'a> {
     }
 }
 /// The compact-Thrift types of the fields this preflight reads, and of every field Apache reads
-/// from a page header before its payload: i32 and enums are 5, structs 12, lists 9, Booleans 1
-/// or 2. `counts_field` names the page-header struct that `Context::Counts` is reading.
+/// by its declared type from a page header before its payload, from the footer's FileMetaData
+/// and from each SchemaElement: i32 and enums are 5, i64 6, binary and strings 8, lists 9,
+/// structs 12, Booleans 1 or 2. FileMetaData fields 8 and 9 are left out because Apache reads
+/// them only with its encryption feature, which this crate leaves off, and skips them by their
+/// wire type otherwise. `counts_field` names the page-header struct that `Context::Counts` is
+/// reading.
 fn expected_kind(context: Context, counts_field: i64, id: i64) -> Option<&'static [u8]> {
     const I32: &[u8] = &[5];
+    const I64: &[u8] = &[6];
+    const BINARY: &[u8] = &[8];
+    const LIST: &[u8] = &[9];
+    const STRUCT: &[u8] = &[12];
     const BOOL: &[u8] = &[1, 2];
     match (context, counts_field, id) {
-        (Context::Footer, _, 2) => Some(&[9]),
-        (Context::SchemaRoot | Context::Schema, _, 5) => Some(I32),
+        // FileMetaData: version, schema, num_rows, row_groups, key_value_metadata, created_by
+        // and column_orders.
+        (Context::Footer, _, 1) => Some(I32),
+        (Context::Footer, _, 2 | 4 | 5 | 7) => Some(LIST),
+        (Context::Footer, _, 3) => Some(I64),
+        (Context::Footer, _, 6) => Some(BINARY),
+        // SchemaElement: type, type_length, repetition_type, name, num_children, converted_type,
+        // scale, precision, field_id and logical_type.
+        (Context::SchemaRoot | Context::Schema, _, 1..=3 | 5..=9) => Some(I32),
+        (Context::SchemaRoot | Context::Schema, _, 4) => Some(BINARY),
+        (Context::SchemaRoot | Context::Schema, _, 10) => Some(STRUCT),
         (Context::Page, _, 1..=4) => Some(I32),
-        (Context::Page, _, 5..=8) => Some(&[12]),
+        (Context::Page, _, 5..=8) => Some(STRUCT),
         (Context::Counts, 5, 1..=4) | (Context::Counts, 7, 1 | 2) | (Context::Counts, 8, 1..=6) => Some(I32),
         (Context::Counts, 7, 3) | (Context::Counts, 8, 7) => Some(BOOL),
         _ => None,
