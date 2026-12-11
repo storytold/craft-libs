@@ -774,11 +774,11 @@ pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
     x11::owner_matches(recorded, state.owner())
 }
 
-/// The X11 CLIPBOARD selection: its owner's `TARGETS` on a cached connection, and its content
-/// read into a property of a hidden window, neither of which arboard offers.
 #[path = "unix_x11_wire.rs"]
 mod x11_wire;
 
+/// The X11 CLIPBOARD selection: its owner's `TARGETS` on a cached connection, and its content
+/// read into a property of a hidden window, neither of which arboard offers.
 mod x11 {
     use std::cell::Cell;
     use std::time::{Duration, Instant};
@@ -913,9 +913,9 @@ mod x11 {
     }
 
     /// This asks the CLIPBOARD owner for its `TARGETS` on one connection. A hidden window receives
-    /// replies after the first request that has an owner. It stays open while answers arrive or
-    /// the owner refuses, and a lost request destroys it. Each reply must match the request's
-    /// timestamp.
+    /// replies after the first request that has an owner. A refusal permits one `CURRENT_TIME`
+    /// fallback on a new window. The probe retains the final window after an answer or refusal,
+    /// and a lost request destroys it. Each reply must match the request's timestamp.
     pub(super) struct Probe<W: Wire> {
         wire: W,
         requestor: Cell<Option<Window>>,
@@ -1012,6 +1012,9 @@ mod x11 {
                             if notify.property == NONE {
                                 if !notify.sent {
                                     return Asked::NoOwner;
+                                }
+                                if self.report.get().is_none() {
+                                    self.report.set(Some(Report::Healthy));
                                 }
                                 if !retried && self.wire.now() < end {
                                     self.wire.destroy_requestor(window);

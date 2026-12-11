@@ -1,7 +1,8 @@
 use std::cell::{Cell, RefCell};
 use std::io::{self, IoSlice, Read};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use async_io::{Async, Timer};
@@ -69,16 +70,22 @@ impl Stream for DeadlineStream {
 }
 
 pub(super) fn connect(end: Instant) -> Option<(Connection, usize)> {
-    static CONNECTOR: Connector = Connector { sender: Mutex::new(None) };
-    CONNECTOR.run(end, move || connect_direct(end))
+    static CONNECTOR: OnceLock<Connector> = OnceLock::new();
+    CONNECTOR.get_or_init(Connector::default).run(end, move || connect_direct(end))
 }
 
 #[derive(Default)]
 pub(super) struct Connector {
-    sender: Mutex<Option<SyncSender<ConnectJob>>>,
+    active: Arc<AtomicUsize>,
 }
 
-type ConnectJob = Box<dyn FnOnce() + Send>;
+struct ConnectingPermit(Arc<AtomicUsize>);
+
+impl Drop for ConnectingPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 impl Connector {
     pub(super) fn run<T: Send + 'static>(&self, end: Instant, work: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
@@ -86,37 +93,26 @@ impl Connector {
     }
 
     pub(super) fn start<T: Send + 'static>(&self, end: Instant, work: impl FnOnce() -> Option<T> + Send + 'static) -> Option<Connecting<T>> {
-        if Instant::now() >= end {
-            return None;
+        let mut active = self.active.load(Ordering::Acquire);
+        loop {
+            if active >= 4 || Instant::now() >= end {
+                return None;
+            }
+            match self.active.compare_exchange_weak(active, active + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => break,
+                Err(current) => active = current,
+            }
         }
+        let permit = ConnectingPermit(Arc::clone(&self.active));
         let (answer, receive) = mpsc::sync_channel(1);
-        let job: ConnectJob = Box::new(move || {
-            let result = if Instant::now() < end { work() } else { None };
-            let _ = answer.try_send(result);
-        });
-        {
-            let mut sender = self.sender.lock().unwrap_or_else(PoisonError::into_inner);
-            if sender.is_none() {
-                let (send, jobs) = mpsc::sync_channel::<ConnectJob>(1);
-                std::thread::Builder::new()
-                    .name("craft-x11-connect".to_string())
-                    .spawn(move || {
-                        for job in jobs {
-                            job();
-                        }
-                    })
-                    .ok()?;
-                *sender = Some(send);
-            }
-            match sender.as_ref()?.try_send(job) {
-                Ok(()) => {}
-                Err(TrySendError::Full(_)) => return None,
-                Err(TrySendError::Disconnected(_)) => {
-                    *sender = None;
-                    return None;
-                }
-            }
-        }
+        std::thread::Builder::new()
+            .name("craft-x11-connect".to_string())
+            .spawn(move || {
+                let result = if Instant::now() < end { work() } else { None };
+                drop(permit);
+                let _ = answer.try_send(result);
+            })
+            .ok()?;
         Some(Connecting(receive))
     }
 }

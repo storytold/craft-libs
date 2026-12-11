@@ -721,28 +721,115 @@ fn a_late_primary_answer_does_not_answer_the_current_time_fallback() {
 #[test]
 fn expired_connection_setup_does_not_start_work() {
     let connector = super::x11_wire::Connector::default();
-    assert_eq!(connector.run(Instant::now() - Duration::from_secs(1), || Some(7)), None);
+    let (executed, observed) = std::sync::mpsc::channel();
+    assert_eq!(
+        connector.run(Instant::now() - Duration::from_secs(1), move || {
+            executed.send(()).unwrap();
+            Some(7)
+        }),
+        None
+    );
+    assert!(observed.recv().is_err(), "the expired closure is dropped without running");
 }
 
 #[test]
-fn a_blocked_connector_has_one_pending_attempt_and_recovers() {
+fn a_stalled_setup_does_not_block_later_attempts() {
     let connector = super::x11_wire::Connector::default();
     let end = Instant::now() + Duration::from_secs(30);
+    let caller = std::thread::current().id();
     let (entered, started) = std::sync::mpsc::channel();
     let (release, resume) = std::sync::mpsc::channel();
     let blocked = connector
         .start(end, move || {
+            assert_ne!(std::thread::current().id(), caller, "inline setup must fail before waiting for the handshake");
             entered.send(()).unwrap();
             resume.recv().unwrap();
             Some(7)
         })
         .unwrap();
     started.recv().unwrap();
-    let queued = connector.start(end, || Some(8)).unwrap();
-    assert!(connector.start(end, || Some(9)).is_none());
+    assert_eq!(connector.run(end, || Some(8)), Some(8));
     assert_eq!(blocked.finish(Instant::now()), None);
     release.send(()).unwrap();
-    assert_eq!(queued.finish(end), Some(8));
+    assert_eq!(connector.run(end, || Some(9)), Some(9));
+}
+
+fn refusal_before_fallback_preserves_health(fallback: Owner) {
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let (shared, opens) = (Shared::new(), Cell::new(0));
+    let mut reopen = Reopen::new(&LOGGED);
+    shared.answers.set(Owner::Silent);
+    assert!(matches!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(Asked::Lost(_))));
+    shared.clock.set(shared.clock.get() + FIRST_WAIT);
+    assert!(matches!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(Asked::Lost(_))));
+    shared.clock.set(shared.clock.get() + FIRST_WAIT * 2);
+    shared.owner_changes.borrow_mut().push_back(OWNER);
+    shared.answers.set(fallback);
+    let result = check(&mut reopen, &shared, &opens).map(Probe::ask);
+    if fallback == Owner::Absent {
+        assert_eq!(result, Some(Asked::NoOwner));
+        shared.answers.set(Owner::Silent);
+        assert!(matches!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(Asked::Lost(_))));
+    } else {
+        assert!(matches!(result, Some(Asked::Lost(_))));
+    }
+    shared.clock.set(shared.clock.get() + FIRST_WAIT);
+    assert!(check(&mut reopen, &shared, &opens).is_some(), "the refusal resets the earlier losses");
+    shared.answers.set(Owner::Answers);
+    shared.holds(&[SVG]);
+    assert_eq!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(answered(&["image/svg+xml"])));
+}
+
+#[test]
+fn a_refusal_before_a_fallback_timeout_resets_the_retry_wait() {
+    refusal_before_fallback_preserves_health(Owner::Silent);
+}
+
+#[test]
+fn a_refusal_before_a_no_owner_fallback_resets_the_retry_wait() {
+    refusal_before_fallback_preserves_health(Owner::Absent);
+}
+
+#[test]
+fn a_refusal_does_not_overwrite_an_earlier_unreported_loss() {
+    let (shared, probe) = probe();
+    shared.answers.set(Owner::Silent);
+    assert!(matches!(probe.ask(), Asked::Lost(_)));
+    shared.answers.set(Owner::Refuses);
+    assert_eq!(probe.ask(), Asked::Refused);
+    assert!(matches!(probe.take_report(), Some(super::x11::Report::Lost { healthy_first: false, .. })));
+}
+
+#[test]
+fn a_full_connector_returns_unavailable_and_recovers() {
+    let connector = super::x11_wire::Connector::default();
+    let end = Instant::now() + Duration::from_secs(30);
+    let caller = std::thread::current().id();
+    let mut releases = Vec::new();
+    let mut pending = Vec::new();
+    for _ in 0..4 {
+        let (entered, started) = std::sync::mpsc::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        pending.push(
+            connector
+                .start(end, move || {
+                    assert_ne!(std::thread::current().id(), caller, "inline setup must fail before waiting for the handshake");
+                    entered.send(()).unwrap();
+                    resume.recv().ok()?;
+                    Some(7)
+                })
+                .unwrap(),
+        );
+        releases.push(release);
+        started.recv().unwrap();
+    }
+    assert_eq!(connector.run(end, || Some(99)), None);
+    for release in releases {
+        release.send(()).unwrap();
+    }
+    for request in pending {
+        assert_eq!(request.finish(end), Some(7));
+    }
     assert_eq!(connector.run(end, || Some(9)), Some(9));
 }
 
