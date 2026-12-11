@@ -572,7 +572,7 @@ fn detect_complete_avif_preserves_routing_with_or_without_macpaint() {
     #[cfg(all(feature = "avif-decode", not(target_arch = "wasm32")))]
     {
         let image = decode(bytes).unwrap().to_rgba8();
-        let rgb: Vec<u8> = image.chunks_exact(4).flat_map(|pixel| pixel[..3].iter().copied()).collect();
+        let rgb: Vec<u8> = image.as_chunks::<4>().0.iter().flat_map(|pixel| pixel[..3].iter().copied()).collect();
         assert_eq!(rgb, include_bytes!("../fixtures/avif/quad-source.rgb"));
     }
 }
