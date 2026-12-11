@@ -1,0 +1,588 @@
+//! Trials of the icon lookup: the app icon registry (the catalog wins a clashing name, the first set keeps a name two
+//! sets share, documents parsed at their first lookup), the set a theme's icon pack picks, the audio and broadcast icons
+//! in every set, app icons' ordered colour runs and disabled silhouettes, and an app icon's layers by class.
+
+use crate::primitives::svg_set::icons_split;
+use crate::primitives::{
+    AppIcons, Class, DataMode, Draw, DrawEnv, FlagMark, Glyph, IconSet, IconSpec, Layer, LayerInks, Mirror, PaintRecord, SvgIcon, TextRun,
+    icon_names, paint_icon, register_app_icons,
+};
+use crate::style::{Ink, StyleColor, TypeRole, UiTokens, ink_color, rgba_color};
+use crate::testing::{Frames, style, trial};
+use craft_behavior::IconId;
+use craft_i18n::Direction;
+use craft_theme::{AppSizes, Appearance, Contrast, IconPackId, Mode, Size, TextSize, builtins};
+use egui::{Color32, ColorImage, Painter, Rect, Shape, TextureId, pos2, vec2};
+use std::cell::RefCell;
+
+// Built from parts so the workspace scan of icon-id literals does not read them.
+const FIRST_NAME: &str = concat!("zz_t10_", "first");
+const SECOND_NAME: &str = concat!("zz_t10_", "second");
+const CATALOG_NAME: &str = "close";
+const DISC: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"8\" fill=\"black\"/></svg>";
+const SQUARE: &[u8] =
+    b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect x=\"4\" y=\"4\" width=\"16\" height=\"16\" fill=\"black\"/></svg>";
+
+const FIRST_SET: AppIcons = AppIcons { name: "t10-first", stroke_width: None, icons: &[(FIRST_NAME, DISC), (CATALOG_NAME, DISC)], fills: &[] };
+const SECOND_SET: AppIcons = AppIcons { name: "t10-second", stroke_width: None, icons: &[(FIRST_NAME, SQUARE), (SECOND_NAME, SQUARE)], fills: &[] };
+const FILLED_NAME: &str = concat!("zz_k10_", "filled");
+const FILL_COLOR: [u8; 4] = [255, 0, 0, 255];
+const FILLED_SET: AppIcons = AppIcons::new("k10-filled", None, &[(FILLED_NAME, DISC)]).with_fills(&[(FILLED_NAME, SQUARE, FILL_COLOR)]);
+
+fn icon(name: &'static str) -> Option<SvgIcon> {
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    SvgIcon::of(&tokens, Direction::Ltr, 24.0, &IconId::from(std::borrow::Cow::Borrowed(name)), Mirror::Auto)
+}
+
+fn mask(name: &'static str) -> Option<ColorImage> {
+    icon(name).map(|icon| icon.mask(24.0, 1.0))
+}
+
+#[trial]
+fn an_app_icon_set_resolves_after_the_catalog_and_the_first_set_keeps_a_shared_name() {
+    assert_eq!(icon(FIRST_NAME), None);
+    let catalog = icon_names().len();
+    let close = mask(CATALOG_NAME);
+    let catalog_icon = icon(CATALOG_NAME);
+
+    register_app_icons(&FIRST_SET);
+    assert!(icon(FIRST_NAME).is_some(), "the set's new name resolves");
+    assert_eq!(icon(CATALOG_NAME), catalog_icon, "the catalog keeps its name");
+    assert_eq!(mask(CATALOG_NAME), close, "the refused icon does not change the catalog icon");
+    let first = mask(FIRST_NAME);
+    assert_ne!(first, close);
+    assert_eq!(icon_names().len(), catalog, "icon_names lists the built-in catalog only");
+    assert!(!icon_names().contains(&FIRST_NAME));
+
+    // A later set repeating a registered name is refused for that name only; its other names join.
+    assert_eq!(icon(SECOND_NAME), None);
+    register_app_icons(&SECOND_SET);
+    assert!(icon(SECOND_NAME).is_some());
+    assert_eq!(mask(FIRST_NAME), first, "the first set keeps the shared name");
+    assert_ne!(mask(SECOND_NAME), first);
+    let second = mask(SECOND_NAME);
+
+    // Registering a set again changes nothing.
+    register_app_icons(&FIRST_SET);
+    register_app_icons(&SECOND_SET);
+    assert_eq!((mask(FIRST_NAME), mask(SECOND_NAME), mask(CATALOG_NAME)), (first, second, close));
+    assert_eq!(icon_names().len(), catalog);
+}
+
+/// The mask of `name` under the first built-in theme with its icon pack set to `pack`.
+fn mask_under_pack(pack: Option<&str>, name: &'static str) -> Option<ColorImage> {
+    let mut theme = builtins()[0].clone();
+    let pack = pack.map(IconPackId::parse).transpose();
+    assert!(pack.is_ok(), "{pack:?}");
+    theme.icon_pack = pack.unwrap_or_default();
+    let appearance =
+        Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false };
+    let tokens = UiTokens::of_theme(&theme, appearance, None, &AppSizes::default());
+    SvgIcon::of(&tokens, Direction::Ltr, 24.0, &IconId::from(std::borrow::Cow::Borrowed(name)), Mirror::Auto).map(|icon| icon.mask(24.0, 1.0))
+}
+
+#[trial]
+fn a_theme_icon_pack_picks_the_set_and_an_unknown_pack_draws_the_default() {
+    let default = mask_under_pack(None, CATALOG_NAME);
+    assert!(default.is_some());
+    // Carbon's close is a fill drawing; Lucide's and Tabler's are the same two strokes.
+    assert_ne!(mask_under_pack(Some("craft.carbon"), CATALOG_NAME), default, "a built-in pack draws its own icon");
+    assert_eq!(mask_under_pack(Some("craft.lucide"), CATALOG_NAME), default, "the default set by name draws the default");
+    assert_eq!(mask_under_pack(Some("user.missing"), CATALOG_NAME), default, "a pack that is not installed draws the default");
+}
+
+#[trial]
+fn the_audio_and_broadcast_icons_draw_in_every_set_and_read_apart() {
+    const NAMES: [&str; 5] = ["volume", "track_mute", "mic", "mic_off", "radio"];
+    for set in IconSet::ALL {
+        let pack = format!("{}{}", craft_theme::RESERVED_PREFIX, set.id());
+        let masks: Vec<ColorImage> = NAMES
+            .iter()
+            .map(|&name| {
+                let mask = mask_under_pack(Some(&pack), name);
+                assert!(mask.is_some(), "{name} is in the catalog");
+                mask.unwrap_or_default()
+            })
+            .collect();
+        for (name, mask) in NAMES.iter().zip(&masks) {
+            assert!(mask.pixels.iter().any(|texel| texel.a() > 0), "{pack} draws {name}");
+        }
+        for (i, (a, first)) in NAMES.iter().zip(&masks).enumerate() {
+            for (b, second) in NAMES.iter().zip(&masks).skip(i + 1) {
+                assert_ne!(first, second, "{pack} draws {a} and {b} apart");
+            }
+        }
+    }
+}
+
+const LAYERED_NAME: &str = concat!("zz_t19_", "pen");
+/// A plain body, an accent nib (a group, so the class reaches its children) and a fixed red cap.
+const LAYERED: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">\
+<rect x=\"4\" y=\"8\" width=\"10\" height=\"8\" fill=\"black\"/>\
+<g class=\"accent\"><path d=\"M14 8 L22 12 L14 16 Z\" fill=\"black\"/></g>\
+<rect class=\"fixed\" x=\"2\" y=\"8\" width=\"2\" height=\"8\" fill=\"#d02020\"/></svg>";
+const LAYERED_SET: AppIcons = AppIcons { name: "t19-layers", stroke_width: None, icons: &[(LAYERED_NAME, LAYERED)], fills: &[] };
+/// A plain icon with no classed part.
+const PLAIN_NAME: &str = concat!("zz_t19_", "plain");
+const PLAIN_SET: AppIcons = AppIcons { name: "t19-plain", stroke_width: None, icons: &[(PLAIN_NAME, DISC)], fills: &[] };
+
+/// The texture, UV sub-rectangle, and tint of every textured shape `shapes` holds, in paint order.
+fn textured(shapes: &[Shape]) -> Vec<(TextureId, Rect, Color32)> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(rect) => {
+                let brush = rect.brush.as_ref().filter(|b| b.fill_texture_id != TextureId::default())?;
+                Some((brush.fill_texture_id, brush.uv, rect.fill))
+            }
+            Shape::Mesh(mesh) if mesh.texture_id != TextureId::default() => {
+                let first = mesh.vertices.first()?;
+                let uv = mesh.vertices.iter().fold(Rect::from_min_max(first.uv, first.uv), |acc, v| acc.union(Rect::from_min_max(v.uv, v.uv)));
+                Some((mesh.texture_id, uv, first.color))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The texel at (`x`, `y`) of a 24-texel layer image.
+fn texel(image: &ColorImage, x: usize, y: usize) -> Color32 {
+    image.pixels[y * 24 + x]
+}
+
+/// On a strong fill or scrim (the surface's ink is `OnDark`: a brand rail) the accent parts paint in the icon's own
+/// colour, since `accent.solid` would vanish on the brand fill; the fixed parts stay as drawn, and on a panel the
+/// accent parts keep the accent ink.
+#[trial]
+fn an_accent_part_on_a_dark_surface_paints_in_the_icons_ink() {
+    register_app_icons(&LAYERED_SET);
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    let rect = Rect::from_min_max(pos2(10.0, 10.0), pos2(34.0, 34.0));
+    let mut frames = Frames::new();
+    let mut tints = |surface: Ink, spec_ink: Option<Ink>| {
+        let on = ink_color(&tokens, Ink::OnDark);
+        let mut spec = IconSpec::svg(IconId::from(std::borrow::Cow::Borrowed(LAYERED_NAME))).color(StyleColor(on));
+        if let Some(ink) = spec_ink {
+            spec = spec.ink(ink);
+        }
+        let record = RefCell::new(PaintRecord::default());
+        let shapes = frames.frame_shapes(|ui| {
+            let env = DrawEnv { tokens: &tokens, direction: Direction::Ltr, ink: surface, mark: FlagMark::default() };
+            Draw::new(ui.painter(), &record, env).icon(rect, &spec);
+        });
+        textured(&shapes).into_iter().map(|(_, _, tint)| tint).collect::<Vec<_>>()
+    };
+    let on = ink_color(&tokens, Ink::OnDark);
+    // design: allow[raw-colour/const](a fixed layer keeps the colours it is drawn in: the trial expects the white tint that leaves them unchanged)
+    let fixed = Color32::WHITE;
+    assert_eq!(tints(Ink::OnDark, None), [on, on, fixed], "on a brand rail the accent parts read in the icon's ink");
+    assert_eq!(tints(Ink::OnPanel, Some(Ink::OnDark)), [on, on, fixed], "an icon that asks for the on-dark ink does the same");
+    assert_eq!(tints(Ink::OnPanel, None), [on, rgba_color(tokens.color.accent.solid), fixed], "on a panel the accent ink is kept");
+}
+
+#[trial]
+fn an_accent_part_paints_in_the_accent_ink_a_fixed_part_as_drawn_and_both_take_the_disabled_ink_when_disabled() {
+    register_app_icons(&LAYERED_SET);
+    register_app_icons(&PLAIN_SET);
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    let rect = Rect::from_min_max(pos2(10.0, 10.0), pos2(34.0, 34.0));
+    let mut frames = Frames::new();
+    // The icon painted by a `Draw` in `mode`: `Dimmed` is what a component in its Disabled state paints with.
+    let mut paint = |name: &'static str, mode: DataMode, color: Color32| {
+        let spec = IconSpec::svg(IconId::from(std::borrow::Cow::Borrowed(name))).color(StyleColor(color));
+        let record = RefCell::new(PaintRecord::default());
+        let shapes = frames.frame_shapes(|ui| {
+            let env = DrawEnv { tokens: &tokens, direction: Direction::Ltr, ink: Ink::OnPanel, mark: FlagMark::default() };
+            Draw::new(ui.painter(), &record, env).data(mode).icon(rect, &spec);
+        });
+        textured(&shapes)
+    };
+    let (ink, off) = (ink_color(&tokens, Ink::OnPanel), rgba_color(tokens.color.text.disabled));
+    let enabled = paint(LAYERED_NAME, DataMode::Full, ink);
+    let disabled = paint(LAYERED_NAME, DataMode::Dimmed, ink);
+    let enabled_in_the_disabled_colour = paint(LAYERED_NAME, DataMode::Full, off);
+
+    assert_eq!(enabled.len(), 3, "an app icon paints its ink, accent and fixed layers, got {enabled:?}");
+    let [(ink_tex, ink_uv, ink_tint), (accent_tex, accent_uv, accent_tint), (fixed_tex, fixed_uv, fixed_tint)] = enabled[..] else {
+        return;
+    };
+    let ink_layer = (ink_tex, ink_uv);
+    let accent_layer = (accent_tex, accent_uv);
+    let fixed_layer = (fixed_tex, fixed_uv);
+    assert_eq!(ink_tint, ink, "the plain parts read in the icon's colour");
+    assert_eq!(accent_tint, rgba_color(tokens.color.accent.solid), "the accent parts read in the accent ink");
+    assert_ne!(accent_tint, ink_tint);
+    // design: allow[raw-colour/const](a fixed layer keeps the colours it is drawn in: the trial expects the white tint that leaves them unchanged)
+    assert_eq!(fixed_tint, Color32::WHITE, "the fixed parts keep the colours they are drawn in");
+    assert!(ink_layer != accent_layer && accent_layer != fixed_layer && ink_layer != fixed_layer, "each layer has its own texture region");
+
+    assert_eq!(disabled.len(), 1, "a disabled app icon paints one silhouette, got {disabled:?}");
+    let [(silhouette_tex, silhouette_uv, tint)] = disabled[..] else { return };
+    let silhouette = (silhouette_tex, silhouette_uv);
+    assert_eq!(tint, ink, "the silhouette takes the component's one ink");
+    assert!(enabled.iter().all(|(tex, uv, _)| (*tex, *uv) != silhouette), "the silhouette has its own texture");
+
+    let tints: Vec<Color32> = enabled_in_the_disabled_colour.iter().map(|(_, _, tint)| *tint).collect();
+    // design: allow[raw-colour/const](a fixed layer keeps the colours it is drawn in: the trial expects the white tint that leaves them unchanged)
+    assert_eq!(tints, [off, rgba_color(tokens.color.accent.solid), Color32::WHITE], "an enabled icon in the disabled colour keeps its layers");
+
+    // Each run must retain its own geometry, and the fixed run must keep its drawn colour.
+    let layered = icon(LAYERED_NAME);
+    assert!(layered.is_some(), "the layered icon resolves");
+    let Some(layered) = layered else { return };
+    let (body, nib, cap) = ((9, 12), (16, 12), (3, 12));
+    let [plain, accent, fixed] =
+        [Layer::Run { run: 0, class: Class::Ink }, Layer::Run { run: 1, class: Class::Accent }, Layer::Run { run: 2, class: Class::Fixed }]
+            .map(|layer| layered.layer(24.0, 1.0, layer));
+    assert!(texel(&plain, body.0, body.1).a() > 0 && texel(&plain, nib.0, nib.1).a() == 0, "the ink layer holds the plain body only");
+    assert!(texel(&accent, nib.0, nib.1).a() > 0 && texel(&accent, body.0, body.1).a() == 0, "the accent layer holds the nib only");
+    let red = texel(&fixed, cap.0, cap.1);
+    assert!(red.a() > 0 && red.r() > red.g() && red.r() > red.b(), "the fixed layer holds the cap in its own colour: {red:?}");
+    assert!(texel(&fixed, body.0, body.1).a() == 0 && texel(&plain, cap.0, cap.1).a() == 0, "the cap is in no other layer");
+    let silhouette = layered.layer(24.0, 1.0, Layer::Silhouette);
+    for (x, y) in [body, nib, cap] {
+        assert!(texel(&silhouette, x, y).a() > 0, "the disabled silhouette holds every part");
+    }
+
+    // An icon with no classed part paints its ink layer alone.
+    assert_eq!(paint(PLAIN_NAME, DataMode::Full, ink).len(), 1, "a layer with no part paints no quad");
+}
+
+#[trial]
+fn an_app_icons_parts_paint_in_document_order_and_on_and_off_parts_only_in_their_look() {
+    // Original SVG fixtures isolate ordering, visibility and encoding without external artwork.
+    const ORDERED_NAME: &str = concat!("zz_w1_", "ordered");
+    const FEATURES_NAME: &str = concat!("zz_w1_", "features");
+    // Shared nodes consume no run: the two ink bars must stay on opposite sides of the fixed square.
+    const ORDERED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<defs><clipPath id="body"><rect width="24" height="24"/></clipPath></defs>
+<g clip-path="url(#body)"><defs><path class="accent" id="unused" d="M1 1 H2"/></defs><rect x="2" y="8" width="20" height="8"/></g>
+<style>.unused { fill: none }</style>
+<g class="fixed"><rect x="6" y="6" width="12" height="12" fill="#d02020"/><g class="on"><g class="fixed"><circle cx="3" cy="21" r="2"/></g></g><g class="off"><circle cx="21" cy="21" r="2"/></g></g>
+<g><rect x="2" y="10" width="20" height="2"/></g>
+<g class="on"><circle cx="3" cy="3" r="2"/></g>
+<g class="off"><circle cx="21" cy="3" r="2"/></g>
+</svg>"##;
+    // Each feature has its own region, so losing one cannot be masked by another primitive.
+    const FEATURES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<path d="M2 3 H4" fill="none" stroke="black" stroke-width="2" stroke-linecap="round"/>
+<path d="M8 5 V2 H12" fill="none" stroke="black" stroke-width="4" stroke-linejoin="round"/>
+<path d="M15 3 H23" fill="none" stroke="black" stroke-width="2" stroke-dasharray="2 2"/>
+<rect x="2" y="8" width="4" height="4" fill-opacity="0.4"/>
+<path d="M8 12 A3 3 0 0 1 14 12 Z"/>
+<path d="M17 12 C17 6 23 6 23 12 Z"/>
+<rect x="2" y="17" width="6" height="2" transform="rotate(90 5 18)"/>
+<rect x="10" y="16" width="6" height="6" rx="3"/>
+</svg>"##;
+    static SET: AppIcons = AppIcons::new("w1-order", None, &[(ORDERED_NAME, ORDERED), (FEATURES_NAME, FEATURES)]);
+    register_app_icons(&SET);
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    let ink = ink_color(&tokens, Ink::OnPanel);
+    let mut frames = Frames::new();
+    frames.record_paint();
+    let uploads = RefCell::new(Vec::new());
+    let mut paint = |name: &'static str, mode| icon_quads(&mut frames, &tokens, ink, name, mode, &uploads);
+    let enabled = paint(ORDERED_NAME, DataMode::Full);
+    let tints = enabled.iter().map(|(_, _, tint)| *tint).collect::<Vec<_>>();
+    assert_eq!(tints.len(), 3, "the ordered icon paints three runs, got {tints:?}");
+    let [first, fixed, last] = tints[..] else { return };
+    assert_eq!([first, last], [ink, ink], "the ink runs take the ink");
+    assert!(keeps_colours(fixed, ink), "the fixed run's tint keeps the colours it is drawn in: {fixed:?}");
+    let disabled = paint(ORDERED_NAME, DataMode::Dimmed);
+    assert_eq!(disabled.len(), 1);
+    assert!(enabled.iter().all(|(texture, uv, _)| (*texture, *uv) != (disabled[0].0, disabled[0].1)));
+    let ordered = icon(ORDERED_NAME);
+    assert!(ordered.is_some(), "the ordered icon must register");
+    let Some(ordered) = ordered else { return };
+    let runs = [Class::Ink, Class::Fixed, Class::Ink]
+        .into_iter()
+        .enumerate()
+        .map(|(run, class)| ordered.layer(24.0, 1.0, Layer::Run { run: run as u16, class }))
+        .collect::<Vec<_>>();
+    let page_size = |texture: TextureId| {
+        uploads.borrow().iter().find_map(|(id, pos, img)| (*id == texture && pos.is_none()).then_some(img.size)).unwrap_or([512, 512])
+    };
+    for ((texture, uv, _), expected) in enabled.iter().zip(&runs) {
+        let [pw, ph] = page_size(*texture);
+        let px = (uv.min.x * pw as f32).round() as usize;
+        let py = (uv.min.y * ph as f32).round() as usize;
+        assert!(
+            uploads.borrow().iter().any(|(id, pos, image)| id == texture && *pos == Some([px, py]) && image.as_ref() == expected),
+            "the painted textures follow document order"
+        );
+    }
+    assert!(texel(&runs[0], 3, 14).a() > 0 && texel(&runs[0], 3, 3).a() == 0);
+    assert!(texel(&runs[1], 12, 14).r() > texel(&runs[1], 12, 14).g());
+    assert!(texel(&runs[2], 12, 10).a() > 0 && texel(&runs[2], 12, 14).a() == 0);
+    assert!(runs.iter().any(|run| texel(run, 3, 3).a() > 0), "the enabled look holds the on group");
+    assert!(runs.iter().all(|run| texel(run, 21, 3).a() == 0), "no enabled texture holds the off group");
+    let silhouette = ordered.layer(24.0, 1.0, Layer::Silhouette);
+    assert!(texel(&silhouette, 3, 3).a() == 0 && texel(&silhouette, 21, 3).a() > 0);
+    assert!(runs.iter().any(|run| texel(run, 3, 21).a() > 0), "fixed parts inherit their colour inside visibility wrappers");
+    assert!(runs.iter().all(|run| texel(run, 21, 21).a() == 0), "the fixed class cannot reveal an off group");
+    assert!(texel(&silhouette, 3, 21).a() == 0 && texel(&silhouette, 21, 21).a() > 0);
+
+    assert_eq!(paint(FEATURES_NAME, DataMode::Full).len(), 1);
+    assert_eq!(paint(FEATURES_NAME, DataMode::Dimmed).len(), 1);
+    let features = icon(FEATURES_NAME);
+    assert!(features.is_some(), "the feature icon must register");
+    let Some(features) = features else { return };
+    let silhouette = features.layer(24.0, 1.0, Layer::Silhouette);
+    let run = features.layer(24.0, 1.0, Layer::Run { run: 0, class: Class::Ink });
+    assert_eq!(run, silhouette, "every feature survives splitting");
+    assert!(texel(&silhouette, 1, 3).a() > texel(&silhouette, 0, 3).a(), "round caps extend the segment");
+    assert!(texel(&silhouette, 7, 1).a() > texel(&silhouette, 6, 0).a(), "round joins trim the outer corner");
+    assert!(texel(&silhouette, 15, 3).a() > texel(&silhouette, 18, 3).a(), "dashes leave gaps");
+    assert!(texel(&silhouette, 3, 9).a() > 0 && texel(&silhouette, 3, 9).a() < texel(&silhouette, 13, 19).a(), "fill opacity survives splitting");
+    for (x, y) in [(11, 10), (20, 10), (5, 16), (13, 19)] {
+        assert!(texel(&silhouette, x, y).a() > 0, "arcs, cubics, rotation and rounded rectangles retain their regions");
+    }
+    assert!(texel(&silhouette, 2, 18).a() == 0, "rotation moves the horizontal rectangle");
+    assert!(texel(&silhouette, 10, 16).a() < texel(&silhouette, 13, 19).a(), "rounded rectangles trim the corner");
+}
+
+#[trial]
+fn encoded_app_icons_paint_through_draw_and_invalid_siblings_stay_out_of_the_index() {
+    // Encoding conversion must serve both split documents and the stroke-scaled original silhouette.
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    let ink = ink_color(&tokens, Ink::OnPanel);
+    let mut frames = Frames::new();
+    frames.record_paint();
+    let uploads = RefCell::new(Vec::new());
+    let mut paint = |name: &'static str, mode| icon_quads(&mut frames, &tokens, ink, name, mode, &uploads);
+    const UTF16_NAME: &str = concat!("zz_w1_", "utf16");
+    const LATIN1_NAME: &str = concat!("zz_w1_", "latin1");
+    const MIXED_NAME: &str = concat!("zz_w1_", "mixed");
+    const NESTED_NAME: &str = concat!("zz_w1_", "nested");
+    const BROKEN_NAME: &str = concat!("zz_w1_", "broken");
+    const ENCODING_NAME: &str = concat!("zz_w1_", "encoding");
+    const GZIP_NAME: &str = concat!("zz_w1_", "gzip");
+    const LARGE_NAME: &str = concat!("zz_w1_", "large");
+    const MIXED: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g><rect width="24" height="24"/><g class="fixed"><circle cx="12" cy="12" r="4"/></g><path d="M2 12 H22"/></g></svg>"#;
+    const NESTED: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g class="accent"><g class="fixed"><circle cx="12" cy="12" r="4"/></g></g></svg>"#;
+    let utf16 = "<?xml version='1.0' encoding='UTF-16'?><svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><title>caf\u{e9}</title><path d='M4 12 H20' fill='none' stroke='black' stroke-width=\"2\"/></svg>";
+    let utf16: &'static [u8] =
+        Box::leak([0xff, 0xfe].into_iter().chain(utf16.encode_utf16().flat_map(u16::to_le_bytes)).collect::<Vec<_>>().into_boxed_slice());
+    const LATIN1: &[u8] = b"<?xml version='1.0' encoding='ISO-8859-1'?><svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><title>caf\xe9</title><path d='M4 12 H20' fill='none' stroke='black' stroke-width=\"2\"/></svg>";
+    let mut large = b"<?xml version='1.0' encoding='ISO-8859-1'?><svg><title>".to_vec();
+    large.extend(std::iter::repeat_n(0xe9, (1 << 19) + 1));
+    large.extend_from_slice(b"</title></svg>");
+    let icons = Box::leak(
+        vec![
+            (UTF16_NAME, utf16),
+            (LATIN1_NAME, LATIN1),
+            (MIXED_NAME, MIXED),
+            (NESTED_NAME, NESTED),
+            (BROKEN_NAME, b"<svg><g>".as_slice()),
+            (ENCODING_NAME, b"<svg>\xff</svg>".as_slice()),
+            (GZIP_NAME, b"\x1f\x8b".as_slice()),
+            (LARGE_NAME, Box::leak(large.into_boxed_slice())),
+        ]
+        .into_boxed_slice(),
+    );
+    let encoded = Box::leak(Box::new(AppIcons::new("w1-encodings", Some(2.0), icons)));
+    register_app_icons(encoded);
+    for refused in [MIXED_NAME, NESTED_NAME, BROKEN_NAME, ENCODING_NAME, GZIP_NAME, LARGE_NAME] {
+        assert!(icon(refused).is_none(), "an invalid sibling must not enter the name index");
+    }
+    for name in [UTF16_NAME, LATIN1_NAME] {
+        assert_eq!(paint(name, DataMode::Full).len(), 1, "a valid encoded sibling paints through Draw");
+        assert_eq!(paint(name, DataMode::Dimmed).len(), 1, "stroke scaling accepts the encoded silhouette");
+        let encoded = icon(name);
+        assert!(encoded.is_some(), "a valid encoded sibling must register");
+        let Some(encoded) = encoded else { return };
+        let silhouette = encoded.layer(24.0, 1.0, Layer::Silhouette);
+        assert!(silhouette.pixels.iter().any(|pixel| pixel.a() > 0));
+    }
+    assert_eq!(mask(UTF16_NAME), mask(LATIN1_NAME), "encodings preserve the same geometry");
+}
+
+#[trial]
+fn app_icons_are_parsed_at_their_first_lookup_and_a_later_set_draws_a_name_no_earlier_document_could() {
+    const DRAWN_NAME: &str = concat!("zz_l16_", "drawn");
+    const UNUSED_NAME: &str = concat!("zz_l16_", "unused");
+    const BROKEN_NAME: &str = concat!("zz_l16_", "broken");
+    const LAZY_SET: AppIcons = AppIcons {
+        name: "l16-lazy",
+        stroke_width: None,
+        icons: &[(DRAWN_NAME, DISC), (UNUSED_NAME, SQUARE), (BROKEN_NAME, b"<svg><g>")],
+        fills: &[],
+    };
+    const LATER_SET: AppIcons = AppIcons { name: "l16-later", stroke_width: None, icons: &[(BROKEN_NAME, SQUARE)], fills: &[] };
+
+    register_app_icons(&LAZY_SET);
+    assert_eq!(icons_split(LAZY_SET.name), 0, "registration parses no document");
+    assert!(icon(DRAWN_NAME).is_some());
+    assert_eq!(icons_split(LAZY_SET.name), 1, "a lookup parses only the icon it names");
+    let drawn = mask(DRAWN_NAME);
+    assert!(drawn.is_some_and(|mask| mask.pixels.iter().any(|texel| texel.a() > 0)));
+    assert_eq!(icons_split(LAZY_SET.name), 1, "drawing the icon parses no other icon");
+
+    assert_eq!(icon(BROKEN_NAME), None, "an invalid document is refused at its lookup");
+    assert_eq!(icons_split(LAZY_SET.name), 2);
+    register_app_icons(&LATER_SET);
+    let later = mask(BROKEN_NAME);
+    assert!(later.is_some(), "a later set draws a name no earlier document could draw");
+    assert_eq!(later, mask(UNUSED_NAME), "the later set's own document is drawn");
+}
+
+/// Whether `tint` leaves every colour it multiplies as it is (`ink` and a red, a green and a blue), as a fixed part's
+/// tint must for the part to keep the colours it is drawn in.
+fn keeps_colours(tint: Color32, ink: Color32) -> bool {
+    [ink, Color32::from_rgb(208, 32, 32), Color32::from_rgb(10, 200, 30), Color32::from_rgb(30, 60, 220)]
+        .into_iter()
+        .all(|drawn| tint * drawn == drawn)
+}
+
+/// The textured quads `name` paints in `mode` under `ink`, first to last; the images they upload go to `uploads`.
+type TextureUploads = RefCell<Vec<(TextureId, Option<[usize; 2]>, std::sync::Arc<ColorImage>)>>;
+
+fn icon_quads(
+    frames: &mut Frames,
+    tokens: &UiTokens,
+    ink: Color32,
+    name: &'static str,
+    mode: DataMode,
+    uploads: &TextureUploads,
+) -> Vec<(TextureId, Rect, Color32)> {
+    let spec = IconSpec::svg(IconId::from(std::borrow::Cow::Borrowed(name))).color(StyleColor(ink));
+    let record = RefCell::new(PaintRecord::default());
+    frames.frame(Vec::new(), |ui| {
+        let env = DrawEnv { tokens, direction: Direction::Ltr, ink: Ink::OnPanel, mark: FlagMark::default() };
+        Draw::new(ui.painter(), &record, env).data(mode).icon(Rect::from_min_size(pos2(10.0, 10.0), vec2(24.0, 24.0)), &spec);
+    });
+    let Some(output) = frames.take_paint() else { return Vec::new() };
+    let shapes = output.shapes.iter().map(|clipped| clipped.shape.clone()).collect::<Vec<_>>();
+    let quads = textured(&shapes);
+    for (texture, _, _) in &quads {
+        if let Some(deltas) = output.textures_delta.set.get(texture) {
+            for delta in deltas {
+                let egui::ImageData::Color(image) = &delta.image;
+                uploads.borrow_mut().push((*texture, delta.pos, std::sync::Arc::clone(image)));
+            }
+        }
+    }
+    output.drop_without_applying_deltas();
+    quads
+}
+
+/// The tints of the textured shapes `name` paints under the tint `color`, first to last.
+fn painted(name: &'static str, color: Color32) -> Vec<Color32> {
+    let Some(svg) = icon(name) else { return Vec::new() };
+    let square = Rect::from_min_size(pos2(10.0, 10.0), vec2(24.0, 24.0));
+    textured(&Frames::new().frame_shapes(|ui| svg.paint(ui.painter(), square, color))).into_iter().map(|(_, _, tint)| tint).collect()
+}
+
+#[trial]
+fn an_icon_with_a_fill_keeps_its_colour_under_the_tint() {
+    register_app_icons(&FILLED_SET);
+    let [r, g, b, a] = FILL_COLOR;
+    let fill = Color32::from_rgba_unmultiplied(r, g, b, a);
+    // design: allow[raw-colour/const](white is the tint that leaves colours unchanged: the fill keeps its colour under it too)
+    for tint in [Color32::from_rgb(10, 200, 30), Color32::WHITE] {
+        assert_eq!(painted(FILLED_NAME, tint), [fill, tint], "the fill keeps its colour and the icon takes the tint");
+    }
+    let tint = Color32::from_rgb(10, 200, 30);
+    assert_eq!(painted(CATALOG_NAME, tint), [tint], "an icon with no fill paints the icon only");
+}
+
+/// An icon painted in a control with fractional bounds lands on whole pixels inside the control.
+#[trial]
+fn an_icon_in_fractional_bounds_stays_inside_them() {
+    let Some(svg) = icon(CATALOG_NAME) else { return };
+    for square in [
+        Rect::from_min_size(pos2(10.6, 10.6), vec2(13.6, 13.6)),
+        Rect::from_min_size(pos2(10.4, 20.3), vec2(13.5, 13.5)),
+        Rect::from_min_size(pos2(3.5, 3.5), vec2(0.6, 0.6)),
+        Rect::from_min_max(pos2(10.1, 10.1), pos2(10.9, 10.9)),
+    ] {
+        let inks = LayerInks::Single(Color32::from_rgb(10, 200, 30));
+        let shapes = Frames::new().frame_shapes(|ui| svg.paint_layers(ui.painter(), square, inks));
+        let drawn: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(rect) if shape.texture_id() != TextureId::default() => Some(rect.rect),
+                Shape::Mesh(mesh) if mesh.texture_id != TextureId::default() => Some(mesh.calc_bounds()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(drawn.len(), 1, "{square:?} paints the icon once");
+        for rect in drawn {
+            assert_eq!((rect.min.round(), rect.max.round()), (rect.min, rect.max), "{rect:?} is on whole pixels");
+            if square.width() >= 1.0 {
+                assert!(square.contains_rect(rect), "{rect:?} stays inside {square:?}");
+            } else {
+                assert!(rect.contains(square.center()), "{rect:?} is the pixel at the centre of {square:?}");
+            }
+        }
+    }
+}
+
+/// A glyph that paints a dot with a painter and a question mark as text when a `Draw` paints it.
+#[derive(crate::contract::MemoProps)]
+struct MarkGlyph;
+
+impl MarkGlyph {
+    fn run(color: Color32) -> TextRun<'static> {
+        TextRun::new("?").role(TypeRole::Caption).color(StyleColor(color))
+    }
+}
+
+impl Glyph for MarkGlyph {
+    fn paint(&self, painter: &Painter, _tokens: &UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
+        painter.circle_filled(rect.center(), rect.width() / 4.0, color);
+    }
+
+    fn paint_draw(&self, draw: &Draw<'_>, rect: Rect, color: Color32, _mirrored: bool) {
+        let layout = draw.layout(&Self::run(color), f32::INFINITY);
+        draw.galley(rect.center() - layout.size() / 2.0, &layout);
+    }
+}
+
+/// A glyph that implements `paint` only.
+#[derive(crate::contract::MemoProps)]
+struct DotGlyph;
+
+impl Glyph for DotGlyph {
+    fn paint(&self, painter: &Painter, _tokens: &UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
+        painter.circle_filled(rect.center(), rect.width() / 4.0, color);
+    }
+}
+
+/// A glyph that implements `paint_draw` lays its text out through the `Draw` of the component that shows it, in the
+/// theme's type; `paint_icon`, which has no `Draw`, paints it with `paint`, and a glyph that implements `paint` only
+/// paints as before.
+#[trial]
+fn a_glyph_that_paints_with_draw_lays_out_text_in_the_themes_type() {
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    let rect = Rect::from_min_max(pos2(10.0, 10.0), pos2(34.0, 34.0));
+    let color = ink_color(&tokens, Ink::OnPanel);
+    let mut frames = Frames::new();
+    let env = DrawEnv { tokens: &tokens, direction: Direction::Ltr, ink: Ink::OnPanel, mark: FlagMark::default() };
+    let (asks, dot) = (MarkGlyph, DotGlyph);
+    let mut theme_font = None;
+    let record = RefCell::new(PaintRecord::default());
+    let drawn = frames.frame_shapes(|ui| {
+        let draw = Draw::new(ui.painter(), &record, env);
+        theme_font = draw.layout(&MarkGlyph::run(color), f32::INFINITY).galley.job.sections.first().map(|section| section.format.font_id.clone());
+        draw.icon(rect, &IconSpec::glyph(&asks));
+    });
+    let texts: Vec<_> = drawn.iter().filter_map(|shape| if let Shape::Text(text) = shape { Some(text) } else { None }).collect();
+    assert_eq!(texts.len(), 1, "the glyph paints its mark as one text run, got {drawn:?}");
+    let text = texts[0];
+    assert_eq!(text.galley.text(), "?");
+    assert!(rect.contains_rect(text.visual_bounding_rect()), "the mark lies inside the icon");
+    assert!(theme_font.is_some());
+    assert_eq!(text.galley.job.sections.first().map(|section| section.format.font_id.clone()), theme_font, "the mark is in the theme's caption type");
+    assert!(!drawn.iter().any(|shape| matches!(shape, Shape::Circle(_))), "the painter fallback is not painted as well");
+
+    let raw = frames.frame_shapes(|ui| paint_icon(ui.painter(), &tokens, Direction::Ltr, rect, &IconSpec::glyph(&asks)));
+    assert!(raw.iter().any(|shape| matches!(shape, Shape::Circle(_))), "paint_icon paints the glyph with its painter");
+    assert!(!raw.iter().any(|shape| matches!(shape, Shape::Text(_))));
+
+    let record = RefCell::new(PaintRecord::default());
+    let plain = frames.frame_shapes(|ui| Draw::new(ui.painter(), &record, env).icon(rect, &IconSpec::glyph(&dot)));
+    let circles: Vec<_> = plain.iter().filter_map(|shape| if let Shape::Circle(circle) = shape { Some(circle) } else { None }).collect();
+    assert_eq!(circles.len(), 1, "a glyph with no Draw path paints with its painter, got {plain:?}");
+    assert!(rect.contains(circles[0].center), "inside the icon");
+}

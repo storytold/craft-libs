@@ -179,6 +179,8 @@ fn deflate_roundtrips_integer_and_float() {
     raw.white = vec![1.0];
     for half in [false, true] {
         let bytes = write_dng(&raw, &DngWriteOptions { compression: DngCompression::Deflate { tile: 32, half }, ..Default::default() }).unwrap();
+        let tiff = craft_tiff::Tiff::parse(&bytes).unwrap();
+        assert_eq!(tiff.ifds[0].value(t::WHITE_LEVEL), Some(&Value::Long(vec![1, 1, 1])));
         let back = decode(&bytes).unwrap();
         let RawData::F32(b) = &back.data else { panic!("float data expected") };
         for (a, b) in vals.iter().zip(b) {
@@ -586,7 +588,7 @@ fn non_finite_float_samples_decode_as_levels() {
     }
     raw.data = RawData::F32(vals.clone());
     raw.black = BlackLevel::uniform(0.0);
-    raw.white = vec![0.75];
+    raw.white = vec![2.0];
     for compression in [DngCompression::Uncompressed, DngCompression::Deflate { tile: 16, half: false }] {
         let bytes = write_dng(&raw, &DngWriteOptions { compression, ..Default::default() }).unwrap();
         let img = decode(&bytes).unwrap();
@@ -594,7 +596,7 @@ fn non_finite_float_samples_decode_as_levels() {
         let RawData::F32(got) = &img.data else { panic!("float data expected") };
         for (a, b) in vals.iter().zip(got) {
             let want = match *a {
-                f32::INFINITY => 0.75,
+                f32::INFINITY => 2.0,
                 v if v.is_finite() => v,
                 _ => 0.0,
             };
@@ -602,6 +604,47 @@ fn non_finite_float_samples_decode_as_levels() {
         }
         assert!(got.iter().all(|v| v.is_finite()));
     }
+}
+
+#[test]
+fn integer_fractional_white_level_is_rounded() {
+    let mut raw = synthetic(16, 12, None, 1);
+    raw.white = vec![16383.5];
+    let bytes = write_dng(&raw, &DngWriteOptions::default()).unwrap();
+    let tiff = craft_tiff::Tiff::parse(&bytes).unwrap();
+    assert_eq!(tiff.ifds[0].value(t::WHITE_LEVEL), Some(&Value::Long(vec![16384])));
+
+    let mut rgb = synthetic(16, 12, None, 3);
+    rgb.white = vec![16383.5, 16384.4, 4095.5];
+    let bytes = write_dng(&rgb, &DngWriteOptions::default()).unwrap();
+    let tiff = craft_tiff::Tiff::parse(&bytes).unwrap();
+    assert_eq!(tiff.ifds[0].value(t::WHITE_LEVEL), Some(&Value::Long(vec![16384, 16384, 4096])));
+}
+
+#[test]
+fn fractional_white_level_is_rejected() {
+    let mut raw = synthetic(16, 12, None, 1);
+    raw.data = RawData::F32(vec![0.5; 16 * 12]);
+    for bad in [0.75, 1.0 / 32768.0, 1.5, 0.0, -1.0, 1e-5, f32::NAN] {
+        raw.white = vec![bad];
+        let err = write_dng(&raw, &DngWriteOptions::default()).unwrap_err();
+        assert!(
+            matches!(err, craft_raw::RawError::Unsupported(ref msg) if msg.contains("fractional white level")),
+            "failed to reject bad white: {bad}"
+        );
+    }
+}
+
+#[test]
+fn float_white_level_above_long_range_is_rejected() {
+    let mut raw = synthetic(16, 12, None, 1);
+    raw.data = RawData::F32(vec![0.5; 16 * 12]);
+    raw.white = vec![u32::MAX as f32];
+    let err = write_dng(&raw, &DngWriteOptions::default()).unwrap_err();
+    assert!(matches!(err, craft_raw::RawError::Unsupported(ref msg) if msg.contains("white level above LONG range")));
+    raw.white = vec![u32::MAX as f32 + 1000.0];
+    let err = write_dng(&raw, &DngWriteOptions::default()).unwrap_err();
+    assert!(matches!(err, craft_raw::RawError::Unsupported(ref msg) if msg.contains("white level above LONG range")));
 }
 
 #[test]
@@ -749,6 +792,7 @@ fn malformed_profile_look_tags_are_ignored() {
 }
 
 /// Lossless JPEG XL codestream of `px` (`w × h × cpp` interleaved), 16-bit unless `eight`.
+#[cfg(feature = "jxl")]
 fn jxl_encode(px: &[u16], w: usize, h: usize, cpp: usize, eight: bool) -> Vec<u8> {
     use zune_core::bit_depth::BitDepth;
     use zune_core::colorspace::ColorSpace;
@@ -765,6 +809,7 @@ fn jxl_encode(px: &[u16], w: usize, h: usize, cpp: usize, eight: bool) -> Vec<u8
 }
 
 /// A bare codestream wrapped in the ISO-BMFF container (signature, `ftyp`, `jxlc`).
+#[cfg(feature = "jxl")]
 fn jxl_container(cs: &[u8]) -> Vec<u8> {
     let mut b = vec![0, 0, 0, 0x0c, b'J', b'X', b'L', b' ', 0x0d, 0x0a, 0x87, 0x0a, 0, 0, 0, 0x14];
     b.extend_from_slice(b"ftypjxl \0\0\0\0jxl ");
@@ -777,6 +822,7 @@ fn jxl_container(cs: &[u8]) -> Vec<u8> {
 /// A tiled JPEG XL raw IFD of `px`. Edge tiles alternate between being coded at their in-image size
 /// and padded to the nominal tile size (with junk the decoder must drop); tiles alternate between bare
 /// codestreams and containers.
+#[cfg(feature = "jxl")]
 fn jxl_tiled(px: &[u16], w: usize, h: usize, cpp: usize, bits: u16, cfa: bool, tile: (usize, usize)) -> IfdBuilder {
     let (tw, th) = tile;
     let mut tiles = Vec::new();
@@ -804,6 +850,7 @@ fn jxl_tiled(px: &[u16], w: usize, h: usize, cpp: usize, bits: u16, cfa: bool, t
 }
 
 #[test]
+#[cfg(feature = "jxl")]
 fn jpeg_xl_tiles_decode_bit_exactly() {
     let (w, h) = (37, 29);
     // LinearRaw 3 × 16-bit, the full code range
@@ -831,6 +878,7 @@ fn jpeg_xl_tiles_decode_bit_exactly() {
 }
 
 #[test]
+#[cfg(feature = "jxl")]
 fn malformed_jpeg_xl_tiles_are_errors() {
     use craft_raw::RawError;
     let (w, h) = (16, 16);
@@ -868,6 +916,7 @@ fn malformed_jpeg_xl_tiles_are_errors() {
 
 /// One undecodable tile makes the whole image an error: it is never returned with a black tile.
 #[test]
+#[cfg(feature = "jxl")]
 fn a_jpeg_xl_tile_that_fails_is_an_error_for_the_image() {
     use craft_raw::RawError;
     let (w, h) = (32, 16);
@@ -890,6 +939,7 @@ fn a_jpeg_xl_tile_that_fails_is_an_error_for_the_image() {
 /// about twice what one plane may use, and is an error rather than an allocation the header asks
 /// for. The same samples without the alpha channel decode.
 #[test]
+#[cfg(feature = "jxl")]
 fn jpeg_xl_tiles_beyond_their_decode_budget_are_errors() {
     use craft_raw::RawError;
     use zune_core::bit_depth::BitDepth;
@@ -911,6 +961,7 @@ fn jpeg_xl_tiles_beyond_their_decode_budget_are_errors() {
 }
 
 #[test]
+#[cfg(feature = "jxl")]
 fn jpeg_xl_preview_ifd_is_offered() {
     let raw = synthetic(16, 16, Some(Cfa::bayer("RGGB").unwrap()), 1);
     let RawData::U16(px) = &raw.data else { unreachable!() };

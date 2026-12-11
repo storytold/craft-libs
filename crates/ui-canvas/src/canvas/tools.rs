@@ -1,0 +1,1141 @@
+//! The view tools (Hand, Zoom, Rotate View) and the view commands.
+//!
+//! A view tool never writes the app's view. It computes the view the gesture asks for from the canvas's
+//! [`CanvasSpace`](super::CanvasSpace) and sets it with [`ToolContext::set_view`](super::ToolContext::set_view):
+//! [`ToolHost::run`](super::ToolHost::run) reports it in [`ToolHostResponse::view`](super::ToolHostResponse::view) and
+//! the app copies it into its own view (through a [`ZoomAnimation`](super::ZoomAnimation) when the response says the
+//! change eases).
+
+use super::navigate::{BirdsEyeView, FlickPan, NavigationOptions, PanRest, pan, whole_device_pixels};
+use super::readout::angle_row;
+use super::rotate::ViewTurn;
+use super::zoom_motion::{EaseToken, HoldZoom, ZoomDrag};
+use super::{CanvasTool, CanvasWords, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
+use crate::primitives::{Draw, PaintShape, StrokeWidth};
+use crate::runtime::env::Label;
+use craft_behavior::canvas::zoom;
+use craft_behavior::geometry::crop::normalized_angle;
+use craft_behavior::kurbo::{Rect, Size, Vec2};
+use craft_behavior::{CancelReason, CanvasView, Cursor, PaintedCursor, ZoomScheme};
+use craft_behavior::{PointerButton, PointerKind};
+use craft_keymap::{Key, Mods};
+use egui::Pos2;
+
+/// The rotation step of the Rotate View commands, in degrees.
+const ROTATE_STEP_DEG: f64 = 15.0;
+
+/// The room Fit Artboard on Screen leaves around the board on each side, in points.
+const ARTBOARD_MARGIN: Vec2 = Vec2::new(30.0, 30.0);
+
+/// The room Fit Layers on Screen leaves around the layers' bounds, in points.
+const LAYERS_MARGIN: Vec2 = Vec2::new(20.0, 20.0);
+
+/// The room Fit on Screen leaves around the document on each side, in points, for a target no canvas fits; a canvas
+/// fits with the theme's `space.inset.fit`.
+const FIT_MARGIN: f64 = 20.0;
+
+/// Photoshop's default Screen Resolution (Preferences, Units & Rulers), in pixels per inch.
+const SCREEN_PPI: f64 = 72.0;
+
+/// The policy for initial fitting and Fit on Screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ViewFit {
+    /// Keeps the editor margin and fit ceiling.
+    #[default]
+    Editor,
+    /// Uses zero margin and may fill up to the scoped zoom ceiling.
+    EdgeToEdge,
+}
+
+/// How far a view with Overscroll off scrolls a document larger than it. A document smaller than the view is centred
+/// either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ScrollBounds {
+    /// Up to the document's edges.
+    #[default]
+    Document,
+    /// Image pasteboard bounds: an upright image overflowing either axis may pan on both axes until
+    /// 100 screen points (or the whole shorter image) remain visible. Select the same policy on the scroll bars.
+    Image,
+    /// Up to the room editor fitting leaves past each edge, as a slide or page editor's, so a zoomed-in document's
+    /// edge can still show with that room beside it, and a zoom out about a point near an edge keeps the point.
+    /// [`ViewFit::EdgeToEdge`] leaves no room.
+    FitMargin,
+    /// Up to the room fitting the whole document edge to edge leaves past each edge (a slide show's letterbox), so a
+    /// zoomed-in document always covers the picture the fitted one filled and never leaves its edge inside it.
+    Fitted,
+}
+
+/// Points along each edge of a canvas's view that chrome drawn over it covers, such as a document window's scroll
+/// bars along the bottom and right edges. Fitting and the Overscroll-off clamp keep the document in the part they
+/// leave; the view's rect stays the whole canvas, so the pasteboard and the picture still draw under the chrome.
+/// Default: nothing covered.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct CoveredEdges {
+    /// Points covered along the left edge.
+    pub left: f32,
+    /// Points covered along the top edge.
+    pub top: f32,
+    /// Points covered along the right edge.
+    pub right: f32,
+    /// Points covered along the bottom edge.
+    pub bottom: f32,
+}
+
+impl CoveredEdges {
+    /// `left`, `top`, `right` and `bottom` points covered.
+    pub const fn new(left: f32, top: f32, right: f32, bottom: f32) -> Self {
+        CoveredEdges { left, top, right, bottom }
+    }
+
+    /// The part of `rect` they leave, or `rect` itself when an edge is negative or not finite or they would leave no
+    /// area.
+    pub fn uncovered(&self, rect: egui::Rect) -> egui::Rect {
+        let edges = [self.left, self.top, self.right, self.bottom];
+        if edges.iter().any(|e| !e.is_finite() || *e < 0.0) {
+            return rect;
+        }
+        let inner = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + self.left, rect.top() + self.top),
+            egui::pos2(rect.right() - self.right, rect.bottom() - self.bottom),
+        );
+        if inner.width() > 0.0 && inner.height() > 0.0 { inner } else { rect }
+    }
+}
+
+/// Runs `f` on `view` as if its rect were the part `covered` leaves, then gives the view back its whole rect, moved so
+/// the document stays where `f` put it on screen.
+pub(crate) fn in_uncovered(view: &mut CanvasView, covered: CoveredEdges, f: impl FnOnce(&mut CanvasView)) {
+    let whole = view.rect;
+    let mut inner = uncovered_view(view, covered);
+    if inner.rect == whole {
+        f(view);
+        return;
+    }
+    f(&mut inner);
+    *view = with_whole_rect(&inner, whole);
+}
+
+/// `view` as if its rect were the part `covered` leaves, showing the document where `view` does: its centre is the
+/// document point shown at that part's centre.
+pub(crate) fn uncovered_view(view: &CanvasView, covered: CoveredEdges) -> CanvasView {
+    let mut inner = *view;
+    inner.rect = covered.uncovered(view.rect);
+    inner.center += view.unmap_vec(inner.rect.center() - view.rect.center());
+    inner
+}
+
+/// [`uncovered_view`] undone: `inner` given back its `whole` rect, showing the document where `inner` does.
+pub(crate) fn with_whole_rect(inner: &CanvasView, whole: egui::Rect) -> CanvasView {
+    let mut view = *inner;
+    view.rect = whole;
+    view.center -= inner.unmap_vec(inner.rect.center() - whole.center());
+    view
+}
+
+/// What the view commands act on: the document's size and the facts some commands need. The app gives it to
+/// [`Canvas::document`](super::Canvas::document); a command whose fact is absent is disabled
+/// ([`ViewCommands::available`]). Fit Layers reads the layers' bounds from [`LayerBounds`] instead, which only the
+/// command runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ViewTarget {
+    /// The document's size, in document units.
+    pub document: Size,
+    /// The artboard Fit Artboard on Screen shows (the active layer's board, else the last one), in document units.
+    pub artboard: Option<Rect>,
+    /// The document's resolution in pixels per inch, for Print Size.
+    pub ppi: Option<f64>,
+    /// The screen resolution Print Size shows the document at, in pixels per inch (Preferences, Units & Rulers).
+    /// Default: 72.
+    pub screen_ppi: f64,
+    /// The highest device zoom editor fitting reaches (1 = 100 %). Default: 1, so a document window never opens a small
+    /// document magnified; a full-window dialog can magnify a small image to fill its canvas. Edge-to-edge fitting uses
+    /// the scoped scheme's ceiling instead.
+    pub fit_ceiling: f64,
+    /// The policy shared by initial fitting and Fit on Screen.
+    pub fit: ViewFit,
+    /// How far a view with Overscroll off scrolls past the document's edges. Default: [`ScrollBounds::Document`].
+    pub scroll: ScrollBounds,
+    /// The view's edges that chrome drawn over the canvas covers, which fitting and the Overscroll-off clamp keep the
+    /// document clear of. Default: none.
+    pub covered: CoveredEdges,
+    /// The room editor fitting leaves around the document at each side, in points: the theme's `space.inset.fit` in a
+    /// canvas.
+    pub(crate) fit_margin: f64,
+    pub(crate) fit_margin_override: Option<f64>,
+    /// The rect fitted for a document with no edges.
+    extent: Option<Rect>,
+}
+
+impl ViewTarget {
+    /// Sets the single policy used by initial fitting and Fit on Screen.
+    #[must_use]
+    pub fn fit(mut self, fit: ViewFit) -> Self {
+        self.fit = fit;
+        self
+    }
+
+    /// A document of `size` with no artboard and no resolution.
+    pub fn new(document: Size) -> Self {
+        Self {
+            document,
+            artboard: None,
+            ppi: None,
+            screen_ppi: SCREEN_PPI,
+            fit_ceiling: 1.0,
+            fit: ViewFit::Editor,
+            scroll: ScrollBounds::Document,
+            covered: CoveredEdges::default(),
+            fit_margin: FIT_MARGIN,
+            fit_margin_override: None,
+            extent: None,
+        }
+    }
+
+    /// The view's edges that chrome drawn over the canvas covers (a document window's scroll bars): fitting and the
+    /// Overscroll-off clamp centre the document in what they leave.
+    #[must_use]
+    pub fn covered(mut self, covered: CoveredEdges) -> Self {
+        self.covered = covered;
+        self
+    }
+
+    /// How far a view with Overscroll off scrolls past the document's edges.
+    #[must_use]
+    pub fn scroll(mut self, scroll: ScrollBounds) -> Self {
+        self.scroll = scroll;
+        self
+    }
+
+    /// The room, in points across and down, a view of `room` points with Overscroll off scrolls past each edge of a
+    /// document larger than it.
+    pub(crate) fn scroll_margin(&self, room: (f64, f64)) -> (f64, f64) {
+        let (w, h) = (self.document.width, self.document.height);
+        match (self.scroll, self.fit) {
+            (ScrollBounds::FitMargin, ViewFit::Editor) => (self.fit_margin, self.fit_margin),
+            (ScrollBounds::Fitted, _) if w > 0.0 && h > 0.0 && room.0 > 0.0 && room.1 > 0.0 => {
+                let fit = (room.0 / w).min(room.1 / h);
+                (((room.0 - w * fit) / 2.0).max(0.0), ((room.1 - h * fit) / 2.0).max(0.0))
+            }
+            _ => (0.0, 0.0),
+        }
+    }
+
+    /// A document with no edges: fitting frames the extent, with no overscroll clamp.
+    pub fn unbounded(extent: Rect) -> ViewTarget {
+        ViewTarget { extent: Some(extent), ..Self::new(Size::ZERO) }
+    }
+
+    /// Whether the document has no edges.
+    pub(crate) fn is_unbounded(&self) -> bool {
+        self.extent.is_some()
+    }
+
+    /// The artboard Fit Artboard on Screen shows.
+    #[must_use]
+    pub fn artboard(mut self, artboard: Rect) -> Self {
+        self.artboard = Some(artboard);
+        self
+    }
+
+    /// The document's resolution, for Print Size.
+    #[must_use]
+    pub fn ppi(mut self, ppi: f64) -> Self {
+        self.ppi = Some(ppi);
+        self
+    }
+
+    /// The screen resolution Print Size shows the document at.
+    #[must_use]
+    pub fn screen_ppi(mut self, screen_ppi: f64) -> Self {
+        self.screen_ppi = screen_ppi;
+        self
+    }
+
+    /// The highest device zoom editor fitting reaches.
+    #[must_use]
+    pub fn fit_ceiling(mut self, device: f64) -> Self {
+        self.fit_ceiling = device;
+        self
+    }
+
+    /// The room Fit on Screen leaves around the document on each side, in points.
+    #[must_use]
+    pub fn fit_margin(mut self, margin: f64) -> Self {
+        self.fit_margin = margin;
+        self.fit_margin_override = Some(margin);
+        self
+    }
+
+    /// Print Size's device zoom: the screen resolution over the document's.
+    fn print_zoom(&self) -> Option<f64> {
+        self.ppi.filter(|ppi| ppi.is_finite() && *ppi > 0.0).map(|ppi| self.screen_ppi / ppi).filter(|zoom| zoom.is_finite() && *zoom > 0.0)
+    }
+}
+
+impl From<Size> for ViewTarget {
+    fn from(document: Size) -> Self {
+        Self::new(document)
+    }
+}
+
+/// The bounds Fit Layer(s) on Screen shows (the selected layers' content), in document units, asked only when the
+/// command runs: an app finds them by walking its layers' pixels, which no other pass needs. The app gives it to
+/// [`Canvas::layer_bounds`](super::Canvas::layer_bounds); `None` from it changes nothing.
+pub type LayerBounds<'a> = &'a dyn Fn() -> Option<Rect>;
+
+/// A rect with area, or none.
+fn with_area(rect: Option<Rect>) -> Option<Rect> {
+    rect.map(|rect| rect.abs()).filter(|rect| rect.width() > 0.0 && rect.height() > 0.0)
+}
+
+/// The view commands: the keyboard path of the view tools, of the navigation menu and of the navigation bar's buttons.
+/// [`apply`](Self::apply) is the one place that says what each does to a view, and [`available`](Self::available) when
+/// each can run. The commands are scoped: a canvas container and a full-window dialog can be instances of the
+/// `canvasView` scope, and a fired command goes to the instance that holds the key focus, else the one that held it
+/// last, so a chord acts on the dialog's view while the dialog is open. The zoom commands also fire inside a dialog.
+/// Their chords are defaults: a command the canvas does not offer now leaves its chord to the next binding, and an app
+/// whose own command owns one of them (a word processor's Ctrl+= Subscript) drops or replaces it with
+/// `AppCatalog::replace_defaults`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, craft_ui_macros::CommandSet)]
+#[command(prefix = "canvasView", scope = "canvasView")]
+#[non_exhaustive]
+pub enum ViewCommands {
+    /// Zoom in to the next step of the zoom ladder about the view's centre.
+    #[command(label = "Zoom In", modal = "in_dialogs", default = "Cmd+=", default = "Cmd++")]
+    ZoomIn,
+    /// Zoom out to the previous step of the zoom ladder about the view's centre.
+    #[command(label = "Zoom Out", modal = "in_dialogs", default = "Cmd+-")]
+    ZoomOut,
+    /// Show the whole document.
+    #[command(label = "Fit on Screen", modal = "in_dialogs", default = "Cmd+0")]
+    FitOnScreen,
+    /// Zoom until the document covers the canvas.
+    #[command(label = "Fill Screen")]
+    FillScreen,
+    /// Show the document at 100 percent: one document pixel per device pixel, about the view's centre.
+    #[command(label = "100%", modal = "in_dialogs", default = "Cmd+1")]
+    ActualPixels,
+    /// Show the document at 200 percent about the view's centre.
+    #[command(label = "200%")]
+    TwoHundredPercent,
+    /// Show the document at its print size: the screen resolution over the document's, about the view's centre.
+    /// Disabled without the document's resolution.
+    #[command(label = "Print Size")]
+    PrintSize,
+    /// Show the whole artboard, centred, with room for its name. Disabled without an artboard.
+    #[command(label = "Fit Artboard on Screen")]
+    FitArtboard,
+    /// Show the selected layers' bounds, centred. Disabled without them.
+    #[command(label = "Fit Layer(s) on Screen")]
+    FitLayers,
+    /// Turn the view clockwise on screen by 15 degrees, in a mirrored view too.
+    #[command(label = "Rotate View Clockwise")]
+    RotateClockwise,
+    /// Turn the view counterclockwise on screen by 15 degrees, in a mirrored view too.
+    #[command(label = "Rotate View Counterclockwise")]
+    RotateCounterclockwise,
+    /// Turn the view back to upright.
+    #[command(label = "Reset Rotation")]
+    ResetRotation,
+}
+
+impl ViewCommands {
+    /// Every view command, in menu order.
+    pub const ALL: [ViewCommands; 12] = [
+        ViewCommands::ZoomIn,
+        ViewCommands::ZoomOut,
+        ViewCommands::FitOnScreen,
+        ViewCommands::FillScreen,
+        ViewCommands::ActualPixels,
+        ViewCommands::TwoHundredPercent,
+        ViewCommands::PrintSize,
+        ViewCommands::FitArtboard,
+        ViewCommands::FitLayers,
+        ViewCommands::RotateClockwise,
+        ViewCommands::RotateCounterclockwise,
+        ViewCommands::ResetRotation,
+    ];
+
+    /// Applies the command to `view` for `target` and the layers' bounds `layers` at `pixels_per_point`. Returns whether
+    /// the view changed: a command whose fact is absent changes nothing. Only Fit Layers asks `layers`.
+    pub fn apply(
+        self,
+        view: &mut CanvasView,
+        target: &ViewTarget,
+        layers: Option<LayerBounds<'_>>,
+        pixels_per_point: f32,
+        scheme: &ZoomScheme,
+    ) -> bool {
+        let before = *view;
+        let size = target.document;
+        let zoom_about_centre = |view: &mut CanvasView, device: f64| {
+            zoom::about(view, view.rect.center(), scheme.clamp(device, size), false, pixels_per_point);
+        };
+        match self {
+            ViewCommands::ZoomIn => {
+                zoom::step(view, 1, size, pixels_per_point, scheme);
+            }
+            ViewCommands::ZoomOut => {
+                zoom::step(view, -1, size, pixels_per_point, scheme);
+            }
+            ViewCommands::FitOnScreen => {
+                let (ceiling, margin) = match target.fit {
+                    ViewFit::Editor => (target.fit_ceiling, target.fit_margin),
+                    ViewFit::EdgeToEdge => (scheme.max_device(), 0.0),
+                };
+                if target.is_unbounded() {
+                    if let Some(extent) = with_area(target.extent) {
+                        in_uncovered(view, target.covered, |view| {
+                            zoom::fit_rect_up_to(view, extent, size, pixels_per_point, ceiling, Vec2::new(margin, margin), scheme);
+                        });
+                    }
+                } else {
+                    in_uncovered(view, target.covered, |view| zoom::fit_up_to(view, size, pixels_per_point, ceiling, margin, scheme));
+                }
+            }
+            // A document with no edges has nothing for Fill Screen to cover: its size is a placeholder of zero.
+            ViewCommands::FillScreen if target.is_unbounded() => {}
+            ViewCommands::FillScreen => in_uncovered(view, target.covered, |view| zoom::fill(view, size, pixels_per_point, scheme)),
+            ViewCommands::ActualPixels => zoom_about_centre(view, scheme.hundred),
+            ViewCommands::TwoHundredPercent => zoom_about_centre(view, 2.0 * scheme.hundred),
+            // A document with no edges has no print size and no artboard.
+            ViewCommands::PrintSize | ViewCommands::FitArtboard if target.is_unbounded() => {}
+            ViewCommands::PrintSize => {
+                if let Some(device) = target.print_zoom() {
+                    zoom_about_centre(view, device);
+                }
+            }
+            ViewCommands::FitArtboard => {
+                if let Some(board) = with_area(target.artboard) {
+                    in_uncovered(view, target.covered, |view| zoom::fit_rect(view, board, size, pixels_per_point, ARTBOARD_MARGIN, scheme));
+                }
+            }
+            ViewCommands::FitLayers => {
+                if let Some(bounds) = with_area(layers.and_then(|layers| layers())) {
+                    // A graph's layers are capped by the fit ceiling: the scheme's greatest zoom would let one node
+                    // fill the canvas.
+                    let ceiling = if target.is_unbounded() { target.fit_ceiling } else { scheme.max_device() };
+                    in_uncovered(view, target.covered, |view| {
+                        zoom::fit_rect_up_to(view, bounds, size, pixels_per_point, ceiling, LAYERS_MARGIN, scheme);
+                    });
+                }
+            }
+            ViewCommands::RotateClockwise => view.rotation = normalized_angle(view.rotation + ViewTurn::screen_delta(ROTATE_STEP_DEG, view.flip_x)),
+            ViewCommands::RotateCounterclockwise => {
+                view.rotation = normalized_angle(view.rotation + ViewTurn::screen_delta(-ROTATE_STEP_DEG, view.flip_x));
+            }
+            ViewCommands::ResetRotation => view.rotation = 0.0,
+        }
+        *view != before
+    }
+
+    /// Whether the command can run on `view` for `target` and the layers' bounds `layers`: Zoom In and Zoom Out stop at
+    /// the ends of the zoom range, Print Size needs the document's resolution, Fit Artboard an artboard and Fit Layers
+    /// the layers' bounds, which it does not ask for here.
+    pub fn available(
+        self,
+        view: &CanvasView,
+        target: &ViewTarget,
+        layers: Option<LayerBounds<'_>>,
+        pixels_per_point: f32,
+        scheme: &ZoomScheme,
+    ) -> bool {
+        match self {
+            ViewCommands::ZoomIn | ViewCommands::ZoomOut => self.apply(&mut view.clone(), target, None, pixels_per_point, scheme),
+            ViewCommands::FillScreen => !target.is_unbounded(),
+            ViewCommands::PrintSize => !target.is_unbounded() && target.print_zoom().is_some(),
+            ViewCommands::FitArtboard => !target.is_unbounded() && with_area(target.artboard).is_some(),
+            ViewCommands::FitLayers => layers.is_some(),
+            _ => true,
+        }
+    }
+
+    /// Whether the command changes the zoom or the centre, so it eases under Animated Zoom; the rotate commands only
+    /// turn the view.
+    pub fn zooms(self) -> bool {
+        !matches!(self, ViewCommands::RotateClockwise | ViewCommands::RotateCounterclockwise | ViewCommands::ResetRotation)
+    }
+}
+
+/// A view command an app asks of its canvas ([`Canvas::queued`](super::Canvas::queued)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ViewRequest {
+    /// A command the user gave (a menu row, an action step): it eases under Animated Zoom, as its chord does.
+    Command(ViewCommands),
+    /// The app placing the view (a new or cropped document's fit, a new arrangement's fits): the view jumps there.
+    Place(ViewCommands),
+    /// The app opening a document: Fit on Screen, then the greatest Zoom In / Zoom Out rung not above that fit and not
+    /// above 100 %, never below the document's least zoom ([`ZoomScheme::rung_at_or_below`]). The view jumps there.
+    /// Its command is [`ViewCommands::FitOnScreen`].
+    Open,
+}
+
+impl ViewRequest {
+    /// The view command asked for.
+    pub fn command(self) -> ViewCommands {
+        match self {
+            ViewRequest::Command(command) | ViewRequest::Place(command) => command,
+            ViewRequest::Open => ViewCommands::FitOnScreen,
+        }
+    }
+
+    /// Applies the request to `view` for `target`, as [`ViewCommands::apply`] does. Returns whether the view changed.
+    pub fn apply(
+        self,
+        view: &mut CanvasView,
+        target: &ViewTarget,
+        layers: Option<LayerBounds<'_>>,
+        pixels_per_point: f32,
+        scheme: &ZoomScheme,
+    ) -> bool {
+        let before = *view;
+        let fitted = self.command().apply(view, target, layers, pixels_per_point, scheme);
+        if self != ViewRequest::Open || target.is_unbounded() {
+            return fitted;
+        }
+        in_uncovered(view, target.covered, |view| {
+            let fit = zoom::device(view, pixels_per_point);
+            let device = scheme.rung_at_or_below(fit.min(scheme.hundred), target.document);
+            zoom::about(view, view.rect.center(), device, false, pixels_per_point);
+        });
+        *view != before
+    }
+}
+
+/// The Hand tool: a drag pans the view with the document under the pointer; a release while still moving glides on
+/// with [`FlickPan`] when Flick Panning is on; Escape during the drag puts the view back. It does not autoscroll.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct HandTool {
+    /// The user's navigation choices (Flick Panning).
+    pub options: NavigationOptions,
+    /// The view and pointer when the drag began.
+    start: Option<(CanvasView, Pos2)>,
+    /// The pointer at the previous drag pass: a drag step is the flick's input.
+    last: Pos2,
+    flick: FlickPan,
+    birds_eye: Option<BirdsEyeView>,
+    /// Lent by the momentary set: a secondary press pans too.
+    lent: bool,
+    /// The press's scroll-all-windows choice, reported with every pan of the gesture and of its glide.
+    scroll_all: bool,
+    /// The part of a device pixel the glide's steps have not moved yet.
+    rest: PanRest,
+}
+
+impl HandTool {
+    /// A Hand tool under `options`.
+    pub fn new(options: NavigationOptions) -> Self {
+        Self {
+            options,
+            start: None,
+            last: Pos2::ZERO,
+            flick: FlickPan::default(),
+            birds_eye: None,
+            lent: false,
+            scroll_all: false,
+            rest: PanRest::default(),
+        }
+    }
+
+    /// The captured overview while H was held before the primary mouse press.
+    pub fn birds_eye_view(&self) -> Option<BirdsEyeView> {
+        self.birds_eye
+    }
+
+    /// This tool as the momentary set lends it: a secondary press pans as well.
+    #[must_use]
+    pub(super) fn lent(mut self) -> Self {
+        self.lent = true;
+        self
+    }
+
+    /// Ends a glide: the app's clamp of the view the tool set (Overscroll off) moved it, so the view hit a scroll
+    /// limit.
+    pub fn stop_glide(&mut self) {
+        self.flick.stop();
+    }
+
+    /// Whether a flick glides on.
+    pub(crate) fn is_gliding(&self) -> bool {
+        self.flick.gliding()
+    }
+
+    /// The view after this pass's step of a glide at `now` from `view`, moved by whole device pixels at
+    /// `pixels_per_point`.
+    fn glide(&mut self, view: &CanvasView, now: f64, pixels_per_point: f32) -> Option<CanvasView> {
+        let step = self.flick.advance(now)?;
+        let mut next = *view;
+        self.rest.pan(&mut next, step, pixels_per_point);
+        Some(next)
+    }
+
+    /// The drag's `offset` from its press, in whole device pixels of the canvas's space: the picture moves by whole
+    /// device pixels and stays within half a pixel of the pointer.
+    fn drag_offset(offset: egui::Vec2, cx: &ToolContext<'_>) -> egui::Vec2 {
+        cx.space().map_or(offset, |space| whole_device_pixels(offset, space.pixels_per_point))
+    }
+}
+
+impl CanvasTool for HandTool {
+    fn view_only(&self) -> bool {
+        true
+    }
+
+    fn takes(&self, button: PointerButton, _mods: Mods) -> bool {
+        button == PointerButton::Primary || (self.lent && button == PointerButton::Secondary)
+    }
+
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        if self.start.is_some() || !self.flick.gliding() {
+            return;
+        }
+        let Some(space) = cx.space() else { return };
+        // The glide steps from the view it set, not the shown one, so the parts of a device pixel it keeps add up.
+        if let Some(view) = self.glide(&space.target(), cx.time, space.pixels_per_point) {
+            cx.pan_view(view, self.scroll_all);
+        }
+        if self.flick.gliding() {
+            cx.request_repaint();
+        }
+    }
+
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        self.flick.stop();
+        // Use the retained center so a zero-distance pan cannot report display pixel alignment as movement.
+        // During a zoom ease, a real drag still takes over from the currently displayed view.
+        self.start = cx.space().map(|space| (if space.easing() { space.view } else { space.target() }, pointer.pos));
+        self.last = pointer.pos;
+        self.birds_eye = if pointer.button == PointerButton::Primary && pointer.kind == PointerKind::Mouse && cx.held(Key::H) {
+            cx.space().zip(cx.fit_view()).and_then(|(space, fitted)| BirdsEyeView::new(space.target(), fitted, pointer.pos))
+        } else {
+            None
+        };
+        if let Some(overview) = self.birds_eye {
+            cx.set_view(overview.fitted());
+        }
+        // Chosen here so a Shift released during the drag or the glide does not change where the pan goes.
+        self.scroll_all = self.options.scroll_all_windows || pointer.mods.shift;
+        ToolAction::Claimed
+    }
+
+    fn claims(&self) -> super::ToolClaims {
+        let mut claims = super::ToolClaims::NONE;
+        claims.freeze_wheel = self.birds_eye.is_some();
+        claims
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if let Some(overview) = self.birds_eye.as_mut() {
+            overview.move_to(pointer.pos);
+            cx.request_repaint();
+            return;
+        }
+        let Some((view, from)) = self.start else { return };
+        let delta = pointer.pos - self.last;
+        self.last = pointer.pos;
+        let mut next = view;
+        pan(&mut next, Self::drag_offset(pointer.pos - from, cx));
+        cx.pan_view(next, self.scroll_all);
+        self.flick.drag(pointer.time, delta);
+        if delta != egui::Vec2::ZERO {
+            cx.request_repaint();
+        }
+    }
+
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if let Some(mut overview) = self.birds_eye.take() {
+            overview.move_to(pointer.pos);
+            self.start = None;
+            cx.set_view(overview.restored());
+            return;
+        }
+        let Some((view, from)) = self.start.take() else { return };
+        let mut next = view;
+        pan(&mut next, Self::drag_offset(pointer.pos - from, cx));
+        // Letting go while the pointer still moves starts the glide, whose first step is this pass's.
+        self.flick.release(pointer.time, self.options.flick_panning);
+        let pixels_per_point = cx.space().map_or(0.0, |space| space.pixels_per_point);
+        if let Some(view) = self.glide(&next, pointer.time, pixels_per_point) {
+            next = view;
+        }
+        if self.flick.gliding() {
+            cx.request_repaint();
+        }
+        cx.pan_view(next, self.scroll_all);
+    }
+
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        if let Some(overview) = self.birds_eye.take() {
+            self.start = None;
+            // Escape accepts the temporary Fit; host/focus cancellation restores the pre-gesture view.
+            cx.set_view(if reason == CancelReason::Escape { overview.fitted() } else { overview.original() });
+        }
+        if let Some((view, _)) = self.start.take() {
+            cx.set_view(view);
+        }
+        self.flick.stop();
+    }
+
+    fn key(&mut self, _key: &ToolKey, _cx: &mut ToolContext<'_>) -> bool {
+        self.flick.stop();
+        false
+    }
+
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        let (Some(overview), Some(style)) = (self.birds_eye, cx.style()) else { return };
+        draw.stroke(
+            &PaintShape::Polygon(overview.frame().to_vec()),
+            StrokeWidth::Hairline,
+            style.color(style.tokens.color.overlay.halo.with_alpha(255)),
+        );
+    }
+
+    fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {
+        PaintedCursor::Hand.into()
+    }
+
+    fn autoscrolls(&self) -> bool {
+        false
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the arrow keys and the page keys scroll the view")
+    }
+}
+
+/// The Zoom tool: a click steps the ladder about the clicked point (Alt: out; Zoom Clicked Point to Center centres
+/// it), a press held still zooms continuously ([`HoldZoom`], Animated Zoom only), a drag scrubs or draws a zoom
+/// rectangle ([`ZoomDrag`], Scrubby Zoom, once the pointer is [`ZoomDrag::START`] points away; Shift at the release
+/// snaps a scrub to the nearest rung), which Space moves while held. Space held since the press (Cmd+Space lends the
+/// tool) sizes the rectangle until it is let go. The cursor is the magnifier, with a minus while the tool zooms out. At a
+/// zoom limit the view stays put. The tool reads the document's size from the canvas's
+/// [`CanvasSpace`](super::CanvasSpace) (the size given to [`Canvas::document`](super::Canvas::document)); on a canvas
+/// given no document it does nothing.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct ZoomTool {
+    /// Zoom out instead of in (the tool's zoom-out mode); a held Alt flips it on the selected tool.
+    pub out: bool,
+    /// Lent by the momentary set: the held keys chose the direction, Alt included, so Alt flips nothing.
+    lent: bool,
+    /// The navigation choices the tool reads.
+    pub options: NavigationOptions,
+    hold: Option<HoldZoom>,
+    drag: Option<ZoomDrag>,
+    /// The view, time and screen point of the press in progress.
+    press: Option<(CanvasView, f64, Pos2)>,
+    /// The pointer at the last drag sample.
+    last: Pos2,
+    /// The press is a drag: the host called `drag` (the pointer moved past the arena's slop) and, for a scrub, the
+    /// pointer reached [`ZoomDrag::START`].
+    dragged: bool,
+    /// Space moves the rectangle while held: it was up at the press, or let go since.
+    space_moves: bool,
+    /// An Alt+click zoom-out step whose ease letting go of Alt ends at its target.
+    alt_step: Option<AltStep>,
+}
+
+/// An Alt+click zoom-out step on its way: asked for in the click's release on `canvas`, then easing from the next pass
+/// there as the ease of `token`. Any other ease of that canvas (a view command's, toward the same zoom too) replaced
+/// the step; the passes of other canvases the app runs the same tool on (side-by-side documents) leave it alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct AltStep {
+    token: EaseToken,
+    easing: bool,
+    canvas: Option<egui::Id>,
+}
+
+impl ZoomTool {
+    /// A Zoom tool under `options`.
+    pub fn new(options: NavigationOptions) -> Self {
+        Self {
+            out: false,
+            lent: false,
+            options,
+            hold: None,
+            drag: None,
+            press: None,
+            last: Pos2::ZERO,
+            dragged: false,
+            space_moves: false,
+            alt_step: None,
+        }
+    }
+
+    /// This tool as the momentary set lends it: its direction is final.
+    #[must_use]
+    pub(super) fn lent(mut self) -> Self {
+        self.lent = true;
+        self
+    }
+
+    /// Whether the tool zooms out with `mods` held.
+    fn zooms_out(&self, mods: Mods) -> bool {
+        self.out != (mods.alt && !self.lent)
+    }
+
+    /// One pass of a press in progress, with the pointer at `at`: the hold zooms once past its delay (and then the
+    /// drag has nothing to do), else the drag scrubs or moves the rectangle's corner.
+    fn advance(&mut self, at: Pos2, mods: Mods, time: f64, cx: &mut ToolContext<'_>) {
+        let out = self.zooms_out(mods);
+        let (Some(drag), Some(space)) = (self.drag.as_mut(), cx.space()) else { return };
+        let Some(size) = space.document() else { return };
+        let ppp = space.pixels_per_point;
+        let scheme = space.zoom_scheme();
+        let mut view = space.view;
+        let before = view;
+        let mut waiting = false;
+        let held = match self.hold.as_mut() {
+            Some(hold) => {
+                let held = hold.advance(&mut view, time, out, size, ppp, &scheme);
+                // The press asks for passes while it waits out the delay and while it zooms.
+                waiting = held || hold.waiting(time);
+                held
+            }
+            None => false,
+        };
+        if !held {
+            drag.drag(&mut view, at, size, ppp, &scheme);
+        }
+        if waiting {
+            cx.request_repaint();
+        }
+        if view != before {
+            cx.set_view(view);
+        }
+    }
+
+    /// Letting go of Alt while an Alt+click zoom-out step eases shows the step's target at once, with its anchor: the
+    /// target already keeps the clicked point. Other keys, the pointer and an ease that ended leave the step alone.
+    fn end_alt_step(&mut self, cx: &mut ToolContext<'_>) {
+        let Some(step) = self.alt_step.filter(|step| step.canvas == cx.space().and_then(|space| space.canvas())) else { return };
+        let ours = cx.space().filter(|space| space.ease_token() == Some(step.token));
+        if !cx.mods.alt {
+            self.alt_step = None;
+            if let Some(space) = ours {
+                cx.set_view(space.target());
+            }
+            return;
+        }
+        self.alt_step = match (step.easing, ours.is_some()) {
+            (false, true) => Some(AltStep { easing: true, ..step }),
+            (true, false) => None,
+            _ => Some(step),
+        };
+    }
+
+    /// The zoom rectangle's width and height in document pixels beside the pointer, as the marquee shows its size
+    /// (Scrubby Zoom off). The sides are measured along the screen, so a turned view reads them as drawn. A press held
+    /// still that zooms has no rectangle to size.
+    fn show_readout(&self, cx: &mut ToolContext<'_>) {
+        if self.hold.is_some() {
+            return;
+        }
+        let (Some(rect), Some(space)) = (self.drag.as_ref().and_then(ZoomDrag::rect), cx.space()) else { return };
+        let view = space.view;
+        let side = |to: Pos2| (view.to_doc(to) - view.to_doc(rect.left_top())).hypot().round();
+        let (w, h) = (side(rect.right_top()), side(rect.left_bottom()));
+        let (words, units) = (cx.words::<CanvasWords>(), cx.units());
+        cx.readout(vec![
+            (Label::from(words.crop_width.as_str().to_owned()), units.pixels(w)),
+            (Label::from(words.crop_height.as_str().to_owned()), units.pixels(h)),
+        ]);
+    }
+}
+
+/// The result of a valid click, kept separate from an invalid or unavailable click.
+enum ZoomClick {
+    Changed(CanvasView),
+    AtLimit,
+}
+
+/// A click steps once using the current scheme. A real directional bound is an eligible click;
+/// malformed input or a scheme with no applicable step is not a bound and reports nothing.
+fn click_step(
+    view: &CanvasView,
+    screen: Pos2,
+    out: bool,
+    size: Size,
+    options: &NavigationOptions,
+    pixels_per_point: f32,
+    scheme: &ZoomScheme,
+) -> Option<ZoomClick> {
+    let current = zoom::device(view, pixels_per_point);
+    let (minimum, maximum) = (scheme.min(size), scheme.max_device());
+    let valid_floor = match scheme.floor {
+        craft_behavior::ZoomFloor::ShorterSide(value) | craft_behavior::ZoomFloor::Fixed(value) => value.is_finite() && value > 0.0,
+        craft_behavior::ZoomFloor::ShorterSideWithin { pixels, least, most, .. } => {
+            [pixels, least, most].iter().all(|value| value.is_finite() && *value > 0.0)
+        }
+        _ => false,
+    };
+    if !pixels_per_point.is_finite()
+        || pixels_per_point <= 0.0
+        || !current.is_finite()
+        || current <= 0.0
+        || !view.rect.is_finite()
+        || !view.rect.size().is_finite()
+        || !view.rect.is_positive()
+        || !view.center.x.is_finite()
+        || !view.center.y.is_finite()
+        || !screen.is_finite()
+        || !size.width.is_finite()
+        || size.width <= 0.0
+        || !size.height.is_finite()
+        || size.height <= 0.0
+        || !scheme.hundred.is_finite()
+        || scheme.hundred <= 0.0
+        || !valid_floor
+        || !minimum.is_finite()
+        || minimum <= 0.0
+        || !maximum.is_finite()
+        || maximum < minimum
+        || !scheme.rungs.iter().all(|rung| rung.is_finite() && *rung > 0.0)
+    {
+        return None;
+    }
+    let limit = if out { minimum } else { maximum };
+    let at_limit = (if out { current <= limit } else { current >= limit }) || (current / limit - 1.0).abs() <= 1e-9;
+    // The host may store its zoom in f32, so a view read back at the floor can be rounded to either side.
+    let steps_up_from_minimum = out && options.zoom_out_click_toggles_minimum && (current / minimum - 1.0).abs() <= f64::from(f32::EPSILON);
+    if at_limit && !steps_up_from_minimum {
+        return Some(ZoomClick::AtLimit);
+    }
+    let next = if steps_up_from_minimum {
+        // The first rung above the minimum, also one closer to it than the ladder's 0.1 % rung tolerance.
+        let next = scheme
+            .rungs
+            .iter()
+            .map(|rung| rung * scheme.hundred)
+            .find(|rung| *rung > minimum * (1.0 + 1e-9))
+            .map_or(maximum, |rung| rung.min(maximum));
+        if next <= minimum {
+            return Some(ZoomClick::AtLimit);
+        }
+        next
+    } else {
+        let next = scheme.step(current, if out { -1 } else { 1 }, size);
+        // Below the lowest rung there is no stop to step out to, so the toggle goes back to the minimum itself.
+        if out && options.zoom_out_click_toggles_minimum && next >= current { minimum } else { next }
+    };
+    if !next.is_finite() || next <= 0.0 {
+        return None;
+    }
+    if (next / current - 1.0).abs() <= 1e-9 {
+        return None;
+    }
+    let mut stepped = *view;
+    zoom::about(&mut stepped, screen, next, options.zoom_clicked_point_to_center, pixels_per_point);
+    (stepped.zoom.is_finite() && stepped.zoom > 0.0 && stepped.center.x.is_finite() && stepped.center.y.is_finite())
+        .then_some(ZoomClick::Changed(stepped))
+}
+
+impl CanvasTool for ZoomTool {
+    fn view_only(&self) -> bool {
+        true
+    }
+
+    fn each_pass_lent(&mut self, cx: &mut ToolContext<'_>) {
+        self.end_alt_step(cx);
+    }
+
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        self.end_alt_step(cx);
+        // The hold advances without pointer movement, so a press held perfectly still keeps zooming.
+        if self.press.is_some() {
+            let (at, mods, time) = (self.last, cx.mods, cx.time);
+            self.advance(at, mods, time, cx);
+        }
+    }
+
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        let Some(space) = cx.space().filter(|space| space.document().is_some()) else {
+            return ToolAction::Claimed;
+        };
+        let view = space.view;
+        self.alt_step = None;
+        self.press = Some((view, pointer.time, pointer.pos));
+        self.last = pointer.pos;
+        self.dragged = false;
+        self.space_moves = !cx.held(Key::Space);
+        self.hold = self.options.animated_zoom.then(|| HoldZoom::press(pointer.pos, view.to_doc(pointer.pos), pointer.time));
+        self.drag = Some(ZoomDrag::begin(&view, pointer.pos, self.options.scrubby_zoom, space.pixels_per_point));
+        if self.hold.is_some() {
+            cx.request_repaint();
+        }
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        let space = cx.held(Key::Space);
+        self.space_moves |= !space;
+        if let (true, Some(drag), Some(view)) = (space && self.space_moves, self.drag.as_mut(), cx.space().map(|space| space.view)) {
+            drag.shift(&view, pointer.pos - self.last);
+        }
+        self.last = pointer.pos;
+        // A scrub starts only once the pointer is far enough from the press; short of that the press is still a click
+        // or a hold.
+        self.dragged |= self.drag.as_ref().is_some_and(|drag| drag.starts(pointer.pos));
+        // A hold that has not started zooming is a drag now.
+        if self.dragged && self.hold.as_ref().is_some_and(|hold| !hold.zooming()) {
+            self.hold = None;
+        }
+        self.advance(pointer.pos, pointer.mods, pointer.time, cx);
+        self.show_readout(cx);
+    }
+
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        let (Some((start, _, anchor)), Some(drag), Some(space)) = (self.press.take(), self.drag.take(), cx.space()) else { return };
+        let hold = self.hold.take();
+        let Some(size) = space.document() else { return };
+        let ppp = space.pixels_per_point;
+        let scheme = space.zoom_scheme();
+        let out = self.zooms_out(pointer.mods);
+        // A hold that zoomed has already changed the view; the release is no click.
+        if hold.is_some_and(|hold| hold.zooming()) {
+            return;
+        }
+        // A release that reaches a scrub's start with no drag pass in between (the last move came with it) is a scrub.
+        let scrubs = drag.rect().is_none() && drag.starts(pointer.pos);
+        if !self.dragged && !scrubs {
+            // A click steps from the view the press found.
+            let step = click_step(&start, anchor, out, size, &self.options, ppp, &scheme);
+            let report = step.is_some();
+            match step {
+                Some(ZoomClick::Changed(next)) if self.options.animated_zoom => {
+                    let anchored = (!self.options.zoom_clicked_point_to_center).then(|| (start.to_doc(anchor), anchor));
+                    let token = cx.ease_view(next, anchored);
+                    // Alt chose this step's zoom-out: letting go of it ends the ease.
+                    let alt_out = out && !self.out && pointer.mods.alt && !self.lent;
+                    self.alt_step = alt_out.then_some(AltStep { token, easing: false, canvas: space.canvas() });
+                }
+                Some(ZoomClick::Changed(next)) => cx.set_view(next),
+                Some(ZoomClick::AtLimit) | None => cx.set_view(start),
+            }
+            if report && !self.lent {
+                cx.zoom_step(out);
+            }
+            return;
+        }
+        let mut view = space.view;
+        let mut drag = drag;
+        // Shift held at the release fills the view with the rectangle.
+        drag.fill(pointer.mods.shift);
+        drag.drag(&mut view, pointer.pos, size, ppp, &scheme);
+        // Shift at the release puts a scrub on the nearest rung.
+        if pointer.mods.shift {
+            drag.snap(&mut view, size, ppp, &scheme);
+        }
+        drag.release(&mut view, out, size, ppp, cx.slop, &scheme);
+        cx.set_view(view);
+    }
+
+    fn cancel(&mut self, _reason: CancelReason, cx: &mut ToolContext<'_>) {
+        self.hold = None;
+        self.drag = None;
+        if let Some((view, _, _)) = self.press.take() {
+            cx.set_view(view);
+        }
+    }
+
+    /// The zoom rectangle while drawn.
+    fn paint(&self, _draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        let Some(rect) = self.drag.as_ref().and_then(ZoomDrag::rect) else { return };
+        let corners = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()];
+        cx.marching_ants(&corners, true);
+    }
+
+    fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        PaintedCursor::zoom(self.zooms_out(cx.mods)).into()
+    }
+
+    fn autoscrolls(&self) -> bool {
+        false
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the Zoom In and Zoom Out commands; the zoom rectangle has no numeric form")
+    }
+}
+
+/// The Rotate View tool: a drag turns the view about the canvas centre ([`ViewTurn`]); a double click or Escape (with
+/// no drag running) resets the angle to 0.
+#[derive(Clone, Debug, Default)]
+pub struct RotateViewTool {
+    drag: Option<(ViewTurn, CanvasView)>,
+}
+
+impl CanvasTool for RotateViewTool {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        if cx.space().is_some_and(|space| space.rotation_reset()) {
+            self.drag = None;
+        }
+    }
+
+    fn view_only(&self) -> bool {
+        true
+    }
+
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        self.drag = cx.space().map(|space| (ViewTurn::begin(&space.view, pointer.pos), space.view));
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        let Some((turn, start)) = &self.drag else { return };
+        let mut view = *start;
+        view.rotation = turn.drag(pointer.pos, pointer.mods.shift, start.flip_x);
+        let rows = angle_row(&cx.words::<CanvasWords>(), &cx.units(), view.rotation);
+        cx.set_view(view);
+        cx.readout(rows);
+    }
+
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        let Some((turn, start)) = self.drag.take() else { return };
+        let mut view = start;
+        view.rotation = if pointer.clicks >= 2 { 0.0 } else { turn.drag(pointer.pos, pointer.mods.shift, start.flip_x) };
+        cx.set_view(view);
+    }
+
+    /// Escape puts the angle back to 0 (not during a drag: that cancels it).
+    fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
+        let Some(space) = cx.space() else { return false };
+        if !matches!(key, ToolKey::Cancel) || self.drag.is_some() || space.view.rotation == 0.0 {
+            return false;
+        }
+        let mut view = space.view;
+        view.rotation = 0.0;
+        cx.set_view(view);
+        true
+    }
+
+    fn cancel(&mut self, _reason: CancelReason, cx: &mut ToolContext<'_>) {
+        if let Some((_, view)) = self.drag.take() {
+            cx.set_view(view);
+        }
+    }
+
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        let (Some(_), Some(space), Some(style)) = (self.drag, cx.space(), cx.style()) else { return };
+        super::rotate::paint_drag_compass(draw, style, &space.view);
+    }
+
+    fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {
+        PaintedCursor::RotateView.into()
+    }
+
+    fn autoscrolls(&self) -> bool {
+        false
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the Rotate View commands")
+    }
+}
