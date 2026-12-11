@@ -11,7 +11,7 @@ use crate::time::{Tick, TimeRange, TimeView};
 use crate::timecode::TimeFormat;
 use crate::ui::clips::TimelineTool;
 use crate::ui::drops::{DropHover, DropPreview};
-use crate::ui::transition::{TransitionEdit, TransitionInfo};
+use crate::ui::transition::{TransitionEdit, TransitionEnds, TransitionInfo};
 use craft_behavior::{ColumnWidth, IconId, Proposal, Selection, SelectionModel as _};
 use craft_ui::buttons::ToggleButton;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
@@ -19,8 +19,9 @@ use craft_ui::display::Text;
 use craft_ui::layout_components::Row;
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::drag::OsFiles;
+use craft_ui::style::DataColor;
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
-use egui::{Rect, Ui};
+use egui::{Color32, Rect, Ui};
 use std::cell::Cell;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -251,7 +252,14 @@ fn with_transitions(points_per_second: f64) -> Sequence {
     let mut sequence = sample_sequence(points_per_second);
     sequence.transitions = vec![
         (V1, TransitionInfo::new(1, span(11.0, 13.0), secs(12.0)).name("Cross Dissolve")),
-        (V2, TransitionInfo::new(2, span(8.0, 9.0), secs(9.0)).name("Dip to Black").selected(true)),
+        (
+            V2,
+            TransitionInfo::new(2, span(8.0, 9.0), secs(9.0))
+                .name("Dip to Black")
+                .ends(TransitionEnds::NoIncoming)
+                .dip(Some(DataColor::new(Color32::BLACK)))
+                .selected(true),
+        ),
     ];
     sequence
 }

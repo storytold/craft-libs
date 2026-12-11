@@ -9,14 +9,15 @@ use std::sync::Arc;
 use craft_behavior::{
     CursorIcon, EditEvent, GestureId, HitLevel, HitPriority, Metrics, Mixed, PartKey, PartRef, PointerButton, PressPhase, SelectionChange, Sense,
 };
+use craft_theme::{Contrast, Opacity, Rgba, contrast_ratio, ensure_contrast, text_contrast_min};
 use craft_ui::contract::{
     Access, Component, ContentPainter, Cx, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Remember as _, Role,
 };
-use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
+use craft_ui::primitives::{Draw, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, FocusLook, StyleCx, TypeRole};
+use craft_ui::style::{ComponentStyle, DataColor, FocusLook, StyleCx, TypeRole};
 use egui::{CornerRadius, Rect, Response, Vec2, pos2, vec2};
 
 use super::clips::{ClipFill, ClipLane, ClipLook, context_menu};
@@ -41,10 +42,10 @@ pub enum TransitionKind {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::contract::MemoProps)]
 #[non_exhaustive]
 pub enum TransitionFace {
-    /// On the raised surface, crossed corner to corner (one stroke for audio), outlined when selected: a track row's
-    /// transition.
+    /// Clear glass over the clips, its top corner rounded on each side that blends and its [`TransitionCurve`] drawn
+    /// across it, outlined in the accent when selected: a track row's transition.
     #[default]
-    Crossed,
+    Glass,
     /// On the sunken surface with an accent outline and no cross: the one transition an inspector's mini timeline is
     /// about.
     Outlined,
@@ -61,6 +62,40 @@ pub enum TransitionEnds {
     NoOutgoing,
     /// A fade from the outgoing clip to nothing.
     NoIncoming,
+}
+
+/// How a transition blends from one side of its cut to the other, drawn as a line across its span: the level of the
+/// incoming side rising from the bottom to the top, or of the outgoing side falling where
+/// [`TransitionEnds::NoIncoming`] has nothing to rise.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TransitionCurve {
+    /// No line: the transition is no plain blend (a wipe, a slide), or the app does not say.
+    #[default]
+    None,
+    /// The level changes at one speed.
+    Linear,
+    /// Equal power, the quarter sine that keeps the loudness of two sounds even across the cut.
+    EqualPower,
+    /// A cubic that starts fast and settles slowly.
+    Exponential,
+}
+
+impl TransitionCurve {
+    /// The level at `progress` through the transition, both 0 to 1, of the side that comes in, or with `falling` of the
+    /// one that goes out; `None` where the curve draws no line.
+    pub fn level(self, progress: f32, falling: bool) -> Option<f32> {
+        let p = progress.clamp(0.0, 1.0);
+        Some(match (self, falling) {
+            (TransitionCurve::None, _) => return None,
+            (TransitionCurve::Linear, false) => p,
+            (TransitionCurve::Linear, true) => 1.0 - p,
+            (TransitionCurve::EqualPower, false) => (p * std::f32::consts::FRAC_PI_2).sin(),
+            (TransitionCurve::EqualPower, true) => (p * std::f32::consts::FRAC_PI_2).cos(),
+            (TransitionCurve::Exponential, false) => 1.0 - (1.0 - p).powi(3),
+            (TransitionCurve::Exponential, true) => (1.0 - p).powi(3),
+        })
+    }
 }
 
 /// One transition across a cut.
@@ -85,6 +120,11 @@ pub struct TransitionInfo {
     pub roll: TimeRange,
     /// Which sides of the cut take part.
     pub ends: TransitionEnds,
+    /// The blend its span shows as a line.
+    pub curve: TransitionCurve,
+    /// The colour the picture dips to, for a transition that goes through one: it tints the span where the colour
+    /// shows.
+    pub dip: Option<DataColor>,
     /// The ghost of the copy a copying clip drag will make of this transition: drawn outlined where the copy lands,
     /// keyed `<timeline key>.transition.<id>.copy`, and taking no input; the transition itself stays at home.
     pub copy: bool,
@@ -104,6 +144,8 @@ impl TransitionInfo {
             reach: span,
             roll: span,
             ends: TransitionEnds::Both,
+            curve: TransitionCurve::None,
+            dip: None,
             copy: false,
         }
     }
@@ -141,6 +183,18 @@ impl TransitionInfo {
     /// The range the cut may be rolled to.
     pub fn roll(mut self, roll: TimeRange) -> Self {
         self.roll = roll;
+        self
+    }
+
+    /// The blend its span shows as a line.
+    pub fn curve(mut self, curve: TransitionCurve) -> Self {
+        self.curve = curve;
+        self
+    }
+
+    /// The colour the picture dips to.
+    pub fn dip(mut self, dip: Option<DataColor>) -> Self {
+        self.dip = dip;
         self
     }
 
@@ -274,7 +328,7 @@ fn dragged(info: &TransitionInfo, drag: &Drag, x: f32, axis: &TimeAxis, snap: Op
 impl<'a> TransitionSpans<'a> {
     /// The spans of `transitions`.
     pub fn new(transitions: &'a [TransitionInfo]) -> Self {
-        Self { transitions, snap: None, lane: false, roll_enabled: true, face: TransitionFace::Crossed }
+        Self { transitions, snap: None, lane: false, roll_enabled: true, face: TransitionFace::Glass }
     }
 
     fn face(mut self, face: TransitionFace) -> Self {
@@ -501,7 +555,8 @@ impl<'a> TransitionSpans<'a> {
                     _ => {}
                 }
             }
-            let rect = span_rect(&shown, row, axis).intersect(row);
+            let span = span_rect(&shown, row, axis);
+            let rect = span.intersect(row);
             if !rect.is_positive() {
                 continue;
             }
@@ -511,26 +566,162 @@ impl<'a> TransitionSpans<'a> {
                 draw.text(rect, &TextRun::new(info.name.as_str()).elide());
                 continue;
             }
-            // A hatched box outlined in the clip outline's light ink, an audio one crossed by one diagonal; the name in
-            // a corner tag only where it fits whole. The box shades what is under it (the clips, an edit point's
-            // bracket) with the scrim rather than hiding it, as production's translucent black.
-            // filmcraft: crates/ui-egui/src/panels/timeline/clips.rs:332 `draw_transition`.
-            draw.fill(&PaintShape::Rect(rect, CornerRadius::ZERO), draw.role(|c| c.surface.scrim));
-            super::clips::stripes(&draw, rect, look);
-            if info.kind == TransitionKind::Audio {
-                draw.stroke(&PaintShape::Path(vec![rect.left_bottom(), rect.right_top()]), StrokeWidth::Hairline, look.outline);
-            }
-            let edge =
-                if info.selected || info.copy { (StrokeWidth::Medium, draw.role(|c| c.accent.solid)) } else { (StrokeWidth::Hairline, look.outline) };
-            draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), edge.0, edge.1);
-            let run = TextRun::new(info.name.as_str()).role(TypeRole::Caption).color(look.outline);
-            let size = draw.layout(&run, f32::INFINITY).size();
-            let tag = Rect::from_min_size(rect.min, size + vec2(2.0 * look.pad, 0.0));
-            if rect.contains_rect(tag) {
-                draw.fill(&PaintShape::Rect(tag, CornerRadius::ZERO), draw.role(|c| c.surface.canvas));
-                draw.text(tag.shrink2(vec2(look.pad, 0.0)), &run);
+            draw.clipped(row, |draw| paint_glass(draw, &shown, span, rect, look));
+        }
+    }
+}
+
+/// How opaque the glass's white is all over, what its upper part adds toward the top, and its lower edge toward the
+/// bottom, where glass gathers light again.
+const GLASS_BODY: f32 = 0.20;
+const GLASS_TOP: f32 = 0.24;
+const GLASS_FOOT: f32 = 0.10;
+/// How far down the light from the top reaches, and how far up the one at the bottom, as shares of the height.
+const GLASS_TOP_REACH: f32 = 0.7;
+const GLASS_FOOT_REACH: f32 = 0.6;
+/// The layers each of the two lights is built of.
+const GLASS_LAYERS: u8 = 12;
+/// How opaque the glass's rim is all round, and the light caught along its top.
+const GLASS_RIM: f32 = 0.45;
+const GLASS_GLINT: f32 = 0.9;
+/// How opaque each ring of the shadow round the glass is.
+const GLASS_SHADOW: f32 = 0.35;
+/// How opaque a dip's colour is at its fullest, and the layers it is built of.
+const DIP_TINT: f32 = 0.45;
+const DIP_LAYERS: u8 = 24;
+/// The points of one rounded corner of the rim's light.
+const CORNER_POINTS: u8 = 8;
+/// How far a curve's line keeps off the glass's edges, as a share of the corner's radius: inside the corner.
+const CURVE_INSET: f32 = 0.3;
+/// The points of a curve's line.
+const CURVE_POINTS: u8 = 24;
+
+/// Which top corners of the glass of `info` are round, the left and the right: the ones over a clip that blends. A side
+/// with no clip ends square, at the end of the clip that does.
+fn round_corners(info: &TransitionInfo) -> (bool, bool) {
+    (info.ends != TransitionEnds::NoOutgoing, info.ends != TransitionEnds::NoIncoming)
+}
+
+/// The part of a dip's span, as shares of its width, where the colour shows at `level` (0 to 1) or more. The colour is
+/// full in the middle, or from there to the end that has no clip.
+fn dip_part(ends: TransitionEnds, level: f32) -> (f32, f32) {
+    let inset = level / 2.0;
+    (if ends == TransitionEnds::NoOutgoing { 0.0 } else { inset }, if ends == TransitionEnds::NoIncoming { 1.0 } else { 1.0 - inset })
+}
+
+/// The line along the glass's upper edge: from `turn` of the way up its left corner, over the top, and as far down the
+/// right one. A corner that is not `round` has no turn to follow.
+fn glint(body: Rect, radius: f32, round: (bool, bool), turn: f32) -> Vec<egui::Pos2> {
+    let corner = |centre: egui::Pos2, side: f32, point: u8| {
+        let angle = std::f32::consts::FRAC_PI_2 * (1.0 - turn * f32::from(point) / f32::from(CORNER_POINTS));
+        pos2(centre.x + side * radius * angle.cos(), centre.y - radius * angle.sin())
+    };
+    let (left, right) = (pos2(body.left() + radius, body.top() + radius), pos2(body.right() - radius, body.top() + radius));
+    let mut line = Vec::new();
+    if round.0 {
+        line.extend((0..=CORNER_POINTS).rev().map(|point| corner(left, -1.0, point)));
+    } else {
+        line.push(body.left_top());
+    }
+    if round.1 {
+        line.extend((0..=CORNER_POINTS).map(|point| corner(right, 1.0, point)));
+    } else {
+        line.push(body.right_top());
+    }
+    line
+}
+
+/// A transition as a pane of glass on the clips: frosted white, lit from above, its top rounded where a clip blends,
+/// tinted with the colour it dips to, with a bright rim, a soft shadow, its blend as a line, and its name where it fits
+/// whole. `rect` is the part of the `span` in view. What is under it (the clips' pictures, an edit point's bracket)
+/// shows through.
+fn paint_glass(draw: &Draw<'_>, info: &TransitionInfo, span: Rect, rect: Rect, look: &ClipLook) {
+    // A little of the clip shows above it, where its shadow falls; it stands on the bottom of the row.
+    let float = look.glass_float.min(span.height() / 4.0);
+    let span = Rect::from_min_max(span.min + vec2(0.0, float), span.max);
+    let radius = look.glass_corner.min(span.width() / 2.0).min(span.height() / 2.0).floor();
+    // A span that runs out of view keeps its rounded ends there, without being drawn all the way to them.
+    let body = span.intersect(rect.expand2(vec2(radius * 2.0, 0.0)));
+    if !body.is_positive() {
+        return;
+    }
+    let rounded = round_corners(info);
+    let top = |radius: f32| CornerRadius { nw: if rounded.0 { radius as u8 } else { 0 }, ne: if rounded.1 { radius as u8 } else { 0 }, sw: 0, se: 0 };
+    let round = PaintShape::Rect(body, top(radius));
+    let scrim = draw.role(|c| c.surface.scrim);
+    for ring in [1.0, 2.0] {
+        let shadow = PaintShape::Rect(body.expand(ring), top(radius + ring));
+        draw.faded(GLASS_SHADOW / ring, |draw| draw.stroke(&shadow, StrokeWidth::Thin, scrim));
+    }
+    draw.faded(GLASS_BODY, |draw| draw.fill(&round, look.outline));
+    // Each layer of a light reaches a step less far, so they add up toward the edge it comes from with no seam.
+    for layer in 1..=GLASS_LAYERS {
+        let share = f32::from(layer) / f32::from(GLASS_LAYERS);
+        for (light, reach, from_top) in [(GLASS_TOP, GLASS_TOP_REACH, true), (GLASS_FOOT, GLASS_FOOT_REACH, false)] {
+            // The light from the top keeps the height its rounded corners need.
+            let least = if from_top { radius.min(body.height()) } else { 0.0 };
+            let height = (body.height() * reach * share).max(least);
+            let size = vec2(body.width(), height);
+            let area = if from_top { Rect::from_min_size(body.min, size) } else { Rect::from_min_max(body.max - size, body.max) };
+            let corners = if from_top { top(radius) } else { CornerRadius::ZERO };
+            draw.faded(light / f32::from(GLASS_LAYERS), |draw| draw.fill(&PaintShape::Rect(area, corners), look.outline));
+        }
+    }
+    if let Some(color) = info.dip {
+        // Each layer spans a step less, so they add up to the dip's full tint with no seam.
+        let share = 1.0 - (1.0 - DIP_TINT).powf(1.0 / f32::from(DIP_LAYERS));
+        for layer in 0..DIP_LAYERS {
+            let (start, end) = dip_part(info.ends, (f32::from(layer) + 0.5) / f32::from(DIP_LAYERS));
+            let part = Rect::from_x_y_ranges(span.left() + span.width() * start..=span.left() + span.width() * end, body.y_range()).intersect(body);
+            if part.is_positive() {
+                draw.faded(share, |draw| draw.data_fill(&PaintShape::Rect(part, top(radius)), color));
             }
         }
+    }
+    draw.faded(GLASS_RIM, |draw| draw.stroke(&round, StrokeWidth::Hairline, look.outline));
+    if info.selected || info.copy {
+        draw.stroke(&round, StrokeWidth::Thick, draw.role(|c| c.accent.solid));
+    } else {
+        // The light along the top fades round the corners.
+        let edge = body.shrink(0.5);
+        for turn in [0.3, 0.6, 0.9] {
+            draw.faded(GLASS_GLINT / 2.0, |draw| draw.stroke(&PaintShape::Path(glint(edge, radius, rounded, turn)), StrokeWidth::Thin, look.outline));
+        }
+    }
+    let falling = info.ends == TransitionEnds::NoIncoming;
+    let inset = radius * CURVE_INSET;
+    let field = Rect::from_min_max(span.min + vec2(inset, inset), span.max - vec2(inset, 0.0));
+    // The points over the whole span, so the line does not bend as the span scrolls out of view.
+    let line: Vec<_> = (0..=CURVE_POINTS)
+        .filter_map(|point| {
+            let p = f32::from(point) / f32::from(CURVE_POINTS);
+            Some(pos2(field.left() + field.width() * p, field.bottom() - field.height() * info.curve.level(p, falling)?))
+        })
+        .collect();
+    if line.len() > 1 {
+        draw.stroke(&PaintShape::Path(line), StrokeWidth::Thin, look.outline);
+    }
+    let run = TextRun::new(info.name.as_str()).role(TypeRole::Caption);
+    let size = draw.layout(&run, f32::INFINITY).size();
+    let shown = body.intersect(rect);
+    let pad = look.pad.max(inset * 2.0);
+    let name = Rect::from_min_size(shown.min, size + vec2(2.0 * pad, 0.0));
+    if shown.contains_rect(name) {
+        // The shade under the letters keeps them legible on white glass over a bright picture. The fullest tint of a dip
+        // that begins at its colour lies under the name, which turns dark on a light one.
+        let at = name.shrink2(vec2(pad, 0.0));
+        let light = info.dip.filter(|_| info.ends == TransitionEnds::NoOutgoing).map(|dip| Rgba::from(dip.0)).filter(|dip| {
+            let on = |ink| contrast_ratio(*dip, ink);
+            on(Rgba::BLACK) > on(Rgba::WHITE)
+        });
+        let (ink, shade) = match light {
+            Some(dip) => (draw.role(|c| ensure_contrast(c.text.on_strong, dip, text_contrast_min(Contrast::High))), look.outline),
+            None => (look.outline, scrim),
+        };
+        draw.faded(Opacity::SECONDARY, |draw| {
+            draw.text(at.translate(vec2(0.0, 1.0)), &run.clone().color(shade));
+        });
+        draw.text(at, &run.color(ink));
     }
 }
 
@@ -599,7 +790,7 @@ impl<'a> TransitionLane<'a> {
             b,
             snap: None,
             fill: ClipFill::Label,
-            face: TransitionFace::Crossed,
+            face: TransitionFace::Glass,
             event: None,
         }
         .label(label)
@@ -746,5 +937,34 @@ impl Component for TransitionLane<'_> {
 
     fn finish(self, cx: Cx<'_, Self>) -> TransitionLaneOutput {
         TransitionLaneOutput { response: cx.response.clone(), edit: self.event }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use craft_ui::testing::trial;
+
+    use super::*;
+    use crate::rates::FrameRate;
+
+    const RATE: FrameRate = FrameRate::FPS_24;
+
+    #[trial]
+    fn a_side_with_no_clip_is_square_and_holds_the_dip() {
+        let info = TransitionInfo::new(1, TimeRange::from_bounds(RATE.tick_of(0), RATE.tick_of(24)), RATE.tick_of(0));
+        let body = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 40.0));
+        for (ends, round) in
+            [(TransitionEnds::Both, (true, true)), (TransitionEnds::NoOutgoing, (false, true)), (TransitionEnds::NoIncoming, (true, false))]
+        {
+            let info = info.clone().ends(ends);
+            assert_eq!(round_corners(&info), round, "{ends:?}");
+            let line = glint(body, 8.0, round, 0.9);
+            assert_eq!(line.contains(&body.left_top()), !round.0, "{ends:?}: the light follows the left corner");
+            assert_eq!(line.contains(&body.right_top()), !round.1, "{ends:?}: the light follows the right corner");
+            // The colour is full at a side with no clip and has cleared at one with a clip.
+            let (full, any) = (dip_part(ends, 1.0), dip_part(ends, 0.0));
+            assert_eq!(any, (0.0, 1.0), "{ends:?}");
+            assert_eq!((full.0 > 0.0, full.1 < 1.0), round, "{ends:?}");
+        }
     }
 }

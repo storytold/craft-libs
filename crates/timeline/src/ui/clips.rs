@@ -49,6 +49,8 @@ const BACKDROP: PartKey = PartKey::new("laneBackdrop");
 /// A clip's body wins over the backdrop behind it, and the backdrop wins over the row's own root shape.
 const CLIP_PRIORITY: HitPriority = HitPriority::new(HitLevel::Body, 2);
 const BACKDROP_PRIORITY: HitPriority = HitPriority::new(HitLevel::Body, 1);
+/// A transition's corner as a share of a window's: it is rounder, as it lies on a square clip.
+const GLASS_CORNER_SHARE: f32 = 1.75;
 /// The node of the selected gap.
 const GAP: PartKey = PartKey::new("gap");
 /// The node of a through edit's mark, at the clip whose start it is.
@@ -370,6 +372,10 @@ pub struct ClipLook {
     pub(super) zones: EdgeZones,
     /// How near a snap target a dragged time must be to snap, in points.
     pub(super) snap_reach: f32,
+    /// The radius of a transition's top corners.
+    pub(super) glass_corner: f32,
+    /// The gap above a transition.
+    pub(super) glass_float: f32,
     /// The room around the name.
     pub(super) pad: f32,
     /// How far a trim bracket stands in from the lane's top and bottom.
@@ -455,6 +461,8 @@ impl ClipLook {
             caption: (cx.color(tokens.color.data.clip_caption), cx.color(tokens.color.data.clip_caption_selected)),
             zones: EdgeZones { edge, roll: edge * ROLL_SHARE },
             snap_reach: edge,
+            glass_corner: tokens.shape.radius.window * GLASS_CORNER_SHARE,
+            glass_float: tokens.space.gap.tight,
             pad: control.pad_x,
             bracket_inset: control.pad_x / 2.0,
             hatch_step: control.height * HATCH_STEP_SHARE,
