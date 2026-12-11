@@ -1448,6 +1448,38 @@ fn held_per_frame(steps: impl FnOnce(Pos2, Pos2) -> Vec<Vec<Event>>) -> Vec<bool
         .collect()
 }
 
+/// A push button that is a drag source keeps its click: a click with no travel activates it and starts no session, and
+/// a drag past the slop starts one session and activates nothing.
+#[trial]
+fn a_drag_source_push_button_clicks_and_drags() {
+    let rect = Cell::new(Rect::NOTHING);
+    let seen = RefCell::new(Vec::new());
+    let mut show = |ui: &mut Ui| {
+        let out = Button::new("Drums").drag_source(5_u32, craft_ui::contract::DragPreview::None).show(ui);
+        rect.set(out.rect);
+        seen.borrow_mut().push((out.clicks, out.drag_started(), craft_ui::runtime::drag::active::<u32>(ui.ctx()).map(|v| *v)));
+    };
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show);
+    let at = rect.get().center();
+    seen.borrow_mut().clear();
+    for events in [vec![moved(at)], vec![press(at)], vec![release(at)], vec![]] {
+        frames.frame(events, &mut show);
+    }
+    assert!(seen.borrow().iter().any(|(clicks, ..)| *clicks == 1), "a click activates the button: {:?}", seen.borrow());
+    assert!(seen.borrow().iter().all(|(_, started, payload)| !started && payload.is_none()), "a click starts no session");
+    seen.borrow_mut().clear();
+    let far = at + vec2(60.0, 0.0);
+    for events in [vec![moved(at)], vec![press(at)], vec![moved(far)]] {
+        frames.frame(events, &mut show);
+    }
+    assert_eq!(seen.borrow().iter().filter(|(_, started, _)| *started).count(), 1, "a drag starts one session");
+    assert!(seen.borrow().iter().any(|(_, _, payload)| *payload == Some(5)), "the session carries the payload");
+    frames.frame(vec![release(far)], &mut show);
+    frames.frame(vec![], &mut show);
+    assert!(seen.borrow().iter().all(|(clicks, ..)| *clicks == 0), "a drag activates nothing: {:?}", seen.borrow());
+}
+
 #[trial]
 fn a_drag_source_button_starts_one_session_per_drag_and_a_click_starts_none() {
     let rect = Cell::new(Rect::NOTHING);

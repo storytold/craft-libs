@@ -232,7 +232,12 @@ pub struct Button<'a> {
     #[style_key]
     #[prop(flag)]
     tight: bool,
+    /// Starts the drag session of a [`drag_source`](Self::drag_source).
+    drag_source: Option<DragSource<'a>>,
 }
+
+/// What a drag-source button runs when its drag starts.
+type DragSource<'a> = Box<dyn Fn(&mut Cx<'_, Button<'a>>) + 'a>;
 
 impl<'a> Button<'a> {
     /// A button showing `label`, which is also its accessible name.
@@ -257,8 +262,18 @@ impl<'a> Button<'a> {
             ink: TextInk::Normal,
             frame: super::ButtonFrame::Face,
             tight: false,
+            drag_source: None,
         }
         .label(label)
+    }
+
+    /// Makes the button a drag source that still clicks: a primary drag past the slop starts one session carrying
+    /// `payload`, shown as `preview`, at most once per press, and activates nothing; a click with no travel activates
+    /// the button as ever (a mixer channel's name button, which a drag moves and a click picks).
+    #[must_use]
+    pub fn drag_source<P: Clone + Send + Sync + 'static>(mut self, payload: P, preview: crate::contract::DragPreview) -> Self {
+        self.drag_source = Some(Box::new(move |cx| cx.start_drag(payload.clone(), preview.clone())));
+        self
     }
 
     /// A button bound to `command`: its label, enabled state and activation follow the command.
@@ -501,7 +516,11 @@ impl Component for Button<'_> {
     }
 
     fn sense(&self) -> Sense {
-        if self.loading { Sense::FOCUS } else { Sense::CLICK | Sense::FOCUS }
+        match (self.loading, self.drag_source.is_some()) {
+            (true, _) => Sense::FOCUS,
+            (false, true) => Sense::CLICK | Sense::DRAG | Sense::FOCUS,
+            (false, false) => Sense::CLICK | Sense::FOCUS,
+        }
     }
 
     /// A loading button declares the slot of its spinner, which paints as the face of that part; any other button with
@@ -525,6 +544,12 @@ impl Component for Button<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         cx.join_roving();
+        if !self.loading
+            && matches!(cx.press().phase, PressPhase::DragStart { start, .. } if start.button == PointerButton::Primary)
+            && let Some(start) = &self.drag_source
+        {
+            start(cx);
+        }
     }
 
     fn activated(&self, cx: &Cx<'_, Self>) -> bool {
