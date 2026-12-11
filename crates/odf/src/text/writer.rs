@@ -1030,10 +1030,30 @@ impl Writer {
         // Open lists: per level, what is open in it, and its independent style if any.
         let mut stack: Vec<ListPart> = Vec::new();
         let mut open_styles = [None; 9];
-        for (qi, q) in blocks.get(start..end).unwrap_or(&[]).iter().enumerate() {
+        let paragraphs = blocks.get(start..end).unwrap_or(&[]);
+        for (qi, q) in paragraphs.iter().enumerate() {
             let FBlock::Para(q) = q else { continue };
             let lv = usize::from(q.list.map(|l| l.level).or(q.item).unwrap_or(0).min(8));
-            let style = q.list.and_then(|li| nested_styles.get(&li.source_list.unwrap_or(li.list)).copied());
+            let style = q
+                .list
+                .or_else(|| {
+                    // A leading header opens the same nested list as its first numbered item.
+                    // A paragraph in an open list keeps its existing item or header.
+                    if lv == 0 || stack.len() > lv {
+                        return None;
+                    }
+                    for block in &paragraphs[qi + 1..] {
+                        let FBlock::Para(p) = block else { break };
+                        if let Some(li) = p.list {
+                            return (usize::from(li.level.min(8)) == lv).then_some(li);
+                        }
+                        if p.item.map(|level| usize::from(level.min(8))) != Some(lv) {
+                            break;
+                        }
+                    }
+                    None
+                })
+                .and_then(|li| nested_styles.get(&li.source_list.unwrap_or(li.list)).copied());
             // A restart at this depth ends only this nested list, leaving the
             // parent item open. An unnumbered continuation is still in its item.
             let restart = lv > 0 && q.list.is_some() && open_styles[lv] != style;

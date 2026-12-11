@@ -1808,8 +1808,12 @@ impl Body<'_> {
                 // An item restarting the numbering begins a list of its own from there.
                 if let Some(v) = get(a, "text:start-value").and_then(|v| v.trim().parse::<u32>().ok()) {
                     let id = self.new_list_id();
-                    if let Some((number, _)) = self.lists.last_mut().and_then(|l| l.own.as_mut()) {
-                        *number = id;
+                    let enclosing = self.current_list_id();
+                    if self.lists.len() > 1
+                        && let Some(list) = self.lists.last_mut()
+                    {
+                        let parent = list.own.map_or(enclosing, |(_, parent)| parent);
+                        list.own = Some((id, parent));
                     } else {
                         self.list_id = id;
                         self.last_list = Some(id);
