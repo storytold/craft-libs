@@ -180,6 +180,9 @@ mod native {
                     mb(out.buf.len() as u64),
                     mb(limits.max_dxf_bytes as u64)
                 ));
+                if !matches!(summary_payload(&doc.summary_info), Ok(None)) {
+                    notes.push("DWG: summary information was not carried through the binary DXF fallback".to_string());
+                }
                 return Ok((add_header_vars_binary(out.buf, &doc.header), notes));
             }
         }
@@ -192,7 +195,7 @@ mod native {
             ));
         }
         written.map_err(|e| format!("DWG→DXF: {e}"))?;
-        let (dxf, summary_note) = add_summary_var(add_header_vars(out.buf, &doc.header), &doc.summary_info);
+        let (dxf, summary_note) = add_summary_var(add_header_vars(out.buf, &doc.header), &doc.summary_info, limits.max_dxf_bytes);
         if let Some(note) = summary_note {
             notes.push(note);
         }
@@ -1613,7 +1616,7 @@ mod native {
     /// when the summary is empty, already present, or the text is of another layout.
     /// Returns a note when a non-empty summary could not be carried (too large, or the
     /// header layout was not recognized), so the loss is reported on the notes channel.
-    pub(super) fn add_summary_var(mut dxf: Vec<u8>, info: &acadrust::document::SummaryInfo) -> (Vec<u8>, Option<String>) {
+    pub(super) fn add_summary_var(mut dxf: Vec<u8>, info: &acadrust::document::SummaryInfo, limit: usize) -> (Vec<u8>, Option<String>) {
         let payload = match summary_payload(info) {
             Ok(Some(payload)) => payload,
             Ok(None) => return (dxf, None),
@@ -1623,7 +1626,12 @@ mod native {
         };
         const START: &[u8] = b"  0\r\nSECTION\r\n  2\r\nHEADER\r\n";
         const END: &[u8] = b"\r\n  0\r\nENDSEC\r\n";
-        if dxf.windows(b"$CADCRAFT_SUMMARY".len()).any(|w| w == b"$CADCRAFT_SUMMARY") {
+        // Already carried? Look for the variable as a header entry (a "9" code
+        // line followed by the name), not as a substring: a summary *value*
+        // containing the token must not suppress the payload.
+        let text_lines: Vec<&[u8]> = dxf.split(|b| *b == b'\n').collect();
+        let already = text_lines.windows(2).any(|w| w[0].trim_ascii() == b"9" && w[1].trim_ascii() == b"$CADCRAFT_SUMMARY");
+        if already {
             return (dxf, None);
         }
         if !dxf.starts_with(START) {
@@ -1632,7 +1640,11 @@ mod native {
         let Some(end) = dxf.windows(END.len()).position(|w| w == END).map(|p| p + 2) else {
             return (dxf, Some("DWG: summary information could not be spliced into the DXF header".into()));
         };
-        dxf.splice(end..end, format!("  9\r\n$CADCRAFT_SUMMARY\r\n  1\r\n{payload}\r\n").into_bytes());
+        let splice = format!("  9\r\n$CADCRAFT_SUMMARY\r\n  1\r\n{payload}\r\n").into_bytes();
+        if dxf.len() + splice.len() > limit {
+            return (dxf, Some("DWG: summary information was too large to carry over the DXF bridge".into()));
+        }
+        dxf.splice(end..end, splice);
         (dxf, None)
     }
 
@@ -3754,7 +3766,7 @@ mod tests {
         let mut big = acadrust::CadDocument::with_version(acadrust::DxfVersion::AC1032).summary_info;
         big.title = "x".repeat(100_001);
         let dxf = b"  0\r\nSECTION\r\n  2\r\nHEADER\r\n  0\r\nENDSEC\r\n".to_vec();
-        let (out, note) = super::native::add_summary_var(dxf.clone(), &big);
+        let (out, note) = super::native::add_summary_var(dxf.clone(), &big, usize::MAX);
         assert_eq!(out, dxf, "the DXF is left unchanged");
         assert!(note.as_deref().is_some_and(|n| n.contains("too large")), "{note:?}");
         // An empty summary injects nothing.
