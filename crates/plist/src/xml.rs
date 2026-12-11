@@ -287,7 +287,8 @@ impl Xml {
                     let t = self.text_until("integer")?;
                     let t = t.trim();
                     let v = if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-                        i128::from_str_radix(h, 16).ok()
+                        // A sign belongs to the decimal form; from_str_radix would otherwise accept one after the prefix.
+                        if h.bytes().all(|b| b.is_ascii_hexdigit()) { i128::from_str_radix(h, 16).ok() } else { None }
                     } else {
                         t.parse::<i128>().ok()
                     };
