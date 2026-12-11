@@ -2030,6 +2030,25 @@ fn an_edge_press_takes_the_alt_click_on_the_line_it_accepts() {
     assert!(events.iter().any(|event| matches!(event, CollectionEvent::Selection { .. })), "the row takes the click: {events:?}");
 }
 
+/// A pen or finger tapping the line with Alt held: its lift releases the button and leaves the window in the same
+/// frame, as egui reports a lifted contact, and the line still takes the click.
+#[trial]
+fn an_edge_press_takes_a_pen_tap_that_lifts_out_of_the_window() {
+    use egui::{Event, Modifiers, PointerButton, Pos2};
+    let (mut fixture, seen) = edge_rig(true);
+    let rect = fixture.by_label(NAMES[0]).expect("the row").rect;
+    let line = Pos2::new(rect.center().x, rect.bottom() - 1.0);
+    let button = |pressed| Event::PointerButton { pos: line, button: PointerButton::Primary, pressed, modifiers: Modifiers::ALT };
+    fixture.hold(Modifiers::ALT);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(line)]).idle(1);
+    fixture.frame(vec![button(true)]);
+    fixture.frame(vec![button(false), craft_ui::testing::pointer::gone()]).settle();
+    fixture.hold(Modifiers::NONE);
+    let events = seen.borrow();
+    assert!(events.iter().any(|event| matches!(event, CollectionEvent::EdgePressed { above: 0, below: 1, .. })), "{events:?}");
+    assert!(!events.iter().any(|event| matches!(event, CollectionEvent::Selection { .. })), "no row is picked: {events:?}");
+}
+
 /// A list without an edge press is unchanged: an Alt-click on the line between two rows picks a row.
 #[trial]
 fn a_list_without_an_edge_press_gives_the_line_to_the_rows() {
