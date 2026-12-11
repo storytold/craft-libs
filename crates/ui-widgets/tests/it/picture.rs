@@ -30,6 +30,25 @@ fn an_svg_picture_without_an_aspect_takes_its_view_box_aspect() {
     assert!((square.width() - square.height()).abs() < 0.05, "an explicit aspect wins: {square:?}");
 }
 
+/// A placeholder paints centred inside the picture, over its content, in the body type (as large as body text), and is
+/// read as the image's description.
+#[trial]
+fn a_placeholder_paints_centred_in_the_picture_and_describes_it() {
+    let mut fixture = Fixture::new(|ui| {
+        craft_ui::display::Text::new("Body line").show(ui);
+        Picture::painter("Preview", ThumbAspect::new(16, 9), |_, _| {}).extent(PictureSize::Fill).placeholder("Audio only").show(ui);
+    });
+    fixture.room(Vec2::new(480.0, 400.0)).settle();
+    let picture = fixture.by_label("Preview").expect("the picture's node");
+    assert_eq!(fixture.tree().description_of(picture.node), Some("Audio only"), "the placeholder is the image's description");
+    let caption = fixture.texts().iter().find(|painted| painted.text == "Audio only").map(|painted| painted.rect).expect("the caption is painted");
+    assert!(picture.rect.contains_rect(caption), "the caption ({caption:?}) lies in the picture ({:?})", picture.rect);
+    let (off_x, off_y) = ((caption.center().x - picture.rect.center().x).abs(), (caption.center().y - picture.rect.center().y).abs());
+    assert!(off_x < caption.width() && off_y < caption.height(), "the caption is centred: {caption:?} in {:?}", picture.rect);
+    let body = fixture.texts().iter().find(|painted| painted.text == "Body line").map(|painted| painted.rect).expect("the body line");
+    assert!(caption.height() >= body.height() - 0.5, "the placeholder ({caption:?}) is as large as body text ({body:?})");
+}
+
 /// The rects textured shapes cover in one painted frame; a picture with square corners paints a textured mesh.
 fn pictures(shapes: &[Shape]) -> Vec<Rect> {
     shapes
@@ -137,4 +156,92 @@ fn a_fill_painter_picture_takes_the_room_it_is_given_at_its_aspect() {
         assert!(size.x <= room + 0.01, "{size:?} fits a room {room} wide");
         assert!((size.x / size.y - 3.0).abs() < 0.05, "{size:?} keeps the 3:1 aspect");
     }
+}
+
+/// Fitting a portrait preview must constrain its height as well as its width, without centring it or stretching it.
+#[trial]
+fn a_fit_picture_stays_inside_its_room_at_its_aspect() {
+    for (scale, room_size) in [(1.0, vec2(120.0, 300.0)), (1.5, vec2(300.0, 120.0)), (2.0, vec2(180.0, 180.0))] {
+        for (wide, high) in [(1, 8), (8, 1), (16, 9)] {
+            let aspect = ThumbAspect::new(wide, high);
+            let ratio = f32::from(wide) / f32::from(high);
+            let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING, Rect::NOTHING)));
+            let out = seen.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let (room, fitted) = ui
+                    .allocate_ui(room_size, |ui| {
+                        let room = ui.available_rect_before_wrap();
+                        let fitted = Picture::painter("Fitted preview", aspect, |_, _| ()).extent(PictureSize::Fit).show(ui).rect;
+                        (room, fitted)
+                    })
+                    .inner;
+                let filled = ui
+                    .allocate_ui(room_size, |ui| Picture::painter("Width preview", aspect, |_, _| ()).extent(PictureSize::Fill).show(ui).rect)
+                    .inner;
+                out.set((room, fitted, filled));
+            });
+            fixture.room(vec2(800.0, 4000.0)).scale(Scale::new(scale)).settle();
+            let (room, fitted, filled) = seen.get();
+            assert!(room.expand(0.02).contains_rect(fitted), "{fitted:?} stays inside {room:?} at scale {scale}");
+            assert!(fitted.width() > 0.0 && fitted.height() > 0.0, "a nonempty room shows the picture");
+            assert!((fitted.width() / fitted.height() - ratio).abs() < ratio * 0.001, "{fitted:?} keeps aspect {ratio}");
+            assert!((fitted.min - room.min).length() < 0.02, "{fitted:?} starts at the room's start: {room:?}");
+            assert!(
+                (fitted.width() - room.width()).abs() < 0.02 || (fitted.height() - room.height()).abs() < 0.02,
+                "{fitted:?} uses all the room on one axis: {room:?}"
+            );
+            assert!(
+                fitted.width() <= filled.width() + 0.02 && fitted.height() <= filled.height() + 0.02,
+                "fitting {fitted:?} never enlarges the width-filling picture {filled:?}"
+            );
+        }
+    }
+}
+
+/// A centred picture draws at its aspect in the middle of its room, in a room wider or taller than that aspect.
+#[trial]
+fn a_centred_picture_draws_in_the_middle_of_its_room() {
+    for room_size in [vec2(300.0, 120.0), vec2(120.0, 300.0)] {
+        let seen = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
+        let out = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let drawn = Cell::new(Rect::NOTHING);
+            let room = ui
+                .allocate_ui(room_size, |ui| {
+                    let room = ui.available_rect_before_wrap();
+                    Picture::painter("Centred preview", ThumbAspect::new(1, 1), |_, rect| drawn.set(rect)).extent(PictureSize::FitCentred).show(ui);
+                    room
+                })
+                .inner;
+            out.set((room, drawn.get()));
+        });
+        fixture.room(vec2(800.0, 800.0)).settle();
+        let (room, drawn) = seen.get();
+        assert!(drawn.width() > 0.0 && room.expand(0.02).contains_rect(drawn), "{drawn:?} is drawn inside {room:?}");
+        assert!((drawn.width() - drawn.height()).abs() < 0.05, "{drawn:?} keeps its square aspect");
+        assert!((drawn.center() - room.center()).length() < 0.5, "{drawn:?} sits in the middle of {room:?}");
+    }
+}
+
+/// How many shapes a rendered picture of a transparent image paints: as built, or opted out of its transparency grid.
+fn shapes_of_rendered(opt_out: bool) -> usize {
+    use craft_ui::list::ThumbSize;
+    use craft_ui::primitives::textures::{FakeThumbSource, ThumbnailOptions, Thumbnails};
+    let mut fixture = Fixture::new(move |ui| {
+        let options = ThumbnailOptions::new().jobs(std::sync::Arc::new(craft_host::InlineJobs));
+        let thumbnails = Thumbnails::<u64>::in_context(ui.ctx(), "picture_checker_test", options);
+        let source = FakeThumbSource::<u64>::new();
+        let picture = Picture::rendered("Mask", 1, &thumbnails, &source).extent(PictureSize::Thumb(ThumbSize::Large));
+        // The default case sets nothing, so a default that turned the grid off fails here.
+        if opt_out { picture.checker(false) } else { picture }.show(ui);
+    });
+    fixture.settle();
+    fixture.frame_shapes().len()
+}
+
+#[trial]
+fn a_rendered_picture_paints_a_checker_unless_it_opts_out() {
+    let with = shapes_of_rendered(false);
+    let without = shapes_of_rendered(true);
+    assert!(with > without, "the default paints {with} shapes, the opt-out {without}: the grid is the difference");
 }

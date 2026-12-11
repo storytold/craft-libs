@@ -3,6 +3,8 @@
 #[cfg(any(feature = "isobmff", feature = "matroska", feature = "mpegts", feature = "mxf", feature = "ogg"))]
 mod common;
 #[cfg(feature = "isobmff")]
+mod fragment_cut;
+#[cfg(feature = "isobmff")]
 mod fuzz;
 #[cfg(feature = "matroska")]
 mod fuzz_matroska;
@@ -16,6 +18,8 @@ mod mpegts_mux_readback;
 mod oracle_avi;
 #[cfg(feature = "avi")]
 mod oracle_avi_mux;
+#[cfg(feature = "bink")]
+mod oracle_bink;
 #[cfg(feature = "isobmff")]
 mod oracle_demux;
 #[cfg(feature = "matroska")]

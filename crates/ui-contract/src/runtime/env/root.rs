@@ -1,9 +1,9 @@
 //! RootEnv, the app's root values each frame, and their resolved form.
 
 use super::app_values::AppValues;
-use super::values::{AltCodePages, Scale, WheelSpeed};
+use super::values::{AltCodeKeys, AltCodePages, Scale, WheelSpeed};
 use crate::runtime::egui::memory::Service;
-use crate::runtime::focus::TabReach;
+use crate::runtime::focus::{DialogFocus, TabReach};
 use craft_behavior::MotionMode;
 use craft_i18n::CalendarDate;
 use craft_i18n::Direction;
@@ -11,7 +11,7 @@ use craft_theme::{
     AppSizes, Appearance, ComponentSet, Contrast, ContrastChoice, Mode, ModeChoice, MotionChoice, Size, SystemAppearance, TextSize, ThemeDef, ThemeId,
 };
 use egui::Context;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// The app's root values each frame.
 #[derive(Clone)]
@@ -38,13 +38,22 @@ pub struct RootEnv {
     /// Whether a bare Tab toggles the window's chrome in place of moving focus where the key stage's gate allows it.
     pub tab_toggles_chrome: bool,
     /// Whether Escape in a focused text field also takes the focus from it, with or without typing to revert, so the
-    /// next keys go to the window. A clearing field (a search box) still clears its text first.
+    /// next keys go to the window. A clearing field (a search box) still clears its text first. In a dialog whose Escape
+    /// closes it, modal or modeless, the field keeps the focus, and an Escape it does not take for its typing closes
+    /// the dialog.
     pub escape_leaves_fields: bool,
-    /// Whether a held key's repeats run the command its chord binds again (`FirePhase::Repeat`), as a held Cmd+= keeps
-    /// zooming in. A key with a hold binding, and a key held down while a modal layer opened or closed, repeat nothing.
+    /// Whether held shortcuts repeat by default in viewports without a `CommandInput::shortcut_repeats` override.
+    ///
+    /// When true, a held key can run the command its chord binds again (`FirePhase::Repeat`), as a held Cmd+= keeps
+    /// zooming in. The default is false. A non-empty viewport override can enable repeats for its listed commands
+    /// even when this is false, and an empty override disables repeats in that viewport. A key with a hold binding,
+    /// and a key held down while a modal layer opened or closed, repeat nothing.
     pub shortcuts_repeat: bool,
     /// Which Tab stops a dialog's Tab order visits.
     pub dialog_tab: TabReach,
+    /// Where a dialog with the default first focus puts the focus when it opens: its first field, or nothing
+    /// ([`DialogFocus`]). A dialog that asks for its field (`Initial::Field`) takes it either way.
+    pub dialog_focus: DialogFocus,
     /// Whether the canvas surround shows the theme's pattern.
     pub canvas_pattern: bool,
     /// Whether painted cursor images scale with the interface zoom.
@@ -57,22 +66,36 @@ pub struct RootEnv {
     /// The definition of `theme` when it is a library theme: no built-in has its id, so the tokens resolve from this.
     /// Set only with `theme`, by `library_theme`; `theme(id)` clears it.
     pub(super) theme_def: Option<Arc<ThemeDef>>,
-    /// The user's accent over the theme (`ThemeDef::with_accent`); `None` keeps the theme's own.
-    pub(super) accent: Option<craft_theme::Rgba>,
+    /// The user's accent over the theme (`ThemeDef::with_accents`); `None` keeps the theme's own.
+    pub(super) accent: Option<craft_theme::AccentSeeds>,
     /// Root app values.
     pub values: AppValues,
     /// Today's date in the host's time zone; the runtime reads no wall clock.
     pub today: Option<CalendarDate>,
     /// This frame's wheel speed.
     pub wheel: WheelSpeed,
+    /// Sends the wheel to a focused field only while the pointer is over that field.
+    pub pointer_scoped_field_wheel: bool,
     /// The code pages that decode Alt+numpad codes.
     pub alt_codes: AltCodePages,
+    /// The digits that start an Alt code on Windows and Linux: all of them by default, since egui reports keypad and
+    /// top-row digits as the same keys. `AltCodeKeys::Keypad` keeps the top-row Alt+digits for the app's shortcuts.
+    pub alt_code_keys: AltCodeKeys,
+    /// On Windows and Linux, a Ctrl+wheel in fractions of a notch (a point-unit one on Linux) is a touchpad pinch
+    /// and arrives as `egui::Event::Zoom`: Windows hands a precision touchpad's pinch to apps only that way, and some
+    /// Wayland stacks do too. On by default. Off, it stays a wheel event with Ctrl held, for an app whose Ctrl+wheel
+    /// does something else or zooms at its own rate (Zoom with Trackpad Pinch off). Whole notches stay wheel events
+    /// either way; macOS sends a pinch as its own event.
+    pub ctrl_wheel_pinch: bool,
 }
 
 impl Default for RootEnv {
     fn default() -> Self {
+        // The runtime keys token and hit-size caches by the allocation's identity.
+        static DEFAULT_SIZES: LazyLock<Arc<AppSizes>> = LazyLock::new(|| Arc::new(AppSizes::default()));
+
         RootEnv {
-            sizes: Arc::new(AppSizes::default()),
+            sizes: Arc::clone(&DEFAULT_SIZES),
             text_size: TextSize::default(),
             direction: Direction::Ltr,
             motion: MotionChoice::Full,
@@ -85,6 +108,7 @@ impl Default for RootEnv {
             escape_leaves_fields: false,
             shortcuts_repeat: false,
             dialog_tab: TabReach::Root,
+            dialog_focus: DialogFocus::FirstField,
             canvas_pattern: true,
             cursor_follows_zoom: true,
             tooltips: true,
@@ -94,7 +118,10 @@ impl Default for RootEnv {
             values: AppValues::default(),
             today: None,
             wheel: WheelSpeed::default(),
+            pointer_scoped_field_wheel: false,
             alt_codes: AltCodePages::default(),
+            alt_code_keys: AltCodeKeys::default(),
+            ctrl_wheel_pinch: true,
         }
     }
 }
@@ -167,8 +194,14 @@ impl RootEnv {
     /// Overrides `seeds.accent` of whichever theme resolves, built-in or library, in both modes; the accent ramp derives
     /// from the seed, and the theme's fixed accent colours give way to it ([`ThemeDef::with_accent`]). `None` keeps the
     /// theme's own.
-    pub fn accent(mut self, seed: Option<craft_theme::Rgba>) -> Self {
-        self.accent = seed;
+    pub fn accent(self, seed: Option<craft_theme::Rgba>) -> Self {
+        self.accents(seed.map(craft_theme::AccentSeeds::same))
+    }
+
+    /// Overrides the accent of whichever theme resolves with one seed per mode: an accent family with a deeper shade for
+    /// light panels and a brighter one for dark ones ([`ThemeDef::with_accents`]). `None` keeps the theme's own.
+    pub fn accents(mut self, seeds: Option<craft_theme::AccentSeeds>) -> Self {
+        self.accent = seeds;
         self
     }
 
@@ -232,8 +265,8 @@ impl RootEnv {
         self
     }
 
-    /// Sets whether painted cursor images scale with the interface zoom (the Scale Cursor Proportional to UI
-    /// preference). On by default.
+    /// Sets whether painted pointers grow with the interface zoom (the Scale Cursor Proportional to UI preference).
+    /// Off, they keep the size they have at zoom 1; a brush tip follows the canvas either way. On by default.
     pub fn cursor_follows_zoom(mut self, on: bool) -> Self {
         self.cursor_follows_zoom = on;
         self
@@ -274,9 +307,27 @@ impl RootEnv {
         self
     }
 
+    /// Sends the wheel to a focused field only while the pointer is over it when enabled.
+    pub fn pointer_scoped_field_wheel(mut self, enabled: bool) -> Self {
+        self.pointer_scoped_field_wheel = enabled;
+        self
+    }
+
     /// Sets the code pages that decode Alt+numpad codes.
     pub fn alt_code_pages(mut self, pages: AltCodePages) -> Self {
         self.alt_codes = pages;
+        self
+    }
+
+    /// Sets the digits that start an Alt code (`alt_code_keys`).
+    pub fn alt_code_keys(mut self, keys: AltCodeKeys) -> Self {
+        self.alt_code_keys = keys;
+        self
+    }
+
+    /// Sets whether a fractional Ctrl+wheel arrives as a pinch (`ctrl_wheel_pinch`).
+    pub fn ctrl_wheel_pinch(mut self, pinch: bool) -> Self {
+        self.ctrl_wheel_pinch = pinch;
         self
     }
 }

@@ -101,6 +101,11 @@ impl Commands for NoCommands {
 pub trait Jobs: Send + Sync {
     /// Runs `job` in the background; `name` labels the thread where there is one.
     fn spawn(&self, name: &str, job: Box<dyn FnOnce() + Send>);
+    /// Whether `spawn` runs the job on the calling thread before it returns, so a job spawned from the UI thread is
+    /// UI-thread work. The default is false.
+    fn runs_inline(&self) -> bool {
+        false
+    }
 }
 
 /// Spawns a thread per job.
@@ -121,6 +126,10 @@ pub struct InlineJobs;
 impl Jobs for InlineJobs {
     fn spawn(&self, _name: &str, job: Box<dyn FnOnce() + Send>) {
         job();
+    }
+
+    fn runs_inline(&self) -> bool {
+        true
     }
 }
 

@@ -2,14 +2,14 @@
 //! numbers, so it is tested on every platform. The calls that hand them to the driver are in
 //! `windows.rs`.
 
+mod konica;
+
 use crate::Error;
-use crate::{Duplex, Job};
+use crate::windows_paper::PAPER_TOLERANCE;
+use crate::{Duplex, Job, OutputColor};
 
 pub(crate) const NS_PSF: &str = "http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework";
 pub(crate) const NS_PSK: &str = "http://schemas.microsoft.com/windows/2003/08/printing/printschemakeywords";
-
-/// Paper sizes, in micrometres, this close are the same paper (a quarter of a millimetre).
-pub(crate) const PAPER_TOLERANCE: u32 = 250;
 
 fn spool_error(e: impl std::fmt::Display) -> Error {
     Error::Spool(e.to_string())
@@ -25,6 +25,49 @@ pub(crate) fn micrometres(points: f64) -> Option<u32> {
 #[cfg(windows)]
 pub(crate) fn points(micrometres: u32) -> f64 {
     f64::from(micrometres) * 72.0 / 25_400.0
+}
+
+/// A `PageMediaSize` option of a driver's PrintCapabilities, as the driver gives it: its sides in
+/// micrometres (zero for a side the driver keeps elsewhere), its display name, and the standard
+/// name of the size when the option is a schema keyword.
+#[cfg(any(windows, test))]
+pub(crate) struct MediaOffer<'a> {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) display_name: Option<&'a str>,
+    pub(crate) standard_name: Option<String>,
+}
+
+#[cfg(any(windows, test))]
+impl MediaOffer<'_> {
+    /// Convert a complete 1–200 inch size to points. Prefer the driver's name over a size label.
+    pub(crate) fn paper(self) -> Option<crate::PrinterPaper> {
+        let width = f64::from(self.width) * 72.0 / 25_400.0;
+        let height = f64::from(self.height) * 72.0 / 25_400.0;
+        if !(72.0..=14_400.0).contains(&width) || !(72.0..=14_400.0).contains(&height) {
+            return None;
+        }
+        let name = self.display_name.map(str::to_string).or(self.standard_name).unwrap_or_else(|| format!("{width:.1} x {height:.1} pt"));
+        let (width, height) = ((width * 100.0).round() / 100.0, (height * 100.0).round() / 100.0);
+        Some(crate::PrinterPaper { name, width, height })
+    }
+}
+
+/// The legacy dimensions-only catalog lists a repeated label and geometry once.
+#[cfg(any(windows, test))]
+pub(crate) fn paper_catalog<'a>(offers: impl IntoIterator<Item = MediaOffer<'a>>) -> Vec<crate::PrinterPaper> {
+    let mut papers: Vec<crate::PrinterPaper> = Vec::new();
+    for paper in offers.into_iter().filter_map(MediaOffer::paper) {
+        if !papers.iter().any(|p| same_display_paper(p, &paper)) {
+            papers.push(paper);
+        }
+    }
+    papers
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn same_display_paper(a: &crate::PrinterPaper, b: &crate::PrinterPaper) -> bool {
+    a.name == b.name && (a.width - b.width).abs() < 0.1 && (a.height - b.height).abs() < 0.1
 }
 
 /// The PrintTicket the job asks for: the job's options, the orientation, and no scaling (the
@@ -75,26 +118,57 @@ pub(crate) fn grey_option(capabilities_xml: &str) -> Grey {
 /// capabilities before choosing the feature and returns an error when those capabilities
 /// cannot be read.
 pub(crate) fn ticket_xml_with(job: &Job, landscape: bool, document_only: bool, grey: Grey) -> String {
-    let orientation = if landscape { "Landscape" } else { "Portrait" };
-    let duplex = match job.duplex {
+    ticket_with_options(job, landscape, standard_duplex(job.duplex, document_only), grey)
+}
+
+fn standard_duplex(choice: Option<Duplex>, document_only: bool) -> String {
+    match choice {
         None => String::new(),
         Some(duplex) => {
-            let option = match duplex {
-                Duplex::Off => "OneSided",
-                Duplex::LongEdge => "TwoSidedLongEdge",
-                Duplex::ShortEdge => "TwoSidedShortEdge",
-            };
+            let option = standard_binding(duplex);
             let feature = if document_only { "DocumentDuplex" } else { "JobDuplexAllDocumentsContiguously" };
             format!("\n <psf:Feature name=\"psk:{feature}\"><psf:Option name=\"psk:{option}\"/></psf:Feature>")
         }
+    }
+}
+
+/// Prefer the standard option when available, otherwise ask the signed driver's private feature.
+pub(crate) fn driver_xml(job: &Job, landscape: bool, capabilities: &str) -> Result<String, Error> {
+    let document = crate::xml::parse(capabilities).map_err(spool_error)?;
+    let document_only = document_duplex_only(capabilities, job.duplex);
+    let duplex = match job.duplex {
+        Some(d)
+            if konica::present(&document)
+                && !document_only
+                && !duplex_option(&document, "JobDuplexAllDocumentsContiguously", standard_binding(d)) =>
+        {
+            konica::request(&document, d, landscape)?
+        }
+        _ => standard_duplex(job.duplex, document_only),
     };
+    Ok(ticket_with_options(job, landscape, duplex, grey_option(capabilities)))
+}
+
+fn standard_binding(duplex: Duplex) -> &'static str {
+    match duplex {
+        Duplex::Off => "OneSided",
+        Duplex::LongEdge => "TwoSidedLongEdge",
+        Duplex::ShortEdge => "TwoSidedShortEdge",
+    }
+}
+
+fn ticket_with_options(job: &Job, landscape: bool, duplex: String, grey: Grey) -> String {
+    let orientation = if landscape { "Landscape" } else { "Portrait" };
     let collate = if job.collate { "Collated" } else { "Uncollated" };
-    // Only grayscale is asked for. Without it the ticket says nothing about colour, so a black and
-    // white chosen in the driver's own preferences (Properties…) still applies (storytold/pdfcraft#2422).
-    let color = match (job.grayscale, grey) {
-        (false, _) => "",
-        (true, Grey::Monochrome) => "\n <psf:Feature name=\"psk:PageOutputColor\"><psf:Option name=\"psk:Monochrome\"/></psf:Feature>",
-        (true, Grey::Grayscale) => "\n <psf:Feature name=\"psk:PageOutputColor\"><psf:Option name=\"psk:Grayscale\"/></psf:Feature>",
+    let color = match (job.output_color(), grey) {
+        (None, _) => "",
+        (Some(OutputColor::Color), _) => "\n <psf:Feature name=\"psk:PageOutputColor\"><psf:Option name=\"psk:Color\"/></psf:Feature>",
+        (Some(OutputColor::Monochrome), Grey::Monochrome) => {
+            "\n <psf:Feature name=\"psk:PageOutputColor\"><psf:Option name=\"psk:Monochrome\"/></psf:Feature>"
+        }
+        (Some(OutputColor::Monochrome), Grey::Grayscale) => {
+            "\n <psf:Feature name=\"psk:PageOutputColor\"><psf:Option name=\"psk:Grayscale\"/></psf:Feature>"
+        }
     };
     let copies = job.copies.clamp(1, 999);
     format!(
@@ -110,7 +184,7 @@ pub(crate) fn ticket_xml_with(job: &Job, landscape: bool, document_only: bool, g
 
 /// Whether the job's own ticket decides the Print Schema feature or parameter `name`, so the
 /// driver dialog's value for it is left out ([`driver_settings_xml`]): copies, collation, paper,
-/// orientation and scaling always; two-sided when the job sets it; color when it asks for grayscale.
+/// orientation and scaling always; two-sided and colour when the job sets them.
 /// Pages per sheet, binding (booklets included) and posters are left out too: they change the
 /// size and the number of the sheets, which the job's own size and its copies rely on. The
 /// parameters of these features start with their feature's name. Only the ticket's features are
@@ -124,7 +198,7 @@ fn job_decides(name: &str, job: &Job) -> bool {
         .iter()
         .any(|feature| name.starts_with(feature))
         || (job.duplex.is_some() && matches!(name, "JobDuplexAllDocumentsContiguously" | "DocumentDuplex"))
-        || (job.grayscale && name == "PageOutputColor")
+        || (job.output_color().is_some() && name == "PageOutputColor")
 }
 
 /// `xml` without the Print Schema features and parameter initializers directly under its root
@@ -161,12 +235,45 @@ pub(crate) fn driver_settings_xml(converted: &str, job: &Job) -> Result<String, 
 }
 
 /// The job's options for the printer driver's dialog to open on: its copies and collation from
-/// [`ticket_xml_with`]. The orientation and scaling come from the sheets when the job is printed.
-/// The job's two-sided and grayscale choices are left out: the settings the dialog returns are
-/// kept, and a value of the job's in them would apply as the dialog's own once the job leaves
-/// that choice open.
-pub(crate) fn dialog_xml(job: &Job) -> Result<String, Error> {
-    without_schema_names(&ticket_xml_with(job, false, false, Grey::Monochrome), |name| !matches!(name, "JobCopiesAllDocuments" | "DocumentCollate"))
+/// [`ticket_xml_with`], and its grey (`grey`, [`grey_option`]) when it asks for grayscale, so the
+/// dialog shows the colour the job prints in and the settings it returns hold grey too. The
+/// orientation and scaling come from the sheets when the job is printed. The job's two-sided
+/// choice is left out: the settings the dialog returns are kept, and a value of the job's in them
+/// would apply as the dialog's own once the job leaves that choice open. Grey in them does too,
+/// as a grey the user kept in the dialog; the app shows it in its own control
+/// ([`crate::DriverChoices`]).
+pub(crate) fn dialog_xml(job: &Job, grey: Grey) -> Result<String, Error> {
+    without_schema_names(&ticket_xml_with(job, false, false, grey), |name| {
+        !(matches!(name, "JobCopiesAllDocuments" | "DocumentCollate") || (job.output_color().is_some() && name == "PageOutputColor"))
+    })
+}
+
+fn gray_option_in(root: roxmltree::Node<'_, '_>) -> bool {
+    root.children()
+        .find(|n| n.has_tag_name((NS_PSF, "Feature")) && named(*n, "PageOutputColor"))
+        .and_then(|f| f.children().find(|n| n.has_tag_name((NS_PSF, "Option"))))
+        .is_some_and(|n| named(n, "Monochrome") || named(n, "Grayscale"))
+}
+
+/// Read the driver's standard output mode without inferring it from rendered page colors.
+pub(crate) fn ticket_is_grey(xml: &str) -> Result<bool, Error> {
+    Ok(gray_option_in(crate::xml::parse(xml).map_err(spool_error)?.root_element()))
+}
+
+/// A checked grayscale request can rely on page content only when the caller supplied gray pages
+/// and the driver won't retain its grayscale setting. Report that case to the caller, since the
+/// driver still controls toner and accounting. Otherwise dropping a supported request is an error.
+pub(crate) fn verify_chosen_grey(validated: &str, capabilities_xml: &str, job: &Job) -> Result<bool, Error> {
+    if !job.grayscale || offered(capabilities_xml).grey != Some(true) || ticket_is_grey(validated)? {
+        return Ok(false);
+    }
+    if job.grey_pages {
+        Ok(true)
+    } else {
+        Err(spool_error(
+            "the printer's driver kept the colour chosen in its dialog over this job's grayscale; nothing was sent (choose grey in the printer's Properties, or turn grayscale off)",
+        ))
+    }
 }
 
 /// Standard paper sizes (points, portrait) and the names drivers give them. A driver can list
@@ -293,9 +400,13 @@ pub(crate) fn matching_paper(papers: &[Paper<'_>], width: f64, height: f64) -> O
 }
 
 fn named(node: roxmltree::Node<'_, '_>, local: &str) -> bool {
+    named_in(node, NS_PSK, local)
+}
+
+fn named_in(node: roxmltree::Node<'_, '_>, namespace: &str, local: &str) -> bool {
     node.attribute("name").is_some_and(|v| {
         let (prefix, name) = v.split_once(':').map_or((None, v), |(p, n)| (Some(p), n));
-        name == local && node.lookup_namespace_uri(prefix) == Some(NS_PSK)
+        name == local && node.lookup_namespace_uri(prefix) == Some(namespace)
     })
 }
 
@@ -326,9 +437,10 @@ pub(crate) fn document_duplex_only(xml: &str, duplex: Option<Duplex>) -> bool {
 pub(crate) fn two_sided(xml: &str) -> Option<bool> {
     let document = crate::xml::parse(xml).ok()?;
     Some(
-        ["JobDuplexAllDocumentsContiguously", "DocumentDuplex"]
-            .into_iter()
-            .any(|feature| ["TwoSidedLongEdge", "TwoSidedShortEdge"].into_iter().any(|option| duplex_option(&document, feature, option))),
+        konica::supports_duplex(&document)
+            || ["JobDuplexAllDocumentsContiguously", "DocumentDuplex"]
+                .into_iter()
+                .any(|feature| ["TwoSidedLongEdge", "TwoSidedShortEdge"].into_iter().any(|option| duplex_option(&document, feature, option))),
     )
 }
 
@@ -426,6 +538,8 @@ pub(crate) struct Offered {
     pub grey: Option<bool>,
     /// The collation feature (`DocumentCollate`) has a Collated option.
     pub collate: Option<bool>,
+    /// The driver advertises copy order but applies both document and page multiplication.
+    pub software_copies: bool,
 }
 
 /// What these PrintCapabilities offer ([`Offered`]); all unknown when the document is not
@@ -443,34 +557,45 @@ pub(crate) fn offered(capabilities_xml: &str) -> Offered {
     };
     Offered {
         // The schema's two duplex features are alternatives; a driver offers one or the other.
-        duplex: Some(options("JobDuplexAllDocumentsContiguously").chain(options("DocumentDuplex")).next().is_some()),
+        duplex: Some(konica::present(&document) || options("JobDuplexAllDocumentsContiguously").chain(options("DocumentDuplex")).next().is_some()),
         // A vendor's own option might be colour, so only the two schema keywords count as not.
         color: Some(options("PageOutputColor").any(|n| !named(n, "Monochrome") && !named(n, "Grayscale"))),
         grey: Some(options("PageOutputColor").any(|n| named(n, "Monochrome") || named(n, "Grayscale"))),
         collate: Some(options("DocumentCollate").any(|n| named(n, "Collated"))),
+        software_copies: root.children().any(unreliable_copy_provider),
     }
 }
 
-/// Whether a `pages`-page job asks for collated copies.
-#[cfg(windows)]
-pub(crate) fn collated_copies(job: &Job, pages: usize) -> bool {
-    job.collate && job.copies.clamp(1, 999) > 1 && pages > 1
+// Match the native provider's qualified DEVMODE profile, independent of the queue name,
+// translated captions and provider version. This v3 PCL driver accepts both collation
+// modes but repeats the pages and the document in either mode (storytold/craft-libs#4983).
+fn unreliable_copy_provider(parameter: roxmltree::Node<'_, '_>) -> bool {
+    const FAMILY: &str = "http://schemas.microsoft.com/windows/printing/oemdriverpt/KONICA_MINOLTA Universal PCL/";
+    if !parameter.has_tag_name((NS_PSF, "ParameterDef")) {
+        return false;
+    }
+    let Some((prefix, "PageDevmodeSnapshot")) = parameter.attribute("name").and_then(|name| name.split_once(':')) else { return false };
+    let Some(version) = parameter.lookup_namespace_uri(Some(prefix)).and_then(|uri| uri.strip_prefix(FAMILY)).and_then(|rest| rest.strip_suffix('/'))
+    else {
+        return false;
+    };
+    let mut parts = version.split('.');
+    parts.clone().count() == 4 && parts.all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-/// Whether collated copies are made by repeating the document in one job with one copy on the
-/// ticket: the job asks for them and the driver can't collate.
+/// Whether the requested copies have a meaningful collation order.
 #[cfg(windows)]
-pub(crate) fn repeats_collated(job: &Job, pages: usize, offered: Offered) -> bool {
-    collated_copies(job, pages) && offered.collate == Some(false)
+pub(crate) fn ordered_copies(job: &Job, pages: usize) -> bool {
+    job.copies > 1 && pages > 1
 }
 
 /// Whether a repeated job's validated one-copy ticket ([`crate::sheets::Repeat`]) prints on
-/// both sides; `None` when the copies can't share one job and are printed as a job each: a
-/// duplex option other than the schema's (the blank backs would be guessed), several pages per
+/// both sides; `None` when the copies can't safely share one job: a
+/// ambiguous duplex settings (the blank backs would be guessed), several pages per
 /// sheet, binding (booklets and offset stacking included) or stapling, which would treat every
 /// copy as one document.
 #[cfg(windows)]
-pub(crate) fn one_job_sides(xml: &str) -> Option<bool> {
+pub(crate) fn one_job_sides(xml: &str, require_duplex_option: bool) -> Option<bool> {
     let document = crate::xml::parse(xml).ok()?;
     let features = |names: &'static [&'static str]| {
         document.root_element().children().filter(move |n| n.has_tag_name((NS_PSF, "Feature")) && names.iter().any(|name| named(*n, name)))
@@ -478,13 +603,17 @@ pub(crate) fn one_job_sides(xml: &str) -> Option<bool> {
     fn option<'a, 'i>(feature: roxmltree::Node<'a, 'i>) -> Option<roxmltree::Node<'a, 'i>> {
         feature.children().find(|n| n.has_tag_name((NS_PSF, "Option")))
     }
-    let mut two_sided = false;
+    let mut sides = if konica::present(&document) { Some(konica::sides(&document)?) } else { None };
     for feature in features(&["JobDuplexAllDocumentsContiguously", "DocumentDuplex"]) {
-        match option(feature) {
-            Some(o) if named(o, "OneSided") => {}
-            Some(o) if named(o, "TwoSidedLongEdge") || named(o, "TwoSidedShortEdge") => two_sided = true,
+        let current = match option(feature) {
+            Some(o) if named(o, "OneSided") => false,
+            Some(o) if named(o, "TwoSidedLongEdge") || named(o, "TwoSidedShortEdge") => true,
             _ => return None,
+        };
+        if sides.is_some_and(|s| s != current) {
+            return None;
         }
+        sides = Some(current);
     }
     if features(&["JobNUpAllDocumentsContiguously", "DocumentNUp"])
         .any(|f| integer(&document, f, "ScoredProperty", "PagesPerSheet").is_some_and(|n| n > 1))
@@ -496,7 +625,7 @@ pub(crate) fn one_job_sides(xml: &str) -> Option<bool> {
     {
         return None;
     }
-    Some(two_sided)
+    sides.or((!require_duplex_option).then_some(false))
 }
 
 /// Confirm explicit job options survived driver validation. Collation only changes output
@@ -506,12 +635,9 @@ pub(crate) fn one_job_sides(xml: &str) -> Option<bool> {
 /// A driver that offers an option ([`Offered`]) and returned a ticket without the requested
 /// value dropped it, and the job is refused. A driver without the feature is accepted where it
 /// can only do what was asked: one-sided on a driver with no two-sided feature, grayscale on one
-/// with no colour option, uncollated copies on one that can't collate. Two-sided on a simplex
-/// driver is refused, and so are collated copies on a driver that can't collate: Windows doesn't
-/// document collating for such a driver (the standard XPS filters make the copies, and leave
-/// collated copies to the device only when its GPD or PPD has a Collate command). The job then
-/// asks for one copy and repeats the document instead ([`repeats_collated`]), in one job or a
-/// job per copy ([`one_job_sides`]). An unknown offer (`None`) is checked strictly. Explicit
+/// with no colour option. For a driver without collation control, Windows submission orders
+/// the output itself and checks the ticket for a single copy. Other multi-page, multi-copy
+/// tickets must preserve the requested order. An unknown offer (`None`) is checked strictly. Explicit
 /// duplex must appear with the requested option in at least one of the job or document features;
 /// if both appear, both must match. The exception is an explicit one-sided request when the
 /// driver is known to have no duplex feature. Malformed XML and unretained options are errors.
@@ -529,26 +655,18 @@ pub(crate) fn verify_job_options(xml: &str, job: &Job, pages: usize, offered: Of
         return Err(refused("copy count"));
     }
     if copies > 1 && pages > 1 && !option("DocumentCollate").is_some_and(|n| named(n, if job.collate { "Collated" } else { "Uncollated" })) {
-        match (job.collate, offered.collate) {
-            (false, Some(false)) => {}
-            (true, Some(false)) => {
-                return Err(spool_error(
-                    "the printer's driver can't collate copies; nothing was sent (turn collation off, or print one copy at a time)",
-                ));
-            }
-            _ => return Err(refused("collation")),
-        }
+        return Err(refused("collation"));
     }
     if let Some(duplex) = job.duplex {
-        let wanted = match duplex {
-            Duplex::Off => "OneSided",
-            Duplex::LongEdge => "TwoSidedLongEdge",
-            Duplex::ShortEdge => "TwoSidedShortEdge",
-        };
-        let one_sided_only = duplex == Duplex::Off && offered.duplex == Some(false);
-        let duplex_options = [option("JobDuplexAllDocumentsContiguously"), option("DocumentDuplex")];
-        let retained = duplex_options.iter().any(Option::is_some) && duplex_options.into_iter().flatten().all(|n| named(n, wanted));
-        if !one_sided_only && !retained {
+        let wanted = standard_binding(duplex);
+        let vendor = konica::present(&document);
+        let standard = [option("JobDuplexAllDocumentsContiguously"), option("DocumentDuplex")];
+        let has_standard = standard.iter().any(Option::is_some);
+        let simplex_only = !vendor && !has_standard && duplex == Duplex::Off && offered.duplex == Some(false);
+        if (!simplex_only && !vendor && !has_standard)
+            || standard.into_iter().flatten().any(|n| !named(n, wanted))
+            || (vendor && !konica::retained(&document, duplex))
+        {
             return Err(refused("simplex/duplex setting"));
         }
     }
@@ -556,12 +674,11 @@ pub(crate) fn verify_job_options(xml: &str, job: &Job, pages: usize, offered: Of
     // Pages the caller has already made grey print grey whatever the driver does with colour, so
     // grey on the driver is best-effort: a driver with no grey option (Microsoft Print to PDF), or
     // only a vendor's own (storytold/pdfcraft#5806), still prints.
-    if job.grayscale
-        && !job.grey_pages
-        && !monochrome_only
-        && !option("PageOutputColor").is_some_and(|n| named(n, "Monochrome") || named(n, "Grayscale"))
-    {
+    if job.grayscale && !job.grey_pages && !monochrome_only && !gray_option_in(root) {
         return Err(refused("grayscale"));
+    }
+    if job.output_color() == Some(OutputColor::Color) && !option("PageOutputColor").is_some_and(|n| named(n, "Color")) {
+        return Err(refused("colour setting"));
     }
     Ok(())
 }
@@ -577,6 +694,32 @@ type Expanded = (Option<String>, String);
 fn expanded(node: roxmltree::Node<'_, '_>, value: &str) -> Expanded {
     let (prefix, local) = value.split_once(':').map_or((None, value), |(p, n)| (Some(p), n));
     (node.lookup_namespace_uri(prefix).map(str::to_string), local.to_string())
+}
+
+/// A unique, namespace-qualified PageMediaSize selected by the driver.
+#[cfg(any(windows, test))]
+pub(crate) fn selected_paper_form(xml: &str) -> Result<Option<(String, String)>, Error> {
+    let document = crate::xml::parse(xml).map_err(spool_error)?;
+    let mut features = document.root_element().children().filter(|n| n.has_tag_name((NS_PSF, "Feature")) && named(*n, "PageMediaSize"));
+    let Some(feature) = features.next().filter(|_| features.next().is_none()) else { return Ok(None) };
+    let mut options = feature.children().filter(|node| node.has_tag_name((NS_PSF, "Option")));
+    let selected = options.next().filter(|_| options.next().is_none()).and_then(|option| {
+        let (namespace, name) = expanded(option, option.attribute("name")?);
+        namespace.filter(|ns| !ns.is_empty() && !name.is_empty()).map(|ns| (ns, name))
+    });
+    Ok(selected)
+}
+
+/// A driver may accept a ticket while replacing its media option by another of the same size.
+/// Compare expanded names so a change of prefix alone does not count as a replacement.
+#[cfg(any(windows, test))]
+pub(crate) fn verify_paper_form(xml: &str, namespace: &str, name: &str) -> Result<(), Error> {
+    let kept = selected_paper_form(xml)?.is_some_and(|(ns, local)| ns == namespace && local == name);
+    if kept {
+        Ok(())
+    } else {
+        Err(spool_error("the printer's driver replaced the selected paper form; nothing was sent (refresh the printer's papers and choose again)"))
+    }
 }
 
 /// The option of a feature: its name, when it has one, and the value of each scored property
@@ -829,11 +972,14 @@ fn value_start(xml: &str, attribute: std::ops::Range<usize>) -> Option<usize> {
     let quote = text.get(equals..)?.find(['"', '\''])?;
     Some(attribute.start + equals + quote + 1)
 }
-/// The widest unprintable margin of the paper, in micrometres, from PrintCapabilities computed
-/// for the job's ticket (`PageImageableSize`). The largest of the four, so content centred inside
-/// it is clear of every edge whichever way the driver measures. `None` when the driver doesn't say.
-#[cfg(windows)]
-pub(crate) fn imageable_margin(capabilities_xml: &str) -> Option<u32> {
+/// The driver-reported printable rectangle and sheet dimensions, in micrometres.
+pub(crate) struct ImageableMetrics {
+    pub(crate) size: (u32, u32),
+    pub(crate) origin: (u32, u32),
+    pub(crate) extent: (u32, u32),
+}
+
+pub(crate) fn imageable_metrics(capabilities_xml: &str) -> Option<ImageableMetrics> {
     let document = crate::xml::parse(capabilities_xml).ok()?;
     let imageable = document.root_element().children().find(|n| n.has_tag_name((NS_PSF, "Property")) && named(*n, "PageImageableSize"))?;
     let width = integer(&document, imageable, "Property", "ImageableSizeWidth")?;
@@ -841,6 +987,13 @@ pub(crate) fn imageable_margin(capabilities_xml: &str) -> Option<u32> {
     let area = imageable.children().find(|n| n.has_tag_name((NS_PSF, "Property")) && named(*n, "ImageableArea"))?;
     let (x, y) = (integer(&document, area, "Property", "OriginWidth")?, integer(&document, area, "Property", "OriginHeight")?);
     let (w, h) = (integer(&document, area, "Property", "ExtentWidth")?, integer(&document, area, "Property", "ExtentHeight")?);
+    Some(ImageableMetrics { size: (width, height), origin: (x, y), extent: (w, h) })
+}
+
+/// Largest unprintable edge of the job's paper, so centred content clears all four.
+#[cfg(windows)]
+pub(crate) fn imageable_margin(capabilities_xml: &str) -> Option<u32> {
+    let ImageableMetrics { size: (width, height), origin: (x, y), extent: (w, h) } = imageable_metrics(capabilities_xml)?;
     let right = width.checked_sub(x)?.checked_sub(w)?;
     let bottom = height.checked_sub(y)?.checked_sub(h)?;
     Some(x.max(y).max(right).max(bottom))

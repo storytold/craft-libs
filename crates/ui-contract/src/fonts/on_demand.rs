@@ -193,6 +193,7 @@ impl OnDemandFonts {
                     }
                 }
                 Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out, wanted)),
+                Shape::PaintChunk(shapes) => shapes.iter().for_each(|clipped| collect(&clipped.shape, out, wanted)),
                 _ => {}
             }
         }

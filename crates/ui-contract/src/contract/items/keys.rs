@@ -152,24 +152,37 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.column_keys(cx, lead_at.filter(|_| !header_held));
         // The pass's `update_inputs` turned an `Activate` intent into the keyed activation.
         let activated = cx.core.intents.take(Intent::Activate) || cx.core.activation.is_some_and(|activation| activation.by_key);
-        // A disabled lead does not run, as a press on it does not.
+        // The Enter of a rename field that a dropdown's list takes from it commits or ends the rename, which runs until
+        // the rows are drawn later in this pass: it activates no row, and the popup or menu the list is in stays open.
+        if activated && self.renaming.key.is_some() {
+            cx.core.activation = None;
+            return;
+        }
         if activated
-            && !header_held
-            && let Some(row) = lead_at.filter(|&row| !self.source.enabled(row))
-        {
-            self.events.push(CollectionEvent::Refused(self.source.key(row)));
-        } else if activated
             && !header_held
             && let Some(row) = lead_at
         {
-            // Where the arrows leave the selection, Enter picks the lead it activates.
-            if !props.arrows_select && !self.holds(row) {
-                self.pick_by(comp, row, false, false, PickBy::Keys);
+            // A disabled lead does not run, as a press on it does not: the collection is not activated, so the popup or
+            // menu it is in stays open.
+            if !self.source.enabled(row) {
+                cx.core.activation = None;
             }
-            let key = self.source.key(row);
-            self.keyed_activation = Some(key.clone());
-            self.events.push(CollectionEvent::Activate(key));
+            self.activate_lead(comp, props, row);
         }
+    }
+
+    /// Activates the lead after a keyboard press, with the same disabled check as pointer activation.
+    fn activate_lead(&mut self, comp: &C, props: &CollectionProps, row: usize) {
+        let key = self.source.key(row);
+        if !self.source.enabled(row) {
+            self.events.push(CollectionEvent::Refused(key));
+            return;
+        }
+        if !props.arrows_select && !self.holds(row) {
+            self.pick_by(comp, row, false, false, PickBy::Keys);
+        }
+        self.keyed_activation = Some(key.clone());
+        self.events.push(CollectionEvent::Activate(key));
     }
 
     /// The context-menu key at the lead: the event's request is at the row's bottom start corner, and the context
@@ -182,7 +195,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let rect = self.screen(layout, at.rect, row, at.offset, at.rtl);
             crate::runtime::keys::request_context(&cx.core.ctx, cx.core.id, rect, None);
             let place = self.on_screen(rect.left_bottom());
-            self.ask_menu(ContextMenuRequest { key: self.source.key(row), at: place, column: None, part: None });
+            self.ask_menu(ContextMenuRequest { key: self.source.key(row), at: place, column: None, part: None, pointer: None });
         }
     }
 
@@ -197,7 +210,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if !(forward || back) {
             return;
         }
-        if props.delete_target == crate::contract::DeleteTarget::FocusOrHover {
+        if props.hover_keys.delete {
             let picked = self.placed().rows();
             if !picked.is_empty() {
                 self.events.push(CollectionEvent::Delete(self.keys_at(&picked)));
@@ -218,8 +231,28 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         match props.space {
             SpaceAction::Activate => match Self::select_mode(comp) {
                 SelectMode::None => self.events.push(CollectionEvent::Activate(self.source.key(row))),
-                mode => self.pick_by(comp, row, false, mode != SelectMode::Single, PickBy::Keys),
+                SelectMode::Single => {
+                    if !self.source.enabled(row) || (self.source.section_stop(row) && !self.source.selectable_section(row)) {
+                        return;
+                    }
+                    let before = self.selection.clone();
+                    self.pick_by(comp, row, false, false, PickBy::Keys);
+                    if self.selection == before && self.holds(row) {
+                        self.events.push(CollectionEvent::Picked { key: self.source.key(row), mods: craft_keymap::Mods::NONE });
+                    }
+                }
+                _ => {
+                    if !self.source.enabled(row) {
+                        return;
+                    }
+                    self.pick_by(comp, row, false, true, PickBy::Keys);
+                }
             },
+            SpaceAction::ActivateLead => {
+                if crate::contract::steps::takes_activation(cx.core.resolved) {
+                    self.activate_lead(comp, props, row);
+                }
+            }
             SpaceAction::ToggleCell => self.toggle_by_key(cx, row),
             SpaceAction::Preview => self.events.push(CollectionEvent::Preview(self.source.key(row))),
             SpaceAction::None => {}
@@ -263,8 +296,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// The stacking keys move the selection (or the lead's row); the rename command starts an edit of its name.
-    pub(super) fn reorder_and_rename(&mut self, comp: &C, cx: &mut Cx<'_, C>, props: &CollectionProps, lead_at: Option<usize>) {
+    /// The stacking keys move the selection (or the lead's row); the rename command starts an edit of its name while
+    /// the lead's row is shown, since a row in a closed group has no editor.
+    pub(super) fn reorder_and_rename(
+        &mut self,
+        comp: &C,
+        cx: &mut Cx<'_, C>,
+        (props, layout): (&CollectionProps, &C::ItemLayout),
+        lead_at: Option<usize>,
+    ) {
         if let Some(mv) = crate::contract::reorder::take_move_item(&mut cx.core.intents)
             && props.reorder.is_some()
             && let Some(at) = lead_at
@@ -273,17 +313,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         {
             self.key_reorder(comp, cx, props, at, mv);
         }
-        if props.rename
+        if let Some(at) = lead_at
+            && layout.shown(at)
+            && self.can_rename_at(comp, at)
             && cx.core.intents.take(Intent::Rename)
-            && let Some(at) = lead_at
-            && !self.source.section_stop(at)
-            && comp.can_rename(&self.source.key(at))
         {
             self.begin_rename(comp, cx, at);
         }
     }
 
-    /// Typed text moves the lead to the next row whose label starts with it.
+    /// Typed text moves the lead to the next enabled, shown item whose label starts with it.
     pub(super) fn type_ahead(&mut self, comp: &C, cx: &mut Cx<'_, C>, layout: &C::ItemLayout, lead_at: Option<usize>) {
         let (ctx, id, len) = (cx.core.ctx.clone(), cx.core.id, self.source.len());
         let folder = cx.core.env.folder();
@@ -296,7 +335,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             cx.core.memory.session::<Typing>(sub(id, "typing")).0 = typing;
             let source = &*self.source;
-            if let Some(to) = TypeAhead::pick(&prefix, lead_at, len, |at| source.text(at).unwrap_or_default(), |text| folder.key(text)) {
+            let label = |at| {
+                if source.enabled(at) && !source.is_section(at) && layout.shown(at) {
+                    source.text(at).unwrap_or_default()
+                } else {
+                    Default::default()
+                }
+            };
+            if let Some(to) = TypeAhead::pick(&prefix, lead_at, len, label, |text| folder.key(text)) {
                 self.move_lead(to, LeadSource::Keys);
                 self.pick_by(comp, to, false, false, PickBy::Keys);
                 self.reveal_with(layout, to);

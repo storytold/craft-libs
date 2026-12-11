@@ -114,6 +114,7 @@ const LIBRARY: &[(&str, Level)] = &[
     ("layout_components", Primitives),
     ("list", Composites),
     ("menu", Composites),
+    ("meter", Controls),
     ("notices", Composites),
     ("patterns::dock", Patterns),
     ("patterns::form_dialogs", Patterns),
