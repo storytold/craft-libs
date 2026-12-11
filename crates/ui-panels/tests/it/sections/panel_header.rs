@@ -43,6 +43,24 @@ fn action_parts_are_square_and_command_parts_as_tall_as_the_row() {
     }
 }
 
+/// The deprecated `framed_actions` setter still picks the look: `true` outlines the action, `false` leaves it bare.
+#[trial]
+#[allow(deprecated, reason = "checks the deprecated setter still maps to the action looks")]
+fn the_deprecated_framed_actions_setter_picks_the_action_look() {
+    use craft_theme::Variant;
+    use craft_ui::contract::Show as _;
+    use craft_ui::sections::{HeaderAction, HeaderStrength, TitleRow};
+    for framed in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            TitleRow::new("Grid").strength(HeaderStrength::Heading).framed_actions(framed).actions([HeaderAction::Close]).show(ui);
+        });
+        fixture.settle();
+        let styles = fixture.styles_of(std::any::type_name::<craft_ui::buttons::IconButton<'static>>());
+        let outlined = styles.iter().any(|style| style.variant == Variant::SECONDARY);
+        assert_eq!(outlined, framed, "framed_actions({framed}) outlines the close action only when true");
+    }
+}
+
 fn panel(titled: bool) -> Fixture {
     let mut fixture = Fixture::new(move |ui| {
         let panel = Panel::new("Brush settings");

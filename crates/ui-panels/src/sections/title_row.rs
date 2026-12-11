@@ -396,6 +396,14 @@ impl<'a> TitleRow<'a> {
         self
     }
 
+    /// Whether the action parts are framed squares: `true` is [`TitleActionLook::Framed`], `false`
+    /// [`TitleActionLook::Plain`].
+    #[must_use]
+    #[deprecated(note = "use `action_look`")]
+    pub fn framed_actions(self, framed: bool) -> Self {
+        self.action_look(if framed { TitleActionLook::Framed } else { TitleActionLook::Plain })
+    }
+
     fn has_lead(&self) -> bool {
         !matches!(self.lead, Lead::None)
     }
