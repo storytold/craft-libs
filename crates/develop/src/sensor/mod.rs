@@ -9,6 +9,7 @@ pub mod demosaic;
 pub mod gaintable;
 pub mod highlight;
 pub mod opcodes;
+pub mod spectral;
 
 pub use craft_color_transform::Mat3;
 pub use craft_raw::opcodes::{Opcode, OpcodeLists};
