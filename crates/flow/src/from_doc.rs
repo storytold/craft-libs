@@ -46,8 +46,8 @@ fn effective(styles: &craft_wordmodel::styles::StyleSheet, cp: &CharProps) -> Ch
 }
 
 /// Whether a run with `props` is hidden: its own statement, or its character style chain's (the
-/// paragraph style is left out, as in [`effective`]). A run hidden by its style is hidden text
-/// just as one hidden directly is.
+/// paragraph style is left out, as when the run's own effective formatting is resolved). A run
+/// hidden by its style is hidden text just as one hidden directly is.
 pub fn is_hidden(styles: &craft_wordmodel::styles::StyleSheet, props: &CharProps) -> bool {
     effective(styles, props).hidden == Some(true)
 }
