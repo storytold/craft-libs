@@ -1335,10 +1335,13 @@ impl<'a> ClipLane<'a> {
         let shown = self.clips.iter().map(|clip| (clip, false)).chain(self.copies.iter().map(|clip| (clip, true)));
         let faces: Vec<(&ClipInfo<'_>, bool, Rect, ClipFace)> =
             shown.filter_map(|(clip, ghost)| Some((clip, ghost, geometry.body(clip)?, geometry.face(clip, fill_of(clip), hairline)))).collect();
+        let lines: Vec<(LineOwner, ValueLine<'_>)> =
+            self.value_lines(&geometry).into_iter().map(|(owner, info, band)| (owner, ValueLine::new(owner, info, band))).collect();
+        let mut clip_lines = lines.iter().filter(|(owner, _)| matches!(owner, LineOwner::Clip(_))).peekable();
         {
             let draw = ui.draw();
-            // Each clip paints whole, in the model's order, so a later clip covers an earlier one where they meet: a
-            // clip a drag carries over another, which the model lists last, hides the one under it.
+            // Each clip paints whole, its line with it, in the model's order, so a later clip covers an earlier one where
+            // they meet: a clip a drag carries over another, which the model lists last, hides the one under it.
             for (clip, ghost, body, face) in &faces {
                 // A ghost shares its clip's id, so it paints in no part's state: the clip's hover is not its own.
                 let face_draw = if *ghost { ui.draw() } else { ui.draw_part(CLIP.at(clip.id.0)) };
@@ -1369,6 +1372,10 @@ impl<'a> ClipLane<'a> {
                 if geometry.axis.x_of(clip.range.start, lane.left()) >= lane.left() {
                     draw.stroke(&PaintShape::Path(vec![body.left_top(), body.left_bottom()]), StrokeWidth::Hairline, look.separator);
                 }
+                // The lines are in the clips' order, a clip without one left out.
+                if let Some((_, line)) = clip_lines.next_if(|(owner, _)| !*ghost && *owner == LineOwner::Clip(clip.id)) {
+                    line.paint(ui, axis, &look.lines, cx);
+                }
                 // A ghost is outlined as a selected clip is, as production drew the copy a drag will make.
                 if *ghost || self.selection.contains(&clip.id) {
                     let width = if look.video { StrokeWidth::Thick } else { StrokeWidth::Medium };
@@ -1392,8 +1399,9 @@ impl<'a> ClipLane<'a> {
             }
             self.paint_through_edits(&draw, &geometry, look);
         }
-        for (owner, info, band) in self.value_lines(&geometry) {
-            ValueLine::new(owner, info, band).paint(ui, axis, &look.lines, cx);
+        // Last the track's own line, over all its clips.
+        for (_, line) in lines.iter().filter(|(owner, _)| matches!(owner, LineOwner::Track(_))) {
+            line.paint(ui, axis, &look.lines, cx);
         }
         // The selected edit points' brackets lie under the transitions, which shade them, as production painted them
         // first (filmcraft: crates/ui-egui/src/panels/timeline.rs:752); the bracket a press would grab stays on top.

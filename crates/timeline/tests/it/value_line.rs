@@ -9,7 +9,7 @@ use craft_timeline::{
     ClipId, ClipInfo, FrameRate, Tick, TimeFormat, TimeRange, TimeView, TimelineModel, TrackId, TrackInfo, TrackKind, ValueKey, ValueLineInfo,
 };
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Key, Modifiers, Pos2, Rect, pos2, vec2};
+use egui::{Color32, Key, Modifiers, Pos2, Rect, Shape, pos2, vec2};
 
 const POINTS_PER_SECOND: f64 = 40.0;
 const A1: TrackId = TrackId(1);
@@ -32,6 +32,8 @@ struct Model {
     on_track: bool,
     /// A1's height, when not the default.
     height: Option<f32>,
+    /// A second clip, without a line, lies on the first over this time: a drag's preview carried it there.
+    over: Option<(f64, f64)>,
 }
 
 impl Model {
@@ -87,7 +89,9 @@ impl TimelineModel for Model {
         if track != A1 || !range.overlaps(&visible) {
             return Vec::new();
         }
-        vec![ClipInfo { id: ALPHA, track: A1, range, name: "alpha", label: None, enabled: true, source: None, ..Default::default() }]
+        let clip = |id, name, range| ClipInfo { id, track: A1, range, name, label: None, enabled: true, source: None, ..Default::default() };
+        let over = self.over.map(|(start, end)| clip(ClipId(2), "beta", TimeRange::from_bounds(seconds(start), seconds(end))));
+        std::iter::once(clip(ALPHA, "alpha", range)).chain(over).collect()
     }
 
     fn selection(&self) -> &[ClipId] {
@@ -119,6 +123,7 @@ fn panel() -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) {
         points: Vec::new(),
         on_track: false,
         height: None,
+        over: None,
     };
     model.redraw();
     let model = Rc::new(RefCell::new(model));
@@ -418,4 +423,35 @@ fn value_line_drags_levels_keys_and_ranks_between_body_and_edges() {
         "Delete removes the focused key: {deleted:?}"
     );
     assert!(model.borrow().keys.iter().all(|key| key.at != seconds(5.0)), "the host removed it");
+}
+
+/// The painted shapes in order, one by one.
+fn painted(shapes: &[Shape]) -> Vec<Shape> {
+    let each = |shape: &Shape| match shape {
+        Shape::Vec(children) => painted(children),
+        shape => vec![shape.clone()],
+    };
+    shapes.iter().flat_map(each).collect()
+}
+
+/// A clip over another hides that one's line with it, as a clip dragged over it does: the line is painted before the clip
+/// on top is.
+#[trial]
+fn a_clip_over_another_hides_its_line() {
+    let (mut fixture, model, _) = panel();
+    let line = Place::of(&fixture).line_y;
+    model.borrow_mut().over = Some((3.5, 4.5));
+    fixture.settle();
+    let over = fixture.by_label("beta").expect("the clip on top is in view").rect;
+    let shapes = painted(&fixture.frame_shapes());
+    let crosses = |shape: &Shape| {
+        let rect = shape.visual_bounding_rect();
+        rect.height() < over.height() / 4.0 && rect.y_range().contains(line) && rect.x_range().contains(over.center().x)
+    };
+    let on_top = shapes
+        .iter()
+        .rposition(|shape| matches!(shape, Shape::Rect(face) if face.fill != Color32::TRANSPARENT && face.rect.contains_rect(over.shrink(1.0))));
+    let under = shapes.iter().rposition(crosses);
+    assert!(under.is_some(), "premise: the line runs under the clip");
+    assert!(under < on_top, "the line is painted before the clip that lies on it: {under:?} {on_top:?}");
 }
