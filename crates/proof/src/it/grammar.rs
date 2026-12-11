@@ -23,7 +23,8 @@
 //! - **`ha`, `ho`, `hanno`**: the verb without its `h` before a past participle, after a subject
 //!   or clitic pronoun (`lui a detto` → `lui ha detto`, `io o capito` → `io ho capito`, `loro
 //!   anno fatto` → `loro hanno fatto`). Participles of verbs that take `essere` (`andato`,
-//!   `rimasto`) and capitalised words (`chi a Prato`) are left alone, and a feminine participle
+//!   `scappato`), masculine nouns with a participle's ending (`non a credito`) and capitalised
+//!   words (`chi a Prato`) are left alone, and a feminine participle
 //!   counts only after a clitic (`mi a vista`), not in `non a vista` or `non a portata di mano`.
 //! - **`miei`, `tuoi`, `suoi`**: after a masculine plural article, and `mie`, `tue`, `sue` after
 //!   a feminine one (`i mie amici` → `i miei amici`, `le tuoi cose` → `le tue cose`).
@@ -393,6 +394,37 @@ const ESSERE_PARTICIPLES: &[&str] = &[
     "sembrato",
     "costato",
     "bastato",
+    "scappato",
+    "restato",
+    "accaduto",
+    "avvenuto",
+    "fuggito",
+    "salito",
+    "calato",
+    "esistito",
+    "succeduto",
+    "sparito",
+    "svanito",
+    "svenuto",
+    "risultato",
+    "mancato",
+    "durato",
+    "scivolato",
+    "crollato",
+    "ritornato",
+    "rientrato",
+    "ripartito",
+    "rinato",
+    "intervenuto",
+    "dimagrito",
+    "ingrassato",
+    "invecchiato",
+];
+
+/// Masculine nouns with a participle's ending: `non a credito` (not on credit) is not `non ha credito`.
+const PARTICIPLE_LIKE_NOUNS: &[&str] = &[
+    "credito", "debito", "lato", "mercato", "prato", "fiato", "senato", "reato", "minuto", "sito", "rito", "invito", "appetito", "marito", "dito",
+    "tributo", "istituto", "saluto", "palato", "imbuto",
 ];
 
 /// Is `w` a past participle taken by `avere`, as far as its form tells? A capitalised word is a
@@ -402,7 +434,7 @@ fn past_participle(w: &str) -> bool {
         return false;
     }
     let masculine = w.strip_suffix('a').map_or_else(|| w.to_string(), |stem| format!("{stem}o"));
-    if ESSERE_PARTICIPLES.contains(&masculine.as_str()) {
+    if ESSERE_PARTICIPLES.contains(&masculine.as_str()) || PARTICIPLE_LIKE_NOUNS.contains(&w) {
         return false;
     }
     (w.chars().count() >= 4 && ["ato", "uto", "ito", "ata", "uta", "ita"].iter().any(|e| w.ends_with(e))) || IRREGULAR_PARTICIPLES.contains(&w)
@@ -554,6 +586,14 @@ mod tests {
             "A detta di tutti",
             "Lei va a mangiare",
             "Lui a rimasto",
+            "Lui a scappato",
+            "Non a restato",
+            "Io o fuggito",
+            "Lei a salita",
+            "Si paga in contanti, non a credito",
+            "Non a debito",
+            "Lui a lato della strada",
+            "Non a mercato",
             "Io o andato",
             "Lei a stata",
             "Chi a Prato organizza l'evento?",
