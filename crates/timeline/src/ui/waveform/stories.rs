@@ -158,7 +158,9 @@ fn waveform_painted_lanes(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let pictures = StoryPictures::of(ui.ctx());
     let painter = WaveContent::new(move |cx, lane, rect| (pictures.thumb(lane as u64))(cx, rect));
     let (view, playhead) = data.value("waveform", (TimeView::new(Tick::ZERO, 40.0), seconds(2.0)));
-    framed(ui, view, |ui| WaveformStrip::new("Waveform", WaveData::painted(2)).playhead(Bind::bound(&mut *playhead)).painter(painter.clone()).show(ui))
+    framed(ui, view, |ui| {
+        WaveformStrip::new("Waveform", WaveData::painted(2)).playhead(Bind::bound(&mut *playhead)).painter(painter.clone()).show(ui)
+    })
 }
 
 #[story(WaveformStrip<'static>, covers = [])]

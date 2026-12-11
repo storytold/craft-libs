@@ -20,7 +20,7 @@ use craft_ui::runtime::access::Numeric;
 use craft_ui::runtime::drag::DragPreview;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, FocusLook, Stateful, StyleColor, StyleCx, States, TextLook, TypeRole};
+use craft_ui::style::{ComponentStyle, FocusLook, Stateful, States, StyleColor, StyleCx, TextLook, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
 use super::clips::LineOwner;
@@ -108,7 +108,8 @@ pub enum WaveTool {
     Select,
     /// A drag draws a stroke in the lane it began in.
     Draw,
-    /// Presses go to the [`envelope`](WaveformStrip::envelope) line; a click elsewhere sets the cursor.
+    /// Presses go to the [`envelope`](WaveformStrip::envelope) line: a click off its keys adds a key there, and no click
+    /// sets the cursor.
     Envelope,
     /// Display only: the body takes no press and has no Tab stop; grips still work.
     View,
@@ -367,7 +368,8 @@ struct GripDrag {
 /// - [`WaveTool::Select`]: a click reports the cursor and clears the selection, a drag sweeps a range over every lane,
 ///   a double click selects the whole data extent. A click with no drag selects nothing.
 /// - [`WaveTool::Draw`]: a drag strokes the lane the press was in; a click with no drag draws nothing.
-/// - [`WaveTool::Envelope`]: the hosted line takes its presses; a click elsewhere reports the cursor.
+/// - [`WaveTool::Envelope`]: the hosted line takes the presses, and a click off its keys adds a key at the click's
+///   frame and height (production's envelope click); no click reports the cursor.
 /// - [`WaveTool::View`]: the body takes no press.
 /// - Grips: a drag takes a grip to the pointer, a tenth as far with the fine modifier (`DragModifiers`, Alt by default);
 ///   a double click sets its `reset`; Left and Right step it a hundredth; Escape cancels a drag. A click with no drag
@@ -641,18 +643,14 @@ impl<'a> WaveformStrip<'a> {
         }
     }
 
-    /// The hosted envelope line under [`WaveTool::Envelope`]: its edits and key menus, and a click it passed on as a
-    /// cursor click.
+    /// The hosted envelope line under [`WaveTool::Envelope`], adding keys: its edits, a click's added key among them,
+    /// and its key menus.
     fn run_envelope(&mut self, axis: &TimeAxis, cx: &mut Cx<'_, Self>) {
         let Some(info) = self.envelope.clone().filter(|_| self.tool == WaveTool::Envelope) else { return };
         let look = cx.style.lines.clone();
-        let rect = cx.rect;
-        let line = ValueLine::new(LineOwner::Strip, info, rect).update(axis, &look, false, cx);
+        let line = ValueLine::new(LineOwner::Strip, info, cx.rect).update(axis, &look, true, cx);
         self.events.envelope = line.edit;
         self.events.envelope_context = line.context;
-        if let Some((_, at)) = line.passed {
-            self.events.cursor = Some(time_at(axis, rect, at.x));
-        }
     }
 
     /// The grips' presses and keys, written through their binding.
@@ -989,8 +987,8 @@ impl Component for WaveformStrip<'_> {
             WaveTool::Scrub => Some("the time controls set the playhead"),
             WaveTool::Select => Some("the host's selection commands set the range and the cursor"),
             WaveTool::Draw => Some("a stroke follows the pointer; the host's commands edit the samples"),
-            WaveTool::Envelope => Some("the envelope's keys take focus; the host's commands set the cursor"),
-            WaveTool::View => None,
+            // The envelope's band takes the clicks and its keys the drags: the body has no press of its own.
+            WaveTool::Envelope | WaveTool::View => None,
         };
         if let Some(reason) = reason {
             let body = cx.part(BODY, rect).sense(Sense::DRAG | Sense::CLICK).priority(BODY_PRIORITY);
@@ -1002,7 +1000,7 @@ impl Component for WaveformStrip<'_> {
             && let Some(info) = &self.envelope
         {
             let look = cx.style.lines.clone();
-            ValueLine::new(LineOwner::Strip, info.clone(), rect).parts(&axis, &look, false, cx);
+            ValueLine::new(LineOwner::Strip, info.clone(), rect).parts(&axis, &look, true, cx);
         }
         let values = self.grip_values();
         let track = self.grip_track(&axis, rect);
@@ -1027,10 +1025,7 @@ impl Component for WaveformStrip<'_> {
             WaveTool::Scrub => self.run_scrub(&axis, cx),
             WaveTool::Select => self.run_select(&axis, cx),
             WaveTool::Draw => self.run_draw(&axis, cx),
-            WaveTool::Envelope => {
-                self.click_cursor(&axis, cx);
-            }
-            WaveTool::View => {}
+            WaveTool::Envelope | WaveTool::View => {}
         }
     }
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {

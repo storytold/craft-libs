@@ -164,6 +164,45 @@ fn lane_rig(tool: WaveTool) -> LaneRig {
     LaneRig { fixture, view, selection, stroke }
 }
 
+/// Under the Envelope tool a click off the envelope's keys and line adds a key at the click, as production's envelope
+/// click did, and sets no cursor.
+#[trial]
+fn an_envelope_click_off_a_key_adds_a_key_and_sets_no_cursor() {
+    use craft_timeline::ui::ValueLineEdit;
+    use craft_timeline::{ValueKey, ValueLineInfo};
+    let seen: Rc<RefCell<(Vec<EditEvent<ValueLineEdit>>, Vec<Tick>)>> = Rc::new(RefCell::new((Vec::new(), Vec::new())));
+    let captured = seen.clone();
+    let lane: Vec<(f32, f32)> = (0..1200).map(|_| (-0.5, 0.5)).collect();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = TimeView::new(Tick::ZERO, 40.0);
+        let points = [(Tick::ZERO, 0.8), (Tick::from_seconds_f64(4.0), 0.8), (Tick::from_seconds_f64(12.0), 0.8)];
+        let keys = [ValueKey::new(Tick::from_seconds_f64(4.0), 0.8)];
+        TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), Tick::from_seconds_f64(12.0)).strip().show(
+            ui,
+            |ui, _| {
+                let out = WaveformStrip::new("Waveform", WaveData::lanes(&[lane.as_slice()], 1.0, Tick::ZERO))
+                    .tool(WaveTool::Envelope)
+                    .envelope(ValueLineInfo::new(&points, &keys, "strip.envelope"))
+                    .show(ui);
+                let mut seen = captured.borrow_mut();
+                seen.0.extend(out.envelope);
+                seen.1.extend(out.cursor);
+            },
+        );
+    });
+    fixture.room(vec2(600.0, 120.0)).settle();
+    let rect = fixture.by_label("Waveform").expect("waveform").rect;
+    // Far from the key at 4 s (x 160) and below the line, which stands at 0.8 of the height.
+    fixture.click_at(pos2(rect.left() + 320.0, rect.bottom() - 4.0)).settle();
+    let seen = seen.borrow();
+    assert!(
+        seen.0.iter().any(|event| matches!(event, EditEvent::Set { after: ValueLineEdit::AddKey { .. }, .. })),
+        "the click adds a key: {:?}",
+        seen.0
+    );
+    assert!(seen.1.is_empty(), "the click sets no cursor: {:?}", seen.1);
+}
+
 /// `a` and `b` lie within `slack` of each other.
 fn near(a: Tick, b: Tick, slack: Tick) -> bool {
     (a - b).abs() <= slack
