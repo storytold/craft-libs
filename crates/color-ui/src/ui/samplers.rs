@@ -29,13 +29,16 @@ use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::toast::Toast;
 
-use super::eyedropper::HOTSPOT;
 use super::{InfoColor, SampleSize, SampleSizeSelect};
 use craft_ui::style::{ComponentStyle, StyleColor, StyleCx};
 use egui::{Pos2, Response, Ui, Vec2, vec2};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
+
+/// The sampler icon's working point in its 24-unit box: the centre of its target, where the colour is read. The built-in
+/// icon sets name the same point as the icon's tip; this is the fallback for a set that names none.
+const HOTSPOT: [f32; 2] = [12.0, 12.0];
 
 craft_ui::words! {
     /// The colour samplers' words, English by default.

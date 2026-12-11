@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### The Color Sampler's pointer points at its target's centre
+
+- The Color Sampler's pointer puts its hotspot on the centre of the sampler icon's target in every icon set, where
+  the colour is read, not at the eyedropper's lower-left corner.
+
 ### macOS fullscreen changes that never start are undone
 
 - On macOS, a fullscreen change whose transition never starts is undone
