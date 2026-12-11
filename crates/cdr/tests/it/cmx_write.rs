@@ -2,7 +2,8 @@
 //! drawing, and what it can't hold is refused or reported.
 
 use craft_cdr::model::{
-    Cap, Color, Drawing, Flags, Geometry, Join, Layer, LayerKind, Matrix, Object, Outline, Page, Path, Pt, Segment, Shape, SubPath,
+    Align, Blend, Cap, Color, Drawing, Flags, Geometry, Join, Layer, LayerKind, Matrix, Object, Outline, Page, Paragraph, Path, Pt, Run, Segment,
+    Shape, SubPath, Text,
 };
 use craft_cdr::{Error, Limits, MAX_CURVE_POINTS, Written, is_cmx, read_cmx};
 use proptest::prelude::*;
@@ -17,7 +18,7 @@ fn layer(name: &str, objects: Vec<Object>) -> Layer {
 }
 
 fn drawing(pages: Vec<Page>) -> Drawing {
-    Drawing { version: 0, page_size: None, pages, master: Vec::new(), guides: Vec::new(), warnings: Vec::new() }
+    Drawing { version: 0, page_size: None, pages, master: Vec::new(), guides: Vec::new(), warnings: Vec::new(), left_out: Default::default() }
 }
 
 fn square(x: f64, y: f64, side: f64) -> Geometry {
@@ -457,6 +458,26 @@ fn hidden_art_is_left_out_and_what_the_file_cant_hold_is_reported() {
     let mut master = one_shape(plain());
     master.master = vec![layer("Master", vec![Object::Shape(Box::new(plain()))])];
     assert!(write_cmx(&master).unwrap().left_out, "a master layer");
+}
+
+/// Text is left out, and the shapes beside it are written.
+#[test]
+fn text_is_left_out() {
+    let plain = Shape::new(square(0.0, 0.0, 1.0), Matrix::IDENTITY, Some(Color::Gray(0.5)), None);
+    let run = Run { text: "A".into(), font: None, size: Some(12.0), weight: 400, italic: false, fill: None, outline: None };
+    let text = Text {
+        frame: None,
+        matrix: Matrix::IDENTITY,
+        paragraphs: vec![Paragraph { align: Align::None, runs: vec![run] }],
+        opacity: 1.0,
+        blend: Blend::Normal,
+        flags: Flags::default(),
+    };
+    let d = drawing(vec![Page { size: None, layers: vec![layer("L", vec![Object::Text(Box::new(text)), Object::Shape(Box::new(plain))])] }]);
+    let w = write_cmx(&d).unwrap();
+    assert!(w.left_out);
+    let back = read_cmx(&w.bytes, Limits::default()).unwrap();
+    assert!(matches!(back.pages[0].layers[0].objects.as_slice(), [Object::Shape(_)]));
 }
 
 #[test]
@@ -1076,6 +1097,35 @@ fn the_index_and_the_records_give_where_everything_is() {
     assert_eq!(seen_layers, layer_starts);
     // The inner group: itself and a curve; the outer: two curves and the inner group.
     assert_eq!(groups, [(0, 3), (1, 7)]);
+}
+
+#[test]
+fn the_header_repeats_the_first_pages_edges_and_instruction_count() {
+    let plain = |x: f64| Object::Shape(Box::new(Shape::new(square(x, 0.0, 10.0), Matrix::IDENTITY, Some(Color::Gray(0.5)), None)));
+    let pages = vec![
+        Page { size: Some((200.0, 100.0)), layers: vec![layer("Front", vec![plain(0.0), plain(20.0)]), layer("Back", vec![plain(5.0)])] },
+        Page { size: Some((300.0, 100.0)), layers: vec![layer("Only", vec![plain(1.0)])] },
+    ];
+    let b = write_cmx(&drawing(pages)).unwrap().bytes;
+    let cont = 12 + 8;
+    let chunk = page_index(&b)[0][0];
+    let page = chunk + 8;
+    // Begin page's field 1: the page number, the flags, the edges, the end offset, the layer count
+    // and the instruction count.
+    let fields = field_starts(&b, page + 4, page + instruction_size(&b, page, page + u32_at(&b, chunk + 4)));
+    assert_eq!(fields[0].0, 1);
+    let f1 = fields[0].1;
+    assert_eq!(&b[cont + 96..cont + 112], &b[f1 + 6..f1 + 22]);
+    // The curves of the first page reach from 0 to 30 pt across and 0 to 10 pt down.
+    let edges: Vec<i32> = (0..4).map(|i| i32::from_le_bytes(b[cont + 96 + 4 * i..cont + 100 + 4 * i].try_into().unwrap())).collect();
+    let unit = |pt: f64| (pt * 0.0254 / 72.0 / 1e-7).round() as i32;
+    assert_eq!(edges, [0, unit(10.0), unit(30.0), 0]);
+    // Begin and end page, two begin and end layers and three curves.
+    assert_eq!(u32_at(&b, cont + 112), 9);
+    assert_eq!(u32_at(&b, f1 + 28), 9);
+    // A drawing without pages leaves them 0.
+    let b = write_cmx(&drawing(Vec::new())).unwrap().bytes;
+    assert!(b[cont + 96..cont + 116].iter().all(|v| *v == 0));
 }
 
 /// The page index of a written file of two pages, each entry's page chunk, layer table, picture

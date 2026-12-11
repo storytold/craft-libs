@@ -12,6 +12,46 @@ use std::cell::{Cell, RefCell};
 const ORIGIN: Pos2 = Pos2::new(10.0, 10.0);
 const VIEW: Vec2 = Vec2::new(200.0, 100.0);
 
+/// Application key gates must respect both framework focus and focus held by an app's own widget.
+#[trial]
+fn any_focus_includes_framework_and_foreign_widgets() {
+    use craft_behavior::Sense;
+    use craft_ui::runtime::focus;
+    use craft_ui::testing::pointer::click;
+
+    let seen = RefCell::new(Seen::default());
+    let control = Cell::new(Rect::NOTHING);
+    let foreign = Cell::new(Rect::NOTHING);
+    let foreign_focused = Cell::new(false);
+    let observed = Cell::new(false);
+    let mut text = String::new();
+    let mut show = |ui: &mut Ui| {
+        let response = Probe::new(&seen).sense(Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS).id_salt("control").show(ui);
+        control.set(response.rect);
+        let field = ui.add(egui::TextEdit::singleline(&mut text));
+        foreign.set(field.rect);
+        foreign_focused.set(field.has_focus());
+        observed.set(focus::has_any(ui.ctx()));
+    };
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show);
+    assert!(!observed.get(), "nothing initially holds focus");
+
+    click(&mut frames, control.get().center(), &mut show);
+    let control_id = seen.borrow().id.expect("the framework control ran");
+    assert!(focus::has(&frames.ctx, control_id), "the click focused the framework control");
+    assert!(observed.get(), "framework focus blocks application keys");
+
+    click(&mut frames, foreign.get().center(), &mut show);
+    assert!(foreign_focused.get(), "the click focused the foreign text field");
+    assert!(!focus::has(&frames.ctx, control_id), "the framework control no longer holds focus");
+    assert!(observed.get(), "foreign focus also blocks application keys");
+
+    click(&mut frames, egui::pos2(700.0, 500.0), &mut show);
+    assert!(!foreign_focused.get(), "clicking empty space releases the foreign field");
+    assert!(!observed.get(), "application keys are available with nothing focused");
+}
+
 /// The focused stop goes away while the next stop in its scope lies far below a scrolling body's view: the focus goes
 /// nowhere and the body stays where it is (#15555: the rulers' corner panned the canvas when a closed text editor
 /// handed it the focus).

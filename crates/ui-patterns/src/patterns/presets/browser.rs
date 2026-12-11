@@ -14,20 +14,20 @@ pub use reorder::PresetReorder;
 
 use super::event::{PresetEvent, PresetOutput};
 use super::footer::{PresetFooter, PresetFooterEvent, PresetFooterOptions};
-use super::model::{CellShape, PresetRow, PresetRowMenu, PresetTiles, ThumbInfo, children_end, has_captions};
+use super::model::{CellShape, PresetListStyle, PresetRow, PresetRowMenu, PresetTiles, ThumbInfo, children_end, has_captions};
 use super::source::PresetSource;
 use super::state::{DefaultOpen, PresetState, PresetView};
 use super::words::PresetWords;
 use crate::bars::{Bar, BarKind};
 use crate::choice::Segmented;
 use crate::contract::{
-    Bind, BodyCx, CollectionEvent, DragPayload, DropAt, DropKind, DropMark, DropPayload, DropPlace, DropTarget, DropZone, Entry, ListDrag, MemoProps,
-    MemoView, OpenChange, Outbox, Pattern, Props, Rename, ReorderMove, ReorderRule, RowHeight, SelectMode, Show as _, ShowCollection as _,
-    ShowContainer as _, TooltipSpec, request_rename,
+    Bind, BodyCx, CollectionEvent, ColumnSpec, DragPayload, DropAt, DropKind, DropMark, DropPayload, DropPlace, DropTarget, DropZone, Entry,
+    ListDrag, MemoProps, MemoView, OpenChange, Outbox, Pattern, Props, Rename, ReorderMove, ReorderRule, RowHeight, SelectMode, Show as _,
+    ShowCollection as _, ShowContainer as _, ToggleColumn, ToggleEdit, TooltipSpec, request_rename,
 };
 use crate::display::Divider;
 use crate::layout_components::Stack;
-use crate::list::{List, ListRow, RowInk, ThumbSize};
+use crate::list::{List, ListRow, RowInk, ThumbPoints, ThumbSize, ToggleCell, ToggleFace, ToggleState};
 use crate::menu::{Menu, MenuItem};
 use crate::notices::{Notice, NoticeLayout};
 use crate::primitives::{ContentPainterCx, IconSpec};
@@ -35,8 +35,11 @@ use crate::runtime::drag;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::memory::Remember as _;
 use crate::text::TextField;
-use crate::tile_grid::{CaptionPlace, GridEvent, GridZoom, GroupHeads, TailRow, Tile, TileGrid, TileGroup, TileZoom};
-use craft_behavior::{DisplayOrder, DropOperation, EditEvent, GesturePhase, IconId, ItemSource, Mixed, Selection, SelectionChange, SelectionModel};
+use crate::tile_grid::{CaptionPlace, CardMark, CardText, GridEvent, GridZoom, GroupHeads, TailRow, Tile, TileGrid, TileGroup, TileZoom};
+use craft_behavior::{
+    ColumnKey, ColumnWidth, DisplayOrder, DropOperation, EditEvent, GesturePhase, IconId, ItemSource, Mixed, Selection, SelectionChange,
+    SelectionModel,
+};
 use craft_i18n::matcher::Matcher;
 use craft_theme::variant::Tone;
 use egui::{Id, Pos2, Rect, Ui};
@@ -72,39 +75,88 @@ const SMALL_UNTIL: f64 = 0.75;
 
 /// The key of a row of the browser's collections: a preset or group of the app's rows, the action row at an index of
 /// `PresetBrowser::actions`, or the line between the presets and the actions. The browser maps it back to the app's key
-/// at every edge it reports through.
+/// at every edge it reports through. The key is the same type for every app key type, so the browser's `List` and
+/// `TileGrid` are one collection type each.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum BrowserKey<K> {
-    Preset(K),
+enum BrowserKey {
+    Preset(ErasedKey),
     Action(usize),
     Separator,
 }
 
-impl<K> BrowserKey<K> {
-    fn preset(&self) -> Option<&K> {
+impl BrowserKey {
+    /// The row key of the app's key `key`.
+    fn of<K: Eq + Hash + Send + Sync + 'static>(key: K) -> Self {
+        BrowserKey::Preset(ErasedKey::new(key))
+    }
+
+    /// The app's key of a preset or group row, `None` for an action row or the separator.
+    fn preset<K: 'static>(&self) -> Option<&K> {
         match self {
-            BrowserKey::Preset(key) => Some(key),
+            BrowserKey::Preset(key) => key.get(),
             BrowserKey::Action(_) | BrowserKey::Separator => None,
         }
     }
 
-    /// The app's key of a preset or group row, `None` for an action row or the separator.
-    fn into_preset(self) -> Option<K> {
-        match self {
-            BrowserKey::Preset(key) => Some(key),
-            BrowserKey::Action(_) | BrowserKey::Separator => None,
-        }
+    /// The app's key of a preset or group row, cloned.
+    fn app<K: Clone + 'static>(&self) -> Option<K> {
+        self.preset().cloned()
+    }
+}
+
+/// An app key with its type erased. Two erased keys are equal when they hold equal values of the same type; the hash
+/// is the value's hash.
+#[derive(Clone)]
+struct ErasedKey {
+    hash: u64,
+    key: Arc<dyn Any + Send + Sync>,
+    eq: fn(&dyn Any, &dyn Any) -> bool,
+}
+
+impl ErasedKey {
+    fn new<K: Eq + Hash + Send + Sync + 'static>(key: K) -> Self {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        ErasedKey { hash: hasher.finish(), key: Arc::new(key), eq: same_value::<K> }
+    }
+
+    fn get<K: 'static>(&self) -> Option<&K> {
+        self.key.downcast_ref()
+    }
+}
+
+/// Whether `a` and `b` are equal values of type `K`.
+fn same_value<K: Eq + 'static>(a: &dyn Any, b: &dyn Any) -> bool {
+    matches!((a.downcast_ref::<K>(), b.downcast_ref::<K>()), (Some(a), Some(b)) if a == b)
+}
+
+impl PartialEq for ErasedKey {
+    fn eq(&self, other: &Self) -> bool {
+        let (a, b): (&dyn Any, &dyn Any) = (&*self.key, &*other.key);
+        self.hash == other.hash && (self.eq)(a, b)
+    }
+}
+
+impl Eq for ErasedKey {}
+
+impl Hash for ErasedKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
+    }
+}
+
+impl std::fmt::Debug for ErasedKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ErasedKey").field(&self.hash).finish()
     }
 }
 
 /// The app's change of a selection change the browser's collection reports: only the rows `selectable` accepts stay in
 /// it. Action rows are never part of the host's selection. Cell changes do not occur under the modes the browser allows.
-fn app_change<K>(change: SelectionChange<BrowserKey<K>>, selectable: impl Fn(&K) -> bool) -> Option<SelectionChange<K>> {
+fn app_change<K: Clone + 'static>(change: SelectionChange<BrowserKey>, selectable: impl Fn(&K) -> bool) -> Option<SelectionChange<K>> {
     match change {
-        SelectionChange::Set(keys) => {
-            Some(SelectionChange::Set(keys.into_iter().filter_map(BrowserKey::into_preset).filter(|key| selectable(key)).collect()))
-        }
-        SelectionChange::Toggle(key) => key.into_preset().filter(|key| selectable(key)).map(SelectionChange::Toggle),
+        SelectionChange::Set(keys) => Some(SelectionChange::Set(keys.iter().filter_map(BrowserKey::app).filter(|key| selectable(key)).collect())),
+        SelectionChange::Toggle(key) => key.app().filter(|key| selectable(key)).map(SelectionChange::Toggle),
         SelectionChange::Clear => Some(SelectionChange::Clear),
         _ => None,
     }
@@ -112,9 +164,9 @@ fn app_change<K>(change: SelectionChange<BrowserKey<K>>, selectable: impl Fn(&K)
 
 /// The app's drag of a drag the browser's collection carries: its presets and groups. `None` for a drag grabbed at an
 /// action row, which never drags.
-fn app_drag<K: Clone>(drag: &ListDrag<BrowserKey<K>>) -> Option<ListDrag<K>> {
-    let grabbed = drag.grabbed.preset()?.clone();
-    Some(ListDrag::new(drag.list, drag.keys.iter().filter_map(BrowserKey::preset).cloned().collect(), grabbed))
+fn app_drag<K: Clone + 'static>(drag: &ListDrag<BrowserKey>) -> Option<ListDrag<K>> {
+    let grabbed = drag.grabbed.app()?;
+    Some(ListDrag::new(drag.list, drag.keys.iter().filter_map(BrowserKey::app).collect(), grabbed))
 }
 
 /// The drop zone's target: a preset row (not a group) dragged from this browser's collection, dropped at the pointer.
@@ -124,11 +176,11 @@ struct ZoneDrop<'r, K> {
     zone: DropZone,
 }
 
-impl<K: Clone + PartialEq> DropTarget<ListDrag<BrowserKey<K>>> for ZoneDrop<'_, K> {
+impl<K: Clone + PartialEq + 'static> DropTarget<ListDrag<BrowserKey>> for ZoneDrop<'_, K> {
     type Drop = (K, Pos2);
 
-    fn accept(&self, drag: &ListDrag<BrowserKey<K>>, at: Pos2, _: DropOperation) -> Option<(K, Pos2)> {
-        let key = drag.grabbed.preset().filter(|_| drag.list == self.source)?;
+    fn accept(&self, drag: &ListDrag<BrowserKey>, at: Pos2, _: DropOperation) -> Option<(K, Pos2)> {
+        let key = drag.grabbed.preset::<K>().filter(|_| drag.list == self.source)?;
         self.rows.iter().any(|row| row.key == *key && !row.is_group()).then(|| (key.clone(), at))
     }
 
@@ -139,14 +191,13 @@ impl<K: Clone + PartialEq> DropTarget<ListDrag<BrowserKey<K>>> for ZoneDrop<'_, 
 
 /// The app's move of a move the browser's collection reports. Only presets and groups drag, and only they take a drop
 /// (`can_drag`, `accepts`), so every key of a move is one of the app's.
-fn app_move<K>(mv: ReorderMove<BrowserKey<K>>) -> Option<ReorderMove<K>> {
-    let app = BrowserKey::into_preset;
+fn app_move<K: Clone + 'static>(mv: ReorderMove<BrowserKey>) -> Option<ReorderMove<K>> {
     Some(ReorderMove {
-        key: app(mv.key)?,
-        keys: mv.keys.into_iter().filter_map(app).collect(),
+        key: mv.key.app()?,
+        keys: mv.keys.iter().filter_map(BrowserKey::app).collect(),
         to: mv.to,
         copy: mv.copy,
-        parent: mv.parent.and_then(app),
+        parent: mv.parent.as_ref().and_then(BrowserKey::app),
     })
 }
 
@@ -178,18 +229,18 @@ struct RowMap<'a, K> {
     displayed: Vec<usize>,
 }
 
-impl<K: Clone + Eq> RowMap<'_, K> {
+impl<K: Clone + Eq + 'static> RowMap<'_, K> {
     /// The host's place of a place in the browser's collection; `None` where no drop lands: on a group, an action row
     /// or the separator, or past the presets.
-    fn host(&self, at: &DropAt<BrowserKey<K>>) -> Option<DropAt<K>> {
+    fn host(&self, at: &DropAt<BrowserKey>) -> Option<DropAt<K>> {
         match at {
-            DropAt::Onto(BrowserKey::Preset(key)) => {
+            DropAt::Onto(key) => {
+                let key = key.preset::<K>()?;
                 self.rows.iter().any(|row| row.key == *key && !row.is_group()).then(|| DropAt::Onto(key.clone()))
             }
             DropAt::Gap { key, insert, .. } if *insert <= self.displayed.len() => {
                 let over = match key {
-                    Some(BrowserKey::Action(_) | BrowserKey::Separator) => return None,
-                    Some(BrowserKey::Preset(key)) => Some(key.clone()),
+                    Some(key) => Some(key.app::<K>()?),
                     None => None,
                 };
                 Some(DropAt::gap(over, full_position(self.rows, &self.displayed, &[], *insert)))
@@ -204,7 +255,7 @@ impl<K: Clone + Eq> RowMap<'_, K> {
 type DropAccepts<'a, K> = Rc<dyn Fn(&dyn Any, &DropAt<K>) -> bool + 'a>;
 
 /// Builds the drop kind of one payload type over the rows of one browser pass.
-type BuildDrop<K> = for<'m> fn(DropPlace, DropAccepts<'m, K>, Rc<RowMap<'m, K>>) -> DropKind<'m, BrowserKey<K>>;
+type BuildDrop<K> = for<'m> fn(DropPlace, DropAccepts<'m, K>, Rc<RowMap<'m, K>>) -> DropKind<'m, BrowserKey>;
 
 /// A drop target on the presets: a host payload of type `P` dropped onto a preset or between presets.
 pub struct PresetDrop<'a, K> {
@@ -214,7 +265,7 @@ pub struct PresetDrop<'a, K> {
     build: BuildDrop<K>,
 }
 
-impl<'a, K: Clone + Eq + 'a> PresetDrop<'a, K> {
+impl<'a, K: Clone + Eq + 'static> PresetDrop<'a, K> {
     /// Takes payloads of type `P` at `place` where `accepts` agrees; the drop comes back as `PresetEvent::Dropped`.
     pub fn new<P: Send + Sync + 'static>(place: DropPlace, accepts: impl Fn(&P, &DropAt<K>) -> bool + 'a) -> Self {
         PresetDrop {
@@ -225,7 +276,7 @@ impl<'a, K: Clone + Eq + 'a> PresetDrop<'a, K> {
     }
 
     /// The drop kind over the rows of `map`.
-    fn kind<'m>(&self, map: Rc<RowMap<'m, K>>) -> DropKind<'m, BrowserKey<K>>
+    fn kind<'m>(&self, map: Rc<RowMap<'m, K>>) -> DropKind<'m, BrowserKey>
     where
         'a: 'm,
     {
@@ -233,11 +284,11 @@ impl<'a, K: Clone + Eq + 'a> PresetDrop<'a, K> {
     }
 }
 
-fn drop_kind<'m, P: Send + Sync + 'static, K: Clone + Eq>(
+fn drop_kind<'m, P: Send + Sync + 'static, K: Clone + Eq + 'static>(
     place: DropPlace,
     accepts: DropAccepts<'m, K>,
     map: Rc<RowMap<'m, K>>,
-) -> DropKind<'m, BrowserKey<K>> {
+) -> DropKind<'m, BrowserKey> {
     DropKind::new::<P>(place, move |payload, at| map.host(at).is_some_and(|at| accepts(payload, &at)))
 }
 
@@ -258,6 +309,55 @@ impl<'a> BrowserTools<'a> {
     }
 }
 
+/// The mark column of a browser's list view.
+#[derive(Clone, Debug, PartialEq, crate::contract::MemoProps)]
+pub struct PresetMark {
+    face: ToggleFace,
+    name: Label,
+    tooltip: Option<Label>,
+    on_tone: Tone,
+}
+
+impl PresetMark {
+    /// A mark drawn with the icon `on` while on and `off` while off, named `name` for a screen reader.
+    pub fn new(on: IconId, off: IconId, name: impl Into<Label>) -> Self {
+        Self { face: ToggleFace::icons(on, off), name: name.into(), tooltip: None, on_tone: Tone::Neutral }
+    }
+
+    /// Draws the on icon in `tone`'s ink, so a marked preset reads as marked (a favourite's star in `Warn`); the row's
+    /// glyph ink by default.
+    #[must_use]
+    pub fn on_tone(mut self, tone: Tone) -> Self {
+        self.on_tone = tone;
+        self
+    }
+
+    /// Sets the tooltip of the mark.
+    #[must_use]
+    pub fn tooltip(mut self, text: impl Into<Label>) -> Self {
+        self.tooltip = Some(text.into());
+        self
+    }
+}
+
+type BrowserBandFn<'a, K> = Box<dyn FnMut(&mut Ui) -> Vec<PresetEvent<K>> + 'a>;
+
+/// The host's content between the toolbar and the presets (a picker's row of recently used presets); the events it
+/// returns join the browser's, before the presets' own.
+pub struct BrowserBand<'a, K>(BrowserBandFn<'a, K>);
+
+impl<'a, K> BrowserBand<'a, K> {
+    /// The content that `show` adds, reporting its events.
+    pub fn new(show: impl FnMut(&mut Ui) -> Vec<PresetEvent<K>> + 'a) -> Self {
+        BrowserBand(Box::new(show))
+    }
+
+    /// Adds the content and returns its events: how a picker hands its own to the browser it opens.
+    pub(super) fn show(&mut self, ui: &mut Ui) -> Vec<PresetEvent<K>> {
+        (self.0)(ui)
+    }
+}
+
 /// A library of named presets shown as thumbnails.
 ///
 /// - **Rows.** The host's flat display list: groups with their depth, then presets. The grid view shows each group as
@@ -271,6 +371,7 @@ impl<'a> BrowserTools<'a> {
 ///   Enter go from the field to the presets.
 /// - **Selection.** The host's `selection`, in the collection's modes (`select`): `Single` by default, `Multi` for
 ///   Shift ranges and Cmd/Ctrl toggles. `PresetEvent::Select` reports a plain pick only.
+/// - **Marks.** A list view can show a toggle for each marked row; pressing it reports `PresetEvent::Mark` without selecting.
 /// - **Row menu.** Rename, Move to, Delete and the host's `row_items` (`row_menu`) act on the row the menu was asked
 ///   for, which the browser keeps until the menu closes, else on the selection's lead.
 /// - **Actions.** Rows after the presets, below a divider (`actions`): Down from the last preset reaches them, and a
@@ -310,6 +411,14 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// How large the grid view's tiles are; the list view is the same for both.
     #[prop]
     tiles: PresetTiles,
+    /// How the list view shows its rows: thumbnails at the browser's zoom or a set height, names alone, or names alone
+    /// under caption heads ([`PresetListStyle::Names`]). Grid tiles keep their own settings.
+    #[prop]
+    list_style: PresetListStyle,
+    /// Where a card shows that it is chosen under `PresetTiles::Cards`: a ring round its picture, or an outline round
+    /// the whole card.
+    #[prop]
+    card_mark: CardMark,
     /// The zoom the thumbnails span and how it steps; the footer's slider uses the same.
     #[prop]
     thumb_range: TileZoom,
@@ -323,6 +432,13 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// cleared.
     #[prop]
     search: bool,
+    /// Also match group labels without their children, and leave a search with no matches blank.
+    #[prop]
+    group_search: bool,
+    /// Keep selection in the view, seeded by changes to the host selection and cleared by editing the search.
+    /// The host still receives selection events, and its selection binding is never written.
+    #[prop]
+    view_selection: bool,
     /// The host's controls at the reading end of the toolbar.
     #[prop(func = "FnMut(&mut Ui)")]
     tools: Option<BrowserTools<'a>>,
@@ -330,11 +446,30 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// Off by default, preserving the existing toolbar order.
     #[prop]
     tools_at_start: bool,
+    /// The host's content between the toolbar and the presets, whose events join the browser's.
+    #[prop(func = "FnMut(&mut Ui) -> Vec<PresetEvent<K>>")]
+    band: Option<BrowserBand<'a, K>>,
     /// What a secondary click or the context-menu key opens: the standard row menu, the host's `row_items` alone, or
     /// nothing.
     #[prop]
     row_menu: PresetRowMenu,
+    /// Accepts an exactly empty inline name for preset items. Off by default; groups and whitespace-only input
+    /// still keep their old names. The host remains responsible for identity uniqueness and a meaningful
+    /// accessible name on rows whose visible label is empty.
+    #[prop]
+    allow_empty_inline_rename: bool,
+    /// Delete and Backspace on the presets report `PresetEvent::Delete` (on by default). Off, the keys go on to the
+    /// app, as in a panel whose presets are deleted only by its menu and buttons; the row menu's Delete still reports.
+    #[prop]
+    delete_keys: bool,
+    /// A double click on a name renames it in place: a preset's or a group's label in the list, a group's header in
+    /// the grid. A double click elsewhere on a list row applies the preset or opens the group, on the release. Off by
+    /// default.
+    #[prop]
+    label_double_click_rename: bool,
     /// The host's rows of the row menu for a target, after the standard ones (or alone with `PresetRowMenu::Host`).
+    /// Items, separators and headings show only when one of the rows is an item; with `PresetRowMenu::Host`, a
+    /// target with none opens no menu.
     #[prop(func = "Fn(&K) -> Vec<Entry<String>>")]
     row_items: Option<RowItems<'a, K>>,
     /// Presets drag out as `ListDrag<K>`, without reorder or a drop zone.
@@ -361,9 +496,21 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     drops: Vec<PresetDrop<'a, K>>,
     /// The host's payloads a preset drag carries beside its `ListDrag<K>`.
     payloads: Vec<DragPayload>,
+    /// The version of everything the host's closures read: the tip painter (`tip`), the row menu's rows (`row_items`),
+    /// the drop rules (`takes_drop`) and the payload maps (`drag_payload`). The host gives a new version whenever one
+    /// of them would answer differently. While the version holds and nothing reaches the presets, their view repaints
+    /// its last run; without a version a browser with any of those closures runs its view in every pass.
+    #[prop]
+    host_version: Option<u64>,
     /// The search field is its scope's default stop (`Initial::Default`): a picker's popover opens with the focus in
     /// it, so typing filters the presets.
     search_first: bool,
+    /// Names the toolbar's search field for automation with `key`, a whole key the host supplies.
+    #[prop(into)]
+    search_key: Option<Arc<str>>,
+    /// The search field's placeholder in place of "Search": what the browser searches ("Search templates").
+    #[prop(into)]
+    search_hint: Option<Label>,
     /// A footer under the presets, made from these options with the browser's zoom bound to its slider and the count
     /// of presets.
     #[prop]
@@ -372,17 +519,28 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// body that scrolls (a dialog page) keeps its own scroll this way.
     #[prop]
     max_rows: Option<u16>,
+    /// The least rows the presets are tall, in either view: rows the filter or a search hides leave their room, so a
+    /// host sized from its content (a dialog) keeps its size as the shown presets change.
+    #[prop]
+    min_rows: u16,
     /// The browser takes the presets' height, up to `room_height` (then they scroll), instead of the available
     /// height: for a host that sizes to its content, such as a floating panel.
     #[prop(quantity = "room the host's panel offers, in points")]
     room_height: Option<f32>,
     /// The columns of tiles the grid asks for where it takes its width from its content (a popover): its width holds
-    /// this many tiles. 0 asks for none.
+    /// this many tiles. 0 asks for one tile's width.
     #[prop]
     columns: u16,
     /// What the browser shows when `rows` is empty, in place of the default words.
     #[prop(into)]
     empty: Option<Label>,
+    /// What the browser shows when a search matches none of `rows`, in place of the default words: what it holds
+    /// ("No templates match.").
+    #[prop(into)]
+    no_match: Option<Label>,
+    /// List view: a leading toggle column that shows each row's `PresetRow::mark` and reports `PresetEvent::Mark`.
+    #[prop]
+    mark: Option<PresetMark>,
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'a, K> {
@@ -400,13 +558,21 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             reveal: None,
             cell_shape: CellShape::Square,
             tiles: PresetTiles::Thumbnails,
+            list_style: PresetListStyle::Zoom,
+            card_mark: CardMark::Picture,
             thumb_range: TileZoom::Ladder,
             default_open: DefaultOpen::All,
             toolbar: false,
             search: true,
+            group_search: false,
+            view_selection: false,
             tools: None,
             tools_at_start: false,
+            band: None,
             row_menu: PresetRowMenu::Standard,
+            allow_empty_inline_rename: false,
+            delete_keys: true,
+            label_double_click_rename: false,
             row_items: None,
             drags: false,
             group_heads: GroupHeads::Titled,
@@ -417,12 +583,18 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             tip: None,
             drops: Vec::new(),
             payloads: Vec::new(),
+            host_version: None,
             search_first: false,
+            search_key: None,
+            search_hint: None,
             footer: None,
             max_rows: None,
+            min_rows: 0,
             room_height: None,
             columns: 0,
             empty: None,
+            no_match: None,
+            mark: None,
         }
     }
 
@@ -435,7 +607,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
     /// A preset drag carries `map` of it too, for the host's drop targets of type `P` (an app's paint payload), beside
     /// the `ListDrag<K>` the browser's own targets take. Presets the map gives a payload for drag without `drags`.
     pub fn drag_payload<P: Send + Sync + 'static>(mut self, map: impl Fn(&ListDrag<K>) -> Option<P> + Send + Sync + 'static) -> Self {
-        self.payloads.push(DragPayload::new(move |drag: &ListDrag<BrowserKey<K>>| map(&app_drag(drag)?)));
+        self.payloads.push(DragPayload::new(move |drag: &ListDrag<BrowserKey>| map(&app_drag(drag)?)));
         self
     }
 
@@ -464,9 +636,20 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
 struct Shown<'a, K> {
     rows: &'a [PresetRow<K>],
     at: Vec<usize>,
+    /// The row key of each of `at`, made once per pass.
+    keys: Vec<BrowserKey>,
     open: Vec<bool>,
     tree: bool,
+    /// The groups are caption heads (`PresetListStyle::Names`): rows that keys and clicks skip.
+    captions: bool,
     actions: usize,
+}
+
+impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> Shown<'a, K> {
+    fn new(rows: &'a [PresetRow<K>], at: Vec<usize>, open: Vec<bool>, (tree, captions): (bool, bool), actions: usize) -> Self {
+        let keys = at.iter().map(|&row| BrowserKey::of(rows[row].key.clone())).collect();
+        Shown { rows, at, keys, open, tree, captions, actions }
+    }
 }
 
 impl<K> Shown<'_, K> {
@@ -481,21 +664,21 @@ impl<K> Shown<'_, K> {
     }
 }
 
-impl<K: Clone> DisplayOrder<BrowserKey<K>> for Shown<'_, K> {
+impl<K> DisplayOrder<BrowserKey> for Shown<'_, K> {
     fn len(&self) -> usize {
         self.at.len() + usize::from(self.separated()) + self.actions
     }
 
-    fn key(&self, at: usize) -> BrowserKey<K> {
-        match self.row(at) {
-            Some(row) => BrowserKey::Preset(row.key.clone()),
+    fn key(&self, at: usize) -> BrowserKey {
+        match self.keys.get(at) {
+            Some(key) => key.clone(),
             None if self.separated() && at == self.at.len() => BrowserKey::Separator,
             None => BrowserKey::Action(at - self.at.len() - usize::from(self.separated())),
         }
     }
 
     fn is_section(&self, at: usize) -> bool {
-        self.separated() && at == self.at.len()
+        (self.separated() && at == self.at.len()) || (self.captions && self.row(at).is_some_and(PresetRow::is_group))
     }
 
     fn depth(&self, at: usize) -> usize {
@@ -515,18 +698,30 @@ impl<K: Clone> DisplayOrder<BrowserKey<K>> for Shown<'_, K> {
     }
 }
 
-impl<K: Clone> ItemSource<BrowserKey<K>> for Shown<'_, K> {}
+const MARK: ColumnKey = ColumnKey::new("mark");
+const NAME: ColumnKey = ColumnKey::new("name");
+
+impl<K> ItemSource<BrowserKey> for Shown<'_, K> {
+    fn toggled(&self, at: usize, column: &ColumnKey) -> bool {
+        *column == MARK && self.row(at).is_some_and(|row| row.mark == Some(true))
+    }
+}
 
 /// The positions of the rows to show: without a search, the rows outside closed groups; with one, the presets whose
-/// label or `search_name` matches and their groups.
-fn shown_rows<K>(rows: &[PresetRow<K>], open: &[bool], matcher: Option<&Matcher>) -> Vec<usize> {
+/// label, `search_name` or one of its `keywords` matches and their groups. Group search also keeps a named header
+/// without matching children.
+fn shown_rows<K>(rows: &[PresetRow<K>], open: &[bool], matcher: Option<&Matcher>, group_search: bool) -> Vec<usize> {
     if let Some(matcher) = matcher {
         let found = |text: &str| matcher.score(text).is_some();
         let mut keep = vec![false; rows.len()];
         let mut path: Vec<usize> = Vec::new();
         for (at, row) in rows.iter().enumerate() {
-            path.truncate(row.depth);
-            if !row.is_group() && (found(&row.label) || row.search_name.as_deref().is_some_and(found)) {
+            while path.last().is_some_and(|&ancestor| rows[ancestor].depth >= row.depth) {
+                path.pop();
+            }
+            if (!row.is_group() || group_search)
+                && (found(&row.label) || row.search_name.as_deref().is_some_and(found) || row.keywords.iter().any(|word| found(word)))
+            {
                 keep[at] = true;
                 for &ancestor in &path {
                     keep[ancestor] = true;
@@ -553,26 +748,26 @@ fn folder(open: bool) -> IconId {
 
 /// The grid's tiles and group headers from the shown rows: each header covers the presets that follow it inside its
 /// group.
-struct Plan<K> {
+struct Plan {
     tiles: Vec<usize>,
-    groups: Vec<TileGroup<BrowserKey<K>>>,
+    groups: Vec<TileGroup<BrowserKey>>,
     group_rows: Vec<usize>,
 }
 
-fn grid_plan<K: Clone>(
+fn grid_plan<K: Clone + Eq + Hash + Send + Sync + 'static>(
     rows: &[PresetRow<K>],
     shown: &[usize],
     open: impl Fn(usize) -> bool,
     count: impl Fn(usize) -> Option<String>,
     select_groups: bool,
-) -> Plan<K> {
+) -> Plan {
     let mut plan = Plan { tiles: Vec::new(), groups: Vec::new(), group_rows: Vec::new() };
     let mut counting = false;
     for &at in shown {
         let row = &rows[at];
         if row.is_group() {
             let open = open(at);
-            let mut group = TileGroup::new(BrowserKey::Preset(row.key.clone()), plan.tiles.len(), 0, row.label.clone())
+            let mut group = TileGroup::new(BrowserKey::of(row.key.clone()), plan.tiles.len(), 0, row.label.clone())
                 .open(open)
                 .depth(row.depth)
                 .icon(folder(open));
@@ -657,6 +852,7 @@ enum Seen<K> {
     Reorder(EditEvent<ReorderMove<K>>),
     Rename(EditEvent<Rename<K>>),
     Delete(Vec<K>),
+    Toggle(EditEvent<ToggleEdit<K>>),
 }
 
 /// The events of a collection that the browser acts on, whatever its items report.
@@ -680,6 +876,7 @@ fn seen<K: Clone, E>(events: Vec<CollectionEvent<K, E>>) -> Vec<Seen<K>> {
             CollectionEvent::Reorder(edit) => out.push(Seen::Reorder(edit)),
             CollectionEvent::Rename(edit) => out.push(Seen::Rename(edit)),
             CollectionEvent::Delete(keys) => out.push(Seen::Delete(keys)),
+            CollectionEvent::Toggle(edit) => out.push(Seen::Toggle(edit)),
             CollectionEvent::Dropped { at, op, payload, .. } => out.push(Seen::Dropped(at, op, payload)),
             _ => {}
         }
@@ -695,11 +892,19 @@ struct BrowserMemory<K> {
     menu_target: Option<K>,
     before: PresetState<K>,
     local: PresetState<K>,
+    host_selection: Selection<K>,
+    view_selection: Selection<K>,
 }
 
 impl<K> Default for BrowserMemory<K> {
     fn default() -> Self {
-        BrowserMemory { menu_target: None, before: PresetState::new(), local: PresetState::new() }
+        BrowserMemory {
+            menu_target: None,
+            before: PresetState::new(),
+            local: PresetState::new(),
+            host_selection: Selection::default(),
+            view_selection: Selection::default(),
+        }
     }
 }
 
@@ -723,7 +928,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
     /// it is shown in) to start renaming the row `key` at its next pass, as the row menu's Rename does. A key the
     /// browser lacks or may not rename is ignored; the request is taken once.
     pub fn request_rename(ctx: &egui::Context, browser: Id, key: &K) {
-        request_rename(ctx, rows_id(browser), &BrowserKey::Preset(key.clone()));
+        request_rename(ctx, rows_id(browser), &BrowserKey::of(key.clone()));
     }
 
     /// Shows the browser across the available width and reports what the user did, in order.
@@ -739,13 +944,21 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             reveal,
             cell_shape,
             tiles: tile_size,
+            list_style,
+            card_mark,
             thumb_range,
             default_open,
             toolbar,
             search,
+            group_search,
+            view_selection,
             mut tools,
             tools_at_start,
+            mut band,
             row_menu,
+            allow_empty_inline_rename,
+            delete_keys,
+            label_double_click_rename,
             row_items,
             drags,
             group_heads,
@@ -756,12 +969,18 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             tip: tip_painter,
             drops,
             payloads,
+            host_version,
             search_first,
+            search_key,
+            search_hint,
             footer,
             max_rows,
+            min_rows,
             room_height,
             columns,
             empty: empty_text,
+            no_match,
+            mark,
         } = self;
 
         let env = Env::of(ui);
@@ -798,9 +1017,14 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 let bar = Bar::new(Label::Empty, BarKind::Tool);
                 let mut controls = |ui: &mut Ui| {
                     if search {
-                        let field = TextField::search(words.search.clone(), Bind::bound(&mut local.filter)).placeholder(words.search.clone());
+                        let field = TextField::search(words.search.clone(), Bind::bound(&mut local.filter))
+                            .placeholder(search_hint.clone().unwrap_or_else(|| words.search.clone()));
                         let field = field.drives(list_id);
                         let field = if search_first { field.default_stop() } else { field };
+                        let field = match search_key.clone() {
+                            Some(key) => field.automation_key(key),
+                            None => field,
+                        };
                         field.show(ui);
                     }
                     if !locked {
@@ -817,11 +1041,13 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                     let _ = bar.show(ui, |ui, _| controls(ui));
                 }
             }
+            let search_edited = toolbar && search && local.filter != cx.keep::<BrowserMemory<K>>().before.filter;
             // A hidden search field filters nothing: a search typed before hiding it would otherwise keep presets
             // out of the list with no field to show why.
             if toolbar && !search {
                 local.filter.clear();
             }
+            let band_events = band.as_mut().map(|band| band.show(ui)).unwrap_or_default();
             // Under `Rule` every group is open and the state's open groups are not read.
             let open: Vec<bool> = if group_heads == GroupHeads::Rule {
                 vec![true; rows.len()]
@@ -833,6 +1059,17 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 Some(Some(Mixed::Same(held))) => held,
                 _ => Selection::default(),
             };
+            if view_selection {
+                let memory = cx.keep::<BrowserMemory<K>>();
+                if memory.host_selection == held {
+                    held.clone_from(&memory.view_selection);
+                } else {
+                    memory.host_selection.clone_from(&held);
+                }
+                if search_edited {
+                    held = Selection::default();
+                }
+            }
             let mut sent = Vec::new();
             let props = ListProps {
                 source,
@@ -840,6 +1077,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 list_id,
                 open,
                 query: local.filter.trim().to_owned(),
+                group_search,
                 view: view_lock.unwrap_or(local.view),
                 zoom: local.zoom,
                 selection: held.clone(),
@@ -849,25 +1087,34 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 menu_target,
                 cell_shape,
                 tiles: tile_size,
+                list_style,
+                card_mark,
                 columns,
                 max_rows,
+                min_rows,
                 reorder,
                 drop_zone,
                 actions: &actions,
                 row_menu,
+                allow_empty_inline_rename,
+                delete_keys,
+                label_double_click_rename,
                 drags,
                 group_heads,
-                host: (tip_painter.is_some() || row_items.is_some() || !drops.is_empty() || !payloads.is_empty()).then(|| HostFns {
-                    tip: tip_painter.as_ref(),
-                    row_items: row_items.as_ref(),
-                    drops: &drops,
-                    payloads: &payloads,
+                host: (tip_painter.is_some() || row_items.is_some() || !drops.is_empty() || !payloads.is_empty()).then(|| {
+                    let fns = HostFns { tip: tip_painter.as_ref(), row_items: row_items.as_ref(), drops: &drops, payloads: &payloads };
+                    match host_version {
+                        Some(version) => Host::Versioned { version, fns },
+                        None => Host::EveryPass(fns),
+                    }
                 }),
                 empty: empty_text.clone(),
+                no_match: no_match.clone(),
+                mark: mark.clone(),
                 sent: Outbox::new(&mut sent),
             };
             let _ = MemoView::new("presets", props, list_view::<K>).show(ui);
-            let mut events = Vec::new();
+            let mut events = band_events;
             let mut menu_target = cx.keep::<BrowserMemory<K>>().menu_target.clone();
             for run in sent {
                 for event in run.events {
@@ -877,7 +1124,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                             let before = held.clone();
                             held.apply(change.clone());
                             let edit = EditEvent::set(Mixed::Same(before), held.clone(), Arc::from(name.as_str()), None);
-                            let written = selection.borrow_mut().as_mut().is_some_and(|bind| bind.reborrow().write(cx, &edit));
+                            let written = !view_selection && selection.borrow_mut().as_mut().is_some_and(|bind| bind.reborrow().write(cx, &edit));
                             if !written {
                                 events.push(PresetEvent::Selection(change));
                             }
@@ -896,6 +1143,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             let memory = cx.keep::<BrowserMemory<K>>();
             memory.local = local;
             memory.menu_target = menu_target;
+            if view_selection && memory.view_selection != held {
+                memory.view_selection = held;
+                ui.ctx().request_repaint();
+            }
             if !has_footer {
                 commit(cx, &state, rows, &name);
             }
@@ -932,6 +1183,26 @@ struct HostFns<'p, 'a, K> {
     payloads: &'p [DragPayload],
 }
 
+/// The host's closures as the presets view keys them: by the version the host gives for what they read
+/// ([`PresetBrowser::host_version`]), else in every pass.
+#[derive(crate::contract::MemoProps)]
+enum Host<'p, 'a, K> {
+    Versioned {
+        version: u64,
+        #[memo_props(covered_by = "version", reason = "the host's version stands for everything its closures read")]
+        fns: HostFns<'p, 'a, K>,
+    },
+    EveryPass(HostFns<'p, 'a, K>),
+}
+
+impl<'p, 'a, K> Host<'p, 'a, K> {
+    fn fns(&self) -> &HostFns<'p, 'a, K> {
+        match self {
+            Host::Versioned { fns, .. } | Host::EveryPass(fns) => fns,
+        }
+    }
+}
+
 /// Every input of the browser's presets view: the source, the state the toolbar left (the open groups, the search,
 /// the view and the zoom), the host's selection, the row menu's target, the browser's plain settings and the host's
 /// closures, and an outbox for what a run reports.
@@ -943,6 +1214,7 @@ struct ListProps<'p, 'a, K: 'static> {
     /// Whether each row is open, by its index in the rows.
     open: Vec<bool>,
     query: String,
+    group_search: bool,
     view: PresetView,
     zoom: f64,
     selection: Selection<K>,
@@ -952,17 +1224,25 @@ struct ListProps<'p, 'a, K: 'static> {
     menu_target: Option<K>,
     cell_shape: CellShape,
     tiles: PresetTiles,
+    list_style: PresetListStyle,
+    card_mark: CardMark,
     columns: u16,
     max_rows: Option<u16>,
+    min_rows: u16,
     reorder: Option<PresetReorder>,
     drop_zone: Option<DropZone>,
     actions: &'p [Label],
     row_menu: PresetRowMenu,
+    allow_empty_inline_rename: bool,
+    delete_keys: bool,
+    label_double_click_rename: bool,
     drags: bool,
     group_heads: GroupHeads,
     /// The host's closures; `None` without any, so the view keys on its plain props alone.
-    host: Option<HostFns<'p, 'a, K>>,
+    host: Option<Host<'p, 'a, K>>,
     empty: Option<Label>,
+    no_match: Option<Label>,
+    mark: Option<PresetMark>,
     sent: Outbox<'p, ListRun<K>>,
 }
 
@@ -992,57 +1272,83 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         zoom,
         cell_shape,
         tiles: tile_size,
+        list_style,
+        card_mark,
         columns,
         max_rows,
+        min_rows,
         reorder,
         drop_zone,
         row_menu,
         select,
         drags,
         group_heads,
+        delete_keys,
+        label_double_click_rename,
         ..
     } = &*props;
-    let (list_id, view, zoom, cell_shape, tile_size, columns, max_rows, reorder, drop_zone, row_menu, select, drags, group_heads) =
-        (*list_id, *view, *zoom, *cell_shape, *tile_size, *columns, *max_rows, *reorder, *drop_zone, *row_menu, *select, *drags, *group_heads);
+    let card_mark = *card_mark;
+    // Under `PresetListStyle::Names` the list's groups are caption heads, always open.
+    let names = *view == PresetView::List && *list_style == PresetListStyle::Names;
+    let (list_id, view, zoom, cell_shape, tile_size, columns, max_rows, min_rows, reorder, drop_zone, row_menu, select, drags, group_heads) = (
+        *list_id,
+        *view,
+        *zoom,
+        *cell_shape,
+        *tile_size,
+        *columns,
+        *max_rows,
+        *min_rows,
+        *reorder,
+        *drop_zone,
+        *row_menu,
+        *select,
+        *drags,
+        *group_heads,
+    );
+    let (delete_keys, label_double_click_rename) = (*delete_keys, *label_double_click_rename);
     let label = label.clone();
     let actions = props.actions;
     let (tip_painter, row_items, drops, payloads) =
-        props.host.as_ref().map_or((None, None, &[][..], &[][..]), |host| (host.tip, host.row_items, host.drops, host.payloads));
+        props.host.as_ref().map(Host::fns).map_or((None, None, &[][..], &[][..]), |host| (host.tip, host.row_items, host.drops, host.payloads));
     let reveal = props.reveal.clone();
     let mut held = props.selection.clone();
     let mut menu_target = props.menu_target.clone();
     let mut open_flags = props.open.clone();
     open_flags.resize(rows.len(), false);
+    if names {
+        open_flags.fill(true);
+    }
     let mut events: Vec<PresetEvent<K>> = Vec::new();
 
     let query = props.query.clone();
     let matcher = (!query.is_empty()).then(|| Matcher::new(&env.folder(), &query));
-    let shown = shown_rows(rows, &open_flags, matcher.as_ref());
+    let shown = shown_rows(rows, &open_flags, matcher.as_ref(), props.group_search);
     let counted = |at: usize| rows[at].count.map(|n| words.group_count.text(n as u64, &env.format().integer(n as u64)));
     let ruled_heads = group_heads == GroupHeads::Rule;
-    let select_groups = props.select_groups && !ruled_heads && select != SelectMode::None;
+    let select_groups = props.select_groups && !ruled_heads && !names && select != SelectMode::None;
     let shown_selection = Selection::new(
-        held.items.iter().cloned().map(BrowserKey::Preset).collect(),
-        held.lead.clone().map(BrowserKey::Preset),
-        held.anchor.clone().map(BrowserKey::Preset),
+        held.items.iter().cloned().map(BrowserKey::of).collect(),
+        held.lead.clone().map(BrowserKey::of),
+        held.anchor.clone().map(BrowserKey::of),
     );
     let payload_drag = reorder.is_some() || drop_zone.is_some() || !drops.is_empty() || !payloads.is_empty() || drags;
     let stamp = query_stamp(&query);
 
-    let can_drag = |key: &BrowserKey<K>| {
-        rows.iter().find(|row| key.preset() == Some(&row.key)).is_some_and(|row| !row.is_group() || reorder.is_some_and(|rules| rules.moves_groups()))
+    let can_drag = |key: &BrowserKey| {
+        let key = key.preset::<K>();
+        rows.iter().find(|row| key == Some(&row.key)).is_some_and(|row| !row.is_group() || reorder.is_some_and(|rules| rules.moves_groups()))
     };
     // No drop lands on an action row; the list also keeps every drop before them.
-    let accepts = |drag: &ListDrag<BrowserKey<K>>, over: Option<&BrowserKey<K>>, insert: usize| {
-        let (Some(rules), Some(drag)) = (reorder, app_drag(drag)) else { return false };
+    let accepts = |drag: &ListDrag<BrowserKey>, over: Option<&BrowserKey>, insert: usize| {
+        let (Some(rules), Some(drag)) = (reorder, app_drag::<K>(drag)) else { return false };
         match over {
             Some(BrowserKey::Action(_) | BrowserKey::Separator) => false,
-            over => rules.allows(source, rows, &drag, over.and_then(BrowserKey::preset), insert),
+            over => rules.allows(source, rows, &drag, over.and_then(BrowserKey::preset::<K>), insert),
         }
     };
-    let list_accepts =
-        |drag: &ListDrag<BrowserKey<K>>, over: Option<&BrowserKey<K>>, insert: usize| insert <= shown.len() && accepts(drag, over, insert);
-    let rename_row = |key: &BrowserKey<K>| key.preset().is_some_and(|key| source.can_rename(key));
+    let list_accepts = |drag: &ListDrag<BrowserKey>, over: Option<&BrowserKey>, insert: usize| insert <= shown.len() && accepts(drag, over, insert);
+    let rename_row = |key: &BrowserKey| key.preset::<K>().is_some_and(|key| source.can_rename(key));
     let paint = |row: &PresetRow<K>, selected: bool| {
         let key = row.key.clone();
         let preview = row.preview.clone();
@@ -1055,19 +1361,23 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         }
     };
 
-    let (response, map, pass) = if shown.is_empty() && actions.is_empty() {
-        let message = if query.is_empty() { props.empty.clone().unwrap_or_else(|| words.empty.clone()) } else { words.no_match.clone() };
+    let (response, map, pass) = if shown.is_empty() && actions.is_empty() && (query.is_empty() || !props.group_search) {
+        let message = if query.is_empty() {
+            props.empty.clone().unwrap_or_else(|| words.empty.clone())
+        } else {
+            props.no_match.clone().unwrap_or_else(|| words.no_match.clone())
+        };
         let response = Notice::new(Tone::Neutral, message).layout(NoticeLayout::Centred).show(ui).response;
         (response, Rc::new(RowMap { rows, displayed: Vec::new() }), Pass { seen: Vec::new(), grid: Vec::new() })
     } else if view == PresetView::Grid {
         let plan = grid_plan(rows, &shown, |at| open_flags[at], counted, select_groups);
-        let tiles = Shown { rows, at: plan.tiles.clone(), open: vec![false; plan.tiles.len()], tree: false, actions: 0 };
+        let tiles = Shown::new(rows, plan.tiles.clone(), vec![false; plan.tiles.len()], (false, false), 0);
         // The grid's positions count its group header rows as the list's count its group rows: the shown rows.
         let map = Rc::new(RowMap { rows, displayed: shown.clone() });
-        let tail: Vec<TailRow<BrowserKey<K>>> =
+        let tail: Vec<TailRow<BrowserKey>> =
             actions.iter().enumerate().map(|(at, label)| TailRow::new(BrowserKey::Action(at), label.clone())).collect();
         let aspect = card_aspect(cell_shape);
-        let grid = TileGrid::<BrowserKey<K>>::new(label.clone())
+        let grid = TileGrid::<BrowserKey>::new(label.clone())
             .id(list_id)
             .select(select)
             .arrows_select(false)
@@ -1077,6 +1387,10 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             PresetTiles::Thumbnails => {
                 let captions = if has_captions(rows) { CaptionPlace::Below } else { CaptionPlace::None };
                 grid.caption(captions).thumb_size(ThumbSize::Large).zoom(GridZoom::Fixed(zoom))
+            }
+            // The zoom is a factor on the card thumbnail.
+            PresetTiles::Cards => {
+                grid.card().card_text(CardText::Library).card_mark(card_mark).caption(CaptionPlace::Below).zoom(GridZoom::Fixed(zoom))
             }
             // The zoom is a factor on the picture's width: a wide chip is the small thumbnail high.
             PresetTiles::Chips => grid
@@ -1090,12 +1404,15 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             .tail(&tail)
             .group_heads(group_heads)
             .rename(true)
-            .deletable(true)
+            .deletable(delete_keys)
             .rows_stamp(stamp)
             .can_rename(rename_row)
             .can_drag(can_drag)
             .accepts(accepts)
             .card_columns(usize::from(columns));
+        if label_double_click_rename {
+            grid = grid.can_rename_groups();
+        }
         if reorder.is_some() {
             grid = grid.reorder(ReorderRule::new());
         }
@@ -1112,11 +1429,12 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             grid = grid.takes_drop(drop.kind(Rc::clone(&map)));
         }
         if let Some(key) = &reveal {
-            grid = grid.reveal(BrowserKey::Preset(key.clone()));
+            grid = grid.reveal(BrowserKey::of(key.clone()));
         }
         if let Some(rows) = max_rows {
             grid = grid.max_rows(rows);
         }
+        grid = grid.min_rows(min_rows);
         let aspect = cell_shape.aspect();
         let out = grid.show_items(ui, &tiles, &mut |key, icx| {
             let Some(row) = tiles.index_of(key).and_then(|at| tiles.row(at)) else { return Tile::new(Label::default()) };
@@ -1125,6 +1443,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 icx.tip(move |ui| tip(ui, &key));
             }
             let mut tile = Tile::new(row.label.clone());
+            if let Some(key) = &row.automation_key {
+                tile = tile.automation_key(key.clone());
+            }
             if let Some(detail) = &row.caption {
                 tile = tile.detail(detail.clone());
             }
@@ -1143,22 +1464,38 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         (out.response.response.clone(), map, Pass { seen: seen(out.response.events), grid: out.events })
     } else {
         let open: Vec<bool> = shown.iter().map(|&at| open_flags[at]).collect();
-        let source_rows = Shown { rows, at: shown.clone(), open, tree: true, actions: actions.len() };
+        let source_rows = Shown::new(rows, shown.clone(), open, (!names, names), actions.len());
         let map = Rc::new(RowMap { rows, displayed: shown.clone() });
-        let thumb_size = list_thumb(zoom);
-        let mut list = List::<BrowserKey<K>>::new(label.clone())
+        let thumb_size = match props.list_style {
+            PresetListStyle::Zoom => Some(list_thumb(zoom)),
+            PresetListStyle::TextOnly | PresetListStyle::Names => None,
+            PresetListStyle::ThumbnailRows(height) => Some(ThumbSize::Custom(ThumbPoints::new(height))),
+        };
+        let mut list = List::<BrowserKey>::new(label.clone())
             .id(list_id)
-            .tree(true)
+            .tree(!names)
             .group_heads(group_heads)
             .select(select)
             .arrows_select(false)
             .selection(Bind::given(shown_selection))
             .rename(true)
-            .deletable(true)
+            .label_double_click_rename(label_double_click_rename)
+            .deletable(delete_keys)
             .rows_stamp(stamp)
             .can_rename(rename_row)
             .can_drag(can_drag)
             .accepts(list_accepts);
+        if props.mark.is_some() {
+            list = list
+                .columns(vec![
+                    ColumnSpec::toggle(MARK, Label::Empty, ToggleColumn::default()),
+                    ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0)),
+                ])
+                .rename_column(NAME);
+        }
+        if props.list_style == PresetListStyle::TextOnly {
+            list = list.row_height(RowHeight::Text);
+        }
         if reorder.is_some() {
             list = list.reorder(ReorderRule::new().into_groups());
         }
@@ -1172,11 +1509,12 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             list = list.takes_drop(drop.kind(Rc::clone(&map)));
         }
         if let Some(key) = &reveal {
-            list = list.reveal(BrowserKey::Preset(key.clone()));
+            list = list.reveal(BrowserKey::of(key.clone()));
         }
         if let Some(rows) = max_rows {
             list = list.max_rows(rows);
         }
+        list = list.min_rows(min_rows);
         let aspect = cell_shape.aspect();
         let out = list.show_items(ui, &source_rows, &mut |key, icx| {
             let Some(&at) = source_rows.at.get(icx.at) else {
@@ -1186,9 +1524,16 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 };
             };
             let row = &rows[at];
+            if row.is_group() && names {
+                return ListRow::new(row.label.clone()).cells(icx.cells()).caption_head();
+            }
             if row.is_group() {
-                let mut line =
-                    ListRow::new(row.label.clone()).heading().depth(row.depth).group(icx.row.open).icon(IconSpec::svg(folder(icx.row.open)));
+                let mut line = ListRow::new(row.label.clone())
+                    .cells(icx.cells())
+                    .heading()
+                    .depth(row.depth)
+                    .group(icx.row.open)
+                    .icon(IconSpec::svg(folder(icx.row.open)));
                 if let Some(detail) = counted(at) {
                     line = line.detail(detail);
                 }
@@ -1198,9 +1543,25 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 let key = row.key.clone();
                 icx.tip(move |ui| tip(ui, &key));
             }
-            let mut line = ListRow::new(row.label.clone()).depth(row.depth);
+            // A names list is flat: its presets stand at the start of the row, under their group's caption.
+            let mut line = ListRow::new(row.label.clone()).cells(icx.cells()).depth(if names { 0 } else { row.depth });
+            if let Some(key) = &row.automation_key {
+                line = line.automation_key(key.clone());
+            }
+            if let (Some(mark), Some(on)) = (&props.mark, row.mark) {
+                let mut cell =
+                    ToggleCell::new(MARK, mark.face.clone(), ToggleState::of(on), mark.name.clone()).always_visible().on_tone(mark.on_tone);
+                if let Some(tooltip) = &mark.tooltip {
+                    cell = cell.tooltip(tooltip.clone());
+                }
+                line = line.toggle(cell);
+            }
+            if let Some(tag) = &row.tag {
+                line = line.trailing(tag.clone());
+            }
+            // A names list keeps one line a row: the caption (a preset's format) stands at the row's end.
             if let Some(caption) = &row.caption {
-                line = line.detail(caption.clone());
+                line = if names { line.trailing(caption.clone()) } else { line.detail(caption.clone()) };
             }
             if row.dimmed {
                 line = line.ink(RowInk::Dimmed);
@@ -1214,8 +1575,14 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             for (icon, name) in &row.trailing {
                 line = line.trailing_icon(icon.clone(), name.clone());
             }
-            let draw = paint(row, icx.row.selected);
-            line.thumb_aspect(thumb_size, row.preview.as_ref().map_or(aspect, |preview| preview.aspect), move |cx, rect| draw(cx, rect))
+            if names {
+                return line;
+            }
+            if let Some(size) = thumb_size {
+                let draw = paint(row, icx.row.selected);
+                line = line.thumb_aspect(size, row.preview.as_ref().map_or(aspect, |preview| preview.aspect), move |cx, rect| draw(cx, rect));
+            }
+            line
         });
         (out.response.clone(), map, Pass { seen: seen(out.events), grid: Vec::new() })
     };
@@ -1224,11 +1591,11 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     if let Some(zone) = drop_zone {
         let target = ZoneDrop { source: response.id, rows, zone };
         if let Some((key, at)) = drag::zone_target(ui, list_id.with("drop zone"), zone, &target) {
-            events.push(PresetEvent::DropAt { key, at, mods: crate::runtime::pointer::frame(ui.ctx()).pick_mods });
+            events.push(PresetEvent::DropAt { key, at, mods: drag::drop_modifiers(ui.ctx()) });
         }
     }
     let toggle = |flags: &mut Vec<bool>, events: &mut Vec<PresetEvent<K>>, at: usize, open: Option<bool>| {
-        if ruled_heads {
+        if ruled_heads || names {
             return;
         }
         let open = open.unwrap_or_else(|| !flags[at]);
@@ -1250,6 +1617,14 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             GridEvent::GroupMenu { group, .. } => {
                 if let Some(&at) = grid_group_row(&shown, rows, group) {
                     menu_target = Some(rows[at].key.clone());
+                }
+            }
+            GridEvent::GroupRenamed { group, title, .. } => {
+                if let Some(&at) = grid_group_row(&shown, rows, group)
+                    && source.can_rename(&rows[at].key)
+                    && let Some(text) = inline_name(&rows[at].label, &title, false)
+                {
+                    events.push(PresetEvent::Rename { key: rows[at].key.clone(), text: text.to_owned() });
                 }
             }
             _ => {}
@@ -1274,6 +1649,15 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         };
         for event in pass.seen {
             match event {
+                Seen::Toggle(edit) => {
+                    if matches!(edit.phase(), Some(GesturePhase::Commit) | None)
+                        && let Some(toggle) = edit.value()
+                        && toggle.column == MARK
+                        && let Some(key) = toggle.key.preset::<K>()
+                    {
+                        events.push(PresetEvent::Mark { target: key.clone(), on: toggle.on });
+                    }
+                }
                 Seen::Selection(change) => {
                     let selectable = |key: &K| row_of(key).is_some_and(|at| select_groups || !rows[at].is_group());
                     if let Some(change) = app_change(change, selectable) {
@@ -1281,8 +1665,13 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                         events.push(PresetEvent::Selection(change));
                     }
                 }
-                Seen::Select(BrowserKey::Preset(key)) => {
-                    if !secondary && !mods.shift && !mods.cmd && row_of(&key).is_some_and(|at| !rows[at].is_group()) {
+                Seen::Select(key @ BrowserKey::Preset(_)) => {
+                    if let Some(key) = key.app::<K>()
+                        && !secondary
+                        && !mods.shift
+                        && !mods.cmd
+                        && row_of(&key).is_some_and(|at| !rows[at].is_group())
+                    {
                         events.push(PresetEvent::Select { key, mods });
                     }
                 }
@@ -1296,11 +1685,14 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                         action(&mut events, at);
                     }
                 }
-                Seen::Activate(BrowserKey::Preset(key)) => match row_of(&key) {
-                    Some(at) if rows[at].is_group() => toggle(&mut open_flags, &mut events, at, None),
-                    Some(_) => events.push(PresetEvent::Activate { key, mods }),
-                    None => {}
-                },
+                Seen::Activate(key @ BrowserKey::Preset(_)) => {
+                    let Some(key) = key.app::<K>() else { continue };
+                    match row_of(&key) {
+                        Some(at) if rows[at].is_group() => toggle(&mut open_flags, &mut events, at, None),
+                        Some(_) => events.push(PresetEvent::Activate { key, mods }),
+                        None => {}
+                    }
+                }
                 Seen::Activate(BrowserKey::Action(at)) => {
                     if !(list && released) {
                         action(&mut events, at);
@@ -1308,17 +1700,17 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 }
                 Seen::Select(BrowserKey::Separator) | Seen::Activate(BrowserKey::Separator) => {}
                 Seen::Open(change) => {
-                    if !ruled_heads && let BrowserKey::Preset(key) = change.key {
+                    if !ruled_heads && let Some(key) = change.key.app::<K>() {
                         events.push(PresetEvent::Open(OpenChange { key, open: change.open, all: change.all }));
                     }
                 }
                 Seen::Menu(key) => {
-                    if let BrowserKey::Preset(key) = key {
+                    if let Some(key) = key.app::<K>() {
                         menu_target = Some(key);
                     }
                 }
                 Seen::Reorder(edit) => {
-                    let moved = |mv: ReorderMove<BrowserKey<K>>| {
+                    let moved = |mv: ReorderMove<BrowserKey>| {
                         let mv = app_move(mv)?;
                         let to = full_position(rows, &map.displayed, &mv.keys, mv.to);
                         Some(ReorderMove { to, ..mv })
@@ -1329,7 +1721,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 // open rename field takes the keys itself.
                 Seen::Delete(keys) => {
                     for key in keys {
-                        if let BrowserKey::Preset(key) = key
+                        if let Some(key) = key.app::<K>()
                             && source.can_delete(&key)
                         {
                             events.push(PresetEvent::Delete(key));
@@ -1339,22 +1731,27 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 Seen::Rename(edit) => {
                     let ended = matches!(edit.phase(), Some(GesturePhase::Commit) | None);
                     if let (true, Some(rename)) = (ended, edit.value())
-                        && let BrowserKey::Preset(key) = &rename.key
+                        && let Some(key) = rename.key.preset::<K>()
+                        && let Some(text) = row_of(key)
+                            .and_then(|at| inline_name(&rows[at].label, &rename.name, props.allow_empty_inline_rename && !rows[at].is_group()))
                     {
-                        let text = rename.name.trim();
-                        let changed = row_of(key).is_some_and(|at| rows[at].label != text);
-                        if changed && !text.is_empty() {
-                            events.push(PresetEvent::Rename { key: key.clone(), text: text.to_owned() });
-                        }
+                        events.push(PresetEvent::Rename { key: key.clone(), text: text.to_owned() });
                     }
                 }
             }
         }
     }
 
-    if row_menu != PresetRowMenu::Off
-        && let Some(target) = menu_target.clone().or_else(|| held.lead.clone()).filter(|key| row_of(key).is_some())
-    {
+    let target =
+        (row_menu != PresetRowMenu::Off).then(|| menu_target.clone().or_else(|| held.lead.clone()).filter(|key| row_of(key).is_some())).flatten();
+    // The host's rows show only when one of them is an item: separators and headings alone draw no row to pick. A
+    // host-only menu with no item for its target does not open, since it would show as an empty popup strip.
+    let host_rows = target
+        .as_ref()
+        .and_then(|target| row_items.map(|items| items.items(target)))
+        .filter(|entries| entries.iter().any(|entry| entry.value().is_some()))
+        .unwrap_or_default();
+    if let Some(target) = target.filter(|_| row_menu == PresetRowMenu::Standard || !host_rows.is_empty()) {
         let at = row_of(&target).unwrap_or_default();
         let group = rows[at].is_group();
         let deletable = source.can_delete(&target);
@@ -1363,7 +1760,6 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         let home = rows[..at].iter().rposition(|row| row.is_group() && row.depth < rows[at].depth);
         let destinations: Vec<usize> = (0..rows.len()).filter(|&to| rows[to].is_group() && Some(to) != home).collect();
         let standard = row_menu == PresetRowMenu::Standard;
-        let host_rows = row_items.map(|items| items.items(&target)).unwrap_or_default();
         let mut ran: Vec<PresetEvent<K>> = Vec::new();
         let menu = Menu::context(words.menu.clone(), &response).show(ui, |ui, _| {
             let (rename, delete) = if group {
@@ -1372,7 +1768,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                 (PresetItemCommands::Rename, PresetItemCommands::Delete)
             };
             if standard && MenuItem::command(rename).enabled(renamable).show(ui).ran {
-                request_rename(ui.ctx(), list_id, &BrowserKey::Preset(target.clone()));
+                request_rename(ui.ctx(), list_id, &BrowserKey::of(target.clone()));
             }
             if standard && movable && !destinations.is_empty() {
                 let _ = Menu::submenu_row(ui, words.move_to.clone(), |ui, _| {
@@ -1392,6 +1788,8 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             for entry in &host_rows {
                 if entry.is_separator() {
                     Divider::horizontal().show(ui);
+                } else if entry.is_heading() {
+                    MenuItem::heading(entry.label().clone()).show(ui);
                 } else if let Some(value) = entry.value() {
                     let mut row = MenuItem::new(entry.label().clone()).enabled(entry.is_enabled()).entry_checked(entry.is_checked());
                     if let Some(reason) = entry.why_disabled() {
@@ -1419,4 +1817,23 @@ fn grid_group_row<'s, K>(shown: &'s [usize], rows: &[PresetRow<K>], group: usize
 /// The id of the browser's list, derived from the browser's id.
 fn rows_id(scope: Id) -> Id {
     scope.with("browser-rows")
+}
+
+/// How much taller the presets' view of the browser `browser` (its `browser_id`, or the `scope_id` of the `Ui` it is
+/// shown in) was in its last pass than the row it keeps in view (the one being renamed, else the lead), negative by
+/// as much as it fell short (`contract::lead_slack`). `None` before the presets scrolled in a view of their own.
+pub(crate) fn presets_slack(ctx: &egui::Context, browser: Id) -> Option<f32> {
+    crate::contract::lead_slack(ctx, rows_id(browser))
+}
+
+/// Whether a rename asked of the browser `browser` (`PresetBrowser::request_rename`) waits for its presets to take it:
+/// presets left no room show nothing and take none.
+pub(crate) fn presets_rename_pending(ctx: &egui::Context, browser: Id) -> bool {
+    crate::contract::rename_pending::<BrowserKey>(ctx, rows_id(browser))
+}
+
+/// Preserve the normal trimmed-name policy while allowing only an explicitly opted-in, exactly empty edit.
+fn inline_name<'a>(previous: &str, typed: &'a str, allow_empty: bool) -> Option<&'a str> {
+    let text = typed.trim();
+    (previous != text && (!text.is_empty() || (allow_empty && typed.is_empty()))).then_some(text)
 }

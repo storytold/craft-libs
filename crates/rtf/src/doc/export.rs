@@ -804,8 +804,13 @@ impl Writer {
         } else {
             vec![total / cols as f32; cols]
         };
+        let rtl = t.extra.as_ref().is_some_and(|x| x.rtl);
         for row in &t.rows {
             out.push_str("\\trowd\\trgaph108\\trleft0");
+            // Its cells run right to left (RTF 1.9.1 `\taprtl`, `\rtlrow`).
+            if rtl {
+                out.push_str("\\rtlrow\\taprtl");
+            }
             if !row.is_empty() && row.iter().all(|c| c.header) {
                 out.push_str("\\trhdr");
             }
