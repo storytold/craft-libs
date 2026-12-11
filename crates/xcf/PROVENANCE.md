@@ -39,9 +39,16 @@ The PhotoCraft review records also contain an excerpt from GIMP 3.2.0
 `app/xcf/xcf-load.c` from a lookup about tile-offset comparisons. That is
 implementation source and falls outside the project's clean-room standard.
 The lookup records source exposure. It does not establish that code was
-copied or which parts of the shared tile logic were influenced. The
-affected tile-framing lineage requires maintainer review against the public
-XCF specification and independently sourced fixtures.
+copied or which parts of the shared tile logic were influenced.
+
+The wrapper change set excludes the proposed boundary change for tiles stored
+before their level table and the test specific to that change. It adds transport
+handling and leaves the tile decoder and its existing tests as on the base branch.
+This scope decision leaves the inherited tile-framing provenance question open.
+Separately review that lineage under the repository clean-room standard using the
+[public XCF format document](https://developer.gimp.org/core/standards/xcf/) and
+independently sourced fixtures. See the
+[format migration tracking issue](https://github.com/storytold/craft-libs/issues/778).
 
 The existing transport test module records its small framing fixtures as original
 work from public format descriptions and identifies its minimal XCF compressed
