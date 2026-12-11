@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a user palette file for release builds
+
+- `craft_ui::style::palette_file` reads `$XDG_CONFIG_HOME/<app>/theme.json` (`~/.config` when unset): token names
+  to `"#rrggbb"`, `"#rrggbbaa"` or numbers, applied over an app's preset tokens through the app's own
+  `PaletteTokens` impl. Unknown keys and invalid values are reported and ignored; `{}` or no file changes nothing.
+  `ContrastPair`s (4.5:1 text, 3:1 glyphs) refuse overrides that would make a pair unreadable.
+  `PaletteWatcher` polls the file's modification time once a second and returns freshly built tokens on a change.
+  Native only. Additive: nothing in an app changes until it adopts it (storytold/craft-libs#599, points 1 to 4).
+  The format is in `docs/suite-themes.md`.
+
 ### X11 tool windows stay off the taskbar
 
 - Repinned egui at `131f0f905fe8836407e92f2d7a3628133e2bcb6e`, the head of egui's `next` branch and
