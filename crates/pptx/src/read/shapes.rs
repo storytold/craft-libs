@@ -98,7 +98,7 @@ pub fn controls(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, controls: &El) -> V
     let mut preview_not_retained = false;
     let mut omitted = false;
     let mut capped = false;
-    for c in controls.children(Local("control")) {
+    for c in control_elements(controls, &mut omitted) {
         if ctx.count >= MAX_SHAPES {
             capped = true;
             break;
@@ -117,16 +117,40 @@ pub fn controls(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, controls: &El) -> V
         }
     }
     if preview_retained {
-        imp.warn(format!("preview images were retained for embedded controls in {}. Embedded control behavior was lost", part.name));
+        imp.warn_control(format!("preview images were retained for embedded controls in {}. Embedded control behavior was lost", part.name));
     }
     if preview_not_retained {
-        imp.warn(format!("no preview image was retained for some embedded controls in {}", part.name));
+        imp.warn_control(format!("no preview image was retained for some embedded controls in {}", part.name));
     }
     if omitted {
-        imp.warn(format!("embedded controls without a preview picture in {} were omitted", part.name));
+        imp.warn_control(format!("embedded controls without a preview picture in {} were omitted", part.name));
     }
     if capped {
-        imp.warn(format!("remaining embedded controls in {} were omitted because the shape limit was reached", part.name));
+        imp.warn_control(format!("remaining embedded controls in {} were omitted because the shape limit was reached", part.name));
+    }
+    out
+}
+
+/// The `p:control` elements of `p:controls`, reading an `mc:AlternateContent` child as its
+/// `mc:Fallback` (the control with its preview picture), or its `mc:Choice` when there is none.
+/// Alternate content with no control in it counts as an omitted control.
+fn control_elements<'a>(controls: &'a El, omitted: &mut bool) -> Vec<&'a El> {
+    let mut out = vec![];
+    for e in controls.elements() {
+        match e.local() {
+            "control" => out.push(e),
+            "AlternateContent" => {
+                let found = [Local("Fallback"), Local("Choice")].into_iter().find_map(|branch| {
+                    let found: Vec<&El> = e.children(branch).flat_map(|b| b.children(Local("control"))).collect();
+                    (!found.is_empty()).then_some(found)
+                });
+                match found {
+                    Some(found) => out.extend(found),
+                    None => *omitted = true,
+                }
+            }
+            _ => {}
+        }
     }
     out
 }
@@ -921,5 +945,47 @@ mod tests {
         let [without_preview, capped] = imp.warnings.as_slice() else { panic!("unexpected warnings: {:?}", imp.warnings) };
         assert!(without_preview.contains(SLIDE) && without_preview.contains("no preview image was retained"), "{without_preview}");
         assert!(capped.contains("shape limit"), "{capped}");
+    }
+
+    #[test]
+    fn controls_in_alternate_content_are_read_from_the_fallback() {
+        const SLIDE: &str = "ppt/slides/slide1.xml";
+        let xml = br#"<p:controls xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+            xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <mc:AlternateContent>
+                <mc:Choice Requires="v"><p:control name="Chosen"/></mc:Choice>
+                <mc:Fallback><p:control name="Fallback"><p:pic>
+                    <p:nvPicPr><p:cNvPr id="20" name="Fallback preview"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
+                    <p:blipFill><a:blip r:embed="rIdMissing"/></p:blipFill>
+                    <p:spPr><a:xfrm><a:off x="38100" y="50800"/><a:ext cx="635000" cy="254000"/></a:xfrm></p:spPr>
+                </p:pic></p:control></mc:Fallback>
+            </mc:AlternateContent>
+            <mc:AlternateContent><mc:Choice Requires="v"><p:control name="No preview"/></mc:Choice></mc:AlternateContent>
+        </p:controls>"#;
+        let mut package = craft_opc::PackageOut::default();
+        package.xml_part(SLIDE, "application/vnd.openxmlformats-officedocument.presentationml.slide+xml", xml.to_vec());
+        let pkg = crate::package::Package::open(&package.finish().unwrap()).unwrap();
+        let doc = pkg.xml(SLIDE).unwrap();
+        let part = Part::new(&pkg, SLIDE, &doc);
+        let mut imp = Imp::new(&pkg, &crate::Plain, 0, 0);
+        let mut ctx = IdCtx::default();
+
+        let shapes = controls(&mut imp, &part, &mut ctx, &doc.root);
+        assert_eq!(shapes.len(), 1, "the control with a preview is imported once");
+        assert!(imp.warnings.iter().any(|w| w.contains("without a preview picture")), "{:?}", imp.warnings);
+    }
+
+    #[test]
+    fn control_warnings_do_not_use_the_cap_of_other_warnings() {
+        let pkg = crate::package::Package::open(&craft_opc::PackageOut::default().finish().unwrap()).unwrap();
+        let mut imp = Imp::new(&pkg, &crate::Plain, 0, 0);
+        for i in 0..100 {
+            imp.warn_control(format!("control {i}"));
+        }
+        imp.warn("table cut".to_string());
+        assert!(imp.warnings.iter().any(|w| w == "table cut"));
+        assert!(imp.warnings.len() < 100);
     }
 }

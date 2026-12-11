@@ -60,10 +60,16 @@ pub struct Imp<'a> {
     pub has_rels: HashMap<String, bool>,
     /// Warnings for content reduced or omitted during import.
     pub warnings: Vec<String>,
+    /// How many of `warnings` are about embedded controls, which have a cap of their own.
+    pub control_warnings: usize,
 }
 
-/// Maximum number of warnings kept in the import report.
+/// Maximum number of warnings kept in the import report, not counting those about embedded controls.
 const MAX_IMPORT_WARNINGS: usize = 32;
+
+/// Maximum number of embedded-control warnings kept in the import report, so many slides with
+/// controls cannot push out the other warnings.
+const MAX_CONTROL_WARNINGS: usize = 8;
 
 impl<'a> Imp<'a> {
     fn new(pkg: &'a Package, defaults: &'a dyn Defaults, next: u32, chart_points_cap: usize) -> Self {
@@ -88,12 +94,21 @@ impl<'a> Imp<'a> {
             tags_capped: false,
             has_rels: HashMap::new(),
             warnings: vec![],
+            control_warnings: 0,
         }
     }
     /// Record something the file lost, and log it.
     pub fn warn(&mut self, msg: String) {
         log::warn!("pptx: {msg}");
-        if self.warnings.len() < MAX_IMPORT_WARNINGS {
+        if self.warnings.len() - self.control_warnings < MAX_IMPORT_WARNINGS {
+            self.warnings.push(msg);
+        }
+    }
+    /// Like [`Self::warn`], for an embedded control; these are capped apart from the others.
+    pub fn warn_control(&mut self, msg: String) {
+        log::warn!("pptx: {msg}");
+        if self.control_warnings < MAX_CONTROL_WARNINGS {
+            self.control_warnings += 1;
             self.warnings.push(msg);
         }
     }
