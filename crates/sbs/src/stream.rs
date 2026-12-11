@@ -68,6 +68,42 @@ fn validate_reference(name: &str) -> io::Result<()> {
     if value.and_then(char::from_u32).is_some_and(craft_xml::is_xml_char) { Ok(()) } else { Err(invalid("invalid XML reference")) }
 }
 
+/// An XML declaration has an ordered set of quoted fields separated by XML whitespace.
+fn declaration_field<'a>(text: &mut &'a str, name: &str) -> Option<&'a str> {
+    let field = text.trim_ascii_start();
+    if field.len() == text.len() {
+        return None;
+    }
+    let quoted = field.strip_prefix(name)?.trim_ascii_start().strip_prefix('=')?.trim_ascii_start();
+    let quote = quoted.chars().next().filter(|ch| matches!(ch, '\'' | '"'))?;
+    let (value, rest) = quoted.strip_prefix(quote)?.split_once(quote)?;
+    *text = rest;
+    Some(value)
+}
+
+fn validate_declaration(text: &str) -> io::Result<()> {
+    let mut fields = text.strip_prefix("xml").ok_or_else(|| invalid("invalid XML declaration"))?;
+    let version = declaration_field(&mut fields, "version").and_then(|v| v.strip_prefix("1."));
+    if !version.is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())) {
+        return Err(invalid("invalid XML declaration version"));
+    }
+    if let Some(name) = declaration_field(&mut fields, "encoding")
+        && !(name.starts_with(|c: char| c.is_ascii_alphabetic())
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')))
+    {
+        return Err(invalid("invalid XML declaration encoding"));
+    }
+    if let Some(value) = declaration_field(&mut fields, "standalone")
+        && !matches!(value, "yes" | "no")
+    {
+        return Err(invalid("invalid XML standalone value"));
+    }
+    if !fields.trim_ascii().is_empty() {
+        return Err(invalid("unexpected XML declaration field"));
+    }
+    Ok(())
+}
+
 /// Visit the original, borrowed events in order. The reader retains one bounded event and the open
 /// element names. The visitor can copy, index or spool its own records, or return an error to stop.
 pub fn visit<R: BufRead>(source: R, limits: Limits, mut visitor: impl FnMut(Event<'_>) -> io::Result<()>) -> io::Result<()> {
@@ -82,7 +118,10 @@ pub fn visit<R: BufRead>(source: R, limits: Limits, mut visitor: impl FnMut(Even
         xml.get_mut().event = limits.event_bytes;
         data.clear();
         let event = xml.read_event_into(&mut data).map_err(invalid)?;
-        std::str::from_utf8(&event).map_err(invalid)?;
+        let text = std::str::from_utf8(&event).map_err(invalid)?;
+        if !text.chars().all(craft_xml::is_xml_char) {
+            return Err(invalid("invalid literal XML character"));
+        }
         match &event {
             Event::Start(e) | Event::Empty(e) => {
                 let name = e.name();
@@ -100,6 +139,9 @@ pub fn visit<R: BufRead>(source: R, limits: Limits, mut visitor: impl FnMut(Even
                     if !craft_xml::is_name(std::str::from_utf8(attr.key.as_ref()).map_err(invalid)?) {
                         return Err(invalid("invalid XML attribute name"));
                     }
+                    if attr.value.contains(&b'<') {
+                        return Err(invalid("literal '<' in XML attribute value"));
+                    }
                     if attr.value.contains(&b'&') {
                         for part in attr.value.split(|&b| b == b'&').skip(1) {
                             let end = part.iter().position(|&b| b == b';').ok_or_else(|| invalid("unclosed XML reference"))?;
@@ -113,6 +155,7 @@ pub fn visit<R: BufRead>(source: R, limits: Limits, mut visitor: impl FnMut(Even
             }
             Event::End(_) => depth = depth.checked_sub(1).ok_or_else(|| invalid("unexpected closing element"))?,
             Event::Decl(_) if !at_start => return Err(invalid("misplaced XML declaration")),
+            Event::Decl(_) => validate_declaration(text)?,
             Event::GeneralRef(reference) if depth != 0 => validate_reference(std::str::from_utf8(reference).map_err(invalid)?)?,
             Event::DocType(_) => return Err(invalid("SBS document types are disabled")),
             Event::Text(t) if depth == 0 && !t.iter().all(u8::is_ascii_whitespace) => return Err(invalid("text outside the SBS package")),
@@ -209,6 +252,15 @@ mod tests {
             .is_ok()
         );
         for invalid in [
+            "<?xml?><package/>",
+            "<?xml version='2'?><package/>",
+            "<?xml version='1.0' standalone='maybe'?><package/>",
+            "<?xml version='1.0' standalone='yes' encoding='UTF-8'?><package/>",
+            "<?xml version='1.0'encoding='UTF-8'?><package/>",
+            "<?xml version='1.0' encoding='1bad'?><package/>",
+            "<package>\u{1}</package>",
+            "<package><!--\u{1}--></package>",
+            "<package attr='<'/>",
             "<package><?xml version='1.0'?></package>",
             "<package><1bad/></package>",
             "<package>&missing;</package>",
@@ -218,8 +270,12 @@ mod tests {
             "<!DOCTYPE package><package/>",
             "<package x='1' x='2'/>",
         ] {
-            assert!(visit(invalid.as_bytes(), Limits::default(), |_| Ok(())).is_err());
+            assert!(visit(invalid.as_bytes(), Limits::default(), |_| Ok(())).is_err(), "{invalid:?}");
         }
+        let valid = "<?xml\tversion = '1.0' encoding='UTF-8' standalone='no'?><package a='&lt;'> \t\r\n🙂</package>";
+        let mut writer = quick_xml::Writer::new(Vec::new());
+        visit(valid.as_bytes(), Limits::default(), |e| writer.write_event(e)).unwrap();
+        assert_eq!(writer.into_inner(), valid.as_bytes());
         for limits in
             [Limits { event_bytes: 7, ..Default::default() }, Limits { bytes: 12, ..Default::default() }, Limits { nodes: 1, ..Default::default() }]
         {

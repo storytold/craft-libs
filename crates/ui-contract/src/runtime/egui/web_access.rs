@@ -157,8 +157,8 @@ impl Mirror {
                 let action = match event_name {
                     "click" => activate(),
                     "select" | "selectionchange" => editors
-                        .borrow()
-                        .get(&NodeId(node))
+                        .borrow_mut()
+                        .get_mut(&NodeId(node))
                         .and_then(|runs| runs.read(&element))
                         .map(|s| (Action::SetTextSelection, Some(ActionData::SetTextSelection(s)))),
                     "focusin" => Some((Action::Focus, None)),

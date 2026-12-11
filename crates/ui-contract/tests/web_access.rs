@@ -236,6 +236,13 @@ fn multiline_selection_round_trips_between_run_characters_and_browser_utf16() {
     area.dispatch_event(&select).unwrap();
     render(&mut frames, &mut selected);
     assert_eq!(selected, TextSelection { anchor: end(a, 2), focus: end(b, 2) });
+    // Two edits arrive between frames; the last one returns to the previous tree selection.
+    area.set_selection_range_with_direction(1, 1, "forward").unwrap();
+    area.dispatch_event(&select).unwrap();
+    area.set_selection_range_with_direction(3, 7, "forward").unwrap();
+    area.dispatch_event(&select).unwrap();
+    render(&mut frames, &mut selected);
+    assert_eq!(selected, TextSelection { anchor: end(a, 2), focus: end(b, 2) });
     frames.ctx.on_exit();
     canvas.remove();
 }

@@ -145,10 +145,10 @@ impl StagedFile {
         }
         let mut destination = self.dir.open_with(&self.name, &options)?.into_std();
         let result = (|| {
+            io::copy(&mut source, &mut destination)?;
             if destination.metadata()?.permissions() != permissions {
                 destination.set_permissions(permissions)?;
             }
-            io::copy(&mut source, &mut destination)?;
             super::sync_file(&destination)
         })();
         if result.is_err() && self.owns(&self.name, &destination)? {

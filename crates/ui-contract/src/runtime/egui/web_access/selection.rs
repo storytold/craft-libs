@@ -47,10 +47,10 @@ impl EditorRuns {
         let (id, bounds) = self.runs.iter().rev().find(|(_, bounds)| bounds[0] <= offset).or_else(|| self.runs.first())?;
         Some(TextPosition { node: *id, character_index: bounds.partition_point(|&n| n <= offset).saturating_sub(1) })
     }
-    pub(super) fn read(&self, el: &Element) -> Option<TextSelection> {
+    pub(super) fn read(&mut self, el: &Element) -> Option<TextSelection> {
         let (anchor, focus) = endpoints(el)?;
         let selection = TextSelection { anchor: self.position(anchor)?, focus: self.position(focus)? };
-        (Some(selection) != self.selection).then_some(selection)
+        (self.selection.replace(selection) != Some(selection)).then_some(selection)
     }
     pub(super) fn write(&self, el: &Element) {
         let Some(s) = self.selection else { return };

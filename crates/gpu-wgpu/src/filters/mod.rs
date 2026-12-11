@@ -123,10 +123,8 @@ impl GrayFilters {
         {
             return None;
         }
-        // Drivers may lower WGSL fma to two rounded operations on any native backend.
-        let fused_math = fused_probe::matches_host(&device, &queue, &health);
         Some(Self {
-            fused_math,
+            fused_math: None,
             device,
             queue,
             health,
@@ -212,16 +210,10 @@ impl GrayFilters {
         limits: &Limits,
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Option<(Image, Transfers)> {
-        if plan.passes().iter().any(|pass| needs_fused_math(pass.filter)) {
-            if self.fused_math.is_none() {
-                self.fused_math = fused_probe::matches_host(&self.device, &self.queue, &self.health);
-            }
-            if self.fused_math != Some(true) {
-                return None;
-            }
-        }
-
         if !self.ready(cancelled) {
+            return None;
+        }
+        if plan.passes().iter().any(|pass| needs_fused_math(pass.filter)) && !self.supports_fused_math(cancelled) {
             return None;
         }
         let device = self.device.clone();
@@ -237,10 +229,22 @@ impl GrayFilters {
         }
         output
     }
+
+    fn supports_fused_math(&mut self, cancelled: &(dyn Fn() -> bool + Sync)) -> bool {
+        // Some drivers round the product before the addition. Probe only when a filter needs fused rounding.
+        if self.fused_math.is_none() {
+            self.fused_math = fused_probe::matches_host(&self.device, &self.queue, &self.health, cancelled);
+        }
+        self.fused_math == Some(true)
+    }
+
     /// Wait for a superseded submission before allocating storage for its successor.
     fn ready(&mut self, cancelled: &(dyn Fn() -> bool + Sync)) -> bool {
         if self.lost() {
             self.clear();
+            return false;
+        }
+        if cancelled() {
             return false;
         }
         if let Some(index) = self.draining.take() {
@@ -563,6 +567,12 @@ mod tests {
             assert!(std::env::var_os("CRAFT_REQUIRE_FILTER_GPU").is_none());
             return;
         };
+        // Cancel while the optional probe is waiting. The next fractional filter can still measure the device.
+        let checks = std::sync::atomic::AtomicUsize::new(0);
+        let cancelled = || checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 2;
+        assert!(!worker.supports_fused_math(&cancelled));
+        assert_eq!(worker.fused_math, None);
+        assert!(worker.health.is_ok());
         for opacity in [0.1, 0.2713, 0.8] {
             let step = GrayFilter::Blend { foreground: 0, background: 1, opacity, precision: Precision::U16 };
             let plan = FilterPlan::new(2, &[step], 2).unwrap();
@@ -680,7 +690,7 @@ mod tests {
             Image::from_unorm16(w, 32, Kind::Gray, (0..w * 32).map(|i| i.wrapping_mul(16771 + seed) as u16).collect(), &l).unwrap()
         };
         let (a, b) = (image(64, 7), image(64, 31));
-        let (ops, last) = fanout(device.fused_math == Some(true));
+        let (ops, last) = fanout(device.supports_fused_math(&|| false));
         let plan = FilterPlan::new(2, &ops, last).unwrap();
         let expected = plan.evaluate(&[&a, &b], &l).unwrap().unwrap();
         let packed_bytes = a.storage_bytes() + b.storage_bytes();

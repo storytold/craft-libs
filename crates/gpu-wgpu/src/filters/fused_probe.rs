@@ -1,19 +1,22 @@
 //! Test the arithmetic actually produced by the driver before routing fractional filters to it.
 use super::initialized_buffer;
-use craft_gpu_device::{DeviceHealth, WaitOutcome};
+use craft_gpu_device::DeviceHealth;
 use std::{sync::mpsc, time::Duration};
 use wgpu::BufferUsages as Usage;
 
-pub(super) fn matches_host(device: &wgpu::Device, queue: &wgpu::Queue, health: &DeviceHealth) -> Option<bool> {
+pub(super) fn matches_host(device: &wgpu::Device, queue: &wgpu::Queue, health: &DeviceHealth, cancelled: &(dyn Fn() -> bool + Sync)) -> Option<bool> {
+    if cancelled() {
+        return None;
+    }
     let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let allocation = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-    let result = probe(device, queue, health);
+    let result = probe(device, queue, health, cancelled);
     let errors = [pollster::block_on(allocation.pop()), pollster::block_on(validation.pop()), pollster::block_on(internal.pop())];
     if errors.iter().any(Option::is_some) { None } else { result }
 }
 
-fn probe(device: &wgpu::Device, queue: &wgpu::Queue, health: &DeviceHealth) -> Option<bool> {
+fn probe(device: &wgpu::Device, queue: &wgpu::Queue, health: &DeviceHealth, cancelled: &(dyn Fn() -> bool + Sync)) -> Option<bool> {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Filter arithmetic probe"),
         source: wgpu::ShaderSource::Wgsl(
@@ -49,6 +52,9 @@ fn probe(device: &wgpu::Device, queue: &wgpu::Queue, health: &DeviceHealth) -> O
         pass.dispatch_workgroups(1, 1, 1);
     }
     encoder.copy_buffer_to_buffer(&values, 12, &result, 0, 4);
+    if cancelled() {
+        return None;
+    }
     let index = queue.submit([encoder.finish()]);
     let (tx, rx) = mpsc::sync_channel(1);
     let slice = result.slice(..);
@@ -57,10 +63,11 @@ fn probe(device: &wgpu::Device, queue: &wgpu::Queue, health: &DeviceHealth) -> O
     });
     let timeout = Duration::from_secs(5);
     let started = std::time::Instant::now();
-    if health.wait_timeout_cancelable(device, index, timeout, &|| false) != WaitOutcome::Finished {
+    // A busy shared queue can outlast this optional probe. Its owner still observes real device faults.
+    if !health.wait_with_check(device, index, || !cancelled() && started.elapsed() < timeout) {
         return None;
     }
-    super::mapped_before(&rx, started, timeout, &|| false)?;
+    super::mapped_before(&rx, started, timeout, cancelled)?;
     let observed = f32::from_le_bytes(slice.get_mapped_range().ok()?.as_ref().try_into().ok()?);
     result.unmap();
     Some(observed.to_bits() == expected.to_bits())
