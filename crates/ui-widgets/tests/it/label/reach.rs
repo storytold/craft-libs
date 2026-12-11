@@ -3,7 +3,7 @@
 //! of content-sized number fields reach through a field's body.
 
 use super::group::Group;
-use super::kit::{Dial, Seen};
+use super::kit::{Dial, Seen, Wide};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, ContainerProps, Entry, LabelScheme, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft_ui::form::{Field, FieldGroup};
@@ -14,9 +14,58 @@ use craft_ui::testing::{Fixture, Frames, last_pass_measuring_runs, trial};
 use craft_ui::text::{NumberField, NumberPick, link_toggle};
 use egui::{Rect, Vec2};
 use std::cell::RefCell;
+use std::rc::Rc;
 
 /// How far two edges may differ and still line up, in points.
 const SLACK: f32 = 0.5;
+
+/// A long caption and controls with different least widths still share an edge without squeezing the wider control.
+#[trial]
+fn a_wrapping_label_column_leaves_room_for_each_controls_least_width() {
+    for (room, name) in [(180.0, "A long caption that must wrap in the available column"), (140.0, "Some label")] {
+        let wide = Rc::new(std::cell::Cell::new(Rect::NOTHING));
+        let dial = Rc::new(RefCell::new(Seen::default()));
+        let (held_wide, held_dial) = (wide.clone(), dial.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut value = 1.0;
+            FieldGroup::new("Group").show(ui, |ui, cx| {
+                let shown = cx.labelled(ui, "wide", name.into(), SideLabel::new(), Wide::new());
+                held_wide.set(shown.rect);
+                cx.labelled(ui, "dial", "Short".into(), SideLabel::new(), Dial::new(&mut value, &held_dial));
+            });
+        });
+        fixture.room(Vec2::new(room, 300.0)).settle();
+        let (wide, dial) = (wide.get(), dial.borrow().rect);
+        let group = fixture.by_label("Group").expect("the group is shown").rect;
+        assert!((wide.left() - dial.left()).abs() <= SLACK, "controls share the column edge: {wide:?} {dial:?}");
+        assert!(dial.width() >= super::kit::SIZE.x - SLACK, "the wider control keeps its least width: {dial:?}");
+        assert!(
+            wide.right() <= group.right() + SLACK && dial.right() <= group.right() + SLACK,
+            "the group holds both controls: {group:?} {wide:?} {dial:?}"
+        );
+        assert!(group.right() <= room + SLACK, "the group stays within the offered room: {group:?}");
+    }
+}
+
+/// A field and a leaf in one label group keep the same placement when the shared column forces a stack.
+#[trial]
+fn a_field_and_leaf_in_a_stacked_group_both_stack() {
+    let leaf = Rc::new(std::cell::Cell::new(Rect::NOTHING));
+    let seen = leaf.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        FieldGroup::new("Group").show(ui, |ui, cx| {
+            Field::new("A long field caption that cannot fit beside a control").show(ui, |ui, _| {
+                NumberField::new("Number", Bind::given(Some(8.0))).show(ui);
+            });
+            let output = cx.labelled(ui, "leaf", "Other".into(), SideLabel::new(), Wide::new());
+            seen.set(output.rect);
+        });
+    });
+    fixture.room(Vec2::new(180.0, 300.0)).settle();
+    let label = caption(&fixture, "Other");
+    let leaf = leaf.get();
+    assert!(label.bottom() <= leaf.top() + SLACK, "the leaf stacks with the field: {label:?} {leaf:?}");
+}
 
 fn number(ui: &mut egui::Ui, caption: &'static str) {
     Field::new(caption).show(ui, |ui, _| {

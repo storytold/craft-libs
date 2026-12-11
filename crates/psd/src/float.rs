@@ -191,8 +191,8 @@ fn size_of(r: Rect) -> Result<(usize, usize)> {
 
 impl PsdFile {
     /// The merged (flattened) image. Alpha is the first extra channel when
-    /// [`PsdFile::merged_has_alpha`]; an RGB composite is stored matted against white and has
-    /// the matte removed, as [`PsdFile::composite_rgba8`] does.
+    /// [`PsdFile::merged_has_alpha`]; an RGB, grayscale or CMYK composite is stored matted
+    /// against white and has the matte removed, as [`PsdFile::composite_rgba8`] does.
     pub fn composite_f32(&self) -> Result<FloatImage> {
         self.composite_f32_within(DECODE_BUDGET)
     }
@@ -238,12 +238,18 @@ impl PsdFile {
                 }
             });
         }
-        let unmatte = alpha && h.color_mode == ColorMode::Rgb;
+        // The samples are as stored (CMYK inverted, so white is no ink): the matte comes off them
+        // the same way in every mode, the CMYK black plate included.
+        let unmatte = alpha && matches!(h.color_mode, ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk);
+        let straight = |c: f32, a: f32| ((c - 1.0 + a) / a).clamp(0.0, 1.0);
         for (i, p) in data.iter_mut().enumerate() {
             let a = p[3];
             if unmatte && a > 0.0 && a < 1.0 {
-                for c in p.iter_mut().take(3) {
-                    *c = ((*c + a - 1.0) / a).clamp(0.0, 1.0);
+                for c in p.iter_mut().take(cc.min(3)) {
+                    *c = straight(*c, a);
+                }
+                if let Some(k) = black.get_mut(i) {
+                    *k = straight(*k, a);
                 }
             }
             let [r, g, b] = to_rgb.rgb([p[0], p[1], p[2], black.get(i).copied().unwrap_or(0.0)]);

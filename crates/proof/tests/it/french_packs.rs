@@ -25,6 +25,7 @@ fn pair(dir: &Path, name: &str, aff: &str, dic: &str) {
 
 #[test]
 fn french_packs_regions_reload_and_original_ranges() {
+    let _packs = crate::packs_lock();
     assert!(!fixture::dictionary().is_empty());
     let root = std::env::temp_dir().join(format!("craft-fr-packs-{}", std::process::id()));
     let _tools = Tools(root.clone());

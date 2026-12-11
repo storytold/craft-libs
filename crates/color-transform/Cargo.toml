@@ -1,6 +1,6 @@
 [package]
 name = "craft-color-transform"
-description = "Color transforms for Craft apps: RGB spaces and Bradford adaptation, white balance by temperature and tint, OkLab and OkLCh, monotone tone curves and 1D lookup tables, and BT.2408 PQ tone mapping"
+description = "Color transforms for Craft apps: RGB spaces and Bradford adaptation, white balance by temperature and tint, OkLab and OkLCh, monotone tone curves and 1D lookup tables, BT.2408 PQ tone mapping, and HLG to SDR with the BT.2100 OOTF"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,7 +11,8 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-# PQ (SMPTE ST 2084), the HDR reference white and the color primaries tags.
+# PQ (SMPTE ST 2084), the HLG inverse OETF, the BT.2020 luma coefficients, the HDR reference
+# white and the color primaries tags.
 craft-color = { workspace = true }
 # The 3×3 matrix arithmetic and Bradford adaptation (`craft_cms::math`).
 craft-cms = { workspace = true }

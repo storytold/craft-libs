@@ -254,6 +254,18 @@ mod tests {
         assert_eq!(lens, vec![20, 20, 5, 20, 30]);
     }
 
+    /// `single_chunk` refuses a strip array of 100 000 strips from its length, without reading the offsets to
+    /// build a descriptor for each strip. An image of one strip gives that strip.
+    #[test]
+    fn single_chunk_refuses_many_strips_without_reading_their_offsets() {
+        OFFSET_READS.with(|reads| reads.set(0));
+        assert_eq!(strips(vec![8; 100_000], Vec::new()).single_chunk(1_000_000), None);
+        assert_eq!(OFFSET_READS.with(std::cell::Cell::get), 0);
+
+        let one = strips(vec![8], Vec::new()).single_chunk(1_000_000).unwrap();
+        assert_eq!((one.offset, one.len), (8, 999_992));
+    }
+
     /// A million strips without byte counts (offsets in descending order) are measured in one sort, not one
     /// scan of all offsets per strip.
     #[test]

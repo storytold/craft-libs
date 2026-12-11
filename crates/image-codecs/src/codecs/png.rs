@@ -383,6 +383,12 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
         PngHeader { width: self.width, height: u32::try_from(self.height).unwrap_or(u32::MAX), layout: self.layout, sample: self.sample }
     }
 
+    /// The decoder returns the ICC profile read before the image data. The profile is borrowed,
+    /// and this method does not decode pixels or trailing metadata.
+    pub fn icc_profile(&self) -> Option<&[u8]> {
+        self.reader.info().icc_profile.as_deref()
+    }
+
     /// The image's width and height in pixels.
     pub fn size(&self) -> (u32, u32) {
         (self.width, u32::try_from(self.height).unwrap_or(u32::MAX))
@@ -1907,6 +1913,81 @@ pub fn encode_indexed(
         writer.finish().map_err(|e| CodecError::encode(F, e))?;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod profile_header_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn encoded(profile: Option<Vec<u8>>) -> (Vec<u8>, Vec<u8>) {
+        let samples: Vec<_> = (0..48).map(|value| value * 5).collect();
+        let mut image = Image::from_raw(8, 2, ChannelLayout::Rgb, SampleType::U8, samples.clone()).unwrap();
+        image.icc = profile;
+        let bytes = encode(&image, Plan { layout: ChannelLayout::Rgb, sample: SampleType::U8 }, &EncodeOptions::default()).unwrap();
+        (bytes, samples)
+    }
+
+    fn assert_header_profile(bounded: bool) {
+        let profile = b"generated header profile".to_vec();
+        let (mut bytes, samples) = encoded(Some(profile.clone()));
+        let mut compressed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        compressed.write_all(&vec![b'x'; 1 << 20]).unwrap();
+        let mut data = b"tail\0\0".to_vec();
+        data.extend(compressed.finish().unwrap());
+        let mut chunk = Vec::new();
+        chunk.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        chunk.extend_from_slice(b"zTXt");
+        chunk.extend_from_slice(&data);
+        let mut crc = flate2::Crc::new();
+        crc.update(b"zTXt");
+        crc.update(&data);
+        chunk.extend_from_slice(&crc.sum().to_be_bytes());
+        let before_end = bytes.len() - 12;
+        bytes.splice(before_end..before_end, chunk);
+        let limits = Limits { max_alloc: 64 << 10, ..Limits::default() };
+        let mut decoder = if bounded {
+            PngDecodeRows::new_bounded_streaming(&bytes, &limits).unwrap()
+        } else {
+            PngDecodeRows::new_streaming(&bytes, &limits).unwrap()
+        };
+        assert_eq!(decoder.icc_profile(), Some(profile.as_slice()));
+        assert_eq!(decoder.progress(), 0.0);
+        let address = decoder.icc_profile().unwrap().as_ptr();
+        assert_eq!(decoder.icc_profile().unwrap().as_ptr(), address);
+        let mut rows = Vec::new();
+        for _ in 0..decoder.header().height {
+            let extras = decoder
+                .step_stream::<CodecError>(1, &mut || false, &mut |_at, row| {
+                    rows.extend_from_slice(row);
+                    Ok(())
+                })
+                .unwrap();
+            assert!(extras.is_none());
+        }
+        assert_eq!(rows, samples);
+        assert!(!decoder.done);
+        assert!(decoder.text.compressed.is_empty());
+        assert_eq!(decoder.icc_profile(), Some(profile.as_slice()));
+    }
+
+    #[test]
+    fn streaming_profile_is_available_before_pixels_without_reading_the_text_tail() {
+        assert_header_profile(false);
+    }
+
+    #[test]
+    fn bounded_streaming_profile_is_available_before_pixels_without_reading_the_text_tail() {
+        assert_header_profile(true);
+    }
+
+    #[test]
+    fn a_stream_without_a_profile_returns_none() {
+        let (bytes, _) = encoded(None);
+        let decoder = PngDecodeRows::new_streaming(&bytes, &Limits::default()).unwrap();
+        assert!(decoder.icc_profile().is_none());
+        assert_eq!(decoder.progress(), 0.0);
+    }
 }
 
 #[cfg(test)]
