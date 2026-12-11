@@ -1366,19 +1366,26 @@ fn a_scroll_bar_zoom_keeps_the_far_edge_on_its_row_past_a_track_that_is_full() {
 /// place: Escape shows the rows where they were, and a release leaves them as the drag showed them.
 #[trial]
 fn a_pane_stays_on_its_row_when_a_scroll_bar_zoom_ends() {
-    for (at_start, cancels) in [(false, true), (true, true), (false, false)] {
-        let mut panel = panel_with(many(2, TALL_SCROLLED_TRACKS), None);
+    let cases = [(false, true), (true, true), (false, false), (true, false)];
+    for (kind, (at_start, cancels)) in [TrackKind::Video, TrackKind::Audio].into_iter().flat_map(|kind| cases.map(|case| (kind, case))) {
+        let video = kind == TrackKind::Video;
+        let (videos, audios) = if video { (TALL_SCROLLED_TRACKS, 2) } else { (2, TALL_SCROLLED_TRACKS) };
+        let mut panel = panel_with(many(videos, audios), None);
         panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video).room(TALL_ROOM).settle();
         panel.set(|sequence| (sequence.sizes_tracks, sequence.scroll) = (true, Some([0.0, 0.0])));
         let rows = |panel: &Panel| -> Vec<_> {
-            panel.sequence.borrow().rows.iter().filter(|row| row.kind == TrackKind::Audio && row.visible.height() > 0.0).cloned().collect()
+            panel.sequence.borrow().rows.iter().filter(|row| row.kind == kind && row.visible.height() > 0.0).cloned().collect()
         };
         let pane = rows(&panel).into_iter().fold(Rect::NOTHING, |all, row| all.union(row.visible));
-        let tall = panel.shown_row(A1).rect.height();
-        let extent = tall * TALL_SCROLLED_TRACKS as f32;
-        // The view stands in the middle of the rows, its edges inside a row.
+        let tall = rows(&panel)[0].rect.height();
+        // Scrolled to its start, the video pane shows the empty room over its first track.
+        if video {
+            panel.set(|sequence| sequence.scroll = Some([TALLEST, 0.0]));
+        }
+        let extent = tall * TALL_SCROLLED_TRACKS as f32 + rows(&panel)[0].rect.top() - pane.top();
+        // The view stands in the middle of the rows, its edges inside a row; the video pane's scroll is from its end.
         let scroll = (extent - pane.height()) / 2.0;
-        panel.set(|sequence| sequence.scroll = Some([0.0, scroll]));
+        panel.set(|sequence| sequence.scroll = Some(if video { [scroll, 0.0] } else { [0.0, scroll] }));
         let before = rows(&panel);
         let end = if at_start { scroll } else { scroll + pane.height() } * pane.height() / extent;
         let grip = Pos2::new(pane.right() - BAR_MIDDLE, pane.top() + end + if at_start { BAR_MIDDLE } else { -BAR_MIDDLE });
@@ -1395,8 +1402,32 @@ fn a_pane_stays_on_its_row_when_a_scroll_bar_zoom_ends() {
         let kept = if cancels { before } else { zoomed };
         let ends: Vec<_> = rows(&panel).iter().map(|row| (row.track, row.rect.top())).collect();
         let same = |row: &TimelineRow| ends.iter().any(|(track, top)| *track == row.track && (top - row.rect.top()).abs() < SLACK);
-        assert!(kept.iter().all(same), "start {at_start}, Escape {cancels}: the rows stay at {kept:?}, not {ends:?}");
+        assert!(kept.iter().all(same), "{kind:?}, start {at_start}, Escape {cancels}: the rows stay at {kept:?}, not {ends:?}");
     }
+}
+
+/// A pane scrolled to its end keeps its top row while the bar's end at its bottom zooms the tracks, rather than follow the
+/// end.
+#[trial]
+fn a_pane_at_its_end_keeps_its_top_row_while_a_scroll_bar_zooms_it() {
+    let mut panel = panel_with(many(TALL_SCROLLED_TRACKS, 2), None);
+    panel.fixture.root_value(craft_timeline::ui::TimelineLook::Video).room(TALL_ROOM).settle();
+    panel.set(|sequence| (sequence.sizes_tracks, sequence.scroll) = (true, Some([0.0, 0.0])));
+    let pane = panel.sequence.borrow().rows.iter().filter(|row| row.kind == TrackKind::Video).fold(Rect::NOTHING, |all, row| all.union(row.visible));
+    let top = |panel: &Panel| -> (TrackId, f32, f32) {
+        let sequence = panel.sequence.borrow();
+        let row = sequence.rows.iter().find(|row| row.visible.contains(pane.center_top() + Vec2::new(0.0, SLACK))).expect("a row at the top");
+        (row.track, (pane.top() - row.rect.top()) / row.rect.height(), row.rect.height())
+    };
+    let before = top(&panel);
+    let grip = pane.right_bottom() - Vec2::splat(BAR_MIDDLE);
+    let by = Vec2::new(0.0, -DRAG_TRAVEL);
+    panel.fixture.drag_hold_at(grip, by);
+    panel.fixture.settle();
+    let after = top(&panel);
+    assert!(after.2 > before.2 + SLACK, "premise: the tracks grew: {before:?} {after:?}");
+    assert!(after.0 == before.0 && (after.1 - before.1).abs() * after.2 < 2.0 * SLACK, "the top row stays: {before:?}, not {after:?}");
+    panel.fixture.release_at(grip + by);
 }
 
 /// A look without the panes' zoom bars, taken up while one is dragged, puts the tracks back, and a later drag on the

@@ -978,7 +978,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let slot = core.memory.press::<HeldZoom>(id);
         if matches!(press.phase, PressPhase::Down { .. }) {
             let edge = if at_start { self.offset + view } else { self.offset };
-            *slot = Some(HeldZoom { extent, edge: self.zoom_edge(edge, rect.size()), at_start, offset: self.offset, ended: None });
+            *slot = Some(HeldZoom { extent, edge: self.zoom_edge(edge, rect.size()), at_start, offset: self.offset, from_end: 0.0, ended: None });
         }
         let held = slot.clone()?;
         // The app puts the heights the drag ended with in place after this pass.
@@ -998,9 +998,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if let Some(event) = event.filter(|_| !quiet) {
             self.events.push(CollectionEvent::BarZoom(event));
         }
-        let offset = self.zoomed_offset(&held, rect.height());
+        let (offset, from_end) = self.zoomed_offset(&held, rect.height());
         let ended = ends.then(|| frame_nr(&core.ctx));
-        *core.memory.press::<HeldZoom>(id) = Some(HeldZoom { offset, ended, ..held });
+        *core.memory.press::<HeldZoom>(id) = Some(HeldZoom { offset, from_end, ended, ..held });
         Some(offset)
     }
 
@@ -1011,20 +1011,26 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let slot = core.memory.press::<HeldZoom>(id);
         let held = slot.take()?;
         let settles = held.ended.is_some_and(|ended| frame <= ended + 1);
-        // The app may keep the offset as whole points.
-        let stays = scrolled == self.offset && (self.in_range(held.offset, view) - self.offset).abs() < 1.0;
+        // A bound pane keeps its offset from its start or from its end, which the new heights move; maybe in whole
+        // points.
+        let (least, most) = (self.min_offset(view), self.max_offset(view));
+        let near = |offset: f64| (offset.clamp(least, most) - self.offset).abs() < 1.0;
+        let stays = scrolled == self.offset && (near(held.offset) || near(most - held.from_end));
         if !settles || !stays {
             return None;
         }
-        let offset = self.zoomed_offset(&held, view);
-        *slot = Some(HeldZoom { offset, ..held });
+        let (offset, from_end) = self.zoomed_offset(&held, view);
+        *slot = Some(HeldZoom { offset, from_end, ..held });
         Some(offset)
     }
 
-    /// The offset that keeps the edge a zoom holds where it was in a view `view` high.
-    fn zoomed_offset(&self, held: &HeldZoom, view: f32) -> f64 {
+    /// The offset that keeps the edge a zoom holds where it was in a view `view` high, and how far that is from the
+    /// end. A pane at its end leaves it for that.
+    fn zoomed_offset(&self, held: &HeldZoom, view: f32) -> (f64, f64) {
         let edge = self.zoom_edge_at(held.edge);
-        self.in_range(if held.at_start { edge - f64::from(view) } else { edge }, view)
+        let (least, most) = (self.min_offset(view), self.max_offset(view));
+        let offset = if held.at_start { edge - f64::from(view) } else { edge }.clamp(least, most);
+        (offset, most - offset)
     }
 
     /// What lies at `edge` of the rows' coordinates, in a view of `size`.
@@ -1218,8 +1224,9 @@ struct HeldZoom {
     edge: ZoomEdge,
     /// That is the view's end, as the thumb's start is dragged.
     at_start: bool,
-    /// The rows' offset it gave last.
+    /// The rows' offset it gave last, and how far that was from the end.
     offset: f64,
+    from_end: f64,
     /// The frame the press ended in.
     ended: Option<u64>,
 }
