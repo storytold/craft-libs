@@ -775,7 +775,7 @@ impl Component for MenuFieldRow<'_> {
         leave_level(&ctx, &level, cx.flow.is_rtl(), back, forward);
         let input = RowInput::of(cx, &level);
         input.activate(&ctx, cx.id, &level, enabled);
-        self.active = enabled && level.is_active(cx.id);
+        self.active = enabled && level.active() == Some(cx.id);
         cx.host_row_children();
         let typed = enabled && level.take_run(cx.id);
         let asked = enabled && (typed || (cx.activation().is_some() && !input.withheld));
