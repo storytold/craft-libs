@@ -50,6 +50,38 @@ pub(crate) struct Frames(Vec<(crate::runtime::egui::areas::Layer, Rect, CornerRa
 /// The most layers that keep a frame at once: the frame a closed window left gives way to newer ones.
 const MOST_FRAMES: usize = 32;
 
+/// The rects the surfaces of a layer stay inside, shadows included, at most one per layer: a layer clipped to its
+/// bounds ([`limit_surfaces`]).
+#[derive(Default)]
+pub(crate) struct Limits(Vec<(crate::runtime::egui::areas::Layer, Rect)>);
+
+/// Keeps the surfaces painted from here on in `layer`, their shadows included, inside `rect`; `None` lets them cast
+/// their shadows over the whole window again. The layer host sets it for each layer it shows.
+pub(crate) fn limit_surfaces(ctx: &egui::Context, layer: crate::runtime::egui::areas::Layer, rect: Option<Rect>) {
+    // A measuring run paints nothing.
+    if crate::runtime::measure::active(ctx) {
+        return;
+    }
+    crate::runtime::pass_state::with::<Limits, _>(ctx, |limits| {
+        limits.0.retain(|(at, _)| *at != layer);
+        if let Some(rect) = rect {
+            if limits.0.len() >= MOST_FRAMES {
+                limits.0.remove(0);
+            }
+            limits.0.push((layer, rect));
+        }
+    });
+}
+
+/// The rect the surfaces of `layer` stay inside ([`limit_surfaces`]), if it has one.
+fn surface_limit(ctx: &egui::Context, layer: crate::runtime::egui::areas::Layer) -> Option<Rect> {
+    // A measuring run paints nothing.
+    if crate::runtime::measure::active(ctx) {
+        return None;
+    }
+    crate::runtime::pass_state::with::<Limits, _>(ctx, |limits| limits.0.iter().find(|(at, _)| *at == layer).map(|(_, rect)| *rect))
+}
+
 /// How far a surface's edge may lie from the frame's and still meet it, in points: the rounding to the pixel grid.
 const FRAME_SLACK: f32 = 0.75;
 
@@ -126,11 +158,12 @@ pub(crate) struct SurfaceSlot {
 
 impl SurfaceSlot {
     /// The slot under what `ui` paints next. A layer's surface casts its shadow past the layer's own clip, so on a
-    /// `layer` the slot paints under the whole window.
+    /// `layer` the slot paints under the whole window, or inside the layer's limit when it has one ([`limit_surfaces`]).
     pub(crate) fn reserve(ui: &Ui, layer: bool) -> Self {
         let mut painter = ui.painter().clone();
         if layer {
-            painter.set_clip_rect(ui.ctx().content_rect());
+            let window = ui.ctx().content_rect();
+            painter.set_clip_rect(surface_limit(ui.ctx(), ui.layer_id()).map_or(window, |limit| window.intersect(limit)));
         }
         let slot = painter.add(Shape::Noop);
         SurfaceSlot { painter, slot }
