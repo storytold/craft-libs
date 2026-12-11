@@ -2422,6 +2422,83 @@ fn a_run_in_a_monospaced_font_keeps_its_font() {
     assert!(rtf.contains("Courier New"), "{rtf}");
 }
 
+/// A document with one run of `text` in the character style `id` (`style`) and the direct
+/// formatting `direct`.
+fn styled_run_doc(id: &str, style: CharProps, direct: CharProps) -> Document {
+    use craft_wordmodel::styles::{Style, StyleKind};
+    let mut doc = doc_with(vec![craft_wordmodel::Paragraph::with_text("text", CharProps { style: Some(id.into()), ..direct })], Vec::new());
+    let mut styles = (*doc.styles).clone();
+    styles.upsert(Style { id: id.into(), name: id.into(), kind: StyleKind::Character, chr: style, ..Default::default() });
+    doc.styles = std::sync::Arc::new(styles);
+    doc
+}
+
+/// A picture in hidden text stays out of the saved file, as it did before the hidden text was
+/// kept: the writer has no hidden state for a picture, so it would show.
+#[test]
+fn a_picture_in_hidden_text_is_not_exported() -> Result<(), String> {
+    let pixels = image::RgbaImage::from_pixel(1, 1, image::Rgba([40, 80, 160, 255]));
+    let mut png = Vec::new();
+    pixels.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    let hex: String = png.iter().map(|b| format!("{b:02x}")).collect();
+    let src = format!("{{\\rtf1\\ansi Vis A {{\\pict\\pngblip\\picwgoal1440\\pichgoal720 {hex}}} B End\\par}}");
+    let d = import(src.as_bytes())?;
+    assert!(export(&d).contains("\\pict"), "a visible picture is written");
+    let mut p = first_para(&d).clone();
+    for r in &mut p.runs {
+        r.props.hidden = Some(true);
+    }
+    let rtf = export(&doc_with(vec![p], Vec::new()));
+    assert!(rtf.contains("\\v "), "the hidden text is written as hidden: {rtf}");
+    assert!(!rtf.contains("\\pict"), "the hidden picture is not written: {rtf}");
+    Ok(())
+}
+
+/// A direct subscript stands over a superscript character style.
+#[test]
+fn a_direct_subscript_stands_over_a_superscript_style() {
+    use craft_wordmodel::props::VertAlign;
+    let doc = styled_run_doc(
+        "Sup",
+        CharProps { vert_align: Some(VertAlign::Superscript), ..Default::default() },
+        CharProps { vert_align: Some(VertAlign::Subscript), ..Default::default() },
+    );
+    let rtf = export(&doc);
+    assert!(rtf.contains("\\sub") && !rtf.contains("\\super"), "{rtf}");
+    let styled = styled_run_doc("Sup", CharProps { vert_align: Some(VertAlign::Superscript), ..Default::default() }, CharProps::default());
+    assert!(export(&styled).contains("\\super"), "the style's superscript stays where the run says none");
+}
+
+/// A direct font stands over a monospaced character style's.
+#[test]
+fn a_direct_font_stands_over_a_monospaced_style() {
+    let doc = styled_run_doc(
+        "Mono",
+        CharProps { font: Some("Courier New".into()), ..Default::default() },
+        CharProps { font: Some("Arial".into()), ..Default::default() },
+    );
+    let rtf = export(&doc);
+    assert!(!rtf.contains("Courier New"), "{rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let p = first_para(&back);
+    assert_eq!(props_at(p, 1).font.as_deref(), Some("Arial"), "{:?}", p.runs);
+    let styled = styled_run_doc("Mono", CharProps { font: Some("Courier New".into()), ..Default::default() }, CharProps::default());
+    assert!(export(&styled).contains("Courier New"), "the style's font stays where the run says none");
+}
+
+/// A direct automatic colour stands over a character style's colour.
+#[test]
+fn a_direct_automatic_colour_stands_over_a_style_colour() {
+    use craft_wordmodel::props::TextColor;
+    let red = TextColor::Rgb(craft_wordmodel::Rgb(0xC0, 0, 0));
+    let doc =
+        styled_run_doc("Red", CharProps { color: Some(red), ..Default::default() }, CharProps { color: Some(TextColor::Auto), ..Default::default() });
+    let rtf = export(&doc);
+    assert!(!rtf.contains("\\red192"), "{rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    assert_ne!(props_at(first_para(&back), 1).color, Some(red));
+}
+
 #[test]
 fn hidden_text_does_not_leak_into_following_mixed_formatting() {
     let d = import(br"{\rtf1\ansi\pard {\b Alpha }{\v\i Beta }{\b Gamma }Delta\par}").unwrap();

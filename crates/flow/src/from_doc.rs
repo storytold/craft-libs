@@ -98,7 +98,13 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
         f.extra.get_or_insert_with(Default::default).kern = Some(if kern { 1.0 } else { 0.0 });
     }
     if let Some(id) = custom {
-        f.extra.get_or_insert_with(Default::default).style = Some(id.to_string());
+        let x = f.extra.get_or_insert_with(Default::default);
+        x.style = Some(id.to_string());
+        // A direct automatic colour is no colour in the flow, so it is noted: it stands over the
+        // style's colour, which a format with no character stylesheet folds in.
+        if e.color == Some(TextColor::Auto) {
+            x.color = Some(TextColor::Auto);
+        }
     }
     // A size stated without a complex-script size leaves the complex size to what is above it
     // (a style's, or this size where none says one): said where it isn't this size, since a
@@ -142,13 +148,17 @@ pub fn with_char_style(styles: &craft_wordmodel::styles::StyleSheet, f: &Fmt) ->
     out.italic = flag(f.italic, off(extra.and_then(|x| x.italic)), base.italic);
     out.strike = flag(f.strike, off(extra.and_then(|x| x.strike)), base.strike);
     out.underline = if underline == Some(Underline::None) { false } else { f.underline || base.underline };
-    out.sup |= base.sup;
-    out.sub = !out.sup && (f.sub || base.sub);
-    out.code |= base.code;
+    // A direct superscript or subscript stands over the style's.
+    if !f.sup && !f.sub {
+        (out.sup, out.sub) = (base.sup, base.sub);
+    }
+    // The style's monospaced font is code, unless the run has a font of its own.
+    out.code |= base.code && out.font.is_none();
     if out.link.is_none() {
         out.link = base.link;
     }
-    if out.color.is_none() {
+    // A direct automatic colour stands over the style's colour too.
+    if out.color.is_none() && extra.is_none_or(|x| x.color != Some(TextColor::Auto)) {
         out.color = base.color;
     }
     if out.size.is_none() {

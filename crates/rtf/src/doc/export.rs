@@ -94,6 +94,52 @@ fn mark_doc(doc: &Document) -> Option<(Document, Vec<Mark>)> {
     Some((d, m.marks))
 }
 
+/// `bl` without the objects (pictures, drawings…) that sit in hidden runs; none when it has no
+/// such object. The flow keeps the objects of hidden text it keeps, and the writer gives an
+/// object no hidden state of its own, so a hidden picture would be written as a visible one.
+fn without_hidden_objects(bl: &Blocks, depth: usize) -> Option<Blocks> {
+    let changed: Vec<Option<Arc<Block>>> = bl
+        .iter()
+        .map(|b| match &**b {
+            Block::Para(p) => {
+                let offs: Vec<usize> = p
+                    .run_ranges()
+                    .filter(|(_, props)| props.hidden == Some(true))
+                    .flat_map(|(r, _)| {
+                        let text = p.text.get(r.clone()).unwrap_or_default();
+                        text.char_indices().filter(|(_, c)| *c == craft_wordmodel::para::OBJ).map(|(i, _)| r.start + i).collect::<Vec<_>>()
+                    })
+                    .collect();
+                if offs.is_empty() {
+                    return None;
+                }
+                let mut q = p.clone();
+                for off in offs.into_iter().rev() {
+                    // A failed delete leaves the object in: it is written as it was.
+                    let _ = q.delete(off, off + craft_wordmodel::para::OBJ.len_utf8());
+                }
+                Some(Arc::new(Block::Para(q)))
+            }
+            Block::Table(t) if depth < 8 => {
+                let mut t = t.clone();
+                let mut any = false;
+                for c in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
+                    if let Some(blocks) = without_hidden_objects(&c.blocks, depth + 1) {
+                        c.blocks = blocks;
+                        any = true;
+                    }
+                }
+                any.then(|| Arc::new(Block::Table(t)))
+            }
+            Block::Table(_) => None,
+        })
+        .collect();
+    if changed.iter().all(Option::is_none) {
+        return None;
+    }
+    Some(changed.into_iter().zip(bl.iter()).map(|(n, b)| n.unwrap_or_else(|| b.clone())).collect())
+}
+
 /// The story id standing for "inside a note or comment": no nested notes, no comment ranges.
 const IN_STORY: u32 = u32::MAX;
 
@@ -914,6 +960,14 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
         None => (None, Vec::new()),
     };
     let doc = marked.as_ref().unwrap_or(doc);
+    // Hidden text is written with `\v`, but an object has no hidden state in the writer: the
+    // objects of hidden runs stay out, as they did before the flow kept hidden text.
+    let shown = without_hidden_objects(&doc.body, 0).map(|body| {
+        let mut d = doc.clone();
+        d.body = body;
+        d
+    });
+    let doc = shown.as_ref().unwrap_or(doc);
     // `chars` keeps hidden text (`\v`) in the run's extra properties for the writer.
     let flow = model::from_doc_with(doc, model::FlowOpts { tracked: true, chars: true, ..Default::default() });
     let base_font = doc.styles.default_chr.font.clone().unwrap_or_else(|| craft_wordmodel::styles::BODY_FONT.to_string());
