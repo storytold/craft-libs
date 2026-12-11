@@ -13,6 +13,19 @@ spec.loader.exec_module(runner)
 
 
 class RunnerTests(unittest.TestCase):
+    def test_authority_is_isolated_from_inherited_fifo_or_absent_path(self):
+        import tempfile
+        for inherited in [{"XAUTHORITY": "/inherited/fifo", "WAYLAND_DISPLAY": "wayland-1", "XDG_RUNTIME_DIR": "/runtime"}, {}]:
+            with self.subTest(inherited=inherited), tempfile.TemporaryDirectory() as directory:
+                with patch.dict(runner.os.environ, inherited, clear=True):
+                    environment = runner.isolated_environment("7", directory)
+                self.assertEqual(environment["DISPLAY"], ":7")
+                self.assertEqual(environment["CRAFT_X11_TEST_DISPLAY"], ":7")
+                self.assertEqual(environment["XAUTHORITY"], str(Path(directory) / "missing-authority"))
+                self.assertFalse(Path(environment["XAUTHORITY"]).exists())
+                self.assertNotIn("WAYLAND_DISPLAY", environment)
+                self.assertNotIn("XDG_RUNTIME_DIR", environment)
+
     def test_expired_readiness_does_not_read_the_pipe(self):
         pipe = Mock()
         pipe.readline.return_value = "1\n"

@@ -2,9 +2,9 @@
 //!
 //! Wayland when `WAYLAND_DISPLAY` is set and the compositor has a data-control protocol, else
 //! native Wayland `wl_data_device` when a Wayland display was attached (GNOME, KDE KWin, Niri,
-//! Flatpak), else X11: the order arboard picks its own backend in. On Wayland a write is one offer
-//! with SVG, PDF, the PNG of a bitmap, files and the owner marker in it; on X11 arboard owns the
-//! selection, and the native reader compares copied content.
+//! Flatpak), else X11. On Wayland a write is one offer with SVG, PDF, the PNG of a bitmap, files
+//! and the owner marker in it. On X11 a native offer serves the primary content, with file paths
+//! prepared once, and the native reader compares copied content.
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -20,8 +20,8 @@ use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use wl_clipboard_rs::copy::{self, MimeSource, Options, Source};
 use wl_clipboard_rs::paste::{self, ClipboardType, Seat, get_contents, get_mime_types_ordered};
 
-use super::{Plan, Primary, arboard_write, arboard_write_prepared};
-use crate::clipboard::convert::{FILE_LIST_BYTES, parse_uri_list, uri_list};
+use super::{Plan, Primary, arboard_write};
+use crate::clipboard::convert::{FILE_LIST_BYTES, uri_list};
 use crate::clipboard::facade::hash_bytes;
 use crate::clipboard::reopen::{Asker, Reopen};
 use crate::clipboard::types::{
@@ -93,7 +93,7 @@ impl X11Content {
     fn matches(&self, cache: &mut Reopen<x11::Reader>) -> bool {
         let (target, limit) = match self {
             Self::Bytes { target, limit, .. } => (*target, *limit),
-            Self::Files(paths) => (URI_LIST, FILE_LIST_BYTES.max(uri_list(paths, false).len() as u64)),
+            Self::Files(paths) => (URI_LIST, FILE_LIST_BYTES.max(x11_write::serialize(paths).len() as u64)),
             Self::Image { limit, .. } => (PNG, limit.saturating_mul(2).saturating_add(4096)),
         };
         let Ok(Some(bytes)) = x11::read(cache, target, limit, x11::SYNC_PIECES_WAIT) else { return false };
@@ -103,10 +103,25 @@ impl X11Content {
     fn accepts(&self, bytes: &[u8]) -> bool {
         match self {
             Self::Bytes { hash, .. } => hash_bytes(bytes) == *hash,
-            Self::Files(paths) => parse_uri_list(bytes, paths.len()) == *paths,
+            Self::Files(paths) => unix_uri_paths(bytes, paths.len()) == *paths,
             Self::Image { hash, width, height, limit } => image_matches(bytes, *hash, *width, *height, *limit),
         }
     }
+}
+
+/// Decodes local file URIs for comparison without treating Unix filename bytes as UTF-8.
+fn unix_uri_paths(bytes: &[u8], expected: usize) -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    bytes
+        .split(|&b| b == b'\n')
+        .filter_map(|line| {
+            let uri = std::str::from_utf8(line).ok()?;
+            let path = crate::clipboard::convert::file_uri_bytes(uri)?;
+            Some(PathBuf::from(std::ffi::OsString::from_vec(path)))
+        })
+        // One extra path proves a mismatch without allocating for the rest of an oversized list.
+        .take(expected.saturating_add(1))
+        .collect()
 }
 
 fn image_matches(bytes: &[u8], hash: u64, width: u32, height: u32, rgba_bytes: u64) -> bool {
@@ -130,13 +145,19 @@ fn image_matches(bytes: &[u8], hash: u64, width: u32, height: u32, rgba_bytes: u
 /// Whether an outage of the X11 connection for `TARGETS` has been logged and not yet followed by
 /// "available again".
 static X11_LOGGED: AtomicBool = AtomicBool::new(false);
+static X11_COMPARE_LOGGED: AtomicBool = AtomicBool::new(false);
 static X11_CONTENT_LOGGED: AtomicBool = AtomicBool::new(false);
 
-/// This keeps the X11 connections for `TARGETS` and content, the optional Wayland
+/// This keeps separate X11 connections for `TARGETS`, paste targets and comparison, the optional Wayland
 /// `wl_data_device` client, whether `data-control` was available, and the last write's owner mark.
 pub(super) struct State {
+    _x11_client: x11_write::Client,
     x11: Reopen<x11::Targets>,
     content: Reopen<x11::Reader>,
+    comparison: Reopen<x11::Reader>,
+    alternatives: std::collections::HashMap<String, Reopen<x11::Reader>>,
+    read_end: Option<Instant>,
+    first_target: Option<String>,
     mark: Mark,
     #[cfg(target_os = "linux")]
     wayland: Option<Arc<WaylandClipboard>>,
@@ -147,14 +168,52 @@ pub(super) struct State {
 impl State {
     pub(super) fn new() -> Self {
         Self {
+            _x11_client: x11_write::Client::new(),
             x11: Reopen::new(&X11_LOGGED).named("the X11 connection for the clipboard's formats"),
             content: Reopen::new(&X11_CONTENT_LOGGED).named("the X11 connection for clipboard content"),
+            comparison: Reopen::new(&X11_COMPARE_LOGGED).named("the X11 connection for clipboard comparison"),
+            alternatives: std::collections::HashMap::new(),
+            read_end: None,
+            first_target: None,
             mark: Mark::Nothing,
             #[cfg(target_os = "linux")]
             wayland: None,
             data_control: None,
             deferred: false,
         }
+    }
+
+    pub(super) fn begin_read(&mut self) {
+        self.read_end = Some(Instant::now() + self.pieces_wait());
+    }
+
+    pub(super) fn end_read(&mut self) {
+        self.read_end = None;
+    }
+
+    fn read_content(&mut self, target: &str, limit: u64, wait: std::time::Duration) -> Result<Option<Vec<u8>>, ClipboardError> {
+        let end = self.read_end.unwrap_or_else(|| Instant::now() + wait);
+        if self.first_target.is_none() {
+            self.first_target = Some(target.to_owned());
+        }
+        let cache = if self.first_target.as_deref() == Some(target) {
+            &mut self.content
+        } else {
+            self.alternatives
+                .entry(target.to_owned())
+                .or_insert_with(|| Reopen::new(&X11_CONTENT_LOGGED).named("the X11 connection for clipboard content"))
+        };
+        x11::read_until(cache, target, limit, end)
+    }
+
+    fn content_targets(&mut self) -> (Vec<String>, bool) {
+        let end = self.read_end.unwrap_or_else(|| Instant::now() + self.pieces_wait());
+        if Instant::now() >= end {
+            return (Vec::new(), false);
+        }
+        x11::reopened(&mut self.x11, Asker::User, Instant::now, || x11::Targets::connect_until(end))
+            .map(|probe| probe.offered_and_cut_until(end))
+            .unwrap_or_default()
     }
 
     pub(super) fn set_deferred(&mut self, deferred: bool) {
@@ -235,6 +294,7 @@ impl State {
         x11::reopened(&mut self.x11, asker, Instant::now, x11::Targets::connect)
     }
 
+    #[cfg(test)]
     fn targets(&mut self) -> Option<&x11::Targets> {
         self.targets_for(Asker::User)
     }
@@ -422,7 +482,7 @@ fn wayland_read(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<
     Ok(Some(out))
 }
 
-/// `pixels` as PNG bytes, for a Wayland offer whose copy gave its bitmap as pixels only.
+/// `pixels` as PNG bytes for a native clipboard offer.
 fn encode_png(pixels: &ClipboardImage) -> Result<Vec<u8>, ClipboardError> {
     let mut png = Vec::new();
     craft_png::write_8bit(&mut png, pixels.width, pixels.height, craft_png::Layout::Rgba, &pixels.rgba).map_err(|error| match error {
@@ -536,21 +596,49 @@ pub(super) fn try_wayland_write(state: &mut State, plan: &Plan<'_>, owner: &[u8]
     }
 }
 
+/// Publishes primary content through the shared X11 offer or the Wayland handle.
 pub(super) fn write_arboard(handle: &mut arboard::Clipboard, state: &mut State, plan: &Plan<'_>) -> Result<usize, ClipboardError> {
     let data_control = data_control_types(state).is_some();
-    let published_files = if matches!(plan.primary(), Some(Primary::Files)) {
-        Some(plan.files.as_ref().ok_or(ClipboardError::NoFormat)?.paths.iter().filter_map(|path| path.canonicalize().ok()).collect::<Vec<_>>())
-    } else {
-        None
+    if data_control {
+        let (index, _) = arboard_write(handle, plan)?;
+        state.mark = Mark::Unmarked;
+        return Ok(index);
+    }
+    let primary = plan.primary().ok_or(ClipboardError::NoFormat)?;
+    let mut published_files = None;
+    let (index, parts) = match primary {
+        Primary::Files => {
+            let files = plan.files.as_ref().ok_or(ClipboardError::NoFormat)?;
+            let paths: Vec<_> = files.paths.iter().filter_map(|path| path.canonicalize().ok()).collect();
+            if paths.is_empty() {
+                return Err(ClipboardError::NoFormat);
+            }
+            let bytes = x11_write::serialize(&paths);
+            published_files = Some(paths);
+            (files.index, vec![(URI_LIST, bytes)])
+        }
+        Primary::Rich => {
+            let mut parts = Vec::new();
+            if let Some(text) = &plan.text {
+                parts.push(("UTF8_STRING", text.text.as_bytes().to_vec()));
+            }
+            let index = if let Some(html) = &plan.html {
+                parts.push((HTML, html.text.as_bytes().to_vec()));
+                html.index
+            } else {
+                plan.text.as_ref().ok_or(ClipboardError::NoFormat)?.index
+            };
+            (index, parts)
+        }
+        Primary::Picture => {
+            let picture = plan.picture.as_ref().ok_or(ClipboardError::NoFormat)?;
+            (picture.index, vec![(PNG, encode_png(&picture.pixels)?)])
+        }
     };
-    let (index, primary) = match published_files.as_deref() {
-        Some(paths) => arboard_write_prepared(handle, plan, Some(paths))?,
-        None => arboard_write(handle, plan)?,
-    };
-    state.mark =
-        if data_control { Mark::Unmarked } else { X11Content::written(plan, primary, published_files).map_or(Mark::Unmarked, Mark::Content) };
-    if state.content.failed() {
-        state.content = Reopen::new(&X11_CONTENT_LOGGED).named("the X11 connection for clipboard content");
+    x11_write::NativeOffer::publish(parts).ok_or(ClipboardError::Unavailable)?;
+    state.mark = X11Content::written(plan, primary, published_files).map_or(Mark::Unmarked, Mark::Content);
+    if state.comparison.failed() {
+        state.comparison = Reopen::new(&X11_COMPARE_LOGGED).named("the X11 connection for clipboard comparison");
     }
     Ok(index)
 }
@@ -715,9 +803,9 @@ pub(super) fn rtf(state: &mut State, limit: u64) -> Result<Option<Vec<u8>>, Clip
         };
     }
     let pieces_wait = state.pieces_wait();
-    let offered = state.targets().map(x11::Targets::offered).unwrap_or_default();
+    let (offered, _) = state.content_targets();
     match rtf_target(&offered) {
-        Some(target) => x11::read(&mut state.content, target, limit, pieces_wait),
+        Some(target) => state.read_content(target, limit, pieces_wait),
         None => Ok(None),
     }
 }
@@ -750,15 +838,15 @@ pub(super) fn file_list(state: &mut State, mime: &str, limit: u64) -> Result<Opt
         };
     }
     let pieces_wait = state.pieces_wait();
-    let (offered, cut) = state.targets().map(x11::Targets::offered_and_cut).unwrap_or_default();
+    let (offered, cut) = state.content_targets();
     match x11_file_list_target(&offered, cut, mime) {
-        Some(target) => x11::read(&mut state.content, target, limit, pieces_wait),
+        Some(target) => state.read_content(target, limit, pieces_wait),
         None => Ok(None),
     }
 }
 
 /// The bytes of `mime` on offer, read by the name the source offers it under. On X11 that is the
-/// target name; a copy from this process there holds only arboard's targets.
+/// target name; a copy from this process there holds its writer's targets.
 pub(super) fn encoded(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
     if let Some(types) = wayland_types(state) {
         return match offered_name(&types, mime).map(str::to_owned) {
@@ -767,9 +855,9 @@ pub(super) fn encoded(state: &mut State, mime: &str, limit: u64) -> Result<Optio
         };
     }
     let pieces_wait = state.pieces_wait();
-    let offered = state.targets().map(x11::Targets::offered).unwrap_or_default();
+    let (offered, _) = state.content_targets();
     match offered_name(&offered, mime) {
-        Some(target) => x11::read(&mut state.content, target, limit, pieces_wait),
+        Some(target) => state.read_content(target, limit, pieces_wait),
         None => Ok(None),
     }
 }
@@ -834,9 +922,12 @@ pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
     match &state.mark {
         Mark::Nothing => Some(false),
         Mark::Unmarked => None,
-        Mark::Content(content) => Some(content.matches(&mut state.content)),
+        Mark::Content(content) => Some(content.matches(&mut state.comparison)),
     }
 }
+
+#[path = "unix_x11_write.rs"]
+mod x11_write;
 
 #[path = "unix_x11_wire.rs"]
 mod x11_wire;
@@ -1008,9 +1099,20 @@ mod x11 {
             }
         }
 
+        pub(super) fn offered_and_cut_until(&self, end: Instant) -> (Vec<String>, bool) {
+            match self.ask_until(end) {
+                Asked::Answered(names, cut) => (names, cut),
+                Asked::NoOwner | Asked::Refused | Asked::Malformed | Asked::Lost(_) => (Vec::new(), false),
+            }
+        }
+
         /// Asks the owner for its `TARGETS` once, and records how it ended for [`reopened`].
         pub(super) fn ask(&self) -> Asked {
-            let asked = self.query();
+            self.ask_until(self.wire.now() + ANSWER_WAIT)
+        }
+
+        fn ask_until(&self, end: Instant) -> Asked {
+            let asked = self.query(end.min(self.wire.now() + ANSWER_WAIT));
             match asked {
                 Asked::Lost(why) => self.lose(why),
                 Asked::NoOwner | Asked::Malformed => {}
@@ -1039,9 +1141,11 @@ mod x11 {
             Ok(window)
         }
 
-        fn query(&self) -> Asked {
+        fn query(&self, end: Instant) -> Asked {
+            if self.wire.now() >= end {
+                return Asked::Lost("the read deadline expired");
+            }
             let names = self.wire.names();
-            let end = self.wire.now() + ANSWER_WAIT;
             match self.wire.owner(end) {
                 Ok(Some(_)) => {}
                 Ok(None) => return Asked::NoOwner,
@@ -1164,9 +1268,12 @@ mod x11 {
     impl Probe<X11> {
         /// A probe on a new connection to the display; no window is made until a request needs one.
         pub(super) fn connect() -> Option<Self> {
-            let (conn, screen) = x11_wire::connect(Instant::now() + ANSWER_WAIT)?;
+            Self::connect_until(Instant::now() + ANSWER_WAIT)
+        }
+
+        pub(super) fn connect_until(end: Instant) -> Option<Self> {
+            let (conn, screen, property) = x11_wire::connect(end.min(Instant::now() + ANSWER_WAIT))?;
             let root = conn.setup().roots.get(screen)?.root;
-            let property = x11_wire::answer_property()?;
             let names = Names {
                 clipboard: atom(&conn, b"CLIPBOARD")?,
                 targets: atom(&conn, b"TARGETS")?,
@@ -1322,7 +1429,7 @@ mod x11 {
 
     impl Reader {
         fn new(end: Instant) -> Option<Self> {
-            let (conn, screen) = x11_wire::connect(end)?;
+            let (conn, screen, property) = x11_wire::connect(end)?;
             let root = conn.setup().roots.get(screen)?.root;
             let setup = conn.setup();
             let window = x11_wire::requestor_id(setup.resource_id_base, setup.resource_id_mask)?;
@@ -1341,7 +1448,6 @@ mod x11 {
                 &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
             )
             .ok()?;
-            let property = x11_wire::answer_property()?;
             let (clipboard, property) = (atom(&conn, b"CLIPBOARD")?, atom(&conn, property.as_bytes())?);
             Some(Self { conn, window, clipboard, property, deadline: end, completed: false })
         }
@@ -1480,7 +1586,13 @@ mod x11 {
     /// The CLIPBOARD selection as `target`, at most `limit` bytes. Copies too large to send at
     /// once arrive in pieces (INCR), read as [`Reader::pieces`] says within `pieces_wait`.
     pub(super) fn read(cache: &mut Reopen<Reader>, target: &str, limit: u64, pieces_wait: Duration) -> Result<Option<Vec<u8>>, ClipboardError> {
-        let end = Instant::now() + pieces_wait;
+        read_until(cache, target, limit, Instant::now() + pieces_wait)
+    }
+
+    pub(super) fn read_until(cache: &mut Reopen<Reader>, target: &str, limit: u64, end: Instant) -> Result<Option<Vec<u8>>, ClipboardError> {
+        if Instant::now() >= end {
+            return Ok(None);
+        }
         let (result, completed) =
             match cache.get(Asker::User, Instant::now, || Reader::new(end).ok_or_else(|| "no X11 display".to_string()), |_| "X11") {
                 Some(reader) => {

@@ -71,9 +71,25 @@ impl Stream for DeadlineStream {
     }
 }
 
-pub(super) fn connect(end: Instant) -> Option<(Connection, usize)> {
+pub(super) fn connect(end: Instant) -> Option<(Connection, usize, String)> {
+    let ((conn, screen), property) = initialized(end, answer_property, move || connect_direct(end))?;
+    Some((conn, screen, property))
+}
+
+pub(super) fn initialized<T: Send + 'static>(
+    end: Instant,
+    initialize: impl FnOnce() -> Option<String> + Send + 'static,
+    open: impl FnOnce() -> Option<T> + Send + 'static,
+) -> Option<(T, String)> {
     static CONNECTOR: OnceLock<Connector> = OnceLock::new();
-    CONNECTOR.get_or_init(Connector::default).run(end, move || connect_direct(end))
+    CONNECTOR.get_or_init(Connector::default).run(end, move || {
+        let property = initialize()?;
+        if Instant::now() >= end {
+            return None;
+        }
+        let connection = open()?;
+        Some((connection, property))
+    })
 }
 
 #[derive(Default)]

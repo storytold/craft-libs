@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import time
+import tempfile
 
 
 def wait_for_display(pipe, end):
@@ -75,6 +76,16 @@ def run_test(binary, server, environment, root):
             test.wait()
 
 
+def isolated_environment(display, directory):
+    environment = dict(os.environ)
+    environment.pop("WAYLAND_DISPLAY", None)
+    environment.pop("XDG_RUNTIME_DIR", None)
+    environment["XDG_SESSION_TYPE"] = "x11"
+    environment["DISPLAY"] = environment["CRAFT_X11_TEST_DISPLAY"] = ":" + display
+    environment["XAUTHORITY"] = str(Path(directory) / "missing-authority")
+    return environment
+
+
 def main():
     root = Path(__file__).resolve().parent.parent
     build = subprocess.Popen(
@@ -104,12 +115,8 @@ def main():
         display = wait_for_display(server.stdout, time.monotonic() + 30)
         if not display or not display.isdecimal():
             raise RuntimeError("Xvfb did not announce an isolated display before the startup deadline.")
-        environment = dict(os.environ)
-        environment.pop("WAYLAND_DISPLAY", None)
-        environment.pop("XDG_RUNTIME_DIR", None)
-        environment["XDG_SESSION_TYPE"] = "x11"
-        environment["DISPLAY"] = environment["CRAFT_X11_TEST_DISPLAY"] = ":" + display
-        return run_test(binary, server, environment, root)
+        with tempfile.TemporaryDirectory(prefix="craft-x11-runner-") as directory:
+            return run_test(binary, server, isolated_environment(display, directory), root)
     finally:
         stop_server(server)
 

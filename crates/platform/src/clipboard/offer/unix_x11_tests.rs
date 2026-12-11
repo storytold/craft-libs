@@ -949,6 +949,7 @@ fn reconnects_do_not_reuse_a_requestor_id() {
 struct NativeNames {
     targets: Atom,
     svg: Atom,
+    pdf: Atom,
     utf8: Atom,
     incr: Atom,
     quit: Atom,
@@ -966,14 +967,23 @@ fn native_owner_loop(
     use x11rb::protocol::Event;
     use x11rb::protocol::xproto::{ChangeWindowAttributesAux, ConnectionExt, EventMask, PropMode, Property, SelectionNotifyEvent};
     use x11rb::wrapper::ConnectionExt as _;
-    let NativeNames { targets, svg, utf8, incr, quit } = names;
+    let NativeNames { targets, svg, pdf, utf8, incr, quit } = names;
     let mut transfers: HashMap<Window, (Atom, VecDeque<Vec<u8>>)> = HashMap::new();
     loop {
         match owner.wait_for_event().unwrap() {
             Event::SelectionRequest(request) => {
                 recorded.lock().unwrap().push((request.requestor, request.property));
+                if response.load(Ordering::Acquire) >= 3 && request.target == svg {
+                    continue;
+                }
+                if response.load(Ordering::Acquire) == 4 && request.target == pdf {
+                    continue;
+                }
                 let property = if request.target == targets {
-                    owner.change_property32(PropMode::REPLACE, request.requestor, request.property, AtomEnum::ATOM, &[svg]).unwrap();
+                    owner.change_property32(PropMode::REPLACE, request.requestor, request.property, AtomEnum::ATOM, &[svg, pdf]).unwrap();
+                    request.property
+                } else if request.target == pdf {
+                    owner.change_property8(PropMode::REPLACE, request.requestor, request.property, pdf, b"pdf").unwrap();
                     request.property
                 } else if request.target == svg {
                     owner.change_property8(PropMode::REPLACE, request.requestor, request.property, svg, b"<svg/>").unwrap();
@@ -1035,8 +1045,31 @@ fn native_x11_formats_and_grab_recovery() {
     use crate::clipboard::{ClipboardBackend, SVG, SystemClipboard};
 
     let display = std::env::var("CRAFT_X11_TEST_DISPLAY").expect("an explicitly isolated Xvfb display");
+    if std::env::var_os("CRAFT_X11_HANDOFF_CHILD").is_some() {
+        let mut first = SystemClipboard::new();
+        let second = SystemClipboard::new();
+        use crate::clipboard::Flavor;
+        first.write(&[Flavor::text(&"x".repeat(256 * 1024))]).unwrap();
+        let (observer, _) = RustConnection::connect(Some(&display)).unwrap();
+        let selection = observer.intern_atom(false, b"CLIPBOARD").unwrap().reply().unwrap().atom;
+        if std::env::var("CRAFT_X11_HANDOFF_CHILD").as_deref() == Ok("foreign") {
+            let (foreign, _) = RustConnection::connect(Some(&display)).unwrap();
+            let selection = foreign.intern_atom(false, b"CLIPBOARD").unwrap().reply().unwrap().atom;
+            foreign.set_selection_owner(x11rb::NONE, selection, x11rb::CURRENT_TIME).unwrap().check().unwrap();
+        }
+        let owner = observer.get_selection_owner(selection).unwrap().reply().unwrap().owner;
+        drop(first);
+        assert_eq!(
+            observer.get_selection_owner(selection).unwrap().reply().unwrap().owner,
+            owner,
+            "dropping one handle must not hand off while another remains"
+        );
+        drop(second);
+        return;
+    }
     assert_eq!(std::env::var("DISPLAY").as_deref(), Ok(display.as_str()));
     assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+    native_manager_handoff();
     let (conn, screen) = RustConnection::connect(Some(&display)).expect("isolated display");
     let conn = Arc::new(conn);
     let window = conn.generate_id().unwrap();
@@ -1069,7 +1102,8 @@ fn native_x11_formats_and_grab_recovery() {
     let owner = Arc::clone(&conn);
     let mode = Arc::new(AtomicU8::new(0));
     let response = Arc::clone(&mode);
-    let names = NativeNames { targets, svg, utf8, incr, quit };
+    let pdf = conn.intern_atom(false, crate::clipboard::PDF.as_bytes()).unwrap().reply().unwrap().atom;
+    let names = NativeNames { targets, svg, pdf, utf8, incr, quit };
     let worker = std::thread::spawn(move || native_owner_loop(owner, names, recorded, response));
     for _ in 0..4 {
         let mut clipboard = SystemClipboard::new();
@@ -1089,6 +1123,10 @@ fn native_x11_formats_and_grab_recovery() {
     assert!(cached.targets().unwrap().offered().iter().any(|mime| mime == SVG));
     conn.grab_server().unwrap().check().unwrap();
     assert!(cached.targets().unwrap().offered().is_empty(), "a grabbed server must yield an unavailable result");
+    assert!(
+        super::x11_write::NativeOffer::publish(vec![(crate::clipboard::URI_LIST, b"file:///tmp/a".to_vec())]).is_none(),
+        "a file offer must fail while setup is blocked"
+    );
     conn.ungrab_server().unwrap().check().unwrap();
     assert!(
         reopened(&mut cached.x11, Asker::User, || admission, super::x11::Targets::connect).is_none(),
@@ -1122,10 +1160,142 @@ fn native_x11_formats_and_grab_recovery() {
     assert_eq!(super::x11_wire::authority(&path, Family::LOCAL, b"host", 3), Some((b"MIT-MAGIC-COOKIE-1".to_vec(), b"cookie".to_vec())));
     native_content_comparison(&conn, window, selection, &mode, &requests);
     native_prepared_paths_and_complete_mismatch();
+    native_file_preparation_survives_removal_and_incremental_reads();
+    native_in_progress_transfer_survives_new_copy();
     conn.set_selection_owner(window, selection, x11rb::CURRENT_TIME).unwrap().check().unwrap();
     native_ordinary_reader_reuse(&requests);
+    mode.store(3, std::sync::atomic::Ordering::Release);
+    let mut reader = SystemClipboard::new();
+    assert_eq!(reader.read(&[crate::clipboard::SVG, crate::clipboard::PDF], 100).unwrap().unwrap().data, b"pdf");
+    mode.store(4, std::sync::atomic::Ordering::Release);
+    let mut reader = SystemClipboard::new();
+    assert_eq!(reader.read(&[crate::clipboard::SVG, crate::clipboard::PDF], 100), Ok(None));
+    mode.store(0, std::sync::atomic::Ordering::Release);
+    assert_eq!(reader.read(&[crate::clipboard::PDF], 100), Ok(None), "a repeated failed target must retain its retry wait");
     conn.send_event(false, window, EventMask::NO_EVENT, ClientMessageEvent::new(32, window, quit, [0; 5])).unwrap().check().unwrap();
     worker.join().unwrap();
+    native_concurrent_publication();
+}
+
+fn native_concurrent_publication() {
+    use std::sync::mpsc;
+    let (paused, pause) = mpsc::sync_channel(1);
+    let (release, resume) = mpsc::sync_channel(1);
+    let older = std::thread::spawn(move || {
+        super::x11_write::NativeOffer::publish_with(vec![("UTF8_STRING", b"older".to_vec())], || {
+            paused.send(()).unwrap();
+            resume.recv_timeout(Duration::from_secs(5)).unwrap();
+        })
+    });
+    pause.recv_timeout(Duration::from_secs(2)).unwrap();
+    let (started, start) = mpsc::sync_channel(1);
+    let (done, finished) = mpsc::sync_channel(1);
+    let newer = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        let result = super::x11_write::NativeOffer::publish(vec![("UTF8_STRING", b"newer".to_vec())]);
+        done.send(()).unwrap();
+        result
+    });
+    start.recv_timeout(Duration::from_secs(2)).unwrap();
+    // This is a causal ordering check, not a speed requirement: the newer write must
+    // remain pending until the older publisher is allowed to finish. Allow more than
+    // the native setup deadline for a broken publisher to finish before releasing it.
+    let completed_while_paused = finished.recv_timeout(Duration::from_millis(500)).is_ok();
+    release.send(()).unwrap();
+    older.join().unwrap().unwrap();
+    newer.join().unwrap().unwrap();
+    assert!(!completed_while_paused, "a newer write must wait until the older publication finishes");
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let mut reader = Reopen::new(&LOGGED);
+    let bytes = super::x11::read(&mut reader, "UTF8_STRING", 10, Duration::from_secs(2)).unwrap().unwrap();
+    assert_eq!(bytes, b"newer", "the newer owner must remain readable after both writers return");
+}
+
+fn native_manager_handoff() {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{ConnectionExt, CreateWindowAux, EventMask, SelectionNotifyEvent, WindowClass};
+    let (conn, screen) = x11rb::rust_connection::RustConnection::connect(None).unwrap();
+    let window = conn.generate_id().unwrap();
+    conn.create_window(
+        x11rb::COPY_DEPTH_FROM_PARENT,
+        window,
+        conn.setup().roots[screen].root,
+        0,
+        0,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_ONLY,
+        x11rb::COPY_FROM_PARENT,
+        &CreateWindowAux::new(),
+    )
+    .unwrap()
+    .check()
+    .unwrap();
+    let atom = |name: &[u8]| conn.intern_atom(false, name).unwrap().reply().unwrap().atom;
+    let manager = atom(b"CLIPBOARD_MANAGER");
+    let selection = atom(b"CLIPBOARD");
+    let save = atom(b"SAVE_TARGETS");
+    for mode in ["save", "refuse", "silent", "absent", "foreign"] {
+        conn.set_selection_owner(if mode == "absent" { x11rb::NONE } else { window }, manager, x11rb::CURRENT_TIME).unwrap().check().unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "clipboard::offer::unix::x11_tests::native_x11_formats_and_grab_recovery", "--nocapture"])
+            .env("CRAFT_X11_HANDOFF_CHILD", mode)
+            .spawn()
+            .unwrap();
+        // The process-independent runner watchdog bounds this fixture, including a
+        // manager that never replies. Do not assert host scheduling speed here.
+        let mut requests = 0;
+        let mut saved = None;
+        let status = loop {
+            if let Some(Event::SelectionRequest(request)) = conn.poll_for_event().unwrap() {
+                assert_eq!((request.selection, request.target), (manager, save));
+                requests += 1;
+                if mode == "silent" {
+                    continue;
+                }
+                if mode == "save" {
+                    static LOGGED: AtomicBool = AtomicBool::new(false);
+                    let mut reader = Reopen::new(&LOGGED);
+                    let bytes = super::x11::read(&mut reader, "UTF8_STRING", 300 * 1024, Duration::from_secs(2)).unwrap().unwrap();
+                    saved = Some(bytes);
+                    conn.set_selection_owner(window, selection, x11rb::CURRENT_TIME).unwrap().check().unwrap();
+                }
+                conn.send_event(
+                    false,
+                    request.requestor,
+                    EventMask::NO_EVENT,
+                    SelectionNotifyEvent {
+                        response_type: 31,
+                        sequence: 0,
+                        time: request.time,
+                        requestor: request.requestor,
+                        selection: manager,
+                        target: save,
+                        property: x11rb::NONE,
+                    },
+                )
+                .unwrap();
+                conn.flush().unwrap();
+            }
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(status.success(), "handoff child failed in {mode}");
+        assert_eq!(requests, usize::from(!matches!(mode, "absent" | "foreign")), "only the last handle should request saving");
+        if mode == "save" {
+            assert_eq!(saved, Some(vec![b'x'; 256 * 1024]), "the manager must retain the incremental payload after writer exit");
+            assert_eq!(
+                conn.get_selection_owner(selection).unwrap().reply().unwrap().owner,
+                window,
+                "the manager must retain ownership after the writer process exits"
+            );
+        }
+    }
+    conn.set_selection_owner(x11rb::NONE, manager, x11rb::CURRENT_TIME).unwrap().check().unwrap();
 }
 
 fn native_ordinary_reader_reuse(requests: &std::sync::Mutex<Vec<(Window, Atom)>>) {
@@ -1149,7 +1319,8 @@ fn native_prepared_paths_and_complete_mismatch() {
     use crate::clipboard::{Clipboard, Flavor, SystemClipboard, Written};
 
     let dir = crate::temp::TempDir::new("craft-x11-published-paths").unwrap();
-    let first = dir.path().join("first");
+    use std::os::unix::ffi::OsStringExt;
+    let first = dir.path().join(std::ffi::OsString::from_vec(b"first\xff".to_vec()));
     let second = dir.path().join("second #;%.txt");
     let link = dir.path().join("link");
     let missing = dir.path().join("missing");
@@ -1164,17 +1335,25 @@ fn native_prepared_paths_and_complete_mismatch() {
     let canonical_after = app.holds_ours();
     assert!(app.write(&[Flavor::files(&[missing])]).is_err());
     assert!(app.holds_ours(), "a failed file write must preserve the earlier fingerprint");
+    drop(app);
+    static FILE_LOGGED: AtomicBool = AtomicBool::new(false);
+    let mut file_reader = Reopen::new(&FILE_LOGGED);
+    let expected = super::x11_write::serialize(&[first.canonicalize().unwrap(), second.canonicalize().unwrap(), first.canonicalize().unwrap()]);
+    assert_eq!(
+        super::x11::read(&mut file_reader, crate::clipboard::URI_LIST, expected.len() as u64, Duration::from_secs(2)),
+        Ok(Some(expected)),
+        "the offer must outlive the object that wrote it"
+    );
 
     let mut state = super::State::new();
     let mut writer = arboard::Clipboard::new().unwrap();
     let text = [Flavor::text("ab")];
     assert_eq!(super::write_arboard(&mut writer, &mut state, &super::Plan::new(&text, None)), Ok(0));
     assert_eq!(super::owns(&mut state, b"marker"), Some(true));
-    let mut foreign = arboard::Clipboard::new().unwrap();
-    foreign.set_text("abc").unwrap();
+    super::x11_write::NativeOffer::publish(vec![("UTF8_STRING", b"abc".to_vec())]).unwrap();
     assert_eq!(super::owns(&mut state, b"marker"), Some(false));
-    let complete_kept = state.content.opened().is_some();
-    foreign.set_text("ab").unwrap();
+    let complete_kept = state.comparison.opened().is_some();
+    super::x11_write::NativeOffer::publish(vec![("UTF8_STRING", b"ab".to_vec())]).unwrap();
     let restored = super::owns(&mut state, b"marker") == Some(true);
     eprintln!("published paths before={canonical_before}, after={canonical_after}; complete mismatch kept={complete_kept}, restored={restored}");
     assert!(canonical_before, "the fingerprint must contain the paths the writer publishes");
@@ -1190,40 +1369,18 @@ fn native_content_comparison(
     mode: &std::sync::atomic::AtomicU8,
     requests: &std::sync::Mutex<Vec<(Window, Atom)>>,
 ) {
-    use crate::clipboard::{Clipboard, ClipboardImage, ClipboardLimits, Flavor, SystemClipboard, URI_LIST};
+    use crate::clipboard::{ClipboardImage, Flavor};
     use std::sync::atomic::Ordering;
     use x11rb::protocol::xproto::ConnectionExt;
 
-    let dir = crate::temp::TempDir::new("craft-x11-content").unwrap();
-    let mut handle = arboard::Clipboard::new().unwrap();
-    let mut app = Clipboard::new(SystemClipboard::new()).limits(ClipboardLimits { text_bytes: 1, image_bytes: 1, files: 1 });
+    let mut app = native_write_limits();
     assert_eq!(app.write_text("ab").unwrap(), crate::clipboard::Written::Written);
-    let unchanged_text = app.holds_ours();
-    assert_eq!(app.read_text(), Err(crate::clipboard::ClipboardError::TooLarge { limit: 1 }));
-    assert_eq!(app.write_image(&ClipboardImage { width: 1, height: 1, rgba: vec![1, 2, 3, 255] }).unwrap(), crate::clipboard::Written::Written);
-    let unchanged_image = app.holds_ours();
-    assert_eq!(app.read_image(), Err(crate::clipboard::ClipboardError::TooLarge { limit: 1 }));
-    let first = dir.path().join("first");
-    let second = dir.path().join("second");
-    std::fs::write(&first, []).unwrap();
-    std::fs::write(&second, []).unwrap();
-    let paths = [first, second];
-    let serialized = format!("# copied files\r\n{}", crate::clipboard::convert::uri_list(&paths, false));
-    assert_eq!(app.write(&[Flavor::new(URI_LIST, serialized.into_bytes())]).unwrap(), crate::clipboard::Written::Written);
-    let unchanged_files = app.holds_ours();
-    assert_eq!(app.read_files(), Err(crate::clipboard::ClipboardError::TooManyFiles { limit: 1 }));
-    handle.set_text("different").unwrap();
-    assert!(!app.holds_ours());
-    eprintln!("ownership comparisons: text={unchanged_text}, image={unchanged_image}, files={unchanged_files}");
-    assert!(unchanged_text, "an unchanged text write can exceed the ordinary read limit");
-    assert!(unchanged_image, "an unchanged image write can exceed the ordinary read limit");
-    assert!(unchanged_files, "copied paths must compare independently of URI-list comments and ordinary read limits");
-    assert_eq!(app.write_text("ab").unwrap(), crate::clipboard::Written::Written);
+    assert!(app.holds_ours(), "the new text offer must be readable before foreign takeover");
     mode.store(1, Ordering::Release);
     conn.set_selection_owner(window, selection, x11rb::CURRENT_TIME).unwrap().check().unwrap();
     let first_comparison = requests.lock().unwrap().len();
-    for _ in 0..32 {
-        assert!(app.holds_ours(), "a complete incremental transfer must compare its bytes");
+    for index in 0..32 {
+        assert!(app.holds_ours(), "incremental comparison {index} must compare its bytes");
     }
     {
         let requests = requests.lock().unwrap();
@@ -1236,10 +1393,279 @@ fn native_content_comparison(
     conn.grab_server().unwrap().check().unwrap();
     assert!(!app.holds_ours(), "content comparison must return while the server remains grabbed");
     conn.ungrab_server().unwrap().check().unwrap();
+    assert_eq!(
+        app.read(&[crate::clipboard::SVG]),
+        Err(crate::clipboard::ClipboardError::TooLarge { limit: 1 }),
+        "a responsive paste must enforce its limit after comparison failure"
+    );
     assert_eq!(app.write_text("ab").unwrap(), crate::clipboard::Written::Written);
     assert!(app.holds_ours(), "a successful new write must allow comparison after a failed read");
     assert_eq!(app.write_text("").unwrap(), crate::clipboard::Written::Written);
     assert!(app.holds_ours(), "a successful empty write must compare its empty contents");
     assert_eq!(app.write(&[Flavor::new(crate::clipboard::HTML, b"<b>x</b>".to_vec())]).unwrap(), crate::clipboard::Written::Written);
     assert!(app.holds_ours(), "HTML comparison must use the flavor the backend wrote");
+    assert_eq!(
+        app.write(&[Flavor::new(crate::clipboard::HTML, b"<b>x</b>".to_vec()), Flavor::text("z")]).unwrap(),
+        crate::clipboard::Written::Written
+    );
+    assert_eq!(app.read_text(), Ok(Some("z".to_owned())), "HTML must retain its plain-text alternative");
+    assert!(app.holds_ours());
+    assert_eq!(app.write_image(&ClipboardImage { width: 1, height: 1, rgba: vec![1, 2, 3, 255] }).unwrap(), crate::clipboard::Written::Written);
+    conn.grab_server().unwrap().check().unwrap();
+    assert!(!app.holds_ours());
+    conn.ungrab_server().unwrap().check().unwrap();
+    assert_eq!(
+        app.read(&[crate::clipboard::PNG]),
+        Err(crate::clipboard::ClipboardError::TooLarge { limit: 1 }),
+        "a failed PNG comparison must not suppress ordinary PNG paste"
+    );
+}
+
+#[test]
+fn copied_paths_preserve_unix_bytes_and_reject_malformed_uris() {
+    use std::os::unix::ffi::OsStringExt;
+    let path = std::path::PathBuf::from(std::ffi::OsString::from_vec(b"/tmp/name\xff #%.txt".to_vec()));
+    let copy = super::X11Content::Files(vec![path.clone(), path.clone()]);
+    let bytes = super::x11_write::serialize(&[path.clone(), path]);
+    assert!(copy.accepts(&bytes));
+    let local = String::from_utf8(bytes.clone()).unwrap().replace("file://", "FiLe://LOCALHOST");
+    assert!(copy.accepts(local.as_bytes()));
+    let local = String::from_utf8(bytes.clone()).unwrap().replace("file://", "file:");
+    assert!(copy.accepts(local.as_bytes()));
+    assert!(!copy.accepts(b"file:///tmp/name%FE%20%23%25.txt\r\n"));
+    assert!(!copy.accepts(b"file:///tmp/name%FF%20%23%25.txt\nfile:///tmp/name%FF%20%23%25.txt\nfile:///extra\n"));
+    for malformed in [b"file:///tmp/%".as_slice(), b"file:///tmp/%GG", b"file:///tmp/%00", b"file://remote/tmp/a", b"# comment\n"] {
+        assert!(super::unix_uri_paths(malformed, 0).is_empty());
+    }
+}
+
+#[test]
+fn property_initialization_runs_in_bounded_setup_and_recovers() {
+    use super::x11_wire::initialized;
+    use std::sync::mpsc;
+    let caller = std::thread::current().id();
+    let result = initialized(
+        Instant::now() + Duration::from_secs(2),
+        move || {
+            assert_ne!(std::thread::current().id(), caller);
+            Some("cached-property".to_owned())
+        },
+        || Some(7),
+    );
+    assert_eq!(result, Some((7, "cached-property".to_owned())));
+    assert_eq!(
+        initialized(Instant::now() + Duration::from_secs(2), || None, || -> Option<u8> { panic!("failed initialization must not open") }),
+        None
+    );
+    assert_eq!(initialized(Instant::now() + Duration::from_secs(2), || Some("property".to_owned()), || None::<u8>), None);
+    let (release, wait) = mpsc::sync_channel(1);
+    let (done, finished) = mpsc::sync_channel(1);
+    assert_eq!(
+        initialized(
+            Instant::now() + Duration::from_millis(50),
+            move || {
+                let _ = wait.recv_timeout(Duration::from_secs(2));
+                let _ = done.send(());
+                Some("late-property".to_owned())
+            },
+            || Some(8)
+        ),
+        None
+    );
+    let recovered = initialized(Instant::now() + Duration::from_secs(2), || Some("property".to_owned()), || Some(9));
+    assert_eq!(recovered, Some((9, "property".to_owned())));
+    let _ = release.send(());
+    let _ = finished.recv_timeout(Duration::from_secs(2));
+}
+
+fn native_file_preparation_survives_removal_and_incremental_reads() {
+    let dir = crate::temp::TempDir::new("craft-x11-one-preparation").unwrap();
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    std::fs::write(&a, []).unwrap();
+    std::fs::write(&b, []).unwrap();
+    let paths = vec![a.canonicalize().unwrap(), b.canonicalize().unwrap(), a.canonicalize().unwrap()];
+    let bytes = super::x11_write::serialize(&paths);
+    std::fs::remove_file(&a).unwrap();
+    super::x11_write::NativeOffer::publish(vec![(crate::clipboard::URI_LIST, bytes.clone())]).unwrap();
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let mut cache = Reopen::new(&LOGGED);
+    assert_eq!(super::x11::read(&mut cache, crate::clipboard::URI_LIST, bytes.len() as u64, Duration::from_secs(2)), Ok(Some(bytes)));
+    let paths: Vec<_> = paths.iter().cycle().take(paths.len() * 4000).cloned().collect();
+    let bytes = super::x11_write::serialize(&paths);
+    super::x11_write::NativeOffer::publish(vec![(crate::clipboard::URI_LIST, bytes.clone())]).unwrap();
+    assert_eq!(super::x11::read(&mut cache, crate::clipboard::URI_LIST, bytes.len() as u64, Duration::from_secs(2)), Ok(Some(bytes)));
+    assert_eq!(super::x11::read(&mut cache, "unsupported", 100, Duration::from_secs(2)), Ok(None));
+    assert!(cache.opened().is_some(), "a refusal completes the request");
+}
+
+#[test]
+fn an_expired_ordered_read_does_not_open_a_content_connection() {
+    let mut state = super::State::new();
+    state.read_end = Some(Instant::now() - Duration::from_secs(1));
+    assert_eq!(state.read_content(crate::clipboard::SVG, 100, Duration::from_secs(2)), Ok(None));
+    assert!(!state.content.failed(), "the expired read must not try to connect");
+    assert!(state.content.opened().is_none());
+    state.end_read();
+    assert!(state.read_end.is_none());
+}
+
+#[test]
+fn target_discovery_respects_the_remaining_ordered_read_budget() {
+    let (shared, probe) = probe();
+    let start = shared.clock.get();
+    shared.answers.set(Owner::Silent);
+    let end = start + Duration::from_millis(80);
+    assert_eq!(probe.offered_and_cut_until(end), (Vec::new(), false));
+    assert_eq!(shared.clock.get(), end);
+    shared.answers.set(Owner::Answers);
+    shared.holds(&[SVG]);
+    assert_eq!(probe.offered_and_cut_until(end + ANSWER_WAIT), (vec!["image/svg+xml".to_owned()], false));
+    let requests = shared.requests().len();
+    assert_eq!(probe.offered_and_cut_until(start), (Vec::new(), false));
+    assert_eq!(shared.requests().len(), requests, "expired discovery must not send a request");
+}
+
+#[test]
+fn ownership_path_decoding_stops_after_proving_a_count_mismatch() {
+    let list = b"file:///tmp/a\nfile:///tmp/b\nfile:///tmp/c\nfile:///tmp/d\n";
+    let paths = super::unix_uri_paths(list, usize::MAX);
+    let expected = paths.len() / 2;
+    let limited = super::unix_uri_paths(list, expected);
+    assert!(limited.len() > expected && limited.len() < paths.len());
+    assert!(!super::X11Content::Files(paths[..expected].to_vec()).accepts(list));
+    assert!(!super::unix_uri_paths(list, 0).is_empty());
+    assert!(super::unix_uri_paths(b"# empty\n", 0).is_empty());
+    assert!(super::X11Content::Files(paths).accepts(list));
+}
+
+#[test]
+fn file_transfers_bound_pending_requests_and_recover_on_completion_or_expiry() {
+    let now = Instant::now();
+    let mut transfers = super::x11_write::Transfers::default();
+    let data = [(70, b"abcdef".to_vec()), (71, b"other content".to_vec())];
+    let mut admitted = Vec::new();
+    for window in 1..=64 {
+        if !transfers.start((window, 70), 0, now) {
+            break;
+        }
+        admitted.push(window);
+    }
+    assert!(!admitted.is_empty() && admitted.len() < 64, "pending transfers must have a finite bound");
+    let extra = (100, 70);
+    assert!(!transfers.start(extra, 0, now));
+    assert!(transfers.piece(extra, &data, 4, now).is_none());
+    let first = (admitted[0], 70);
+    let mut received = Vec::new();
+    loop {
+        let (target, piece) = transfers.piece(first, &data, 4, now).unwrap();
+        assert_eq!(target, data[0].0);
+        if piece.is_empty() {
+            break;
+        }
+        received.extend_from_slice(piece);
+    }
+    assert_eq!(received, b"abcdef");
+    assert!(transfers.piece(first, &data, 4, now).is_none(), "the terminator must release the transfer");
+    assert!(transfers.start(extra, 0, now), "a completed transfer must free capacity");
+    let later = now + Duration::from_secs(3);
+    assert!(transfers.start((101, 70), 0, later), "abandoned transfers must expire");
+    assert!(transfers.piece(extra, &data, 4, later).is_none(), "an expired transfer must not send another piece");
+    let second = (102, 70);
+    assert!(transfers.start(second, 1, later));
+    let mut other = Vec::new();
+    loop {
+        let (target, piece) = transfers.piece(second, &data, 4, later).unwrap();
+        assert_eq!(target, data[1].0);
+        if piece.is_empty() {
+            break;
+        }
+        other.extend_from_slice(piece);
+    }
+    assert_eq!(other, data[1].1, "each transfer must retain its requested target");
+}
+
+fn native_in_progress_transfer_survives_new_copy() {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{ConnectionExt, CreateWindowAux, EventMask, Property, WindowClass};
+    let bytes = vec![b'x'; 256 * 1024];
+    super::x11_write::NativeOffer::publish(vec![("UTF8_STRING", bytes.clone())]).unwrap();
+    let end = Instant::now() + Duration::from_secs(2);
+    let (conn, screen, _) = super::x11_wire::connect(end).unwrap();
+    let window = conn.generate_id().unwrap();
+    conn.create_window(
+        x11rb::COPY_DEPTH_FROM_PARENT,
+        window,
+        conn.setup().roots[screen].root,
+        0,
+        0,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_ONLY,
+        x11rb::COPY_FROM_PARENT,
+        &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+    )
+    .unwrap();
+    let atom = |name: &[u8]| conn.intern_atom(false, name).unwrap().reply().unwrap().atom;
+    let (selection, target, property, incr) = (atom(b"CLIPBOARD"), atom(b"UTF8_STRING"), atom(b"CRAFT_TEST_PENDING_TRANSFER"), atom(b"INCR"));
+    conn.convert_selection(window, selection, target, property, x11rb::CURRENT_TIME).unwrap();
+    conn.flush().unwrap();
+    loop {
+        if let Event::SelectionNotify(event) = conn.wait_for_event().unwrap() {
+            assert_eq!(event.property, property);
+            break;
+        }
+    }
+    let header = conn.get_property(false, window, property, AtomEnum::ANY, 0, 1).unwrap().reply().unwrap();
+    assert_eq!(header.type_, incr);
+    super::x11_write::NativeOffer::publish(vec![("UTF8_STRING", b"replacement".to_vec())]).unwrap();
+    conn.get_property(true, window, property, AtomEnum::ANY, 0, 1).unwrap().reply().unwrap();
+    let mut received = Vec::new();
+    loop {
+        if let Event::PropertyNotify(event) = conn.wait_for_event().unwrap()
+            && event.window == window
+            && event.atom == property
+            && event.state == Property::NEW_VALUE
+        {
+            let reply = conn.get_property(true, window, property, AtomEnum::ANY, 0, 64 * 1024).unwrap().reply().unwrap();
+            assert_eq!(reply.type_, target);
+            if reply.value.is_empty() {
+                break;
+            }
+            received.extend_from_slice(&reply.value);
+        }
+    }
+    assert_eq!(received, bytes, "a new copy must not abandon an accepted incremental transfer");
+}
+
+fn native_write_limits() -> crate::clipboard::Clipboard {
+    use crate::clipboard::{Clipboard, ClipboardImage, ClipboardLimits, Flavor, SystemClipboard, URI_LIST};
+    let dir = crate::temp::TempDir::new("craft-x11-content").unwrap();
+    let mut app = Clipboard::new(SystemClipboard::new()).limits(ClipboardLimits { text_bytes: 1, image_bytes: 1, files: 1 });
+    assert_eq!(app.write_text("ab").unwrap(), crate::clipboard::Written::Written);
+    let unchanged_text = app.holds_ours();
+    assert_eq!(app.read_text(), Err(crate::clipboard::ClipboardError::TooLarge { limit: 1 }));
+    assert_eq!(app.write_image(&ClipboardImage { width: 1, height: 1, rgba: vec![1, 2, 3, 255] }).unwrap(), crate::clipboard::Written::Written);
+    let unchanged_image = app.holds_ours();
+    assert_eq!(app.read_image(), Err(crate::clipboard::ClipboardError::TooLarge { limit: 1 }));
+    assert_eq!(app.read(&[crate::clipboard::PNG]), Err(crate::clipboard::ClipboardError::TooLarge { limit: 1 }));
+    assert!(app.holds_ours(), "ordinary paste failure must not suppress ownership comparison");
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    std::fs::write(&first, []).unwrap();
+    std::fs::write(&second, []).unwrap();
+    let paths = [first, second];
+    let serialized = format!("# copied files\r\n{}", crate::clipboard::convert::uri_list(&paths, false));
+    assert_eq!(app.write(&[Flavor::new(URI_LIST, serialized.into_bytes())]).unwrap(), crate::clipboard::Written::Written);
+    let unchanged_files = app.holds_ours();
+    assert_eq!(app.read_files(), Err(crate::clipboard::ClipboardError::TooManyFiles { limit: 1 }));
+    super::x11_write::NativeOffer::publish(vec![("UTF8_STRING", b"different".to_vec())]).unwrap();
+    assert!(!app.holds_ours());
+    eprintln!("ownership comparisons: text={unchanged_text}, image={unchanged_image}, files={unchanged_files}");
+    assert!(unchanged_text, "an unchanged text write can exceed the ordinary read limit");
+    assert!(unchanged_image, "an unchanged image write can exceed the ordinary read limit");
+    assert!(unchanged_files, "copied paths must compare independently of URI-list comments and ordinary read limits");
+    app
 }
