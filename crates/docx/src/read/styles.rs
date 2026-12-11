@@ -67,7 +67,10 @@ impl Reader<'_> {
     /// An English default the file flags beside a localized one of its kind keeps its flag: the
     /// writer would otherwise flag only the localized style, and Word takes the last one. Only
     /// when it is that last one: the last flagged definition of its kind in the file, a style
-    /// defined twice counting by its later definition.
+    /// defined twice counting by its later definition. The writer keeps the order of first
+    /// definitions, so a style of that kind flagged after it in that order (defined first after
+    /// the English one, then before its later definition) loses its flag: the English default
+    /// stays the last flagged one in the saved file.
     fn keep_english_defaults(&self, root: &El, sheet: &mut StyleSheet) {
         let mut order: Vec<(StyleKind, String)> = Vec::new();
         for s in root.children("w:style").take(10_000) {
@@ -86,8 +89,15 @@ impl Reader<'_> {
             }
         }
         let flagged: Vec<StyleKind> = sheet.styles.iter().filter(|s| s.default).map(|s| s.kind).collect();
-        for st in sheet.styles.iter_mut().filter(|s| flagged.contains(&s.kind) && english.contains(&s.id)) {
+        let mut kept: Vec<(usize, StyleKind)> = Vec::new();
+        for (i, st) in sheet.styles.iter_mut().enumerate().filter(|(_, s)| flagged.contains(&s.kind) && english.contains(&s.id)) {
             st.default = true;
+            kept.push((i, st.kind));
+        }
+        for (i, kind) in kept {
+            for st in sheet.styles[i + 1..].iter_mut().filter(|s| s.kind == kind) {
+                st.default = false;
+            }
         }
     }
 

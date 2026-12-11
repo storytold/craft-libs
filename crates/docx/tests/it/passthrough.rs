@@ -359,7 +359,8 @@ fn flagged_after_save(styles: &str) -> Vec<String> {
 
 /// An English `Normal` keeps its flag only as its kind's last flagged definition in the file: not
 /// when a later definition of it drops the flag, nor when a localized default is defined again
-/// after it (Word takes the last flagged one). `w:default="on"` flags it like "1".
+/// after it (Word takes the last flagged one). When it is defined again after a localized
+/// default, it stays the only flagged one. `w:default="on"` flags it like "1".
 #[test]
 fn an_english_normal_keeps_its_flag_only_as_the_last_flagged_definition() {
     let p = |id: &str, flag: &str| format!(r#"<w:style w:type="paragraph"{flag} w:styleId="{id}"><w:name w:val="{id}"/></w:style>"#);
@@ -368,6 +369,9 @@ fn an_english_normal_keeps_its_flag_only_as_the_last_flagged_definition() {
     assert_eq!(flagged_after_save(&[p("Normalny", on), p("Normal", on), p("Normal", "")].concat()), ["Normalny"]);
     // A localized default defined again after Normal is the last flagged one.
     assert_eq!(flagged_after_save(&[p("Normalny", on), p("Normal", on), p("Normalny", on)].concat()), ["Normalny"]);
+    // Normal defined again after a localized default is the last flagged one, though the save
+    // writes Normal where it was first defined, before the localized one.
+    assert_eq!(flagged_after_save(&[p("Normal", on), p("Normalny", on), p("Normal", on)].concat()), ["Normal"]);
     // "on" is a flag too.
     assert_eq!(flagged_after_save(&[p("Normalny", on), p("Normal", r#" w:default="on""#)].concat()), ["Normalny", "Normal"]);
 }
