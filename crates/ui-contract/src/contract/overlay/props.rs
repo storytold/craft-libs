@@ -239,6 +239,9 @@ pub struct Overlay {
     /// window or this, whichever is taller, within the safe rect. A dropdown whose fixed parts fill its share keeps
     /// room for a row of its list this way. `None` caps at the share.
     pub cap_floor: Option<f32>,
+    /// The share of the viewport's height an `OverlayFit::Resizable` layer may take until it has a size: a dialog's.
+    /// `None` lets it take the whole safe rect.
+    pub(crate) opening_height: Option<f32>,
     /// Set only by [`Overlay::full_window`].
     full_window: bool,
 }
@@ -288,6 +291,7 @@ impl Overlay {
             most_width: None,
             most_points: None,
             cap_floor: None,
+            opening_height: None,
             full_window: false,
         }
     }
@@ -374,6 +378,7 @@ impl Overlay {
             OwnerClass::Dialog,
             FocusPolicy::DIALOG,
         );
+        overlay.opening_height = Some(DIALOG_SHARE.y);
         overlay.movable = true;
         overlay.resize = Resize::GRIPS;
         overlay.dismiss = Dismiss::new().outside(Outside::Keep);
@@ -478,8 +483,11 @@ impl Overlay {
         self
     }
 
-    /// Sets where it sits.
+    /// Sets where it sits. A float given a position opens from its content without a dialog's opening height.
     pub fn place(mut self, place: Place) -> Overlay {
+        if let Place::Float(FloatPlace { pos: Some(_), .. }) = place {
+            self.opening_height = None;
+        }
         self.place = place;
         self
     }
@@ -591,6 +599,22 @@ impl Overlay {
     pub(crate) fn capped_height(&self, share: f32, height: f32) -> f32 {
         let capped = height * share;
         self.cap_floor.map_or(capped, |floor| capped.max(floor.min(height)))
+    }
+
+    /// The most a layer sized from its content takes of a safe rect of size `room`, by its fit: the share a
+    /// content-capped layer takes, or the whole rect. A resizable layer with no size of its own takes its opening
+    /// height, at least its least height, while that leaves more than the screen inset `gap` above and below it; in a
+    /// shorter window it takes the whole rect.
+    pub(crate) fn capped_size(&self, room: Vec2, gap: f32) -> Vec2 {
+        match (self.fit, self.opening_height) {
+            (OverlayFit::ContentCapped(share), _) => Vec2::new(room.x * share.x, self.capped_height(share.y, room.y)),
+            (OverlayFit::Resizable, Some(share)) if self.size.is_none() && self.placed_at.is_none() => {
+                let opening = room.y * share;
+                let height = if room.y - opening > 2.0 * gap { opening.max(self.size_limits.min.y).min(room.y) } else { room.y };
+                Vec2::new(room.x, height)
+            }
+            _ => room,
+        }
     }
 
     pub(crate) fn least_width(&self, anchor_width: f32) -> f32 {

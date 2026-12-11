@@ -528,13 +528,7 @@ impl<'b> BodyHooks<'b> {
     /// for a float placed by its top share, no taller than the room below its top.
     fn layer_room(ctx: &Context, env: &Env, overlay: &crate::contract::Overlay) -> Rect {
         let bounds = crate::contract::overlay::screen_for(ctx, env, overlay);
-        let room = match overlay.fit {
-            crate::contract::overlay::OverlayFit::ContentCapped(share) => {
-                Vec2::new(bounds.width() * share.x, overlay.capped_height(share.y, bounds.height()))
-            }
-            _ => bounds.size(),
-        };
-        Rect::from_min_size(bounds.min, overlay.room_in(bounds, room))
+        Rect::from_min_size(bounds.min, overlay.room_in(bounds, overlay.capped_size(bounds.size(), env.tokens.space.inset.screen)))
     }
 }
 
