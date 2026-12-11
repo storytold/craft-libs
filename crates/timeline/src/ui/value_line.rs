@@ -562,10 +562,12 @@ impl<'a> ValueLine<'a> {
             let points = self.screen_points(axis);
             if !points.is_empty() {
                 let cursor = if adding { CursorIcon::Crosshair } else { CursorIcon::ResizeVertical };
-                // No context click: a secondary click on the line reaches the clip body under it.
+                // No context click: a secondary click on the line reaches the clip body under it. The line stacks over
+                // its own band, which shares its rank: a press on the line drags the level, one off it adds a key.
                 cx.part(self.line_part(), HitShape::polyline(points, false))
                     .sense(Sense::CLICK | Sense::DRAG)
                     .priority(LINE_PRIORITY)
+                    .stacking(1)
                     .cursor(cursor)
                     .pointer_only("the host's level and keyframe commands change the line without the pointer");
             }

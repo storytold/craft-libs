@@ -194,13 +194,25 @@ fn an_envelope_click_off_a_key_adds_a_key_and_sets_no_cursor() {
     let rect = fixture.by_label("Waveform").expect("waveform").rect;
     // Far from the key at 4 s (x 160) and below the line, which stands at 0.8 of the height.
     fixture.click_at(pos2(rect.left() + 320.0, rect.bottom() - 4.0)).settle();
+    {
+        let seen = seen.borrow();
+        assert!(
+            seen.0.iter().any(|event| matches!(event, EditEvent::Set { after: ValueLineEdit::AddKey { .. }, .. })),
+            "the click adds a key: {:?}",
+            seen.0
+        );
+        assert!(seen.1.is_empty(), "the click sets no cursor: {:?}", seen.1);
+    }
+    // A drag that starts on the line, which stands at 0.8 of the height, still moves its level.
+    seen.borrow_mut().0.clear();
+    let on_line = pos2(rect.left() + 320.0, rect.bottom() - 0.8 * rect.height());
+    fixture.drag_at(on_line, vec2(0.0, 20.0)).settle();
     let seen = seen.borrow();
     assert!(
-        seen.0.iter().any(|event| matches!(event, EditEvent::Set { after: ValueLineEdit::AddKey { .. }, .. })),
-        "the click adds a key: {:?}",
+        seen.0.iter().any(|event| matches!(event, EditEvent::Begin { before: craft_behavior::Mixed::Same(ValueLineEdit::Level { .. }), .. })),
+        "a drag on the line moves its level: {:?}",
         seen.0
     );
-    assert!(seen.1.is_empty(), "the click sets no cursor: {:?}", seen.1);
 }
 
 /// `a` and `b` lie within `slack` of each other.

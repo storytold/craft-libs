@@ -7,7 +7,7 @@ use craft_behavior::Mixed;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _, Validity};
 use craft_ui::runtime::env::Message;
 use craft_ui::testing::pictures::StoryPictures;
-use craft_ui::testing::{StoryData, StoryOutput, story};
+use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
 fn shown(ui: &mut Ui, data: &mut StoryData, wave: WaveData<'_>, marked: bool) -> StoryOutput {
@@ -173,7 +173,9 @@ fn waveform_draw_tool(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     tooled(ui, data, WaveData::lanes(&LANES, 1.0, Tick::ZERO), WaveTool::Draw)
 }
 
-#[story(WaveformStrip<'static>, covers = [])]
+/// The Envelope tool: the line takes the presses, a click off its keys adds a key, and no press moves the playhead, the
+/// strip's value, so the story has no pointer drive of it.
+#[story(WaveformStrip<'static>, covers = [], drive = Drive::Never)]
 fn waveform_envelope_tool(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let points = [(Tick::ZERO, 0.8), (seconds(4.0), 0.8), (seconds(8.0), 0.3), (seconds(12.0), 0.3)];
     let keys = [ValueKey::new(seconds(4.0), 0.8), ValueKey::new(seconds(8.0), 0.3)];
