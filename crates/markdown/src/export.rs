@@ -25,7 +25,7 @@ pub(super) fn escape_line_start(s: String) -> String {
         || t.starts_with("+\t")
         || t == "-"
         || t == "+"
-        || t.starts_with('=')
+        || (t.starts_with('=') && t.trim_end_matches([' ', '\t']).chars().all(|c| c == '='))
         || (t.starts_with('-') && t.trim_end_matches([' ', '\t']).chars().all(|c| c == '-'))
         || thematic_break(t)
         || {
@@ -146,9 +146,15 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
     let mut out = String::new();
     let mut stack: Vec<Mark> = Vec::new();
     let mut link: Option<Arc<str>> = None;
+    let push_marker = |dst: &mut String, mk: &str| {
+        if dst.ends_with('~') && mk.starts_with('~') {
+            dst.push_str(EMPTY_COMMENT);
+        }
+        dst.push_str(mk);
+    };
     let close_all = |out: &mut String, stack: &mut Vec<Mark>| {
         while let Some(m) = stack.pop() {
-            out.push_str(marker(m));
+            push_marker(out, marker(m));
         }
     };
     for (text, f, raw) in pieces {
@@ -191,14 +197,14 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
         while let Some(pos) = stack.iter().position(|m| !want.contains(m)) {
             while stack.len() > pos {
                 if let Some(m) = stack.pop() {
-                    close.push_str(marker(m));
+                    push_marker(&mut close, marker(m));
                 }
             }
         }
         let mut open = String::new();
         for m in want {
             if !stack.contains(&m) {
-                open.push_str(marker(m));
+                push_marker(&mut open, marker(m));
                 stack.push(m);
             }
         }
@@ -210,10 +216,14 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
         let prev = out.chars().next_back();
         let next = body.chars().next();
         let word = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace() && !is_punct(c));
+        if close.starts_with('~') && out.ends_with('~') {
+            out.push_str(EMPTY_COMMENT);
+        }
         out.push_str(&close);
         let close_needs = !close.is_empty() && prev.is_some_and(is_punct) && (!open.is_empty() || word(next));
         let open_needs = !open.is_empty() && next.is_some_and(is_punct) && (!close.is_empty() || word(prev));
-        if close_needs || open_needs {
+        let tilde_merge = open.starts_with('~') && out.ends_with('~');
+        if close_needs || open_needs || tilde_merge {
             out.push_str(EMPTY_COMMENT);
         }
         out.push_str(&open);

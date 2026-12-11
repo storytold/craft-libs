@@ -995,3 +995,43 @@ fn superscript_subscript_and_highlight_round_trip() {
     assert!(out.contains("O~2~") && out.contains("CO~2~"), "{out}");
     assert!(out.contains("==highlighted==") && out.contains("~~struck~~"), "{out}");
 }
+
+#[test]
+fn literal_caret_and_equals_stay_escaped() {
+    use craft_wordmodel::{CharProps, Document, Paragraph, para_block};
+    let mut d = Document::new();
+    d.body = vec![para_block(Paragraph::with_text("^x^ and ==y==", CharProps::default()))];
+    let md = export(&d);
+    let back = import(&md);
+    let inlines = parse_inlines(md.trim(), &Fmt::default(), 0, &Refs::default());
+    assert!(inlines.iter().all(|i| matches!(i, Inline::Text(_, f) if !f.sup && f.background.is_none())), "{md}");
+    assert_eq!(back.plain_text(craft_wordmodel::StoryRef::Body), "^x^ and ==y==", "{md}");
+}
+
+#[test]
+fn tilde_runs_and_leading_highlight_round_trip() {
+    use craft_wordmodel::{Rgb, StoryRef};
+
+    // Adjacent strikethrough + subscript and combined strikethrough + subscript.
+    let inlines = vec![
+        Inline::Text("x".into(), Fmt { strike: true, ..Fmt::default() }),
+        Inline::Text("2".into(), Fmt { sub: true, ..Fmt::default() }),
+        Inline::Text(" ".into(), Fmt::default()),
+        Inline::Text("b".into(), Fmt { strike: true, sub: true, ..Fmt::default() }),
+    ];
+    let md = super::export::inlines_md(&inlines);
+    assert!(!md.contains("~~~"), "must separate tilde runs: {md}");
+    let back_inlines = parse_inlines(&md, &Fmt::default(), 0, &Refs::default());
+    assert!(back_inlines.iter().any(|i| matches!(i, Inline::Text(t, f) if t == "x" && f.strike && !f.sub)), "{md}");
+    assert!(back_inlines.iter().any(|i| matches!(i, Inline::Text(t, f) if t == "2" && f.sub && !f.strike)), "{md}");
+    assert!(back_inlines.iter().any(|i| matches!(i, Inline::Text(t, f) if t == "b" && f.strike && f.sub)), "{md}");
+
+    // Highlight at the very start of a paragraph must not be escaped as \==hi==.
+    let d2 = import("==hi== there\n");
+    let md2 = export(&d2);
+    assert!(md2.starts_with("==hi=="), "{md2}");
+    let back2 = import(&md2);
+    let inlines2 = parse_inlines(md2.trim(), &Fmt::default(), 0, &Refs::default());
+    assert!(inlines2.iter().any(|i| matches!(i, Inline::Text(t, f) if t == "hi" && f.background == Some(Rgb(255, 255, 0)))), "{md2}");
+    assert_eq!(back2.plain_text(StoryRef::Body), "hi there", "{md2}");
+}

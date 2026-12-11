@@ -12,6 +12,10 @@ pub(crate) fn escape(s: &str, extracted: bool) -> String {
                 out.push('\\');
                 out.push(c);
             }
+            '^' | '=' if !extracted => {
+                out.push('\\');
+                out.push(c);
+            }
             '#' | '!' if extracted => {
                 out.push('\\');
                 out.push(c);
