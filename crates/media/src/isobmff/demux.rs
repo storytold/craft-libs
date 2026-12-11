@@ -769,12 +769,10 @@ fn parse_trak(p: &[u8], file: &Mp4File, file_len: u64, budget: &mut SampleBudget
                     t.references.push((r.kind, ids));
                 }
             }
-            b"udta" => {
-                if t.name.is_none() {
-                    t.name = find(b.payload, b"name")
-                        .and_then(|p| track_title(p, meta_left))
-                        .or_else(|| find(b.payload, b"tnam").or_else(|| find(b.payload, b"titl")).and_then(|p| track_title_3gp(p, meta_left)));
-                }
+            b"udta" if t.name.is_none() => {
+                t.name = find(b.payload, b"name")
+                    .and_then(|p| track_title(p, meta_left))
+                    .or_else(|| find(b.payload, b"tnam").or_else(|| find(b.payload, b"titl")).and_then(|p| track_title_3gp(p, meta_left)));
             }
             b"mdia" => mdia = Some(b.payload),
             _ => {}
