@@ -667,6 +667,29 @@ fn a_press_takes_the_anchor_over_a_handle_end_no_nearer() {
 // The overlay declares its anchors after the handle ends, and Tab still lands on the first anchor in keyboard order
 // when no anchor is selected, with handle ends shown, and selects it.
 #[trial]
+fn a_hidden_anchor_does_not_take_a_visible_handle_ends_press() {
+    for at in [p(164.0, 60.0), p(165.0, 60.0)] {
+        let shown = vec![Knot::corner(p(60.0, 60.0)), Knot::new(p(160.0, 60.0), p(160.0, 60.0), p(164.0, 60.0), false), Knot::corner(p(260.0, 60.0))];
+        let hidden = vec![Knot::corner(at), Knot::corner(p(200.0, 220.0))];
+        let mut h = harness(vec![EditPath::new(1, vec![EditSubpath::new(shown, false), EditSubpath::new(hidden, false)])]);
+        h.update(|st| (st.handles, st.selection) = (HandlesShown::All, sel(1, &[(0, 1)]).shown(Some(vec![0]))));
+        let screen = h.screen(at);
+        let view = h.state.borrow().view.expect("shown");
+        let hit = {
+            let st = h.state.borrow();
+            BezierOverlay::hit_test(&st.paths, &st.selection, HandlesShown::All, &view, screen, 6.0)
+        };
+        assert!(matches!(hit, Some(BezierHit::Handle { path: 1, knot, side: HandleSide::Out }) if knot == kr(1)), "{hit:?}");
+        h.drag(screen, vec2(0.0, FAR));
+        assert!(
+            matches!(h.last_change(), Some(PathEdit::MoveHandle { path: 1, knot, side: HandleSide::Out, .. }) if knot == kr(1)),
+            "{:?}",
+            h.last_change()
+        );
+    }
+}
+
+#[trial]
 fn tab_with_nothing_selected_lands_on_the_first_anchor_with_handles_shown() {
     let mut h = harness(vec![path_a()]);
     h.update(|st| st.handles = HandlesShown::All);

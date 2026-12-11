@@ -72,6 +72,8 @@ craft_ui::words! {
         filtering_variable: "fontPicker.filteringVariable" = "Variable fonts";
         filtering_favorites: "fontPicker.filteringFavorites" = "Favorites";
         filtering_similar: "fontPicker.filteringSimilar" = "Similar fonts";
+        /// A chosen Appearance property in the active filters, as `{property}: {value}`.
+        filtering_property: template "fontPicker.filteringProperty" = "{property}: {value}";
         sample: "fontPicker.sample" = "Sample";
         /// The name of the preview banner, with `{family}` for the family it shows.
         preview_of: template "fontPicker.previewOf" = "Font preview: {family}";
