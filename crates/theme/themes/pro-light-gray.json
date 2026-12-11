@@ -45,6 +45,11 @@
       "light": {
         "overlay.cursor": "#ffffff"
       }
+    },
+    "vectorcraft": {
+      "light": {
+        "state.text_selection": "#378ef08c"
+      }
     }
   }
 }

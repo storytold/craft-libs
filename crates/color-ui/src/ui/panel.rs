@@ -1177,6 +1177,8 @@ impl Body<'_> {
     }
 
     /// The out-of-gamut chip and, for Web Color, the web-colour chip under the wells, each its icon beside a small swatch.
+    /// With neither, the room of one chip stays empty, so the rows beside the wells do not move while a drag takes the
+    /// color in and out of gamut.
     fn warnings(&mut self, ui: &mut Ui, web: bool) {
         let color = self.color();
         let rgb = [color.r, color.g, color.b];
@@ -1189,6 +1191,9 @@ impl Body<'_> {
             warnings.push(ColorWarning::web_colors(self.dialog.not_web_color.clone(), nearest(near)));
         }
         Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+            if warnings.is_empty() {
+                let _ = ColorWarningChip::space().arrangement(ColorWarningArrangement::Beside).show(ui);
+            }
             for warning in warnings.clone() {
                 if ColorWarningChip::new(&warning).arrangement(ColorWarningArrangement::Beside).show(ui).clicked {
                     let picked = PickedColor { color: warning.nearest().with_alpha(color.a), model: None };
