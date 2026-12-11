@@ -1182,7 +1182,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 options.placeholder = Some(BLANK.into());
             } else if self.automatic {
                 let automatic = cx.words::<TextWords>().automatic.clone();
-                options.placeholder = Some(if self.derived_auto(shown) { Label::from(format!("({})", automatic.as_str())) } else { automatic });
+                options.placeholder = Some(if self.derived_auto(shown) { Label::from(derived_auto_text(&automatic)) } else { automatic });
             }
         }
         cx.text(text_part::<V>(), text, &ruled, shown.unwrap_or(&blank), &options);
@@ -1393,6 +1393,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         if let Some(unit) = self.painted_unit(cx) {
             access.unit(cx.env.resolve(&unit).as_str());
         }
+        // A blank editor reads "(Auto)" as it shows it; typed text reads as typed.
+        if self.derived_auto(cx.value()) {
+            access.value(derived_auto_text(&cx.words::<TextWords>().automatic));
+        }
         for (key, shown) in [(PRESETS, self.presets.is_some()), (SLIDER, self.popup_slider.is_some())] {
             if shown {
                 access.node(key, Role::BUTTON);
@@ -1446,4 +1450,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             link: cx.link_activated(),
         }
     }
+}
+
+/// The automatic word in parentheses, as a derived automatic blank reads: "(Auto)".
+fn derived_auto_text(automatic: &Label) -> String {
+    format!("({})", automatic.as_str())
 }

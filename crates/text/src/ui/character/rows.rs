@@ -217,6 +217,17 @@ pub(crate) fn number_change<C>(events: EditEvents<Option<f64>>, change: impl Fn(
         .collect()
 }
 
+/// The leading field's event as a change: a number is a fixed leading, and the blank the field holds for Auto over a
+/// mixed size is Auto, so an edit's before (and a cancelled edit's) stays Auto. A field cleared by the edit is no
+/// change.
+fn leading_change(events: EditEvents<Option<f64>>) -> EditEvents<CharacterChange> {
+    events
+        .into_iter()
+        .filter(|event| !matches!(event.value(), Some(None)))
+        .map(|event| event.map(|value| CharacterChange::Leading(value.map_or(Leading::Auto, |points| Leading::Fixed(points as f32)))))
+        .collect()
+}
+
 /// A menu row that is not a number, as the one-step change it makes.
 pub(crate) fn picked_event<C>(change: C, name: &str) -> EditEvent<C> {
     EditEvent::set(Mixed::Mixed, change, Arc::from(name), None)
@@ -290,7 +301,7 @@ pub(crate) fn leading_row_keyed(
     let auto_over_mixed_size = leading == Some(Leading::Auto) && size.is_none();
     let row = LengthRow { label: words.leading.clone(), side, value, range: LEADING_RANGE, presets, disabled: None };
     let (event, picked) = lengths.row_shown(ui, row, key, auto_over_mixed_size);
-    let mut edits: Vec<_> = number_change(event, |points| CharacterChange::Leading(Leading::Fixed(points))).into_iter().collect();
+    let mut edits: Vec<_> = leading_change(event).into_iter().collect();
     if picked == Some(NumberPick::Choice(AUTO_ROW)) {
         edits.push(picked_event(CharacterChange::Leading(Leading::Auto), words.leading.as_str()));
     }

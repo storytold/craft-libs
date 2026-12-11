@@ -104,6 +104,7 @@ fn a_blank_derived_automatic_field_reads_auto_in_parentheses() {
     let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
     assert!(texts.iter().any(|text| text == "(Auto)"), "the field reads (Auto): {texts:?}");
     assert!(!texts.iter().any(|text| text == "pt"), "no unit follows the word: {texts:?}");
+    assert_eq!(fixture.tree().value(id.get()), Some("(Auto)"), "a screen reader reads (Auto) too");
 
     let field = fixture.by_label("Leading").expect("the Leading number field");
     fixture.click(&field).settle();

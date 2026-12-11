@@ -373,6 +373,51 @@ fn a_number_typed_over_auto_leading_sets_a_fixed_leading() {
     assert!(changes.contains(&CharacterChange::Leading(Leading::Fixed(30.0))), "typing 30 sets a fixed leading: {changes:?}");
 }
 
+/// The Auto leading over a mixed size is the edit's before: a number typed over it, and an edit cancelled over it,
+/// report Auto, not a fixed 0 pt.
+#[trial]
+fn an_edit_over_auto_leading_reports_auto_as_its_before() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use craft_behavior::{EditEvent, Mixed};
+    use craft_text::ui::character::CharacterChange;
+    use egui::{Key, Modifiers};
+
+    let befores = |finish: Key| {
+        let values = CharacterValues { size: None, leading: Some(Leading::Auto), ..CharacterValues::default() };
+        let edits = Rc::new(RefCell::new(Vec::new()));
+        let sink = edits.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let out = CharacterControls::new("Character", &values, &[], &[]).show(ui);
+            sink.borrow_mut().extend(out.edits);
+        });
+        fixture.room(vec2(402.0, 600.0)).settle();
+        let leading = fixture.by_label("Leading").expect("the leading field is shown");
+        fixture.click(&leading).settle();
+        fixture.type_text("30").key(finish, Modifiers::NONE).settle();
+        let befores: Vec<Mixed<CharacterChange>> = edits
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                EditEvent::Begin { before, .. } | EditEvent::Commit { before, .. } | EditEvent::Set { before, .. } => Some(before.clone()),
+                EditEvent::Cancel { before, .. } => before.clone(),
+                _ => None,
+            })
+            .filter(|before| matches!(before, Mixed::Same(CharacterChange::Leading(_))))
+            .collect();
+        befores
+    };
+    for finish in [Key::Enter, Key::Escape] {
+        let befores = befores(finish);
+        assert!(!befores.is_empty(), "{finish:?}: the edit reports its before");
+        assert!(
+            befores.iter().all(|before| *before == Mixed::Same(CharacterChange::Leading(Leading::Auto))),
+            "{finish:?}: the before is Auto: {befores:?}"
+        );
+    }
+}
+
 #[trial]
 fn character_scale_menus_apply_the_selected_percentage() {
     use craft_text::ui::character::CharacterChange;
