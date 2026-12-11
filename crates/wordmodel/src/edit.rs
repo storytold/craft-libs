@@ -435,6 +435,11 @@ impl Relink<'_> {
         }
     }
 
+    fn list_parent(&self, edge: Option<crate::props::ListParent>) -> Option<crate::props::ListParent> {
+        let edge = edge?;
+        Some(crate::props::ListParent { list: *self.nums.get(&edge.list)?, parent: *self.nums.get(&edge.parent)? })
+    }
+
     /// Our id for the other document's revision `r`, if it has one.
     fn rev_id(&self, r: u32) -> Option<u32> {
         if r < self.revs { self.rev.checked_add(r) } else { None }
@@ -449,6 +454,7 @@ impl Relink<'_> {
 
     fn para(&self, p: &mut Paragraph) {
         self.num(&mut p.props.numbering);
+        p.props.list_parent = self.list_parent(p.props.list_parent);
         self.para_style(&mut p.props.style);
         for r in &mut p.runs {
             self.style(&mut r.props.style);
@@ -467,6 +473,7 @@ impl Relink<'_> {
         if let Some(f) = p.props.fmt_change.as_mut() {
             self.para_style(&mut f.old.style);
             self.num(&mut f.old.numbering);
+            f.old.list_parent = self.list_parent(f.old.list_parent);
         }
         if let Some(s) = p.section.as_deref_mut() {
             self.shift_change(&mut s.fmt_change);

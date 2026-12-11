@@ -285,6 +285,8 @@ fn props_kind(doc: &Document, props: &ParaProps, blank: bool) -> (Kind, Option<L
             level: n.level.min(8),
             start: lv.start,
             list: n.num,
+            source_list: Some(n.num),
+            parent_list: props.list_parent.filter(|edge| edge.list == n.num).map(|edge| edge.parent),
             num: n.num,
             label: Some(super::types::Label::of_level(lv.format, &lv.text).placed(lv.indent, lv.hanging, lv.align)),
         })
@@ -542,7 +544,12 @@ pub fn flow_paras(doc: &Document, p: &Paragraph) -> Vec<Para> {
 fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut DrawingLinks) -> Vec<Para> {
     let tracked = opts.tracked;
     let (kind, list) = para_kind(doc, p);
-    let list = flow_list(doc, kind, list, p, opts);
+    let list = flow_list(doc, kind, list, p, opts).map(|mut li| {
+        if !opts.lists {
+            (li.source_list, li.parent_list) = (None, None);
+        }
+        li
+    });
     let mut done: Vec<Para> = Vec::new();
     // A side of width 0 (a DOCX border without `w:sz`) is drawn at the thinnest line here: no
     // format below has a border that is drawn and still takes no room (storytold/wordcraft#5065).
@@ -732,7 +739,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
             if !opts.lists
                 && let Some(li) = &mut list
             {
-                (li.list, li.label) = (0, None);
+                (li.list, li.source_list, li.parent_list, li.label) = (0, None, None, None);
             }
             // Direction resolved like the current paragraph's: the old properties' own `w:bidi`, else
             // the style's.

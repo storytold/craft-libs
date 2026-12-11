@@ -564,9 +564,16 @@ impl<'a> Builder<'a> {
         }
     }
 
+    fn list_parent(&self, p: &Para, list_num: Option<u32>) -> Option<craft_wordmodel::props::ListParent> {
+        let list = list_num?;
+        let parent = *self.lists.get(&p.list?.parent_list?)?;
+        Some(craft_wordmodel::props::ListParent { list, parent })
+    }
+
     fn para(&mut self, p: &Para, list_num: Option<u32>) -> Paragraph {
         let mut out = Paragraph::new();
         out.props = para_props(p, list_num);
+        out.props.list_parent = self.list_parent(p, list_num);
         if let Some(c) = &p.fmt_change {
             // A list item stays in its list instance (only its level may differ); an old list on a
             // paragraph that is no list now gets an instance of its own, so Reject can restore it.
@@ -576,7 +583,8 @@ impl<'a> Builder<'a> {
                 (Some(old), _, _) => self.new_list(&[old]),
                 _ => None,
             };
-            let old = para_props(&c.old, old_num);
+            let mut old = para_props(&c.old, old_num);
+            old.list_parent = self.list_parent(&c.old, old_num);
             out.props.fmt_change = PropChange::boxed(self.revision(RevisionKind::Format, &c.mark), old);
         }
         if p.keep_next {

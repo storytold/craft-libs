@@ -540,6 +540,10 @@ pub struct ListInfo {
     /// of one list share its number, wherever they are, and a different number starts another
     /// list. 0: not stated (consecutive items form one list).
     pub list: u32,
+    /// The document's own list id, independent of the identity used to continue counting.
+    pub source_list: Option<u32>,
+    /// The enclosing list's structural id when this nested run has independent numbering.
+    pub parent_list: Option<u32>,
     /// The numbering instance (`w:num`) the paragraph's list belongs to, when
     /// [`FlowOpts::numbering`] asks for it: [`ListLabels`](crate::ListLabels) counts the labels
     /// as the document's numbering does by it. 0: not kept, or a source that states none (a
@@ -551,7 +555,7 @@ pub struct ListInfo {
 
 impl Default for ListInfo {
     fn default() -> Self {
-        ListInfo { ordered: false, level: 0, start: 1, list: 0, num: 0, label: None }
+        ListInfo { ordered: false, level: 0, start: 1, list: 0, source_list: None, parent_list: None, num: 0, label: None }
     }
 }
 

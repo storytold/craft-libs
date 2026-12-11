@@ -558,7 +558,7 @@ fn parse_blocks(lines: &[String], depth: usize, parent: Option<ListInfo>, refs: 
             // The first sublist can share its parent's outline. Another list in the
             // same item starts a new run, even if it uses the same marker after prose.
             // Tables also break the model's list run.
-            let parent = parent.map(|item| if independent_sublist { ListInfo { list: state.list_id(), ..item } } else { item });
+            let parent = parent.map(|item| (item, independent_sublist));
             i = parse_list(lines, i, depth, parent, &mut out, refs, state);
             independent_sublist = true;
             continue;
@@ -663,16 +663,20 @@ fn parse_list(
     lines: &[String],
     mut i: usize,
     depth: usize,
-    parent: Option<ListInfo>,
+    parent: Option<(ListInfo, bool)>,
     out: &mut Vec<FBlock>,
     refs: &Refs,
     state: &ParseState,
 ) -> usize {
     let Some(first) = lines.get(i).and_then(|l| list_marker(l.trim_start_matches([' ', '\t']))) else { return i + 1 };
-    // Adjacent root lists need distinct ids. A nested list is a level of its root's
-    // numbering instance so other formats keep the full item and its continuation together.
-    let level = parent.map_or(0, |item| item.level.saturating_add(1).min(8));
-    let list = parent.map_or_else(|| state.list_id(), |item| item.list);
+    // The first nested run uses the parent's outline. An independent run carries its own
+    // numbering as well as the enclosing list's identity.
+    let level = parent.map_or(0, |(item, _)| item.level.saturating_add(1).min(8));
+    let (list, parent_list) = match parent {
+        Some((item, true)) => (state.list_id(), (level > item.level).then_some(item.list)),
+        Some((item, false)) => (item.list, None),
+        None => (state.list_id(), None),
+    };
     while let Some(line) = lines.get(i) {
         let ind = indent(line);
         if ind >= 4 {
@@ -712,7 +716,7 @@ fn parse_list(
         while item.len() > 1 && item.last().is_some_and(String::is_empty) {
             item.pop();
         }
-        let li = ListInfo { ordered: first.ordered, level, start: first.start, list, ..Default::default() };
+        let li = ListInfo { ordered: first.ordered, level, start: first.start, list, parent_list, ..Default::default() };
         let inner = if depth >= MAX_NEST {
             let mut p = Para::default();
             p.push_text(&item.join(" "), &Fmt::default());

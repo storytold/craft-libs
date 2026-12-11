@@ -338,6 +338,61 @@ fn a_further_paragraph_written_from_the_model_stays_in_its_item() {
     );
 }
 
+#[test]
+fn restarted_nested_lists_stay_in_their_parent_on_odf_model_round_trip() {
+    for (marker, gap, start, bullet) in [("1)", "", 1, false), ("8)", "\n", 8, false), ("-", "", 1, true)] {
+        let source = format!("1. One\n    1. a\n{gap}    {marker} c\n2. Two\n");
+        let doc = craft_markdown::import(&source);
+        let check_model = |doc: &Document| {
+            let rows: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
+            assert_eq!(rows.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["One", "a", "c", "Two"]);
+            let nums: Vec<_> = rows.iter().map(|p| p.props.numbering.unwrap()).collect();
+            assert_eq!(nums.iter().map(|n| n.level).collect::<Vec<_>>(), [0, 1, 1, 0]);
+            assert_eq!(nums[0].num, nums[1].num);
+            assert_eq!(nums[0].num, nums[3].num);
+            assert_ne!(nums[1].num, nums[2].num);
+            let edge = rows[2].props.list_parent.unwrap();
+            assert_eq!((edge.list, edge.parent), (nums[2].num, nums[0].num));
+            let second = doc.numbering.level(nums[2].num, 1).unwrap();
+            assert_eq!((second.start, second.format == NumFormat::Bullet), (start, bullet));
+        };
+        check_model(&doc);
+
+        let mut editable = doc;
+        for _ in 0..2 {
+            let bytes = crate::text::tests::export_model(&editable).unwrap();
+            let xml = crate::text::tests::content_of(&bytes);
+            assert_eq!(xml.matches("<text:list xml:id").count(), 1, "{xml}");
+            let body = xml.split_once("One</text:p>").unwrap().1;
+            assert!(body.starts_with("<text:list><text:list-item>"), "{xml}");
+            assert!(body.contains("a</text:p></text:list-item></text:list><text:list text:style-name="), "{xml}");
+            let tail = body
+                .split_once("c</text:p></text:list-item></text:list></text:list-item><text:list-item>")
+                .unwrap_or_else(|| panic!("One must own both nested runs: {xml}"))
+                .1;
+            assert!(tail.contains(">Two</text:p></text:list-item></text:list>"), "{xml}");
+            editable = import(&bytes).unwrap();
+            check_model(&editable);
+        }
+    }
+}
+
+#[test]
+fn a_deeper_list_without_an_enclosing_id_stays_separate_in_odf() {
+    use craft_wordmodel::Block;
+    use std::sync::Arc;
+
+    let mut doc = craft_markdown::import("1. One\n    1. a\n2. Two\n\n1) Other\n");
+    let Block::Para(other) = Arc::make_mut(doc.body.last_mut().unwrap()) else { panic!("expected a paragraph") };
+    other.props.numbering.as_mut().unwrap().level = 1;
+
+    let bytes = crate::text::tests::export_model(&doc).unwrap();
+    let xml = crate::text::tests::content_of(&bytes);
+    assert_eq!(xml.matches("<text:list xml:id").count(), 2, "{xml}");
+    let after_first = xml.split_once("Two</text:p></text:list-item></text:list>").unwrap().1;
+    assert!(after_first.contains(">Other</text:p>"), "{xml}");
+}
+
 /// A list item's further paragraph opening or closing a section kept as read ends the list there,
 /// as an item doing so does: the section opens before it, or closes after it, not somewhere past.
 #[test]
