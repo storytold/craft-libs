@@ -1528,11 +1528,15 @@ impl Component for Canvas<'_> {
             if points.len() < 3 {
                 continue;
             }
-            cx.part(TOOL_REGION.at(i as u64), HitShape::Polygon(points))
+            let part = cx
+                .part(TOOL_REGION.at(i as u64), HitShape::Polygon(points))
                 .priority(HitPriority::new(HitLevel::Background, 0))
                 .sense(sense)
                 .pointer_only(TOOL_PATH)
                 .over();
+            if let Some(mods) = region.primary_modifiers {
+                part.primary_modifiers(mods);
+            }
         }
     }
 
