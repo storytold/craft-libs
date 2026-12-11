@@ -22,7 +22,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // A section stop activates on the first primary press whatever `activate` says: the press is its toggle.
         let activates = match props.activate {
             _ if self.source.section_stop(at) => primary && press.clicks == 1,
-            ActivateOn::DoubleClick => press.clicks == 2,
+            // Only the primary button's double click activates: a right or middle double click is not the row's action.
+            ActivateOn::DoubleClick => primary && press.clicks == 2,
             ActivateOn::Click => false,
         };
         let on_release = primary && !self.source.section_stop(at) && matches!(props.activate, ActivateOn::Click);

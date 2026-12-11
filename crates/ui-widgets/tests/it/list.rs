@@ -861,6 +861,74 @@ fn a_part_drag_starts_only_with_the_primary_button() {
     assert!(started[2] > 0, "the primary drag starts it");
 }
 
+/// A list of the three rows with `primary_picks` set to `on`, and what it reported.
+fn picks_rig(on: bool) -> (Fixture, Events) {
+    let seen: Events = Rc::new(RefCell::new(Vec::new()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key);
+        let out = List::new("Brushes").primary_picks(on).show_items(ui, &source, &mut |key, _| ListRow::new(NAMES[*key]));
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.room(Vec2::new(300.0, 200.0)).settle();
+    (fixture, seen)
+}
+
+/// The picks among `seen`.
+fn picks_in(seen: &Events) -> usize {
+    seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Selection { .. })).count()
+}
+
+/// A list with `primary_picks` picks a row on a primary press only: a secondary press asks for the row's menu and
+/// leaves the selection, and a middle press picks nothing. Without it, the secondary press picks the row it lands on.
+#[trial]
+fn a_primary_picks_list_picks_a_row_on_a_primary_press_only() {
+    use craft_ui::testing::pointer;
+    use egui::{Event, Pos2};
+    /// A press and release of `button` on the second row: the picks it made and whether it asked for the row's menu.
+    fn press(on: bool, button: fn(Pos2, bool) -> Event) -> (usize, bool) {
+        let (mut fixture, seen) = picks_rig(on);
+        let at = fixture.by_label(NAMES[1]).expect("the row").rect.center();
+        seen.borrow_mut().clear();
+        fixture.frame(vec![pointer::moved(at), button(at, true)]);
+        fixture.frame(vec![button(at, false)]).settle();
+        let menu = seen.borrow().iter().any(|event| matches!(event, CollectionEvent::ContextMenu(request) if request.key == 1));
+        (picks_in(&seen), menu)
+    }
+    let (picked, _) = press(false, pointer::secondary);
+    assert!(picked > 0, "without primary_picks a secondary press picks the row");
+    let (picked, menu) = press(true, pointer::secondary);
+    assert_eq!(picked, 0, "with primary_picks a secondary press picks no row");
+    assert!(menu, "the secondary press still asks for the row's menu");
+    let (picked, _) = press(true, pointer::middle);
+    assert_eq!(picked, 0, "with primary_picks a middle press picks no row");
+    let (mut fixture, seen) = picks_rig(true);
+    let row = fixture.by_label(NAMES[1]).expect("the row");
+    fixture.click(&row).settle();
+    assert!(picks_in(&seen) > 0, "a primary click picks the row");
+}
+
+/// Only a primary double click activates a row: a right double click on it does not.
+#[trial]
+fn a_secondary_double_click_does_not_activate_a_row() {
+    use craft_ui::testing::pointer;
+    let activated = |seen: &Events| seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Activate(1)));
+    let (mut fixture, seen) = picks_rig(false);
+    let at = fixture.by_label(NAMES[1]).expect("the row").rect.center();
+    fixture.frame(vec![pointer::moved(at)]);
+    for _ in 0..2 {
+        fixture.frame(vec![pointer::secondary(at, true)]);
+        fixture.frame(vec![pointer::secondary(at, false)]);
+    }
+    fixture.settle();
+    assert!(!activated(&seen), "a right double click does not activate the row: {:?}", seen.borrow());
+    let (mut fixture, seen) = picks_rig(false);
+    let at = fixture.by_label(NAMES[1]).expect("the row").rect.center();
+    fixture.click_at(at).click_at(at).settle();
+    assert!(activated(&seen), "a primary double click activates it");
+}
+
 /// A click on the selected event deselects it, so the details under the log close.
 #[trial]
 fn a_click_on_the_selected_event_deselects_it() {
