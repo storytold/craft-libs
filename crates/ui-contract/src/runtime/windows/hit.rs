@@ -159,7 +159,7 @@ impl Hits for HitSink {
         {
             let mut over = self.over.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             match event {
-                CaptionEvent::Hover(button) | CaptionEvent::Press(button) => *over = Some(button),
+                CaptionEvent::Hover(button) => *over = Some(button),
                 CaptionEvent::Leave | CaptionEvent::Cancel => *over = None,
                 _ => {}
             }
