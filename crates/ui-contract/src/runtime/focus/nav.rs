@@ -672,9 +672,11 @@ impl State {
     }
 
     /// Every stop of last pass when `from` is in a `Spatial` roving group, or one nested in such a group: the stops whose
-    /// rects the move reads. `None` otherwise.
+    /// rects the move reads. A stop in no group starts from the group of the body it sits in, which a text stop hands
+    /// Up and Down to (`roving_move`). `None` otherwise.
     fn spatial_stops(&self, from: StopKey) -> Option<Vec<StopKey>> {
-        let mut at = self.find_stop(from)?.stop.group;
+        let stop = self.find_stop(from)?.stop;
+        let mut at = stop.group.or(stop.body);
         for _ in 0..MAX_NESTING {
             let group = self.group(at?)?;
             if group.roving.shape == NavShape::Spatial {

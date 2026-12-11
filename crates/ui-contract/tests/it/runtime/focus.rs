@@ -115,6 +115,51 @@ fn a_request_in_a_press_pass_keeps_the_focus_from_the_press() {
     assert_eq!(egui_focused(&frames.ctx), Some(editor), "the request of the press's pass holds");
 }
 
+/// A one-line text field in the body of a `Spatial` group that moves with Up and Down, which it did not join, hands
+/// the group Down: the move starts from the group's registered lead and lands on the member below it, read from where
+/// the members sit, instead of the group taking the key and leaving the focus in the field (as a menu's search field
+/// over its rows does).
+#[trial]
+fn a_text_field_hands_down_to_the_spatial_group_of_its_body() {
+    use craft_behavior::{Arrows, Input, NavShape, Roving, Sense};
+    use craft_ui::runtime::focus::KeyUse;
+    use craft_ui::testing::focus::{Group, Stop, is_focused, key_release, named_id, press_shape, register_group, register_stop, widget};
+    use craft_ui::testing::input::key_press;
+    use egui::{Key, Modifiers};
+    let (group, field) = (named_id("spatial_body"), named_id("spatial_field"));
+    // Two rows of two: the lead is the top right member, the bottom left one comes next in member order.
+    let members = [("top_left", 0.0, 0.0), ("top_right", 100.0, 0.0), ("bottom_left", 0.0, 40.0), ("bottom_right", 100.0, 40.0)]
+        .map(|(name, x, y)| (named_id(name), Rect::from_min_size(Pos2::new(ORIGIN.x + x, ORIGIN.y + 60.0 + y), Vec2::new(40.0, 20.0))));
+    let reads = RefCell::new([false; 5]);
+    let mut show = |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        widget(ui, field);
+        register_stop(&ctx, Stop::new(field, KeyUse::of(Input::Text)).text().in_body(Some(group)));
+        widget(ui, group);
+        for (member, rect) in members {
+            register_stop(&ctx, Stop::new(member, KeyUse::of(Input::Pointer)).root(group).in_group(group));
+            press_shape(ui, rect, Sense::CLICK, member);
+        }
+        let roving = Roving::new(NavShape::Spatial).arrows(Arrows::Vertical);
+        register_group(&ctx, Group::new(group, roving).owner(group).lead((members[1].0, None)));
+        let mut now = [false; 5];
+        now[0] = is_focused(&ctx, field);
+        for (at, (member, _)) in members.iter().enumerate() {
+            now[at + 1] = is_focused(&ctx, *member);
+        }
+        *reads.borrow_mut() = now;
+    };
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show);
+    request(&frames.ctx, FocusTarget::Id(field));
+    frames.idle(2, &mut show);
+    assert_eq!(*reads.borrow(), [true, false, false, false, false], "the text field holds the focus");
+    frames.frame(vec![key_press(Key::ArrowDown, Modifiers::NONE)], &mut show);
+    frames.frame(vec![key_release(Key::ArrowDown, Modifiers::NONE)], &mut show);
+    assert!(!reads.borrow()[0], "Down moves the focus out of the field, not taken with the focus left there");
+    assert!(reads.borrow()[4], "Down lands on the member below the group's lead: {:?}", reads.borrow());
+}
+
 /// A popover opened with nothing focused closes while a stop in it holds the focus: from the first pass of its exit
 /// fade, while its body still draws, the focus is nowhere, so a key pressed during the fade is not the stop's
 /// (VectorCraft: Cmd+A after the Artboards flyout closed still selected the list's rows).
