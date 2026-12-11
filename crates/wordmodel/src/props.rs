@@ -209,6 +209,7 @@ mod tests {
         assert_eq!(TextDirection::from_ooxml("rl"), TextDirection::Down);
         assert_eq!(TextDirection::from_ooxml("lr"), TextDirection::Up);
         assert_eq!(TextDirection::from_ooxml("tbRlV"), TextDirection::Down);
+        assert_eq!(TextDirection::from_ooxml("btLrV"), TextDirection::Up);
         assert_eq!(TextDirection::from_ooxml("tb"), TextDirection::Horizontal);
         assert_eq!(TextDirection::from_ooxml("lrTbV"), TextDirection::Horizontal);
         assert_eq!(TextDirection::from_ooxml("é?"), TextDirection::Horizontal);

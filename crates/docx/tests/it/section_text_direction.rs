@@ -68,6 +68,28 @@ fn section_text_direction_round_trips_in_schema_order() {
     assert_eq!(again, dirs);
 }
 
+/// `btLrV` turns a cell up, as `tbRlV` turns it down; both save under their plain names.
+#[test]
+fn cell_vertical_glyph_directions_read_as_turned() {
+    let cell = |dir: &str| {
+        format!(
+            r#"<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/><w:textDirection w:val="{dir}"/></w:tcPr><w:p><w:r><w:t>{dir}</w:t></w:r></w:p></w:tc>"#
+        )
+    };
+    let body = format!(
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl><w:p/>"#,
+        cell("btLrV"),
+        cell("tbRlV")
+    );
+    let d = craft_docx::read(&docx(&body)).unwrap();
+    let table = d.body.iter().find_map(|b| b.as_table()).expect("a table");
+    let dirs: Vec<TextDirection> = table.rows[0].cells.iter().map(|c| c.props.text_direction).collect();
+    assert_eq!(dirs, vec![TextDirection::Up, TextDirection::Down]);
+    let xml = document_xml(&craft_docx::write(&d).unwrap());
+    assert!(xml.contains(r#"<w:textDirection w:val="btLr"/>"#), "{xml}");
+    assert!(xml.contains(r#"<w:textDirection w:val="tbRl"/>"#), "{xml}");
+}
+
 #[test]
 fn explicit_horizontal_direction_is_kept_in_sections_and_cells() {
     let body = r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/><w:textDirection w:val="lrTb"/></w:tcPr><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:t>Body</w:t></w:r></w:p><w:sectPr><w:textDirection w:val="lrTb"/></w:sectPr>"#;

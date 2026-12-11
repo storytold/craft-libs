@@ -27,11 +27,12 @@ pub enum TextDirection {
 
 impl TextDirection {
     /// The direction an OOXML `ST_TextDirection` value names (transitional and strict names).
-    /// The East Asian vertical layouts turn like `Down`; unknown values are horizontal.
+    /// The East Asian vertical layouts turn like `Down`, `btLrV` (the upward one, as Word's binary
+    /// format names it) like `Up`; unknown values are horizontal.
     pub fn from_ooxml(v: &str) -> TextDirection {
         match v {
             "tbRl" | "tbRlV" | "tbLrV" | "rl" | "rlV" | "lrV" => TextDirection::Down,
-            "btLr" | "lr" => TextDirection::Up,
+            "btLr" | "btLrV" | "lr" => TextDirection::Up,
             _ => TextDirection::Horizontal,
         }
     }
