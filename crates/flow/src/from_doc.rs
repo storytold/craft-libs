@@ -45,6 +45,13 @@ fn effective(styles: &craft_wordmodel::styles::StyleSheet, cp: &CharProps) -> Ch
     out
 }
 
+/// Whether a run with `props` is hidden: its own statement, or its character style chain's (the
+/// paragraph style is left out, as in [`effective`]). A run hidden by its style is hidden text
+/// just as one hidden directly is.
+pub fn is_hidden(styles: &craft_wordmodel::styles::StyleSheet, props: &CharProps) -> bool {
+    effective(styles, props).hidden == Some(true)
+}
+
 fn fmt_of(styles: &craft_wordmodel::styles::StyleSheet, cp: &CharProps, in_code: bool) -> Fmt {
     let e = effective(styles, cp);
     let code = !in_code && e.font.as_deref().is_some_and(is_mono);
@@ -105,6 +112,13 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
         if e.color == Some(TextColor::Auto) {
             x.color = Some(TextColor::Auto);
         }
+        // Hidden is not one of `Fmt`'s fields: it lives in the run's extra, so the style's
+        // hidden is resolved here, the run's own statement standing over it. A format with no
+        // character stylesheet then writes the run as hidden, and its objects stay out too.
+        let hidden = effective(&doc.styles, props).hidden;
+        if hidden != x.hidden {
+            x.hidden = hidden;
+        }
     }
     // A size stated without a complex-script size leaves the complex size to what is above it
     // (a style's, or this size where none says one): said where it isn't this size, since a
@@ -127,7 +141,8 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
 /// into it: what a format with no character stylesheet writes, as the run's own formatting. The
 /// style is the base and the run's direct formatting stands over it, turning a property off where
 /// it says so. `None` when the run carries no character style of the document. The rest of the
-/// run's extra formatting is left as it is.
+/// run's extra formatting, hidden included (which [`Fmt`] has no field for), is left as the
+/// run's formatting resolved it.
 pub fn with_char_style(styles: &craft_wordmodel::styles::StyleSheet, f: &Fmt) -> Option<Fmt> {
     let id = f.extra.as_ref()?.style.as_deref()?;
     let base = fmt_of(styles, &CharProps { style: Some(id.to_string()), ..Default::default() }, false);

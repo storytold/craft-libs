@@ -2454,6 +2454,50 @@ fn a_picture_in_hidden_text_is_not_exported() -> Result<(), String> {
     Ok(())
 }
 
+/// A run hidden by its character style exports as hidden text, as one hidden directly does: the
+/// writer has no character stylesheet, so the style's hidden is written as the run's own.
+#[test]
+fn a_run_hidden_by_its_character_style_exports_hidden() {
+    let doc = styled_run_doc("Hidden", CharProps { hidden: Some(true), ..Default::default() }, CharProps::default());
+    let rtf = export(&doc);
+    assert!(rtf.contains("\\v "), "the style's hidden text is written as hidden: {rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    assert_eq!(props_at(first_para(&back), 1).hidden, Some(true), "{:?}", first_para(&back).runs);
+}
+
+/// A picture in a run hidden by its character style stays out of the saved file, as one in
+/// directly hidden text does: the writer has no hidden state for a picture, so it would show.
+#[test]
+fn a_picture_in_a_style_hidden_run_is_not_exported() -> Result<(), String> {
+    use craft_wordmodel::styles::{Style, StyleKind};
+    let pixels = image::RgbaImage::from_pixel(1, 1, image::Rgba([40, 80, 160, 255]));
+    let mut png = Vec::new();
+    pixels.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    let hex: String = png.iter().map(|b| format!("{b:02x}")).collect();
+    let src = format!("{{\\rtf1\\ansi Vis A {{\\pict\\pngblip\\picwgoal1440\\pichgoal720 {hex}}} B End\\par}}");
+    let d = import(src.as_bytes())?;
+    assert!(export(&d).contains("\\pict"), "a visible picture is written");
+    let mut p = first_para(&d).clone();
+    for r in &mut p.runs {
+        r.props.style = Some("Hidden".into());
+    }
+    let mut styles = (*d.styles).clone();
+    styles.upsert(Style {
+        id: "Hidden".into(),
+        name: "Hidden".into(),
+        kind: StyleKind::Character,
+        chr: CharProps { hidden: Some(true), ..Default::default() },
+        ..Default::default()
+    });
+    let mut doc = d.clone();
+    doc.body = vec![craft_wordmodel::para_block(p)];
+    doc.styles = std::sync::Arc::new(styles);
+    let rtf = export(&doc);
+    assert!(rtf.contains("\\v "), "the hidden text is written as hidden: {rtf}");
+    assert!(!rtf.contains("\\pict"), "the hidden picture is not written: {rtf}");
+    Ok(())
+}
+
 /// A direct subscript stands over a superscript character style.
 #[test]
 fn a_direct_subscript_stands_over_a_superscript_style() {

@@ -94,17 +94,18 @@ fn mark_doc(doc: &Document) -> Option<(Document, Vec<Mark>)> {
     Some((d, m.marks))
 }
 
-/// `bl` without the objects (pictures, drawings…) that sit in hidden runs; none when it has no
-/// such object. The flow keeps the objects of hidden text it keeps, and the writer gives an
-/// object no hidden state of its own, so a hidden picture would be written as a visible one.
-fn without_hidden_objects(bl: &Blocks, depth: usize) -> Option<Blocks> {
+/// `doc`'s `bl` without the objects (pictures, drawings…) that sit in hidden runs; none when it
+/// has no such object. The flow keeps the objects of hidden text it keeps, and the writer gives
+/// an object no hidden state of its own, so a hidden picture would be written as a visible one.
+/// A run hidden by its character style counts, as it is written hidden.
+fn without_hidden_objects(doc: &Document, bl: &Blocks, depth: usize) -> Option<Blocks> {
     let changed: Vec<Option<Arc<Block>>> = bl
         .iter()
         .map(|b| match &**b {
             Block::Para(p) => {
                 let offs: Vec<usize> = p
                     .run_ranges()
-                    .filter(|(_, props)| props.hidden == Some(true))
+                    .filter(|(_, props)| model::is_hidden(&doc.styles, props))
                     .flat_map(|(r, _)| {
                         let text = p.text.get(r.clone()).unwrap_or_default();
                         text.char_indices().filter(|(_, c)| *c == craft_wordmodel::para::OBJ).map(|(i, _)| r.start + i).collect::<Vec<_>>()
@@ -124,7 +125,7 @@ fn without_hidden_objects(bl: &Blocks, depth: usize) -> Option<Blocks> {
                 let mut t = t.clone();
                 let mut any = false;
                 for c in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
-                    if let Some(blocks) = without_hidden_objects(&c.blocks, depth + 1) {
+                    if let Some(blocks) = without_hidden_objects(doc, &c.blocks, depth + 1) {
                         c.blocks = blocks;
                         any = true;
                     }
@@ -962,7 +963,7 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
     let doc = marked.as_ref().unwrap_or(doc);
     // Hidden text is written with `\v`, but an object has no hidden state in the writer: the
     // objects of hidden runs stay out, as they did before the flow kept hidden text.
-    let shown = without_hidden_objects(&doc.body, 0).map(|body| {
+    let shown = without_hidden_objects(doc, &doc.body, 0).map(|body| {
         let mut d = doc.clone();
         d.body = body;
         d
