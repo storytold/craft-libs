@@ -823,8 +823,12 @@ pub(crate) fn pressed_outside_window(ctx: &Context, id: Id, window: ViewportId, 
     let Some(opened) = overlay::appeared_at(ctx, id) else { return false };
     let frame = pass::root_frame_nr(ctx);
     let presses = shared(ctx, |shared| shared.presses.clone());
+    // A press carries the root's pass, the layer the pass of its own window: in the root the two order within a
+    // frame, in another window only the root frames do. There a press counts from the frame after the layer
+    // appeared, so the press that opened it (or any earlier one) never closes it.
+    let after = |at: (u64, u64)| if window == ViewportId::ROOT { at > opened } else { at.0 > opened.0 };
     presses.into_iter().any(|(viewport, button, at)| {
-        at > opened
+        after(at)
             && (at.0 == frame || at.0 + 1 == frame)
             && (any_button || button == egui::PointerButton::Primary)
             && !in_family(ctx, viewport, window)

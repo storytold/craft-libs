@@ -3257,6 +3257,45 @@ fn a_menu_of_a_palette_level_document_window_closes_on_a_press_in_the_main_windo
     assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "the press in the main window closes the menu");
 }
 
+/// The press in the main window that opens a menu of a document window does not close it, though the document
+/// window, shown later, has run fewer passes than the main window: presses and the menu are ordered by root frame.
+#[trial]
+fn a_main_window_press_that_opens_a_document_window_menu_leaves_it_open() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    let document = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(400.0, 300.0));
+    let closed = RefCell::new(Vec::new());
+    let shown = Cell::new(false);
+    let open = Cell::new(false);
+    let frame = |root: Vec<Event>| {
+        windows.child_info(ViewportInfo { inner_rect: Some(document), outer_rect: Some(document), focused: Some(false), ..ViewportInfo::default() });
+        windows.frame(root, vec![], |ui| {
+            if shown.get() {
+                Palette::new("document", Some(WindowSpec::document().level(WindowLevel::Palette))).show(ui, |ui, _| {
+                    if open.get() {
+                        Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("menu").show(ui, |_, _| {});
+                    }
+                });
+            }
+        })
+    };
+    let at = Pos2::new(20.0, 20.0);
+    for _ in 0..8 {
+        frame(vec![]);
+    }
+    shown.set(true);
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    frame(vec![moved(at)]);
+    open.set(true);
+    frame(vec![press(at), release(at)]);
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    assert_eq!(*closed.borrow(), [], "the press that opened the menu leaves it open");
+}
+
 /// An absorbing menu of the root closes on secondary and middle presses that also reach the palette beside it.
 #[trial]
 fn an_absorbing_root_menu_closes_on_other_buttons_in_a_palette() {
