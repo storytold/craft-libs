@@ -51,6 +51,12 @@ pub fn write_bundle(session: &Session, limits: BundleLimits) -> Result<(Vec<u8>,
     let mut total = 0u64;
 
     for source in &mut fresh.sources {
+        // Refuse a recording whose samples alone exceed the limit before a paged source is read in full.
+        if let Some(media) = fresh.pool.media(source.id) {
+            let samples = (media.frames() as u64).saturating_mul(u64::from(media.channels())).saturating_mul(4);
+            let (mut next_count, mut next_total) = (count, total);
+            account(&mut next_count, &mut next_total, usize::try_from(samples).unwrap_or(usize::MAX), limits)?;
+        }
         let Some(audio) = fresh.pool.get(source.id) else {
             // A source whose audio exists but cannot be read must not be left out silently.
             if fresh.pool.media(source.id).is_some() {
@@ -70,6 +76,12 @@ pub fn write_bundle(session: &Session, limits: BundleLimits) -> Result<(Vec<u8>,
         account(&mut count, &mut total, bytes.len(), limits)?;
         zip.add(&target, &bytes, Compression::Stored).map_err(|e| BundleError::Invalid(e.to_string()))?;
         names.insert(target.clone());
+        // Bundle export encodes a new float WAV. Retain the input identity as provenance.
+        source.reference = Default::default();
+        let input_identity = source.media_identity.take();
+        if source.original_media_identity.is_none() {
+            source.original_media_identity = input_identity;
+        }
         source.path = target;
         source.unsaved = false;
         source.format = FileFormat::Wav;
@@ -208,6 +220,15 @@ mod tests {
             frames: samples.len() as u64,
             sample_rate: 48_000,
             format: FileFormat::Other,
+            media_identity: Some(crate::MediaIdentity::Mxf {
+                file_package_umid: [1; 32],
+                aaf_source_slot: Some(1),
+                mxf_track_id: Some(2),
+                material_package_umid: Some([2; 32]),
+            }),
+            original_media_identity: None,
+            // Linked in place and verified: the bundle's copy is neither.
+            reference: crate::SourceReference { external: true, digest: Some([3; 32]), location: None },
             time_reference: 0,
             unsaved: true,
         });
@@ -218,6 +239,9 @@ mod tests {
         assert_eq!(source.path, "Audio Files/Lead _ take_.wav");
         assert_eq!(source.format, FileFormat::Wav);
         assert!(!source.unsaved);
+        assert_eq!(source.media_identity, None);
+        assert_eq!(source.original_media_identity, session.sources[0].media_identity);
+        assert_eq!(source.reference, crate::SourceReference::default(), "the bundle's WAV is managed and not yet verified");
 
         let (text, files) = read_bundle(&bytes, DEFAULT_BUNDLE_LIMITS).unwrap();
         let parsed = Session::from_json(&text).unwrap();
@@ -249,6 +273,9 @@ mod tests {
             frames: 1000,
             sample_rate: 48_000,
             format: FileFormat::Other,
+            media_identity: None,
+            original_media_identity: None,
+            reference: Default::default(),
             time_reference: 0,
             unsaved: false,
         });
@@ -285,6 +312,9 @@ mod tests {
             frames: 1000,
             sample_rate: 48_000,
             format: FileFormat::Other,
+            media_identity: None,
+            original_media_identity: None,
+            reference: Default::default(),
             time_reference: 0,
             unsaved: false,
         });
@@ -298,6 +328,45 @@ mod tests {
         assert!(session.pool.get(id).is_none() && session.pool.media(id).unwrap().ready_full().is_none(), "the cached copy is not served");
         let error = write_bundle(&session, DEFAULT_BUNDLE_LIMITS).unwrap_err();
         assert!(error.to_string().contains("Lav: audio cannot be read"), "{error}");
+    }
+
+    #[test]
+    fn a_paged_source_over_the_size_limit_is_refused_before_it_is_read() {
+        use crate::{FileFormat, MonoReader, PagedAudio, PoolAudio, Source, SourceId};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Debug)]
+        struct Counted(Arc<AtomicUsize>);
+        impl MonoReader for Counted {
+            fn read(&self, start: usize, frames: usize) -> std::io::Result<Vec<f32>> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(vec![0.0; frames.min(1000 - start)])
+            }
+        }
+        let reads = Arc::new(AtomicUsize::new(0));
+        let id = SourceId(9);
+        let mut session = Session::default();
+        session.sources.push(Source {
+            id,
+            name: "Long".into(),
+            path: "/Volumes/Shuttle/long.mxf".into(),
+            channels: 1,
+            frames: 1000,
+            sample_rate: 48_000,
+            format: FileFormat::Other,
+            media_identity: None,
+            original_media_identity: None,
+            reference: Default::default(),
+            time_reference: 0,
+            unsaved: false,
+        });
+        session.pool.insert(id, PoolAudio::Paged(Arc::new(PagedAudio::new(48_000, 1000, Box::new(Counted(reads.clone()))).unwrap())));
+        // 1000 mono float frames need 4000 bytes of samples, more than the 1000-byte limit.
+        let limits = BundleLimits { bytes: 1000, ..DEFAULT_BUNDLE_LIMITS };
+        let error = write_bundle(&session, limits).unwrap_err();
+        assert!(error.to_string().contains("too large to save"), "{error}");
+        assert_eq!(reads.load(Ordering::Relaxed), 0, "the recording was read before the size check");
     }
 
     #[test]

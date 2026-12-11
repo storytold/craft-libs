@@ -11,4 +11,5 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+memchr = "2.8"
 thiserror = { workspace = true }
