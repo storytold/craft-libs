@@ -1476,8 +1476,8 @@ type NameFn = dyn Fn(&str) -> Option<PresetError> + Send;
 /// asks the app for a printer list with [`take_refresh`](Self::take_refresh) and takes the list
 /// with [`listen`](Self::listen).
 ///
-/// With [`held_ok`](Self::held_ok), Print files its answer for the app ([`take_ok`](Self::take_ok)) and waits disabled
-/// until [`answer_ok`](Self::answer_ok): `Ok` closes the dialog with the held answer at the next pass, `Err` shows the
+/// With [`held_ok`](Self::held_ok), Print and Done file their answer for the app ([`take_ok`](Self::take_ok)), and Print
+/// waits disabled until [`answer_ok`](Self::answer_ok): `Ok` closes the dialog with the held answer at the next pass, `Err` shows the
 /// reason under the rows until a setting or a value changes, and [`release_ok`](Self::release_ok) takes the held answer
 /// back without a reason.
 pub struct HostedPrint {
@@ -1980,6 +1980,13 @@ impl StackDialog for HostedPrint {
         }
         self.requests.extend(requests);
         match (finish, closed) {
+            // A held dialog files Done for the app, as `choice: "done"` does, and closes once the app accepts it.
+            (Some(PrintFinish::Done), _) if self.hold => {
+                if !self.held.is_waiting() {
+                    self.held.file(self.answer(PrintFinish::Done));
+                }
+                None
+            }
             (Some(finish), _) => Some(DialogResult::Ok(self.answer(finish))),
             (None, Some(CloseReason::Activated)) if finish_held => Some(self.held.finish().map_or(DialogResult::Cancel, DialogResult::Ok)),
             (None, Some(_)) => Some(DialogResult::Cancel),

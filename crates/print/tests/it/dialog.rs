@@ -426,6 +426,33 @@ fn a_withdrawn_print_enables_print_again_with_the_values_kept() {
     assert!(on_print(&host, HostedPrint::take_ok).flatten().is_some(), "the next Print files again");
 }
 
+/// Done on a held dialog files its answer for the app once, as `choice: "done"` does, and keeps the dialog open until
+/// the app accepts it; the dialog then closes with Done and the settings it showed.
+#[trial]
+fn done_on_a_held_dialog_files_its_answer_for_the_app() {
+    let twice = Rc::new(Cell::new(false));
+    let (mut fixture, host) = held_print(&twice);
+    let grayscale = fixture.by_label("Grayscale").expect("the Grayscale check box");
+    fixture.click(&grayscale).idle(4);
+    let done = fixture.by_label("Done").expect("the Done button");
+    twice.set(true);
+    fixture.click(&done);
+    twice.set(false);
+    fixture.idle(4);
+    let filed = on_print(&host, HostedPrint::take_ok).flatten().expect("Done files the held answer");
+    assert_eq!(filed.finish, PrintFinish::Done);
+    assert!(filed.settings.grayscale, "the held answer has the shown settings");
+    assert!(on_print(&host, HostedPrint::take_ok).flatten().is_none(), "the answer is filed once");
+    assert!(host.borrow().is_open::<HostedPrint>(), "a held Done keeps the dialog open until the app answers");
+    assert_eq!(host.borrow().held_state(dialog_id("print")), Some(HeldOk::Waiting));
+
+    on_print(&host, |dialog| dialog.answer_ok(Ok(())));
+    fixture.idle(4);
+    let answered = host.borrow_mut().take::<HostedPrint>().and_then(DialogResult::ok).expect("the accepted Done closes the dialog");
+    assert_eq!(answered.finish, PrintFinish::Done);
+    assert!(answered.settings.grayscale, "the dialog closes with the held answer");
+}
+
 /// Letter paper in points.
 const LETTER: Vec2 = Vec2::new(612.0, 792.0);
 
