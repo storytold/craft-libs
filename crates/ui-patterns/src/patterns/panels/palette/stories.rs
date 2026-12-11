@@ -1,6 +1,6 @@
 //! Stories of `CommandPalette`: PhotoCraft's menu commands and tools, with no command run yet and with three run.
 
-use super::{CommandPalette, PaletteFace};
+use super::{CommandPalette, PaletteFace, PaletteState};
 use crate::buttons::Button;
 use crate::contract::{Bind, Show as _};
 use crate::list::CommandHighlight;
@@ -161,8 +161,40 @@ fn command_palette_hidden_home(ui: &mut Ui, data: &mut StoryData) -> StoryOutput
 /// footer counts the 50 listed of all.
 #[story(CommandPalette<'static>, covers = [], drive = Drive::Never, title = "Many results", commands = commands)]
 fn command_palette_many_results(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    // PLAN: the sheet has the story data type "a"; the query is the palette's own session memory, which story data cannot set.
-    palette(ui, data, MANY.as_slice(), Vec::new())
+    let mut open = *data.value("open", false);
+    if crate::contract::clicked(&Button::new("Search commands").show(ui).response) {
+        open = true;
+    }
+    let env = crate::runtime::env::Env::of(ui);
+    let view = env.view();
+    let index = SearchIndex::new(&view, &MANY, &Synonyms::of(&view.words::<SearchWords>()));
+    let initial = PaletteState { query: "a".into(), ..PaletteState::default() };
+    let out = CommandPalette::new("Command palette", &MANY, &index, Bind::bound(&mut open)).state(data.bind("search", initial)).show(ui);
+    *data.value("open", false) = open;
+    StoryOutput::from(out)
+}
+
+/// A host-provided query remains editable in either face; both show the same public state binding.
+#[story(CommandPalette<'static>, covers = [], drive = Drive::Never, title = "Bound search", commands = commands)]
+fn command_palette_bound_state(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut open = *data.value("open", false);
+    if crate::contract::clicked(&Button::new("Open command search").show(ui).response) {
+        open = true;
+    }
+    let env = crate::runtime::env::Env::of(ui);
+    let view = env.view();
+    let index = SearchIndex::new(&view, &ENTRIES, &Synonyms::of(&view.words::<SearchWords>()));
+    let mut state = data.value("search", PaletteState::default()).clone();
+    let face = if *data.value("in place", false) { PaletteFace::InPlace } else { PaletteFace::Dialog };
+    if crate::contract::clicked(&Button::new("Switch search face").show(ui).response) {
+        let in_place = data.value("in place", false);
+        *in_place = !*in_place;
+    }
+    let out = CommandPalette::new("Command palette", &ENTRIES, &index, Bind::bound(&mut open)).face(face).state(Bind::bound(&mut state)).show(ui);
+    let readout = format!("Query: {}. Selected row: {:?}", state.query, state.selected);
+    *data.value("search", PaletteState::default()) = state;
+    *data.value("open", false) = open;
+    StoryOutput::from(out).readout(readout)
 }
 
 /// The active row under `CommandHighlight::Hover`: the hover tint with the row's own ink, as an app sets it at its root
