@@ -218,15 +218,25 @@ pub(crate) fn number_change<C>(events: EditEvents<Option<f64>>, change: impl Fn(
 }
 
 /// The leading field's event as a change: a number is a fixed leading, and the blank the field holds for Auto over a
-/// mixed size is Auto, so an edit's before (and a cancelled edit's) stays Auto. A field cleared by the edit is no
-/// change: its gesture ends as a cancel, which takes back the numbers it proposed on the way.
-fn leading_change(events: EditEvents<Option<f64>>) -> EditEvents<CharacterChange> {
+/// mixed size is Auto. An edit's before is the leading the row `holds`: over Auto that is Auto, not the size × 120 %
+/// the field shows for it, so a cancelled edit restores Auto. A field cleared by the edit is no change: its gesture
+/// ends as a cancel, which takes back the numbers it proposed on the way.
+fn leading_change(events: EditEvents<Option<f64>>, holds: Option<Leading>) -> EditEvents<CharacterChange> {
     let leading = |value: Option<f64>| CharacterChange::Leading(value.map_or(Leading::Auto, |points| Leading::Fixed(points as f32)));
+    let before = |shown: Mixed<Option<f64>>| match (holds, shown) {
+        (Some(Leading::Auto), _) => Mixed::Same(CharacterChange::Leading(Leading::Auto)),
+        (_, Mixed::Same(value)) => Mixed::Same(leading(value)),
+        (_, Mixed::Mixed) => Mixed::Mixed,
+    };
     events
         .into_iter()
         .filter_map(|event| match event {
-            EditEvent::Commit { id, before, after: None, .. } => Some(EditEvent::cancel(id, CancelReason::Unchanged, Some(before)).map(leading)),
-            event if matches!(event.value(), Some(None)) => None,
+            EditEvent::Begin { id, before: shown, label, doc_key, .. } => Some(EditEvent::begin(id, before(shown), label, doc_key)),
+            EditEvent::Commit { id, before: shown, after: None, .. } => Some(EditEvent::cancel(id, CancelReason::Unchanged, Some(before(shown)))),
+            EditEvent::Commit { id, before: shown, after, .. } => Some(EditEvent::commit(id, before(shown), leading(after))),
+            EditEvent::Cancel { id, reason, before: shown, .. } => Some(EditEvent::cancel(id, reason, shown.map(before))),
+            EditEvent::Set { after: None, .. } => None,
+            EditEvent::Set { before: shown, after, label, doc_key, .. } => Some(EditEvent::set(before(shown), leading(after), label, doc_key)),
             event => Some(event.map(leading)),
         })
         .collect()
@@ -305,7 +315,7 @@ pub(crate) fn leading_row_keyed(
     let auto_over_mixed_size = leading == Some(Leading::Auto) && size.is_none();
     let row = LengthRow { label: words.leading.clone(), side, value, range: LEADING_RANGE, presets, disabled: None };
     let (event, picked) = lengths.row_shown(ui, row, key, auto_over_mixed_size);
-    let mut edits: Vec<_> = leading_change(event).into_iter().collect();
+    let mut edits: Vec<_> = leading_change(event, leading).into_iter().collect();
     if picked == Some(NumberPick::Choice(AUTO_ROW)) {
         edits.push(picked_event(CharacterChange::Leading(Leading::Auto), words.leading.as_str()));
     }

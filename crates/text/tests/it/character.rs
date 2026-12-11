@@ -422,6 +422,13 @@ fn an_edit_over_auto_leading_reports_auto_as_its_before() {
 /// that leaves the leading Auto: a caller that applied the live updates gets the fixed leading taken back.
 #[trial]
 fn a_cleared_edit_over_auto_leading_ends_back_at_auto() {
+    // A mixed size (the field blank, "(Auto)") and one size (the field showing 36 × 120 % = 43.2).
+    for size in [None, Some(36.0)] {
+        cleared_edit_over_auto_leading_ends_back_at_auto(size);
+    }
+}
+
+fn cleared_edit_over_auto_leading_ends_back_at_auto(size: Option<f32>) {
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -429,7 +436,7 @@ fn a_cleared_edit_over_auto_leading_ends_back_at_auto() {
     use craft_text::ui::character::CharacterChange;
     use egui::{Key, Modifiers};
 
-    let values = CharacterValues { size: None, leading: Some(Leading::Auto), ..CharacterValues::default() };
+    let values = CharacterValues { size, leading: Some(Leading::Auto), ..CharacterValues::default() };
     let edits = Rc::new(RefCell::new(Vec::new()));
     let sink = edits.clone();
     let mut fixture = Fixture::new(move |ui| {
@@ -463,8 +470,8 @@ fn a_cleared_edit_over_auto_leading_ends_back_at_auto() {
         }
     }
     let events = edits.borrow().clone();
-    assert!(matches!(last, Some(EditEvent::Commit { .. } | EditEvent::Cancel { .. })), "the gesture ends: {events:?}");
-    assert_eq!(held, Leading::Auto, "the leading is Auto again: {events:?}");
+    assert!(matches!(last, Some(EditEvent::Commit { .. } | EditEvent::Cancel { .. })), "{size:?}: the gesture ends: {events:?}");
+    assert_eq!(held, Leading::Auto, "{size:?}: the leading is Auto again: {events:?}");
 }
 
 #[trial]
