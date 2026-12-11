@@ -311,6 +311,7 @@ Grouped by gallery level, then shape, then name.
 | `craft_behavior::selection` | Selection models: what a collection's selection holds and how a change applies to it |
 | `craft_behavior::sense` | The library's sense set, for a root or a part |
 | `craft_behavior::sizing` | `Proposal`, `Metrics` and `ControlMetrics`: what a measure call is asked and what a style gives it to add |
+| `craft_behavior::spatial_layout` | A reusable spatial row layout |
 | `craft_behavior::typing` | `TypingRun<C>`: the draft, rejected text, commit, cancel, escape rule and limits of a text part (18.2) |
 | `craft_behavior::value` | The value core of chapter 10: the bound every value type meets, `Mixed`, edit events and the list a pass's events fold into |
 | `craft_behavior::value_drag` | `ValueDrag`: the drag maths of sliders, dials, scrubbing number fields and rulers, written once (8.7) |
