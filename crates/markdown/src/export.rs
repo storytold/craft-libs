@@ -74,6 +74,9 @@ enum Mark {
     Bold,
     Italic,
     Strike,
+    Sup,
+    Sub,
+    Highlight,
 }
 
 /// Inline spans → Markdown with properly nested markers.
@@ -94,12 +97,12 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
     for i in inlines.iter() {
         match i {
             Inline::Text(t, f) => {
-                let has_emph = f.bold || f.italic || f.strike;
+                let has_emph = f.bold || f.italic || f.strike || f.sup || f.sub || f.background.is_some();
                 if has_emph && !f.code {
                     let core = t.trim_matches([' ', '\t', '\n']);
                     let lead = &t[..t.len() - t.trim_start_matches([' ', '\t', '\n']).len()];
                     let trail = &t[t.trim_end_matches([' ', '\t', '\n']).len()..];
-                    let plain = Fmt { bold: false, italic: false, strike: false, ..f.clone() };
+                    let plain = Fmt { bold: false, italic: false, strike: false, sup: false, sub: false, background: None, ..f.clone() };
                     if !lead.is_empty() {
                         pieces.push((lead.to_string(), plain.clone(), None));
                     }
@@ -166,8 +169,18 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
                 link = Some(l);
             }
         }
-        let want: Vec<Mark> =
-            [(f.bold, Mark::Bold), (f.italic, Mark::Italic), (f.strike, Mark::Strike)].iter().filter(|x| x.0).map(|x| x.1).collect();
+        let want: Vec<Mark> = [
+            (f.bold, Mark::Bold),
+            (f.italic, Mark::Italic),
+            (f.strike, Mark::Strike),
+            (f.sup, Mark::Sup),
+            (f.sub && !f.sup, Mark::Sub),
+            (f.background.is_some(), Mark::Highlight),
+        ]
+        .iter()
+        .filter(|x| x.0)
+        .map(|x| x.1)
+        .collect();
         let body = if f.code {
             if in_table { code_span(&text.replace('|', "\\|")) } else { code_span(&text) }
         } else {
@@ -252,6 +265,9 @@ fn marker(m: Mark) -> &'static str {
         Mark::Bold => "**",
         Mark::Italic => "*",
         Mark::Strike => "~~",
+        Mark::Sup => "^",
+        Mark::Sub => "~",
+        Mark::Highlight => "==",
     }
 }
 

@@ -978,3 +978,20 @@ fn a_quoted_items_further_paragraph_keeps_the_list() {
     let html = craft_html::doc::export(&d);
     assert_eq!(html.matches("<ol").count(), 1, "one list: {html}");
 }
+
+#[test]
+fn superscript_subscript_and_highlight_round_trip() {
+    let md = "Area = 3.75 \u{00d7} 10^6^ m^2^, and C + O~2~ \u{2192} CO~2~.\n\nThis is ==highlighted== and ~~struck~~ text.\n";
+    let inlines = parse_inlines(md, &Fmt::default(), 0, &Refs::default());
+    assert!(inlines.iter().any(|i| matches!(i, Inline::Text(t, f) if t == "6" && f.sup && !f.sub)));
+    assert!(inlines.iter().any(|i| matches!(i, Inline::Text(t, f) if t == "2" && f.sub && !f.sup && !f.strike)));
+    assert!(inlines.iter().any(|i| matches!(i, Inline::Text(t, f) if t == "highlighted" && f.background == Some(craft_wordmodel::Rgb(255, 255, 0)))));
+    assert!(inlines.iter().any(|i| matches!(i, Inline::Text(t, f) if t == "struck" && f.strike && !f.sub)));
+    assert!(inlines.iter().any(|i| matches!(i, Inline::Text(t, f) if t.contains("Area = 3.75") && f.background.is_none())));
+
+    let d = import(md);
+    let out = export(&d);
+    assert!(out.contains("10^6^") && out.contains("m^2^"), "{out}");
+    assert!(out.contains("O~2~") && out.contains("CO~2~"), "{out}");
+    assert!(out.contains("==highlighted==") && out.contains("~~struck~~"), "{out}");
+}
