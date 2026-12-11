@@ -306,6 +306,9 @@ impl Parse<'_> {
             let right = if op == '+' { right } else { right.negated() };
             left = match (left, right) {
                 (Amount::Number(left), Amount::Number(right)) => Amount::Number(left + right),
+                (Amount::Measure { number: left, factor }, Amount::Measure { number: right, factor: right_factor }) if factor == right_factor => {
+                    Amount::Measure { number: left + right, factor }
+                }
                 (left, right) => Amount::Base(left.base(bare) + right.base(bare)),
             };
         }
@@ -330,6 +333,7 @@ impl Parse<'_> {
                 // A unit after the last of some plain numbers is the unit of their product or quotient.
                 (Amount::Number(left), Amount::Measure { number, factor }) => Amount::Measure { number: apply(left, number), factor },
                 (Amount::Number(left), Amount::Base(right)) if !divide => Amount::Base(left * right),
+                (Amount::Measure { number, factor }, Amount::Number(right)) => Amount::Measure { number: apply(number, right), factor },
                 (left, Amount::Number(right)) => Amount::Base(apply(left.base(bare), right)),
                 (left, right) => Amount::Base(apply(left.base(bare), right.base(bare))),
             };
@@ -387,7 +391,12 @@ impl Parse<'_> {
                 self.tag = unit.tag;
                 match unit.rest {
                     Some(rest) if self.peek().is_some_and(|c| digit(c).is_some() || c == reader.decimal) => {
-                        Ok(Amount::Base(number * unit.factor + rest * self.number()?))
+                        let remainder = self.number()?;
+                        if remainder == 0.0 {
+                            Ok(Amount::Measure { number, factor: unit.factor })
+                        } else {
+                            Ok(Amount::Base(number * unit.factor + rest * remainder))
+                        }
                     }
                     _ => Ok(Amount::Measure { number, factor: unit.factor }),
                 }
@@ -683,6 +692,38 @@ mod tests {
         let split = Reader::new().split_unit("p", 12.0, 1.0, 0);
         near(&split, "1/2p", 6.0);
         near(&split, "60/2p6", 2.0);
+    }
+
+    #[test]
+    fn scalar_operations_preserve_a_grouped_units_interpretation() {
+        let reader = Reader::new().bare(0.5).unit_tagged("in", 72.0, 4);
+        for text in ["144/(2in*1)", "144/(2in/1)", "144/(2in*100%)", "144/(2in/100%)", "144/(1*(2in))"] {
+            assert_eq!(reader.read(text, None), reader.read("144/(2in)", None), "{text}");
+        }
+        assert_eq!(reader.read("72in/(2in*1)", None), Ok(36.0));
+        assert_eq!(reader.read("*2/1", Some(10.0)), Ok(20.0));
+        assert_eq!(reader.read("12*2/1", None), Ok(12.0));
+        assert_eq!(reader.read_tagged("144/(2in*1)", None).map(|(_, tag)| tag), Ok(None));
+    }
+
+    #[test]
+    fn a_sum_in_one_unit_preserves_a_grouped_units_interpretation() {
+        let reader = Reader::new().unit("in", 72.0).unit("pt", 1.0);
+        for text in ["144/(1in+1in)", "144/(3in-1in)", "144/(1in+(2in-1in))"] {
+            assert_eq!(reader.read(text, None), reader.read("144/(2in)", None), "{text}");
+        }
+        assert_eq!(reader.read("144/(1in+72pt)", None), Ok(1.0));
+        assert_eq!(reader.read("144pt/(1in+1in)", None), Ok(1.0));
+    }
+
+    #[test]
+    fn a_zero_split_remainder_preserves_the_omitted_remainders_interpretation() {
+        let reader = Reader::new().split_unit("p", 12.0, 1.0, 0);
+        for text in ["24/2p0", "24/(2p0)", "24/(2p0*1)", "24/(2p0/1)"] {
+            assert_eq!(reader.read(text, None), reader.read("24/2p", None), "{text}");
+        }
+        assert_eq!(reader.read("60/2p6", None), Ok(2.0));
+        assert_eq!(reader.read("2p0", None), reader.read("2p", None));
     }
 
     /// Gujarati, Bengali, Tamil and Thai digits read as ASCII digits do, in numbers, units and expressions; one number
