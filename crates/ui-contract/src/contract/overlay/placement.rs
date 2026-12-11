@@ -2,7 +2,7 @@
 
 use super::host::{Layer, LayerMemory, memory_slot};
 use super::opener::{Opening, opener_anchor};
-use super::place::{Anchor, OverlayFit, Place, ViewportShare};
+use super::place::{Anchor, FloatPlace, OverlayFit, Place, ViewportShare};
 use super::props::Overlay;
 use crate::runtime::egui::areas::{self};
 use crate::runtime::env::Env;
@@ -145,6 +145,11 @@ impl Overlay {
     pub(crate) fn opened_in(&self, env: &Env) -> Overlay {
         let shell = self.rank.is_modal() || matches!(self.rank, crate::runtime::overlay::Rank::Window);
         let mut overlay = if shell && region_for(env, self).is_some() { self.in_region() } else { self.clone() };
+        // Read the caller's current place before the host restores saved placement. A saved move alone must not
+        // lift the opening cap, and public field updates must behave like the place builder.
+        if matches!(self.place, Place::Float(FloatPlace { pos: Some(_), .. })) {
+            overlay.opening_height = None;
+        }
         // design: allow[style/token-read](an overlay has no style: the layer runtime turns its most-width role into points in the theme the layer opens in)
         overlay.most_points = overlay.most_width.map(|role| role.points(env.tokens.tokens()));
         overlay

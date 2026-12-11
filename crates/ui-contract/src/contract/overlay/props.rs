@@ -485,9 +485,6 @@ impl Overlay {
 
     /// Sets where it sits. A float given a position opens from its content without a dialog's opening height.
     pub fn place(mut self, place: Place) -> Overlay {
-        if let Place::Float(FloatPlace { pos: Some(_), .. }) = place {
-            self.opening_height = None;
-        }
         self.place = place;
         self
     }
@@ -757,4 +754,45 @@ pub struct PlacementChange {
     /// The move continues a press that went down outside the overlay and was handed to its move band
     /// ([`Overlay::continue_move`]): a drag the host began elsewhere (a panel's tab) that the layer carries on.
     pub continued: bool,
+}
+
+#[cfg(feature = "suite")]
+pub(crate) mod opening_height_tests {
+    use super::{Overlay, OverlayFit, Pos2, Vec2};
+    use crate::testing::trial;
+
+    #[trial]
+    fn a_dialog_opening_cap_gives_way_when_the_window_cannot_leave_a_gap() {
+        let overlay = Overlay::dialog().fit(OverlayFit::Resizable);
+        let room = Vec2::new(800.0, 600.0);
+        let gap = 20.0;
+        let capped = overlay.capped_size(room, gap);
+        assert!(capped.y < room.y && room.y - capped.y > 2.0 * gap);
+        assert_eq!(capped.x, room.x, "the opening cap only limits height");
+        let short = Vec2::new(room.x, gap);
+        assert_eq!(overlay.capped_size(short, gap), short, "a window without room for gaps offers its whole height");
+    }
+
+    #[trial]
+    fn a_dialog_opening_cap_respects_minimums_and_explicit_sizes() {
+        let mut overlay = Overlay::dialog().fit(OverlayFit::Resizable);
+        let room = Vec2::new(800.0, 600.0);
+        let gap = 20.0;
+        let capped = overlay.capped_size(room, gap);
+        overlay.size_limits.min.y = (capped.y + room.y) / 2.0;
+        let raised = overlay.capped_size(room, gap);
+        assert!(raised.y > capped.y && raised.y < room.y, "a minimum can exceed the opening cap");
+        overlay.size_limits.min.y = room.y * 2.0;
+        assert_eq!(overlay.capped_size(room, gap), room, "an oversized minimum stays inside the window");
+        overlay.size_limits.min = Vec2::ZERO;
+        overlay.size = Some(room);
+        assert_eq!(overlay.capped_size(room, gap), room, "an explicit size lifts the cap");
+        overlay.size = None;
+        overlay.placed_at = Some(Pos2::ZERO);
+        assert_eq!(overlay.capped_size(room, gap), room, "an explicit placed position lifts the cap");
+        overlay.placed_at = None;
+        assert_eq!(overlay.capped_size(room, gap), capped, "removing explicit geometry restores the cap");
+        overlay.opening_height = None;
+        assert_eq!(overlay.capped_size(room, gap), room, "an uncapped layer receives the whole room");
+    }
 }
