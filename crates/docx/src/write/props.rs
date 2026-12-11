@@ -616,18 +616,43 @@ fn tblpr_inner(w: &mut W, t: &TableProps) {
     }
 }
 
-/// `w:trPr` (when the row has any), with a tracked change last as for [`tblpr`].
-pub fn trpr(w: &mut W, r: &RowProps, change: Option<&ChangeAttrs>) {
-    if let Some(x) = &r.exceptions {
-        tblprex(w, x);
+/// Track-change attributes prepared by the story writer for one row or cell.
+pub struct TableChanges {
+    pub ins: Option<ChangeAttrs>,
+    pub del: Option<ChangeAttrs>,
+    pub format: Option<ChangeAttrs>,
+    pub exception: Option<ChangeAttrs>,
+}
+
+impl TableChanges {
+    fn write_structure(&self, w: &mut W, ins: &str, del: &str) {
+        if let Some(a) = &self.ins {
+            empty_change(w, ins, a);
+        }
+        if let Some(a) = &self.del {
+            empty_change(w, del, a);
+        }
     }
-    let change = change.zip(r.fmt_change.as_ref());
+}
+
+/// `w:trPr` (when the row has any), with a tracked change last as for [`tblpr`].
+pub fn trpr(w: &mut W, r: &RowProps, changes: &TableChanges) {
+    if let Some(x) = &r.exceptions {
+        w.open("w:tblPrEx", &[]);
+        tblprex_inner(w, x);
+        if let (Some(a), Some(ch)) = (&changes.exception, &x.fmt_change) {
+            change_el(w, "w:tblPrExChange", "w:tblPrEx", a, |w| tblprex_inner(w, &ch.old));
+        }
+        w.close("w:tblPrEx");
+    }
+    let change = changes.format.as_ref().zip(r.fmt_change.as_ref());
     let gaps = r.grid_before > 0 || r.grid_after > 0 || r.w_before.is_some() || r.w_after.is_some();
-    if r.height.is_none() && !r.header && !r.cant_split && !gaps && change.is_none() {
+    if r.height.is_none() && !r.header && !r.cant_split && !gaps && change.is_none() && changes.ins.is_none() && changes.del.is_none() {
         return;
     }
     w.open("w:trPr", &[]);
     trpr_inner(w, r);
+    changes.write_structure(w, "w:ins", "w:del");
     if let Some((a, ch)) = change {
         change_el(w, "w:trPrChange", "w:trPr", a, |w| trpr_inner(w, &ch.old));
     }
@@ -635,8 +660,7 @@ pub fn trpr(w: &mut W, r: &RowProps, change: Option<&ChangeAttrs>) {
 }
 
 /// `w:tblPrEx`: only the properties the row overrides (it takes no style, float or look).
-fn tblprex(w: &mut W, t: &TableProps) {
-    w.open("w:tblPrEx", &[]);
+fn tblprex_inner(w: &mut W, t: &TableProps) {
     if let Some(p) = t.width_pct {
         w.empty("w:tblW", &[("w:w", &n(round(p.clamp(0.0, 1000.0) * 50.0))), ("w:type", "pct")]);
     } else if let Some(v) = t.width {
@@ -660,7 +684,6 @@ fn tblprex(w: &mut W, t: &TableProps) {
     if let Some(m) = &t.cell_margins {
         margins(w, "w:tblCellMar", m);
     }
-    w.close("w:tblPrEx");
 }
 
 fn trpr_inner(w: &mut W, r: &RowProps) {
@@ -693,10 +716,11 @@ fn trpr_inner(w: &mut W, r: &RowProps) {
 }
 
 /// `w:tcPr`, with a tracked change last as for [`tblpr`].
-pub fn tcpr(w: &mut W, c: &CellProps, change: Option<&ChangeAttrs>) {
+pub fn tcpr(w: &mut W, c: &CellProps, changes: &TableChanges) {
     w.open("w:tcPr", &[]);
     tcpr_inner(w, c);
-    if let (Some(a), Some(ch)) = (change, &c.fmt_change) {
+    changes.write_structure(w, "w:cellIns", "w:cellDel");
+    if let (Some(a), Some(ch)) = (&changes.format, &c.fmt_change) {
         change_el(w, "w:tcPrChange", "w:tcPr", a, |w| tcpr_inner(w, &ch.old));
     }
     w.close("w:tcPr");

@@ -15,14 +15,46 @@ use crate::runtime::memory::sub;
 use crate::runtime::windows::{self, ResizeEdge, WindowAction, WindowHit};
 use crate::runtime::{keys, pointer};
 use crate::style::UiTokens;
-use craft_behavior::{CursorIcon, GesturePhase, HitLevel, HitPriority, PartKey, PointerEvent, PressPhase};
-use craft_host::target::{Caps, WindowChrome, WindowState};
+use craft_behavior::{CursorIcon, GesturePhase, HitLevel, HitPriority, PartKey, PointerEvent, PointerKind, PressPhase};
+use craft_host::target::{Caps, Os, WindowChrome, WindowState};
 use craft_keymap::{Chord, Key, Mods};
 use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
+use std::sync::Arc;
 
 pub(crate) use crate::runtime::pointer::MOVE_BAND;
 
 const GRIP: PartKey = PartKey::new("resize_grip");
+
+/// The automation keys a host gives the access nodes of a window or layer mount's move band and resize grips
+/// (`ContainerProps::window_keys`): a floating dock window's sources, which scripts find by the host's names. Each key
+/// goes whole on the node of its part; a part with no key, or with no node (no name), carries none.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct WindowKeys {
+    /// The key of the move band.
+    pub band: Option<Arc<str>>,
+    /// The key of each resize grip, by the edge or corner it moves.
+    pub grips: Vec<(ResizeEdge, Arc<str>)>,
+}
+
+impl WindowKeys {
+    /// Keys from `band` for the move band and from `grip` for the grip of each edge and corner the body step stands.
+    pub fn new(band: Option<Arc<str>>, mut grip: impl FnMut(ResizeEdge) -> Option<Arc<str>>) -> Self {
+        let grips = GRIPS
+            .iter()
+            .filter_map(|&(dx, dy, _)| {
+                let edge = edge_of(dx, dy);
+                Some((edge, grip(edge)?))
+            })
+            .collect();
+        WindowKeys { band, grips }
+    }
+
+    /// The key of the grip that moves `edge`.
+    fn grip(&self, edge: ResizeEdge) -> Option<&Arc<str>> {
+        self.grips.iter().find(|(at, _)| *at == edge).map(|(_, key)| key)
+    }
+}
 
 /// Which move and resize parts of the body step stand for the OS window of `viewport` (16.3, 21.2): the one rule
 /// every move band and grip of an OS window reads. Both need a frame the app draws (the chrome is not `Native`). The
@@ -171,8 +203,12 @@ struct WindowMove {
     at: Rect,
     /// The OS moves the window and the app follows the system pointer ([`Caps::OS_MOVES_TRACKED`]).
     tracked: bool,
-    /// The pointer has passed the click distance from the press, and the move is reported. A tracked move is handed
-    /// to the OS on the press, and stays a click, which moves and docks nothing, until then.
+    mouse: bool,
+    /// The OS took the move from the press (macOS): a cancel leaves the window where the OS put it. Every other move
+    /// puts the window back where it began on a cancel.
+    from_press: bool,
+    /// The pointer has passed the click distance from the press, and the move is reported. A tracked move on macOS is
+    /// handed to the OS on the press, and stays a click, which moves and docks nothing, until then.
     begun: bool,
 }
 
@@ -655,10 +691,14 @@ impl BodyHooks<'_> {
     /// The move of an OS window whose app runs it (`Overlay::moved_by_app`): a drag of the move band keeps the
     /// pressed point under the pointer, and each step is reported through `placement_changed` as a layer's move is,
     /// from Begin to Commit or Cancel. Where the platform tracks the OS's moves ([`Caps::OS_MOVES_TRACKED`]) the OS
-    /// moves the window, from the press: `StartMove` hands it the press event, which a later pass no longer has. The
-    /// window is where the system pointer is less the pressed point, and the move is reported once the pointer has
-    /// passed the click distance, so a click on the band moves and docks nothing; it ends with the release the window
-    /// host adds once the system tells the button is up. Elsewhere the move starts past the click distance, the app
+    /// moves the window. On macOS it takes the move from the press: `StartMove` hands it the press event, which a later
+    /// pass no longer has, and the move is reported once the pointer has passed the click distance, so a click on the
+    /// band moves and docks nothing. On Windows the move starts past the click distance: the app puts the pressed point
+    /// under the pointer, then hands the mouse move to the OS. Touch and pen contacts stay app-controlled. The move
+    /// ends with the OS window's final rect on the release the window host adds once the system tells the button is
+    /// up (or the one the OS sends). A release that comes while the system still holds the button is the OS
+    /// canceling the move (Escape in the Windows move loop): the window goes back to where the move began, and the
+    /// move ends with Cancel. Elsewhere the move starts past the click distance, the app
     /// moves the window to this pass's pointer, relative to where the window reports itself, and Escape puts it back.
     /// The drag's desktop pointer is the pressed point of the window where the move put it.
     fn window_move(&mut self, viewport: ViewportId, core: &mut CxCore<'_>) {
@@ -672,23 +712,32 @@ impl BodyHooks<'_> {
         let change = |rect: Rect, phase: GesturePhase| PlacementChange { rect, phase, pointer: None, kind: PlacementKind::Move, continued: false };
         let pointer_of = |moving: &WindowMove| moving.at.min + inset + moving.grab;
         let Some(mut moving) = self.mode.moving else {
-            let tracked = windows::shell_of(&ctx, viewport).caps.contains(Caps::OS_MOVES_TRACKED);
-            let mut moving = WindowMove { grab: Vec2::ZERO, start: outer, at: outer, tracked, begun: !tracked };
+            let shell = windows::shell_of(&ctx, viewport);
+            let mouse = pointer::pass_pointer(&ctx).frame.as_ref().is_some_and(|frame| frame.kind == PointerKind::Mouse);
+            let tracked = shell.caps.contains(Caps::OS_MOVES_TRACKED) && mouse;
+            // AppKit's drag takes the press event. The Windows move loop starts from the pointer and needs the button
+            // held, so it is handed the move once the drag has started.
+            let from_press = tracked && shell.os == Os::Mac;
+            let mut moving = WindowMove { grab: Vec2::ZERO, start: outer, at: outer, tracked, mouse, from_press, begun: !from_press };
             match phase {
-                PressPhase::Down { start, .. } if tracked => {
+                PressPhase::Down { start, .. } if from_press => {
                     moving.grab = start.origin.to_vec2();
                     windows::act(&ctx, viewport, WindowAction::StartMove);
                 }
-                PressPhase::DragStart { start, pos, .. } if !tracked => {
+                PressPhase::DragStart { start, pos, .. } if !from_press => {
                     moving.grab = start.origin.to_vec2();
                     self.reports.push(change(outer, GesturePhase::Begin));
                     // As every later step: from the system pointer where the platform tells it (see below).
-                    moving.at = match windows::system_pointer(&ctx) {
+                    moving.at = match mouse.then(|| windows::system_pointer(&ctx)).flatten() {
                         Some(pointer) => Rect::from_min_size(pointer - moving.grab - inset, outer.size()),
                         None => outer.translate(pos - start.origin),
                     };
                     windows::act(&ctx, viewport, WindowAction::SetOuterPosition(moving.at.min));
                     self.reports.push(change(moving.at, GesturePhase::Update));
+                    // The window is now under the pointer with the pressed point, and the OS moves it from there.
+                    if tracked {
+                        windows::act(&ctx, viewport, WindowAction::StartMove);
+                    }
                 }
                 _ => return,
             }
@@ -696,18 +745,35 @@ impl BodyHooks<'_> {
             self.mode.moving = Some(moving);
             return;
         };
+        let pressed = matches!(phase, PressPhase::Down { .. } | PressPhase::Drag { .. } | PressPhase::Held { .. } | PressPhase::DragStart { .. });
+        // A release that comes while the system still holds the button ended a move the OS ran without the button's
+        // release: Escape canceled the Windows move loop, which put the window back where the loop began.
+        let os_canceled = moving.tracked && !pressed && !matches!(phase, PressPhase::Cancel { .. }) && windows::system_primary_held(&ctx);
         let ended = match phase {
             PressPhase::Cancel { .. } => Some(GesturePhase::Cancel),
-            PressPhase::Down { .. } | PressPhase::Drag { .. } | PressPhase::Held { .. } | PressPhase::DragStart { .. } => None,
+            _ if pressed => None,
+            _ if os_canceled => Some(GesturePhase::Cancel),
             // A release, or a press that ended in a pass the container did not run.
             _ => Some(GesturePhase::Commit),
         };
         if let Some(ended) = ended {
-            if ended == GesturePhase::Cancel && !moving.tracked {
+            if ended == GesturePhase::Cancel && !moving.from_press {
                 windows::act(&ctx, viewport, WindowAction::SetOuterPosition(moving.start.min));
                 moving.at = moving.start;
+            } else if moving.tracked && moving.begun {
+                moving.at = outer;
+            } else if moving.begun
+                && !moving.mouse
+                && let PressPhase::Release { pos, .. } = phase
+            {
+                let to = facts.inner.min + (pos.to_vec2() - moving.grab) - inset;
+                if to != moving.at.min {
+                    windows::act(&ctx, viewport, WindowAction::SetOuterPosition(to));
+                    moving.at = Rect::from_min_size(to, moving.at.size());
+                }
             } else if moving.begun
                 && !moving.tracked
+                && moving.mouse
                 && let Some(to) = windows::system_pointer(&ctx).map(|pointer| pointer - moving.grab - inset).filter(|to| *to != moving.at.min)
             {
                 // The release lands the window where the pointer let go, past the last pass that moved it.
@@ -722,10 +788,10 @@ impl BodyHooks<'_> {
             return;
         }
         let to = if moving.tracked {
-            // AppKit sends no pointer events while it moves the window: the next pass reads the system pointer again.
+            // The OS sends no pointer events while it moves the window: the next pass reads the system pointer again.
             crate::runtime::egui::repaint::request(&ctx);
             host.desktop_pointer().map(|pointer| pointer - moving.grab - inset)
-        } else if let Some(pointer) = windows::system_pointer(&ctx) {
+        } else if let Some(pointer) = moving.mouse.then(|| windows::system_pointer(&ctx)).flatten() {
             // The system pointer is in desktop points and does not depend on where the window is, so the window lands
             // with the pressed point under it whatever moves the platform has applied by now. A pointer event is
             // relative to the window as it was when the system sent it; the window moves between passes, so a place
@@ -814,19 +880,29 @@ impl BodyHooks<'_> {
             Mount::Layer(overlay) | Mount::Viewport { fallback: overlay, .. } => overlay.movable && stands.band,
             _ => props.header.is_some_and(|header| header.band == crate::contract::DragBand::Move) && stands.band,
         };
-        // A layer's band reaches its frame's edges; an OS window's stays in its header, clear of the edges the
-        // platform hit-tests for resizing.
-        let band = move_band(props, regions, rect, os.is_none() && !moves_window);
+        // A layer's band reaches its frame's edges, and so does the band of a viewport mount in an OS window of its own:
+        // the window's whole top strip moves it, as a title bar does, and its edges and corners still resize it, for an
+        // edge wins over a drag area in the hit test (`CaptionRegions::hit`) and a grip lies over the band
+        // (photocraft#22763). Another OS window's band (an app shell's title row) stays in its header.
+        let own_window = os.is_some() && matches!(&props.mount, Mount::Viewport { .. });
+        let band = move_band(props, regions, rect, (os.is_none() && !moves_window) || own_window);
         if props.header.is_some() && movable && band.is_positive() {
             // The band lies under the line's own parts and children, like the reorder band, so they keep their presses.
             // On a window the OS frames (macOS `Inset`) it keeps the arrow, as an OS title bar does: the OS's resize
             // areas cover its ends and top edge, and a cursor set over them fights the OS's.
             let moved = os.or(moves_window.then(|| pass::current_viewport(&ctx)));
             let os_bar = moved.is_some_and(|viewport| windows::shell_of(&ctx, viewport).window.chrome == WindowChrome::Inset);
+            let band_name = props.move_name.as_ref().map(|name| at.env.resolve(name).as_str().to_owned());
             let hand = at.env.get::<crate::contract::MoveBandCursor>() == crate::contract::MoveBandCursor::Hand;
             let mut part = pcx.part(MOVE_BAND, band).sense(craft_behavior::Sense::DRAG).pointer_only(reason);
             if !os_bar && hand {
                 part = part.cursor(CursorIcon::Grab).drag_cursor(CursorIcon::Grabbing);
+            }
+            if let Some(name) = band_name {
+                part = part.node(crate::runtime::access::Role::BUTTON, name);
+            }
+            if let Some(key) = &props.window_keys.band {
+                part = part.full_key(key.clone());
             }
             if let Some(hit) = exclusive(WindowHit::Move).or(moves_window.then_some(WindowHit::Move)) {
                 part.exclusive(hit);
@@ -885,6 +961,10 @@ impl BodyHooks<'_> {
                 Some(name) => part.node(crate::runtime::access::Role::SPLITTER, name.as_str()),
                 None => part,
             };
+            let part = match props.window_keys.grip(edge_of(dx, dy)) {
+                Some(key) => part.full_key(key.clone()),
+                None => part,
+            };
             // The grips of a window its caller sizes are the app's (`window_resize`), never the platform's.
             if let Some(hit) = exclusive(WindowHit::Resize(edge_of(dx, dy))).filter(|_| !caller_sizes) {
                 part.exclusive(hit);
@@ -919,7 +999,8 @@ impl BodyHooks<'_> {
 
 /// The move band of a container whose header drags: an inline header's band spans the header's whole line (header,
 /// body and end region), beneath the line's children, so every free point of the line drags; a header on a line of
-/// its own is the band. With `to_edges` (a layer: a dialog, a floating group) a header on a line of its own drags
+/// its own is the band. With `to_edges` (a layer: a dialog, a floating group; or a dialog in an OS window of its own) a
+/// header on a line of its own drags
 /// from the frame's top and side edges down to where the body starts, so the padding around the title moves the
 /// layer as a title bar does, not only the title's line (photocraft#17112).
 fn move_band(props: &ContainerProps, regions: &Regions, rect: Rect, to_edges: bool) -> Rect {
