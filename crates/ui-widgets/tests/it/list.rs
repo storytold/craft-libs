@@ -3693,6 +3693,45 @@ fn a_selected_row_lays_its_tint_over_the_selection_and_another_row_shows_none() 
     assert!(filled_with(&rig(false).frame_shapes(), TINT).is_empty(), "a row without a tint paints none");
 }
 
+/// A selected job card's tint stays on the card's painted body: it leaves the gap the card keeps above itself as it is.
+#[trial]
+fn a_selected_job_cards_tint_stays_on_its_body() {
+    use craft_behavior::Selection;
+    use craft_ui::contract::Bind;
+    use craft_ui::list::ProgressLayout;
+    use craft_ui::style::DataColor;
+    const TINT: egui::Color32 = egui::Color32::from_rgba_premultiplied(128, 0, 0, 128);
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(NAMES[*key]));
+        let list = List::new("Jobs").selection(Bind::given(Selection::single(1)));
+        let _ = list.show_items(ui, &source, &mut |key, _| {
+            ListRow::new(NAMES[*key]).detail("40 %").progress(0.4).progress_layout(ProgressLayout::Card).selected_tint(DataColor::new(TINT))
+        });
+    });
+    fixture.room(Vec2::new(300.0, 400.0));
+    fixture.settle();
+    let name = fixture.texts().iter().find(|run| run.text == NAMES[1]).map(|run| run.rect).expect("the name is painted");
+    let shapes = fixture.frame_shapes();
+    let tints = filled_with(&shapes, TINT);
+    assert_eq!(tints.len(), 1, "the selected card is tinted once: {tints:?}");
+    let mut fills = Vec::new();
+    fn rect_fills(shapes: &[egui::Shape], out: &mut Vec<egui::Rect>) {
+        for shape in shapes {
+            match shape {
+                egui::Shape::Rect(rect) if rect.fill.a() > 0 && rect.fill != TINT => out.push(rect.rect),
+                egui::Shape::Vec(inner) => rect_fills(inner, out),
+                _ => {}
+            }
+        }
+    }
+    rect_fills(&shapes, &mut fills);
+    // The widest fill under the name that is not the tint is the card.
+    let card = fills.iter().filter(|fill| fill.contains(name.center())).max_by(|a, b| a.width().total_cmp(&b.width())).copied().expect("a card under the name");
+    assert!(tints[0].top() >= card.top() - 0.5, "the tint starts at the card's body, not in the gap above it: {:?} on {card:?}", tints[0]);
+    assert!(card.expand(0.5).contains_rect(tints[0]), "the tint stays on the card: {:?} on {card:?}", tints[0]);
+}
+
 /// A selected option's tint keeps the option's rounded corners and stays inside its chosen outline.
 #[trial]
 fn a_selected_options_tint_keeps_its_rounded_corners_inside_its_outline() {

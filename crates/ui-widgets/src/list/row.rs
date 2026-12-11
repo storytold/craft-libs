@@ -473,7 +473,10 @@ pub struct ListRow<'a> {
     /// How the stripe is drawn.
     #[prop]
     pub(super) stripe_look: StripeLook,
-    /// The colour a selected row lays over its selected fill (`selected_tint`).
+    /// While the row is selected, `color` is laid over its selected fill, under its toggles, marks and text, inside a
+    /// layer row's outline: PhotoCraft's active layer in Quick Mask takes the overlay colour. A row that is not
+    /// selected looks as without it.
+    #[prop]
     pub(super) selected_tint: Option<crate::style::DataColor>,
     /// One outline per run in the divider stroke and `radius.control`, inside each row's rect, for the row at this place
     /// in a run of rows.
@@ -692,15 +695,6 @@ impl<'a> ListRow<'a> {
     #[must_use]
     pub fn stripe(mut self, color: crate::style::DataColor, width: crate::primitives::StrokeWidth) -> Self {
         self.stripe = Some((color, width));
-        self
-    }
-
-    /// While the row is selected, `color` is laid over its selected fill, under its toggles, marks and text, inside a
-    /// layer row's outline: PhotoCraft's active layer in Quick Mask takes the overlay colour. A row that is not
-    /// selected looks as without it.
-    #[must_use]
-    pub fn selected_tint(mut self, color: crate::style::DataColor) -> Self {
-        self.selected_tint = Some(color);
         self
     }
 
