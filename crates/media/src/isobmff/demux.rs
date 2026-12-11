@@ -697,8 +697,12 @@ fn decode_title_text(s: &[u8], left: &mut usize) -> Option<String> {
 fn track_title(payload: &[u8], left: &mut usize) -> Option<String> {
     if payload.len() >= 4 {
         let n = u16::from_be_bytes([payload[0], payload[1]]) as usize;
+        // A complete QuickTime string atom fills the payload exactly ([len][locale][text]).
+        // A plain payload whose first two bytes coincidentally encode a fitting length is
+        // longer than that, and stays plain: reading it as structured would drop its head
+        // (the four header bytes) and its tail (everything past byte 4+n).
         match payload.get(4..4 + n) {
-            Some(s) if n > 0 => decode_title_text(s, left),
+            Some(s) if n > 0 && payload.len() == 4 + n => decode_title_text(s, left),
             _ => decode_title_text(plain_title_bytes(payload), left),
         }
     } else {
@@ -907,6 +911,12 @@ mod track_title_tests {
         plain16.extend_from_slice(&[0x00, 0x00]);
         plain16.extend_from_slice(b"ignored");
         assert_eq!(track_title(&plain16, &mut left).as_deref(), Some("Game"));
+        // a long plain title from another muxer: its first two bytes ('AA' = 0x4141) happen
+        // to encode a fitting length, but the payload is longer than the claimed atom, so
+        // it stays plain and round-trips whole instead of losing head and tail
+        let long_plain = vec![b'A'; 18_000];
+        let mut big_left = 1 << 20;
+        assert_eq!(track_title(&long_plain, &mut big_left).map(|t| t.len()), Some(18_000));
         // empty stays absent, and an exhausted budget refuses the title
         assert_eq!(track_title(b"", &mut left), None);
         assert_eq!(track_title(b"\0", &mut left), None);
