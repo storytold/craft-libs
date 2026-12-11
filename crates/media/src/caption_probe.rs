@@ -22,7 +22,8 @@ const MAX_SAMPLES: usize = 131_072;
 
 /// Probe an entire, local media file supplied in memory. The caller can lower the 32 MiB
 /// input and AVC scan ceiling with `max_bytes`. Inventory limits are 64 tracks and
-/// 131,072 samples across tracks, with a 4 MiB MP4 movie-header limit.
+/// 131,072 samples across tracks, with a 4 MiB MP4 movie-header limit and a
+/// separate Matroska limit of 32,768 Clusters.
 /// This probe does not fetch external sources.
 pub fn probe(bytes: &[u8], max_bytes: usize) -> Coverage {
     let limit = max_bytes.min(32 * 1024 * 1024);
@@ -162,12 +163,7 @@ mod mp4 {
             if mapped_samples(mapping.get(8..)?, chunk_count)? != samples {
                 return None;
             }
-            let durations = box_of(stbl, b"stts")?.payload;
-            table_rows(durations, 8, samples)?;
-            let timed = durations.get(8..)?.as_chunks::<8>().0.iter().try_fold(0usize, |n, row| n.checked_add(word(row, 0)?))?;
-            if timed != samples {
-                return None;
-            }
+            timing_rows(box_of(stbl, b"stts")?.payload, samples)?;
             let descriptions = box_of(stbl, b"stsd")?.payload;
             let declared_descriptions = word(descriptions, 4)?;
             if declared_descriptions == 0 || declared_descriptions > super::MAX_TRACKS {
@@ -177,10 +173,12 @@ mod mp4 {
             if actual_descriptions != declared_descriptions {
                 return None;
             }
-            for (kind, width) in [(b"ctts", 8), (b"stss", 4)] {
-                if let Some(table) = unique_box(stbl, kind)? {
-                    table_rows(table.payload, width, samples)?;
-                }
+            if let Some(table) = unique_box(stbl, b"ctts")? {
+                timing_rows(table.payload, samples)?;
+            }
+            if let Some(table) = unique_box(stbl, b"stss")? {
+                // A present, empty stss is valid and identifies no sync samples.
+                counted_rows(table.payload, 4, samples)?;
             }
             tracks.push((entry.payload, samples));
         }
@@ -188,8 +186,19 @@ mod mp4 {
     }
 
     fn table_rows(bytes: &[u8], width: usize, limit: usize) -> Option<usize> {
+        let count = counted_rows(bytes, width, limit)?;
+        (count != 0).then_some(count)
+    }
+
+    fn counted_rows(bytes: &[u8], width: usize, limit: usize) -> Option<usize> {
         let count = word(bytes, 4)?;
-        (count != 0 && count <= limit && bytes.len() == 8 + count.checked_mul(width)?).then_some(count)
+        (count <= limit && bytes.len() == 8 + count.checked_mul(width)?).then_some(count)
+    }
+
+    fn timing_rows(bytes: &[u8], samples: usize) -> Option<()> {
+        table_rows(bytes, 8, samples)?;
+        let timed = bytes.get(8..)?.as_chunks::<8>().0.iter().try_fold(0usize, |n, row| n.checked_add(word(row, 0)?))?;
+        (timed == samples).then_some(())
     }
 
     fn mapped_samples(rows: &[u8], chunks: usize) -> Option<usize> {
@@ -445,6 +454,16 @@ mod mp4 {
         }
 
         #[test]
+        fn optional_timing_tables_distinguish_missing_runs_and_no_sync_samples() {
+            let timing = [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3];
+            assert_eq!(timing_rows(&timing, 2), Some(()));
+            assert_eq!(timing_rows(&timing, 3), None);
+            assert_eq!(timing_rows(&timing, 1), None);
+            assert_eq!(counted_rows(&[0; 8], 4, 2), Some(0));
+            assert_eq!(counted_rows(&[0; 9], 4, 2), None);
+        }
+
+        #[test]
         fn contradictory_chapter_and_caption_roles_are_unknown() {
             assert_eq!(subtitle_evidence(b"text", b"wvtt", Some(true), false), Some(true));
             assert_eq!(subtitle_evidence(b"text", b"wvtt", Some(true), true), None);
@@ -471,13 +490,21 @@ mod mkv {
     use super::{MAX_SAMPLES, MAX_TRACKS};
     use crate::matroska::ebml::{self, Children, Elem, Lacing};
     use crate::matroska::element_ids::{
-        BLOCK, BLOCK_GROUP, CLUSTER, CODEC_ID, ENCRYPTED_BLOCK, SEGMENT, SIMPLE_BLOCK, TRACK_ENTRY, TRACK_NUMBER, TRACK_TYPE, TRACKS,
+        BLOCK, BLOCK_GROUP, CHAPTER_ATOM, CHAPTERS, CLUSTER, CODEC_ID, CRC32, DOC_TYPE, EBML, EDITION_ENTRY, ENCRYPTED_BLOCK, SEEK, SEEK_HEAD,
+        SEEK_ID, SEEK_POSITION, SEGMENT, SIMPLE_BLOCK, TRACK_ENTRY, TRACK_NUMBER, TRACK_TYPE, TRACKS,
     };
     use crate::matroska::{OpenOptions, TrackKind};
 
+    const MAX_CLUSTERS: usize = 32_768;
+    // Match the shared reader's supported nesting for local chapters.
+    const MAX_CHAPTER_DEPTH: usize = 64;
+    const CHAPTER_SEGMENT_UUID: u32 = 0x6E67;
+    const CHAPTER_SEGMENT_EDITION_UID: u32 = 0x6EBC;
+
     pub(super) fn probe(bytes: &[u8]) -> Option<bool> {
+        check_doc_type(bytes)?;
         let segment = element(bytes, SEGMENT)?;
-        let table = element(segment, TRACKS)?;
+        let table = segment_tracks(segment)?;
         let mut counts = BTreeMap::new();
         visit(table, |entry| {
             if entry.id == TRACK_ENTRY {
@@ -488,7 +515,7 @@ mod mkv {
             }
             Some(())
         })?;
-        count_samples(segment, &mut counts, MAX_SAMPLES)?;
+        count_samples(segment, &mut counts, MAX_SAMPLES, MAX_CLUSTERS)?;
         let file = crate::matroska::open_with(bytes, &OpenOptions { verify_crc: true, ..OpenOptions::default() }).ok()?;
         if file.live || !file.indexed || !file.warnings.is_empty() || !file.crc_errors.is_empty() || file.tracks.len() != counts.len() {
             return None;
@@ -508,7 +535,11 @@ mod mkv {
             let track = tracks.next()?;
             let kind = element(entry.data, TRACK_TYPE)?;
             let codec = element(entry.data, CODEC_ID)?;
-            if track_number(entry.data)? != track.number || kind.len() != 1 || codec != track.codec_id.as_bytes() {
+            if track_number(entry.data)? != track.number
+                || kind.len() != 1
+                || TrackKind::from_type(ebml::uint(kind)) != track.kind
+                || codec != track.codec_id.as_bytes()
+            {
                 return None;
             }
             let samples = !track.samples.is_empty()
@@ -538,11 +569,91 @@ mod mkv {
         if present { Some(true) } else { (complete && audio).then_some(false) }
     }
 
-    fn count_samples(segment: &[u8], counts: &mut BTreeMap<u64, usize>, mut samples_left: usize) -> Option<()> {
+    fn check_doc_type(bytes: &[u8]) -> Option<()> {
+        let header = element(bytes, EBML)?;
+        let doc_type = element(header, DOC_TYPE)?.split(|&b| b == 0).next()?;
+        matches!(doc_type, b"matroska" | b"webm").then_some(())
+    }
+
+    fn segment_tracks(segment: &[u8]) -> Option<&[u8]> {
+        let mut tracks = None;
+        let mut chapters = None;
+        let mut seek_heads = Vec::new();
+        visit(segment, |child| {
+            match child.id {
+                TRACKS => {
+                    if tracks.replace(child).is_some() {
+                        return None;
+                    }
+                }
+                CHAPTERS => {
+                    if chapters.replace(child).is_some() {
+                        return None;
+                    }
+                }
+                SEEK_HEAD if seek_heads.len() < 2 => seek_heads.push(child),
+                EBML | SEGMENT | SEEK_HEAD => return None,
+                CRC32 if child.offset != 0 || ebml::verify_crc(segment) != Some(true) => return None,
+                _ => {}
+            }
+            Some(())
+        })?;
+        let tracks = tracks?;
+        // The shared reader can follow an indirect SeekHead. Check both physical
+        // SeekHeads before indexing, with Tracks and Chapters bound to this Segment.
+        for seek_head in &seek_heads {
+            validate_seek_head(*seek_head, tracks.offset, chapters.map(|c| c.offset), &seek_heads)?;
+        }
+        if let Some(chapters) = chapters {
+            visit(chapters.data, |edition| {
+                if edition.id != EDITION_ENTRY {
+                    return Some(());
+                }
+                visit(edition.data, |chapter| if chapter.id == CHAPTER_ATOM { local_chapter(chapter.data, 0) } else { Some(()) })
+            })?;
+        }
+        Some(tracks.data)
+    }
+
+    fn validate_seek_head(seek_head: Elem<'_>, tracks: usize, chapters: Option<usize>, seek_heads: &[Elem<'_>]) -> Option<()> {
+        visit(seek_head.data, |child| {
+            if child.id != SEEK {
+                return Some(());
+            }
+            let raw_id = element(child.data, SEEK_ID)?;
+            let (id, len) = ebml::read_id(raw_id)?;
+            let raw_position = element(child.data, SEEK_POSITION)?;
+            if len != raw_id.len() || !(1..=8).contains(&raw_position.len()) {
+                return None;
+            }
+            let position = usize::try_from(ebml::uint(raw_position)).ok()?;
+            match id {
+                TRACKS => (position == tracks).then_some(()),
+                CHAPTERS => (Some(position) == chapters).then_some(()),
+                SEEK_HEAD => (position != seek_head.offset && seek_heads.iter().any(|head| head.offset == position)).then_some(()),
+                _ => Some(()),
+            }
+        })
+    }
+
+    fn local_chapter(chapter: &[u8], depth: usize) -> Option<()> {
+        if depth > MAX_CHAPTER_DEPTH {
+            return None;
+        }
+        visit(chapter, |child| match child.id {
+            CHAPTER_SEGMENT_UUID | CHAPTER_SEGMENT_EDITION_UID => None,
+            CHAPTER_ATOM => local_chapter(child.data, depth + 1),
+            _ => Some(()),
+        })
+    }
+
+    fn count_samples(segment: &[u8], counts: &mut BTreeMap<u64, usize>, mut samples_left: usize, mut clusters_left: usize) -> Option<()> {
         visit(segment, |child| {
             if child.id != CLUSTER {
                 return Some(());
             }
+            // The index retains a record even when this Cluster contains no frames.
+            clusters_left = clusters_left.checked_sub(1)?;
             visit(child.data, |item| {
                 let block = match item.id {
                     SIMPLE_BLOCK => item.data,
@@ -561,8 +672,9 @@ mod mkv {
     fn block_frames(block: &[u8]) -> Option<(u64, usize)> {
         // Count frames from the header before indexing. The shared demuxer
         // validates the lace itself and its resulting sample counts must match.
-        let (number, len, reserved) = ebml::read_vint(block)?;
-        if number == 0 || reserved {
+        let (number, len, _) = ebml::read_vint(block)?;
+        // All-ones VINT data is reserved for element sizes, not block track numbers.
+        if number == 0 {
             return None;
         }
         let (&flags, body) = block.get(len + 2..)?.split_first()?;
@@ -608,11 +720,93 @@ mod mkv {
     mod tests {
         use super::*;
 
+        fn el(id: u32, data: &[u8]) -> Vec<u8> {
+            let mut bytes = Vec::new();
+            ebml::write_id(&mut bytes, id);
+            ebml::write_size(&mut bytes, data.len() as u64, 1);
+            bytes.extend_from_slice(data);
+            bytes
+        }
+
+        fn seek(id: u32, offset: u8) -> Vec<u8> {
+            let mut target = Vec::new();
+            ebml::write_id(&mut target, id);
+            el(SEEK, &[el(SEEK_ID, &target), el(SEEK_POSITION, &[offset])].concat())
+        }
+
+        #[test]
+        fn ebml_header_requires_one_supported_doc_type() {
+            assert_eq!(check_doc_type(&el(EBML, &el(DOC_TYPE, b"matroska"))), Some(()));
+            assert_eq!(check_doc_type(&el(EBML, &el(DOC_TYPE, b"webm\0"))), Some(()));
+            assert_eq!(check_doc_type(&el(EBML, &[])), None);
+            assert_eq!(check_doc_type(&el(EBML, &el(DOC_TYPE, b"unknown"))), None);
+            let duplicate = [el(DOC_TYPE, b"matroska"), el(DOC_TYPE, b"webm")].concat();
+            assert_eq!(check_doc_type(&el(EBML, &duplicate)), None);
+        }
+
+        #[test]
+        fn segment_crc_and_local_chapter_scope_are_checked() {
+            use crate::matroska::element_ids::{CHAPTER_TIME_START, CHAPTER_UID, EDITION_FLAG_ORDERED};
+
+            let track_table = el(TRACKS, &el(TRACK_ENTRY, &el(TRACK_NUMBER, &[1])));
+            let chapter = [el(CHAPTER_UID, &[1]), el(CHAPTER_TIME_START, &[0])].concat();
+            let local = el(CHAPTERS, &el(EDITION_ENTRY, &el(CHAPTER_ATOM, &chapter)));
+            let body = [track_table.clone(), local].concat();
+            let crc = el(CRC32, &ebml::crc32(&body).to_le_bytes());
+            assert!(segment_tracks(&body).is_some());
+            assert!(segment_tracks(&[crc.clone(), body.clone()].concat()).is_some());
+            let mut bad_crc = crc.clone();
+            *bad_crc.last_mut().unwrap() ^= 1;
+            assert!(segment_tracks(&[bad_crc, body.clone()].concat()).is_none());
+            assert!(segment_tracks(&[body.clone(), crc.clone()].concat()).is_none());
+            assert!(segment_tracks(&[crc.clone(), crc, body].concat()).is_none());
+
+            let reference = el(CHAPTER_SEGMENT_UUID, &[1; 16]);
+            let nested = el(CHAPTER_ATOM, &[chapter.clone(), reference].concat());
+            let outer = el(CHAPTER_ATOM, &[chapter, nested].concat());
+            let linked = el(CHAPTERS, &el(EDITION_ENTRY, &[el(EDITION_FLAG_ORDERED, &[1]), outer].concat()));
+            assert!(segment_tracks(&[track_table, linked].concat()).is_none());
+        }
+
+        #[test]
+        fn seek_targets_match_validated_top_level_offsets() {
+            let first = el(SEEK_HEAD, &[seek(TRACKS, 60), seek(CHAPTERS, 75), seek(SEEK_HEAD, 90)].concat());
+            let second = el(SEEK_HEAD, &seek(CLUSTER, 100));
+            let first = Children::new(&first).next().unwrap();
+            let mut second = Children::new(&second).next().unwrap();
+            second.offset = 90;
+            assert_eq!(validate_seek_head(first, 60, Some(75), &[first, second]), Some(()));
+            assert_eq!(validate_seek_head(first, 61, Some(75), &[first, second]), None);
+            assert_eq!(validate_seek_head(first, 60, None, &[first, second]), None);
+            assert_eq!(validate_seek_head(first, 60, Some(75), &[first]), None);
+        }
+
+        #[test]
+        fn cluster_budget_counts_clusters_without_blocks() {
+            use crate::matroska::element_ids::TIMESTAMP;
+            let first = el(CLUSTER, &el(TIMESTAMP, &[0]));
+            let second = el(CLUSTER, &el(TIMESTAMP, &[1]));
+            let segment = [first, second].concat();
+            let mut counts = BTreeMap::new();
+            assert_eq!(count_samples(&segment, &mut counts, 0, 2), Some(()));
+            assert_eq!(count_samples(&segment, &mut counts, 0, 1), None);
+        }
+
         #[test]
         fn block_inventory_reads_complete_headers_and_lace_counts() {
             assert_eq!(block_frames(&[0x81, 0, 0, 0, 0x10]), Some((1, 1)));
             assert_eq!(block_frames(&[0x81, 0, 0, 4, 1, 0x10, 0x20]), Some((1, 2)));
+            assert_eq!(block_frames(&[0xff, 0, 0, 0, 0x10]), Some((127, 1)));
+            assert_eq!(block_frames(&[0x80, 0, 0, 0, 0x10]), None);
             assert_eq!(block_frames(&[0x81, 0]), None);
+
+            let block = el(SIMPLE_BLOCK, &[0xff, 0, 0, 0x80, 0x10]);
+            let cluster = el(CLUSTER, &block);
+            let mut declared = BTreeMap::from([(127, 0)]);
+            assert_eq!(count_samples(&cluster, &mut declared, 1, 1), Some(()));
+            assert_eq!(declared.get(&127), Some(&1));
+            let mut undeclared = BTreeMap::from([(1, 0)]);
+            assert_eq!(count_samples(&cluster, &mut undeclared, 1, 1), None);
         }
     }
 }
