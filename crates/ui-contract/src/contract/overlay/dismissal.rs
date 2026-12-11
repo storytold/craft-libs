@@ -35,7 +35,15 @@ pub(super) fn dismissal(
     // A layer that stays open under a modal (an alert its own field raised) leaves the modal's presses and focus to it,
     // and its opener, blocked by the modal, is still there.
     let under_modal = !dismiss.modal && overlay::modal_above(ctx, layer.id);
-    if dismiss.anchor_gone && !under_modal && layer.overlay.opener.as_ref().is_some_and(|first| !first.active(ctx, None).0.enabled) {
+    // A disabled opener is gone, and so is one a scroll moved out of its view: the layer would hang from a rect no
+    // longer shown.
+    if dismiss.anchor_gone
+        && !under_modal
+        && layer.overlay.opener.as_ref().is_some_and(|first| {
+            let opener = first.active(ctx, None).0;
+            !opener.enabled || !opener.shown
+        })
+    {
         return Some(CloseReason::AnchorGone);
     }
     // A popup of the root window that closes on outside presses also closes on a press in another window of the app,
