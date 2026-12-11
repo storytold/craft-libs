@@ -26,7 +26,7 @@ pub struct LayerStyleDraft {
     pub blend_if_channel: usize,
     /// The Preview check box: whether the host shows the draft on the canvas. On by default.
     pub preview: bool,
-    /// The shadow drag in progress, from its press to its release.
+    /// The shadow or Satin drag in progress, from its press to its release.
     pub shadow_drag: Option<ShadowDrag>,
     /// The Gradient Overlay offset drag in progress, from its press to its release.
     pub gradient_drag: Option<GradientOffsetDrag>,
@@ -140,6 +140,16 @@ impl LayerStyleDraft {
         id
     }
 
+    /// Copies an instance above its source and selects the copy.
+    #[cfg(feature = "ui")]
+    pub(crate) fn copy_instance(&mut self, source: EffectId) {
+        let Some(at) = self.style.effects.iter().position(|effect| effect.id == source) else { return };
+        let mut copy = self.style.effects[at].clone();
+        copy.id = self.next_id();
+        self.page = LayerStylePage::Effect(copy.id);
+        self.style.effects.insert(at, copy);
+    }
+
     /// Removes instance `id`. When its page was selected, the selection moves to the first
     /// remaining instance of the same kind, else to the Styles page.
     // pc: crates/ui-egui/src/dialogs/layer_style.rs:476-491 `remove_instance` (falls back to
@@ -161,6 +171,25 @@ impl LayerStyleDraft {
             e.on = !e.on;
         }
         self.page = LayerStylePage::Effect(id);
+    }
+
+    /// Moves instance `id` `by` places among the instances of its kind (negative: up the list), the
+    /// bar under the effect list's arrows. Every instance keeps its own kind, check and parameters,
+    /// and the page stays where it is; the instances of a kind keep their run
+    /// ([`LayerStyle::effects`]). Nothing changes, and this returns false, when `id` is not in the
+    /// style or when it is already first or last of its kind, so its kind has no instance there.
+    // pc: crates/ui-egui/src/dialogs/layer_style.rs:1492-1500 `ids_of`, :1501-1514 `move_instance`
+    // (the arrows move the selected effect among those of its kind).
+    pub fn move_instance(&mut self, id: EffectId, by: isize) -> bool {
+        let Some(kind) = self.style.effect(id).map(|e| e.kind) else { return false };
+        // The places this kind's instances hold in `effects`, with their ids.
+        let slots: Vec<(usize, EffectId)> = self.style.effects.iter().enumerate().filter(|(_, e)| e.kind == kind).map(|(at, e)| (at, e.id)).collect();
+        let Some(here) = slots.iter().position(|(_, other)| *other == id) else { return false };
+        // The next place of the same kind; nothing when `id` is already first or last of it, where the arrow is greyed.
+        let Some(there) = here.checked_add_signed(by).and_then(|next| slots.get(next)) else { return false };
+        // Both places came out of `effects` itself, so the swap cannot run off the vector.
+        self.style.effects.swap(slots[here].0, there.0);
+        true
     }
 
     /// Sets parameter `key` of instance `id`. The shared light angle: when `key` is `angle` and
@@ -239,6 +268,53 @@ impl LayerStyleDraft {
         let Some((angle, distance)) = self.shadow_drag.and_then(|drag| drag.moved(total)) else {
             return false;
         };
+        let before = self.style.clone();
+        self.set_param(id, "angle", StyleValue::Number(angle));
+        self.set_param(id, "distance", StyleValue::Number(distance));
+        self.style != before
+    }
+
+    /// Whether a drag on the image moves the selected Satin's angle and distance.
+    pub fn drags_satin(&self) -> bool {
+        self.selected_kind() == Some(EffectKind::Satin)
+    }
+
+    /// Whether a drag on the image edits the selected page: a shadow's, a Satin's or a Gradient
+    /// Overlay's. The host passes the canvas gesture through the dialog on these pages.
+    pub fn drags_on_canvas(&self) -> bool {
+        self.drags_shadow() || self.drags_satin() || self.drags_gradient()
+    }
+
+    /// A drag on the image with a Satin page selected, as [`drag_shadow`](Self::drag_shadow) is for
+    /// a shadow: `defaults` are the Satin's spec defaults, `start` is the press (it records the
+    /// angle and distance shown) and `total` the pointer's movement since, in document pixels. The
+    /// values follow [`ShadowDrag::satin_moved`]. A Satin has no Use Global Light, so only this
+    /// instance changes. The drag shares [`shadow_drag`](Self::shadow_drag), which the host clears
+    /// on release. Returns whether the style changed; does nothing on other pages.
+    pub fn drag_satin(&mut self, defaults: &StyleParams, start: bool, total: [f64; 2]) -> bool {
+        let LayerStylePage::Effect(id) = self.page else {
+            return false;
+        };
+        if !self.drags_satin() {
+            return false;
+        }
+        let Some(instance) = self.style.effect(id) else {
+            return false;
+        };
+        let shown = instance.params.over(defaults);
+        let shown_angle = shown.number("angle").unwrap_or(19.0);
+        let shown_distance = shown.number("distance").unwrap_or(11.0);
+        if start || self.shadow_drag.is_none() {
+            self.shadow_drag = Some(ShadowDrag::begin(shown_angle, shown_distance));
+        }
+        let Some((angle, distance)) = self.shadow_drag.and_then(|drag| drag.satin_moved(total, shown_angle)) else {
+            return false;
+        };
+        // The values already shown (a press, or a drag back to where the page stands): write nothing,
+        // so a sparse instance does not gain explicit parameters it never had.
+        if angle == shown_angle && distance == shown_distance {
+            return false;
+        }
         let before = self.style.clone();
         self.set_param(id, "angle", StyleValue::Number(angle));
         self.set_param(id, "distance", StyleValue::Number(distance));
