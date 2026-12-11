@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pcap: endpoint counts represent frame ends
+
+- `Summary::endpoints` counts source and destination ends independently since #4474. A frame with the same IP at both
+  ends now adds two to that address instead of one. Consumers such as Craft Anything's packet summary should read
+  these counts as frame ends, not as distinct frames per address. This documentation change does not change the tally.
+
 ### macOS fullscreen changes that never start are undone
 
 - On macOS, a fullscreen change whose transition never starts is undone

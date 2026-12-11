@@ -1556,7 +1556,9 @@ pub struct Summary {
     pub protocols: Vec<Count>,
     /// Frames per full protocol stack (eth:ipv4:udp:dns).
     pub stacks: Vec<Count>,
-    /// Frames per IP address (source and destination each count once per frame).
+    /// IP frame ends per address: each decoded IP frame contributes one source and one destination.
+    /// If both addresses match, that address gets two counts from the same frame. This is not a
+    /// count of distinct frames containing the address, and an entry can exceed [`Self::packets`].
     pub endpoints: Vec<Count>,
     pub flows: Vec<Flow>,
     pub flows_untracked_frames: u64,
