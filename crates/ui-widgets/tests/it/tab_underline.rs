@@ -7,9 +7,7 @@ fn rect(x: f32) -> Rect {
     Rect::from_min_size(egui::pos2(x, 30.0), egui::vec2(40.0, 2.0))
 }
 fn frame(state: &mut SlidingUnderline, id: &str, x: f32, now: f64, motion: bool) -> UnderlineFrame {
-    let result = state.update(Id::unique(id), rect(x), now, 1.0, motion);
-    assert!(result.is_some(), "valid target rejected");
-    result.unwrap_or(UnderlineFrame { rect: Rect::NOTHING, moving: false })
+    state.update(Id::unique(id), rect(x), now, 1.0, motion).expect("valid target rejected")
 }
 #[trial]
 fn interrupted_selection_starts_at_the_displayed_marker_and_eventually_settles() {
@@ -19,7 +17,8 @@ fn interrupted_selection_starts_at_the_displayed_marker_and_eventually_settles()
     let midway = frame(&mut state, "b", 100.0, 1.5, true);
     assert!(midway.moving && midway.rect.left() > 0.0 && midway.rect.left() < 100.0);
     assert_eq!(frame(&mut state, "c", 200.0, 1.5, true).rect, midway.rect);
-    assert_eq!(frame(&mut state, "c", 200.0, 3.0, true), UnderlineFrame { rect: rect(200.0), moving: false });
+    let settled = frame(&mut state, "c", 200.0, 3.0, true);
+    assert_eq!((settled.rect, settled.moving), (rect(200.0), false));
 }
 #[trial]
 fn resize_motion_off_and_clock_reset_snap_without_leaving_stale_motion() {

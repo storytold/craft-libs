@@ -13,13 +13,13 @@ use super::layout::{
     Around, ArrangeSpacing, GridLayout, HeaderScroll, Slot, TailRow, TileGroup, Tiling, arrange, aspects_of, columns_in, fit_candidates,
     normalize_columns, slot_at,
 };
-use super::tile::AroundPicture;
-use super::{CaptionPlace, CaptionType, CardText, PictureEdge, Tile, TileActionPlace, TilePartEvent, TileZoom, ZoomStep};
+use super::tile::{AroundPicture, PictureLook};
+use super::{CaptionPlace, CaptionType, CardMark, CardText, PictureEdge, Tile, TileActionPlace, TilePartEvent, TileZoom, ZoomStep};
 use crate::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnKind, ColumnSpec, Common, Component,
     ContainerProps, Cx, DragPayload, DragPreview, DropKind, DropMark, DropTarget, EditResponse, Focus as _, ListDrag, Meta as _, NoValue, Notch,
-    Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowHeight, RowState, SelectMode, Show as _, Sizing, SpaceAction, SweepApply,
-    SweepStep, ToggleColumn, section_part,
+    Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowState, SelectMode, Show as _, Sizing, SpaceAction, SweepApply, SweepStep,
+    ToggleColumn, section_part,
 };
 use crate::controls::disclosure::Disclosure;
 use crate::list::{DropTest, ListRow, ListRowStyle, RowTest, ThumbSize, ToggleState};
@@ -217,6 +217,13 @@ pub struct TileGridStyle {
     insert_width: f32,
 }
 
+/// The card thumbnail's side at zoom 1, from the style in the env of `ui`: what a grid with no thumbnail size and no
+/// content cells takes as its picture side, whatever its other settings and its key type.
+pub fn card_picture_side(ui: &Ui) -> f32 {
+    let env = crate::runtime::env::Env::of(ui);
+    GridSizes::card_side(&StyleCx::of_env(ui.ctx(), &env))
+}
+
 /// The sizes the grid lays its tiles out with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct GridSizes {
@@ -233,25 +240,35 @@ struct GridSizes {
 }
 
 impl GridSizes {
-    fn of(
-        cx: &StyleCx<'_>,
-        card: bool,
-        text: CardText,
-        caption_type: CaptionType,
-        rows: RowHeight,
-        regular_card_padding: bool,
-        action_place: TileActionPlace,
-    ) -> GridSizes {
-        let spacing =
-            ArrangeSpacing::new(if card { cx.tokens.space.gap.section } else { cx.tokens.space.gap.stack }, cx.tokens.space.gap.inline, rows.of(cx));
+    fn of<K: Clone + Eq + Hash + Send + Sync + 'static>(cx: &StyleCx<'_>, grid: &TileGrid<'_, K>) -> GridSizes {
+        let card = grid.card;
+        let spacing = ArrangeSpacing::new(
+            if card { cx.tokens.space.gap.section } else { cx.tokens.space.gap.stack },
+            cx.tokens.space.gap.inline,
+            grid.items.row_height.of(cx),
+        );
         GridSizes {
-            card: cx.tokens.size.thumb.card,
+            card: Self::card_side(cx),
             thumbs: [cx.tokens.size.thumb.sm, cx.tokens.size.thumb.md, cx.tokens.size.thumb.lg],
-            around: Tile::around(cx, card, text, caption_type, regular_card_padding, action_place),
+            around: Tile::around(
+                cx,
+                card,
+                grid.card_text,
+                grid.caption_type,
+                grid.regular_card_padding,
+                PictureLook { action_place: grid.action_place, edge: grid.picture_edge },
+                grid.name_lines,
+            ),
             spacing,
             // Bare tiles sit with no gap between them: the room around each picture keeps them apart.
             bare_spacing: if card { spacing } else { ArrangeSpacing { gap: 0.0, ..spacing } },
         }
+    }
+
+    /// The picture side of a card at zoom 1 when a grid names no thumbnail size: the one source of [`GridSizes::card`],
+    /// and of the grid-independent [`card_picture_side`].
+    fn card_side(cx: &StyleCx<'_>) -> f32 {
+        cx.tokens.size.thumb.card
     }
 
     /// The spacing of a grid whose tiles have their caption in `place`.
@@ -363,9 +380,15 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Framed cards use the theme's regular padding around their picture and caption.
     #[prop(flag)]
     regular_card_padding: bool,
+    /// The lines each plain tile's name wraps onto under its picture ([`Tile::name_lines`]); one by default.
+    #[prop]
+    name_lines: u8,
     /// How the edge of every picture shows when the tiles are not cards: open, or framed as slides or pages.
     #[prop]
     picture_edge: PictureEdge,
+    /// Where a card shows that it is selected or current: a ring round its picture, or an outline round the card.
+    #[prop]
+    card_mark: CardMark,
     /// The headers over runs of tiles, in display order.
     #[prop]
     groups: &'a [TileGroup<K>],
@@ -399,12 +422,25 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// of its titled head.
     #[prop]
     group_heads: GroupHeads,
+    /// Bare tiles (`CaptionPlace::None`, not cards) end with a divider along the bottom edge of their cells, as the rows
+    /// of a list do: each row of tiles has one under it, and the first row has none above it. Bare rows touch, so a
+    /// fill across the cell (`PictureEdge::Fill`, or a band tile's) runs from the divider of the row above to its own,
+    /// with square corners. A tile paints its divider over its fill and under its focus ring; a band tile's selection
+    /// outline stands in for its divider while it shows. In a grid of several columns the dividers of a row's cells
+    /// join into one line under the tiles. A `GroupHeads::Rule` head takes no height and draws no line, so the last
+    /// row of a group ends on the divider that sets the groups apart; the tail rows draw no divider of their own under
+    /// a row of tiles. Grids of captioned tiles or cards ignore this. The dividers are decoration: no node, no focus
+    /// stop.
+    #[prop(flag)]
+    row_rules: bool,
     /// The layout of this pass, kept for the headers' parts and paint.
     laid: RefCell<Option<GridLayout>>,
     /// The headers this pass shows, in the grid's layer space: the group, its rect and whether it is pinned.
     placed: Vec<Placed>,
     /// The tail rows this pass shows, in the grid's layer space: the row's index and its rect.
     placed_tail: Vec<(usize, Rect)>,
+    /// Under `row_rules`, a row of tiles ends right above the first tail row, so the tail draws no divider of its own.
+    tail_under_row: bool,
     /// The insert gaps this pass shows, in the grid's layer space: the display position and the gap's rect.
     placed_gaps: Vec<(usize, Rect)>,
     group_gaps: Vec<[Pos2; 2]>,
@@ -520,7 +556,9 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             card_text: CardText::File,
             caption_type: CaptionType::Small,
             regular_card_padding: false,
+            name_lines: 1,
             picture_edge: PictureEdge::Open,
+            card_mark: CardMark::Picture,
             groups: &[],
             collapsible: false,
             header_scroll: HeaderScroll::Pinned,
@@ -532,9 +570,11 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             drops: Vec::new(),
             accepts: None,
             group_heads: GroupHeads::Titled,
+            row_rules: false,
             laid: RefCell::new(None),
             placed: Vec::new(),
             placed_tail: Vec::new(),
+            tail_under_row: false,
             placed_gaps: Vec::new(),
             group_gaps: Vec::new(),
             tail_clicked: Vec::new(),
@@ -542,6 +582,29 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             events: Vec::new(),
         }
         .label(label)
+    }
+
+    /// The side of a card's picture at the grid's zoom, from its style in the env of `ui`: the side a host asks its
+    /// pictures at, so a thumbnail is made at the size the cells show it.
+    pub fn cell_picture_side(&self, ui: &Ui) -> f32 {
+        let style = self.sizes_in(ui);
+        self.picture_side(&style, None, style.around.get(self.caption, self.detail_line))
+    }
+
+    /// The width the grid takes to show one column of its cards at their size, from its style in the env of `ui`: the
+    /// least width of a pane that holds the grid, under which its cards shrink.
+    pub fn column_width(&self, ui: &Ui) -> f32 {
+        let style = self.sizes_in(ui);
+        let aspect = if self.aspect.is_finite() && self.aspect > 0.0 { self.aspect } else { 1.0 };
+        let around = style.around.get(self.caption, self.detail_line);
+        style.card(self.picture_side(&style, None, around), aspect, around).x + 2.0 * style.spacing(self.caption).inset
+    }
+
+    /// The grid's sizes in the env of `ui`.
+    fn sizes_in(&self, ui: &Ui) -> GridSizes {
+        let env = crate::runtime::env::Env::of(ui);
+        let cx = StyleCx::of_env(ui.ctx(), &env);
+        GridSizes::of(&cx, self)
     }
 
     /// The size of the tiles: a factor the host holds, or one the grid steps itself through a binding.
@@ -645,10 +708,8 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
     /// A card is the picture plus what the tile adds around it in every tiling.
     fn laid_out(&self, source: &dyn ItemSource<K>, room: Vec2, item: Option<Vec2>, cx: &StyleCx<'_>) -> GridLayout {
         let width = room.x.max(1.0);
-        let style =
-            GridSizes::of(cx, self.card, self.card_text, self.caption_type, self.items.row_height, self.regular_card_padding, self.action_place);
-        let ruled = self.group_heads == GroupHeads::Rule;
-        let mut spacing = style.spacing(self.caption).ruled(ruled);
+        let style = GridSizes::of(cx, self);
+        let mut spacing = self.arrange_spacing(&style);
         let around = style.around.get(self.caption, self.detail_line);
         // A card never outgrows the grid: in a column narrower than a card the card takes the column.
         let mut side = self.picture_side(&style, item, around).min(width - 2.0 * spacing.inset - around.size().x).max(1.0);
@@ -694,7 +755,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
                     fitted = true;
                 } else {
                     // Fixed headers and tails can exceed the room; ordinary scrolling keeps them reachable.
-                    spacing = style.spacing(self.caption).ruled(ruled);
+                    spacing = self.arrange_spacing(&style);
                 }
             }
         }
@@ -774,6 +835,19 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             GroupHeads::Titled => Cow::Borrowed(self.groups),
             GroupHeads::Rule => Cow::Owned(self.groups.iter().map(|group| group.clone().open(true)).collect()),
         }
+    }
+
+    /// Every tile ends on a divider: `row_rules`, for bare tiles only.
+    fn ruled_rows(&self) -> bool {
+        self.row_rules && !self.card && self.caption == CaptionPlace::None
+    }
+
+    /// The spacing of this grid's arrangement: a divider head under ruled rows takes no height, since the row above
+    /// it already ends on a divider.
+    fn arrange_spacing(&self, style: &GridSizes) -> ArrangeSpacing {
+        let ruled = self.group_heads == GroupHeads::Rule;
+        let spacing = style.spacing(self.caption).ruled(ruled);
+        if ruled && self.ruled_rows() { ArrangeSpacing { group_header: 0.0, ..spacing } } else { spacing }
     }
 
     /// Group headers open and close their group: only titled heads do.
@@ -865,6 +939,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
     fn parts(&mut self, area: Rect, cx: &mut PartsCx<'_, Self>) {
         self.placed.clear();
         self.placed_tail.clear();
+        self.tail_under_row = false;
         self.placed_gaps.clear();
         self.group_gaps.clear();
         self.place_gaps(area, cx);
@@ -925,6 +1000,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
             self.placed_tail.push((at, rect));
             let priority = HitPriority::new(HitLevel::Edge, 0);
             cx.part(section_part(&row.key), rect).sense(Sense::CLICK | Sense::TAKE_FOCUS).priority(priority).over().pointer_only(TAIL_KEYS);
+        }
+        if self.ruled_rows() {
+            let last_row_end = arrangement.rows.last().map(|row| row.top + row.height);
+            self.tail_under_row = last_row_end.zip(arrangement.tails.first()).is_some_and(|(end, tail)| (tail.top() - end).abs() < 0.5);
         }
     }
 
@@ -1096,7 +1175,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
             if self.group_heads == GroupHeads::Rule {
                 // The divider runs through the middle of its row, as a list's rule head draws it, so the rows above
                 // and below it sit the same distance away.
-                if placed.group > 0 {
+                if placed.group > 0 && !self.ruled_rows() {
                     let y = rect.center().y;
                     ui.draw().rule(RuleKind::Divider, pos2(rect.left(), y), pos2(rect.right(), y));
                 }
@@ -1121,7 +1200,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
         }
         for &(at, rect) in &self.placed_tail {
             let row = &self.tail[at];
-            if at == 0 {
+            if at == 0 && !self.tail_under_row {
                 ui.draw().edge_rule(RuleKind::Divider, rect, RectSide::Top);
             }
             let state = RowState { emphasized: lead == Some(Slot::Tail(at)), ..RowState::default() };
@@ -1289,7 +1368,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
         self.content_cells
     }
 
-    /// The caption place, the detail line, the card look, the picture edge, the actions' place and whether checks show, which `dress`
+    /// Thumbnail cards take their size from the zoom, not from their tiles: the grid asks for its card columns.
+    fn width_from_items(&self) -> bool {
+        self.content_cells
+    }
+
+    /// The caption place, the detail line, the card look, the picture edge, the row rules, the actions' place and whether checks show, which `dress`
     /// gives every tile.
     fn dress_inputs(&self) -> u64 {
         use std::hash::{Hash as _, Hasher as _};
@@ -1302,22 +1386,24 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
             self.caption_type,
             self.regular_card_padding,
             self.picture_edge,
+            self.card_mark,
+            self.row_rules,
             self.action_place,
             self.checks,
+            self.name_lines,
         )
             .hash(&mut hasher);
         hasher.finish()
     }
 
     /// The width of the requested card columns, their gaps and the content inset.
-    fn ideal_width(&self, item: Option<Vec2>, rows: usize, cx: &StyleCx<'_>) -> f32 {
+    fn ideal_width(&self, item: Option<Vec2>, line: f32, cx: &StyleCx<'_>) -> f32 {
         // Content cells take their side from their tiles: with no tiles there is no card to ask room for, and the empty
         // text decides the width.
-        if self.content_cells && rows == 0 {
+        if self.content_cells && line == 0.0 {
             return 0.0;
         }
-        let style =
-            GridSizes::of(cx, self.card, self.card_text, self.caption_type, self.items.row_height, self.regular_card_padding, self.action_place);
+        let style = GridSizes::of(cx, self);
         let around = style.around.get(self.caption, self.detail_line);
         let aspect = self.picture_aspect(item, around);
         let card = style.card(self.picture_side(&style, item, around), aspect, around).x;
@@ -1342,7 +1428,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
         layout
     }
 
-    /// Every tile gets the grid's caption place, detail line, picture edge and actions' place, the card look, and its
+    /// Every tile gets the grid's caption place, detail line, picture edge, row rules and actions' place, the card look, and its
     /// row's rename state. Under `checks` a tile's check is its own selection, so the app keeps no second copy of it.
     fn dress<'r>(&self, tile: Self::Item<'r>, row: &RowState) -> Self::Item<'r> {
         let tile = tile
@@ -1350,11 +1436,13 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
             .caption_type(self.caption_type)
             .detail_line(self.detail_line)
             .picture_edge(self.picture_edge)
+            .ruled_row(self.ruled_rows())
+            .name_lines(self.name_lines)
             .action_place(self.action_place)
             .renaming(row.renaming)
             .selected(row.selected);
         let tile = if self.checks { tile.check(if row.selected { ToggleState::On } else { ToggleState::Off }) } else { tile };
-        if self.card { tile.card().card_text(self.card_text).regular_card_padding(self.regular_card_padding) } else { tile }
+        if self.card { tile.card().card_text(self.card_text).regular_card_padding(self.regular_card_padding).card_mark(self.card_mark) } else { tile }
     }
 
     fn can_rename(&self, key: &K) -> bool {
@@ -1364,6 +1452,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     fn can_rename_section(&self, key: &K) -> bool {
         self.can_rename_groups
             && self.group_heads == GroupHeads::Titled
+            && self.can_rename(key)
             && self.groups.iter().any(|group| group.key == *key && !group.title.trim().is_empty())
     }
 
