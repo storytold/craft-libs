@@ -266,6 +266,7 @@ fn the_plus_stops_at_ten_drop_shadows() {
     fixture.click(&plus);
     fixture.idle(2);
     assert_eq!(drop_shadows(&host), 10, "at nine + adds one again");
+}
 
 /// A Drop Shadow with its own `size`, so an action that rewrote an effect's values shows up in the tests below.
 fn shadow(id: u32, size: f64) -> EffectInstance {

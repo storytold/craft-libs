@@ -347,6 +347,7 @@ fn kinds_without_a_limit_keep_adding() {
     let unlimited = EffectSpec { max_instances: None, ..EffectSpec::photoshop(EffectKind::DropShadow) };
     assert!(draft.try_add_instance(&unlimited).is_some());
     assert_eq!(drop_shadows(&draft), 11);
+}
 
 /// Drop Shadows with a `size` of their own, so a move that rewrote an effect's values shows up. An odd id starts turned
 /// off, so a move that also touched a check shows up.

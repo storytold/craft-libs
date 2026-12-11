@@ -3546,6 +3546,7 @@ fn a_disabled_strong_part_paints_the_disabled_ink_and_has_a_disabled_node() {
     let node = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} has a node")).node;
     assert!(fixture.tree().is_disabled_key(node("Effects 1")), "the disabled part's node is disabled");
     assert!(!fixture.tree().is_disabled_key(node("Effects 0")), "an enabled part's node is enabled");
+}
 
 /// The shapes of `shapes`, nested ones too.
 fn flat(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
