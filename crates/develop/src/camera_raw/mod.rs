@@ -1651,7 +1651,9 @@ mod tests {
 
     #[test]
     fn padded_region_detail_matches_the_whole_frame() {
-        let [width, height] = [432, 413];
+        // Every box pass reaches back to the previous restart, so Color Smoothness's three wide passes before the
+        // reduction's need the crops this far in for their input to start inside the frame too.
+        let [width, height] = [624, 605];
         let frame: Vec<_> = (0..width * height)
             .map(|i| {
                 let hash = (i as u32).wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -1671,16 +1673,14 @@ mod tests {
 
         // Luminance Contrast and Color Smoothness above the middle blur again, wider: their reach is in the input too.
         let wider = cr! { detail.clone() => noise_luminance_contrast: 100.0, noise_color_smoothness: 90.0 };
-        // Color Smoothness's blur reaches past these crops' input to the frame's edge, so only the first two must start
-        // inside the frame.
-        for (k, p) in [detail.clone(), cr! { detail => whites: 32.0, blacks: -28.0, contrast: 25.0 }, wider].into_iter().enumerate() {
+        for p in [detail.clone(), cr! { detail => whites: 32.0, blacks: -28.0, contrast: 25.0 }, wider] {
             let points = PreparedRegionDevelop::new(&frame, frame_size, &p, &inputs);
             let mut whole = frame.clone();
             super::develop(&mut whole, width, height, &p, &inputs, false);
-            for (origin, size) in [([385, 377], [27, 22]), ([410, 388], [22, 25])] {
+            for (origin, size) in [([577, 569], [27, 22]), ([602, 580], [22, 25])] {
                 let output = DevelopRegion { frame_size, origin, size };
                 let input = output.required_input(&p, &inputs).unwrap();
-                assert!(k == 2 || input.origin.iter().all(|&x| x > 0), "this crop must exercise nonzero origins");
+                assert!(input.origin.iter().all(|&x| x > 0), "this crop must exercise nonzero origins");
                 let mut part = take(&frame, input);
                 let mut underpadded = input;
                 underpadded.origin[0] += 1;
