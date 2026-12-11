@@ -196,7 +196,7 @@ pub struct InstalledFamily {
     pub source: String,
     /// The folder in the store holding its files.
     pub dir: String,
-    /// `OFL`, `APACHE2` or `UFL`.
+    /// One of [`LICENSES`]: `OFL`, `APACHE2`, `UFL`, `CC0` or `BITSTREAM-VERA`.
     pub license: String,
     /// The licence file's name in the folder.
     pub license_file: Option<String>,

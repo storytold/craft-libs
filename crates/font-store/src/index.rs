@@ -18,7 +18,7 @@ pub const MAJOR_VERSION: u32 = 1;
 /// The source ID of Google Fonts, and of every format 1.0 index.
 pub const GOOGLE_FONTS: &str = "google/fonts";
 /// The licences that allow redistribution. Families under any other are left out.
-pub const LICENSES: [&str; 3] = ["OFL", "APACHE2", "UFL"];
+pub const LICENSES: [&str; 5] = ["OFL", "APACHE2", "UFL", "CC0", "BITSTREAM-VERA"];
 
 /// Why an index can't be used.
 #[derive(Debug, thiserror::Error)]
@@ -243,7 +243,7 @@ pub struct Family {
     /// ISO 15924 codes.
     #[serde(default)]
     pub scripts: Vec<String>,
-    /// `OFL`, `APACHE2` or `UFL`.
+    /// One of [`LICENSES`]: `OFL`, `APACHE2`, `UFL`, `CC0` or `BITSTREAM-VERA`.
     #[serde(default)]
     pub license: String,
     /// Format 1.0: the licence file in google/fonts, beside the font files.
