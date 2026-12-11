@@ -610,9 +610,10 @@ impl<K> TabEntryKeys<'_, K> {
 /// visible. A tab dragged out of the strip and released where no other strip, dock or drop target takes it is
 /// reported as `torn_off`.
 ///
-/// In a window's title bar (`OnMoveBand`) the strip's empty room is part of the bar's move band: a drag there moves the
-/// window, a double click acts on it as on the rest of the bar, and the window's hit test answers the room as a drag
-/// area.
+/// On a window's active move band (`OnMoveBand` and [`windows::band_stands`]) the strip's empty room is part of the
+/// band's drag area: a drag there moves the window, a double click acts on it as on the rest of the band, and the
+/// window's hit test answers the room as a drag area. In a native-frame title bar, the strip keeps its empty-room
+/// events.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(collection, overlay, probe(TabStrip<'static, usize>))]
 pub struct TabStrip<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> {

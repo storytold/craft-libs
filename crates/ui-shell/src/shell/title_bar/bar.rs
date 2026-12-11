@@ -69,8 +69,8 @@ impl Outcome for TitleBarOutput {
 /// controls, and the trailing controls of a fitted bar, stand `space.gap.item` apart.
 ///
 /// In full screen the bar shows no captions and reserves no room. The free area is the container's move band:
-/// pressing and dragging it moves the window, and a double click acts as above. A tab strip in the bar's content leaves
-/// the room past its tabs to the band (`OnMoveBand`).
+/// pressing and dragging it moves the window, and a double click acts as above. When the window's move band is active
+/// ([`windows::band_stands`]), a tab strip in the bar's content leaves the room past its tabs to the band (`OnMoveBand`).
 ///
 /// In an embedded shell (an app preview, a story) the bar is a picture of a window: it acts on no window and reads
 /// none. The captions show hover and report their clicks, but send no window command, and the bar has no move band. The body is the leading content; the

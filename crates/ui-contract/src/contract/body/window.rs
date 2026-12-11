@@ -594,7 +594,7 @@ impl BodyHooks<'_> {
     /// A press on the move band or a grip of a container in an OS window starts the OS move or resize; the band of a
     /// window whose move the app runs starts that move instead ([`Self::window_move`]), and a grip of a window its
     /// caller sizes that resize ([`Self::window_resize`]). Where the platform answers the hit test
-    /// (`answered_by_platform`), the parts it takes stand for its sink only; the grips of a window its caller sizes
+    /// (`windows::answered_by_platform`), the parts it takes stand for its sink only; the grips of a window its caller sizes
     /// are never its.
     pub(super) fn window_os(&mut self, viewport: ViewportId, props: &ContainerProps, core: &mut CxCore<'_>, style_min: Vec2) {
         let by_caller = overlay_of(props).is_some_and(|overlay| overlay.resize.by_caller);
