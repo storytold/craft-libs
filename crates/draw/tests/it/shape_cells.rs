@@ -388,8 +388,7 @@ fn line_bar(weight: f64) -> (Fixture, Rc<RefCell<WeightHost>>) {
         let mut held = shown.borrow_mut();
         let WeightHost { weight, look, alerts } = &mut *held;
         note_mark(ui);
-        let mut settings = ShapeToolSettings::default();
-        settings.line_weight = *weight;
+        let settings = ShapeToolSettings { line_weight: *weight, ..Default::default() };
         let out = Bar::new("Shape options", BarKind::Options).show(ui, |ui, _| ShapeBar::new(ShapeKind::Line, &settings, look, 72.0).show(ui)).inner;
         let Some(out) = out else { return };
         if let Some(ShapeChange::Weight(next)) = out.events.iter().rev().find_map(|event| event.value()) {
