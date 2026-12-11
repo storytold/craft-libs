@@ -122,6 +122,13 @@ fn strip_lead(kind: TabKind, width: super::TabWidth, tokens: &crate::style::UiTo
     if kind == TabKind::Ribbon || even(kind, width) { tokens.space.pad.regular } else { 0.0 }
 }
 
+/// The room after the last end item of a ribbon strip: a regular pad, as `strip_lead` leaves before the first tab, so
+/// the end items do not touch the strip's end edge (storytold/wordcraft#7164). None for the other kinds and for a
+/// strip without end items.
+fn strip_trail(kind: TabKind, tokens: &crate::style::UiTokens, ends: usize) -> f32 {
+    if kind == TabKind::Ribbon && ends > 0 { tokens.space.pad.regular } else { 0.0 }
+}
+
 /// Whether a strip's tabs are even ([`TabWidth::Even`](super::TabWidth::Even)): text tabs only.
 fn even(kind: TabKind, width: super::TabWidth) -> bool {
     width == super::TabWidth::Even && kind.text_only() && kind != TabKind::Ribbon
@@ -193,6 +200,9 @@ struct Report {
     ends: Vec<EndSlot>,
     /// The room at the end edge the end items take with the gap before them; 0 without end items.
     ends_room: f32,
+    /// The room the strip keeps after its last end item (`strip_trail`); the end items and the overflow button stand
+    /// that far in from the end edge of the content.
+    trail: f32,
     /// The slot (distance from the start edge and width) of each contextual tab fading out, in the order
     /// `StyleCx::exiting` lists them; `None` for one that has no room in the row.
     ghosts: Vec<Option<(f32, f32)>>,
@@ -265,6 +275,8 @@ pub struct StripLayout {
     ideal: Vec<f32>,
     min: Vec<f32>,
     width: f32,
+    /// The room the strip keeps after its last end item (`strip_trail`), out of the width the view gives.
+    trail: f32,
     height: f32,
     /// Space between document tabs; included in the fit budget but not in their hit rectangles.
     tab_gap: f32,
@@ -282,13 +294,14 @@ pub struct StripLayout {
 }
 
 impl StripLayout {
-    fn new(count: usize, size: Vec2, tab_gap: f32, fitting: Fitting, report: Arc<Mutex<Report>>, measuring: bool) -> Self {
+    fn new(count: usize, size: Vec2, tab_gap: f32, trail: f32, fitting: Fitting, report: Arc<Mutex<Report>>, measuring: bool) -> Self {
         let (width, height) = (size.x, size.y);
         let each = if count == 0 { 0.0 } else { width / count as f32 };
         let mut layout = StripLayout {
             ideal: vec![each; count],
             min: vec![0.0; count],
             width,
+            trail,
             height,
             tab_gap,
             even: false,
@@ -345,7 +358,7 @@ impl StripLayout {
     fn refit(&mut self) {
         let count = self.ideal.len();
         let (ends_room, ends) = self.fit_ends();
-        let StripLayout { ideal, min, width, height, tab_gap, even, fitting, shown, left, wide, report, measuring, .. } = self;
+        let StripLayout { ideal, min, width, trail, height, tab_gap, even, fitting, shown, left, wide, report, measuring, .. } = self;
         let tab_gap = *tab_gap;
         let widest = if *even { ideal.iter().copied().fold(0.0, f32::max) } else { 0.0 };
         let Fitting { selected, mode, align, kept, ghosts, departed, .. } = &*fitting;
@@ -437,15 +450,16 @@ impl StripLayout {
             .collect();
         if !*measuring {
             *report.lock().unwrap_or_else(PoisonError::into_inner) =
-                Report { hidden, tabs_start, tabs_end: at, overflow: fit.overflow_width, placed, ends, ends_room, ghosts: slots };
+                Report { hidden, tabs_start, tabs_end: at, overflow: fit.overflow_width, placed, ends, ends_room, trail: *trail, ghosts: slots };
         }
     }
 }
 
 impl ItemLayout for StripLayout {
     fn set_view(&mut self, viewport: Vec2, _: ScrollPos) {
-        if self.width != viewport.x {
-            self.width = viewport.x;
+        let width = (viewport.x - self.trail).max(0.0);
+        if self.width != width {
+            self.width = width;
             self.refit();
         }
     }
@@ -885,7 +899,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
         if report.tabs_start > 0.0 {
             return Flow::new(content, rtl).take_start(report.tabs_start).0;
         }
-        let rest = Flow::new(content, rtl).take_end(report.ends_room).1.take_start(report.tabs_end).1;
+        let rest = Flow::new(content, rtl).take_end(report.ends_room + report.trail).1.take_start(report.tabs_end).1;
         let rest = match (report.overflow > 0.0, self.kind.overflow_place()) {
             (false, _) => rest,
             (true, OverflowPlace::StripEnd) => rest.take_end(report.overflow).1,
@@ -1050,7 +1064,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Component f
         let flow = Flow::new(cx.content_rect, cx.flow.is_rtl());
         // Alt+Down from the strip itself opens the first declared popup. Focused end items open their own menus.
         if report.overflow > 0.0 {
-            let tabs = flow.take_end(report.ends_room).1;
+            let tabs = flow.take_end(report.ends_room + report.trail).1;
             let slot = match self.kind.overflow_place() {
                 OverflowPlace::StripEnd => tabs.take_end(report.overflow).0,
                 OverflowPlace::AfterTabs => tabs.take_start(report.tabs_end).1.take_start(report.overflow).0,
@@ -1267,9 +1281,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
     }
 
     fn item_layout(&self, source: &dyn ItemSource<K>, width: f32, cx: &StyleCx<'_>) -> StripLayout {
-        // The tabs and end items share the room the strip lead leaves (`strip_lead`), so the strip is no wider than
-        // the room it was given.
-        let width = (width - strip_lead(self.kind, self.width, cx.tokens)).max(0.0);
+        // The tabs and end items share the room the strip lead and trail leave (`strip_lead`, `strip_trail`), so the
+        // strip is no wider than the room it was given.
+        let width = (width - strip_lead(self.kind, self.width, cx.tokens) - strip_trail(self.kind, cx.tokens, self.trailing.len())).max(0.0);
         let count = source.len();
         let mut no_lead = self.no_lead.borrow_mut();
         no_lead.clear();
@@ -1311,7 +1325,8 @@ impl<K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Collection 
         };
         let gap = tab_gap(self.kind, self.width, look, cx.tokens);
         let measuring = crate::runtime::measure::active(cx.frame_ctx());
-        let mut layout = StripLayout::new(count, Vec2::new(width, cx.tokens.size.bar.tab), gap, fitting, self.report.clone(), measuring);
+        let trail = strip_trail(self.kind, cx.tokens, self.trailing.len());
+        let mut layout = StripLayout::new(count, Vec2::new(width, cx.tokens.size.bar.tab), gap, trail, fitting, self.report.clone(), measuring);
         if even(self.kind, self.width) {
             // Every tab takes the widest measured width, so a tab not yet measured counts for nothing (not the even
             // share of the row a natural strip starts from).
