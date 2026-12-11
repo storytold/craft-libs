@@ -1,5 +1,7 @@
 //! Round-trip and byte-stability tests over generated files.
 
+use std::num::NonZeroUsize;
+
 use craft_psd::testgen::{self, MODES, mode_channels, mode_depths, pattern_plane};
 use craft_psd::*;
 
@@ -17,6 +19,21 @@ fn all_generated_cases_roundtrip() {
     assert!(cases.len() > 100, "only {} cases", cases.len());
     for c in &cases {
         assert_stable(&c.file, &c.name);
+    }
+}
+
+#[test]
+fn generated_partition_matches_the_same_indices_of_the_full_corpus() {
+    // This stride crosses the PSD/PSB boundary and includes the 1x1 case at the end of the PSD cases.
+    let part = 51;
+    let parts = NonZeroUsize::new(53).unwrap();
+    let expected: Vec<_> = testgen::all_cases().into_iter().skip(part).step_by(parts.get()).collect();
+    let actual = testgen::cases_for_partition(part, parts);
+    assert!(!expected.is_empty());
+    assert_eq!(actual.len(), expected.len());
+    for (actual, expected) in actual.into_iter().zip(expected) {
+        assert_eq!(actual.name, expected.name);
+        assert_eq!(actual.file, expected.file, "{}", actual.name);
     }
 }
 

@@ -27,9 +27,11 @@ impl Plugin for RuntimePlugin {
     }
 
     fn output_hook(&mut self, ctx: &Context, output: &mut FullOutput) {
+        crate::runtime::egui::sizing::note_foreign_output(ctx, output);
         // Dangling `controls` go first, so the settled tree the testing module reads is the one the platform gets.
         crate::runtime::egui::access::drop_dangling_relations(output);
         crate::runtime::egui::access::settle_output(ctx, output);
+        crate::runtime::egui::output::open_requested(ctx, output);
     }
 }
 
