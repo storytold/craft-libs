@@ -101,6 +101,12 @@ fn shadow_drag_cuts_the_angle_fraction_off() {
         }
     }
     assert_eq!(ShadowDrag::begin(120.0, 0.0).moved([21.5, -22.6]).map(|(angle, _)| angle), Some(-134.0));
+    // A drag that lands exactly on a whole angle keeps it, though sin/cos noise puts the raw angle just under.
+    for (angle, distance, total, want) in
+        [(90.0, 4.0, [0.0, -3.0], 90.0), (45.0, 4.0, [1.0, -1.0], 45.0), (180.0, 5.0, [-4.0, 0.0], 180.0), (120.0, 10.0, [-10.0, 0.0], 60.0)]
+    {
+        assert_eq!(ShadowDrag::begin(angle, distance).moved(total).map(|(a, _)| a), Some(want), "{angle} {distance} {total:?}");
+    }
 }
 
 // A press without movement keeps the angle it started from, though the offset's round trip through

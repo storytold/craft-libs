@@ -43,7 +43,9 @@ impl ShadowDrag {
 
 /// A dragged shadow's angle in whole degrees: the fraction cut off from 0° up, rounded below 0°.
 fn whole_degrees(degrees: f64) -> f64 {
-    if degrees >= 0.0 { degrees.trunc() } else { degrees.round() }
+    // The offset comes from sin/cos, so a true whole angle can land just under it (89.999999999999986
+    // for 90°); a small tolerance keeps that from costing a degree.
+    if degrees >= 0.0 { (degrees + 1e-9).trunc() } else { degrees.round() }
 }
 
 /// The largest offset a Gradient Overlay drag writes, in layer sizes, either way.
