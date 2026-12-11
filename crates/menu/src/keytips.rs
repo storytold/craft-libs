@@ -160,6 +160,10 @@ pub struct Keytips<'a> {
     /// app records (a quick access toolbar in the title bar).
     #[prop]
     places: &'a [Arc<inspect::Recorded>],
+    /// Whether the keytips react to the keys at all ([`Keytips::new`]). Kept apart from the contract's enabled state:
+    /// a disabled component takes a press and keeps the focus where it was, which over the whole window would take
+    /// every press and every focus change from the controls under it.
+    on: bool,
     /// The state this pass ends with.
     state: State,
     /// Each badge of this pass with the rect of the control it sits on, in this component's layer.
@@ -169,9 +173,10 @@ pub struct Keytips<'a> {
 
 impl<'a> Keytips<'a> {
     /// Keytips that react to the keys when `enabled`. An app that shows an in-window menu bar passes `false`: that
-    /// bar takes Alt and F10.
+    /// bar takes Alt and F10. Off, the keytips show nothing, claim no key and take no press or focus, so the controls
+    /// under them work as without them.
     pub fn new(enabled: bool) -> Self {
-        let keytips = Keytips {
+        Keytips {
             common: Common::new(),
             tabs: &[],
             controls: &[],
@@ -179,11 +184,11 @@ impl<'a> Keytips<'a> {
             digits: &[],
             reserved: &[],
             places: &[],
+            on: enabled,
             state: State::default(),
             badges: Vec::new(),
             reported: Reported::default(),
-        };
-        craft_ui::contract::Props::enabled(keytips, enabled)
+        }
     }
 
     /// Shows the badges and reads the keys. Show it after the regions it places badges on, in a `Ui` that covers
@@ -396,7 +401,7 @@ impl Component for Keytips<'_> {
     /// a second pass of the frame keeps the state the first one wrote and reports nothing new.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let ctx = cx.response.ctx.clone();
-        if !cx.resolved.enabled || suppressed(&ctx) {
+        if !self.on || !cx.resolved.enabled || suppressed(&ctx) {
             *cx.memory::<State>() = State::default();
             return;
         }
