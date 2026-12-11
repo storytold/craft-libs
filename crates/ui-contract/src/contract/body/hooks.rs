@@ -5,8 +5,8 @@ use super::open::open_now;
 use super::placement::{Placement, measure_layer, overlay_of, shown_placement};
 use super::regions::{
     LabelColumns, LabelsFound, PartSlots, RegionFrame, RegionSizes, Regions, RuleBands, end_full_height, footer_in_body, footer_in_end,
-    footer_rule_under, gap_of, header_gap_of, label_extra_of, least_of, most_of, pad_of, paint_bracket, paint_edge_rule, paint_rules, rect_of,
-    shared_labels, shared_line,
+    footer_rule_under, gap_of, header_gap_of, header_room_of, label_extra_of, least_of, most_of, pad_of, paint_bracket, paint_edge_rule, paint_rules,
+    rect_of, shared_labels, shared_line,
 };
 use super::reorder::REORDER_BAND;
 use super::scroll::{
@@ -331,6 +331,7 @@ impl BodyHooks<'_> {
         self.egui_cell = env.egui_cell;
         self.content_capped = self.capped(props, env, at);
         self.given.1 |= self.given_room(props, env, at, ui.ctx(), id);
+        self.header_room = header_room_of(props, self.pads(props, scx.tokens).y);
         let frame = self.frame_size(props, scx.tokens, top_band(props, ui.ctx(), id, scx.tokens));
         let measured = self.measured_body.unwrap_or(Vec2::ZERO);
         let body = if self.shown_closed {
@@ -868,6 +869,9 @@ impl BodyHooks<'_> {
         self.region_gap = gap_of(&env.tokens, Gap::Tight);
         self.end_gap = gap_of(&env.tokens, props.end.map_or(Gap::Tight, |end| end.gap));
         self.header_gap = header_gap_of(props, &env.tokens);
+        // The padding edges are the ones the last extent or measuring run set (`given`, `fixed_height`), which the real
+        // run's frame keeps too.
+        self.header_room = header_room_of(props, self.pads(props, &env.tokens).y);
         let start = layout::flow_start(&ctx, env);
         self.after_rule = start == Some(true);
         self.rules = RuleBands::of(props, env, crate::runtime::egui::scale::pixels_per_point(&ctx), start);
@@ -2343,6 +2347,9 @@ impl BodyHooks<'_> {
         self.given.1 |= self.given_room(&props, at.env, at.at, at.ui.ctx(), id);
         self.fixed_height = self.fixed_height(&props, at.at);
         self.scroll_room = self.passes_scroll_room(&props, (at.ui, at.place), at.at);
+        // The room round a ruled header comes from the padding above the regions, which depends on the padding edges
+        // `given` and `fixed_height` set.
+        self.header_room = header_room_of(&props, self.pads(&props, at.scx.tokens).y);
         // A body at most `most_width` wide measures its content in that width, as the real run places it: a child that
         // wraps to its width (a swatch table) takes as many rows here as it shows. A body that fills the width it is
         // given lays its content across that room instead (`regions`). Its frame's padding edges depend on `given` and

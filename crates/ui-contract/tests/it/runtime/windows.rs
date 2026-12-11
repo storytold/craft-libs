@@ -67,19 +67,29 @@ impl Container for Modal {}
 
 /// H4: where the OS resizes undecorated windows, such a window never gets the button release, so the input hook
 /// releases the press when the window's size changes under it. A decorated window keeps its press through the same
-/// size change, and so does an undecorated window on a platform that delivers the release itself.
+/// size change, and so does an undecorated window on a platform that delivers the release itself. A plain Alt tap
+/// after a released press is a tap, and one during a kept press is not.
 #[trial]
 fn a_press_is_released_after_an_os_resize_of_an_undecorated_window() {
+    use craft_ui::runtime::keys::{claim_alt_tap, take_alt_tap};
+    use craft_ui::testing::focus::named_id;
+
     let cases =
         [(Os::Windows, WindowChrome::Integrated, true), (Os::Windows, WindowChrome::Native, false), (Os::Linux, WindowChrome::Integrated, false)];
     for (os, chrome, released) in cases {
         let shell = ShellInfo::default().os(os).caps(Caps::native(os)).window(WindowInfo::new(WindowKind::Main).chrome(chrome));
         let windows = Windows::with(InstallSpec::new(shell, Arc::new(NoWindows)));
         let down = Cell::new(false);
+        let taps = Cell::new(0);
+        let tool = named_id("resize Alt tool");
         let sized =
             |width: f32| ViewportInfo { inner_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 600.0))), ..ViewportInfo::default() };
         let frame = |events: Vec<Event>| {
-            windows.frame(events, vec![], |ui| down.set(ui.ctx().input(|input| input.pointer.any_down())));
+            windows.frame(events, vec![], |ui| {
+                down.set(ui.ctx().input(|input| input.pointer.any_down()));
+                taps.set(taps.get() + usize::from(take_alt_tap(ui.ctx(), tool)));
+                claim_alt_tap(ui.ctx(), tool);
+            });
         };
         windows.root_info(sized(800.0));
         frame(vec![]);
@@ -90,6 +100,44 @@ fn a_press_is_released_after_an_os_resize_of_an_undecorated_window() {
         frame(vec![]);
         frame(vec![]);
         assert_eq!(!down.get(), released, "{os:?} {chrome:?}: the press after the OS resize");
+        frame(vec![Event::ModifiersChanged(egui::Modifiers::ALT)]);
+        frame(vec![Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        frame(vec![]);
+        assert_eq!(taps.get() > 0, released, "{os:?} {chrome:?}: only a released press permits the next plain Alt tap");
+    }
+}
+
+/// A move or resize handed to the OS releases its press even without a button snapshot, so the next plain Alt is a tap.
+#[trial]
+fn an_alt_after_an_os_move_or_resize_handoff_is_a_tap() {
+    use craft_ui::runtime::keys::{claim_alt_tap, take_alt_tap};
+    use craft_ui::runtime::windows::{ResizeEdge, WindowAction, act};
+    use craft_ui::testing::focus::named_id;
+
+    for action in [WindowAction::StartMove, WindowAction::StartResize(ResizeEdge::Right)] {
+        let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+        let windows = Windows::with(InstallSpec::new(shell, Arc::new(NoWindows)));
+        let tool = named_id("handoff Alt tool");
+        let taps = Cell::new(0);
+        let next = RefCell::new(None);
+        let frame = |events| {
+            windows.frame(events, vec![], |ui| {
+                taps.set(taps.get() + usize::from(take_alt_tap(ui.ctx(), tool)));
+                claim_alt_tap(ui.ctx(), tool);
+                if let Some(action) = next.take() {
+                    assert!(act(ui.ctx(), ViewportId::ROOT, action), "the move or resize is handed to the OS");
+                }
+            });
+        };
+        frame(vec![]);
+        let at = Pos2::new(20.0, 20.0);
+        next.replace(Some(action.clone()));
+        frame(vec![moved(at), press(at)]);
+        frame(vec![]);
+        frame(vec![Event::ModifiersChanged(egui::Modifiers::ALT)]);
+        frame(vec![Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        frame(vec![]);
+        assert_eq!(taps.get(), 1, "{action:?}: the handoff release leaves no drag for Alt");
     }
 }
 
@@ -934,6 +982,25 @@ fn a_popup_window_opened_with_its_palette_stays_open() {
     let outs: Vec<Out> = (0..4).map(|_| frame()).collect();
     let palette = builder_titled(&outs[0], "tool").0;
     assert!(popup_window(&outs[3], palette).is_some(), "the layer opened with its palette still shows in its popup window");
+}
+
+/// A document window at the palette level (a floating document kept above the main window) is as large as a document
+/// view: a layer opened in it stays in it, as at the normal level, and opens no popup window.
+#[trial]
+fn a_layer_opened_in_a_palette_level_document_window_stays_in_it() {
+    let windows = on_x11();
+    windows.root_info(focus(false));
+    windows.child_info(focus(true));
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::new("document", Some(WindowSpec::document().level(WindowLevel::Palette))).show(ui, |ui, _| {
+                Modal { common: Common::new(), props: menu_layer() }.id_salt("popup").show(ui, |_, _| {});
+            });
+        })
+    };
+    let outs: Vec<Out> = (0..4).map(|_| frame()).collect();
+    let document = builder_titled(&outs[0], "document").0;
+    assert!(outs.iter().all(|out| popup_window(out, document).is_none()), "the layer shows in the document window, not in a popup window");
 }
 
 /// A popup window opened in a palette stays inside the work area of the palette's monitor at interface zoom 2, where a
@@ -2841,6 +2908,252 @@ fn a_button_the_platform_reports_up_is_released_once() {
     assert!(down.get(), "an injected hold between steps is no lost button");
 }
 
+/// An Alt pressed while a button is down modifies the drag, so its release is no Alt tap. Once the platform reports the
+/// button up and the window hook releases it, a plain Alt tap is one again: the release the hook added counts, also
+/// when Alt goes down in the first frame the platform reports the button up.
+#[trial]
+fn an_alt_tap_after_a_button_the_platform_reports_up_is_a_tap() {
+    use craft_ui::runtime::keys::{claim_alt_tap, take_alt_tap};
+    use craft_ui::testing::focus::named_id;
+    use craft_ui::testing::windows::HeldButtons;
+
+    let system = Arc::new(FakeSystem::new());
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()));
+    let tool = named_id("alt tap tool");
+    let taps = Cell::new(0);
+    let frame = |events: Vec<Event>| {
+        windows.frame(events, vec![], |ui| {
+            taps.set(taps.get() + usize::from(take_alt_tap(ui.ctx(), tool)));
+            claim_alt_tap(ui.ctx(), tool);
+        });
+    };
+    let alt = |down| Event::ModifiersChanged(if down { egui::Modifiers::ALT } else { egui::Modifiers::NONE });
+    let tap = || {
+        frame(vec![alt(true)]);
+        frame(vec![alt(false)]);
+        frame(vec![]);
+    };
+    let at = Pos2::new(20.0, 20.0);
+    frame(vec![]);
+    frame(vec![moved(at)]);
+    tap();
+    assert_eq!(taps.get(), 1, "a plain Alt tap is a tap");
+
+    system.set_buttons_held(Some(HeldButtons::PRIMARY));
+    frame(vec![Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }]);
+    tap();
+    assert_eq!(taps.get(), 1, "an Alt pressed and released while the button is down is no tap");
+
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    frame(vec![moved(Pos2::new(40.0, 20.0))]);
+    frame(vec![]);
+    tap();
+    assert_eq!(taps.get(), 2, "after the window hook releases the button, a plain Alt tap is a tap");
+
+    system.set_buttons_held(Some(HeldButtons::PRIMARY));
+    frame(vec![Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }]);
+    frame(vec![]);
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    tap();
+    assert_eq!(taps.get(), 3, "an Alt pressed in the first frame the platform reports the button up is a tap");
+
+    let release = Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE };
+    system.set_buttons_held(Some(HeldButtons::PRIMARY));
+    frame(vec![Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }]);
+    frame(vec![]);
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    frame(vec![alt(true), release]);
+    frame(vec![alt(false)]);
+    frame(vec![]);
+    assert_eq!(taps.get(), 3, "an Alt pressed before the release in the same input modifies the drag");
+}
+
+/// A press a test or script injects holds a drag though the platform reports the button up, so an Alt pressed during
+/// it is no tap.
+#[trial]
+fn an_alt_during_an_injected_hold_is_no_tap() {
+    use craft_ui::runtime::keys::{claim_alt_tap, take_alt_tap};
+    use craft_ui::runtime::windows::InjectedPointer;
+    use craft_ui::testing::focus::named_id;
+    use craft_ui::testing::windows::HeldButtons;
+
+    let system = Arc::new(FakeSystem::new());
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system));
+    let tool = named_id("injected Alt tool");
+    let taps = Cell::new(0);
+    let frame = |events| {
+        windows.frame(events, vec![], |ui| {
+            taps.set(taps.get() + usize::from(take_alt_tap(ui.ctx(), tool)));
+            claim_alt_tap(ui.ctx(), tool);
+        });
+    };
+    frame(vec![]);
+    WindowHost::of(&windows.ctx)
+        .inject_pointer(ViewportId::ROOT, InjectedPointer::down(PointerButton::Secondary, Pos2::new(20.0, 20.0), Mods::NONE, None));
+    frame(vec![]);
+    frame(vec![]);
+    assert!(windows.ctx.input(|input| input.pointer.button_down(egui::PointerButton::Secondary)), "the injected press has arrived before Alt");
+    frame(vec![Event::ModifiersChanged(egui::Modifiers::ALT)]);
+    frame(vec![Event::ModifiersChanged(egui::Modifiers::NONE)]);
+    frame(vec![]);
+    assert_eq!(taps.get(), 0, "Alt modifies the injected hold even while the platform reports the button up");
+}
+
+/// An Alt pressed during a touch hold is no tap, though the system reports no mouse button held. A touch canceled in
+/// the frame Alt goes down, before it, holds nothing, so that Alt is a tap. A touch canceled after Alt's press and
+/// release in the same input held the drag while Alt was down, so that Alt is no tap. Alt pressed before the cancel still
+/// modifies the drag.
+#[trial]
+fn an_alt_after_a_touch_cancel_is_a_tap() {
+    use craft_ui::runtime::keys::{claim_alt_tap, take_alt_tap};
+    use craft_ui::testing::focus::named_id;
+    use craft_ui::testing::windows::HeldButtons;
+
+    let system = Arc::new(FakeSystem::new());
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system));
+    let tool = named_id("touch Alt tool");
+    let taps = Cell::new(0);
+    let frame = |events| {
+        windows.frame(events, vec![], |ui| {
+            taps.set(taps.get() + usize::from(take_alt_tap(ui.ctx(), tool)));
+            claim_alt_tap(ui.ctx(), tool);
+        });
+    };
+    let at = Pos2::new(20.0, 20.0);
+    let touch = |phase| Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(7), phase, pos: at, force: None };
+    frame(vec![]);
+    frame(vec![touch(egui::TouchPhase::Start), moved(at), press(at)]);
+    frame(vec![Event::ModifiersChanged(egui::Modifiers::ALT)]);
+    frame(vec![Event::ModifiersChanged(egui::Modifiers::NONE)]);
+    frame(vec![]);
+    assert_eq!(taps.get(), 0, "an active touch hold makes Alt no tap without another touch event");
+
+    frame(vec![touch(egui::TouchPhase::Cancel), Event::ModifiersChanged(egui::Modifiers::ALT)]);
+    frame(vec![Event::ModifiersChanged(egui::Modifiers::NONE)]);
+    frame(vec![]);
+    assert_eq!(taps.get(), 1, "a canceled touch no longer seeds a primary hold before Alt");
+
+    frame(vec![touch(egui::TouchPhase::Start), moved(at), press(at)]);
+    frame(vec![Event::ModifiersChanged(egui::Modifiers::ALT), touch(egui::TouchPhase::Cancel)]);
+    frame(vec![Event::ModifiersChanged(egui::Modifiers::NONE)]);
+    frame(vec![]);
+    assert_eq!(taps.get(), 1, "Alt pressed before the touch cancel in the same input is no tap: the touch came while Alt was down");
+
+    frame(vec![touch(egui::TouchPhase::Start), moved(at), press(at)]);
+    frame(vec![Event::ModifiersChanged(egui::Modifiers::ALT), Event::ModifiersChanged(egui::Modifiers::NONE), touch(egui::TouchPhase::Cancel)]);
+    frame(vec![]);
+    assert_eq!(taps.get(), 1, "Alt pressed and released before the touch cancel in the same input modifies the drag");
+}
+
+/// A canceled touch with no button snapshot leaves no hold for later Alt taps, even while egui keeps its primary
+/// press down.
+#[trial]
+fn an_alt_after_a_touch_cancel_without_a_button_snapshot_is_a_tap() {
+    use craft_ui::runtime::keys::{claim_alt_tap, take_alt_tap};
+    use craft_ui::testing::focus::named_id;
+
+    let system = Arc::new(FakeSystem::new());
+    system.set_buttons_held(None);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system));
+    let tool = named_id("touch Alt tool");
+    let taps = Cell::new(0);
+    let frame = |events| {
+        windows.frame(events, vec![], |ui| {
+            taps.set(taps.get() + usize::from(take_alt_tap(ui.ctx(), tool)));
+            claim_alt_tap(ui.ctx(), tool);
+        });
+    };
+    let at = Pos2::new(20.0, 20.0);
+    let touch = |phase| Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(7), phase, pos: at, force: None };
+    frame(vec![]);
+    frame(vec![touch(egui::TouchPhase::Start), moved(at), press(at)]);
+    frame(vec![touch(egui::TouchPhase::Cancel), Event::PointerGone]);
+    assert!(windows.ctx.input(|input| input.pointer.primary_down()), "egui still holds the canceled touch's primary press");
+    for expected in 1..=2 {
+        frame(vec![Event::ModifiersChanged(egui::Modifiers::ALT)]);
+        frame(vec![Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        frame(vec![]);
+        assert_eq!(taps.get(), expected, "each later plain Alt is a tap after the touch cancel");
+    }
+}
+
+/// A touch canceled under an app modal leaves no hold for later Alt taps, even without a button snapshot or release.
+#[trial]
+fn an_alt_after_a_touch_cancel_under_a_modal_is_a_tap() {
+    use craft_ui::runtime::keys::{claim_alt_tap, take_alt_tap};
+    use craft_ui::testing::focus::named_id;
+
+    let system = Arc::new(FakeSystem::new());
+    system.set_buttons_held(None);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system));
+    let tool = named_id("modal touch Alt tool");
+    let taps = Cell::new(0);
+    let open = Cell::new(false);
+    let frame = |events| {
+        windows.frame(events, vec![], |ui| {
+            taps.set(taps.get() + usize::from(take_alt_tap(ui.ctx(), tool)));
+            claim_alt_tap(ui.ctx(), tool);
+            if open.get() {
+                ui.ctx().show_viewport_immediate(child(), ViewportBuilder::default(), |cui, _| {
+                    let props = ContainerProps::new().mount(Mount::Layer(Overlay::modal()));
+                    Modal { common: Common::new(), props }.id_salt("modal").show(cui, |_, _| {});
+                });
+            }
+        });
+    };
+    let at = Pos2::new(20.0, 20.0);
+    let touch = |phase| Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(7), phase, pos: at, force: None };
+    frame(vec![]);
+    frame(vec![touch(egui::TouchPhase::Start), moved(at), press(at)]);
+    open.set(true);
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    frame(vec![touch(egui::TouchPhase::Cancel), Event::PointerGone]);
+    assert!(windows.ctx.input(|input| input.pointer.primary_down()), "egui still holds the canceled touch's primary press");
+    open.set(false);
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    for expected in 1..=2 {
+        frame(vec![Event::ModifiersChanged(egui::Modifiers::ALT)]);
+        frame(vec![Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        frame(vec![]);
+        assert_eq!(taps.get(), expected, "each plain Alt after the modal closes is a tap");
+    }
+}
+
+/// A secondary release in the input that cancels a touch does not keep the touch's primary hold alive for Alt.
+#[trial]
+fn an_alt_after_a_touch_cancel_with_a_secondary_release_is_a_tap() {
+    use craft_ui::runtime::keys::{claim_alt_tap, take_alt_tap};
+    use craft_ui::testing::focus::named_id;
+    use craft_ui::testing::windows::HeldButtons;
+
+    let system = Arc::new(FakeSystem::new());
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system));
+    let tool = named_id("touch Alt tool");
+    let taps = Cell::new(0);
+    let frame = |events| {
+        windows.frame(events, vec![], |ui| {
+            taps.set(taps.get() + usize::from(take_alt_tap(ui.ctx(), tool)));
+            claim_alt_tap(ui.ctx(), tool);
+        });
+    };
+    let at = Pos2::new(20.0, 20.0);
+    let touch = |phase| Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(7), phase, pos: at, force: None };
+    let secondary = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
+    frame(vec![]);
+    frame(vec![touch(egui::TouchPhase::Start), moved(at), press(at), secondary(true)]);
+    frame(vec![touch(egui::TouchPhase::Cancel), secondary(false), Event::ModifiersChanged(egui::Modifiers::ALT)]);
+    frame(vec![Event::ModifiersChanged(egui::Modifiers::NONE)]);
+    frame(vec![]);
+    assert_eq!(taps.get(), 1, "the touch and secondary holds both end before Alt goes down");
+}
+
 /// A pen on a pen tablet or a touch screen reaches egui as a touch, which egui turns into the primary press. The
 /// system's mouse button state shows that button up for the whole stroke, so the press stays down until the contact
 /// ends instead of being let go on the first frame of moves. A mouse press the platform reports up after the contact
@@ -3209,6 +3522,72 @@ fn a_menu_of_the_root_closes_on_a_press_in_a_palette_beside_it() {
     frame(vec![press(at), release(at)]);
     frame(vec![]);
     assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "the press in the palette closes the menu");
+}
+
+/// A menu of a palette-level document window (a floating document kept above the main window) stays in that window
+/// and closes on a press in the main window, as a menu of the main window does on a press in a palette.
+#[trial]
+fn a_menu_of_a_palette_level_document_window_closes_on_a_press_in_the_main_window() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    let document = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(400.0, 300.0));
+    let closed = RefCell::new(Vec::new());
+    let frame = |root: Vec<Event>| {
+        windows.child_info(ViewportInfo { inner_rect: Some(document), outer_rect: Some(document), focused: Some(true), ..ViewportInfo::default() });
+        windows.frame(root, vec![], |ui| {
+            Palette::new("document", Some(WindowSpec::document().level(WindowLevel::Palette))).show(ui, |ui, _| {
+                Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("menu").show(ui, |_, _| {});
+            });
+        })
+    };
+    let at = Pos2::new(20.0, 20.0);
+    for _ in 0..4 {
+        frame(vec![]);
+    }
+    frame(vec![moved(at)]);
+    assert_eq!(*closed.borrow(), [], "the menu stays open without a press");
+    frame(vec![press(at), release(at)]);
+    frame(vec![]);
+    assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "the press in the main window closes the menu");
+}
+
+/// The press in the main window that opens a menu of a document window does not close it, though the document
+/// window, shown later, has run fewer passes than the main window: presses and the menu are ordered by root frame.
+#[trial]
+fn a_main_window_press_that_opens_a_document_window_menu_leaves_it_open() {
+    let windows = on_x11();
+    windows.root_info(focus(true));
+    let document = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(400.0, 300.0));
+    let closed = RefCell::new(Vec::new());
+    let shown = Cell::new(false);
+    let open = Cell::new(false);
+    let frame = |root: Vec<Event>| {
+        windows.child_info(ViewportInfo { inner_rect: Some(document), outer_rect: Some(document), focused: Some(false), ..ViewportInfo::default() });
+        windows.frame(root, vec![], |ui| {
+            if shown.get() {
+                Palette::new("document", Some(WindowSpec::document().level(WindowLevel::Palette))).show(ui, |ui, _| {
+                    if open.get() {
+                        Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("menu").show(ui, |_, _| {});
+                    }
+                });
+            }
+        })
+    };
+    let at = Pos2::new(20.0, 20.0);
+    for _ in 0..8 {
+        frame(vec![]);
+    }
+    shown.set(true);
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    frame(vec![moved(at)]);
+    open.set(true);
+    frame(vec![press(at), release(at)]);
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    assert_eq!(*closed.borrow(), [], "the press that opened the menu leaves it open");
 }
 
 /// An absorbing menu of the root closes on secondary and middle presses that also reach the palette beside it.

@@ -2,7 +2,7 @@
 //! the faces of other components, so they have those components' look, content paint and AccessKit role.
 
 use super::words::SectionWords;
-use crate::buttons::IconButton;
+use crate::buttons::{IconButton, IconButtonShape};
 use crate::choice::Checkbox;
 use crate::contract::overlay::{Anchor, Trigger};
 use crate::contract::{
@@ -102,6 +102,18 @@ pub enum TitleAlign {
     Start,
     /// On the row's centre, as far as the parts at its edges leave room: a centred dialog title.
     Centre,
+}
+
+/// How a title row draws its action parts (close, menu, float). Either look stands each action in a square centered
+/// on the row, beside the title's capitals.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TitleActionLook {
+    /// Bare glyphs: a ghost icon button, filled in a circle only under the pointer.
+    #[default]
+    Plain,
+    /// Outlined squares: an icon button whose edge shows at rest.
+    Framed,
 }
 
 /// What a title row's action parts ask the container to do.
@@ -223,9 +235,6 @@ pub struct TitleRowStyle {
     focus: FocusLook,
     /// The side of an action part: the control height, which is below a tall header's height.
     action: f32,
-    /// Whether the row is a quiet title's text row (`QuietTitleRow::Text`), as tall as it must be to hold its title
-    /// on its centre line.
-    text_row: bool,
     /// The tint of a disclosure row under the pointer (`SectionHeaderLook::Row`); none under `Panel`.
     hover: Option<StyleColor>,
     /// The line the row's content keeps inside its padding: the header's height where the row keeps room round its
@@ -293,15 +302,14 @@ pub struct TitleRow<'a> {
     /// stands apart from a panel's title by the room it keeps round its title.
     #[style_key]
     section: bool,
-    /// Whether the row stands as a title bar, a control high whatever its weight: a dialog's title on its band
-    /// (`DialogHeaderLook::Band`).
+    /// Whether the row stands as a title bar, at least a control high whatever its weight, as its action parts are: a
+    /// dialog's title.
     #[style_key]
     #[prop]
     bar: bool,
-    /// Whether the action parts are framed squares: an outlined standard-size icon button, centered on the row, that
-    /// shows its edge at rest. A dialog's title row frames its close action.
+    /// How the action parts are drawn.
     #[prop]
-    framed_actions: bool,
+    action_look: TitleActionLook,
     actions: Vec<HeaderAction>,
     commands: Vec<HeaderCommand>,
     taken: Option<HeaderAction>,
@@ -317,6 +325,9 @@ struct Placed {
     title: Rect,
     note: Option<Rect>,
     subtitle: Option<Rect>,
+    /// How far the texts stand below the row's center line as `text_on_centre_line` places them: the middle of the
+    /// title's capitals, not of its lowercase letters, sits on that line, beside the glyphs centered on it.
+    drop: f32,
 }
 
 impl<'a> TitleRow<'a> {
@@ -347,7 +358,7 @@ impl<'a> TitleRow<'a> {
             align: TitleAlign::Start,
             section: false,
             bar: false,
-            framed_actions: false,
+            action_look: TitleActionLook::Plain,
             actions: Vec::new(),
             commands: Vec::new(),
             taken: None,
@@ -383,6 +394,14 @@ impl<'a> TitleRow<'a> {
     pub fn commands(mut self, commands: impl IntoIterator<Item = HeaderCommand>) -> Self {
         self.commands = commands.into_iter().collect();
         self
+    }
+
+    /// Whether the action parts are framed squares: `true` is [`TitleActionLook::Framed`], `false`
+    /// [`TitleActionLook::Plain`].
+    #[must_use]
+    #[deprecated(note = "use `action_look`")]
+    pub fn framed_actions(self, framed: bool) -> Self {
+        self.action_look(if framed { TitleActionLook::Framed } else { TitleActionLook::Plain })
     }
 
     fn has_lead(&self) -> bool {
@@ -435,14 +454,14 @@ impl<'a> TitleRow<'a> {
             let width = title.min(room.width());
             let x = (row.center().x - width / 2.0).clamp(room.left(), room.right() - width);
             let title = Rect::from_min_size(egui::pos2(x, room.top()), Vec2::new(width, room.height()));
-            return Placed { icon, handle, title, note: None, subtitle };
+            return Placed { icon, handle, title, note: None, subtitle, drop: 0.0 };
         }
         if self.note.is_some() && title + cx.gap() < band.rect().width() {
             let (title, rest) = band.take_start(title);
             let (_, rest) = rest.take_start(cx.gap());
-            return Placed { icon, handle, title, note: Some(rest.rect()), subtitle };
+            return Placed { icon, handle, title, note: Some(rest.rect()), subtitle, drop: 0.0 };
         }
-        Placed { icon, handle, title: band.rect(), note: None, subtitle }
+        Placed { icon, handle, title: band.rect(), note: None, subtitle, drop: 0.0 }
     }
 }
 
@@ -487,7 +506,6 @@ impl Component for TitleRow<'_> {
             },
             focus: cx.focus_look(),
             action: cx.control().height,
-            text_row,
             hover: row_look.then(|| cx.color(cx.tokens.color.state.hover)),
             line: if room > 0.0 { height } else { 0.0 },
         }
@@ -501,20 +519,15 @@ impl Component for TitleRow<'_> {
         let subtitle = self.subtitle.as_ref().map_or(0.0, |subtitle| width(&subtitle_run(subtitle.as_str(), cx.style.subtitle.role)));
         let parts = usize::from(self.has_lead()) + self.commands.len() + self.actions.len();
         let glyphs = usize::from(self.icon.is_some()) + usize::from(self.handle);
-        // The parts are square on the row's height, which the height token can raise above the text's.
-        let side = title.y.max(cx.style.metrics.min_size.y).max(cx.style.line);
+        let centre = cx.layout(&TextRun::new("H").role(role)).galley.mesh_bounds.center().y;
+        let height = title.y.max(2.0 * centre).max(2.0 * (title.y - centre)).max(cx.style.line).max(cx.style.metrics.min_size.y);
+        let side = cx.style.action.min(height);
         let text = title.x + note + subtitle;
-        let lead = if self.has_lead() { self.lead_side(side, cx.style.icon.side) - side } else { 0.0 };
+        let lead = if self.has_lead() { self.lead_side(height, cx.style.icon.side) - side } else { 0.0 };
         let natural = text + (side + cx.gap()) * parts as f32 + (cx.style.icon.side + cx.gap()) * glyphs as f32 + lead;
         // A row takes the room it is offered, a filling row all of it, and never more: the title elides to what is left.
         let width = cx.room.map_or(natural, |room| if self.fill { room } else { natural.min(room) });
-        if !cx.style.text_row {
-            return Vec2::new(width, title.y.max(cx.style.line));
-        }
-        // The title's x-height sits on the row's centre line (`text_on_centre_line`), so a text row no taller than its
-        // text holds it there.
-        let centre = cx.layout(&TextRun::new("x").role(role)).galley.mesh_bounds.center().y;
-        Vec2::new(width, title.y.max(2.0 * centre).max(2.0 * (title.y - centre)))
+        Vec2::new(width, height)
     }
 
     fn sense(&self) -> Sense {
@@ -536,10 +549,14 @@ impl Component for TitleRow<'_> {
         let mut rects = Vec::new();
         for _ in 0..commands + self.actions.len() {
             let (part, rest) = flow.take_end(cx.style.action.min(side));
-            // A framed action part is a square centered on the row, so its edge reads as a square on a tall header. The
-            // first parts taken from the end edge are the actions; command parts keep the row's height.
-            let framed = self.framed_actions && rects.len() < self.actions.len();
-            rects.push(if framed { Rect::from_center_size(part.center(), Vec2::splat(part.width().min(part.height()))) } else { part });
+            // An action part is a square centered on the row, so its hover fill and edge read as a square on a tall
+            // header. The first parts taken from the end edge are the actions; command parts keep the row's height.
+            let part = if rects.len() < self.actions.len() {
+                Rect::from_center_size(part.center(), Vec2::splat(part.width().min(part.height())))
+            } else {
+                part
+            };
+            rects.push(part);
             flow = rest;
         }
         self.menu_rect = None;
@@ -557,7 +574,8 @@ impl Component for TitleRow<'_> {
         }
         cx.roving(Roving::new(NavShape::Flat));
         let band = flow.rect();
-        let placed = self.place(rect, flow, cx);
+        let mut placed = self.place(rect, flow, cx);
+        placed.drop = capitals_drop(cx, cx.style.text.role);
         let title = TextRun::new(cx.resolved.label).role(cx.style.text.role).elide();
         let elided = cx.layout_at(&title, placed.title.width()).elided;
         let tooltip = cx.resolved.label.to_owned();
@@ -628,8 +646,13 @@ impl Component for TitleRow<'_> {
                 HeaderAction::Menu => ("more", words.menu.clone()),
                 HeaderAction::Float => ("float", words.float.clone()),
             };
-            let button = IconButton::new(IconId::new(icon)).label(label);
-            let button = if self.framed_actions { button.size(ControlSize::Md).variant(Variant::SECONDARY) } else { button.size(ControlSize::Sm) };
+            // A heading's actions take the standard glyph, about as tall as its capitals; every other row the small one.
+            let size = if self.strength == HeaderStrength::Heading { ControlSize::Md } else { ControlSize::Sm };
+            let button = IconButton::new(IconId::new(icon)).label(label).size(size);
+            let button = match self.action_look {
+                TitleActionLook::Plain => button.shape(IconButtonShape::Round),
+                TitleActionLook::Framed => button.variant(Variant::SECONDARY),
+            };
             ui.face(ACTION.at(at as u64), button);
         }
         let Some(placed) = self.placed else { return };
@@ -652,13 +675,14 @@ impl Component for TitleRow<'_> {
         if matches!(self.strength, HeaderStrength::Caption | HeaderStrength::Quiet | HeaderStrength::Overline | HeaderStrength::Band) {
             title = title.color(cx.resolve(&cx.style.text.color));
         }
-        ui.draw().text_on_centre_line(placed.title, &title);
+        let dropped = |rect: Rect| rect.translate(Vec2::new(0.0, placed.drop));
+        ui.draw().text_on_centre_line(dropped(placed.title), &title);
         if let (Some(rect), Some(note)) = (placed.note, &self.note) {
-            ui.draw().text_on_centre_line(rect, &note_run(note.as_str()).elide());
+            ui.draw().text_on_centre_line(dropped(rect), &note_run(note.as_str()).elide());
         }
         if let (Some(rect), Some(subtitle)) = (placed.subtitle, &self.subtitle) {
             let run = subtitle_run(subtitle.as_str(), cx.style.subtitle.role).color(cx.resolve(&cx.style.subtitle.color));
-            ui.draw().text_on_centre_line(rect, &run);
+            ui.draw().text_on_centre_line(dropped(rect), &run);
         }
     }
 
@@ -675,6 +699,12 @@ impl Component for TitleRow<'_> {
     fn finish(self, cx: Cx<'_, Self>) -> TitleOutput {
         TitleOutput { edit: cx.edit_response(), action: self.taken, menu_rect: self.menu_rect }
     }
+}
+
+/// How far the middle of `role`'s capitals lies above the middle of its lowercase letters.
+fn capitals_drop(cx: &PartsCx<'_, TitleRow<'_>>, role: TypeRole) -> f32 {
+    let middle = |letter: &str| cx.layout_at(&TextRun::new(letter).role(role), f32::INFINITY).galley.mesh_bounds.center().y;
+    (middle("x") - middle("H")).max(0.0)
 }
 
 /// The note after the title: "· note" in muted body text.

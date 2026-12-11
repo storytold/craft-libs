@@ -1,13 +1,17 @@
-//! `LayersPanel` at No Thumbnails: every layer row keeps a glyph of its kind where its picture was (photocraft#20345).
+//! `LayersPanel` at No Thumbnails: every layer row keeps a glyph of its kind where its picture was (photocraft#20345),
+//! and a right-click on it opens the thumbnail's menu (photocraft#23461).
 
+use craft_layers::testing;
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::options::LayersSettings;
-use craft_layers::ui::panel::LayersPanel;
-use craft_layers::ui::tree::{LayerInfo, LayerKind, ThumbBadge};
-use craft_ui::contract::Tracked;
+use craft_layers::ui::panel::{LayersPanel, MenuTarget};
+use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, ThumbBadge};
+use craft_ui::contract::{Entry, Tracked};
 use craft_ui::list::ThumbSize;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Rect, Shape, TextureId, Vec2};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// An icon the frame paints: its texture and the bounds of its texture coordinates, which tell one picture from
 /// another, with where it sits.
@@ -72,4 +76,48 @@ fn no_thumbnails_shows_a_kind_glyph_on_every_layer_row() {
     let said = |row: &str| fixture.tree().description_of(fixture.by_label(row).expect("row").node).unwrap_or_default().to_owned();
     assert!(said("Red").contains("pixel layer"), "{}", said("Red"));
     assert!(said("Clip").contains("video layer"), "{}", said("Clip"));
+}
+
+/// With No Thumbnails the kind glyph stands in for the thumbnail: a right-click on it opens the row menu aimed at the
+/// layer's picture, as a right-click on the thumbnail does, so the host can offer the thumbnail sizes there; a
+/// right-click on the name still opens the plain row menu.
+#[trial]
+fn a_right_click_on_the_kind_glyph_opens_the_thumbnail_menu() {
+    for (name, kind) in [("Red", LayerKind::Pixel), ("Set", LayerKind::Group)] {
+        for on_glyph in [true, false] {
+            let mut tree = FakeLayers::default();
+            let id = tree.add(None, LayerInfo::new(name, kind), false);
+            let tree = Tracked::new(tree);
+            let mut settings = LayersSettings::default();
+            settings.options.thumbnail_size = ThumbSize::None;
+            let asked: Rc<RefCell<Vec<MenuTarget<u32>>>> = Rc::default();
+            let menus = Rc::clone(&asked);
+            let mut fixture = Fixture::new(move |ui| {
+                let _ = LayersPanel::new(&tree)
+                    .settings(&settings)
+                    .row_menu(|target| {
+                        menus.borrow_mut().push(target.clone());
+                        vec![Entry::new(String::from("rename"), "Rename Layer…").into()]
+                    })
+                    .show(ui);
+            });
+            fixture.room(Vec2::new(420.0, 560.0));
+            fixture.settle();
+            let row = fixture.by_label(name).unwrap_or_else(|| panic!("no row {name}"));
+            let at = if on_glyph {
+                testing::icon_rect(fixture.ctx(), row.node.into()).unwrap_or_else(|| panic!("{name}: no kind glyph")).center()
+            } else {
+                row.center()
+            };
+            fixture.frame(vec![pointer::moved(at)]);
+            fixture.frame(vec![pointer::secondary(at, true)]);
+            fixture.frame(vec![pointer::secondary(at, false)]);
+            fixture.idle(3);
+            let asked = asked.borrow();
+            let target = asked.last().unwrap_or_else(|| panic!("{name}: the row opened its menu"));
+            assert_eq!(target.row, Some(LayerRowKey::Layer(id)), "{name}");
+            let want = on_glyph.then_some(LayerPart::Pixels);
+            assert_eq!(target.part, want, "{name}: the glyph stands in for the thumbnail, the name opens the row menu");
+        }
+    }
 }
