@@ -23,7 +23,7 @@ use egui::Ui;
 
 use super::Session;
 use super::context::PanelContext;
-use super::drag::{LayersDrag, accepts_drop, accepts_part_drop, clip_cursor, host_drop_place, layer_drop};
+use super::drag::{LayersDrag, accepts_drop, accepts_part_drop, clip_cursor, host_drop_place, layer_drop, mask_release_event, own_mask};
 use super::events::{LayerDrop, LayerMove, LayersEvent};
 use super::row::{EYE, LOCK, NAME, build_row};
 use crate::ui::tree::{LayerRowKey, LayerTree};
@@ -102,11 +102,17 @@ pub(super) fn show_body<T: LayerTree>(
         list = list.reveal(key);
     }
     let mut hovered = None;
+    // The row under the pointer while the panel's own mask thumbnail is dragged, for a release no target takes.
+    let mask_drag = craft_ui::runtime::drag::active::<LayersDrag<T::Id>>(&ctx).is_some_and(|drag| own_mask(list_id, &drag).is_some());
+    let mut mask_over = None;
     let out = list.show_items(ui, rows, &mut |key, item| {
         if item.row.hovered
             && let LayerRowKey::Layer(id) = key
         {
             hovered = Some(id.clone());
+        }
+        if mask_drag && item.row.pointer_over {
+            mask_over = Some(key.layer().clone());
         }
         let row = build_row(cx, key).cells(item.cells()).state(item.row.clone());
         match rows.rows().get(item.at) {
@@ -148,6 +154,12 @@ pub(super) fn show_body<T: LayerTree>(
     let selection_changed = out.events.iter().any(|event| matches!(event, CollectionEvent::Selection { .. }));
     let list_events = out.events;
     map_events(cx, order, &parent_of, filtered, lock_name, session, list_events, &mut events);
+    if mask_drag {
+        session.mask_over = mask_over;
+    } else {
+        let released = craft_ui::runtime::drag::ended_with::<LayersDrag<T::Id>>(&ctx);
+        events.extend(mask_release_event(list_id, released, session.mask_over.take()));
+    }
     if selection_changed {
         let mut layers: Vec<T::Id> = Vec::new();
         for key in &selection.items {

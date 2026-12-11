@@ -1195,6 +1195,19 @@ pub(crate) fn ended<P: Clone + 'static>(ctx: &Context, source: Id) -> Option<Dra
     })
 }
 
+/// How the drag that carried a payload of type `P` ended at a release in the previous frame, whatever component started
+/// it: the drop's operation (`None` when no target took it) and the payload. `None` after a cancel. For code without the
+/// source's `Cx`, which tells its own drags apart by what the payload carries.
+pub fn ended_with<P: Clone + 'static>(ctx: &Context) -> Option<(Option<DropOperation>, P)> {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
+    let frame = pass::root_frame_nr(ctx);
+    board(ctx, |board| {
+        let ended = board.ended.as_ref().filter(|ended| ended.frame + 1 == frame)?;
+        let payload = ended.values.iter().find_map(|value| value.downcast_ref::<P>().cloned())?;
+        Some((ended.op, payload))
+    })
+}
+
 /// The end hook: resolves this pass's registrations for the next pass, records the mark, requests the cursor,
 /// and ends the session once its button is up. The session ends in the source window; when a target in another
 /// window holds the drop, it waits there for one more frame so that window's pass takes it.

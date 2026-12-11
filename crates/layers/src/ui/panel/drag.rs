@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::LayersPanelCommands;
 use super::events::{LayerDrop, LayerMove, LayerPosition, LayersEvent, MaskMove, RowTransfer, SubRowMove};
-use crate::ui::tree::{LayerKind, LayerRowKey, LayerTree, SubRowGroup};
+use crate::ui::tree::{LayerKind, LayerPart, LayerRowKey, LayerTree, SubRowGroup};
 
 /// What a drag from the Layers panel carries for the drop targets outside its rows: the footer buttons, the rows
 /// that take a mask, and the app's own targets (a document tab that copies the dragged layers into its document).
@@ -240,6 +240,27 @@ pub(super) fn part_drop_event<K: Clone + PartialEq>(
 ) -> Option<LayersEvent<K>> {
     let drop = part_drop(list, drag, at, op == DropOperation::Copy)?;
     Some(LayersEvent::Drop(EditEvent::set(Mixed::Mixed, drop, label, None)))
+}
+
+/// The mask thumbnail a drag started in the rows' list `list` carries, if it carries one.
+pub(super) fn own_mask<K>(list: egui::Id, drag: &LayersDrag<K>) -> Option<(&K, LayerPart)> {
+    match drag.keys.as_slice() {
+        [LayerRowKey::Mask(layer, part)] if drag.list == list => Some((layer, *part)),
+        _ => None,
+    }
+}
+
+/// What the end of a drag `released` in the previous frame means for the rows' list `list`, when the pointer was over
+/// the row of `over` in the drag's last pass: a mask thumbnail of `list` that no target took is a `MaskReleased`.
+pub(super) fn mask_release_event<K: Clone>(
+    list: egui::Id,
+    released: Option<(Option<DropOperation>, LayersDrag<K>)>,
+    over: Option<K>,
+) -> Option<LayersEvent<K>> {
+    let over = over?;
+    let (None, drag) = released? else { return None };
+    let (layer, part) = own_mask(list, &drag)?;
+    Some(LayersEvent::mask_released(layer.clone(), part, over))
 }
 
 /// The cursor of the line between the rows `above` and `below` while Alt is held, where a click there clips the upper
