@@ -5,12 +5,13 @@
 //! plain code, so a host's control channel can read and set the criteria (PhotoCraft's
 //! `ui.set layerFilter {by, kinds, name, effect, mode, attribute, color, smart}`) without the panel.
 
+mod kind_button;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
 use craft_behavior::{EditEvent, IconId, Mixed, SelectionChange};
 use craft_theme::{ControlSize, LabelColor};
-use craft_ui::buttons::{Button, IconButton, ToggleButton};
+use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Entry, MemoProps, NoValue, Outcome, PlainData, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Shade, Text};
@@ -815,6 +816,13 @@ pub struct LayerFilterOutput {
     pub edit: Option<EditEvent<LayerFilter>>,
 }
 
+impl LayerFilterOutput {
+    /// Whether the Name or Objects search field has keyboard focus on this pass.
+    pub fn search_focused(&self) -> bool {
+        self.search_focused
+    }
+}
+
 impl Outcome for LayerFilterOutput {
     type Value = NoValue;
 
@@ -1049,17 +1057,17 @@ const fn smart_salt(kind: SmartKind) -> &'static str {
 /// adds the value to `on` or takes it out.
 fn toggles<K: Copy + PartialEq>(ui: &mut Ui, buttons: &[(K, &'static str, &Label)], salt: fn(K) -> &'static str, on: &mut Vec<K>) {
     let shown = on.clone();
-    for &(value, icon, name) in buttons {
-        let toggled = ToggleButton::new(name.clone(), Bind::given(shown.contains(&value)))
-            .icon(IconId::new(icon))
-            .icon_only()
-            .size(ControlSize::Sm)
-            .id_salt(salt(value))
-            .show(ui);
-        if let Some(ticked) = toggled.value() {
-            tick(on, value, *ticked);
+    Row::new().gap(craft_ui::contract::Gap::None).show(ui, |ui, _| {
+        for &(value, icon, name) in buttons {
+            let toggled = kind_button::KindButton::new(name.clone(), Bind::given(shown.contains(&value)), IconId::new(icon))
+                .size(ControlSize::Sm)
+                .id_salt(salt(value))
+                .show(ui);
+            if let Some(ticked) = toggled.value() {
+                tick(on, value, *ticked);
+            }
         }
-    }
+    });
 }
 
 /// Puts `value` in `on` or takes it out, so each value is held at most once and a new one comes last.

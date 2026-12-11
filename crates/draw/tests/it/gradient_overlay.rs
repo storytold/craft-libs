@@ -5,14 +5,15 @@ use std::rc::Rc;
 
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::Point;
-use craft_color_ui::ui::gradient::{ColorStop, GradientStops, StopRef};
+use craft_color_ui::ui::gradient::{ColorStop, GradientStops, StopRef, StopRow};
 use craft_draw::ui::gradient::GradientOverlay;
 use craft_draw::ui::gradient::gradient_line::{GradientLine, LineGradient, LinePart, at};
 use craft_theme::Srgba;
 use craft_ui::canvas::Canvas;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Key, Modifiers, Pos2, Rect, Vec2, vec2};
+use egui::epaint::ColorMode;
+use egui::{Color32, Key, Modifiers, Pos2, Rect, Shape, Vec2, vec2};
 
 fn black() -> Srgba {
     Srgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
@@ -365,4 +366,51 @@ fn a_line_that_is_one_point_still_takes_its_presses() {
     assert_eq!(z.press(point.start, Vec2::ZERO), Some(LinePart::End), "its handles still take the point");
     let above = z.press(point.start, vec2(0.0, -24.0));
     assert!(matches!(above, Some(LinePart::Midpoint(_))), "and a press above the point is some midpoint's: {above:?}");
+}
+fn diamond_outline(fixture: &mut Fixture, at: Pos2) -> (f32, Color32) {
+    fixture
+        .frame_shapes()
+        .into_iter()
+        .find_map(|shape| {
+            let Shape::Path(path) = shape else { return None };
+            if !path.closed || path.points.len() != 4 || path.stroke.width <= 0.0 || (Rect::from_points(&path.points).center() - at).length() > 0.5 {
+                return None;
+            }
+            match path.stroke.color {
+                ColorMode::Solid(color) => Some((path.stroke.width, color)),
+                _ => None,
+            }
+        })
+        .expect("the midpoint diamond has a visible outline")
+}
+
+#[trial]
+fn the_midpoint_outline_marks_keyboard_focus_but_not_pointer_selection() {
+    let mut s = shown();
+    let midpoint = s.fixture.by_label("Midpoint 1").expect("the first midpoint is accessible");
+    let selected = Some(StopRef::Midpoint(StopRow::Color, 0));
+    let neutral = diamond_outline(&mut s.fixture, midpoint.center());
+
+    // The canvas is its own Tab stop, ahead of the overlay's roving group.
+    s.fixture.key(Key::Tab, Modifiers::NONE).settle();
+    s.fixture.key(Key::Tab, Modifiers::NONE).settle();
+    for _ in 0..4 {
+        if *s.selected.borrow() == selected {
+            break;
+        }
+        s.fixture.key(Key::PageDown, Modifiers::NONE).settle();
+    }
+    assert_eq!(*s.selected.borrow(), selected, "Page Down reaches the midpoint through the overlay's keyboard group");
+    assert_eq!(s.fixture.tree().focused_key(), midpoint.node, "keyboard navigation focuses the accessible midpoint");
+    let keyboard = diamond_outline(&mut s.fixture, midpoint.center());
+    assert!(keyboard.0 > neutral.0, "keyboard focus thickens the outline");
+    assert_ne!(keyboard.1, neutral.1, "keyboard focus changes the outline color");
+
+    s.fixture.key(Key::PageDown, Modifiers::NONE).settle();
+    assert_eq!(*s.selected.borrow(), Some(StopRef::Color(1)), "the next stop gets keyboard focus");
+    assert_eq!(diamond_outline(&mut s.fixture, midpoint.center()), neutral);
+
+    s.fixture.click(&midpoint).settle();
+    assert_eq!(*s.selected.borrow(), selected, "a click still selects the midpoint");
+    assert_eq!(diamond_outline(&mut s.fixture, midpoint.center()), neutral, "pointer selection keeps its neutral outline");
 }
