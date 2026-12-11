@@ -22,7 +22,7 @@ use crate::units::{int, line_multiple, measure, on_off, tw, tw_i16, tw_u16, u32_
 /// left out is that of `base`, the frame the paragraph's style gives it (Word writes only
 /// `w:wrap="notBeside"` on the paragraphs of an envelope's return address, whose style places the
 /// frame). An offset and an alignment take each other's place.
-pub(crate) fn text_frame(k: &El, base: Option<&TextFrame>) -> TextFrame {
+fn text_frame(k: &El, base: Option<&TextFrame>) -> TextFrame {
     let len = |name: &str| tw(k, name).filter(|v| v.is_finite()).map(|v| v.clamp(-1584.0, 1584.0));
     let word = |name: &str, allowed: &[&str], base: Option<&String>, default: &str| match k.attr(name) {
         Some(v) if allowed.contains(&v) => v.to_string(),
@@ -56,27 +56,19 @@ pub(crate) fn text_frame(k: &El, base: Option<&TextFrame>) -> TextFrame {
     }
 }
 
-/// The frame the style `id` gives its paragraphs: its own, or the nearest up its `w:basedOn`
-/// styles, however many (each once, so a cycle ends).
-pub(crate) fn style_frame<'a>(sheet: &'a craft_wordmodel::styles::StyleSheet, id: &str) -> Option<&'a TextFrame> {
-    let mut seen = std::collections::HashSet::new();
-    let mut cur = sheet.get(id);
-    while let Some(s) = cur.filter(|s| seen.insert(s.id.as_str())) {
-        if let Some(frame) = s.para.frame.as_ref() {
-            return Some(frame);
-        }
-        cur = s.based_on.as_deref().and_then(|b| sheet.get(b));
-    }
-    None
+/// The kind of drop cap a `w:framePr` makes of its paragraph, `drop` or `margin`. A text frame's
+/// has none.
+fn drop_cap_kind(k: &El) -> Option<&str> {
+    k.attr("w:dropCap").filter(|kind| matches!(*kind, "drop" | "margin"))
 }
 
-/// Give a frame read by [`PropCtx::ppr`] from `ppr` what it inherits from the style `style`.
-pub(crate) fn inherit_frame(sheet: &craft_wordmodel::styles::StyleSheet, ppr: &El, p: &mut ParaProps, style: &str) {
-    if p.frame.is_some()
-        && let Some(k) = ppr.child("w:framePr")
-        && let Some(base) = style_frame(sheet, style)
+/// Give `frame`, read by [`PropCtx::ppr`] from `ppr`, what it leaves out from `base`, the frame
+/// its style gives it. The frame read is that of the last `w:framePr` that is no drop cap's.
+pub(crate) fn inherit_frame(ppr: &El, frame: &mut Option<TextFrame>, base: &TextFrame) {
+    if frame.is_some()
+        && let Some(k) = ppr.children("w:framePr").filter(|k| drop_cap_kind(k).is_none()).last()
     {
-        p.frame = Some(text_frame(k, Some(base)));
+        *frame = Some(text_frame(k, Some(base)));
     }
 }
 use crate::xml::El;
@@ -430,7 +422,7 @@ impl PropCtx {
                 "w:snapToGrid" => p.snap_to_grid = Some(on_off(k)),
                 "w:textAlignment" => p.text_alignment = k.attr("w:val").and_then(TextAlignment::from_ooxml),
                 "w:framePr" => {
-                    if let Some(kind @ ("drop" | "margin")) = k.attr("w:dropCap") {
+                    if let Some(kind) = drop_cap_kind(k) {
                         p.drop_cap = Some(k.attr("w:lines").and_then(u32_of).unwrap_or(3).clamp(1, 10) as u8);
                         p.drop_cap_margin = (kind == "margin").then_some(true);
                         p.drop_cap_distance =

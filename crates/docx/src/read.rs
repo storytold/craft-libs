@@ -127,6 +127,10 @@ pub(crate) struct Reader<'p> {
     /// Word then gives tables no cell margins rather than its Normal Table's 0.08". Set by
     /// `read_styles`, which runs before any story with tables is read.
     pub no_default_table_style: bool,
+    /// The text frame each style gives its paragraphs, by style id: a paragraph style's own, or
+    /// that of the nearest paragraph style up its `w:basedOn` styles that has one. Set by
+    /// `read_styles`; empty when no paragraph style has a frame.
+    style_frames: HashMap<String, craft_wordmodel::props::TextFrame>,
 }
 
 /// The package path that internal relationship `id` points at, if it has type `kind` (an `rt`
@@ -207,6 +211,7 @@ fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize,
         group_fill: None,
         chunks,
         no_default_table_style: true,
+        style_frames: HashMap::new(),
     };
     r.doc.missing_pictures.main = main.clone();
     r.pc.major_font = r.doc.settings.major_font.clone();

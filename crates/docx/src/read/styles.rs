@@ -4,7 +4,8 @@ use super::{
 };
 use crate::units::tw_i16;
 use craft_wordmodel::props::PropChange;
-use std::collections::{HashMap, HashSet};
+use craft_wordmodel::props::{ParaProps, TextFrame};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 fn numbering_level_index(value: Option<&str>) -> Option<usize> {
@@ -64,6 +65,51 @@ fn builtin_heading_level(name: &str) -> Option<u8> {
     digit.parse::<u8>().ok().filter(|d| digit.len() == 1 && (1..=9).contains(d)).map(|d| d - 1)
 }
 
+/// Walk from style `start` up the styles each is based on (`base`, by index) for as long as they
+/// are not `seen`, and mark them seen: the styles walked over, and the seen style the walk ended at.
+fn unseen_up(base: &[Option<usize>], seen: &mut [bool], start: usize) -> (Vec<usize>, Option<usize>) {
+    let mut path = Vec::new();
+    let mut cur = Some(start);
+    while let Some(c) = cur
+        && let Some(seen) = seen.get_mut(c).filter(|seen| !**seen)
+    {
+        *seen = true;
+        path.push(c);
+        cur = base.get(c).copied().flatten();
+    }
+    (path, cur)
+}
+
+/// For each style the nearest of the `marked` styles up the styles it is based on, itself first,
+/// if there is one. Each style is walked over once, so a cycle of styles ends.
+fn nearest_up(base: &[Option<usize>], marked: &[bool]) -> Vec<Option<usize>> {
+    let mut found: Vec<Option<usize>> = marked.iter().enumerate().map(|(i, marked)| marked.then_some(i)).collect();
+    let mut seen = marked.to_vec();
+    for start in 0..base.len() {
+        // The walk ends at a style that is marked or whose nearest is known, or else at one of
+        // its own: a cycle of styles without a marked one.
+        let (path, end) = unseen_up(base, &mut seen, start);
+        let nearest = end.and_then(|end| found.get(end).copied().flatten());
+        for i in path {
+            if let Some(found) = found.get_mut(i) {
+                *found = nearest;
+            }
+        }
+    }
+    found
+}
+
+/// The styles in the order of the file, but each after its `base` (by index). A cycle of styles
+/// is entered at its first style in the file, which comes last of them.
+fn base_first(base: &[Option<usize>]) -> Vec<usize> {
+    let mut order = Vec::with_capacity(base.len());
+    let mut seen = vec![false; base.len()];
+    for start in 0..base.len() {
+        order.extend(unseen_up(base, &mut seen, start).0.into_iter().rev());
+    }
+    order
+}
+
 impl Reader<'_> {
     /// Whether a style's kept (last) definition is a default table style.
     fn has_default_table_style(&self, root: &El) -> bool {
@@ -79,36 +125,65 @@ impl Reader<'_> {
         !defaults.is_empty()
     }
 
-    /// A style's frame has what it leaves out from the style it is based on, which comes first.
-    fn inherit_frames(&self, root: &El, sheet: &mut StyleSheet) {
-        let framed = |s: &&El| s.child("w:pPr").is_some_and(|p| p.child("w:framePr").is_some());
-        // In the order of the file, so a cycle of styles is broken at the same style every time.
-        let order: Vec<(String, &El)> = root
-            .children("w:style")
-            .take(10_000)
-            .filter(framed)
-            .filter_map(|s| Some((self.pc.style_id(s.attr("w:styleId")?), s.child("w:pPr")?)))
-            .collect();
-        let framed: HashMap<&str, &El> = order.iter().map(|(id, ppr)| (id.as_str(), *ppr)).collect();
-        // Each style once: the ones from a style up to the first already seen (or a cycle), then
-        // those, the base first.
-        let mut seen = HashSet::new();
-        for (id, _) in &order {
-            let mut path = Vec::new();
-            let mut cur = Some(id.clone());
-            while let Some(c) = cur.filter(|c| seen.insert(c.clone())) {
-                cur = sheet.get(&c).and_then(|s| s.based_on.clone());
-                path.push(c);
+    /// A paragraph style's frame takes what it leaves out from the frame its base gives, which has
+    /// taken its own before. In a cycle of such styles the first in the file is the last to take:
+    /// the style that takes from it takes its frame as the file has it.
+    ///
+    /// Returns the frame each style gives its paragraphs, by style id: that of the nearest
+    /// paragraph style with a frame up its `w:basedOn` styles, itself first, however far up.
+    fn inherit_frames(&self, root: &El, sheet: &mut StyleSheet) -> HashMap<String, TextFrame> {
+        let framed = |s: &Style| s.kind == StyleKind::Paragraph && s.para.frame.is_some();
+        if !sheet.styles.iter().any(framed) {
+            return HashMap::new();
+        }
+        let framed: Vec<bool> = sheet.styles.iter().map(framed).collect();
+        let index: HashMap<&str, usize> = sheet.styles.iter().enumerate().map(|(i, s)| (s.id.as_str(), i)).collect();
+        let base: Vec<Option<usize>> = sheet.styles.iter().map(|s| s.based_on.as_deref().and_then(|b| index.get(b).copied())).collect();
+        // The `w:pPr` of each style's kept (last) definition.
+        let mut pprs: Vec<Option<&El>> = vec![None; sheet.styles.len()];
+        for s in root.children("w:style").take(10_000) {
+            let Some(id) = s.attr("w:styleId").filter(|i| !i.is_empty()).map(|i| self.pc.style_id(i)) else { continue };
+            if let Some(ppr) = index.get(id.as_str()).and_then(|i| pprs.get_mut(*i)) {
+                *ppr = s.child("w:pPr");
             }
-            for id in path.into_iter().rev() {
-                let Some(ppr) = framed.get(id.as_str()) else { continue };
-                let Some(st) = sheet.get(&id).filter(|s| s.based_on.is_some()) else { continue };
-                let (mut para, base) = (st.para.clone(), st.based_on.clone().unwrap_or_default());
-                props::inherit_frame(sheet, ppr, &mut para, &base);
-                if let Some(st) = sheet.get_mut(&id) {
-                    st.para.frame = para.frame;
-                }
+        }
+        // The style whose frame each style gives its paragraphs, and the one a paragraph style's
+        // own frame takes from: the one whose frame its base gives (never itself, round a cycle).
+        let gives = nearest_up(&base, &framed);
+        let para_base = |(s, base): (&Style, &Option<usize>)| base.filter(|_| s.kind == StyleKind::Paragraph);
+        let takes = sheet.styles.iter().zip(&base).map(para_base).map(|base| gives.get(base?).copied().flatten());
+        let takes: Vec<Option<usize>> = takes.enumerate().map(|(i, from)| from.filter(|from| *from != i)).collect();
+        for i in base_first(&takes) {
+            let Some(ppr) = pprs.get(i).copied().flatten() else { continue };
+            let from = takes.get(i).copied().flatten().and_then(|from| sheet.styles.get(from));
+            let Some(given) = from.and_then(|s| s.para.frame.clone()) else { continue };
+            let Some(st) = sheet.styles.get_mut(i) else { continue };
+            props::inherit_frame(ppr, &mut st.para.frame, &given);
+            // The style's frame before a tracked change left out what the base gave it too.
+            if let Some(change) = st.para_change.as_mut()
+                && let Some(old) = ppr.child("w:pPrChange").and_then(|c| c.child("w:pPr"))
+            {
+                props::inherit_frame(old, &mut change.old.frame, &given);
             }
+        }
+        let frame = |from: &Option<usize>| sheet.styles.get((*from)?)?.para.frame.clone();
+        sheet.styles.iter().zip(&gives).filter_map(|(s, from)| Some((s.id.clone(), frame(from)?))).collect()
+    }
+
+    /// Give the frame [`props::PropCtx::ppr`] read into `p` from `ppr` what it leaves out from the
+    /// frame the paragraph's style gives it.
+    pub(crate) fn inherit_frame(&self, ppr: &El, p: &mut ParaProps) {
+        if p.frame.is_none() || self.style_frames.is_empty() {
+            return;
+        }
+        let normal = || self.style_frames.get("Normal");
+        let base = match p.style.as_deref() {
+            None => normal(),
+            // A style the file leaves out is formatted as Normal.
+            Some(s) => self.style_frames.get(s).or_else(|| normal().filter(|_| self.doc.styles.get(s).is_none())),
+        };
+        if let Some(base) = base {
+            props::inherit_frame(ppr, &mut p.frame, base);
         }
     }
 
@@ -256,7 +331,7 @@ impl Reader<'_> {
             }
         }
         self.no_default_table_style = !self.has_default_table_style(&root);
-        self.inherit_frames(&root, &mut sheet);
+        self.style_frames = self.inherit_frames(&root, &mut sheet);
         // Styles that give only a list level take the list from the style they are based on
         // (Heading 3: level 3 of Heading 2's outline list).
         let fixed: Vec<Option<craft_wordmodel::props::NumRef>> = sheet
