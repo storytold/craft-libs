@@ -26,6 +26,8 @@ pub enum ChannelColor {
     Magenta,
     /// `data.yellow`, also Lab b.
     Yellow,
+    /// `accent.solid`: the one curve of a value that is no colour channel (a node parameter's curve).
+    Accent,
 }
 
 /// `rgba` as the colour egui paints.
@@ -36,7 +38,7 @@ pub(super) fn color32(rgba: Rgba) -> Color32 {
 
 impl ChannelColor {
     /// Every channel colour, in declaration order.
-    pub const ALL: [ChannelColor; 7] = [
+    pub const ALL: [ChannelColor; 8] = [
         ChannelColor::Neutral,
         ChannelColor::Red,
         ChannelColor::Green,
@@ -44,6 +46,7 @@ impl ChannelColor {
         ChannelColor::Cyan,
         ChannelColor::Magenta,
         ChannelColor::Yellow,
+        ChannelColor::Accent,
     ];
 
     /// The channel's data token: `data.luma` for a neutral channel.
@@ -57,6 +60,7 @@ impl ChannelColor {
             ChannelColor::Cyan => data.cyan,
             ChannelColor::Magenta => data.magenta,
             ChannelColor::Yellow => data.yellow,
+            ChannelColor::Accent => cx.tokens.color.accent.solid,
         }
     }
 
@@ -92,6 +96,7 @@ impl ChannelColor {
             ChannelColor::Cyan => "cyan",
             ChannelColor::Magenta => "magenta",
             ChannelColor::Yellow => "yellow",
+            ChannelColor::Accent => "accent",
         }
     }
 }
@@ -106,6 +111,23 @@ pub enum HistogramScale {
     Peak,
     /// Camera Raw's: the 95th-percentile column at two thirds of the height; taller spikes run off the top.
     Typical,
+    /// The square root of the [`Peak`](HistogramScale::Peak) heights, which lifts the small bins.
+    Sqrt,
+    /// For a one-channel plot, scale to the sixth tallest occupied bin, so isolated spikes do not flatten the
+    /// distribution. Six or fewer occupied bins keep their peak scale, as do channel ribbons.
+    ClipSpikes,
+}
+
+/// Which way a [`Histogram`](super::Histogram)'s levels run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HistogramAxis {
+    /// Levels run across, counts up: the plot as it is by default.
+    #[default]
+    LevelsAcross,
+    /// Levels run bottom to top and counts to the right, lined up with waveform and parade cells. Selection and
+    /// captions are not shown in this orientation.
+    LevelsUp,
 }
 
 /// How a [`HistogramData`] is drawn by [`paint_bins`](super::paint_bins).
