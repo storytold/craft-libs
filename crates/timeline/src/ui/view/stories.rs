@@ -4,16 +4,20 @@
 
 use super::{AltWheel, DivisionLook, Overlay, PressView, TimeKeys, TimeMark, TimeMarkLook, TimelineView, WheelScroll};
 use crate::clips::SnapTargets;
+use crate::clock::FollowMode;
 use crate::grid::{Division, Phrase, TimeDivisions};
-use crate::model::{TrackId, TrackKind};
+use crate::model::{TrackId, TrackKind, ValueKey, ValueLineInfo};
 use crate::rates::FrameRate;
 use crate::time::{Tick, TimeRange, TimeView};
 use crate::timecode::TimeFormat;
+use crate::ui::clips::ClipLane;
 use crate::ui::drops::{DropBand, DropHover, DropPreview, TimelineDropLayer};
 use crate::ui::panel::TimelineRow;
 use crate::ui::ruler::TimelineRuler;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _, Validity, clicked};
+use craft_ui::contract::{Props as _, Sizing};
+use craft_ui::runtime::env::Label;
 use craft_ui::runtime::env::Message;
 use craft_ui::testing::{Drive, Fixture, StoryData, StoryOutput, pointer, story};
 use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, TouchPhase, Ui, Vec2};
@@ -129,6 +133,32 @@ fn strip_held_at_the_press(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let out = strip.show(ui, |ui, _| {
         TimelineRuler::new("Time ruler", at_at.bind(at)).show(ui);
     });
+    out.output.into()
+}
+
+/// An automation editor's curve in a plain view with a level scale: the target's level names stand in a gutter at the
+/// start edge, the ruler over the curve starts its time after the same gutter, and the view's playhead runs down both.
+#[story(TimelineView<'static>, covers = [], title = "Level scale under a ruler")]
+fn level_scale_under_a_ruler(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let seconds = Tick::from_seconds_f64;
+    let points = [(Tick::ZERO, 0.2), (seconds(2.0), 0.8), (seconds(5.0), 0.5), (seconds(9.0), 0.9)];
+    let keys = [ValueKey::new(Tick::ZERO, 0.2), ValueKey::new(seconds(2.0), 0.8), ValueKey::new(seconds(5.0), 0.5), ValueKey::new(seconds(9.0), 0.9)];
+    let levels: [(f32, Label); 5] =
+        [(0.0, "-inf dB".into()), (0.25, "-18 dB".into()), (0.5, "-6 dB".into()), (0.75, "0 dB".into()), (1.0, "+6 dB".into())];
+    let (playhead, playhead_at) = data.value_at("playhead", seconds(3.0));
+    let shown = *playhead;
+    let overlay = Overlay::default();
+    let out = TimelineView::new("Automation", Bind::given(TimeView::new(Tick::ZERO, 40.0)), format(), seconds(10.0))
+        .plain()
+        .level_scale(&levels)
+        .follow(FollowMode::None, false, shown)
+        .overlay(&overlay)
+        .show(ui, |ui, _| {
+            TimelineRuler::new("Time ruler", playhead_at.bind(playhead)).show(ui);
+            let line = ValueLineInfo::new(&points, &keys, "automation.curve").name("Volume");
+            let lane = ClipLane::new(&[]).track(TrackId(1)).lines(&|_| None, Some(line)).sizing(Sizing::Fill).show(ui);
+            overlay.panes(lane.time_area, lane.time_area.left());
+        });
     out.output.into()
 }
 

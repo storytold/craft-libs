@@ -685,7 +685,7 @@ impl<'a> TimelineRuler<'a> {
         }
         let press = cx.part(SCRUB).press;
         let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { return false };
-        let left = cx.rect.left();
+        let left = axis.time_rect(cx.rect).left();
         let slot = cx.press_slot::<SweepHold>();
         if matches!(press.phase, PressPhase::Down { .. })
             && live
@@ -1052,8 +1052,10 @@ impl Component for TimelineRuler<'_> {
     /// monitor look, under the In/Out parts and the playhead's head above them.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else { return };
-        // The whole ruler scrubs, the marker row too; the other parts stand in the rows under it.
-        let (whole, rect) = (rect, under_markers(rect, self.rows_top(cx.style)));
+        // The whole ruler after the view's start-edge inset scrubs, the marker row too; the other parts stand in the rows
+        // under it.
+        let whole = axis.time_rect(rect);
+        let rect = under_markers(whole, self.rows_top(cx.style));
         let (band, _, strip) = rows(rect, cx.style);
         let handle = HitPriority::new(HitLevel::Handle, 0);
         let (left, grab) = (rect.left(), cx.style.grab);
@@ -1124,7 +1126,7 @@ impl Component for TimelineRuler<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else { return };
-        let rect = cx.rect;
+        let rect = axis.time_rect(cx.rect);
         let left = rect.left();
         let playhead = cx.value().copied().unwrap_or(Tick::ZERO);
         let rate = axis.format.rate;
@@ -1252,15 +1254,15 @@ impl Component for TimelineRuler<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let style = cx.style;
-        let whole = cx.rect;
-        let rect = under_markers(whole, self.rows_top(style));
+        let draw = ui.draw();
+        let shape = |rect: Rect| PaintShape::Rect(rect, CornerRadius::ZERO);
+        // The fill runs under the view's start-edge inset too; the time runs after it.
+        draw.fill(&shape(cx.rect), style.fill);
+        let Some(axis) = time_axis(&cx.env) else { return };
+        let rect = under_markers(axis.time_rect(cx.rect), self.rows_top(style));
         let (band, body, strip) = rows(rect, style);
         // A lane header is all tick body: it has no work band or render bar.
         let (lane, body) = if self.look == RulerLook::Lane { (true, rect) } else { (false, body) };
-        let draw = ui.draw();
-        let shape = |rect: Rect| PaintShape::Rect(rect, CornerRadius::ZERO);
-        draw.fill(&shape(whole), style.fill);
-        let Some(axis) = time_axis(&cx.env) else { return };
         if !(axis.view.points_per_second > 0.0 && axis.view.points_per_second.is_finite() && rect.width() > 0.0) {
             return;
         }
@@ -1458,7 +1460,7 @@ impl Component for TimelineRuler<'_> {
     fn finish(self, cx: Cx<'_, Self>) -> TimelineRulerResponse {
         let row = self.marker_row(cx.style);
         let markers = (row > 0.0).then(|| {
-            let rect = cx.rect;
+            let rect = time_axis(&cx.env).map_or(cx.rect, |axis| axis.time_rect(cx.rect));
             // The markers reach over the work-area bar's top edge and no further: under the timeline look the bar shares
             // the bottom of their row, and the rest of it is the bar's.
             // Under `TimelineLook::Video` the flags fill their row, under the inset, and end over the bar.

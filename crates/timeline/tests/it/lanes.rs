@@ -411,24 +411,30 @@ fn a_secondary_click_reports_its_time_under_every_tool() {
     }
 }
 
-/// A lane's level scale stands its names in a gutter at the start edge, clear of the track line: every name ends before
-/// the line's band begins, the time area the lane reports starts after the gutter, and no name is cut.
+/// A view's level scale stands its names in a gutter at the start edge, clear of the track line, and a ruler over the
+/// lane starts its time after the same gutter: every name ends before the line's band begins, the time area the lane
+/// reports starts after the gutter, no name is cut, and a click on the ruler a second's width into the lane's time area
+/// scrubs to that second.
 #[trial]
-fn a_level_scale_keeps_its_names_clear_of_the_line() {
-    use craft_timeline::ui::ClipLane;
+fn a_level_scale_keeps_its_names_clear_of_the_line_and_the_ruler_in_line() {
+    use craft_timeline::ui::{ClipLane, TimelineRuler};
     use craft_timeline::{TrackId, ValueKey, ValueLineInfo};
     use craft_ui::contract::{Props as _, Sizing};
     use craft_ui::runtime::env::Label;
     let area: Rc<RefCell<Option<(Rect, Rect)>>> = Rc::new(RefCell::new(None));
-    let seen = area.clone();
+    let playhead = Rc::new(std::cell::Cell::new(seconds(5.0)));
+    let (seen, scrubbed) = (area.clone(), playhead.clone());
     let mut fixture = Fixture::new(move |ui| {
         let points = [(Tick::ZERO, 0.2), (seconds(4.0), 0.9)];
         let keys = [ValueKey::new(Tick::ZERO, 0.2), ValueKey::new(seconds(4.0), 0.9)];
         let levels: [(f32, Label); 3] = [(0.0, "-inf dB".into()), (0.5, "-6 dB".into()), (1.0, "+6 dB".into())];
         let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
-        TimelineView::new("Timeline", view, format(), seconds(10.0)).plain().show(ui, |ui, _| {
+        TimelineView::new("Timeline", view, format(), seconds(10.0)).plain().level_scale(&levels).show(ui, |ui, _| {
+            let mut at = scrubbed.get();
+            TimelineRuler::new("Time ruler", Bind::bound(&mut at)).show(ui);
+            scrubbed.set(at);
             let line = ValueLineInfo::new(&points, &keys, "curve").name("Curve");
-            let out = ClipLane::new(&[]).track(TrackId(1)).lines(&|_| None, Some(line)).level_scale(&levels).sizing(Sizing::Fill).show(ui);
+            let out = ClipLane::new(&[]).track(TrackId(1)).lines(&|_| None, Some(line)).sizing(Sizing::Fill).show(ui);
             *seen.borrow_mut() = Some((out.response.rect, out.time_area));
         });
     });
@@ -447,6 +453,12 @@ fn a_level_scale_keeps_its_names_clear_of_the_line() {
             name.rect
         );
     }
+    // The view shows 80 points a second from zero: a second into the lane's time area is 80 points after its left.
+    let ruler = fixture.by_label("Time ruler").expect("the ruler's node").rect;
+    fixture.click_at(pos2(time.left() + 80.0, ruler.center().y)).settle();
+    let frame = format().rate.tick_of(1);
+    let at = playhead.get();
+    assert!(at >= seconds(1.0) - frame && at <= seconds(1.0) + frame, "the ruler's time there is the lane's: {at:?}");
 }
 
 /// A lane with a modifier tool takes the tool of the modifiers a press went down with and keeps it to the press's end:

@@ -23,7 +23,7 @@ use craft_ui::runtime::commands::CommandState;
 use craft_ui::runtime::env::{AppValues, EnvValue, EnvView, Label};
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::runtime::motion::{Animate as _, spec};
-use craft_ui::style::{ComponentStyle, ScrollBarKind, ScrollBarLook, StyleColor, StyleCx, UiTokens};
+use craft_ui::style::{ComponentStyle, ScrollBarKind, ScrollBarLook, StyleColor, StyleCx, TypeRole, UiTokens};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
@@ -133,12 +133,21 @@ pub struct TimeAxis {
     /// The zoom the view settled at before the ease that runs, in points per second: the shown view's while no zoom
     /// eases.
     pub settled_points_per_second: f64,
+    /// How far in from its start edge each pane's time starts, in points: the gutter of the view's
+    /// [`level_scale`](TimelineView::level_scale), else 0. The ruler and the clip lane honour it
+    /// ([`time_rect`](Self::time_rect)), so their time origins line up.
+    pub inset: f32,
 }
 
 impl TimeAxis {
     /// The axis of `view`, settled at its zoom, writing times in `format`, over content that ends at `end`.
     pub fn new(view: TimeView, format: TimeFormat, end: Tick) -> Self {
-        TimeAxis { view, format, end, settled_points_per_second: view.points_per_second }
+        TimeAxis { view, format, end, settled_points_per_second: view.points_per_second, inset: 0.0 }
+    }
+
+    /// The part of a pane's `rect` its time runs in: the part after the start-edge [`inset`](Self::inset).
+    pub fn time_rect(&self, rect: Rect) -> Rect {
+        Rect::from_min_max(Pos2::new((rect.left() + self.inset.max(0.0)).min(rect.right()), rect.top()), rect.max)
     }
 
     /// How much wider content was at the zoom the view settled at before the ease that runs than it is now: 1 while no
@@ -178,6 +187,23 @@ impl EnvValue for InTimeline {
 /// The axis of the `TimelineView` around the component, or `None` outside one.
 pub fn time_axis(env: &EnvView<'_>) -> Option<TimeAxis> {
     env.get::<InTimeline>().0
+}
+
+/// The env value that carries the level scale of the innermost [`TimelineView`] ([`TimelineView::level_scale`]).
+#[derive(Clone, Debug, PartialEq, craft_ui::contract::MemoProps)]
+#[memo_props(every_pass = "the level scale the timeline rebuilds each pass from its props")]
+struct InLevelScale(Option<Arc<[(f32, Label)]>>);
+
+impl EnvValue for InLevelScale {
+    fn root() -> Self {
+        InLevelScale(None)
+    }
+}
+
+/// The level scale of the `TimelineView` around the component: its `(position, name)` levels, or `None` outside one or
+/// without one.
+pub(crate) fn level_scale(env: &EnvView<'_>) -> Option<Arc<[(f32, Label)]>> {
+    env.get::<InLevelScale>().0
 }
 
 /// The factor one wheel reading zooms by in Alt+wheel (FilmCraft `interact.rs`, Premiere): `1 + dy * 0.01` within half
@@ -313,6 +339,8 @@ pub struct TimelineViewStyle {
     stripe: StyleColor,
     /// The least room between two grid lines of the divisions; a finer level that would stand closer is not drawn.
     grid_gap: f32,
+    /// Between a level scale's names and its gutter's edges ([`TimelineView::level_scale`]).
+    scale_pad: f32,
 }
 
 /// The room a fitted strip leaves before its origin and past its end: half the ruler's playhead head (`head_width`),
@@ -496,6 +524,17 @@ pub struct TimelineView<'a> {
     /// draws nothing. They take no presses: the panes under them keep theirs.
     #[prop]
     marks: &'a [TimeMark],
+    /// A level scale for the content (an automation editor's curve): the time area starts after a gutter at the start
+    /// edge as wide as the widest of the levels' names with a pad each side, and the view publishes that gutter as the
+    /// axis's [`inset`](TimeAxis::inset), so a [`TimelineRuler`](super::TimelineRuler) and a
+    /// [`ClipLane`](super::ClipLane) in the view keep one time origin. A clip lane's track line names each
+    /// `(position, name)` level (position 0 at the foot of the line's band, 1 at its top) right-aligned in the gutter,
+    /// with a rule across its time area.
+    #[prop]
+    level_scale: &'a [(f32, Label)],
+    /// The width of the level scale's gutter, measured from its names in the pass's `parts`; the pass's later steps
+    /// read it.
+    gutter: f32,
 }
 
 /// How the time area draws its divisions.
@@ -714,6 +753,8 @@ impl<'a> TimelineView<'a> {
             time_keys: TimeKeys::Playhead,
             show_range: None,
             marks: &[],
+            level_scale: &[],
+            gutter: 0.0,
         }
         .label(label)
     }
@@ -874,9 +915,9 @@ impl<'a> TimelineView<'a> {
         (rect.width() - self.inset()).max(0.0)
     }
 
-    /// The width of the headers, left of the time area, along the start edge.
+    /// The width of the headers and of a level scale's gutter, left of the time area, along the start edge.
     fn inset(&self) -> f32 {
-        self.header_extent.max(0.0)
+        self.header_extent.max(0.0) + self.gutter
     }
 
     /// The playhead moved to `to`: one `Set` event, as a key gives it. A view with no playhead moves none.
@@ -892,7 +933,7 @@ impl<'a> TimelineView<'a> {
     fn axis(&self, cx: &Cx<'_, Self>) -> TimeAxis {
         let view = self.shown(cx);
         let settled = self.anim.settled.unwrap_or(view.points_per_second);
-        TimeAxis { settled_points_per_second: settled, ..TimeAxis::new(view, self.format, self.end) }
+        TimeAxis { settled_points_per_second: settled, inset: self.gutter, ..TimeAxis::new(view, self.format, self.end) }
     }
 
     /// The view the user sees: the bound view with its zoom eased.
@@ -1100,6 +1141,7 @@ impl Component for TimelineView<'_> {
             marquee_edge: cx.color(cx.tokens.color.accent.border),
             stripe: cx.color(cx.tokens.color.state.stripe),
             grid_gap: cx.tokens.space.gap.inline,
+            scale_pad: cx.control().pad_x,
         }
     }
 
@@ -1120,6 +1162,12 @@ impl Component for TimelineView<'_> {
     /// The bar, from the end of the headers to the end edge: in its own row under the panes (`footer_parts`) under
     /// [`TimelineLook::Video`], else over the bottom edge of the view.
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let pad = cx.style.scale_pad;
+        self.gutter = self
+            .level_scale
+            .iter()
+            .map(|(_, name)| cx.layout(&TextRun::new(cx.env.resolve(name).as_str()).role(TypeRole::Caption)).size().x + 2.0 * pad)
+            .fold(0.0, f32::max);
         if self.props.arena {
             cx.part(MOVE_CAPTURE, Rect::from_min_size(rect.min, egui::Vec2::ZERO)).pointer_only("clip moves are controlled by the timeline");
         }
@@ -1241,6 +1289,7 @@ impl Component for TimelineView<'_> {
         values.set(InDivisions(self.divisions.clone(), self.division_look));
         values.set(InTimeKeys(self.time_keys));
         values.set(InAltWheel(self.alt_wheel));
+        values.set(InLevelScale((!self.level_scale.is_empty()).then(|| Arc::from(self.level_scale))));
     }
 
     /// The time area under the panes, from the end of the headers to the end edge, and the bar in its row under them.

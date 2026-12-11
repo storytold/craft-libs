@@ -107,8 +107,8 @@ fn clip_lane_modifier_tools(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     })
 }
 
-/// An automation editor's curve: a lane with no clips whose track line fills a plain view, with the target's level
-/// names in a gutter at its start edge and the view's playhead drawn down the lane.
+/// An automation editor's curve: a lane with no clips whose track line fills a plain view, with the view's level scale
+/// named in the gutter at its start edge and the view's playhead drawn down the lane.
 #[story(ClipLane<'static>, covers = [], title = "Curve with a level scale")]
 fn clip_lane_level_scale(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let seconds = Tick::from_seconds_f64;
@@ -120,11 +120,12 @@ fn clip_lane_level_scale(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let overlay = Overlay::default();
     TimelineView::new("Automation", Bind::bound(view), TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
         .plain()
+        .level_scale(&levels)
         .follow(FollowMode::None, false, seconds(3.0))
         .overlay(&overlay)
         .show(ui, |ui, _| {
             let line = ValueLineInfo::new(&points, &keys, "automation.curve").name("Volume");
-            let out = ClipLane::new(&[]).track(TrackId(1)).lines(&|_| None, Some(line)).level_scale(&levels).sizing(Sizing::Fill).show(ui);
+            let out = ClipLane::new(&[]).track(TrackId(1)).lines(&|_| None, Some(line)).sizing(Sizing::Fill).show(ui);
             overlay.panes(out.time_area, out.time_area.left());
             out
         })
