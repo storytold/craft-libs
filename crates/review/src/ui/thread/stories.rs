@@ -67,12 +67,15 @@ fn point_and_area_threads_on_a_canvas(ui: &mut Ui, data: &mut StoryData) -> Stor
     let threads = [point, area];
 
     let zoomed = data.value("zoomed", false);
-    let zoom_changed = clicked(&Button::new(if *zoomed { "Zoom out" } else { "Zoom in" }).show(ui));
+    let zoom_button = Button::new(if *zoomed { "Zoom out" } else { "Zoom in" }).show(ui);
+    let zoom_changed = clicked(&zoom_button);
     *zoomed ^= zoom_changed;
     let zoom = if *zoomed { 1.35 } else { 1.0 };
     let panned = data.value("panned", false);
-    let pan_changed = clicked(&Button::new(if *panned { "Reset pan" } else { "Pan right" }).show(ui));
+    let pan_button = Button::new(if *panned { "Reset pan" } else { "Pan right" }).show(ui);
+    let pan_changed = clicked(&pan_button);
     *panned ^= pan_changed;
+    let transform_active = zoom_button.held || zoom_changed || pan_button.held || pan_changed;
     let center = Point::new(if *panned { 125.0 } else { 145.0 }, 85.0);
     let (room, _) = ui.allocate_exact_size(CANVAS_ROOM, Sense::hover());
     let view = CanvasView::new(room, center, zoom);
@@ -104,7 +107,7 @@ fn point_and_area_threads_on_a_canvas(ui: &mut Ui, data: &mut StoryData) -> Stor
     if let Some((thread, pin)) = threads.iter().zip(&pins).find(|(thread, _)| Some(thread.id) == selected) {
         let draft = data.value("reply", String::new());
         let reply = ThreadPopover::new(thread, &shown.response, "Me", &[], draft).anchor(Rect::from_min_max(pin.point, pin.point)).now(NOW).show(ui);
-        if reply.closed && !zoom_changed && !pan_changed {
+        if reply.closed && !transform_active {
             *data.value("open", None::<ThreadId>) = None;
         }
     }
