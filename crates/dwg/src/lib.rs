@@ -143,7 +143,8 @@ impl Limits {
     /// least the limit it opened under unless something else has taken memory since. With a
     /// worker the conversion runs in a child that needs memory of its own while this process
     /// keeps the drawing, so there the figure is optimistic: a child that runs short is stopped
-    /// and the save reported as failed, and the drawing stays open. A set [`MEMORY_ENV`] is taken
+    /// and the save reported as failed, with the drawing still open, unless a memory limit this
+    /// process shares with the child (a cgroup) stops both. A set [`MEMORY_ENV`] is taken
     /// as it is, as on opening, and where the free memory isn't known the limit is
     /// [`Self::DEFAULT`]'s.
     pub fn for_saving() -> Limits {

@@ -188,6 +188,13 @@ fn request(op: u8, limits: Limits, version: &str) -> Vec<u8> {
     r
 }
 
+/// Whether a request of `header` and `payload` bytes fits what the worker reads ([`MAX_REQUEST`]).
+/// A request carries no length of its own, so a longer one, which limits built by hand allow,
+/// would reach the worker cut short instead of being refused.
+fn fits_request(header: u64, payload: u64) -> bool {
+    header.saturating_add(payload) <= MAX_REQUEST
+}
+
 /// `text` with a one-byte length before it; callers keep it under 256 bytes.
 fn push_str(r: &mut Vec<u8>, text: &str) {
     r.push(u8::try_from(text.len()).unwrap_or(0));
@@ -207,6 +214,13 @@ fn call(header: &[u8], payload: &[u8], reply_limit: u64, doing: &str) -> Option<
         c.args(&worker.args);
         c
     };
+    if !fits_request(header.len() as u64, payload.len() as u64) {
+        return Some(Err(format!(
+            "DWG: {} is more than the worker accepts for {doing} ({} at most)",
+            super::mb(payload.len() as u64),
+            super::mb(Limits::MAX_DXF_BYTES)
+        )));
+    }
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
     {
@@ -445,6 +459,15 @@ mod tests {
         let mut odd = self::request(DECODE, Limits::DEFAULT, "");
         odd[2 + 3 * 8] = 4;
         assert_eq!(handle(&odd).unwrap_err(), "the DWG worker got a request it can't read (a different bridge version?)");
+    }
+
+    /// A request longer than the worker reads is refused before it is sent, never cut short; the
+    /// largest DXF with both version strings at their longest still fits.
+    #[test]
+    fn a_request_longer_than_the_worker_reads_is_refused() {
+        assert!(fits_request(539, Limits::MAX_DXF_BYTES));
+        assert!(!fits_request(539, Limits::MAX_DXF_BYTES + 1024));
+        assert!(!fits_request(u64::MAX, 1), "no overflow");
     }
 
     /// A conversion is refused rather than run here, and a worker that cannot start is an error:
