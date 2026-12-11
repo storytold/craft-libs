@@ -65,13 +65,15 @@ pub struct HistoryRow {
     pub icon: Option<IconId>,
     /// The state is one that was undone and can be redone.
     pub redo: bool,
+    /// The name in italics, on top of whatever ink the row has.
+    pub italic: bool,
     /// The row's script name, which the row's list row takes as its automation key; without one the row has no key.
     pub automation_key: Option<Arc<str>>,
 }
 
 impl HistoryRow {
     fn new(key: HistoryKey, label: Label) -> Self {
-        HistoryRow { key, label, icon: None, redo: false, automation_key: None }
+        HistoryRow { key, label, icon: None, redo: false, italic: false, automation_key: None }
     }
 
     /// Sets the row's script name, which its list row takes as its automation key.
@@ -102,6 +104,13 @@ impl HistoryRow {
     #[must_use]
     pub fn redo(mut self, redo: bool) -> Self {
         self.redo = redo;
+        self
+    }
+
+    /// Draws the name in italics; it composes with [`HistoryRow::redo`], which dims the row, and it changes no ink.
+    #[must_use]
+    pub fn italic(mut self, italic: bool) -> Self {
+        self.italic = italic;
         self
     }
 }
@@ -399,6 +408,9 @@ impl<'a> HistoryPanel<'a> {
                 }
                 if row.redo {
                     item = item.ink(redo_ink);
+                }
+                if row.italic {
+                    item = item.italic(true);
                 }
                 if has_source {
                     let on = ToggleState::of(source == Some(row.key));

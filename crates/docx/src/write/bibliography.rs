@@ -121,10 +121,10 @@ pub(super) fn bibliography_xml(doc: &Document) -> Vec<u8> {
         w.open("b:Source", &[]);
         w.leaf("b:Tag", &[], &src.tag);
         w.leaf("b:SourceType", &[], to_source_type(&src.kind));
-        // Author & Editor. A role holds a name list or a corporate name, not both (ECMA-376
+        // Author, Editor & Translator. A role holds a name list or a corporate name, not both (ECMA-376
         // `CT_NameOrCorporateType`), so a corporate author takes the author's place (#4848).
         let corporate = src.corporate.trim();
-        if !src.author.is_empty() || !corporate.is_empty() || !src.editor.is_empty() {
+        if !src.author.is_empty() || !corporate.is_empty() || !src.editor.is_empty() || !src.translator.is_empty() {
             w.open("b:Author", &[]);
             if !corporate.is_empty() {
                 w.open("b:Author", &[]);
@@ -139,6 +139,11 @@ pub(super) fn bibliography_xml(doc: &Document) -> Vec<u8> {
                 w.open("b:Editor", &[]);
                 write_name_list(&mut w, &src.editor);
                 w.close("b:Editor");
+            }
+            if !src.translator.is_empty() {
+                w.open("b:Translator", &[]);
+                write_name_list(&mut w, &src.translator);
+                w.close("b:Translator");
             }
             w.close("b:Author");
         }

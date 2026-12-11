@@ -67,6 +67,9 @@ craft_ui::words! {
 /// How many suggestions the app asks [`Dictionary::suggest`](crate::spell::Dictionary::suggest) for.
 pub const SUGGESTION_COUNT: usize = 8;
 
+/// The rows the suggestions list is at least tall, with fewer suggestions or none.
+const MIN_SUGGESTION_ROWS: u16 = 5;
+
 /// A button of the side column, or a body change, that the dialog or the app acts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Press {
@@ -276,7 +279,11 @@ impl CheckSpellingDialog {
         self.note = note;
     }
 
-    /// The item currently shown, for the app to reveal in its document.
+    /// The item currently shown, for the app to reveal in its document: the one at its position in the list, or
+    /// `None` when the list is empty or the walk has passed its end. Ignore moves to the next one. [`set_items`](Self::set_items)
+    /// keeps the position, so after an action that drops only the handled word the same position shows the next
+    /// misspelling; a list that drops other words before the position (Change All) or ends before it leaves the app to
+    /// read what that position now shows, and toggling Check All Layers resets the position before the list is set.
     pub fn current(&self) -> Option<&SpellingItem> {
         self.items.get(self.index)
     }
@@ -413,6 +420,7 @@ impl CheckSpellingDialog {
                 .surface(SurfaceKind::Sunken)
                 .pad(Pad::Control)
                 .natural_height(true)
+                .min_rows(MIN_SUGGESTION_ROWS)
                 .selection(Bind::bound(&mut selection))
                 .show_items(ui, &source, &mut |at, _| ListRow::new(suggestions[*at].clone()))
                 .events;

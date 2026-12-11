@@ -286,7 +286,8 @@ pub struct CurveGraphStyle {
     /// Thickness of the tone bars and the gap between them and the plot.
     bar: f32,
     bar_gap: f32,
-    /// Radius around a point that takes a press: `GRAB_TARGETS` hit targets.
+    /// Radius around a point that takes a press: `GRAB_TARGETS` hit targets. The graph's rect reaches this far past
+    /// the value area on every side.
     hit: f32,
     /// How far outside the plot a dragged interior point is removed.
     drag_off: f32,
@@ -521,9 +522,13 @@ impl<'a> CurveGraph<'a> {
     }
 
     fn frame(&self, rect: Rect, style: &CurveGraphStyle) -> Frame {
-        let bottom = if self.shows_bars() { style.bar + style.bar_gap } else { 0.0 };
-        let left = if self.domain == CurveDomain::Tone { bottom } else { 0.0 };
-        let plot = Rect::from_min_size(rect.min + vec2(left, 0.0), (rect.size() - vec2(left, bottom)).max(Vec2::ZERO));
+        // A point on the plot's edge takes presses its whole grab radius out, so the graph keeps that reach inside its
+        // own rect: a host clips its content there (the editor's stack), and a press past it goes to the host.
+        let reach = (style.hit - style.look.pad).max(0.0);
+        let bars = if self.shows_bars() { style.bar + style.bar_gap } else { 0.0 };
+        let bottom = bars.max(reach);
+        let left = if self.domain == CurveDomain::Tone { bottom } else { reach };
+        let plot = Rect::from_min_size(rect.min + vec2(left, reach), (rect.size() - vec2(left + reach, reach + bottom)).max(Vec2::ZERO));
         let area = plot.shrink(style.look.pad);
         let under =
             Rect::from_min_max(pos2(area.left(), plot.bottom() + style.bar_gap), pos2(area.right(), plot.bottom() + style.bar_gap + style.bar));
@@ -570,9 +575,9 @@ fn follow(rules: &CurveRules, map: Map, reach: f32, curve: &Curve, drag: &mut Dr
     let target = [at[0] + drag.offset[0], at[1] + drag.offset[1]];
     let was = drag.index;
     let changed = match was {
-        Some(i) if outside && rules.can_delete(&points, i) => {
+        Some(i) if outside && rules.can_delete_point(&points, i) => {
             drag.corner = flags.get(i).copied().unwrap_or(false);
-            rules.delete(&mut points, i);
+            rules.delete_point(&mut points, i);
             drag.index = None;
             *selected = None;
             true

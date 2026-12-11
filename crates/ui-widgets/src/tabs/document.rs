@@ -28,6 +28,9 @@ pub struct DocumentTab<D> {
     pub label: Label,
     /// Unsaved changes: the tab shows the modified mark.
     pub modified: bool,
+    /// The modified mark after the whole label is set off from it by a space (`Title *`, not `Title*`); the mark after
+    /// a name part and the marker dot are unchanged. Off by default.
+    pub spaced_mark: bool,
     /// The length in bytes of the label's name part (the document's name before its zoom and colour mode): the
     /// modified mark follows the name, not the whole label. `None`: the label is all name.
     pub name_len: Option<usize>,
@@ -70,6 +73,7 @@ impl<D> DocumentTab<D> {
             id,
             label: label.into(),
             modified: false,
+            spaced_mark: false,
             name_len: None,
             closable: true,
             progress: None,
@@ -86,6 +90,13 @@ impl<D> DocumentTab<D> {
     #[must_use]
     pub fn modified(mut self, on: bool) -> Self {
         self.modified = on;
+        self
+    }
+
+    /// Whether a space sets the modified mark off from the label it follows.
+    #[must_use]
+    pub fn spaced_mark(mut self, on: bool) -> Self {
+        self.spaced_mark = on;
         self
     }
 
@@ -437,6 +448,9 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                 }
                 if document.modified {
                     tab = tab.modified();
+                }
+                if document.spaced_mark {
+                    tab = tab.spaced_mark();
                 }
                 if let Some(len) = document.name_len {
                     tab = tab.name_len(len);

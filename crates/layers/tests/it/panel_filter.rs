@@ -366,6 +366,12 @@ type MessageMenus = Shared<Vec<Option<craft_layers::ui::tree::LayerRowKey<u32>>>
 /// The same real panel/tree as the existing filter rig, with optional host wording and its
 /// ordinary empty-area menu. The filter starts with one match so transitions reuse the model.
 fn message_rig(message: Option<&'static str>, room: Vec2) -> (Rig, MessageEvents, MessageMenus) {
+    message_rig_with_filter_bar(message, room, false)
+}
+
+fn message_rig_with_filter_bar(message: Option<&'static str>, room: Vec2, external: bool) -> (Rig, MessageEvents, MessageMenus) {
+    use craft_layers::ui::filter::LayerFilterBar;
+
     let tree = Rc::new(RefCell::new(Tracked::new(FakeLayers::boards())));
     let mut filter = LayerFilter::default();
     filter.by = FilterBy::Name;
@@ -376,10 +382,15 @@ fn message_rig(message: Option<&'static str>, room: Vec2) -> (Rig, MessageEvents
     let mut fixture = Fixture::new(move |ui| {
         let tree = shown.borrow();
         let mut filter = by.borrow_mut();
-        let mut panel = LayersPanel::new(&*tree).filter(Bind::bound(&mut *filter)).row_menu(|target| {
-            menus.borrow_mut().push(target.row.clone());
-            vec![craft_ui::contract::Entry::new(String::from("empty-options"), "Empty-area options").into()]
-        });
+        let external_focused = external && LayerFilterBar::new(Bind::bound(&mut *filter)).show(ui).search_focused();
+        let mut panel = LayersPanel::new(&*tree)
+            .filter(Bind::bound(&mut *filter))
+            .filter_bar(!external)
+            .external_filter_search_focused(external_focused)
+            .row_menu(|target| {
+                menus.borrow_mut().push(target.row.clone());
+                vec![craft_ui::contract::Entry::new(String::from("empty-options"), "Empty-area options").into()]
+            });
         if let Some(message) = message {
             panel = panel.no_matches_message(message);
         }
@@ -513,10 +524,19 @@ fn take_message_announcements(fixture: &Fixture) -> Vec<String> {
 /// idle passes and another no-match query stay quiet, and a positive result resets it.
 #[trial]
 fn a_focused_empty_filter_announces_politely_once_and_resets_after_matches() {
+    check_focused_empty_filter(false);
+}
+
+#[trial]
+fn a_focused_external_search_announces_politely_once_and_resets_after_matches() {
+    check_focused_empty_filter(true);
+}
+
+fn check_focused_empty_filter(external: bool) {
     use craft_ui::runtime::access::Role;
     use egui::accesskit::Live;
 
-    let (mut rig, _, _) = message_rig(Some(NO_MATCHES), ONE_PANEL);
+    let (mut rig, _, _) = message_rig_with_filter_bar(Some(NO_MATCHES), ONE_PANEL, external);
     let search = rig.fixture.by_label("Search layers").expect("the existing Name search");
     rig.fixture.click(&search);
     let focus = rig.fixture.focused_stop();

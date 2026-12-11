@@ -41,18 +41,20 @@ const PALETTE_AT: Rect = Rect { min: Pos2::new(200.0, 150.0), max: Pos2::new(600
 const PALETTE_TITLE: &str = "Tools";
 
 /// The palettes' specs: palettes named `PALETTE_TITLE` with `rights`. `least` keeps them no smaller than
-/// `PALETTE_LEAST`; `stepped` lays panel 1's content in a grid, as a toolbar's that never collapses, beside a canvas.
+/// `PALETTE_LEAST`; `stepped` lays panel 1's content in a grid, as a toolbar's that never collapses, beside a canvas;
+/// `sized` floats them at `PALETTE_FLOAT`.
 #[derive(Clone, Copy, PlainData)]
 struct Specs {
     rights: Permissions,
     least: bool,
     stepped: bool,
+    sized: bool,
 }
 
 impl Specs {
     /// Palettes with `rights`.
     fn with(rights: Permissions) -> Tracked<Specs> {
-        Tracked::new(Specs { rights, least: false, stepped: false })
+        Tracked::new(Specs { rights, least: false, stepped: false, sized: false })
     }
 }
 
@@ -62,6 +64,7 @@ impl PanelSpecs<u32> for Specs {
             (true, 1) => PanelSpec::new(PALETTE_TITLE).grid(tools_grid()),
             (true, _) => PanelSpec::new("Canvas"),
             _ if self.least => PanelSpec::new(PALETTE_TITLE).limits(SizeLimits::at_least(PALETTE_LEAST)),
+            _ if self.sized => PanelSpec::new(PALETTE_TITLE).float_size(PALETTE_FLOAT),
             _ => PanelSpec::new(PALETTE_TITLE),
         }
     }
@@ -357,7 +360,7 @@ impl NativeDock {
         let windows = Windows::with(InstallSpec::new(shell, system));
         windows.root_info(info(true, MAIN_AT));
         let workspace = Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![2], 0)), vec![palette])));
-        let specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, stepped });
+        let specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, stepped, sized: false });
         NativeDock {
             windows,
             workspace,
@@ -512,7 +515,7 @@ fn a_native_palette_moved_over_a_drop_target_paints_the_mark_over_itself() {
     }
 }
 
-/// Where the app moves windows itself and the platform tells the system pointer (Windows): the window follows the
+/// Where the app moves windows itself and the platform tells the system pointer: the window follows the
 /// system pointer, not the pass's pointer event, which can be an older sample than the window's current place (the
 /// window moves between passes). Measured from such an event the window lands a step behind the pointer each pass and
 /// stays behind after the release; from the system pointer the pressed point stays under the pointer, also at the
@@ -643,6 +646,221 @@ fn dragging_a_native_palette_by_its_title_row_docks_it_where_the_os_moves_window
         docked |= docks_window(&dock.frame(vec![]).0);
     }
     assert!(docked, "the button's release docks the whole window");
+}
+
+/// On Windows the system's move loop moves the palette, so the window follows the pointer at the pointer's rate and
+/// not once per frame: a press on the title row stays a click, and once the drag has passed the click distance the app
+/// puts the pressed point under the pointer and then hands the move to the OS. The system pointer over the main
+/// window's group marks it, Ctrl keeps the drop floating, and the window docks when the system tells the button is up.
+#[trial]
+fn dragging_a_native_palette_by_its_title_row_hands_the_move_to_the_os_on_windows() {
+    let system = Arc::new(FakeSystem::new());
+    let mut dock = NativeDock::on(Os::Windows, system.clone());
+    let pressed_at = FLOAT_AT.min + ROW_AT.to_vec2();
+    system.set_pointer(Some([pressed_at.x, pressed_at.y]));
+    system.set_buttons_held(Some(HeldButtons::PRIMARY));
+    dock.frame(vec![moved(ROW_AT)]);
+    let (_, pressed) = dock.frame(vec![press(ROW_AT)]);
+    assert!(!pressed.contains(&ViewportCommand::StartDrag), "a press alone hands nothing to the OS: {pressed:?}");
+    // Away from the main window, so the start of the drag docks nothing.
+    let by = Vec2::new(30.0, 20.0);
+    system.set_pointer(Some([pressed_at.x + by.x, pressed_at.y + by.y]));
+    let (_, started) = dock.frame(vec![moved(ROW_AT + by)]);
+    let handed = started.iter().position(|command| *command == ViewportCommand::StartDrag);
+    let placed = started.iter().position(|command| *command == ViewportCommand::OuterPosition(FLOAT_AT.min + by));
+    assert!(handed.is_some(), "the drag hands the move to the OS: {started:?}");
+    assert!(placed.is_some() && placed < handed, "with the pressed point under the pointer first: {started:?}");
+    system.set_pointer(Some([OVER_GROUP.x, OVER_GROUP.y]));
+    let mut docked = false;
+    let mut placed_after = Vec::new();
+    for _ in 0..3 {
+        let (actions, commands) = dock.frame(vec![]);
+        docked |= docks_window(&actions);
+        placed_after.extend(outer_positions(&commands));
+    }
+    assert!(placed_after.is_empty(), "the OS moves the window, the app sends it no place: {placed_after:?}");
+    assert!(drag::mark(&dock.windows.ctx).is_some(), "the group under the system pointer shows the drop mark");
+    system.set_command_held(Some(true));
+    for _ in 0..2 {
+        docked |= docks_window(&dock.frame(vec![]).0);
+    }
+    assert!(drag::mark(&dock.windows.ctx).is_none(), "Ctrl keeps the drop floating");
+    system.set_command_held(Some(false));
+    for _ in 0..2 {
+        docked |= docks_window(&dock.frame(vec![]).0);
+    }
+    assert!(!docked, "nothing docks while the system holds the button");
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    for _ in 0..3 {
+        docked |= docks_window(&dock.frame(vec![]).0);
+    }
+    assert!(docked, "the button's release docks the whole window");
+}
+
+/// Starts a drag of the palette's title row on Windows by `by` from the pressed point, which hands the move to the OS,
+/// with the system pointer and the primary button following.
+fn hand_windows_move_to_os(dock: &mut NativeDock, system: &FakeSystem, by: Vec2) {
+    let pressed_at = FLOAT_AT.min + ROW_AT.to_vec2();
+    system.set_pointer(Some([pressed_at.x, pressed_at.y]));
+    system.set_buttons_held(Some(HeldButtons::PRIMARY));
+    dock.frame(vec![moved(ROW_AT)]);
+    dock.frame(vec![press(ROW_AT)]);
+    system.set_pointer(Some([pressed_at.x + by.x, pressed_at.y + by.y]));
+    let (_, started) = dock.frame(vec![moved(ROW_AT + by)]);
+    assert!(started.contains(&ViewportCommand::StartDrag), "the drag hands the move to the OS: {started:?}");
+}
+
+/// On Windows the OS moves the palette up to the release, and the pointer can move past the last pass before the
+/// release reaches the app: the move ends where the system pointer is at the release, not where the last pass saw it.
+#[trial]
+fn a_native_palette_the_os_moves_on_windows_ends_where_the_pointer_let_go() {
+    // The window rect the move ends with, when the pointer moves by `past` after the last pass and before the release.
+    let ended_at = |past: Vec2| {
+        let system = Arc::new(FakeSystem::new());
+        let mut dock = NativeDock::on(Os::Windows, system.clone());
+        // Away from the main window, so nothing docks.
+        hand_windows_move_to_os(&mut dock, &system, Vec2::new(30.0, 20.0));
+        let last_pass = FLOAT_AT.min + ROW_AT.to_vec2() + Vec2::new(200.0, 120.0);
+        system.set_pointer(Some([last_pass.x, last_pass.y]));
+        dock.frame(vec![]);
+        let let_go = last_pass + past;
+        dock.windows.child_info(info(true, Rect::from_min_size(let_go - ROW_AT.to_vec2(), FLOAT_AT.size())));
+        system.set_pointer(Some([let_go.x, let_go.y]));
+        system.set_buttons_held(Some(HeldButtons::NONE));
+        let mut actions = Vec::new();
+        for events in [vec![release(ROW_AT)], vec![], vec![]] {
+            actions.extend(dock.frame(events).0);
+        }
+        assert!(!docks_window(&actions), "a move away from the main window docks nothing");
+        let ended: Vec<Rect> =
+            actions.iter().filter_map(|action| if let Action::MoveFloating { rect, .. } = action { Some(*rect) } else { None }).collect();
+        assert_eq!(ended.len(), 1, "the move ends once: {actions:?}");
+        ended[0]
+    };
+    let past = Vec2::new(60.0, 40.0);
+    let still = ended_at(Vec2::ZERO);
+    let moved_on = ended_at(past);
+    assert_eq!(moved_on.min - still.min, past, "the move ends where the pointer let go: {still:?} then {moved_on:?}");
+}
+
+#[trial]
+fn a_touch_contact_keeps_a_windows_palette_move_in_the_app_until_release() {
+    let system = Arc::new(FakeSystem::new());
+    let mut dock = NativeDock::on(Os::Windows, system.clone());
+    system.set_pointer(Some([9000.0, 9000.0]));
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    let touch = |phase, pos| Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(7), phase, pos, force: Some(0.5) };
+    dock.frame(vec![touch(egui::TouchPhase::Start, ROW_AT), moved(ROW_AT), press(ROW_AT)]);
+    let at = ROW_AT + Vec2::new(30.0, 20.0);
+    let (actions, commands) = dock.frame(vec![touch(egui::TouchPhase::Move, at), moved(at)]);
+    assert!(!commands.contains(&ViewportCommand::StartDrag), "the contact stays app-controlled: {commands:?}");
+    assert!(!outer_positions(&commands).is_empty(), "the app moves the palette for the contact");
+    assert_eq!(
+        outer_positions(&commands).last(),
+        Some(&(FLOAT_AT.min + (at - ROW_AT))),
+        "the contact moves the palette independently of the mouse cursor"
+    );
+    assert!(!actions.iter().any(|action| matches!(action, Action::MoveFloating { .. })), "the contact is still held");
+    for _ in 0..3 {
+        let (actions, commands) = dock.frame(vec![]);
+        assert!(!commands.contains(&ViewportCommand::StartDrag), "an idle pass starts no OS handoff");
+        assert!(!actions.iter().any(|action| matches!(action, Action::MoveFloating { .. })), "an idle pass does not release the contact");
+    }
+    let mut ended = 0;
+    for events in [vec![touch(egui::TouchPhase::End, ROW_AT), release(ROW_AT)], vec![], vec![]] {
+        ended += dock.frame(events).0.iter().filter(|action| matches!(action, Action::MoveFloating { .. })).count();
+    }
+    assert_eq!(ended, 1, "the contact's release ends the move once");
+    hand_windows_move_to_os(&mut dock, &system, Vec2::new(20.0, 10.0));
+}
+
+#[trial]
+fn a_windows_palette_move_uses_the_final_os_rect_after_the_cursor_moves_on() {
+    let ended_at = |past: Vec2| {
+        let system = Arc::new(FakeSystem::new());
+        let mut dock = NativeDock::on(Os::Windows, system.clone());
+        hand_windows_move_to_os(&mut dock, &system, Vec2::new(30.0, 20.0));
+        let released = FLOAT_AT.translate(Vec2::new(210.0, 140.0));
+        dock.windows.child_info(info(true, released));
+        let releasing = released.min + ROW_AT.to_vec2();
+        system.set_pointer(Some([releasing.x, releasing.y]));
+        dock.frame(vec![]);
+        let after_release = released.min + ROW_AT.to_vec2() + past;
+        system.set_pointer(Some([after_release.x, after_release.y]));
+        system.set_buttons_held(Some(HeldButtons::NONE));
+        let mut ended = Vec::new();
+        for events in [vec![release(ROW_AT)], vec![], vec![]] {
+            ended.extend(dock.frame(events).0.into_iter().filter_map(
+                |action| {
+                    if let Action::MoveFloating { rect, .. } = action { Some(rect) } else { None }
+                },
+            ));
+        }
+        assert_eq!(ended.len(), 1, "the move ends once");
+        assert_eq!(dock.workspace.layout().floating[0].rect, ended[0], "the floating layout keeps the completed move's rect");
+        ended[0]
+    };
+    assert_eq!(ended_at(Vec2::ZERO), ended_at(Vec2::new(100.0, 0.0)), "unpressed cursor motion does not move the completed window");
+}
+
+/// Escape ends the Windows move loop without the button's release, and the OS then sends the app a release while the
+/// button is still down: the move is canceled, the palette goes back to where it was before the drag, and nothing
+/// docks, also once the button comes up over the main window's group.
+#[trial]
+fn a_native_palette_move_the_os_cancels_on_windows_puts_it_back_and_docks_nothing() {
+    let system = Arc::new(FakeSystem::new());
+    let mut dock = NativeDock::on(Os::Windows, system.clone());
+    hand_windows_move_to_os(&mut dock, &system, Vec2::new(30.0, 20.0));
+    system.set_pointer(Some([OVER_GROUP.x, OVER_GROUP.y]));
+    for _ in 0..2 {
+        dock.frame(vec![]);
+    }
+    assert!(drag::mark(&dock.windows.ctx).is_some(), "the group under the system pointer shows the drop mark");
+    let (actions, commands) = dock.frame(vec![release(ROW_AT)]);
+    let mut docked = docks_window(&actions);
+    assert_eq!(outer_positions(&commands).last(), Some(&FLOAT_AT.min), "the canceled move puts the window back: {commands:?}");
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    for _ in 0..3 {
+        docked |= docks_window(&dock.frame(vec![]).0);
+    }
+    assert!(!docked, "a canceled move docks nothing");
+    assert!(drag::mark(&dock.windows.ctx).is_none(), "and shows no drop mark");
+
+    // A cancel of the press the app sees itself puts the window back in the same way.
+    let mut dock = NativeDock::on(Os::Windows, system.clone());
+    hand_windows_move_to_os(&mut dock, &system, Vec2::new(30.0, 20.0));
+    system.set_pointer(Some([OVER_GROUP.x, OVER_GROUP.y]));
+    dock.frame(vec![]);
+    let (actions, commands) = dock.frame(vec![key_press(Key::Escape, Modifiers::NONE)]);
+    let mut docked = docks_window(&actions);
+    assert_eq!(outer_positions(&commands).last(), Some(&FLOAT_AT.min), "the canceled press puts the window back: {commands:?}");
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    for events in [vec![release(ROW_AT)], vec![], vec![]] {
+        docked |= docks_window(&dock.frame(events).0);
+    }
+    assert!(!docked, "a canceled press docks nothing");
+}
+
+/// On Windows a click on the palette's title row, with no drag, hands no move to the OS and docks nothing.
+#[trial]
+fn a_click_on_a_native_palettes_title_row_hands_no_move_to_the_os_on_windows() {
+    let system = Arc::new(FakeSystem::new());
+    let mut dock = NativeDock::on(Os::Windows, system.clone());
+    let pressed_at = FLOAT_AT.min + ROW_AT.to_vec2();
+    system.set_pointer(Some([pressed_at.x, pressed_at.y]));
+    system.set_buttons_held(Some(HeldButtons::PRIMARY));
+    let mut sent = dock.frame(vec![moved(ROW_AT)]).1;
+    sent.extend(dock.frame(vec![press(ROW_AT)]).1);
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    let mut docked = false;
+    for events in [vec![release(ROW_AT)], vec![], vec![]] {
+        let (actions, commands) = dock.frame(events);
+        docked |= docks_window(&actions);
+        sent.extend(commands);
+    }
+    assert!(!sent.contains(&ViewportCommand::StartDrag), "a click hands no move to the OS: {sent:?}");
+    assert!(outer_positions(&sent).is_empty(), "and moves no window: {sent:?}");
+    assert!(!docked, "a click on the row docks nothing");
 }
 
 /// A point near the main window's start edge, in its own coordinates: away from the middle of its group.
@@ -1318,10 +1536,9 @@ fn a_collapsed_native_palette_on_macos_is_resized_by_appkit_in_its_width_only() 
     assert!(least.y == most.y && (least.y - strip.height()).abs() <= 0.5, "the height is fixed to the strip's: {least:?}..{most:?}, {strip:?}");
     assert!(least.x < most.x, "the width resizes: {least:?}..{most:?}");
 
-    // A press and drag at the strip's free side, in its title row, clear of the double arrow at the end it keeps to:
-    // no app grip stands there, so nothing asks the OS for a resize.
-    let end = strip.max.x >= FLOAT_AT.max.x - 1.0 && strip.min.x > FLOAT_AT.min.x + 1.0;
-    let side = Pos2::new(if end { 2.0 } else { strip.width() - 2.0 }, 4.0);
+    // A press and drag at the strip's start side, in its title row, clear of the double arrow at the row's end: no
+    // app grip stands there, so nothing asks the OS for a resize.
+    let side = Pos2::new(2.0, 4.0);
     let mut sent = Vec::new();
     for events in [vec![moved(side)], vec![press(side)], vec![moved(side + Vec2::new(0.0, 1.0))], vec![release(side)], vec![]] {
         sent.extend(follow(&mut dock, &mut at, events));
@@ -1435,9 +1652,8 @@ fn a_click_on_the_double_arrow_of_a_collapsed_native_palette_expands_it() {
     assert!(dock.workspace.layout().floating[0].column.iconic, "the column is collapsed");
     assert!(at.width() < FLOAT_AT.width(), "the OS window shows the strip: {at:?}");
 
-    // The double arrow is the title row's square at the end the strip keeps to: a point just inside its outer corner.
-    let end = at.max.x >= FLOAT_AT.max.x - 1.0 && at.min.x > FLOAT_AT.min.x + 1.0;
-    let arrow = Pos2::new(if end { at.width() - 4.0 } else { 4.0 }, 4.0);
+    // The double arrow is the title row's square at its end: a point just inside its outer corner.
+    let arrow = Pos2::new(at.width() - 4.0, 4.0);
     let mut actions = Vec::new();
     for events in [vec![moved(arrow)], vec![press(arrow)], vec![release(arrow)], vec![], vec![]] {
         actions.extend(frame(&mut dock, &mut at, events));
@@ -1879,7 +2095,7 @@ fn a_native_palette_is_never_sized_below_its_limits() {
             let _ = DockArea::new(
                 "Native dock",
                 Bind::bound(workspace),
-                &Tracked::new(Specs { rights: Permissions::ALL, least: true, stepped: false }),
+                &Tracked::new(Specs { rights: Permissions::ALL, least: true, stepped: false, sized: false }),
                 &mut Least,
                 DockConfig::default().native_windows(true),
             )
@@ -2869,4 +3085,125 @@ fn a_native_palettes_tab_dropped_on_free_room_of_the_main_window_moves_its_windo
         "the pointer is on its title row: {after:?}"
     );
     assert!((after.size() - before.size()).length() < 1.0, "the window keeps its size: {before:?} -> {after:?}");
+}
+
+/// A native palette's tab dragged out of its window and released over the desktop, away from the main window, floats
+/// the palette where it was let go: its OS window lands under the pointer, outside the main window, at its own size.
+/// The tear-off used to read the pointer in the main window's points and fit the window into the main window, at the
+/// in-app float size.
+#[trial]
+fn a_native_palettes_tab_released_outside_the_main_window_floats_it_under_the_pointer() {
+    let system = Arc::new(FakeSystem::new());
+    let mut dock = NativeDock::on(Os::Windows, Arc::clone(&system));
+    let palette = dock.palette.expect("the palette has its window");
+    let before = window_rect(&dock, palette);
+    let tab = node_rect(dock.palette_tree.as_ref().expect("the palette's tree"), PALETTE_TITLE, Role::TAB).expect("the palette's tab").center();
+    let start = before.min + tab.to_vec2();
+    let drop_at = Pos2::new(before.center().x, before.max.y + 200.0);
+    assert!(!MAIN_AT.contains(drop_at) && !before.contains(drop_at), "the drop lands on the desktop, outside both windows");
+    let local = |desktop: Pos2| desktop - before.min.to_vec2();
+    system.set_pointer(Some([start.x, start.y]));
+    system.set_buttons_held(Some(HeldButtons::PRIMARY));
+    for events in [vec![moved(tab)], vec![press(tab)]] {
+        dock.frame(events);
+    }
+    let step = (drop_at - start) / 4.0;
+    let mut at = start;
+    for _ in 0..4 {
+        at += step;
+        system.set_pointer(Some([at.x, at.y]));
+        dock.frame(vec![moved(local(at))]);
+    }
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    for events in [vec![release(local(drop_at))], vec![], vec![], vec![], vec![]] {
+        dock.frame(events);
+    }
+    assert!(dock.workspace.layout().floating.iter().any(|window| window.contains(&1)), "the palette still floats");
+    let after = window_rect(&dock, palette);
+    assert!(
+        after.x_range().contains(drop_at.x) && (after.min.y..=after.min.y + ROW_AT.y * 2.0).contains(&drop_at.y),
+        "the pointer is on its title row: {after:?}"
+    );
+    assert!(!MAIN_AT.intersects(after), "the window stays outside the main window: {after:?}");
+    assert!((after.size() - before.size()).length() < 1.0, "the window keeps its size: {before:?} -> {after:?}");
+}
+
+/// The float size a sized palette ([`Specs`]) has of its own, unlike its window's.
+const PALETTE_FLOAT: Vec2 = Vec2::new(240.0, 160.0);
+
+/// Drags the tab of `dock`'s palette from its window to the desktop below it, clear of the main window, and releases
+/// it there: the release point in desktop points and the rect the dock floats the palette at.
+fn tear_palette_off_to_the_desktop(dock: &mut NativeDock, system: &FakeSystem) -> (Pos2, Rect) {
+    let before = window_rect(dock, dock.palette.expect("the palette has its window"));
+    let tab = node_rect(dock.palette_tree.as_ref().expect("the palette's tree"), PALETTE_TITLE, Role::TAB).expect("the palette's tab").center();
+    let start = before.min + tab.to_vec2();
+    let drop_at = Pos2::new(before.center().x, before.max.y + 200.0);
+    assert!(!MAIN_AT.contains(drop_at) && !before.contains(drop_at), "the drop lands on the desktop, outside both windows");
+    let local = |desktop: Pos2| desktop - before.min.to_vec2();
+    system.set_pointer(Some([start.x, start.y]));
+    system.set_buttons_held(Some(HeldButtons::PRIMARY));
+    for events in [vec![moved(tab)], vec![press(tab)]] {
+        dock.frame(events);
+    }
+    let step = (drop_at - start) / 4.0;
+    let mut at = start;
+    for _ in 0..4 {
+        at += step;
+        system.set_pointer(Some([at.x, at.y]));
+        dock.frame(vec![moved(local(at))]);
+    }
+    system.set_buttons_held(Some(HeldButtons::NONE));
+    let mut actions = Vec::new();
+    for events in [vec![release(local(drop_at))], vec![], vec![]] {
+        actions.extend(dock.frame(events).0);
+    }
+    let rect = actions
+        .iter()
+        .find_map(|action| if let Action::Float { panel: 1, rect, .. } = action { Some(*rect) } else { None })
+        .expect("the release floats the palette");
+    (drop_at, rect)
+}
+
+/// A minimized native palette's tab torn off to the desktop floats the palette expanded, as a float opens: its window
+/// has room for the body below its title row and tab strip, not only the strip's height the minimized group had.
+#[trial]
+fn a_minimized_native_palettes_tab_torn_off_floats_it_with_room_for_its_body() {
+    let system = Arc::new(FakeSystem::new());
+    let mut dock = NativeDock::on(Os::Windows, Arc::clone(&system));
+    Arc::make_mut(&mut dock.workspace).apply(Action::set_minimized(1, true), false, |_| Permissions::ALL).expect("the group minimizes");
+    // The OS follows the window's size commands, and the window reports where it is.
+    let mut at = FLOAT_AT;
+    for _ in 0..3 {
+        for command in dock.frame(vec![]).1 {
+            if let ViewportCommand::InnerSize(size) = command {
+                at = Rect::from_min_size(at.min, size);
+            }
+        }
+        dock.windows.child_info(info(true, at));
+    }
+    let strips = window_rect(&dock, dock.palette.expect("the palette has its window"));
+    assert!(strips.height() < FLOAT_AT.height() / 4.0, "the minimized window shrinks to its title row and strip: {strips:?}");
+    let (_, float) = tear_palette_off_to_the_desktop(&mut dock, &system);
+    assert!(float.height() > strips.height() + 1.0, "the torn-off window has room for its body: {float:?}, minimized {strips:?}");
+    assert!(float.height() <= FLOAT_AT.height() + 1.0, "and is no taller than the expanded window: {float:?}");
+}
+
+/// A native palette with a float size of its own, torn off to the desktop, floats at that size and not its window's.
+#[trial]
+fn a_native_palettes_tab_torn_off_floats_it_at_its_own_float_size() {
+    let system = Arc::new(FakeSystem::new());
+    let mut dock = NativeDock::on(Os::Windows, Arc::clone(&system));
+    dock.specs = Tracked::new(Specs { rights: Permissions::ALL, least: false, stepped: false, sized: true });
+    dock.frame(vec![]);
+    let window = window_rect(&dock, dock.palette.expect("the palette has its window"));
+    assert!((window.size() - PALETTE_FLOAT).length() > 1.0, "the window's size is not the palette's float size: {window:?}");
+    let (drop_at, float) = tear_palette_off_to_the_desktop(&mut dock, &system);
+    assert!((float.size() - PALETTE_FLOAT).length() < 1.0, "the palette floats at its own size: {float:?}");
+    // The float's rect is in the main window's points, as the floating layout's; the release point is the desktop's.
+    let desktop = float.translate(MAIN_AT.min.to_vec2());
+    assert!(
+        desktop.x_range().contains(drop_at.x) && (desktop.min.y..=desktop.min.y + ROW_AT.y * 2.0).contains(&drop_at.y),
+        "the pointer is on its title row: {desktop:?}"
+    );
+    assert!(!MAIN_AT.intersects(desktop), "outside the main window: {desktop:?}");
 }

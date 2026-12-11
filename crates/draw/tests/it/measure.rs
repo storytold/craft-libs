@@ -402,6 +402,72 @@ fn a_drag_on_the_line_moves_the_whole_ruler_and_the_ends_are_hit_in_squares() {
     assert!(near(after.end, to) && near(after.start, line.start), "the end goes to the pointer, alone: {after:?}");
 }
 
+/// With the command key held a press on the ruler's line or an end is the canvas tool's, as off the ruler (the app's
+/// temporary Move tool takes it); a grab begun without the key keeps moving the ruler when the key comes down.
+#[trial]
+fn a_command_press_on_the_ruler_goes_to_the_tool() {
+    let by = kurbo::Vec2::new(20.0, 30.0);
+    let mut ruler = shown(None);
+    let middle = ruler.middle();
+    let line = plain(middle);
+    for from in [middle, line.end] {
+        *ruler.line.borrow_mut() = Some(line);
+        ruler.drag(from, from + by, egui::Modifiers::COMMAND);
+        let after = (*ruler.line.borrow()).expect("a line");
+        assert!(near(after.start, from) && near(after.end, from + by), "the tool drew a new line from the press at {from:?}: {after:?}");
+    }
+
+    let mut ruler = shown(Some(line));
+    let (a, b) = (ruler.screen(middle), ruler.screen(middle + by));
+    ruler.fixture.press_at(a);
+    ruler.fixture.fixture().hold(egui::Modifiers::COMMAND);
+    ruler.fixture.move_to(a.lerp(b, 0.5));
+    ruler.fixture.move_to(b);
+    ruler.fixture.release_at(b);
+    ruler.fixture.fixture().hold(egui::Modifiers::NONE);
+    let moved = (*ruler.line.borrow()).expect("a line");
+    assert!(near(moved.start, line.start + by) && near(moved.end, line.end + by), "the grab begun without the key moved the ruler: {moved:?}");
+}
+
+/// A ruler drag that Escape cancelled leaves no grab behind: the next command press on the ruler is the tool's.
+#[trial]
+fn a_command_press_after_an_escaped_ruler_drag_goes_to_the_tool() {
+    let by = kurbo::Vec2::new(20.0, 30.0);
+    let mut ruler = shown(None);
+    let middle = ruler.middle();
+    let line = plain(middle);
+    *ruler.line.borrow_mut() = Some(line);
+    let (a, b) = (ruler.screen(middle), ruler.screen(middle + by));
+    ruler.fixture.press_at(a).move_to(a.lerp(b, 0.5)).move_to(b);
+    ruler.fixture.escape();
+    ruler.fixture.release_at(b);
+    let kept = (*ruler.line.borrow()).expect("a line");
+    assert!(near(kept.start, line.start) && near(kept.end, line.end), "Escape put the ruler back: {kept:?}");
+
+    ruler.drag(middle, middle + by, egui::Modifiers::COMMAND);
+    let after = (*ruler.line.borrow()).expect("a line");
+    assert!(near(after.start, middle) && near(after.end, middle + by), "the tool drew a new line from the press: {after:?}");
+}
+
+/// An end with keyboard focus keeps it while the command key is held and let go: the arrows then still move that end
+/// alone, not the whole ruler as the tool's nudge would.
+#[trial]
+fn a_focused_end_keeps_its_focus_through_the_command_key() {
+    let mut ruler = shown(None);
+    let line = plain(ruler.middle());
+    *ruler.line.borrow_mut() = Some(line);
+    let end = ruler.screen(line.end);
+    ruler.fixture.press_at(end).release_at(end);
+    for mods in [egui::Modifiers::COMMAND, egui::Modifiers::NONE] {
+        ruler.fixture.fixture().hold(mods);
+        ruler.fixture.fixture().frame(Vec::new());
+        ruler.fixture.fixture().frame(Vec::new());
+    }
+    ruler.fixture.fixture().key(egui::Key::ArrowRight, egui::Modifiers::NONE);
+    let after = (*ruler.line.borrow()).expect("a line");
+    assert!(near(after.start, line.start) && after.end.x > line.end.x, "the arrow moved the focused end alone: {after:?}");
+}
+
 #[trial]
 fn a_protractors_vertex_moves_the_whole_protractor_and_its_arm_end_moves_alone() {
     let by = kurbo::Vec2::new(20.0, 30.0);

@@ -452,10 +452,11 @@ fn row_rule(model: &dyn ColorModel, ch: &Channel, web: bool) -> ChannelRule {
 /// `anchor` with channel `channel` at `x` and the others moved with it: scaled by the ratio the channel moved, or, for a
 /// channel that was at zero or when the dragged one was, shifted by the same amount. Each stays in its range and, for
 /// Web Color, on the web levels. Back at its start, the dragged channel gives back `anchor` itself, so a channel that
-/// was off the web levels returns where it was.
+/// was off the web levels returns where it was. The start is compared at the f32 precision `anchor` holds, as a level the
+/// slider gives in f64 (3/5, say) is not the f32 it was read from.
 fn tandem_values(model: &dyn ColorModel, anchor: ModelValues, channel: usize, x: f64, web: bool) -> ModelValues {
     let from = f64::from(anchor.values[channel]);
-    if (x - from).abs() <= f64::EPSILON {
+    if x as f32 == anchor.values[channel] {
         return anchor;
     }
     let mut values = anchor;
@@ -511,6 +512,7 @@ pub struct ColorPanel<'a> {
     shown: Option<ColorPanelShown>,
     recent: Option<&'a [Srgba]>,
     recent_models: &'a [Option<ModelValues>],
+    recent_labels: &'a [Option<Label>],
     recent_setup: Option<RecentSetup>,
     gamut: Option<Gamut<'a>>,
 }
@@ -536,6 +538,7 @@ struct Inputs<'a> {
     shown: &'a ColorPanelShown,
     recent: Option<&'a [Srgba]>,
     recent_models: &'a [Option<ModelValues>],
+    recent_labels: &'a [Option<Label>],
     recent_setup: Option<&'a RecentSetup>,
 }
 
@@ -556,6 +559,7 @@ impl<'a> ColorPanel<'a> {
             shown: None,
             recent: None,
             recent_models: &[],
+            recent_labels: &[],
             recent_setup: None,
             gamut: None,
         }
@@ -643,6 +647,14 @@ impl<'a> ColorPanel<'a> {
         self
     }
 
+    /// The name of each Recent Colors chip, in the order of [`recent`](Self::recent): its tooltip and its name in the
+    /// accessibility tree ("C=0 M=100 Y=0 K=0" for a CMYK color). A chip with `None`, or past the end of `labels`, is
+    /// named by the hex of its sRGB.
+    pub fn recent_labels(mut self, labels: &'a [Option<Label>]) -> Self {
+        self.recent_labels = labels;
+        self
+    }
+
     /// The payload a Recent Colors chip drags.
     pub fn recent_payload<P: Send + Sync + 'static>(mut self, map: impl Fn(usize) -> Option<P> + Send + Sync + 'static) -> Self {
         self.recent_setup = Some(recent_setup(map));
@@ -671,6 +683,7 @@ impl<'a> ColorPanel<'a> {
             shown: rows,
             recent,
             recent_models,
+            recent_labels,
             recent_setup,
             gamut,
         } = self;
@@ -715,6 +728,7 @@ impl<'a> ColorPanel<'a> {
                     shown: rows.as_ref().unwrap_or(&default_rows),
                     recent,
                     recent_models,
+                    recent_labels,
                     recent_setup: recent_setup.as_ref(),
                 },
                 now: before,
@@ -1176,6 +1190,8 @@ impl Body<'_> {
     }
 
     /// The out-of-gamut chip and, for Web Color, the web-colour chip under the wells, each its icon beside a small swatch.
+    /// With neither, the room of one chip stays empty, so the rows beside the wells do not move while a drag takes the
+    /// color in and out of gamut.
     fn warnings(&mut self, ui: &mut Ui, web: bool) {
         let color = self.color();
         let rgb = [color.r, color.g, color.b];
@@ -1188,6 +1204,9 @@ impl Body<'_> {
             warnings.push(ColorWarning::web_colors(self.dialog.not_web_color.clone(), nearest(near)));
         }
         Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+            if warnings.is_empty() {
+                let _ = ColorWarningChip::space().arrangement(ColorWarningArrangement::Beside).show(ui);
+            }
             for warning in warnings.clone() {
                 if ColorWarningChip::new(&warning).arrangement(ColorWarningArrangement::Beside).show(ui).clicked {
                     let picked = PickedColor { color: warning.nearest().with_alpha(color.a), model: None };

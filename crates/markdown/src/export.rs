@@ -410,11 +410,18 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
                         let line = if p.kind == Kind::Quote { format!("> {}", line.replace('\n', "\n> ")) } else { line };
                         out.push(line);
                         prev_list = true;
-                        // A list going into or out of a block quote is a new block: without the
-                        // blank line, an unquoted item would be read back into the quote.
                         let quoted = |k: Kind| k == Kind::Quote;
-                        let next_is_list = matches!(blocks.get(i + 1), Some(FBlock::Para(q)) if q.list.is_some() && quoted(q.kind) == quoted(p.kind));
-                        if !next_is_list {
+                        let next_list = match blocks.get(i + 1) {
+                            Some(FBlock::Para(q)) if quoted(q.kind) == quoted(p.kind) => q.list,
+                            _ => None,
+                        };
+                        if let Some(next) = next_list {
+                            // Only a list starting at 1 can interrupt its parent's paragraph.
+                            if usize::from(next.level.min(8)) > lv && next.ordered && next.start > 1 && !body.trim().is_empty() {
+                                out.push(if quoted(p.kind) { ">".to_string() } else { String::new() });
+                            }
+                        } else {
+                            // A list going into or out of a quote needs a block boundary.
                             out.push(String::new());
                         }
                     }

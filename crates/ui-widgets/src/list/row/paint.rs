@@ -104,7 +104,8 @@ impl ListRow<'_> {
                         let r = PaintShape::Rect(Rect::from_center_size(cell.center(), Vec2::splat(icon)), CornerRadius::ZERO);
                         let draw = ui.draw();
                         draw.fill(&r, cx.style.toggle_box_fill);
-                        draw.stroke(&r, StrokeWidth::Thin, cx.style.toggle_box);
+                        let ink = if self.toggle_closed(toggle) { glyph_ink(cx, part, false) } else { cx.style.toggle_box };
+                        draw.stroke(&r, StrokeWidth::Thin, ink);
                     }
                     let shown = match toggle.state {
                         ToggleState::On | ToggleState::Mixed => Some(on),

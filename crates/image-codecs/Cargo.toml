@@ -51,9 +51,13 @@ cms = ["dep:craft-cms"]
 jp2 = ["dep:hayro-jpeg2000"]
 
 [dependencies]
+craft-color = { workspace = true }
+# The HLG OOTF and its inverse (`hlg::Ootf`), which the HLG decode and the AVIF HLG encode use.
+craft-color-transform = { workspace = true }
 craft-dds = { workspace = true }
 crc32fast = "1.5"
 thiserror = { workspace = true }
+bytemuck = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "ico", "qoi", "hdr"] }
 png = "0.18"
 tiff = { version = "0.11", default-features = false, features = ["deflate", "fax", "jpeg", "lzw"] }

@@ -111,7 +111,7 @@ use crate::contract::{
     Props as _, Role, Sizing,
 };
 use crate::primitives::{EditorPurpose, ImeStamp};
-use crate::runtime::commands::{CommandRef, CommandSet as _, CommandState, Commands as _, take_key_fired};
+use crate::runtime::commands::{self, CommandRef, CommandSet as _, CommandState, Commands as _, take_key_fired};
 use crate::runtime::env::Label;
 use crate::runtime::focus::{self, EditSet, FocusRequest, KeepKeys, KeyUse, NudgeMods};
 use crate::runtime::frame;
@@ -319,6 +319,11 @@ pub struct Canvas<'a> {
     /// the document), then takes it, and leaves the focus where it is when a text field or shortcut recorder holds it.
     #[prop(name = "focus_on_show")]
     shown: Option<u64>,
+    /// Where [`MomentaryCommands`] keys go at this canvas when it runs no momentary set. `Some(keys)` overrides
+    /// [`MomentaryKeys`] for this canvas (`Canvas::momentary_keys(MomentaryKeys::PassedOn)` lets Space reach the app's
+    /// binding); `None` inherits from an enclosing `with_env` or `RootEnv::values` (default [`MomentaryKeys::Taken`]).
+    #[prop]
+    momentary_keys: Option<MomentaryKeys>,
 }
 
 /// The key a canvas with `focus_on_show` last showed, and whether it still owes itself the keyboard for it.
@@ -420,6 +425,7 @@ impl<'a> Canvas<'a> {
             picture: None,
             underlay: None,
             shown: None,
+            momentary_keys: None,
         }
         .label(label)
         .ltr_axis()
@@ -558,10 +564,23 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    fn apply_page_key(&self, view: &mut CanvasView, key: PageKey, document: Size) -> bool {
+    fn apply_page_key(&self, view: &mut CanvasView, key: PageKey, document: Size, bounds: Option<ViewTarget>) -> bool {
+        let before = *view;
         let moved = key.apply(view, document);
-        if matches!(key, PageKey::Scroll(_)) {
+        // End deliberately leaves an already-visible bottom-right corner where it is.
+        if key == PageKey::End && !moved {
+            return false;
+        }
+        if matches!(key, PageKey::Start | PageKey::End) {
+            // Ordinary Home/End can coincide with an explicit limit placement for a fitting image.
+            // Clamp before storing them; the idle clamp cannot recover which command produced that view.
+            *view = clamped_scroll_bounds(*view, bounds, &self.navigation);
+            return *view != before;
+        }
+        if moved && matches!(key, PageKey::Scroll(_)) {
             self.limit_scroll(view);
+            *view = clamped_scroll_bounds(*view, bounds, &self.navigation);
+            return *view != before;
         }
         moved
     }
@@ -679,6 +698,11 @@ impl<'a> Canvas<'a> {
         // press and steps the clock by zero, so it navigates only by its own input. A tool's hand pan is not counted
         // here: it is reported on `ToolHostResponse::pan`.
         let mut navigated = view != at_start;
+        // Active navigation leaves an explicit corner's idle exception, even when its
+        // movement is within the one-point settling tolerance used by at_limit.
+        if navigated {
+            view = clamped_scroll_bounds(view, self.scroll_bounds(cx), &self.navigation);
+        }
         // As its body's scroll owner the canvas shows a control focus arrives at, and applies the page keys a focused
         // control leaves as its own.
         if let Some(by) = cx.take_reveal(area) {
@@ -702,7 +726,7 @@ impl<'a> Canvas<'a> {
             if to_body {
                 keys.page = Some((step, mods));
             } else if let (Some(document), Some(key)) = (self.document_size(), PageKey::of(step, mods, area.size())) {
-                let paged = self.apply_page_key(&mut view, key, document);
+                let paged = self.apply_page_key(&mut view, key, document, self.scroll_bounds(cx));
                 jumped |= paged;
                 navigated |= paged;
             }
@@ -1164,7 +1188,13 @@ impl<'a> Canvas<'a> {
             placed_inputs: self.placed_inputs.clone(),
             editor: cx.editor_handle(),
             pasted: self.pasted.clone(),
+            momentary_keys: self.effective_momentary_keys(cx),
         }
+    }
+
+    /// This canvas's [`MomentaryKeys`]: its own, else the one it inherits from outside.
+    fn effective_momentary_keys(&self, cx: &Cx<'_, Self>) -> MomentaryKeys {
+        self.momentary_keys.unwrap_or_else(|| cx.env.get::<MomentaryKeys>())
     }
 
     /// Shows the body zoomed and moved by `transform`, so controls and members keep canvas-space geometry.
@@ -1277,6 +1307,9 @@ pub struct ToolPass {
     /// or the one a Paste command asks the platform for. The framework takes that event out of egui's input, and the
     /// platform's read can succeed where the installed clipboard can't be opened. `None` in a pass without one.
     pub pasted: Option<Arc<str>>,
+    /// The canvas's own [`MomentaryKeys`]: its [`Canvas::momentary_keys`] or else the one it inherits. It is not
+    /// published to the body's env, so it never reaches a canvas nested in the body.
+    pub(crate) momentary_keys: MomentaryKeys,
 }
 
 impl ToolPass {
@@ -1322,9 +1355,9 @@ impl ToolPass {
     }
 
     /// `view` as the canvas keeps it: inside the document's scroll bounds with Overscroll off. The tool host passes a
-    /// tool's view through it.
-    pub(crate) fn clamped(&self, view: CanvasView) -> CanvasView {
-        clamped(view, self.scroll_bounds, &self.navigation)
+    /// tool's view through it. An actual pan resumes ordinary bounds rather than retaining a corner jump.
+    pub(crate) fn clamped(&self, view: CanvasView, panned: bool) -> CanvasView {
+        if panned { clamped_scroll_bounds(view, self.scroll_bounds, &self.navigation) } else { clamped(view, self.scroll_bounds, &self.navigation) }
     }
 
     /// Hides the pointer for this pass while it is over the canvas, over every other request, links and the tool's
@@ -1495,15 +1528,27 @@ impl Component for Canvas<'_> {
             if points.len() < 3 {
                 continue;
             }
-            cx.part(TOOL_REGION.at(i as u64), HitShape::Polygon(points))
+            let part = cx
+                .part(TOOL_REGION.at(i as u64), HitShape::Polygon(points))
                 .priority(HitPriority::new(HitLevel::Background, 0))
                 .sense(sense)
                 .pointer_only(TOOL_PATH)
                 .over();
+            if let Some(mods) = region.primary_modifiers {
+                part.primary_modifiers(mods);
+            }
         }
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> CanvasOutput {
+        if !measure::active(&cx.response.ctx)
+            && self.effective_momentary_keys(&cx) == MomentaryKeys::PassedOn
+            && !tool_host::ran_in_pass(&cx.response.ctx, cx.core.id)
+        {
+            for command in MomentaryCommands::ALL {
+                commands::publish_around(&cx.response.ctx, cx.core.id, cx.env.command_chain(), &command.into(), CommandState::new().enabled(false));
+            }
+        }
         let children = crate::runtime::pointer::transformed_sublayers(&cx.response.ctx, cx.response.layer_id);
         remember_middle_canvas_children(&cx.response.ctx, cx.core.id, children);
         let pass = self.tool_pass(&cx);
@@ -1576,11 +1621,15 @@ fn remember_middle_canvas_children(ctx: &Context, id: egui::Id, children: Vec<eg
 
 impl Container for Canvas<'_> {}
 
-/// `view` inside the document's scroll bounds with Overscroll off: the one clamp of a canvas's view, the canvas's own
-/// and a tool's alike. `bounds` is the document's size and the room, in points, the view may scroll past its edges
-/// ([`ViewTarget::scroll`]), in the part of the view the chrome over it leaves ([`ViewTarget::covered`]). A view with no
-/// rect yet, or a canvas without a document, is left as it is.
-fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &NavigationOptions) -> CanvasView {
+/// `view` inside the document's scroll bounds, keeping explicit Ctrl/Cmd corner placements across idle passes.
+fn clamped(view: CanvasView, bounds: Option<ViewTarget>, navigation: &NavigationOptions) -> CanvasView {
+    let next = clamped_scroll_bounds(view, bounds, navigation);
+    // The normal clamp must not undo a deliberate corner jump in its release or next idle pass.
+    if next != view && bounds.is_some_and(|target| PageKey::at_limit(&view, target.document)) { view } else { next }
+}
+
+/// The ordinary scroll clamp, including main's uncovered-chrome bounds and image/standard policy.
+fn clamped_scroll_bounds(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &NavigationOptions) -> CanvasView {
     if let Some(target) = bounds
         && !target.is_unbounded()
         && !navigation.overscroll
@@ -1593,7 +1642,7 @@ fn clamped(mut view: CanvasView, bounds: Option<ViewTarget>, navigation: &Naviga
                 CanvasScrollbars::clamp_image(view, document);
             } else {
                 let margin = target.scroll_margin((f64::from(view.rect.width()), f64::from(view.rect.height())));
-                CanvasScrollbars::clamp_with_margin(view, document, margin);
+                CanvasScrollbars::clamp_with_margin(view, document, margin, false);
             }
         });
     }

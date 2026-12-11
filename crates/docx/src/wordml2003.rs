@@ -291,7 +291,15 @@ impl Conv {
             self.endnotes.push(Node::El(note));
         }
         let name = if foot { "w:footnoteReference" } else { "w:endnoteReference" };
-        Some(El { name: name.into(), attrs: vec![("w:id".into(), id)], kids: Vec::new() })
+        // A suppressed reference means the literal mark beside it is the note's custom mark
+        // (#7136): modern DOCX carries that on the reference, and the reader folds the adjacent
+        // text run into `NoteRef.custom`, so the writer can put `w:customMarkFollows` back.
+        let mut attrs = Vec::with_capacity(2);
+        if e.attr("w:suppressRef").is_some_and(|v| !matches!(v, "0" | "false" | "off")) {
+            attrs.push(("w:customMarkFollows".into(), "1".into()));
+        }
+        attrs.push(("w:id".into(), id));
+        Some(El { name: name.into(), attrs, kids: Vec::new() })
     }
 
     /// `aml:annotation`: bookmarks, comments and tracked insertions, deletions and formatting.
@@ -363,6 +371,8 @@ impl Conv {
                 let id = self.rels.get_mut(part).map(|r| r.add(if footer { rt::FOOTER } else { rt::HEADER }, &file, false)).unwrap_or_default();
                 let name = if footer { "w:footerReference" } else { "w:headerReference" };
                 refs.push(Node::El(El { name: name.into(), attrs: vec![("w:type".into(), kind.into()), ("r:id".into(), id)], kids: Vec::new() }));
+            } else if let Some(section_type) = section_type(k, false) {
+                rest.push(Node::El(section_type));
             } else if k.name != "w:hdr" && k.name != "w:ftr" {
                 rest.extend(self.node(k, part, "w:sectPr", depth + 1));
             }
@@ -424,6 +434,25 @@ impl Conv {
         }
         El { name: "w:numbering".into(), attrs: xml::body_ns(), kids }
     }
+}
+
+/// The 2003 schema hyphenates section-break names where OOXML uses camel case.
+/// This only applies to the direct `w:type` child of `w:sectPr`.
+pub(super) fn section_type(e: &El, to_wordml2003: bool) -> Option<El> {
+    if e.name != "w:type" {
+        return None;
+    }
+    let value = e.attr("w:val")?;
+    let spelling = [("nextPage", "next-page"), ("nextColumn", "next-column"), ("evenPage", "even-page"), ("oddPage", "odd-page")]
+        .into_iter()
+        .find_map(|(ooxml, wordml2003)| {
+            let (from, to) = if to_wordml2003 { (ooxml, wordml2003) } else { (wordml2003, ooxml) };
+            (value == from).then_some(to)
+        })?;
+    let mut converted = e.clone();
+    converted.attrs.retain(|(name, _)| name != "val" && name != "w:val");
+    converted.attrs.push(("w:val".into(), spelling.into()));
+    Some(converted)
 }
 
 /// The ECMA-376 `*PrChange` element for a `Word.Formatting` annotation inside `parent`.
