@@ -162,6 +162,11 @@ impl GrayFilters {
         self.resident.retain(|e| e.source.is_live());
         self.resident.iter().map(|e| e.buffer.size()).sum()
     }
+
+    /// The adapter that executes this worker's filters, including whether it uses software rendering.
+    pub fn adapter_info(&self) -> wgpu::AdapterInfo {
+        self.device.adapter_info()
+    }
     fn remember(&mut self, entries: Vec<Resident>) {
         let refreshed: HashSet<_> = entries.iter().map(|entry| &entry.source).collect();
         self.resident.retain(|entry| entry.source.is_live() && !refreshed.contains(&entry.source));

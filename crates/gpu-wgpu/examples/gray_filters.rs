@@ -2,7 +2,7 @@
 //! Pass --checkpoint to let a monitor sample the process after each printed phase (one input line per phase).
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use craft_gpu::{GpuContext, WorkerKind};
+    use craft_gpu::WorkerKind;
     use craft_gpu_wgpu::{
         WgpuContext,
         filters::{Route, evaluate},
@@ -57,7 +57,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let start = Instant::now();
         let ctx = WgpuContext::new(WorkerKind::Main);
         let mut worker = ctx.gray_filters(128 << 20, 512 << 20).ok_or("no compatible device")?;
-        println!("{} / {} open {:.3} ms", ctx.caps().backend_name, ctx.caps().device_name, start.elapsed().as_secs_f64() * 1e3);
+        let adapter = worker.adapter_info();
+        println!("{:?} / {} / {:?} open {:.3} ms", adapter.backend, adapter.name, adapter.device_type, start.elapsed().as_secs_f64() * 1e3);
         for name in ["cold", "reuse"] {
             let start = Instant::now();
             let (image, Route::Device(work)) = evaluate(&plan, &[&a, &b], Some(&mut worker), normal, &limits, &|| false)?.ok_or("canceled")? else {

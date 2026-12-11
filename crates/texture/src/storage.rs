@@ -67,6 +67,26 @@ impl Backing {
         }
     }
 
+    #[inline]
+    pub(super) fn pixel(&self, i: usize, kind: Kind) -> [f32; 4] {
+        #[inline]
+        fn read<T: Copy>(samples: &[T], i: usize, kind: Kind, decode: impl Fn(T) -> f32) -> [f32; 4] {
+            match kind {
+                Kind::Gray => {
+                    let value = decode(samples[i]);
+                    [value, value, value, 1.0]
+                }
+                Kind::Color => samples.as_chunks::<4>().0[i].map(decode),
+            }
+        }
+
+        match &self.samples {
+            Samples::Float(v) => read(v, i, kind, |v| v),
+            Samples::U8(v) => read(v, i, kind, |v| f32::from(v) / f32::from(u8::MAX)),
+            Samples::U16(v) => read(v, i, kind, |v| f32::from(v) / f32::from(u16::MAX)),
+        }
+    }
+
     pub(super) fn floats(&self) -> &Arc<Vec<f32>> {
         match &self.samples {
             Samples::Float(v) => v,
@@ -161,6 +181,17 @@ impl Image {
             Samples::U16(v) => v.capacity() * size_of::<u16>(),
         };
         codes + self.data.floats.get().map_or(0, |v| v.capacity() * size_of::<f32>())
+    }
+
+    /// A weak identity for the pixel arrays, their current reserved bytes, and whether requesting
+    /// a contiguous float view can increase those bytes. Measuring a plane never creates that view.
+    /// Float images built from the same external `Arc<Vec<f32>>` share an allocation identity.
+    pub fn pixel_allocation(&self) -> (Weak<dyn Send + Sync>, usize, bool) {
+        let (owner, expandable) = match &self.data.samples {
+            Samples::Float(data) => (Arc::downgrade(data) as Weak<dyn Send + Sync>, false),
+            Samples::U8(_) | Samples::U16(_) => (Arc::downgrade(&self.data) as Weak<dyn Send + Sync>, self.data.floats.get().is_none()),
+        };
+        (owner, self.storage_bytes(), expandable)
     }
 
     /// Reinterpret the same allocation with a new layout, validating the exact channel count and limits.
@@ -309,6 +340,30 @@ fn summarize<T: Copy + Sync>(samples: &[T], gray: bool, decode: impl Fn(T) -> f3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sampling_and_display_keep_packed_allocations_compact_until_a_float_view_is_requested() {
+        let limits = Limits::default();
+        for kind in [Kind::Gray, Kind::Color] {
+            let codes: Vec<_> = (0..4 * kind.channels()).map(|i| (i * 73) as u8).collect();
+            let floats = Image::from_data(2, 2, kind, codes.iter().map(|&v| f32::from(v) / 255.0).collect::<Vec<_>>(), &limits).unwrap();
+            let high = Image::from_unorm16(2, 2, kind, codes.iter().map(|&v| u16::from(v) * 257).collect(), &limits).unwrap();
+            let low = Image::from_unorm8(2, 2, kind, codes, &limits).unwrap();
+            for packed in [high, low] {
+                let (owner, bytes, expandable) = packed.pixel_allocation();
+                assert!(expandable);
+                assert_eq!(packed.get_axes(-1, 2, [true; 2]), floats.get_axes(-1, 2, [true; 2]));
+                assert_eq!(packed.to_rgba8_display(), floats.to_rgba8_display());
+                assert_eq!(packed.pixel_allocation().1, bytes);
+                let view = packed.clone();
+                assert_eq!(view.data(), floats.data());
+                let (expanded, retained, expandable) = packed.pixel_allocation();
+                assert!(owner.ptr_eq(&expanded));
+                assert!(!expandable);
+                assert_eq!(retained - bytes, std::mem::size_of_val(view.data()));
+            }
+        }
+    }
     #[test]
     fn equality_borrows_codes_across_all_three_storage_types() {
         let l = Limits::default();

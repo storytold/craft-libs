@@ -50,7 +50,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     if writer {
         encode_to_seekable(&mut out, &image, format, &opts)?;
     } else {
-        out.write_all(&encode(&image, format, &opts)?)?;
+        let start_encode = Instant::now();
+        let bytes = encode(&image, format, &opts)?;
+        let elapsed = start_encode.elapsed();
+        out.write_all(&bytes)?;
+        println!("in-memory encode {:.3} s", elapsed.as_secs_f64());
     }
     out.sync_all()?;
     println!("{} {} {}x{} {:.3} s, {} bytes", codec, route, side, side, start.elapsed().as_secs_f64(), out.metadata()?.len());
