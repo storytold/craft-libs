@@ -55,6 +55,25 @@ fn a_hue_drag_past_the_top_goes_on_when_it_comes_back() {
     assert_eq!(rig.color(), "#00ffff");
 }
 
+/// In Saturation mode the field has hue across it: a drag past its right edge proposes 360, the host writes back 0, and
+/// the drag goes on when the pointer comes back to the middle (#6660, #6656).
+#[trial]
+fn a_field_drag_past_the_right_edge_goes_on_when_it_comes_back() {
+    let mut rig = Rig::open("#00ff00");
+    let tree = rig.fixture.tree();
+    let radio =
+        rig.fixture.by_role(Role::RADIO_BUTTON).into_iter().find(|t| tree.name_of(t.node) == Some("Saturation")).expect("the Saturation radio");
+    rig.fixture.click_at(radio.rect.center());
+    rig.fixture.settle();
+    let field = rig.fixture.by_label("Hue and brightness").expect("the field with hue across it").rect;
+    let middle = field.center();
+    rig.fixture.drag_hold_at(middle, vec2(field.width(), 0.0));
+    assert_eq!(rig.text("Hue"), "0", "the right edge is hue 360, shown as 0");
+    rig.fixture.frame(vec![craft_ui::testing::pointer::moved(middle)]);
+    rig.fixture.release_at(middle);
+    assert_eq!(rig.text("Hue"), "180", "the drag went on to the middle");
+}
+
 /// The same drag on the Compact picker's hue row, whose slider is a `SliderField`: the slider proposes 360 at its
 /// right end, the host writes back 0, and the drag goes on when the pointer comes back.
 #[trial]

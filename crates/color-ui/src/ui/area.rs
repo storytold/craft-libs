@@ -1,6 +1,7 @@
 //! [`ColorArea`]: two components of a colour across and down a field, the others fixed.
 
 use super::channels::{QUANTIZE_CELLS, channel_range, channel_step, quantized, settled, snapped, spoken};
+use super::picker::value::hue_wrapped;
 use super::ramp::Gamut;
 use crate::AreaMode;
 use craft_behavior::{Metrics, Mixed, Proposal, Sense};
@@ -258,6 +259,13 @@ impl Component for ColorArea<'_> {
 
     fn bind(&mut self) -> Option<BindMut<'_, ModelValues>> {
         Some(self.values.reborrow())
+    }
+
+    /// A picker shows a hue of 360° as 0°, the same colour: a drag to the edge of a field with hue across it that the
+    /// host wrote back as 0° is still the gesture's own value, not a change of the host's.
+    fn same_value(&self, proposed: &ModelValues, host: &ModelValues) -> bool {
+        let model = self.mode.model();
+        proposed == host || hue_wrapped(proposed, model) == hue_wrapped(host, model)
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
