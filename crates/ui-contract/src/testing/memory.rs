@@ -74,6 +74,16 @@ pub fn slot_records(ctx: &Context) -> usize {
     memory::slot_records(ctx)
 }
 
+/// How many slot records the registry holds under `id`.
+pub fn slot_records_at(ctx: &Context, id: Id) -> usize {
+    memory::slot_records_at(ctx, id)
+}
+
+/// How many press keys a component retains for its scrub sources.
+pub fn scrub_seen_presses(ctx: &Context, id: Id) -> usize {
+    crate::contract::steps::scrub_seen_presses(ctx, id)
+}
+
 /// Drops the slots the end hook evicted.
 pub fn dispose_evicted(ctx: &Context) {
     memory::dispose_evicted(ctx);

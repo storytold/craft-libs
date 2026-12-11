@@ -12,7 +12,7 @@ use super::super::events::LayerColumn;
 use super::super::row::{EYE, LOCK};
 use super::super::{Groups, LayerRowLook, Session};
 use crate::ui::filter::LayerFilter;
-use crate::ui::tree::{LayerInfo, LayerPart, LayerRowKey, LayerTree, SubRowGroup};
+use crate::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerTree, SubRowGroup};
 
 /// One displayed row.
 pub(in crate::ui::panel) struct DisplayRow<Id> {
@@ -114,6 +114,12 @@ impl<T: LayerTree> DisplayOrder<LayerRowKey<T::Id>> for LayerRows<'_, T> {
         self.model.rows[at].has_children
     }
 
+    fn allows_center_drop(&self, at: usize) -> bool {
+        let row = &self.model.rows[at];
+        row.has_children
+            || matches!(&row.key, LayerRowKey::Layer(id) if self.tree.info(id).kind == LayerKind::Layer && self.tree.parent(id).is_some())
+    }
+
     fn open(&self, at: usize) -> bool {
         self.model.rows[at].open
     }
@@ -135,10 +141,23 @@ impl<T: LayerTree> ItemSource<LayerRowKey<T::Id>> for LayerRows<'_, T> {
     fn toggled(&self, at: usize, column: &ColumnKey) -> bool {
         match &self.model.rows[at].key {
             LayerRowKey::Layer(id) if *column == EYE => self.tree.info(id).visible,
-            LayerRowKey::Layer(id) if *column == LOCK => self.tree.info(id).locks.any(),
+            LayerRowKey::Layer(id) if *column == LOCK => {
+                let info = self.tree.info(id);
+                info.locks.any() || info.inherited_lock
+            }
             LayerRowKey::Effects(id, index) if *column == EYE => sub_on(self.tree, id, SubRowGroup::Effects, *index),
             LayerRowKey::Filters(id, index) if *column == EYE => sub_on(self.tree, id, SubRowGroup::SmartFilters, *index),
             _ => false,
+        }
+    }
+
+    fn toggle_enabled(&self, at: usize, column: &ColumnKey) -> bool {
+        match &self.model.rows[at].key {
+            LayerRowKey::Layer(id) if *column == LOCK => {
+                let info = self.tree.info(id);
+                !info.inherited_lock || info.locks.any()
+            }
+            _ => true,
         }
     }
 

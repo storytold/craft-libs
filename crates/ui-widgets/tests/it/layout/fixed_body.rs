@@ -6,10 +6,11 @@
 //! child that fills such a body takes what the other children leave now, and a content-sized body shown at a rect is
 //! offered the width its content takes now.
 
+use craft_behavior::Proposal;
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Props as _, RowAlign, Scroll, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{MemoProps, MemoView, Props as _, RowAlign, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, last_pass_memo_runs, trial};
 use egui::{Pos2, Rect, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -481,5 +482,117 @@ fn a_change_in_the_content_of_a_share_of_a_scrolling_view_moves_what_follows_it(
         assert!(after.top() >= body.bottom() - SNAP, "step {step}: the button follows the body {body:?}, not {after:?}");
         previous = [body, after];
         fixture.idle(2);
+    }
+}
+
+/// What fills the height of the middle child of `a_body_shown_as_tall_as_it_measured_takes_its_measure`'s body.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Middle {
+    /// A stack at its content: no child fills the body's height.
+    Content,
+    /// A stack that fills.
+    FillStack,
+    /// A button that fills.
+    FillLeaf,
+    /// A memoized view with a stack that fills.
+    FillView,
+    /// Nested memoized views with a stack that fills.
+    FillNestedView,
+}
+
+/// The filling middle child behind a memoized view.
+#[derive(MemoProps)]
+struct FillingMiddle;
+
+fn filling_middle(_: &mut FillingMiddle, ui: &mut egui::Ui) -> Rect {
+    Stack::new().sizing(Sizing::Fill).show(ui, |ui, _| ui.add_space(1.0)).output.rect
+}
+
+/// A memoized view whose filling content is another memoized view.
+#[derive(MemoProps)]
+struct NestedFillingMiddle;
+
+fn nested_filling_middle(_: &mut NestedFillingMiddle, ui: &mut egui::Ui) -> Rect {
+    MemoView::new("inner middle", FillingMiddle, filling_middle).show(ui).expect("the inner middle is shown")
+}
+
+/// A body measured at a width and then shown at a rect as tall as it measured takes that measure when no child fills
+/// its height: showing it runs its content once. With a child that fills, or shown taller, it measures again before it
+/// shows: the fill child takes the room the children around it leave, and the child after it stays inside the body.
+#[trial]
+fn a_body_shown_as_tall_as_it_measured_takes_its_measure() {
+    for (middle, extra) in [
+        (Middle::Content, 0.0_f32),
+        (Middle::FillStack, 0.0),
+        (Middle::FillLeaf, 0.0),
+        (Middle::FillView, 0.0),
+        (Middle::FillNestedView, 0.0),
+        (Middle::FillStack, 40.0),
+    ] {
+        let runs = Rc::new(Cell::new(0_u32));
+        let shown = Rc::new(Cell::new([Rect::NOTHING; 4]));
+        let (counted, out) = (Rc::clone(&runs), Rc::clone(&shown));
+        let mut fixture = Fixture::new(move |ui| {
+            // Counts the content's runs while the body shows, its measuring runs there included.
+            let showing = Cell::new(false);
+            let content = |ui: &mut egui::Ui, placed: &mut [Rect; 2]| {
+                if showing.get() {
+                    counted.set(counted.get() + 1);
+                }
+                Button::new("Above the middle").show(ui);
+                placed[0] = match middle {
+                    Middle::Content => Stack::new().show(ui, |ui, _| ui.add_space(1.0)).output.rect,
+                    Middle::FillStack => Stack::new().sizing(Sizing::Fill).show(ui, |ui, _| ui.add_space(1.0)).output.rect,
+                    Middle::FillLeaf => Button::new("Filling").sizing(Sizing::Fill).show(ui).rect,
+                    Middle::FillView => MemoView::new("filling middle", FillingMiddle, filling_middle).show(ui).expect("the middle is shown"),
+                    Middle::FillNestedView => {
+                        MemoView::new("nested middle", NestedFillingMiddle, nested_filling_middle).show(ui).expect("the middle is shown")
+                    }
+                };
+                placed[1] = Button::new("Below the middle").show(ui).rect;
+            };
+            let id = egui::Id::NULL.with("measured body");
+            let mut placed = [Rect::NOTHING; 2];
+            let measured = Stack::new().id(id).sizing(Sizing::Fill).measure_in(ui, Proposal::Width(200.0), |ui, _| content(ui, &mut placed));
+            let room = Rect::from_min_size(ui.cursor().min, Vec2::new(200.0, measured.y + extra));
+            showing.set(true);
+            let body = Stack::new().id(id).sizing(Sizing::Fill).show_at(ui, room, |ui, _| content(ui, &mut placed)).output.rect;
+            showing.set(false);
+            if !ui.is_sizing_pass() {
+                out.set([body, placed[0], placed[1], room]);
+            }
+        });
+        fixture.room(Vec2::new(300.0, 300.0)).settle();
+        fixture.idle(3);
+        runs.set(0);
+        fixture.idle(1);
+        let case = format!("{middle:?} shown {extra} taller");
+        assert_eq!(fixture.passes(), 1, "{case}: a settled frame runs once");
+        if middle == Middle::Content {
+            assert_eq!(runs.get(), 1, "{case}: showing the body runs its content once, without measuring it again");
+        } else {
+            assert!(runs.get() > 1, "{case}: the body measures again before it shows: {} runs", runs.get());
+        }
+        if matches!(middle, Middle::FillView | Middle::FillNestedView) {
+            let replayed = |runs: Vec<(&str, egui::Id, MemoRun)>| {
+                runs.into_iter().filter(|(name, _, run)| name.ends_with("FillingMiddle") && *run == MemoRun::Replayed).count()
+            };
+            let real = replayed(last_pass_memo_runs(fixture.ctx()));
+            assert!(real > 0, "{case}: the settled view replays when shown");
+            assert!(replayed(last_frame_memo_runs(fixture.ctx())) > real, "{case}: the view also replays while measuring");
+        }
+        // A memoized view nested in another does not pass the body's shared height on to the outer view yet, so only
+        // its measuring is checked here.
+        if middle == Middle::FillNestedView {
+            continue;
+        }
+        let [body, middle_rect, below, room] = shown.get();
+        assert!((body.height() - room.height()).abs() <= SNAP, "{case}: the body {body:?} takes its rect {room:?}");
+        assert!(
+            middle_rect.height() >= 1.0 + extra - SNAP,
+            "{case}: the middle child {middle_rect:?} keeps its content and takes the room left over"
+        );
+        assert!(below.top() >= middle_rect.bottom() - SNAP, "{case}: the child {below:?} follows the middle child {middle_rect:?}");
+        assert!(below.bottom() <= body.bottom() + SNAP, "{case}: the child {below:?} after the middle stays inside the body {body:?}");
     }
 }
