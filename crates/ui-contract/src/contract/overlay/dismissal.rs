@@ -42,7 +42,7 @@ pub(super) fn dismissal(
     if dismiss.anchor_gone
         && !under_modal
         && layer.overlay.opener.as_ref().is_some_and(|first| {
-            let (opener, opening) = first.active(ctx, None);
+            let (opener, opening) = first.active(ctx, memory.opening);
             !opener.enabled || (!opener.shown && hangs_from_opener(opener, opening, &layer.overlay.place))
         })
     {
