@@ -1,14 +1,87 @@
 [package]
 name = "craft-testkit"
+description = "Test support shared by the Craft apps and the craft-libs crates: source-level platform regression guards, test deadlines, hostile-input hammering, a reentrant test lock, skip-or-fail helpers, and locating a package's binaries from its integration tests and running them with bounded output. Test support only."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-description = "Source-level platform regression guards and verification utilities for the Craft application suite"
 publish = false
 
+# A small program that the `bin` tests start as a child. It is not used outside this crate's tests.
+[[bin]]
+name = "craft-testkit-fixture"
+path = "tests/fixture/child.rs"
+test = false
+doc = false
+
+[features]
+default = []
+# Image comparison, PNG reading and writing, and golden reference checks.
+image = ["dep:png"]
+# `mcp::McpChild`: an MCP stdio test client.
+mcp = ["dep:serde_json"]
+# Pinned-corpus manifests and the `corpus::pinned` test gate (native only).
+corpus = ["dep:sha2", "dep:libc"]
+# `font-coverage`: `skip::craft_fonts_cover`, which parses font data with skrifa.
+font-coverage = ["dep:skrifa"]
+# `log`: capture of the records a test logs, per thread or process wide.
+log = ["dep:log"]
+# `prop::config`: a proptest configuration with a pinned seed and no failure persistence.
+prop = ["dep:proptest"]
+# Geometry strategies and assertions for the vector kernel crates (`strategies`, `geom`).
+# Kernel crates take this feature from integration tests under `tests/` only, never from
+# `#[cfg(test)]` unit tests: a unit test taking it would build a second `craft-geom` whose
+# types do not match the crate under test.
+geom = ["dep:craft-geom", "dep:kurbo", "dep:proptest"]
+
 [dependencies]
+# The `geom` feature alone pulls these three in (RFC-0030, decision 5); the default build
+# depends on no craft-libs crate.
+craft-geom = { workspace = true, optional = true }
+kurbo = { workspace = true, optional = true }
+proptest = { workspace = true, optional = true }
+png = { version = "0.18", optional = true }
+sha2 = { version = "0.10", default-features = false, features = ["std"], optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+log = { workspace = true, optional = true }
+skrifa = { workspace = true, optional = true }
+tempfile = "3.20"
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+serde_json = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+rustix = { version = "1.1", default-features = false, features = ["std", "event", "fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+process-wrap = { version = "11.0.0", default-features = false, features = ["std", "job-object", "kill-on-drop"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[[test]]
+name = "log_thread"
+required-features = ["log"]
+
+[[test]]
+name = "log_global"
+harness = false
+required-features = ["log"]
+
+[[test]]
+name = "log_foreign"
+required-features = ["log"]
+
+[[test]]
+name = "mcp"
+required-features = ["mcp"]
+
+[[test]]
+name = "mcp_child"
+harness = false
+required-features = ["mcp"]
 
 [lints]
 workspace = true

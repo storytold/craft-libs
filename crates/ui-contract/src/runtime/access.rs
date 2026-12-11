@@ -11,7 +11,7 @@ pub(crate) mod live;
 pub(crate) mod scope;
 pub(crate) mod text;
 
-use crate::runtime::egui::access::{self as adapter, NodeRole, RunLink};
+use crate::runtime::egui::access::{self as adapter, NodeRole};
 use crate::runtime::env::Label;
 use craft_behavior::PartRef;
 use craft_theme::{Flags, Srgba, variant::Tone};
@@ -19,6 +19,7 @@ use egui::Id;
 use std::ops::RangeInclusive;
 
 pub use crate::runtime::egui::access::bounds;
+pub use crate::runtime::egui::access::focused_node;
 #[doc(hidden)]
 pub use emit::SubDecl;
 #[doc(hidden)]
@@ -83,6 +84,15 @@ pub enum Role {
 }
 
 impl Role {
+    /// The role a component of this role reports when it is `keyed` (has an automation key): a component with no node
+    /// gets a plain group node to carry the key, so no key is silently dropped.
+    pub(crate) const fn keyed(self, keyed: bool) -> Role {
+        match self {
+            Role::None if keyed => Role::GROUP,
+            role => role,
+        }
+    }
+
     /// The role of a message of `tone`: status for the neutral tones, alert for a warning or a failure.
     pub const fn of_tone(tone: Tone) -> Role {
         match tone {
@@ -116,6 +126,18 @@ pub enum Name {
     LabelledBy(Id),
     /// No name: the node is hidden from assistive technology.
     Decorative,
+}
+
+impl Name {
+    /// The text the name gives itself: a `Text`'s, or a `Joined`'s texts joined with a comma. `None` for a name taken
+    /// from a label or another node, and for no name.
+    pub(crate) fn own_text(&self) -> Option<String> {
+        match self {
+            Name::Text(text) => Some(text.clone()),
+            Name::Joined(parts) => Some(parts.join(", ")),
+            Name::FromLabel | Name::LabelledBy(_) | Name::Decorative => None,
+        }
+    }
 }
 
 /// A numeric value.
@@ -255,7 +277,7 @@ pub enum Politeness {
 }
 
 /// The kind of popup a component opens.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PopupKind {
     /// A menu.
@@ -289,8 +311,12 @@ pub struct Access {
     pub(crate) description: Option<String>,
     pub(crate) placeholder: Option<String>,
     pub(crate) value: Option<String>,
+    pub(crate) unit: Option<String>,
     pub(crate) color: Option<Srgba>,
     pub(crate) numeric: Option<Numeric>,
+    /// The axis along which the value increases.
+    pub(crate) orientation: Option<craft_behavior::Axis>,
+    pub(crate) variable_steps: Option<(bool, bool)>,
     pub(crate) expanded: Option<bool>,
     pub(crate) has_popup: Option<PopupKind>,
     pub(crate) level: Option<usize>,
@@ -309,9 +335,33 @@ pub struct Access {
     pub(crate) pans: (bool, bool),
     pub(crate) nodes: Vec<SubNode>,
     pub(crate) text_selection: Option<(TextEnd, TextEnd)>,
+    /// The own node's rectangle, when the drawn content is smaller than the component's rect.
+    pub(crate) bounds: Option<egui::Rect>,
+    /// The own node reports no automation key: a part or a child the component shows carries it.
+    pub(crate) key_moved: bool,
 }
 
 impl Access {
+    /// The component's own node reports no automation key, because the component gave its key to one of its parts
+    /// or to a child it shows (a section's key names its header's disclosure), so the key names that one node alone.
+    pub fn key_moved(&mut self) -> &mut Self {
+        self.key_moved = true;
+        self
+    }
+
+    /// The component's own node rectangle on screen, for a component whose drawn content is smaller than its rect
+    /// (a canvas control showing a picture inside its canvas); without it the node takes the component's rect.
+    pub fn bounds(&mut self, rect: egui::Rect) -> &mut Self {
+        self.bounds = Some(rect);
+        self
+    }
+
+    /// The axis along which the value increases.
+    pub fn orientation(&mut self, axis: craft_behavior::Axis) -> &mut Self {
+        self.orientation = Some(axis);
+        self
+    }
+
     /// The role of this instance, one of the component's `ALT_ROLES`.
     pub fn role(&mut self, role: Role) -> &mut Self {
         self.role = Some(role);
@@ -342,6 +392,13 @@ impl Access {
         self
     }
 
+    /// The unit a text component draws after its text: the node's value reads it after the text ("160 pt"), while
+    /// the text runs stay the editable text.
+    pub fn unit(&mut self, unit: impl Into<String>) -> &mut Self {
+        self.unit = Some(unit.into());
+        self
+    }
+
     /// The colour value of a colour well.
     pub fn color(&mut self, color: Srgba) -> &mut Self {
         self.color = Some(color);
@@ -351,6 +408,12 @@ impl Access {
     /// The numeric value of a value component; a step also declares increment and decrement.
     pub fn numeric(&mut self, numeric: Numeric) -> &mut Self {
         self.numeric = Some(numeric);
+        self
+    }
+
+    /// Offers the available Increment and Decrement actions for a numeric value with no fixed step size.
+    pub fn variable_steps(&mut self, increment: bool, decrement: bool) -> &mut Self {
+        self.variable_steps = Some((increment, decrement));
         self
     }
 
@@ -503,19 +566,23 @@ pub(crate) struct RunFacts {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct SubNode {
+    /// Whether this part's action is available. The owner's disabled state still takes precedence.
+    pub enabled: bool,
     /// How the sub-node is named.
     pub name: Name,
     /// A description.
     pub description: Option<String>,
     /// A numeric value: the value, its range and, with a step, the Increment and Decrement actions; SetValue is
-    /// declared with any numeric value. The requests reach the component as they do for its own node: a focusable
-    /// part gets the arrow `take_move` on its active part and `take_set_value_at(part)`; a part with no focus stop gets
-    /// `take_access` requests that name the part.
+    /// declared with any numeric value. Increment and Decrement arrive as `take_access` requests naming the part,
+    /// including when it is focusable. Handle these before `take_move` or `take_move_where`, which convert untaken
+    /// requests on focusable numeric parts to plain Forward or Back moves. SetValue arrives through `take_set_value_at(part)`.
     pub numeric: Option<Numeric>,
     /// A plain text value, for a sub-node that has one and no number.
     pub(crate) value: Option<String>,
     /// The colour value of a colour well.
     pub(crate) color: Option<Srgba>,
+    /// The axis along which the value increases.
+    pub(crate) orientation: Option<craft_behavior::Axis>,
     /// Whether the node's popup or region is open; the node is expandable when this or its face says.
     pub expanded: Option<bool>,
     /// The place in a closed set.
@@ -543,18 +610,31 @@ pub struct SubNode {
     pub(crate) steps: bool,
     pub(crate) bounds: Option<egui::Rect>,
     pub(crate) run: Option<RunFacts>,
-    pub(crate) run_links: Vec<RunLink>,
+    /// The part name `automation_key` recorded, composed with the owner's key at report time.
+    pub(crate) key_part: Option<std::sync::Arc<str>>,
+    /// The whole key the node reports as its author id.
+    pub(crate) key: Option<std::sync::Arc<str>>,
+    /// The node keeps its left-to-right place under a right-to-left interface: a body part of a collection whose
+    /// body is document content (`Collection::body_is_document`).
+    pub(crate) ltr_axis: bool,
+}
+
+/// The key of the part `part` of the component keyed `owner`: `<owner>.<part>`, the one composition every part key uses.
+pub fn part_key(owner: &str, part: &str) -> std::sync::Arc<str> {
+    std::sync::Arc::from(format!("{owner}.{part}"))
 }
 
 impl SubNode {
     #[doc(hidden)]
     pub fn new(part: PartRef, role: Role) -> Self {
         SubNode {
+            enabled: true,
             name: Name::FromLabel,
             description: None,
             numeric: None,
             value: None,
             color: None,
+            orientation: None,
             expanded: None,
             position: None,
             grid: GridPlace::default(),
@@ -575,8 +655,23 @@ impl SubNode {
             steps: false,
             bounds: None,
             run: None,
-            run_links: Vec::new(),
+            key_part: None,
+            key: None,
+            ltr_axis: false,
         }
+    }
+
+    /// Keys the node `<owner key>.<part>` once the owner's key is known: the one derivation of every part key.
+    pub fn automation_key(&mut self, part: &str) -> &mut Self {
+        self.key_part = Some(std::sync::Arc::from(part));
+        self
+    }
+
+    /// Keys the node with `key` as a whole, for a key a host supplies or one composed with `part_key` on another
+    /// owner's key; the owner's key is not added.
+    pub fn full_key(&mut self, key: impl Into<std::sync::Arc<str>>) -> &mut Self {
+        self.key = Some(key.into());
+        self
     }
 
     /// The node's rectangle on screen, for a node that has no part of its own to take it from (a block of text a
@@ -592,14 +687,6 @@ impl SubNode {
     /// a valid end of [`Access::text_selection`].
     pub fn text_run(&mut self, text: impl Into<String>, positions: Vec<f32>, widths: Vec<f32>, rtl: bool) -> &mut Self {
         self.run = Some(RunFacts { text: text.into(), positions, widths, rtl });
-        self
-    }
-
-    /// Marks characters `chars` of a [text run](Self::text_run) as a link to `target`: the run node gets a `Link`
-    /// child named by those characters, bounded by their extent on the line. Indices count characters, as
-    /// `positions` and `widths` do. A link on a node that is not a run is not emitted.
-    pub fn run_link(&mut self, chars: std::ops::Range<usize>, target: impl Into<String>) -> &mut Self {
-        self.run_links.push(RunLink { chars, target: target.into() });
         self
     }
 

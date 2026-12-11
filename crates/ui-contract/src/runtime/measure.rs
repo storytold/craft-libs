@@ -111,8 +111,19 @@ struct LeastRuns {
     runs: Vec<(Id, u32)>,
 }
 
-/// Runs `f` as a measuring run. Nested calls are fine.
+/// Runs `f` as a measuring run, for code outside the framework that measures before it shows (an app that sizes a rect
+/// by `Show::measure_in` and then shows the component with `show_at`). Nested calls are fine.
+///
+/// What `f` measures is its own: it joins no kept transcript of the body around it, in that body's measuring run or in
+/// its real run alike. Otherwise the body's measuring run would keep it as one of the body's components while the
+/// real run, measuring outside every transcript, never asks it, and the body would read as changed every frame.
 pub fn run<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
+    measuring(ctx, || super::layout_memory::boundary(ctx, true, f))
+}
+
+/// Runs `f` as a measuring run whose measures join the transcript of the body whose measuring run is open around it:
+/// the framework's own measuring runs. Nested calls are fine.
+pub(crate) fn measuring<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
     /// Restores the depth when the run ends, by a panic too: a context used after a caught panic is not measuring.
     struct Open<'a>(&'a Context, u32);
     impl Drop for Open<'_> {
@@ -372,6 +383,18 @@ pub fn last_pass_access_builds(ctx: &Context) -> u32 {
     last_totals(ctx, |log| log.access_builds, 0)
 }
 
+/// Counts `reads` part declarations and faces a component's part report read in this pass.
+#[cfg(feature = "testing")]
+pub(crate) fn count_part_reads(ctx: &Context, reads: u32) {
+    totals(ctx, |log| log.part_reads += reads);
+}
+
+/// The part declarations and faces the part reports of the last pass read, lookups included.
+#[cfg(feature = "testing")]
+pub fn last_pass_part_reads(ctx: &Context) -> u32 {
+    last_totals(ctx, |log| log.part_reads, 0)
+}
+
 /// Counts a tooltip text built in this pass.
 #[cfg(feature = "testing")]
 pub(crate) fn count_tip_text(ctx: &Context) {
@@ -407,6 +430,18 @@ pub(crate) fn count_resolve(ctx: &Context, what: Resolve) {
 #[cfg(feature = "testing")]
 pub fn last_pass_resolves(ctx: &Context, what: Resolve) -> u32 {
     last_totals(ctx, |log| log.resolves[what as usize], 0)
+}
+
+/// Counts a reader's read of a command's state in this pass, kept or resolved.
+#[cfg(feature = "testing")]
+pub(crate) fn count_command_read(ctx: &Context) {
+    totals(ctx, |log| log.command_reads += 1);
+}
+
+/// The reads of command states the readers of the last pass made, kept or resolved.
+#[cfg(feature = "testing")]
+pub fn last_pass_command_reads(ctx: &Context) -> u32 {
+    last_totals(ctx, |log| log.command_reads, 0)
 }
 
 /// Counts a kept resolution a wake walked to compare its key.
@@ -520,10 +555,13 @@ pub(crate) struct Totals {
     pass: u64,
     key_bytes: usize,
     text_layouts: u32,
+    text_edit_runs: u32,
     chord_texts: u32,
     access_builds: u32,
+    part_reads: u32,
     tip_texts: u32,
     resolves: [u32; 3],
+    command_reads: u32,
     wake_walks: u32,
     asks: Vec<(&'static str, u32)>,
 }
@@ -632,6 +670,21 @@ pub(crate) fn count_text_layout(ctx: &Context) {
 #[cfg(feature = "testing")]
 pub fn last_pass_text_layouts(ctx: &Context) -> u32 {
     last_totals(ctx, |log| log.text_layouts, 0)
+}
+
+/// Counts a run of egui's text edit widget (`text_edit::show`) in this pass.
+#[cfg(feature = "testing")]
+pub(crate) fn count_text_edit_run(ctx: &Context) {
+    if uncounted(ctx) {
+        return;
+    }
+    totals(ctx, |log| log.text_edit_runs += 1);
+}
+
+/// The runs of egui's text edit widget in the last pass.
+#[cfg(feature = "testing")]
+pub fn last_pass_text_edit_runs(ctx: &Context) -> u32 {
+    last_totals(ctx, |log| log.text_edit_runs, 0)
 }
 
 /// Counts a measure call of a leaf component of the type `name` in this pass.

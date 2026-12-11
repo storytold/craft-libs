@@ -1,0 +1,9 @@
+crates/text/src/ui/type_bar.rs
+crates/text/tests/it/type_bar.rs
+=== overlap 0 base[6:7]
+BASE:
+use craft_behavior::GESTURE_GAP;
+OURS replaces base[6:7] with:
+use craft_behavior::{GESTURE_GAP, IconId};
+MAIN replaces base[6:7] with:
+use craft_behavior::{EditEvent, GESTURE_GAP};

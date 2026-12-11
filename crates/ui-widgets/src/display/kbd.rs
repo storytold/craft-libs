@@ -94,6 +94,11 @@ pub struct Kbd {
     #[style_key]
     #[prop]
     keycap: bool,
+    /// The keys' type role in place of the caption's: a chord that sits on a line of other text and reads at its size,
+    /// as a menu row's shortcut does at the row label's.
+    #[style_key]
+    #[prop]
+    text_role: Option<TypeRole>,
     /// One key of the keycap form: the box itself.
     #[style_key]
     single: bool,
@@ -103,7 +108,7 @@ impl Kbd {
     /// A chord written as `chord`, which is also its accessible name.
     pub fn new(chord: impl Into<Label>) -> Self {
         let chord = chord.into();
-        Kbd { common: Common::new(), chord: chord.clone(), shown: None, keycap: false, single: false }.label(chord)
+        Kbd { common: Common::new(), chord: chord.clone(), shown: None, keycap: false, text_role: None, single: false }.label(chord)
     }
 
     /// `chord` in the platform's notation, each key from `Chord::parts_for` with the key-cap words of
@@ -113,7 +118,8 @@ impl Kbd {
     }
 
     /// `trigger` as one text, the way `Kbd` shows a chord: the platform's modifier notation and the key named from
-    /// `words`; a double press is written twice. Menus and dialogs that need the chord as a string build on it.
+    /// `words`; a double press is written twice and a hold with the word of `DisplayWords::kbd_hold`. Menus and dialogs
+    /// that need the chord as a string build on it.
     pub fn text(trigger: &Trigger, os: Os, words: &DisplayWords, write: ChordWrite) -> String {
         let key = trigger.chord.key;
         let one = trigger.chord.display_with_return(os, write.return_glyph);
@@ -127,7 +133,11 @@ impl Kbd {
             }
             None => one,
         };
-        if trigger.double { format!("{one} {one}") } else { one }
+        match trigger.press {
+            craft_keymap::chord::PressKind::Single => one,
+            craft_keymap::chord::PressKind::Double => format!("{one} {one}"),
+            craft_keymap::chord::PressKind::Hold => words.kbd_hold.fill(&[("chord", one.as_str())]),
+        }
     }
 
     /// The name of `key` alone for `os`, in the language of `words`: its word when it has one, else the key as the
@@ -203,7 +213,7 @@ impl Component for Kbd {
         } else {
             (None, Metrics::new(), cx.host_muted_ink(cx.host_ink(muted)))
         };
-        KbdStyle { keycap, metrics, text: TextLook::new(TypeRole::Caption, ink), key_pad, key_gap: tokens.space.gap.tight }
+        KbdStyle { keycap, metrics, text: TextLook::new(key.text_role.unwrap_or(TypeRole::Caption), ink), key_pad, key_gap: tokens.space.gap.tight }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
