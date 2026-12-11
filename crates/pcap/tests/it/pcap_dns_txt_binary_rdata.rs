@@ -48,6 +48,7 @@ fn binary_txt_rdata_keeps_distinct_wire_values() {
 #[test]
 fn printable_txt_rdata_stays_readable_and_backslashes_stay_literal() {
     assert_eq!(txt_value(&[b"v=spf1 -all"]), "v=spf1 -all");
+    assert_eq!(txt_value(&[b"name=Bob's \"Mac\""]), "name=Bob's \"Mac\"");
     let literal = txt_value(&[b"\\255"]);
     let escaped = txt_value(&[&[0xff]]);
     assert_ne!(literal, escaped);

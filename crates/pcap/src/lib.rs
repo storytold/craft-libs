@@ -940,6 +940,20 @@ fn escaped_text(bytes: &[u8]) -> String {
     bytes.iter().flat_map(|b| std::ascii::escape_default(*b)).map(char::from).collect()
 }
 
+/// Like `escaped_text`, but `'` and `"` stay as themselves: TXT values are not quoted in the
+/// output, and only `\` and non-printable bytes need escaping to keep distinct records distinct.
+fn escaped_txt(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for &b in bytes {
+        if matches!(b, b'\'' | b'"') {
+            out.push(char::from(b));
+        } else {
+            out.extend(std::ascii::escape_default(b).map(char::from));
+        }
+    }
+    out
+}
+
 /// Decode discovery and authentication records whose domain names prohibit compression.
 fn discovery_answer(kind: u16, rd: &[u8]) -> Option<String> {
     let r = Reader::new(rd);
@@ -1182,7 +1196,7 @@ fn dns(msg: &[u8], d: &mut Decoded, label: &'static str, mdns_wire_format: bool)
                             out.incomplete = true;
                             break;
                         };
-                        txt.push_str(&escaped_text(part));
+                        txt.push_str(&escaped_txt(part));
                         pos = end;
                     }
                     txt
