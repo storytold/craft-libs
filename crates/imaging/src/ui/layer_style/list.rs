@@ -41,6 +41,8 @@ pub(super) enum ListAction {
     Add(EffectKind),
     /// The selected Stroke row’s plus button or key command.
     Copy(EffectId),
+    /// The selected Drop Shadow row's plus button or key command: [`LayerStyleDraft::add_copy`].
+    AddCopy(EffectId),
     /// `−`: [`LayerStyleDraft::remove_instance`].
     Remove(EffectId),
     /// The bar's up or down arrow: [`LayerStyleDraft::move_instance`] moves the instance among those of its kind.
@@ -266,6 +268,7 @@ pub(super) fn effect_list(
         let kind = kind_of(row)?;
         match row {
             EffectRow::Instance(id) if kind == EffectKind::Stroke && draft.page == LayerStylePage::Effect(*id) => Some(ListAction::Copy(*id)),
+            EffectRow::Instance(id) if kind == EffectKind::DropShadow && draft.page == LayerStylePage::Effect(*id) => Some(ListAction::AddCopy(*id)),
             _ => Some(ListAction::Add(kind)),
         }
     };

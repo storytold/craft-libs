@@ -150,6 +150,17 @@ impl LayerStyleDraft {
         self.style.effects.insert(at, copy);
     }
 
+    /// Adds a copy of instance `source`, with all its values and a new id, where [`Self::add_instance`] puts a new
+    /// instance of its kind (after the last one), and selects the copy.
+    #[cfg(feature = "ui")]
+    pub(crate) fn add_copy(&mut self, source: EffectId) {
+        let Some(mut copy) = self.style.effect(source).cloned() else { return };
+        copy.id = self.next_id();
+        let at = self.style.effects.iter().rposition(|e| e.kind == copy.kind).map_or(self.style.effects.len(), |i| i + 1);
+        self.page = LayerStylePage::Effect(copy.id);
+        self.style.effects.insert(at, copy);
+    }
+
     /// Removes instance `id`. When its page was selected, the selection moves to the first
     /// remaining instance of the same kind, else to the Styles page.
     // pc: crates/ui-egui/src/dialogs/layer_style.rs:476-491 `remove_instance` (falls back to
