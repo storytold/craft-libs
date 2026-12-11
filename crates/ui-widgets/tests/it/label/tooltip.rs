@@ -257,6 +257,140 @@ fn a_select_too_narrow_for_its_entry_shows_the_entry_whole() {
 
 const SPOT: craft_behavior::PartKey = craft_behavior::PartKey::new("spot");
 
+#[derive(craft_ui::contract::Component)]
+struct CutAndKeyed {
+    #[common]
+    common: Common,
+    face_tip: bool,
+}
+
+impl Component for CutAndKeyed {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: CutAndKeyedStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(192.0, 32.0)
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut craft_ui::contract::PartsCx<'_, Self>) {
+        let left = Rect::from_min_size(rect.min, Vec2::new(96.0, rect.height()));
+        let right = left.translate(Vec2::new(96.0, 0.0));
+        let _ = cx.part(SPOT, left).sense(Sense::CLICK).focusable().tooltip("Keyboard action");
+        let part = cx.part(CLIP, right).sense(Sense::CLICK).focusable();
+        if self.face_tip {
+            let _ = part.tooltip("Face action");
+        }
+    }
+
+    fn paint(&mut self, ui: &mut craft_ui::contract::PaintUi<'_>, _: &Cx<'_, Self>) {
+        ui.face(CLIP, craft_ui::pickers::SelectFace::new(CLIP_NAME));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+#[trial]
+fn a_hovered_cut_face_precedes_another_parts_keyboard_tooltip() {
+    for face_tip in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            CutAndKeyed { common: Common::new(), face_tip }.show_at(ui, Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(192.0, 32.0)));
+        });
+        fixture.settle();
+        for _ in 0..3 {
+            fixture.key(Key::Tab, Modifiers::NONE);
+            fixture.settle();
+            if fixture.focused_stop().is_some_and(|(_, part)| part.is_some_and(|part| part.key == SPOT)) {
+                break;
+            }
+        }
+        assert_eq!(fixture.focused_stop().and_then(|(_, part)| part).map(|part| part.key), Some(SPOT), "Tab reaches the explicit-tooltip part");
+        fixture.advance(DELAY);
+        fixture.settle();
+        assert!(fixture.texts().iter().any(|run| run.text == "Keyboard action"), "Tab shows the first part's explicit tooltip");
+        let focus = fixture.focused_stop();
+        assert_eq!(focus.and_then(|(_, part)| part).map(|part| part.key), Some(SPOT));
+        fixture.frame(vec![moved(Pos2::new(164.0, 36.0))]);
+        fixture.advance(DELAY);
+        fixture.settle();
+        let expected = if face_tip { "Face action" } else { CLIP_NAME };
+        assert!(fixture.texts().iter().any(|run| run.text == expected && !run.elided), "the hovered face shows its whole text or own tooltip");
+        assert_eq!(fixture.focused_stop(), focus, "hover preserves keyboard focus");
+        fixture.frame(vec![moved(Pos2::new(300.0, 300.0))]);
+        fixture.advance(DELAY);
+        fixture.settle();
+        assert!(fixture.texts().iter().any(|run| run.text == "Keyboard action"), "leaving the face restores the keyboard tooltip");
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.settle();
+        fixture.advance(DELAY);
+        fixture.settle();
+        assert_eq!(fixture.focused_stop().and_then(|(_, part)| part).map(|part| part.key), Some(CLIP), "Tab moves focus to the face part");
+        assert!(fixture.texts().iter().any(|run| run.text == expected && !run.elided), "the newly focused face shows its tooltip");
+    }
+}
+
+#[trial]
+fn a_pressed_parts_explicit_tooltip_stays_dismissed() {
+    let mut fixture = Fixture::new(|ui| {
+        CutAndKeyed { common: Common::new(), face_tip: true }
+            .show_at(ui, Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(192.0, 32.0)));
+    });
+    fixture.settle();
+    let at = Pos2::new(164.0, 36.0);
+    let shows = |fixture: &Fixture| fixture.texts().iter().any(|run| run.text == "Face action");
+    fixture.frame(vec![moved(at)]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(shows(&fixture), "hover shows the part's explicit tooltip");
+    fixture.click_at(at);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(!shows(&fixture), "a press keeps the part's explicit tooltip dismissed");
+    fixture.frame(vec![moved(Pos2::new(300.0, 300.0))]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    fixture.frame(vec![moved(at)]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(shows(&fixture), "leaving and returning restores the part's explicit tooltip");
+}
+
+#[trial]
+fn a_pressed_cut_face_stays_dismissed_after_its_select_closes() {
+    let rect = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(96.0, 24.0));
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [craft_ui::contract::Entry::new(0u8, CLIP_NAME)];
+        craft_ui::pickers::Select::new("Profile", craft_ui::contract::Bind::given(0u8), &entries).show_at(ui, rect);
+        Button::new("Next").show_at(ui, rect.translate(Vec2::new(160.0, 0.0)));
+    });
+    fixture.settle();
+    let shows = |fixture: &Fixture| fixture.texts().iter().any(|run| run.text == CLIP_NAME && !run.elided);
+    fixture.frame(vec![moved(rect.center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(shows(&fixture), "hover shows the full picked entry");
+    fixture.click_at(rect.center());
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(fixture.by_role(Role::LIST_BOX).is_empty(), "Escape closes the list before tooltip dismissal is checked");
+    assert!(!shows(&fixture), "closing the list leaves its pressed face tooltip dismissed");
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.frame(vec![moved(Pos2::new(300.0, 300.0))]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    fixture.frame(vec![moved(rect.center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(shows(&fixture), "leaving and returning restores the full entry tooltip");
+}
+
 /// A layer of pointer-only spots over content it does not paint (comments over a page): it takes no room of its own,
 /// is shown at a rect, and each spot carries a tip.
 #[derive(craft_ui::contract::Component)]

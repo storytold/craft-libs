@@ -233,12 +233,13 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
         (_, Some(member)) => Some(PartTip { part: member.part, spec: &member.spec, rect: member.rect, hovered: true }),
         (tip, None) => tip,
     };
+    let keyboard = core.state.flags.contains(Flags::FOCUS_VISIBLE);
+    // A hovered cut face precedes a different part's keyboard tooltip.
+    let cut = if input.rich.is_none() { face_cut(core, keyboard, input.parts.parts().len() == 1) } else { None };
+    let cut = cut.filter(|cut| part.as_ref().is_none_or(|tip| cut.hovered && !tip.hovered && cut.part != tip.part));
+    let part = part.filter(|_| cut.is_none());
     let member_pressed =
         core.member_tip.as_ref().filter(|member| part.as_ref().is_some_and(|tip| tip.part == member.part)).map(|member| member.pressed);
-    let keyboard = core.state.flags.contains(Flags::FOCUS_VISIBLE);
-    // With no part tooltip and none of the component's own, the part the pointer or the keyboard is on shows the whole
-    // text its face cut (a select narrower than its picked entry).
-    let cut = if part.is_none() && input.rich.is_none() { face_cut(core, keyboard, input.parts.parts().len() == 1) } else { None };
     let (spec, rect, hovered, subject) = match (&part, &cut) {
         (Some(part), _) => (Some(part.spec), part.rect, part.hovered || keyboard, Some(part.part)),
         (None, Some(cut)) => (None, cut.rect, cut.hovered || keyboard, Some(cut.part)),
@@ -271,7 +272,9 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
         spec,
         at_pointer: false,
         wants_input: hovered,
-        pressed: member_pressed.unwrap_or_else(|| core.press.phase.is_press()),
+        pressed: member_pressed
+            .or_else(|| subject.and_then(|part| core.results.get(&(part.key, part.index))).map(|result| result.press.phase.is_press()))
+            .unwrap_or_else(|| core.press.phase.is_press()),
         subject,
         describes: subject.is_none().then_some(core.id),
     };
