@@ -49,13 +49,15 @@ pub(super) fn dismissal(
         return Some(CloseReason::AnchorGone);
     }
     // A popup of the root window that closes on outside presses also closes on a press in another window of the app,
-    // such as a palette window that stays shown beside it.
+    // such as a palette window that stays shown beside it. So does one of a document window, whose layers stay in it
+    // also at the palette level (a floating document kept above the main window): a press in the main window closes it.
+    let viewport = pass::current_viewport(ctx);
     if !under_modal
         && dismiss.outside != Outside::Keep
         && layer.overlay.rank == Rank::Popup
-        && pass::current_viewport(ctx) == egui::ViewportId::ROOT
+        && (viewport == egui::ViewportId::ROOT || crate::runtime::windows::is_document(ctx, viewport))
         && !overlay::opening(ctx, layer.id)
-        && crate::runtime::windows::pressed_outside_root(ctx, layer.id, dismiss.outside == Outside::Absorb)
+        && crate::runtime::windows::pressed_outside_window(ctx, layer.id, viewport, dismiss.outside == Outside::Absorb)
     {
         return Some(CloseReason::Outside);
     }
