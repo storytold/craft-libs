@@ -813,7 +813,7 @@ fn a_wide_or_crossing_handle_of_the_edited_path_off_the_overlay_draws_without_ta
         let shapes = h.fixture.frame_shapes();
         let count = shapes.iter().map(|shape| if let egui::Shape::Mesh(mesh) = shape { mesh.vertices.len() } else { 0 }).sum::<usize>();
         if selected && revision.is_none() {
-            let inside_painted_end = h.screen(p(1.0, 200.0));
+            let inside_painted_end = h.screen(p(1.0, 190.0));
             h.fixture.frame(vec![pointer::moved(inside_painted_end), pointer::press(inside_painted_end)]);
             assert!(h.state.borrow().pressed_empty, "a press inside the wide handle's painted circle but past `reach` misses the handle");
             assert!(h.state.borrow().changes.is_empty(), "the press starts no handle edit");
