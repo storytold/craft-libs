@@ -184,7 +184,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-exr`](crates/exr/src/lib.rs): OpenEXR pieces shared by PhotoCraft and EffectCraft: layer
   and channel names, the channels that make a colour picture, and Cryptomatte IDs, metadata keys,
   manifests and rank channels. The optional `decode` feature adds bounded part listing, flat
-  decoding (scan lines, tiles, every compression of the `exr` crate) and writing.
+  decoding (scan lines, tiles, every compression of the `exr` crate) and writing; `parallel` adds
+  decompression on a thread pool.
 - [`craft-flags`](crates/flags/README.md): Feature flags shared by the Craft apps and the ArtCraft Launcher: one per-user `ArtCraft/flags.toml`, a `CRAFT_FLAGS` override, every flag off by default (`AI-MCP`, `AI-MODELS`).
 - [`craft-flow`](crates/flow/README.md): the flow model every text format maps to (paragraphs with a kind, lists and formatted spans; tables; pictures, fields, notes, equations), converted to and from a craft-wordmodel `Document`.
 - [`craft-imaging`](crates/imaging/README.md): raster image editing; the scope counting (every
@@ -364,6 +365,9 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   header fields, MIME parts and multiparts, encoded-words, RFC 2231 parameters, base64 and
   quoted-printable, character sets, address lists, dates, mbox files and the `multipart/related`
   lookups of MHT web archives. What a message means (body, attachments, flags) stays in each app.
+- [`craft-naming`](crates/naming/README.md): file-name templates: `{name}`, `{num}`, `{seq:3}`,
+  `{date:%Y%m%d}`, folder and photo-metadata tokens and typed text, expanded into a name every file
+  system can hold, and safe folder levels. The caller fills the input; no I/O. From LightCraft.
 - [`craft-nest`](crates/nest/README.md): nesting, packing shapes onto a sheet or roll: the bottom-left
   box skyline, and the voxel skyline for concave shapes. No I/O and no units of its own; which
   shapes, which rotations and what to do with one that does not fit stay in the apps. From

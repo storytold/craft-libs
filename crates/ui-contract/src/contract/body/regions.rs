@@ -90,6 +90,8 @@ pub(super) struct RuleBands {
     pub(super) above: f32,
     /// Between the rule above and the header: `space.gap.row`.
     pub(super) trail: f32,
+    /// Between a stacked header and its rule: `HeaderRegion::rule_gap`, none without a rule.
+    pub(super) under_lead: f32,
     /// Under a stacked header with `HeaderRegion::rule`, before its gap.
     pub(super) under: f32,
     /// Between a footer with `FooterRegion::rule` and the content beside it: over the footer, or under it in the end
@@ -111,11 +113,17 @@ impl RuleBands {
         let spaced = above > 0.0 && env.get::<SectionRhythm>() == SectionRhythm::Spaced;
         let gaps = &tokens.tokens().space.gap;
         let stack_gap = env.flow_gap().unwrap_or(0.0);
+        let under = on(props.header.is_some_and(|header| header.rule && !header.inline));
+        let under_lead = match props.header.and_then(|header| header.rule_gap) {
+            Some(gap) if under > 0.0 => gap_of(tokens, gap),
+            _ => 0.0,
+        };
         RuleBands {
             lead: if spaced && start.is_none() { (gaps.section - stack_gap).max(0.0) } else { 0.0 },
             above,
             trail: if spaced { gaps.row } else { 0.0 },
-            under: on(props.header.is_some_and(|header| header.rule && !header.inline)),
+            under_lead,
+            under,
             footer: on(props.footer.is_some_and(|footer| footer.rule)),
             end: on(props.end.is_some_and(|end| end.rule)),
         }
@@ -426,10 +434,10 @@ impl<'b> BodyHooks<'b> {
         bcx.close_requested()
     }
 
-    /// The space under a stacked header `header_h` high: the band of the rule under it, then `HeaderRegion::gap` while
-    /// the body shows, scaled by its presence.
+    /// The space under a stacked header `header_h` high: the room before its rule and the rule's band, then
+    /// `HeaderRegion::gap` while the body shows, scaled by its presence.
     pub(super) fn header_space(&self, header_h: f32) -> f32 {
-        self.rules.under + if header_h > 0.0 { self.header_gap * self.presence.t } else { 0.0 }
+        self.rules.under_lead + self.rules.under + if header_h > 0.0 { self.header_gap * self.presence.t } else { 0.0 }
     }
 
     /// The regions inside `inner` (the rect minus padding and the padding tier), placed from `sizes`, in a real run when
@@ -523,7 +531,7 @@ impl<'b> BodyHooks<'b> {
         };
         let across = |top: f32, width: f32| (width > 0.0).then(|| (Rect::from_x_y_ranges(inner.x_range(), top..=top + width), RectSide::Top));
         let above = across(inner.min.y + self.rules.lead, self.rules.above);
-        let under = if inline { None } else { across(header.max.y, self.rules.under) };
+        let under = if inline { None } else { across(header.max.y + self.rules.under_lead, self.rules.under) };
         // The end region keeps the width it measured (with a footer in it, the wider of the two) and takes the end
         // edge; the body takes the rest. Before its first measure it spans the line and the body keeps its width.
         let measured = props.end.and(sizes.end).map(|end| {

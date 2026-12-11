@@ -1010,6 +1010,9 @@ pub struct TableExtra {
     /// ODT's `table:table-header-rows`). Its header cells (`FCell::header`) may be more: a
     /// table style's header row is one too.
     pub header_rows: usize,
+    /// Its columns run right to left: the first stands at the right edge (Word's
+    /// `w:bidiVisual`, ODT's `style:writing-mode="rl-tb"` on the table, RTF's `\taprtl`).
+    pub rtl: bool,
 }
 
 impl FTable {

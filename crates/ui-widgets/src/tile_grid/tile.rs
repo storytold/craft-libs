@@ -17,12 +17,12 @@ use crate::contract::{
 };
 use crate::display::{Badge, Picture};
 use crate::list::{RowThumb, ThumbAspect, ThumbPaint, ToggleState};
-use crate::primitives::{ContentPainterCx, DataWidth, HAlign, IconSpec, PaintShape, StrokePlace, StrokeWidth, TextRun, Wrap};
+use crate::primitives::{ContentPainterCx, DataWidth, HAlign, IconSpec, PaintShape, RectSide, StrokePlace, StrokeWidth, TextRun, Wrap};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{Label, Units};
 use crate::style::{
-    ComponentStyle, Corners, DataColor, Flags, FocusLook, IconLook, StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook, SurfaceStyle,
-    TextLook, UiTokens,
+    ComponentStyle, Corners, DataColor, Flags, FocusLook, IconLook, RuleKind, StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook,
+    SurfaceStyle, TextLook, UiTokens,
 };
 use craft_behavior::{
     AccessAction, AccessData, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, PartRef, PressPhase, Proposal, Roving, Sense,
@@ -558,6 +558,11 @@ pub struct Tile<'a> {
     #[style_key]
     #[prop]
     picture_edge: PictureEdge,
+    /// The tile ends on a divider along the bottom edge of its cell (the grid's `row_rules`), and its fill has square
+    /// corners, so it meets that divider and the one above it along its whole width.
+    #[style_key]
+    #[prop]
+    ruled_row: bool,
     /// Where a card shows that it is selected or current: the grid's, applied to its tiles.
     #[style_key]
     #[prop]
@@ -690,6 +695,7 @@ impl<'a> Tile<'a> {
             caption_type: CaptionType::Small,
             flat_thumbnail: false,
             picture_edge: PictureEdge::Open,
+            ruled_row: false,
             card_mark: CardMark::Picture,
             paper: None,
             icon_zoom: None,
@@ -1158,7 +1164,7 @@ impl Component for Tile<'_> {
         } else {
             Stateful::new(0.0).on(States::new(thin, thin, thin, thin)).when(Flags::CURRENT, thin)
         };
-        let radius = UiTokens::corner(tokens.shape.radius.control);
+        let radius = if key.ruled_row { CornerRadius::ZERO } else { UiTokens::corner(tokens.shape.radius.control) };
         let mut surface = SurfaceLook::new(fill).radius(radius);
         if whole {
             // A band tile, a page card or a whole-card mark: the selected tile is outlined as a whole.
@@ -1450,6 +1456,13 @@ impl Component for Tile<'_> {
         let Some(placed) = self.placed.take() else { return };
         let style = cx.style;
         let picture = placed.picture;
+        // Painted after the surface's fill and before the pipeline's focus ring, so the fill meets the divider and the
+        // ring stays whole. A band tile's selection outline is drawn with the surface, under this paint; it stands in for
+        // the divider while it shows.
+        let outlined = self.action_place == TileActionPlace::Band && cx.resolved.selected == Some(true);
+        if self.ruled_row && !outlined {
+            ui.draw().edge_rule(RuleKind::Divider, cx.rect, RectSide::Bottom);
+        }
         if let Some(action) = self.summary_action.clone() {
             self.paint_summary_card(ui, cx, &placed, action.as_str());
             return;

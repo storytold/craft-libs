@@ -1,14 +1,14 @@
 //! Structural checks of written AAF files against the required properties and rules of the AAF
 //! Object Specification v1.1 and the Edit Protocol, read back through the compound file reader.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use craft_timeline::FrameRate;
+use craft_timeline::{FrameRate, Tick};
 
 use super::ids::{self, cls, ddef, def, path, pid};
 use super::store::{self, Obj, Value};
 use super::*;
-use crate::model::{CItem, CKind};
+use crate::model::{CItem, CKind, CMarker, Gain};
 use crate::testdoc::{IDENTITY, clip, composition, picture_and_sound_cut, source, track};
 
 fn document() -> Document {
@@ -41,33 +41,252 @@ fn walk<'a>(o: &'a Obj, out: &mut Vec<&'a Obj>) {
     }
 }
 
+fn keys_of(o: &Obj, p: u16, key: u16) -> HashSet<Vec<u8>> {
+    o.objs(p).iter().filter_map(|d| d.data(key).map(<[u8]>::to_vec)).collect()
+}
+
 fn keys(dict: &Obj, p: u16) -> HashSet<Vec<u8>> {
     dict.objs(p).iter().filter_map(|d| d.data(pid::IDENTIFICATION).map(<[u8]>::to_vec)).collect()
 }
 
-/// filmcraft#323: readers that load the meta-dictionary (pyaaf2) need its ClassDefinitions and
-/// TypeDefinitions sets. They are empty: everything written uses the baseline classes and types
-/// those readers already know.
+/// [`document`] with a keyframed gain, a sequence marker, a media marker and a second sound track
+/// of embedded audio, so that a file written from it uses every class the writer knows.
+fn rich_document() -> Document {
+    let rate = FrameRate::FPS_24;
+    let mut doc = document();
+    let marker =
+        |name: &str| CMarker { start: rate.tick_of(30), duration: rate.tick_of(10), name: name.into(), comment: "colour".into(), color: None };
+    doc.sources[0].markers.push(marker("Note"));
+    let mut embedded = source("item:2", "/m/b.wav", CKind::Sound, rate, 16, None);
+    embedded.path = None;
+    embedded.length = Tick::from_units(48_000, 48_000);
+    embedded.embedded = Some(crate::testdoc::pcm_ramp(48_000, 2, 1));
+    doc.sources.push(embedded);
+    let comp = &mut doc.compositions[0];
+    comp.markers.push(marker("Fix this"));
+    let Some(CItem::Clip(first)) = comp.tracks[1].items.first_mut() else { panic!("A1 starts with a clip") };
+    first.gain = Some(Gain::Varying { linear: true, points: vec![(Tick::ZERO, 0.25), (rate.tick_of(24), 1.0)] });
+    comp.tracks.push(track(CKind::Sound, "A2", 2, vec![CItem::Filler(rate.tick_of(12)), clip(rate, 2, 0, 24, "b")]));
+    doc
+}
+
+fn weak_target(v: Option<&Value>, path: [u16; 2]) -> Vec<u8> {
+    match v {
+        Some(Value::Weak(p, k, key)) if *p == path && *k == pid::META_IDENTIFICATION => key.clone(),
+        other => panic!("not a weak reference into {path:04x?}: {other:?}"),
+    }
+}
+
+/// AAF Object Specification v1.1 §5: "An AAF file shall contain the class model being used by the
+/// file in the MetaDictionary object's ClassDefinitions and TypeDefinitions properties." LibAAF
+/// refuses a file whose ClassDefinitions set is empty (filmcraft#3985). Every property of every
+/// object written is defined, with its local tag, on the object's class or an ancestor; every
+/// required property defined there is present; and every class, type and reference in that model
+/// resolves.
 #[test]
-fn the_meta_dictionary_has_its_class_and_type_definition_sets() {
-    for small in [false, true] {
-        let bytes = written(&document(), small);
+fn the_meta_dictionary_holds_the_class_model_of_the_file() {
+    for (doc, small, rich) in [(document(), false, false), (rich_document(), false, true), (rich_document(), true, true)] {
+        let bytes = written(&doc, small);
         let cf = craft_cfb::CompoundFile::open(&bytes).unwrap();
         assert_eq!(cf.entries[cf.find("MetaDictionary-1").unwrap()].clsid, ids::META_DICTIONARY);
-        for name in ["ClassDefinitions-3", "TypeDefinitions-4"] {
-            // u32 count, u32 first free key, u32 last free key, u16 key pid, u8 key size
-            let index = cf.read_path(&format!("MetaDictionary-1/{name} index")).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert_eq!(index.len(), 15, "{name}: an empty set");
-            assert_eq!(index[0..4], 0u32.to_le_bytes(), "{name}: no entries");
-            assert_eq!(u16::from_le_bytes([index[12], index[13]]), pid::META_IDENTIFICATION, "{name}: keyed by the definition's AUID");
-            assert_eq!(index[14], 16, "{name}: 16-byte keys");
-        }
         let root = store::read(&bytes).unwrap();
         let meta = root.strong(pid::ROOT_META_DICTIONARY).unwrap();
-        for set in [pid::META_CLASS_DEFINITIONS, pid::META_TYPE_DEFINITIONS] {
-            assert!(matches!(meta.get(set), Some(Value::StrongSet(items, k)) if items.is_empty() && *k == pid::META_IDENTIFICATION), "{set:#06x}");
+        let by_id = |set: u16| -> HashMap<Vec<u8>, &Obj> {
+            assert!(matches!(meta.get(set), Some(Value::StrongSet(items, k)) if !items.is_empty() && *k == pid::META_IDENTIFICATION), "{set:#06x}");
+            meta.objs(set).iter().map(|o| (o.data(pid::META_IDENTIFICATION).unwrap().to_vec(), o)).collect()
+        };
+        let (classes, types) = (by_id(pid::META_CLASS_DEFINITIONS), by_id(pid::META_TYPE_DEFINITIONS));
+        assert!(classes.values().all(|c| c.class == ids::meta::CLASS_DEFINITION));
+
+        // every class reaches InterchangeObject, or MetaDefinition for the meta-model (each its own
+        // parent); every property has a known type
+        let interchange_object = ids::class(0x01).to_vec();
+        let roots = [interchange_object.clone(), ids::meta_class(0x24).to_vec()];
+        // per class: local tag -> required
+        let mut defined: HashMap<Vec<u8>, HashMap<u16, bool>> = HashMap::new();
+        for (id, c) in &classes {
+            let mut at = id.clone();
+            for _ in 0..classes.len() {
+                at = weak_target(classes[&at].get(pid::CLASS_PARENT), path::META_CLASSES);
+                assert!(classes.contains_key(&at), "parent of {id:02x?}");
+            }
+            assert!(roots.contains(&at), "{id:02x?} reaches {at:02x?}");
+            for prop in c.objs(pid::CLASS_PROPERTIES) {
+                assert_eq!(prop.class, ids::meta::PROPERTY_DEFINITION);
+                assert!(types.contains_key(prop.data(pid::PROPERTY_TYPE).unwrap()), "type of {:?}", prop.string(pid::META_NAME));
+                let required = prop.u8(pid::PROPERTY_IS_OPTIONAL) == Some(0);
+                assert!(defined.entry(id.clone()).or_default().insert(prop.u16(pid::PROPERTY_LOCAL_ID).unwrap(), required).is_none());
+            }
+        }
+        // every type a type is made of is defined, and every class it refers to
+        for t in types.values() {
+            for (_, v) in &t.props {
+                match v {
+                    Value::Weak(p, ..) if *p == path::META_TYPES => assert!(types.contains_key(&weak_target(Some(v), path::META_TYPES))),
+                    Value::Weak(..) => assert!(classes.contains_key(&weak_target(Some(v), path::META_CLASSES))),
+                    Value::WeakVec(p, _, keys) => assert!(*p == path::META_TYPES.to_vec() && keys.iter().all(|k| types.contains_key(k))),
+                    _ => {}
+                }
+            }
+        }
+
+        // every object written uses a defined class and defined properties, and has the required ones
+        let header = root.strong(pid::ROOT_HEADER).unwrap();
+        let mut all = Vec::new();
+        walk(header, &mut all);
+        let mut used = HashSet::new();
+        for o in all {
+            used.insert(o.class);
+            let ancestry = |class: &[u8]| {
+                let mut at = class.to_vec();
+                let mut chain = vec![at.clone()];
+                while at != interchange_object {
+                    at = weak_target(classes.get(&at).unwrap_or_else(|| panic!("class {at:02x?}")).get(pid::CLASS_PARENT), path::META_CLASSES);
+                    chain.push(at.clone());
+                }
+                chain
+            };
+            let chain = ancestry(&o.class);
+            for (p, _) in &o.props {
+                assert!(
+                    chain.iter().any(|c| defined.get(c).is_some_and(|d| d.contains_key(p))),
+                    "property {p:#06x} of class {:02x?} is not in the meta-dictionary",
+                    o.class
+                );
+            }
+            for (p, _) in chain.iter().filter_map(|c| defined.get(c)).flatten().filter(|(_, required)| **required) {
+                assert!(o.get(*p).is_some(), "class {:02x?} lacks its required property {p:#06x}", o.class);
+            }
+        }
+        if rich {
+            for c in [cls::ESSENCE_DATA, cls::PCM_DESCRIPTOR, cls::COMMENT_MARKER, cls::EVENT_MOB_SLOT, cls::VARYING_VALUE, cls::CONTROL_POINT] {
+                assert!(used.contains(&c), "the rich document uses {c:02x?}");
+            }
         }
     }
+}
+
+/// AAF Object Specification v1.1 §27.19: a weak reference type's TargetSet holds "the AUIDs that
+/// specify the properties from the root of the file to the property that has the
+/// StrongReferenceSet" of its targets. Walked from the root object through the property
+/// definitions in the meta-dictionary, each one reaches a set of objects of the referenced class,
+/// by the same local ids that the weak references of that type use in the referenced-properties
+/// table, and every written weak reference of that type names an object in that set. Readers that
+/// resolve the path (pyaaf2) fail on a step that names no property.
+#[test]
+fn every_weak_reference_target_path_resolves_from_the_root() {
+    let bytes = written(&rich_document(), false);
+    let root = store::read(&bytes).unwrap();
+    let meta = root.strong(pid::ROOT_META_DICTIONARY).unwrap();
+    let classes: HashMap<Vec<u8>, &Obj> =
+        meta.objs(pid::META_CLASS_DEFINITIONS).iter().map(|c| (c.data(pid::META_IDENTIFICATION).unwrap().to_vec(), c)).collect();
+    let ancestry = |class: &[u8]| -> Vec<&Obj> {
+        let mut at = class.to_vec();
+        let mut chain = Vec::new();
+        loop {
+            let c = classes.get(&at).unwrap_or_else(|| panic!("class {at:02x?}"));
+            chain.push(*c);
+            let parent = weak_target(c.get(pid::CLASS_PARENT), path::META_CLASSES);
+            if parent == at {
+                return chain;
+            }
+            at = parent;
+        }
+    };
+    // the definitions of the properties an object of `class` may have
+    let properties = |class: &[u8]| -> Vec<&Obj> { ancestry(class).into_iter().flat_map(|c| c.objs(pid::CLASS_PROPERTIES)).collect() };
+    // The meta-dictionary's own properties belong to the meta-model, which the dictionary does not
+    // describe: their labels and local ids, from the Elements register.
+    let meta_model = [
+        (
+            super::ids::ul([0x06, 0x0E, 0x2B, 0x34, 0x01, 0x01, 0x01, 0x02, 0x06, 0x01, 0x01, 0x07, 0x07, 0x00, 0x00, 0x00]),
+            pid::META_CLASS_DEFINITIONS,
+        ),
+        (
+            super::ids::ul([0x06, 0x0E, 0x2B, 0x34, 0x01, 0x01, 0x01, 0x02, 0x06, 0x01, 0x01, 0x07, 0x08, 0x00, 0x00, 0x00]),
+            pid::META_TYPE_DEFINITIONS,
+        ),
+    ];
+    let header = root.strong(pid::ROOT_HEADER).unwrap();
+    let mut all = Vec::new();
+    walk(header, &mut all);
+
+    let weak_types: Vec<&Obj> = meta.objs(pid::META_TYPE_DEFINITIONS).iter().filter(|t| t.class == ids::meta::TYPE_WEAK_REFERENCE).collect();
+    assert!(!weak_types.is_empty());
+    let mut references = 0;
+    for t in weak_types {
+        let name = t.string(pid::META_NAME).unwrap_or_default();
+        let (first, steps) = t.data(pid::WEAK_TARGET_SET).unwrap().as_chunks::<16>().0.split_first().unwrap();
+        let in_meta = *first == ids::ROOT_META_DICTIONARY_PROPERTY;
+        let (mut object, mut pids) = match *first {
+            ids::ROOT_HEADER_PROPERTY => (header, vec![pid::ROOT_HEADER]),
+            ids::ROOT_META_DICTIONARY_PROPERTY => (meta, vec![pid::ROOT_META_DICTIONARY]),
+            _ => panic!("{name}: the path starts at no property of the root"),
+        };
+        let mut targets: &[Obj] = &[];
+        for (i, label) in steps.iter().enumerate() {
+            let p = if in_meta {
+                meta_model.iter().find(|(l, _)| l == label).map(|(_, p)| *p)
+            } else {
+                properties(&object.class)
+                    .into_iter()
+                    .find(|d| d.data(pid::META_IDENTIFICATION) == Some(&label[..]))
+                    .and_then(|d| d.u16(pid::PROPERTY_LOCAL_ID))
+            }
+            .unwrap_or_else(|| panic!("{name}: step {} is not a property of class {:02x?}", i + 1, object.class));
+            pids.push(p);
+            if i + 1 < steps.len() {
+                object = object.strong(p).unwrap_or_else(|| panic!("{name}: step {} is not a strong reference", i + 1));
+            } else {
+                assert!(matches!(object.get(p), Some(Value::StrongSet(..))), "{name}: the path ends at a strong reference set");
+                targets = object.objs(p);
+                let target = weak_target(t.get(pid::WEAK_REFERENCED_TYPE), path::META_CLASSES);
+                assert!(classes.contains_key(&target), "{name}: refers to an undefined class");
+                // objects of the meta-model's own classes are not described in the dictionary
+                for o in targets.iter().filter(|o| !in_meta || classes.contains_key(&o.class[..])) {
+                    assert!(
+                        ancestry(&o.class).iter().any(|c| c.data(pid::META_IDENTIFICATION) == Some(&target[..])),
+                        "{name}: a target of another class"
+                    );
+                }
+            }
+        }
+        let id = t.data(pid::META_IDENTIFICATION).unwrap();
+        for o in &all {
+            for d in properties(&o.class).into_iter().filter(|d| d.data(pid::PROPERTY_TYPE) == Some(id)) {
+                if let Some(Value::Weak(path, key_pid, key)) = o.get(d.u16(pid::PROPERTY_LOCAL_ID).unwrap()) {
+                    assert_eq!(path, &pids, "{name}: a weak reference stored with another path");
+                    assert!(targets.iter().any(|t| t.data(*key_pid) == Some(&key[..])), "{name}: a weak reference to no object of the set");
+                    references += 1;
+                }
+            }
+        }
+    }
+    assert!(references > 0);
+}
+
+/// AAF Object Specification v1.1 §8.5: a ParameterDefinition's Type (required) names the type of
+/// the parameter's values. Each one written names the Rational type the values are written with,
+/// and that type is in the meta-dictionary.
+#[test]
+fn parameter_definitions_name_the_type_of_their_values() {
+    let bytes = written(&rich_document(), false);
+    let root = store::read(&bytes).unwrap();
+    let types = keys_of(root.strong(pid::ROOT_META_DICTIONARY).unwrap(), pid::META_TYPE_DEFINITIONS, pid::META_IDENTIFICATION);
+    let dict = root.strong(pid::ROOT_HEADER).unwrap().strong(pid::DICTIONARY).unwrap();
+    let definitions = dict.objs(pid::PARAMETER_DEFINITIONS);
+    assert!(!definitions.is_empty());
+    for d in definitions {
+        let ty = weak_target(d.get(pid::PARAMDEF_TYPE), path::META_TYPES);
+        assert_eq!(ty, def::TYPE_RATIONAL, "{:?}", d.string(pid::NAME));
+        assert!(types.contains(&ty));
+    }
+    // and the values use that type: an indirect value's type id follows its byte order
+    let mut all = Vec::new();
+    walk(&root, &mut all);
+    let values: Vec<&[u8]> = all.iter().filter_map(|o| o.data(pid::CONSTANT_VALUE).or(o.data(pid::CP_VALUE))).collect();
+    assert!(!values.is_empty());
+    assert!(values.iter().all(|v| v.get(1..17) == Some(&def::TYPE_RATIONAL[..])));
 }
 
 #[test]
@@ -107,6 +326,47 @@ fn files_with_the_old_usage_code_still_import() {
     let got = read_clean(&old_file);
     assert_eq!(got.compositions.len(), 1);
     assert_eq!(got, read_clean(&bytes));
+}
+
+/// A vendor subclass of SourceClip (here two levels deep), defined in the file's meta dictionary,
+/// reads as a SourceClip; classes whose chain never reaches a built-in class, even in a loop,
+/// change nothing.
+#[test]
+fn extension_classes_read_as_the_built_in_class_they_derive_from() {
+    let bytes = written(&document(), false);
+    let mut root = store::read(&bytes).unwrap();
+    let (vendor, sub, a, b) = ([0xA1; 16], [0xA2; 16], [0xB1; 16], [0xB2; 16]);
+    let definition = |id: store::Auid, parent: store::Auid| {
+        Obj::new(ids::ul([0x06, 0x0E, 0x2B, 0x34, 0x02, 0x06, 0x01, 0x01, 0x0D, 0x01, 0x01, 0x01, 0x02, 0x01, 0x00, 0x00]))
+            .data_prop(pid::META_IDENTIFICATION, id.to_vec())
+            .with(
+                pid::CLASS_PARENT,
+                Value::Weak(vec![pid::ROOT_META_DICTIONARY, pid::META_CLASS_DEFINITIONS], pid::META_IDENTIFICATION, parent.to_vec()),
+            )
+    };
+    let meta = strong_mut(&mut root, pid::ROOT_META_DICTIONARY);
+    objs_mut(meta, pid::META_CLASS_DEFINITIONS).extend([
+        definition(vendor, cls::SOURCE_CLIP),
+        definition(sub, vendor),
+        definition(a, b),
+        definition(b, a),
+    ]);
+    let content = strong_mut(strong_mut(&mut root, pid::ROOT_HEADER), pid::CONTENT);
+    let comp = objs_mut(content, pid::MOBS).iter_mut().find(|m| m.class == cls::COMPOSITION_MOB).unwrap();
+    let mut renamed = 0;
+    for slot in objs_mut(comp, pid::SLOTS) {
+        let segment = strong_mut(slot, pid::SEGMENT);
+        if segment.class != cls::SEQUENCE {
+            continue;
+        }
+        for c in objs_mut(segment, pid::COMPONENTS).iter_mut().filter(|c| c.class == cls::SOURCE_CLIP) {
+            c.class = sub;
+            renamed += 1;
+        }
+    }
+    assert!(renamed > 0);
+    let extended = store::write(&root, craft_cfb::Version::V4).unwrap();
+    assert_eq!(read_clean(&extended), read_clean(&bytes));
 }
 
 /// A file that holds one edit tagged with each label (a tool merged a composition from an older
@@ -1153,6 +1413,95 @@ fn a_turnover_composition_is_selected_by_its_urn_in_any_case() {
     let start = listed.find("urn:smpte:umid:").unwrap();
     let urn = &listed[start..start + listed[start..].find('"').unwrap()];
     assert!(turnover::read(&bytes, Some(&urn.to_uppercase())).is_ok());
+}
+
+/// Embedded audio stays embedded when a file derives its own classes from SourceClip and EssenceData.
+#[test]
+fn embedded_essence_of_an_extension_class_is_found() {
+    // Four seconds of audio, so the first clip lies inside it; the turnover reader takes that clip with its gain removed.
+    let mut doc = crate::testdoc::sound_only(Some(crate::testdoc::pcm_ramp(192_000, 2, 17)));
+    let items = &mut doc.compositions[0].tracks[0].items;
+    items.truncate(1);
+    if let Some(CItem::Clip(c)) = items.first_mut() {
+        c.gain = None;
+    }
+    let bytes = written(&doc, false);
+    let mut root = store::read(&bytes).unwrap();
+    let (clip, essence) = ([0xC1; 16], [0xE1; 16]);
+    let definition = |id: store::Auid, parent: store::Auid| {
+        Obj::new(ids::ul([0x06, 0x0E, 0x2B, 0x34, 0x02, 0x06, 0x01, 0x01, 0x0D, 0x01, 0x01, 0x01, 0x02, 0x01, 0x00, 0x00]))
+            .data_prop(pid::META_IDENTIFICATION, id.to_vec())
+            .with(
+                pid::CLASS_PARENT,
+                Value::Weak(vec![pid::ROOT_META_DICTIONARY, pid::META_CLASS_DEFINITIONS], pid::META_IDENTIFICATION, parent.to_vec()),
+            )
+    };
+    let meta = strong_mut(&mut root, pid::ROOT_META_DICTIONARY);
+    objs_mut(meta, pid::META_CLASS_DEFINITIONS).extend([definition(clip, cls::SOURCE_CLIP), definition(essence, cls::ESSENCE_DATA)]);
+    let (mut clips, mut essences) = (0, 0);
+    let mut stack: Vec<&mut Obj> = vec![&mut root];
+    while let Some(o) = stack.pop() {
+        if o.class == cls::SOURCE_CLIP {
+            o.class = clip;
+            clips += 1;
+        } else if o.class == cls::ESSENCE_DATA {
+            o.class = essence;
+            essences += 1;
+        }
+        for (_, v) in o.props.iter_mut() {
+            match v {
+                Value::Strong(c) => stack.push(c),
+                Value::StrongVec(v) | Value::StrongSet(v, _) => stack.extend(v.iter_mut()),
+                _ => {}
+            }
+        }
+    }
+    assert!(clips > 0 && essences > 0);
+    let extended = store::write(&root, craft_cfb::Version::V4).unwrap();
+    let preview = preview::Preview::open(std::io::Cursor::new(extended.clone()), &Default::default(), &mut Report::default()).unwrap();
+    assert_eq!(preview.document().compositions, read_clean(&bytes).compositions);
+    assert!(preview.is_embedded(0));
+    assert!(preview.pcm(0).is_some());
+    let error = turnover::read(&extended, None).err().unwrap().to_string();
+    assert!(error.contains("Embedded essence unsupported"), "{error}");
+}
+
+/// An object of a class unrelated to EssenceData that holds a stream under the essence stream's
+/// property id is not essence, whether or not it also names a file: the file still opens, and no
+/// source is taken for embedded.
+#[test]
+fn a_stream_on_an_unrelated_class_is_not_essence() {
+    for keep_mob_id in [false, true] {
+        let preview =
+            preview::Preview::open(std::io::Cursor::new(essence_as_unrelated_class(keep_mob_id)), &Default::default(), &mut Report::default());
+        let preview = preview.unwrap_or_else(|e| panic!("keep_mob_id {keep_mob_id}: {e:?}"));
+        assert!(!preview.is_embedded(0), "keep_mob_id {keep_mob_id}: an unrelated class was taken for essence");
+    }
+}
+
+fn essence_as_unrelated_class(keep_mob_id: bool) -> Vec<u8> {
+    let bytes = written(&crate::testdoc::sound_only(Some(crate::testdoc::pcm_ramp(4_800, 2, 5))), false);
+    let mut root = store::read(&bytes).unwrap();
+    let mut found = 0;
+    let mut stack: Vec<&mut Obj> = vec![&mut root];
+    while let Some(o) = stack.pop() {
+        if o.class == cls::ESSENCE_DATA {
+            o.class = [0xD1; 16];
+            if !keep_mob_id {
+                o.props.retain(|(p, _)| *p != pid::ESSENCE_MOB_ID);
+            }
+            found += 1;
+        }
+        for (_, v) in o.props.iter_mut() {
+            match v {
+                Value::Strong(c) => stack.push(c),
+                Value::StrongVec(v) | Value::StrongSet(v, _) => stack.extend(v.iter_mut()),
+                _ => {}
+            }
+        }
+    }
+    assert!(found > 0);
+    store::write(&root, craft_cfb::Version::V4).unwrap()
 }
 
 #[test]

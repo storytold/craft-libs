@@ -16,13 +16,14 @@ use crate::contract::{
     PartsCx, Pointer as _, Props as _, Role, Scrub, Sizing, Styled as _, WordSetCx as _,
 };
 use crate::primitives::{TextOptions, TextRun};
+use crate::runtime::env::WheelScope;
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind, Units};
 use crate::runtime::frame;
-use crate::style::{ComponentStyle, Ink, Span, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
-use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps};
+use crate::style::{ComponentStyle, Ink, Span, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
+use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, wheel_step_by};
 use craft_behavior::{
     Codec, ColumnKey, EditEvent, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey,
-    PressPhase, Sense, ValueDrag, decimals_for_step, wheel_step,
+    PressPhase, Sense, ValueDrag, decimals_for_step,
 };
 use craft_theme::{Flags, Rgba, Stateful, States};
 use egui::{CornerRadius, Rect, Vec2};
@@ -261,6 +262,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     #[style_key]
     #[prop(name = "look")]
     field_look: super::FieldLook,
+    /// The foreground of the leading handles, including an inside label used to scrub. Defaults to muted ink.
+    #[style_key]
+    #[prop]
+    handle_ink: TextInk,
     /// What a content-sized field's width holds: the range's widest value (the default) or the value it shows.
     #[prop]
     fit: NumberFit,
@@ -344,7 +349,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// A leading `+` sets an absolute number without changing the displayed sign. Off by default.
     #[prop]
     leading_plus_absolute: bool,
-    /// Typing takes only digits, `-` and `%` (`NumberCodec::whole_percent_typing`), whichever codec the field reads
+    /// Typing takes digits, `-` and `%` (`NumberCodec::whole_percent_typing`), plus `+` when `leading_plus_absolute`
+    /// is enabled, whichever codec the field reads
     /// with: a letter or a decimal separator typed into a whole-percent field never reaches its text, so it neither
     /// replaces the selection nor moves the caret (`TextOptions::refuse_keys`).
     #[prop]
@@ -441,6 +447,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             step_arrows: StepArrows::Hidden,
             status_zoom: false,
             field_look: super::FieldLook::default(),
+            handle_ink: TextInk::Muted,
             presets: None,
             preset_click: PresetClick::Caret,
             popup_slider: None,
@@ -1027,7 +1034,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             }
         }
         let faint = cx.color(cx.tokens.color.text.faint);
-        let muted = cx.color(cx.tokens.color.text.muted);
+        let handle = cx.color(key.handle_ink.color(&cx.tokens.color.text));
         NumberStyle {
             surface,
             // The width is the value area, at most a number cell, and the adornments beside it, at least a cell
@@ -1037,7 +1044,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 TypeRole::Caption,
                 Stateful::new(faint).off(States::new(faint, faint, faint, cx.color(cx.tokens.color.text.disabled))),
             ),
-            handle: Stateful::new(muted).off(States::new(muted, muted, muted, cx.color(cx.tokens.color.text.disabled))),
+            handle: Stateful::new(handle).off(States::new(handle, handle, handle, cx.color(cx.tokens.color.text.disabled))),
             cell: cx.control().number,
             field,
         }
@@ -1316,7 +1323,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 .fine(rule.step / LARGE_STEPS);
             // A notch that changes the value proposes it; the runtime's zero-scroll end share changes none and ends
             // the run.
-            let next = match wheel_step(&steps, ValueAxes::Both, &wheel, cx.env.direction().is_rtl()) {
+            // In an options bar, part notches step nothing and Alt and Ctrl/Cmd follow the bar's rule (`WheelRule::Bar`).
+            let wheel_rule = if cx.env.wheel() == WheelScope::Bar { WheelRule::Bar } else { WheelRule::Scaled };
+            let next = match wheel_step_by(&steps, ValueAxes::Both, &wheel, cx.env.direction().is_rtl(), wheel_rule) {
                 StepResult::Set(next) if !refused => {
                     let next = next + origin;
                     let next = match &self.stepper {
