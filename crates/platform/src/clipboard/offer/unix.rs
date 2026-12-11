@@ -173,6 +173,10 @@ impl State {
     fn targets(&mut self) -> Option<&x11::Targets> {
         self.targets_for(Asker::User)
     }
+
+    fn owner(&mut self) -> Option<u32> {
+        x11::owner_for_copy(&mut self.x11, Instant::now, x11::Targets::connect, x11::owner)
+    }
 }
 
 /// Whether the target or MIME names in `offered` contain a format that can be read as `mime`.
@@ -476,7 +480,7 @@ pub(super) fn write_arboard(handle: &mut arboard::Clipboard, state: &mut State, 
     let (index, _) = arboard_write(handle, plan)?;
     // On Wayland data-control arboard's offer carries no marker, and on X11 the owner may be
     // unreadable: `owns` can't tell then, and the caller compares content.
-    let recorded = if wayland_data_control { None } else { state.targets().and_then(x11::Targets::owner) };
+    let recorded = if wayland_data_control { None } else { state.owner() };
     state.mark = recorded.map_or(Mark::Unmarked, Mark::X11);
     Ok(index)
 }
@@ -743,7 +747,7 @@ fn holds_encoded_for(state: &mut State, mime: &str, asker: Asker) -> Option<bool
 
 pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
     if let Mark::X11(recorded) = state.mark {
-        let current = state.targets()?.owner();
+        let current = state.owner();
         return Some(current == Some(recorded));
     }
     if let Some(types) = wayland_types(state) {
@@ -765,7 +769,7 @@ pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
         Mark::Unmarked => return None,
         Mark::X11(recorded) => recorded,
     };
-    let current = state.targets()?.owner();
+    let current = state.owner();
     Some(current == Some(recorded))
 }
 
@@ -773,6 +777,7 @@ pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {
 /// read into a property of a hidden window, neither of which arboard offers.
 mod x11 {
     use std::cell::Cell;
+    use std::io::Read as _;
     use std::time::{Duration, Instant};
 
     use x11rb::connection::Connection;
@@ -1065,6 +1070,25 @@ mod x11 {
         reopen.get(asker, now, || open().ok_or_else(|| "no X11 display".to_string()), |_| "X11").map(|probe| &*probe)
     }
 
+    pub(super) fn owner_for_copy<W: Wire>(
+        reopen: &mut Reopen<Probe<W>>,
+        now: impl Fn() -> Instant,
+        open: impl FnOnce() -> Option<Probe<W>>,
+        owner: impl FnOnce() -> Option<Window>,
+    ) -> Option<Window> {
+        match reopened(reopen, Asker::User, now, open) {
+            Some(probe) => probe.owner(),
+            None => owner(),
+        }
+    }
+
+    pub(super) fn owner() -> Option<Window> {
+        let (conn, _) = RustConnection::connect(None).ok()?;
+        let clipboard = atom(&conn, b"CLIPBOARD")?;
+        let reply = conn.get_selection_owner(clipboard).ok()?.reply().ok()?;
+        (reply.owner != NONE).then_some(reply.owner)
+    }
+
     /// An X11 connection for [`Probe`].
     pub(super) struct X11 {
         conn: RustConnection,
@@ -1078,10 +1102,13 @@ mod x11 {
         pub(super) fn connect() -> Option<Self> {
             let (conn, screen) = RustConnection::connect(None).ok()?;
             let root = conn.setup().roots.get(screen)?.root;
+            let mut nonce = [0; 16];
+            std::fs::File::open("/dev/urandom").ok()?.read_exact(&mut nonce).ok()?;
+            let property = format!("CRAFT_CLIPBOARD_TARGETS_{:032x}", u128::from_ne_bytes(nonce));
             let names = Names {
                 clipboard: atom(&conn, b"CLIPBOARD")?,
                 targets: atom(&conn, b"TARGETS")?,
-                property: atom(&conn, b"CRAFT_CLIPBOARD_TARGETS")?,
+                property: atom(&conn, property.as_bytes())?,
                 incr: atom(&conn, b"INCR")?,
             };
             Some(Self::new(X11 { conn, root, names, last_time: Cell::new(None) }))
@@ -1095,12 +1122,14 @@ mod x11 {
                 let cookie =
                     self.conn.change_property8(PropMode::REPLACE, window, self.names.property, AtomEnum::INTEGER, &[0]).map_err(|_| Broken)?;
                 let sequence = cookie.sequence_number() as u16;
-                cookie.check().map_err(|_| Broken)?;
+                drop(cookie);
+                self.conn.flush().map_err(|_| Broken)?;
                 loop {
                     if Instant::now() >= end {
                         return Err(Broken);
                     }
                     match self.conn.poll_for_event().map_err(|_| Broken)? {
+                        Some(Event::Error(error)) if error.sequence == sequence => return Err(Broken),
                         Some(Event::PropertyNotify(event))
                             if event.window == window
                                 && event.atom == self.names.property

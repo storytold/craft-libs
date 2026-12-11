@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use x11rb::NONE;
 use x11rb::protocol::xproto::{Atom, AtomEnum, Window};
 
-use super::x11::{Asked, AtomList, Broken, Names, Notify, Polled, Probe, Wire, reopened};
+use super::x11::{Asked, AtomList, Broken, Names, Notify, Polled, Probe, Wire, owner_for_copy, reopened};
 use crate::clipboard::reopen::{Asker, FIRST_WAIT, Reopen};
 
 /// Atoms past the predefined ones, as the server interns them.
@@ -229,6 +229,41 @@ fn a_late_answer_to_a_lost_request_is_not_taken() {
     assert_eq!(created.len(), 2);
     assert_ne!(created[1], first);
     assert_eq!(shared.requests(), vec![first, created[1]]);
+}
+
+#[test]
+fn an_answer_to_another_requestor_with_the_current_time_is_not_taken() {
+    let (shared, probe) = probe();
+    assert_eq!(probe.ask(), answered(&["image/png"]));
+    let window = shared.created()[0];
+    let time = shared.request_time.get() + 1;
+    shared.queue(notify(window + 1, NONE, time));
+    shared.holds(&[SVG]);
+    assert_eq!(probe.ask(), answered(&["image/svg+xml"]));
+    assert_eq!(shared.created(), vec![window]);
+}
+
+#[test]
+fn copy_reads_the_owner_during_a_targets_retry_wait() {
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let shared = Shared::new();
+    let opens = Cell::new(0);
+    let mut reopen = Reopen::new(&LOGGED);
+    shared.answers.set(Owner::Silent);
+    assert!(matches!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(Asked::Lost(_))));
+    assert!(check(&mut reopen, &shared, &opens).is_none());
+    let requests = shared.requests();
+    let read_owner = || Fake(Rc::clone(&shared)).owner().ok().flatten();
+    let owner = owner_for_copy(&mut reopen, || shared.clock.get(), || Some(Probe::new(Fake(Rc::clone(&shared)))), read_owner);
+    assert_eq!(owner, Some(OWNER));
+    shared.owner.set(Some(OWNER + 1));
+    assert_ne!(owner_for_copy(&mut reopen, || shared.clock.get(), || Some(Probe::new(Fake(Rc::clone(&shared)))), read_owner), owner);
+    assert_eq!(shared.requests(), requests);
+    assert!(check(&mut reopen, &shared, &opens).is_none());
+    shared.clock.set(shared.clock.get() + FIRST_WAIT);
+    shared.answers.set(Owner::Answers);
+    shared.holds(&[SVG]);
+    assert_eq!(check(&mut reopen, &shared, &opens).map(Probe::ask), Some(answered(&["image/svg+xml"])));
 }
 
 #[test]
