@@ -1,7 +1,7 @@
 use super::object::ink_name;
 use super::{
-    AltText, Anchor, Fill, Float, GradientFlip, GradientKind, InlineObject, PartRels, PathShape, Rgb, ShapeEffects, ShapeKind, W, Wrap, Writer, emu,
-    n, rt,
+    AltText, Anchor, Fill, Float, GradientFlip, GradientKind, InlineObject, MAX_DEPTH, PartRels, PathShape, Rgb, ShapeEffects, ShapeKind, W, Wrap,
+    Writer, emu, n, rt,
 };
 
 pub(super) struct DrawingInfo<'a> {
@@ -378,10 +378,6 @@ impl Writer<'_> {
     }
 }
 
-/// Tables inside a deleted text box are marked this many levels deep (deeper ones are written
-/// as they are: the bound only limits work on hostile nesting).
-const MAX_DELETED_TABLE_DEPTH: usize = 16;
-
 /// The blocks of a text box whose shape is deleted, with every run deleted by `del`: the box goes
 /// with its anchor, so its text is written in `w:del` / `w:delText`, where readers
 /// look for deleted text. Runs already deleted keep their own revision (a move source stays `w:moveFrom` / `w:t`).
@@ -419,7 +415,7 @@ fn deleted_blocks_memo(
                     });
                     std::sync::Arc::new(Block::Para(p))
                 }
-                Block::Table(t) if depth < MAX_DELETED_TABLE_DEPTH => {
+                Block::Table(t) if depth < MAX_DEPTH => {
                     let mut t = t.clone();
                     for c in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
                         c.blocks = deleted_blocks_memo(&c.blocks, del, depth + 1, memo);
@@ -737,5 +733,22 @@ mod deleted_blocks_tests {
         let inner = a.as_table().unwrap();
         let para = inner.rows[0].cells[0].blocks[0].as_para().unwrap();
         assert_eq!(para.props_at(0).del, Some(7));
+    }
+
+    #[test]
+    fn tables_nested_as_deep_as_the_writer_goes_are_marked_deleted() {
+        // Nest the leaf paragraph in as many tables as the writer writes (the reader keeps 24).
+        let mut block = para_block(Paragraph::with_text("leaf", Default::default()));
+        for _ in 0..super::MAX_DEPTH {
+            let mut t = Table::new(1, 1, 50.0);
+            t.rows[0].cells[0].blocks = vec![block];
+            block = Arc::new(Block::Table(t));
+        }
+        let out = deleted_blocks(&[block], 7, 0);
+        let mut cur = &out[0];
+        while let Some(t) = cur.as_table() {
+            cur = &t.rows[0].cells[0].blocks[0];
+        }
+        assert_eq!(cur.as_para().unwrap().props_at(0).del, Some(7));
     }
 }
