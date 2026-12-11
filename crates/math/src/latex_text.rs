@@ -220,13 +220,17 @@ fn math_alphabet(name: &str) -> Option<(MScr, bool)> {
     MATH_ALPHABETS.iter().find(|(n, _, _)| *n == name).map(|(_, scr, bold)| (*scr, *bold))
 }
 
+/// Export-only alphabets. `\mathtt` keeps only its argument on import, so it stays out of
+/// `MATH_ALPHABETS`; its monospace characters still need a command on export.
+const EXPORT_ALPHABETS: &[(&str, MScr, bool)] = &[("mathtt", MScr::Monospace, false)];
+
 /// The command and plain letter or digit of a math alphanumeric (`ℕ` is `\mathbb` and `N`), so
 /// the export names the alphabet rather than writing a character pdfLaTeX cannot typeset.
 fn math_alphabet_of(c: char) -> Option<(&'static str, char)> {
     if !matches!(c, '\u{2100}'..='\u{214F}' | '\u{1D400}'..='\u{1D7FF}') {
         return None;
     }
-    MATH_ALPHABETS.iter().find_map(|(name, scr, bold)| {
+    MATH_ALPHABETS.iter().chain(EXPORT_ALPHABETS).find_map(|(name, scr, bold)| {
         ('A'..='Z').chain('a'..='z').chain('0'..='9').find(|p| math_alnum(*p, *bold, false, *scr) == c).map(|p| (*name, p))
     })
 }
@@ -607,7 +611,9 @@ fn math_seq(t: &[MTok], pos: &mut usize, depth: usize, in_opt: bool) -> String {
                     n if math_alphabet(n).is_some() => {
                         let a = math_arg(t, pos, depth);
                         match math_alphabet(n) {
-                            Some((scr, bold)) => o.extend(a.chars().map(|c| math_alnum(c, bold, false, scr))),
+                            Some((scr, bold)) => {
+                                o.extend(a.chars().map(|c| if c.is_ascii_alphanumeric() { math_alnum(c, bold, false, scr) } else { c }))
+                            }
                             None => o.push_str(&a),
                         }
                     }
@@ -723,6 +729,10 @@ mod tests {
         {
             assert_eq!(linear_to_latex(linear), tex, "{linear}");
         }
+        // Monospace characters (from an equation's runs) export as `\mathtt`, never as raw Unicode.
+        assert_eq!(linear_to_latex("𝚡"), r"\mathtt{x}");
+        // A Greek letter in an alphabet command stays the letter, and exports as its command.
+        assert_eq!(linear_to_latex(&latex_to_linear(r"\mathbf{\alpha}")), r"\alpha");
         // Empty argument, and plain `\text` still keeps the letters as they are.
         assert_eq!(latex_to_linear(r"\mathbb{}x"), "x");
         assert_eq!(latex_to_linear(r"\text{N}"), "N");

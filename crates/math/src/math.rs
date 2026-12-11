@@ -578,7 +578,8 @@ fn lin_base(a: &[MNode], s: &mut String, depth: usize) {
     let operator = matches!(a, [MNode::Run(r)] if r.text.chars().all(crate::math_linear::is_boundary));
     let name = |r: &MRun| r.sty == Some(MSty::Plain) && crate::math_linear::FUNCTION_NAMES.contains(&r.text.as_str());
     // A number by the parser's rule (`1,000`, `2.5`, `.5`) is one item, so it stays bare too.
-    let number = matches!(a, [MNode::Run(r)] if is_number(&r.text));
+    // Only as written: a number set in an alphabet (`𝟏𝟐`) is no longer digits to the parser.
+    let number = matches!(a, [MNode::Run(r)] if is_number(&r.text) && inner == r.text);
     let letters = matches!(a, [MNode::Run(r)] if r.text.chars().nth(1).is_some() && !number && !name(r));
     // A base starting with a digit or `.` right after a digit, `.` or `,` would continue the number
     // before it (`1` then `23^4` is `123^4`), so it keeps its brackets: `1〖23〗^4`.
@@ -619,7 +620,9 @@ fn lin_script(a: &[MNode], s: &mut String, depth: usize) {
 fn lin_run(r: &MRun, s: &mut String) {
     let bold = matches!(r.sty, Some(MSty::Bold | MSty::BoldItalic));
     if !r.nor && (bold || r.scr != MScr::Roman) {
-        s.extend(r.text.chars().map(|c| math_alnum(c, bold, false, r.scr)));
+        // Only ASCII letters and digits: the export names those alphabets again, but has no way back
+        // from a bold Greek letter.
+        s.extend(r.text.chars().map(|c| if c.is_ascii_alphanumeric() { math_alnum(c, bold, false, r.scr) } else { c }));
     } else {
         s.push_str(&r.text);
     }
@@ -940,6 +943,23 @@ mod tests {
         assert_eq!(to_linear(&[MNode::Run(blackboard)]), "ℕ");
         assert_eq!(to_linear(&[MNode::Run(bold)]), "𝟏");
         assert_eq!(to_linear(&[run("N1")]), "N1");
+    }
+
+    /// A number set in an alphabet is no longer digits to the parser, so its script keeps the base
+    /// whole in brackets; letters and Greek stay as they were.
+    #[test]
+    fn script_base_in_an_alphabet_stays_grouped() {
+        let mut bold = MRun::new("12");
+        bold.sty = Some(MSty::Bold);
+        let node = MNode::Script { kind: ScriptKind::Sup, base: vec![MNode::Run(bold)], sub: Vec::new(), sup: vec![run("2")] };
+        let linear = to_linear(&[node]);
+        assert_eq!(linear, "〖𝟏𝟐〗^2");
+        let Some(MNode::Script { base, .. }) = parse_linear(&linear).first().cloned() else { panic!("not a script: {linear}") };
+        assert_eq!(to_linear(&base).chars().count(), 2, "the whole base kept");
+        // Greek has no way back to ASCII LaTeX, so it is not moved into the bold block.
+        let mut alpha = MRun::new("α");
+        alpha.sty = Some(MSty::Bold);
+        assert_eq!(to_linear(&[MNode::Run(alpha)]), "α");
     }
 
     #[test]
