@@ -15,7 +15,7 @@ pub struct Limits {
 }
 impl Default for Limits {
     fn default() -> Self {
-        Self { bytes: super::MAX_SBS_BYTES, event_bytes: 8 << 20, nodes: super::MAX_XML_NODES }
+        Self { bytes: super::MAX_SBS_BYTES, event_bytes: super::MAX_SBS_BYTES as usize, nodes: super::MAX_XML_NODES }
     }
 }
 
@@ -103,6 +103,23 @@ mod tests {
     use crate::PackageDocument;
     use craft_zip::{Compression, SeekableArchive, SeekableLimits, Writer};
     use std::io::{BufReader, Cursor};
+
+    #[test]
+    fn a_large_embedded_resource_accepted_by_the_dom_also_streams() {
+        let encoded = "AAAA".repeat((2 << 20) + 1);
+        let xml = format!("<package><resource><data>{encoded}</data></resource></package>");
+        let doc = PackageDocument::parse(xml.as_bytes()).unwrap();
+        let expected = doc.root().descendants().find(|n| n.has_tag_name("data")).unwrap().text().unwrap();
+        let mut len = 0;
+        visit(xml.as_bytes(), Limits::default(), |event| {
+            if let Event::Text(text) = event {
+                len += text.len();
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(len, expected.len());
+    }
 
     #[test]
     fn archive_round_trip_keeps_typed_ports_and_the_last_connection() {

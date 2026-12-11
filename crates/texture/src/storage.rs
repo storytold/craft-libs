@@ -2,6 +2,18 @@
 use super::{Image, ImageError, Kind, Limits};
 use std::sync::{Arc, OnceLock, Weak};
 
+/// Borrow the native samples of an immutable pixel plane without expanding packed codes.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug)]
+pub enum StoredSamples<'a> {
+    /// Floating-point channels in image order.
+    Float(&'a [f32]),
+    /// Eight-bit normalized channels.
+    U8(&'a [u8]),
+    /// Sixteen-bit normalized channels.
+    U16(&'a [u16]),
+}
+
 #[derive(Debug)]
 enum Samples {
     Float(Arc<Vec<f32>>),
@@ -86,6 +98,27 @@ impl ImageBacking {
 }
 
 impl Image {
+    /// Access the original samples, including after a client has requested a float view.
+    pub fn stored_samples(&self) -> StoredSamples<'_> {
+        match &self.data.samples {
+            Samples::Float(v) => StoredSamples::Float(v),
+            Samples::U8(v) => StoredSamples::U8(v),
+            Samples::U16(v) => StoredSamples::U16(v),
+        }
+    }
+
+    pub(super) fn samples_equal(&self, other: &Self) -> bool {
+        use StoredSamples::{Float, U8, U16};
+        match (self.stored_samples(), other.stored_samples()) {
+            (Float(a), Float(b)) => a == b,
+            (U8(a), U8(b)) => a == b,
+            (U16(a), U16(b)) => a == b,
+            (U8(a), U16(b)) | (U16(b), U8(a)) => a.iter().zip(b).all(|(&x, &y)| u16::from(x) * 257 == y),
+            (U8(a), Float(b)) | (Float(b), U8(a)) => a.iter().zip(b).all(|(&x, &y)| f32::from(x) / 255.0 == y),
+            (U16(a), Float(b)) | (Float(b), U16(a)) => a.iter().zip(b).all(|(&x, &y)| f32::from(x) / 65535.0 == y),
+        }
+    }
+
     /// A weak identity for caches that must release closed images.
     pub fn backing(&self) -> ImageBacking {
         ImageBacking(Arc::downgrade(&self.data))
@@ -151,27 +184,17 @@ impl Image {
     pub fn statistics(&self) -> Statistics {
         let gray = self.is_gray();
         *self.data.statistics[usize::from(!gray)].get_or_init(|| {
-            let mut sum = [0.0f64; 4];
-            let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
-            let mut normalized = true;
-            let mut portable_unorm = true;
-            for i in 0..self.data.len() {
-                let k = i % self.channels();
-                let v = self.data.channel(i);
-                sum[k] += f64::from(v);
-                normalized &= (0.0..=1.0).contains(&v);
-                portable_unorm &= v.to_bits() <= 1.0f32.to_bits() && !v.is_subnormal();
-                if k != 3 {
-                    lo = lo.min(v);
-                    hi = hi.max(v);
-                }
-            }
-            let mean = sum.map(|v| (v / (f64::from(self.w) * f64::from(self.h))) as f32);
+            let total = match self.stored_samples() {
+                StoredSamples::Float(v) => summarize(v, gray, |v| v),
+                StoredSamples::U8(v) => summarize(v, gray, |v| f32::from(v) / 255.0),
+                StoredSamples::U16(v) => summarize(v, gray, |v| f32::from(v) / 65535.0),
+            };
+            let mean = total.sum.map(|v| (v / (f64::from(self.w) * f64::from(self.h))) as f32);
             Statistics {
                 mean: if gray { [mean[0], mean[0], mean[0], 1.0] } else { mean },
-                range: if lo > hi { (0.0, 0.0) } else { (lo, hi) },
-                normalized,
-                portable_unorm,
+                range: if total.lo > total.hi { (0.0, 0.0) } else { (total.lo, total.hi) },
+                normalized: total.normalized,
+                portable_unorm: total.portable,
             }
         })
     }
@@ -206,9 +229,87 @@ impl Image {
     }
 }
 
+struct Totals {
+    sum: [f64; 4],
+    lo: f32,
+    hi: f32,
+    normalized: bool,
+    portable: bool,
+}
+
+impl Totals {
+    fn empty() -> Self {
+        Self { sum: [0.0; 4], lo: f32::INFINITY, hi: f32::NEG_INFINITY, normalized: true, portable: true }
+    }
+
+    fn scan<const CHANNELS: usize, T: Copy>(samples: &[T], decode: impl Fn(T) -> f32) -> Self {
+        let mut total = Self::empty();
+        for pixel in samples.as_chunks::<CHANNELS>().0 {
+            for (k, sample) in pixel.iter().enumerate() {
+                let v = decode(*sample);
+                total.sum[k] += f64::from(v);
+                total.normalized &= (0.0..=1.0).contains(&v);
+                total.portable &= v.to_bits() <= 1.0f32.to_bits() && !v.is_subnormal();
+                if k != 3 {
+                    total.lo = total.lo.min(v);
+                    total.hi = total.hi.max(v);
+                }
+            }
+        }
+        total
+    }
+
+    fn merge(mut self, other: Self) -> Self {
+        for (a, b) in self.sum.iter_mut().zip(other.sum) {
+            *a += b;
+        }
+        self.lo = self.lo.min(other.lo);
+        self.hi = self.hi.max(other.hi);
+        self.normalized &= other.normalized;
+        self.portable &= other.portable;
+        self
+    }
+}
+
+fn summarize<T: Copy + Sync>(samples: &[T], gray: bool, decode: impl Fn(T) -> f32 + Sync) -> Totals {
+    // Fixed, whole-pixel chunks give each layout the same reduction order at every thread count.
+    const CHUNK: usize = 16 * 1024;
+    let scan = |chunk: &[T]| if gray { Totals::scan::<1, _>(chunk, &decode) } else { Totals::scan::<4, _>(chunk, &decode) };
+    #[cfg(feature = "parallel")]
+    if samples.len() >= 4 * CHUNK {
+        use rayon::prelude::*;
+        let parts: Vec<_> = samples.par_chunks(CHUNK).map(scan).collect();
+        return parts.into_iter().fold(Totals::empty(), Totals::merge);
+    }
+    samples.chunks(CHUNK).map(scan).fold(Totals::empty(), Totals::merge)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn equality_borrows_codes_across_all_three_storage_types() {
+        let l = Limits::default();
+        let a = Image::from_unorm8(2, 1, Kind::Gray, vec![17, 255], &l).unwrap();
+        let b = Image::from_unorm16(2, 1, Kind::Gray, vec![17 * 257, 65535], &l).unwrap();
+        let f = Image::from_data(2, 1, Kind::Gray, vec![17.0 / 255.0, 1.0], &l).unwrap().with_integer_sampling(true);
+        let bytes = (a.storage_bytes(), b.storage_bytes());
+        assert!(a == b && b == f && f == a && a == a.clone());
+        let different = Image::from_unorm16(2, 1, Kind::Gray, vec![17 * 257 + 1, 65535], &l).unwrap();
+        assert_ne!(a, different);
+        assert_eq!((a.storage_bytes(), b.storage_bytes()), bytes);
+    }
+
+    #[test]
+    fn late_alpha_affects_portability_but_never_color_extrema() {
+        let mut samples = vec![0.5; 512 * 256 * 4];
+        *samples.last_mut().unwrap() = f32::from_bits(1);
+        let image = Image::from_data(512, 256, Kind::Color, samples, &Limits::default()).unwrap();
+        let stats = image.statistics();
+        assert!(stats.normalized && !stats.portable_unorm);
+        assert_eq!(stats.range, (0.5, 0.5));
+        assert!(stats.mean[3] < stats.mean[0]);
+    }
     #[test]
     fn packed_samples_keep_their_storage_through_sampling_and_inspection() {
         let im = Image::from_unorm16(2, 1, Kind::Color, vec![0, 1, 250, 400, 980, 1500, 4000, 65535], &Limits::default()).unwrap();

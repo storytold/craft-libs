@@ -39,7 +39,7 @@ fn probe_fallback(backend_name: &str, device_name: &str) -> DeviceCaps {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
 fn probe_caps_native() -> DeviceCaps {
-    native::with_instances(native::selected_backends(), native::probe_caps_on)
+    native::probe_selected()
 }
 
 /// Adapter-advertised limits, when an adapter is available; otherwise conservative defaults. This
@@ -98,12 +98,22 @@ mod native {
         })
     }
 
-    pub(super) fn with_instances<T>(selected: wgpu::Backends, open: impl FnOnce(&[wgpu::Instance]) -> T) -> T {
+    pub(super) fn with_instances<T>(selected: wgpu::Backends, open: impl Fn(&[wgpu::Instance]) -> T, preferred: impl Fn(&T) -> bool) -> T {
         // NVIDIA uses the same driver for EGL setup and Vulkan enumeration. Overlap can crash inside the driver.
         static DISCOVERY: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _guard = DISCOVERY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let instances: Vec<_> =
-            [selected - wgpu::Backends::GL, selected & wgpu::Backends::GL].into_iter().filter_map(instance_with_backends).collect();
+        let mut instances: Vec<_> = instance_with_backends(selected - wgpu::Backends::GL).into_iter().collect();
+        if selected.contains(wgpu::Backends::GL) {
+            if !instances.is_empty() {
+                let primary = open(&instances);
+                // Auto ranks a discrete GPU first, breaking ties by discovery order. GL follows
+                // native backends and cannot displace this choice. Other results need both inventories.
+                if preferred(&primary) {
+                    return primary;
+                }
+            }
+            instances.extend(instance_with_backends(wgpu::Backends::GL));
+        }
         open(&instances)
     }
 
@@ -143,7 +153,11 @@ mod native {
     }
 
     pub(crate) fn create_device() -> Option<(DeviceCaps, Backing)> {
-        with_instances(selected_backends(), create_device_on)
+        with_instances(
+            selected_backends(),
+            create_device_on,
+            |opened| matches!(opened, Some((_, Backing::Device(d))) if d.device.adapter_info().device_type == wgpu::DeviceType::DiscreteGpu),
+        )
     }
 
     pub(crate) fn backing_of(opened: &Opened) -> (DeviceCaps, Backing) {
@@ -158,12 +172,27 @@ mod native {
 
     /// The adapter `craft-gpu-device` would open for `Preference::Auto`, with its advertised
     /// limits and no features (no device was opened to grant any).
-    pub(crate) fn probe_caps_on(instances: &[wgpu::Instance]) -> DeviceCaps {
+    fn best_adapter(instances: &[wgpu::Instance]) -> Option<wgpu::Adapter> {
         let adapters: Vec<_> = instances.iter().flat_map(|instance| craft_gpu_device::list(instance, None).0).collect();
-        match craft_gpu_device::pick(&adapters, None, &Preference::Auto) {
-            Ok((adapter, _)) => DeviceCaps { features: Vec::new(), ..Capabilities::of_adapter(&adapter).into_device_caps() },
-            Err(_) => crate::probe_fallback("wgpu", "no-adapter"),
-        }
+        craft_gpu_device::pick(&adapters, None, &Preference::Auto).ok().map(|(a, _)| a)
+    }
+
+    fn advertised(adapter: Option<wgpu::Adapter>) -> DeviceCaps {
+        adapter.map_or_else(
+            || crate::probe_fallback("wgpu", "no-adapter"),
+            |a| DeviceCaps { features: Vec::new(), ..Capabilities::of_adapter(&a).into_device_caps() },
+        )
+    }
+
+    pub(crate) fn probe_selected() -> DeviceCaps {
+        advertised(with_instances(selected_backends(), best_adapter, |adapter| {
+            adapter.as_ref().is_some_and(|a| a.get_info().device_type == wgpu::DeviceType::DiscreteGpu)
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn probe_caps_on(instances: &[wgpu::Instance]) -> DeviceCaps {
+        advertised(best_adapter(instances))
     }
 }
 

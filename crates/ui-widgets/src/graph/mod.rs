@@ -593,9 +593,8 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
         for &i in &self.declared_wires {
             let wire = &self.wires[i];
             let Some(local) = cache.points(i) else { continue };
-            let points = local.iter().map(|p| *p + origin.to_vec2()).collect();
             let flags = if selected.is_some_and(|wires| wires.contains(&wire.id)) { Flags::SELECTED } else { Flags::empty() };
-            cx.in_body(WIRE.at(wire.id), HitShape::polyline(points, false))
+            cx.in_body(WIRE.at(wire.id), HitShape::shared_path(local.clone(), origin.to_vec2()))
                 .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK)
                 .priority(HitPriority::new(HitLevel::Edge, 0))
                 .flags(flags)
@@ -753,7 +752,7 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
             let color = if hot { cx.style.hot } else { state.resolve(&cx.style.wire) };
             // The zoom scales the stroke with the nodes; zoomed out, a wire still keeps one device pixel.
             let width = width.max(draw.width(StrokeWidth::Hairline) / self.zoom.scale.max(f32::EPSILON));
-            draw.stroke(&PaintShape::Path(points), DataWidth::points(width), color);
+            draw.stroke_path(points, DataWidth::points(width), color);
         }
     }
 
@@ -795,7 +794,31 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
         {
             return layout.clone();
         }
-        let rects = (0..source.len()).map(|at| self.positions.get(source.key(at).0 as usize).copied().unwrap_or(Rect::NOTHING)).collect();
-        SpatialLayout::new(rects)
+        let row = |at| self.positions.get(source.key(at).0 as usize).copied().unwrap_or(Rect::NOTHING);
+        let geometry = self.geometry.get();
+        if geometry.nodes.rows().len() == source.len() && geometry.nodes.rows().iter().enumerate().all(|(at, rect)| *rect == row(at)) {
+            return geometry.nodes.clone();
+        }
+        SpatialLayout::new((0..source.len()).map(row).collect())
+    }
+
+    fn item_layout_in_room(
+        &self,
+        previous: Option<SpatialLayout>,
+        source: &dyn ItemSource<NodeId>,
+        room: Vec2,
+        _: Option<Vec2>,
+        cx: &StyleCx<'_>,
+    ) -> SpatialLayout {
+        if self.row_layout.is_none()
+            && let Some(mut layout) = previous
+            && layout.rows().len() == source.len()
+        {
+            for at in 0..source.len() {
+                layout.set(at, self.positions.get(source.key(at).0 as usize).copied().unwrap_or(Rect::NOTHING));
+            }
+            return layout;
+        }
+        self.item_layout(source, room.x, cx)
     }
 }

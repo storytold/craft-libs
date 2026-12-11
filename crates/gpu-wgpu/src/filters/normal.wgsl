@@ -3,32 +3,38 @@
 fn height_normal(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= s.width || id.y >= s.height { return; }
     let i = id.y * s.width + id.x;
-    let h = source[i];
+    let h = source_at(i);
     let left = address(i32(id.x) - 1, s.width, (s.tile & 1u) != 0u);
     let above = address(i32(id.y) - 1, s.height, (s.tile & 2u) != 0u);
-    let nx = -(h - source[id.y * s.width + left]) * s.step_x;
-    let ny = (h - source[above * s.width + id.x]) * s.step_x;
+    let nx = -(h - source_at(id.y * s.width + left)) * s.step_x;
+    let ny = (h - source_at(above * s.width + id.x)) * s.step_x;
     let len = sqrt(nx * nx + ny * ny + 1.0);
     let green = select(ny, -ny, (s.tile & 4u) != 0u);
     let rgb = vec3<f32>(nx, green, 1.0) / len * 0.5 + 0.5;
-    // Native divide and square root may differ by a few ulps. At a stored-code boundary,
-    // deliver the original three heights in this same texel for exact host rounding.
-    // A zero slope always encodes exactly 0.5; a flat normal always has exact blue 1.
+    let mixed = s.source_bits == 16u && s.maximum == 255u;
+    // A U8 normal cannot hold three U16 correction heights. Share one exact height per texel
+    // in a packed suffix so a marked pixel can recover its own two neighbors on the host.
+    if mixed && i % 2u == 0u {
+        let next = min(i + 1u, s.width * s.height - 1u);
+        result[s.width * s.height + i / 2u] = u32(round(h * 65535.0)) | (u32(round(source_at(next) * 65535.0)) << 16u);
+    }
+    var codes = vec4<u32>(store_code(rgb.x), store_code(rgb.y), store_code(rgb.z), select(s.maximum, store_code(h), (s.tile & 8u) != 0u));
     if (nx != 0.0 && ambiguous(rgb.x)) || (green != 0.0 && ambiguous(rgb.y))
         || ((nx != 0.0 || green != 0.0) && ambiguous(rgb.z)) {
-        result[4u * i] = h;
-        result[4u * i + 1u] = source[id.y * s.width + left];
-        result[4u * i + 2u] = source[above * s.width + id.x];
-        result[4u * i + 3u] = -1.0;
-        return;
+        // Blue is always at least half intensity for this normal. Zero marks a correction
+        // without sacrificing any valid alpha. Same-precision heights fit in the other channels.
+        let scale = f32(s.maximum);
+        codes = vec4<u32>(u32(round(h * scale)), u32(round(source_at(id.y * s.width + left) * scale)), 0u,
+            u32(round(source_at(above * s.width + id.x) * scale)));
     }
-    result[4u * i] = store_channel(rgb.x);
-    result[4u * i + 1u] = store_channel(rgb.y);
-    result[4u * i + 2u] = store_channel(rgb.z);
-    result[4u * i + 3u] = select(1.0, store_channel(h), (s.tile & 8u) != 0u);
+    if s.maximum == 255u {
+        result[i] = codes.x | (codes.y << 8u) | (codes.z << 16u) | (codes.w << 24u);
+    } else {
+        result[2u * i] = codes.x | (codes.y << 16u);
+        result[2u * i + 1u] = codes.z | (codes.w << 16u);
+    }
 }
 
-
 fn ambiguous(v: f32) -> bool {
-    return store_channel(v - 0.000002) != store_channel(v + 0.000002);
+    return store_code(v - 0.000002) != store_code(v + 0.000002);
 }

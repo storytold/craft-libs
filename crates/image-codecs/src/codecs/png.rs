@@ -1249,8 +1249,12 @@ pub(crate) fn encode_to<W: Write>(out: W, src: &Image, plan: Plan, opts: &Encode
     let rows_per_band = band_rows(stride.max(src.width() as usize * plan.layout.channels() * plan.sample.bytes())) * encode_threads().min(8);
     let mut stream = PngRows::new(out, src, src.height(), opts)?;
     for chunk in src.data().chunks(rows_per_band.saturating_mul(stride)) {
-        let band = Image::from_raw(src.width(), (chunk.len() / stride) as u32, src.layout(), src.sample_type(), chunk.to_vec())?;
-        stream.push(&band)?;
+        if (src.layout(), src.sample_type()) == (plan.layout, plan.sample) {
+            stream.push_rows(chunk)?;
+        } else {
+            let band = Image::from_raw(src.width(), (chunk.len() / stride) as u32, src.layout(), src.sample_type(), chunk.to_vec())?;
+            stream.push(&band)?;
+        }
     }
     stream.finish()
 }
@@ -1567,14 +1571,26 @@ impl<W: Write> PngRows<W> {
         if band.width() != self.width {
             return Err(CodecError::InvalidImage(format!("a {} px wide band for a {} px wide image", band.width(), self.width)));
         }
-        let rows = self.rows.checked_add(band.height()).filter(|&r| r <= self.height);
+        if band.height() > self.height - self.rows {
+            return Err(CodecError::InvalidImage(format!("more than the image's {} rows", self.height)));
+        }
+        let img = band.converted(self.plan.layout, self.plan.sample);
+        self.push_rows(img.data())
+    }
+
+    /// Append complete native-endian rows in this stream's selected PNG layout and precision.
+    fn push_rows(&mut self, data: &[u8]) -> Result<(), CodecError> {
+        let stride = self.width as usize * self.plan.layout.channels() * self.plan.sample.bytes();
+        if !data.len().is_multiple_of(stride) {
+            return Err(CodecError::InvalidImage("incomplete PNG row".into()));
+        }
+        let rows = u32::try_from(data.len() / stride).ok().and_then(|n| self.rows.checked_add(n)).filter(|&r| r <= self.height);
         let Some(rows) = rows else {
             return Err(CodecError::InvalidImage(format!("more than the image's {} rows", self.height)));
         };
-        let img = band.converted(self.plan.layout, self.plan.sample);
         let at = self.pending.len();
-        self.pending.try_reserve(img.data().len()).map_err(|_| CodecError::encode(F, "not enough memory for a band of rows"))?;
-        self.pending.extend_from_slice(img.data());
+        self.pending.try_reserve(data.len()).map_err(|_| CodecError::encode(F, "not enough memory for a band of rows"))?;
+        self.pending.extend_from_slice(data);
         if self.plan.sample == SampleType::U16 {
             to_big_endian(self.pending.get_mut(at..).unwrap_or_default());
         }

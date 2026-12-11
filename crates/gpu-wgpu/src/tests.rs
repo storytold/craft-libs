@@ -339,7 +339,7 @@ fn device_status_surfaces_loss_even_with_nothing_pending() {
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
 #[test]
 fn native_workers_share_primary_drivers_and_own_separate_gl_contexts() {
-    let open = |backends| crate::native::with_instances(backends, |instances| instances.first().cloned());
+    let open = |backends| crate::native::with_instances(backends, |instances| instances.first().cloned(), |_| false);
     let enabled = wgpu::Instance::enabled_backend_features();
     let primary = crate::native::selected_backends() - wgpu::Backends::GL;
     let primary = if primary.is_empty() { enabled & wgpu::Backends::NOOP } else { primary };
@@ -354,7 +354,7 @@ fn native_workers_share_primary_drivers_and_own_separate_gl_contexts() {
 #[cfg(all(not(target_arch = "wasm32"), feature = "adapter-probe"))]
 #[test]
 fn no_compiled_backend_returns_no_instance() {
-    assert!(crate::native::with_instances(wgpu::Backends::empty(), |instances| instances.is_empty()));
+    assert!(crate::native::with_instances(wgpu::Backends::empty(), |instances| instances.is_empty(), |_| false));
 }
 
 /// Same two guarantees on a real device: empty buffers round-trip (the readback resolves without

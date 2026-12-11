@@ -50,7 +50,7 @@ pub mod mip;
 pub mod resample;
 mod storage;
 use storage::Backing;
-pub use storage::{ImageBacking, Statistics};
+pub use storage::{ImageBacking, Statistics, StoredSamples};
 
 use std::sync::Arc;
 
@@ -175,7 +175,7 @@ pub struct Image {
 /// compare as `f32` does, so an image holding NaN is unequal to every image, its clones included.
 impl PartialEq for Image {
     fn eq(&self, o: &Image) -> bool {
-        self.w == o.w && self.h == o.h && self.kind == o.kind && self.integer_sampling == o.integer_sampling && self.data() == o.data()
+        self.w == o.w && self.h == o.h && self.kind == o.kind && self.integer_sampling == o.integer_sampling && self.samples_equal(o)
     }
 }
 

@@ -87,6 +87,7 @@ struct Mirror {
     root: Element,
     doc: Document,
     nodes: HashMap<NodeId, (Node, Element)>,
+    parents: HashMap<NodeId, NodeId>,
     tree_root: Option<NodeId>,
     focus: Option<NodeId>,
     inbox: Rc<RefCell<Vec<ActionRequest>>>,
@@ -128,6 +129,7 @@ impl Mirror {
             root,
             doc,
             nodes: HashMap::new(),
+            parents: HashMap::new(),
             tree_root: None,
             focus: None,
             inbox: Default::default(),
@@ -152,12 +154,18 @@ impl Mirror {
                     "input" if element.dyn_ref::<HtmlTextAreaElement>().is_some() => {
                         element.dyn_ref::<HtmlTextAreaElement>().map(|el| (Action::SetValue, Some(ActionData::Value(el.value().into_boxed_str()))))
                     }
-                    "input" => element.dyn_ref::<HtmlInputElement>().map(|input| {
+                    "input" => element.dyn_ref::<HtmlInputElement>().and_then(|input| {
                         let value = match input.type_().as_str() {
-                            "range" | "number" => ActionData::NumericValue(input.value_as_number()),
+                            "range" | "number" => {
+                                let number = input.value_as_number();
+                                if !number.is_finite() {
+                                    return None;
+                                }
+                                ActionData::NumericValue(number)
+                            }
                             _ => ActionData::Value(input.value().into_boxed_str()),
                         };
-                        (Action::SetValue, Some(value))
+                        Some((Action::SetValue, Some(value)))
                     }),
                     "keydown" => event.dyn_ref::<KeyboardEvent>().and_then(|key| match key.key().as_str() {
                         "Enter" | " " if element.dyn_ref::<HtmlInputElement>().is_none() && element.dyn_ref::<HtmlTextAreaElement>().is_none() => {
@@ -194,12 +202,15 @@ impl Mirror {
         Some(host)
     }
     fn update(&mut self, update: &TreeUpdate) {
-        let mut topology = false;
+        let mut dirty = HashSet::new();
+        let mut replaced = Vec::new();
+        let mut detached = Vec::new();
+        let mut root_changed = false;
         if let Some(info) = &update.tree
             && self.tree_root != Some(info.root)
         {
-            self.tree_root = Some(info.root);
-            topology = true;
+            detached.extend(self.tree_root.replace(info.root));
+            root_changed = true;
         }
         let focused_before = self.doc.active_element().filter(|e| self.root.contains(Some(e)));
         for (id, node) in &update.nodes {
@@ -212,7 +223,7 @@ impl Mirror {
                 Some(el) => el,
                 None => {
                     let Ok(el) = self.doc.create_element(tag) else { continue };
-                    topology = true;
+                    replaced.push(*id);
                     if let Some((_, old)) = self.nodes.get(id) {
                         old.remove();
                     }
@@ -221,15 +232,56 @@ impl Mirror {
                     el
                 }
             };
-            topology |= self.nodes.get(id).is_none_or(|(old, _)| old.children() != node.children());
+            if self.nodes.get(id).is_none_or(|(old, _)| old.children() != node.children()) {
+                dirty.insert(*id);
+                if let Some((old, _)) = self.nodes.get(id) {
+                    for child in old.children() {
+                        self.parents.remove(child);
+                        detached.push(*child);
+                    }
+                }
+            }
             if !node.children().is_empty() && self.nodes.get(id).is_some_and(|(old, _)| old.children().is_empty()) {
                 el.set_text_content(None);
             }
             self.semantics(&el, node, input);
             self.nodes.insert(*id, (node.clone(), el));
         }
-        if topology {
-            self.reconcile();
+        for parent in &dirty {
+            if let Some((node, _)) = self.nodes.get(parent) {
+                self.parents.extend(node.children().iter().map(|child| (*child, *parent)));
+            }
+        }
+        for id in replaced {
+            if let Some(parent) = self.parents.get(&id) {
+                dirty.insert(*parent);
+            }
+            root_changed |= Some(id) == self.tree_root;
+            detached.push(id);
+            // A replacement element starts empty even when its AccessKit children are unchanged.
+            dirty.insert(id);
+        }
+        if root_changed && let Some((_, el)) = self.tree_root.and_then(|id| self.nodes.get(&id)) {
+            children(&self.root, std::iter::once(el));
+        }
+        for id in dirty {
+            if let Some((node, el)) = self.nodes.get(&id) {
+                children(el, node.children().iter().filter_map(|id| self.nodes.get(id).map(|(_, e)| e)));
+            }
+        }
+        while let Some(id) = detached.pop() {
+            if Some(id) != self.tree_root
+                && !self.parents.contains_key(&id)
+                && let Some((node, el)) = self.nodes.remove(&id)
+            {
+                el.remove();
+                for child in node.children() {
+                    if self.parents.get(child) == Some(&id) {
+                        self.parents.remove(child);
+                        detached.push(*child);
+                    }
+                }
+            }
         }
         let focus_changed = self.focus.replace(update.focus) != Some(update.focus);
         let active = self.doc.active_element();
@@ -292,9 +344,11 @@ impl Mirror {
             el.set_type(input);
             el.set_disabled(n.is_disabled());
             el.set_read_only(n.is_read_only());
-            for (name, value) in [("min", n.min_numeric_value()), ("max", n.max_numeric_value()), ("step", n.numeric_value_step())] {
+            for (name, value) in [("min", n.min_numeric_value()), ("max", n.max_numeric_value())] {
                 attr(e, name, value.map(|v| v.to_string()).as_deref());
             }
+            let step = n.numeric_value_step().map(|v| v.to_string());
+            attr(e, "step", step.as_deref().or_else(|| matches!(input, "range" | "number").then_some("any")));
             let value = if matches!(input, "range" | "number") {
                 n.numeric_value().map(|value| value.to_string()).unwrap_or_default()
             } else {
@@ -313,31 +367,6 @@ impl Mirror {
         } else if n.children().is_empty() {
             e.set_text_content(n.value().or(n.label()));
         }
-    }
-    fn reconcile(&mut self) {
-        let mut stack: Vec<_> = self.tree_root.into_iter().collect();
-        let mut live = HashSet::new();
-        if let Some((_, root)) = self.tree_root.and_then(|id| self.nodes.get(&id)) {
-            children(&self.root, std::iter::once(root));
-        }
-        while let Some(id) = stack.pop() {
-            if !live.insert(id) {
-                continue;
-            }
-            let Some((node, el)) = self.nodes.get(&id) else { continue };
-            if !node.children().is_empty() {
-                children(el, node.children().iter().filter_map(|id| self.nodes.get(id).map(|(_, e)| e)));
-                stack.extend_from_slice(node.children());
-            }
-        }
-        self.nodes.retain(|id, (_, el)| {
-            if live.contains(id) {
-                true
-            } else {
-                el.remove();
-                false
-            }
-        });
     }
 }
 fn children<'a>(parent: &Element, ordered: impl Iterator<Item = &'a Element>) {

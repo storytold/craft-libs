@@ -18,7 +18,7 @@ impl GeometryStore {
 #[derive(Debug, Default)]
 struct Curve {
     controls: Option<[Pos2; 4]>,
-    samples: OnceLock<Vec<Pos2>>,
+    samples: OnceLock<Arc<[Pos2]>>,
 }
 impl Curve {
     fn new(controls: Option<[Pos2; 4]>) -> Self {
@@ -27,9 +27,9 @@ impl Curve {
     fn bounds(&self) -> Rect {
         self.controls.as_ref().map_or(Rect::NOTHING, |p| Rect::from_points(p))
     }
-    fn points(&self) -> Option<&[Pos2]> {
+    fn points(&self) -> Option<&Arc<[Pos2]>> {
         let controls = self.controls?;
-        Some(self.samples.get_or_init(|| sampled(controls)))
+        Some(self.samples.get_or_init(|| sampled(controls).into()))
     }
 }
 pub(super) type IncomingPorts = Arc<HashMap<usize, (u64, PortRef)>>;
@@ -111,7 +111,7 @@ impl Geometry {
         self.wire_bounds.intersecting(area, &mut hits);
         hits
     }
-    pub(super) fn points(&self, i: usize) -> Option<&[Pos2]> {
+    pub(super) fn points(&self, i: usize) -> Option<&Arc<[Pos2]>> {
         self.curves.get(i)?.points()
     }
 }

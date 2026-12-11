@@ -109,7 +109,8 @@ impl StagedFile {
             };
             match renameat_with(&self.dir, &self.temp, &self.dir, &self.name, RenameFlags::NOREPLACE) {
                 Ok(()) => return Ok(()),
-                Err(Errno::NOSYS | Errno::OPNOTSUPP | Errno::INVAL) => {}
+                // Apple filesystems can return ENOTSUP separately from EOPNOTSUPP.
+                Err(error) if [Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::INVAL].contains(&error) => {}
                 Err(error) => return Err(error.into()),
             }
         }
