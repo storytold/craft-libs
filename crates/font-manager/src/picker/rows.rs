@@ -331,7 +331,8 @@ fn filter_summary(ui: &mut egui::Ui, filters: &FontFilters, sets: &[FamilySet<'_
     }
 }
 
-/// Class first, then toggles in icon order, followed by the optional host axes. Hidden classes still filter.
+/// Class first, then toggles in icon order, the optional host axes, then the Appearance properties. Hidden classes
+/// still filter.
 fn filtering_label(filters: &FontFilters, sets: &[Label], words: &FontPickerWords) -> Option<Label> {
     let mut labels = Vec::new();
     if let Some(class) = filters.class {
@@ -350,6 +351,7 @@ fn filtering_label(filters: &FontFilters, sets: &[Label], words: &FontPickerWord
         labels.push(script_label(script, words));
     }
     labels.extend_from_slice(sets);
+    labels.extend(property_labels(&filters.properties, words));
     if labels.is_empty() {
         None
     } else {
@@ -471,25 +473,62 @@ fn property_select<T: Copy + PartialEq>(ui: &mut egui::Ui, name: &Label, any: &L
     }
 }
 
+/// Each Appearance property's choices, named as its dropdown names them.
+struct PropertyChoices<'w> {
+    weights: [(Grade, &'w Label); 3],
+    widths: [(Grade, &'w Label); 3],
+    levels: [(Grade, &'w Label); 3],
+    cases: [(FontCase, &'w Label); 2],
+    figures: [(FontFigures, &'w Label); 2],
+}
+
+impl<'w> PropertyChoices<'w> {
+    fn new(words: &'w FontPickerWords) -> Self {
+        PropertyChoices {
+            weights: [(Grade::Low, &words.weight_light), (Grade::Medium, &words.weight_regular), (Grade::High, &words.weight_heavy)],
+            widths: [(Grade::Low, &words.width_narrow), (Grade::Medium, &words.width_normal), (Grade::High, &words.width_wide)],
+            levels: [(Grade::Low, &words.grade_low), (Grade::Medium, &words.grade_medium), (Grade::High, &words.grade_high)],
+            cases: [(FontCase::Standard, &words.case_standard), (FontCase::CapsOnly, &words.case_caps_only)],
+            figures: [(FontFigures::Lining, &words.figures_lining), (FontFigures::Oldstyle, &words.figures_oldstyle)],
+        }
+    }
+}
+
+/// The chosen Appearance properties, in the Appearance row's order, each as its name and its chosen value.
+fn property_labels(properties: &FontProperties, words: &FontPickerWords) -> Vec<Label> {
+    fn chosen<T: Copy + PartialEq>(name: &Label, slot: Option<T>, choices: &[(T, &Label)], words: &FontPickerWords) -> Option<Label> {
+        let value = choices.iter().find(|(choice, _)| Some(*choice) == slot)?.1;
+        Some(Label::from(words.filtering_property.fill(&[("property", name.as_str()), ("value", value.as_str())])))
+    }
+    let choices = PropertyChoices::new(words);
+    [
+        chosen(&words.weight, properties.weight, &choices.weights, words),
+        chosen(&words.width, properties.width, &choices.widths, words),
+        chosen(&words.height, properties.height, &choices.levels, words),
+        chosen(&words.contrast, properties.contrast, &choices.levels, words),
+        chosen(&words.case, properties.case, &choices.cases, words),
+        chosen(&words.figures, properties.figures, &choices.figures, words),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 /// The Appearance row: its heading when `heading`, then a dropdown each for weight, width, height, contrast, case
 /// and figures.
 fn property_rows(ui: &mut egui::Ui, properties: &mut FontProperties, heading: bool, words: &FontPickerWords) {
-    let weights = [(Grade::Low, &words.weight_light), (Grade::Medium, &words.weight_regular), (Grade::High, &words.weight_heavy)];
-    let widths = [(Grade::Low, &words.width_narrow), (Grade::Medium, &words.width_normal), (Grade::High, &words.width_wide)];
-    let levels = [(Grade::Low, &words.grade_low), (Grade::Medium, &words.grade_medium), (Grade::High, &words.grade_high)];
+    let choices = PropertyChoices::new(words);
     let any = &words.any_property;
-    let cases = [(FontCase::Standard, &words.case_standard), (FontCase::CapsOnly, &words.case_caps_only)];
-    let figures = [(FontFigures::Lining, &words.figures_lining), (FontFigures::Oldstyle, &words.figures_oldstyle)];
     Row::new().wrap(true).show(ui, |ui, _| {
         if heading {
             Text::new(words.appearance.clone()).show(ui);
         }
-        property_select(ui, &words.weight, any, &mut properties.weight, &weights);
-        property_select(ui, &words.width, any, &mut properties.width, &widths);
-        property_select(ui, &words.height, any, &mut properties.height, &levels);
-        property_select(ui, &words.contrast, any, &mut properties.contrast, &levels);
-        property_select(ui, &words.case, any, &mut properties.case, &cases);
-        property_select(ui, &words.figures, any, &mut properties.figures, &figures);
+        property_select(ui, &words.weight, any, &mut properties.weight, &choices.weights);
+        property_select(ui, &words.width, any, &mut properties.width, &choices.widths);
+        property_select(ui, &words.height, any, &mut properties.height, &choices.levels);
+        property_select(ui, &words.contrast, any, &mut properties.contrast, &choices.levels);
+        property_select(ui, &words.case, any, &mut properties.case, &choices.cases);
+        property_select(ui, &words.figures, any, &mut properties.figures, &choices.figures);
     });
 }
 

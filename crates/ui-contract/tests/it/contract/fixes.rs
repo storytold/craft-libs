@@ -167,6 +167,59 @@ impl Component for InertPointer {
     }
 }
 
+/// An inert leaf that keeps the `cx.rect` its `finish` sees.
+#[derive(Component)]
+struct InertRect<'a> {
+    #[common]
+    common: Common,
+    seen: &'a Cell<Option<Rect>>,
+}
+
+impl Component for InertRect<'_> {
+    const ROLE: Role = Role::BUTTON;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: InertRectStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(80.0, 30.0)
+    }
+
+    fn inert(&self) -> bool {
+        true
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        self.seen.set(Some(cx.rect));
+        cx.response.clone()
+    }
+}
+
+#[trial]
+fn an_inert_component_has_a_finite_rect_in_every_layout_direction_and_keeps_a_given_rect() {
+    let mut frames = Frames::new();
+    let mut checked = [false; 2];
+    for (i, layout) in [egui::Layout::right_to_left(egui::Align::Center), egui::Layout::bottom_up(egui::Align::Center)].into_iter().enumerate() {
+        frames.frame(vec![], |ui| {
+            ui.with_layout(layout, |ui| {
+                let (flowed, given) = (Cell::new(None), Cell::new(None));
+                InertRect { common: Common::new(), seen: &flowed }.show(ui);
+                let at = Rect::from_min_size(ui.max_rect().center(), Vec2::new(40.0, 20.0));
+                InertRect { common: Common::new(), seen: &given }.show_at(ui, at);
+                if !is_measuring(ui.ctx()) && !ui.is_sizing_pass() {
+                    assert!(flowed.get().is_some_and(|rect| rect.is_finite()), "{layout:?}: {:?}", flowed.get());
+                    assert_eq!(given.get(), Some(at), "{layout:?}");
+                    checked[i] = true;
+                }
+            });
+        });
+    }
+    assert_eq!(checked, [true; 2]);
+}
+
 #[trial]
 fn an_inert_bar_member_preserves_the_clip_and_the_next_siblings_visibility() {
     use craft_ui::contract::Scroll;

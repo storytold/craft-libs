@@ -1001,6 +1001,10 @@ pub struct PrintDialog<'a> {
     /// The printer-driver controls the panel offers.
     #[prop]
     driver: DriverControls,
+    /// The driver's paper in points, as the host last took it: with `DriverControls::Page`, Portrait or Landscape is
+    /// enabled for the turn it does not have yet.
+    #[prop(quantity = "paper size the printer driver reports, in points")]
+    page: Option<egui::Vec2>,
     /// The layout sets two-sided printing: the Two-sided row is left out.
     #[prop]
     duplex_by_layout: bool,
@@ -1013,6 +1017,9 @@ pub struct PrintDialog<'a> {
     /// Makes Print keep the dialog open and report its press in `PrintDialogOutput::held`.
     #[prop(vis = "pub(crate)")]
     hold_ok: bool,
+    /// Disables Done while a held answer waits for the app.
+    #[prop(vis = "pub(crate)")]
+    ok_waits: bool,
     /// Closes the dialog as Print in this pass: the host accepted the held answer.
     #[prop(vis = "pub(crate)")]
     finish_held: bool,
@@ -1046,6 +1053,9 @@ pub struct PrintDialogOutput {
     pub sheet: Option<usize>,
     /// Print Settings… was pressed this pass: the host opens the driver's own dialog.
     pub setup: bool,
+    /// Portrait (`false`) or Landscape (`true`) was pressed this pass (`DriverControls::Page`): the host turns the
+    /// driver settings.
+    pub turned: Option<bool>,
     /// The preview's page box as drawn this pass, in physical pixels: the size to render previews at. `None` before it
     /// is drawn.
     pub paper_px: Option<[u32; 2]>,
@@ -1090,10 +1100,12 @@ impl<'a> PrintDialog<'a> {
             preset_name: None,
             check_name: None,
             driver: DriverControls::None,
+            page: None,
             duplex_by_layout: false,
             preview_pager: None,
             printer_search: false,
             hold_ok: false,
+            ok_waits: false,
             finish_held: false,
             refusal: None,
         }
@@ -1125,10 +1137,12 @@ impl<'a> PrintDialog<'a> {
             mut preset_name,
             check_name,
             driver,
+            page,
             duplex_by_layout,
             preview_pager,
             printer_search,
             hold_ok,
+            ok_waits,
             finish_held,
             refusal,
         } = self;
@@ -1150,7 +1164,7 @@ impl<'a> PrintDialog<'a> {
         let titles: Vec<String> = sections.iter().map(|section| section.title.as_str().to_owned()).collect();
         let mut form = FormDialog::new(title, fields).ok_label(ok).ok_enabled(editor || (ready && !busy)).accept_stays_open(hold_ok).answers(answers);
         if !editor && !document {
-            form = form.extra_buttons([FooterButton::new(words.done.clone(), DialogRole::Other).stays_open(true)]);
+            form = form.extra_buttons([FooterButton::new(words.done.clone(), DialogRole::Other).stays_open(true).enabled(!ok_waits)]);
         }
         if let Some(opened) = opened {
             form = form.opened(opened);
@@ -1164,6 +1178,7 @@ impl<'a> PrintDialog<'a> {
         let mut paper_px = None;
         let mut preview_step = None;
         let mut printer_chosen = None;
+        let mut turned = None;
         let shown = form.show(ui, |ui, form, values| {
             moved = EditEvents::new();
             refresh = false;
@@ -1174,6 +1189,7 @@ impl<'a> PrintDialog<'a> {
             paper_px = None;
             preview_step = None;
             printer_chosen = None;
+            turned = None;
             // A measuring run closes nothing: the real run of the same pass makes the close.
             if finish_held && !craft_ui::runtime::measure::active(ui.ctx()) {
                 form.request_close_as(CloseReason::Activated);
@@ -1208,10 +1224,15 @@ impl<'a> PrintDialog<'a> {
                                 .destinations(destinations)
                                 .duplex_by_layout(duplex_by_layout)
                                 .inline(document)
-                                .printer_search(printer_search)
-                                .show(ui);
+                                .printer_search(printer_search);
+                            let panel = match page {
+                                Some(page) => panel.page(page),
+                                None => panel,
+                            }
+                            .show(ui);
                             refresh |= panel.refresh;
                             settings_clicked |= panel.settings_clicked;
+                            turned = panel.turned.or(turned);
                             if panel.printer_chosen.is_some() {
                                 printer_chosen = panel.printer_chosen;
                             }
@@ -1303,10 +1324,15 @@ impl<'a> PrintDialog<'a> {
                                                     .driver(driver)
                                                     .destinations(destinations)
                                                     .duplex_by_layout(duplex_by_layout)
-                                                    .printer_search(printer_search)
-                                                    .show(ui);
+                                                    .printer_search(printer_search);
+                                                let panel = match page {
+                                                    Some(page) => panel.page(page),
+                                                    None => panel,
+                                                }
+                                                .show(ui);
                                                 refresh |= panel.refresh;
                                                 settings_clicked |= panel.settings_clicked;
+                                                turned = panel.turned.or(turned);
                                                 if panel.printer_chosen.is_some() {
                                                     printer_chosen = panel.printer_chosen;
                                                 }
@@ -1420,6 +1446,7 @@ impl<'a> PrintDialog<'a> {
             presets: preset_events,
             sheet: stepped,
             setup,
+            turned,
             paper_px,
             preview_step,
             printer_chosen,
@@ -1454,10 +1481,10 @@ type NameFn = dyn Fn(&str) -> Option<PresetError> + Send;
 /// asks the app for a printer list with [`take_refresh`](Self::take_refresh) and takes the list
 /// with [`listen`](Self::listen).
 ///
-/// With [`held_ok`](Self::held_ok), Print files its answer for the app ([`take_ok`](Self::take_ok)) and waits disabled
-/// until [`answer_ok`](Self::answer_ok): `Ok` closes the dialog with the held answer at the next pass, `Err` shows the
-/// reason under the rows until a setting or a value changes, and [`release_ok`](Self::release_ok) takes the held answer
-/// back without a reason.
+/// With [`held_ok`](Self::held_ok), Print and Done file their answer for the app ([`take_ok`](Self::take_ok)). Both
+/// buttons are disabled while the answer waits. With [`answer_ok`](Self::answer_ok), `Ok` closes the dialog with the
+/// held answer at the next pass and `Err` shows the reason under the rows until a setting or a value changes.
+/// A refusal or a call to [`release_ok`](Self::release_ok) enables Done again.
 pub struct HostedPrint {
     id: DialogId,
     state: State,
@@ -1468,6 +1495,10 @@ pub struct HostedPrint {
     refresh: bool,
     /// The panel's Properties… press, not taken yet.
     settings_clicked: bool,
+    /// The driver's paper in points, for Portrait and Landscape.
+    page: Option<egui::Vec2>,
+    /// The Portrait or Landscape press, not taken yet.
+    turned: Option<bool>,
     /// The page box the preview drew, in physical pixels, not taken yet.
     paper_px: Option<[u32; 2]>,
     requests: HostRequests,
@@ -1518,6 +1549,8 @@ impl HostedPrint {
             moves: Vec::new(),
             refresh: true,
             settings_clicked: false,
+            page: None,
+            turned: None,
             paper_px: None,
             requests: HostRequests::new(),
             json_form: None,
@@ -1647,6 +1680,17 @@ impl HostedPrint {
         std::mem::take(&mut self.settings_clicked)
     }
 
+    /// The Portrait (`false`) or Landscape (`true`) press since the last call (`DriverControls::Page`): the app turns
+    /// the driver settings and sets the new page with [`set_page`](Self::set_page). Taken once.
+    pub fn take_turned(&mut self) -> Option<bool> {
+        self.turned.take()
+    }
+
+    /// The driver's paper in points, as the app last took it, for Portrait and Landscape (`DriverControls::Page`).
+    pub fn set_page(&mut self, page: Option<egui::Vec2>) {
+        self.page = page;
+    }
+
     /// The page box the preview drew, in physical pixels (width, height), for the app to render the preview at. It is
     /// filed in the pass that drew the preview and taken once: `None` until the next pass that draws it, and while the
     /// preview shows a message or a paper with no area.
@@ -1743,7 +1787,8 @@ impl HostedPrint {
         self.printer_chosen.take()
     }
 
-    /// Withdraws a held OK: OK is enabled again, the values are kept and no refusal line shows.
+    /// Withdraws a waiting answer and enables Done again. The dialog keeps its values and shows no refusal.
+    /// Print is enabled when a job can start.
     pub fn release_ok(&mut self) {
         self.held.withdraw();
     }
@@ -1860,8 +1905,8 @@ impl StackDialog for HostedPrint {
         self.state.poll(ui.ctx());
         let answers = if craft_ui::runtime::measure::active(ui.ctx()) { Vec::new() } else { self.requests.take_answers() };
         let finish_held = self.held.is_accepted();
-        // Print waits for the app's answer: a second press cannot file over the held one.
-        let ready = self.state.ready() && self.settings_valid && !self.held.is_waiting();
+        let ok_waits = self.held.is_waiting();
+        let ready = self.state.ready() && self.settings_valid && !ok_waits;
         let (busy, discovering) = (self.state.busy(), self.state.discovering());
         let refusal = self.held.refusal().map(|(reason, refused)| (reason.clone(), refused.settings.clone(), refused.fields.clone()));
         let mut dialog = PrintDialog::new(Bind::bound(&mut self.state.settings), &self.state.printers, Bind::bound(&mut self.fields))
@@ -1877,12 +1922,16 @@ impl StackDialog for HostedPrint {
             .duplex_by_layout(self.duplex_by_layout)
             .printer_search(self.printer_search)
             .hold_ok(self.hold)
+            .ok_waits(ok_waits)
             .finish_held(finish_held)
             .sheet_index(Bind::bound(&mut self.sheet_index))
             .section(Bind::bound(&mut self.section))
             .preset_name(Bind::bound(&mut self.preset_name));
         if let Some(sheet) = &self.sheet {
             dialog = dialog.sheet(sheet);
+        }
+        if let Some(page) = self.page {
+            dialog = dialog.page(page);
         }
         if let Some(message) = &self.message {
             dialog = dialog.message(message.clone());
@@ -1903,8 +1952,21 @@ impl StackDialog for HostedPrint {
             dialog = dialog.check_name(move |name| check(name));
         }
         let shown = dialog.show(ui);
-        let PrintDialogOutput { closed, finish, moved, refresh, settings_clicked, paper_px, requests, presets, setup, printer_chosen, held, .. } =
-            shown;
+        let PrintDialogOutput {
+            closed,
+            finish,
+            moved,
+            refresh,
+            settings_clicked,
+            paper_px,
+            requests,
+            presets,
+            setup,
+            turned,
+            printer_chosen,
+            held,
+            ..
+        } = shown;
         self.moves.extend(moved);
         if paper_px.is_some() {
             self.paper_px = paper_px;
@@ -1913,6 +1975,7 @@ impl StackDialog for HostedPrint {
         self.setup |= setup;
         self.preset_events.extend(presets);
         self.settings_clicked |= settings_clicked;
+        self.turned = turned.or(self.turned);
         if printer_chosen.is_some() {
             self.printer_chosen = printer_chosen;
         }
@@ -1924,8 +1987,16 @@ impl StackDialog for HostedPrint {
         }
         self.requests.extend(requests);
         match (finish, closed) {
+            (_, Some(CloseReason::Activated)) if finish_held => Some(self.held.finish().map_or(DialogResult::Cancel, DialogResult::Ok)),
+            (Some(PrintFinish::Done), Some(_)) if self.hold => Some(DialogResult::Cancel),
+            // A held dialog files Done for the app, as `choice: "done"` does, and closes once the app accepts it.
+            (Some(PrintFinish::Done), _) if self.hold => {
+                if !self.held.is_waiting() {
+                    self.held.file(self.answer(PrintFinish::Done));
+                }
+                None
+            }
             (Some(finish), _) => Some(DialogResult::Ok(self.answer(finish))),
-            (None, Some(CloseReason::Activated)) if finish_held => Some(self.held.finish().map_or(DialogResult::Cancel, DialogResult::Ok)),
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
         }

@@ -339,7 +339,8 @@ pub(crate) struct WellLook {
 /// a face paints over the checker.
 ///
 /// A ring well shows a solid paint through [`paint_ring`]; any other paint fills the well, the hole inside the band
-/// is filled with the surface the well sits on, and the band gets a solid ring's outlines.
+/// is filled with the surface the well sits on, and the band gets a solid ring's outlines. The No Color diagonal runs
+/// across the whole well, the ring's hole included.
 pub(crate) fn paint_well(ui: &mut PaintUi<'_>, cx: &Cx<'_, impl craft_ui::contract::ContentPainter>, well: Rect, paint: &Paint, style: &WellLook) {
     let rest = StateSet::new(State::Rest, Flags::empty(), StateMix::new(0.0, 0.0, 0.0));
     if let (true, Paint::Solid(color)) = (style.ring, paint) {
@@ -356,11 +357,7 @@ pub(crate) fn paint_well(ui: &mut PaintUi<'_>, cx: &Cx<'_, impl craft_ui::contra
             ui.draw().data_fill(&shape, DataColor::new(Color32::from(*color)));
         }
         Paint::None => {
-            let draw = ui.draw();
-            draw.fill(&shape, style.none_fill);
-            let inner = well.shrink(style.height * DIAGONAL_INSET_IN_HEIGHTS);
-            let (from, to) = if cx.flow.is_rtl() { (inner.right_bottom(), inner.left_top()) } else { (inner.left_bottom(), inner.right_top()) };
-            draw.stroke(&PaintShape::Path(vec![from, to]), StrokeWidth::Medium, style.none_mark);
+            ui.draw().fill(&shape, style.none_fill);
         }
         Paint::Gradient(preview) => {
             painter.checker(well);
@@ -392,6 +389,12 @@ pub(crate) fn paint_well(ui: &mut PaintUi<'_>, cx: &Cx<'_, impl craft_ui::contra
         paint_ring_edges(&ui.draw(), well, None, &style.swatch, &rest, style.radius);
     } else {
         ui.draw().stroke(&shape, StrokeWidth::Thin, style.edge);
+    }
+    // The No Color diagonal is drawn last, over a ring well's hole and outlines, so the whole line shows.
+    if matches!(paint, Paint::None) {
+        let inner = well.shrink(style.height * DIAGONAL_INSET_IN_HEIGHTS);
+        let (from, to) = if cx.flow.is_rtl() { (inner.right_bottom(), inner.left_top()) } else { (inner.left_bottom(), inner.right_top()) };
+        ui.draw().stroke(&PaintShape::Path(vec![from, to]), StrokeWidth::Medium, style.none_mark);
     }
 }
 
