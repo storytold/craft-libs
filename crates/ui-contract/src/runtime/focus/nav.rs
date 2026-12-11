@@ -286,7 +286,10 @@ impl State {
         if moved {
             self.arrived = Some((self.frame, stop.key(), origin));
             // This is the event source; held focus and pointer/removal moves are not keyboard arrivals.
-            self.own_arrival = matches!(origin, FocusOrigin::Request | FocusOrigin::Open).then(|| stop.key());
+            let asked = matches!(origin, FocusOrigin::Request | FocusOrigin::Open);
+            self.own_arrival = asked.then(|| stop.key());
+            // A focus move that an app command's key made shows where the focus went.
+            self.visible |= asked && self.keyed;
         }
         self.focused.insert(stop.root, stop.key());
         self.focus_now = Some(stop.root);
@@ -954,10 +957,12 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
         Initial::Field => Initial::FirstField,
         initial => initial,
     };
-    let in_body = (initial == Initial::FirstField)
+    let in_body = matches!(initial, Initial::FirstField | Initial::Control)
         .then(|| {
             let body = Lists { stops: &stops[..body.unwrap_or(stops.len()).min(stops.len())], ..lists };
-            body.entries(|_| true, true).into_iter().next().map(|entry| entry.arrival().clone())
+            let mut entries = body.entries(|_| true, true).into_iter().map(|entry| entry.arrival().clone());
+            // `Control` passes over the fields a key types into.
+            entries.find(|rec| initial != Initial::Control || !rec.stop.text)
         })
         .flatten();
     let pick = match initial {
@@ -968,6 +973,7 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
             stops.iter().find(|rec| rec.stop.text && !rec.stop.press_only).or_else(|| stops.iter().find(|rec| rec.stop.default)).or(in_body.as_ref())
         }
         Initial::Key(name) => stops.iter().find(|rec| rec.stop.name == Some(name)),
+        Initial::Control => in_body.as_ref(),
         _ => None,
     };
     match pick.cloned() {
@@ -1051,6 +1057,7 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
         root: stop.as_ref().filter(|stop| stop.root != stop.id && !stop.text).map(|stop| stop.root),
         menu: state.focused_menu_level(),
         pages: stop.as_ref().is_some_and(|stop| stop.role.pages),
+        typed: stop.as_ref().is_some_and(|stop| stop.keys.owner == craft_behavior::OwnerClass::Text || stop.role.type_ahead || stop.role.digits),
         keys,
         menu_bar: std::mem::take(&mut state.menu_bar),
         menu_bar_by_claim: std::mem::take(&mut state.menu_bar_by_claim),
