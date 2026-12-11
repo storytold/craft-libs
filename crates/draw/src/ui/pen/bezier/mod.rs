@@ -359,6 +359,7 @@ impl Item {
 
     fn priority(&self) -> HitPriority {
         match self.kind {
+            Kind::Anchor if !self.shown => HitPriority::new(HitLevel::Handle, POINT_SUB - 1),
             Kind::Handle(_) | Kind::Anchor => HitPriority::new(HitLevel::Handle, POINT_SUB),
             Kind::Segment => HitPriority::new(HitLevel::Edge, 0),
         }
@@ -1024,7 +1025,8 @@ impl<'a> BezierOverlay<'a> {
     fn marquee_target(&self, paths: &[EditPath], view: &ObjectView, origin: Pos2, reach: f32) -> Target {
         let shown = shown_handles(paths, self.selection, &SelectedAnchors::of(self.selection), self.handles, view);
         let anchors = paths.iter().map(EditPath::anchor_count).sum::<usize>() <= MAX_ANCHORS;
-        if let Some(BezierHit::Fill { path }) = hit_test::hit_in(paths, &shown, anchors, self.body_drag, view, origin, reach)
+        if let Some(BezierHit::Fill { path }) =
+            hit_test::hit_in(paths, &shown, anchors.then_some(self.selection), self.body_drag, view, origin, reach)
             && let Some(entry) = Self::path(paths, path)
         {
             return Target::Anchors { path, anchors: entry.knot_refs().collect(), from: view.to_object(origin) };

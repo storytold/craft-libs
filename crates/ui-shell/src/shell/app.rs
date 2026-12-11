@@ -232,13 +232,9 @@ impl<A: ShellApp> eframe::App for Driver<A> {
 /// root's.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn native_options(spec: &AppSpec) -> eframe::NativeOptions {
-    use craft_behavior::placement::place;
     use craft_window::policy::apply;
-    use craft_window::restore::MAIN;
     use egui::{Pos2, ViewportBuilder};
-    let saved = spec.placement.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(MAIN);
-    // The monitors are not known before the window exists, so the saved geometry is kept as it is.
-    let placed = place(saved.as_ref(), &[], None, &spec.defaults);
+    let placed = root_placement(spec);
     let scale = placed.scale.max(f32::EPSILON);
     if spec.windowless_root {
         // No window is created for the root; the builder only names the app.
@@ -266,6 +262,55 @@ pub fn native_options(spec: &AppSpec) -> eframe::NativeOptions {
     eframe::NativeOptions { viewport, event_loop_builder: event_loop_hook(spec), ..eframe::NativeOptions::default() }
 }
 
+/// The root window's saved placement, else the defaults. The monitors are not known before the window exists, so the
+/// saved geometry is kept as it is.
+#[cfg(not(target_arch = "wasm32"))]
+fn root_placement(spec: &AppSpec) -> craft_behavior::placement::Placement {
+    use craft_behavior::placement::place;
+    use craft_window::restore::MAIN;
+    let saved = spec.placement.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(MAIN);
+    place(saved.as_ref(), &[], None, &spec.defaults)
+}
+
+/// Moves the opened `window` to `placement`'s saved position, in the space [`Placement::outer_position`] gives for the
+/// running system, then maximizes it again when it was saved maximized and gives it the saved size otherwise. macOS
+/// opens a new window on the primary display whatever position it is created at, so a window saved on another display
+/// moves there only now. Nothing moves where no position is saved (Wayland) or the window was saved full screen.
+/// The restore fits the saved position and size when the display coordinates can be compared.
+/// Without comparable display coordinates, the window keeps its startup size.
+///
+/// [`Placement::outer_position`]: craft_behavior::placement::Placement::outer_position
+#[cfg(not(target_arch = "wasm32"))]
+pub fn restore_position(window: &winit::window::Window, placement: &craft_behavior::placement::Placement) {
+    let defaults = Defaults::new(placement.normal.size, [0.0; 2]);
+    restore_position_with_defaults(window, placement, &defaults);
+}
+
+/// The function restores the window's saved placement using the application's minimum size and screen room.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn restore_position_with_defaults(window: &winit::window::Window, placement: &craft_behavior::placement::Placement, defaults: &Defaults) {
+    use craft_behavior::placement::OuterPosition;
+    use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
+    if placement.fullscreen {
+        return;
+    }
+    let listed = embed::window_monitors(window);
+    let monitors = craft_window::system::ListingWindows::new(move || listed.clone()).monitors();
+    let placement = craft_behavior::placement::place(Some(placement), &monitors, None, defaults);
+    match placement.outer_position(craft_host::target::Os::current()) {
+        Some(OuterPosition::Points([x, y])) => window.set_outer_position(LogicalPosition::new(x, y)),
+        Some(OuterPosition::Pixels([x, y])) => window.set_outer_position(PhysicalPosition::new(x, y)),
+        _ => return,
+    }
+    // A move takes a maximized window out of that state on Windows, so it is maximized again on the display it moved to.
+    if placement.maximized {
+        window.set_maximized(true);
+    } else if !monitors.is_empty() {
+        let [width, height] = placement.normal.size;
+        let _ = window.request_inner_size(LogicalSize::new(width, height));
+    }
+}
+
 fn prefer_x11() -> bool {
     craft_host::target::prefer_x11()
 }
@@ -287,6 +332,12 @@ fn create<A: ShellApp + 'static>(
     make: impl FnOnce(&Context) -> A + 'static,
 ) -> impl FnOnce(&eframe::CreationContext<'_>) -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
     move |cc| {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !spec.windowless_root
+            && let Some(window) = cc.winit_window()
+        {
+            restore_position_with_defaults(window, &root_placement(&spec), &spec.defaults);
+        }
         let ctx = cc.egui_ctx.clone();
         let system = crate::runtime::env::SystemReader::start(move || ctx.request_repaint());
         let mut install = InstallSpec::new(spec.shell_info, spec.window_system).placement(spec.placement).system(system).app_id(spec.app_id.clone());
