@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-flow, craft-rtf: RTF writes paragraph spacing as the paragraph resolves
+
+- `FlowOpts::spacing` makes `Para::spacing` hold what each paragraph resolves to in its document: the document
+  defaults, the table style's paragraph properties in a table cell, the style chain and the paragraph's own formatting
+  (space before and after, line spacing, left and right indents, first-line or hanging indent). A list paragraph leaves
+  its indents to the list. It is off by default, so `from_doc` and its other consumers still see only what a paragraph
+  sets itself.
+- `craft_rtf::doc::export` sets it and writes `\sb \sa \sl \slmult \li \ri \fi` from those values; reading the RTF
+  back gives the same spacing. The HTML clipboard fragment's line height and table cell spacing are #6229.
+
 ### X11 tool windows stay off the taskbar
 
 - Repinned egui at `131f0f905fe8836407e92f2d7a3628133e2bcb6e`, the head of egui's `next` branch and

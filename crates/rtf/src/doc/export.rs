@@ -636,26 +636,7 @@ impl Writer {
 
     /// Previous direct layout values belong inside oldpprops, after the style defaults.
     fn old_para_ctl(&mut self, p: &Para, intbl: bool) -> String {
-        use craft_wordmodel::props::LineSpacing;
-
         let mut out = self.para_ctl(p, intbl);
-        for (word, value) in
-            [("sb", p.spacing.before), ("sa", p.spacing.after), ("li", p.spacing.left), ("ri", p.spacing.right), ("fi", p.spacing.first)]
-        {
-            if let Some(value) = value {
-                let twips = (f64::from(value) * 20.0).round() as i32;
-                out.push_str(&format!("\\{word}{twips}"));
-            }
-        }
-        if let Some(line) = p.spacing.line {
-            let (value, multiple) = match line {
-                LineSpacing::Multiple(value) => (f64::from(value) * 240.0, 1),
-                LineSpacing::Exactly(value) => (-f64::from(value).abs().max(0.7) * 20.0, 0),
-                LineSpacing::AtLeast(value) => (f64::from(value).abs() * 20.0, 0),
-            };
-            let value = value.round() as i32;
-            out.push_str(&format!("\\sl{value}\\slmult{multiple}"));
-        }
         self.paragraph_borders(p, &mut out);
         out
     }
@@ -712,6 +693,9 @@ impl Writer {
             Kind::Title => out.push_str("\\sa80\\fs56"),
             Kind::Normal => {}
         }
+        // The paragraph's own spacing and indents (as it resolves in its document) win over the
+        // kind's: a later control word replaces an earlier one.
+        out.push_str(&spacing_words(&p.spacing));
         out
     }
 
@@ -869,6 +853,28 @@ impl Writer {
     }
 }
 
+/// A paragraph's spacing, line spacing and indents as RTF control words (twips).
+fn spacing_words(sp: &model::Spacing) -> String {
+    use craft_wordmodel::props::LineSpacing;
+    let mut out = String::new();
+    for (word, value) in [("sb", sp.before), ("sa", sp.after), ("li", sp.left), ("ri", sp.right), ("fi", sp.first)] {
+        if let Some(value) = value.filter(|v| v.is_finite()) {
+            let twips = (f64::from(value.clamp(-1584.0, 1584.0)) * 20.0).round() as i32;
+            out.push_str(&format!("\\{word}{twips}"));
+        }
+    }
+    if let Some(line) = sp.line {
+        let (value, multiple) = match line {
+            LineSpacing::Multiple(value) if value.is_finite() => (f64::from(value.clamp(0.0, 132.0)) * 240.0, 1),
+            LineSpacing::Exactly(value) if value.is_finite() => (-f64::from(value.abs().min(1584.0)).max(0.7) * 20.0, 0),
+            LineSpacing::AtLeast(value) if value.is_finite() => (f64::from(value.abs().min(1584.0)) * 20.0, 0),
+            _ => return out,
+        };
+        out.push_str(&format!("\\sl{}\\slmult{multiple}", value.round() as i32));
+    }
+    out
+}
+
 fn level_def(ordered: bool, l: usize) -> String {
     let indent = 720 * (l + 1);
     if ordered {
@@ -905,7 +911,7 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
         None => (None, Vec::new()),
     };
     let doc = marked.as_ref().unwrap_or(doc);
-    let flow = model::from_doc_tracked(doc);
+    let flow = model::from_doc_with(doc, model::FlowOpts { tracked: true, spacing: true, ..Default::default() });
     let base_font = doc.styles.default_chr.font.clone().unwrap_or_else(|| craft_wordmodel::styles::BODY_FONT.to_string());
     let mut w = Writer { marks, t: Tables::new(base_font), lists: Vec::new(), authors: None, base: Fmt::default(), sections: Vec::new(), sect_i: 0 };
     let mut body = String::new();

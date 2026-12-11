@@ -486,6 +486,11 @@ pub struct FlowOpts {
     pub chars: bool,
     /// Paragraph formatting beyond the [`Para`] fields ([`Para::extra`]).
     pub paras: bool,
+    /// [`Para::spacing`] as the paragraph resolves in its document (document defaults, the table
+    /// style's paragraph formatting in a cell, the style chain, its own formatting; a list
+    /// paragraph leaves its indents to the list), for a format that doesn't carry the document's
+    /// styles. Otherwise it holds only what the paragraph sets itself.
+    pub spacing: bool,
     /// Lists with their identity and labels ([`ListInfo::list`], [`ListInfo::label`]; otherwise
     /// consecutive items form one list in the default look of its kind).
     pub lists: bool,
