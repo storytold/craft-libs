@@ -217,6 +217,29 @@ fn screenshot_params(mut params: Value) -> Value {
     }
 }
 
+/// The future [`reply`] returns: the reply's value.
+pub type ReplyFuture = Pin<Box<dyn Future<Output = Value>>>;
+
+/// How often a [`reply`] future reads its receiver while the app has not answered, in milliseconds.
+pub const REPLY_POLL_MS: f64 = 10.0;
+
+/// A reply future over `rx`: it reads `rx` when polled and, while the app has not answered, again every
+/// [`REPLY_POLL_MS`]. A dropped sender resolves to `{"ok": false, "error": "request dropped"}`.
+pub fn reply(rx: std::sync::mpsc::Receiver<Value>) -> ReplyFuture {
+    let mut next: Option<Timeout> = None;
+    Box::pin(std::future::poll_fn(move |cx| match rx.try_recv() {
+        Ok(value) => Poll::Ready(value),
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => Poll::Ready(json!({"ok": false, "error": "request dropped"})),
+        Err(std::sync::mpsc::TryRecvError::Empty) => {
+            let timer = Timeout::new(REPLY_POLL_MS);
+            *timer.waker.borrow_mut() = Some(cx.waker().clone());
+            // The timer before this one, fired or not, is cleared as it is dropped.
+            drop(next.replace(timer));
+            Poll::Pending
+        }
+    }))
+}
+
 /// A timer for one call: `fired` turns true `ms` milliseconds from now and wakes the call. Dropping
 /// it clears the timer (harmless once fired) and frees the timer's callback, so a call leaves
 /// nothing behind. The timer comes from `setTimeout` on the global object, reached through

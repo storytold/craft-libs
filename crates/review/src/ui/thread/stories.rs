@@ -13,6 +13,9 @@ use crate::comments::{CommentAnchor, CommentMessage, CommentThread, ThreadId};
 
 const NOW: i64 = 90_000;
 
+/// The canvas viewport room in the point-and-area comment story.
+const CANVAS_ROOM: Vec2 = vec2(335.0, 205.0);
+
 fn thread() -> CommentThread {
     let message = |author: &str, text: &str, created: i64| CommentMessage {
         author: author.into(),
@@ -71,7 +74,7 @@ fn point_and_area_threads_on_a_canvas(ui: &mut Ui, data: &mut StoryData) -> Stor
     let pan_changed = clicked(&Button::new(if *panned { "Reset pan" } else { "Pan right" }).show(ui));
     *panned ^= pan_changed;
     let center = Point::new(if *panned { 125.0 } else { 145.0 }, 85.0);
-    let (room, _) = ui.allocate_exact_size(vec2(335.0, 205.0), Sense::hover());
+    let (room, _) = ui.allocate_exact_size(CANVAS_ROOM, Sense::hover());
     let view = CanvasView::new(room, center, zoom);
     let mut canvas = ui.new_child(UiBuilder::new().id_salt("comment_canvas").max_rect(room));
     canvas.set_clip_rect(room.intersect(ui.clip_rect()));

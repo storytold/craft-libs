@@ -27,11 +27,11 @@ No default features. The shared types (`AudioBuffer`, `AudioInfo`, `ChannelLayou
 | Feature | Provides | Pulls in |
 |---|---|---|
 | `decode` | `decode`, `probe`, `Decoder`, `tracks`, `TrackDecoder`; every format in [Format support](#format-support) | `decode-native`, `symphonia` |
-| `decode-native` | the same, native formats only (others are `Unsupported`); `wav_pcm`, `aiff_pcm` (a file's integer PCM bit for bit, as `RawPcm`) | the six decoders below, craft-media `isobmff`/`matroska`/`ogg`, `log` |
+| `decode-native` | the same, native formats only (others are `Unsupported`); `wav_pcm`, `aiff_pcm` (a file's integer PCM bit for bit, as `RawPcm`) | the seven decoders below, craft-media `isobmff`/`matroska`/`ogg`, `log` |
 | `symphonia` | the fallback for formats with no native decoder; turning it on is the same as `decode` | `decode-native`, symphonia |
 | `encode` | every encoder, and every format of `encode` and `FileEncoder` | `lossless-encode`, `aac-encode`, `alac-encode`, `ac3-encode`, `eac3-encode`, `mp3-encode`, `opus-encode`, `vorbis-encode` |
 | `lossless-encode` | WAV, AIFF and FLAC writing | `pcm-encode`, `flac-encode` |
-| `pcm-encode` | `encode`, `FileEncoder` for WAV and AIFF; `wav_float_header`; `pcm_wav_file`, `pcm_wav_header`, `pcm_aiff_file`, `pcm_aiff_header` (minimal files around integer PCM bytes, for essence embedded in AAF / OMF) | none |
+| `pcm-encode` | `encode`, `FileEncoder` for WAV and AIFF; `wav_float_header`, `wav_float_header_with_bwf`; `repair_wav` (size fields of a WAV left unfinished by a crash); `pcm_wav_file`, `pcm_wav_header`, `pcm_aiff_file`, `pcm_aiff_header` (minimal files around integer PCM bytes, for essence embedded in AAF / OMF) | none |
 | `flac-decode` | `flac::decode` (whole `.flac` files) and `flac::Decoder` (single frames, for callers that demux FLAC themselves); native, CRC-checked, 4 to 32 bits. `decode` still uses symphonia for FLAC files | none |
 | `flac-encode` | `encode`, `FileEncoder` for FLAC; `flac::Encoder`, the packet encoder for callers that mux FLAC themselves | craft-media `bitstream` |
 | `aac-decode`, `aac-encode` | `aac::Decoder`, `aac::Encoder`; with `aac-decode`, `aac::latm_config` / `latm_split` for LOAS / LATM frames (AAC in MPEG transport streams); with `aac-encode`, `encode`, `FileEncoder` for AAC in M4A and `PacketEncoder` for AAC | craft-media `bitstream`; `aac-encode` also `isobmff` |
@@ -39,7 +39,7 @@ No default features. The shared types (`AudioBuffer`, `AudioInfo`, `ChannelLayou
 | `alac-encode` | `alac::Encoder`; `encode`, `FileEncoder` for ALAC in M4A; `PacketEncoder` for ALAC | craft-media `isobmff` |
 | `opus-decode`, `opus-encode` | `opus::Decoder`/`StreamDecoder`, `opus::Encoder`; with `opus-encode`, `PacketEncoder` for Opus | none |
 | `vorbis-encode` | `vorbis::encoder::Encoder` (pure Rust); `encode_ogg_vorbis`, `encode_ogg` and `encode` for Ogg Vorbis files (whole buffer; not `FileEncoder`) | craft-media `ogg` |
-| `vorbis-decode` | `vorbis::decoder::Decoder` (packets), `vorbis::decoder::decode_ogg` (whole Ogg Vorbis files); native Vorbis I: floors 0 and 1, residues 0 to 2, channel coupling, both block sizes. `decode` still reads Vorbis files through symphonia | craft-media `ogg` |
+| `vorbis-decode` | `vorbis::decoder::Decoder` (packets), `vorbis::decoder::decode_ogg` (whole Ogg Vorbis files); native Vorbis I: floors 0 and 1, residues 0 to 2, channel coupling, both block sizes. `decode` and `Decoder` use it for Ogg Vorbis files | craft-media `ogg` |
 | `ac3-decode` | `ac3::Decoder`, `ac3::ProgrammeDecoder` | craft-media `bitstream` |
 | `ac3-encode`, `eac3-encode` | `ac3::encoder::Encoder`; `encode`, `FileEncoder` for AC-3 and E-AC-3 streams; `PacketEncoder` for them | craft-media `bitstream` |
 | `mpa-decode` | `mpa::Decoder` | craft-media `bitstream` |
@@ -186,6 +186,12 @@ network drop) returns `AudioError::Io` from `next_block` instead, and that packe
 retry it, keep the position: start from the frame the last `seek` returned (0 without one), add
 each block's frames, and `seek` to that position.
 
+Ogg decoding clamps backward packet positions to the previous packet's end and fills missing
+pages with silence. An Opus packet with an invalid duration uses the previous packet's duration,
+or 960 samples before the first packet. A readable Opus TOC sets the concealment length even if
+the framing is malformed. A Vorbis stream containing only a primer packet returns
+an error even after seeking to frame 0.
+
 ### Decode packets from your own demuxer
 
 `TrackDecoder` takes a track's `CodecParams` and the first packets. The parameters come from any
@@ -218,8 +224,10 @@ target, call `reset()`, decode from there, and drop the output before the target
 The codec modules are also usable on their own. `aac::Decoder`, `opus::Decoder` and
 `vorbis::decoder::Decoder` return the codec's channel order; `aac::wav_order(channel_config)`,
 `opus::wav_order(channels)` and `vorbis::wav_order(channels)` map it to WAV order, and
-`vorbis::layout(channels)` gives the speakers of the result. `ac3::Decoder` and `mpa::Decoder`
-output WAV order.
+`vorbis::layout(channels)` gives the speakers of the result. `opus::wav_order` applies only to
+mapping family 1. Family 0 is mono or stereo, which is already in WAV order. For other families,
+`TrackDecoder` assigns no conventional speaker mapping and leaves channels in stream order.
+`ac3::Decoder` and `mpa::Decoder` output WAV order.
 
 ### Encode a file
 
@@ -519,13 +527,14 @@ match craft_audio::decode(&bytes, None) {
 | MP3 (Layer III) | native | native; `.mp3` through `encode` / `FileEncoder`, frames through `mp3::Encoder` |
 | Opus | native | native, packets (`opus::Encoder`; no file writer) |
 | AC-3, E-AC-3 | native | native; `.ac3` / `.eac3` through `encode` / `FileEncoder`, packets through `ac3::encoder::Encoder` |
-| Vorbis, ADPCM, A-law, µ-law | symphonia | — |
+| Vorbis | native in Ogg; symphonia in Matroska | native, Ogg Vorbis files (`encode_ogg_vorbis`) |
+| ADPCM, A-law, µ-law | symphonia | — |
 
 | Container | Demuxer | Timing |
 |---|---|---|
 | MP4, M4A, MOV | `craft_media::isobmff` for native codecs; symphonia for the others (FLAC) | edit lists (AAC priming, Opus pre-skip) |
 | Matroska, WebM | `craft_media::matroska` for native codecs; symphonia for the others (Vorbis, FLAC) | `CodecDelay`, `DiscardPadding` |
-| Ogg | `craft_media::ogg` (Opus); symphonia (Vorbis, FLAC) | pre-skip, end trimming |
+| Ogg | `craft_media::ogg` (Opus, Vorbis); symphonia (FLAC) | Opus pre-skip and end trimming; Vorbis start and end trimming |
 | Raw ADTS AAC, AC-3, E-AC-3, MP1/MP2 | native frame sync | — |
 | Raw MP3 | native frame sync; symphonia for the free format | Xing / Info / VBRI frame skipped; LAME tag encoder delay and padding |
 | FLAC | symphonia | — |
@@ -543,6 +552,11 @@ match craft_audio::decode(&bytes, None) {
   that changes the stream's sample rate, profile or channel configuration.
 - A seek into AAC with PNS gives the same samples each time, but its noise differs from a continuous
   decode's, at the same band energy.
+- A seek into Opus decodes 320 ms before its target (RFC 7845 §4.6 asks for at least 80 ms), as
+  CELT predicts each band's energy from the frame before. A seek so near the start that the
+  pre-roll would reach before it decodes from the start, and gives the same samples as a continuous
+  decode. Later seeks may differ slightly from it: by about 90 dB below the signal, as measured on
+  noise and tones in 20 ms CELT frames.
 - MP4 gapless information outside an edit list is not read: a file from Apple's encoders with
   `iTunSMPB` and no `elst` decodes with its priming and padding.
 - A Matroska track with no block durations (AAC from ffmpeg 6) ends at its `DURATION` tag, when
@@ -551,10 +565,18 @@ match craft_audio::decode(&bytes, None) {
   the end a file declares is not presented.
 - A Matroska track's end comes from its timestamps, so it is known to one timestamp tick (usually
   1 ms) unless the last block has `DiscardPadding`.
-- E-AC-3: `ac3::Decoder` and `TrackDecoder` retain independent-substream decoding, so a
-  7.1 programme is presented as its 5.1 compatibility downmix. Use `ac3::ProgrammeDecoder`
-  with an explicit expected layout for complete six-block 7.1 access units; see below.
-  Adaptive hybrid transform and enhanced coupling return `Unsupported`.
+- E-AC-3 7.1: when a track's first packet is one complete six-block access unit (the 3/2+LFE
+  core followed by its dependent rear pair, as the encoder writes), `TrackDecoder` and the
+  readers decode it with `ac3::ProgrammeDecoder` and present all eight channels in WAVE order.
+  A packet of several access units decodes unit by unit. A unit the programme decoder cannot
+  assemble (for example one without its dependent substream) decodes its core as before, placed
+  in the same eight channels with the missing speakers silent; the other units keep their rear
+  pair. A decoder that did not take the previous unit starts its overlap clean. A raw stream's dependent
+  syncframes join the packet of the syncframe before them, up to one access unit. Other
+  dependent channel maps keep independent-substream decoding, so they are presented as the
+  core's downmix; `ac3::Decoder` alone always is. MP4 `dec3_layout` counts the channels a
+  dependent substream's `chan_loc` adds. Adaptive hybrid transform and enhanced coupling
+  return `Unsupported`.
 - E-AC-3 with syncframes of fewer than six blocks: a seek decodes from the start of the stream,
   because such syncframes may reuse exponents from any syncframe before them. A seek in Matroska
   E-AC-3 reads the syncframe headers of the packets before its target to find the packets' places.
@@ -575,8 +597,8 @@ match craft_audio::decode(&bytes, None) {
 - `ChannelLayout::unordered` is written to FLAC as mask `0x0000`, as RFC 9639 §8.6.2 allows, but
   ffmpeg and `flac -d` ignore that mask and use their default layout for the channel count.
 - Not decoded at all: Speex.
-- `TrackDecoder` returns `Unsupported` for FLAC and Vorbis; `decode` and `Decoder` read
-  those through symphonia. ALAC in CAF still goes through symphonia (craft-media has no CAF
+- `TrackDecoder` returns `Unsupported` for FLAC; `decode` and `Decoder` read it through
+  symphonia. Vorbis in Matroska and ALAC in CAF also go through symphonia (craft-media has no CAF
   demuxer).
 - ALAC: craft-media's MP4 muxer writes no `chan` box, so an M4A of more than two channels (from
   `EncodeFormat::Alac` or muxed from `alac::Encoder` packets) carries no explicit layout; decoders

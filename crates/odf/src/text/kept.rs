@@ -744,77 +744,131 @@ fn with_unmodelled(ours: &str, theirs: &str) -> String {
     }
 }
 
-/// The document's forms (`office:forms`, §13.2) as the file had them (`orig`), with the
-/// controls WordCraft writes (`ours`, its own `office:forms`): the file's forms element and each
-/// form's own start tag, properties and event listeners as read; the controls the document has
-/// in the first form (the file's controls are the document's, read into it and written back);
-/// `ours` alone when the file had none, its own form when the file had none.
-pub(super) fn merge_forms(orig: Option<&str>, ours: String) -> String {
-    let Some(orig) = orig else { return ours };
-    // `ours`: the controls (children of its one form).
-    let ours_controls = children_at(&ours, 3);
-    let orig_controls: Vec<(String, Option<String>, &str)> = children_at(orig, 3).into_iter().filter(|(q, ..)| is_control(q)).collect();
-    // Each of ours with what the file's control by that name (else in that place) had and
-    // WordCraft doesn't model.
-    let mut used = vec![false; orig_controls.len()];
-    let mut controls = String::new();
-    for (i, (q, name, xml)) in ours_controls.iter().enumerate() {
-        let same = |(k, (oq, oname, _)): &(usize, &(String, Option<String>, &str))| !used[*k] && oq == q && oname == name;
-        let found = orig_controls.iter().enumerate().find(|c| same(c)).map(|(k, _)| k).or_else(|| {
-            let nth = ours_controls.iter().take(i).filter(|(oq, ..)| oq == q).count();
-            orig_controls.iter().enumerate().filter(|(k, (oq, ..))| !used[*k] && oq == q).nth(nth).map(|(k, _)| k)
-        });
-        match found.and_then(|k| orig_controls.get(k).map(|c| (k, c.2))) {
-            Some((k, theirs)) => {
-                used[k] = true;
-                controls.push_str(&with_unmodelled(xml, theirs));
-            }
-            None => controls.push_str(xml),
-        }
-    }
-    // `orig`: its forms element, each form's start tag and non-control children.
-    let mut head: Option<String> = None;
-    let mut forms: Vec<(String, String)> = Vec::new();
-    let mut child: Option<(usize, bool)> = None;
-    let mut depth = 0usize;
-    events_at(orig.as_bytes(), |ev, at| match ev {
-        Ev::Start(q, _) => {
+/// A control directly owned by a form, including nested forms' controls.
+struct FormControl<'a> {
+    element: String,
+    name: Option<String>,
+    id: Option<String>,
+    form: u32,
+    xml: &'a str,
+    span: (usize, usize),
+}
+
+/// Controls and closing tags, with the same form identities the streaming forms reader uses.
+fn form_nodes(xml: &str) -> (Vec<FormControl<'_>>, Vec<(u32, usize)>, Option<usize>) {
+    let mut controls = Vec::new();
+    let mut closes = Vec::new();
+    let (mut depth, mut sequence) = (0usize, 0u32);
+    let mut forms = Vec::<(usize, u32)>::new();
+    let mut control: Option<(usize, usize, String, Option<String>, Option<String>, u32)> = None;
+    let mut end = None;
+    events_at(xml.as_bytes(), |ev, at| match ev {
+        Ev::Start(q, a) => {
             depth += 1;
-            let tag = orig.get(at.0..at.1).unwrap_or("");
-            let opened = || tag.strip_suffix("/>").map_or_else(|| tag.to_string(), |t| format!("{}>", t.trim_end()));
-            match depth {
-                1 => head = Some(opened()),
-                2 if q == "form:form" => forms.push((opened(), String::new())),
-                3 if child.is_none() => child = Some((at.0, is_control(&q))),
-                _ => {}
+            if control.is_none() {
+                if q == "form:form" {
+                    sequence = sequence.saturating_add(1);
+                    forms.push((depth, sequence));
+                } else if is_control(&q) && forms.last().is_some_and(|(d, _)| *d + 1 == depth) {
+                    control = Some((
+                        depth,
+                        at.0,
+                        q,
+                        get(&a, "form:name").map(str::to_string),
+                        get(&a, "form:id").or_else(|| get(&a, "xml:id")).map(str::to_string),
+                        forms.last().map_or(0, |(_, id)| *id),
+                    ));
+                }
             }
         }
-        Ev::End(_) => {
-            if depth == 3
-                && let Some((from, control)) = child.take()
-                && !control
-                && let (Some(f), Some(x)) = (forms.last_mut(), orig.get(from..at.1))
+        Ev::End(q) => {
+            if control.as_ref().is_some_and(|(d, ..)| *d == depth)
+                && let Some((_, from, element, name, id, form)) = control.take()
+                && let Some(raw) = xml.get(from..at.1)
             {
-                f.1.push_str(x);
+                controls.push(FormControl { element, name, id, form, xml: raw, span: (from, at.1) });
+            }
+            if forms.last().is_some_and(|(d, _)| *d == depth)
+                && let Some((_, form)) = forms.pop()
+            {
+                closes.push((form, at.0));
+            }
+            if depth == 1 && q == "office:forms" {
+                end = Some(at.0);
             }
             depth = depth.saturating_sub(1);
         }
         Ev::Text(_) => {}
     });
-    let Some(head) = head else { return ours };
-    let mut out = head;
-    if forms.is_empty() && !controls.is_empty() {
-        out.push_str(&format!("<form:form form:name=\"Form\">{controls}</form:form>"));
-    }
-    for (i, (start, kids)) in forms.iter().enumerate() {
-        out.push_str(start);
-        out.push_str(kids);
-        if i == 0 {
-            out.push_str(&controls);
+    (controls, closes, end)
+}
+
+/// Preserve the original form containers and their properties/listeners, replacing their
+/// controls. A radio's original container is part of its group identity (#7796); moving all
+/// controls into the first form would couple otherwise separate same-name radio groups.
+pub(super) fn merge_forms(orig: Option<&str>, ours: String, radio_forms: &std::collections::HashMap<String, u32>) -> String {
+    let Some(orig) = orig else { return ours };
+    // Empty containers may acquire a newly inserted control. Give their closing positions
+    // actual end tags before applying offset edits, rather than inserting before `<form:form/>`.
+    let mut empty = Vec::new();
+    events_at(orig.as_bytes(), |ev, at| {
+        if let Ev::Start(q, _) = ev
+            && matches!(q.as_str(), "office:forms" | "form:form")
+            && let Some(raw) = orig.get(at.0..at.1).and_then(|s| s.strip_suffix("/>"))
+        {
+            empty.push((at.0, at.1, format!("{raw}></{q}>")));
         }
-        out.push_str("</form:form>");
+    });
+    let mut expanded = orig.to_string();
+    for (from, to, replacement) in empty.into_iter().rev() {
+        expanded.replace_range(from..to, &replacement);
     }
-    out.push_str("</office:forms>");
+    let orig = expanded.as_str();
+    let (ours_controls, _, _) = form_nodes(&ours);
+    let (orig_controls, closes, end) = form_nodes(orig);
+    let Some(end) = end else { return ours };
+    let first_form = closes.iter().map(|(id, _)| *id).min().unwrap_or(0);
+    let mut used = vec![false; orig_controls.len()];
+    let mut groups = BTreeMap::<u32, String>::new();
+    for control in ours_controls {
+        let scope = control.id.as_ref().and_then(|id| radio_forms.get(id)).copied();
+        let eligible =
+            |k: usize, other: &FormControl<'_>| !used[k] && other.element == control.element && scope.is_none_or(|form| form == other.form);
+        let found = orig_controls
+            .iter()
+            .enumerate()
+            .find(|(k, other)| eligible(*k, other) && other.name == control.name)
+            .or_else(|| orig_controls.iter().enumerate().find(|(k, other)| eligible(*k, other)));
+        let (form, xml) = if let Some((k, other)) = found {
+            used[k] = true;
+            (scope.unwrap_or(other.form), with_unmodelled(control.xml, other.xml))
+        } else {
+            (scope.unwrap_or(first_form), control.xml.to_string())
+        };
+        groups.entry(form).or_default().push_str(&xml);
+    }
+    // Remove original control subtrees, then insert replacements at their own form's close.
+    // Edits use offsets into the same original XML, so form properties and nesting stay intact.
+    let mut edits: Vec<(usize, usize, String)> = orig_controls.iter().map(|c| (c.span.0, c.span.1, String::new())).collect();
+    for (form, at) in closes {
+        if let Some(controls) = groups.remove(&form) {
+            edits.push((at, at, controls));
+        }
+    }
+    let added: String =
+        groups.into_iter().map(|(form, controls)| format!("<form:form form:name=\"RadioForm{form}\">{controls}</form:form>")).collect();
+    if !added.is_empty() {
+        edits.push((end, end, added));
+    }
+    edits.sort_by_key(|(from, to, _)| (*from, *to));
+    let (mut out, mut copied) = (String::new(), 0usize);
+    for (from, to, replacement) in edits {
+        let Some(before) = orig.get(copied..from) else { return ours };
+        out.push_str(before);
+        out.push_str(&replacement);
+        copied = to;
+    }
+    out.push_str(orig.get(copied..).unwrap_or_default());
     out
 }
 

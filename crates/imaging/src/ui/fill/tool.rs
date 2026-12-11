@@ -71,6 +71,19 @@ impl FillToolOptions {
     /// Expand and Contract's amount when the workspace opens, in pixels (PhotoCraft `caf_ui/lifecycle.rs:30`).
     pub const GROW_BY: f64 = 3.0;
 
+    /// Advances the current tool's options without changing the workspace history.
+    pub(super) fn cycle_mode(&mut self, tool: FillTool) {
+        match tool {
+            FillTool::SamplingBrush => self.brush_add = !self.brush_add,
+            FillTool::Lasso => {
+                let operations = SelectionOperation::ALL;
+                let current = operations.iter().position(|op| *op == self.lasso).unwrap_or(operations.len() - 1);
+                self.lasso = operations[(current + 1) % operations.len()];
+            }
+            FillTool::Hand | FillTool::Zoom => {}
+        }
+    }
+
     /// The mode of a stroke pressed with the bar at `brush_add`: Alt reverses it.
     ///
     /// The brush takes the primary button always and the secondary while Alt is held
@@ -80,11 +93,16 @@ impl FillToolOptions {
         if brush_add != alt { EditMode::Add } else { EditMode::Subtract }
     }
 
-    /// `[`: × 0.9 rounded, at least 1. `]`: × 1.1 rounded, at least a pixel larger, at most 5000.
+    /// The bracket keys step by 5 px from sizes 10 through 100 px and by 10% elsewhere.
     pub fn step_size(&mut self, larger: bool) {
+        let size = self.brush_size;
+        if (10.0..=100.0).contains(&size) {
+            self.brush_size = size + if larger { 5.0 } else { -5.0 };
+            return;
+        }
+
         // pc: crates/ui-egui/src/dialogs/caf_ui/controls.rs:167-172 (PhotoCraft's `]` adds the
         // pixel after the cap, so at 5000 it reaches 5001; the cap holds here).
-        let size = self.brush_size;
         self.brush_size =
             if larger { (size * 1.1).min(Self::SIZE_MAX).round().max(size + 1.0).min(Self::SIZE_MAX) } else { (size * 0.9).max(1.0).round() };
     }

@@ -1,11 +1,11 @@
 # craft-color-transform
 
 Color transforms for the Craft apps: RGB spaces and chromatic adaptation, white balance by
-temperature and tint, OkLab and OkLCh, monotone tone curves and 1D lookup tables, and PQ tone
-mapping. It builds on [`craft-color`](../color), which holds the frame color tags, the Y'CbCr
-matrices and the sRGB, PQ and HLG transfer functions. It depends on `craft-color`, `craft-cms`
-and `serde`, contains no `unsafe` code, and builds for `wasm32-unknown-unknown`. The per-pixel
-functions take `f32` and do not allocate.
+temperature and tint, OkLab and OkLCh, monotone tone curves and 1D lookup tables, PQ tone
+mapping, and HLG to SDR conversion. It builds on [`craft-color`](../color), which holds the
+frame color tags, the Y'CbCr matrices and the sRGB, PQ and HLG transfer functions. It depends on
+`craft-color`, `craft-cms` and `serde`, contains no `unsafe` code, and builds for
+`wasm32-unknown-unknown`. The per-pixel functions take `f32` and do not allocate.
 
 The matrix arithmetic comes from `craft_cms::math`. `Mat3` wraps its row-major `[[f64; 3]; 3]`
 and converts to and from it with `From`. `mul`, `apply` and `determinant` call `math::mul`,
@@ -30,6 +30,12 @@ Parts of it started in other Craft apps:
   `bt2390_eetf` and its maxRGB operator). It now follows Report ITU-R BT.2408-8 Annex 5 with
   the black lift, passes values through when the target peak is at or above the source peak,
   and handles a target peak below a third of the source range (see `Eetf`).
+- `hlg` came from FilmCraft's `filmcraft-color` (`crates/color/src/transform.rs`,
+  `hlg_system_gamma` and the `HlgSdr::Ootf` stage of `InputTransform`), and replaces a copy
+  proposed for EffectCraft's `effectcraft-color`. The luminance weights are BT.2100's
+  coefficients rather than FilmCraft's weights derived from the BT.2020 primaries, which differ
+  by less than 2e-6. A pixel with NaN or infinite channels, and a display peak that is NaN, not
+  above 0 or above 10 000 cd/m², now give finite values.
 
 License: MIT OR Apache-2.0.
 
@@ -46,6 +52,10 @@ License: MIT OR Apache-2.0.
 | `curve::Lut1` | A 1D lookup table over 0..1 with linear interpolation. | |
 | `tonemap::Eetf` | The reference EETF from a mastering display to a target display, with the black lift, on PQ values or nits. When the target peak is below a third of the source range in PQ, where the Annex's knee would be negative, the knee is 0 and the spline starts with a slope of 3 × maxLum. When minLum is above 0.25, where the Annex's lift minLum × (1 − E2)⁴ would make the output fall near black and raise the peak above the target peak, the lift is minLum × (1 − E2 / r)ᵏ with r = max(T, min(1, 2 − 4 minLum)) and k = min(4, r / minLum), where T is the smaller of maxLum and 1. This equals the Annex's lift up to minLum 0.25, keeps the output rising, changes continuously with the target black, and from minLum 0.5 reaches 0 at the top of the output. A target black above the source peak reads as the source peak. Both rules are the crate's own. | Report ITU-R BT.2408-8, Annex 5 |
 | `tonemap::ToneMap` | The EETF applied to linear RGB by max(R, G, B) as a ratio, with 1.0 at the 203-nit reference white. | Report ITU-R BT.2408-8, Annex 5 (the maxRGB option) |
+| `hlg::hlg_system_gamma` | The HLG system gamma of a display, 1.2 · 1.111^log2(peak / 1000): 1.2 at the 1000 cd/m² reference display, ≈ 0.846 at the 100 cd/m² SDR display (`hlg::SDR_PEAK_NITS`). | Report ITU-R BT.2390 (the extended form of BT.2100's system gamma) |
+| `hlg::Ootf` | The HLG OOTF of a display, Fd = E · Ys^(γ−1) with Ys the BT.2020 luminance, from scene light (HLG 100% = 1) to display light relative to the display's peak, and its inverse `apply_inverse`, E = Fd · Yd^((1−γ)/γ) with Yd the BT.2020 luminance of Fd, from display light back to scene light with the same weights and gamma. The inverse clamps nothing, so light above the display's peak goes back to light above HLG 100%. Light whose luminance is not above 0 is black either way. `weights`, `exponent` and `inverse_exponent` give a shader the same numbers. | Recommendation ITU-R BT.2100 (the HLG OOTF) |
+| `hlg::hlg_to_sdr` | An HLG signal to SDR display light on BT.2020 primaries: `craft_color::hlg_inverse_oetf`, then the OOTF of the SDR display, which puts HLG 100% on SDR white with no further tone mapping. | Recommendation ITU-R BT.2100 |
+| `hlg::REFERENCES` | Eleven HLG signals (four greys, skin, foliage, denim, bark and the BT.2020 primaries) with the SDR light a double-precision model gives them, for apps' CPU and GPU tests. | Recommendation ITU-R BT.2100 |
 
 ## Hostile input
 
@@ -62,6 +72,11 @@ License: MIT OR Apache-2.0.
 - `Lut1::from_fn` and `MonotoneCurve::to_lut` build at most 65 536 entries.
 - Luminances are clamped to 0..10 000 nits. A target peak that is NaN or not above 0 gives an
   EETF and a `ToneMap` that pass values through.
+- `hlg_system_gamma` and `hlg::Ootf` read a display peak above 10 000 cd/m² as 10 000, and one
+  that is NaN or not above 0 as the 1000 cd/m² reference display. `Ootf::apply` and
+  `Ootf::apply_inverse` read a NaN channel as 0 and an infinite one as the largest finite value,
+  and their results are finite. `Ootf::inverse_exponent` is finite for any peak.
+  `hlg_to_sdr` clamps the signal to 0..1, NaN to 0, so its result is finite and not below 0.
 
 ## Tests
 
@@ -70,5 +85,7 @@ IEC 61966-2-1, the BT.709 and BT.2020 luminance weights, the BT.709 to BT.2020 m
 ITU-R BT.2087, the D65 to D50 Bradford matrix as Lindbloom's chromatic adaptation page prints it,
 illuminant A and D65 from CIE 15:2004 (temperature, Duv, CIE 1960 coordinates), Ottosson's XYZ to
 OkLab table, the OkLab value CSS Color Module Level 4 gives for `#7654CD`, the PQ levels of
-BT.2408, and EETF values computed from the BT.2408 Annex 5 equations by a separate
-implementation.
+BT.2408, EETF values computed from the BT.2408 Annex 5 equations by a separate
+implementation, BT.2100's system gamma formula for 400 to 2000 cd/m², and the HLG reference
+values against a double-precision model of BT.2100's inverse OETF and OOTF. The inverse OOTF is
+checked by undoing the OOTF both ways on displays from 100 to 10 000 cd/m².

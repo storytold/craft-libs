@@ -598,6 +598,8 @@ pub enum AudioChannels {
     #[default]
     Stereo,
     Surround51,
+    /// Discrete 7.1 in WAVE order: L, R, C, LFE, Lrs, Rrs, Ls, Rs.
+    Surround71,
     Adaptive,
 }
 

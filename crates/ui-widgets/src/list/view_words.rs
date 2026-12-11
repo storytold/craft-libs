@@ -23,9 +23,21 @@ craft_ui::words! {
         repeated: template "eventLog.repeated" = "{message}  (\u{d7}{count})";
         /// A row's accessible name, which starts with the message the row shows: `{message}`, `{level}` and `{age}`.
         row_name: template "eventLog.rowName" = "{message}, {level}, {age}";
+        /// A console row's accessible name, which starts with the message the row shows: `{message}` and `{level}`.
+        console_row_name: template "eventLog.consoleRowName" = "{message}, {level}";
         /// The details line over the selected event's message: `{level}`, `{source}` and `{time}`.
         details: template "eventLog.details" = "{level} \u{b7} {source} \u{b7} {time}";
         none: "eventLog.none" = "No events.";
+        /// The label of the level filter.
+        filter: "eventLog.filter" = "Show";
+        /// The filter choice that shows every event.
+        all_events: "eventLog.allEvents" = "All Events";
+        /// The filter choice that shows warnings and errors.
+        warnings_and_errors: "eventLog.warningsAndErrors" = "Warnings and Errors";
+        /// The filter choice that shows errors only.
+        errors_only: "eventLog.errorsOnly" = "Errors Only";
+        /// The command that clears the log.
+        clear_all: "eventLog.clearAll" = "Clear All";
         error_count: count "eventLog.errorCount" = "{n} error" | "{n} errors";
         warning_count: count "eventLog.warningCount" = "{n} warning" | "{n} warnings";
         message_count: count "eventLog.messageCount" = "{n} message" | "{n} messages";

@@ -25,6 +25,12 @@ const MARGIN: f32 = 14.0;
 const SPOKE_DOT: f32 = 2.0;
 /// Where the letters sit, as a multiple of the outer ring's radius.
 const LETTER_RADIUS: f32 = 1.11;
+/// The step between the outer ring's ticks under [`VectorscopeGraticule::Degrees`], and the step of the longer ones.
+const TICK_DEGREES: usize = 10;
+const MAJOR_TICK_DEGREES: usize = 30;
+/// Where a tick and a longer tick start, as a share of the outer ring's radius; both end on the ring.
+const TICK_FROM: f32 = 0.97;
+const MAJOR_TICK_FROM: f32 = 0.94;
 /// The skin-tone line's angle, in degrees of hue.
 const SKIN_TONE_DEGREES: f32 = 23.0;
 /// The hover target's circle radius and the arm of its cross.
@@ -47,12 +53,42 @@ pub struct VectorscopeFrame<'a> {
     pub saturations: usize,
     /// The hue (turns) and saturation (0..=1) of the pixel under the pointer: the hover target.
     pub hover: Option<[f32; 2]>,
+    /// The targets the host places in the plot, each a box at its hue and saturation.
+    pub targets: &'a [ScopeTarget],
+}
+
+/// A target box the host places in a vectorscope plot.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ScopeTarget {
+    /// The target's hue, in turns.
+    pub hue: f32,
+    /// The target's saturation, 0 to 1.
+    pub saturation: f32,
+    /// The target's caption.
+    pub label: Label,
+    /// Whether the box is drawn strong.
+    pub strong: bool,
+}
+
+impl ScopeTarget {
+    /// A target at `hue` and `saturation` captioned `label`, drawn strong or not.
+    pub fn new(hue: f32, saturation: f32, label: impl Into<Label>, strong: bool) -> Self {
+        Self { hue, saturation, label: label.into(), strong }
+    }
 }
 
 impl<'a> VectorscopeFrame<'a> {
     /// The counts of `hues x saturations` cells, hue-major, and the hover target if any.
     pub const fn new(counts: &'a [u32], hues: usize, saturations: usize, hover: Option<[f32; 2]>) -> Self {
-        VectorscopeFrame { counts, hues, saturations, hover }
+        VectorscopeFrame { counts, hues, saturations, hover, targets: &[] }
+    }
+
+    /// The targets the plot draws. Their captions name the hues, so the plot draws no hue letters of its own beside
+    /// them.
+    pub const fn targets(mut self, targets: &'a [ScopeTarget]) -> Self {
+        self.targets = targets;
+        self
     }
 }
 
@@ -111,6 +147,24 @@ fn scope_hue(hue: f32, saturation: f32, level: f32) -> Color32 {
     Color32::from_rgb(channel(5.0), channel(3.0), channel(1.0))
 }
 
+/// Production draws the weaker target at 45% opacity.
+const WEAK_TARGET_ALPHA: f32 = 0.45;
+
+/// The vectorscope's graticule, app-wide. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum VectorscopeGraticule {
+    /// Rings at a quarter, half, three quarters and the whole radius, and a spoke to each hue ending in a dot and its
+    /// letter in the hue's colour, as an image editor's scopes draw it.
+    #[default]
+    Rings,
+    /// A video editor's: the outer ring ticked every 10 degrees (every 30 longer), a ring at half the radius and the
+    /// two axes across it; the hue letters plain in the muted ink, the targets small hairline boxes, each caption out
+    /// along its hue (FilmCraft's).
+    Degrees,
+}
+
 /// The style of the vectorscope: dark in every theme, so the plot sits in a dark theme scope.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -131,6 +185,15 @@ pub struct VectorscopeStyle {
     /// The brightness of the hue colours, from `data.red`.
     level: f32,
     letter_size: f32,
+    /// The hue letters' ink under [`VectorscopeGraticule::Degrees`]; the other graticule writes each in its hue.
+    letter: StyleColor,
+    graticule: VectorscopeGraticule,
+    target_strong: f32,
+    target_weak: f32,
+    /// A target's box edge.
+    target_stroke: StrokeWidth,
+    /// From a strong target's centre to its caption's, out along its hue, under [`VectorscopeGraticule::Degrees`].
+    caption_reach: f32,
     /// The default height range.
     height: [f32; 2],
 }
@@ -141,7 +204,8 @@ pub struct VectorscopeStyle {
 /// in `text.faint`; spokes to R, Y, G, C, B, M, each ending in a dot and its letter in the hue's colour; the skin-tone
 /// line at 23 degrees in `text.muted` (unless off); the cloud as square dots of half-side `radius / (saturations - 1)`
 /// clamped, coloured by hue and saturation at an alpha that grows with the count; the hover target as a circle and a
-/// cross. It never mirrors.
+/// cross. With targets, each is a box in its hue (a weak one smaller, at 45%) and a strong one is captioned in its hue;
+/// they stand for the spokes' dots and letters, which are then left out. It never mirrors.
 ///
 /// **AccessKit.** An image named by the label with the value text of [`VectorscopeFrame::summary`].
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
@@ -156,12 +220,15 @@ pub struct VectorscopePlot<'a> {
     /// Show Skin Tone Indicator.
     #[prop]
     skin_tone: bool,
+    /// A multiplier of the counts' ink; 1 by default.
+    #[prop(quantity = "gain")]
+    gain: f32,
 }
 
 impl<'a> VectorscopePlot<'a> {
     /// A plot of `frame` named `label`; red at -100 degrees and the skin-tone line on by default.
     pub fn new(label: impl Into<Label>, frame: &'a VectorscopeFrame<'a>) -> Self {
-        VectorscopePlot { common: Common::new(), frame, red_right: false, skin_tone: true }.label(label)
+        VectorscopePlot { common: Common::new(), frame, red_right: false, skin_tone: true, gain: 1.0 }.label(label)
     }
 }
 
@@ -178,6 +245,11 @@ impl Component for VectorscopePlot<'_> {
     fn style(cx: &StyleCx<'_>, _: VectorscopePlotStyleKey) -> VectorscopeStyle {
         let colors = &cx.tokens.color;
         let rows = cx.control().height;
+        let graticule = cx.env::<VectorscopeGraticule>();
+        let (target_strong, target_weak, target_stroke) = match graticule {
+            VectorscopeGraticule::Rings => (cx.control().icon, cx.control().icon * 0.55, StrokeWidth::Medium),
+            VectorscopeGraticule::Degrees => (cx.tokens.size.icon.glyph_sm, cx.tokens.size.handle.sm, StrokeWidth::Hairline),
+        };
         VectorscopeStyle {
             metrics: Metrics::new(),
             well: cx.color(colors.data.scope),
@@ -190,6 +262,12 @@ impl Component for VectorscopePlot<'_> {
             target_arm: cx.control().icon * ARM_SHARE,
             level: f32::from(colors.data.red.0[0]) / 255.0,
             letter_size: cx.tokens.typography.caption.size,
+            letter: cx.color(colors.text.muted),
+            graticule,
+            target_strong,
+            target_weak,
+            target_stroke,
+            caption_reach: target_strong + cx.tokens.space.gap.tight,
             height: [rows * MIN_ROWS, rows * MAX_ROWS],
         }
     }
@@ -216,8 +294,20 @@ impl Component for VectorscopePlot<'_> {
         let (center, radius) = (rect.center(), ring_radius(rect, MARGIN));
         let draw = ui.draw();
         draw.fill(&PaintShape::Rect(rect, style.radius), style.well);
-        for ring in [0.25, 0.5, 0.75, 1.0] {
+        let degrees = style.graticule == VectorscopeGraticule::Degrees;
+        let rings: &[f32] = if degrees { &[0.5, 1.0] } else { &[0.25, 0.5, 0.75, 1.0] };
+        for ring in rings {
             draw.stroke(&PaintShape::Circle(center, radius * ring), StrokeWidth::Hairline, style.ring);
+        }
+        if degrees {
+            for (from, to) in [(vec2(-radius, 0.0), vec2(radius, 0.0)), (vec2(0.0, -radius), vec2(0.0, radius))] {
+                draw.stroke(&PaintShape::Path(vec![center + from, center + to]), StrokeWidth::Hairline, style.ring);
+            }
+            for degree in (0..360).step_by(TICK_DEGREES) {
+                let along = Vec2::angled((degree as f32).to_radians());
+                let inner = if degree % MAJOR_TICK_DEGREES == 0 { MAJOR_TICK_FROM } else { TICK_FROM };
+                draw.stroke(&PaintShape::Path(vec![center + along * radius * inner, center + along * radius]), StrokeWidth::Hairline, style.ring);
+            }
         }
         let painter = ui.content_painter(cx);
         let peak = frame.counts.iter().copied().max().unwrap_or(1).max(1) as f32;
@@ -228,25 +318,66 @@ impl Component for VectorscopePlot<'_> {
                 let saturation = (index % frame.saturations) as f32 / (frame.saturations - 1) as f32;
                 let color = scope_hue(hue, saturation, style.level);
                 let square = Rect::from_center_size(point(hue, saturation), vec2(dot * 2.0, dot * 2.0));
-                draw.faded(density_share(*count as f32 / peak), |dot| {
+                draw.faded((density_share(*count as f32 / peak) * self.gain).clamp(0.0, 1.0), |dot| {
                     dot.data_fill(&PaintShape::Rect(square, CornerRadius::ZERO), DataColor::new(color))
                 });
             }
         }
-        for (index, letter) in ["R", "Y", "G", "C", "B", "M"].into_iter().enumerate() {
+        let words = cx.words::<ScopeWords>();
+        let letters = [&words.hue_red, &words.hue_yellow, &words.hue_green, &words.hue_cyan, &words.hue_blue, &words.hue_magenta];
+        for (index, letter) in letters.into_iter().map(|word| word.as_str()).enumerate() {
             let hue = index as f32 / 6.0;
             let color = scope_hue(hue, 1.0, style.level);
+            if degrees {
+                // No spokes: the hues are named by plain letters, or by the targets' captions where there are targets.
+                if frame.targets.is_empty() {
+                    let ink = style.letter.egui();
+                    let runs = [DocRun::new(letter, FontRef::proportional(), style.letter_size, DataColor::new(ink))];
+                    let mut document = DocText::new(&runs);
+                    document.align = HAlign::Center;
+                    let text = painter.layout(&document);
+                    paint_label(&painter, rect, point(hue, LETTER_RADIUS) - text.size() / 2.0, &text, ink);
+                }
+                continue;
+            }
             draw.stroke(&PaintShape::Path(vec![center, point(hue, 1.0)]), StrokeWidth::Hairline, style.spoke);
+            // Captioned targets mark and name the hues themselves, each box in its hue: the spoke's dot and letter would
+            // stand beside their boxes and captions.
+            if !frame.targets.is_empty() {
+                continue;
+            }
             draw.data_fill(&PaintShape::Circle(point(hue, 1.0), SPOKE_DOT), DataColor::new(color));
             let runs = [DocRun::new(letter, FontRef::proportional(), style.letter_size, DataColor::new(color))];
             let mut document = DocText::new(&runs);
             document.align = HAlign::Center;
             let text = painter.layout(&document);
             let at = point(hue, LETTER_RADIUS) - text.size() / 2.0;
-            painter.painter.galley(at, text.galley.clone(), color);
+            paint_label(&painter, rect, at, &text, color);
         }
         if self.skin_tone {
             draw.stroke(&PaintShape::Path(vec![center, point(SKIN_TONE_DEGREES / 360.0, 1.0)]), StrokeWidth::Thin, style.skin_tone);
+        }
+        for target in frame.targets {
+            let at = point(target.hue, target.saturation);
+            let size = if target.strong { style.target_strong } else { style.target_weak };
+            let square = PaintShape::Rect(Rect::from_center_size(at, Vec2::splat(size)), CornerRadius::ZERO);
+            // A target's box and caption take its hue, as the colour bars it stands for.
+            let ink = scope_hue(target.hue, 1.0, style.level);
+            draw.faded(if target.strong { 1.0 } else { WEAK_TARGET_ALPHA }, |draw| {
+                draw.stroke(&square, style.target_stroke, DataColor::new(ink));
+            });
+            if target.strong {
+                let runs = [DocRun::new(target.label.as_str(), FontRef::proportional(), style.letter_size, DataColor::new(ink))];
+                let text = painter.layout(&DocText::new(&runs));
+                let caption = if degrees {
+                    // Out along the target's hue, clear of its box.
+                    let out = (at - center).normalized() * style.caption_reach;
+                    at + out - text.size() / 2.0
+                } else {
+                    at + vec2(size / 2.0, -text.size().y / 2.0)
+                };
+                paint_label(&painter, rect, caption, &text, ink);
+            }
         }
         if let Some([hue, saturation]) = frame.hover {
             let at = point(hue, saturation);
@@ -267,4 +398,18 @@ impl Component for VectorscopePlot<'_> {
 /// full, rising with the square root so mid-density bins read clearly.
 fn density_share(density: f32) -> f32 {
     DENSITY_FLOOR + (1.0 - DENSITY_FLOOR) * density.sqrt()
+}
+
+fn paint_label(
+    painter: &craft_ui::primitives::ContentPainterCx<'_>,
+    bounds: Rect,
+    at: Pos2,
+    text: &craft_ui::primitives::TextLayout,
+    color: Color32,
+) {
+    let size = text.size();
+    if size.x <= bounds.width() && size.y <= bounds.height() {
+        let at = egui::pos2(at.x.clamp(bounds.left(), bounds.right() - size.x), at.y.clamp(bounds.top(), bounds.bottom() - size.y));
+        painter.painter.galley(at, text.galley.clone(), color);
+    }
 }
