@@ -663,3 +663,103 @@ fn reconnects_do_not_reuse_a_requestor_id() {
     assert!(ids.next(base, 0b111).is_none(), "overlapping XID layouts must not reuse reserved IDs");
     assert!(ids.next(base + 0x100, 0b101).is_some());
 }
+
+#[test]
+#[ignore = "requires an isolated Xvfb display in DISPLAY and CRAFT_X11_TEST_DISPLAY"]
+fn native_x11_formats_and_grab_recovery() {
+    use std::sync::{Arc, Mutex};
+
+    use x11rb::COPY_DEPTH_FROM_PARENT;
+    use x11rb::connection::Connection;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt, CreateWindowAux, EventMask, PropMode, SelectionNotifyEvent, WindowClass};
+    use x11rb::rust_connection::RustConnection;
+    use x11rb::wrapper::ConnectionExt as _;
+
+    use crate::clipboard::{ClipboardBackend, SVG, SystemClipboard};
+
+    let display = std::env::var("CRAFT_X11_TEST_DISPLAY").expect("an explicitly isolated Xvfb display");
+    assert_eq!(std::env::var("DISPLAY").as_deref(), Ok(display.as_str()));
+    assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+    let (conn, screen) = RustConnection::connect(Some(&display)).expect("isolated display");
+    let conn = Arc::new(conn);
+    let window = conn.generate_id().unwrap();
+    conn.create_window(
+        COPY_DEPTH_FROM_PARENT,
+        window,
+        conn.setup().roots[screen].root,
+        0,
+        0,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        0,
+        &CreateWindowAux::new(),
+    )
+    .unwrap()
+    .check()
+    .unwrap();
+    let clipboard = conn.intern_atom(false, b"CLIPBOARD").unwrap().reply().unwrap().atom;
+    let targets = conn.intern_atom(false, b"TARGETS").unwrap().reply().unwrap().atom;
+    let svg = conn.intern_atom(false, SVG.as_bytes()).unwrap().reply().unwrap().atom;
+    let quit = conn.intern_atom(false, b"CRAFT_X11_SMOKE_QUIT").unwrap().reply().unwrap().atom;
+    conn.set_selection_owner(window, clipboard, x11rb::CURRENT_TIME).unwrap().check().unwrap();
+    assert_eq!(conn.get_selection_owner(clipboard).unwrap().reply().unwrap().owner, window);
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&requests);
+    let owner = Arc::clone(&conn);
+    let worker = std::thread::spawn(move || {
+        loop {
+            match owner.wait_for_event().unwrap() {
+                Event::SelectionRequest(request) => {
+                    assert_eq!(request.target, targets);
+                    recorded.lock().unwrap().push((request.requestor, request.property));
+                    owner.change_property32(PropMode::REPLACE, request.requestor, request.property, AtomEnum::ATOM, &[svg]).unwrap();
+                    owner
+                        .send_event(
+                            false,
+                            request.requestor,
+                            EventMask::NO_EVENT,
+                            SelectionNotifyEvent {
+                                response_type: 31,
+                                sequence: 0,
+                                time: request.time,
+                                requestor: request.requestor,
+                                selection: request.selection,
+                                target: request.target,
+                                property: request.property,
+                            },
+                        )
+                        .unwrap();
+                    owner.flush().unwrap();
+                }
+                Event::ClientMessage(event) if event.type_ == quit => break,
+                _ => {}
+            }
+        }
+    });
+    for _ in 0..4 {
+        let mut clipboard = SystemClipboard::new();
+        assert!(clipboard.formats().iter().any(|mime| mime == SVG), "the native conversion must return SVG");
+    }
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 4);
+        assert!(requests.iter().all(|&(_, property)| property == requests[0].1), "reconnects must reuse one answer atom");
+        assert!(
+            requests.iter().enumerate().all(|(index, &(window, _))| requests[..index].iter().all(|&(old, _)| old != window)),
+            "requestor IDs must not repeat"
+        );
+    }
+    let mut clipboard = SystemClipboard::new();
+    assert!(clipboard.formats().iter().any(|mime| mime == SVG));
+    conn.grab_server().unwrap().check().unwrap();
+    assert!(clipboard.formats().is_empty(), "a grabbed server must yield an unavailable result");
+    conn.ungrab_server().unwrap().check().unwrap();
+    drop(clipboard);
+    let mut recovered = SystemClipboard::new();
+    assert!(recovered.formats().iter().any(|mime| mime == SVG), "a later native operation must recover");
+    conn.send_event(false, window, EventMask::NO_EVENT, ClientMessageEvent::new(32, window, quit, [0; 5])).unwrap().check().unwrap();
+    worker.join().unwrap();
+}
