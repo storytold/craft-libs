@@ -1100,6 +1100,11 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
         // A recorder reads every press as a chord; no intent of the key table applies to it.
         return PressRoute::Chord;
     }
+    // A canvas that leaves the arrows to the app leaves each before it means anything here (Alt+Down an Open), with Tab
+    // kept too.
+    if is_arrow(press.key) && stop.keys.leaves_arrows() {
+        return PressRoute::Free;
+    }
     let chord = Chord { mods: press.mods, key: press.key };
     match keys::intent(os, press.key, press.mods, stop.role) {
         Some(Intent::Move(mv, mods)) => {
@@ -1113,9 +1118,7 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
             // a timeline's time area to the app's nudge).
             // The arrow key, not its move, decides: on macOS Cmd+Left and Cmd+Right are line moves (Start, End), which
             // no stop keeps as arrows, yet a divider must still leave them to the shortcuts.
-            // A canvas that leaves the arrows to the app leaves them when it keeps Tab in place of the arrows too.
-            let keeps = keeps_arrow_key(stop.keys.keep, press.key) || stop.keys.leaves_arrows();
-            let undeclared = is_arrow(press.key) && keeps && !stop.keys.keeps_arrow_mods(press.mods);
+            let undeclared = is_arrow(press.key) && keeps_arrow_key(stop.keys.keep, press.key) && !stop.keys.keeps_arrow_mods(press.mods);
             // A stop that does not act on its moves leaves a move key a scoped command around it binds to that
             // command, ahead of its roving group and the scroll owner; the document canvas leaves a bound page key.
             if undeclared || (!leaves_row && !kept && !stop.role.moves && commands::binds_scoped(ctx, &chord)) || page_key_runs(ctx, rec, press) {

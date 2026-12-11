@@ -583,7 +583,7 @@ impl KeyUse {
         self
     }
 
-    /// The same use leaving the arrows to the app's shortcuts, with the component focused or, for a document canvas,
+    /// The same use of a document canvas (`chrome_key`) leaving the arrows to the app's shortcuts, with the canvas or
     /// nothing focused: none of them nudges its content.
     pub const fn without_nudges(mut self) -> Self {
         self.nudge = false;
