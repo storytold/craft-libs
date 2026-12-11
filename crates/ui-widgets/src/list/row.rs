@@ -681,6 +681,12 @@ impl ListRow<'_> {
     pub fn disclosure_part() -> PartRef {
         show::DISCLOSURE.into()
     }
+
+    /// The row part its leading icon is: a host tells a menu asked for on an icon that stands in for a thumbnail
+    /// (`ContextMenuRequest::part`) from one asked for on the row by it.
+    pub fn icon_part() -> PartRef {
+        show::ICON.into()
+    }
 }
 
 impl<'a> ListRow<'a> {

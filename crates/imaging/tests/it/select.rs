@@ -1601,6 +1601,52 @@ fn a_polygonal_lasso_alt_drag_shows_the_lasso_icon() {
     }
 }
 
+// Pressing Alt after starting a Polygonal Lasso outline without Alt draws freehand during that first press, so the
+// cursor switches to the Lasso's icon with the latched badge until the button or Alt comes up (#6828).
+#[trial]
+fn alt_pressed_during_the_first_polygonal_press_shows_the_lasso_icon_while_drawing_freehand() {
+    use craft_behavior::{Cursor, CursorBadge, IconId, PaintedCursor};
+    use craft_ui::primitives::ToolIcon;
+    fn shown(cursor: Option<Cursor>) -> (IconId, Option<CursorBadge>) {
+        match cursor {
+            Some(Cursor::Painted(PaintedCursor::PointerTool { icon, badge, .. })) => (icon, badge),
+            other => panic!("an arrow with a tool icon, got {other:?}"),
+        }
+    }
+    let away = Rect::new(300.0, 250.0, 320.0, 270.0);
+    let polygon = || ToolIcon::PolygonalLasso.icon();
+    for (probe, start, badge, lasso, what) in [
+        (Fake::empty(), Modifiers::NONE, None, true, "a plain first press"),
+        (Fake::selected(away), Modifiers::SHIFT, Some(CursorBadge::Add), true, "a Shift first press"),
+        (Fake::empty(), Modifiers::ALT, None, false, "an Alt first press"),
+    ] {
+        let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), probe);
+        focus(&mut rig);
+        hold(&mut rig, start);
+        down(&mut rig, (100.0, 100.0), Mods { shift: start.shift, alt: start.alt, ..NONE });
+        assert_eq!(shown(cursor_now(&mut rig)), (polygon(), badge), "{what}: at the press");
+
+        hold(&mut rig, start | Modifiers::ALT);
+        let drag_mods = Mods { shift: start.shift, alt: true, ..NONE };
+        drag_to(&mut rig, (125.0, 110.0), drag_mods);
+        drag_to(&mut rig, (150.0, 130.0), drag_mods);
+        assert_eq!(
+            shown(cursor_now(&mut rig)),
+            (if lasso { ToolIcon::Lasso.icon() } else { polygon() }, badge),
+            "{what}: Alt held during the first press's drag"
+        );
+        if lasso {
+            assert!(
+                matches!(rig.tool().phase(), SelectPhase::Outline { points, .. } if points > 2),
+                "{what}: the first-press Alt drag added freehand points"
+            );
+        }
+
+        up(&mut rig, (150.0, 130.0), drag_mods);
+        assert_eq!(shown(cursor_now(&mut rig)), (polygon(), badge), "{what}: after releasing the first press");
+    }
+}
+
 // While the Lasso draws straight segments (Alt held, the button up) the pointer shows the Polygonal Lasso's icon, as
 // the reference application measured; with the button down, in a plain freehand drag and once releasing Alt closes the
 // outline, the lasso icon. The badge there: none with nothing selected, a plus after a drag begun with Shift, and the

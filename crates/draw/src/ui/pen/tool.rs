@@ -1071,7 +1071,9 @@ impl PenTool {
         }
 
         if let Some(knot) = before {
-            let end = PaintShape::Circle(view.to_screen(knot.out_ctrl), look.handle.side / 2.0);
+            let at = view.to_screen(knot.out_ctrl);
+            draw.fill(&PaintShape::Circle(at, halo_side(look) / 2.0), look.halo);
+            let end = PaintShape::Circle(at, look.handle.side / 2.0);
             draw.fill(&end, look.handle.fill.off.rest);
             draw.stroke(&end, StrokeWidth::Thin, look.handle.stroke);
         }

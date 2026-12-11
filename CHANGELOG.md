@@ -4,6 +4,30 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets, craft-ui-patterns: refuse a typed decimal separator
+
+- `NumberField::refuse_typed_decimal` and `Param::refuse_typed_decimal` make a number field ignore a typed ".", "," or
+  Arabic decimal separator, whatever the locale writes. Pasted text keeps its separator, so with `whole_only` a pasted
+  "33,6" under a German locale still rounds to 34 with the range alert. It is opt-in and not implied by `whole_only`,
+  which still takes a typed fraction and rounds it on commit.
+- `UnitSelect::refuse_typed_decimal` passes the option to the number field beside the unit menu, and a
+  `Param::number_with_units` row, whose menu is its own, now takes `Param::refuse_typed_decimal`. Such a row still
+  ignores `whole_only`, so a pasted fraction there is not rounded.
+
+### craft-tablet: the Wayland pen shows the UI's cursor image (breaking)
+
+- On native Wayland at display scale 1, the pen shows the cursor image the UI sets
+  (`egui::Context::set_cursor_image`) in place of its cursor icon, as the window's own cursor does. At other scales
+  the pen shows the icon. craft-wayland's `Cursor` gains `Image(CursorImage)`, shown on a cursor surface of the tool's
+  own where the compositor offers `wl_compositor` and `wl_shm`. Where it does not, the pen shows what
+  `Cursor::Shape(Shape::Crosshair)` shows. Without cursor shapes, the crosshair bitmap comes back after an image.
+- `Tablet::wayland_reader_started` tells whether `Tablet::start` started the native Wayland reader, so a host can embed
+  its viewports only when the reader started. It stays true after the reader stops.
+- Breaking: `Cursor` (craft-tablet's `WaylandCursor`) is no longer `Copy`. `compositor_offers_tablet` returns
+  `Option<bool>`: `None` when `WAYLAND_SOCKET` is set and not empty, since the app's own connection takes that socket
+  and the probe cannot ask that compositor. Before, it returned `false` for such a session, and with `WAYLAND_DISPLAY`
+  also set it asked that compositor, which may not be the one the window connects to.
+
 ### macOS fullscreen changes that never start are undone
 
 - On macOS, a fullscreen change whose transition never starts is undone

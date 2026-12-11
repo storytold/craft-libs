@@ -2160,9 +2160,11 @@ fn finish_passes(run: &mut Pass<'_, '_, '_>, host: &dyn Host, begun: &Begun) -> 
         steps::before_finish(e.core(), activated, injected, changed);
         // A control painting text through its faces (a select, a segmented control) reports that baseline too.
         let core = e.core_ref();
-        let baseline = core.paint.borrow().baseline;
-        if !run.dropped && (baseline.is_some() || begun.shape == ShapeKind::Leaf) {
-            scope::record_line(&begun.ctx, core.rect, baseline);
+        let paint = core.paint.borrow();
+        let (baseline, center) = (paint.baseline, paint.line_center);
+        drop(paint);
+        if !run.dropped && (baseline.is_some() || center.is_some() || begun.shape == ShapeKind::Leaf) {
+            scope::record_line(&begun.ctx, core.rect, baseline, center);
         }
     }
     real
