@@ -364,6 +364,11 @@ fn check_word(d: &AffixDict, original: &str, word: &str, language: &str) -> bool
     if known(word) {
         return true;
     }
+    // A user entry with a straight quote (`'t-proffiel`) may have been added from a quoted word,
+    // so it also accepts the bare word.
+    if dutch && crate::in_user_dictionary(&format!("'{word}").to_lowercase()) {
+        return true;
+    }
     if matches!(language, "ca" | "nl") && d.explicitly_forbidden(word) {
         return false;
     }
@@ -498,6 +503,16 @@ mod tests {
         assert!(quoted.contains(&"'t-shirt".into()));
         assert!(quoted.iter().all(|word| word.starts_with('\'')));
         assert!(dutch_suggestions(&nl, "’t-shrit", 5).contains(&"t-shirt".into()));
+    }
+
+    #[test]
+    fn a_straight_quoted_user_entry_does_not_reject_the_bare_dutch_word() {
+        let d = AffixDict::from_hunspell("SET UTF-8\n", "1\nprofiel\n", &[]).unwrap();
+        assert!(!check_word(&d, "t-zqproffiel", "t-zqproffiel", "nl"));
+        crate::add_word("'t-zqproffiel");
+        assert!(check_word(&d, "'T-zqproffiel", "T-zqproffiel", "nl"));
+        assert!(check_word(&d, "t-zqproffiel", "t-zqproffiel", "nl"));
+        crate::remove_word("'t-zqproffiel");
     }
 
     #[test]
