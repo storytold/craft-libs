@@ -74,7 +74,6 @@ filter = '''
 | (package(craft-docx) & test(=read::chart::tests::hostile_radar_charts_never_panic))
 | (package(craft-drawingml) & test(=chart::chartex_tests::large_box_hierarchy_and_stacked_charts_take_linear_work))
 | (package(craft-audio) & test(=integration::flac_decode::hostile_input_is_an_error_not_a_panic))
-| (package(craft-docx) & test(=comment_save_cost::many_comments_save_without_quadratic_id_searches))
 | (package(craft-ui-widgets) & test(/menu::popup::Menu.*::activation$/))
 | (package(craft-scraft-format) & test(=b64::tests::size_cap_counts_the_partial_quartet))
 '''

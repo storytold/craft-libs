@@ -471,6 +471,36 @@ pub enum MoveBandCursor {
     Arrow,
 }
 
+/// How much of the container's padding a ruled stacked header keeps above its row, and as much again between the row
+/// and the rule, so the row stands centered between the top edge and the rule. It applies to a stacked header with a
+/// rule and no fill, and shares out the padding the container applies above its regions: none where its padding edges
+/// leave the top unpadded. A `HeaderRegion::rule_gap` and a rule above the header add their own bands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HeaderRoom {
+    /// Half the padding above the row and half under it: the header is as high as one padding and its row, so a dense
+    /// panel or pane keeps its height.
+    #[default]
+    Half,
+    /// The whole padding above the row and again under it: a dialog's title row, whose close x then stands as far from
+    /// the top edge as from the end edge.
+    Full,
+}
+
+impl HeaderRoom {
+    /// The share of the container's padding the header keeps above its row and under it.
+    pub(crate) fn share(self) -> f32 {
+        match self {
+            HeaderRoom::Half => HALF_ROOM,
+            HeaderRoom::Full => 1.0,
+        }
+    }
+}
+
+/// The share of the padding a [`HeaderRoom::Half`] header keeps above and under its row: half, so the two together are
+/// the one padding a header had above it.
+const HALF_ROOM: f32 = 0.5;
+
 /// A header region, filled by `Container::header`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -480,8 +510,14 @@ pub struct HeaderRegion {
     /// moves the window or layer.
     pub band: DragBand,
     /// Whether a rule separates the header from the body, in a band of its own between them. An inline header has no
-    /// rule.
+    /// rule. A stacked header with a rule and no fill stands centered between the container's top edge and the rule, with
+    /// the room [`room`](Self::room) gives above and under its row.
     pub rule: bool,
+    /// The room above and under a ruled stacked header's row, as a share of the container's padding.
+    pub room: HeaderRoom,
+    /// The space between a stacked header and its rule, none by default: with it the rule stands off the header's
+    /// content as the body does on its other side. Without a rule it takes no room.
+    pub rule_gap: Option<Gap>,
     /// Whether the header is a title that heads the body as a rule would where the app asks for it
     /// ([`QuietHeader::Heads`]), though it draws none.
     pub heads: bool,
@@ -511,6 +547,7 @@ impl HeaderRegion {
         HeaderRegion {
             band: DragBand::None,
             rule: false,
+            rule_gap: None,
             heads: false,
             rule_above: false,
             inline: false,
@@ -518,6 +555,7 @@ impl HeaderRegion {
             fill: None,
             inset: Pad::None,
             gap: None,
+            room: HeaderRoom::Half,
             os_title: false,
         }
     }
@@ -547,6 +585,12 @@ impl HeaderRegion {
         self
     }
 
+    /// The room above and under a ruled stacked header's row.
+    pub const fn room(mut self, room: HeaderRoom) -> Self {
+        self.room = room;
+        self
+    }
+
     /// The padding tier between the container's edge and the header's content.
     pub const fn inset(mut self, pad: Pad) -> Self {
         self.inset = pad;
@@ -562,6 +606,12 @@ impl HeaderRegion {
     /// Whether a rule separates the header from the body.
     pub const fn rule(mut self, on: bool) -> Self {
         self.rule = on;
+        self
+    }
+
+    /// The space between a stacked header and its rule.
+    pub const fn rule_gap(mut self, gap: Gap) -> Self {
+        self.rule_gap = Some(gap);
         self
     }
 
@@ -1049,6 +1099,10 @@ pub struct ContainerProps {
     pub position: Option<SetPosition>,
     /// The focus scope of an `Inline`, `Pane` or `FullWindow` mount.
     pub focus: FocusPolicy,
+    /// The container wraps another container and marks no body in its focus scope: the body of the container inside
+    /// it is the scope's body, so Tab and a layer's first focus reach that body before its header (a flyout around a
+    /// docked group, whose header holds the tab strip and the host's buttons).
+    pub passes_body: bool,
     /// Collapse configuration; the initial state seeds the open slot.
     pub collapse: Option<Collapse>,
     /// The spacing between the children of the body.
@@ -1184,6 +1238,7 @@ impl ContainerProps {
             window_keys: WindowKeys { band: None, grips: Vec::new() },
             position: None,
             focus: FocusPolicy::NONE,
+            passes_body: false,
             collapse: None,
             body_gap: Gap::Row,
             least_width: None,
@@ -1349,6 +1404,13 @@ impl ContainerProps {
     /// The focus scope.
     pub const fn focus(mut self, policy: FocusPolicy) -> Self {
         self.focus = policy;
+        self
+    }
+
+    /// The container marks no body in its focus scope, and the body of the container it wraps is the scope's body
+    /// ([`ContainerProps::passes_body`]).
+    pub const fn passes_body(mut self, on: bool) -> Self {
+        self.passes_body = on;
         self
     }
 

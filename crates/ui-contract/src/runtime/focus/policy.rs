@@ -20,6 +20,10 @@ pub enum Initial {
     /// The scope's first editable text or number field, by `FirstField`'s rules, whatever the root's
     /// [`DialogFocus`]: a dialog that opens to be typed in (a rename) asks for it.
     Field,
+    /// The first Tab entry of the scope's body that is not a text or number field, else nothing: a flyout that opens
+    /// on a panel focuses its first control, so the app's shortcuts keep working, and a button in the header of the
+    /// group it shows does not take the focus.
+    Control,
     /// The stop registered as the default.
     Default,
     /// The stop registered under this name.

@@ -415,6 +415,30 @@ fn splice(sp: &SubPath, st: Stretch, chain: &[CubicBez]) -> Option<SubPath> {
     Some(SubPath::new(out, sp.closed))
 }
 
+/// Map an anchor kept by the stretch splice, including its two endpoints. An anchor inside the
+/// stretch is the one new anchor inside it at the same point, if any.
+pub fn merged_anchor(old: &SubPath, new: &SubPath, st: Stretch, anchor: usize) -> Option<usize> {
+    let before = old.anchors.len();
+    let after = new.anchors.len();
+    if anchor >= before || after == 0 {
+        return None;
+    }
+    let start = st.start.min(before);
+    let offset = (anchor + before - start) % before;
+    let replacement = after.checked_add(st.segments)?.checked_sub(before)?;
+    let offset = if offset == 0 {
+        0
+    } else if offset >= st.segments {
+        offset - st.segments + replacement
+    } else {
+        let p = old.anchors.get(anchor)?.p;
+        let at = |k: &usize| new.anchors.get((k + start.min(after)) % after).is_some_and(|a| a.p.distance(p) <= 1e-6);
+        let mut same = (1..replacement.min(after)).filter(at);
+        same.next().filter(|_| same.next().is_none())?
+    };
+    Some((offset + start.min(after)) % after)
+}
+
 /// Where a side of an end is now.
 fn side_at(path: &PathData, side: EndSide) -> Option<Point> {
     match side {

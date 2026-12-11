@@ -635,6 +635,31 @@ fn a_hosted_dialog_that_previews_is_previewing_before_its_first_pass() {
     assert!(fixture.by_label("Preview").is_none(), "has no Preview box");
 }
 
+#[trial]
+fn a_host_can_remember_the_preview_choice_when_a_dialog_is_cancelled() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let chosen = Arc::new(AtomicBool::new(true));
+    let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
+    let mut fixture = host_fixture(&host, &twice);
+    let reported = Arc::clone(&chosen);
+    host.borrow_mut().open(
+        HostedParamDialog::new(fixture.ctx(), "blur", DialogFields::new(), |fields| blur(fields).previews(true))
+            .on_preview_changed(move |on| reported.store(on, Ordering::Relaxed)),
+    );
+    fixture.idle(4);
+    let preview = fixture.by_label("Preview").expect("Preview check box");
+    fixture.click(&preview).idle(4);
+    assert!(host.borrow_mut().cancel::<HostedParamDialog>(fixture.ctx()));
+    assert!(!chosen.load(Ordering::Relaxed));
+
+    let dialog = HostedParamDialog::new(fixture.ctx(), "blur", DialogFields::new(), |fields| blur(fields).previews(true));
+    let dialog = if chosen.load(Ordering::Relaxed) { dialog } else { dialog.preview_off() };
+    host.borrow_mut().open(dialog);
+    assert_eq!(on_dialog(&host, |dialog| dialog.is_previewing()), Some(false));
+}
+
 /// Why the host refuses the held OK.
 const REFUSED: &str = "The radius is too large for this layer.";
 
@@ -1642,6 +1667,56 @@ fn enter_over_a_fraction_in_a_whole_only_row_raises_the_alert_and_holds_ok() {
     fixture.settle();
     typed_enter(&mut fixture, "20.5");
     assert_eq!((opacity_of(&answered), alerts.get()), (Some(20.5), 0), "a row that is not whole-only answers the fraction");
+}
+
+// A row with its own unit menu forwards the refusal to its number field: "2.5" typed is 25; without the option the
+// field keeps the point.
+#[trial]
+fn a_row_with_its_own_unit_menu_refuses_a_typed_decimal() {
+    let opacity_of = |answered: &Answered| answered.borrow().as_ref().and_then(|fields| fields.number("opacity"));
+    let row = |refuse: bool| {
+        let units = vec![NumberUnit::new("percent", UnitKind::Percent, "Percent", 1.0)];
+        let row = Param::number_with_units("opacity", "Opacity", 100.0, 1.0, 1, units);
+        if refuse { row.refuse_typed_decimal() } else { row }
+    };
+    for (refuse, expected) in [(true, 25.0), (false, 2.5)] {
+        let (mut fixture, answered, _alerts) = opacity_row(row(refuse));
+        fixture.settle();
+        let field = fixture.by_label("Opacity").expect("the opacity row has a field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("2.5");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(opacity_of(&answered), Some(expected), "refuse {refuse}");
+    }
+}
+
+// A whole-only row that also refuses a typed decimal drops the "." as typed ("2.5" is 25, no alert); a pasted fraction
+// still reaches the commit, rounds and raises the alert.
+#[trial]
+fn a_whole_only_row_that_refuses_a_typed_decimal_ignores_it_and_rounds_a_paste() {
+    let opacity_of = |answered: &Answered| answered.borrow().as_ref().and_then(|fields| fields.number("opacity"));
+    let enter_with = |fixture: &mut Fixture, entry: &dyn Fn(&mut Fixture)| {
+        let field = fixture.by_label("Opacity").expect("the opacity row has a field");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND);
+        entry(fixture);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+    };
+    let (mut fixture, answered, alerts) = opacity_row(opacity().whole_only().refuse_typed_decimal());
+    fixture.settle();
+    enter_with(&mut fixture, &|fixture| {
+        fixture.type_text("2.5");
+    });
+    assert_eq!((opacity_of(&answered), alerts.get()), (Some(25.0), 0), "a typed point is ignored");
+
+    let (mut fixture, answered, alerts) = opacity_row(opacity().whole_only().refuse_typed_decimal());
+    fixture.settle();
+    enter_with(&mut fixture, &|fixture| {
+        fixture.frame(vec![egui::Event::Paste("20.5".into())]);
+    });
+    assert_eq!((alerts.get(), answered.borrow().is_none()), (1, true), "a pasted fraction raises the alert");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(opacity_of(&answered), Some(21.0), "and the next Enter answers it rounded");
 }
 
 // Shift+Enter in a row's field confirms the dialog with the typed value.

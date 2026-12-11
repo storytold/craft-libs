@@ -42,6 +42,19 @@ fn fallback_modes_leave_out_the_crashing_backends() {
     }
 }
 
+#[test]
+fn fallback_modes_that_can_run_dx12_choose_the_shader_compiler_too() {
+    if std::env::var_os("WGPU_DX12_COMPILER").is_some() {
+        return;
+    }
+    for mode in [Mode::Dx12, Mode::Software] {
+        let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+        apply(&mut setup, mode);
+        let compiler = &setup.instance_descriptor.backend_options.dx12.shader_compiler;
+        assert!(matches!(compiler, wgpu::Dx12Compiler::Fxc), "{mode:?} keeps {compiler:?}");
+    }
+}
+
 const W: u64 = 15;
 const NOW: u64 = 1_000_000;
 const ME: u32 = 7;

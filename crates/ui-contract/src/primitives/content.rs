@@ -8,7 +8,7 @@ use crate::runtime::egui::text_layout;
 use crate::runtime::env::Env;
 use crate::style::{DataColor, Ink, StyleCx, UiTokens, ink_color};
 use craft_i18n::{Direction, Format, WordSet};
-use egui::epaint::text::{FontId, TextDirection, VariationCoords};
+use egui::epaint::text::{FontFeatures, FontId, TextDirection, VariationCoords};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, Context, FontFamily, Painter, Stroke};
 use std::borrow::Cow;
@@ -197,6 +197,7 @@ impl<'a> DocText<'a> {
                     underline: line(run.underline),
                     strikethrough: line(run.strikethrough),
                     coords: VariationCoords::new(run.coords.iter().copied()),
+                    font_features: FontFeatures::new(run.features.iter().copied()),
                     ..TextFormat::default()
                 },
             );
@@ -235,6 +236,9 @@ pub struct DocRun<'a> {
     /// ([`FaceBytes::coords`](crate::fonts::FaceBytes::coords)): one variable face registered once draws every style a
     /// document or an axis slider asks for. Empty draws the face as it is registered.
     pub coords: Cow<'a, [([u8; 4], f32)]>,
+    /// The OpenType features the run is shaped with (tag, value): `1` turns a feature on, `0` off, and a higher value
+    /// picks an alternate. A face without a feature ignores it. Empty shapes with the face's default features.
+    pub features: Cow<'a, [([u8; 4], u32)]>,
 }
 
 /// A run of text in one face of a document's fonts, which [`Draw::face_run`](super::Draw::face_run) draws on a
@@ -296,6 +300,7 @@ impl<'a> DocRun<'a> {
             strikethrough: false,
             indent: 0.0,
             coords: Cow::Borrowed(&[]),
+            features: Cow::Borrowed(&[]),
         }
     }
 
@@ -341,7 +346,14 @@ impl<'a> DocRun<'a> {
         self
     }
 
-    /// The run owning its text and coordinates.
+    /// The run shaped with the OpenType `features` (tag, value), for example `(*b"tnum", 1)`.
+    #[must_use]
+    pub fn features(mut self, features: impl Into<Cow<'a, [([u8; 4], u32)]>>) -> Self {
+        self.features = features.into();
+        self
+    }
+
+    /// The run owning its text, coordinates and features.
     pub fn into_owned(self) -> DocRun<'static> {
         DocRun {
             text: Cow::Owned(self.text.into_owned()),
@@ -354,6 +366,7 @@ impl<'a> DocRun<'a> {
             strikethrough: self.strikethrough,
             indent: self.indent,
             coords: Cow::Owned(self.coords.into_owned()),
+            features: Cow::Owned(self.features.into_owned()),
         }
     }
 }
