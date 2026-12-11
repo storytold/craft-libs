@@ -2260,14 +2260,14 @@ mod native {
         }))
         .map_err(|_| "the DXF proxy class conversion failed".to_string())?;
         let data = if escapes { std::str::from_utf8(&data).ok().and_then(decode_escapes).map_or(data, String::into_bytes) } else { data };
-        let highest_handle = refuse_exhausted_handles(&data)?;
+        refuse_exhausted_handles(&data)?;
         let mut doc = std::panic::catch_unwind(move || acadrust::DxfReader::from_reader(Cursor::new(data)).and_then(acadrust::DxfReader::read))
             .map_err(|_| "the DXF→DWG conversion failed".to_string())?
             .map_err(|e| format!("DXF: {e}"))?;
         // The reader gives handles too (to records without group 5, and one past the largest), and
         // wraps without checking in a release build, so a count at or below the largest handle
-        // in the file means it wrapped during the read.
-        if doc.next_handle() <= highest_handle {
+        // it kept means it wrapped during the read.
+        if doc.next_handle() <= highest_kept_handle(&doc) {
             return Err(HANDLES_EXHAUSTED.to_string());
         }
         match version {
@@ -2322,8 +2322,9 @@ mod native {
         }
         // acadrust's allocator adds one per record without checking, so a fix-up that runs out of
         // handles wraps it back towards zero in a release build and the writer renumbers records
-        // that clash (cadcraft#4018). A count at or below the largest handle means that happened.
-        if doc.next_handle() <= highest_handle {
+        // that clash (cadcraft#4018). A count at or below the largest handle it kept means that
+        // happened.
+        if doc.next_handle() <= highest_kept_handle(&doc) {
             return Err(HANDLES_EXHAUSTED.to_string());
         }
         let dwg = std::panic::catch_unwind(AssertUnwindSafe(|| acadrust::DwgWriter::write_to_vec(&doc)))
@@ -2345,11 +2346,8 @@ mod native {
     /// writer renumbers the records that clash, so the save would succeed with changed handles
     /// (cadcraft#4018). A DXF the scan can't parse is left to the reader to report.
     ///
-    /// Returns the highest record handle scanned (the header's `$HANDSEED` is not one: it is the
-    /// next handle to give, and acadrust's allocator may start below it). The allocator must stay
-    /// above that handle: a count at or below it means a wrap, which the reader's own
-    /// allocations can cause as well.
-    fn refuse_exhausted_handles(dxf: &[u8]) -> Result<u64, String> {
+    /// The header's `$HANDSEED` counts toward the headroom like a record handle.
+    fn refuse_exhausted_handles(dxf: &[u8]) -> Result<(), String> {
         let mut highest = 0u64;
         let mut seed = 0u64;
         let mut in_seed = false;
@@ -2370,7 +2368,47 @@ mod native {
         if scanned.is_ok() && highest.max(seed) > u64::MAX - HANDLE_HEADROOM {
             return Err(HANDLES_EXHAUSTED.to_string());
         }
-        Ok(highest)
+        Ok(())
+    }
+
+    /// The highest handle among the records acadrust keeps at document level, which is what its
+    /// allocator rises above (`synchronize_handle_allocator`). A handle that only appears in the
+    /// file, such as a polyline's VERTEX or SEQEND or an INSERT's ATTRIB, is not counted by
+    /// acadrust, so the allocator may be below it without having wrapped. The allocator must stay
+    /// above this bound: a count at or below it means a wrap.
+    fn highest_kept_handle(doc: &acadrust::CadDocument) -> u64 {
+        use acadrust::tables::TableEntry;
+        let mut highest = 0u64;
+        let mut keep = |handle: acadrust::Handle| highest = highest.max(handle.value());
+        macro_rules! table {
+            ($table:expr) => {
+                keep($table.handle());
+                for entry in $table.iter() {
+                    keep(entry.handle());
+                }
+            };
+        }
+        table!(doc.layers);
+        table!(doc.line_types);
+        table!(doc.text_styles);
+        table!(doc.dim_styles);
+        table!(doc.app_ids);
+        table!(doc.views);
+        table!(doc.vports);
+        table!(doc.ucss);
+        table!(doc.vx_table);
+        table!(doc.block_records);
+        for record in doc.block_records.iter() {
+            keep(record.block_entity_handle);
+            keep(record.block_end_handle);
+            record.entity_handles.iter().for_each(|h| keep(*h));
+        }
+        doc.entities().for_each(|e| keep(e.common().handle));
+        for (handle, object) in &doc.objects {
+            keep(*handle);
+            keep(object.intrinsic_handle());
+        }
+        highest
     }
 
     /// Before R14 (AC1014) a DWG has no LWPOLYLINE, so each one becomes the 2D POLYLINE those
