@@ -527,6 +527,10 @@ pub struct TimelineRuler<'a> {
     context: Option<Tick>,
     /// The pentagon head as this pass painted it, where it reaches past the ruler's ends ([`RulerHead`]).
     overhang: Option<RulerHead>,
+    /// The ruler shows no playhead (a view whose `follow` has none, as a music editor's pattern mode): no head, no line
+    /// and no head part. A press still scrubs and reports the time, for the host to start a playhead from.
+    #[prop]
+    hide_playhead: bool,
 }
 
 /// The playhead's pentagon head where it reaches past an end of the ruler (the playhead at the sequence's start): the
@@ -566,6 +570,7 @@ impl<'a> TimelineRuler<'a> {
             snapped: None,
             context: None,
             overhang: None,
+            hide_playhead: false,
         }
         .label(label)
         .ltr_axis()
@@ -765,7 +770,7 @@ impl<'a> TimelineRuler<'a> {
         let x = axis.x_of(playhead, left);
         let half = cx.style.head_width / 2.0;
         let head = column(x - half, x + half);
-        if head.width() > 0.0 {
+        if head.width() > 0.0 && !self.hide_playhead {
             cx.part(HEAD, head)
                 .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
                 .priority(HitPriority::new(HitLevel::Handle, 2))
@@ -1343,7 +1348,9 @@ impl Component for TimelineRuler<'_> {
         }
 
         // The timeline's video look hands a head that reaches past the ruler's ends to the view, to draw whole.
-        self.overhang = paint_head(ui, cx, &axis, shown, rect, style.video).filter(|_| self.look == RulerLook::Timeline);
+        if !self.hide_playhead {
+            self.overhang = paint_head(ui, cx, &axis, shown, rect, style.video).filter(|_| self.look == RulerLook::Timeline);
+        }
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {

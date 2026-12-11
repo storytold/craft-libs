@@ -430,7 +430,8 @@ pub struct TimelineView<'a> {
     header_extent: f32,
     follow: FollowMode,
     playing: bool,
-    playhead: Tick,
+    /// The playhead [`follow`](Self::follow) gives; `None` for a view with none.
+    playhead: Option<Tick>,
     /// Which playhead `playhead` is (the model's `playhead_scope`).
     #[prop]
     playhead_scope: u64,
@@ -690,7 +691,7 @@ impl<'a> TimelineView<'a> {
             header_extent: 0.0,
             follow: FollowMode::Page,
             playing: false,
-            playhead: Tick::ZERO,
+            playhead: Some(Tick::ZERO),
             playhead_scope: 0,
             edit_points: &[],
             playhead_edit: None,
@@ -859,10 +860,12 @@ impl<'a> TimelineView<'a> {
         }
     }
 
-    /// How the view follows the playhead at `playhead` while `playing`.
+    /// How the view follows the playhead at `playhead` while `playing`. `None` is a view with no playhead (a music
+    /// editor's pattern mode): it follows and reveals nothing, draws no playhead line, its arrow and Up/Down keys move
+    /// no playhead, and its zoom keys zoom about the middle of the view.
     #[must_use]
-    pub fn follow(mut self, mode: FollowMode, playing: bool, playhead: Tick) -> Self {
-        (self.follow, self.playing, self.playhead) = (mode, playing, playhead);
+    pub fn follow(mut self, mode: FollowMode, playing: bool, playhead: impl Into<Option<Tick>>) -> Self {
+        (self.follow, self.playing, self.playhead) = (mode, playing, playhead.into());
         self
     }
 
@@ -876,12 +879,12 @@ impl<'a> TimelineView<'a> {
         self.header_extent.max(0.0)
     }
 
-    /// The playhead moved to `to`: one `Set` event, as a key gives it.
+    /// The playhead moved to `to`: one `Set` event, as a key gives it. A view with no playhead moves none.
     fn move_playhead(&mut self, to: Tick, label: &str) {
+        let Some(playhead) = self.playhead else { return };
         let to = to.max(Tick::ZERO);
-        if to != self.playhead {
-            let before = Mixed::Same(self.playhead);
-            self.playhead_edit = Some(EditEvent::set(before, to, Arc::from(label), None));
+        if to != playhead {
+            self.playhead_edit = Some(EditEvent::set(Mixed::Same(playhead), to, Arc::from(label), None));
         }
     }
 
@@ -1003,7 +1006,7 @@ impl<'a> TimelineView<'a> {
     /// Runs the time area's keys and zoom commands on `next`.
     fn keys(&mut self, cx: &mut Cx<'_, Self>, next: &mut TimeView, width: f32) {
         let rate = self.format.rate;
-        let from = rate.frame_at(self.playhead);
+        let from = self.playhead.map(|playhead| rate.frame_at(playhead));
         let words = cx.words::<TimelineWords>();
         let label = words.move_playhead.as_str().to_owned();
         // Alt+arrow is a nudge of a clip, and Cmd+arrow is not Premiere's: only the bare and Shift chords are taken, so
@@ -1017,12 +1020,12 @@ impl<'a> TimelineView<'a> {
         while let Some((step, mods)) = cx.intents().take_move_where(ours) {
             let frames = if mods.extend { SHIFT_STEP_FRAMES } else { STEP_FRAMES };
             let to = match step {
-                NavMove::Back => Some(rate.tick_of(from.saturating_sub(frames))),
-                NavMove::Forward => Some(rate.tick_of(from.saturating_add(frames))),
+                NavMove::Back => from.map(|from| rate.tick_of(from.saturating_sub(frames))),
+                NavMove::Forward => from.map(|from| rate.tick_of(from.saturating_add(frames))),
                 NavMove::Start => Some(Tick::ZERO),
                 NavMove::End => Some(self.end),
-                NavMove::Up => self.edit_points.iter().copied().filter(|p| *p < self.playhead).max(),
-                NavMove::Down => self.edit_points.iter().copied().filter(|p| *p > self.playhead).min(),
+                NavMove::Up => self.playhead.and_then(|at| self.edit_points.iter().copied().filter(|p| *p < at).max()),
+                NavMove::Down => self.playhead.and_then(|at| self.edit_points.iter().copied().filter(|p| *p > at).min()),
                 _ => None,
             };
             if let Some(to) = to {
@@ -1042,9 +1045,11 @@ impl<'a> TimelineView<'a> {
             cx.publish(command, CommandState::new().enabled(true));
         }
         while let Some((command, _)) = cx.take_command::<TimeCommand>() {
+            // About the playhead, or with none about the middle of the view.
+            let anchor = self.playhead.unwrap_or_else(|| next.time_at(width / 2.0, 0.0));
             match command {
-                TimeCommand::ZoomIn => self.zoom(next, KEY_ZOOM, self.playhead, width),
-                TimeCommand::ZoomOut => self.zoom(next, 1.0 / KEY_ZOOM, self.playhead, width),
+                TimeCommand::ZoomIn => self.zoom(next, KEY_ZOOM, anchor, width),
+                TimeCommand::ZoomOut => self.zoom(next, 1.0 / KEY_ZOOM, anchor, width),
                 TimeCommand::Fit => {
                     self.fit_all(next, (width - cx.style.fit_gutter).max(0.0), cx.style.end_room, cx.style.fit_margin);
                     self.fit_asked = true;
@@ -1206,21 +1211,22 @@ impl Component for TimelineView<'_> {
         }
         // Follow: while playing the view follows the playhead; a jump while stopped reveals it. A playhead outside the
         // times a sequence can hold moves nothing: before zero, or at a bound a non-finite time clamps to.
-        let sane = (Tick::ZERO..Tick::MAX).contains(&self.playhead);
+        // A view with no playhead follows nothing.
+        let sane = self.playhead.filter(|playhead| (Tick::ZERO..Tick::MAX).contains(playhead));
         let divisions = self.divisions.as_deref();
-        let mut moved = sane.then(|| self.anim.follow.update(self.follow, self.playing, &next, width, self.playhead, divisions)).flatten();
-        if sane
+        let mut moved = sane.and_then(|playhead| self.anim.follow.update(self.follow, self.playing, &next, width, playhead, divisions));
+        if let Some(playhead) = sane
             && moved.is_none()
             && !self.playing
-            && self.anim.seen.is_some_and(|(scope, seen)| scope == self.playhead_scope && seen != self.playhead)
+            && self.anim.seen.is_some_and(|(scope, seen)| scope == self.playhead_scope && seen != playhead)
         {
-            moved = next.scroll_to_reveal(self.playhead, width);
+            moved = next.scroll_to_reveal(playhead, width);
         }
         if let Some(start) = moved {
             next.start = start;
             self.anim.anchor = None;
         }
-        self.anim.seen = Some((self.playhead_scope, self.playhead));
+        self.anim.seen = self.playhead.map(|playhead| (self.playhead_scope, playhead));
         // The earliest start is never after zero and the latest never before it, so the bounds stay in order.
         next.start = next.start.clamp(self.earliest_start(&next, cx.style.end_room), next.max_start(self.end, width));
         if next != target {
@@ -1266,7 +1272,7 @@ impl Component for TimelineView<'_> {
                     draw.fill(&PaintShape::Polygon(flag), style.mark);
                 }
             }
-            for (at, color) in [(overlay.snap.get(), style.snap), (Some(self.playhead), style.playhead)] {
+            for (at, color) in [(overlay.snap.get(), style.snap), (self.playhead, style.playhead)] {
                 let Some(at) = at else { continue };
                 let x = axis.x_of(at, left);
                 if x >= left && x <= panes.right() {

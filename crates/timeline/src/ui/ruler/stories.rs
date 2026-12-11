@@ -278,6 +278,20 @@ fn sweeps(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     })
 }
 
+/// A ruler in a view with no playhead, as a music editor's pattern mode shows its song ruler: ticks and labels, no head
+/// and no line; a press still scrubs and reports its time.
+#[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "No playhead")]
+fn ruler_without_playhead(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let Demo { view, playhead, .. } = data.value("noPlayhead", Demo::at(Tick::ZERO, SECOND_ZOOM));
+    TimelineView::new("Time", Bind::bound(view), format(), secs(END_SECONDS))
+        .strip()
+        .follow(crate::clock::FollowMode::None, false, None)
+        .show(ui, |ui, _| TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead)).hide_playhead(true).show(ui))
+        .inner
+        .map(StoryOutput::from)
+        .unwrap_or_default()
+}
+
 #[story(TimelineRuler<'static>, covers = [Mixed])]
 fn playheads_that_differ(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mut view = *data.value("view", TimeView::new(Tick::ZERO, SECOND_ZOOM));

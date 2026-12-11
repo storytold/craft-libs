@@ -204,6 +204,40 @@ fn seconds(at: f64) -> Tick {
     Tick::from_seconds_f64(at)
 }
 
+/// A view whose `follow` has no playhead follows none: playing, a view the playhead would page on keeps its start; and
+/// its ruler with `hide_playhead` has no head to grab, where one with a playhead does.
+#[trial]
+fn a_view_with_no_playhead_follows_none_and_its_ruler_shows_no_head() {
+    use craft_timeline::ui::{RulerLook, TimelineRuler};
+    for playhead in [Some(seconds(50.0)), None] {
+        let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, 40.0)));
+        let shown = view.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut view = shown.borrow_mut();
+            let mut at = playhead.unwrap_or(Tick::ZERO);
+            TimelineView::new(AREA, Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_30), seconds(120.0))
+                .strip()
+                .follow(FollowMode::Page, true, playhead)
+                .show(ui, |ui, _| {
+                    // The monitor look's head is a part of its own, over In and Out marks that span the sequence.
+                    TimelineRuler::new("Ruler", Bind::bound(&mut at))
+                        .look(RulerLook::Monitor)
+                        .in_out((Some(Tick::ZERO), Some(seconds(110.0))))
+                        .playhead_key("ruler.head")
+                        .hide_playhead(playhead.is_none())
+                        .show(ui);
+                });
+        });
+        fixture.room(vec2(600.0, 80.0)).settle();
+        let start = view.borrow().start;
+        let heads = fixture.tree().find_key("ruler.head").len();
+        match playhead {
+            Some(_) => assert!(start > Tick::ZERO && heads == 1, "premise: a playhead past the view pages it ({start:?}) and has a head"),
+            None => assert!(start == Tick::ZERO && heads == 0, "no playhead: the view keeps its start ({start:?}) and the ruler has no head"),
+        }
+    }
+}
+
 /// Two zooms that are the same to rounding.
 fn same_zoom(a: f64, b: f64) -> bool {
     (a - b).abs() <= a.abs().max(b.abs()) * 1e-6
