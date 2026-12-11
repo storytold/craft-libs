@@ -1538,6 +1538,27 @@ fn a_curvature_shift_double_click_off_a_taken_anchor_leaves_the_last_anchor_smoo
     assert!(after.knots[3].smooth, "the last anchor the first press did not place stays smooth: {:?}", after.knots[3]);
 }
 
+// A draft the host replaces between the two presses of a ⇧ double click is not the draft the first press appended to,
+// so the second press, off every anchor, leaves the new draft's last anchor smooth.
+#[trial]
+fn a_curvature_shift_double_click_around_a_replaced_draft_leaves_its_last_anchor_smooth() {
+    let mut pen = measured_curvature_pen();
+    pen.click_doc(100.0, 300.0);
+    let at = pen.at(300.0, 340.0);
+    pen.fixture.fixture().frame(vec![Event::PointerMoved(at)]);
+    pen.fixture.fixture().frame(vec![button(at, true, Modifiers::SHIFT)]);
+    pen.fixture.fixture().frame(vec![button(at, false, Modifiers::SHIFT)]);
+    let replaced = EditSubpath::new(vec![Knot::corner(doc(100.0, 100.0)), Knot::smooth(doc(200.0, 100.0), doc(220.0, 100.0))], false);
+    assert!(pen.fixture.tool_mut().replace(&replaced));
+    pen.fixture.fixture().frame(vec![button(at, true, Modifiers::SHIFT)]);
+    pen.fixture.fixture().frame(vec![button(at, false, Modifiers::SHIFT)]);
+    pen.fixture.fixture().frame(Vec::new());
+    pen.sync();
+    let after = pen.draft();
+    assert_eq!(after.knots[1].anchor, replaced.knots[1].anchor, "the replaced draft's last anchor stays put");
+    assert!(after.knots[1].smooth, "the replaced draft's last anchor stays smooth: {:?}", after.knots[1]);
+}
+
 // Guard test: without ⇧ the Curvature Pen's anchors land where clicked.
 #[trial]
 fn a_curvature_click_without_shift_places_the_anchor_at_the_pointer() {

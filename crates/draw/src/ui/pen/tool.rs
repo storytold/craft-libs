@@ -244,7 +244,8 @@ pub struct PenTool {
     /// Curvature mode reflows the draft, and Undo, Backspace and Delete never take them back.
     pub(super) kept: usize,
     /// The index of the anchor the last Curvature press appended with ⇧, which ⇧ may have put off the pointer; the
-    /// second press of a ⇧ double click takes it when it misses every anchor. `None` after any other press.
+    /// second press of a ⇧ double click takes it when it misses every anchor. `None` after any other press and once the
+    /// draft is replaced or ends.
     pub(super) shift_appended: Option<usize>,
     /// Whether the draft is open or closed by the host's rule.
     pub(super) shape: PenShape,
@@ -378,6 +379,7 @@ impl PenTool {
         if self.drag.is_some() {
             return false;
         }
+        self.shift_appended = None;
         self.change(draft.clone());
         true
     }
@@ -524,6 +526,7 @@ impl PenTool {
         self.drag = None;
         self.resume = false;
         self.kept = 0;
+        self.shift_appended = None;
         self.foreign = false;
     }
 
