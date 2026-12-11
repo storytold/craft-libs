@@ -6,6 +6,7 @@
 use crate::Error;
 use crate::bytes::Reader;
 use serde::Serialize;
+use std::collections::HashMap;
 
 pub const RES_STRING_POOL: u16 = 0x0001;
 pub const RES_XML: u16 = 0x0003;
@@ -537,13 +538,14 @@ impl Document {
     /// An XML text rendition (for reading, not byte-exact source).
     pub fn to_xml(&self, max_bytes: usize) -> String {
         let mut out = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
-        // `active` tracks namespace bindings currently in scope; `declared`
-        // tracks the bindings already declared on an ancestor so a declaration
-        // is only emitted where a (prefix, uri) binding is introduced or
-        // re-bound. This keeps duplicate or re-bound prefixes well-formed.
-        let mut active: Vec<(String, String, usize)> = Vec::new();
-        let mut declared_stack: Vec<Vec<(String, String)>> = Vec::new();
-        let mut open_depth = 0usize;
+        // `in_scope` maps each prefix to the URI declared for it on the
+        // current element or an ancestor. `pending` holds the bindings opened
+        // since the last start element, and `undo` records, per open element,
+        // what to restore when it closes. Each element therefore costs only
+        // the namespace events that belong to it.
+        let mut in_scope: HashMap<String, String> = HashMap::new();
+        let mut pending: Vec<(String, String)> = Vec::new();
+        let mut undo: Vec<Vec<(String, Option<String>)>> = Vec::new();
         for n in &self.nodes {
             if out.len() > max_bytes {
                 out.push_str("<!-- truncated -->\n");
@@ -551,34 +553,30 @@ impl Document {
             }
             match n {
                 Node::Namespace { prefix, uri } => {
-                    active.push((prefix.clone(), uri.clone(), open_depth));
+                    pending.push((prefix.clone(), uri.clone()));
                 }
                 Node::Start { depth, name, attributes, .. } => {
-                    let parent_declared = declared_stack.last().cloned().unwrap_or_default();
-                    // Keep the last binding for each prefix in the current scope,
-                    // so a re-bound prefix resolves to its innermost URI.
-                    let mut prefix_order: Vec<String> = Vec::new();
-                    let mut prefix_binding: Vec<(String, String)> = Vec::new();
-                    for (p, u, _) in &active {
-                        if let Some(i) = prefix_order.iter().position(|x| x == p) {
-                            prefix_binding[i] = (p.clone(), u.clone());
-                        } else {
-                            prefix_order.push(p.clone());
-                            prefix_binding.push((p.clone(), u.clone()));
+                    // Keep the last binding for each prefix opened here, so a
+                    // re-bound prefix resolves to its innermost URI.
+                    let mut index: HashMap<String, usize> = HashMap::new();
+                    let mut opened: Vec<(String, String)> = Vec::new();
+                    for (p, u) in pending.drain(..) {
+                        match index.get(&p) {
+                            Some(&i) => opened[i].1 = u,
+                            None => {
+                                index.insert(p.clone(), opened.len());
+                                opened.push((p, u));
+                            }
                         }
                     }
-                    // Emit a declaration only for bindings new to this scope
-                    // (or whose URI differs from an ancestor's declaration).
+                    // Declare only bindings that differ from what is in scope.
                     let mut to_declare: Vec<(String, String)> = Vec::new();
-                    for pair in &prefix_binding {
-                        if !parent_declared.iter().any(|(pp, uu)| pp == &pair.0 && uu == &pair.1) {
-                            if !to_declare.iter().any(|(pp, _)| pp == &pair.0) {
-                                to_declare.push(pair.clone());
-                            } else {
-                                // Last wins within the same element.
-                                let pos = to_declare.iter().position(|(pp, _)| pp == &pair.0).unwrap();
-                                to_declare[pos] = pair.clone();
-                            }
+                    let mut restore: Vec<(String, Option<String>)> = Vec::new();
+                    for (p, u) in opened {
+                        if in_scope.get(&p) != Some(&u) {
+                            let old = in_scope.insert(p.clone(), u.clone());
+                            restore.push((p.clone(), old));
+                            to_declare.push((p, u));
                         }
                     }
                     out.push_str(&"  ".repeat((*depth).min(64)));
@@ -592,21 +590,21 @@ impl Document {
                         out.push_str(&format!(" {p}{}=\"{}\"", a.name, esc(&a.value)));
                     }
                     out.push_str(">\n");
-                    let mut current_declared = parent_declared;
-                    for pair in &to_declare {
-                        if !current_declared.iter().any(|(pp, uu)| pp == &pair.0 && uu == &pair.1) {
-                            current_declared.push(pair.clone());
-                        }
-                    }
-                    declared_stack.push(current_declared);
-                    open_depth += 1;
+                    undo.push(restore);
                 }
                 Node::End { depth, name } => {
-                    declared_stack.pop();
-                    while let Some(i) = active.iter().rposition(|(_, _, level)| *level >= *depth) {
-                        active.remove(i);
+                    // Namespace events left over inside this element bind nothing.
+                    pending.clear();
+                    for (p, old) in undo.pop().unwrap_or_default().into_iter().rev() {
+                        match old {
+                            Some(u) => {
+                                in_scope.insert(p, u);
+                            }
+                            None => {
+                                in_scope.remove(&p);
+                            }
+                        }
                     }
-                    open_depth = *depth;
                     out.push_str(&"  ".repeat((*depth).min(64)));
                     out.push_str(&format!("</{name}>\n"));
                 }
@@ -998,6 +996,25 @@ mod tests {
         assert!(xml.contains("<root xmlns:foo=\"http://example.com/one\">"));
         assert!(xml.contains("<child xmlns:foo=\"http://example.com/two\">"));
         assert_eq!(xml.matches("xmlns:foo=").count(), 2);
+    }
+
+    #[test]
+    fn to_xml_cost_per_element_does_not_grow_with_earlier_namespace_events() {
+        let mut nodes = Vec::new();
+        for _ in 0..50_000 {
+            nodes.push(Node::Namespace { prefix: "android".into(), uri: ANDROID_NS.into() });
+        }
+        nodes.push(Node::Start { depth: 0, name: "root".into(), namespace: None, line: 0, attributes: vec![] });
+        for _ in 0..50_000 {
+            nodes.push(Node::Start { depth: 1, name: "child".into(), namespace: None, line: 0, attributes: vec![] });
+            nodes.push(Node::End { depth: 1, name: "child".into() });
+        }
+        nodes.push(Node::End { depth: 0, name: "root".into() });
+        let doc = Document { nodes, namespaces: vec![("android".into(), ANDROID_NS.into())], ..Default::default() };
+        let started = std::time::Instant::now();
+        let xml = doc.to_xml(usize::MAX);
+        assert_eq!(xml.matches("xmlns:android=").count(), 1);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]
