@@ -223,10 +223,8 @@ fn an_unwritable_placement_file_does_not_wake_an_idle_app() {
     for _ in 0..90 {
         idle_wake();
     }
-    for _ in 0..50 {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        idle_wake();
-    }
+    // The write runs on its own thread, so poll until a pass has learned of its failure.
+    until("an idle pass to ask for no further pass after the failed write", || idle_wake() == std::time::Duration::MAX);
     assert!(store.lock().unwrap().is_dirty(), "the write failed, so the store is still dirty");
     assert_eq!(idle_wake(), std::time::Duration::MAX, "after a failed write an idle app asks for no pass");
 
@@ -242,9 +240,21 @@ fn an_unwritable_placement_file_does_not_wake_an_idle_app() {
     assert!(!file.exists(), "an unchanged placement is not written again after a failed write");
 
     store.lock().unwrap().set("another", &Placement::new([640.0, 480.0], 1.0));
-    idle_for(90);
+    until("the changed placement to be written", || {
+        idle_wake();
+        file.exists()
+    });
     assert!(file.exists(), "a changed placement is tried again, and written");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Polls `done` every 20 ms until it holds, and fails once ten seconds pass first.
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 /// The `main` entry of `store`.
