@@ -1362,6 +1362,151 @@ fn a_view_scroll_under_a_still_pointer_updates_a_held_drag_once() {
     fixture.frame(vec![pointer::release(held)]);
 }
 
+/// A view-only tool (`HandTool`) does not receive a synthetic `drag` when the wheel scrolls the view under a still held
+/// pointer, so the wheel's scroll is not overwritten from the Hand gesture's press snapshot.
+#[trial]
+fn a_wheel_scroll_during_a_still_hand_drag_keeps_the_scrolled_view() {
+    let view = Rc::new(Cell::new(None::<CanvasView>));
+    let shown_view = Rc::clone(&view);
+    let mut navigation = NavigationOptions::default();
+    navigation.eased_wheel = false;
+    navigation.flick_panning = false;
+    let mut hand = HandTool::new(navigation);
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let current = shown_view.get().unwrap_or_else(|| CanvasView::new(room, Point::new(600.0, 450.0), 4.0));
+        let mut reply = None;
+        let shown = Canvas::new("Document").document(DOCUMENT).navigation(navigation).view(current).show(ui, |ui, cx| {
+            if let Some(pass) = tool_pass(&cx.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut hand));
+            }
+        });
+        let reply = reply.unwrap_or_default();
+        shown_view.set(Some(reply.view.or(shown.output.view).unwrap_or(current)));
+    });
+    fixture.settle();
+
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    let held = at + Vec2::new(24.0, 0.0);
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]).frame(vec![pointer::moved(held)]);
+    let panned = view.get().expect("the canvas ran").center;
+
+    fixture.frame(vec![
+        pointer::moved(held),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -80.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        },
+    ]);
+    let scrolled = view.get().expect("the canvas ran").center;
+    assert!(scrolled.y > panned.y, "the wheel scrolls the view while the held Hand pointer is still: {panned:?} -> {scrolled:?}");
+    fixture.idle(2);
+    assert_eq!(view.get().expect("the canvas ran").center, scrolled, "resting passes keep the wheel-scrolled view");
+    fixture.frame(vec![pointer::release(held)]);
+}
+
+/// When a released momentary Hand continues gliding while a content tool holds a still drag, each glide step updates
+/// the held drag once with the glided view, and stopping the glide delivers no duplicate drag on resting passes.
+#[trial]
+fn a_gliding_momentary_hand_updates_a_held_drag_and_stops_without_a_duplicate_drag() {
+    #[derive(Default)]
+    struct GlideDragProbe {
+        doc_points: Vec<Point>,
+    }
+
+    impl CanvasTool for GlideDragProbe {
+        fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+            ToolAction::Claimed
+        }
+
+        fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+            if let Some(space) = cx.space() {
+                self.doc_points.push(space.view.to_doc(pointer.pos));
+            }
+        }
+
+        fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+        fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+        fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+        fn command_form(&self) -> ToolPath {
+            ToolPath::Command("the Select Area... command")
+        }
+    }
+
+    const DT: f64 = 1.0 / 60.0;
+    let probe = Rc::new(RefCell::new(GlideDragProbe::default()));
+    let view = Rc::new(Cell::new(None::<CanvasView>));
+    let (shown_probe, shown_view) = (Rc::clone(&probe), Rc::clone(&view));
+    let mut navigation = NavigationOptions::default();
+    navigation.flick_panning = true;
+    navigation.eased_wheel = false;
+    let mut momentary = Momentary::new(navigation);
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let current = shown_view.get().unwrap_or_else(|| CanvasView::new(room, Point::new(600.0, 450.0), 4.0));
+        let mut reply = None;
+        let shown = Canvas::new("Document").document(DOCUMENT).navigation(navigation).view(current).show(ui, |ui, cx| {
+            if let Some(pass) = tool_pass(&cx.env) {
+                reply = Some(ToolHost::new().momentary(&mut momentary).run(ui, &pass, &mut *shown_probe.borrow_mut()));
+            }
+        });
+        let reply = reply.unwrap_or_default();
+        shown_view.set(Some(reply.view.or(shown.output.view).unwrap_or(current)));
+    });
+    fixture.settle();
+
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    fixture.frame(vec![pointer::moved(at), key_press(Key::Space, Modifiers::NONE)]);
+    fixture.frame(vec![pointer::press(at)]);
+    for step in 1..=8 {
+        let pos = at + Vec2::new(20.0 * step as f32, 0.0);
+        fixture.advance(DT).frame(vec![pointer::moved(pos)]);
+    }
+    let flick_end = at + Vec2::new(160.0, 0.0);
+    fixture.advance(DT).frame(vec![pointer::release(flick_end), key_release(Key::Space, Modifiers::NONE)]);
+
+    // Start a content-tool drag immediately while the released momentary Hand is still gliding.
+    let held = at + Vec2::new(20.0, 12.0);
+    fixture.advance(DT).frame(vec![pointer::moved(at), pointer::press(at)]);
+    fixture.advance(DT).frame(vec![pointer::moved(held)]);
+    let drag_start_center = view.get().expect("the canvas ran").center;
+    probe.borrow_mut().doc_points.clear();
+
+    // Advance on one pass with both an external view shift and the running glide, then let the glide run to a stop.
+    let mut shifted = view.get().expect("the canvas ran");
+    shifted.center.y += 16.0;
+    view.set(Some(shifted));
+    fixture.advance(DT).frame(Vec::new());
+    assert_eq!(probe.borrow().doc_points.len(), 1, "combined external scroll and glide step delivers one drag");
+
+    let mut moved_frames = 1usize;
+    for _ in 0..180 {
+        let before = view.get().expect("the canvas ran").center;
+        let count_before = probe.borrow().doc_points.len();
+        fixture.advance(DT).frame(Vec::new());
+        let after = view.get().expect("the canvas ran").center;
+        let count_after = probe.borrow().doc_points.len();
+        if after != before {
+            moved_frames += 1;
+            assert_eq!(count_after, count_before + 1, "each glide step updates the still held drag once");
+        } else {
+            assert_eq!(count_after, count_before, "once the glide stops moving the view, resting passes deliver no duplicate drag");
+        }
+    }
+    assert!(moved_frames >= 3, "the momentary Hand glide advanced across multiple still-drag passes ({moved_frames})");
+    assert!(view.get().expect("the canvas ran").center.x < drag_start_center.x, "the flick glide panned the view further left");
+    let settled_points = probe.borrow().doc_points.len();
+    fixture.idle(3);
+    assert_eq!(probe.borrow().doc_points.len(), settled_points, "idle passes after the glide finishes deliver no extra drag");
+    fixture.frame(vec![pointer::release(held)]);
+}
+
 /// A pointer move to the position of the last move does not hover the still pointer again, in any number of passes. A
 /// move somewhere else hovers once, and so does a move back in after the pointer left the window.
 #[trial]

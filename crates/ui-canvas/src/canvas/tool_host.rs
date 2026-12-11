@@ -702,6 +702,7 @@ impl<'m> ToolHost<'m> {
             space,
             view_moved,
             tool_moved_view: false,
+            drag_saw_view: false,
             view_target: pass.scroll_bounds,
             navigation: pass.navigation,
             canvas: pass.id,
@@ -749,7 +750,9 @@ impl<'m> ToolHost<'m> {
             run.keys(&ctx, pass.id, env.direction.is_rtl());
             run.menu_key();
         }
-        let Run { mut response, mut requests, momentary: momentary_tool, lent, hovered, answered, gesture_lines, tool_moved_view, .. } = run;
+        let Run {
+            mut response, mut requests, momentary: momentary_tool, lent, hovered, answered, gesture_lines, tool_moved_view, drag_saw_view, ..
+        } = run;
         keep_gesture_box(&mut state, &mut requests, answered, gesture_lines);
         let before = space.map(|space| space.target());
         if let Some(past) = response.past_edge {
@@ -774,7 +777,7 @@ impl<'m> ToolHost<'m> {
                 _ => Steer::Stop,
             };
             zoom_motion::steer(&ctx, pass.id, steer);
-            if tool_moved_view
+            if (tool_moved_view || drag_saw_view)
                 && requests.ease.is_none()
                 && let Some(mut next) = space
             {
@@ -1196,6 +1199,8 @@ struct Run<'a, 't> {
     view_moved: bool,
     /// A call on the tool itself (not a finished momentary Hand's glide) set a view in this pass.
     tool_moved_view: bool,
+    /// A drag call ran in this pass, observing `space` as `glide` left it.
+    drag_saw_view: bool,
     view_target: Option<ViewTarget>,
     /// The canvas's navigation choices, for the clamp a tool applies to a view it sets itself.
     navigation: NavigationOptions,
@@ -1443,12 +1448,14 @@ impl<'a, 't: 'a> Run<'a, 't> {
         if self.momentary == Some(MomentaryTool::Hand) {
             return;
         }
+        let before = self.space.map(|space| space.view);
         let mut cx = self.context(None);
         let Some(hand) = self.set.as_deref_mut().and_then(Momentary::gliding_hand) else { return };
         hand.each_pass(&mut cx);
         let moved = self.tool_moved_view;
         self.absorb(cx, false);
         self.tool_moved_view = moved;
+        self.view_moved |= self.space.map(|space| space.view) != before;
     }
 
     fn report(&mut self, phase: GesturePhase) {
@@ -1523,6 +1530,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
         active.last = pointer;
         active.dragged = true;
         self.answered = true;
+        self.drag_saw_view = true;
         self.mark_gesture_lines();
         self.call(Some(pointer), |tool, cx| tool.drag(&pointer, cx));
         self.close_gesture_lines();
@@ -1536,17 +1544,16 @@ impl<'a, 't: 'a> Run<'a, 't> {
     /// The drag of this pass past the click distance: one call per pointer move of the pass for a tool that takes
     /// every move ([`Self::every_move`]); one call at `pos` for any other tool.
     fn drag_moves(&mut self, start: PressStart, pos: Pos2, press: &PressState) {
-        if self.state.gesture.is_none() {
-            return;
-        }
+        let Some(active) = self.state.gesture else { return };
         // A tool that takes every move gets each move of the pass, a move to the last move's position included. A pass
         // delivers only the moves it was handed: a rerun pass has none. A held pointer resting in the edge band or past
-        // it, or over a view that moved under it, keeps one drag per pass.
+        // it, or over a view that moved under a content tool, keeps one drag per pass.
         if self.every_move(start, press) {
             return;
         }
         let stirred = pointer::with_pass_pointer(self.ctx, |pass| pass.stirred);
-        if stirred || self.view_moved || self.edge_depth(pos).is_some() {
+        let view_moved = self.view_moved && !self.pick_as(active.stand_in).view_only();
+        if stirred || view_moved || self.edge_depth(pos).is_some() {
             self.drag(press_pointer(start, pos, self.time, press, self.kind));
         }
     }
