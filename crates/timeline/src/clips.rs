@@ -270,10 +270,20 @@ pub fn snap_time(targets: &SnapTargets, t: Tick, view: &TimeView, tolerance: f32
 /// [`snap_time`] skipping the targets owned by the clips in `except` ([`SnapTargets::owned`]), so a dragged clip
 /// does not snap to its own ends.
 pub fn snap_time_except(targets: &SnapTargets, t: Tick, view: &TimeView, tolerance: f32, except: &[ClipId]) -> (Tick, Option<Tick>) {
+    snap_time_where(targets, t, view, tolerance, |owner, _| owner.is_none_or(|owner| !except.contains(&owner)))
+}
+
+/// [`snap_time`] to the targets `free` keeps, given each one's owner and time.
+pub(crate) fn snap_time_where(
+    targets: &SnapTargets,
+    t: Tick,
+    view: &TimeView,
+    tolerance: f32,
+    free: impl Fn(Option<ClipId>, Tick) -> bool,
+) -> (Tick, Option<Tick>) {
     let x = view.x_of(t, 0.0);
     let mut best: Option<(f32, Tick)> = None;
-    let free = targets.times.iter().filter(|(owner, _)| owner.is_none_or(|o| !except.contains(&o)));
-    for &(_, target) in free {
+    for &(_, target) in targets.times.iter().filter(|(owner, time)| free(*owner, *time)) {
         let distance = (view.x_of(target, 0.0) - x).abs();
         if distance < tolerance && best.is_none_or(|(d, _)| distance < d) {
             best = Some((distance, target));

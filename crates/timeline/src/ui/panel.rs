@@ -3,6 +3,7 @@
 //! Every change the user makes comes out as a [`TimelineEdit`].
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -303,6 +304,10 @@ pub struct Timeline<'a, M: TimelineModel> {
     /// Allow the Selection tool to choose Roll and Ripple trims without a modifier key.
     #[prop]
     no_modifier_trims: bool,
+    /// A running clip drag's updates follow the pointer between frames; its commit lands on one. For a host that shows
+    /// the updates and applies the commit: without it, a drag moves a frame at a time, which jumps when zoomed in.
+    #[prop]
+    smooth_drags: bool,
     follow: FollowMode,
     playing: bool,
     /// The headers' whole width the user dragged to ([`TimelineEdit::HeaderWidth`]), kept by the app.
@@ -392,6 +397,7 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
             snap: true,
             linked_selection: true,
             no_modifier_trims: false,
+            smooth_drags: false,
             follow: FollowMode::Page,
             playing: false,
             header_width: None,
@@ -610,6 +616,8 @@ struct Memory {
     before_show_only: Vec<(TrackId, bool)>,
     /// The running clip gesture's last reported Update, with the track fields the panel gave it.
     moving: Option<(GestureId, ClipEdit)>,
+    /// Where the clips in view stood when that gesture began.
+    rest: Option<HashMap<ClipId, TimeRange>>,
     /// The header button whose entry menu is open: its track, its id and the rect of the click that opened it.
     action_menu: Option<(TrackId, ActionId, Rect)>,
     /// Whether that menu shows.
@@ -617,6 +625,17 @@ struct Memory {
     /// The scroll of each pane in [`PANES`] order that the model keeps none of: the panel binds every pane, so a pan
     /// moves a pane the same way whoever keeps its scroll.
     pane_scrolls: [ScrollPos; 3],
+}
+
+impl Memory {
+    /// Keeps where `clips` stand from the first update of a clip gesture, before its preview moves any, to its end.
+    fn keep_rest(&mut self, clips: &[Vec<ClipInfo<'_>>]) {
+        if self.moving.is_none() {
+            self.rest = None;
+        } else if self.rest.is_none() {
+            self.rest = Some(clips.iter().flatten().map(|clip| (clip.id, clip.range)).collect());
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -742,6 +761,7 @@ struct Panes<'p, 'a> {
     targets: Option<&'p SnapTargets>,
     tool: TimelineTool,
     no_modifier_trims: bool,
+    smooth_drags: bool,
     content: Option<&'p ClipContent<'a>>,
     /// The clips of each of the model's tracks, by its place in the model's tracks.
     clips: &'p [Vec<ClipInfo<'p>>],
@@ -764,14 +784,15 @@ struct Panes<'p, 'a> {
 }
 
 impl Panes<'_, '_> {
-    /// Shows one pane: the tracks `indices` of the model, as `pane`, its vertical scroll bound to `scroll` when the
-    /// model keeps it.
+    /// Shows one pane: the tracks `indices` of the model, as `pane`, their drags snapping to `targets`, its vertical
+    /// scroll bound to `scroll` when the model keeps it.
     fn show(
         &self,
         ui: &mut Ui,
         side: Side,
         pane: &[TrackInfo<'_>],
         indices: &[usize],
+        targets: Option<&SnapTargets>,
         scroll: Option<&mut ScrollPos>,
     ) -> CollectionResponse<TrackId, TrackEvent> {
         let label = match side {
@@ -805,7 +826,8 @@ impl Panes<'_, '_> {
                 .track(track.id)
                 .tool(self.tool)
                 .no_modifier_trims(self.no_modifier_trims)
-                .snap(self.targets)
+                .smooth_drags(self.smooth_drags)
+                .snap(targets)
                 .locked(track.locked.unwrap_or(false))
                 .selection(self.selection)
                 .track_label(track.label)
@@ -1097,6 +1119,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             snap,
             linked_selection,
             no_modifier_trims,
+            smooth_drags,
             follow,
             playing,
             header_width,
@@ -1154,18 +1177,20 @@ impl<M: TimelineModel> Timeline<'_, M> {
             let track_lines: Vec<Option<ValueLineInfo<'_>>> = tracks.iter().map(|track| model.track_line(track.id)).collect();
             let clip_lines: Vec<(ClipId, ValueLineInfo<'_>)> =
                 clips.iter().flatten().filter_map(|clip| Some((clip.id, model.clip_line(clip.id)?))).collect();
-            let targets = snap.then(|| {
+            // Clip edges keep their clip, so a drag skips the edges of what it moves. While a clip gesture runs the model
+            // lists the clips where the gesture shows them, which are no targets for it: `rest` is where they stood.
+            let targets_from = |rest: &HashMap<ClipId, TimeRange>| {
                 let mut targets = SnapTargets::new();
-                // Clip edges keep their clip, so a drag skips the edges of what it moves.
                 for clip in clips.iter().flatten() {
-                    targets.owned(clip.id, clip.range);
+                    targets.owned(clip.id, rest.get(&clip.id).copied().unwrap_or(clip.range));
                 }
                 targets.push(playhead);
                 targets.extend(markers.iter().map(|marker| marker.start));
                 targets.extend(marked_edges((mark_in, mark_out), format.rate, duration));
                 targets.ranges(work_area);
                 targets
-            });
+            };
+            let targets = snap.then(|| targets_from(&HashMap::new()));
             let no_targets = SnapTargets::new();
             let of_side = |side: Side| -> Vec<usize> { (0..tracks.len()).filter(|&i| Side::of(tracks[i].kind) == side).collect() };
             let panes = [(Side::Caption, of_side(Side::Caption)), (Side::Upper, of_side(Side::Upper)), (Side::Lower, of_side(Side::Lower))];
@@ -1183,6 +1208,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 targets: targets.as_ref(),
                 tool,
                 no_modifier_trims,
+                smooth_drags,
                 content: content.as_ref(),
                 clips: &clips,
                 transitions: &transitions,
@@ -1278,6 +1304,8 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     });
                 });
                 let mut memory = std::mem::take(cx.keep::<Memory>());
+                let rested = snap.then_some(memory.rest.as_ref()).flatten().map(targets_from);
+                let lane_targets = rested.as_ref().or(shared.targets);
                 let model_keeps = scrolls.each_ref().map(Option::is_some);
                 for (scroll, kept) in scrolls.iter_mut().zip(memory.pane_scrolls) {
                     if scroll.is_none() {
@@ -1294,7 +1322,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 // room under the captions with it in (FilmCraft `timeline.rs:326`): the video pane gets half of it all.
                 let mut show_pane = |ui: &mut Ui, side: Side, indices: &[usize], mix: bool| {
                     let pane: Vec<TrackInfo<'_>> = indices.iter().map(|&i| tracks[i].clone()).collect();
-                    let out = shared.show(ui, side, &pane, indices, scrolls[pane_index(side)].as_mut());
+                    let out = shared.show(ui, side, &pane, indices, lane_targets, scrolls[pane_index(side)].as_mut());
                     pane_rects.push((side, out.response.rect));
                     // A state query, not this pass's input: a second pass in a frame reads the same press.
                     let press = pointer_state::held_press_in(ui.ctx(), out.response.id);
@@ -1386,7 +1414,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                         cx.cursor(CursorIcon::Grabbing, CursorPriority::Drag);
                     }
                     let look = ClipLook::of(&StyleCx::of_env(ui.ctx(), &Env::of(ui)));
-                    if let Some((event, moved)) = capture.edit(*id, &press, &axis, &look, targets.as_ref(), held.track_select.as_ref()) {
+                    if let Some((event, moved)) = capture.edit(*id, &press, &axis, &look, lane_targets, held.track_select.as_ref()) {
                         if let Some((snapped, pointer)) = moved {
                             reports.snapped = snapped;
                             reports.drag = Some((capture.track, pointer));
@@ -1424,6 +1452,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     cx.cursor(CursorIcon::NotAllowed, CursorPriority::Drag);
                 }
                 memory.moving = moving_after(&edits, memory.moving.take());
+                memory.keep_rest(&clips);
                 if ended || refused_now {
                     held.move_capture = None;
                 }
@@ -1693,7 +1722,7 @@ impl MoveCapture {
             PressPhase::Cancel { reason, .. } => return Some((EditEvent::cancel(id, cancel_reason(reason), Some(self.before.clone())), None)),
             _ => return None,
         };
-        let (mut value, snapped) = self.start.edit(axis, self.row, look, targets, pos.x, press.mods)?;
+        let (mut value, snapped) = self.start.edit(axis, self.row, look, targets, pos.x, press)?;
         if let (Some(picked), ClipEdit::Move { clips, .. }) = (picked, &mut value) {
             clips.clone_from(picked);
         }
