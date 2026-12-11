@@ -1826,6 +1826,9 @@ fn a_paste_with_no_text_is_the_paste_chord_and_reads_as_textless() {
     assert!(read.get(), "a paste with no text");
     frames.frame(Vec::new(), &mut show);
     assert!(!read.get(), "the pass after it");
+    // Only copied files on the clipboard: egui sends an empty paste.
+    frames.frame(vec![Event::Paste(String::new())], &mut show);
+    assert!(read.get(), "an empty paste has no text");
 }
 
 /// A pasted image is the same Paste as pasted text: in a window whose canvas does not take it, the app's Paste runs,
@@ -2019,6 +2022,40 @@ fn f6_inside_a_modal_dialog_keeps_the_focus_in_it() {
     frames.frame(Vec::new(), &mut show);
     focus_stop(&mut frames, &mut show, left);
     assert_eq!(pane_key(&mut frames, &mut show, Modifiers::NONE).0, Some(right), "with the dialog gone F6 moves panes again");
+}
+
+/// A focused shortcut recorder takes F6 and Shift+F6 as chords to record, as it takes a modified Escape: read as pane
+/// moves they would carry the focus out of it, so neither key could be assigned (storytold/wordcraft#10053). With an
+/// ordinary stop focused F6 still moves to the next pane.
+#[trial]
+fn a_focused_recorder_records_f6_instead_of_moving_panes() {
+    let recorder = named_id("recorder");
+    let recorded = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&recorded);
+    let mut show = move |ui: &mut Ui| {
+        show_panes(ui);
+        push_scope(ui.ctx(), named_id("recorder pane"), FocusPolicy::PANE, Some(Arc::from("Recorder")));
+        widget(ui, recorder);
+        register_stop(ui.ctx(), Stop::new(recorder, KeyUse::RECORDER));
+        pop_scope(ui.ctx());
+        sink.borrow_mut().extend(crate::runtime::keys::intents_of(ui.ctx(), Some(recorder), false).take_chords());
+    };
+    let mut frames = Frames::new();
+    frames.frame(Vec::new(), &mut show);
+    for mods in [Modifiers::NONE, Modifiers::SHIFT] {
+        focus_stop(&mut frames, &mut show, recorder);
+        take_output(&frames.ctx);
+        // Released, so the next press is no repeat.
+        frames.frame(vec![key_press(Key::F6, mods), key_release(Key::F6, mods)], &mut show);
+        frames.frame(Vec::new(), &mut show);
+        let said = take_output(&frames.ctx).announcements;
+        assert_eq!((egui_focused(&frames.ctx), said), (Some(recorder), Vec::new()), "the recorder keeps the focus with {mods:?}");
+    }
+    let f6 = |mods| craft_keymap::Chord::new(mods, craft_keymap::Key::F6);
+    assert_eq!(*recorded.borrow(), [f6(craft_keymap::Mods::NONE), f6(craft_keymap::Mods::SHIFT)], "it records both presses");
+
+    focus_stop(&mut frames, &mut show, named_id("left"));
+    assert_eq!(pane_key(&mut frames, &mut show, Modifiers::NONE).0, Some(named_id("right")), "off the recorder F6 moves panes");
 }
 
 /// The app command the routing trial presses, from the app's catalog so that no other trial's keymap binds its key.

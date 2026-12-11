@@ -2,7 +2,8 @@
 //! body and the properties dialog's list of tabs.
 
 use crate::contract::{
-    ActivateOn, Bind, CollectionEvent, Gap, Pad, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    ActivateOn, Bind, CollectionEvent, Gap, Pad, Props as _, RowHeight, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+    Sizing,
 };
 use crate::display::Divider;
 use crate::layout_components::{Row, Stack};
@@ -19,9 +20,9 @@ pub(crate) mod stories;
 /// What a section list draws under its list, in the list's column.
 type Foot<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 
-/// A single-select, click-activated, content-sized list at its natural height without a header and a vertical divider at the start edge,
-/// and the body of the shown section in a filling, vertically scrolled stack beside them; the list stays put while the
-/// body scrolls.
+/// A single-select, click-activated list beside the body of the shown section. The body scrolls vertically without
+/// moving the list. An unframed list takes its natural height; a framed list scrolls independently when its rows
+/// exceed the available height.
 ///
 /// - Keys: the list's own (arrows move, Enter and click pick); a pick is reported in the pass of the pick only.
 /// - Body: the caller draws the shown section; the list is not inside the scrolled stack.
@@ -82,13 +83,16 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
         }
         columns.show(ui, |ui, _| {
             let mut list = |ui: &mut Ui| {
+                // A list of sections to go to, as a tree's rows, takes the tree row height (`size.row.tree`, which
+                // follows `size.row.item` unless the app sets it).
                 let mut sections = List::<K>::new(label.clone())
+                    .row_height(RowHeight::Tree)
                     .select(SelectMode::Single)
                     .activate(ActivateOn::Click)
                     .allow_empty(false)
                     .header(false)
                     .sizing(Sizing::Content)
-                    .natural_height(true)
+                    .natural_height(!framed)
                     .selection(Bind::given(Selection::single(shown.clone())));
                 if let Some(id) = id {
                     sections = sections.id(id);
