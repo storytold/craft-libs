@@ -70,6 +70,13 @@ impl GrayFilter {
             Self::Blend { foreground, background, .. } => [foreground, background],
         }
     }
+    /// A warp writes one sample per map texel. A pointwise blend requires matching grids.
+    pub fn output_extent(self, first: [u32; 2], second: [u32; 2]) -> Option<[u32; 2]> {
+        match self {
+            Self::Warp { .. } => Some(second),
+            Self::Blend { .. } => (first == second).then_some(first),
+        }
+    }
     /// Storage precision after this operation.
     pub fn precision(self) -> Precision {
         match self {
@@ -198,11 +205,7 @@ impl FilterPlan {
 
     /// Run the same schedule on the CPU, or decline an incompatible input layout.
     pub fn evaluate(&self, inputs: &[&Image], limits: &Limits) -> Result<Option<Image>, ImageError> {
-        let Some(grid) = inputs.first() else { return Ok(None) };
-        let (w, h) = (grid.width(), grid.height());
-        if inputs.len() != self.inputs
-            || inputs.iter().any(|im| !im.is_gray() || !im.integer_sampling() || !im.is_normalized() || (im.width(), im.height()) != (w, h))
-        {
+        if inputs.len() != self.inputs || inputs.iter().any(|im| !im.is_gray() || !im.integer_sampling() || !im.is_normalized()) {
             return Ok(None);
         }
         let mut planes: Vec<Option<Image>> = inputs.iter().map(|im| Some((**im).clone())).collect();
@@ -210,6 +213,7 @@ impl FilterPlan {
         for pass in &self.passes {
             let [a, b] = pass.sources;
             let (Some(a), Some(b)) = (&planes[a], &planes[b]) else { return Ok(None) };
+            let Some([w, h]) = pass.filter.output_extent([a.width(), a.height()], [b.width(), b.height()]) else { return Ok(None) };
             let im = Image::try_generate(w, h, Kind::Gray, limits, |x, y| {
                 let at = |im: &Image| im.get(i64::from(x), i64::from(y), false)[0];
                 let value = match pass.filter {
@@ -231,6 +235,27 @@ impl FilterPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_warp_samples_the_source_at_map_centers_while_a_blend_needs_matching_grids() {
+        let limits = Limits::default();
+        let source = Image::from_unorm8(3, 2, Kind::Gray, vec![0, 40, 142, 240, 3, 77], &limits).unwrap();
+        let map = Image::from_unorm8(2, 3, Kind::Gray, vec![0, 45, 87, 128, 201, 255], &limits).unwrap();
+        let repeat = [true, false];
+        let warp = GrayFilter::Warp { source: 0, map: 1, uv_step: [0.5, -0.25], repeat, precision: Precision::U16 };
+        let inputs = [&source, &map];
+        let image = FilterPlan::new(2, &[warp], 2).unwrap().evaluate(&inputs, &limits).unwrap().unwrap();
+        assert_eq!((image.width(), image.height()), (map.width(), map.height()));
+        for y in 0..map.height() {
+            for x in 0..map.width() {
+                let amount = map.get(x.into(), y.into(), false)[0];
+                let uv = [(x as f32 + 0.5) / map.width() as f32 + 0.5 * amount, (y as f32 + 0.5) / map.height() as f32 - 0.25 * amount];
+                assert_eq!(image.get(x.into(), y.into(), false)[0], Precision::U16.store(sample_gray(&source, uv, repeat).unwrap()));
+            }
+        }
+        let blend = GrayFilter::Blend { foreground: 2, background: 0, opacity: 0.5, precision: Precision::U8 };
+        assert!(FilterPlan::new(2, &[warp, blend], 3).unwrap().evaluate(&inputs, &limits).unwrap().is_none());
+    }
+
     #[test]
     fn oversized_plans_decline_and_extreme_slopes_retain_direction() {
         let op = GrayFilter::Blend { foreground: 0, background: 0, opacity: 0.5, precision: Precision::U16 };

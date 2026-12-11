@@ -7,7 +7,6 @@ use std::{
     sync::{Arc, Condvar, Mutex, MutexGuard},
 };
 
-type Key<K> = ([u8; 32], K);
 type Outcome = Result<Option<Arc<Image>>, CodecError>;
 #[derive(Default)]
 struct Flight {
@@ -29,27 +28,23 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 struct Ready<K> {
-    key: Key<K>,
+    key: K,
     image: Arc<Image>,
     bytes: usize,
 }
 struct State<K> {
     ready: VecDeque<Ready<K>>,
-    flights: HashMap<Key<K>, Arc<Flight>>,
+    flights: HashMap<K, Arc<Flight>>,
     bytes: usize,
 }
 /// A bounded session cache of decoded images and in-progress requests.
-pub struct DecodeCache<K> {
+pub struct DecodeCache<K, Id = [u8; 32]> {
     options: DecodeOptions,
     bytes: usize,
     entries: usize,
-    state: Mutex<State<K>>,
+    state: Mutex<State<(Id, K)>>,
 }
 impl<K: Hash + Eq + Clone> DecodeCache<K> {
-    /// Create a cache with fixed decode options and retained byte and entry budgets.
-    pub fn new(bytes: usize, entries: usize, options: DecodeOptions) -> Self {
-        Self { options, bytes, entries, state: Mutex::new(State { ready: Default::default(), flights: Default::default(), bytes: 0 }) }
-    }
     /// Content and the caller's interpretation (e.g. color space) form the key. Decode options
     /// are fixed for this cache, so a hit cannot circumvent a tighter caller's admission limits.
     pub fn decode(&self, bytes: &[u8], interpretation: K) -> Outcome {
@@ -58,7 +53,19 @@ impl<K: Hash + Eq + Clone> DecodeCache<K> {
     /// Supply color conversion or a format-specific decoder. The interpretation must identify
     /// every option varied by this callback. None means the pending request was retired.
     pub fn decode_with(&self, bytes: &[u8], interpretation: K, decode: impl FnOnce(&[u8], &DecodeOptions) -> Result<Image, CodecError>) -> Outcome {
-        let key = (Sha256::digest(bytes).into(), interpretation);
+        self.decode_keyed(Sha256::digest(bytes).into(), interpretation, |options| decode(bytes, options))
+    }
+}
+impl<K: Hash + Eq + Clone, Id: Hash + Eq + Clone> DecodeCache<K, Id> {
+    /// Create a cache with fixed decode options and retained byte and entry budgets.
+    pub fn new(bytes: usize, entries: usize, options: DecodeOptions) -> Self {
+        Self { options, bytes, entries, state: Mutex::new(State { ready: Default::default(), flights: Default::default(), bytes: 0 }) }
+    }
+    /// Reuse the caller's immutable content identity. A changed asset needs a new identity, and
+    /// the interpretation must distinguish every decoder option. Only a miss reads the source.
+    /// Returns `None` when the request is retired during decoding.
+    pub fn decode_keyed(&self, content: Id, interpretation: K, decode: impl FnOnce(&DecodeOptions) -> Result<Image, CodecError>) -> Outcome {
+        let key = (content, interpretation);
         let mut state = lock(&self.state);
         if let Some(index) = state.ready.iter().position(|v| v.key == key)
             && let Some(hit) = state.ready.remove(index)
@@ -74,8 +81,8 @@ impl<K: Hash + Eq + Clone> DecodeCache<K> {
         let flight = Arc::new(Flight::default());
         state.flights.insert(key.clone(), flight.clone());
         drop(state);
-        let mut owner = Owner { cache: self, key: &key, flight: &flight, finished: false };
-        let result = decode(bytes, &self.options).map(|i| Some(Arc::new(i)));
+        let mut owner = Owner { state: &self.state, key: &key, flight: &flight, finished: false };
+        let result = decode(&self.options).map(|i| Some(Arc::new(i)));
         let mut state = lock(&self.state);
         owner.finished = true;
         if !state.flights.get(&key).is_some_and(|active| Arc::ptr_eq(active, &flight)) {
@@ -98,30 +105,44 @@ impl<K: Hash + Eq + Clone> DecodeCache<K> {
     }
     /// Retire pending requests and release retained images.
     pub fn clear(&self) {
+        self.retain_content(|_| false);
+    }
+    /// Retain only the live assets, including their in-progress decodes and all interpretations.
+    pub fn retain_content(&self, mut keep: impl FnMut(&Id) -> bool) {
         let mut state = lock(&self.state);
-        state.ready.clear();
-        state.bytes = 0;
-        for (_, pending) in state.flights.drain() {
-            pending.finish(Ok(None));
-        }
+        let State { ready, bytes, flights } = &mut *state;
+        ready.retain(|entry| {
+            let retained = keep(&entry.key.0);
+            if !retained {
+                *bytes -= entry.bytes;
+            }
+            retained
+        });
+        flights.retain(|(content, _), flight| {
+            let retained = keep(content);
+            if !retained {
+                flight.finish(Ok(None));
+            }
+            retained
+        });
     }
     /// Bytes charged to images currently held by the cache.
     pub fn resident_bytes(&self) -> usize {
         lock(&self.state).bytes
     }
 }
-struct Owner<'a, K: Hash + Eq + Clone> {
-    cache: &'a DecodeCache<K>,
-    key: &'a Key<K>,
+struct Owner<'a, K: Hash + Eq> {
+    state: &'a Mutex<State<K>>,
+    key: &'a K,
     flight: &'a Arc<Flight>,
     finished: bool,
 }
-impl<K: Hash + Eq + Clone> Drop for Owner<'_, K> {
+impl<K: Hash + Eq> Drop for Owner<'_, K> {
     fn drop(&mut self) {
         if self.finished {
             return;
         }
-        let mut state = lock(&self.cache.state);
+        let mut state = lock(self.state);
         if state.flights.get(self.key).is_some_and(|v| Arc::ptr_eq(v, self.flight)) {
             state.flights.remove(self.key);
             self.flight.finish(Ok(None));
@@ -212,6 +233,37 @@ mod tests {
             finish.send(()).unwrap();
             assert!(old.join().unwrap().unwrap().is_none());
             assert!(Arc::ptr_eq(&new, &cache.decode_with(b"a", 0, |_, _| panic!("regenerated unchanged pixels")).unwrap().unwrap()));
+        });
+    }
+
+    #[test]
+    fn keyed_hits_share_byte_decodes_and_retiring_one_asset_keeps_its_neighbors() {
+        let cache = DecodeCache::new(128, 8, Default::default());
+        let kept: [u8; 32] = Sha256::digest(b"kept").into();
+        let retired: [u8; 32] = Sha256::digest(b"retired").into();
+        let original = cache.decode_with(b"kept", 0, |_, _| Ok(pixel(1))).unwrap().unwrap();
+        let other = cache.decode_keyed(retired, 0, |_| Ok(pixel(2))).unwrap().unwrap();
+        let (began, started) = mpsc::channel();
+        let (finish, gate) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let cache = &cache;
+            let pending = scope.spawn(move || {
+                cache.decode_keyed(retired, 1, |_| {
+                    began.send(()).unwrap();
+                    gate.recv().unwrap();
+                    Ok(pixel(3))
+                })
+            });
+            started.recv().unwrap();
+            cache.retain_content(|id| *id == kept);
+            assert_eq!(cache.resident_bytes(), image_size(&original));
+            let replacement = cache.decode_keyed(retired, 1, |_| Ok(pixel(4))).unwrap().unwrap();
+            finish.send(()).unwrap();
+            assert!(pending.join().unwrap().unwrap().is_none());
+            let hit = |id, interpretation| cache.decode_keyed(id, interpretation, |_| panic!("reread unchanged source")).unwrap().unwrap();
+            assert!(Arc::ptr_eq(&original, &hit(kept, 0)));
+            assert!(Arc::ptr_eq(&replacement, &hit(retired, 1)));
+            assert!(!Arc::ptr_eq(&other, &cache.decode_keyed(retired, 0, |_| Ok(pixel(5))).unwrap().unwrap()));
         });
     }
 }

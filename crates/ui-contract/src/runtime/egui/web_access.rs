@@ -217,7 +217,7 @@ impl Mirror {
         }
         let focused_before = self.doc.active_element().filter(|e| self.root.contains(Some(e)));
         for (id, node) in &update.nodes {
-            if self.nodes.get(id).is_some_and(|(old, _)| old == node) {
+            if self.nodes.get_mut(id).is_some_and(|(old, _)| same_dom_content(old, node)) {
                 continue;
             }
             changed.push(*id);
@@ -416,6 +416,23 @@ impl Mirror {
             e.set_text_content(n.value().or(n.label()));
         }
     }
+}
+// The offscreen DOM has no geometry. Update the cached geometry before comparing the
+// semantic data so moving controls keep their elements, text and selection untouched.
+fn same_dom_content(old: &mut Node, node: &Node) -> bool {
+    if old.bounds() != node.bounds() {
+        match node.bounds() {
+            Some(bounds) => old.set_bounds(bounds),
+            None => old.clear_bounds(),
+        }
+    }
+    if old.transform() != node.transform() {
+        match node.transform() {
+            Some(transform) => old.set_transform(*transform),
+            None => old.clear_transform(),
+        }
+    }
+    old == node
 }
 fn children<'a>(parent: &Element, ordered: impl Iterator<Item = &'a Element>) {
     for (i, el) in ordered.enumerate() {

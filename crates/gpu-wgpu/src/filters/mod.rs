@@ -3,13 +3,13 @@
 mod fused_probe;
 mod group_settings;
 mod packed_output;
-use group_settings::GroupSettings;
+use group_settings::{GroupSettings, UNIFORM_BYTES};
 use packed_output::PackedOutput;
 
 use crate::{Backing, WgpuContext};
 use craft_gpu_device::{DeviceHealth, WaitOutcome};
 use craft_texture::{
-    Image, ImageBacking, ImageError, Kind, Limits, StoredSamples,
+    Image, ImageBacking, ImageError, Limits, StoredSamples,
     filters::{FilterPlan, GrayFilter, NormalOutput, Precision},
 };
 use std::{
@@ -283,24 +283,15 @@ impl GrayFilters {
         if normal.is_some_and(|n| n.strength.abs() > 16384.0) {
             return None;
         }
-        let grid = inputs.first()?;
-        let (w, h) = (grid.width(), grid.height());
-        let pixels = limits.check(w, h, Kind::Gray).ok()? as u64;
+        let l = self.device.limits();
+        let GroupSettings { settings, stride, sizes, grids } = GroupSettings::new(plan, inputs, normal, limits, &l, self.working_budget)?;
+        let &[w, h] = grids.last()?;
         let height_bits = bits(plan.passes().last()?.filter.precision());
         let result = PackedOutput::new(w, h, normal, height_bits, limits)?;
         let delivery = result.delivery;
-        let l = self.device.limits();
-        if inputs.len() != plan.inputs()
-            || !w.is_power_of_two()
-            || !h.is_power_of_two()
-            || w.max(h) > 1 << 20
-            || w.max(h).div_ceil(8) > l.max_compute_workgroups_per_dimension
-            || delivery > l.max_buffer_size.min(l.max_storage_buffer_binding_size)
-            || inputs.iter().any(|im| !im.is_gray() || !im.integer_sampling() || !im.is_portable_unorm() || (im.width(), im.height()) != (w, h))
-        {
+        if delivery > l.max_buffer_size.min(l.max_storage_buffer_binding_size) {
             return None;
         }
-        let GroupSettings { settings, stride, sizes } = GroupSettings::new(plan, inputs, normal, &l, self.working_budget)?;
         let count = settings.len() as u64 / stride;
         let scratch: u64 = sizes.iter().sum();
         let working = scratch.checked_add(delivery)?.checked_add(if normal.is_some() { delivery } else { 0 })?.checked_add(settings.len() as u64)?;
@@ -313,7 +304,8 @@ impl GrayFilters {
         }
         let kernels = self.kernels.as_ref()?;
         let uniform = initialized_buffer(device, "Filter group settings", Usage::UNIFORM, &settings)?;
-        let settings_binding = wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &uniform, offset: 0, size: wgpu::BufferSize::new(32) });
+        let settings_binding =
+            wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &uniform, offset: 0, size: wgpu::BufferSize::new(UNIFORM_BYTES) });
         let mut stats = Transfers { scratch_bytes: scratch, ..Default::default() };
         let mut buffers: Vec<Option<Buffer>> = vec![None; inputs.len()];
         let mut unique = HashMap::<ImageBacking, Buffer>::new();
@@ -332,8 +324,8 @@ impl GrayFilters {
                 buffers[slot] = Some(previous.clone());
                 continue;
             }
-            let (encoding, bytes) = native_samples(image)?;
-            let plane = packed_bytes(pixels, encoding);
+            let (_, bytes) = native_samples(image)?;
+            let plane = (bytes.len() as u64).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
             if plane > l.max_buffer_size.min(l.max_storage_buffer_binding_size) {
                 return None;
             }
@@ -380,6 +372,8 @@ impl GrayFilters {
             compute.set_pipeline(pipeline);
             compute.set_bind_group(0, &bindings, &[(index as u64 * stride) as u32]);
             let lanes = 32 / bits(pass.filter.precision());
+            let [w, h] = grids[index];
+            let pixels = u64::from(w) * u64::from(h);
             let columns = w.div_ceil(lanes);
             let rows = pixels.div_ceil(u64::from(lanes) * u64::from(columns)) as u32;
             compute.dispatch_workgroups(columns.div_ceil(8), rows.div_ceil(8), 1);
@@ -561,7 +555,46 @@ fn mapped_before(
 mod tests {
     use super::*;
     use craft_gpu::WorkerKind;
-    use craft_texture::filters::Precision;
+    use craft_texture::{Kind, filters::Precision};
+
+    #[test]
+    fn warps_follow_map_grids_across_scratch_reuse_and_upload_each_source_once() {
+        let ctx = WgpuContext::new(WorkerKind::Main);
+        let Some(mut worker) = ctx.gray_filters(32 << 20, 64 << 20) else {
+            assert!(std::env::var_os("CRAFT_REQUIRE_FILTER_GPU").is_none());
+            return;
+        };
+        let limits = Limits::default();
+        let plane =
+            |w, h, seed: u8| Image::from_unorm8(w, h, Kind::Gray, (0..w * h).map(|i| (i as u8).wrapping_mul(seed)).collect(), &limits).unwrap();
+        let source = plane(4096, 4096, 17);
+        let small = plane(8, 8, 61);
+        let wide = plane(128, 32, 113);
+        let inputs = [&source, &small, &wide];
+        let warp = |source, map, precision| GrayFilter::Warp { source, map, uv_step: [0.125, -0.25], repeat: [true, false], precision };
+        let filters = [warp(0, 1, Precision::U8), warp(3, 2, Precision::U16), warp(4, 2, Precision::U16)];
+        let normal = NormalOutput { strength: 2.5, repeat: [true, false], green_down: true, height_in_alpha: true, precision: Precision::U8 };
+        let plan = FilterPlan::new(3, &filters, 5).unwrap();
+        let (expected, route) = evaluate(&plan, &inputs, None, Some(normal), &limits, &|| false).unwrap().unwrap();
+        assert_eq!(route, Route::Cpu);
+        assert_eq!((expected.width(), expected.height()), (wide.width(), wide.height()));
+        worker.working_budget = 1 << 20;
+        let (fallback, route) = worker.evaluate_to(&plan, &inputs, Some(normal), &limits, &|| false).unwrap().unwrap();
+        assert_eq!(route, Route::Cpu, "a tiny map still requires its large source to fit for upload");
+        assert_eq!(fallback, expected);
+        worker.working_budget = 64 << 20;
+        let input_bytes = inputs.iter().map(|image| image.storage_bytes() as u64).sum::<u64>();
+        for cold in [true, false] {
+            let (actual, Route::Device(stats)) = worker.evaluate_to(&plan, &inputs, Some(normal), &limits, &|| false).unwrap().unwrap() else {
+                panic!("mixed extents should dispatch")
+            };
+            assert_eq!(actual, expected);
+            assert_eq!(stats.dispatches, filters.len() + 1);
+            assert_eq!(stats.readbacks, 1);
+            assert_eq!(stats.uploaded_bytes, if cold { input_bytes } else { 0 });
+            assert_eq!(stats.reused_bytes, if cold { 0 } else { input_bytes });
+        }
+    }
 
     #[test]
     fn fractional_switch_weights_match_every_u16_channel() {

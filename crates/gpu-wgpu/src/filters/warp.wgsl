@@ -1,6 +1,7 @@
 struct Settings {
     source_bits: u32, amount_bits: u32, width: u32, height: u32,
     step_x: f32, step_y: f32, tile: u32, maximum: u32,
+    source_width: u32, source_height: u32,
 }
 @group(0) @binding(0) var<uniform> s: Settings;
 @group(0) @binding(1) var<storage, read> source: array<u32>;
@@ -34,7 +35,7 @@ fn axis(uv: f32, extent: u32, tile: bool) -> vec3<u32> {
     return vec3<u32>(address(first, extent, tile), address(first + 1, extent, tile), u32(q) & 255u);
 }
 fn level(x: u32, y: u32) -> u32 {
-    let scaled = source_at(y * s.width + x) * 65535.0;
+    let scaled = source_at(y * s.source_width + x) * 65535.0;
     let whole = u32(scaled);
     return whole + u32(scaled - f32(whole) >= 0.5);
 }
@@ -43,8 +44,8 @@ fn warp_code(index: u32) -> u32 {
     let xy = vec2<u32>(index % s.width, index / s.width);
     let uv = (vec2<f32>(xy) + vec2<f32>(0.5)) / vec2<f32>(f32(s.width), f32(s.height));
     let displaced = fma(vec2<f32>(s.step_x, s.step_y), vec2<f32>(amount_at(index)), uv);
-    let x = axis(displaced.x, s.width, (s.tile & 1u) != 0u);
-    let y = axis(displaced.y, s.height, (s.tile & 2u) != 0u);
+    let x = axis(displaced.x, s.source_width, (s.tile & 1u) != 0u);
+    let y = axis(displaced.y, s.source_height, (s.tile & 2u) != 0u);
     let diagonal = (x.z * y.z + 128u) >> 8u;
     let bottom = y.z - diagonal;
     let sum = level(x.x, y.x) * (256u - x.z - bottom) + level(x.y, y.x) * (x.z - diagonal)

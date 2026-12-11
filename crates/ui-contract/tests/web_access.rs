@@ -49,6 +49,42 @@ fn mirror() -> (web_sys::HtmlCanvasElement, Frames) {
 }
 
 #[wasm_bindgen_test]
+fn moving_a_control_preserves_its_dom_text_until_the_accessible_label_changes() {
+    use accesskit::{Affine, Rect, Role};
+
+    let (canvas, mut frames) = mirror();
+    let render = |frames: &mut Frames, x: f64, scale: Option<f64>, label: &str| {
+        frames.frame(vec![], |ui| {
+            let parent = ui.allocate_response(egui::vec2(120.0, 24.0), egui::Sense::hover()).id;
+            let id = parent.with("moving control");
+            ui.ctx().register_accesskit_parent(id, parent);
+            ui.ctx().accesskit_node_builder(id, |node| {
+                node.set_role(Role::Button);
+                node.set_label(label);
+                node.set_bounds(Rect::new(x, 0.0, x + 120.0, 24.0));
+                if let Some(scale) = scale {
+                    node.set_transform(Affine::scale(scale));
+                }
+            });
+        });
+    };
+    render(&mut frames, 0.0, None, "Inspect");
+    let root = canvas.next_element_sibling().unwrap();
+    let control = root.query_selector("[aria-label='Inspect']").unwrap().unwrap();
+    let text = control.first_child().unwrap();
+    for (x, scale) in [(10.0, None), (10.0, Some(2.0)), (20.0, None)] {
+        render(&mut frames, x, scale, "Inspect");
+        assert_eq!(control.first_child().as_ref(), Some(&text), "geometry alone rewrote accessible text");
+    }
+
+    render(&mut frames, 30.0, None, "Inspected");
+    assert_eq!(root.query_selector("[aria-label='Inspected']").unwrap().as_ref(), Some(&control));
+    assert_eq!(control.text_content().as_deref(), Some("Inspected"));
+    frames.ctx.on_exit();
+    canvas.remove();
+}
+
+#[wasm_bindgen_test]
 fn numeric_inputs_step_from_the_endpoint_while_retaining_its_spoken_range() {
     use accesskit::{Action, ActionData, Role};
     let (canvas, mut frames) = mirror();
