@@ -238,9 +238,18 @@ impl Decoder {
         }
         if (b1 == 0x12 || b1 == 0x13) && (0x20..=0x3f).contains(&b2) {
             // extended characters replace the preceding (fallback) character
+            let before = memory_text(&self.displayed);
             self.col = self.col.saturating_sub(1);
             let set = if b1 == 0x12 { &cea608::EXT_12 } else { &cea608::EXT_13 };
             self.put(set[(b2 - 0x20) as usize]);
+            if self.mode == Mode::PaintOn
+                && let Some(open) = self.open.as_mut()
+                && open.1 == before
+            {
+                // the same character painted on, not a correction: the caption goes on
+                open.1 = memory_text(&self.displayed);
+                return;
+            }
             if self.mode != Mode::PopOn {
                 self.sync(f);
             }
@@ -479,7 +488,9 @@ pub(crate) fn schedule_with(doc: &Document, paint_at_start: bool) -> BTreeMap<i6
             // RDC, EDM (whatever a decoder still shows), then the load's rows and text
             let mut paint = vec![(0x14, misc::RDC), (0x14, misc::RDC), edm, edm];
             paint.extend_from_slice(&load[4..]);
-            let first_text = paint.iter().position(|p| !(0x10..=0x1f).contains(&p.0)).map_or(n, |k| k as i64);
+            // the first pair that puts a character on screen: a basic one, or a special one (♪)
+            let shows = |&(b1, b2): &(u8, u8)| !(0x10..=0x1f).contains(&b1) || (b1 == 0x11 && (0x30..=0x3f).contains(&b2));
+            let first_text = paint.iter().position(shows).map_or(n, |k| k as i64);
             // the pop-on load from frame 0 shows the caption on its last frame's End of Caption
             if s + first_text < n {
                 for (k, p) in paint.iter().enumerate() {
@@ -667,13 +678,15 @@ mod tests {
         // (what, code words from 00:00:00, its cues as (first frame, end frame, text)); each is
         // cleared at 00:00:02 (frame 60)
         type Cues<'a> = &'a [(i64, i64, &'a str)];
-        let rows: [(&str, &str, Cues); 4] = [
+        let rows: [(&str, &str, Cues); 5] = [
             // RDC, PAC row 15, "AB", "CD"
             ("paint-on", "9429 9429 94d0 94d0 c1c2 43c4", &[(4, 60, "ABCD")]),
             // RDC, PAC, "AB", "X", backspace, "C"
             ("paint-on, backspace", "9429 9429 94d0 94d0 c1c2 5880 94a1 94a1 4380", &[(4, 6, "ABX"), (6, 60, "ABC")]),
             // RDC, PAC, "AB", "CD", PAC back to column 0, delete to end of row, "XY"
             ("paint-on, delete to end of row", "9429 9429 94d0 94d0 c1c2 43c4 94d0 94d0 94a4 94a4 58d9", &[(4, 8, "ABCD"), (10, 60, "XY")]),
+            // RDC, PAC, "A", "Á" (replaces its fallback "A"), "B"
+            ("paint-on, extended character", "9429 9429 94d0 94d0 c180 9220 9220 c280", &[(4, 60, "ÁB")]),
             // RU2, CR, "AB", CR, "CD"
             ("roll-up", "9425 9425 94ad 94ad c1c2 94ad 94ad 4344", &[(4, 7, "AB"), (7, 60, "AB\nCD")]),
         ];

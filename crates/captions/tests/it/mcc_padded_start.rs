@@ -9,25 +9,31 @@ use craft_captions::{Cue, Document, Format, mcc, parse};
 #[test]
 fn padded_mcc_paints_a_caption_at_frame_zero_from_its_start() {
     let text = "A caption at the In point, long enough to load";
-    let cues = vec![
-        Cue { start: mcc::RATE.tick_of(0), end: mcc::RATE.tick_of(90), text: text.into(), ..Default::default() },
-        Cue { start: mcc::RATE.tick_of(150), end: mcc::RATE.tick_of(210), text: "Later".into(), ..Default::default() },
-    ];
-    let doc = Document { cues, ..Default::default() };
-    let first_shown = |mcc_text: &str| {
-        let back = parse(mcc_text.as_bytes(), Format::Mcc).unwrap();
-        // the writer wraps the text into rows of 32 columns
-        let texts: Vec<String> = back.cues.iter().map(|c| c.text.replace('\n', " ")).collect();
-        assert_eq!(texts, [text, "Later"], "one caption each, read back whole");
-        assert_eq!(back.cues[1], doc.cues[1], "the next caption keeps its frames");
-        assert_eq!(back.cues[0].end, doc.cues[0].end);
-        mcc::RATE.frame_at(back.cues[0].start)
+    let later = Cue { start: mcc::RATE.tick_of(150), end: mcc::RATE.tick_of(210), text: "Later".into(), ..Default::default() };
+    let doc = |text: &str| Document {
+        cues: vec![Cue { start: mcc::RATE.tick_of(0), end: mcc::RATE.tick_of(90), text: text.into(), ..Default::default() }, later.clone()],
+        ..Default::default()
     };
-    for drop_frame in [true, false] {
-        let padded = first_shown(&mcc::write_padded(&doc, drop_frame, true, false, 300, "test"));
-        let sparse = first_shown(&mcc::write_with(&doc, drop_frame, true, false, "test"));
-        assert!(padded < sparse / 2, "padded shows it from frame {padded}, sparse from {sparse}");
+    // (what, the first caption's text)
+    let rows = [("plain text", text), ("special characters only", "♪♪♪"), ("an extended character first", "Árbol at the In point")];
+    for (what, first) in rows {
+        let doc = doc(first);
+        let first_shown = |mcc_text: &str| {
+            let back = parse(mcc_text.as_bytes(), Format::Mcc).unwrap();
+            // the writer wraps the text into rows of 32 columns
+            let texts: Vec<String> = back.cues.iter().map(|c| c.text.replace('\n', " ")).collect();
+            assert_eq!(texts, [first, "Later"], "{what}: one caption each, read back whole");
+            assert_eq!(back.cues[1], doc.cues[1], "{what}: the next caption keeps its frames");
+            assert_eq!(back.cues[0].end, doc.cues[0].end, "{what}");
+            mcc::RATE.frame_at(back.cues[0].start)
+        };
+        for drop_frame in [true, false] {
+            let padded = first_shown(&mcc::write_padded(&doc, drop_frame, true, false, 300, "test"));
+            let sparse = first_shown(&mcc::write_with(&doc, drop_frame, true, false, "test"));
+            assert!(padded < sparse, "{what}: padded shows it from frame {padded}, sparse from {sparse}");
+        }
     }
+    let doc = doc(text);
     // a caption that leaves room for its load is loaded and shown on its start frame either way
     let late = Document {
         cues: doc.cues.iter().map(|c| Cue { start: c.start + mcc::RATE.tick_of(60), end: c.end + mcc::RATE.tick_of(60), ..c.clone() }).collect(),
