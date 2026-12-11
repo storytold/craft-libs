@@ -73,8 +73,35 @@ fn a_style_deep_in_a_long_chain_takes_the_frame_its_base_inherits() {
 }
 
 #[test]
-fn framed_styles_based_on_each_other_are_read() {
-    let styles = style("A", "B", Some(r#"w:w="2000""#)) + &style("B", "A", Some(r#"w:h="500""#));
+fn a_style_takes_a_frame_from_further_up_than_a_style_chain_is_followed() {
+    // S0 places the frame, S1 … S32 have none, and S33 gives only a height.
+    let based = |i: usize| if i == 0 { String::new() } else { format!("S{}", i - 1) };
+    let frame = |i: usize| match i {
+        0 => Some(r#"w:x="1440""#),
+        33 => Some(r#"w:h="500""#),
+        _ => None,
+    };
+    let styles: String = (0..=33).map(|i| style(&format!("S{i}"), &based(i), frame(i))).collect();
     let d = read(&styles, "<w:p/>");
-    assert!(d.styles.get("A").is_some_and(|s| s.para.frame.is_some()));
+    let f = d.styles.get("S33").unwrap().para.frame.as_ref().unwrap();
+    assert_eq!((f.x, f.h), (72.0, Some(25.0)));
+}
+
+#[test]
+fn framed_styles_based_on_each_other_are_read_in_the_order_of_the_file() {
+    // A (a width) on B (a height) on C (an offset) on A. The style first in the file is taken
+    // last, after the one based on it, which takes the first's own frame.
+    let a = style("A", "B", Some(r#"w:w="2000""#));
+    let b = style("B", "C", Some(r#"w:h="500""#));
+    let c = style("C", "A", Some(r#"w:x="1440""#));
+    let frames = |styles: &str| {
+        let d = read(styles, "<w:p/>");
+        let f = |id: &str| d.styles.get(id).unwrap().para.frame.as_ref().map(|f| (f.x, f.w, f.h)).unwrap();
+        [f("A"), f("B"), f("C")]
+    };
+    let all = (72.0, Some(100.0), Some(25.0));
+    for _ in 0..8 {
+        assert_eq!(frames(&[a.clone(), b.clone(), c.clone()].concat()), [all, all, (72.0, Some(100.0), None)]);
+        assert_eq!(frames(&[b.clone(), c.clone(), a.clone()].concat()), [(0.0, Some(100.0), Some(25.0)), all, all]);
+    }
 }

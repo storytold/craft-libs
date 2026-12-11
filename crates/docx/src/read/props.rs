@@ -56,9 +56,18 @@ pub(crate) fn text_frame(k: &El, base: Option<&TextFrame>) -> TextFrame {
     }
 }
 
-/// The frame the style `id` gives its paragraphs.
+/// The frame the style `id` gives its paragraphs: its own, or the nearest up its `w:basedOn`
+/// styles, however many (each once, so a cycle ends).
 pub(crate) fn style_frame<'a>(sheet: &'a craft_wordmodel::styles::StyleSheet, id: &str) -> Option<&'a TextFrame> {
-    sheet.chain(id).into_iter().rev().find_map(|s| s.para.frame.as_ref())
+    let mut seen = std::collections::HashSet::new();
+    let mut cur = sheet.get(id);
+    while let Some(s) = cur.filter(|s| seen.insert(s.id.as_str())) {
+        if let Some(frame) = s.para.frame.as_ref() {
+            return Some(frame);
+        }
+        cur = s.based_on.as_deref().and_then(|b| sheet.get(b));
+    }
+    None
 }
 
 /// Give a frame read by [`PropCtx::ppr`] from `ppr` what it inherits from the style `style`.

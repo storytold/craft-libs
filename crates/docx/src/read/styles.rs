@@ -82,16 +82,18 @@ impl Reader<'_> {
     /// A style's frame has what it leaves out from the style it is based on, which comes first.
     fn inherit_frames(&self, root: &El, sheet: &mut StyleSheet) {
         let framed = |s: &&El| s.child("w:pPr").is_some_and(|p| p.child("w:framePr").is_some());
-        let framed: HashMap<String, &El> = root
+        // In the order of the file, so a cycle of styles is broken at the same style every time.
+        let order: Vec<(String, &El)> = root
             .children("w:style")
             .take(10_000)
             .filter(framed)
             .filter_map(|s| Some((self.pc.style_id(s.attr("w:styleId")?), s.child("w:pPr")?)))
             .collect();
+        let framed: HashMap<&str, &El> = order.iter().map(|(id, ppr)| (id.as_str(), *ppr)).collect();
         // Each style once: the ones from a style up to the first already seen (or a cycle), then
         // those, the base first.
         let mut seen = HashSet::new();
-        for id in framed.keys() {
+        for (id, _) in &order {
             let mut path = Vec::new();
             let mut cur = Some(id.clone());
             while let Some(c) = cur.filter(|c| seen.insert(c.clone())) {
@@ -99,7 +101,7 @@ impl Reader<'_> {
                 path.push(c);
             }
             for id in path.into_iter().rev() {
-                let Some(ppr) = framed.get(&id) else { continue };
+                let Some(ppr) = framed.get(id.as_str()) else { continue };
                 let Some(st) = sheet.get(&id).filter(|s| s.based_on.is_some()) else { continue };
                 let (mut para, base) = (st.para.clone(), st.based_on.clone().unwrap_or_default());
                 props::inherit_frame(sheet, ppr, &mut para, &base);
