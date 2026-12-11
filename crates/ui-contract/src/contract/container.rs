@@ -482,6 +482,9 @@ pub struct HeaderRegion {
     /// Whether a rule separates the header from the body, in a band of its own between them. An inline header has no
     /// rule.
     pub rule: bool,
+    /// The space between a stacked header and its rule, none by default: with it the rule stands off the header's
+    /// content as the body does on its other side. Without a rule it takes no room.
+    pub rule_gap: Option<Gap>,
     /// Whether the header is a title that heads the body as a rule would where the app asks for it
     /// ([`QuietHeader::Heads`]), though it draws none.
     pub heads: bool,
@@ -511,6 +514,7 @@ impl HeaderRegion {
         HeaderRegion {
             band: DragBand::None,
             rule: false,
+            rule_gap: None,
             heads: false,
             rule_above: false,
             inline: false,
@@ -562,6 +566,12 @@ impl HeaderRegion {
     /// Whether a rule separates the header from the body.
     pub const fn rule(mut self, on: bool) -> Self {
         self.rule = on;
+        self
+    }
+
+    /// The space between a stacked header and its rule.
+    pub const fn rule_gap(mut self, gap: Gap) -> Self {
+        self.rule_gap = Some(gap);
         self
     }
 
@@ -1049,6 +1059,10 @@ pub struct ContainerProps {
     pub position: Option<SetPosition>,
     /// The focus scope of an `Inline`, `Pane` or `FullWindow` mount.
     pub focus: FocusPolicy,
+    /// The container wraps another container and marks no body in its focus scope: the body of the container inside
+    /// it is the scope's body, so Tab and a layer's first focus reach that body before its header (a flyout around a
+    /// docked group, whose header holds the tab strip and the host's buttons).
+    pub passes_body: bool,
     /// Collapse configuration; the initial state seeds the open slot.
     pub collapse: Option<Collapse>,
     /// The spacing between the children of the body.
@@ -1184,6 +1198,7 @@ impl ContainerProps {
             window_keys: WindowKeys { band: None, grips: Vec::new() },
             position: None,
             focus: FocusPolicy::NONE,
+            passes_body: false,
             collapse: None,
             body_gap: Gap::Row,
             least_width: None,
@@ -1349,6 +1364,13 @@ impl ContainerProps {
     /// The focus scope.
     pub const fn focus(mut self, policy: FocusPolicy) -> Self {
         self.focus = policy;
+        self
+    }
+
+    /// The container marks no body in its focus scope, and the body of the container it wraps is the scope's body
+    /// ([`ContainerProps::passes_body`]).
+    pub const fn passes_body(mut self, on: bool) -> Self {
+        self.passes_body = on;
         self
     }
 

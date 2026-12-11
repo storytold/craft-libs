@@ -8,10 +8,11 @@
 #![cfg(target_os = "linux")]
 #![allow(unsafe_code)]
 
+pub mod clipboard;
 mod tablet;
 
-pub use tablet::{Capability, Cursor, Tablet, TabletEvent, ToolType, spawn_tablet, surface_id};
-/// The cursor shapes of `wp_cursor_shape_v1`, for [`Cursor::Shape`].
+pub use tablet::{Capability, Cursor, Tablet, TabletEvent, ToolType, compositor_offers_tablet, spawn_tablet, surface_id};
+/// The cursor shapes of `cursor_shape_v1`, for [`Cursor::Shape`].
 pub use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape as CursorShape;
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};

@@ -980,7 +980,7 @@ impl Body<'_> {
             let style = self.lists.iter().rev().find_map(|l| l.0.clone());
             let level = style.and_then(|s| self.styles.lists.get(&s)).and_then(|v| v.get(lv.min(9)).copied()).unwrap_or_default();
             let start = self.item_start.take().unwrap_or(level.start);
-            p.list = Some(ListInfo { ordered: level.ordered, level: lv.min(8) as u8, start, list: self.list_id, label: level.label });
+            p.list = Some(ListInfo { ordered: level.ordered, level: lv.min(8) as u8, start, list: self.list_id, num: 0, label: level.label });
             self.para_cont = self.item_used.last().copied().unwrap_or(false);
             if let Some(u) = self.item_used.last_mut() {
                 *u = true;
@@ -1430,8 +1430,12 @@ impl Body<'_> {
         // keeps it; else its part of the text width.
         let room = width.filter(|_| align.is_some() && rel.is_none()).or_else(|| width_pct.map(|p| self.sec.text_width() * p / 100.0));
         let contained = !self.tables.is_empty() || self.containers.len() > 1 || self.sec.columns.count > 1;
+        let rtl = self.styles.table_rtl(get(a, "table:style-name"));
+        // ODF's `table:align` is the page's side (§20.300); the model's is the table's own (left
+        // is where a right-to-left table starts, at the right).
+        let align = align.map(|al| al.visual(rtl));
         let extra =
-            model::TableExtra { align, width: None, width_pct, heights: Vec::new(), keep_rows: Vec::new(), fixed: true, space, header_rows: 0 };
+            model::TableExtra { align, width: None, width_pct, heights: Vec::new(), keep_rows: Vec::new(), fixed: true, space, header_rows: 0, rtl };
         let background = get(a, "table:style-name").and_then(|s| self.styles.table_background(s));
         self.tables.push(TableB {
             rows: Vec::new(),

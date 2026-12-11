@@ -728,6 +728,131 @@ fn host_row_menu_rows_are_menu_items_and_only_a_checked_row_a_check_box() {
     assert_eq!(names(Role::MENU_ITEM_CHECK_BOX), ["Locked"], "a checked host row is a check box");
 }
 
+/// Secondary-clicks the row labeled `label` and returns the names of the menu items of the menu it opened, or `None`
+/// when no menu opened. The menu is closed again before returning.
+fn row_menu_items(fixture: &mut Fixture, label: &str) -> Option<Vec<String>> {
+    use craft_ui::contract::Role;
+    let at = fixture.by_label(label).expect("the preset").center();
+    let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    fixture.frame(vec![Event::PointerMoved(at)]);
+    fixture.frame(vec![button(true)]);
+    fixture.frame(vec![button(false)]);
+    fixture.idle(2);
+    if fixture.by_role(Role::MENU).is_empty() {
+        return None;
+    }
+    let tree = fixture.tree();
+    let names = fixture.by_role(Role::MENU_ITEM).iter().filter_map(|row| tree.name_of(row.node).map(str::to_owned)).collect();
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    assert!(fixture.by_role(Role::MENU).is_empty(), "{label}: Escape closes the row menu");
+    Some(names)
+}
+
+/// A `PresetRowMenu::Host` row menu opens only for a row the host gives a menu item for: a secondary click on a row
+/// whose host rows are empty, or only separators and headings, opens no menu, and a row with an item, enabled or not,
+/// still opens one. Without `row_items` a host-only menu never opens.
+#[trial]
+fn host_row_menu_opens_only_for_a_row_with_a_host_item() {
+    use craft_ui::contract::Entry;
+    use craft_ui::patterns::presets::PresetRowMenu;
+    for with_items in [true, false] {
+        let rows = PresetSource::new(
+            (),
+            PresetFns::new(|_, _| {
+                vec![
+                    PresetRow::item(ALPHA, "Alpha", 0),
+                    PresetRow::item(2, "Beta", 0),
+                    PresetRow::item(3, "Gamma", 0),
+                    PresetRow::item(4, "Delta", 0),
+                ]
+            }),
+        );
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+                let browser =
+                    PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows).view_lock(PresetView::List).row_menu(PresetRowMenu::Host);
+                let browser = if with_items {
+                    browser.row_items(|key: &u32| match key {
+                        2 => vec![Entry::separator(), Entry::heading("Section")],
+                        3 => vec![Entry::heading("Section"), Entry::new(String::from("options"), "Options…")],
+                        4 => vec![Entry::new(String::from("locked"), "Locked").enabled(false)],
+                        _ => Vec::new(),
+                    })
+                } else {
+                    browser
+                };
+                let _ = browser.show(ui);
+            });
+        });
+        fixture.room(vec2(480.0, 320.0)).settle();
+        if !with_items {
+            for label in ["Alpha", "Gamma"] {
+                assert_eq!(row_menu_items(&mut fixture, label), None, "{label}: a host-only menu without row items opens no menu");
+            }
+            continue;
+        }
+        assert_eq!(row_menu_items(&mut fixture, "Alpha"), None, "a row with no host rows opens no menu");
+        assert_eq!(row_menu_items(&mut fixture, "Beta"), None, "a row with only a separator and a heading opens no menu");
+        assert_eq!(row_menu_items(&mut fixture, "Gamma"), Some(vec![String::from("Options…")]), "a row with a host item opens its menu");
+        assert!(fixture.by_label("Section").is_none(), "the closed menu leaves no heading behind");
+        let gamma = fixture.by_label("Gamma").expect("the preset").center();
+        let button = |pressed| Event::PointerButton { pos: gamma, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        fixture.frame(vec![Event::PointerMoved(gamma)]).frame(vec![button(true)]).frame(vec![button(false)]).idle(2);
+        let heading = fixture.by_label("Section").expect("a host heading shows in the menu");
+        let options = fixture.by_label("Options…").expect("the host item");
+        assert!(heading.rect.bottom() <= options.rect.top(), "the heading sits above the item it heads");
+        fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+        assert_eq!(row_menu_items(&mut fixture, "Delta"), Some(vec![String::from("Locked")]), "a disabled host item still opens the menu");
+    }
+}
+
+/// The standard row menu adds the host's rows only when one of them is an item: a row whose host rows are only
+/// separators shows the same menu as a row with no host rows, without a divider left hanging under Delete, and a row
+/// with a host item shows the standard items followed by it.
+#[trial]
+fn standard_row_menu_leaves_out_host_rows_without_an_item() {
+    use craft_ui::contract::{Entry, Role};
+    let rows = PresetSource::new(
+        (),
+        PresetFns::new(|_, _| vec![PresetRow::item(ALPHA, "Alpha", 0), PresetRow::item(2, "Beta", 0), PresetRow::item(3, "Gamma", 0)]),
+    );
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        ui.scope_builder(UiBuilder::new().max_rect(BROWSER), |ui| {
+            let _ = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows)
+                .view_lock(PresetView::List)
+                .row_items(|key: &u32| match key {
+                    2 => vec![Entry::separator(), Entry::separator()],
+                    3 => vec![Entry::new(String::from("options"), "Options…")],
+                    _ => Vec::new(),
+                })
+                .show(ui);
+        });
+    });
+    fixture.room(vec2(480.0, 320.0)).settle();
+    let menu_height = |fixture: &mut Fixture, label: &str| {
+        let at = fixture.by_label(label).expect("the preset").center();
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        fixture.frame(vec![Event::PointerMoved(at)]);
+        fixture.frame(vec![button(true)]);
+        fixture.frame(vec![button(false)]);
+        fixture.idle(2);
+        let height = fixture.by_role(Role::MENU).first().expect("the standard row menu opens").rect.height();
+        fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+        height
+    };
+    let bare = row_menu_items(&mut fixture, "Alpha").expect("the standard row menu opens");
+    assert!(!bare.is_empty(), "the standard row menu has its own items");
+    assert_eq!(row_menu_items(&mut fixture, "Beta"), Some(bare.clone()), "separators alone add no item");
+    let mut with_item = bare.clone();
+    with_item.push(String::from("Options…"));
+    assert_eq!(row_menu_items(&mut fixture, "Gamma"), Some(with_item), "a host item follows the standard items");
+    let bare_height = menu_height(&mut fixture, "Alpha");
+    assert_eq!(menu_height(&mut fixture, "Beta"), bare_height, "host rows with no item draw no divider in the standard menu");
+    assert!(menu_height(&mut fixture, "Gamma") > bare_height, "a host item adds its divider and row to the standard menu");
+}
+
 /// A mark press edits only the mark, including when its frame runs a second pass.
 #[trial]
 fn a_press_on_a_mark_reports_it_and_picks_nothing() {

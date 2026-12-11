@@ -31,6 +31,8 @@ const MAX_COMPRESSED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_NODES: u32 = 16_000_000;
 const MAX_TRACKS: usize = 256;
 const MAX_SEQUENCES: usize = 256;
+/// The last `VideoComponentParam` version whose `CurrentValue` is not the parameter's value.
+const OLD_VIDEO_PARAM: u32 = 8;
 /// The widest or tallest sequence frame accepted, in pixels.
 pub const MAX_FRAME_SIDE: u32 = 32_768;
 /// The most pixels a sequence frame may have (16,384 × 16,384).
@@ -56,7 +58,8 @@ pub struct Document {
     pub relative_media: BTreeMap<String, String>,
     /// Resolved media path → the path the project saved for it, when they differ (a relative
     /// path, or one saved on the other system family and replaced by its `RelativePath`). A
-    /// resolved path several saved paths lead to has none.
+    /// resolved path that objects saved in more than one spelling (the unchanged one included) has
+    /// none.
     #[serde(default)]
     pub saved_media: BTreeMap<String, String>,
     /// The project panel's bins, parents before children; smart/search bins are not included.
@@ -104,6 +107,10 @@ pub struct ProjectEntry {
     /// Media only: its master clip's markers, when no kept timeline item took them first.
     #[serde(default)]
     pub markers: Vec<Marker>,
+    /// Its colour label in the project panel, as the index 0 to 15 into Premiere's sixteen label
+    /// colours (0 Violet, 1 Iris, 2 Caribbean, 3 Lavender ...); none when the item stores no label.
+    #[serde(default)]
+    pub color_label: Option<u8>,
 }
 /// A subclip's media ticks; `hard` is Restrict Trims To Subclip Boundaries (`BoundariesAreHard`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -180,6 +187,10 @@ pub struct Item {
     pub disabled: bool,
     /// Its name: the subclip's `Name`, else the item's element name.
     pub label: String,
+    /// The clip's own colour label index (0 to 15, as [`ProjectEntry::color_label`]): a clip keeps
+    /// the label its media had when it was placed, whatever the media has now. None when not stored.
+    #[serde(default)]
+    pub color_label: Option<u8>,
     /// Timeline start, in ticks.
     pub start: Tick,
     /// Timeline end, in ticks (exclusive).
@@ -388,9 +399,9 @@ fn error(message: impl Into<String>) -> Error {
 fn descendant<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
     n.descendants().find(|c| c.is_element() && c.tag_name().name() == name)
 }
-/// The trimmed text of [`descendant`].
-fn value<'a>(n: Node<'a, '_>, name: &str) -> Option<&'a str> {
-    descendant(n, name).and_then(|n| n.text()).map(str::trim)
+/// The trimmed text of [`descendant`]; none when it holds no text.
+fn value<'a>(n: Node<'a, '_>, name: &str) -> Option<Cow<'a, str>> {
+    descendant(n, name).filter(|d| d.children().take_while(|c| !c.is_element()).any(|c| c.is_text())).map(xml::text)
 }
 /// A stored tick count, `fallback` when absent; refused outside `Tick::MIN..=Tick::MAX`.
 fn signed_ticks(s: Option<&str>, fallback: Tick) -> Result<Tick> {
@@ -414,9 +425,16 @@ fn ticks(s: Option<&str>, fallback: Tick) -> Result<Tick> {
 
 /// Width and height of a `FrameRect` (`left,top,right,bottom`).
 fn frame_rect_size(rect: &str) -> Result<(u32, u32)> {
-    let v: Vec<i64> =
-        rect.split(',').map(|f| f.trim().parse::<i64>()).collect::<std::result::Result<_, _>>().map_err(|_| error("invalid frame rectangle"))?;
-    let [left, top, right, bottom] = v[..] else { return Err(error("invalid frame rectangle")) };
+    // Exactly four fields, read without collecting however many a hostile value holds.
+    let mut fields = rect.split(',');
+    let mut v = [0i64; 4];
+    for slot in &mut v {
+        *slot = fields.next().and_then(|f| f.trim().parse().ok()).ok_or_else(|| error("invalid frame rectangle"))?;
+    }
+    if fields.next().is_some() {
+        return Err(error("invalid frame rectangle"));
+    }
+    let [left, top, right, bottom] = v;
     let w = u32::try_from(right.checked_sub(left).ok_or_else(|| error("invalid frame rectangle"))?).map_err(|_| error("invalid frame rectangle"))?;
     let h = u32::try_from(bottom.checked_sub(top).ok_or_else(|| error("invalid frame rectangle"))?).map_err(|_| error("invalid frame rectangle"))?;
     Ok((w, h))
@@ -443,7 +461,7 @@ fn referred<'a, 'i>(n: Option<Node<'a, 'i>>, map: &BTreeMap<&str, Node<'a, 'i>>,
 
 /// A Lumetri color component.
 fn is_color_component(n: Node) -> bool {
-    matches!(child_text(n, "MatchName").or_else(|| child_text(n, "FilterMatchName")), Some("AE.ADBE Lumetri" | "ADBE Lumetri"))
+    matches!(child_text(n, "MatchName").or_else(|| child_text(n, "FilterMatchName")).as_deref(), Some("AE.ADBE Lumetri" | "ADBE Lumetri"))
 }
 
 /// The object `n` points to by `ObjectRef`, else by `ObjectURef`.
@@ -473,24 +491,33 @@ fn source_target<'a, 'i>(
     Ok(Some(node))
 }
 
-/// The stored absolute path, or the project-relative `RelativePath` when the absolute path was
-/// saved on another system (a macOS project opened on Windows, or the reverse).
+/// The stored absolute path (`FilePath`, else `ActualMediaFilePath`), or the project-relative
+/// `RelativePath` when the absolute path was saved on another system (a macOS project opened on
+/// Windows, or the reverse).
 fn media_path(n: Node<'_, '_>, base_dir: Option<&str>) -> Option<String> {
     if synthetic_code(n).is_some() {
         return None;
     }
-    let stored = child_text(n, "ActualMediaFilePath").or_else(|| child_text(n, "FilePath")).filter(|p| !p.is_empty())?;
+    let stored = stored_media_path(n).filter(|p| !p.is_empty())?;
     if let (Some(base), Some(relative)) = (base_dir, relative_media_path(n, base_dir))
-        && foreign_absolute(stored, base)
+        && foreign_absolute(&stored, base)
     {
         return Some(relative);
     }
-    Some(craft_timeline::path::resolve_path(stored, base_dir))
+    Some(craft_timeline::path::resolve_path(&stored, base_dir))
+}
+
+/// A `Media` object's saved path: `FilePath`, else `ActualMediaFilePath`. An empty `FilePath`
+/// counts as absent. Premiere opens the `FilePath` copy when that file exists; when it is missing,
+/// Premiere's choice follows its own media cache, not the stored order, so the order here is a
+/// static `FilePath` first.
+fn stored_media_path<'a>(n: Node<'a, '_>) -> Option<Cow<'a, str>> {
+    child_text(n, "FilePath").filter(|p| !p.is_empty()).or_else(|| child_text(n, "ActualMediaFilePath"))
 }
 
 /// The four-character code generated media stores as its decimal "file path", if it has one.
 fn synthetic_code(n: Node<'_, '_>) -> Option<String> {
-    let stored = child_text(n, "ActualMediaFilePath").or_else(|| child_text(n, "FilePath"))?.trim();
+    let stored = stored_media_path(n)?;
     if stored.is_empty() || !stored.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -507,20 +534,23 @@ fn relative_media_path(n: Node<'_, '_>, base_dir: Option<&str>) -> Option<String
     let drive = |seg: &str| matches!(seg.as_bytes(), [letter, b':'] if letter.is_ascii_alphabetic());
     child_text(n, "RelativePath")
         .filter(|r| !r.is_empty() && !r.split(['/', '\\']).any(drive))
-        .map(|r| craft_timeline::path::resolve_path(r, Some(base)))
+        .map(|r| craft_timeline::path::resolve_path(&r, Some(base)))
 }
 
 /// Whether `path` is an absolute path of the other system family than `base` (POSIX against a
 /// Windows drive or share, or the reverse).
 fn foreign_absolute(path: &str, base: &str) -> bool {
-    let windows = |p: &str| matches!(p.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic()) || p.starts_with(r"\\");
+    // A share is `\\server\share` or, as the shared path resolver also reads it, `//server/share`.
+    let windows = |p: &str| {
+        matches!(p.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic()) || p.starts_with(r"\\") || p.starts_with("//")
+    };
     let posix = |p: &str| p.starts_with('/') && !p.starts_with("//");
     (posix(path) && windows(base)) || (windows(path) && posix(base))
 }
 
 /// Stable identifiers observed in user-owned XML. Display names remain diagnostic text only.
 fn motion_parameter(n: Node<'_, '_>) -> Option<&'static str> {
-    match child_text(n, "ParameterID")? {
+    match child_text(n, "ParameterID")?.as_ref() {
         "1" => Some("Position"),
         "2" => Some("Scale"),
         "5" => Some("Rotation"),
@@ -529,8 +559,18 @@ fn motion_parameter(n: Node<'_, '_>) -> Option<&'static str> {
 }
 
 /// A parameter's static value: `CurrentValue`, else the value in its `StartKeyframe` record.
-fn static_parameter_value<'a>(n: Node<'a, '_>) -> Option<&'a str> {
-    child_text(n, "CurrentValue").or_else(|| child_text(n, "StartKeyframe")?.split(',').nth(1).map(str::trim))
+///
+/// Old projects also write a `CurrentValue` that is not the parameter's value: `0,0` for every
+/// point (a point's value is `x:y`), and often 0 for a Scale that is 100 %. Theirs is used only
+/// without a `StartKeyframe`, and a point's never.
+fn static_parameter_value<'a>(n: Node<'a, '_>) -> Option<Cow<'a, str>> {
+    let current = child_text(n, "CurrentValue").filter(|v| !v.contains(','));
+    let start = || Some(Cow::Owned(child_text(n, "StartKeyframe")?.split(',').nth(1)?.trim().to_owned()));
+    if n.has_tag_name("VideoComponentParam") && n.attribute("Version").and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v <= OLD_VIDEO_PARAM) {
+        start().or(current)
+    } else {
+        current.or_else(start)
+    }
 }
 
 /// Premiere stores ticks per frame, not frames per second. Compare rational fps distances
@@ -695,8 +735,9 @@ pub fn read(bytes: &[u8], base_dir: Option<&str>, report: &mut Report) -> Result
         let occurrences = if count == 1 { "occurrence" } else { "occurrences" };
         warning(report, format!("effect {effect} not rendered ({count} {occurrences}; identifier {identifier})"));
     }
-    let relative_media = objects.relative_media.into_iter().filter_map(|(path, relative)| Some((path, relative?))).collect();
-    let saved_media = objects.saved_media.into_iter().filter_map(|(path, saved)| Some((path, saved?))).collect();
+    let relative_media =
+        objects.relative_media.into_iter().filter_map(|(path, relative)| relative.filter(|r| *r != path).map(|r| (path, r))).collect();
+    let saved_media = objects.saved_media.into_iter().filter_map(|(path, saved)| saved.filter(|s| *s != path).map(|s| (path, s))).collect();
     Ok(Document { sequences, relative_media, saved_media, bins, items })
 }
 
@@ -706,15 +747,17 @@ struct Objects<'a, 'i> {
     ids: BTreeMap<&'a str, Node<'a, 'i>>,
     uids: BTreeMap<&'a str, Node<'a, 'i>>,
     /// Sequence names and ObjectUIDs; `None` for a name several sequences share.
-    names: BTreeMap<&'a str, Option<&'a str>>,
+    names: BTreeMap<Cow<'a, str>, Option<&'a str>>,
     /// Media titles and their paths, without the ambiguous titles.
     media: BTreeMap<String, String>,
     /// A stored media path's project-relative fallback; `None` when it was saved with several.
     relative_media: BTreeMap<String, Option<String>>,
     /// A resolved media path's saved spelling, when they differ; `None` when several lead to it.
     saved_media: BTreeMap<String, Option<String>>,
-    /// Media titles naming different paths.
+    /// Media titles naming different paths, or a path and media without one.
     ambiguous: BTreeSet<String>,
+    /// Titles of media without a file path (generated, or saved without one).
+    pathless: BTreeSet<String>,
 }
 
 impl<'a, 'i> Objects<'a, 'i> {
@@ -729,6 +772,7 @@ impl<'a, 'i> Objects<'a, 'i> {
             relative_media: BTreeMap::new(),
             saved_media: BTreeMap::new(),
             ambiguous: BTreeSet::new(),
+            pathless: BTreeSet::new(),
         };
         let mut sequence_count = 0usize;
         for n in root.children().filter(Node::is_element) {
@@ -765,15 +809,14 @@ impl<'a, 'i> Objects<'a, 'i> {
     /// A `Media` object's title and path, and the project-relative fallback for its path.
     fn add_media(&mut self, n: Node<'a, 'i>, base_dir: Option<&str>) -> Result<()> {
         if child_text(n, "Title").is_some_and(|s| s.len() > 4096)
-            || child_text(n, "ActualMediaFilePath").or_else(|| child_text(n, "FilePath")).is_some_and(|s| s.len() > 16384)
+            || stored_media_path(n).is_some_and(|s| s.len() > 16384)
             || child_text(n, "RelativePath").is_some_and(|s| s.len() > 16384)
         {
             return Err(error("media title or path is too long"));
         }
-        if let (Some(path), Some(relative)) = (media_path(n, base_dir), relative_media_path(n, base_dir))
-            && path != relative
-        {
-            // One stored path saved with different relative paths has no single fallback.
+        if let (Some(path), Some(relative)) = (media_path(n, base_dir), relative_media_path(n, base_dir)) {
+            // One stored path saved with different relative paths has no single fallback, even when
+            // one of them leads back to the path itself (that one is dropped afterwards).
             match self.relative_media.get(&path) {
                 None => {
                     self.relative_media.insert(path, Some(relative));
@@ -784,24 +827,36 @@ impl<'a, 'i> Objects<'a, 'i> {
                 Some(_) => {}
             }
         }
-        if let (Some(path), Some(saved)) = (media_path(n, base_dir), child_text(n, "ActualMediaFilePath").or_else(|| child_text(n, "FilePath")))
-            && path != saved
-        {
+        // Every spelling counts, the unchanged one too: `camera.mov` saved beside `/edit/camera.mov`
+        // leaves no single original. Unchanged paths are dropped afterwards.
+        if let (Some(path), Some(saved)) = (media_path(n, base_dir), stored_media_path(n)) {
             match self.saved_media.get(&path) {
                 None => {
                     self.saved_media.insert(path, Some(saved.to_string()));
                 }
-                Some(Some(known)) if known != saved => {
+                Some(Some(known)) if *known != saved => {
                     self.saved_media.insert(path, None);
                 }
                 Some(_) => {}
             }
         }
-        if let (Some(title), Some(path)) = (child_text(n, "Title"), media_path(n, base_dir)) {
-            if self.media.get(title).is_some_and(|p| p != &path) {
-                self.ambiguous.insert(title.to_string());
+        // A title shared with media that has no path does not name one source either; only media
+        // with a path can be a title's fallback.
+        if let Some(title) = child_text(n, "Title") {
+            match media_path(n, base_dir) {
+                Some(path) => {
+                    if self.pathless.contains(title.as_ref()) || self.media.get(title.as_ref()).is_some_and(|p| p != &path) {
+                        self.ambiguous.insert(title.to_string());
+                    }
+                    self.media.insert(title.into_owned(), path);
+                }
+                None => {
+                    if self.media.contains_key(title.as_ref()) {
+                        self.ambiguous.insert(title.to_string());
+                    }
+                    self.pathless.insert(title.into_owned());
+                }
             }
-            self.media.insert(title.to_string(), path);
         }
         Ok(())
     }
@@ -842,7 +897,7 @@ impl SequenceFormat {
         if group.has_tag_name("VideoTrackGroup")
             && let Some(rate) = child(group, "TrackGroup").and_then(|group| child(group, "FrameRate"))
         {
-            let rate = sequence_rate(rate.text().unwrap_or(""))?;
+            let rate = sequence_rate(&xml::text(rate))?;
             if self.frame_rate.is_some_and(|previous| previous != rate) {
                 return Err(error(format!("{name}: conflicting video track group frame rates")));
             }
@@ -851,7 +906,7 @@ impl SequenceFormat {
         if group.has_tag_name("VideoTrackGroup")
             && let Some(rect) = child_text(group, "FrameRect")
         {
-            let size = frame_rect_size(rect)?;
+            let size = frame_rect_size(&rect)?;
             if self.frame_rect.is_some_and(|previous| previous != size) {
                 return Err(error(format!("{name}: conflicting video track group frame sizes")));
             }
@@ -860,7 +915,7 @@ impl SequenceFormat {
         if group.has_tag_name("AudioTrackGroup")
             && let Some(rate) = child(group, "TrackGroup").and_then(|g| child(g, "FrameRate"))
         {
-            let raw = rate.text().unwrap_or("").trim().parse::<i64>().map_err(|_| error("invalid audio ticks per sample"))?;
+            let raw = xml::text(rate).parse::<i64>().map_err(|_| error("invalid audio ticks per sample"))?;
             if raw <= 0 || TICKS_PER_SECOND % raw != 0 {
                 return Err(error("invalid audio ticks per sample"));
             }
@@ -932,7 +987,7 @@ impl<'a, 'i> DecodedText<'a, 'i> {
     /// handed out counts against [`MAX_RETAINED_TEXT`].
     fn get(&mut self, element: Node<'a, 'i>, work: &mut usize) -> Result<Option<String>> {
         let holder = self.holder(element, work)?;
-        let text = self.decoded.entry(holder.id()).or_insert_with(|| caption_text(xml::text(holder)));
+        let text = self.decoded.entry(holder.id()).or_insert_with(|| caption_text(&xml::text(holder)));
         let len = text.as_ref().map_or(0, String::len);
         self.retained = self
             .retained
@@ -971,11 +1026,7 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
     /// A sequence: its frame size and rates, its tracks and its markers.
     fn sequence(&mut self, n: Node<'a, 'i>) -> Result<Sequence> {
         spend(self.work, n)?;
-        let name = child_text(n, "Name").unwrap_or("Sequence").to_string();
-        // The sequence frame is the video track group's `FrameRect`; the preview size is only the
-        // fallback (it can differ: a 2560x1440 sequence previewing at 1920x1080).
-        let mut width = dimension(value(n, "MZ.Sequence.PreviewFrameSizeWidth"), 1920)?;
-        let mut height = dimension(value(n, "MZ.Sequence.PreviewFrameSizeHeight"), 1080)?;
+        let name = child_text(n, "Name").map_or_else(|| "Sequence".to_string(), Cow::into_owned);
         let mut format = SequenceFormat::default();
         let mut tracks = Vec::new();
         let pointers = child(n, "TrackGroups")
@@ -999,9 +1050,15 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
             format.add_group(group, &name)?;
             self.track_group(group, kind, &name, &mut tracks)?;
         }
-        if let Some((w, h)) = format.frame_rect {
-            (width, height) = (w, h);
-        }
+        // The sequence frame is the video track group's `FrameRect`; the preview size is only the
+        // fallback (it can differ: a 2560x1440 sequence previewing at 1920x1080), read only then.
+        let (width, height) = match format.frame_rect {
+            Some(size) => size,
+            None => (
+                dimension(value(n, "MZ.Sequence.PreviewFrameSizeWidth").as_deref(), 1920)?,
+                dimension(value(n, "MZ.Sequence.PreviewFrameSizeHeight").as_deref(), 1080)?,
+            ),
+        };
         frame_size(width, height)?;
         let object_uid = n.attribute("ObjectUID").ok_or_else(|| error("sequence without ObjectUID"))?.to_string();
         let markers = markers::read(n, &self.objects.ids, self.work, self.report, &name)?;
@@ -1012,7 +1069,7 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
             height,
             frame_rate: format.frame_rate,
             sample_rate: format.sample_rate,
-            work_out: ticks(value(n, "MZ.WorkOutPoint"), Tick::ZERO)?,
+            work_out: ticks(value(n, "MZ.WorkOutPoint").as_deref(), Tick::ZERO)?,
             markers,
             tracks,
         })
@@ -1020,8 +1077,10 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
 
     /// The tracks a track group lists, appended to the sequence's `tracks`.
     fn track_group(&mut self, group: Node<'a, 'i>, kind: &'static str, name: &str, tracks: &mut Vec<Track>) -> Result<()> {
-        for (fallback, pointer) in group.descendants().filter(|n| n.has_tag_name("Track") && n.attribute("ObjectURef").is_some()).enumerate() {
-            let Some(track) = referred(Some(pointer), &self.objects.uids, "ObjectURef") else {
+        // Old projects key their tracks by ObjectID, newer ones by ObjectUID.
+        let points = |n: &Node<'_, '_>| n.has_tag_name("Track") && (n.attribute("ObjectRef").is_some() || n.attribute("ObjectURef").is_some());
+        for (fallback, pointer) in group.descendants().filter(points).enumerate() {
+            let Some(track) = reference(Some(pointer), &self.objects.ids, &self.objects.uids) else {
                 warning(self.report, format!("{name}: unresolved {kind} track"));
                 continue;
             };
@@ -1058,10 +1117,10 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
             .and_then(|n| child(n, "Properties"))
             .and_then(|p| child_text(p, "MZ.TrackName"))
             .filter(|s| !s.trim().is_empty());
-        if track_name.is_some_and(|s| s.len() > 4096) {
+        if track_name.as_ref().is_some_and(|s| s.len() > 4096) {
             return Err(error("track name is too long"));
         }
-        let track_name = track_name.map(str::to_string);
+        let track_name = track_name.map(Cow::into_owned);
         let mut items = Vec::new();
         for pointer in track.descendants().filter(|n| n.has_tag_name("TrackItem") && n.attribute("ObjectRef").is_some()) {
             let Some(item) = referred(Some(pointer), &self.objects.ids, "ObjectRef") else {
@@ -1088,20 +1147,26 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
         if item.tag_name().name().ends_with("TransitionTrackItem") {
             return Ok(None);
         }
-        let start = ticks(value(item, "Start"), Tick::ZERO)?;
-        let end = ticks(value(item, "End"), start)?;
+        let start = ticks(value(item, "Start").as_deref(), Tick::ZERO)?;
+        let end = ticks(value(item, "End").as_deref(), start)?;
         let sub = referred(descendant(item, "SubClip"), &self.objects.ids, "ObjectRef");
         if let Some(sub) = sub {
             spend(self.work, sub)?;
         }
-        let label = sub.and_then(|s| child_text(s, "Name")).unwrap_or(item.tag_name().name()).to_string();
+        let label = sub.and_then(|s| child_text(s, "Name")).map_or_else(|| item.tag_name().name().to_string(), Cow::into_owned);
         let clip = referred(sub.and_then(|s| child(s, "Clip")), &self.objects.ids, "ObjectRef");
         if let Some(clip) = clip {
             spend(self.work, clip)?;
         }
-        let mut source_in = signed_ticks(clip.and_then(|s| value(s, "InPoint")), Tick::ZERO)?;
+        let color_label = clip
+            .and_then(|c| child(c, "Clip"))
+            .and_then(|c| child(c, "Node"))
+            .and_then(|n| child(n, "Properties"))
+            .and_then(|p| child_text(p, "asl.clip.label.name"))
+            .and_then(|stored| items::label_index(&stored));
+        let mut source_in = signed_ticks(clip.and_then(|s| value(s, "InPoint")).as_deref(), Tick::ZERO)?;
         let mut source_out = match clip.and_then(|s| value(s, "OutPoint")) {
-            Some(raw) => Some(signed_ticks(Some(raw), Tick::ZERO)?),
+            Some(raw) => Some(signed_ticks(Some(&raw), Tick::ZERO)?),
             None => None,
         };
         if source_in < Tick::ZERO {
@@ -1119,14 +1184,15 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
             Some(out) => out,
             None => Tick(source_in.0.checked_add((end.0 - start.0).max(0)).ok_or_else(|| error("source time overflow"))?),
         };
-        let speed = clip.and_then(|s| value(s, "PlaybackSpeed")).unwrap_or("1").parse::<f64>().map_err(|_| error("invalid playback speed"))?;
+        let speed =
+            clip.and_then(|s| value(s, "PlaybackSpeed")).as_deref().unwrap_or("1").parse::<f64>().map_err(|_| error("invalid playback speed"))?;
         let unsupported = if end <= start {
             Some("timeline item must have positive duration")
         } else if !speed.is_finite()
             || !(0.001..=1000.0).contains(&speed)
             || source_out < source_in
             || source_out > Tick::MAX
-            || source_in.0 as f64 + (end.0 - start.0) as f64 * speed > Tick::MAX.0 as f64
+            || !source_end_fits(source_in, end.0 - start.0, speed)
         {
             Some("unsupported playback speed or source range")
         } else {
@@ -1145,7 +1211,7 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
             parts.text = self.caption(item, &label)?;
         }
         let transitions = self.transitions(item, &label)?;
-        let audio_category = value(item, "ESP.Tag").map(str::to_string);
+        let audio_category = value(item, "ESP.Tag").map(Cow::into_owned);
         let disabled =
             child(item, "ClipTrackItem").and_then(|c| child_text(c, "IsMuted")).is_some_and(|s| s.eq_ignore_ascii_case("true") || s == "1");
         let source = self.source(sub, clip, kind, &label, &mut parts, unsupported.is_some())?;
@@ -1163,6 +1229,7 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
             media_markers: source.media_markers,
             nested_sequence: source.nested_sequence,
             label,
+            color_label,
             start,
             end,
             source_in,
@@ -1195,8 +1262,9 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
     /// One component of an item's chain; a component the reader does not read into the
     /// document is counted for the report.
     fn component(&mut self, c: Node<'a, 'i>, kind: &str, label: &str, parts: &mut Components) -> Result<()> {
-        let effect = value(c, "DisplayName").or_else(|| child_text(c, "FilterMatchName")).unwrap_or("Unknown").to_string();
+        let effect = value(c, "DisplayName").or_else(|| child_text(c, "FilterMatchName")).map_or_else(|| "Unknown".to_string(), Cow::into_owned);
         let match_name = child_text(c, "MatchName").or_else(|| child_text(c, "FilterMatchName"));
+        let match_name = match_name.as_deref();
         if is_color_component(c) {
             // Reached by a clip: on video it imports; elsewhere the unsupported-effect count reports it.
             parts.color_components.push(c.id());
@@ -1233,7 +1301,7 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
         for ptr in c.descendants().filter(|n| n.has_tag_name("Param")) {
             let Some(p) = referred(Some(ptr), &self.objects.ids, "ObjectRef") else { continue };
             spend(self.work, p)?;
-            if child_text(p, "ParameterID") == Some("1")
+            if child_text(p, "ParameterID").as_deref() == Some("1")
                 && !child_text(p, "IsTimeVarying").is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
                 && let Some(v) = child(p, "StartKeyframeValue").filter(|v| v.attribute("Encoding") == Some("base64"))
             {
@@ -1294,9 +1362,9 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
         for key in ["HeadTransition", "TailTransition"] {
             if let Some(t) = referred(descendant(item, key), &self.objects.ids, "ObjectRef") {
                 spend(self.work, t)?;
-                let name = value(t, "DisplayName").unwrap_or("Transition").to_string();
-                let start = signed_ticks(value(t, "Start"), Tick::ZERO)?;
-                let end = signed_ticks(value(t, "End"), start)?;
+                let name = value(t, "DisplayName").map_or_else(|| "Transition".to_string(), Cow::into_owned);
+                let start = signed_ticks(value(t, "Start").as_deref(), Tick::ZERO)?;
+                let end = signed_ticks(value(t, "End").as_deref(), start)?;
                 if end < start {
                     warning(self.report, format!("{label}: {name} end precedes start; transition skipped"));
                     continue;
@@ -1460,10 +1528,23 @@ fn read_test(bytes: &[u8]) -> Result<(Document, Report)> {
 #[cfg(test)]
 mod fidelity_tests;
 #[cfg(test)]
+mod hardening_tests;
+#[cfg(test)]
 mod limits_tests;
+#[cfg(test)]
+mod panel_path_tests;
 #[cfg(test)]
 mod picture_tests;
 #[cfg(test)]
 mod reference_tests;
 #[cfg(test)]
 mod unit_tests;
+
+/// Whether a clip's source end stays within [`Tick::MAX`], computed as the importer computes it:
+/// craft-timeline's `TrackItem::source_out` adds the scaled duration, rounded to a tick, to
+/// `source_in`. A floating-point sum loses single ticks near the limit, so it is not used.
+fn source_end_fits(source_in: Tick, duration: i64, speed: f64) -> bool {
+    let scaled = (duration as f64 * speed.abs()).round();
+    // `as` saturates, so the bound is checked before the conversion
+    scaled <= Tick::MAX.0 as f64 && source_in.0.checked_add(scaled as i64).is_some_and(|end| end <= Tick::MAX.0)
+}

@@ -233,6 +233,20 @@ pub enum ParagraphSpan {
     Column,
 }
 
+/// How a row given its width counts a unit that is a body (a column, a captioned field, a nested row) in its counting
+/// sweep, before its shrink step gives the unit its width. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum RowUnitCount {
+    /// In the room the row has left of its line: the unit measures as it then runs, a picture in it at the width it
+    /// shows and a label beside or above its control as it stands there.
+    #[default]
+    Room,
+    /// At the width it asks for, in a room unbounded along x, and narrowed to the width the row gives it after: a
+    /// narrow footer moves its trailing actions below its leading controls rather than past the room's end. FilmCraft's.
+    Asked,
+}
+
 /// The content-sized `Stack` columns under a line length for paragraphs (`Scoped::measure`) whose first sweep runs
 /// now, innermost last, each with whether a paragraph or a wrapping row in it, at any depth, broke its lines at that
 /// length (`report_line_break`). Such a column that settles wider than the line length sweeps again with its width
@@ -1668,6 +1682,9 @@ fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body:
         // Half a point: less than a pixel shows at any scale the box runs. A held child that lays its content out as a
         // column is swept again whatever it measured at: across the column's width its fill children take it. A text
         // that broke its lines at the line length is swept again across a column wider than that length.
+        // The widest label and widest control may be in different rows. The first sweep receives their combined
+        // width through report_rows_extent, independently of the body's returned natural Row width.
+        // Settle the column at that extent before sweeping held children and wrapping content across it.
         let column = rect.width().max(extent).max(env.shown_least.unwrap_or(0.0));
         let wider = line.is_some_and(|line| broke && column > line + 0.5);
         let again = narrowest < column - 0.5 || laid_out || column > rect.width() + 0.5 || wider || kept_again;
