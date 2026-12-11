@@ -82,11 +82,16 @@ fn icon_button_drag_source(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 /// Push buttons that are drag sources and still click: a mixer's channel names, which a drag moves and a click picks.
 #[story(Button<'static>, covers = [], drive = Drive::Activate)]
 fn button_drag_source(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    let mut output = StoryOutput::from(Button::new("Drums").drag_source("Drums", crate::contract::DragPreview::None).show(ui));
-    for name in ["Bass", "Keys"] {
-        output.clicked |= Button::new(name).drag_source(name, crate::contract::DragPreview::None).show(ui).clicked();
-    }
-    output
+    Row::new()
+        .show(ui, |ui, _| {
+            let mut output = StoryOutput::from(Button::new("Drums").drag_source("Drums", crate::contract::DragPreview::None).show(ui));
+            for name in ["Bass", "Keys"] {
+                output.clicked |= Button::new(name).drag_source(name, crate::contract::DragPreview::None).show(ui).clicked();
+            }
+            output
+        })
+        .inner
+        .unwrap_or_default()
 }
 
 /// Every variant at each size (rows, each under its name) at rest, disabled and loading (columns). Where the full grid
