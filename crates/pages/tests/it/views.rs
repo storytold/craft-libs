@@ -695,7 +695,11 @@ fn rig_config(
         let mut now = kept.borrow().clone();
         let offset = now.offset;
         let keep = held.borrow().clone();
-        let page_view = PageView::new("Pages", &source, &mut now, PAPER).options(LayoutOptions::ACROBAT).navigation(navigation).keep(&keep);
+        let page_view = PageView::new("Pages", &source, &mut now, PAPER)
+            .options(LayoutOptions::ACROBAT)
+            .navigation(navigation)
+            .keep(&keep)
+            .turn_per_line_event(true);
         let shown = if host_passthrough {
             let rect = egui::Rect::from_min_size(ui.max_rect().min + vec2(276.0, 68.0), vec2(998.0, 832.0));
             page_view.show_at_with(
@@ -1598,6 +1602,28 @@ fn prefetch_asks_for_the_rows_ahead_of_the_motion_and_none_behind() {
         }
         assert!(behind > 0, "two-up {two_up}: travel back asks for the pages before");
     }
+}
+
+#[trial]
+fn whole_line_messages_in_one_frame_turn_each_fitted_spread() {
+    let Rig { mut fixture, state, .. } = paged(8, |s| {
+        s.display = PageDisplay::TwoUp;
+        s.cover = true;
+    });
+    let packet = |lines| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, lines),
+        modifiers: Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    };
+    fixture.frame(vec![egui::Event::PointerMoved(pos2(450.0, 300.0))]);
+    fixture.frame(vec![packet(-1.0), packet(-1.0), packet(-1.0)]);
+    assert_eq!(state.borrow().current, 5, "three messages turn from the cover through three spreads");
+    fixture.frame(vec![packet(3.0)]);
+    assert_eq!(state.borrow().current, 3, "one accelerated message turns back one spread");
+    fixture.frame(vec![packet(1.0), packet(1.0), packet(1.0)]);
+    assert_eq!(state.borrow().current, 0, "backward steps stop at the cover");
 }
 
 #[trial]
@@ -3039,6 +3065,52 @@ fn go_to_puts_the_point_at_the_top_by_default_and_a_gap_above_it_when_asked() {
     let (offset, top, gap) = go_to_quarter(craft_pages::ui::GoToPlace::GapAbove);
     assert!(gap > 0.0, "the layout keeps a page gap");
     assert!((offset - (top - gap)).abs() < 0.5, "the page gap ({gap}) stands above the quarter: offset {offset}, point {top}");
+}
+
+/// Continuous Fit Page across PdfCraft's theme insets (`GapAbove`), standard creative insets, and WordCraft's
+/// productivity spacing shows one whole page at the top and after Go To, with no neighbouring page peeking in.
+#[trial]
+fn continuous_fit_page_shows_one_whole_page_across_component_sets() {
+    use craft_pages::ui::{GoToPlace, PageInsets};
+    let cases = [
+        ("theme insets", ComponentSet::Creative, Some(PageInsets::Theme), GoToPlace::GapAbove),
+        ("creative standard", ComponentSet::Creative, None, GoToPlace::AfterRowAbove),
+        ("productivity", ComponentSet::Productivity, None, GoToPlace::AfterRowAbove),
+    ];
+    for (name, set, insets, place) in cases {
+        let state = Rc::new(RefCell::new(state_with(|s| {
+            s.continuous = true;
+            s.fit = Fit::Page;
+        })));
+        let seen = Rc::new(RefCell::new((Vec::<(usize, egui::Rect)>::new(), egui::Rect::NOTHING)));
+        let (kept, recorded) = (Rc::clone(&state), Rc::clone(&seen));
+        let pages = DemoPages::new(3);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = kept.borrow().clone();
+            let out = PageView::new("Pages", &pages, &mut now, PAPER).options(LayoutOptions::ACROBAT).go_to_place(place).show(ui, |_, _| ());
+            let rects = out.pages.iter().map(|p| (p.page, p.rect)).collect();
+            *recorded.borrow_mut() = (rects, out.canvas.response.rect);
+            *kept.borrow_mut() = now;
+        });
+        fixture.set(set);
+        if let Some(insets) = insets {
+            fixture.root_value(insets);
+        }
+        fixture.room(vec2(1000.0, 600.0));
+        fixture.settle();
+        let alone = |page: usize, where_: &str| {
+            let (placed, view) = seen.borrow().clone();
+            let shown: Vec<usize> =
+                placed.iter().filter(|(_, r)| r.max.y > view.min.y + 0.5 && r.min.y < view.max.y - 0.5).map(|(p, _)| *p).collect();
+            assert_eq!(shown, vec![page], "{name} {where_}: only page {page} enters {view:?}, got {placed:?}");
+            let r = placed.iter().find(|(p, _)| *p == page).expect("the page is placed").1;
+            assert!(r.min.y >= view.min.y - 0.5 && r.max.y <= view.max.y + 0.5, "{name} {where_}: page {page} fits whole: {r:?} in {view:?}");
+        };
+        alone(0, "at top");
+        state.borrow_mut().go_to(1);
+        fixture.idle(2);
+        alone(1, "after go_to(1)");
+    }
 }
 
 /// The page rects of `count` demo pages shown one row at a time at Fit Page in `display`, with `fill_screen`, and the

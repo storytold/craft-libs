@@ -927,6 +927,39 @@ fn a_blend_row_steps_and_picks_by_its_keys_inside_the_dialog() {
     assert_eq!(held().as_deref(), Some("multiply"), "Down on the closed list skips the greyed mode");
 }
 
+/// A captionless preview and a text field still share a row when the dialog has room for both.
+#[trial]
+fn a_full_width_preview_fits_beside_its_name_field() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::display::{Picture, PictureSize};
+    use craft_ui::list::ThumbSize;
+
+    let choices = vec![
+        Param::custom("preview", Label::Empty, |ui, _, _| {
+            let render = || egui::ColorImage::filled([64, 64], Color32::BLACK);
+            Picture::new("Shape preview", 0, &render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
+        })
+        .full_width()
+        .beside_next(),
+        Param::new("name", "Name", ParamKind::text("Shape 1")),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ParamDialog::new("shapeName", "Shape Name", choices.clone()).show(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 900.0)).settle();
+
+    let preview = fixture.by_label("Shape preview").expect("the named preview").rect;
+    let name = fixture
+        .by_role(Role::TEXT_INPUT)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some("Name"))
+        .expect("the Name field")
+        .rect;
+    assert!(preview.is_positive() && name.is_positive(), "both controls are visible: {preview:?}, {name:?}");
+    assert!(preview.right() <= name.left(), "the preview is to the left of Name: {preview:?}, {name:?}");
+    assert!(preview.top() < name.bottom() && name.top() < preview.bottom(), "the pair shares a line: {preview:?}, {name:?}");
+}
+
 #[trial]
 fn paired_parameter_fields_15539_keep_their_controls_and_values() {
     let values = Rc::new(RefCell::new(DialogFields::new()));
@@ -1808,6 +1841,26 @@ fn a_length_row_reads_with_its_codec() {
     assert!(plain.zip(coded).is_some_and(|(plain, coded)| coded > plain), "the codec read the typed text: {plain:?} against {coded:?}");
 }
 
+// A popup-slider range row reads typed text with the row's codec when it has one (photocraft#19646).
+#[trial]
+fn a_popup_range_row_reads_with_its_codec() {
+    // A codec that reads a bare number as twice itself.
+    let doubled = craft_behavior::NumberCodec::new(craft_behavior::Reader::new().bare(2.0), 0);
+    let row = |key: &'static str, label: &'static str| Param::new(key, label, ParamKind::range(0.0, 100.0, 50.0, SliderScale::Linear)).popup_slider();
+    let params = vec![row("plain", "Plain"), row("coded", "Coded").codec(doubled)];
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(params, &values);
+    for label in ["Plain", "Coded"] {
+        let field = fixture.by_label(label).expect("the popup range row");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("3").key(Key::Enter, Modifiers::NONE).settle();
+    }
+    let (plain, coded) = (values.borrow().number("plain"), values.borrow().number("coded"));
+    // Equality, not ordering: a coded row that rejected the text keeps its default, which is above the plain row too.
+    assert_eq!(plain, Some(3.0), "the plain row read the typed number");
+    assert_eq!(coded, plain.map(|plain| plain * 2.0), "the codec read the typed text");
+}
+
 /// A range row with lengths shows its value in the shown unit and keeps the stored one, with a permanent slider and
 /// with a popup one; a bare typed number is in the shown unit.
 #[trial]
@@ -2009,6 +2062,29 @@ fn stacked_options_nest_each_rows_under_its_option() {
         "the row stands between its option and the next: {texts:?}"
     );
     assert!(size.bottom() <= at_most.top() + 1.0, "the second row stands under the second option: {texts:?}");
+}
+
+/// A full-width custom row beneath a stacked option keeps the room of the form behind its indent.
+#[trial]
+fn a_full_width_custom_row_under_a_stacked_option_keeps_form_width() {
+    let widths = Arc::new(std::sync::Mutex::new([0.0_f32; 2]));
+    let measure = |at: usize, key: &str| {
+        let widths = widths.clone();
+        Param::custom(key, "", move |ui, _, _| {
+            widths.lock().unwrap()[at] = ui.available_width();
+            ui.label("Detail")
+        })
+        .full_width()
+    };
+    let options = vec![("one".to_owned(), Label::from("First option")), ("two".to_owned(), Label::from("Second option"))];
+    let rows = vec![
+        measure(0, "standalone"),
+        Param::new("kind", "Kind", ParamKind::radio(options, Some("one".to_owned()))).stacked_options(),
+        measure(1, "nested").under_option("one"),
+    ];
+    inline_texts(rows);
+    let [standalone, nested] = *widths.lock().unwrap();
+    assert!(standalone > 0.0 && nested > standalone / 2.0, "the nested row takes the form width behind its indent: {nested}/{standalone}");
 }
 
 /// Production's Background: a row under an option of a row of options stands right after that option on its line,
@@ -2263,6 +2339,112 @@ fn a_colour_options_picker_opens_at_the_colour_the_resets_leave() {
     pick_contents(&mut fixture, "Color…");
     let (_, again) = host.borrow_mut().take_color_request().expect("a repeat pick asks again");
     assert_eq!(again.color.map(|color| color.to_rgb_array()), Some([1.0, 0.0, 0.0]), "a repeat pick resets nothing");
+}
+
+/// The display-only limit must not rewrite legacy values, even if focus visits the field without an edit.
+#[trial]
+fn number_row_display_clamp_and_numeric_filter_are_opt_in() {
+    for opt_in in [false, true] {
+        let mut fields = DialogFields::new();
+        fields.set("pixels", 1000.0);
+        let values = Rc::new(RefCell::new(fields));
+        let mut row = Param::new("pixels", "Pixels", ParamKind::number(Some(1.0), Some(500.0), 1.0, 1.0, 0));
+        if opt_in {
+            row = row.clamp_display().numeric_only();
+        }
+        let mut fixture = rows(vec![row], &values);
+        let field = fixture.by_label("Pixels").expect("number field");
+        assert_eq!(fixture.tree().value_of(field.node), Some(if opt_in { "500" } else { "1000" }));
+        assert_eq!(values.borrow().number("pixels"), Some(1000.0));
+        fixture.click(&field).key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("pixels"), Some(1000.0), "focus alone does not commit the clamped display");
+        let field = fixture.by_label("Pixels").expect("number field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("1e3").key(Key::Tab, Modifiers::NONE).settle();
+        if opt_in {
+            assert_eq!(values.borrow().number("pixels"), Some(13.0));
+        } else {
+            assert_ne!(values.borrow().number("pixels"), Some(13.0), "ordinary number fields retain expression typing");
+        }
+    }
+}
+
+#[trial]
+fn fixed_alert_decimals_do_not_change_field_values_or_ordinary_alerts() {
+    for opt_in in [false, true] {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let alert = Rc::new(RefCell::new(None));
+        let shown = Rc::clone(&values);
+        let noted = Rc::clone(&alert);
+        let mut row = Param::new("length", "Length", ParamKind::number(Some(0.0001), Some(10000.0), 1.0, 1.0, 4));
+        if opt_in {
+            row = row.alert_decimals(4);
+        }
+        let mut fixture = Fixture::new(move |ui| {
+            let params = [row.clone(), Param::new("next", "Next", ParamKind::bool(false))];
+            let out = ParamRows::new("Form", &params, Bind::bound(&mut *shown.borrow_mut())).show(ui);
+            if let Some(out) = out.out_of_range {
+                *noted.borrow_mut() = Some(out);
+            }
+        });
+        fixture.settle();
+        let field = fixture.by_label("Length").expect("number field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("10001").key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("length"), Some(10000.0));
+        let noted = alert.borrow();
+        let alert = noted.as_ref().expect("range alert");
+        assert_eq!(alert.decimals, if opt_in { 4..=4 } else { 0..=4 });
+    }
+}
+
+/// Display-only clamping must keep the real model value in every lifted gesture and the dialog's undo history.
+#[trial]
+fn a_clamped_number_captures_restores_and_undoes_the_stored_value() {
+    use craft_behavior::Mixed;
+    use craft_behavior::edit_history::{EditHistory, Step};
+    for twice in [false, true] {
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("pixels", 1000.0);
+        let row = Param::new("pixels", "Pixels", ParamKind::number(Some(1.0), Some(500.0), 1.0, 1.0, 0)).clamp_display();
+        let (mut fixture, log) = logged_rows(vec![row, Param::new("next", "Next", ParamKind::bool(false))], &values, twice);
+        let field = fixture.by_label("Pixels").unwrap();
+        assert_eq!(fixture.tree().value_of(field.node), Some("500"));
+        fixture.click(&field).settle();
+        assert_eq!(values.borrow().number("pixels"), Some(1000.0));
+        assert!(log.borrow().is_empty(), "display/focus is not an edit");
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("13").settle();
+        assert_eq!(values.borrow().number("pixels"), Some(13.0));
+        let began = log.borrow().iter().find_map(|event| match event {
+            EditEvent::Begin { before: Mixed::Same(before), .. } => before.number("pixels"),
+            _ => None,
+        });
+        assert_eq!(began, Some(1000.0), "the captured start is the stored value, not the shown bound");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("pixels"), Some(1000.0));
+        let cancelled = log.borrow().iter().find(|event| event.phase() == Some(GesturePhase::Cancel)).cloned().unwrap();
+        assert_eq!(cancelled.landed().and_then(|fields| fields.number("pixels")), Some(1000.0));
+        let mut history = EditHistory::new(&*values.borrow());
+        for event in log.borrow().iter() {
+            history.record(event);
+        }
+        assert!(!history.can_undo(), "a cancelled edit adds no undo step");
+        log.borrow_mut().clear();
+        let field = fixture.by_label("Pixels").unwrap();
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("17").settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        let committed = log.borrow().iter().find_map(|event| match event {
+            EditEvent::Commit { before: Mixed::Same(before), after, .. } => Some((before.number("pixels"), after.number("pixels"))),
+            _ => None,
+        });
+        assert_eq!(committed, Some((Some(1000.0), Some(17.0))));
+        for event in log.borrow().iter() {
+            history.record(event);
+        }
+        let mut current = values.borrow().clone();
+        assert!(history.step(&mut current, Step::Undo));
+        assert_eq!(current.number("pixels"), Some(1000.0));
+        assert!(history.step(&mut current, Step::Redo));
+        assert_eq!(current.number("pixels"), Some(17.0));
+    }
 }
 
 /// PhotoCraft #13716: text persistence is opt-in and uses the same typed filter as other values.

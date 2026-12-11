@@ -101,7 +101,8 @@ pub(super) fn ruler_cursor(precise: bool, protractor: bool) -> Cursor {
 ///   vertex for the protractor's arm), at the pointer's distance from it. Alt-press on an end starts the protractor
 ///   arm at that vertex (the ends swap first when the far end was pressed). A press within the reach of a plain
 ///   ruler's line, or on a protractor's vertex with or without Alt, moves the whole ruler by the drag; a protractor's
-///   arm lines take no press. Escape puts the line back.
+///   arm lines take no press. Escape puts the line back. With the command key held at the press the ruler takes no
+///   press: it goes to the canvas tool under it.
 /// - **Cursor:** the Ruler's arrow with a ruler; with a protractor where an Alt press starts the protractor arm; the
 ///   crosshair while the canvas shows precise cursors.
 /// - **Keyboard:** the points are one Tab stop; Page Up and Page Down pick a point, the arrows move it 1 unit and
@@ -193,11 +194,20 @@ impl Component for RulerOverlay<'_> {
     }
 
     /// The points: drag parts at handle priority in one roving group, in keyboard order; a plain ruler's line: a drag
-    /// part under them.
+    /// part under them. While the command key is held and no grab of the ruler runs, a press on the ruler is the canvas
+    /// tool's (the app's temporary Move tool), as off it: the line is not declared, and the points only while the
+    /// overlay has focus, as keyboard stops that take no press, so the focused point keeps its focus through the key.
+    /// A grab begun without the key keeps its parts.
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         if cx.resolved.read_only {
             return;
         }
+        let held = cx.press_slot::<Grab>().is_some_and(|grab| grab.0.is_some()) || cx.gesture_running();
+        let passes = craft_ui::runtime::pointer::mods(cx.ui.ctx()).cmd && !held;
+        if passes && !craft_ui::runtime::focus::has(cx.ui.ctx(), cx.id) {
+            return;
+        }
+        let sense = if passes { Sense::empty() } else { Sense::DRAG | Sense::TAKE_FOCUS };
         let (Some(space), Some(line)) = (canvas_space(&cx.env), cx.value().copied().flatten()) else { return };
         let reach = cx.style.reach;
         let mut any = false;
@@ -205,7 +215,7 @@ impl Component for RulerOverlay<'_> {
             let Some(at) = line.point(part) else { continue };
             let square = Rect::from_center_size(space.view.to_screen(at), Vec2::splat(2.0 * reach));
             cx.part(POINT.at(part.key()), HitShape::Rect(square))
-                .sense(Sense::DRAG | Sense::TAKE_FOCUS)
+                .sense(sense)
                 .priority(HitPriority::new(HitLevel::Handle, sub))
                 .focusable()
                 .deletes();
@@ -216,7 +226,7 @@ impl Component for RulerOverlay<'_> {
         }
         let (a, b) = (space.view.to_screen(line.start), space.view.to_screen(line.end));
         let along = b - a;
-        if line.protractor.is_none() && along.length() > 0.0 {
+        if !passes && line.protractor.is_none() && along.length() > 0.0 {
             let across = along.normalized().rot90() * reach;
             cx.part(LINE.at(0), HitShape::Polygon(vec![a + across, b + across, b - across, a - across]))
                 .sense(Sense::DRAG)
@@ -235,7 +245,7 @@ impl Component for RulerOverlay<'_> {
             let Some(result) = cx.part_if_declared(target.reference()) else { continue };
             let (press, hovered) = (result.press, result.hovered);
             let running = cx.press_slot::<Grab>().is_some_and(|grab| grab.0.is_some());
-            if hovered && !press.phase.is_press() && !running {
+            if hovered && !press.phase.is_press() && !running && !press.mods.cmd {
                 let arm = press.mods.alt && target.starts_arm(line);
                 cx.cursor(ruler_cursor(space.precise(), arm), CursorPriority::Part);
             }
@@ -245,12 +255,15 @@ impl Component for RulerOverlay<'_> {
                 Grabbed::Whole { from, at_press } => translated(at_press, space.view.to_doc(pos) - from),
             };
             match press.phase {
+                // A command press grabs nothing: it reaches the overlay only when the key came down in the press's
+                // own pass, before `parts` could leave the ruler to the canvas tool.
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
-                    cx.press_slot::<Grab>().replace(Grab(Some(target.grabs(line, space.view.to_doc(start.origin)))));
+                    let grab = (!press.mods.cmd).then(|| target.grabs(line, space.view.to_doc(start.origin)));
+                    cx.press_slot::<Grab>().replace(Grab(grab));
                 }
                 PressPhase::DragStart { start, pos, .. } if start.button == PointerButton::Primary => {
                     let pressed = target.grabs(line, space.view.to_doc(start.origin));
-                    let grabbed = cx.press_slot::<Grab>().get_or_insert(Grab(Some(pressed))).0.unwrap_or(pressed);
+                    let Some(grabbed) = cx.press_slot::<Grab>().get_or_insert(Grab(Some(pressed))).0 else { continue };
                     let (base, grabbed) = match grabbed {
                         // Alt at an end starts the protractor arm at that vertex; the far end swaps in first.
                         Grabbed::Point(part @ (RulerPart::Start | RulerPart::End)) if press.mods.alt => {
@@ -277,6 +290,11 @@ impl Component for RulerOverlay<'_> {
                         cx.propose(Some(at(grabbed, line, pos)));
                         cx.commit();
                     }
+                }
+                // Escape or a lost window ends the press without a release: the grab goes with it, so the next press
+                // starts clean.
+                PressPhase::Cancel { start, .. } if start.button == PointerButton::Primary => {
+                    cx.press_slot::<Grab>().take();
                 }
                 _ => {}
             }
