@@ -346,7 +346,7 @@ fn rec2020_pq_float_samples_are_written_as_hdr() {
         assert!(decoded.is_ok(), "reference decoder should read HDR output: {decoded:?}");
         let Ok(decoded) = decoded else { return };
         let metadata = &decoded.image_header().metadata;
-        assert_eq!(metadata.tone_mapping.intensity_target, craft_color::PQ_PEAK_NITS as f32);
+        assert_eq!(metadata.tone_mapping.intensity_target, 10_000.0);
         assert!(format!("{:?}", metadata.colour_encoding).contains("Pq"), "{:?}", metadata.colour_encoding);
         let frame = decoded.render_frame(0);
         assert!(frame.is_ok(), "reference decoder should render HDR output: {frame:?}");
@@ -356,8 +356,11 @@ fn rec2020_pq_float_samples_are_written_as_hdr() {
         assert!(channels >= 3);
         let sample_at = |x: usize| buffer.buf()[((height as usize / 2) * width as usize + x) * channels + 1];
         for (x, nits) in [(width as usize / 4, HDR_REFERENCE_WHITE_NITS), (width as usize * 3 / 4, 4.0 * HDR_REFERENCE_WHITE_NITS)] {
-            // Both levels are inside PQ's range, so the encoder's clamps leave them as they are.
-            let encoded_pq = craft_color::pq_inverse_eotf(nits / craft_color::PQ_PEAK_NITS as f32);
+            // The expectation takes ST 2084's 10 000 cd/m² peak as this test states it, not
+            // from the constant the encoder divides by: a wrong peak then cannot move the
+            // encoder and the expectation together. Both levels are inside PQ's range, so the
+            // encoder's clamps leave them as they are.
+            let encoded_pq = craft_color::pq_inverse_eotf(nits / 10_000.0);
             let actual = sample_at(x);
             assert!((actual - encoded_pq).abs() < 0.005, "lossless={lossless}: {nits} nits encoded as {actual}, expected {encoded_pq}");
         }
