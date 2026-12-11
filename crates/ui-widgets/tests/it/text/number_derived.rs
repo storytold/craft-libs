@@ -185,3 +185,38 @@ fn a_derived_name_reads_in_parentheses() {
         assert_eq!(value.get(), NamedOr::Number(12.0), "a number typed over (Auto) is the field's value");
     }
 }
+
+/// A content-sized field fitted to its value is measured for the derived word it shows at rest: "(Auto)" takes a
+/// wider field than the plain "Auto" of the same field without `derived`, and shows whole inside it.
+#[trial]
+fn a_content_sized_field_is_measured_for_its_derived_word() {
+    use craft_ui::contract::{Entry, Sizing};
+    use craft_ui::text::{NamedOr, NumberFit};
+
+    let boxes = Rc::new(Cell::new([egui::Rect::NOTHING; 2]));
+    let seen = boxes.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let presets = vec![Entry::new(NumberPick::Choice(AUTO_ROW), "Auto")];
+        let field = |ui: &mut egui::Ui, label: &str, derived: bool| {
+            let mut value = NamedOr::Named(Auto);
+            NumberField::named(label.to_owned(), Bind::bound(&mut value))
+                .presets(&presets)
+                .derived(derived)
+                .fit(NumberFit::Value)
+                .sizing(Sizing::Content)
+                .show(ui)
+                .response
+                .rect
+        };
+        let derived = field(ui, "Leading", true);
+        let plain = field(ui, "Kerning", false);
+        seen.set([derived, plain]);
+    });
+    fixture.settle();
+    fixture.idle(3);
+    let [derived, plain] = boxes.get();
+    assert!(derived.width() > plain.width(), "the derived field {derived:?} is wider than the plain one {plain:?}");
+    let text = fixture.texts().iter().find(|text| text.text == "(Auto)").expect("the derived word is painted").clone();
+    assert!(derived.contains_rect(text.rect), "the word {:?} lies inside the field {derived:?}", text.rect);
+    assert!(text.clip.contains_rect(text.rect), "the word {:?} is not cut by its clip {:?}", text.rect, text.clip);
+}

@@ -1127,6 +1127,14 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             let span = if self.options.tabular { span.tabular() } else { span };
             text = text.max(cx.field_text(&TextRun::spans(vec![span]).role(self.value_role())));
         }
+        // A derived word ("(Auto)") is a value the field shows at rest too.
+        if let Some(value) = shown
+            && let Some(word) = self.derived_word_text(value, &codec.format(value), &cx.words::<TextWords>().automatic)
+        {
+            let span = Span::new(word.as_str());
+            let span = if self.options.tabular { span.tabular() } else { span };
+            text = text.max(cx.field_text(&TextRun::spans(vec![span]).role(self.value_role())));
+        }
         if content {
             text.x = crate::layout::ambient_width(cx.ui.ctx(), &VALUES, text.x).map_or(text.x, |width| width.max(text.x));
         }
