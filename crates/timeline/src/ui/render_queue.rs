@@ -5,19 +5,22 @@ pub(crate) mod stories;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::sync::Arc;
 use std::time::Duration;
 
-use craft_behavior::{DisplayOrder, EditEvent, ItemSource, Selection, SelectionChange};
-use craft_theme::{ControlSize, Variant};
-use craft_ui::buttons::{Button, ButtonOutput};
+use craft_behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Selection, SelectionChange};
+use craft_theme::{ControlSize, Variant, variant::Tone};
+use craft_ui::buttons::{Button, ButtonOutput, IconButton};
+use craft_ui::choice::Checkbox;
 use craft_ui::contract::{
     Bind, BodyCx, CollectionEvent, Held, NoValue, Outcome, Pattern, Props, ReorderMove, ReorderRule, SelectMode, Show as _, ShowCollection as _,
     ShowContainer as _, clicked,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::list::{List, ListRow};
+use craft_ui::list::{List, ListRow, ProgressLayout, RowProgress};
 use craft_ui::runtime::env::{Env, Label};
+use craft_ui::style::GlyphRole;
 use egui::{Response, Ui};
 
 craft_ui::words! {
@@ -39,6 +42,10 @@ craft_ui::words! {
         start: "renderQueue.start" = "Start Queue";
         stop: "renderQueue.stop" = "Stop";
         clear_finished: "renderQueue.clearFinished" = "Clear Finished";
+        up: "renderQueue.up" = "Up";
+        down: "renderQueue.down" = "Down";
+        show_finished: "renderQueue.showFinished" = "Show finished jobs";
+        no_jobs: "renderQueue.noJobs" = "No background jobs.";
     }
 }
 
@@ -58,10 +65,28 @@ pub enum RenderStatus {
     },
     /// Finished.
     Done,
-    /// The encoder's message, in the app's words.
-    Failed(String),
+    /// Stopped by an error.
+    #[non_exhaustive]
+    Failed {
+        /// The encoder's message, in the app's words.
+        error: String,
+        /// The share done when it stopped, from 0 to 1; `None` when it is not known.
+        reached: Option<f32>,
+    },
     /// Cancelled by the user.
-    Cancelled,
+    #[non_exhaustive]
+    Cancelled {
+        /// The share done when it stopped, from 0 to 1; `None` when it is not known.
+        reached: Option<f32>,
+    },
+    /// A running job that is not an encode: unknown extent when `progress` is `None`.
+    #[non_exhaustive]
+    Working {
+        /// The share done, from 0 to 1; `None` while the extent is unknown.
+        progress: Option<f32>,
+        /// The host's steady once-a-second text.
+        detail: String,
+    },
 }
 
 impl RenderStatus {
@@ -70,9 +95,66 @@ impl RenderStatus {
         RenderStatus::Encoding { progress, remaining }
     }
 
-    fn is_encoding(&self) -> bool {
-        matches!(self, RenderStatus::Encoding { .. })
+    /// A running job that is not an encode, `progress` of the way done when it is known, with the host's `detail` text.
+    pub fn working(progress: Option<f32>, detail: impl Into<String>) -> Self {
+        RenderStatus::Working { progress, detail: detail.into() }
     }
+
+    /// A job stopped by `error`, `reached` of the way done when that is known.
+    pub fn failed(error: impl Into<String>, reached: Option<f32>) -> Self {
+        RenderStatus::Failed { error: error.into(), reached }
+    }
+
+    /// A job the user cancelled, `reached` of the way done when that is known.
+    pub fn cancelled(reached: Option<f32>) -> Self {
+        RenderStatus::Cancelled { reached }
+    }
+
+    /// Whether the job is running: encoding, or working.
+    fn is_running(&self) -> bool {
+        matches!(self, RenderStatus::Encoding { .. } | RenderStatus::Working { .. })
+    }
+}
+
+/// How a [`RenderQueueList`] shows its items.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RenderQueueStyle {
+    /// The export queue: reorder, Retry, Remove and the Start, Stop and Clear footer.
+    #[default]
+    Queue,
+    /// Background jobs: each item's source as its name, its status line and progress, and Cancel while it runs.
+    Jobs,
+}
+
+/// How a [`RenderQueueList`] in the [`Queue`](RenderQueueStyle::Queue) style lays out its rows and footer, app-wide.
+/// An app sets it once at its root (`RootEnv::values`); the list reads it from the env.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum RenderQueueLook {
+    /// Each row's buttons (Cancel or Retry, then Remove outermost) at its end, an encoding item's time left at the row's end, the
+    /// status in the detail's own ink, and Start Queue the footer's primary button.
+    #[default]
+    Standard,
+    /// FilmCraft's: each item's name wraps over its status line, Up, Down, Cancel or Retry and Remove stand in a line
+    /// under it, the status carries the time left and the status's tone, each item is a card lifted off the column, and
+    /// the footer's three buttons are plain alike.
+    Stacked,
+}
+
+/// How large the cancel glyph at the end of a running job's row (the [`Jobs`](RenderQueueStyle::Jobs) style) is,
+/// app-wide. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum JobCancelGlyph {
+    /// A control's glyph, as the row's other trailing parts.
+    #[default]
+    Control,
+    /// A tool rail's glyph (`size.icon.lg`), resting in the muted ink: FilmCraft's, whose cross stood clearly as a
+    /// button at the bar's end.
+    Large,
 }
 
 /// A queue item's id, the app's.
@@ -185,23 +267,52 @@ pub fn format_eta(env: &Env, time: Duration) -> String {
     }
 }
 
-/// The row of `item`: "source \u{2192} file", the preset and status as its detail, an encoding item's progress bar
-/// under it with its time left at the end, and the row's buttons: Cancel or Retry, then Remove (disabled while
-/// encoding), whose clicks go to `events`.
-fn queue_row<'r>(env: &Env, words: &RenderQueueWords, item: &RenderQueueItem, events: &'r RefCell<Vec<RenderQueueEvent>>) -> ListRow<'r> {
+/// What every row of one list shares.
+#[derive(Clone, Copy)]
+struct QueueRows<'a, 'r> {
+    env: &'a Env,
+    words: &'a RenderQueueWords,
+    /// How many rows the list shows.
+    len: usize,
+    list_key: Option<&'a Arc<str>>,
+    style: RenderQueueStyle,
+    /// The list's name, which a reorder's undo step is named by.
+    label: &'a str,
+    /// Where the rows' button actions go.
+    events: &'r RefCell<Vec<RenderQueueEvent>>,
+}
+
+/// Builds the row of `item`, the `index`th shown, and reports its button actions to the list's events.
+fn queue_row<'r>(rows: QueueRows<'_, 'r>, item: &RenderQueueItem, index: usize) -> ListRow<'r> {
+    let QueueRows { env, words, len, list_key, style, label, events } = rows;
+    let stacked = style == RenderQueueStyle::Jobs || env.get::<RenderQueueLook>() == RenderQueueLook::Stacked;
     let format = env.format();
     let status = match &item.status {
         RenderStatus::Ready => words.ready.as_str().to_owned(),
-        RenderStatus::Encoding { progress, .. } => {
+        RenderStatus::Encoding { progress, remaining } => {
             let percent = (f64::from(progress.clamp(0.0, 1.0)) * 100.0).round() as u64;
-            words.encoding.fill(&[("n", &format.integer(percent))])
+            let encoding = words.encoding.fill(&[("n", &format.integer(percent))]);
+            // The time left is part of the status, which the row keeps in any width: "Encoding 25% · 15 s left". The
+            // standard row shows it at its end instead.
+            match remaining {
+                Some(time) if stacked => format!("{encoding} \u{b7} {}", words.time_left.fill(&[("time", &format_eta(env, *time))])),
+                _ => encoding,
+            }
         }
         RenderStatus::Done => words.done.as_str().to_owned(),
-        RenderStatus::Failed(error) => words.failed.fill(&[("e", error)]),
-        RenderStatus::Cancelled => words.cancelled.as_str().to_owned(),
+        RenderStatus::Failed { error, .. } => words.failed.fill(&[("e", error)]),
+        RenderStatus::Cancelled { .. } => words.cancelled.as_str().to_owned(),
+        RenderStatus::Working { detail, .. } => detail.clone(),
     };
     let id = item.id;
-    let button = |text: &Label| Button::new(text.clone()).size(ControlSize::Sm);
+    let row_key = list_key.map(|key| format!("{key}.item.{}", id.0));
+    let button = |text: &Label, part: &str| {
+        let button = Button::new(text.clone()).size(ControlSize::Sm);
+        match &row_key {
+            Some(key) => button.automation_key(format!("{key}.{part}")),
+            None => button,
+        }
+    };
     let on_click = move |event: RenderQueueEvent| {
         move |shown: ButtonOutput| {
             if clicked(&shown) {
@@ -209,23 +320,118 @@ fn queue_row<'r>(env: &Env, words: &RenderQueueWords, item: &RenderQueueItem, ev
             }
         }
     };
-    let mut row = ListRow::new(format!("{} \u{2192} {}", item.source, item.file))
-        .detail(format!("{} \u{b7} {status}", item.preset))
-        .trailing_field(button(&words.remove).enabled(!item.status.is_encoding()), on_click(RenderQueueEvent::Remove(id)));
-    row = match item.status {
-        RenderStatus::Ready | RenderStatus::Encoding { .. } => row.trailing_field(button(&words.cancel), on_click(RenderQueueEvent::Cancel(id))),
-        _ => row.trailing_field(button(&words.retry), on_click(RenderQueueEvent::Retry(id))),
+    let (name, detail) = if style == RenderQueueStyle::Jobs {
+        (item.source.clone(), status)
+    } else {
+        (format!("{} \u{2192} {}", item.source, item.file), format!("{} \u{b7} {status}", item.preset))
     };
-    if let RenderStatus::Encoding { progress, remaining } = item.status {
-        row = row.progress(progress);
-        if let Some(time) = remaining {
-            row = row.optional(words.time_left.fill(&[("time", &format_eta(env, time))]));
+    // A job list reads a job by its bar, so its percentage and its Done are plain text.
+    let tone = match item.status {
+        RenderStatus::Encoding { .. } | RenderStatus::Working { .. } | RenderStatus::Done if style == RenderQueueStyle::Jobs => Tone::Neutral,
+        RenderStatus::Encoding { .. } | RenderStatus::Working { .. } => Tone::Accent,
+        RenderStatus::Done => Tone::Good,
+        RenderStatus::Failed { .. } => Tone::Bad,
+        // A job list marks a job that stopped short as it marks a failed one.
+        RenderStatus::Cancelled { .. } if style == RenderQueueStyle::Jobs => Tone::Bad,
+        _ => Tone::Neutral,
+    };
+    if !stacked {
+        // The standard row: the name with its detail, the buttons at its end (Remove outermost, disabled while running,
+        // and Cancel or Retry before it), and an encoding item's progress bar under it with its time left at the end.
+        let mut row = ListRow::new(name)
+            .detail(detail)
+            .trailing_field(button(&words.remove, "remove").enabled(!item.status.is_running()), on_click(RenderQueueEvent::Remove(id)));
+        row = match item.status {
+            RenderStatus::Ready | RenderStatus::Encoding { .. } | RenderStatus::Working { .. } => {
+                row.trailing_field(button(&words.cancel, "cancel"), on_click(RenderQueueEvent::Cancel(id)))
+            }
+            _ => row.trailing_field(button(&words.retry, "retry"), on_click(RenderQueueEvent::Retry(id))),
+        };
+        if let Some(key) = &row_key {
+            row = row.automation_key(key.clone());
         }
+        match &item.status {
+            RenderStatus::Encoding { progress, remaining } => {
+                row = row.progress(*progress);
+                if let Some(time) = remaining {
+                    row = row.optional(words.time_left.fill(&[("time", &format_eta(env, *time))]));
+                }
+            }
+            RenderStatus::Working { progress, .. } => row = row.progress(progress.map_or_else(RowProgress::unknown, RowProgress::new)),
+            _ => {}
+        }
+        return row;
+    }
+    // A job is a card: its name, its bar, then its status.
+    let mut row = ListRow::new(name.clone()).detail(detail).detail_tone(tone);
+    if style == RenderQueueStyle::Jobs {
+        row = row.strong(true).progress_layout(ProgressLayout::Card);
+    } else {
+        // A queue item's name wraps inside the column, as its buttons stand on their own line under it.
+        row = row.label_field(Text::new(name), |_| {});
+        // In the stacked look each item is a card lifted off the column with a gap between, as FilmCraft's queue drew it.
+        if stacked {
+            row = row.progress_layout(ProgressLayout::Card);
+        }
+    }
+    if let Some(key) = &row_key {
+        row = row.automation_key(key.clone());
+    }
+    let running = matches!(item.status, RenderStatus::Ready | RenderStatus::Encoding { .. } | RenderStatus::Working { .. });
+    if style == RenderQueueStyle::Queue {
+        // The queue's buttons stand in a line under the item's name and status, so the name keeps the row's width:
+        // Up, Down, then Cancel or Retry, then Remove.
+        let reorder = |to| {
+            RenderQueueEvent::Reorder(EditEvent::set(
+                Mixed::Same(ReorderMove::new(id, vec![id], index, false)),
+                ReorderMove::new(id, vec![id], to, false),
+                Arc::from(label),
+                None,
+            ))
+        };
+        row = row.below(button(&words.up, "up").enabled(index > 0 && !item.status.is_running()), on_click(reorder(index.saturating_sub(1))));
+        row = row.below(button(&words.down, "down").enabled(index + 1 < len), on_click(reorder(index + 1)));
+        row = if running {
+            row.below(button(&words.cancel, "cancel"), on_click(RenderQueueEvent::Cancel(id)))
+        } else {
+            row.below(button(&words.retry, "retry"), on_click(RenderQueueEvent::Retry(id)))
+        };
+        row = row.below(button(&words.remove, "remove").enabled(!item.status.is_running()), on_click(RenderQueueEvent::Remove(id)));
+    } else if running {
+        // A job ends its row with a cancel glyph named Cancel.
+        let glyph = IconButton::new(IconId::new("close")).label(words.cancel.clone());
+        let glyph = match env.get::<JobCancelGlyph>() {
+            JobCancelGlyph::Large => glyph.glyphs(GlyphRole::ToolRail),
+            _ => glyph,
+        };
+        let glyph = match &row_key {
+            Some(key) => glyph.automation_key(format!("{key}.cancel")),
+            None => glyph,
+        };
+        row = row.trailing_field(glyph, on_click(RenderQueueEvent::Cancel(id)));
+    }
+    match &item.status {
+        RenderStatus::Encoding { progress, .. } => {
+            // The status's time left counts down once a second: its digits keep one width.
+            row = row.progress(*progress).detail_tabular();
+        }
+        RenderStatus::Working { progress, .. } => {
+            row = row.progress(progress.map_or_else(RowProgress::unknown, RowProgress::new)).detail_tabular();
+        }
+        // A finished job keeps its bar, full.
+        RenderStatus::Done if style == RenderQueueStyle::Jobs => row = row.progress(1.0),
+        // A job that stopped short keeps its bar at the share it reached, in the failure tone.
+        RenderStatus::Failed { reached: Some(reached), .. } | RenderStatus::Cancelled { reached: Some(reached) }
+            if style == RenderQueueStyle::Jobs =>
+        {
+            row = row.progress(RowProgress::new(*reached).tone(Tone::Bad));
+        }
+        _ => {}
     }
     row
 }
 
-/// FilmCraft's export queue (Premiere's queue in Export mode): a `List` of the items, each row "source \u{2192}
+/// FilmCraft's export queue: a `List` of the items, each row "source \u{2192}
 /// file" with the preset and status as its detail line and, while encoding, the time left. Row buttons: Cancel (Ready
 /// or Encoding) or Retry (Failed or Cancelled), and Remove (not while encoding). Under the list: Start Queue (when
 /// something is Ready and the queue is stopped), Stop (while running) and Clear Finished (when an item is Done,
@@ -241,48 +447,97 @@ pub struct RenderQueueList<'a> {
     /// Whether the queue is encoding: it enables Stop and disables Start.
     #[prop]
     running: bool,
+    /// How the list shows its items.
+    #[prop]
+    style: RenderQueueStyle,
+    /// The `Jobs` style's "Show finished jobs" checkbox binding.
+    #[prop(into)]
+    show_finished: Option<Bind<'a, bool>>,
+    /// The prefix of the list's automation keys; none: nothing is keyed.
+    /// The prefix of the list's automation keys.
+    #[prop(into, name = "automation_key")]
+    key: Option<Arc<str>>,
 }
 
 impl<'a> RenderQueueList<'a> {
     /// A list named `label` of `items` with the app's `selection`.
     pub fn new(label: impl Into<Label>, items: &'a [RenderQueueItem], selection: Bind<'a, Selection<RenderItemId>>) -> Self {
-        RenderQueueList { label: label.into(), items, selection, running: false }
+        RenderQueueList { label: label.into(), items, selection, running: false, style: RenderQueueStyle::Queue, show_finished: None, key: None }
     }
 
     /// Shows the list and reports what the user did.
     pub fn show(self, ui: &mut Ui) -> RenderQueueListOutput {
-        let RenderQueueList { label, items, selection, running } = self;
+        let RenderQueueList { label, items, selection, running, style, show_finished, key } = self;
         let env = Env::of(ui);
         let words = env.words::<RenderQueueWords>();
+        let stacked = env.get::<RenderQueueLook>() == RenderQueueLook::Stacked;
         let name = label.as_str().to_owned();
         let events: RefCell<Vec<RenderQueueEvent>> = RefCell::new(Vec::new());
         let ready = items.iter().any(|item| item.status == RenderStatus::Ready);
-        let finished = items.iter().any(|item| matches!(item.status, RenderStatus::Done | RenderStatus::Failed(_) | RenderStatus::Cancelled));
+        let finished =
+            items.iter().any(|item| matches!(item.status, RenderStatus::Done | RenderStatus::Failed { .. } | RenderStatus::Cancelled { .. }));
         let mut held = Held::new(selection);
+        let mut held_finished = show_finished.map(Held::new);
 
         let body = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
+            let mut show_all = true;
+            if style == RenderQueueStyle::Jobs
+                && let Some(held_finished) = &mut held_finished
+            {
+                let before = held_finished.read(cx).unwrap_or(false);
+                show_all = before;
+                let mut checkbox = Checkbox::new(Bind::bound(&mut show_all)).label(words.show_finished.clone());
+                if let Some(key) = &key {
+                    checkbox = checkbox.automation_key(format!("{key}.showFinished"));
+                }
+                checkbox.show(ui);
+                if show_all != before {
+                    held_finished.write(cx, &before, show_all, &name);
+                }
+            }
+            let visible: Vec<_> = items
+                .iter()
+                .filter(|item| {
+                    style != RenderQueueStyle::Jobs
+                        || show_all
+                        || !matches!(item.status, RenderStatus::Done | RenderStatus::Failed { .. } | RenderStatus::Cancelled { .. })
+                })
+                .cloned()
+                .collect();
             let before = held.read(cx).unwrap_or_default();
             let mut selected = before.clone();
-            if items.is_empty() {
-                Text::new(words.empty.clone()).shade(Shade::Muted).show(ui);
+            if visible.is_empty() {
+                Text::new(if style == RenderQueueStyle::Jobs { words.no_jobs.clone() } else { words.empty.clone() }).shade(Shade::Muted).show(ui);
             } else {
-                let source = Items { items };
-                let out = List::<RenderItemId>::new(words.title.clone())
+                let source = Items { items: &visible };
+                let mut list = List::<RenderItemId>::new(words.title.clone())
                     .select(SelectMode::Multi)
-                    .deletable(true)
-                    .reorder(ReorderRule::new())
-                    .selection(Bind::bound(&mut selected))
-                    .show_items(ui, &source, &mut |key, _| {
-                        let item = items.iter().find(|item| item.id == *key).expect("the list asks for its own keys");
-                        queue_row(&env, &words, item, &events)
-                    });
+                    .deletable(style == RenderQueueStyle::Queue)
+                    .selection(Bind::bound(&mut selected));
+                if let Some(key) = &key {
+                    list = list.automation_key(key.clone());
+                }
+                if style == RenderQueueStyle::Queue {
+                    // The queue's items take the list's alternate rows, so each reads as its own block.
+                    list = list.reorder(ReorderRule::new());
+                    if stacked {
+                        list = list.striped(true);
+                    }
+                }
+                let out = list.show_items(ui, &source, &mut |item_key, _| {
+                    let index = visible.iter().position(|item| item.id == *item_key).unwrap_or(0);
+                    let item = &visible[index];
+                    let rows =
+                        QueueRows { env: &env, words: &words, len: visible.len(), list_key: key.as_ref(), style, label: &name, events: &events };
+                    queue_row(rows, item, index)
+                });
                 let mut out_events = events.borrow_mut();
                 for event in out.events {
                     match event {
                         CollectionEvent::Selection { change, .. } => out_events.push(RenderQueueEvent::Selection(change)),
                         CollectionEvent::Reorder(edit) => out_events.push(RenderQueueEvent::Reorder(edit)),
                         CollectionEvent::Delete(keys) => {
-                            let removable = |key: &RenderItemId| items.iter().any(|item| item.id == *key && !item.status.is_encoding());
+                            let removable = |key: &RenderItemId| items.iter().any(|item| item.id == *key && !item.status.is_running());
                             out_events.extend(keys.into_iter().filter(removable).map(RenderQueueEvent::Remove));
                         }
                         _ => {}
@@ -294,23 +549,34 @@ impl<'a> RenderQueueList<'a> {
             }
         };
 
+        fn keyed<'a>(button: Button<'a>, key: Option<&Arc<str>>, part: &str) -> Button<'a> {
+            match key {
+                Some(key) => button.automation_key(format!("{key}.{part}")),
+                None => button,
+            }
+        }
         let footer = |ui: &mut Ui, _: &mut BodyCx<'_>| {
             Row::new().show(ui, |ui, _| {
                 let mut out_events = events.borrow_mut();
-                let start = Button::new(words.start.clone()).variant(Variant::PRIMARY).enabled(!running && ready).show(ui);
+                // Start Queue is the footer's primary button; in the stacked look the three are plain alike, as the
+                // queue's commands are peers.
+                let start = Button::new(words.start.clone()).enabled(!running && ready);
+                let start = if stacked { start } else { start.variant(Variant::PRIMARY) };
+                let start = keyed(start, key.as_ref(), "start").show(ui);
                 if clicked(&start) {
                     out_events.push(RenderQueueEvent::Start);
                 }
-                if clicked(&Button::new(words.stop.clone()).enabled(running).show(ui)) {
+                if clicked(&keyed(Button::new(words.stop.clone()).enabled(running), key.as_ref(), "stop").show(ui)) {
                     out_events.push(RenderQueueEvent::Stop);
                 }
-                if clicked(&Button::new(words.clear_finished.clone()).enabled(finished).show(ui)) {
+                if clicked(&keyed(Button::new(words.clear_finished.clone()).enabled(finished), key.as_ref(), "clear").show(ui)) {
                     out_events.push(RenderQueueEvent::ClearFinished);
                 }
             });
         };
 
-        let shown = Stack::new().fill().label(label.clone()).footer(footer).show(ui, body);
+        let stack = Stack::new().fill().label(label.clone());
+        let shown = if style == RenderQueueStyle::Queue { stack.footer(footer).show(ui, body) } else { stack.show(ui, body) };
         RenderQueueListOutput { response: shown.output, events: events.into_inner() }
     }
 }

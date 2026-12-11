@@ -48,3 +48,23 @@ fn a_root_accent_replaces_the_accent_fill_of_the_theme() {
         assert_ne!(fill(root.clone().accent(yellow)), fill(root.accent(navy)), "the fill follows the accent");
     }
 }
+
+/// A root accent family gives each mode its own seed: light mode the light shade, dark mode the dark one.
+#[trial]
+fn a_root_accent_family_takes_each_mode_its_own_seed() {
+    let fill = |root: RootEnv| {
+        let mut frames = Frames::new();
+        frames.root(root);
+        let mut seen = None;
+        frames.frame(Vec::new(), |ui| seen = Some(Env::of(ui).tokens.tokens().color(ColorToken::AccentSolid)));
+        seen.expect("a pass ran")
+    };
+    let (light, dark) = (craft_theme::Rgba::rgb(0xae, 0x54, 0x19), craft_theme::Rgba::rgb(0xe5, 0x8a, 0x4e));
+    let family = Some(craft_theme::AccentSeeds { light, dark });
+    for (mode, own, other) in [(ModeChoice::Light, light, dark), (ModeChoice::Dark, dark, light)] {
+        let root = RootEnv::new().mode(mode);
+        let mixed = fill(root.clone().accents(family));
+        assert_eq!(mixed, fill(root.clone().accent(Some(own))), "{mode:?} takes its own shade");
+        assert_ne!(mixed, fill(root.accent(Some(other))), "{mode:?} not the other mode's");
+    }
+}
