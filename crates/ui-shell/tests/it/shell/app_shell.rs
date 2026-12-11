@@ -30,6 +30,43 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
+#[trial]
+fn windows_restore_outlines_stay_separated_on_device_pixels() {
+    use craft_ui::shell::CaptionButton;
+    use egui::{Pos2, Shape, pos2, vec2};
+
+    for scale in [1.0, 1.25, 1.5] {
+        let mut frames = Frames::new();
+        frames.pixels_per_point(scale);
+        let slot = Rect::from_min_size(pos2(17.25, 9.5), vec2(46.0, 34.0));
+        frames.record_paint();
+        frames.frame(Vec::new(), |ui| {
+            CaptionButton::new(Caption::Maximize, CaptionFamily::Windows).maximized(true).show_at(ui, slot);
+        });
+        let mut paint = frames.take_paint().expect("the caption paints");
+        paint.textures_delta.clear();
+        let ink: Vec<_> = paint
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Rect(part) if part.fill.a() > 0 && slot.contains_rect(part.rect) && part.rect.width() < slot.width() / 2.0 => Some(part.rect),
+                _ => None,
+            })
+            .collect();
+        let glyph = ink.iter().copied().reduce(Rect::union).expect("Restore has visible outlines");
+        let is_ink = |point: Pos2| ink.iter().any(|part| part.contains(point));
+        let pixel = 1.0 / scale;
+        let middle = glyph.center().x;
+        let column: Vec<_> =
+            (0..(glyph.height() * scale).round() as usize).map(|row| is_ink(pos2(middle, glyph.top() + (row as f32 + 0.5) * pixel))).collect();
+        assert_eq!(column.windows(2).filter(|pair| pair[0] != pair[1]).count(), 4, "three distinct edges through the glyph at {scale}: {column:?}");
+        assert!(!is_ink(glyph.center()), "the front square has a clear interior");
+        assert!(ink.iter().all(|part| {
+            [part.left(), part.right(), part.top(), part.bottom()].iter().all(|edge| (edge * scale - (edge * scale).round()).abs() < 0.01)
+        }));
+    }
+}
+
 /// What the options-bar trial saw: the slot, the bar, a member of the bar and a member of a row nested in it.
 #[derive(Clone, Copy)]
 struct InSlot {

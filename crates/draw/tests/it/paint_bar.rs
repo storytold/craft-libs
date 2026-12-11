@@ -9,9 +9,9 @@ use craft_draw::ui::{EraserMode, MIXER_COMBINATIONS, MixerLoad, PaintBar, PaintT
 use craft_theme::Srgba;
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::choice::SwatchImage;
-use craft_ui::contract::{Entry, ShowContainer as _};
+use craft_ui::contract::{Entry, InsideLabel, ShowContainer as _};
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::pointer::{moved, press, release, wheel_lines};
+use craft_ui::testing::pointer::{moved, part_rect_of_node, press, release, wheel_lines};
 use craft_ui::testing::{Fixture, Room, trial};
 use craft_ui::text::RangeAlert;
 use egui::{Color32, ColorImage, Event, ImeEvent, Key, Modifiers, Pos2, Shape, TextureId};
@@ -459,6 +459,21 @@ fn brush_opacity_and_flow_keep_a_clicked_caret_and_select_on_double_click_or_tab
     let focused = fixture.focused().expect("Tab focuses Flow");
     let (anchor, focus) = fixture.tree().text_selection(focused).expect("Tab brings a selection to Flow");
     assert!(anchor.1.abs_diff(focus.1) >= 3, "Tab still selects the number");
+}
+
+/// The Angle's glyph occupies the leading scrub handle for the Brush and Pencil (photocraft#21520).
+#[trial]
+fn the_brush_and_pencil_scrub_the_angle_from_its_inside_glyph() {
+    for tool in [PaintTool::Brush, PaintTool::Pencil] {
+        let (mut fixture, host) = harness(tool, EraserMode::Brush, |values| values.angle = 30.0);
+        page_to_end(&mut fixture);
+        let number = fixture.by_label("Angle").expect("the options bar names the Angle field");
+        let glyph = part_rect_of_node(fixture.ctx(), number.node.into(), InsideLabel::PART).expect("the Angle has a sensed inside glyph");
+        assert!(glyph.center().x < number.center().x, "the scrub handle is before the value");
+        fixture.drag_at(glyph.center(), egui::vec2(24.0, 0.0));
+        fixture.idle(2);
+        assert!(host.borrow().values.angle > 30.0, "dragging the glyph raises the angle");
+    }
 }
 
 /// The Pencil's bar has the smoothing gear after Smoothing, its options waiting for an amount as on the Brush, and the

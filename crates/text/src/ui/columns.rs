@@ -537,12 +537,12 @@ impl TextColumnsDialog {
             (ColumnsPreset::Right, &words.right),
         ];
         let mut chosen = None;
+        let current = self.current_preset();
         Row::new().show(ui, |ui, _| {
             for (preset, label) in every {
-                let tile = Field::new(label.clone())
-                    .layout(FieldLayout::Above)
-                    .sizing(Sizing::Content)
-                    .show(ui, |ui, _| ColumnsPresetTile::new(label.clone(), Self::preset_rows(preset)).show(ui).clicked);
+                let tile = Field::new(label.clone()).layout(FieldLayout::Above).sizing(Sizing::Content).show(ui, |ui, _| {
+                    ColumnsPresetTile::new(label.clone(), Self::preset_rows(preset)).selected(current == Some(preset)).show(ui).clicked
+                });
                 if tile.inner == Some(true) {
                     chosen = Some(preset);
                 }
@@ -550,6 +550,27 @@ impl TextColumnsDialog {
         });
         if let Some(preset) = chosen {
             self.apply_preset(preset);
+        }
+    }
+
+    /// The preset the edited columns match: the count, and for two columns of unequal width which one is narrow.
+    /// `None` when they match none (or differ between the selected sections). Spacing is not compared.
+    fn current_preset(&self) -> Option<ColumnsPreset> {
+        let count = self.edited.count?;
+        match (count, self.edited.equal_width) {
+            (1, _) => Some(ColumnsPreset::One),
+            (2, Some(true)) => Some(ColumnsPreset::Two),
+            (3, Some(true)) => Some(ColumnsPreset::Three),
+            (2, Some(false)) => {
+                let &[(first, _), (second, _)] = self.edited.widths.as_slice() else { return None };
+                let narrow = if first < second { first } else { second };
+                // Within a point of the share the presets use.
+                if (narrow - (first + second) * NARROW_SHARE).abs() > 1.0 {
+                    return None;
+                }
+                Some(if first < second { ColumnsPreset::Left } else { ColumnsPreset::Right })
+            }
+            _ => None,
         }
     }
 
@@ -752,6 +773,8 @@ pub struct ColumnsPreviewStyle {
     pane: f32,
     /// The distance between text lines.
     pitch: f32,
+    /// The heavy edge round a preset tile that matches the settings.
+    ring: StyleColor,
     #[style(focus)]
     focus: FocusLook,
 }
@@ -768,6 +791,7 @@ impl ColumnsPreviewStyle {
             separator: cx.color(colors.text.normal),
             pane: cx.tokens.size.thumb.sample.lg,
             pitch: cx.tokens.typography.get(TypeRole::Body).line_height * LINE_PITCH,
+            ring: cx.color(colors.accent.solid),
             focus: cx.focus_look(),
         }
     }
@@ -907,6 +931,10 @@ impl Component for ColumnsPresetTile {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         paint_columns(ui, [cx.style.page, cx.style.edge, cx.style.line, cx.style.separator], cx.style.pitch, cx.rect, &self.rows, 1.0, false);
+        if cx.resolved.selected == Some(true) {
+            // A heavy edge inside the pane: the shape, not only the colour, marks the current preset.
+            ui.draw().stroke(&PaintShape::Rect(cx.rect.shrink(1.0), egui::CornerRadius::ZERO), StrokeWidth::Heavy, cx.style.ring);
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> ColumnsPresetTileOutput {
