@@ -127,9 +127,11 @@ impl Source {
             w.u32(word);
         }
         w.string("Source");
-        if self.floating {
-            w.prop(5, &[0; 8]);
-        }
+        let attachment = self.floating.then(|| {
+            let slot = w.out.len() + 8;
+            w.prop(5, if w.wide { &[0; 8] } else { &[0; 4] });
+            slot
+        });
         w.end();
         let pixels = w.slot();
         let mask = w.slot();
@@ -147,6 +149,9 @@ impl Source {
         {
             let at = w.out.len();
             w.patch(slot, at);
+            if let Some(target) = attachment {
+                w.patch(target, at);
+            }
             w.u32(self.width);
             w.u32(self.height);
             w.string(name);
@@ -539,6 +544,7 @@ fn source_tiles_before_the_level_table_cannot_consume_its_dimensions() {
             file.u32(value);
         }
         let level_slot = file.slot();
+        file.ptr(0);
         let pixels_at = file.out.len();
         file.out.push(22);
         if complete {
@@ -554,7 +560,7 @@ fn source_tiles_before_the_level_table_cannot_consume_its_dimensions() {
         let mut visited = Vec::new();
         let result = xcf.visit_hierarchy(
             VisitTarget { pointer: hierarchy, channels: 1, indexed: false, dimensions: Some((2, 1)) },
-            SampleOptions::default(),
+            SampleOrder::BigEndian,
             &mut 2,
             &|| true,
             |tile| {
@@ -594,4 +600,142 @@ fn visitor_rejects_a_tile_pointer_into_the_hierarchy_before_delivery() {
     let reader = Xcf::parse(&bytes).unwrap();
     let result = reader.visit_layer_tiles(0, SampleOptions::default(), &mut 1, GO, |_| panic!("metadata must never reach the visitor"));
     assert!(result.is_err());
+}
+
+#[test]
+fn scalar_sample_respects_the_declared_component_count() {
+    let mut tile = f32_source_tile(&[7, 8], SampleOrder::BigEndian);
+    tile.width = 1;
+    tile.drawable.channels = 1;
+    tile.drawable.precision.storage = Precision::GAMMA8;
+    assert_eq!(tile.sample(0).unwrap(), SourceSample::U8(7));
+    assert!(tile.sample(1).is_err());
+    tile.height = 0;
+    assert!(tile.sample(0).is_err());
+    tile.height = 2;
+    tile.drawable.channels = usize::MAX;
+    assert!(tile.sample(0).is_err());
+}
+
+#[test]
+fn refused_order_does_not_charge_channel_or_mask_metadata() {
+    let mut src = Source::gray(250, 2, vec![0, 1]);
+    src.version = 11;
+    src.channel = Some(vec![0, 2]);
+    src.mask = Some(vec![0, 3]);
+    let bytes = src.write();
+    let retry = Xcf::parse(&bytes).unwrap();
+    let direct = Xcf::parse(&bytes).unwrap();
+    let start = retry.meta_budget.get();
+    let mut budget = 4;
+    let ask = SampleOptions { historical_order: HistoricalOrder::RequireExplicit };
+    assert!(retry.visit_channel_tiles(0, ask, &mut budget, GO, |_| panic!()).is_err());
+    assert!(retry.visit_layer_mask_tiles(0, ask, &mut budget, GO, |_| panic!()).is_err());
+    assert_eq!(retry.meta_budget.get(), start);
+    assert_eq!(budget, 4);
+    for reader in [&retry, &direct] {
+        let explicit = options(SampleOrder::BigEndian);
+        let mut remaining = budget;
+        reader.visit_channel_tiles(0, explicit, &mut remaining, GO, |_| Ok(())).unwrap();
+        reader.visit_layer_mask_tiles(0, explicit, &mut remaining, GO, |_| Ok(())).unwrap().unwrap();
+        assert_eq!(remaining, 0);
+        assert_eq!(reader.meta_budget.get(), start - "SelectionMask".len());
+    }
+}
+
+#[test]
+fn hierarchy_terminator_cannot_be_a_tile() {
+    let mut bytes = Source::gray(150, 1, vec![7]).write();
+    let parsed = Xcf::parse(&bytes).unwrap();
+    let mut h = parsed.c.at(parsed.image.layers[0].hierarchy);
+    h.take(12).unwrap();
+    let first = h.ptr().unwrap() + 8;
+    let terminator = h.pos as u64;
+    bytes[first..first + 8].copy_from_slice(&terminator.to_be_bytes());
+    let reader = Xcf::parse(&bytes).unwrap();
+    assert!(reader.visit_layer_tiles(0, SampleOptions::default(), &mut 1, GO, |_| panic!("metadata delivered")).is_err());
+    assert!(reader.layer_pixels(0, &mut 4, GO).is_err());
+}
+
+#[test]
+fn empty_level_sentinel_cannot_overlap_the_hierarchy() {
+    let mut source = Source::gray(150, 1, vec![7]);
+    source.version = 0;
+    let mut file = W { out: source.write(), wide: false };
+    let level = file.out.len();
+    file.u32(1);
+    file.u32(1);
+    file.out.push(0);
+    let pointer = file.out.len();
+    for value in [1, 1, 1] {
+        file.u32(value);
+    }
+    file.ptr(level);
+    file.ptr(0);
+    let reader = Xcf::parse(&file.out).unwrap();
+    let target = VisitTarget { pointer, channels: 1, indexed: false, dimensions: Some((1, 1)) };
+    assert!(reader.visit_hierarchy(target, SampleOrder::BigEndian, &mut 1, GO, |_| panic!("overlapping level")).is_err());
+}
+
+#[test]
+fn rgb_gray_alpha_requires_a_floating_attachment_to_a_channel_or_mask() {
+    let mut src = Source::gray(150, 1, vec![64, 192]);
+    src.base = 0;
+    src.kind = 3;
+    src.channels = 2;
+    assert!(Xcf::parse(&src.write()).is_err());
+    src.floating = true;
+    assert!(Xcf::parse(&src.write()).is_err());
+    for version in [10, 26] {
+        src.version = version;
+        for channel in [true, false] {
+            src.channel = channel.then(|| vec![42]);
+            src.mask = (!channel).then(|| vec![42]);
+            let bytes = src.write();
+            let reader = Xcf::parse(&bytes).unwrap();
+            let mut data = Vec::new();
+            let info = reader
+                .visit_layer_tiles(0, SampleOptions::default(), &mut 2, GO, |tile| {
+                    data.extend_from_slice(tile.data);
+                    Ok(())
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(data, [64, 192]);
+            assert_eq!(info.channels, 2);
+            assert!(!info.indexed);
+            let pixels = reader.layer_pixels(0, &mut 8, GO).unwrap().unwrap();
+            assert_eq!(pixels.channels, 2);
+            let mut invalid = bytes;
+            let property = invalid.windows(7).position(|w| w == b"Source\0").unwrap() + 7 + 8;
+            let width = if version >= 11 { 8 } else { 4 };
+            invalid[property..property + width].fill(0);
+            invalid[property + width - 1] = 1;
+            assert!(Xcf::parse(&invalid).is_err(), "unrelated nonzero attachment");
+        }
+    }
+}
+
+#[test]
+fn hierarchy_pointer_scan_is_bounded_and_requires_a_terminator() {
+    for version in [0, 26] {
+        for (count, terminated, valid) in [(1, false, false), (0, true, false), (3, true, true), (32, true, true), (33, true, false)] {
+            let mut file = W::new(version);
+            let start = file.out.len();
+            for offset in 1..=count {
+                file.ptr(offset);
+            }
+            if terminated {
+                file.ptr(0);
+            }
+            let mut cursor = crate::Cursor { b: &file.out, pos: start, wide: file.wide };
+            let result = cursor.first_level();
+            if valid {
+                assert_eq!(result.unwrap(), 1);
+                assert_eq!(cursor.pos, file.out.len());
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
 }

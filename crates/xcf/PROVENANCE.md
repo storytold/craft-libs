@@ -86,6 +86,13 @@ The public [XCF format description](https://developer.gimp.org/core/standards/xc
 provides the baseline precision table and documents the high-depth sample-order
 warning for versions 7 through 11 in its Tile data organization section.
 
+The December 11, 2026 boundary and attachment checks use the same public
+description of color, floating selections, hierarchies and levels. A grayscale
+selection with alpha can target a channel or mask in an RGB image. The hierarchy
+pointer list includes a zero terminator even when dummy levels are unused.
+The 32-level scan limit is a reader policy. These checks use original synthetic
+fixtures and do not rely on another reader's implementation.
+
 The visitor also exposes a caller choice for versions 4 through 6. This is this
 reader's conservative compatibility policy for development formats, not a claim
 that the public spec documents a byte-order defect in those versions. The

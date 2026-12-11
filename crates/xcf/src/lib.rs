@@ -238,6 +238,21 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    /// Include every dummy-level pointer and the terminator in the protected header.
+    fn first_level(&mut self) -> Result<usize> {
+        let first = self.ptr()?;
+        if first == 0 {
+            return Err(invalid("missing first hierarchy level"));
+        }
+        // Reader work limit: even a u32-sized side takes at most 32 halvings.
+        for _ in 0..32 {
+            if self.ptr()? == 0 {
+                return Ok(first);
+            }
+        }
+        Err(invalid("too many hierarchy levels"))
+    }
+
     /// A STRING: `n+1` then `n` bytes and a NUL (0 for the empty string).
     fn string(&mut self) -> Result<String> {
         Ok(String::from_utf8_lossy(self.string_bytes()?).into_owned())
@@ -651,12 +666,22 @@ impl<'a> Xcf<'a> {
         image.channel_count = channels.len();
         let c = c.at(0);
         let mut meta_budget = MAX_METADATA_BYTES;
+        let mut gray_attachment = None;
         for ptr in layer_ptrs {
             if !keep_going() {
                 return Err(Error::Cancelled);
             }
-            let layer = layer(c.at(ptr), &image, &mut meta_budget)?;
+            let (layer, attachment) = layer(c.at(ptr), &image, &mut meta_budget)?;
+            if attachment.is_some() {
+                gray_attachment = attachment;
+            }
             image.layers.push(layer);
+        }
+        // A mask can belong to a later layer, so validate after reading the stack.
+        if let Some(target) = gray_attachment
+            && (target == 0 || target >= c.b.len() || !(channels.contains(&target) || image.layers.iter().any(|layer| layer.mask == target)))
+        {
+            return Err(invalid("grayscale floating selection needs a channel or mask"));
         }
         Ok(Xcf { precision_code, c, image, channels, meta_budget: Cell::new(meta_budget) })
     }
@@ -674,9 +699,10 @@ impl<'a> Xcf<'a> {
         if layer.hierarchy == 0 {
             return Ok(None);
         }
-        let color = if self.image.base_type == BaseType::Rgb { 3 } else { 1 };
+        let gray_float = layer.layer_type == 3 && layer.floating_selection;
+        let color = if self.image.base_type == BaseType::Rgb && !gray_float { 3 } else { 1 };
         let source_channels = color + usize::from(layer.has_alpha());
-        let indexed = self.image.base_type == BaseType::Indexed;
+        let indexed = self.image.base_type == BaseType::Indexed && !gray_float;
         let px = self.hierarchy(layer.hierarchy, source_channels, indexed, budget, keep_going)?;
         if (px.width, px.height) != (layer.width, layer.height) {
             let (name, lw, lh) = (&layer.name, layer.width, layer.height);
@@ -735,7 +761,7 @@ impl<'a> Xcf<'a> {
         let count = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(channels)).ok_or_else(|| invalid("drawable overflow"))?;
         let bytes = count.checked_mul(4).ok_or_else(|| invalid("drawable overflow"))?;
         *budget = budget.checked_sub(bytes).ok_or_else(|| invalid("the layers exceed the pixel limit"))?;
-        let lptr = c.ptr()?;
+        let lptr = c.first_level()?;
         if lptr == hptr {
             return Err(invalid("a hierarchy cannot be its own level"));
         }
@@ -838,7 +864,7 @@ fn image_props(c: &mut Cursor<'_>, image: &mut Image) -> Result<()> {
 }
 
 /// Reads a layer structure at `c`.
-fn layer(mut c: Cursor<'_>, image: &Image, meta_budget: &mut usize) -> Result<Layer> {
+fn layer(mut c: Cursor<'_>, image: &Image, meta_budget: &mut usize) -> Result<(Layer, Option<usize>)> {
     let (width, height, layer_type) = (c.u32()?, c.u32()?, c.u32()?);
     let name = c.string()?;
     // Charge the owned name against the image-wide metadata budget: repeated layer offsets
@@ -861,8 +887,20 @@ fn layer(mut c: Cursor<'_>, image: &Image, meta_budget: &mut usize) -> Result<La
         2..=5 => false,
         k => return Err(invalid(format!("unknown layer type {k} on '{name}'"))),
     };
+    let mut gray_attachment = None;
     if type_rgb != (image.base_type != BaseType::Gray) && image.base_type != BaseType::Indexed {
-        return Err(invalid(format!("layer '{name}' does not match the image's colour model")));
+        // Only a leading floating selection on a channel or mask may be GrayA in RGB.
+        let floating = lprops.iter().find(|p| p.kind == 5);
+        if image.base_type == BaseType::Rgb
+            && layer_type == 3
+            && image.layers.is_empty()
+            && let Some(prop) = floating
+            && prop.data.len() == if c.wide { 8 } else { 4 }
+        {
+            gray_attachment = Some(Cursor { b: prop.data, pos: 0, wide: c.wide }.ptr()?);
+        } else {
+            return Err(invalid(format!("layer '{name}' does not match the image's colour model")));
+        }
     }
     let mut l = Layer {
         width,
@@ -939,5 +977,5 @@ fn layer(mut c: Cursor<'_>, image: &Image, meta_budget: &mut usize) -> Result<La
         }
     }
     l.opacity = float_opacity.unwrap_or(l.opacity);
-    Ok(l)
+    Ok((l, gray_attachment))
 }

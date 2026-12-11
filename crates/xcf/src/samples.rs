@@ -107,10 +107,7 @@ impl SourceTile<'_> {
         if !precision.float || precision.bytes != 4 {
             return Ok(None);
         }
-        let samples = (self.width as usize)
-            .checked_mul(self.height as usize)
-            .and_then(|pixels| pixels.checked_mul(self.drawable.channels))
-            .ok_or_else(|| invalid("tile sample count overflow"))?;
+        let samples = self.component_count()?;
         let expected = samples.checked_mul(4).ok_or_else(|| invalid("tile byte count overflow"))?;
         if self.data.len() != expected {
             return Err(invalid("F32 source bytes do not match the tile dimensions and channels"));
@@ -123,8 +120,18 @@ impl SourceTile<'_> {
         Ok(Some(words.iter().map(move |word| if little { f32::from_le_bytes(*word) } else { f32::from_be_bytes(*word) })))
     }
 
+    fn component_count(&self) -> Result<usize> {
+        (self.width as usize)
+            .checked_mul(self.height as usize)
+            .and_then(|pixels| pixels.checked_mul(self.drawable.channels))
+            .ok_or_else(|| invalid("tile sample count overflow"))
+    }
+
     /// Read one interleaved stored component without f32 narrowing or transfer conversion.
     pub fn sample(&self, index: usize) -> Result<SourceSample> {
+        if index >= self.component_count()? {
+            return Err(invalid("sample is outside its tile"));
+        }
         let precision = self.drawable.precision.storage;
         let start = index.checked_mul(precision.bytes).ok_or_else(|| invalid("sample offset overflow"))?;
         let end = start.checked_add(precision.bytes).ok_or_else(|| invalid("sample offset overflow"))?;
@@ -223,7 +230,7 @@ impl Xcf<'_> {
             (BaseType::Rgb, 1) => 4,
             (BaseType::Gray, 2) | (BaseType::Indexed, 4) => 1,
             (BaseType::Gray, 3) | (BaseType::Indexed, 5) => 2,
-            (BaseType::Indexed, 3) if layer.floating_selection => 2,
+            (BaseType::Rgb | BaseType::Indexed, 3) if layer.floating_selection => 2,
             _ => return Err(invalid("layer type does not match the image color model")),
         };
         self.visit_hierarchy(
@@ -233,7 +240,7 @@ impl Xcf<'_> {
                 indexed: matches!(layer.layer_type, 4 | 5),
                 dimensions: Some((layer.width, layer.height)),
             },
-            options,
+            self.source_order(options)?,
             budget,
             keep_going,
             visit,
@@ -283,6 +290,8 @@ impl Xcf<'_> {
         keep_going: &dyn Fn() -> bool,
         visit: impl FnMut(SourceTile<'_>) -> Result<()>,
     ) -> Result<(Channel, SourceDrawable)> {
+        // An explicit-order retry must have the same allowance as a direct visit.
+        let order = self.source_order(options)?;
         let mut cursor = self.c.at(ptr);
         let dimensions = (cursor.u32()?, cursor.u32()?);
         if owner.is_some_and(|owner| owner != dimensions) {
@@ -294,7 +303,7 @@ impl Xcf<'_> {
         let hierarchy = cursor.ptr()?;
         let info = self.visit_hierarchy(
             VisitTarget { pointer: hierarchy, channels: 1, indexed: false, dimensions: Some(dimensions) },
-            options,
+            order,
             budget,
             keep_going,
             visit,
@@ -312,7 +321,7 @@ impl Xcf<'_> {
         if !(1..=4).contains(&channels) || bpp != expected {
             return Err(invalid(format!("{bpp} bytes per pixel where {expected} were expected")));
         }
-        let level = cursor.ptr()?;
+        let level = cursor.first_level()?;
         if level == pointer {
             return Err(invalid("a hierarchy cannot be its own level"));
         }
@@ -326,7 +335,11 @@ impl Xcf<'_> {
         }
         // The enhanced source contract admits an entirely zero level; retain the
         // legacy f32 entry point's existing rejection of a zero first pointer.
-        if level.at(level.pos).ptr()? == 0 {
+        if level.ptr()? == 0 {
+            // The empty level still owns both dimensions and its zero sentinel.
+            if head.level < head.header.end && head.header.start < level.pos {
+                return Err(invalid("empty level overlaps the hierarchy"));
+            }
             return Ok(None);
         }
         let count =
@@ -338,7 +351,7 @@ impl Xcf<'_> {
     fn visit_hierarchy(
         &self,
         target: VisitTarget,
-        options: SampleOptions,
+        order: SampleOrder,
         budget: &mut usize,
         keep_going: &dyn Fn() -> bool,
         mut visit: impl FnMut(SourceTile<'_>) -> Result<()>,
@@ -347,7 +360,6 @@ impl Xcf<'_> {
             return Err(Error::Cancelled);
         }
         let VisitTarget { pointer, channels, indexed, dimensions } = target;
-        let order = self.source_order(options)?;
         let head = self.hierarchy_head(pointer, channels)?;
         if dimensions.is_some_and(|size| size != (head.width, head.height)) {
             return Err(invalid("drawable dimensions do not match their hierarchy"));

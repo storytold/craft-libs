@@ -8,8 +8,8 @@
 //! can appear on either side of that data, so the first tile selects the span
 //! between the known structures. Each following pointer ends the preceding
 //! tile. For the final tile, the span limit gives the decoder an upper bound.
-//! The hierarchy range supplied by the caller covers its fixed fields through
-//! the first level pointer. Optional dummy levels play no part in framing.
+//! The caller protects the complete hierarchy pointer list through its zero
+//! terminator. The dummy level structures themselves are never decoded.
 
 use std::ops::Range;
 
