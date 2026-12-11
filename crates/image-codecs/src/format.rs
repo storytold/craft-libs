@@ -43,7 +43,7 @@ pub enum Format {
     Dicom,
     /// Amiga IFF/ILBM (`FORM ... ILBM`): planar bitplanes with a palette or 24-bit RGB.
     Iff,
-    /// Raw MacPaint data forks: a fixed monochrome page with PackBits scanlines.
+    /// MacPaint data forks, raw or MacBinary-wrapped: a monochrome PackBits page.
     MacPaint,
     /// JPEG 2000 (JP2 container or raw J2K codestream): read-only; see [`ASYMMETRIC_EXCEPTIONS`].
     Jp2,
