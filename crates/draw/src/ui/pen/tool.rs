@@ -803,7 +803,7 @@ pub(super) fn added_anchor(draft: &EditSubpath, at: Point, mods: Mods) -> Point 
 /// 45° rays from `from`, but without leaving the click's shorter axis. On an axis ray `at` moves onto the axis
 /// through `from` and keeps its offset along it; on a diagonal ray both offsets become the shorter of the click's
 /// two, with the pointer's signs. `at` itself for a zero or non-finite offset.
-pub(super) fn shift_clicked_anchor(from: Point, at: Point) -> Point {
+fn shift_clicked_anchor(from: Point, at: Point) -> Point {
     let delta = at - from;
     if !delta.x.is_finite() || !delta.y.is_finite() || (delta.x == 0.0 && delta.y == 0.0) {
         return at;

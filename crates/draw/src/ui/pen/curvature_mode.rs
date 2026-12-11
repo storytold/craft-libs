@@ -44,7 +44,7 @@ impl PenTool {
             .filter(|&(_, d)| d <= reach)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
-            .or_else(|| shift_double_clicked(&draft, shift_appended, pointer, at, view, reach));
+            .or_else(|| shift_double_clicked(&draft, shift_appended, pointer));
         if n == 0
             && let Some(&(path, knot, _)) = self.ends.iter().find(|(_, _, p)| view.to_screen(*p).distance(pointer.pos) <= reach)
         {
@@ -152,23 +152,15 @@ impl PenTool {
 }
 
 /// The second press of a ⇧ double click that missed every anchor: the last anchor when the first press appended it
-/// with ⇧ (`shift_appended`) and a ⇧-click at `at` from the anchor before it lands within `reach` of it. ⇧ moved that
-/// anchor off the pointer, so the raw hit test misses it; the double click still makes it a corner (photocraft#12751).
-/// A first press that appended nothing (it took an anchor) leaves the last anchor alone.
-fn shift_double_clicked(
-    draft: &EditSubpath,
-    shift_appended: Option<usize>,
-    pointer: &ToolPointer,
-    at: Point,
-    view: &CanvasView,
-    reach: f32,
-) -> Option<usize> {
-    if pointer.clicks != 2 || !pointer.mods.shift || shift_appended.is_none_or(|i| i + 1 != draft.knots.len()) {
+/// with ⇧ (`shift_appended`). ⇧ moved that anchor off the pointer, so the raw hit test misses it, and the second
+/// press's own ⇧ ray may differ from the first's (a pointer a point or two across a 22.5° boundary); the double click
+/// still makes it a corner (photocraft#12751). A first press that appended nothing (it took an anchor) leaves the last
+/// anchor alone.
+fn shift_double_clicked(draft: &EditSubpath, shift_appended: Option<usize>, pointer: &ToolPointer) -> Option<usize> {
+    if pointer.clicks != 2 || !pointer.mods.shift {
         return None;
     }
-    let [.., from, last] = draft.knots.as_slice() else { return None };
-    let placed = super::tool::shift_clicked_anchor(from.anchor, at);
-    (view.to_screen(placed).distance(view.to_screen(last.anchor)) <= reach).then(|| draft.knots.len() - 1)
+    shift_appended.filter(|&i| i + 1 == draft.knots.len())
 }
 
 /// The screen line of the segment the next click would add: the curve through the anchors and the pointer, from the

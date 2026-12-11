@@ -1481,6 +1481,26 @@ fn a_curvature_shift_double_click_places_one_corner_anchor() {
     assert!(!draft.knots[1].smooth, "the second click made it a corner: {:?}", draft.knots[1]);
 }
 
+// A ⇧ double click whose second press, two points on, crosses the 22.5 degree boundary still makes the anchor its first
+// press placed a corner, rather than adding another.
+#[trial]
+fn a_curvature_shift_double_click_across_a_ray_boundary_places_one_corner_anchor() {
+    let mut pen = measured_curvature_pen();
+    pen.click_doc(100.0, 300.0);
+    for y in [382.0, 384.0] {
+        let at = pen.at(300.0, y);
+        pen.fixture.fixture().frame(vec![Event::PointerMoved(at)]);
+        pen.fixture.fixture().frame(vec![button(at, true, Modifiers::SHIFT)]);
+        pen.fixture.fixture().frame(vec![button(at, false, Modifiers::SHIFT)]);
+    }
+    pen.fixture.fixture().frame(Vec::new());
+    pen.sync();
+    let draft = pen.draft();
+    assert_eq!(draft.knots.len(), 2, "the double click added one anchor: {:?}", anchors_of(&draft));
+    assert_eq!(draft.knots[1].anchor, doc(300.0, 300.0), "on the axis from (100, 300), where the first press put it");
+    assert!(!draft.knots[1].smooth, "the second click made it a corner: {:?}", draft.knots[1]);
+}
+
 // A ⇧ double click whose first press took an anchor appended nothing, so its second press, off that anchor, leaves
 // the last anchor alone, even where a ⇧-click from the anchor before would land on it.
 #[trial]
