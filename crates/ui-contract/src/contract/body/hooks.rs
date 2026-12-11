@@ -333,7 +333,13 @@ impl BodyHooks<'_> {
         self.given.1 |= self.given_room(props, env, at, ui.ctx(), id);
         let frame = self.frame_size(props, scx.tokens, top_band(props, ui.ctx(), id, scx.tokens));
         let measured = self.measured_body.unwrap_or(Vec2::ZERO);
-        let body = if self.presence.visible { Vec2::new(measured.x, measured.y * self.presence.t) } else { Vec2::ZERO };
+        let body = if self.shown_closed {
+            measured
+        } else if self.presence.visible {
+            Vec2::new(measured.x, measured.y * self.presence.t)
+        } else {
+            Vec2::ZERO
+        };
         let room = self.room.x - 2.0 * self.pads(props, scx.tokens).x;
         // A role-wide body is as wide as its room; one the row narrows, in the row's least measure, is what its content
         // took there (its room is unbounded).
@@ -390,6 +396,7 @@ impl BodyHooks<'_> {
         let (ctx, id) = (at.ui.ctx().clone(), at.resolved.id);
         let layer = matches!(props.mount, Mount::Layer(_) | Mount::FullWindow | Mount::Viewport { .. });
         let fading = layer && !self.open && crate::runtime::motion::layer_fading(&ctx, sub(id, "presence"));
+        self.shown_closed = fading;
         self.takes_room = false;
         self.flow_unbounded = false;
         let fit_id = sub(id, "footer fit");
@@ -1577,7 +1584,12 @@ impl BodyHooks<'_> {
             })
         });
         let frame = RegionFrame { id: plan.id, rtl: plan.rtl, node: plan.node, env: header_env.as_ref().unwrap_or(&plan.region_env), gap: plan.gap };
+        // A container the header shows marks no body in the scope: only the body below the header is one.
+        let clear_header_mark = plan.real && !crate::runtime::focus::has_body_mark(&plan.ctx);
         let closed = self.header_region(comp, ui, &mut bcx, &frame, plan.regions.header, (trailing, inset, header_parts));
+        if clear_header_mark {
+            crate::runtime::focus::clear_body_mark(&plan.ctx);
+        }
         plan.close = plan.close.or(closed);
         for stop in after_header {
             crate::runtime::focus::register_stop(&plan.ctx, stop);
@@ -1608,7 +1620,8 @@ impl BodyHooks<'_> {
         if footer_in_end(props) || footer_in_body(props) || !self.wide() {
             plan.footer_env = plan.region_env.derive_local(|scoped| scoped.content_column = true);
         }
-        if plan.real {
+        // A container that passes its body on leaves the mark to the container it wraps.
+        if plan.real && !props.passes_body {
             crate::runtime::focus::begin_body(&plan.ctx, plan.id);
         }
         // A stack is a content column where its width comes from its content: a content-sized stack in flow, or a
