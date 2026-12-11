@@ -2000,6 +2000,7 @@ impl BodyHooks<'_> {
             content: max,
             axes: (scroll.horizontal_on(), scroll.vertical_on()),
             rtl,
+            no_room_x: false,
         };
         // Only the run that lays the content out for the view places its children; a measure lays it out for its
         // own question.
@@ -2357,7 +2358,8 @@ impl BodyHooks<'_> {
         if self.most_width.is_finite() && (self.sizing(&props).content_width() || !self.given.0) {
             self.room.x = self.room.x.min(self.most_width + self.frame_size(&props, at.scx.tokens, 0.0).x);
         }
-        self.view_room = crate::layout::view_room(at.ui, at.place, craft_behavior::Axis::X).filter(|_| self.room.x.is_infinite());
+        let no_room = crate::layout::counts_in_no_room(at.place, props.fit_rank.is_some());
+        self.view_room = crate::layout::view_room(at.ui, at.place, craft_behavior::Axis::X).filter(|_| self.room.x.is_infinite() && !no_room);
         self.least_width = self.least_width_of(&props, at.env, at.scx.tokens);
         self.passes = self.passes_width(&props, at.env, at.at);
         self.framed = self.framed(&props, at.at);

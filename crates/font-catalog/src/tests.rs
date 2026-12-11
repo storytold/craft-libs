@@ -196,6 +196,123 @@ fn fontconfig_dirs_follow_includes_prefixes_and_skip_the_rest() {
     );
 }
 
+// The fontconfig search tests use Unix paths, which Windows doesn't treat as absolute (#619).
+#[cfg(unix)]
+#[test]
+fn fontconfig_path_selects_the_first_existing_config_in_search_order() {
+    let root = temp("config-search");
+    let _remove = RemoveOnDrop(root.clone());
+    let first = root.join("first");
+    let second = root.join("second");
+    write(&first.join("fonts.conf"), "<fontconfig><dir>/first/fonts</dir></fontconfig>");
+    write(&second.join("fonts.conf"), "<fontconfig><dir>/second/fonts</dir></fontconfig>");
+    let mut env = linux_env(&root);
+    env.fontconfig_path = Some(std::env::join_paths([root.join("missing"), first.clone(), second.clone()]).unwrap());
+    assert_eq!(fontconfig_dirs(&env), [root.join("first/fonts")]);
+    env.fontconfig_path = Some(std::env::join_paths([second, first]).unwrap());
+    assert_eq!(fontconfig_dirs(&env), [root.join("second/fonts")]);
+    // An empty last item is ignored; an empty first or middle item names `/`, which a relative
+    // file name reaches through its full path.
+    write(&root.join("from-root.conf"), "<fontconfig><dir>/from-root/fonts</dir></fontconfig>");
+    env.fontconfig_file = Some(root.strip_prefix("/").unwrap().join("from-root.conf"));
+    let (missing, empty) = (root.join("missing"), Path::new(""));
+    for (items, expected) in [
+        ([missing.as_path(), empty].as_slice(), None),
+        ([empty, missing.as_path()].as_slice(), Some("from-root/fonts")),
+        ([missing.as_path(), empty, missing.as_path()].as_slice(), Some("from-root/fonts")),
+    ] {
+        env.fontconfig_path = Some(std::env::join_paths(items).unwrap());
+        assert_eq!(fontconfig_dirs(&env), expected.map(|dir| root.join(dir)).into_iter().collect::<Vec<_>>(), "{items:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_relative_selected_config_uses_the_search_path_and_keeps_relative_includes() {
+    let root = temp("selected-config");
+    let _remove = RemoveOnDrop(root.clone());
+    let config = root.join("config");
+    write(&config.join("chosen.conf"), "<fontconfig><include>conf.d</include></fontconfig>");
+    write(&config.join("conf.d/10-fonts.conf"), "<fontconfig><dir prefix=\"relative\">../../fonts</dir></fontconfig>");
+    let mut env = linux_env(&root);
+    env.fontconfig_path = Some(config.clone().into_os_string());
+    env.fontconfig_file = Some(PathBuf::from("chosen.conf"));
+    assert_eq!(fontconfig_dirs(&env), [config.join("conf.d/../../fonts")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_absolute_selected_config_bypasses_the_search_path() {
+    let root = temp("absolute-config");
+    let _remove = RemoveOnDrop(root.clone());
+    write(&root.join("search/fonts.conf"), "<fontconfig><dir>/wrong/fonts</dir></fontconfig>");
+    write(&root.join("selected.conf"), "<fontconfig><dir>/selected/fonts</dir></fontconfig>");
+    let mut env = linux_env(&root);
+    env.fontconfig_path = Some(root.join("search").into_os_string());
+    env.fontconfig_file = Some(root.join("selected.conf"));
+    assert_eq!(fontconfig_dirs(&env), [root.join("selected/fonts")]);
+    env.fontconfig_file = Some(root.join("missing.conf"));
+    assert!(fontconfig_dirs(&env).is_empty(), "an explicit missing file does not pick another config");
+}
+
+#[cfg(unix)]
+#[test]
+fn configuration_search_falls_back_to_standard_folders() {
+    let root = temp("default-config");
+    let _remove = RemoveOnDrop(root.clone());
+    let config = root.join("etc/fonts");
+    write(&config.join("fonts.conf"), "<fontconfig><dir>/default/fonts</dir></fontconfig>");
+    write(&config.join("selected.conf"), "<fontconfig><dir>/selected/fonts</dir></fontconfig>");
+    let mut env = linux_env(&root);
+    env.fontconfig_path = Some(root.join("missing").into_os_string());
+    assert_eq!(fontconfig_dirs(&env), [root.join("default/fonts")]);
+    env.fontconfig_file = Some(PathBuf::from("selected.conf"));
+    assert_eq!(fontconfig_dirs(&env), [root.join("selected/fonts")]);
+    env.fontconfig_path = None;
+    assert_eq!(fontconfig_dirs(&env), [root.join("selected/fonts")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn configuration_search_preserves_non_unicode_folder_names() {
+    use std::os::unix::ffi::OsStrExt;
+    let root = temp("non-unicode-config");
+    let _remove = RemoveOnDrop(root.clone());
+    let config = root.join(std::ffi::OsStr::from_bytes(b"config-\xff"));
+    write(&config.join("fonts.conf"), "<fontconfig><dir>/configured/fonts</dir></fontconfig>");
+    let mut env = linux_env(&root);
+    env.fontconfig_path = Some(config.into_os_string());
+    assert_eq!(fontconfig_dirs(&env), [root.join("configured/fonts")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn configuration_search_skips_unreadable_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp("unreadable-config");
+    let _remove = RemoveOnDrop(root.clone());
+    let first = root.join("first/fonts.conf");
+    let second = root.join("second/fonts.conf");
+    write(&first, "<fontconfig><dir>/unreadable/fonts</dir></fontconfig>");
+    write(&second, "<fontconfig><dir>/readable/fonts</dir></fontconfig>");
+    std::fs::set_permissions(&first, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&first).is_ok() {
+        eprintln!("skipped: this process can read mode-000 files");
+        return;
+    }
+    let mut env = linux_env(&root);
+    env.fontconfig_path = Some(std::env::join_paths([first.parent().unwrap(), second.parent().unwrap()]).unwrap());
+    assert_eq!(fontconfig_dirs(&env), [root.join("readable/fonts")]);
+    // Without FONTCONFIG_PATH: the standard folders, the unreadable system file is passed over.
+    let system = root.join("etc/fonts/fonts.conf");
+    let local = root.join("usr/local/etc/fonts/fonts.conf");
+    write(&system, "<fontconfig><dir>/system/fonts</dir></fontconfig>");
+    write(&local, "<fontconfig><dir>/local/fonts</dir></fontconfig>");
+    std::fs::set_permissions(&system, std::fs::Permissions::from_mode(0o000)).unwrap();
+    env.fontconfig_path = None;
+    assert_eq!(fontconfig_dirs(&env), [root.join("local/fonts")]);
+}
+
 /// A Linux system with fonts in a system folder, the Flatpak host folder, the user's folder and
 /// the font store, plus a collection, a lister's file without an extension, and files that aren't
 /// fonts.
