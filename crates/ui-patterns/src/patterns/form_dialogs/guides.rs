@@ -554,7 +554,7 @@ fn group_box(ui: &mut Ui, measure: &Measure<'_>, group: &mut GuideGroup, kind: G
     GroupBox::new(title, Some(Bind::bound(&mut enabled))).fill(false).show(ui, |ui, _| {
         Field::new(words.number.clone()).enabled(on).show(ui, |ui, _| {
             let number = Some(f64::from(group.number));
-            let field = NumberField::new(words.number.clone(), Bind::given(number)).range(1.0..=f64::from(MAX_COUNT)).step(1.0);
+            let field = NumberField::new(words.number.clone(), Bind::given(number)).range(1.0..=f64::from(MAX_COUNT)).step(1.0).commit_decimals(0);
             let field = field.show(ui);
             measure.note(&field);
             if let Some(Some(value)) = field.value().copied() {
