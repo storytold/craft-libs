@@ -61,7 +61,7 @@ pub(super) struct BodyHooks<'b> {
     measured_end: Option<Vec2>,
     /// The trailing controls box as the measuring run found it; `None` in the measuring run and without a record this pass.
     measured_controls: Option<Vec2>,
-    /// The measuring run measures a closed layer whose exit fade still shows it as if it were open.
+    /// A closed layer still uses its full body extent while the overlay fades out.
     shown_closed: bool,
     /// A record of this pass may serve instead of a measuring run: in a real pass's step 5 and in a sizing pass, not
     /// in `measure_in`, which measures the content it is given.

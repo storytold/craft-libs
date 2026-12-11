@@ -888,6 +888,9 @@ pub struct CharacterControls<'a> {
     /// resolution for pixels. Values stay in points. Default points.
     #[prop]
     unit: DocUnit,
+    /// Leading's own display and input unit. The default uses the same unit as font size.
+    #[prop]
+    leading_unit: Option<DocUnit>,
     /// Shows the Superscript and Subscript toggles (Photoshop; off by default, PhotoCraft has no superscript).
     #[prop]
     superscript: bool,
@@ -930,6 +933,7 @@ impl<'a> CharacterControls<'a> {
             families,
             styles,
             unit: DocUnit::points(),
+            leading_unit: None,
             superscript: false,
             digits: None,
             languages: None,
@@ -974,9 +978,12 @@ impl<'a> CharacterControls<'a> {
         let words = env.words::<CharacterWords>();
         let units = env.units();
         let lengths = Lengths { units: &units, unit, target: self.edit_target };
+        let leading_unit = self.leading_unit.unwrap_or(unit);
+        let leading_lengths = Lengths { unit: leading_unit, ..lengths };
 
         let size_presets = size_menu(&units, unit);
-        let leading_presets = leading_menu(&words, values.leading, &size_presets);
+        let leading_sizes = (leading_unit != unit).then(|| size_menu(&units, leading_unit));
+        let leading_presets = leading_menu(&words, values.leading, leading_sizes.as_deref().unwrap_or(&size_presets));
         let tracking_presets = number_presets(&units, TRACKING_PRESETS.iter().copied());
         let kerning_presets: Vec<Entry<NumberPick>> = [
             Entry::new(NumberPick::Choice(METRICS_ROW), words.metrics.clone()).checked(values.kerning == Some(Kerning::Metrics)),
@@ -1096,7 +1103,7 @@ impl<'a> CharacterControls<'a> {
                     Cell::Leading => {
                         let side = mark(GlyphLabel::text("A↕"), Some(words.leading_hint.clone()), FieldLayout::Inside);
                         edits.extend(leading_row_keyed(
-                            &lengths,
+                            &leading_lengths,
                             ui,
                             &words,
                             side,

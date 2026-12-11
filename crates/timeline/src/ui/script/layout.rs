@@ -125,10 +125,10 @@ impl Sizes {
     }
 
     /// The top of the first row: below a thumbnail anchored on it, its take numbers and a gap, less the room of the
-    /// leading blank rows when enough of them lead to hold the setups.
-    pub(super) fn first_top(&self, leading_blanks: usize, thumbnail: f32) -> f32 {
+    /// leading blank rows, each `blank` tall, when enough of them lead to hold the setups.
+    pub(super) fn first_top(&self, leading_blanks: usize, blank: f32, thumbnail: f32) -> f32 {
         let clearance = self.thumbnail_height(thumbnail) + self.header() + self.top_gap;
-        if leading_blanks >= LEADING_BLANKS { (clearance - leading_blanks as f32 * self.row_least).max(self.top_floor) } else { clearance }
+        if leading_blanks >= LEADING_BLANKS { (clearance - leading_blanks as f32 * blank).max(self.top_floor) } else { clearance }
     }
 }
 
@@ -250,6 +250,8 @@ pub(super) struct Input<'g, 'a> {
     pub take_scroll: f32,
     pub row_scroll: f32,
     pub preview: Preview,
+    /// Setups' thumbnails stay at the top of the body while their candles are in view.
+    pub pin: bool,
 }
 
 /// A setup as placed.
@@ -263,6 +265,8 @@ pub(super) struct SetupPlace {
     /// The centre in layer space, and how far a held drag moved it across.
     pub centre: f32,
     pub moved: f32,
+    /// How far down from its anchor row the thumbnail is pinned, to stay in view while its candles are.
+    pub pinned: f32,
     /// The setup's columns.
     pub columns: Range<usize>,
 }
@@ -382,13 +386,27 @@ fn place(input: &Input<'_, '_>, width: f32, rows: usize) -> (Vec<SetupPlace>, Ve
             columns.push(Column { setup: setups.len(), take: at, x: left + (at as f32 + 0.5) * sizes.take, span });
         }
         let anchor = rows.checked_sub(1).map(|last| setup.anchor.min(last));
-        setups.push(SetupPlace { id: setup.id, index, anchor, centre, moved, columns: first..columns.len() });
+        setups.push(SetupPlace { id: setup.id, index, anchor, centre, moved, pinned: 0.0, columns: first..columns.len() });
         // A setup in a lane keeps its place out of the flow of the setups after it.
         if laned.is_none() {
             next += group + sizes.setup_gap;
         }
     }
     (setups, columns, right)
+}
+
+/// How far a thumbnail anchored on `anchor` moves down to stay at the top of a body `height` tall scrolled by
+/// `scroll`, its bottom and take numbers `header` below the body's top: only while a candle of `spans` is in view, and
+/// never below the bottom of the last candle in view, so the thumbnail scrolls away with it.
+fn pinned(tops: &[f32], anchor: Option<usize>, spans: impl Iterator<Item = Span>, scroll: f32, height: f32, header: f32) -> f32 {
+    let Some(anchor_top) = anchor.and_then(|anchor| tops.get(anchor)) else { return 0.0 };
+    let in_view = |span: &Span| {
+        let (top, bottom) = (tops.get(span.first), span.last.checked_add(1).and_then(|end| tops.get(end)));
+        top.zip(bottom).filter(|(top, bottom)| **top < scroll + height && **bottom > scroll).map(|(_, bottom)| *bottom)
+    };
+    let Some(end) = spans.filter_map(|span| in_view(&span)).reduce(f32::max) else { return 0.0 };
+    let pinned = (scroll + header).min(end) - anchor_top;
+    if pinned.is_finite() { pinned.max(0.0) } else { 0.0 }
 }
 
 impl ScriptGeometry {
@@ -423,6 +441,14 @@ impl ScriptGeometry {
         }
         for column in &mut columns {
             column.x += shift;
+        }
+        if input.pin {
+            let held = input.preview.setup.map(|(id, _)| id);
+            let header = sizes.thumbnail_height(input.thumbnail) + sizes.header();
+            for setup in setups.iter_mut().filter(|setup| Some(setup.id) != held) {
+                let spans = columns.get(setup.columns.clone()).unwrap_or_default().iter().filter_map(|column| column.span);
+                setup.pinned = pinned(&input.measured.tops, setup.anchor, spans, row_scroll, body.height(), header);
+            }
         }
         let take_bar = take_bar.then(|| Rect::from_min_max(pos2(rect.left(), body.bottom()), pos2(body.right(), rect.bottom())));
         let row_bar = row_bar.then(|| Rect::from_min_max(pos2(body.right(), body.top()), pos2(rect.right(), body.bottom())));
@@ -546,10 +572,10 @@ impl ScriptGeometry {
         y - self.origin
     }
 
-    /// The thumbnail of `setup`, above its anchor row's top by the take numbers.
+    /// The thumbnail of `setup`, above its anchor row's top by the take numbers, or pinned below it.
     pub(super) fn thumbnail_rect(&self, setup: &SetupPlace) -> Option<Rect> {
         let (top, _) = self.row_span(setup.anchor?)?;
-        let bottom = top - self.sizes.header();
+        let bottom = top + setup.pinned - self.sizes.header();
         Some(Rect::from_min_max(
             pos2(setup.centre - self.thumbnail.x / 2.0, bottom - self.thumbnail.y),
             pos2(setup.centre + self.thumbnail.x / 2.0, bottom),
@@ -559,8 +585,9 @@ impl ScriptGeometry {
     /// The take number box of `column`, hanging under its setup's thumbnail.
     pub(super) fn number_rect(&self, column: &Column) -> Option<Rect> {
         let thumbnail = self.thumbnail_rect(self.setups.get(column.setup)?)?;
-        let side = self.sizes.number;
-        Some(Rect::from_min_size(pos2(column.x - side / 2.0, thumbnail.bottom()), vec2(side, side)))
+        // A narrow column (a small candle distance) narrows the box, so the boxes of adjacent takes never overlap.
+        let (side, width) = (self.sizes.number, self.sizes.number.min(self.sizes.take));
+        Some(Rect::from_min_size(pos2(column.x - width / 2.0, thumbnail.bottom()), vec2(width, side)))
     }
 
     /// The column's whole width over the layer ys `top` to `bottom`.

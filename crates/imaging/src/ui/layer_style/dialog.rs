@@ -11,6 +11,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::patterns::presets::{PresetFns, PresetSource};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::requests::ColorRequest;
+use craft_ui::text::RangeAlert;
 use egui::{Response, Ui};
 
 use super::blending::{BlendingInput, blending_page};
@@ -63,6 +64,8 @@ pub struct LayerStyleOutput {
     /// first one): the instance, the parameter's key and the value. It is not an edit:
     /// [`apply_view`](LayerStyleOutput::apply_view) writes it into the draft without an undo step.
     pub fill_default: Option<(EffectId, String, StyleValue)>,
+    /// A typed Bevel & Emboss value was clamped, with the editing stop the alert should return to.
+    pub range_alert: Option<(RangeAlert, egui::Id)>,
 }
 
 impl Outcome for LayerStyleOutput {
@@ -95,7 +98,9 @@ impl LayerStyleOutput {
 /// preview.
 ///
 /// - The list ([`LayerStyleCommand`] holds its `+` and `−` keys): Styles, Blending Options, the effects, with muted
-///   names for effects that are off and dimmed rows for absent ones.
+///   names for effects that are off and dimmed rows for absent ones. Under it its bar adds an effect through the fx
+///   menu, moves the effect the page shows among those of its kind and deletes it; [`LayerStyleOutput::edit`] carries
+///   what they did to the style, like any other list action.
 /// - A page change is reported in [`LayerStyleOutput::page`] and drawn once the host has applied it. The page drawn in
 ///   the pass of a click is the one the click left, so its fields see their focus loss and commit what was typed
 ///   before the page changes.
@@ -303,6 +308,7 @@ impl<'a> LayerStyleDialog<'a> {
             contour_action: extras.contour_action,
             edit_contour: extras.edit_contour,
             fill_default: extras.fill_default,
+            range_alert: extras.range_alert,
         }
     }
 
@@ -383,6 +389,7 @@ struct Extras {
     contour_action: Option<ContourAction>,
     edit_contour: Option<ContourRequest>,
     fill_default: Option<(EffectId, String, StyleValue)>,
+    range_alert: Option<(RangeAlert, egui::Id)>,
 }
 
 /// The pass's working copy of the draft, for the view state the pass changes, and what the pass reported.
@@ -424,7 +431,12 @@ impl Work {
                 ListAction::Add(kind) => {
                     self.next.add_instance(kind, &defaults(kind));
                 }
+                ListAction::Copy(id) => self.next.copy_instance(id),
                 ListAction::Remove(id) => self.next.remove_instance(id),
+                ListAction::Move(id, by) => {
+                    self.next.move_instance(id, by);
+                }
+                ListAction::OpenOn(kind) => self.next.open_on(kind),
             }
         }
         if self.next.style != before {
@@ -477,6 +489,9 @@ impl Work {
                 self.extras.make_default = out.make_default.map(|params| (instance.kind, params));
                 self.extras.reset_to_default = out.reset_to_default.then_some(id);
                 self.extras.fill_default = out.fill_default.map(|(key, value)| (id, key, value));
+                if instance.kind == EffectKind::BevelEmboss {
+                    self.extras.range_alert = out.range_alert;
+                }
             }
             (LayerStylePage::Effect(_), None) => {}
             (LayerStylePage::Styles, _) => {
