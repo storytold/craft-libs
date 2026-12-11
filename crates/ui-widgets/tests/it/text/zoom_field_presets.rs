@@ -198,3 +198,77 @@ fn edit_target_discards_uncommitted_draft_across_targets() {
     assert!((zooms.get()[0] - 1.0).abs() < 1e-6, "target 1 must remain uncommitted: {:?}", zooms.get());
     assert!((zooms.get()[1] - 1.0).abs() < 1e-6, "target 2 must not receive target 1's draft: {:?}", zooms.get());
 }
+
+/// Selecting a preset clears an uncommitted typed draft (such as `5/2`) even when the chosen preset equals the
+/// current zoom, so a subsequent Enter or blur cannot apply the stale draft.
+#[trial]
+fn picking_the_current_zoom_preset_clears_a_typed_draft() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::Show as _;
+    use craft_ui::layout_components::Row;
+
+    let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let view = Rc::new(Cell::new(CanvasView::new(canvas, Point::new(1000.0, 750.0), 1.0)));
+    let field_id = Rc::new(Cell::new(egui::Id::NULL));
+    let (app, seen_id) = (view.clone(), field_id.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        Row::new().show(ui, |ui, _| {
+            let out = ZoomField::new(ZOOM, Some(app.get()), DOCUMENT).scale(ZoomScale::Points).presets(PRESETS).show(ui);
+            seen_id.set(out.response.id);
+            if let Some(landed) = out.view.landed() {
+                app.set(*landed);
+            }
+            let _ = Button::new("Other").show(ui);
+        });
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+
+    // Type an uncommitted ratio draft `5/2` (250%) while zoom is 100%, then pick `100%` via pointer.
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.type_text("5/2");
+    fixture.settle();
+    let shown = |f: &Fixture| f.tree().value(field_id.get()).unwrap_or_default().to_owned();
+    assert!(shown(&fixture).contains("5/2"), "ratio draft is visible before picking preset, got {:?}", shown(&fixture));
+    assert!((view.get().zoom - 1.0).abs() < 1e-6, "ratio draft stays uncommitted while typing");
+
+    let chevron = fixture.by_label("Presets").expect("the presets chevron");
+    fixture.click(&chevron).settle();
+    let same = fixture.by_label("100%").expect("the 100% preset row");
+    fixture.click(&same).settle();
+    assert!(shown(&fixture).contains("100") && !shown(&fixture).contains("5/2"), "picking 100% clears the typed draft, got {:?}", shown(&fixture));
+    assert!((view.get().zoom - 1.0).abs() < 1e-6, "zoom stays at 100%");
+
+    // Neither Enter nor clicking away may apply the cleared `5/2` draft.
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!((view.get().zoom - 1.0).abs() < 1e-6, "Enter after picking 100% must not apply stale draft: {}", view.get().zoom);
+    let other = fixture.by_label("Other").expect("the button beside the field");
+    fixture.click(&other).settle();
+    assert!((view.get().zoom - 1.0).abs() < 1e-6, "blur after picking 100% must not apply stale draft: {}", view.get().zoom);
+
+    // Same check via keyboard Alt+Down + Enter (100% is active), followed by picking a different preset (200%).
+    let field = fixture.by_label(ZOOM).expect("the zoom field");
+    let chevron = fixture.by_label("Presets").expect("the presets chevron");
+    let text_area = Pos2::new((field.rect.min.x + chevron.rect.min.x) * 0.5, field.rect.center().y);
+    fixture.click_at(text_area).settle();
+    fixture.type_text("5/2");
+    fixture.settle();
+    assert!(shown(&fixture).contains("5/2"), "ratio draft is visible before Alt+Down, got {:?}", shown(&fixture));
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(
+        shown(&fixture).contains("100") && !shown(&fixture).contains("5/2"),
+        "keyboard pick of 100% clears the typed draft, got {:?}",
+        shown(&fixture)
+    );
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!((view.get().zoom - 1.0).abs() < 1e-6, "Enter after keyboard pick of 100% keeps 100%: {}", view.get().zoom);
+
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("5/2").settle();
+    let chevron = fixture.by_label("Presets").expect("the presets chevron");
+    fixture.click(&chevron).settle();
+    let two_hundred = fixture.by_label("200%").expect("the 200% preset row");
+    fixture.click(&two_hundred).settle();
+    assert!(shown(&fixture).contains("200") && !shown(&fixture).contains("5/2"), "picking 200% clears the typed draft, got {:?}", shown(&fixture));
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!((view.get().zoom - 2.0).abs() < 1e-6, "picking 200% over draft sets and keeps 200%: {}", view.get().zoom);
+}

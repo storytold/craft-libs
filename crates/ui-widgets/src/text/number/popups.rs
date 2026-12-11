@@ -53,10 +53,14 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         });
         if let Some(pick) = picked {
             match pick {
-                NumberPick::Number(value) => cx.set(V::of_number(self.settle_stored(value))),
+                NumberPick::Number(value) => {
+                    cx.set(V::of_number(self.settle_stored(value)));
+                    cx.clear_draft();
+                }
                 NumberPick::Choice(id) => {
                     if let Some(name) = V::from_name(id) {
                         cx.set(name);
+                        cx.clear_draft();
                     }
                 }
             }

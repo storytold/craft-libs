@@ -1342,6 +1342,25 @@ impl<C: Component> Cx<'_, C> {
         crate::runtime::egui::repaint::request(&self.core.ctx);
     }
 
+    /// Discards the text part's open draft, if any, and its editor undo history, so the next pass shows the current
+    /// value without reverting or committing the draft. Used when a control sets its value outside typing (such as
+    /// picking a preset) and the chosen value may equal the value already held.
+    pub fn clear_draft(&mut self) {
+        let part = self.text_part();
+        let state = &mut self.core.memory.shown::<TextMemory>(state_id(self.core.id)).text;
+        state.draft = None;
+        state.start = None;
+        state.normalised = None;
+        state.dirty = false;
+        state.invalid = false;
+        state.change = None;
+        state.preedit = None;
+        if let Some(part) = part {
+            adapter::clear_history(&self.core.ctx, adapter::text_id(self.core.id, part), state);
+        }
+        crate::runtime::egui::repaint::request(&self.core.ctx);
+    }
+
     /// Selects the whole text of the text part at the start of the next pass, as a field that takes focus with
     /// `select_on_focus` does: a font field's click that opens its list selects the name, so typing replaces it.
     pub fn select_all_text(&mut self) {
