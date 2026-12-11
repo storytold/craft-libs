@@ -3727,7 +3727,12 @@ fn a_selected_job_cards_tint_stays_on_its_body() {
     }
     rect_fills(&shapes, &mut fills);
     // The widest fill under the name that is not the tint is the card.
-    let card = fills.iter().filter(|fill| fill.contains(name.center())).max_by(|a, b| a.width().total_cmp(&b.width())).copied().expect("a card under the name");
+    let card = fills
+        .iter()
+        .filter(|fill| fill.contains(name.center()))
+        .max_by(|a, b| a.width().total_cmp(&b.width()))
+        .copied()
+        .expect("a card under the name");
     assert!(tints[0].top() >= card.top() - 0.5, "the tint starts at the card's body, not in the gap above it: {:?} on {card:?}", tints[0]);
     assert!(card.expand(0.5).contains_rect(tints[0]), "the tint stays on the card: {:?} on {card:?}", tints[0]);
 }
