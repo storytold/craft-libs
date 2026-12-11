@@ -85,7 +85,7 @@ pub(in crate::text) struct OpenNote {
     pub(in crate::text) fmt: Vec<Fmt>,
     pub(in crate::text) xml_space_end: bool,
     pub(in crate::text) para_cont: bool,
-    pub(in crate::text) lists: Vec<(Option<String>, bool)>,
+    lists: Vec<super::OpenList>,
     pub(in crate::text) item_used: Vec<bool>,
     pub(in crate::text) list_id: u32,
     /// Stack heights when the note began: what the note opens and leaves open goes with it.
