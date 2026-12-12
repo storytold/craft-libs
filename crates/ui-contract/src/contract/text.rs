@@ -295,7 +295,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         }
         let draft_text = run.draft.clone().unwrap_or_default();
         let (mut submitted, mut escaped, mut rejected, mut submit_rejected) = (false, false, false, false);
-        let mut committed_note = None;
+        let (mut committed_note, mut commit_rejected) = (None, false);
         let submit_mods = std::mem::take(&mut state.submit_mods);
         let end = match state.end.take() {
             None if commit_now && run.is_open() => Some(End::Blur),
@@ -347,12 +347,16 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                     submitted = end == End::Submit;
                 }
                 (Ended::Rejected, _) if cancel_rejected && end == End::Submit => {
+                    commit_rejected = true;
                     typing.cancel(&mut run);
                     state.access_edits = state.access_start.take();
                     events.push(TextEvent::Cancel(CancelReason::Refused));
                     rejected = true;
                 }
-                (Ended::Rejected, _) => submit_rejected = end == End::Submit,
+                (Ended::Rejected, _) => {
+                    commit_rejected = true;
+                    submit_rejected = end == End::Submit;
+                }
                 (Ended::Idle, _) => submitted = end == End::Submit,
                 _ => {}
             },
@@ -365,6 +369,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                 // The run stays open on the refused draft, which shows marked invalid.
                 (Ended::Rejected, _) if keeps_rejected => {}
                 (Ended::Rejected, _) => {
+                    commit_rejected = true;
                     typing.cancel(&mut run);
                     state.access_edits = state.access_start.take();
                     events.push(TextEvent::Cancel(CancelReason::Blur));
@@ -381,6 +386,7 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         outcome.draft = run.draft.clone();
         outcome.invalid = state.invalid;
         outcome.committed = committed_note;
+        outcome.commit_rejected = commit_rejected;
         outcome.rejected = submit_rejected;
         let submit_mods = if submitted { submit_mods } else { Mods::NONE };
         Resolved { events, outcome, end: RunEnd { submitted, submit_mods, escaped, rejected, rewritten, refused } }

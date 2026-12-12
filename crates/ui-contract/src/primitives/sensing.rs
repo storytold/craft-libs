@@ -94,6 +94,10 @@ pub struct TextOutcome<V> {
     pub invalid: bool,
     /// What the parse learned in the pass the draft committed through Enter, a separator or blur; `None` otherwise.
     pub committed: Option<craft_behavior::ParseNote>,
+    /// A commit was refused in this pass: Enter, a separator, or the run ending on text the codec does not read; the
+    /// value stayed the one it held. `invalid` marks every pass with an unparsable draft; this marks only the pass
+    /// that tried to commit it.
+    pub commit_rejected: bool,
     /// Enter tried to commit a draft that is not a value, in this pass; the draft stays. A separator or a step key
     /// that meets such a draft is not reported.
     pub rejected: bool,
@@ -117,6 +121,7 @@ impl<V> TextOutcome<V> {
             caret_visible: true,
             invalid: false,
             committed: None,
+            commit_rejected: false,
             rejected: false,
             composing: false,
             completions: Vec::new(),

@@ -167,6 +167,12 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     pub emptied: Option<RangeAlert>,
     /// The committed text held more than the codec reads, in the pass it committed.
     pub cut: bool,
+    /// The committed text was no number at all: the pass a commit arrived on text the field cannot read - Enter, Tab,
+    /// the focus loss that ends the edit, or a step key over such a draft (which neither steps the value nor ends the
+    /// draft). The value stays the one the field held, and the pass after reports false again. Unlike
+    /// [`Self::rejected`], which reports only a refused Enter, this covers every refused commit. Escape, which cancels
+    /// the edit, and a scrub report nothing.
+    pub rejected_text: bool,
     /// Enter committed text that is not a number, in that pass; the value and the draft stay and the host may say so.
     pub rejected: bool,
     /// The field's link label was clicked in this pass (`Cx::link_activated`); false unless its side label is a link.

@@ -26,6 +26,7 @@ pub(crate) mod bezier;
 pub(crate) mod object_transform;
 pub(crate) mod offset;
 pub(crate) mod pen;
+pub(crate) mod pen_options;
 
 // draw-crop-b
 pub(crate) mod crop_bar;
