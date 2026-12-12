@@ -471,7 +471,8 @@ fn read_word6(comp: &craft_cfb::CompoundFile<'_>, word: &[u8], max_paragraphs: u
     let revs = rmark::Revisions::none();
     let ctx = WalkCtx {
         word,
-        data: &[],
+        // A Word 6.0/95 file has no Data stream: its pictures sit in the WordDocument stream.
+        data: word,
         pieces: &content.pieces,
         chpx_bins: &content.chpx,
         papx_bins: &content.papx,
@@ -492,6 +493,7 @@ fn read_word6(comp: &craft_cfb::CompoundFile<'_>, word: &[u8], max_paragraphs: u
         return Err(paragraph_limit(max_paragraphs));
     }
     doc.body = table::assemble(paras);
+    doc.media.extend(pics.media);
     doc.ensure_nonempty();
     work.log();
     Ok(doc)

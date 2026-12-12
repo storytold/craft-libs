@@ -7,7 +7,8 @@
 //!
 //! What is read: the main text, its paragraphs and fields, the code page of each run, the
 //! character and paragraph formatting listed below, table rows, and the paragraph styles (with
-//! their formatting). Character styles, sections, headers and footers, notes, pictures, borders,
+//! their formatting) and inline pictures (a metafile or bitmap in the WordDocument stream, which has
+//! no Data stream to hold them). Character styles, sections, headers and footers, notes, borders,
 //! shading and tabs are not read yet.
 //!
 //! The layout as observed:
@@ -106,6 +107,9 @@ mod chp {
     pub(super) const FONT: u8 = 0x5D;
     /// Underline: 0 none, 1 single (the only values seen).
     pub(super) const UNDERLINE: u8 = 0x5E;
+    /// The picture's location: a count byte (4) and the fc in the WordDocument stream, where
+    /// Word 97 has `sprmCPicLocation` and the Data stream.
+    pub(super) const PIC_LOCATION: u8 = 0x44;
     /// Colour: an index into Word's 16-colour palette, as Word 97's `Ico`.
     pub(super) const COLOR: u8 = 0x62;
     /// Size in half-points (2 bytes).
@@ -149,6 +153,7 @@ mod w97 {
     pub(super) const C_ITALIC: u16 = 0x0836;
     pub(super) const C_SMALL_CAPS: u16 = 0x083A;
     pub(super) const C_CAPS: u16 = 0x083B;
+    pub(super) const C_PIC_LOCATION: u16 = 0x6A03;
     pub(super) const C_KUL: u16 = 0x2A3E;
     pub(super) const C_ICO: u16 = 0x2A42;
     pub(super) const C_HPS: u16 = 0x4A43;
@@ -564,6 +569,10 @@ fn translate_chp(grpprl: &[u8]) -> Vec<u8> {
             chp::COLOR => prl(&mut out, w97::C_ICO, v),
             chp::SIZE => prl(&mut out, w97::C_HPS, v),
             chp::FONT => prl(&mut out, w97::C_FTC0, v),
+            // A picture sits in the WordDocument stream; fc 0 is the FIB, so it names none.
+            chp::PIC_LOCATION if matches!(v, [4, a, b, c, d] if u32::from_le_bytes([*a, *b, *c, *d]) != 0) => {
+                prl(&mut out, w97::C_PIC_LOCATION, v.get(1..).unwrap_or_default())
+            }
             _ => {}
         }
     }
