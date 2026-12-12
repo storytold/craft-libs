@@ -306,3 +306,9 @@ fn a_p_picture_presents_last_however_many_b_pictures_follow() {
     let heads = [(0, 1), (600, 2)].into_iter().chain((100..600).map(|r| (r, 3))).map(|(r, t)| order_head(None, r, t));
     assert_eq!(presentation_order(heads), Some([0, 501].into_iter().chain(1..501).collect()));
 }
+
+#[test]
+fn b_pictures_far_below_their_anchor_present_before_it() {
+    let heads = [(0, 1), (600, 2)].into_iter().chain((1..600).map(|r| (r, 3))).map(|(r, t)| order_head(None, r, t));
+    assert_eq!(presentation_order(heads), Some([0, 600].into_iter().chain(1..600).collect()));
+}

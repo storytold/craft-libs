@@ -345,8 +345,10 @@ impl AccessUnitInfo {
 /// one seen in the current GOP: within a GOP every anchor picture (I or P) presents after all
 /// pictures stored before it, so only a restarted count goes back. The second field of a frame
 /// stored as its own access unit shares the first field's reference and never opens a GOP.
-/// References count modulo 1024, so one is read as the value nearest the highest so far: a
-/// stream that runs past 1023 without a GOP header keeps its order.
+/// References count modulo 1024: a P picture's is read as the first value at or above the highest
+/// so far, a B picture's as the first value at or below the anchor stored before it, and an I
+/// picture's as the value nearest the highest so far. A stream that runs past 1023 without a GOP
+/// header keeps its order.
 ///
 /// For containers whose index has no usable presentation order (an MXF index without temporal
 /// offsets, or with offsets that reach past a cut). `heads` is consumed one access unit at a
@@ -396,23 +398,32 @@ pub fn presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = H>) ->
     let mut keys: Vec<(i64, i64)> = Vec::with_capacity(pictures.len());
     let mut gop = 0i64;
     let mut max_reference: Option<i64> = None;
+    // The anchor (I or P picture) stored last in this GOP: the B pictures stored after it present
+    // before it, and after the anchor stored before it.
+    let mut anchor: Option<i64> = None;
     for p in &pictures {
-        let unwrapped = match max_reference {
-            None => p.reference,
+        let unwrapped = match (max_reference, anchor) {
+            (None, _) => p.reference,
             // a P picture presents after every picture stored before it, however many B pictures follow
-            Some(m) if p.coding_type == PictureType::P => m + (p.reference - m).rem_euclid(1024),
-            Some(m) => m + (p.reference - m + 512).rem_euclid(1024) - 512,
+            (Some(m), _) if p.coding_type == PictureType::P => m + (p.reference - m).rem_euclid(1024),
+            // a B picture presents before the anchor stored before it, however far back its reference is
+            (Some(_), Some(a)) if p.coding_type == PictureType::B => a - (a - p.reference).rem_euclid(1024),
+            (Some(m), _) => m + (p.reference - m + 512).rem_euclid(1024) - 512,
         };
         let intra = matches!(p.coding_type, PictureType::I | PictureType::D);
         let opens = if p.gop_header { !keys.is_empty() } else { !p.second_field && intra && max_reference.is_some_and(|m| unwrapped <= m) };
         let key = if opens {
             gop += 1;
             max_reference = None;
+            anchor = None;
             p.reference
         } else {
             unwrapped
         };
         max_reference = Some(max_reference.map_or(key, |m| m.max(key)));
+        if p.coding_type != PictureType::B {
+            anchor = Some(key);
+        }
         keys.push((gop, key));
     }
     let mut stored_by_key: Vec<usize> = (0..keys.len()).collect();
