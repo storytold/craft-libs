@@ -2,6 +2,11 @@
 
 Shared nightly-v1 startup and profile-root validation, for use by desktop apps and the launcher.
 
+`launch_arguments` forwards literal filenames, including `--version` and `-V`.
+The parsed launch retains the explicit separator via `passthrough_args_with_launcher_separator`
+for downstream option parsers. A version query instead uses the bare flag, or the
+profile header followed directly by the flag without that separator.
+
 ## Rollout contract
 
 - Call `prepare_launch` before opening any application-owned settings, cache, logs, databases,
