@@ -82,6 +82,7 @@ fn feature_config_indic_breaks_between_aksharas_across_scripts() {
     assert_eq!(offsets("क्\u{200D}षम", &Options::default()), [12], "Devanagari conjunct stays whole");
     assert!(!offsets("अ\u{200D}आ", &Options::default()).contains(&6), "no break immediately after ZWJ");
     assert_eq!(offsets("काअ", &Options::default()), [6], "vowel-mark boundaries remain available");
+    assert!(offsets("క్日本", &Options::default()).contains(&6), "a virama must not suppress a break into another script");
 }
 
 /// Script ranges that are not Indic must not introduce breaks, especially inside dictionary
@@ -97,6 +98,17 @@ fn feature_config_indic_does_not_segment_unrelated_alphabetic_scripts() {
     );
     #[cfg(not(feature = "burmese"))]
     assert!(offsets(myanmar, &Options::default()).is_empty(), "Myanmar stays dictionary-controlled");
+    #[cfg(all(feature = "burmese", feature = "lstm"))]
+    {
+        let text = "မြန်မာဘာသာစကား";
+        let breaks = offsets(text, &Options::default());
+        assert!(
+            breaks.contains(&12),
+            "the word model's break after Burmese ASAT must be preserved; got {breaks:?}, model {:?}, graphemes {:?}",
+            super::complex::word_breaks(text, super::complex::MODEL),
+            text.grapheme_indices(true).map(|(at, _)| at).collect::<Vec<_>>()
+        );
+    }
 
     for (script, text) in [
         ("Cherokee", "\u{AB70}\u{AB71}"),

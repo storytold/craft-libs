@@ -112,16 +112,16 @@ fn breaks_with_words(text: &str, options: &Options, words: Vec<usize>) -> Vec<Br
     for (i, c) in text.char_indices() {
         if i > 0 {
             let grapheme_boundary = graphemes.peek().is_some_and(|&(offset, _)| offset == i);
-            let linked_conjunct = grapheme_boundary && previous_conjunct_link;
-            let indic_boundary = if grapheme_boundary {
+            let (indic_boundary, linked_conjunct) = if grapheme_boundary {
                 let Some((_, grapheme)) = graphemes.next() else { continue };
                 let current_indic = is_indic_akshara(grapheme);
                 let boundary = previous_indic && current_indic && !previous_conjunct_link;
+                let linked = previous_conjunct_link && current_indic;
                 previous_indic = current_indic;
                 previous_conjunct_link = ends_indic_conjunct_link(grapheme);
-                boundary
+                (boundary, linked)
             } else {
-                false
+                (false, false)
             };
             // Both lists are sorted by offset: take the entry for `i` from each, if it has one.
             let uax_here = uax.next_if(|&(o, _)| o == i).map(|(_, op)| op);
@@ -169,7 +169,7 @@ fn ends_indic_conjunct_link(grapheme: &str) -> bool {
                     | 0x0D3B..=0x0D3C
                     | 0x0D4D
                     | 0x0DCA
-                    | 0x1039..=0x103A
+                    | 0x1039
                     | 0x11046
                     | 0x11070
                     | 0x11133..=0x11134
