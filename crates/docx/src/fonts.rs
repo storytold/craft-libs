@@ -6,9 +6,11 @@
 
 use std::collections::{BTreeSet, HashSet};
 
+use std::sync::Arc;
+
 use craft_wordmodel::props::CharProps;
 use craft_wordmodel::walk::each_para;
-use craft_wordmodel::{Document, Paragraph};
+use craft_wordmodel::{Block, Document, Paragraph};
 
 use crate::package::{EMBEDDED_PARTS, EmbeddedManifest};
 
@@ -47,8 +49,25 @@ pub fn used_fonts(doc: &Document) -> Vec<String> {
             take(&l.chr, &mut out);
         }
     }
-    let stories = std::iter::once(&doc.body).chain(doc.parts.values().map(|p| &p.blocks));
-    for b in stories.flat_map(|blocks| blocks.iter()) {
+    // The notes' separators are written into the document too, so the fonts they use are its.
+    let mut stories: Vec<&Vec<Arc<Block>>> = vec![&doc.body];
+    stories.extend(doc.parts.values().map(|p| &p.blocks));
+    // Building blocks are written into the glossary part, so their fonts are the document's too.
+    stories.extend(doc.glossary.iter().map(|block| &block.blocks));
+    for blocks in [
+        &doc.footnote_separators.separator,
+        &doc.footnote_separators.continuation_separator,
+        &doc.footnote_separators.continuation_notice,
+        &doc.endnote_separators.separator,
+        &doc.endnote_separators.continuation_separator,
+        &doc.endnote_separators.continuation_notice,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        stories.push(blocks);
+    }
+    for b in stories.into_iter().flat_map(|blocks| blocks.iter()) {
         if out.len() >= MAX_NAMED_FONTS {
             break;
         }

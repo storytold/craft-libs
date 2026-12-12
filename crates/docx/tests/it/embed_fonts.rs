@@ -87,6 +87,8 @@ fn the_faces_a_font_has_are_written_one_each() {
                 (FontFace::Bold, vec![2u8; 64]),
                 (FontFace::Italic, vec![3u8; 64]),
                 (FontFace::BoldItalic, vec![4u8; 64]),
+                // A repeated face keeps the first file and gets no second element.
+                (FontFace::Regular, vec![5u8; 64]),
             ],
         }],
     );
@@ -97,4 +99,173 @@ fn the_faces_a_font_has_are_written_one_each() {
     }
     assert_eq!(table.matches("<w:embed").count(), 4, "one element per face: {table}");
     assert_eq!(files.keys().filter(|k| k.starts_with("word/fonts/")).count(), 4, "{:?}", files.keys());
+}
+
+const FONT_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/font";
+const FONT_TABLE_CT: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml";
+const OBFUSCATED_FONT_CT: &str = "application/vnd.openxmlformats-officedocument.obfuscatedFont";
+const KEY: &str = "{11111111-1111-1111-1111-111111111111}";
+
+/// Keep `table` and the font parts and relationships `manifest` names in `doc`.
+fn keep(doc: &mut Document, table: &str, manifest: &str, fonts: &[(&str, Vec<u8>)]) {
+    doc.passthrough.insert("word/fontTable.xml".into(), Arc::new(table.as_bytes().to_vec()));
+    for (part, bytes) in fonts {
+        doc.passthrough.insert((*part).into(), Arc::new(bytes.clone()));
+    }
+    doc.passthrough.insert("wordcraft:embedded.parts".into(), Arc::new(manifest.as_bytes().to_vec()));
+}
+
+#[test]
+fn replacing_a_face_keeps_the_others_in_order_and_removes_its_old_payload() {
+    let mut d = doc("Arial");
+    let table = format!(
+        r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:font w:name="Arial"><w:family w:val="swiss"/><w:embedRegular r:id="rId1" w:fontKey="{KEY}"/><w:embedBold r:id="rId2" w:fontKey="{KEY}"/></w:font></w:fonts>"#
+    );
+    let manifest = format!(
+        "P\tword/fontTable.xml\t{FONT_TABLE_CT}\nP\tword/fonts/font1.odttf\t{OBFUSCATED_FONT_CT}\nP\tword/fonts/font2.odttf\t{OBFUSCATED_FONT_CT}\nR\tword/fontTable.xml\trId1\t{FONT_REL}\tword/fonts/font1.odttf\tI\nR\tword/fontTable.xml\trId2\t{FONT_REL}\tword/fonts/font2.odttf\tI\n"
+    );
+    keep(&mut d, &table, &manifest, &[("word/fonts/font1.odttf", vec![1; 64]), ("word/fonts/font2.odttf", vec![2; 64])]);
+
+    assert_eq!(craft_docx::embed_fonts(&mut d, &[FontToEmbed { name: "Arial".into(), faces: vec![(FontFace::Regular, vec![9; 64])] }]), 1);
+    let files = unzip(&craft_docx::write(&d).unwrap());
+    let table = text(&files, "word/fontTable.xml");
+    assert_eq!(table.matches("embedRegular").count(), 1, "{table}");
+    assert_eq!(table.matches("embedBold").count(), 1, "{table}");
+    assert!(table.find("embedRegular").unwrap() < table.find("embedBold").unwrap(), "{table}");
+    assert!(!files.contains_key("word/fonts/font1.odttf"), "{:?}", files.keys());
+    assert!(files.contains_key("word/fonts/font2.odttf") && files.contains_key("word/fonts/font3.odttf"), "{:?}", files.keys());
+    let rels = text(&files, "word/_rels/fontTable.xml.rels");
+    assert!(!rels.contains("rId1") && rels.contains("rId2") && rels.contains("rId3"), "{rels}");
+
+    let back = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+    let fonts = craft_docx::embedded_fonts(&back);
+    assert_eq!(fonts.len(), 2);
+    assert_eq!(fonts[0].data, vec![9; 64]);
+    let old_face: Vec<u8> = (0..64).map(|i| if i < 32 { 19 } else { 2 }).collect();
+    assert_eq!(fonts[1].data, old_face);
+}
+
+#[test]
+fn a_payload_shared_by_a_retained_face_survives_replacement() {
+    let mut d = doc("Arial");
+    let table = format!(
+        r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:font w:name="Arial"><w:embedRegular r:id="rId1" w:fontKey="{KEY}"/><w:embedBold r:id="rId2" w:fontKey="{KEY}"/></w:font></w:fonts>"#
+    );
+    let manifest = format!(
+        "P\tword/fontTable.xml\t{FONT_TABLE_CT}\nP\tword/fonts/font1.odttf\t{OBFUSCATED_FONT_CT}\nR\tword/fontTable.xml\trId1\t{FONT_REL}\tword/fonts/font1.odttf\tI\nR\tword/fontTable.xml\trId2\t{FONT_REL}\tword/fonts/font1.odttf\tI\n"
+    );
+    keep(&mut d, &table, &manifest, &[("word/fonts/font1.odttf", vec![1; 64])]);
+    craft_docx::embed_fonts(&mut d, &[FontToEmbed { name: "Arial".into(), faces: vec![(FontFace::Regular, vec![9; 64])] }]);
+
+    let files = unzip(&craft_docx::write(&d).unwrap());
+    assert!(files.contains_key("word/fonts/font1.odttf") && files.contains_key("word/fonts/font2.odttf"), "{:?}", files.keys());
+    let rels = text(&files, "word/_rels/fontTable.xml.rels");
+    assert!(!rels.contains("rId1") && rels.contains("rId2") && rels.contains("rId3"), "{rels}");
+}
+
+#[test]
+fn a_relationship_id_a_retained_face_still_names_is_kept() {
+    let mut d = doc("Arial");
+    let table = format!(
+        r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:font w:name="Arial"><w:embedRegular r:id="rId1" w:fontKey="{KEY}"/><w:embedBold r:id="rId1" w:fontKey="{KEY}"/></w:font></w:fonts>"#
+    );
+    let manifest = format!(
+        "P\tword/fontTable.xml\t{FONT_TABLE_CT}\nP\tword/fonts/font1.odttf\t{OBFUSCATED_FONT_CT}\nR\tword/fontTable.xml\trId1\t{FONT_REL}\tword/fonts/font1.odttf\tI\n"
+    );
+    keep(&mut d, &table, &manifest, &[("word/fonts/font1.odttf", vec![1; 64])]);
+    craft_docx::embed_fonts(&mut d, &[FontToEmbed { name: "Arial".into(), faces: vec![(FontFace::Regular, vec![9; 64])] }]);
+
+    let files = unzip(&craft_docx::write(&d).unwrap());
+    let table = text(&files, "word/fontTable.xml");
+    assert!(table.contains(r#"<w:embedRegular r:id="rId2""#) && table.contains(r#"<w:embedBold r:id="rId1""#), "{table}");
+    let rels = text(&files, "word/_rels/fontTable.xml.rels");
+    assert!(rels.contains("rId1") && rels.contains("rId2"), "{rels}");
+    assert!(files.contains_key("word/fonts/font1.odttf") && files.contains_key("word/fonts/font2.odttf"), "{:?}", files.keys());
+}
+
+#[test]
+fn an_empty_entry_and_namespace_aliases_stay_valid() {
+    let cases = [
+        (
+            r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:font w:name="Arial"/></w:fonts>"#,
+            "<w:embedRegular r:id=",
+        ),
+        (
+            r#"<?xml version="1.0" encoding="UTF-8"?><x:fonts xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:rel="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><x:font x:name="Arial"/></x:fonts>"#,
+            "<x:embedRegular rel:id=",
+        ),
+        (r#"<fonts xmlns="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><font name="Arial"/></fonts>"#, "<embedRegular r:id="),
+    ];
+    for (table, embed) in cases {
+        let mut d = doc("Arial");
+        d.passthrough.insert("word/fontTable.xml".into(), Arc::new(table.as_bytes().to_vec()));
+        assert_eq!(craft_docx::embed_fonts(&mut d, &[FontToEmbed { name: "Arial".into(), faces: vec![(FontFace::Regular, vec![7; 64])] }]), 1);
+        let bytes = craft_docx::write(&d).unwrap();
+        let written = text(&unzip(&bytes), "word/fontTable.xml");
+        assert!(written.contains(embed), "{written}");
+        let back = craft_docx::read(&bytes).unwrap_or_else(|e| panic!("{e}: {written}"));
+        assert_eq!(craft_docx::embedded_fonts(&back).len(), 1, "{written}");
+    }
+}
+
+#[test]
+fn an_empty_root_and_an_escaped_font_name_are_handled() {
+    let mut d = doc("A&B");
+    d.passthrough.insert(
+        "word/fontTable.xml".into(),
+        Arc::new(r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"#.as_bytes().to_vec()),
+    );
+    assert_eq!(craft_docx::embed_fonts(&mut d, &[FontToEmbed { name: "A&B".into(), faces: vec![(FontFace::Regular, vec![7; 64])] }]), 1);
+    let empty = text(&unzip(&craft_docx::write(&d).unwrap()), "word/fontTable.xml");
+    assert_eq!(empty.matches("<w:font ").count(), 1, "{empty}");
+
+    let mut d = doc("A&B");
+    d.passthrough.insert(
+        "word/fontTable.xml".into(),
+        Arc::new(r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:font w:name="A&amp;B"/></w:fonts>"#.as_bytes().to_vec()),
+    );
+    assert_eq!(craft_docx::embed_fonts(&mut d, &[FontToEmbed { name: "A&B".into(), faces: vec![(FontFace::Regular, vec![7; 64])] }]), 1);
+    let escaped = text(&unzip(&craft_docx::write(&d).unwrap()), "word/fontTable.xml");
+    assert_eq!(escaped.matches("<w:font ").count(), 1, "the existing entry is used: {escaped}");
+    assert_eq!(escaped.matches("embedRegular").count(), 1, "{escaped}");
+}
+
+#[test]
+fn package_controlled_ids_and_part_names_do_not_overflow_or_collide() {
+    let mut d = doc("Arial");
+    let table = format!(
+        r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:font w:name="Arial"><w:embedRegular r:id="rId4294967295" w:fontKey="{KEY}"/></w:font><w:font w:name="Other"><w:embedRegular r:id="rId1" w:fontKey="{KEY}"/></w:font></w:fonts>"#
+    );
+    let manifest = format!(
+        "P\tword/fontTable.xml\t{FONT_TABLE_CT}\nP\tword/fonts/font4294967295.odttf\t{OBFUSCATED_FONT_CT}\nP\tword/fonts/font1.odttf\t{OBFUSCATED_FONT_CT}\nR\tword/fontTable.xml\trId4294967295\t{FONT_REL}\tword/fonts/font4294967295.odttf\tI\nR\tword/fontTable.xml\trId1\t{FONT_REL}\tword/fonts/font1.odttf\tI\n"
+    );
+    keep(&mut d, &table, &manifest, &[("word/fonts/font4294967295.odttf", vec![1; 64]), ("word/fonts/font1.odttf", vec![2; 64])]);
+    craft_docx::embed_fonts(&mut d, &[FontToEmbed { name: "Arial".into(), faces: vec![(FontFace::Regular, vec![9; 64])] }]);
+
+    let files = unzip(&craft_docx::write(&d).unwrap());
+    let table = text(&files, "word/fontTable.xml");
+    assert!(table.contains(r#"<w:embedRegular r:id="rId2""#), "{table}");
+    assert!(files.contains_key("word/fonts/font1.odttf") && files.contains_key("word/fonts/font2.odttf"), "{:?}", files.keys());
+}
+
+#[test]
+fn retained_namespace_valued_attributes_keep_their_prefix_bindings() {
+    let mut d = doc("Arial");
+    let table = r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:ext="http://schemas.microsoft.com/office/word/2010/wordml" mc:Ignorable="ext"><w:font w:name="Other"/></w:fonts>"#;
+    d.passthrough.insert("word/fontTable.xml".into(), Arc::new(table.as_bytes().to_vec()));
+    assert_eq!(craft_docx::embed_fonts(&mut d, &[FontToEmbed { name: "Arial".into(), faces: vec![(FontFace::Regular, vec![7; 64])] }]), 1);
+    let written = text(&unzip(&craft_docx::write(&d).unwrap()), "word/fontTable.xml");
+    assert!(written.contains("xmlns:ext=\"http://schemas.microsoft.com/office/word/2010/wordml\""), "{written}");
+    assert!(written.contains("mc:Ignorable=\"ext\""), "{written}");
+}
+
+#[test]
+fn the_font_inventory_includes_separators_and_glossary_blocks() {
+    let mut d = Document::new();
+    let paragraph = |font: &str| Arc::new(Block::Para(Paragraph::with_text("text", CharProps { font: Some(font.into()), ..Default::default() })));
+    d.footnote_separators.separator = Some(vec![paragraph("Separator Face")]);
+    d.glossary.push(craft_wordmodel::BuildingBlock { blocks: vec![paragraph("Glossary Face")], ..Default::default() });
+    let fonts = craft_docx::used_fonts(&d);
+    assert!(fonts.contains(&"Glossary Face".to_string()));
+    assert!(fonts.contains(&"Separator Face".to_string()));
 }
