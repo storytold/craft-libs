@@ -122,7 +122,7 @@
     {
       "path": "src/content.rs",
       "upstream_sha256": "9e59b2c77b73b36caedacfe80894d1cce7fd6fe6f7438ea24fda2019391a980c",
-      "sha256": "e477e77d7209bc837b045f448b502fcce81047d91b8b27ab49e26a9410e74322"
+      "sha256": "0329a47416f19cd36f8711149027d97c07a393b0025f02ff7e646d303ac384cd"
     },
     {
       "path": "src/data.rs",
@@ -367,7 +367,7 @@
     {
       "path": "src/text/group.rs",
       "upstream_sha256": "28b6b8d98c214d033b6732f1554408032c6f1fb218500570de9e243ade4d5f05",
-      "sha256": "28b6b8d98c214d033b6732f1554408032c6f1fb218500570de9e243ade4d5f05"
+      "sha256": "25fd23beda859efbe2de7f2089442c69933c6113d04498e39af70dd2959e1d64"
     },
     {
       "path": "src/text/mod.rs",
