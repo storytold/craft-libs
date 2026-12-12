@@ -1333,7 +1333,6 @@ fn a_rename_request_runs_the_view_that_takes_it_once() {
     assert!(frame(&mut frames).is_empty(), "a taken request runs it no more");
     request_rename(&frames.ctx, rows_id(), &1_usize);
     frame(&mut frames);
-    drop(frame);
     assert_eq!(began, 1, "the taken request opens the rename field");
 }
 
