@@ -318,8 +318,8 @@ impl<'a> HeaderHook<'a> {
 pub struct DockGroupOutput {
     /// The group's response.
     pub response: Response,
-    /// The panel whose tab was picked this pass (a click, or the overflow menu); the app makes it the group's active
-    /// panel.
+    /// The panel whose tab was picked this pass (a click, the overflow menu, or a context request that opens the tab
+    /// menu on it); the app makes it the group's active panel.
     pub picked: Option<PanelKey>,
     /// The panels whose close button or middle click closed their tab this pass.
     pub closed: Vec<PanelKey>,
@@ -1070,18 +1070,28 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
             self.reported.overflow = *overflow;
         }
         let size = self.size;
+        // The tab menu is the shown panel's, as its rows reach the group's command scope: a context request on a tab
+        // the group does not show (the Menu key or Shift+F10 on a tab the arrows moved to) shows that tab first, as a
+        // right click on it does.
+        let shown = (!self.tab_menu.is_empty()).then(|| shown_tab(self.panels.as_slice(), self.active));
         let (titles, reported) = (&self.panels, &mut self.reported);
+        let pick = |reported: &mut Reported, key: PanelKey| match titles.document_of(key) {
+            Some(document) => reported.picked_document = Some(document),
+            None => reported.picked = Some(key),
+        };
         for event in sent {
             match event {
-                TabEvent::Picked(key) => match titles.document_of(key) {
-                    Some(document) => reported.picked_document = Some(document),
-                    None => reported.picked = Some(key),
-                },
+                TabEvent::Picked(key) => pick(reported, key),
                 TabEvent::Closed(key) => match titles.document_of(key) {
                     Some(document) => reported.closed_documents.push(document),
                     None => reported.closed.push(key),
                 },
-                TabEvent::Menu(request) => reported.menu = Some(request),
+                TabEvent::Menu(request) => {
+                    if shown.is_some_and(|shown| shown != request.key) {
+                        pick(reported, request.key);
+                    }
+                    reported.menu = Some(request);
+                }
                 TabEvent::TornOff(torn) => reported.torn_off = Some(torn),
                 // The strip's empty room is a handle the group is dragged by; a double click on it minimizes the group.
                 TabEvent::EmptyDrag => reported.empty_drag = true,

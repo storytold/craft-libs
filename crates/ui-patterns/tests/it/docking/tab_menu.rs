@@ -11,7 +11,7 @@ use craft_ui::menu::PanelRow;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Pos2, Rect, Ui, Vec2};
+use egui::{Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -170,6 +170,43 @@ fn a_tab_menu_close_row_closes_the_panel() {
     panels.sort_unstable();
     assert_eq!(panels, vec![1, 2], "Close closes the panel of the group the tab sits in");
     assert!(fixture.by_label(HOST_ROW).is_none(), "the menu closed with the row");
+}
+
+/// The tab menu of a tab that is not the shown one is that tab's: its Close row closes the right-clicked panel, and
+/// the group's shown panel stays.
+#[trial]
+fn an_inactive_tab_s_close_row_closes_that_tab() {
+    let (mut fixture, workspace, _flyout, _events) = bed(option_on(), Specs::default(), false, false);
+    let tab = fixture.by_label("Panel 1").expect("the group's second tab");
+    right_click(&mut fixture, tab.center());
+    let close = fixture.by_label("Close").expect("the tab menu's Close row");
+    fixture.click(&close).idle(3);
+    let mut panels: Vec<usize> = workspace.borrow().layout().panels().into_iter().copied().collect();
+    panels.sort_unstable();
+    assert_eq!(panels, vec![0, 2], "Close closes the right-clicked panel and keeps the one that was shown");
+}
+
+/// The tab menu Shift+F10 opens on the focused tab is that tab's, though the arrows moved the keyboard to it without
+/// showing it: its Close row closes the focused panel, and the panel shown before stays.
+#[trial]
+fn the_keyboard_s_tab_menu_is_the_focused_tab_s() {
+    let (mut fixture, workspace, _flyout, _events) = bed(option_on(), Specs::default(), false, false);
+    let focused_name = |fixture: &Fixture| fixture.tree().name_of(fixture.tree().focused_key()).map(str::to_owned);
+    for _ in 0..12 {
+        if focused_name(&fixture).as_deref() == Some("Panel 0") {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).idle(1);
+    }
+    assert_eq!(focused_name(&fixture).as_deref(), Some("Panel 0"), "Tab reaches the docked group's shown tab");
+    fixture.key(Key::ArrowRight, Modifiers::NONE).idle(1);
+    assert_eq!(focused_name(&fixture).as_deref(), Some("Panel 1"), "the arrow moves the keyboard to the second tab");
+    fixture.key(Key::F10, Modifiers::SHIFT).idle(3);
+    let close = fixture.by_label("Close").expect("the tab menu's Close row");
+    fixture.click(&close).idle(3);
+    let mut panels: Vec<usize> = workspace.borrow().layout().panels().into_iter().copied().collect();
+    panels.sort_unstable();
+    assert_eq!(panels, vec![0, 2], "Close closes the focused panel and keeps the one that was shown");
 }
 
 /// The panel menu button keeps the full group menu with the option on: Float is there, and the host's tab rows
