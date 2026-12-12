@@ -180,6 +180,9 @@ pub struct LuminanceNoise {
     pub eps: f32,
     /// The share of Y's difference from the filter that stays.
     pub keep: f32,
+    /// Contrast: the box radii of a wider Gaussian of the filtered Y, and the share of the filtered Y's difference
+    /// from it that is added back; `None` at 0.
+    pub contrast: Option<(Vec<usize>, f32)>,
 }
 
 /// Colour noise reduction: a Gaussian of both chroma planes, with some of the detail kept.
@@ -189,6 +192,9 @@ pub struct ColorNoise {
     pub radii: Vec<usize>,
     /// The share of the chroma's difference from the blur that stays.
     pub keep: f32,
+    /// Smoothness above the middle: the box radii of a wider Gaussian of the reduced chroma, and how far the chroma
+    /// moves to it; `None` at or below the middle.
+    pub smooth: Option<(Vec<usize>, f32)>,
 }
 
 /// Sharpening: Y plus `amount` times its difference from a Gaussian (after noise reduction),
@@ -212,6 +218,9 @@ impl Detail {
         let ps = scale_of(inputs);
         // The controls' documented 0..=100 range: raw values drive the filter radii below.
         let [nl, nld, nc, ncd] = [p.noise_luminance, p.noise_luminance_detail, p.noise_color, p.noise_color_detail].map(|v| v.clamp(0.0, 100.0));
+        // A value outside 0..=100 (or not a number) reads as the slider at rest: 0 and 50. Both ends stay as they are.
+        let at_rest = |v: f32, rest: f32| if (0.0..=100.0).contains(&v) { v } else { rest };
+        let (contrast, smoothness) = (at_rest(p.noise_luminance_contrast, 0.0), at_rest(p.noise_color_smoothness, 50.0));
         // A filter faded to `weight` keeps `1 − weight × (1 − keep)` of the detail it smooths.
         let fade = |keep: f32, weight: f32| 1.0 - weight * (1.0 - keep);
         let luminance = (nl > 0.0)
@@ -224,13 +233,21 @@ impl Detail {
                     radius,
                     eps: ((n * 0.06).powi(2) + 1e-6) * ps * ps,
                     keep: fade(nld / 100.0 * 0.5, weight),
+                    // The contrast comes back from a band three times the filter's radius wide.
+                    contrast: (contrast > 0.0).then(|| (gauss_radii(3.0 * radius as f32), contrast / 100.0 * 0.6 * weight)),
                 })
             })
             .flatten();
         let color = (nc > 0.0)
             .then(|| {
-                let (radii, weight) = scaled_blur((nc / 100.0 * 6.0).max(0.3), ps);
-                (weight >= MIN_WEIGHT).then(|| ColorNoise { radii, keep: fade(ncd / 100.0 * 0.3, weight) })
+                let sigma = (nc / 100.0 * 6.0).max(0.3);
+                let (radii, weight) = scaled_blur(sigma, ps);
+                // Below the middle more of the chroma's own variation stays; above it a blur four times as wide evens
+                // out larger blotches.
+                let lift = ((50.0 - smoothness) / 50.0).max(0.0) * 0.5;
+                let keep = ncd / 100.0 * 0.3;
+                let smooth = (smoothness > 50.0).then(|| (scaled_blur(4.0 * sigma, ps).0, (smoothness - 50.0) / 50.0 * 0.7 * weight));
+                (weight >= MIN_WEIGHT).then(|| ColorNoise { radii, keep: fade(keep + (1.0 - keep) * lift, weight), smooth })
             })
             .flatten();
         let sharpen = (p.sharpen_amount > 0.0)
@@ -374,6 +391,13 @@ mod tests {
         assert!(reach(&small.color.unwrap().radii) < reach(&big.color.unwrap().radii));
         let (bs, ss) = (big.sharpen.unwrap(), small.sharpen.unwrap());
         assert!(reach(&ss.radii) < reach(&bs.radii) && reach(&ss.mask.unwrap().0) <= reach(&bs.mask.unwrap().0));
+        // Contrast and smoothness are parts of their noise reduction, off at their rest values.
+        let both = Detail::new(&cr! { noise_luminance: 40.0, noise_color: 40.0}, &full).unwrap();
+        assert!(both.luminance.unwrap().contrast.is_none() && both.color.unwrap().smooth.is_none());
+        let extra =
+            Detail::new(&cr! { noise_luminance: 40.0, noise_color: 40.0, noise_luminance_contrast: 50.0, noise_color_smoothness: 90.0}, &full)
+                .unwrap();
+        assert!(extra.luminance.unwrap().contrast.is_some() && extra.color.unwrap().smooth.is_some());
     }
 
     #[test]

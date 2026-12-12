@@ -129,8 +129,10 @@ const DETAIL: &[Slider] = &[
     slider!(sharpen_masking, 0.0, 100.0),
     slider!(noise_luminance, 0.0, 100.0),
     slider!(noise_luminance_detail, 0.0, 100.0),
+    slider!(noise_luminance_contrast, 0.0, 100.0),
     slider!(noise_color, 0.0, 100.0),
     slider!(noise_color_detail, 0.0, 100.0),
+    slider!(noise_color_smoothness, 0.0, 100.0),
 ];
 
 /// The Color Grading section's rows below the four wheels.
