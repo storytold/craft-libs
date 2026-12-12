@@ -7,7 +7,7 @@ use crate::runtime::egui::areas::{self};
 use crate::runtime::egui::response;
 use crate::runtime::{keys, pointer};
 use craft_behavior::PointerButton;
-use egui::{Context, Id, Rect, Response};
+use egui::{Context, Id, Pos2, Rect, Response};
 
 /// How a free-standing popup's trigger fires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,7 +18,7 @@ pub enum Trigger {
     /// completes the click is part of that opening.
     Click,
     /// A primary press on the opener toggles, and a secondary click inside it toggles too, hanging the layer from the
-    /// opener as a press does (a pop-up menu button).
+    /// opener as a press does (a pop-up menu button). Keyboard and accessibility activation toggle it too.
     Press,
     /// A context request (right click, the Menu key, AccessKit `ShowContextMenu`) opens.
     Context,
@@ -28,6 +28,14 @@ pub enum Trigger {
     Hold,
     /// Only `PopupHandle::open` and the binding open it.
     Manual,
+}
+
+/// Declares that a context request on the component `id` opens a menu in this pass, so its access node offers the
+/// context menu action, as a `Trigger::Context` opener's does. For a host that answers its controls' requests itself
+/// (a ribbon or a toolbar hangs one menu for every control it records) rather than through an opener on each control.
+/// Call it in each pass that shows the component, after it or before it.
+pub fn offer_context_menu(ctx: &Context, id: Id) {
+    crate::runtime::egui::access::offer_context_menu(ctx, id);
 }
 
 /// A component that opens a free-standing popup, and how. A layer with several openers keeps the first as its
@@ -45,6 +53,10 @@ pub struct Opener {
     pub trigger: Trigger,
     /// Whether the opener was enabled in the pass that recorded it; a disabled opener closes the layer.
     pub enabled: bool,
+    /// Whether any of the opener's rect lay inside its clip in the pass that recorded it. An opener a scroll moved out
+    /// of its view (a submenu row scrolled past its menu's strips) is no longer shown, and closes a layer that hangs
+    /// from its rect as a disabled one does. An opener with no area (no pass laid it out yet) counts as shown.
+    pub(crate) shown: bool,
     /// Where the layer hangs when this opener opened it. `None` hangs it at the opener's rect, or, for a
     /// `Trigger::Context` opener, at the pointer a release opened it at or the rect its key request named.
     pub anchor: Option<Anchor>,
@@ -63,17 +75,34 @@ pub struct Opener {
 }
 
 impl Opener {
+    /// The device-independent screen position of this pass's secondary release that would open
+    /// a context menu on `anchor`. Uses the same layer and anchor bounds as the context trigger,
+    /// including while the press lifecycle still holds capture. Keyboard requests return none.
+    pub fn context_release_at(anchor: &Response) -> Option<Pos2> {
+        if !anchor.enabled() {
+            return None;
+        }
+        pointer::with_pass_pointer(&anchor.ctx, |pass| {
+            pass.frame.as_ref().and_then(|frame| frame.pick_pos.and_then(|pos| context_release_at(anchor, frame, pos)))
+        })
+    }
+
     pub(super) fn new(anchor: &Response, trigger: Trigger) -> Opener {
         // The opener's `Response` carries the press path's verdict, for a root with its own egui widget and for an
         // arena member alike: whether the open press is on it and whether a click released on it.
         let pressed_on = response::is_pressed(anchor);
+        if trigger == Trigger::Context && anchor.enabled() {
+            crate::runtime::egui::access::offer_context_menu(&anchor.ctx, anchor.id);
+        }
         let request = keys::context_request(&anchor.ctx, anchor.id);
-        let (fired, opening, pressed, clicked) = pointer::with_pass_pointer(&anchor.ctx, |pass| {
+        let (fired, opening, pressed, clicked) = pointer::with_pass_raw(&anchor.ctx, |pass| {
             let Some(frame) = pass.frame.as_ref() else { return (false, Opening::Plain, false, false) };
             let inside = frame
                 .pos
                 .is_some_and(|pos| anchor.rect.contains(areas::layer_map(&anchor.ctx, anchor.layer_id).map_or(pos, |map| map.to_layer(pos))));
-            let by_pointer = inside && frame.release == Some(PointerButton::Secondary);
+            // Existing popup triggers keep using the current pointer; the public release query
+            // separately retains the event position when a later move shares this pass.
+            let by_pointer = frame.pos.and_then(|pos| context_release_at(anchor, frame, pos)).is_some();
             // A root opener opens on the primary press inside it, as a pop-up button does, however long the press is
             // then held; a `Click` opener's release completes the click that press began.
             let primary = pressed_on && frame.press.is_some_and(|press| press.button == PointerButton::Primary);
@@ -93,12 +122,16 @@ impl Opener {
             let clicked = trigger == Trigger::Click && frame.release == Some(PointerButton::Primary) && response::pointer_clicked(anchor);
             (fired, opening, pressed_on && pass.primary_down, clicked)
         });
+        // Keyboard and accessibility clicks have no pointer press; their activation must still open the layer.
+        let activated = anchor.enabled() && response::clicked(anchor) && !response::pointer_clicked(anchor);
+        let fired = fired || (activated && matches!(trigger, Trigger::Click | Trigger::Press));
         Opener {
             id: anchor.id,
             rect: anchor.rect,
             layer: anchor.layer_id,
             trigger,
             enabled: anchor.enabled(),
+            shown: !anchor.rect.is_positive() || anchor.interact_rect.is_positive(),
             anchor: None,
             others: Vec::new(),
             fired,
@@ -125,14 +158,23 @@ impl Opener {
     }
 }
 
-/// Whether a secondary-button release lands inside `response`'s rect in this pass: the secondary click a
+// The pointer branch of a context opener, shared with hosts that handle a distant release themselves.
+fn context_release_at(anchor: &Response, frame: &pointer::PointerFrame, pos: Pos2) -> Option<Pos2> {
+    (frame.release == Some(PointerButton::Secondary)
+        && anchor.rect.contains(areas::layer_map(&anchor.ctx, anchor.layer_id).map_or(pos, |map| map.to_layer(pos)))
+        && areas::layer_at(&anchor.ctx, pos).is_some_and(|at| areas::within_layer(&anchor.ctx, at, anchor.layer_id)))
+    .then_some(pos)
+}
+
+/// Whether a secondary-button release lands inside `response`'s rect, where its clip shows it, in this pass: the secondary click a
 /// `Trigger::Press` opener opens on.
 pub(super) fn secondary_release_in(response: &Response) -> bool {
-    pointer::with_pass_pointer(&response.ctx, |pass| {
+    pointer::with_pass_raw(&response.ctx, |pass| {
         pass.frame.as_ref().is_some_and(|frame| {
             frame.release == Some(PointerButton::Secondary)
                 && frame.pos.is_some_and(|pos| {
-                    response.rect.contains(areas::layer_map(&response.ctx, response.layer_id).map_or(pos, |map| map.to_layer(pos)))
+                    areas::layer_at(&response.ctx, pos) == Some(response.layer_id)
+                        && response.interact_rect.contains(areas::layer_map(&response.ctx, response.layer_id).map_or(pos, |map| map.to_layer(pos)))
                 })
         })
     })
@@ -168,8 +210,9 @@ pub(crate) fn anchor_floor(overlay: &Overlay) -> f32 {
 }
 
 /// The least width of the layer the content runs in ([`anchor_floor`]), which a layer's container gives its regions:
-/// a content-sized collection in the layer is at least this wide, so its rows fill the layer. 0 outside a layer.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// a content-sized collection in the layer is at least this wide, so its rows fill the layer. 0 outside a layer, and
+/// inside a row or grid, whose children share the layer's width.
+#[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
 pub(crate) struct LayerFloor(pub(crate) f32);
 
 impl crate::runtime::env::EnvValue for LayerFloor {

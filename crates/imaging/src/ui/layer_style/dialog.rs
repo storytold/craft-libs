@@ -5,22 +5,22 @@ use std::collections::HashMap;
 
 use craft_color_ui::gradient::GradientStops;
 use craft_theme::{Srgba, TypeRole};
-use craft_ui::contract::{CommandSet as _, Entry, NoValue, Outcome, Pattern, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{CommandSet as _, Entry, NoValue, Outcome, Pages, Pattern, Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Divider, Text};
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::patterns::presets::PresetRow;
+use craft_ui::patterns::presets::{PresetFns, PresetSource};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::requests::ColorRequest;
+use craft_ui::text::RangeAlert;
 use egui::{Response, Ui};
 
 use super::blending::{BlendingInput, blending_page};
-use super::contour::SharedSampler;
-use super::contour::{ContourAction, ContourRequest, ContourWords};
+use super::contour::{ContourAction, ContourRequest, ContourSampler};
 use super::labels::LayerStyleWords;
 use super::list::{LayerStyleCommand, ListAction, effect_list};
-use super::page::{PageInput, StyleOp, effect_page, push_edit, set_edit};
-use super::styles::{StylePresets, styles_page};
-use craft_behavior::EditEvents;
+use super::page::{PageInput, effect_page, push_edit};
+use super::styles::styles_page;
+use craft_behavior::{EditEvent, EditEvents, Mixed};
 
 use crate::layer_style::{Contour, EffectId, EffectKind, EffectSpec, LayerStyle, LayerStyleDraft, LayerStylePage, StyleParams, StyleValue};
 
@@ -64,6 +64,8 @@ pub struct LayerStyleOutput {
     /// first one): the instance, the parameter's key and the value. It is not an edit:
     /// [`apply_view`](LayerStyleOutput::apply_view) writes it into the draft without an undo step.
     pub fill_default: Option<(EffectId, String, StyleValue)>,
+    /// A typed Bevel & Emboss value was clamped, with the editing stop the alert should return to.
+    pub range_alert: Option<(RangeAlert, egui::Id)>,
 }
 
 impl Outcome for LayerStyleOutput {
@@ -96,14 +98,16 @@ impl LayerStyleOutput {
 /// preview.
 ///
 /// - The list ([`LayerStyleCommand`] holds its `+` and `−` keys): Styles, Blending Options, the effects, with muted
-///   names for effects that are off and dimmed rows for absent ones.
+///   names for effects that are off and dimmed rows for absent ones. Under it its bar adds an effect through the fx
+///   menu, moves the effect the page shows among those of its kind and deletes it; [`LayerStyleOutput::edit`] carries
+///   what they did to the style, like any other list action.
 /// - A page change is reported in [`LayerStyleOutput::page`] and drawn once the host has applied it. The page drawn in
 ///   the pass of a click is the one the click left, so its fields see their focus loss and commit what was typed
 ///   before the page changes.
 /// - The page title is the effect's name, plain. New Style… and the Preview check box are the host's, in the button
 ///   column under OK and Cancel (Photoshop's place), the check over [`LayerStyleDraft::preview`].
-/// - The Styles page ([`StylePresets`]), the Blending Options page, or an effect page drawn from the kind's
-///   [`EffectSpec`].
+/// - The Styles page ([`style_presets`](Self::style_presets)), the Blending Options page, or an effect page drawn from
+///   the kind's [`EffectSpec`].
 /// - Use Global Light: on an effect that uses it, the Angle edits the shared light angle of every such effect
 ///   ([`LayerStyleDraft::set_param`]).
 ///
@@ -123,10 +127,11 @@ pub struct LayerStyleDialog<'a> {
     specs: Option<&'a [EffectSpec]>,
     blend_keys: Option<&'a HashMap<String, String>>,
     blend_modes: &'a [Entry<String>],
-    patterns: &'a [PresetRow<String>],
+    blending_options_modes: Option<&'a [Entry<String>]>,
+    patterns: Option<&'a PresetSource<'a, String>>,
     user_contours: &'a [Contour],
-    sampler: Option<SharedSampler>,
-    style_presets: Option<StylePresets<'a>>,
+    sampler: Option<ContourSampler>,
+    style_presets: Option<&'a PresetSource<'a, String>>,
     gradient_presets: &'a [(String, GradientStops)],
 }
 
@@ -141,7 +146,8 @@ impl<'a> LayerStyleDialog<'a> {
             specs: None,
             blend_keys: None,
             blend_modes: &[],
-            patterns: &[],
+            blending_options_modes: None,
+            patterns: None,
             user_contours: &[],
             sampler: None,
             style_presets: None,
@@ -176,9 +182,15 @@ impl<'a> LayerStyleDialog<'a> {
         self
     }
 
+    /// Overrides the blend-mode entries on the Blending Options page only.
+    pub fn blending_options_modes(mut self, modes: &'a [Entry<String>]) -> Self {
+        self.blending_options_modes = Some(modes);
+        self
+    }
+
     /// The patterns Pattern Overlay offers, keyed by the pattern's key.
-    pub fn patterns(mut self, patterns: &'a [PresetRow<String>]) -> Self {
-        self.patterns = patterns;
+    pub fn patterns(mut self, patterns: &'a PresetSource<'a, String>) -> Self {
+        self.patterns = Some(patterns);
         self
     }
 
@@ -190,19 +202,14 @@ impl<'a> LayerStyleDialog<'a> {
 
     /// The host's interpolation of a contour's points: the output of every input level through the points, so the
     /// contour fields draw the curve the engine renders; a monotone cubic by default.
-    pub fn sampler(mut self, sample: impl Fn(&[[f32; 2]]) -> Vec<f32> + Send + Sync + 'static) -> Self {
-        self.sampler = Some(std::sync::Arc::new(sample));
+    pub fn sampler(mut self, sample: ContourSampler) -> Self {
+        self.sampler = Some(sample);
         self
     }
 
-    /// [`sampler`](Self::sampler) as the host keeps it: `None` for the default.
-    pub(super) fn shared_sampler(mut self, sampler: Option<SharedSampler>) -> Self {
-        self.sampler = sampler;
-        self
-    }
-
-    /// The Styles page's presets; without them the page shows only its title.
-    pub fn style_presets(mut self, presets: StylePresets<'a>) -> Self {
+    /// The Styles page's presets, keyed by the preset's name and painted by the source's thumbnail painter; without
+    /// them the page shows only its title.
+    pub fn style_presets(mut self, presets: &'a PresetSource<'a, String>) -> Self {
         self.style_presets = Some(presets);
         self
     }
@@ -217,6 +224,7 @@ impl<'a> LayerStyleDialog<'a> {
             specs,
             blend_keys,
             blend_modes,
+            blending_options_modes,
             patterns,
             user_contours,
             sampler,
@@ -225,7 +233,6 @@ impl<'a> LayerStyleDialog<'a> {
         } = self;
         let env = Env::of(ui);
         let words = env.words::<LayerStyleWords>();
-        let contour_words = env.words::<ContourWords>();
         let units = env.units();
         let base: Cow<'_, [EffectSpec]> = match specs {
             Some(specs) => Cow::Borrowed(specs),
@@ -239,31 +246,54 @@ impl<'a> LayerStyleDialog<'a> {
             }
             None => &base,
         };
+        let none = PresetSource::new((), PresetFns::new(|_, _| Vec::new()));
+        let patterns = patterns.unwrap_or(&none);
         let mut work = Work { next: draft.clone(), edit: EditEvents::new(), extras: Extras::default() };
         let title = page_title(draft.page, draft, &words);
         let name = label.as_str().to_owned();
         let shown = Row::new().label(label.clone()).show(ui, |ui, _| {
             let list = Stack::new().command_scope(LayerStyleCommand::SCOPE).show(ui, |ui, cx| effect_list(ui, cx, draft, specs, &words, &units));
-            if let Some(action) = list.inner.flatten() {
-                work.list_action(action, specs, draft, &name);
-            }
             Divider::vertical().show(ui);
             Stack::new().label(title.clone()).show(ui, |ui, _| {
                 let page = PageEnv {
                     draft,
                     specs,
                     blend_modes,
+                    blending_options_modes: blending_options_modes.unwrap_or(blend_modes),
                     patterns,
                     user_contours,
-                    sampler: sampler.as_ref(),
+                    sampler,
                     gradient_presets,
                     channel_names,
                     words: &words,
-                    contour_words: &contour_words,
                     units: &units,
                 };
-                work.page(ui, &page, style_presets.as_ref());
+                // Every page the list can open takes its turn in one place as large as the largest, so a page switch
+                // neither moves nor resizes the dialog. An effect not added yet is measured with a fresh instance.
+                let mut fresh = draft.clone();
+                let mut keys = vec![PageKey(LayerStylePage::Styles, false), PageKey(LayerStylePage::Blending, false)];
+                for kind in EffectKind::ALL {
+                    let present: Vec<EffectId> = draft.style.instances(kind).collect();
+                    if present.is_empty() {
+                        let defaults = specs.iter().find(|spec| spec.kind == kind).map(|spec| spec.defaults.clone()).unwrap_or_default();
+                        keys.push(PageKey(LayerStylePage::Effect(fresh.add_instance(kind, &defaults)), true));
+                    } else {
+                        keys.extend(present.into_iter().map(|id| PageKey(LayerStylePage::Effect(id), false)));
+                    }
+                }
+                let fresh_env = PageEnv { draft: &fresh, ..page };
+                // A hidden page is measured only: what it reports goes to a spare that nothing reads.
+                let mut spare = Work { next: draft.clone(), edit: EditEvents::new(), extras: Extras::default() };
+                let current = PageKey(draft.page, false);
+                Pages::new("layer-style-pages", &keys, &current).show(ui, |ui, key| match *key {
+                    shown if shown == current => work.page(ui, &page, style_presets, shown.0),
+                    PageKey(hidden, false) => spare.page(ui, &page, style_presets, hidden),
+                    PageKey(hidden, true) => spare.page(ui, &fresh_env, style_presets, hidden),
+                });
             });
+            if let Some(actions) = list.inner {
+                work.list_actions(actions, specs, &name);
+            }
         });
         let Work { next, edit, extras } = work;
         LayerStyleOutput {
@@ -278,6 +308,7 @@ impl<'a> LayerStyleDialog<'a> {
             contour_action: extras.contour_action,
             edit_contour: extras.edit_contour,
             fill_default: extras.fill_default,
+            range_alert: extras.range_alert,
         }
     }
 
@@ -328,18 +359,23 @@ impl<'a> LayerStyleDialog<'a> {
     }
 }
 
+/// A page the body can show, and whether it is an effect not added yet, measured on a draft with a fresh instance.
+#[derive(Clone, Copy, PartialEq, Hash)]
+struct PageKey(LayerStylePage, bool);
+
 /// What the page needs besides the draft's view state.
+#[derive(Clone, Copy)]
 struct PageEnv<'a> {
     draft: &'a LayerStyleDraft,
     specs: &'a [EffectSpec],
     blend_modes: &'a [Entry<String>],
-    patterns: &'a [PresetRow<String>],
+    blending_options_modes: &'a [Entry<String>],
+    patterns: &'a PresetSource<'a, String>,
     user_contours: &'a [Contour],
-    sampler: Option<&'a SharedSampler>,
+    sampler: Option<ContourSampler>,
     gradient_presets: &'a [(String, GradientStops)],
     channel_names: &'a [String],
     words: &'a LayerStyleWords,
-    contour_words: &'a ContourWords,
     units: &'a craft_ui::runtime::env::Units,
 }
 
@@ -353,6 +389,7 @@ struct Extras {
     contour_action: Option<ContourAction>,
     edit_contour: Option<ContourRequest>,
     fill_default: Option<(EffectId, String, StyleValue)>,
+    range_alert: Option<(RangeAlert, egui::Id)>,
 }
 
 /// The pass's working copy of the draft, for the view state the pass changes, and what the pass reported.
@@ -363,46 +400,65 @@ struct Work {
 }
 
 impl Work {
-    /// Applies a list action to the copy (its view state: the page an added effect opens on) and records its change to
-    /// the style as the pass's edit.
-    fn list_action(&mut self, action: ListAction, specs: &[EffectSpec], draft: &LayerStyleDraft, label: &str) {
-        let op = match action {
-            ListAction::Select(page) => {
-                self.next.page = page;
-                return;
+    /// Apply the list's edits together, on top of any field edit the page reported on losing focus.
+    fn list_actions(&mut self, actions: Vec<ListAction>, specs: &[EffectSpec], label: &str) {
+        if actions.is_empty() {
+            return;
+        }
+        if let Some(style) = self.edit.landed() {
+            self.next.style = style.clone();
+        }
+        let before = self.next.style.clone();
+        let defaults = |kind| specs.iter().find(|spec| spec.kind == kind).map(|spec| spec.defaults.clone()).unwrap_or_default();
+        for action in actions {
+            match action {
+                ListAction::Select(page) => self.next.page = page,
+                ListAction::Check(id, on) => {
+                    if self.next.style.effect(id).is_some_and(|effect| effect.on != on) {
+                        self.next.toggle(id);
+                    }
+                }
+                ListAction::CheckAbsent(kind, on) => {
+                    let present = self.next.style.instances(kind).next();
+                    match (present, on) {
+                        (None, true) => {
+                            self.next.add_instance(kind, &defaults(kind));
+                        }
+                        (Some(id), false) => self.next.remove_instance(id),
+                        _ => {}
+                    }
+                }
+                ListAction::Add(kind) => {
+                    self.next.add_instance(kind, &defaults(kind));
+                }
+                ListAction::Copy(id) => self.next.copy_instance(id),
+                ListAction::Remove(id) => self.next.remove_instance(id),
+                ListAction::Move(id, by) => {
+                    self.next.move_instance(id, by);
+                }
+                ListAction::OpenOn(kind) => self.next.open_on(kind),
             }
-            ListAction::Toggle(id) => {
-                self.next.toggle(id);
-                StyleOp::Toggle(id)
-            }
-            ListAction::Add(kind) => {
-                let defaults = specs.iter().find(|spec| spec.kind == kind).map(|spec| spec.defaults.clone()).unwrap_or_default();
-                self.next.add_instance(kind, &defaults);
-                StyleOp::Add { kind, defaults }
-            }
-            ListAction::Remove(id) => {
-                self.next.remove_instance(id);
-                StyleOp::Remove(id)
-            }
-        };
-        push_edit(&mut self.edit, set_edit(&draft.style, &op, label));
+        }
+        if self.next.style != before {
+            self.edit.push(EditEvent::set(Mixed::Same(before), self.next.style.clone(), label.into(), None));
+        }
     }
 
-    /// Draws the page of the pass; its controls add their edits to the pass's.
-    fn page(&mut self, ui: &mut Ui, env: &PageEnv<'_>, presets: Option<&StylePresets<'_>>) {
+    /// Draws `page`; its controls add their edits to the pass's.
+    fn page(&mut self, ui: &mut Ui, env: &PageEnv<'_>, presets: Option<&PresetSource<'_, String>>, page: LayerStylePage) {
         let (words, draft) = (env.words, env.draft);
-        let instance = match draft.page {
+        let instance = match page {
             LayerStylePage::Effect(id) => draft.style.effect(id).cloned(),
             _ => None,
         };
-        match (draft.page, instance) {
+        match (page, instance) {
             (LayerStylePage::Blending, _) => {
                 Text::new(words.blending_options.clone()).role(TypeRole::Title).show(ui);
                 let input = BlendingInput {
                     style: &draft.style,
                     blend_if_channel: self.next.blend_if_channel,
                     channel_names: env.channel_names,
-                    blend_modes: env.blend_modes,
+                    blend_modes: env.blending_options_modes,
                 };
                 let out = blending_page(ui, &input);
                 push_edit(&mut self.edit, out.edit);
@@ -423,7 +479,6 @@ impl Work {
                     sampler: env.sampler,
                     gradient_presets: env.gradient_presets,
                     words,
-                    contour_words: env.contour_words,
                     units: env.units,
                 };
                 let out = effect_page(ui, &input);
@@ -434,6 +489,9 @@ impl Work {
                 self.extras.make_default = out.make_default.map(|params| (instance.kind, params));
                 self.extras.reset_to_default = out.reset_to_default.then_some(id);
                 self.extras.fill_default = out.fill_default.map(|(key, value)| (id, key, value));
+                if instance.kind == EffectKind::BevelEmboss {
+                    self.extras.range_alert = out.range_alert;
+                }
             }
             (LayerStylePage::Effect(_), None) => {}
             (LayerStylePage::Styles, _) => {

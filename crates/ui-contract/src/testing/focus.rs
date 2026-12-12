@@ -50,6 +50,11 @@ pub fn access_request(kind: AccessActionKind, target: Id) -> Event {
     fixture::access_request(kind, target)
 }
 
+/// An AccessKit action request for the node of `target`, a part's node included, to send among other events of a pass.
+pub fn access_request_on(kind: AccessActionKind, target: &crate::testing::Target) -> Event {
+    fixture::access_request_node(kind, target.node)
+}
+
 /// An AccessKit `SetValue` request of `value` for the node of `target`.
 pub fn set_value(target: Id, value: f64) -> Event {
     fixture::access_set_value(target, value)
@@ -77,7 +82,13 @@ pub fn push_scope(ctx: &Context, id: Id, policy: FocusPolicy, label: Option<Arc<
 
 /// Marks the stops registered from here on in the innermost open scope as its body's.
 pub fn begin_body(ctx: &Context) {
-    focus::begin_body(ctx);
+    focus::begin_body(ctx, Id::NULL);
+}
+
+/// Ends the body [`begin_body`] marked: the stops registered from here on in the innermost open scope are its end
+/// region's and footer's.
+pub fn end_body(ctx: &Context) {
+    focus::end_body(ctx, Id::NULL);
 }
 
 /// Closes the innermost open scope.
@@ -152,10 +163,15 @@ pub fn activated_member(ctx: &Context, root: Id) -> Option<Id> {
 
 /// Registers an AccessKit node so a request that targets it reaches `owner`.
 pub fn register_node(ctx: &Context, node: Id, owner: Id, part: Option<PartRef>, focusable: bool) {
-    keys::register_node(ctx, node, owner, part, focusable);
+    keys::register_node(ctx, node, owner, part, focusable, false);
 }
 
 /// The rect `id`'s context request of this pass opens at, when it made one.
 pub fn context_request(ctx: &Context, id: Id) -> Option<Rect> {
     keys::context_request(ctx, id)
+}
+
+/// The stops the running pass registered so far, in order: each stop's component and the roving group it is in.
+pub fn pass_stop_groups(ctx: &Context) -> Vec<(Id, Option<Id>)> {
+    focus::with(ctx, |state| state.stops.iter().map(|rec| (rec.stop.id, rec.stop.group)).collect())
 }

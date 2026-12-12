@@ -7,14 +7,14 @@
 
 use super::DockSizes;
 use super::drop::{self, Arrangement};
-use crate::contract::{Common, Component, Container, ContainerProps, Cx, NoValue, Outcome, Pad, Role, Sizing};
+use crate::contract::{Common, Component, Container, ContainerProps, Cx, Mount, NoValue, Outcome, Pad, Role, ShellPane, Sizing};
 use crate::runtime::env::AppValues;
 use crate::style::{ComponentStyle, StyleCx};
 use craft_behavior::{Metrics, Sense};
 use egui::Response;
 
-#[cfg(feature = "testing")]
-mod stories;
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
 
 /// The style of a dock root: the docking sizes of its drop bands, columns, groups and floating windows. Colours,
 /// surfaces and shapes belong to the parts the pattern assembles.
@@ -79,7 +79,7 @@ impl<'a, T: 'static> DockRoot<'a, T> {
     pub fn new(take_drop: impl for<'b, 'c> FnMut(&'b mut Cx<'c, DockRoot<'a, T>>) -> Option<T> + 'a) -> Self {
         DockRoot {
             common: Common::new(),
-            props: ContainerProps::new().sizing(Sizing::Fill).pad(Pad::None),
+            props: ContainerProps::new().mount(Mount::Pane(ShellPane::new("dock-root"))).sizing(Sizing::Fill).pad(Pad::None),
             take_drop: Box::new(take_drop),
             dropped: None,
             shows: None,

@@ -38,12 +38,12 @@ pub const PATH_OPTIONS_COLOR_KEY: &str = "pathOptions.color";
 
 /// The pen's Path Options, persisted by the app with its preferences (Photoshop's Pen gear popover). Serialised in
 /// camelCase; unknown fields are ignored and missing ones take their defaults.
-#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize, craft_ui::contract::PlainData)]
 #[serde(default, rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct PathOptionsSettings {
-    /// The Pen's rubber band from the last anchor to the pointer. Off by default, as Photoshop. The Curvature mode
-    /// always draws its preview curve.
+    /// The Pen's rubber band: the segment the next click adds, from the last anchor to where the click puts its
+    /// anchor. Off by default, as Photoshop. The Curvature mode always draws its preview curve.
     pub rubber_band: bool,
     /// The path colour as sRGB bytes; `None` uses the overlay line colour. Paths with a colour of their own (a layer
     /// colour) keep it.
@@ -51,6 +51,24 @@ pub struct PathOptionsSettings {
     /// The path line's width in pixels, within [`THICKNESS_RANGE`](Self::THICKNESS_RANGE); `None` uses the theme's
     /// medium line.
     pub thickness: Option<f32>,
+    /// The anchor's size in points; `None` uses the theme's.
+    pub anchor_size: Option<f32>,
+    /// How the direction handles' ends are drawn.
+    pub handles: HandleStyle,
+}
+
+/// How the direction handles' ends are drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, craft_ui::contract::PlainData)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum HandleStyle {
+    /// Filled ends.
+    #[default]
+    Solid,
+    /// Hollow ends.
+    Hollow,
+    /// Large ends.
+    Large,
 }
 
 impl PathOptionsSettings {

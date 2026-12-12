@@ -33,7 +33,11 @@ pub enum DraftKind {
     #[default]
     Mixed,
     /// The Polygonal Lasso: each click adds a vertex, ⇧ (without ⌥) puts it in the nearest of
-    /// eight directions from the last vertex, and a drag with ⌥ held draws freehand.
+    /// eight directions from the last vertex, and a drag with ⌥ held draws freehand. A vertex is
+    /// set where the button goes up: a drag without ⌥ carries the pressed vertex to the release,
+    /// and after an ⌥ part the release sets the next vertex. ⇧ or ⌥ held at the first press sets
+    /// the operation only: until it is released and pressed again it neither snaps nor draws
+    /// freehand.
     Polygonal,
 }
 
@@ -51,13 +55,24 @@ pub struct DraftReach {
     /// an aiming radius: a vertex placed further away is the next vertex, however short the
     /// segment).
     pub same_point: f64,
+    /// `close` is a square around the first vertex, up to and including `close` on each axis,
+    /// instead of a circle (the Polygonal Lasso's 7 x 7 pixel zone). See [`square`](Self::square).
+    pub square: bool,
 }
 
 impl DraftReach {
     /// A reach closing within `close` screen points of the first vertex and treating a press
     /// within `same_point` of the last vertex as the same click.
     pub const fn new(close: f64, same_point: f64) -> Self {
-        Self { close, same_point }
+        Self { close, same_point, square: false }
+    }
+
+    /// The same reach with the first vertex's zone a square: a press up to `close` screen points
+    /// off it on both axes closes. As the round zone, the square shrinks to a quarter of the
+    /// outline's narrower side on screen when that is smaller, so a small outline's corners stay
+    /// vertices.
+    pub const fn square(self) -> Self {
+        Self { square: true, ..self }
     }
 }
 
@@ -97,7 +112,7 @@ pub enum DraftEvent {
     /// added, the pointer moved. The tool repaints.
     Changed,
     /// The outline is done and the draft is empty again. `points` has 3 or more points (an
-    /// outline with fewer gives [`Cancelled`](Self::Cancelled)); `straight` holds the indices of
+    /// outline with fewer gives [`Cancelled`](Self::Cancelled) or [`ClosedLine`](Self::ClosedLine)); `straight` holds the indices of
     /// the points whose incoming segment is straight (an ⌥-click or a polygon vertex), for a path
     /// that keeps them straight (the Freeform Pen).
     #[non_exhaustive]
@@ -107,8 +122,17 @@ pub enum DraftEvent {
         /// Indices of the points whose incoming segment is straight.
         straight: Vec<usize>,
     },
+    /// A [`DraftKind::Polygonal`] outline of exactly 2 points closed (Enter, a double-click): a
+    /// line that encloses no area. The Polygonal Lasso commits it as an empty selection, as the
+    /// reference does; the other kinds report [`Cancelled`](Self::Cancelled) for it.
+    #[non_exhaustive]
+    ClosedLine {
+        /// The outline's 2 points.
+        points: Vec<Point>,
+    },
     /// The outline was dropped: Esc, the last vertex retracted, a document change, or a close
-    /// with fewer than 3 points. The tool reports nothing to the app.
+    /// with fewer than 3 points (2 for [`DraftKind::Polygonal`] give
+    /// [`ClosedLine`](Self::ClosedLine)). The tool reports nothing to the app.
     Cancelled,
 }
 
@@ -126,7 +150,8 @@ pub enum DraftEvent {
 ///   (a click count of 2);
 /// - [`retract`](Self::retract) on Backspace or Delete with no modifier, and on a secondary click
 ///   for [`DraftKind::Polygonal`], only while [`takes_retract`](Self::takes_retract) (the tool
-///   keeps those keys from Edit › Clear then);
+///   keeps those keys from Edit › Clear then); the Lasso calls
+///   [`retract_clicked`](Self::retract_clicked), which keeps the freehand part;
 /// - [`cancel`](Self::cancel) on Esc, a tool change or the window losing focus.
 ///
 /// Every input is in document units; the close radii are screen points ([`DraftReach`]) over the
@@ -141,14 +166,25 @@ pub struct OutlineDraft {
     points: Vec<Point>,
     /// Indices into `points` whose incoming segment is straight.
     straight: Vec<usize>,
+    /// Indices into `points` placed by a click in straight-segment mode or where ⌥ went down with the button held:
+    /// the corners [`retract_clicked`](Self::retract_clicked) removes.
+    clicked: Vec<usize>,
+    /// Where the button last went up in straight-segment mode.
+    last_release: Option<Point>,
+    /// Mixed: [`retract_clicked`](Self::retract_clicked) has removed corners since the last release, so releasing ⌥
+    /// closes the outline through [`last_release`](Self::last_release), as the reference application does.
+    retracted: bool,
     /// The pointer's last sample: the rubber band's free end.
     cursor: Option<Point>,
     /// The primary button is down.
     down: bool,
     /// Straight segments are on (Mixed: ⌥ latched; Polygonal: always, except during an ⌥-drag).
     polygonal: bool,
-    /// ⌥ was held at the press that began the outline and has not been released since.
+    /// ⌥ was held at the press that began the outline (as the operation's key) and has not been released since.
     alt_from_press: bool,
+    /// Polygonal: ⇧ was held at the press that began the outline (as the operation's key) and has not been released
+    /// since, so it doesn't snap.
+    shift_from_press: bool,
     /// The document key the outline began under.
     document: Option<u64>,
     /// A ⇧ freehand drag's line: where it began and the unit direction it locked to (the nearest of eight).
@@ -156,6 +192,9 @@ pub struct OutlineDraft {
     /// Whether ⇧ holds a freehand drag to one line (the Freeform Pen); the Lasso's ⇧ at the press adds to the
     /// selection and its drag stays free.
     locks_shift_drag: bool,
+    /// Polygonal, button down: the index of the last point, the vertex that follows the pointer until the release
+    /// sets it (`None` after an ⌥ part and with the button up).
+    following: Option<usize>,
 }
 
 impl OutlineDraft {
@@ -166,13 +205,18 @@ impl OutlineDraft {
             reach,
             points: Vec::new(),
             straight: Vec::new(),
+            clicked: Vec::new(),
+            last_release: None,
+            retracted: false,
             cursor: None,
             down: false,
             polygonal: false,
             alt_from_press: false,
+            shift_from_press: false,
             document: None,
             lock: None,
             locks_shift_drag: false,
+            following: None,
         }
     }
 
@@ -210,12 +254,13 @@ impl OutlineDraft {
     /// - No outline: one begins at `at` ([`DraftEvent::Started`]). [`DraftKind::Mixed`]: ⌥ held
     ///   with `has_selection` false starts straight segments and drops ⌥ from the intent; ⌥ held
     ///   with a selection stays in the intent (subtract) and the outline is freehand.
-    ///   [`DraftKind::Polygonal`]: the press is the first vertex, and ⌥ with `has_selection`
-    ///   false is dropped from the intent too.
+    ///   [`DraftKind::Polygonal`]: the press is the first vertex (the release may carry it,
+    ///   [`release`](Self::release)), and ⌥ with `has_selection` false is dropped from the intent too.
     /// - An open outline of 3 or more points: a press near the first point, or within
     ///   `reach.same_point / zoom` of the last, closes it ([`DraftEvent::Closed`]). Near the first
     ///   point is within a quarter of the narrower side of the outline's box on screen, at least 1
-    ///   and at most `reach.close` screen points, so a small outline's corners stay vertices.
+    ///   and at most `reach.close` screen points, so a small outline's corners stay vertices
+    ///   ([`near_start`](Self::near_start): on both axes with [`DraftReach::square`]).
     /// - Otherwise, in straight-segment mode (Mixed with ⌥ latched, Polygonal): the press adds a
     ///   vertex and its index goes into [`straight`](Self::straight) ([`DraftEvent::Changed`]).
     ///   With ⇧ (Polygonal: without ⌥) the vertex goes to the nearest of eight directions from the
@@ -239,7 +284,9 @@ impl OutlineDraft {
                 DraftKind::Mixed => alt_starts_straight,
                 DraftKind::Polygonal => true,
             };
-            self.alt_from_press = self.kind == DraftKind::Mixed && intent.alt;
+            self.alt_from_press = matches!(self.kind, DraftKind::Mixed | DraftKind::Polygonal) && intent.alt;
+            self.shift_from_press = self.kind == DraftKind::Polygonal && intent.shift;
+            self.following = (self.kind == DraftKind::Polygonal).then_some(0);
             return Some(DraftEvent::Started { intent });
         }
         if self.kind == DraftKind::Mixed
@@ -247,6 +294,7 @@ impl OutlineDraft {
         {
             return Some(closed);
         }
+        let at = self.held(at);
         if self.hits_start(at) {
             return self.close();
         }
@@ -256,8 +304,11 @@ impl OutlineDraft {
         let vertex = self.shift_step(at);
         self.cursor = Some(vertex);
         self.down = true;
+        self.following = None;
         if self.append(vertex) {
             self.straight.push(self.points.len() - 1);
+            self.clicked.push(self.points.len() - 1);
+            self.following = (self.kind == DraftKind::Polygonal).then(|| self.points.len() - 1);
         }
         Some(DraftEvent::Changed)
     }
@@ -265,7 +316,8 @@ impl OutlineDraft {
     /// The pointer moved to `at` with the button down. Freehand and Mixed: the point is added
     /// (a freehand point, not in [`straight`](Self::straight)); Mixed with ⇧ places it on the
     /// horizontal, vertical or 45° line through the previous point. Polygonal: added only while ⌥
-    /// is held (an ⌥-drag draws freehand); otherwise only the rubber band follows. Returns
+    /// is held (an ⌥-drag draws freehand); otherwise the vertex the release will set follows the
+    /// pointer ([`release`](Self::release)). Returns
     /// [`DraftEvent::Changed`] when the outline or the rubber band moved.
     pub fn drag(&mut self, at: DraftPoint) -> Option<DraftEvent> {
         if !self.down {
@@ -274,12 +326,14 @@ impl OutlineDraft {
         if !self.is_open() || !at.at.x.is_finite() || !at.at.y.is_finite() {
             return None;
         }
-        let point = if self.kind != DraftKind::Polygonal || at.mods.alt {
+        let at = self.held(at);
+        let point = if self.kind == DraftKind::Polygonal && !at.mods.alt {
+            self.follow(at)
+        } else {
+            self.following = None;
             let point = self.drag_step(at);
             self.append(point);
             point
-        } else {
-            at.at
         };
         self.cursor = Some(point);
         Some(DraftEvent::Changed)
@@ -333,6 +387,18 @@ impl OutlineDraft {
         Some(DraftEvent::Changed)
     }
 
+    /// `at` with the Polygonal keys held since the first press taken out: ⇧ or ⌥ that set the operation there neither
+    /// snaps nor draws freehand until it is released (which this sample may show) and pressed again.
+    fn held(&mut self, at: DraftPoint) -> DraftPoint {
+        if self.kind != DraftKind::Polygonal {
+            return at;
+        }
+        self.shift_from_press &= at.mods.shift;
+        self.alt_from_press &= at.mods.alt;
+        let mods = Mods { shift: at.mods.shift && !self.shift_from_press, alt: at.mods.alt && !self.alt_from_press, ..at.mods };
+        DraftPoint { mods, ..at }
+    }
+
     /// Where a new point of `at` goes: with ⇧, on the horizontal, vertical or 45° line through the previous point
     /// ([`polygon_step`]), for a Mixed draft's every point and a Polygonal vertex placed without ⌥; `at` itself
     /// otherwise, and for the first point.
@@ -349,39 +415,81 @@ impl OutlineDraft {
         }
     }
 
+    /// Moves the vertex the release will set to `at` ([`shift_step`](Self::shift_step) from the vertex before it), adding
+    /// it first after an ⌥ part; a vertex that lands on the one before it is dropped. Returns where it went.
+    fn follow(&mut self, at: DraftPoint) -> Point {
+        let Some(index) = self.following.filter(|&i| i + 1 == self.points.len()) else {
+            let vertex = self.shift_step(at);
+            if self.append(vertex) {
+                self.straight.push(self.points.len() - 1);
+                self.clicked.push(self.points.len() - 1);
+                self.following = Some(self.points.len() - 1);
+            }
+            return vertex;
+        };
+        self.points.pop();
+        let vertex = self.shift_step(at);
+        if self.points.last() == Some(&vertex) {
+            self.straight.retain(|&i| i < index);
+            self.clicked.retain(|&i| i < index);
+            self.following = None;
+        } else {
+            self.points.push(vertex);
+        }
+        vertex
+    }
+
     /// The pointer moved to `at` with the button up: only the rubber band follows, to where a click would place the
     /// point (`shift_step`); hover moves never become vertices. [`DraftEvent::Changed`] while an outline is open.
     pub fn hover(&mut self, at: DraftPoint) -> Option<DraftEvent> {
         if !self.is_open() || !at.at.x.is_finite() || !at.at.y.is_finite() {
             return None;
         }
+        let at = self.held(at);
         self.cursor = Some(self.shift_step(at));
         Some(DraftEvent::Changed)
     }
 
     /// The primary button went up at `at`. Freehand: closes. Mixed: closes unless straight
-    /// segments are on (then the outline waits for the next click). Polygonal: the outline
-    /// waits. A release that closes an outline of fewer than 3 points cancels it.
+    /// segments are on (then the outline waits for the next click). Polygonal: without ⌥ the
+    /// release sets a vertex at `at` (the pressed one, carried there; after an ⌥ part a new one),
+    /// so a click without movement keeps its vertex; then the outline waits. A release that
+    /// closes an outline of fewer than 3 points cancels it.
     pub fn release(&mut self, at: DraftPoint) -> Option<DraftEvent> {
         if !self.is_open() || !self.down {
             return None;
         }
+        let at = self.held(at);
         self.down = false;
         self.lock = None;
-        if at.at.x.is_finite() && at.at.y.is_finite() {
+        let finite = at.at.x.is_finite() && at.at.y.is_finite();
+        if finite {
             self.cursor = Some(at.at);
         }
+        if self.kind == DraftKind::Polygonal && finite && !at.mods.alt {
+            self.cursor = Some(self.follow(at));
+        }
+        self.following = None;
         if self.polygonal {
+            self.retracted = false;
+            self.last_release = finite.then_some(at.at);
             return Some(DraftEvent::Changed);
         }
         self.close()
     }
 
-    /// The held modifiers changed. Mixed only: ⌥ pressed after the press (or pressed again after
+    /// The held modifiers changed. Mixed: ⌥ pressed after the press (or pressed again after
     /// being released, when it was held at the press) turns straight segments on; with the
     /// button down the pointer's position is first added as a vertex. ⌥ released with the button
-    /// up closes the outline; with the button down freehand drawing goes on.
+    /// up closes the outline, after [`retract_clicked`](Self::retract_clicked) through the point of the last release
+    /// (the reference application's close; Backspace took it off the drawn outline but not off the close); with the
+    /// button down freehand drawing goes on. Polygonal: a release
+    /// of ⇧ or ⌥ held since the first press gives the key its drawing role back; nothing is reported.
     pub fn mods_changed(&mut self, mods: Mods) -> Option<DraftEvent> {
+        if self.kind == DraftKind::Polygonal {
+            self.held(DraftPoint::new(Point::ZERO, mods, 1.0));
+            return None;
+        }
         if self.kind != DraftKind::Mixed || !self.is_open() {
             return None;
         }
@@ -391,14 +499,21 @@ impl OutlineDraft {
         let was = self.polygonal;
         let now = mods.alt && !self.alt_from_press;
         if was && !now && !self.down {
+            if self.retracted
+                && let Some(release) = self.last_release
+                && self.append(release)
+            {
+                self.straight.push(self.points.len() - 1);
+            }
             return self.close();
         }
         if !was
             && now
             && self.down
             && let Some(cursor) = self.cursor
+            && self.append(cursor)
         {
-            self.append(cursor);
+            self.clicked.push(self.points.len() - 1);
         }
         self.polygonal = now;
         (was != now).then_some(DraftEvent::Changed)
@@ -418,19 +533,64 @@ impl OutlineDraft {
         self.points.pop();
         let len = self.points.len();
         self.straight.retain(|&i| i < len);
+        self.clicked.retain(|&i| i < len);
+        Some(DraftEvent::Changed)
+    }
+
+    /// The Lasso's retract: as [`retract`](Self::retract), except that a [`DraftKind::Mixed`] outline loses only its
+    /// clicked corners, newest first. The last one goes with the freehand points drawn after it (releasing ⌥ afterwards
+    /// still closes through the last release: [`mods_changed`](Self::mods_changed)); once none is left,
+    /// the freehand part and the start point stay and the call changes nothing (`None`), as in the reference
+    /// application. An outline that is down to its start point alone (begun in straight-segment mode with ⌥ and nothing
+    /// selected, or begun freehand with no freehand point drawn before its corners) has no freehand part to keep, so
+    /// its start point still cancels. The other kinds retract as [`retract`](Self::retract) does.
+    pub fn retract_clicked(&mut self) -> Option<DraftEvent> {
+        if self.kind != DraftKind::Mixed || !self.takes_retract() || self.points.len() <= 1 {
+            return self.retract();
+        }
+        let corner = self.clicked.last().copied().filter(|&i| i > 0 && i < self.points.len())?;
+        self.points.truncate(corner);
+        self.straight.retain(|&i| i < corner);
+        self.clicked.retain(|&i| i < corner);
+        self.retracted = true;
         Some(DraftEvent::Changed)
     }
 
     /// Closes an open outline (Enter, a double-click): [`DraftEvent::Closed`] with 3 or more
-    /// points, else [`DraftEvent::Cancelled`]. `None` with no outline.
+    /// points, [`DraftEvent::ClosedLine`] with 2 for [`DraftKind::Polygonal`], else
+    /// [`DraftEvent::Cancelled`]. `None` with no outline.
     pub fn close(&mut self) -> Option<DraftEvent> {
         if !self.is_open() {
             return None;
         }
         let points = std::mem::take(&mut self.points);
         let straight = std::mem::take(&mut self.straight);
+        self.clicked.clear();
         self.reset();
-        Some(if points.len() >= 3 { DraftEvent::Closed { points, straight } } else { DraftEvent::Cancelled })
+        Some(match points.len() {
+            3.. => DraftEvent::Closed { points, straight },
+            2 if self.kind == DraftKind::Polygonal => DraftEvent::ClosedLine { points },
+            _ => DraftEvent::Cancelled,
+        })
+    }
+
+    /// A press at `at` that ends the outline with it (the Polygonal Lasso's ⌘-click): the press's vertex
+    /// (where a plain click would place it) is added as the last one and the outline
+    /// closes, as [`close`](Self::close) does. A press that would close anyway (on the first or the last point) adds
+    /// nothing. `None` with no outline, with the button down or for a point that isn't finite.
+    pub fn close_at(&mut self, at: DraftPoint) -> Option<DraftEvent> {
+        if !self.is_open() || self.down || !at.at.x.is_finite() || !at.at.y.is_finite() {
+            return None;
+        }
+        let at = self.held(at);
+        if !self.hits_start(at) {
+            let vertex = self.shift_step(at);
+            if self.append(vertex) {
+                self.straight.push(self.points.len() - 1);
+                self.clicked.push(self.points.len() - 1);
+            }
+        }
+        self.close()
     }
 
     /// Drops an open outline: [`DraftEvent::Cancelled`]; `None` with no outline.
@@ -461,15 +621,33 @@ impl OutlineDraft {
         Some([*self.points.last()?, self.cursor?])
     }
 
-    /// Whether a press at `at` would close the outline (the tool's close cursor or ring): the
-    /// same test as [`press`](Self::press).
+    /// Whether a press at `at` would close the outline: the same test as [`press`](Self::press).
     fn hits_start(&self, at: DraftPoint) -> bool {
         if self.points.len() < 3 {
             return false;
         }
         let zoom = at.zoom.max(0.01);
-        let near = |q: Point, reach: f64| (q - at.at).hypot() < reach / zoom;
-        near(self.points[0], self.close_reach(zoom)) || self.points.last().is_some_and(|&last| near(last, self.reach.same_point))
+        self.near_start(at) || self.points.last().is_some_and(|&last| (last - at.at).hypot() < self.reach.same_point / zoom)
+    }
+
+    /// Whether `at` is near the first vertex of an outline of 3 or more points, where a press
+    /// closes it (the tool's close cursor): within the close reach ([`press`](Self::press)), a
+    /// circle or, with [`DraftReach::square`], a square.
+    pub fn near_start(&self, at: DraftPoint) -> bool {
+        if self.points.len() < 3 {
+            return false;
+        }
+        let zoom = at.zoom.max(0.01);
+        let reach = self.close_reach(zoom) / zoom;
+        let off = at.at - self.points[0];
+        if self.reach.square {
+            // A thousandth of a screen point over the reach, so an offset of exactly the reach counts after the
+            // screen-to-document round trip in `f32` screen points.
+            let reach = reach + 1e-3 / zoom;
+            off.x.abs() <= reach && off.y.abs() <= reach
+        } else {
+            off.hypot() < reach
+        }
     }
 
     /// The reach of a press on the first point, in screen points: a quarter of the narrower side of the outline's
@@ -513,10 +691,15 @@ impl OutlineDraft {
     fn reset(&mut self) {
         self.points.clear();
         self.straight.clear();
+        self.clicked.clear();
+        self.last_release = None;
+        self.retracted = false;
         self.cursor = None;
         self.down = false;
         self.polygonal = false;
         self.alt_from_press = false;
+        self.shift_from_press = false;
         self.lock = None;
+        self.following = None;
     }
 }

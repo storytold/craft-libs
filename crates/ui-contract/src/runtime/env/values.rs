@@ -1,4 +1,4 @@
-//! The library values the env carries: scale, motion policy and arena id.
+//! The library values the env carries: scale, motion policy, arena id and the component set.
 
 use super::EnvValue;
 use craft_behavior::{ColumnKey, MotionMode};
@@ -71,6 +71,19 @@ impl Default for AltCodePages {
     }
 }
 
+/// The digits that start an Alt code on Windows and Linux when typed with Alt held.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AltCodeKeys {
+    /// The keypad digits and the top-row digits.
+    #[default]
+    AllDigits,
+    /// The keypad digits only, the ones Windows composes codes from. A top-row Alt+digit stays a key press: the app's
+    /// shortcuts can take it, and a focused text field types the digit's own text. A keypad digit starts or extends a
+    /// code also when a chord of the key target or a capture (`keys::capture`) claims its Alt+digit.
+    Keypad,
+}
+
 /// The motion mode in effect, carried in `Env.motion`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -130,18 +143,50 @@ pub enum RowPressed {
 /// takes a box wider than its line, a select fits its widest entry up to a field length, a rule shows only with the
 /// member after it, and a row too long for its room narrows its last units first. A layer or pane opened from the bar
 /// starts without it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
 #[doc(hidden)]
 pub struct InBar(pub bool);
 
 impl EnvValue for InBar {
+    const AFFECTS_STYLE: bool = true;
+
     fn root() -> Self {
         InBar(false)
     }
+
+    fn style_hash(&self) -> Option<u64> {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.hash(&mut hasher);
+        Some(hasher.finish())
+    }
 }
 
+impl super::StyleValue for InBar {}
+
+/// The component set: an app sets it on its root (`RootEnv::set`) and a container may set another for its subtree
+/// (`Overrides::values`); every window, layer and popup opened inside takes the scope's. A component with variants
+/// reads it in `style` (`StyleCx::set`) and maps it to one of them. It is in the style key, so a change restyles as a
+/// theme or density change does.
+impl EnvValue for craft_theme::ComponentSet {
+    const AFFECTS_STYLE: bool = true;
+
+    fn root() -> Self {
+        craft_theme::ComponentSet::default()
+    }
+
+    fn style_hash(&self) -> Option<u64> {
+        use std::hash::Hasher as _;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.hash(&mut hasher);
+        Some(hasher.finish())
+    }
+}
+
+impl super::StyleValue for craft_theme::ComponentSet {}
+
 /// Where a shell pane sits.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum PaneEdge {
     /// What the edge panes leave.

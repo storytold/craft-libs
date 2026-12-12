@@ -156,6 +156,14 @@ fn update_shape(shape: &mut Map<String, Value>, s: &ShapeSeed) {
 }
 
 fn update_app(app: &mut Map<String, Value>, o: &AppOverrides) {
+    match o.controls {
+        crate::values::ControlDerivation::Preserve => {
+            app.remove("controls");
+        }
+        crate::values::ControlDerivation::Distinct => {
+            app.insert("controls".to_owned(), "distinct".into());
+        }
+    }
     mode_maps(app, &o.pins);
     section(app, "high_contrast", |hc| mode_maps(hc, &o.high_contrast));
     // An app without its own shape writes none: the theme's applies.

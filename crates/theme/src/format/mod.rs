@@ -17,7 +17,10 @@ mod sizes;
 mod validate;
 mod write;
 
+#[cfg(test)]
+pub(crate) use parse::CYCLE_SEARCHES;
 pub use parse::parse;
+pub(crate) use parse::parse_builtin;
 
 /// Reads an app's size overrides: [`AppSizes::parse`](crate::AppSizes::parse).
 pub fn parse_app_sizes(bytes: &[u8]) -> Result<crate::AppSizes, FormatErrors> {

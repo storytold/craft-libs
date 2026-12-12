@@ -30,10 +30,13 @@ pub struct Frames {
     commands: CommandInput,
     /// The modifiers the app holds down for the user in every following frame.
     latched: craft_keymap::Mods,
+    /// The window that shows the app's own modal in every following frame.
+    app_modal: Option<egui::ViewportId>,
     tree: Option<AccessTree>,
+    platform_tree: Option<AccessTree>,
     ime: Option<fixture::ImeSeen>,
     copied: Vec<String>,
-    opened: Vec<(String, bool)>,
+    opened: Vec<crate::runtime::open::OpenRequest>,
     texts: Vec<fixture::PaintedText>,
     bounds: Vec<egui::Rect>,
     overshoot: Vec<f32>,
@@ -75,6 +78,11 @@ impl Frames {
     /// 800 by 600, so a press anywhere in the room lands inside the window.
     pub fn screen(&mut self, room: Vec2) {
         self.screen = room.max(Self::SCREEN);
+    }
+
+    /// The size of the egui screen rect in every following frame, exactly `size`: a window smaller than the default.
+    pub fn window(&mut self, size: Vec2) {
+        self.screen = size;
     }
 
     /// A fresh context with the runtime installed.
@@ -130,7 +138,9 @@ impl Frames {
             host: None,
             commands: CommandInput::new(),
             latched: craft_keymap::Mods::NONE,
+            app_modal: None,
             tree: None,
+            platform_tree: None,
             ime: None,
             copied: Vec::new(),
             opened: Vec::new(),
@@ -158,7 +168,7 @@ impl Frames {
     }
 
     fn input(&self) -> FrameInput {
-        let input = FrameInput::new(self.root.clone()).commands(self.commands.clone()).latched(self.latched);
+        let input = FrameInput::new(self.root.clone()).commands(self.commands.clone()).latched(self.latched).app_modal(self.app_modal);
         match &self.host {
             Some(host) => input.host(host.clone()),
             None => input,
@@ -173,6 +183,12 @@ impl Frames {
     /// The modifiers the app holds down for the user in every following frame.
     pub fn latched(&mut self, mods: craft_keymap::Mods) {
         self.latched = mods;
+    }
+
+    /// The window in which the app's own egui code shows a modal in every following root frame (`FrameInput::app_modal`).
+    /// A child-window frame from `frame_in_viewport` uses the value the last root frame took.
+    pub fn app_modal(&mut self, viewport: Option<egui::ViewportId>) {
+        self.app_modal = viewport;
     }
 
     /// The command input every following frame is given.
@@ -199,6 +215,12 @@ impl Frames {
             ui(root);
         });
         passes
+    }
+
+    /// One frame with `events`, as [`frame`](Self::frame); returns whether the frame sent a window a close command.
+    pub fn frame_closing(&mut self, events: Vec<Event>, ui: impl FnMut(&mut Ui)) -> bool {
+        set_input(&self.ctx, self.input());
+        self.run(egui::ViewportId::ROOT, events, ui)
     }
 
     /// One frame with no `set_input`, as an app that never calls it would drive it: the root values and the
@@ -246,6 +268,22 @@ impl Frames {
         self.files.dropped = names.iter().map(|name| (*name).to_owned()).collect();
     }
 
+    /// The hovering files drop on the window in the next frame as a web page drops them, with neither path nor bytes:
+    /// the page reads the file `name` asynchronously, and its `bytes` arrive after that frame. The fixture opens the read
+    /// in the drop frame and posts the file into the file inbox after it, as the wasm read does; the pass after it
+    /// delivers the drop once.
+    pub fn read_dropped(&mut self, name: &str, bytes: &[u8]) {
+        self.files.hovered.clear();
+        self.files.read.push((name.to_owned(), bytes.to_vec()));
+    }
+
+    /// The hovering files drop on the window in the next frame as a browser on the desktop hands a file over: by the
+    /// relative name `name`, which locates no file, with its `bytes` at hand.
+    pub fn drop_with_bytes(&mut self, name: &str, bytes: &[u8]) {
+        self.files.hovered.clear();
+        self.files.given.push((name.to_owned(), bytes.to_vec()));
+    }
+
     /// Keeps the clock still: a frame no longer moves it on, so time passes only where a test calls
     /// [`advance`](Self::advance). Held-pointer repeats, hover delays and animations then wait for the test.
     pub fn still_clock(&mut self) {
@@ -289,7 +327,23 @@ impl Frames {
             self.told = self.modifiers;
             events.insert(0, fixture::modifiers_changed(self.modifiers));
         }
-        let files = fixture::OsFiles { hovered: self.files.hovered.clone(), dropped: std::mem::take(&mut self.files.dropped) };
+        // A real pointer button event carries the modifiers held as it happens, and a new press reads its event's
+        // modifiers (F-144): a generated press or release that names none (`pointer::press`) carries the held ones.
+        if self.modifiers != egui::Modifiers::NONE {
+            for event in &mut events {
+                if let Event::PointerButton { modifiers, .. } = event
+                    && *modifiers == egui::Modifiers::NONE
+                {
+                    *modifiers = self.modifiers;
+                }
+            }
+        }
+        let files = fixture::OsFiles {
+            hovered: self.files.hovered.clone(),
+            dropped: std::mem::take(&mut self.files.dropped),
+            read: std::mem::take(&mut self.files.read),
+            given: std::mem::take(&mut self.files.given),
+        };
         let mut result = fixture::run_frame(&self.ctx, self.time, self.screen, self.pixels_per_point, viewport, events, files, ui);
         match &mut self.paint {
             Some(Recorded(paint)) => {
@@ -303,6 +357,7 @@ impl Frames {
         self.cursor_image = result.cursor_image;
         self.repaint_delay = result.repaint_delay;
         self.tree = result.tree;
+        self.platform_tree = result.platform_tree;
         self.ime = result.ime;
         self.copied = result.copied;
         self.opened.extend(result.opened);
@@ -322,8 +377,8 @@ impl Frames {
         &self.copied
     }
 
-    /// Every URL the frames so far asked to open, in order, each with whether it asked for a new tab.
-    pub fn opened(&self) -> &[(String, bool)] {
+    /// Every open request the frames so far made, in order.
+    pub fn opened(&self) -> &[crate::runtime::open::OpenRequest] {
         &self.opened
     }
 
@@ -342,15 +397,26 @@ impl Frames {
         &self.overshoot
     }
 
-    /// The AccessKit tree the last frame produced.
+    /// The AccessKit tree the last frame produced, each node's bounds as the runtime laid it out.
     pub fn tree(&mut self) -> AccessTree {
         self.tree.take().unwrap_or_else(AccessTree::none)
+    }
+
+    /// The AccessKit tree the last frame gave the platform: each node's bounds clamped into the clip it shows under,
+    /// as assistive technology hit-tests them.
+    pub fn platform_tree(&mut self) -> AccessTree {
+        self.platform_tree.take().unwrap_or_else(AccessTree::none)
     }
 
     /// The wait the last frame asked for before the next pass: `Duration::ZERO` for an immediate repaint,
     /// `None` when it asked for none.
     pub fn repaint_delay(&self) -> Option<Duration> {
         (self.repaint_delay != Duration::MAX).then_some(self.repaint_delay)
+    }
+
+    /// Whether the last frame asked for the next one: an immediate repaint, or a running animation's next frame.
+    pub fn next_frame_asked(&self) -> bool {
+        self.repaint_delay <= crate::runtime::egui::repaint::NEXT_FRAME
     }
 
     /// Whether anything asked for a pass since the last frame ended.

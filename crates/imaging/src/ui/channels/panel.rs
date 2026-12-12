@@ -20,9 +20,9 @@ use craft_ui::runtime::memory::Remember as _;
 use egui::Ui;
 
 use super::footer::{ChannelDrag, show_footer};
-use super::labels::{ChannelsWords, shortcut_numbers};
+use super::labels::{ChannelsWords, chord_text, shortcut_numbers};
 use super::menu::{ChannelsCommands, lands, show_row_menu};
-use super::model::{ChannelKind, ChannelRow, ChannelsEvent, ChannelsOutput, targeted_row};
+use super::model::{ChannelKind, ChannelRow, ChannelsEvent, ChannelsOutput, targeted_for_delete, targeted_row};
 use super::rows::{EYE, NAME, RowContext, ThumbHost, channel_row};
 
 /// What the panel keeps between passes, in its root slot: the row the last context request opened the menu on.
@@ -93,7 +93,7 @@ impl<K: Clone> ItemSource<K> for Order<'_, K> {
 ///   [`Rename`](ChannelsEvent::Rename).
 /// - **Drag**: alpha and spot rows reorder, before or after another one or before Quick Mask
 ///   ([`Reorder`](ChannelsEvent::Reorder); Cmd/Ctrl+] and [ too). Any row drops on the footer's New and Load buttons,
-///   and an alpha or spot row on Delete; a drop acts on the row grabbed.
+///   and a deletable row on Delete. A drop acts on the row grabbed.
 /// - **Menus**: a right-click or the Menu key opens the row's context menu; [`panel_rows`](super::panel_rows) is the
 ///   panel menu's fixed list, each command greyed by [`states`](super::states).
 /// - **Right to left**: the list and the footer mirror; the chord sits at the trailing end.
@@ -104,13 +104,15 @@ pub struct ChannelsPanel<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'stati
     rows: &'a [ChannelRow<K>],
     thumbnails: Option<ThumbHost<'a, K>>,
     thumbnail_size: ThumbSize,
+    upright_spot_labels: bool,
     rename: Option<K>,
+    shortcut_labels: Option<Vec<Option<String>>>,
 }
 
 impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> ChannelsPanel<'a, K> {
     /// The panel showing `rows` in their order.
     pub fn new(rows: &'a [ChannelRow<K>]) -> Self {
-        Self { rows, thumbnails: None, thumbnail_size: ThumbSize::Medium, rename: None }
+        Self { rows, thumbnails: None, thumbnail_size: ThumbSize::Medium, upright_spot_labels: false, rename: None, shortcut_labels: None }
     }
 
     /// The thumbnail cache and the app's source of the channels' pictures, keyed by the rows' keys. Without it the
@@ -127,6 +129,20 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> ChannelsPanel<'a,
         self
     }
 
+    /// Shows spot labels upright when the host lists them as the document's process inks.
+    pub fn upright_spot_labels(mut self, upright: bool) -> Self {
+        self.upright_spot_labels = upright;
+        self
+    }
+
+    /// The shortcut text each row shows at its trailing end, in row order, in place of the panel's own numbering
+    /// (composite 2, then 3…9): `None` leaves a row without one. Rows past the end of `labels` show none, and labels
+    /// past the last row are ignored. The panel only displays them; the host's keymap still owns the keys.
+    pub fn shortcut_labels(mut self, labels: Vec<Option<String>>) -> Self {
+        self.shortcut_labels = Some(labels);
+        self
+    }
+
     /// Opens the rename field of the row `key` in this pass, as Rename Channel… in a menu does; the app calls it in
     /// the pass it handles its own rename command. Rows that don't rename (composite, colour, Quick Mask, layer mask)
     /// ignore it.
@@ -137,13 +153,15 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> ChannelsPanel<'a,
 
     /// Draws the panel over the available rect.
     pub fn show(self, ui: &mut Ui) -> ChannelsOutput<K> {
-        let Self { rows, thumbnails, thumbnail_size, rename } = self;
+        let Self { rows, thumbnails, thumbnail_size, upright_spot_labels, rename, shortcut_labels } = self;
         let env = Env::of(ui);
         let words = env.words::<ChannelsWords>();
         let list = ui.scope_id().with("channels-rows");
         let events: RefCell<Vec<ChannelsEvent<K>>> = RefCell::new(Vec::new());
         let ctx = ui.ctx().clone();
-        let row_cx = RowContext { rows, numbers: shortcut_numbers(rows), thumbs: thumbnails, size: thumbnail_size, words: &words };
+        let mut shortcuts = shortcut_labels.unwrap_or_else(|| shortcut_numbers(rows).into_iter().map(|n| n.and_then(chord_text)).collect());
+        shortcuts.resize(rows.len(), None);
+        let row_cx = RowContext { rows, shortcuts, thumbs: thumbnails, size: thumbnail_size, upright_spot_labels, words: &words };
 
         let shown = Stack::new()
             .fill()
@@ -154,7 +172,7 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> ChannelsPanel<'a,
                 events.borrow_mut().extend(out);
             })
             .show(ui, |ui, stack| {
-                let mods = craft_ui::runtime::pointer::frame(&ctx).mods;
+                let mods = craft_ui::runtime::pointer::mods(&ctx);
                 while let Some((command, _)) = stack.take_command::<ChannelsCommands>() {
                     match (command, targeted_row(rows)) {
                         (ChannelsCommands::RenameChannel, Some(row)) if row.kind.renames() => request_rename(&ctx, list, &row.key),
@@ -172,7 +190,7 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> ChannelsPanel<'a,
                 let lead = targeted_row(rows).map(|row| row.key.clone());
                 let mut selection = Selection::new(rows.iter().filter(|row| row.targeted).map(|row| row.key.clone()).collect(), lead.clone(), lead);
                 let kinds: Vec<(K, ChannelKind)> = rows.iter().map(|row| (row.key.clone(), row.kind)).collect();
-                let payload_kinds = kinds.clone();
+                let payload_rows: Vec<K> = rows.iter().map(|row| row.key.clone()).collect();
                 let kind_of = |key: &K| kinds.iter().find(|(k, _)| k == key).map(|(_, kind)| *kind);
                 let columns = vec![
                     ColumnSpec::toggle(EYE, Label::Empty, ToggleColumn::sweepable()).icon(IconId::new("eye")),
@@ -198,8 +216,7 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> ChannelsPanel<'a,
                         lands(&remaining, insert.saturating_sub(moved_before))
                     })
                     .drag_payload(move |drag: &ListDrag<K>| {
-                        let kind = payload_kinds.iter().find(|(key, _)| *key == drag.grabbed).map(|(_, kind)| *kind)?;
-                        Some(ChannelDrag { list: drag.list, grabbed: drag.grabbed.clone(), kind })
+                        payload_rows.contains(&drag.grabbed).then(|| ChannelDrag { list: drag.list, grabbed: drag.grabbed.clone() })
                     })
                     .show_items(ui, &order, &mut |_key, item| {
                         let at = item.at;
@@ -243,7 +260,7 @@ fn map_events<K: Clone + PartialEq>(
     let kind_of = |key: &K| rows.iter().find(|row| &row.key == key).map(|row| row.kind);
     for event in list {
         match event {
-            CollectionEvent::Selection(SelectionChange::Set(keys)) => {
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                 if let Some(key) = keys.last() {
                     events.push(ChannelsEvent::Target { key: key.clone(), extend: keys.len() > 1 });
                 }
@@ -264,7 +281,11 @@ fn map_events<K: Clone + PartialEq>(
             }
             CollectionEvent::Reorder(edit) => events.push(ChannelsEvent::Reorder(edit)),
             CollectionEvent::Delete(keys) => {
-                for key in keys.into_iter().filter(|key| kind_of(key).is_some_and(ChannelKind::moves)) {
+                let delete_color = matches!(
+                    keys.as_slice(),
+                    [key] if targeted_for_delete(rows).is_some_and(|row| &row.key == key && row.can_delete_color())
+                );
+                for key in keys.into_iter().filter(|key| delete_color || kind_of(key).is_some_and(ChannelKind::moves)) {
                     events.push(ChannelsEvent::Command { command: ChannelsCommands::Delete, key: Some(key) });
                 }
             }

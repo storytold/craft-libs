@@ -8,7 +8,7 @@
 
 use super::layout::Around;
 use super::words::TileWords;
-use super::{BadgeKind, BadgeSlot, BadgeVisibility, CaptionPlace, TileBadge, TileFlag, TileMark, TileStatus};
+use super::{BadgeKind, BadgeSlot, BadgeVisibility, CaptionPlace, CaptionType, CardText, TileBadge, TileFlag, TileMark, TileStatus};
 use crate::buttons::IconButton;
 use crate::choice::{Checkbox, ChoiceWords, Rating};
 use crate::contract::{
@@ -17,14 +17,19 @@ use crate::contract::{
 };
 use crate::display::{Badge, Picture};
 use crate::list::{RowThumb, ThumbAspect, ThumbPaint, ToggleState};
-use crate::primitives::{ContentPainterCx, IconSpec, PaintShape, StrokeWidth, TextRun, Wrap};
+use crate::primitives::{ContentPainterCx, DataWidth, HAlign, IconSpec, PaintShape, RectSide, StrokePlace, StrokeWidth, TextRun, Wrap};
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{Label, Units};
-use crate::style::{ComponentStyle, Corners, DataColor, Flags, IconLook, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, UiTokens};
-use craft_behavior::{AccessAction, AccessData, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, PressPhase, Proposal, Roving, Sense};
+use crate::style::{
+    ComponentStyle, Corners, DataColor, Flags, FocusLook, IconLook, RuleKind, StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook,
+    SurfaceStyle, TextLook, UiTokens,
+};
+use craft_behavior::{
+    AccessAction, AccessData, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, PartRef, PressPhase, Proposal, Roving, Sense,
+};
 use craft_keymap::Mods;
 use craft_theme::variant::{Emphasis, Tone};
-use craft_theme::{Rgba, Srgba, Stateful, States, TypeRole, Variant, over};
+use craft_theme::{Opacity, Rgba, Srgba, Stateful, States, TypeRole, Variant, over};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2};
 
 /// Stars a rating has.
@@ -46,8 +51,83 @@ pub enum TilePartEvent {
     },
     /// The pointer is over the picture: how far across it, from the reading start, 0 to 1.
     Scrub(f32),
-    /// An activation of the corner action ([`Tile::corner_action`]).
-    CornerAction,
+    /// An activation of the `i`-th hover action ([`Tile::action`]), counted from 0 in the order added.
+    Action(usize),
+}
+
+/// Where a tile's hover actions sit.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TileActionPlace {
+    /// In the picture's end-top corner.
+    #[default]
+    Corner,
+    /// Below the caption, with the check above the picture and a selection fill across the tile.
+    Band,
+}
+
+/// How the edge of a picture shows round a tile that is not a card.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PictureEdge {
+    /// No edge at rest: a thin muted ring under the pointer and a square accent ring while selected or current.
+    #[default]
+    Open,
+    /// Every picture framed, as a slide or a page lying on the pane: a thin frame line at rest, a thin muted ring under
+    /// the pointer, and an accent ring with rounded corners that stands a tight gap off the picture while selected or
+    /// current. The ring lies on the pane, not against the picture, so it needs no halo. A dimmed, rejected or hidden
+    /// picture fades into the surface under the grid instead of going under the scrim, and the marks keep their faint
+    /// ink while the tile is selected.
+    Framed,
+    /// No edge or ring: the selected tile takes the selection fill across the whole cell, its glyph and name in the
+    /// selection's ink, as a picker of bullet or numbering styles shows its choice.
+    Fill,
+}
+
+/// Where a card shows that it is selected or current.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+pub enum CardMark {
+    /// The accent ring round the card's picture.
+    #[default]
+    Picture,
+    /// The accent outline round the whole card, picture and caption, with no ring round the picture: a library whose
+    /// card is the thing chosen (graphics templates).
+    Card,
+}
+
+/// How a text glyph sizes its cell.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum GlyphLayout {
+    /// A square cell, like an icon.
+    #[default]
+    Square,
+    /// A cell as wide as the text needs, retaining at least the usual icon height and width.
+    Wide,
+}
+
+/// How a stacked tile shows its stack.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StackLook {
+    /// The ×N badge in the end-top corner.
+    #[default]
+    Badge,
+    /// Two offset sheets inside the cell.
+    Sheets,
+}
+
+/// How a tile draws its glyph badges.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BadgeLook {
+    /// Each glyph on a neutral pill a text badge high, the badges of a corner stacked toward the picture's middle.
+    #[default]
+    Pill,
+    /// Each glyph small on the badge bar's plate, the badges of a corner side by side along the picture's edge: a media
+    /// bin's kind marks, which leave the picture in view.
+    Plate,
 }
 
 /// What a tile returns.
@@ -87,7 +167,9 @@ const RATING: PartKey = PartKey::new("rating");
 const PILL: PartKey = PartKey::new("pill");
 const MARK: PartKey = PartKey::new("mark");
 const PICTURE: PartKey = PartKey::new("picture");
-const CORNER: PartKey = PartKey::new("corner");
+const ACTION: PartKey = PartKey::new("action");
+const OFFLINE_BAND: PartKey = PartKey::new("offline_band");
+const CAPTION_TIP: PartKey = PartKey::new("caption_tip");
 
 const CHECK_REASON: &str = "In a tile grid with checks, Space toggles the lead tile's check";
 const RATING_REASON: &str = "In a tile grid with rating keys, the digits rate the selected tiles";
@@ -96,19 +178,37 @@ const RATING_REASON: &str = "In a tile grid with rating keys, the digits rate th
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Sizes {
     card: bool,
+    text: CardText,
+    /// The caption is one line under the picture (`CaptionPlace::BelowInline`), set from the reading start.
+    inline: bool,
     inset: f32,
     tight: f32,
+    /// How far under the picture a selection ring reaches: its stand-off and width, or 0 when there is none. A caption
+    /// below the picture starts under it.
+    ring_out: f32,
     bar: f32,
     glyph: f32,
+    /// A mark under a start caption: a glyph that reads below the caption's cap height.
+    mark: f32,
     band: f32,
     dot: f32,
     range_bar: f32,
     face: f32,
+    /// The side of a glyph badge on a plate.
+    plate_badge: f32,
+    /// The side of an icon face that `Tile::large_icon` asks for: the large thumbnail step.
+    face_large: f32,
+    /// The lines the caption keeps for the name, and their height.
+    name_lines: u8,
     name_line: f32,
     detail_line: f32,
     start: f32,
     /// The picture width of a tile measured on its own: least, and ideal (a grid's card thumbnail at zoom 1).
     thumbs: [f32; 2],
+    /// How far each sheet of a stack shown as sheets lies from the one in front of it.
+    sheet: f32,
+    /// What the picture gives up at its reading end and bottom for the two sheets behind it.
+    sheet_room: f32,
 }
 
 /// What a tile adds around its picture for each caption arrangement, from the sizes: the grid sizes its cards with it.
@@ -116,16 +216,41 @@ struct Sizes {
 pub(super) struct AroundPicture {
     below: Around,
     below_detail: Around,
+    below_inline: Around,
+    wrapped: Around,
+    wrapped_detail: Around,
     start: Around,
     bare: Around,
 }
 
 impl AroundPicture {
-    fn of(cx: &StyleCx<'_>, card: bool) -> AroundPicture {
-        let around = |place: CaptionPlace, detail: bool| Sizes::of(cx, card, place).around(place, detail);
+    fn of(
+        cx: &StyleCx<'_>,
+        card: bool,
+        text: CardText,
+        caption_type: CaptionType,
+        regular_card_padding: bool,
+        look: PictureLook,
+        name_lines: u8,
+    ) -> AroundPicture {
+        let (action_place, ring) = (look.action_place, ring_stands_off(look.edge, look.action_place));
+        let around = |place: CaptionPlace, detail: bool| {
+            let sizes = Sizes::of(cx, card, text, caption_type, place, regular_card_padding, name_lines).with_ring(cx, ring);
+            let mut around = sizes.around(place, detail);
+            if action_place == TileActionPlace::Band {
+                around.start = sizes.glyph + sizes.column(place);
+                around.end = sizes.glyph;
+                around.top += sizes.bar;
+                around.bottom += sizes.bar;
+            }
+            around
+        };
         AroundPicture {
             below: around(CaptionPlace::Below, false),
             below_detail: around(CaptionPlace::Below, true),
+            below_inline: around(CaptionPlace::BelowInline, false),
+            wrapped: around(CaptionPlace::BelowWrapped, false),
+            wrapped_detail: around(CaptionPlace::BelowWrapped, true),
             start: around(CaptionPlace::Start, false),
             bare: around(CaptionPlace::None, false),
         }
@@ -136,39 +261,86 @@ impl AroundPicture {
         match (place, detail) {
             (CaptionPlace::Below, false) => self.below,
             (CaptionPlace::Below, true) => self.below_detail,
+            (CaptionPlace::BelowInline, _) => self.below_inline,
+            (CaptionPlace::BelowWrapped, false) => self.wrapped,
+            (CaptionPlace::BelowWrapped, true) => self.wrapped_detail,
             (CaptionPlace::Start, _) => self.start,
             _ => self.bare,
         }
     }
 }
 
+/// How a grid draws its tiles' pictures: where the actions go and how the picture's edge looks.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PictureLook {
+    pub(super) action_place: TileActionPlace,
+    pub(super) edge: PictureEdge,
+}
+
+/// Whether a selection ring stands off the picture: a framed picture's does, but a band tile shows its selection round
+/// the whole tile.
+fn ring_stands_off(edge: PictureEdge, action_place: TileActionPlace) -> bool {
+    edge == PictureEdge::Framed && action_place != TileActionPlace::Band
+}
+
 impl Sizes {
     /// The sizes of a tile with its caption in `place`. A bare tile keeps only the room its selection ring draws in, so
     /// a grid packs bare tiles close.
-    fn of(cx: &StyleCx<'_>, card: bool, place: CaptionPlace) -> Sizes {
+    fn of(
+        cx: &StyleCx<'_>,
+        card: bool,
+        text: CardText,
+        caption_type: CaptionType,
+        place: CaptionPlace,
+        regular_card_padding: bool,
+        plain_lines: u8,
+    ) -> Sizes {
         let (tokens, control) = (cx.tokens, cx.control());
         let line = tokens.typography.get(TypeRole::Caption).line_height;
-        let name_line = if card { tokens.typography.get(TypeRole::BodyStrong).line_height } else { line };
+        let name_lines = match (place, card) {
+            (CaptionPlace::BelowWrapped, _) => 2.max(plain_lines),
+            (_, true) => text.name_lines(),
+            (_, false) => plain_lines.max(1),
+        };
+        let name_role = if card { text.name_role() } else { caption_type.role() };
+        let name_line = f32::from(name_lines) * tokens.typography.get(name_role).line_height;
         let inset = match (card, place) {
+            (true, _) if regular_card_padding => tokens.space.pad.regular,
+            (true, _) if text == CardText::Source => tokens.space.pad.roomy,
             (true, _) => tokens.space.pad.control,
             (false, CaptionPlace::None) => tokens.space.gap.tight,
             (false, _) => tokens.space.gap.inline,
         };
         Sizes {
             card,
+            text,
+            inline: place == CaptionPlace::BelowInline,
             inset,
             tight: tokens.space.gap.tight,
+            ring_out: 0.0,
             bar: control.height,
             glyph: control.icon,
+            mark: tokens.size.icon.glyph_sm,
             band: tokens.size.icon.md,
             dot: tokens.size.handle.md,
             range_bar: tokens.size.handle.sm,
             face: tokens.size.icon.lg,
+            plate_badge: tokens.size.icon.md,
+            face_large: tokens.size.thumb.lg,
+            name_lines,
             name_line,
             detail_line: line,
             start: control.height,
             thumbs: [tokens.size.thumb.sm, tokens.size.thumb.card],
+            sheet: tokens.space.gap.tight,
+            sheet_room: 2.0 * tokens.space.gap.tight,
         }
+    }
+
+    /// These sizes for a tile whose selection ring stands off the picture (`ring`): the caption starts below it.
+    fn with_ring(self, cx: &StyleCx<'_>, ring: bool) -> Sizes {
+        let ring_out = if ring { cx.tokens.space.gap.tight + cx.tokens.stroke.thick } else { 0.0 };
+        Sizes { ring_out, ..self }
     }
 
     /// What the tile adds around its picture with its caption in `place`, with a detail line reserved or not.
@@ -179,12 +351,19 @@ impl Sizes {
     /// The height of the caption band under the picture.
     fn caption(&self, place: CaptionPlace, detail: bool) -> f32 {
         match place {
-            CaptionPlace::Below => {
-                let gaps = if self.card { self.inset } else { 2.0 * self.tight };
-                gaps + self.name_line + if detail { self.detail_line } else { 0.0 }
+            CaptionPlace::Below | CaptionPlace::BelowInline | CaptionPlace::BelowWrapped => {
+                let gaps = if self.card { self.inset } else { self.above() + self.tight };
+                // An inline caption sets the detail beside the name; the others set it on a line under the name.
+                let detail_line = detail && place != CaptionPlace::BelowInline;
+                gaps + self.name_line + if detail_line { self.detail_line } else { 0.0 }
             }
             _ => 0.0,
         }
+    }
+
+    /// The gap between the picture and the name of a caption below it: a ring round the picture is cleared.
+    fn above(&self) -> f32 {
+        if self.card { self.inset } else { self.tight.max(self.ring_out) }
     }
 
     fn column(&self, place: CaptionPlace) -> f32 {
@@ -200,9 +379,14 @@ pub struct TileStyle {
     surface: SurfaceLook,
     #[style(metrics)]
     metrics: Metrics,
+    #[style(focus)]
+    focus: FocusLook,
     /// The name.
     #[style(text)]
     name: TextLook,
+    /// The text face in the picture area.
+    #[style(text)]
+    glyph: TextLook,
     /// The name of an offline tile.
     #[style(text)]
     name_failed: TextLook,
@@ -233,14 +417,29 @@ pub struct TileStyle {
     /// The glyph of a glyph badge.
     #[style(icon)]
     pill_icon: IconLook,
+    /// The glyph of a glyph badge on a plate (`BadgeLook::Plate`).
+    #[style(icon)]
+    plate_icon: IconLook,
+    /// The glyph ink of a glyph badge in each tone of `Tone::ALL`, in its order: a badge in a tone other than the
+    /// neutral one draws its glyph in that tone's ink ([`TileBadge::tone`]).
+    tone_glyphs: [StyleColor; 6],
     /// The fill of a picture that shows nothing yet, and of one on a sunken surface, where the sunken fill would vanish.
     placeholder: StyleColor,
     placeholder_on_sunken: StyleColor,
+    /// The veil over a dimmed, rejected or hidden picture, and over one on a sunken surface: the scrim, or for a
+    /// framed picture the surface under the grid, which the picture fades into.
     dim: StyleColor,
-    /// The ring outside the picture: the accent when selected or current, the muted ink under the pointer.
+    dim_on_sunken: StyleColor,
+    /// The ring outside the picture: the accent when selected or current, the muted ink under the pointer, the frame
+    /// line at rest round a framed picture.
     ring: Stateful<StyleColor>,
-    /// The ring's width: thick when selected or current, thin under the pointer, none at rest.
+    /// The ring's width: thick when selected or current, thin under the pointer, none at rest (thin round a framed
+    /// picture).
     ring_width: Stateful<f32>,
+    /// The corner radius of the ring and its halo: rounded while a framed picture is selected or current, else square.
+    ring_radius: Stateful<f32>,
+    /// How far the ring stands off the picture: a tight gap while a framed picture is selected or current, else none.
+    ring_gap: Stateful<f32>,
     /// The halo outside a selected ring, so it reads on any background.
     halo: StyleColor,
     /// The halo's width: thin when selected or current, none otherwise.
@@ -252,9 +451,32 @@ pub struct TileStyle {
     range: StyleColor,
     scrub: StyleColor,
     dot_edge: StyleColor,
+    /// The fill of the sheets behind a stack shown as sheets.
+    sheet: StyleColor,
+    /// The edge of those sheets: the frame a picture has.
+    sheet_edge: StyleColor,
     pill_radius: CornerRadius,
     plate_radius: CornerRadius,
     sizes: Sizes,
+}
+
+/// The paper of a page picture (`Tile::page`): a document's blank page, which is data, not a theme surface.
+const PAPER: DataColor = DataColor::new(Color32::WHITE); // design: allow[raw-colour/const](a document's blank page is data, not a theme surface)
+
+/// A `width` by `height` page centred in `picture` on the knob's shadow, the theme's short hard shadow of a part lifted
+/// just off the surface under it. The page's longer side spans the largest square the picture holds with the shadow,
+/// so pages of every shape stand at one scale of size.
+fn paint_page(cx: &ContentPainterCx<'_>, picture: Rect, width: f64, height: f64) {
+    let shadow = cx.style_cx().surface(SurfaceKind::Knob).shadow;
+    let reach = shadow.map(|shadow| shadow.margin()).unwrap_or_default();
+    let room = Rect::from_min_max(picture.min + Vec2::new(reach.left, reach.top), picture.max - Vec2::new(reach.right, reach.bottom));
+    let (width, height) = (width.max(1.0) as f32, height.max(1.0) as f32);
+    let scale = (room.width().min(room.height()) / width.max(height)).max(0.0);
+    let page = Rect::from_center_size(room.center(), Vec2::new(width * scale, height * scale));
+    cx.with_draw(|draw| {
+        draw.surface_styled(page, &SurfaceStyle { fill: Color32::TRANSPARENT, radius: CornerRadius::ZERO, edge: SurfaceEdge::None, shadow });
+        draw.data_fill(&PaintShape::Rect(page, CornerRadius::ZERO), PAPER);
+    });
 }
 
 /// A text badge's variant: a solid fill in its tone.
@@ -268,12 +490,15 @@ struct Faces {
     check: Vec2,
     stars: Vec2,
     pill: f32,
-    corner: Vec2,
+    /// The largest face of the hover actions.
+    action: Vec2,
 }
 
 /// Where the parts of a tile lie in its content rect.
 struct Placed {
     picture: Rect,
+    /// The sheets behind a stack shown as sheets, farthest first.
+    sheets: Vec<Rect>,
     caption: Rect,
     name: Rect,
     detail: Option<Rect>,
@@ -283,9 +508,12 @@ struct Placed {
     stars: Option<Rect>,
     flag: Option<Rect>,
     dot: Option<Rect>,
+    /// The colour label's swatch before the name of an inline caption.
+    swatch: Option<Rect>,
     check: Option<(Rect, Rect)>,
     pills: Vec<Rect>,
-    corner: Option<Rect>,
+    /// The hover actions, in the order added; empty while they are hidden.
+    actions: Vec<Rect>,
 }
 
 /// One tile of a tile grid.
@@ -297,17 +525,70 @@ pub struct Tile<'a> {
     #[style_key]
     #[prop]
     caption: CaptionPlace,
+    /// The grid asked for the theme's regular padding around a framed card.
+    #[style_key]
+    #[prop]
+    regular_card_padding: bool,
+    /// The lines a plain tile's name wraps onto under the picture, centred, before it is cut short: a grid whose names
+    /// run long (a node library) asks for two. One by default; a card's lines come from its `CardText`.
+    #[style_key]
+    #[prop]
+    name_lines: u8,
     /// The card has a line for the detail, whether this tile has one or not: the grid's, applied to its tiles.
     #[prop]
     detail_line: bool,
-    /// The tile is a framed card: the picture inset in a raised surface, the name strong and the detail under it, both
-    /// at the reading start. The grid's, applied to its tiles.
+    /// The tile is a framed card: the picture inset in a raised surface, with the name and detail under it as
+    /// `card_text` sets them. The grid's, applied to its tiles.
     #[style_key]
     #[prop(flag)]
     card: bool,
+    /// How a card sets its name and detail; the grid's, applied to its tiles.
+    #[style_key]
+    #[prop]
+    card_text: CardText,
+    /// The type of the name of a tile that is not a card; the grid's, applied to its tiles.
+    #[style_key]
+    #[prop]
+    caption_type: CaptionType,
+    /// Draws the preview directly on the tile so a small symbol has no separate background or selection frame.
+    #[style_key]
+    #[prop(flag)]
+    flat_thumbnail: bool,
+    /// A tile that is not a card paints no `surface.sunken` plate behind its picture: for pictures that paint their own
+    /// ground (a painter picker whose `.thumb` art sits on the dialog surface). Rings, dimming and the picture itself
+    /// stay. It also has no loading ground while a `.picture` is still loading.
+    ///
+    /// It is an opt-out for the ordinary tile only. A card keeps its sunken well and a `paper` tile its paper. A tile
+    /// whose actions sit in a band (`TileActionPlace::Band`) already has no picture well, and its selection fills the
+    /// whole tile, picture included; `plateless` changes nothing there.
+    #[prop(flag)]
+    plateless: bool,
+    /// How the picture's edge shows when the tile is not a card: the grid's, applied to its tiles.
+    #[style_key]
+    #[prop]
+    picture_edge: PictureEdge,
+    /// The tile ends on a divider along the bottom edge of its cell (the grid's `row_rules`), and its fill has square
+    /// corners, so it meets that divider and the one above it along its whole width.
+    #[style_key]
+    #[prop]
+    ruled_row: bool,
+    /// Where a card shows that it is selected or current: the grid's, applied to its tiles.
+    #[style_key]
+    #[prop]
+    card_mark: CardMark,
+    /// The paper colour of a page card (document data); replaces the sunken well and draws a crisp frame border.
+    #[prop(into)]
+    paper: Option<DataColor>,
+    /// The zoom of the icon in the picture area, a factor on the style's face size (default: 1, or 2 on a paper card).
+    #[prop(quantity = "zoom factor")]
+    icon_zoom: Option<f32>,
     /// A second line under the name.
     #[prop(into)]
     detail: Option<Label>,
+    /// Compact action card: the title sits beside the icon, above the detail and action text. An empty action
+    /// shows a centered icon and title for a simple destination card. Clicking anywhere activates the tile.
+    #[prop(into)]
+    summary_action: Option<Label>,
     /// What a screen reader reads as the tile's name, in place of the name with its details; the marks' tips still
     /// join it.
     #[prop(into)]
@@ -315,6 +596,10 @@ pub struct Tile<'a> {
     /// The stars, 0 to 5; a tile without a rating has no stars.
     #[prop]
     rating: Option<u8>,
+    /// The icon face is drawn at the large thumbnail step instead of the toolbar icon size, so a grid of icons shows
+    /// previews that fill their cells.
+    #[prop(flag)]
+    large_icon: bool,
     /// A pick or reject flag.
     #[prop]
     flag: Option<TileFlag>,
@@ -324,6 +609,9 @@ pub struct Tile<'a> {
     /// The app's name for the colour label, read by a screen reader.
     #[prop(into)]
     label_name: Option<Label>,
+    /// The tooltip of the offline band and of the status failure badge, joined to the accessible description.
+    #[prop]
+    status_tip: Option<Label>,
     /// Offline, unreadable or failed.
     #[prop]
     status: TileStatus,
@@ -336,9 +624,17 @@ pub struct Tile<'a> {
     /// When the badge bar shows.
     #[prop]
     bar: BadgeVisibility,
-    /// The size of the stack this tile stands for: a "×N" badge in the end-top corner.
+    /// The size of the stack this tile stands for: a "×N" badge in the end-top corner, or sheets behind the picture
+    /// (`stack_look`).
     #[prop]
     stack: Option<usize>,
+    /// How the stack of a stacked tile shows: the "×N" badge, or two sheets behind a picture that shrinks inside its
+    /// cell to make room for them. The count stays in the accessible name either way.
+    #[prop]
+    stack_look: StackLook,
+    /// How the glyph badges show: on pills, or small on plates along the picture's edge.
+    #[prop]
+    badge_look: BadgeLook,
     /// The picture under a veil, still selectable.
     #[prop(flag)]
     dimmed: bool,
@@ -357,53 +653,96 @@ pub struct Tile<'a> {
     /// The check box, in check mode; `None` outside it.
     #[prop]
     check: Option<ToggleState>,
+    /// Where the hover actions sit: the grid's, applied to its tiles.
+    #[style_key]
+    #[prop]
+    action_place: TileActionPlace,
+    /// The icon face reads in this colour from data in place of the face colour.
+    #[prop]
+    hue: Option<DataColor>,
     aspect: ThumbAspect,
     first: Option<ThumbPaint<'a>>,
     /// A picture component shown as the tile's picture, for a face that is more than a painter.
     picture: Option<Picture<'a>>,
     icon: Option<IconSpec<'static>>,
+    glyph: Option<String>,
+    /// The glyph's cell shape; wide cells fit the text at the usual icon height.
+    #[prop]
+    glyph_layout: GlyphLayout,
     badges: Vec<TileBadge>,
     marks: Vec<TileMark>,
     pills: Vec<TileBadge>,
-    corner: Option<(IconId, CommandRef)>,
+    /// The hover actions: icon, command and the name that tells the action apart from the other tiles' (`action_named`).
+    actions: Vec<(IconId, CommandRef, Option<Label>)>,
     placed: Option<Placed>,
     event: Option<TilePartEvent>,
     caption_rect: Option<Rect>,
 }
 
 impl<'a> Tile<'a> {
+    /// Shows a text glyph in the resolved state ink; the last glyph, icon, picture or thumb setter wins.
+    #[must_use]
+    pub fn glyph(mut self, text: impl Into<String>) -> Self {
+        self.glyph = Some(text.into());
+        self.aspect = ThumbAspect::SQUARE;
+        self.icon = None;
+        self.picture = None;
+        self.first = None;
+        self
+    }
+
     /// A tile named `label`, which is its caption and its accessible name.
     pub fn new(label: impl Into<Label>) -> Self {
         Tile {
             common: Common::new(),
             caption: CaptionPlace::Below,
+            regular_card_padding: false,
+            name_lines: 1,
             detail_line: false,
             card: false,
+            card_text: CardText::File,
+            caption_type: CaptionType::Small,
+            flat_thumbnail: false,
+            plateless: false,
+            picture_edge: PictureEdge::Open,
+            ruled_row: false,
+            card_mark: CardMark::Picture,
+            paper: None,
+            icon_zoom: None,
             detail: None,
+            summary_action: None,
             accessible_name: None,
             rating: None,
             flag: None,
+            large_icon: false,
             label_color: None,
+            status_tip: None,
             label_name: None,
             status: TileStatus::Normal,
             range: None,
             scrub: None,
             bar: BadgeVisibility::Auto,
             stack: None,
+            stack_look: StackLook::Badge,
+            badge_look: BadgeLook::Pill,
             dimmed: false,
             rejected: false,
             hidden: false,
             folder: false,
             icon: None,
+            glyph: None,
+            glyph_layout: GlyphLayout::default(),
             renaming: false,
             check: None,
+            action_place: TileActionPlace::Corner,
+            hue: None,
             aspect: ThumbAspect::SQUARE,
             first: None,
             picture: None,
             badges: Vec::new(),
             marks: Vec::new(),
             pills: Vec::new(),
-            corner: None,
+            actions: Vec::new(),
             placed: None,
             event: None,
             caption_rect: None,
@@ -419,27 +758,59 @@ impl<'a> Tile<'a> {
         self.first = Some(Box::new(paint));
         self.picture = None;
         self.icon = None;
+        self.glyph = None;
         self
     }
 
     /// The tile's picture is `picture`, `aspect` times as wide as high, shown in the picture's rect as its own
-    /// component (a stored or off-frame image). The last of `thumb`, `picture` and `icon` called wins.
+    /// component (a stored or off-frame image). The last glyph, icon, picture or thumb setter wins.
     #[must_use]
     pub fn picture(mut self, aspect: ThumbAspect, picture: Picture<'a>) -> Self {
         self.aspect = aspect;
         self.picture = Some(picture);
         self.first = None;
         self.icon = None;
+        self.glyph = None;
         self
     }
 
     /// The picture area shows `icon` centred on the placeholder, in the style's face size and ink, in place of a
-    /// picture. The last of `thumb` and `icon` called wins.
+    /// picture. The last glyph, icon, picture or thumb setter wins.
     #[must_use]
     pub fn icon(mut self, icon: impl Into<IconSpec<'static>>) -> Self {
         self.icon = Some(icon.into());
         self.first = None;
         self.picture = None;
+        self.glyph = None;
+        self
+    }
+
+    /// The picture is a page `width` by `height` (in any one unit: only the shape counts): blank paper lifted on the
+    /// knob's short shadow, as large as the picture holds with its shadow, drawn flat on the tile. A preset or template
+    /// that stands for a document size shows it this way (New Document's presets in `PresetCardLook::Page`, a start
+    /// page's page templates).
+    #[must_use]
+    // design: allow[props/point-size](only the page's shape counts: `width` and `height` are a proportion in any one unit)
+    pub fn page(self, width: f64, height: f64) -> Self {
+        self.flat_thumbnail().thumb(ThumbAspect::new(2, 1), move |cx: &ContentPainterCx<'_>, picture: Rect| paint_page(cx, picture, width, height))
+    }
+
+    /// A hover action: an `IconButton::command` face shown while the pointer is over the tile, it has visible focus or
+    /// it is selected, where `action_place` puts it, and reached by the keys as a part of the tile; repeatable. Its activation is
+    /// [`TilePartEvent::Action`] with its index; `command` gives its label, tooltip and enabled state, and the tile
+    /// does not fire it.
+    #[must_use]
+    pub fn action(mut self, icon: IconId, command: impl Into<CommandRef>) -> Self {
+        self.actions.push((icon, command.into(), None));
+        self
+    }
+
+    /// A hover action, as [`action`](Self::action), whose accessible name is `name` in place of the command's label:
+    /// a name that says which tile it acts on ("Rotate page 1 clockwise"), so a screen reader tells the actions of
+    /// different tiles apart. The command still gives its tooltip and enabled state.
+    #[must_use]
+    pub fn action_named(mut self, icon: IconId, command: impl Into<CommandRef>, name: impl Into<Label>) -> Self {
+        self.actions.push((icon, command.into(), Some(name.into())));
         self
     }
 
@@ -457,25 +828,24 @@ impl<'a> Tile<'a> {
         self
     }
 
-    /// A button in the picture's end-top corner that shows while the pointer is over the tile or the tile has the
-    /// keyboard focus, and is reached by the keys as a part of the tile. Its activation is
-    /// [`TilePartEvent::CornerAction`]; `command` gives its label, tooltip and enabled state, and the tile does not
-    /// fire it.
-    #[must_use]
-    pub fn corner_action(mut self, icon: IconId, command: impl Into<CommandRef>) -> Self {
-        self.corner = Some((icon, command.into()));
-        self
-    }
-
     /// What a tile adds around its picture: its padding, the caption band under the picture or the column at its
-    /// reading start. A tile grid sizes a tile as the picture plus this.
+    /// reading start. A tile grid sizes a tile as the picture plus this. It assumes an open tile: no selection ring
+    /// standing off the picture, as a framed non-band tile has.
     pub fn around_picture(cx: &StyleCx<'_>, place: CaptionPlace, detail: bool) -> Around {
-        Sizes::of(cx, false, place).around(place, detail)
+        Sizes::of(cx, false, CardText::File, CaptionType::Small, place, false, 1).around(place, detail)
     }
 
     /// What a tile adds around its picture for every caption arrangement.
-    pub(super) fn around(cx: &StyleCx<'_>, card: bool) -> AroundPicture {
-        AroundPicture::of(cx, card)
+    pub(super) fn around(
+        cx: &StyleCx<'_>,
+        card: bool,
+        text: CardText,
+        caption_type: CaptionType,
+        regular_card_padding: bool,
+        look: PictureLook,
+        name_lines: u8,
+    ) -> AroundPicture {
+        AroundPicture::of(cx, card, text, caption_type, regular_card_padding, look, name_lines)
     }
 
     /// Whether the caption band holds a detail line.
@@ -484,20 +854,25 @@ impl<'a> Tile<'a> {
     }
 
     fn has_bar_content(&self) -> bool {
-        self.rating.is_some() || self.flag.is_some() || self.label_color.is_some()
+        self.rating.is_some() || self.flag.is_some() || self.dot_on_bar()
     }
 
     fn has_bar_values(&self) -> bool {
-        self.rating.is_some_and(|rating| rating > 0) || self.flag.is_some() || self.label_color.is_some()
+        self.rating.is_some_and(|rating| rating > 0) || self.flag.is_some() || self.dot_on_bar()
     }
 
-    /// The corner badges: the app's, the stack badge and the file status badge.
+    /// Whether the colour label shows as the badge bar's dot; an inline caption shows it as its swatch instead.
+    fn dot_on_bar(&self) -> bool {
+        self.label_color.is_some() && self.caption != CaptionPlace::BelowInline
+    }
+
+    /// The corner badges: the app's, the stack badge unless the stack shows as sheets, and the file status badge.
     fn corner_badges(&self, words: &TileWords, units: &Units) -> Vec<TileBadge> {
         let mut all = self.badges.clone();
-        if let Some(n) = self.stack {
+        if let Some(n) = self.stack.filter(|_| self.stack_look == StackLook::Badge) {
             all.push(TileBadge::new(BadgeSlot::EndTop, BadgeKind::Text(Label::from(units.times(n as f64))), Tone::Neutral, None));
         }
-        let failure = |text: &Label| TileBadge::new(BadgeSlot::StartBottom, BadgeKind::Text(text.clone()), Tone::Bad, None);
+        let failure = |text: &Label| TileBadge::new(BadgeSlot::StartBottom, BadgeKind::Text(text.clone()), Tone::Bad, self.status_tip.clone());
         match &self.status {
             TileStatus::Unreadable => all.push(failure(&words.unreadable)),
             TileStatus::Failed => all.push(failure(&words.failed)),
@@ -508,38 +883,56 @@ impl<'a> Tile<'a> {
 
     fn badge_face(badge: &TileBadge) -> Option<Badge> {
         match &badge.kind {
-            BadgeKind::Text(text) => Some(Badge::new(text.clone()).variant(pill_variant(badge.tone))),
+            BadgeKind::Text(text) => Some(Badge::new(text.clone()).shape(badge.shape).variant(badge.variant())),
             BadgeKind::Glyph(_) => None,
         }
     }
 
-    fn place(&self, sizes: &Sizes, area: Rect, rtl: bool, bar_shown: bool, faces: &Faces, pill_widths: &[f32]) -> Placed {
+    fn place(&self, sizes: &Sizes, area: Rect, rtl: bool, bar_shown: bool, faces: &Faces, pill_sizes: &[Vec2]) -> Placed {
         let flow = Flow::new(area, rtl);
         let column = sizes.column(self.caption);
         let band_height = sizes.caption(self.caption, self.has_detail_line());
         let (start, rest) = flow.take_start(column);
-        let picture = Rect::from_min_max(rest.rect().min, rest.rect().max - Vec2::new(0.0, band_height));
-        let band = Rect::from_min_max(egui::pos2(rest.rect().min.x, picture.bottom()), rest.rect().max);
+        let controls = if self.action_place == TileActionPlace::Band { sizes.bar } else { 0.0 };
+        let picture = Rect::from_min_max(rest.rect().min + Vec2::new(0.0, controls), rest.rect().max - Vec2::new(0.0, band_height + controls));
+        let band = Rect::from_min_max(egui::pos2(rest.rect().min.x, picture.bottom()), rest.rect().max - Vec2::new(0.0, controls));
+        let mut swatch = None;
         let (caption, name, detail, marks) = match self.caption {
-            CaptionPlace::Below => {
-                let above = if sizes.card { sizes.inset } else { sizes.tight };
+            CaptionPlace::Below | CaptionPlace::BelowWrapped => {
+                let above = sizes.above();
                 let name = Rect::from_min_size(egui::pos2(band.left(), band.top() + above), Vec2::new(band.width(), sizes.name_line));
                 let detail = self.detail.as_ref().map(|_| Rect::from_min_size(name.left_bottom(), Vec2::new(band.width(), sizes.detail_line)));
                 (band, name, detail, Vec::new())
+            }
+            // The detail's share of the line is cut from the name's end once the detail is measured (`parts`).
+            CaptionPlace::BelowInline => {
+                let above = if sizes.card { sizes.inset } else { sizes.tight };
+                let line = Rect::from_min_size(egui::pos2(band.left(), band.top() + above), Vec2::new(band.width(), sizes.name_line));
+                let name = match self.label_color {
+                    Some(_) => {
+                        let (cell, rest) = Flow::new(line, rtl).take_start(sizes.dot);
+                        swatch = Some(Rect::from_center_size(cell.center(), Vec2::splat(sizes.dot)));
+                        rest.take_start(sizes.tight).1.rect()
+                    }
+                    None => line,
+                };
+                (band, name, self.detail.as_ref().map(|_| name), Vec::new())
             }
             CaptionPlace::Start => {
                 let name = Rect::from_min_size(egui::pos2(start.left(), start.top() + sizes.tight), Vec2::new(start.width(), sizes.name_line));
                 let first = name.bottom() + sizes.tight;
                 let marks = (0..self.marks.len())
                     .map(|at| {
-                        let top = first + at as f32 * (sizes.glyph + sizes.tight);
-                        Rect::from_center_size(egui::pos2(start.center().x, top + sizes.glyph / 2.0), Vec2::splat(sizes.glyph))
+                        let top = first + at as f32 * (sizes.mark + sizes.tight);
+                        Rect::from_center_size(egui::pos2(start.center().x, top + sizes.mark / 2.0), Vec2::splat(sizes.mark))
                     })
                     .collect();
                 (start, name, None, marks)
             }
             CaptionPlace::None => (Rect::NOTHING, Rect::NOTHING, None, Vec::new()),
         };
+        // The sheets fit inside the cell the grid sizes, so the grid's card sizes stay those of a tile without them.
+        let (picture, sheets) = self.stacked(picture, sizes, rtl);
         let pictures = Flow::new(picture, rtl);
         let mut floor = picture.bottom();
         let band_rect = matches!(self.status, TileStatus::Offline(_)).then(|| {
@@ -570,20 +963,44 @@ impl<'a> Tile<'a> {
             };
             stars = self.rating.and_then(|_| take(faces.stars.x, false));
             flag = self.flag.and_then(|_| take(sizes.glyph, false)).map(|cell| Rect::from_center_size(cell.center(), Vec2::splat(sizes.glyph)));
-            dot = self.label_color.and_then(|_| take(sizes.dot, true)).map(|cell| Rect::from_center_size(cell.center(), Vec2::splat(sizes.dot)));
+            dot = self
+                .label_color
+                .filter(|_| self.dot_on_bar())
+                .and_then(|_| take(sizes.dot, true))
+                .map(|cell| Rect::from_center_size(cell.center(), Vec2::splat(sizes.dot)));
             floor = rect.top();
             bar = Some(rect);
         }
         let margin = sizes.inset + sizes.tight;
         let check = self.check.map(|_| {
             let across = pictures.span(margin, faces.check.x);
-            let at = Rect::from_min_size(egui::pos2(across.min.x, picture.top() + margin), faces.check);
+            let top = if self.action_place == TileActionPlace::Band { area.top() } else { picture.top() + margin };
+            let at = Rect::from_min_size(egui::pos2(across.min.x, top), faces.check);
             (at, at.expand(sizes.tight))
         });
-        let corner = self.corner.as_ref().map(|_| {
-            let across = Flow::new(picture, rtl).span((picture.width() - margin - faces.corner.x).max(0.0), faces.corner.x);
-            Rect::from_min_size(egui::pos2(across.min.x, picture.top() + margin), faces.corner)
-        });
+        let face = faces.action;
+        let actions: Vec<Rect> = match self.action_place {
+            // Stacked down from the end-top corner, `tight` apart, as the badges stack.
+            TileActionPlace::Corner => (0..self.actions.len())
+                .map(|at| {
+                    let across = pictures.span((picture.width() - margin - face.x).max(0.0), face.x);
+                    Rect::from_min_size(egui::pos2(across.min.x, picture.top() + margin + at as f32 * (face.y + sizes.tight)), face)
+                })
+                .collect(),
+            // A row centred below the caption.
+            TileActionPlace::Band => {
+                let count = self.actions.len() as f32;
+                let row = count * face.x + (count - 1.0).max(0.0) * sizes.tight;
+                let lead = (picture.width() - row) / 2.0;
+                (0..self.actions.len())
+                    .map(|at| {
+                        let across = pictures.span(lead + at as f32 * (face.x + sizes.tight), face.x);
+                        Rect::from_min_size(egui::pos2(across.min.x, band.bottom()), face)
+                    })
+                    .collect()
+            }
+        };
+        let action_plate = actions.iter().copied().reduce(|all, rect| all.union(rect)).map(|all| all.expand(sizes.tight));
         let corners = Rect::from_min_max(picture.min, egui::pos2(picture.right(), floor));
         let mut pills = vec![Rect::NOTHING; self.pills.len()];
         for slot in [BadgeSlot::StartTop, BadgeSlot::EndTop, BadgeSlot::StartBottom, BadgeSlot::EndBottom] {
@@ -594,36 +1011,75 @@ impl<'a> Tile<'a> {
                 _ => (false, false),
             };
             let members: Vec<usize> = (0..self.pills.len()).filter(|&at| self.pills[at].slot == slot).collect();
-            let widths: Vec<f32> = members.iter().map(|&at| pill_widths[at]).collect();
-            let plate = if is_start { check.map(|(_, plate)| plate) } else { corner.map(|at| at.expand(sizes.tight)) };
-            let rects = badge_rects(Flow::new(corners, rtl), &widths, faces.pill, sizes, plate, (is_start, top));
+            let dimensions: Vec<Vec2> = members.iter().map(|&at| pill_sizes[at]).collect();
+            let plate = match (is_start, top, self.action_place) {
+                (_, false, TileActionPlace::Band) | (false, _, TileActionPlace::Corner) => action_plate,
+                (true, _, _) => check.map(|(_, plate)| plate),
+                _ => None,
+            };
+            let rects = badge_rects(Flow::new(corners, rtl), &dimensions, sizes, plate, (is_start, top), self.badge_look);
             for (at, rect) in members.into_iter().zip(rects) {
-                pills[at] = rect;
+                // A badge that would touch one of an earlier corner on a small picture is left out.
+                let clear = !pills.iter().any(|placed| placed.is_positive() && placed.intersects(rect));
+                pills[at] = if clear { rect } else { Rect::NOTHING };
             }
         }
-        Placed { picture, caption, name, detail, marks, band: band_rect, bar, stars, flag, dot, check, pills, corner }
+        Placed { picture, sheets, caption, name, detail, marks, band: band_rect, bar, stars, flag, dot, swatch, check, pills, actions }
+    }
+
+    /// The picture and the sheets behind it: with `StackLook::Sheets` on a stack the picture gives up `sheet_room` at
+    /// its reading end and bottom, and the sheets sit one and two `sheet` steps toward them, farthest first.
+    fn stacked(&self, picture: Rect, sizes: &Sizes, rtl: bool) -> (Rect, Vec<Rect>) {
+        if self.stack.is_none() || self.stack_look != StackLook::Sheets {
+            return (picture, Vec::new());
+        }
+        let (front, _) = Flow::new(picture, rtl).take_start((picture.width() - sizes.sheet_room).max(0.0));
+        let front = Rect::from_min_max(front.min, egui::pos2(front.max.x, (front.max.y - sizes.sheet_room).max(front.min.y)));
+        let toward_end = if rtl { -1.0 } else { 1.0 };
+        let sheets = [sizes.sheet_room, sizes.sheet].into_iter().map(|by| front.translate(Vec2::new(toward_end * by, by))).collect();
+        (front, sheets)
     }
 }
 
-/// The rects of the badges of one corner, inward from it. Badges stack toward the middle of the picture `tight`
-/// apart; one that would touch the plate of the check box or the corner button moves past it, away from the corner.
-fn badge_rects(flow: Flow, widths: &[f32], height: f32, sizes: &Sizes, plate: Option<Rect>, corner: (bool, bool)) -> Vec<Rect> {
+/// The rects of the badges of one corner, inward from it, `tight` apart: stacked toward the middle of the picture
+/// (`BadgeLook::Pill`) or side by side along its edge (`BadgeLook::Plate`). One that would touch the plate of the check
+/// box or the corner button moves past it, away from the corner; one that would then leave the picture is left out
+/// (`Rect::NOTHING`), so no badge covers the tile's edge or its caption.
+fn badge_rects(flow: Flow, dimensions: &[Vec2], sizes: &Sizes, plate: Option<Rect>, corner: (bool, bool), look: BadgeLook) -> Vec<Rect> {
     let (is_start, top) = corner;
     let area = flow.rect();
-    let mut y = if top { area.top() + sizes.inset } else { area.bottom() - sizes.inset - height };
-    widths
+    let along = look == BadgeLook::Plate;
+    let mut edge = if top { area.top() + sizes.inset } else { area.bottom() - sizes.inset };
+    let mut lead = sizes.inset;
+    dimensions
         .iter()
-        .map(|&width| {
-            let across = if is_start { flow.span(sizes.inset, width) } else { flow.span((area.width() - sizes.inset - width).max(0.0), width) };
+        .map(|&Vec2 { x: width, y: height }| {
+            let width = width.min(area.shrink(sizes.inset).width().max(0.0));
+            let y = if top { edge } else { edge - height };
+            let across = if is_start { flow.span(lead, width) } else { flow.span((area.width() - lead - width).max(0.0), width) };
             let mut rect = Rect::from_min_size(Pos2::new(across.min.x, y), Vec2::new(width, height));
             if let Some(plate) = plate.filter(|plate| rect.intersects(*plate)) {
                 let moved = if top { plate.bottom() + sizes.tight } else { plate.top() - sizes.tight - height };
                 rect = rect.translate(Vec2::new(0.0, moved - rect.top()));
             }
-            y = if top { rect.bottom() + sizes.tight } else { rect.top() - sizes.tight - height };
-            rect
+            if along {
+                lead += width + sizes.tight;
+            } else {
+                edge = if top { rect.bottom() + sizes.tight } else { rect.top() - sizes.tight };
+            }
+            if area.contains_rect(rect) { rect } else { Rect::NOTHING }
         })
         .collect()
+}
+
+/// Returns `zoom` sanitized if it is finite and positive, or `1.0` if non-finite or `<= 0.0`.
+/// When `zoom` is `None`, falls back to `default`.
+fn clean_zoom(zoom: Option<f32>, default: f32) -> f32 {
+    match zoom {
+        Some(z) if z.is_finite() && z > 0.0 => z,
+        Some(_) => 1.0,
+        None => default,
+    }
 }
 
 impl Component for Tile<'_> {
@@ -643,29 +1099,92 @@ impl Component for Tile<'_> {
         let (state, text) = (&colors.state, &colors.text);
         let clear = Rgba::TRANSPARENT;
         let c = |rgba: Rgba| cx.color(rgba);
-        let sizes = Sizes::of(cx, key.card, key.caption);
-        // Selection and hover are rings around the picture; only a card has a fill of its own.
-        let fill = if key.card {
+        let ring = ring_stands_off(key.picture_edge, key.action_place);
+        let sizes =
+            Sizes::of(cx, key.card, key.card_text, key.caption_type, key.caption, key.regular_card_padding, key.name_lines).with_ring(cx, ring);
+        // Band and filled tiles use the collection's selection fill over the whole tile. Otherwise selection and hover
+        // are rings around the picture; only a card has a fill of its own.
+        let filled = key.picture_edge == PictureEdge::Fill;
+        let fill = if key.action_place == TileActionPlace::Band || filled {
+            Stateful::new(c(clear)).off(States::new(c(clear), c(state.hover), c(state.pressed), c(clear))).on(States::new(
+                c(state.selected),
+                c(state.selected_hover),
+                c(state.selected),
+                c(state.selected),
+            ))
+        } else if key.card && key.card_text == CardText::Source {
+            // A source card lies flat on the surface under it and rises to the raised surface under the pointer, the
+            // ground its accent glyph is paired with.
+            let (rest, raised) = (c(clear), c(colors.surface.raised));
+            Stateful::new(rest).off(States::new(rest, raised, raised, rest)).on(States::new(raised, raised, raised, raised))
+        } else if key.card && key.card_text == CardText::Page {
+            // A page card lies flat on the surface under it.
+            let (rest, hover, pressed) = (c(clear), c(state.hover), c(state.pressed));
+            Stateful::new(rest).off(States::new(rest, hover, pressed, rest)).on(States::new(hover, hover, pressed, hover))
+        } else if key.card && key.card_text == CardText::PageTile {
+            // A page card on a tile: a veil of the scrim darkens the surface under it at rest.
+            let (rest, hover, pressed) = (c(colors.surface.scrim.faded(Opacity::TINT)), c(state.hover), c(state.pressed));
+            Stateful::new(rest).off(States::new(rest, hover, pressed, rest)).on(States::new(hover, hover, pressed, hover))
+        } else if key.card {
             let raised = colors.surface.raised;
             let (rest, hover, pressed) = (c(raised), c(over(state.hover, raised)), c(over(state.pressed, raised)));
-            Stateful::new(rest).off(States::new(rest, hover, pressed, rest)).on(States::new(rest, hover, pressed, rest))
+            let on = if key.flat_thumbnail {
+                let selected = c(over(state.selected, raised));
+                let selected_hover = c(over(state.selected_hover, raised));
+                States::new(selected, selected_hover, pressed, selected)
+            } else {
+                States::new(rest, hover, pressed, rest)
+            };
+            Stateful::new(rest).off(States::new(rest, hover, pressed, rest)).on(on)
         } else {
             Stateful::new(c(clear))
         };
-        let (line, accent) = (c(clear), c(colors.accent.solid));
-        let ring = Stateful::new(line)
-            .off(States::new(line, c(text.muted), c(text.muted), line))
-            .on(States::new(accent, accent, accent, accent))
-            .when(Flags::CURRENT, accent);
+        let framed = key.picture_edge == PictureEdge::Framed;
+        let (line, accent) = (c(if framed { colors.line.frame } else { clear }), c(colors.accent.solid));
+        // A framed band tile keeps the frame line round its picture in every state: the whole tile shows the selection
+        // (fill and border), so the picture needs no accent ring, only its edge.
+        let band_framed = framed && key.action_place == TileActionPlace::Band;
+        let ring = if band_framed {
+            Stateful::new(line)
+        } else {
+            Stateful::new(line)
+                .off(States::new(line, c(text.muted), c(text.muted), line))
+                .on(States::new(accent, accent, accent, accent))
+                .when(Flags::CURRENT, accent)
+        };
         let (thin, thick) = (tokens.stroke.thin, tokens.stroke.thick);
-        let ring_width =
-            Stateful::new(0.0).off(States::new(0.0, thin, thin, 0.0)).on(States::new(thick, thick, thick, thick)).when(Flags::CURRENT, thick);
-        let halo_width = Stateful::new(0.0).on(States::new(thin, thin, thin, thin)).when(Flags::CURRENT, thin);
-        let radius = UiTokens::corner(tokens.shape.radius.control);
-        let surface = SurfaceLook::new(fill).radius(radius);
-        let surface = if key.card { surface.kind(SurfaceKind::Raised) } else { surface };
-        // A selected tile's name reads in the normal ink: the selection is the ring, not a fill under the name.
-        let normal = c(text.normal);
+        let rest = if framed { thin } else { 0.0 };
+        let page_card = key.card && key.card_text.flat();
+        // A card marked as a whole (`CardMark::Card`) has no ring round its picture; it is outlined as a band tile is.
+        let card_marked = key.card && key.card_mark == CardMark::Card;
+        let whole = key.action_place == TileActionPlace::Band || page_card || card_marked;
+        let ring_width = if band_framed {
+            Stateful::new(thin)
+        } else if key.action_place == TileActionPlace::Band || filled || card_marked {
+            Stateful::new(0.0)
+        } else {
+            Stateful::new(rest).off(States::new(rest, thin, thin, rest)).on(States::new(thick, thick, thick, thick)).when(Flags::CURRENT, thick)
+        };
+        let round = if framed && !band_framed { tokens.shape.radius.sm } else { 0.0 };
+        let ring_radius = Stateful::new(0.0).on(States::new(round, round, round, round)).when(Flags::CURRENT, round);
+        let gap = if framed && !band_framed { tokens.space.gap.tight } else { 0.0 };
+        let ring_gap = Stateful::new(0.0).on(States::new(gap, gap, gap, gap)).when(Flags::CURRENT, gap);
+        let halo_width = if key.action_place == TileActionPlace::Band || framed || filled || card_marked {
+            Stateful::new(0.0)
+        } else {
+            Stateful::new(0.0).on(States::new(thin, thin, thin, thin)).when(Flags::CURRENT, thin)
+        };
+        let radius = if key.ruled_row { CornerRadius::ZERO } else { UiTokens::corner(tokens.shape.radius.control) };
+        let mut surface = SurfaceLook::new(fill).radius(radius);
+        if whole {
+            // A band tile, a page card or a whole-card mark: the selected tile is outlined as a whole.
+            let (line, accent) = (c(clear), c(colors.accent.solid));
+            surface = surface.border(Stateful::new(line).on(States::new(accent, accent, accent, accent)), tokens.stroke.medium);
+        }
+        let surface = if key.card && !page_card { surface.kind(SurfaceKind::Raised) } else { surface };
+        // A selected tile's name reads in the normal ink: the selection is the ring, not a fill under the name. A filled
+        // tile's reads in the selection's ink, over its fill.
+        let normal = c(if filled { text.on_selected } else { text.normal });
         let ink = |base: StyleColor| Stateful::new(base).on(States::new(normal, normal, normal, normal));
         let fixed = |color: Rgba| Stateful::new(c(color));
         let pill = cx.with_variant(pill_variant(Tone::Neutral)).variant_look();
@@ -673,27 +1192,51 @@ impl Component for Tile<'_> {
         let on_bar = |ink: StyleColor, side: f32| IconLook::new(side, Stateful::new(ink)).on(Stateful::new(plate));
         TileStyle {
             surface,
-            metrics: Metrics::new().padding(Insets::new(sizes.inset, sizes.inset, sizes.inset, sizes.inset)).gap(sizes.tight),
-            name: if key.card {
-                TextLook::new(TypeRole::BodyStrong, ink(c(text.normal)))
-            } else {
-                TextLook::new(TypeRole::Caption, ink(c(text.muted)))
+            metrics: Metrics::new()
+                .padding(Insets::new(
+                    if key.action_place == TileActionPlace::Band { sizes.glyph } else { sizes.inset },
+                    if key.action_place == TileActionPlace::Band { sizes.glyph } else { sizes.inset },
+                    sizes.inset,
+                    sizes.inset,
+                ))
+                .gap(sizes.tight),
+            focus: cx.focus_look(),
+            name: match (key.card, key.caption_type) {
+                (true, _) => TextLook::new(key.card_text.name_role(), ink(c(text.normal))),
+                (false, CaptionType::Body) => TextLook::new(CaptionType::Body.role(), ink(c(text.normal))),
+                (false, _) => TextLook::new(CaptionType::Small.role(), ink(c(text.muted))),
             },
-            name_failed: TextLook::new(if key.card { TypeRole::BodyStrong } else { TypeRole::Caption }, ink(cx.tone(Tone::Bad))),
+            // An offline name reads in the bad tone's text for a neutral surface, and keeps it on a selected tile whose
+            // selection is a ring, as it stands on no fill.
+            name_failed: TextLook::new(
+                if key.card { key.card_text.name_role() } else { key.caption_type.role() },
+                if filled { ink(c(colors.status.bad.on_neutral)) } else { Stateful::new(c(colors.status.bad.on_neutral)) },
+            ),
+            glyph: TextLook::new(TypeRole::Title, ink(c(text.normal))),
             detail: TextLook::new(TypeRole::Caption, ink(c(if key.card { text.muted } else { text.faint }))),
             band_text: TextLook::new(TypeRole::Caption, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
             band_icon: IconLook::new(sizes.glyph, fixed(text.on_status)).on(fixed(colors.status.bad.solid)),
-            mark: IconLook::new(sizes.glyph, ink(c(text.faint))),
+            mark: IconLook::new(sizes.mark, if framed { fixed(text.faint) } else { ink(c(text.faint)) }),
             stars: on_bar(c(text.on_strong), tokens.size.icon.glyph_sm),
             picked: on_bar(cx.tone(Tone::Good), sizes.glyph),
             rejected: on_bar(cx.tone(Tone::Bad), sizes.glyph),
-            face: IconLook::new(sizes.face, fixed(text.muted)).on(fixed(colors.surface.sunken)),
+            // A source card's glyph stands in the accent on the card itself, with no plate.
+            face: if key.card && key.card_text == CardText::Source {
+                IconLook::new(sizes.face_large, Stateful::new(cx.tone(Tone::Accent)))
+            } else {
+                IconLook::new(sizes.face, fixed(text.muted)).on(fixed(colors.surface.sunken))
+            },
             pill_icon: IconLook::new(sizes.glyph, pill.text.clone()).on(pill.fill.clone()),
+            plate_icon: on_bar(c(text.on_strong), tokens.size.icon.glyph_sm),
+            tone_glyphs: Tone::ALL.map(|tone| cx.tone(tone)),
             placeholder: c(colors.surface.sunken),
             placeholder_on_sunken: c(colors.surface.raised),
-            dim: c(colors.surface.scrim.faded(DIM_VEIL)),
+            dim: c(if framed { colors.surface.panel } else { colors.surface.scrim }.faded(DIM_VEIL)),
+            dim_on_sunken: c(if framed { colors.surface.sunken } else { colors.surface.scrim }.faded(DIM_VEIL)),
             ring,
             ring_width,
+            ring_radius,
+            ring_gap,
             halo: c(colors.overlay.halo),
             halo_width,
             plate,
@@ -702,6 +1245,8 @@ impl Component for Tile<'_> {
             range: c(colors.accent.solid),
             scrub: c(colors.accent.solid),
             dot_edge: c(colors.line.mark),
+            sheet: c(colors.surface.raised),
+            sheet_edge: c(colors.line.frame),
             pill_radius: UiTokens::corner(tokens.shape.radius.pill),
             plate_radius: UiTokens::corner(tokens.shape.radius.sm),
             sizes,
@@ -710,16 +1255,31 @@ impl Component for Tile<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let sizes = &cx.style.sizes;
+        if self.summary_action.is_some() {
+            let width = cx.room.map_or(sizes.thumbs[1], |room| room.min(sizes.thumbs[1]));
+            return Vec2::new(width, sizes.face + sizes.name_line + 2.0 * sizes.detail_line + 3.0 * sizes.tight);
+        }
         let ratio = self.aspect.of(1.0);
         let caption = sizes.caption(self.caption, self.has_detail_line());
         let column = sizes.column(self.caption);
         // An icon tile's picture is its icon. Any other picture is a card of a grid at zoom 1: as wide as the thumbnail
         // side, with what the density adds around it. A narrower room shrinks the picture to fit.
-        let side = match (&self.icon, cx.proposal) {
-            (Some(_), _) => cx.style.face.side,
-            (None, Proposal::Min) => sizes.thumbs[0],
-            (None, _) => sizes.thumbs[1],
+        let side = match (self.icon.is_some() || self.glyph.is_some(), cx.proposal) {
+            (true, _) if !self.card => {
+                let zoom = clean_zoom(self.icon_zoom, 1.0);
+                (if self.large_icon { cx.style.sizes.face_large } else { cx.style.face.side }) * zoom
+            }
+            (_, Proposal::Min) => sizes.thumbs[0],
+            (_, _) => sizes.thumbs[1],
         };
+        if self.glyph_layout == GlyphLayout::Wide
+            && let Some(glyph) = &self.glyph
+        {
+            let text = cx.layout_at(&Self::glyph_run(glyph, self.glyph_layout).role(cx.style.glyph.role), f32::INFINITY).size();
+            let natural = Vec2::splat(side).max(text);
+            let width = cx.room.map_or(natural.x + column, |room| room.min(natural.x + column));
+            return Vec2::new(width, natural.y + caption);
+        }
         let width = cx.room.map_or(side + column, |room| room.min(side + column));
         Vec2::new(width, ((width - column).max(0.0) / ratio) + caption)
     }
@@ -734,20 +1294,52 @@ impl Component for Tile<'_> {
         let words = cx.words::<TileWords>();
         self.pills = self.corner_badges(&words, &cx.env.units());
         let faces = Faces {
-            check: cx.face(Checkbox::new(Bind::given(Mixed::Same(false)))),
+            check: cx.face(Checkbox::new(Bind::given(Mixed::Same(false))).quiet(true)),
             stars: cx.face(Rating::new(Bind::given(0u8), STARS).compact(true)),
             pill: cx.face(Badge::new("0")).y,
-            corner: self.corner.as_ref().map_or(Vec2::ZERO, |(icon, command)| cx.face(IconButton::command(icon.clone(), command.clone()))),
+            action: self
+                .actions
+                .iter()
+                .fold(Vec2::ZERO, |most, (icon, command, _)| most.max(cx.face(IconButton::command(icon.clone(), command.clone())))),
         };
-        let pill_widths: Vec<f32> = self.pills.iter().map(|badge| Self::badge_face(badge).map_or(faces.pill, |face| cx.face(face).x)).collect();
+        let glyph_side = match self.badge_look {
+            BadgeLook::Plate => sizes.plate_badge,
+            _ => faces.pill,
+        };
+        let pill_sizes: Vec<Vec2> =
+            self.pills.iter().map(|badge| Self::badge_face(badge).map_or(Vec2::splat(glyph_side), |face| cx.face(face))).collect();
         let bar_shown = self.has_bar_content()
             && match self.bar {
                 BadgeVisibility::Always => true,
                 BadgeVisibility::Never => false,
                 _ => cx.hovered() || cx.resolved.selected == Some(true) || self.has_bar_values(),
             };
-        let mut placed = self.place(&sizes, cx.content_rect, rtl, bar_shown, &faces, &pill_widths);
+        let mut placed = self.place(&sizes, cx.content_rect, rtl, bar_shown, &faces, &pill_sizes);
+        if self.summary_action.is_some() {
+            placed.picture = cx.content_rect;
+        }
+        if self.caption == CaptionPlace::BelowInline
+            && let Some(detail) = &self.detail
+        {
+            let line = placed.name;
+            let measured = cx.layout_at(&TextRun::new(detail.as_str()).role(cx.style.detail.role), f32::INFINITY).size().x;
+            let (detail, rest) = Flow::new(line, rtl).take_end(measured.min(line.width()));
+            placed.detail = Some(detail);
+            placed.name = rest.take_end(sizes.inset).1.rect();
+        }
         let _ = cx.part(PICTURE, placed.picture).sense(Sense::HOVER);
+        if let (Some(band), TileStatus::Offline(text)) = (placed.band, &self.status) {
+            let part = cx.part(OFFLINE_BAND, band);
+            if let Some(tip) = self.status_tip.as_ref().or(text.as_ref()) {
+                let _ = part.tooltip(tip.clone());
+            }
+        }
+        if let Some((area, run)) = self.name_run(cx.style, cx.resolved.label, cx.flow.is_rtl(), &placed)
+            && cx.layout_at(&run, area.width()).elided
+        {
+            let tip = Label::from(cx.resolved.label.to_owned());
+            cx.part(CAPTION_TIP, area).tooltip(tip);
+        }
         if let (Some(state), Some((at, _))) = (self.check, &placed.check) {
             let mut flags = Flags::empty();
             flags.set(Flags::CHECKED, state == ToggleState::On);
@@ -758,7 +1350,8 @@ impl Component for Tile<'_> {
             // A click rates by where it lands; AccessKit rates with Increment, Decrement and SetValue instead.
             cx.part(RATING, stars).sense(Sense::CLICK).access_click(false).pointer_only(RATING_REASON);
         }
-        for (at, (badge, rect)) in self.pills.iter().zip(&placed.pills).enumerate() {
+        // A badge left out for want of room (`badge_rects`) has no part.
+        for (at, (badge, rect)) in self.pills.iter().zip(&placed.pills).enumerate().filter(|(_, (_, rect))| rect.is_positive()) {
             let part = cx.part(PILL.at(at as u64), *rect);
             if let Some(tip) = &badge.tip {
                 let _ = part.tooltip(tip.clone());
@@ -767,18 +1360,22 @@ impl Component for Tile<'_> {
         for (at, (mark, rect)) in self.marks.iter().zip(&placed.marks).enumerate() {
             let _ = cx.part(MARK.at(at as u64), *rect).tooltip(mark.tip.clone());
         }
-        if let Some(at) = placed.corner.filter(|_| cx.hovered() || cx.focus_visible()) {
-            cx.part(CORNER, at).sense(Sense::CLICK | Sense::FOCUS).focusable();
+        if !placed.actions.is_empty() && (cx.hovered() || cx.focus_visible() || cx.resolved.selected == Some(true)) {
+            for (at, rect) in placed.actions.iter().enumerate() {
+                cx.part(ACTION.at(at as u64), *rect).sense(Sense::CLICK | Sense::FOCUS).focusable();
+            }
             cx.roving(Roving::new(NavShape::Flat));
         } else {
-            placed.corner = None;
+            placed.actions.clear();
         }
         self.placed = Some(placed);
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let rtl = cx.flow.is_rtl();
-        if let (Some(pos), Some(result)) = (cx.hover_pos(PICTURE), cx.part_if_declared(PICTURE)) {
+        // The badges lie on the picture: the pointer over one still scrubs.
+        let over = cx.hover_pos(PICTURE).or_else(|| (0..self.pills.len()).find_map(|at| cx.hover_pos(PILL.at(at as u64))));
+        if let (Some(pos), Some(result)) = (over, cx.part_if_declared(PICTURE)) {
             let rect = result.rect;
             let along = if rtl { rect.right() - pos.x } else { pos.x - rect.left() };
             self.event = Some(TilePartEvent::Scrub((along / rect.width().max(f32::EPSILON)).clamp(0.0, 1.0)));
@@ -795,8 +1392,10 @@ impl Component for Tile<'_> {
         if cx.part_activated(CHECK).is_some() {
             self.event = Some(TilePartEvent::Check { mods: cx.part(CHECK).press.mods });
         }
-        if cx.part_activated(CORNER).is_some() {
-            self.event = Some(TilePartEvent::CornerAction);
+        for at in 0..self.actions.len() {
+            if cx.part_activated(ACTION.at(at as u64)).is_some() {
+                self.event = Some(TilePartEvent::Action(at));
+            }
         }
         let current = self.rating.unwrap_or(0);
         while let Some(request) = cx.intents().take_access() {
@@ -817,8 +1416,49 @@ impl Component for Tile<'_> {
         let words = cx.words::<TileWords>();
         let label = cx.resolved.label;
         access.name(Name::Text(self.full_name(cx, &words)));
+        if let Some(tip) = &self.status_tip {
+            let description = cx
+                .resolved
+                .description
+                .filter(|text| !text.is_empty())
+                .map_or_else(|| tip.as_str().to_owned(), |text| format!("{text}, {}", tip.as_str()));
+            access.description(description);
+        }
+        // A wide face is a text sample a narrow cell cuts, so the reader gets it whole.
+        if self.glyph_layout == GlyphLayout::Wide
+            && let Some(glyph) = &self.glyph
+        {
+            access.description(glyph.clone());
+        }
         if self.check.is_some() {
             access.node(CHECK, Role::CHECK_BOX).name = Name::Text(words.select.fill(&[("name", label)]));
+        }
+        // The file's offline sign, keyed `<key>.offline` either way: the band of an offline file, or the badge of one
+        // that cannot be read (`corner_badges` adds it last).
+        let offline = match &self.status {
+            TileStatus::Offline(text) => Some((PartRef::from(OFFLINE_BAND), text.as_ref().unwrap_or(&words.offline))),
+            TileStatus::Unreadable => self.pills.len().checked_sub(1).map(|last| (PILL.at(last as u64), &words.unreadable)),
+            _ => None,
+        };
+        if let Some((part, text)) = offline.filter(|(part, _)| cx.part_if_declared(*part).is_some()) {
+            access.node(part, Role::LABEL).automation_key("offline").name = Name::Text(text.as_str().to_owned());
+        }
+        // A badge the app keyed, under the tile's key.
+        for (at, badge) in self.pills.iter().enumerate() {
+            let part = PILL.at(at as u64);
+            if let Some(key) = badge.part.as_deref().filter(|_| cx.part_if_declared(part).is_some()) {
+                let node = access.node(part, Role::LABEL).automation_key(key);
+                if let Some(tip) = &badge.tip {
+                    node.name = Name::Text(tip.as_str().to_owned());
+                }
+            }
+        }
+        // Only the actions `parts` declared show; a named one takes its name over the command's label.
+        for (at, (_, _, name)) in self.actions.iter().enumerate() {
+            let part = ACTION.at(at as u64);
+            if let Some(name) = name.as_ref().filter(|_| cx.part_if_declared(part).is_some()) {
+                access.node(part, Role::BUTTON).name = Name::Text(name.as_str().to_owned());
+            }
         }
     }
 
@@ -826,59 +1466,128 @@ impl Component for Tile<'_> {
         let Some(placed) = self.placed.take() else { return };
         let style = cx.style;
         let picture = placed.picture;
+        // Painted after the surface's fill and before the pipeline's focus ring, so the fill meets the divider and the
+        // ring stays whole. A band tile's selection outline is drawn with the surface, under this paint; it stands in for
+        // the divider while it shows.
+        let outlined = self.action_place == TileActionPlace::Band && cx.resolved.selected == Some(true);
+        if self.ruled_row && !outlined {
+            ui.draw().edge_rule(RuleKind::Divider, cx.rect, RectSide::Bottom);
+        }
+        if let Some(action) = self.summary_action.clone() {
+            self.paint_summary_card(ui, cx, &placed, action.as_str());
+            return;
+        }
         let flat = CornerRadius::ZERO;
         {
-            // Filled from the outside in, under the picture, so the rings sit outside its edge.
-            let (ring, halo) = (cx.resolve(&style.ring_width), cx.resolve(&style.halo_width));
             let draw = ui.draw();
-            if halo > 0.0 {
-                draw.fill(&PaintShape::Rect(picture.expand(ring + halo), flat), style.halo);
-            }
-            if ring > 0.0 {
-                draw.fill(&PaintShape::Rect(picture.expand(ring), flat), cx.resolve(&style.ring));
+            for sheet in &placed.sheets {
+                draw.fill(&PaintShape::Rect(*sheet, flat), style.sheet);
+                draw.stroke(&PaintShape::Rect(*sheet, flat), StrokeWidth::Thin, style.sheet_edge);
             }
         }
-        if style.sizes.card {
-            ui.draw().surface(picture, SurfaceKind::Sunken, Corners::All);
-        } else {
-            let placeholder = if cx.env.surface() == SurfaceKind::Sunken { style.placeholder_on_sunken } else { style.placeholder };
-            ui.draw().fill(&PaintShape::Rect(picture, flat), placeholder);
+        // A card's picture is the sunken surface, which the placeholder's fill matches.
+        let placeholder = if !style.sizes.card && cx.env.surface() == SurfaceKind::Sunken { style.placeholder_on_sunken } else { style.placeholder };
+        // A source card's glyph stands on the card itself: no well under it and no ring round it, as a flat thumbnail.
+        let source_card = style.sizes.card && style.sizes.text == CardText::Source;
+        if !self.flat_thumbnail && !source_card {
+            // Stroked outside the edge, so the rings cover nothing of the picture and the gap between shows the surface.
+            // A picture that shows the scrub line has its hover mark in that line, so its ring reads as at rest.
+            let mut state = *cx.state();
+            // The looks blend hover in by `t.hover` (`Stateful::resolve`), so a zero hover reads as at rest.
+            if self.scrub.is_some() {
+                state.t.hover = 0.0;
+            }
+            let (ring, halo, gap) = (state.resolve(&style.ring_width), state.resolve(&style.halo_width), state.resolve(&style.ring_gap));
+            let round = UiTokens::corner(state.resolve(&style.ring_radius));
+            // A band tile's frame hugs the page the picture shows (the picture fitted into its cell), not the cell.
+            let strokes = [(halo, gap + ring, style.halo), (ring, gap, state.resolve(&style.ring))];
+            stroke_frame(ui, self.framed_page(picture), round, strokes);
+            // A band tile's selection fill covers the whole tile, picture included: no well over it.
+            if self.action_place != TileActionPlace::Band {
+                if let Some(paper) = self.paper {
+                    ui.draw().data_fill(&PaintShape::Rect(picture, flat), paper);
+                } else if style.sizes.card {
+                    ui.draw().surface(picture, SurfaceKind::Sunken, Corners::All);
+                } else if !self.plateless {
+                    ui.draw().fill(&PaintShape::Rect(picture, flat), placeholder);
+                }
+            }
         }
+        // Only over the sunken well: a flat thumbnail (a page outline on the card, as the New Document presets draw)
+        // has no well and takes no frame.
+        let framed = style.sizes.card && !self.flat_thumbnail && (self.first.is_some() || self.picture.is_some() || self.paper.is_some());
         if let Some(paint) = self.first.take() {
             let _ = ui.child("picture", picture, RowThumb::new(paint));
         }
         if let Some(shown) = self.picture.take() {
             let _ = ui.child("picture", picture, shown);
         }
+        if framed {
+            // A picture covers the sunken well under it, which would leave only its top and bottom edge showing: the
+            // frame goes over the picture so all four sides show.
+            ui.draw().surface(picture, SurfaceKind::Frame, Corners::All);
+        }
+        let face_ink = match self.hue {
+            Some(hue) => ui.with_style(cx.resolved.variant, |scx| scx.ink_of(hue, Rgba::from(placeholder.egui()))),
+            None => cx.resolve(&style.face.color),
+        };
         {
             let draw = ui.draw();
-            let face = self.icon.take().or_else(|| self.folder.then(|| IconSpec::svg(IconId::new("folder"))));
-            if let Some(face) = face {
-                let icon = Rect::from_center_size(picture.center(), Vec2::splat(style.face.side));
-                draw.icon(icon, &face.color(cx.resolve(&style.face.color)));
+            if let Some(glyph) = &self.glyph {
+                Self::paint_glyph(&draw, cx, picture, glyph, self.glyph_layout);
+            } else if let Some(face) = self.icon.take().or_else(|| self.folder.then(|| IconSpec::svg(IconId::new("folder")))) {
+                let paper = if !self.flat_thumbnail && self.action_place != TileActionPlace::Band { self.paper } else { None };
+                let zoom = clean_zoom(self.icon_zoom, if paper.is_some() && style.sizes.card { 2.0 } else { 1.0 });
+                let max_side = picture.width().min(picture.height()).max(0.0);
+                let source = source_card;
+                let face_side = if self.large_icon || source { style.sizes.face_large } else { style.face.side };
+                let side = (face_side * zoom).min(max_side);
+                // A source card's glyph leads the card from the picture's top corner at the reading start, the room under it
+                // left open above the name; any other icon is centred.
+                let icon = if source {
+                    let x = if cx.flow.is_rtl() { picture.right() - side } else { picture.left() };
+                    Rect::from_min_size(egui::pos2(x, picture.top()), Vec2::splat(side))
+                } else {
+                    Rect::from_center_size(picture.center(), Vec2::splat(side))
+                };
+                let color = match (face.color, paper) {
+                    (Some(color), _) => color,
+                    (None, Some(paper)) => ui.with_style(Variant::SECONDARY, |cx| cx.icon_ink_on(paper)),
+                    (None, None) => face_ink,
+                };
+                draw.icon(icon, &face.color(color));
             }
             if self.dimmed || self.rejected || self.hidden {
-                draw.fill(&PaintShape::Rect(picture, flat), style.dim);
+                let veil = if cx.env.surface() == SurfaceKind::Sunken { style.dim_on_sunken } else { style.dim };
+                draw.fill(&PaintShape::Rect(picture, flat), veil);
             }
             self.paint_range_and_scrub(&draw, cx, picture);
         }
         self.paint_band(ui, cx, &placed);
         self.paint_bar(ui, cx, &placed);
         self.paint_pills(ui, cx, &placed);
-        if let (Some((icon, command)), Some(_)) = (&self.corner, placed.corner) {
-            ui.face(CORNER, IconButton::command(icon.clone(), command.clone()));
+        // The action icons use interface ink; a document picture can have any colour behind them.
+        if self.action_place != TileActionPlace::Band
+            && let Some(plate) = placed.actions.iter().copied().reduce(|all, rect| all.union(rect))
+        {
+            ui.draw().fill(&PaintShape::Rect(plate, style.plate_radius), style.plate);
+        }
+        for (at, ((icon, command, _), _)) in self.actions.iter().zip(&placed.actions).enumerate() {
+            ui.face(ACTION.at(at as u64), IconButton::command(icon.clone(), command.clone()));
         }
         if let (Some(state), Some((_, plate))) = (self.check, placed.check) {
-            ui.draw().fill(&PaintShape::Rect(plate, style.plate_radius), style.plate);
+            if self.action_place != TileActionPlace::Band {
+                ui.draw().fill(&PaintShape::Rect(plate, style.plate_radius), style.plate);
+            }
             let value = match state {
                 ToggleState::Mixed => Mixed::Mixed,
                 state => Mixed::Same(state == ToggleState::On),
             };
-            ui.face(CHECK, Checkbox::new(Bind::given(value)));
+            ui.face(CHECK, Checkbox::new(Bind::given(value)).quiet(true));
         }
         self.paint_caption(ui, cx, &placed);
         self.caption_rect = match self.caption {
-            CaptionPlace::Below => Some(placed.caption),
+            CaptionPlace::Below | CaptionPlace::BelowInline | CaptionPlace::BelowWrapped => Some(placed.caption),
             CaptionPlace::Start => Some(placed.name),
             CaptionPlace::None => None,
         };
@@ -889,7 +1598,117 @@ impl Component for Tile<'_> {
     }
 }
 
+/// Strokes `(width, inset, color)` rings outside `page`, innermost last; a page with no area (`None`) frames nothing.
+fn stroke_frame(ui: &mut PaintUi<'_>, page: Option<Rect>, round: CornerRadius, strokes: [(f32, f32, StyleColor); 2]) {
+    let Some(page) = page else { return };
+    let draw = ui.draw();
+    for (width, inset, color) in strokes.into_iter().filter(|(width, ..)| *width > 0.0) {
+        let edge = PaintShape::Rect(page.expand(inset), round);
+        draw.stroke_placed(&edge, StrokePlace::Outside, DataWidth::points(width), color);
+    }
+}
+
 impl Tile<'_> {
+    /// The rect a band tile's frame hugs: the page the picture shows (the picture fitted into its cell); any other tile's
+    /// whole picture. `None` when that rect has no area (or is not finite), so nothing is framed.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn framed_page(&self, picture: Rect) -> Option<Rect> {
+        let page = match (self.action_place, self.first.is_some() || self.picture.is_some()) {
+            (TileActionPlace::Band, true) => self.aspect.fit_in(picture),
+            _ => picture,
+        };
+        let sized = page.width().is_finite() && page.height().is_finite() && page.width() > 0.0 && page.height() > 0.0;
+        sized.then_some(page)
+    }
+
+    fn name_run<'a>(&self, style: &TileStyle, label: &'a str, rtl: bool, placed: &Placed) -> Option<(Rect, TextRun<'a>)> {
+        if let Some(action) = &self.summary_action {
+            let picture = placed.picture;
+            let icon_side = style.face.side.min(picture.width()).min(picture.height());
+            let area = if action.as_str().is_empty() {
+                Rect::from_min_max(egui::pos2(picture.left(), picture.center().y + style.sizes.tight), picture.max)
+            } else {
+                Flow::new(picture, rtl).take_start(icon_side + style.sizes.tight).1.rect()
+            };
+            Some((area, TextRun::new(label).role(style.name.role).elide()))
+        } else if self.caption != CaptionPlace::None && !self.renaming {
+            let look = if matches!(self.status, TileStatus::Offline(_)) { &style.name_failed } else { &style.name };
+            let run = TextRun::new(label).role(look.role);
+            let lines = style.sizes.name_lines;
+            let run = match (lines > 1, self.caption) {
+                (true, _) => run.wrap(Wrap::Clamp(lines)).align(HAlign::Center),
+                // The detail keeps the line's end, so the name is cut at its own end.
+                (false, CaptionPlace::BelowInline) => run.elide(),
+                (false, _) => run.wrap(Wrap::ElideMiddle),
+            };
+            Some((placed.name, run))
+        } else {
+            None
+        }
+    }
+
+    /// A wide face is a text sample: it reads in its own direction, not the interface's, so a right-to-left
+    /// interface neither reorders nor remeasures "1. 2. 3.".
+    fn glyph_run(glyph: &str, layout: GlyphLayout) -> TextRun<'_> {
+        let mut run = TextRun::new(glyph);
+        run.ltr = layout == GlyphLayout::Wide && craft_i18n::base_direction(glyph) != Some(craft_i18n::Direction::Rtl);
+        run
+    }
+
+    fn paint_glyph(draw: &crate::primitives::Draw<'_>, cx: &Cx<'_, Self>, area: Rect, glyph: &str, layout: GlyphLayout) {
+        let look = &cx.style.glyph;
+        let run = Self::glyph_run(glyph, layout).role(look.role).color(cx.resolve(&look.color)).elide();
+        let layout = draw.layout(&run, area.width());
+        draw.galley(area.center() - layout.size() / 2.0, &layout);
+    }
+
+    fn paint_summary_card(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed, action: &str) {
+        let style = cx.style;
+        let picture = placed.picture;
+        let flow = Flow::new(picture, cx.flow.is_rtl());
+        let draw = ui.draw();
+        let icon_side = style.face.side.min(picture.width()).min(picture.height());
+        let ink = match self.hue {
+            Some(hue) => ui.with_style(cx.resolved.variant, |scx| scx.ink_of(hue, Rgba::from(style.placeholder.egui()))),
+            None => cx.resolve(&style.face.color),
+        };
+        let centered = action.is_empty();
+        let icon = if centered {
+            Rect::from_center_size(egui::pos2(picture.center().x, picture.center().y - icon_side / 2.0), Vec2::splat(icon_side))
+        } else {
+            let cell = flow.span(0.0, icon_side);
+            Rect::from_min_size(cell.min, Vec2::splat(icon_side))
+        };
+        if let Some(glyph) = &self.glyph {
+            Self::paint_glyph(&draw, cx, icon, glyph, self.glyph_layout);
+        } else if let Some(face) = self.icon.take() {
+            draw.icon(icon, &face.color(ink));
+        }
+        if let Some((title_area, title)) = self.name_run(cx.style, cx.resolved.label, cx.flow.is_rtl(), placed) {
+            let title = title.color(cx.resolve(&style.name.color));
+            let title_layout = draw.layout(&title, title_area.width());
+            let title_x =
+                if centered { title_area.center().x - title_layout.size().x / 2.0 } else { Self::text_x(title_area, title_layout.size().x, cx) };
+            draw.galley(egui::pos2(title_x, title_area.top()), &title_layout);
+            self.caption_rect = Some(title_area);
+        }
+        if !centered {
+            if let Some(detail) = &self.detail {
+                // The description wraps, onto the two lines the card reserves for it, as production's cards do.
+                let run = TextRun::new(detail.as_str()).role(style.detail.role).color(cx.resolve(&style.detail.color)).wrap(Wrap::Wrap);
+                let mut layout = draw.layout(&run, picture.width());
+                // More than the two reserved lines would run into the action: cut that description with an ellipsis.
+                if layout.galley.rows.len() > 2 {
+                    layout = draw.layout(&run.elide(), picture.width());
+                }
+                draw.galley(egui::pos2(Self::text_x(picture, layout.size().x, cx), icon.bottom() + style.sizes.tight), &layout);
+            }
+            let run = TextRun::new(action).role(style.detail.role).color(style.range).elide();
+            let layout = draw.layout(&run, picture.width());
+            draw.galley(egui::pos2(Self::text_x(picture, layout.size().x, cx), picture.bottom() - layout.size().y), &layout);
+        }
+    }
     fn full_name(&self, cx: &Cx<'_, Self>, words: &TileWords) -> String {
         let marks = || self.marks.iter().map(|mark| mark.tip.as_str().to_owned()).filter(|tip| !tip.is_empty());
         let joined = |name: &str, details: &[String]| {
@@ -900,6 +1719,7 @@ impl Tile<'_> {
         }
         let mut details: Vec<String> = Vec::new();
         details.extend(self.detail.iter().map(|detail| detail.as_str().to_owned()));
+        details.extend(self.summary_action.iter().map(|action| action.as_str().to_owned()).filter(|action| !action.is_empty()));
         if let Some(n) = self.rating.filter(|n| *n > 0) {
             let stars = cx.words::<ChoiceWords>();
             details.push(stars.stars.text(u64::from(n), &cx.format().integer(u64::from(n))));
@@ -986,7 +1806,7 @@ impl Tile<'_> {
 
     fn paint_pills(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
         let style = cx.style;
-        for (at, (badge, rect)) in self.pills.iter().zip(&placed.pills).enumerate() {
+        for (at, (badge, rect)) in self.pills.iter().zip(&placed.pills).enumerate().filter(|(_, (_, rect))| rect.is_positive()) {
             match &badge.kind {
                 BadgeKind::Text(_) => {
                     if let Some(face) = Self::badge_face(badge) {
@@ -995,17 +1815,25 @@ impl Tile<'_> {
                 }
                 BadgeKind::Glyph(id) => {
                     let draw = ui.draw();
-                    draw.fill(&PaintShape::Rect(*rect, style.pill_radius), style.pill);
-                    let icon = Rect::from_center_size(rect.center(), Vec2::splat(style.pill_icon.side));
-                    draw.icon(icon, &IconSpec::svg(id.clone()).color(cx.resolve(&style.pill_icon.color)));
+                    let (fill, radius, look) = match self.badge_look {
+                        BadgeLook::Plate => (style.plate, style.plate_radius, &style.plate_icon),
+                        _ => (style.pill, style.pill_radius, &style.pill_icon),
+                    };
+                    draw.fill(&PaintShape::Rect(*rect, radius), fill);
+                    let icon = Rect::from_center_size(rect.center(), Vec2::splat(look.side));
+                    let toned = Tone::ALL.iter().position(|tone| *tone == badge.tone).filter(|_| badge.tone != Tone::Neutral);
+                    let color = toned.map_or_else(|| cx.resolve(&look.color), |at| style.tone_glyphs[at]);
+                    draw.icon(icon, &IconSpec::svg(id.clone()).color(color));
                 }
             }
         }
     }
 
-    /// Where a caption line of `width` starts in `rect`: centred, or at the reading start in a card.
-    fn text_x(&self, rect: Rect, width: f32, cx: &Cx<'_, Self>) -> f32 {
-        match (cx.style.sizes.card, cx.flow.is_rtl()) {
+    /// Where a caption line of `width` starts in `rect`: centred, or at the reading start in a card of files and in an
+    /// inline caption.
+    fn text_x(rect: Rect, width: f32, cx: &Cx<'_, Self>) -> f32 {
+        let sizes = &cx.style.sizes;
+        match ((sizes.card && !sizes.text.centred()) || sizes.inline, cx.flow.is_rtl()) {
             (false, _) => rect.center().x - width / 2.0,
             (true, false) => rect.left(),
             (true, true) => rect.right() - width,
@@ -1022,11 +1850,18 @@ impl Tile<'_> {
         let failed = matches!(self.status, TileStatus::Offline(_));
         let look = if failed { &style.name_failed } else { &style.name };
         let ink = cx.resolve(&look.color);
-        if !self.renaming {
-            let run = TextRun::new(cx.resolved.label).role(look.role).color(ink).wrap(Wrap::ElideMiddle);
+        let mut name_bottom = placed.name.bottom();
+        if let (Some(color), Some(rect)) = (self.label_color, placed.swatch) {
+            draw.data_fill(&PaintShape::Rect(rect, style.plate_radius), DataColor::new(Color32::from(color)));
+        }
+        if !self.renaming
+            && let Some((_, run)) = self.name_run(cx.style, cx.resolved.label, cx.flow.is_rtl(), placed)
+        {
+            let run = run.color(ink);
             let layout = draw.layout(&run, placed.name.width());
-            let at = Pos2::new(self.text_x(placed.name, layout.size().x, cx), placed.name.top());
+            let at = Pos2::new(Self::text_x(placed.name, layout.size().x, cx), placed.name.top());
             draw.galley(at, &layout);
+            name_bottom = at.y + layout.size().y;
             if self.hidden && self.caption == CaptionPlace::Start {
                 let name = Rect::from_min_size(at, layout.size());
                 draw.stroke(&PaintShape::Path(vec![name.left_bottom(), name.right_top()]), StrokeWidth::Medium, ink);
@@ -1035,7 +1870,9 @@ impl Tile<'_> {
         if let (Some(detail), Some(rect)) = (&self.detail, placed.detail) {
             let run = TextRun::new(detail.as_str()).role(style.detail.role).color(cx.resolve(&style.detail.color)).wrap(Wrap::ElideMiddle);
             let layout = draw.layout(&run, rect.width());
-            draw.galley(Pos2::new(self.text_x(rect, layout.size().x, cx), rect.top()), &layout);
+            // Under a name of fewer lines than the card keeps, the detail follows the name.
+            let top = if style.sizes.name_lines > 1 { name_bottom } else { rect.top() };
+            draw.galley(Pos2::new(Self::text_x(rect, layout.size().x, cx), top), &layout);
         }
         for (mark, rect) in self.marks.iter().zip(&placed.marks) {
             draw.icon(*rect, &IconSpec::svg(mark.icon.clone()).color(cx.resolve(&style.mark.color)));

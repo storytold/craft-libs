@@ -2,25 +2,22 @@
 
 use crate::canvas::canvas_space;
 use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role};
-use crate::primitives::{Revision, TextureState, TextureStore, TextureStoreOptions};
+use crate::primitives::{Revision, Serials, TextureState, TextureStore, TextureStoreOptions};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, StyleColor, StyleCx};
+use crate::style::{ComponentStyle, DataColor, StyleColor, StyleCx};
 use craft_behavior::kurbo::{Point, Rect};
 use craft_behavior::{Input, Metrics};
 use egui::epaint::{Mesh, Vertex};
 use egui::{Color32, ColorImage, Response, Shape, pos2};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The share of the tone's colour a full-coverage texel shows; the texture holds coverage only.
 const LIGHT_SHARE: f32 = 0.25;
 const SHADE_SHARE: f32 = 0.5;
 const DANGER_SHARE: f32 = 0.45;
 
-/// The texture store's salt: one store for every trail of the context, keyed by the mask's id.
+/// The texture store's salt: one store for every trail of the context, keyed by the trail's component id and the
+/// mask's serial (serials are unique per owner, not per context).
 const STORE_SALT: &str = "canvas_controls.stroke_trail";
-
-/// Hands out the ids that keep two masks' textures apart.
-static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// A coverage raster over a document rect: one byte per texel, `scale` document units wide, stamped by the tool as the
 /// stroke grows and uploaded by [`StrokeTrail`] by its changed rows.
@@ -58,8 +55,9 @@ fn byte(coverage: f32) -> u8 {
 }
 
 impl CoverageMask {
-    /// A mask over `bounds` with no side longer than `max_side` texels.
-    pub fn new(bounds: Rect, max_side: u32) -> Self {
+    /// A mask over `bounds` with no side longer than `max_side` texels. Its texture's key comes from `serials`, which
+    /// the masks of one owner share.
+    pub fn new(serials: &mut Serials, bounds: Rect, max_side: u32) -> Self {
         let bounds = bounds.abs();
         let finite = [bounds.x0, bounds.y0, bounds.x1, bounds.y1].iter().all(|v| v.is_finite());
         let bounds = if finite { bounds } else { Rect::ZERO };
@@ -68,16 +66,7 @@ impl CoverageMask {
         let extent = |side: f64| (side / scale).ceil().max(1.0) as u32;
         let size = (extent(bounds.width()), extent(bounds.height()));
         let len = size.0 as usize * size.1 as usize;
-        CoverageMask {
-            bounds,
-            scale,
-            size,
-            texels: vec![0; len],
-            base: vec![0; len],
-            dirty: None,
-            revision: 0,
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-        }
+        CoverageMask { bounds, scale, size, texels: vec![0; len], base: vec![0; len], dirty: None, revision: 0, id: serials.mint() }
     }
 
     /// Stamps the capsule from `from` to `to` (document units) of radius `radius`, keeping the larger coverage.
@@ -203,6 +192,21 @@ pub enum TrailTone {
     Danger,
 }
 
+impl TrailTone {
+    /// The share of the tone's colour a full-coverage texel shows. A host that lets a person set a
+    /// trail's opacity shows this while the person has set none. The share scales the colour's
+    /// channels as well as its alpha - a host's `#208060` at 0.5 shows as `#104030` - so the value
+    /// an "Opacity" control shows is a colour change, not only a strength change.
+    #[must_use]
+    pub const fn share(self) -> f32 {
+        match self {
+            TrailTone::Shade => SHADE_SHARE,
+            TrailTone::Danger => DANGER_SHARE,
+            TrailTone::Light => LIGHT_SHARE,
+        }
+    }
+}
+
 /// The style of the stroke trail: the colour of each tone. The texture holds coverage only; the quad's vertex colour
 /// carries the tone.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -229,12 +233,22 @@ pub struct StrokeTrail<'a> {
     /// What the footprint shows as.
     #[prop]
     tone: TrailTone,
+    /// The host's own footprint colour, in place of the tone's themed colour. `None` keeps the tone's,
+    /// which is how every trail painted today looks.
+    #[prop]
+    color: Option<DataColor>,
+    /// The share of that colour a full-coverage texel shows, clamped to 0..=1; `None`, or a share
+    /// that is not a finite number, keeps the tone's own share. The share scales the colour's
+    /// channels as well as its alpha - a host's `#208060` at 0.5 shows as `#104030` - so a control
+    /// labelled "Opacity" fades the footprint's colour too, not only its strength.
+    #[prop(quantity = "share of the colour, 0 to 1")]
+    share: Option<f32>,
 }
 
 impl<'a> StrokeTrail<'a> {
     /// A trail named `label` over `mask`.
     pub fn new(label: impl Into<Label>, mask: &'a mut CoverageMask) -> Self {
-        StrokeTrail { common: Common::new(), mask, tone: TrailTone::Light }.label(label)
+        StrokeTrail { common: Common::new(), mask, tone: TrailTone::Light, color: None, share: None }.label(label)
     }
 }
 
@@ -270,8 +284,8 @@ impl Component for StrokeTrail<'_> {
         }
         let painter = ui.content_painter(cx);
         let ctx = painter.painter.ctx();
-        let store = TextureStore::<u64>::in_context(ctx, STORE_SALT, TextureStoreOptions::frames());
-        let (key, revision) = (self.mask.id, Revision::new(self.mask.revision));
+        let store = TextureStore::<(egui::Id, u64)>::in_context(ctx, STORE_SALT, TextureStoreOptions::frames());
+        let (key, revision) = ((cx.id, self.mask.id), Revision::new(self.mask.revision));
         // A second paint of the pass finds the entry at this revision and nothing dirty.
         let texture = match store.state(ctx, &key, revision) {
             TextureState::Ready(texture) => texture,
@@ -289,12 +303,20 @@ impl Component for StrokeTrail<'_> {
                 }
             }
         };
-        let (color, share) = match self.tone {
+        let (tone, tone_share) = match self.tone {
             TrailTone::Shade => (cx.style.shade, SHADE_SHARE),
             TrailTone::Danger => (cx.style.danger, DANGER_SHARE),
             _ => (cx.style.light, LIGHT_SHARE),
         };
-        let tint = color.egui().gamma_multiply(share);
+        // A host's colour and share stand in for the tone's own; with neither set the quad is tinted
+        // exactly as before. A share outside 0..=1 shows no footprint or a full one; a share that is
+        // not a finite number fails closed to the tone's own, so a bad value never reaches
+        // `gamma_multiply`. The host's colour joins the tone's in egui space, as the outline,
+        // smart-guide, grid and falloff controls do, instead of building a `StyleColor` outside its
+        // `StyleCx::color` constructor.
+        let color = self.color.map_or(tone.egui(), |color| color.0);
+        let share = self.share.filter(|share| share.is_finite()).unwrap_or(tone_share).clamp(0.0, 1.0);
+        let tint = color.gamma_multiply(share);
         // The mask's texels may reach past the bounds by less than one texel: the quad shows the used part.
         let (u, v) = (
             (bounds.width() / (f64::from(self.mask.size.0) * self.mask.scale)) as f32,

@@ -2,6 +2,7 @@
 //! formatter with CLDR data for every CLDR locale (`data/generate.sh`).
 
 use std::fmt;
+use std::time::Duration;
 
 use fixed_decimal::{Decimal, Sign};
 use icu_decimal::{DecimalFormatter, options::DecimalFormatterOptions, parts};
@@ -38,6 +39,8 @@ pub struct Format {
     pub(crate) marks: Marks,
     /// The decimal and group marks of the written form, read once from a number that shows both.
     separators: (char, Option<char>),
+    /// Unique per format built (`generation`).
+    generation: u64,
 }
 
 impl Format {
@@ -50,7 +53,15 @@ impl Format {
         }
         let decimal = data::provider()
             .and_then(|p| DecimalFormatter::try_new_with_buffer_provider(p, (&locale).into(), DecimalFormatterOptions::default()).ok());
-        let mut format = Format { decimal, group: None, point: None, percent: ("", "%"), marks: Marks::default(), separators: ('.', None) };
+        let mut format = Format {
+            decimal,
+            group: None,
+            point: None,
+            percent: ("", "%"),
+            marks: Marks::default(),
+            separators: ('.', None),
+            generation: crate::words::next_generation(),
+        };
         // The locale's own separators and digits, read from a number that shows them all.
         let probe = format.parts(&Decimal::try_from_str("-1234567.5").unwrap_or_default());
         let latin = probe.integer.starts_with(|c: char| c.is_ascii_digit());
@@ -82,6 +93,12 @@ impl Format {
         format.marks = Marks::new(&point, &group, !comma);
         format.separators = format.written_separators();
         format
+    }
+
+    /// Which format this is: a format writes every number the same for its whole life, and one built anew gets a new
+    /// generation. What keys on the numbers a format writes keys on this.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// The decimal and group marks numbers are written with, in the digits of the format. The group mark is
@@ -137,6 +154,18 @@ impl Format {
         };
         let p = self.parts(&d);
         format!("{}{}{}{}", p.sign, self.percent.0, p.text, self.percent.1)
+    }
+
+    /// A span of time in whole seconds as a clock, in the format's digits: `1:29:55` from an hour up, else `29:55` or
+    /// `0:01`. The minutes and seconds after the first part keep two digits each.
+    pub fn clock(&self, time: Duration) -> String {
+        let seconds = time.as_secs();
+        let two = |n: u64| format!("{}{}", self.integer(n / 10), self.integer(n % 10));
+        if seconds >= 3600 {
+            format!("{}:{}:{}", self.integer(seconds / 3600), two(seconds % 3600 / 60), two(seconds % 60))
+        } else {
+            format!("{}:{}", self.integer(seconds / 60), two(seconds % 60))
+        }
     }
 
     /// `d` as text, the sign in place.

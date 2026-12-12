@@ -8,16 +8,18 @@
 //! the same `canvas::Guide`s.
 
 mod layout;
-mod new_guide;
+pub(crate) mod new_guide;
 
-#[cfg(feature = "testing")]
-mod stories;
-#[cfg(feature = "testing")]
-mod trials;
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
+#[cfg(feature = "suite")]
+pub(crate) mod trials;
 
 pub use layout::{GuideGroup, GuideLayoutError, GuideLayoutOptions, GuideLayoutPreset, GuideLength, GuideRect, GuideTarget, GuideUnits, MAX_COUNT};
 
-pub use new_guide::{HostedNewGuideDialog, NewGuideDialog, NewGuideOutput, NewGuideValues};
+pub use new_guide::{
+    GuideColoring, GuideOrientationChoice, HostedNewGuideDialog, NewGuideDialog, NewGuideOutput, NewGuideValues, OrientationControl, OrientationOrder,
+};
 
 use super::color_choice::{self, ColorChoice, ColorRowTexts, apply_color_answers};
 use crate::runtime::requests::HostAnswer;
@@ -552,7 +554,7 @@ fn group_box(ui: &mut Ui, measure: &Measure<'_>, group: &mut GuideGroup, kind: G
     GroupBox::new(title, Some(Bind::bound(&mut enabled))).fill(false).show(ui, |ui, _| {
         Field::new(words.number.clone()).enabled(on).show(ui, |ui, _| {
             let number = Some(f64::from(group.number));
-            let field = NumberField::new(words.number.clone(), Bind::given(number)).range(1.0..=f64::from(MAX_COUNT)).step(1.0);
+            let field = NumberField::new(words.number.clone(), Bind::given(number)).range(1.0..=f64::from(MAX_COUNT)).step(1.0).commit_decimals(0);
             let field = field.show(ui);
             measure.note(&field);
             if let Some(Some(value)) = field.value().copied() {
@@ -713,8 +715,10 @@ impl StackDialog for HostedGuideLayoutDialog {
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<GuideLayoutResult>> {
+        let measuring = crate::runtime::measure::active(ui.ctx());
+        let answers = if measuring { Vec::new() } else { self.requests.take_answers() };
         let shown = (self.build)(Bind::bound(&mut self.values))
-            .answers(self.requests.take_answers())
+            .answers(answers)
             .opened(Bind::bound(&mut self.open))
             .preview(Bind::bound(&mut self.preview_on))
             .show(ui);

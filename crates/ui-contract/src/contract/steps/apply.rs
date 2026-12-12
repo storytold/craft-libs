@@ -1,5 +1,6 @@
 //! Steps 11 and 15, apply: the events written to the binding.
 
+use super::erased::StepsOf;
 use super::measure::{MeasureIn, measure};
 use crate::contract::cx::{CxCore, gesture_key};
 use crate::contract::props::Resolved;
@@ -29,24 +30,34 @@ pub(crate) struct ValueEdit {
 /// Steps 11 and 15, apply: the events not yet applied are checked and written to the binding. A read-only component refuses
 /// every one.
 pub(crate) fn apply_values<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>) -> ValueEdit {
-    let from = cx.applied;
-    cx.applied = cx.events.len();
-    if cx.core.resolved.read_only {
+    apply_of(&mut cx.steps(comp))
+}
+
+/// [`apply_values`] for a value type.
+pub(super) fn apply_of<V: Value>(s: &mut StepsOf<'_, '_, V>) -> ValueEdit {
+    let from = *s.applied;
+    *s.applied = s.vals.events.len();
+    if s.vals.core.resolved.read_only {
         // A gesture's end still reaches the app; only events that carry a value are refused.
         let mut at = 0;
-        cx.events.retain(|event| {
+        s.vals.events.retain(|event| {
             let keep = at < from || matches!(event, EditEvent::Cancel { .. });
             at += 1;
             keep
         });
-        cx.applied = cx.events.len();
+        *s.applied = s.vals.events.len();
         return ValueEdit::default();
     }
-    let shown_before = cx.shown.clone();
-    let Some(bind) = comp.bind() else { return ValueEdit::default() };
-    let state =
-        BindingState { events: &mut cx.events, applied: &mut cx.applied, shown: &mut cx.shown, mixed: &mut cx.mixed, validity: &mut cx.validity };
-    apply_binding(bind, cx.core, state, from, shown_before)
+    let shown_before = s.vals.shown.clone();
+    let Some(bind) = s.comp.bind_of() else { return ValueEdit::default() };
+    let state = BindingState {
+        events: &mut *s.vals.events,
+        applied: &mut *s.applied,
+        shown: &mut *s.vals.shown,
+        mixed: &mut *s.vals.mixed,
+        validity: &mut *s.validity,
+    };
+    apply_binding(bind, &mut *s.vals.core, state, from, shown_before)
 }
 
 /// Mutable value state for the apply step, shared by components that bind the same value type.
@@ -170,7 +181,8 @@ fn apply_binding<V: Value>(
 /// of this component took from the old value. A leaf measures itself again at each room and proposal it was measured
 /// at and asks only when a size differs; a body, whose measure runs its content, asks when any measuring run read the
 /// value. A given value has no read record, so its edit asks for no rerun: the component shows the edit itself, and
-/// the app's other views of the value show it in the next frame, which the edit requests.
+/// the app's other views of the value show it in the next frame, which the edit requests: the app writes the edit into
+/// its model, and the memoized views whose props hold that model run.
 pub(crate) fn rerun_after_edit(
     p: &mut dyn ErasedPass<'_>,
     style: &dyn StyleView,
@@ -180,9 +192,7 @@ pub(crate) fn rerun_after_edit(
     leaf: bool,
 ) {
     if edit.given {
-        let ctx = &p.core_ref().ctx;
-        crate::runtime::lazy::note_given_edit(ctx);
-        ctx.request_repaint();
+        p.core_ref().ctx.request_repaint();
         return;
     }
     let Some(key) = edit.key.filter(|_| edit.written || edit.shown) else { return };

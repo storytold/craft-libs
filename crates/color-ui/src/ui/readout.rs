@@ -1,7 +1,7 @@
 //! `ColorReadout`: a colour as a hex field and editable R, G and B fields (the readout of a Color panel).
 
-#[cfg(feature = "screen-testing")]
-mod stories;
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
 
 use craft_behavior::{EditEvent, EditEvents, Mixed};
 use craft_theme::{ColorModel as _, RgbModel, Rgba};
@@ -143,7 +143,7 @@ impl<'a> ColorReadout<'a> {
             Row::new().wrap(true).show(ui, |ui, _| {
                 events.clear();
                 channel_edits.clear();
-                let hex = Field::new(words.hex.clone()).side(HexField::hash_label()).sizing(Sizing::Content);
+                let hex = Field::new(words.hex.clone()).side(HexField::hash_label_in(ui)).sizing(Sizing::Content);
                 if let Some(out) =
                     hex.show(ui, |ui, _| TextField::hex(words.hex.as_str().to_owned(), Bind::given(held)).sizing(Sizing::Content).show(ui)).inner
                 {

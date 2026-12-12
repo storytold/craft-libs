@@ -4,9 +4,10 @@
 use super::limits::MAX_TEXTURE;
 use super::loader::{LoadFailure, LoadedPicture, LoaderOptions, Priority, TextureLoader};
 use super::store::{CachedTexture, Revision, TextureKey, TextureState, TextureStoreOptions};
-use crate::primitives::{ContentPainterCx, IconSpec, Surface};
+use super::words::TextureWords;
+use crate::primitives::{Checker, ContentPainterCx, HAlign, IconSpec, Surface, TextRun, Wrap};
 use crate::runtime::egui::{memory, pass, repaint, textures};
-use crate::style::{Corners, DataColor, SurfaceKind, surface_style};
+use crate::style::{Corners, DataColor, SurfaceKind, TypeRole, surface_style};
 use craft_behavior::{IconId, PixelSize};
 use craft_host::Jobs;
 use craft_host::queue::{Cancel, QueueOptions};
@@ -20,7 +21,8 @@ use std::time::Duration;
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ThumbRequest {
-    /// The longest side of the picture, in pixels: a multiple of 16.
+    /// The longest side of the picture, in pixels: a multiple of 16 ([`for_cell`](Self::for_cell)), or the exact
+    /// side of a picture shown texel for texel ([`exact`](Self::exact)).
     pub side: u32,
     /// Pixels per point of the screen it shows on.
     pub pixels_per_point: f32,
@@ -34,6 +36,9 @@ pub struct ThumbRequest {
 /// Requested sides are multiples of this many pixels.
 const SIZE_STEP: u32 = 16;
 
+/// Seconds of waiting after which a `Captioned` thumbnail says it is still rendering.
+const STILL_RENDERING: f64 = 6.0;
+
 impl ThumbRequest {
     /// The request for a cell `points` wide on a screen of `pixels_per_point`: the side in pixels rounded up to a
     /// multiple of 16, at least 16 and at most `MAX_TEXTURE`. 28 points at 2x is 64 pixels. Neighbouring cell sizes
@@ -45,6 +50,16 @@ impl ThumbRequest {
         ThumbRequest { side, pixels_per_point, region: None }
     }
 
+    /// The request for a picture shown texel for texel, `points` long on its longer side on a screen of
+    /// `pixels_per_point`: the side is that length in whole pixels, at least 1 and at most `MAX_TEXTURE`. A page view
+    /// asks this way, since a [`for_cell`](Self::for_cell) side up to 15 pixels longer would be scaled down onto the
+    /// page and blur its text; each pixel the length changes asks for a new picture.
+    pub fn exact(points: f32, pixels_per_point: f32) -> ThumbRequest {
+        let pixels = points * pixels_per_point;
+        let side = if pixels.is_finite() { pixels.round().clamp(1.0, MAX_TEXTURE as f32) as u32 } else { 1 };
+        ThumbRequest { side, pixels_per_point, region: None }
+    }
+
     /// The request for the part `region` of the frame (fractions of the frame, 0 to 1).
     #[must_use]
     pub fn region(self, region: Rect) -> ThumbRequest {
@@ -53,7 +68,7 @@ impl ThumbRequest {
 }
 
 /// The request's region as hashable bits.
-fn region_bits(region: Option<Rect>) -> Option<[u32; 4]> {
+pub(super) fn region_bits(region: Option<Rect>) -> Option<[u32; 4]> {
     region.map(|r| [r.min.x.to_bits(), r.min.y.to_bits(), r.max.x.to_bits(), r.max.y.to_bits()])
 }
 
@@ -84,6 +99,14 @@ pub enum ThumbRender {
 /// - Pictures are display-space sRGBA, unmultiplied (`ColorImage::from_rgba_unmultiplied`); colour management is the
 ///   app's and happens before the picture is returned.
 pub trait ThumbSource<K> {
+    /// Leases the identity returned by `revision` for these same inputs while requests, results, cache entries
+    /// or stand-ins reference it. A pointer identity can lease its allocations through `Weak` references without
+    /// retaining the document. The default needs no lease.
+    fn revision_guard(&self, key: &K, request: &ThumbRequest) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        let _ = (key, request);
+        None
+    }
+
     /// The version of `key`'s picture.
     fn revision(&self, key: &K, request: &ThumbRequest) -> Revision;
     /// Makes `key`'s picture, now or as a job.
@@ -175,16 +198,38 @@ pub struct ThumbPaint {
     /// The transparency grid behind the picture (default on). Off for opaque pictures such as photos and pages.
     /// Ignored while `paper` is set.
     pub checker: bool,
+    /// The transparency grid's cells and colours (default the theme's checkerboard).
+    pub grid: Checker,
     /// The paper the picture sits on, when the document gives one: a fill under the picture's rect in place of the
     /// transparency grid (default none). It wins over `checker`; the two never paint together.
     pub paper: Option<DataColor>,
     /// Multiplies the picture (default untinted): a dimmed row's faint thumbnail.
     pub tint: DataColor,
+    /// What a picture that is not ready, or failed, shows: a glyph or a caption (default `Glyph`).
+    pub states: StateLook,
+}
+
+/// What a thumbnail that is not ready, or failed, shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StateLook {
+    /// The placeholder and the failure glyph.
+    #[default]
+    Glyph,
+    /// "Rendering…", then "Still rendering…" once the wait passes 6 s, then the failure text.
+    Captioned,
 }
 
 impl Default for ThumbPaint {
     fn default() -> Self {
-        Self { fit: ThumbFit::Contain, checker: true, paper: None, tint: DataColor::new(super::UNTINTED) }
+        Self {
+            fit: ThumbFit::Contain,
+            checker: true,
+            grid: Checker::new(),
+            paper: None,
+            tint: DataColor::new(super::UNTINTED),
+            states: StateLook::Glyph,
+        }
     }
 }
 
@@ -203,6 +248,13 @@ impl ThumbPaint {
         self
     }
 
+    /// Sets the transparency grid's cells and colours, where the grid shows (a Layers panel's own checkerboard).
+    #[must_use]
+    pub fn grid(mut self, grid: Checker) -> Self {
+        self.grid = grid;
+        self
+    }
+
     /// Sets the paper under the picture: a fill in place of the transparency grid, whatever `checker` says (a page
     /// thumbnail's paper is document data).
     #[must_use]
@@ -215,6 +267,13 @@ impl ThumbPaint {
     #[must_use]
     pub fn tint(mut self, tint: DataColor) -> Self {
         self.tint = tint;
+        self
+    }
+
+    /// Sets what a picture that is not ready, or failed, shows.
+    #[must_use]
+    pub fn states(mut self, states: StateLook) -> Self {
+        self.states = states;
         self
     }
 }
@@ -284,6 +343,12 @@ const _: () = {
 };
 
 impl<K: TextureKey> Thumbnails<K> {
+    /// Seconds `key` has waited for its picture since its job was queued, `None` when no job of it waits
+    /// (`TextureLoader::waited`).
+    pub fn waited(&self, ctx: &Context, key: &K) -> Option<f64> {
+        self.loader.waited(ctx, key)
+    }
+
     /// The thumbnails stored in `ctx` under `salt`, made with `options` the first time; the loader and its store
     /// live under the same salt.
     pub fn in_context(ctx: &Context, salt: impl std::hash::Hash + std::fmt::Debug, options: ThumbnailOptions) -> Self {
@@ -303,11 +368,33 @@ impl<K: TextureKey> Thumbnails<K> {
     ///
     /// In order: the request's side is lowered to `max_side` (rounded down to 16); the revision is
     /// `source.revision(key, request)` combined with the side and the region; the loader is asked and its answer
-    /// returned when it has one. Otherwise, while [held](Self::hold) or past the pass's render budget, the key's
-    /// stand-in is returned as `Loading` (past the budget with a repaint request). Otherwise `source.render`:
+    /// returned when it has one. Otherwise, in a measuring run, while [held](Self::hold) or past the pass's render
+    /// budget, the key's stand-in is returned as `Loading` (past the budget with a repaint request). Otherwise
+    /// `source.render`:
     /// `Ready` is put in the store (counted against the budget), `Blank` is stored as `Empty`, and `Later` is
-    /// submitted at `priority`.
+    /// submitted at `priority` (counted against the budget when the loader's jobs run inline, on this thread).
     pub fn state(&self, ctx: &Context, source: &dyn ThumbSource<K>, key: &K, request: &ThumbRequest, priority: Priority) -> TextureState {
+        match self.resolve(ctx, source, key, request, priority) {
+            TextureState::Loading { stand_in, .. } => TextureState::Loading { stand_in, waited: self.loader.waited(ctx, key) },
+            settled => settled,
+        }
+    }
+
+    /// Requests, resolves and paints the thumbnail of `key` in `rect`: a [`ThumbRequest::for_cell`] at the rect's longer
+    /// side and the display scale, [`state`](Self::state) at `Priority::VISIBLE`, and [`paint`](Self::paint) with the
+    /// default [`ThumbPaint`], or with the checker off and `paper` under it when `paper` is set. Returns whether the
+    /// store painted; the caller draws its own fallback.
+    pub fn paint_cell(&self, cx: &ContentPainterCx<'_>, rect: Rect, source: &dyn ThumbSource<K>, key: &K, paper: Option<DataColor>) -> bool {
+        let request = ThumbRequest::for_cell(rect.width().max(rect.height()), cx.pixels_per_point());
+        let state = self.state(cx.painter.ctx(), source, key, &request, Priority::VISIBLE);
+        let paint = match paper {
+            Some(paper) => ThumbPaint::default().checker(false).paper(paper),
+            None => ThumbPaint::default(),
+        };
+        self.paint(cx, rect, &state, &paint)
+    }
+
+    fn resolve(&self, ctx: &Context, source: &dyn ThumbSource<K>, key: &K, request: &ThumbRequest, priority: Priority) -> TextureState {
         let max_side = self.lock().options.max_side;
         let side = request.side.min((max_side / SIZE_STEP * SIZE_STEP).max(SIZE_STEP));
         let request = ThumbRequest { side, ..*request };
@@ -315,7 +402,13 @@ impl<K: TextureKey> Thumbnails<K> {
         if let Some(state) = self.loader.ask(ctx, key, revision, priority) {
             return state;
         }
-        let stand_in = || TextureState::Loading { stand_in: self.loader.cache().state(ctx, key, revision).shown() };
+        let stand_in = || TextureState::Loading { stand_in: self.loader.cache().state(ctx, key, revision).shown(), waited: None };
+        // A measuring run can ask at a size the real run never shows, and a `Ready` picture is rendered and uploaded
+        // by the asking: the real run makes it, once per revision. A component may ask in a measuring run, so this is
+        // not `measure::effect`, whose record the purity probe reports.
+        if crate::runtime::measure::active(ctx) {
+            return stand_in();
+        }
         {
             let mut inner = self.lock();
             let frame = pass::root_frame_nr(ctx);
@@ -331,18 +424,24 @@ impl<K: TextureKey> Thumbnails<K> {
                 return stand_in();
             }
         }
+        let guard = source.revision_guard(key, &request);
         match source.render(key, &request) {
             ThumbRender::Ready(image) => {
-                let texture = self.loader.cache().put(ctx, key.clone(), revision, image);
+                let texture = self.loader.cache().put_guarded(ctx, key.clone(), revision, image, guard);
                 let mut inner = self.lock();
                 inner.renders += 1;
                 TextureState::Ready(texture)
             }
             ThumbRender::Blank => {
-                self.loader.cache().put_empty(ctx, key.clone(), revision);
+                self.loader.cache().put_empty_guarded(ctx, key.clone(), revision, guard);
                 TextureState::Empty
             }
-            ThumbRender::Later(job) => self.loader.submit(ctx, key.clone(), revision, priority, job),
+            ThumbRender::Later(job) => {
+                if self.loader.runs_inline() {
+                    self.lock().renders += 1;
+                }
+                self.loader.submit_guarded(ctx, key.clone(), revision, priority, guard, job)
+            }
         }
     }
 
@@ -353,6 +452,8 @@ impl<K: TextureKey> Thumbnails<K> {
     ///   `paint.paper` when set).
     /// - `Failed`: the placeholder with the warning icon centred. The message is the host's tooltip
     ///   (`ListRow::tooltip`).
+    /// - With `StateLook::Captioned`, the placeholder carries a caption below its centre in place of the icon:
+    ///   "Rendering…", "Still rendering…" once the state's `waited` reaches 6 s, and the failure's text when it failed.
     /// - `Empty`: nothing; returns false, and the row paints its own tile.
     ///
     /// Rects are rounded to whole pixels.
@@ -360,17 +461,24 @@ impl<K: TextureKey> Thumbnails<K> {
         let rect = rect.round_to_pixels(cx.pixels_per_point());
         match state {
             TextureState::Empty => false,
-            TextureState::Ready(texture) | TextureState::Loading { stand_in: Some(texture) } => {
+            TextureState::Ready(texture) | TextureState::Loading { stand_in: Some(texture), .. } => {
                 paint_picture(cx, rect, texture, paint);
                 true
             }
-            TextureState::Missing | TextureState::Loading { stand_in: None } => {
+            TextureState::Missing | TextureState::Loading { stand_in: None, .. } => {
                 paint_placeholder(cx, rect, paint.paper);
+                if paint.states == StateLook::Captioned {
+                    let waited = if let TextureState::Loading { waited, .. } = state { *waited } else { None };
+                    paint_waiting(cx, rect, waited);
+                }
                 true
             }
-            TextureState::Failed { .. } => {
+            TextureState::Failed { failure } => {
                 paint_placeholder(cx, rect, paint.paper);
-                paint_failure(cx, rect);
+                match paint.states {
+                    StateLook::Glyph => paint_failure(cx, rect),
+                    StateLook::Captioned => paint_caption(cx, rect, failure.text(&cx.words::<TextureWords>())),
+                }
                 true
             }
         }
@@ -390,7 +498,7 @@ impl<K: TextureKey> Thumbnails<K> {
 
     /// Keeps only the pictures whose key `keep` accepts (the open documents changed).
     pub fn retain(&self, ctx: &Context, keep: impl FnMut(&K) -> bool) {
-        self.loader.cache().retain(ctx, keep);
+        self.loader.retain(ctx, keep);
     }
 
     /// The store under the thumbnails, for `forget`, `clear` and `statistics`.
@@ -451,7 +559,7 @@ fn paint_picture(cx: &ContentPainterCx<'_>, cell: Rect, texture: &CachedTexture,
     if let Some(paper) = paint.paper {
         cx.painter.rect_filled(target, 0.0, paper.0);
     } else if paint.checker {
-        cx.checker(target);
+        cx.checker_with(&paint.grid, target, egui::CornerRadius::ZERO);
     }
     textures::paint(&cx.painter, texture.id, target, within(texture.uv(), fit), paint.tint.0, egui::CornerRadius::ZERO);
 }
@@ -482,11 +590,37 @@ fn paint_placeholder(cx: &ContentPainterCx<'_>, rect: Rect, paper: Option<DataCo
     cx.painter.extend(Surface::shapes(&style, None, rect, Corners::None, cx.direction, cx.pixels_per_point()));
 }
 
+/// The caption of a picture that has not arrived: "Rendering…", then "Still rendering…" once it has waited
+/// [`STILL_RENDERING`] seconds, with a pass asked for at that moment so the caption changes without input.
+fn paint_waiting(cx: &ContentPainterCx<'_>, rect: Rect, waited: Option<f64>) {
+    let words = cx.words::<TextureWords>();
+    let text = match waited {
+        Some(waited) if waited >= STILL_RENDERING => &words.still_rendering,
+        Some(waited) => {
+            crate::runtime::frame::request_repaint_after(cx.painter.ctx(), STILL_RENDERING - waited);
+            &words.rendering
+        }
+        None => &words.rendering,
+    };
+    paint_caption(cx, rect, text.as_str());
+}
+
+/// `text` in the body role, centred below `rect`'s centre and wrapped to `rect` less the roomy padding on each side.
+fn paint_caption(cx: &ContentPainterCx<'_>, rect: Rect, text: &str) {
+    let room = rect.shrink(cx.tokens.space.pad.roomy);
+    let below = Rect::from_min_max(pos2(room.min.x, rect.center().y), room.max);
+    if !below.is_positive() {
+        return;
+    }
+    let run = TextRun::new(text).role(TypeRole::Body).wrap(Wrap::Wrap).align(HAlign::Center);
+    let _ = cx.with_draw(|draw| draw.text(below, &run));
+}
+
 /// The warning icon centred in `rect`, no larger than the small icon size.
 fn paint_failure(cx: &ContentPainterCx<'_>, rect: Rect) {
     let side = cx.tokens.size.icon.sm.min(rect.width().min(rect.height()));
     let icon = Rect::from_center_size(rect.center(), vec2(side, side));
-    crate::primitives::icon::paint(&cx.painter, cx.tokens, cx.direction, icon, &IconSpec::svg(IconId::new("warning")), false);
+    crate::primitives::icon::paint(&cx.painter, cx.tokens, cx.direction, icon, &IconSpec::svg(IconId::new("warning")), false, false);
 }
 
 /// A [`ThumbSource`] for stories and tests in every crate: pictures made from the key and a revision the test sets,

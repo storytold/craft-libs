@@ -3,7 +3,7 @@
 use super::{StripEnd, TabKind, TabStrip};
 use crate::contract::{CollectionEvent, Entry, ReorderRule, ShowCollection as _};
 use crate::runtime::commands::{CommandRef, EditCommands};
-use crate::tabs::{Tab, TabRole};
+use crate::tabs::{PanelTabLook, Tab, TabRole};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use craft_behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
 use egui::{Key, Modifiers, Ui};
@@ -56,7 +56,7 @@ impl ItemSource<usize> for Documents<'_> {}
 /// A strip of `count` tabs; a closed tab leaves the story's list.
 fn strip(ui: &mut Ui, data: &mut StoryData, strip: TabStrip<'_, usize>, titles: &'static [&'static str], count: usize, kind: TabKind) -> StoryOutput {
     let open = data.value("open", (0..count).collect::<Vec<usize>>());
-    let out = strip.kind(kind).show_items(ui, &Documents { open, titles }, &mut |key, _| Tab::new(titles[*key]).closable(true));
+    let out = strip.kind(kind).show_items(ui, &Documents { open, titles }, &mut |key, _| Tab::new(titles[*key]));
     open.retain(|key| !out.closed.contains(key));
     out.into()
 }
@@ -94,6 +94,73 @@ fn tab_strip_panel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     strip(ui, data, TabStrip::new("Panels").shown(1), &TITLES, 4, TabKind::Panel)
 }
 
+/// Panel tabs in the pill look (`PanelTabLook::Pill`, a dock's `DockConfig::tab_look`): the shown tab on a filled
+/// rounded pill in the middle of the strip, the others bare until the pointer rests on one.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
+fn tab_strip_panel_pill(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    strip(ui, data, TabStrip::new("Panels").shown(1).panel_look(PanelTabLook::Pill), &TITLES, 4, TabKind::Panel)
+}
+
+/// Panel tabs in the pill caption look (`PanelTabLook::PillCaption`): the pill look with each label in the section
+/// caption role, upper case at the caption size.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
+fn tab_strip_panel_pill_caption(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    strip(ui, data, TabStrip::new("Panels").shown(1).panel_look(PanelTabLook::PillCaption), &TITLES, 4, TabKind::Panel)
+}
+
+/// Panel tabs in the block look (`PanelTabLook::Block`, a dock's `DockConfig::tab_look`): the shown tab a square
+/// `surface.control` block as tall as the strip, the others bare until the pointer rests on one.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
+fn tab_strip_panel_block(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    strip(ui, data, TabStrip::new("Panels").shown(1).panel_look(PanelTabLook::Block), &TITLES, 4, TabKind::Panel)
+}
+
+/// Panel tabs in the underline look (`PanelTabLook::Underline`, a dock's `DockConfig::tab_look`): bare labels, the
+/// shown tab's in the text colour and underlined, a tab under the pointer in the text colour.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
+fn tab_strip_panel_underline(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    strip(ui, data, TabStrip::new("Panels").shown(1).panel_look(PanelTabLook::Underline), &TITLES, 4, TabKind::Panel)
+}
+
+/// Text tabs in the accent look (`TextTabLook::Accent`, set around the strip): the shown label semibold over an accent
+/// underline, the others regular, each measured at the semibold type so showing a tab moves none.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
+fn tab_strip_text_accent(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::tabs::TextTabLook::Accent);
+        },
+        |ui| strip(ui, data, TabStrip::new("Views").shown(1), &TITLES, 3, TabKind::Text),
+    )
+}
+
+/// Text tabs in the strong look (`TextTabLook::Strong`, set around the strip): the shown label semibold over an
+/// underline in the text colour, the others regular, each measured at the semibold type so showing a tab moves none.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
+fn tab_strip_text_strong(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::tabs::TextTabLook::Strong);
+        },
+        |ui| strip(ui, data, TabStrip::new("Views").shown(1), &TITLES, 3, TabKind::Text),
+    )
+}
+
+/// Even text tabs (`TabWidth::Even`) in the accent look: every tab as wide as the widest, each label centred in its
+/// tab, the shown tab's underline across the whole tab, the strip set in from its start.
+#[story(TabStrip<'static, usize>, covers = [], drive = Drive::Never)]
+fn tab_strip_text_even(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(crate::tabs::TextTabLook::Accent);
+        },
+        |ui| strip(ui, data, TabStrip::new("Views").shown(0).width(crate::tabs::TabWidth::Even), &TITLES, 2, TabKind::Text),
+    )
+}
+
 /// The width the narrow panel story's room is held to: the shown tab whole, the others at their first letters.
 const NARROW_ROOM: f32 = 260.0;
 
@@ -127,7 +194,7 @@ fn ribbon(ui: &mut Ui, data: &mut StoryData, strip: TabStrip<'_, usize>, open: &
         .roles(ribbon_role)
         .show_items(ui, &source, &mut |key, _| Tab::new(RIBBON[*key]).role(ribbon_role(key)));
     for event in &out.response.events {
-        if let CollectionEvent::Selection(SelectionChange::Set(keys)) = event
+        if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
             && let Some(key) = keys.last()
         {
             *shown = *key;

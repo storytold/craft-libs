@@ -30,6 +30,8 @@ pub(super) enum Kind {
 #[derive(Clone, Debug)]
 pub(super) struct Drag {
     pub kind: Kind,
+    /// Lines that snapped the first corner of a new frame.
+    pub draw_start_lines: Vec<SnapLine>,
     /// The frame at the press.
     pub at_press: CropBox,
     /// The press in document space.
@@ -47,6 +49,17 @@ pub(super) struct Drag {
 }
 
 impl Drag {
+    /// Include the press guides while the anchor still meets them, even if the other corner moves away.
+    pub fn add_draw_start_lines(&self, lines: &mut Vec<SnapLine>) {
+        let Kind::Draw { anchor, .. } = self.kind else { return };
+        for &line in &self.draw_start_lines {
+            let position = if line.along == Axis::Y { anchor.x } else { anchor.y };
+            if position == line.position && !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
+    }
+
     /// The pointer that asks to scroll the view past the canvas edge: a draw, a classic move, and a resize the view
     /// does not keep centred. A turn, an image-mode move (the view follows the frame) and a Straighten line never
     /// scroll. Read from the running drag, not this pass's input, so every pass of a frame reports the same.
@@ -70,12 +83,35 @@ pub(super) struct Rules {
     pub image: bool,
     pub auto_center: bool,
     pub fills_uncovered: bool,
+    /// The smallest side a resize may leave, in document units: a step that would go under it keeps the last frame.
+    pub min_side: f64,
+    /// The quad the frame is bounded to: a step that would leave the frame outside it keeps the last frame.
+    pub area: Option<[Point; 4]>,
+    /// An edge or corner drag, and a move, may take the frame past `bounds`, turned or not: the crop grows the canvas
+    /// there, as in the reference application (a document crop, not one bounded by a placed picture's source).
+    pub resize_grows: bool,
     /// The canvas's snapping, with this pass's tolerance.
     pub snap: Option<Snap>,
     pub os: Platform,
 }
 
 impl Rules {
+    /// Snap the new frame's first corner to targets using the modifiers held at the press.
+    pub fn snap_draw_start(&self, from: Point, mods: Mods) -> (Point, Vec<SnapLine>) {
+        let Some(snap) = &self.snap else { return (from, Vec::new()) };
+        let (_, lines) = snap.point(from, mods, GestureSnap::default());
+        // Only a target can pull the anchor. Keep the raw press on any axis without a target.
+        let mut anchor = from;
+        for line in &lines {
+            if line.along == Axis::Y {
+                anchor.x = line.position;
+            } else {
+                anchor.y = line.position;
+            }
+        }
+        (anchor, lines)
+    }
+
     /// What a resize holds: the set ratio; else, with Shift, the frame's own proportions along its diagonal.
     fn hold(&self, mods: Mods) -> AspectHold {
         match self.ratio {
@@ -89,6 +125,7 @@ impl Rules {
     /// as it was (a draw not yet sized) or cannot be kept inside.
     pub fn proposal(&self, drag: &mut Drag, to: Point, mods: Mods, space: bool) -> Option<CropBox> {
         let at = drag.at_press;
+        let mut grows = false;
         let (next, resizing, held) = match &mut drag.kind {
             Kind::Draw { anchor, cur, last } => {
                 if space {
@@ -101,12 +138,19 @@ impl Rules {
                 }
                 *last = to;
                 if *anchor == *cur {
-                    return None;
+                    // Both corners on one point (a corner that snapped back onto the snapped start): a frame with no
+                    // size, which the release cancels, instead of the last frame with a size.
+                    return Some(CropBox::upright(Rect::from_points(*anchor, *cur)));
                 }
                 (CropBox::upright(drawn(*anchor, *cur, self.ratio, mods)), true, self.ratio.is_some() || mods.shift)
             }
-            Kind::Move if self.image => (at.moved(drag.from - to), false, false),
-            Kind::Move => (at.moved(to - drag.from), false, false),
+            Kind::Move => {
+                // A moved document crop may take in the area past the canvas, as an edge drag does (photocraft#16404),
+                // also once turned (photocraft#16460): only the turn itself keeps the frame inside the image (#10869).
+                grows = self.resize_grows;
+                let by = if self.image { drag.from - to } else { to - drag.from };
+                (at.moved(by), false, false)
+            }
             Kind::Resize(part) => {
                 let by = to - drag.from;
                 let hold = self.hold(mods);
@@ -115,6 +159,12 @@ impl Rules {
                 } else {
                     at.resized(*part, by, hold, mods.alt)
                 };
+                // A step that would leave a side under the minimum keeps the last frame, as a step the bounds refuse
+                // does: the resize stops there instead of crossing it.
+                if !next.size_ok(self.min_side) {
+                    return Some(drag.last);
+                }
+                grows = self.resize_grows;
                 (next, true, self.ratio.is_some() || mods.shift)
             }
             Kind::Turn { grab } => {
@@ -137,10 +187,11 @@ impl Rules {
         if !next.is_finite() {
             return None;
         }
-        match self.bounds {
-            Some(bounds) => next.within(bounds, resizing, held).or(Some(drag.last)),
+        let kept = match self.bounds.filter(|_| !grows) {
+            Some(bounds) => next.within(bounds, resizing, held),
             None => Some(next),
-        }
+        };
+        kept.filter(|kept| self.area.is_none_or(|area| inside_quad(kept, &area))).or(Some(drag.last))
     }
 
     /// The screen point of `pos` after the canvas's snapping: an end of the Straighten line.
@@ -172,25 +223,47 @@ impl Rules {
                 let (snapped, lines) = snap.point(point, mods, GestureSnap::default());
                 let travel = if self.image && self.auto_center && !mods.alt { 0.5 } else { 1.0 };
                 let corner = matches!(part, BoxPart::Corner(_));
-                if corner && !lines.is_empty() && self.hold(mods) != AspectHold::Free {
+                let (by, mut lines) = if corner && !lines.is_empty() && self.hold(mods) != AspectHold::Free {
                     // The reach at the press view: the rule `Snap::at` sets the tolerance with; a crop drag never
                     // changes the zoom.
                     let Some(reach) = snap_tolerance(drag.press_view.as_ref().unwrap_or(view), mods, self.os, snap.options().suspend, false) else {
                         return (to, Vec::new());
                     };
                     match slid_along(point, point - candidate.center(), lines, reach) {
-                        Some((by, lines)) => (by, lines, travel),
+                        Some(correction) => correction,
                         // The diagonal meets no snapped line within reach: the handle stays where the drag put it.
                         None => return (to, Vec::new()),
                     }
                 } else {
-                    (snapped - point, lines, travel)
+                    (snapped - point, lines)
+                };
+                // An ordinary document crop handle snaps without displaying guides. Keep the lines
+                // used for calculating the correction, and preserve the modified and rotated paths.
+                if self.resize_grows && drag.at_press.angle == 0.0 && !mods.shift && !mods.alt {
+                    lines.clear();
                 }
+                (by, lines, travel)
             }
             Kind::Turn { .. } | Kind::Line { .. } => return (to, Vec::new()),
         };
         if by.x.is_finite() && by.y.is_finite() { (to + by * travel_per_unit, lines) } else { (to, Vec::new()) }
     }
+}
+
+/// How far (a cross product, in document units squared) a corner may lie past a quad's edge and still count as inside
+/// it: rounding, not a visible gap.
+const QUAD_TOLERANCE: f64 = 1e-6;
+
+/// Whether every corner of `frame` lies in the convex `quad`, whichever way the quad winds. A quad with no area bounds
+/// nothing.
+fn inside_quad(frame: &CropBox, quad: &[Point; 4]) -> bool {
+    let side = |a: Point, b: Point, p: Point| (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+    let winding = side(quad[0], quad[1], quad[2]);
+    if !winding.is_finite() || winding == 0.0 {
+        return true;
+    }
+    let sign = winding.signum();
+    frame.corners().iter().all(|p| (0..4).all(|i| side(quad[i], quad[(i + 1) % 4], *p) * sign >= -QUAD_TOLERANCE))
 }
 
 /// The move that slides corner `point` along direction `along` (its diagonal) onto the nearest of `lines` it crosses

@@ -10,7 +10,9 @@ use crate::buttons::IconButton;
 use crate::contract::clicked;
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field};
 use crate::patterns::form_dialogs::form::{read_bind, write_bind};
-use crate::patterns::presets::{GroupPath, NamedPresetEvent, NamedPresetRow, PickerField, PresetLibrary, PresetPicker, PresetRow, PresetState};
+use crate::patterns::presets::{
+    GroupPath, NameCheck, NamedPresetEvent, NamedPresetRow, PickerField, PresetFns, PresetLibrary, PresetPicker, PresetRow, PresetSource, PresetState,
+};
 use crate::runtime::requests::{HostAnswer, PathFilter, PathKind, PathRequest};
 use crate::text::TextField;
 use craft_behavior::IconId;
@@ -46,10 +48,24 @@ use std::path::PathBuf;
 
 /// The least and greatest scale, in percent.
 const SCALE_RANGE: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
-/// The least and greatest quality.
-const QUALITY_RANGE: std::ops::RangeInclusive<f64> = 1.0..=100.0;
 /// The key of the save request the dialog files at Export.
 const SAVE_KEY: &str = "export";
+
+/// The Quality scale a format's row offers: the format's own steps when it declares them, else the
+/// 1 to 100 percent scale every format has used until now.
+fn quality_range(format: &ExportFormat) -> std::ops::RangeInclusive<f64> {
+    let steps = format.quality_steps();
+    f64::from(*steps.start())..=f64::from(*steps.end())
+}
+
+/// The captions under the two ends of a format's own Quality scale; none on the percent scale.
+fn quality_marks(format: &ExportFormat, words: &ExportWords) -> Vec<(f64, Label)> {
+    if format.quality_scale.is_none() {
+        return Vec::new();
+    }
+    let steps = format.quality_steps();
+    vec![(f64::from(*steps.start()), words.quality_low.clone()), (f64::from(*steps.end()), words.quality_high.clone())]
+}
 
 /// What the dialog keeps while it is open besides the settings: the preview request it has numbered, the answer the app
 /// gave, the preview view and the scale edit the last pass refused.
@@ -138,8 +154,8 @@ pub struct ExportAsDialog<'a> {
     /// The formats the list offers.
     #[prop(into)]
     formats: Vec<ExportFormat>,
-    /// The resample methods the list offers, in the order of [`Resample::ALL`]; all of them when empty. A method the
-    /// list lacks, remembered or from a preset, opens as the first listed one.
+    /// The resample methods the list offers, in the order given; all of them when empty. A method the list lacks,
+    /// remembered or from a preset, opens as Automatic when listed, else as the first listed one.
     #[prop]
     methods: Vec<Resample>,
     /// The dialog's title in place of "Export As" ("Export As: Layer 1").
@@ -449,7 +465,7 @@ impl HostedExportAs {
         self
     }
 
-    /// The resample methods the list offers, in the order of [`Resample::ALL`]; all of them when empty
+    /// The resample methods the list offers, in the order given; all of them when empty
     /// ([`ExportAsDialog::methods`]).
     #[must_use]
     pub fn methods(mut self, methods: Vec<Resample>) -> Self {
@@ -567,13 +583,15 @@ impl StackDialog for HostedExportAs {
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<ExportAsResult>> {
+        let measuring = crate::runtime::measure::active(ui.ctx());
+        let answers = if measuring { Vec::new() } else { self.requests.take_answers() };
         let dialog = ExportAsDialog {
             formats: self.formats.clone(),
             methods: self.methods.clone(),
             title: self.title.clone(),
             defaults: self.defaults,
             preview: self.preview.clone(),
-            answers: self.requests.take_answers(),
+            answers,
             saving: self.saving,
             open: Some(Bind::bound(&mut self.open)),
             presets: self.with_presets.then(|| Bind::bound(&mut self.presets)),
@@ -684,13 +702,16 @@ impl Pass<'_> {
             check(ui, &words.lossless, "lossless", &mut options.lossless);
         }
         if format.quality && !(format.lossless && options.lossless) {
+            let range = quality_range(format);
             row(ui, &words.quality, "quality", |ui| {
-                let field = SliderField::new(words.quality.clone(), Bind::given(f64::from(options.quality)), QUALITY_RANGE)
+                let field = SliderField::new(words.quality.clone(), Bind::given(f64::from(options.quality)), range.clone())
                     .step(1.0)
-                    .layout(SliderFieldLayout::Inline)
-                    .show(ui);
+                    .layout(SliderFieldLayout::Inline);
+                let marks = quality_marks(format, words);
+                let field = if marks.is_empty() { field } else { field.marks_labelled(marks) };
+                let field = field.show(ui);
                 if let Some(value) = field.value() {
-                    options.quality = value.round().clamp(*QUALITY_RANGE.start(), *QUALITY_RANGE.end()) as u8;
+                    options.quality = value.round().clamp(*range.start(), *range.end()) as u8;
                 }
             });
         }
@@ -718,12 +739,13 @@ impl Pass<'_> {
         let words = self.words;
         let shown = {
             let presets = library.borrow();
-            let rows: Vec<PresetRow<String>> = presets.items().iter().map(|item| PresetRow::item(item.name.clone(), item.name.clone(), 0)).collect();
+            let names: Vec<String> = presets.items().iter().map(|item| item.name.clone()).collect();
+            let rows = PresetSource::new(names.as_slice(), PresetFns::new(name_rows));
             let current = presets.items().iter().find(|item| item.value == *options).map(|item| item.name.clone());
             let picker = PresetPicker::new(words.preset.clone(), Bind::given(current), &rows, Bind::bound(&mut held.picker)).field(PickerField::Name);
             NamedPresetRow::new(words.preset.clone(), picker)
                 .suggest_name(words.new_preset_name.as_str().to_owned())
-                .check_name(|typed| presets.name_error(typed))
+                .check_name(NameCheck::new(presets.names(), |names, typed| names.name_error(typed)))
                 .show(ui)
         };
         for event in shown.events {
@@ -811,18 +833,21 @@ impl Pass<'_> {
         }
     }
 
-    /// The format list picked `index`: the format takes the app's default quality (and WebP mode).
+    /// The format list picked `index`: JPG and WebP take the app's default quality, and every format holds the
+    /// quality to its own scale.
     fn switch(&self, options: &mut ExportOptions, index: usize) {
         let Some(format) = self.formats.get(index) else { return };
         options.format = format.id.to_owned();
-        let clamp = |quality: u8| quality.clamp(*QUALITY_RANGE.start() as u8, *QUALITY_RANGE.end() as u8);
+        let steps = format.quality_steps();
+        let clamp = |quality: u8| quality.clamp(*steps.start(), *steps.end());
         match format.id {
             "jpg" => options.quality = clamp(self.defaults.jpeg_quality),
             "webp" => {
                 options.quality = clamp(self.defaults.webp_quality);
                 options.lossless = self.defaults.webp_lossless;
             }
-            _ => {}
+            // Every other format keeps the quality it is given, held to its own scale (1 to 100 unless it names one).
+            _ => options.quality = clamp(options.quality),
         }
     }
 
@@ -955,4 +980,9 @@ fn choose<T: craft_behavior::Value>(ui: &mut Ui, name: &Label, salt: &str, entri
             *value = picked;
         }
     });
+}
+
+/// One preset row per name, keyed by it.
+fn name_rows(names: &&[String], _: &Env) -> Vec<PresetRow<String>> {
+    names.iter().map(|name| PresetRow::item(name.clone(), name.clone(), 0)).collect()
 }

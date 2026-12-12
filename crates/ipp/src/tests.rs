@@ -491,14 +491,18 @@ fn requests_start_with_the_mandatory_attributes() {
 
 /// A server that keeps the connection open after its reply (a printer reached directly, a proxy)
 /// must not hold the client until the read times out: the reply ends at Content-Length, or at
-/// the last chunk.
+/// the last chunk. The fake holds every connection open until `printers` has returned, so a
+/// client that waited for the close would get a read timeout instead of the list.
 #[test]
 fn replies_end_at_content_length_or_the_last_chunk_without_waiting_for_close() {
     for chunked in [false, true] {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let one = ipp(0, &[ok_header(), (TAG_PRINTER_GROUP, &[(TAG_NAME, "printer-name", &[b"Office"])])]);
+        let class = ipp(0, &[ok_header(), (TAG_PRINTER_GROUP, &[(TAG_NAME, "printer-name", &[b"Team"])])]);
         let none = ipp(0x0406, &[ok_header()]);
+        let held = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let server_held = std::sync::Arc::clone(&held);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { return };
@@ -521,7 +525,12 @@ fn replies_end_at_content_length_or_the_last_chunk_without_waiting_for_close() {
                     continue;
                 }
                 let op = parse_request(&body).map(|r| r.0).unwrap_or(0);
-                let reply = if op == OP_CUPS_GET_PRINTERS { one.clone() } else { none.clone() };
+                // Get-Default answers with the same printer group as Get-Printers.
+                let reply = match op {
+                    OP_CUPS_GET_PRINTERS | OP_CUPS_GET_DEFAULT => one.clone(),
+                    OP_CUPS_GET_CLASSES => class.clone(),
+                    _ => none.clone(),
+                };
                 let mut out = reader.into_inner();
                 let mut resp = Vec::new();
                 if chunked {
@@ -538,21 +547,24 @@ fn replies_end_at_content_length_or_the_last_chunk_without_waiting_for_close() {
                     );
                     resp.extend_from_slice(&reply);
                 }
+                // Keep this connection open until the test drops it, before the client can read
+                // the reply, and go on serving.
+                let Ok(keep) = out.try_clone() else { continue };
+                server_held.lock().unwrap().push(keep);
                 if out.write_all(&resp).and_then(|()| out.flush()).is_err() {
                     continue;
                 }
-                // Keep this connection open for a while, on its own thread, and go on serving.
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_secs(10));
-                    drop(out);
-                });
             }
         });
         let ep = Endpoint::Tcp("127.0.0.1".into(), port);
-        let started = std::time::Instant::now();
         let list = printers(&ep).unwrap();
-        assert_eq!(list.len(), 1, "chunked {chunked}");
-        assert!(started.elapsed() < Duration::from_secs(5), "waited for the server to close (chunked {chunked}): {:?}", started.elapsed());
+        // Each reply was read: `printers` drops a failed Get-Classes or Get-Default, so the class
+        // and the default flag show that those two ended as well.
+        let got: Vec<_> = list.iter().map(|p| (p.name.as_str(), p.is_class, p.is_default)).collect();
+        assert_eq!(got, [("Office", false, true), ("Team", true, false)], "chunked {chunked}");
+        // Get-Printers, Get-Classes and Get-Default each returned on a connection still open.
+        let open = std::mem::take(&mut *held.lock().unwrap());
+        assert_eq!(open.len(), 3, "chunked {chunked}");
     }
 }
 
@@ -685,4 +697,74 @@ fn a_header_trickled_a_byte_at_a_time_is_found() {
     let raw = read_response(&mut stream).unwrap();
     assert!(raw.ends_with(b"\r\n\r\nok"), "{:?}", String::from_utf8_lossy(&raw));
     server.join().unwrap();
+}
+fn language_value(language: &str, text: &[u8]) -> Vec<u8> {
+    let mut value = (language.len() as u16).to_be_bytes().to_vec();
+    value.extend_from_slice(language.as_bytes());
+    value.extend_from_slice(&(text.len() as u16).to_be_bytes());
+    value.extend_from_slice(text);
+    value
+}
+
+#[test]
+fn language_tagged_text_uses_byte_lengths_and_keeps_plain_text_lossy() {
+    for tag in [0x35, 0x36] {
+        let value = language_value("de", "Büro 東京".as_bytes());
+        let attribute = Attribute { group: TAG_PRINTER_GROUP, tag, name: "text".into(), values: vec![value, b"ignored".to_vec()] };
+        assert_eq!(attribute.text(), "Büro 東京");
+        let attribute = Attribute { values: vec![language_value("en", b"bad\xfftext")], ..attribute };
+        assert_eq!(attribute.text(), "bad\u{fffd}text");
+    }
+    for tag in [TAG_TEXT, TAG_NAME] {
+        let attribute = Attribute { group: TAG_PRINTER_GROUP, tag, name: "text".into(), values: vec![b"plain\xfftext".to_vec()] };
+        assert_eq!(attribute.text(), "plain\u{fffd}text");
+        assert_eq!(Attribute { values: Vec::new(), ..attribute }.text(), "");
+    }
+}
+
+#[test]
+fn malformed_language_lengths_do_not_become_printer_text() {
+    let malformed: &[&[u8]] = &[
+        b"",
+        b"\0",
+        b"\xff\xff",
+        b"\x80\0",
+        b"\0\x02e",
+        b"\0\x02en",
+        b"\0\x02en\0",
+        b"\0\x02en\xff\xff",
+        b"\0\x02en\x80\0",
+        b"\0\x02en\0\x02x",
+        b"\0\x02en\0\x01xy",
+        b"\x7f\xffen\0\0",
+        b"\0\x02en\x7f\xffx",
+    ];
+    for tag in [0x35, 0x36] {
+        for value in malformed {
+            let attribute = Attribute { group: TAG_PRINTER_GROUP, tag, name: "text".into(), values: vec![value.to_vec()] };
+            assert_eq!(attribute.text(), "", "tag {tag:#x}: {value:?}");
+        }
+        let attribute = Attribute { group: TAG_PRINTER_GROUP, tag, name: "text".into(), values: vec![language_value("en", b"")] };
+        assert_eq!(attribute.text(), "");
+    }
+}
+
+#[test]
+fn localized_queue_default_and_status_text_reach_callers() {
+    let name = language_value("en", b"Office");
+    let info = language_value("fr", "Imprimante générale".as_bytes());
+    let body = ipp(0, &[ok_header(), (TAG_PRINTER_GROUP, &[(0x36, "printer-name", &[&name]), (0x35, "printer-info", &[&info])])]);
+    for chunked in [false, true] {
+        let (ep, _rx) = fake(body.clone(), chunked, 200);
+        let list = queues(&ep, OP_CUPS_GET_PRINTERS, false).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "Office");
+        assert_eq!(list[0].info, "Imprimante générale");
+        assert_eq!(queue_path(&list[0].name, false).unwrap(), "/printers/Office");
+        let (ep, _rx) = fake(body.clone(), chunked, 200);
+        assert_eq!(default_printer(&ep).unwrap().as_deref(), Some("Office"));
+        let reply = ipp(0x0506, &[ok_header(), (TAG_OPERATION_GROUP, &[(0x35, "status-message", &[&info])])]);
+        let (ep, _rx) = fake(reply, chunked, 200);
+        assert_eq!(queues(&ep, OP_CUPS_GET_PRINTERS, false), Err(Error::Status(0x0506, "Imprimante générale".into())));
+    }
 }

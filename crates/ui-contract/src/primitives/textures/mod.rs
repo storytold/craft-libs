@@ -1,6 +1,8 @@
 //! `TextureCache`, the icon texture path, and beside it the keyed `TextureStore` with its background
 //! `TextureLoader`.
 
+mod asset_revision;
+pub use asset_revision::AssetRevision;
 mod limits;
 mod loader;
 mod store;
@@ -8,7 +10,7 @@ mod words;
 
 pub use limits::{MAX_TEXTURE, fit_image, reduce_image, texture_factor, texture_side};
 pub use loader::{LoadFailure, LoadResult, LoadedPicture, LoaderOptions, Priority, TextureLoader};
-pub use store::{CachedTexture, Revision, TextureBudget, TextureKey, TextureState, TextureStatistics, TextureStore, TextureStoreOptions};
+pub use store::{CachedTexture, Revision, Serials, TextureBudget, TextureKey, TextureState, TextureStatistics, TextureStore, TextureStoreOptions};
 pub use words::TextureWords;
 
 /// The tint that leaves a texture's own colours as they are: every texel is multiplied by white.
@@ -20,19 +22,81 @@ mod thumbnails;
 pub use thumbnails::FakeThumbSource;
 #[cfg(feature = "testing")]
 pub(crate) use thumbnails::fake_thumb_image;
-pub use thumbnails::{ThumbFit, ThumbJob, ThumbPaint, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails, fit_rect, thumb_image};
+pub use thumbnails::{
+    StateLook, ThumbFit, ThumbJob, ThumbPaint, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails, fit_rect, thumb_image,
+};
 
 use crate::runtime::egui::{memory, pass, textures};
 use egui::{Color32, ColorImage, Context, TextureHandle, TextureId, TextureOptions};
 use std::any::TypeId;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 
 /// One cached texture and the frame that last asked for it.
 struct Entry {
     /// `None` for a key whose image had nothing to draw.
-    handle: Option<TextureHandle>,
+    handle: Option<Arc<TextureHandle>>,
     used: u64,
+}
+
+/// A replayed mesh refers to its texture by ID. Keep the image alive for the lifetime of the
+/// recorded paint, even when new icons evict its entry from the lookup cache.
+#[derive(Clone, PartialEq)]
+struct RecordedTexture(Arc<TextureHandle>);
+
+impl std::fmt::Debug for RecordedTexture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.0.id(), f)
+    }
+}
+
+impl crate::runtime::Shift for RecordedTexture {
+    fn shifted(&self, _: &egui::RecordShift) -> Self {
+        self.clone()
+    }
+
+    fn snapped(&self, _: &Self, _: f32) -> Self {
+        self.clone()
+    }
+}
+
+fn texture_id(ctx: &Context, handle: Arc<TextureHandle>) -> TextureId {
+    let id = handle.id();
+    crate::runtime::replay::journal_distinct(ctx, || RecordedTexture(handle), |_, _| {});
+    id
+}
+
+/// A replayed packed icon refers to a region on a shared atlas page by `(TextureId, uv)`.
+/// Retain an owned page handle and lease for the lifetime of the recorded paint (so neither
+/// `TextureCache::clear` nor same-frame page restarts can free or overwrite its region), and
+/// refresh the key's `seen` frame during `MemoView` replay.
+#[derive(Clone)]
+struct RecordedPackedLease {
+    hash: u64,
+    page: Option<(TextureHandle, Arc<()>)>,
+}
+
+impl PartialEq for RecordedPackedLease {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash && self.page.as_ref().map(|(handle, _)| handle.id()) == other.page.as_ref().map(|(handle, _)| handle.id())
+    }
+}
+
+impl std::fmt::Debug for RecordedPackedLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecordedPackedLease").field("hash", &self.hash).field("page", &self.page.as_ref().map(|(handle, _)| handle.id())).finish()
+    }
+}
+
+impl crate::runtime::Shift for RecordedPackedLease {
+    fn shifted(&self, _: &egui::RecordShift) -> Self {
+        self.clone()
+    }
+
+    fn snapped(&self, _: &Self, _: f32) -> Self {
+        self.clone()
+    }
 }
 
 /// The textures of one context by key hash. A handle that is dropped frees its texture, so the cache owns them.
@@ -96,24 +160,25 @@ impl TextureCache {
         let known = memory::with(ctx, |loaded: &mut Loaded| {
             loaded.handles.get_mut(&hash).map(|entry| {
                 entry.used = frame;
-                entry.handle.as_ref().map(TextureHandle::id)
+                entry.handle.clone()
             })
         });
-        if let Some(id) = known {
-            return id;
+        if let Some(handle) = known {
+            return handle.map(|handle| texture_id(ctx, handle));
         }
         // The image is built and uploaded outside the service lock: neither calls back into the cache.
-        let handle = image().map(|image| textures::load(ctx, format!("craft_ui/{hash:016x}"), image, options));
-        memory::with(ctx, |loaded: &mut Loaded| {
-            let id = loaded.handles.entry(hash).or_insert(Entry { handle, used: frame }).handle.as_ref().map(TextureHandle::id);
+        let handle = image().map(|image| Arc::new(textures::load(ctx, format!("craft_ui/{hash:016x}"), image, options)));
+        let handle = memory::with(ctx, |loaded: &mut Loaded| {
+            let handle = loaded.handles.entry(hash).or_insert(Entry { handle, used: frame }).handle.clone();
             loaded.evict(frame);
-            id
-        })
+            handle
+        });
+        handle.map(|handle| texture_id(ctx, handle))
     }
 
     /// The number of textures the context holds.
     pub fn len(ctx: &Context) -> usize {
-        memory::with(ctx, |loaded: &mut Loaded| loaded.handles.len())
+        memory::with(ctx, |loaded: &mut Loaded| loaded.handles.len()) + Self::packed_store(ctx).statistics(ctx).entries
     }
 
     /// Whether the context holds no texture.
@@ -124,5 +189,48 @@ impl TextureCache {
     /// Drops every texture of the context; the next request loads again.
     pub fn clear(ctx: &Context) {
         memory::with(ctx, |loaded: &mut Loaded| loaded.handles.clear());
+        Self::packed_store(ctx).purge(ctx);
+    }
+
+    /// Packed icon atlas store: small icons share 512×512 (1 MiB) pages instead of allocating
+    /// hundreds of standalone GPU textures.
+    fn packed_store(ctx: &Context) -> TextureStore<u64> {
+        TextureStore::in_context(
+            ctx,
+            "craft_ui/atlas",
+            TextureStoreOptions::thumbnails().budget(TextureBudget::new(8 * 1024 * 1024, 512)).packed(256),
+        )
+    }
+
+    /// Like [`Self::texture_if`], but packs small `TextureOptions::LINEAR` images (such as UI
+    /// icons) onto shared atlas pages and returns a [`CachedTexture`] carrying its `uv()`.
+    pub fn packed_if<K: Hash + 'static>(ctx: &Context, key: K, image: impl FnOnce() -> Option<ColorImage>) -> Option<CachedTexture> {
+        let mut hasher = DefaultHasher::new();
+        TypeId::of::<K>().hash(&mut hasher);
+        key.hash(&mut hasher);
+        let hash = hasher.finish();
+        let store = Self::packed_store(ctx);
+        let rev = Revision::new(1);
+        let tex = match store.state(ctx, &hash, rev) {
+            TextureState::Ready(tex) => Some(tex),
+            TextureState::Empty => None,
+            _ => match image() {
+                Some(img) => Some(store.put(ctx, hash, rev, img)),
+                None => {
+                    store.put_empty(ctx, hash, rev);
+                    None
+                }
+            },
+        };
+        if tex.is_some() {
+            crate::runtime::replay::journal_distinct(
+                ctx,
+                || RecordedPackedLease { hash, page: store.packed_lease(ctx, &hash) },
+                |ctx, lease| {
+                    let _ = Self::packed_store(ctx).state(ctx, &lease.hash, Revision::new(1));
+                },
+            );
+        }
+        tex
     }
 }

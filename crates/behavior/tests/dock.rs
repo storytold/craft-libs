@@ -32,7 +32,10 @@ fn docked() -> Layout<u32> {
         DockEdge::End,
         vec![Column::new(vec![g(&[2, 3], 1), g(&[4], 0)]).with_width(180.0), Column::new(vec![g(&[5], 0)]).with_width(120.0)],
     );
-    Layout::new(Some(hsplit(SplitSize::FixedSecond(300.0), middle, dock)), vec![Floating::stack(vec![g(&[6, 7], 1), g(&[8], 0)], WINDOW).unwrap()])
+    Layout::new(
+        Some(hsplit(SplitSize::FixedSecond(300.0), middle, dock)),
+        vec![Floating::stack(100, vec![g(&[6, 7], 1), g(&[8], 0)], WINDOW).unwrap()],
+    )
 }
 
 fn with_column(column: Column<u32>) -> Layout<u32> {
@@ -107,6 +110,32 @@ fn a_flyout_width_is_validated_restored_and_saved_only_when_set() {
     assert_eq!(layout, original);
 }
 
+/// Flyout height is independent of docked height and survives a close and restore.
+#[test]
+fn flyout_height_is_separate_and_persisted() {
+    let mut iconic = Column::new(vec![g(&[1], 0)]);
+    iconic.iconic = true;
+    let mut layout = with_column(iconic);
+    layout.apply(Action::resize_group(1, Some(40.0))).unwrap();
+    let docked = layout.group(&layout.place(&1).unwrap()).unwrap().height;
+    let original = layout.clone();
+    for height in [-1.0, f32::NAN, f32::INFINITY, 2.0e6] {
+        assert_eq!(layout.apply(Action::resize_flyout_height(1, Some(height))), Err(DockError::InvalidGeometry), "{height}");
+        assert_eq!(layout, original);
+    }
+
+    layout.apply(Action::resize_flyout_height(1, Some(180.0))).unwrap();
+    assert_eq!(layout.group(&layout.place(&1).unwrap()).unwrap().height, docked);
+    let location = layout.location(&1).unwrap();
+    layout.apply(Action::close(1)).unwrap();
+    layout.restore(1, &location).unwrap();
+    let group = layout.group(&layout.place(&1).unwrap()).unwrap();
+    assert_eq!(group.flyout_height, Some(180.0));
+    assert_eq!(group.height, docked);
+    layout.apply(Action::resize_flyout_height(1, None)).unwrap();
+    assert_eq!(layout, original);
+}
+
 /// A flyout's top offset is validated, survives a close and restore (a restore refuses an invalid one), and
 /// clearing it gives back the untouched layout.
 #[test]
@@ -165,7 +194,7 @@ fn without(skip: Option<u32>) -> Layout<u32> {
     let windows: Vec<Group<u32>> = [group(&[6], 0), tall].into_iter().flatten().collect();
     Layout::new(
         Some(hsplit(SplitSize::FixedSecond(300.0), tabs(&[1], 0), end)),
-        vec![Floating::stack(windows, area(10.0, 10.0, 200.0, 300.0)).unwrap()],
+        vec![Floating::stack(101, windows, area(10.0, 10.0, 200.0, 300.0)).unwrap()],
     )
 }
 
@@ -203,7 +232,7 @@ fn a_layout_saved_with_the_physical_names_loads_and_writes_back_in_reading_order
             tabs(&[1, 2], 1),
             Node::dock(DockEdge::End, vec![Column::new(vec![g(&[3], 0)]).with_width(180.0)]),
         )),
-        vec![Floating::single(vec![4], 0, area(1.0, 2.0, 300.0, 200.0)).with_id(5)],
+        vec![Floating::single(5, vec![4], 0, area(1.0, 2.0, 300.0, 200.0))],
     );
     assert_eq!(layout, expected);
     let written = serde_json::to_value(&layout).unwrap();

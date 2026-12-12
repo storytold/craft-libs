@@ -8,8 +8,8 @@ use craft_theme::variant::{Emphasis, Tone};
 use craft_theme::{Stateful, Variant};
 use egui::{CornerRadius, Rect, Response, Vec2};
 
-#[cfg(feature = "testing")]
-mod stories;
+#[cfg(feature = "suite")]
+pub(crate) mod stories;
 
 /// Seconds for the unknown-extent segment to cross the track.
 const SWEEP: f64 = 1.25;
@@ -94,7 +94,7 @@ fn dashes(width: f32, thickness: f32) -> Vec<(f32, f32)> {
 }
 
 /// The track of a bar: a sunken, edged groove two value-track grooves thick.
-fn bar_track(cx: &StyleCx<'_>) -> TrackLook {
+pub fn bar_track(cx: &StyleCx<'_>) -> TrackLook {
     let colors = &cx.tokens.color;
     let mut track = cx.track();
     let sunken = cx.color(colors.surface.sunken);

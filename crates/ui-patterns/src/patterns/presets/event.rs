@@ -1,8 +1,8 @@
 //! What a preset browser reports.
 
 use super::footer::PresetFooterEvent;
-use crate::contract::{ListDrag, NoValue, OpenChange, Outcome, ReorderMove};
-use craft_behavior::EditEvent;
+use crate::contract::{DropAt, DropPayload, ListDrag, NoValue, OpenChange, Outcome, ReorderMove};
+use craft_behavior::{DropOperation, EditEvent, SelectionChange};
 use craft_keymap::Mods;
 use egui::{Pos2, Response};
 
@@ -11,8 +11,22 @@ use egui::{Pos2, Response};
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum PresetEvent<K> {
+    /// The selection changed, when the host gave the browser a `selection` binding that does not write through.
+    Selection(SelectionChange<K>),
+    /// A host payload was dropped onto a preset or between presets (`PresetBrowser::takes_drop`).
+    #[non_exhaustive]
+    Dropped {
+        /// Where the payload landed.
+        at: DropAt<K>,
+        /// What the drop does.
+        op: DropOperation,
+        /// The payload.
+        payload: DropPayload,
+        /// The modifiers held at the release.
+        mods: Mods,
+    },
     /// A click or Space on a preset. Not an edit: the host sets its selection (and applies the preset); `mods` let
-    /// Alt, Ctrl or Cmd choose a variant of the application.
+    /// Alt, Ctrl or Cmd choose a variant of the application. It fires only for a pick without Shift or Cmd/Ctrl.
     #[non_exhaustive]
     Select {
         /// The preset.
@@ -31,7 +45,7 @@ pub enum PresetEvent<K> {
     /// A group was opened or closed. The browser has already changed its state; the event lets a host with its own
     /// open state follow.
     Open(OpenChange<K>),
-    /// A rename was committed with a changed, non-empty name.
+    /// A rename was committed with a changed name; empty only when the browser explicitly opts in.
     #[non_exhaustive]
     Rename {
         /// The preset or group.
@@ -66,6 +80,15 @@ pub enum PresetEvent<K> {
     Footer(PresetFooterEvent<K>),
     /// An action row (`PresetBrowser::actions`) was clicked or took Enter: its index among the actions.
     Action(usize),
+    /// A press on a row's mark (`PresetBrowser::mark`): `on` is the state the toggle asks for. It does not select, pick or
+    /// activate.
+    #[non_exhaustive]
+    Mark {
+        /// The preset.
+        target: K,
+        /// The asked state.
+        on: bool,
+    },
     /// A row the host added to the context menu was chosen for `target`.
     #[non_exhaustive]
     Menu {

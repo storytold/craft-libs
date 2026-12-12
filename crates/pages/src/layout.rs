@@ -7,13 +7,12 @@
 //! out), with a markup column beside each page and Hide White Space. [`PageDisplay`] holds both,
 //! and [`LayoutOptions`] carries each app's switches ([`LayoutOptions::ACROBAT`],
 //! [`LayoutOptions::WORD`]). The screen spacing ([`PageSpacing`]: gap, margin, side gutter, Hide
-//! White Space's pad and seam) is not a constant here: the page view reads it from the `pages.*`
-//! size tokens (`PageView::style`), which an app overrides in its `sizes.json` (WordCraft's wider
-//! gap and no side gutter).
+//! White Space's pad and seam) is not a constant here: the page view derives it from the scope's
+//! semantic tokens and `ComponentSet` (`Creative` keeps the tool-rail side gutter; `Productivity`
+//! uses a wider gap and matching margin/side without the rail gutter).
 //!
 //! ```ignore
 //! let sizes: Vec<Size> = doc.pages.iter().map(|p| p.size()).collect();
-//! let spacing = PageView::style(&tokens).spacing;
 //! let scale = fit_scale(&sizes, viewport, view.fit, &options, &spacing, view.current).unwrap_or(view.zoom * SCREEN_POINTS_PER_POINT);
 //! let laid = place_pages(&sizes, scale, viewport, &options, &spacing);
 //! let shown = if options.continuous { 0..sizes.len() } else { shown_row(sizes.len(), view.current, &options) };
@@ -118,9 +117,9 @@ impl LayoutOptions {
 }
 
 /// The spacing of a page layout: screen points, except [`white_space_pad`](Self::white_space_pad),
-/// which is in points at 100 % zoom and is multiplied by the zoom. The page view takes it from the `pages.*` size tokens
-/// (`craft_pages::ui::PageView::style`); this crate's core has no tokens, so the layout functions
-/// take it as a value.
+/// which is in points at 100 % zoom and is multiplied by the zoom. The page view derives it from the
+/// scope's semantic tokens and `ComponentSet`; this crate's core has no tokens, so the layout
+/// functions take it as a value.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PageSpacing {
     /// Between pages, and between rows (the page view's gap); unused with
@@ -311,8 +310,11 @@ pub fn page_at(layout: &PagedLayout, p: Point) -> Option<usize> {
 /// - The page fitted is the largest page (so the zoom holds still while pages of other sizes
 ///   scroll past), except a single page shown on its own, which fits that page.
 /// - Width: `(width - 2 × side - gap × (n - 1)) / (page width × n)` with n the pages per row
-///   (2 for spreads); Page: the smaller of that and `(height - 2 × margin) / page height`;
-///   Height: the second alone. The width is at least 100.
+///   (2 for spreads); Height: `(height - vertical) / page height`, where `vertical` is
+///   `2 × margin` when showing one row on its own and `max(margin, 2 × gap)` when continuous
+///   (keeping a scrolling page whole from the top of the document and centred between two page
+///   gaps with the next page out of sight); Page: the smaller of the two. The width is at least
+///   100.
 /// - Clamped to [`ZOOM_RANGE`] × [`SCREEN_POINTS_PER_POINT`].
 // pdfcraft: crates/ui-egui/src/canvas/zoom.rs:259 `fit_zoom`; wordcraft:
 // crates/ui-egui/src/canvas/geometry.rs:178 (pageWidth, onePage, multiplePages).
@@ -333,7 +335,13 @@ pub fn fit_scale(sizes: &[Size], viewport: Size, fit: Fit, options: &LayoutOptio
     let gap = if options.page_gaps { spacing.gap } else { 0.0 };
     let available = (sane_extent(viewport.width) - 2.0 * spacing.side).max(MIN_FIT_WIDTH);
     let by_width = (available - gap * (per_row - 1.0)) / ((width + options.markup.max(0.0)) * per_row);
-    let by_height = (sane_extent(viewport.height) - 2.0 * spacing.margin) / height;
+    // A row shown on its own keeps `margin` above and below it. Scrolling, a page gone to sits one
+    // `gap` below the top and the next page starts one `gap` below it (two gaps), while the first
+    // page starts `margin` below the top; taking the larger keeps every page whole with the next
+    // page out of sight whenever `gap <= margin <= 2 * gap` (and leaves WordCraft's `margin == gap`
+    // spacing unchanged).
+    let vertical = if options.continuous { spacing.margin.max(2.0 * gap) } else { 2.0 * spacing.margin };
+    let by_height = (sane_extent(viewport.height) - vertical) / height;
     let scale = match fit {
         Fit::Width => by_width,
         Fit::Page => by_width.min(by_height),

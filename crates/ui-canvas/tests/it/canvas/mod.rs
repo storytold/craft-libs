@@ -1,35 +1,86 @@
 //! `Canvas` (20.6): a press away from every canvas control's parts reaches the tool.
 
-mod crop;
+pub(crate) mod crop;
 
-mod editor;
+pub(crate) mod display_part;
 
-mod navigate;
+pub(crate) mod document_origin;
+pub(crate) mod editor;
 
-mod navigator;
+pub(crate) mod focus_on_show;
 
-mod opacity_keys;
+pub(crate) mod list_reveal;
 
-mod press_focus;
+pub(crate) mod modal_wheel;
 
-mod pasteboard;
+pub(crate) mod navigate;
 
-mod raster;
+#[path = "../../../src/canvas/navigate/bar_scrubby_tooltip_tests.rs"]
+pub(crate) mod bar_scrubby_tooltip_tests;
+pub(crate) mod home_end_keys;
 
-mod rulers;
+pub(crate) mod navigator;
 
-mod scrollbars;
+pub(crate) mod node_graph;
 
-mod snap;
+pub(crate) mod opacity_keys;
 
-mod split;
+pub(crate) mod overscroll_off_one_axis;
 
-mod story_canvas;
+pub(crate) mod overscroll_off_limit;
 
-mod tool;
+pub(crate) mod page_step_overlap;
 
-mod tool_keys;
+pub(crate) mod pan_whole_pixels;
 
-mod tool_story;
+pub(crate) mod press_focus;
 
-mod tools;
+pub(crate) mod pasteboard;
+
+pub(crate) mod raster;
+
+pub(crate) mod rotate_angle_field;
+
+pub(crate) mod rulers;
+
+pub(crate) mod rotate_compass_overlay;
+
+pub(crate) mod rotate_view_cursor;
+
+pub(crate) mod scrollbars;
+
+pub(crate) mod scroll_limit_keys_wheel;
+
+pub(crate) mod snap;
+
+pub(crate) mod split;
+
+pub(crate) mod story_canvas;
+
+pub(crate) mod tool;
+
+pub(crate) mod tool_keys;
+
+pub(crate) mod tool_story;
+
+pub(crate) mod tools;
+
+pub(crate) mod wheel_turn;
+
+pub(crate) mod zoom_shift_fill;
+
+pub(crate) mod zoom_scheme;
+
+pub(crate) mod birds_eye_view;
+pub(crate) mod zoom_hold_curve;
+#[path = "../../../src/canvas/zoom_motion_alt_release_tests.rs"]
+pub(crate) mod zoom_motion_alt_release;
+pub(crate) mod zoom_motion_scrub_clamp;
+#[path = "../../../src/canvas/zoom_motion_step_easing_tests.rs"]
+pub(crate) mod zoom_motion_step_easing;
+
+#[path = "../../../src/canvas/zoom_motion_scrub_rate_tests.rs"]
+pub(crate) mod zoom_motion_scrub_rate_tests;
+pub(crate) mod zoom_wheel_pref_ctrl;
+
+pub(crate) mod rotate_angle_label_scrub;

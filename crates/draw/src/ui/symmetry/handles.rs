@@ -84,9 +84,10 @@ impl<'a> SymmetryHandles<'a> {
         self
     }
 
-    /// The symmetry `Symmetry::new` makes of `centre` and `rotation`, or `shown` when it refuses them.
+    /// The symmetry `Symmetry::new` makes of `centre` and `rotation`, or `shown` when it refuses them. The segment
+    /// count stays `shown`'s.
     fn with(shown: &Symmetry, centre: Point, rotation: f64) -> Symmetry {
-        Symmetry::new(shown.mode, centre, rotation).unwrap_or(*shown)
+        Symmetry::new(shown.mode, centre, rotation).map_or(*shown, |s| Symmetry { count: shown.count, ..s })
     }
 
     /// The symmetry the pointer at `pos` gives a drag held with `grip`.

@@ -3,11 +3,12 @@
 use serde::{Deserialize, Serialize};
 
 use super::PresetRow;
+use super::apply::Lookups;
 
 /// A group or folder by its names from the top group down: `["Brushes", "Dry Media"]`. The empty
 /// path is the library's root, which holds the ungrouped presets and the top groups. Names are
 /// unique among siblings, so a path names one group.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, crate::contract::MemoProps)]
 #[serde(transparent)]
 pub struct GroupPath(Vec<String>);
 
@@ -55,7 +56,7 @@ impl GroupPath {
 /// key never collide (PhotoCraft's `"group:{name}"` strings, the private key of
 /// `SwatchesPanel`). `I` is the preset's id: [`PresetId`] in a [`PresetLibrary`]; PhotoCraft's
 /// engine library uses the preset's name (`PresetKey<String>`).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum PresetKey<I> {
     /// A group or folder.
@@ -77,7 +78,7 @@ impl<I> PresetKey<I> {
 }
 
 /// One preset of a [`PresetLibrary`], unique by id; ids are never reused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, crate::contract::MemoProps)]
 #[serde(transparent)]
 pub struct PresetId(u64);
 
@@ -196,6 +197,8 @@ pub enum PresetError {
     /// A rename to the name the preset or group already has (the same letters): nothing changes,
     /// so the app saves nothing. [`PresetLibrary::apply`] returns no change for it.
     Unchanged,
+    /// The host's naming rule refuses the name (too long, control characters, a reserved name).
+    InvalidName,
 }
 
 impl std::fmt::Display for PresetError {
@@ -207,6 +210,7 @@ impl std::fmt::Display for PresetError {
             PresetError::NoPreset => "no preset has that id",
             PresetError::TooDeep => "the group would be nested too deep",
             PresetError::Unchanged => "the name is the current name",
+            PresetError::InvalidName => "the name can't be used",
         })
     }
 }
@@ -388,24 +392,39 @@ impl<T> PresetLibrary<T> {
 
     /// The group at `path` (the root for the empty path).
     pub fn group(&self, path: &GroupPath) -> Option<&PresetGroup<T>> {
-        path.names().iter().try_fold(&self.root, |group, name| group.groups.iter().find(|g| g.name == *name))
+        self.counted_group(path, &Lookups::default())
+    }
+
+    /// [`group`](Self::group), counting the folders it compares in `lookups`.
+    pub(super) fn counted_group(&self, path: &GroupPath, lookups: &Lookups) -> Option<&PresetGroup<T>> {
+        lookups.add(1);
+        path.names().iter().try_fold(&self.root, |group, name| {
+            group.groups.iter().find(|g| {
+                lookups.add(1);
+                g.name == *name
+            })
+        })
     }
 
     /// The group that holds preset `id`.
     pub fn group_of(&self, id: PresetId) -> Option<GroupPath> {
-        find_group_of(&self.root, id, &GroupPath::root())
+        self.counted_group_of(id, &Lookups::default())
+    }
+
+    /// [`group_of`](Self::group_of), counting the folders and presets it visits in `lookups`.
+    pub(super) fn counted_group_of(&self, id: PresetId, lookups: &Lookups) -> Option<GroupPath> {
+        find_group_of(&self.root, id, &GroupPath::root(), lookups)
     }
 
     /// Why `name` cannot be a new preset's name, if it cannot: blank, or taken ignoring case.
     /// For a named row's `check_name`.
     pub fn name_error(&self, name: &str) -> Option<PresetError> {
-        if name.trim().is_empty() {
-            Some(PresetError::EmptyName)
-        } else if self.is_taken(name.trim()) {
-            Some(PresetError::NameTaken)
-        } else {
-            None
-        }
+        self.names().name_error(name)
+    }
+
+    /// The presets' names, as the inputs of a name check in a binding or a named row (`check_with`).
+    pub fn names(&self) -> PresetNames<'_> {
+        PresetNames(&self.root)
     }
 
     /// The number of presets.
@@ -440,7 +459,7 @@ impl<T> PresetLibrary<T> {
     }
 
     fn is_taken(&self, name: &str) -> bool {
-        self.items().iter().any(|i| same_name(&i.name, name))
+        self.root.each(&mut |taken| same_name(taken, name))
     }
 
     /// `base`, or "base 2", "base 3", … so the name is free across the library.
@@ -449,6 +468,65 @@ impl<T> PresetLibrary<T> {
             return base.to_owned();
         }
         (2..).map(|i| format!("{base} {i}")).find(|n| !self.is_taken(n)).unwrap_or_else(|| base.to_owned())
+    }
+}
+
+/// The names of a library's presets (`PresetLibrary::names`): what a check of a new name reads. It borrows the
+/// library and walks its names when a check or a memoized view's key reads them.
+#[derive(Clone, Copy)]
+pub struct PresetNames<'l>(&'l dyn EachName);
+
+impl PresetNames<'_> {
+    /// Why `name` cannot be a new preset's name: blank, or taken ignoring case.
+    pub fn name_error(&self, name: &str) -> Option<PresetError> {
+        let name = name.trim();
+        if name.is_empty() {
+            Some(PresetError::EmptyName)
+        } else if self.0.each(&mut |taken| same_name(taken, name)) {
+            Some(PresetError::NameTaken)
+        } else {
+            None
+        }
+    }
+
+    /// How many presets there are.
+    pub fn len(&self) -> usize {
+        let mut count = 0;
+        self.0.each(&mut |_| {
+            count += 1;
+            false
+        });
+        count
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        !self.0.each(&mut |_| true)
+    }
+}
+
+/// Every name, in display order, and their count.
+impl craft_ui::contract::MemoProps for PresetNames<'_> {
+    fn key(&self, key: &mut craft_ui::contract::MemoKey) {
+        let mut count: u64 = 0;
+        self.0.each(&mut |name| {
+            craft_ui::contract::MemoProps::key(name, key);
+            count += 1;
+            false
+        });
+        craft_ui::contract::MemoProps::key(&count, key);
+    }
+}
+
+/// A walk over the names of a group's presets, its folders' included.
+trait EachName {
+    /// Calls `f` with each name until it returns `true`; whether it did.
+    fn each(&self, f: &mut dyn FnMut(&str) -> bool) -> bool;
+}
+
+impl<T> EachName for PresetGroup<T> {
+    fn each(&self, f: &mut dyn FnMut(&str) -> bool) -> bool {
+        self.items.iter().any(|item| f(&item.name)) || self.groups.iter().any(|group| group.each(f))
     }
 }
 
@@ -481,11 +559,15 @@ fn find_item_mut<T>(group: &mut PresetGroup<T>, id: PresetId) -> Option<&mut Pre
     group.groups.iter_mut().find_map(|g| find_item_mut(g, id))
 }
 
-fn find_group_of<T>(group: &PresetGroup<T>, id: PresetId, path: &GroupPath) -> Option<GroupPath> {
-    if group.items.iter().any(|i| i.id == id) {
+fn find_group_of<T>(group: &PresetGroup<T>, id: PresetId, path: &GroupPath, lookups: &Lookups) -> Option<GroupPath> {
+    lookups.add(1);
+    if group.items.iter().any(|i| {
+        lookups.add(1);
+        i.id == id
+    }) {
         return Some(path.clone());
     }
-    group.groups.iter().find_map(|g| find_group_of(g, id, &path.child(g.name.clone())))
+    group.groups.iter().find_map(|g| find_group_of(g, id, &path.child(g.name.clone()), lookups))
 }
 
 fn count_items<T>(group: &PresetGroup<T>) -> usize {

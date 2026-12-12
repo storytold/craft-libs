@@ -1,5 +1,6 @@
 //! `Draw`: what a component paints content with. It takes only `StyleColor` or `DataColor`.
 
+use super::FlagMark;
 use super::content::{DocRun, DocText, FaceRun};
 use super::record::PaintRecord;
 use super::rule::{RectSide, RuleKind};
@@ -8,12 +9,70 @@ use super::text::{TextEnv, TextLayout, TextRun};
 use crate::fonts::document::DocumentFaces;
 use crate::fonts::stack_facts;
 use crate::fonts::{FaceBytes, FaceState, FontRef};
+use crate::runtime::egui::memory;
 use crate::style::{Corners, DataColor, Ink, StyleColor, SurfaceKind, SurfaceStyle, TypeRole, UiTokens, ink_color, rule_look, surface_style};
 use craft_i18n::Direction;
 use craft_theme::Srgba;
 use egui::epaint::{CircleShape, RectShape};
 use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, TextureId, Vec2};
 use std::cell::RefCell;
+use std::sync::Arc;
+
+/// The "no colour" diagonal of a well stops this share of the well's height short of its edges.
+const NONE_DIAGONAL_INSET: f32 = 0.15;
+
+/// How far a layer's zoom may be from 1 before its text is laid out again at the zoomed size: closer, the stretch is
+/// below a device pixel on a long label.
+const SHARP_SCALE_TOLERANCE: f32 = 1e-3;
+
+/// What a swatch well shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum WellFill {
+    /// A colour.
+    Color(Srgba),
+    /// The mixed mark: the values differ.
+    Mixed,
+    /// The mixed mark as a question mark in `text.muted`: the values differ.
+    Question,
+    /// The sunken "no colour" diagonal in `status.bad`.
+    None,
+    /// The sunken well with no mark: the base of a swatch icon.
+    Empty,
+}
+
+/// The mark a well shows for a mixed value: the dash, or a question mark.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum MixedMark {
+    /// A dash across the middle of the well.
+    #[default]
+    Dash,
+    /// A question mark in the middle of the well.
+    Question,
+}
+
+impl MixedMark {
+    /// The well of a mixed value with this mark.
+    pub const fn fill(self) -> WellFill {
+        match self {
+            MixedMark::Dash => WellFill::Mixed,
+            MixedMark::Question => WellFill::Question,
+        }
+    }
+
+    /// The well of `color`, or of a mixed value with this mark for `None`.
+    pub fn well(self, color: Option<Srgba>) -> WellFill {
+        color.map_or(self.fill(), WellFill::Color)
+    }
+}
+
+impl From<Option<Srgba>> for WellFill {
+    /// A colour, or the mixed mark for no colour of its own.
+    fn from(color: Option<Srgba>) -> WellFill {
+        color.map_or(WellFill::Mixed, WellFill::Color)
+    }
+}
 
 /// A shape `Draw::fill` and `Draw::stroke` paint.
 #[derive(Clone, Debug, PartialEq)]
@@ -29,8 +88,31 @@ pub enum PaintShape {
     Path(Vec<Pos2>),
 }
 
-/// A line width from the theme, so content never picks a literal one.
+impl PaintShape {
+    /// Where `Draw::stroke` puts the shape's stroke.
+    fn stroke_place(&self) -> StrokePlace {
+        match self {
+            PaintShape::Rect(..) => StrokePlace::Inside,
+            PaintShape::Circle(..) => StrokePlace::Outside,
+            PaintShape::Polygon(_) | PaintShape::Path(_) => StrokePlace::Centre,
+        }
+    }
+}
+
+/// Where a stroke lies against the edge of a closed shape (`Rect`, `Circle`, `Polygon`); an open `Path` always strokes
+/// on its centre line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StrokePlace {
+    /// Wholly inside the edge, so the shape keeps its outer size.
+    Inside,
+    /// Centred on the edge.
+    Centre,
+    /// Wholly outside the edge, so the stroke covers nothing the shape covers.
+    Outside,
+}
+
+/// A line width from the theme, so content never picks a literal one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum StrokeWidth {
     /// One physical pixel.
@@ -164,6 +246,8 @@ pub struct DrawEnv<'a> {
     pub tokens: &'a UiTokens,
     pub direction: Direction,
     pub ink: Ink,
+    /// The shape used to paint the layout's flagged spans.
+    pub mark: FlagMark,
 }
 
 /// How a `Draw` paints colours from data.
@@ -219,12 +303,29 @@ pub struct Draw<'a> {
     data: DataMode,
     /// The paragraph direction of text: the env's direction unless the caller sets the interface's.
     text_direction: Direction,
+    /// Paints for a part (`PaintUi::draw_part`): a run it cuts is the part's, not the component's tooltip text.
+    part: bool,
+    /// The component painting, whose eviction drops the meshes [`Draw::kept_mesh`] keeps; `None` outside a
+    /// component's paint.
+    owner: Option<egui::Id>,
 }
 
 impl<'a> Draw<'a> {
     #[doc(hidden)]
     pub fn new(painter: &'a Painter, record: &'a RefCell<PaintRecord>, env: DrawEnv<'a>) -> Self {
-        Draw { painter, record, env, data: DataMode::Full, text_direction: env.direction }
+        Draw { painter, record, env, data: DataMode::Full, text_direction: env.direction, part: false, owner: None }
+    }
+
+    /// The same painter painting for a part: the text it cuts is the part's.
+    pub(crate) fn for_part(mut self) -> Self {
+        self.part = true;
+        self
+    }
+
+    /// The same painter painting for the component `owner`: the meshes it keeps go when `owner` is evicted.
+    pub(crate) fn owned_by(mut self, owner: egui::Id) -> Self {
+        self.owner = Some(owner);
+        self
     }
 
     /// The same painter with `direction` as the paragraph direction of its text, while `env.direction` stays the
@@ -240,6 +341,11 @@ impl<'a> Draw<'a> {
         self
     }
 
+    /// The egui painter and the tokens this `Draw` paints with: what [`Glyph::paint`](super::Glyph::paint) takes.
+    pub(crate) fn painter_and_tokens(&self) -> (&'a Painter, &'a UiTokens) {
+        (self.painter, self.env.tokens)
+    }
+
     fn text_env(&self) -> TextEnv<'a> {
         TextEnv {
             tokens: self.env.tokens,
@@ -247,6 +353,13 @@ impl<'a> Draw<'a> {
             ink: ink_color(self.env.tokens, self.env.ink),
             fonts: stack_facts(self.painter.ctx()),
         }
+    }
+
+    /// A colour role of the scope's theme, for content that paints a state with no style of its own: a selected row in
+    /// `draw.role(|c| c.state.selected)`, its text in `|c| c.text.on_selected`. It is the colour a style function
+    /// gets from `cx.color(cx.tokens.color.…)` for the same role.
+    pub fn role(&self, pick: impl FnOnce(&craft_theme::ColorTokens) -> craft_theme::Rgba) -> StyleColor {
+        StyleColor(crate::style::rgba_color(pick(&self.env.tokens.color)))
     }
 
     #[doc(hidden)]
@@ -309,13 +422,20 @@ impl<'a> Draw<'a> {
         super::text::line_baseline(self.painter.ctx(), &self.text_env(), role, centre)
     }
 
+    /// Records the screen y `center` as the component's line, which a row label beside it lines up with. The text the
+    /// component paints then sets no baseline: a slider's captions stand under its track.
+    pub fn line_center(&self, center: f32) {
+        self.record.borrow_mut().line_center = Some(center);
+    }
+
     /// Lays `text` out in `rect`'s width and paints it top aligned, its block placed in `rect` by `text.align` (Start
     /// and End swap sides under right-to-left). Each run keeps its own font, size and colour; a disabled component's
     /// runs paint at `Opacity::DISABLED`, as `data_fill` does.
     pub fn doc(&self, rect: Rect, text: &DocText<'_>) -> TextLayout {
         let text = DocText { wrap: Some(rect.width()), ..*text };
         let layout = text.layout(self.painter.ctx(), self.env.tokens, self.text_direction);
-        let layout = TextLayout { galley: super::text::anchored_at_start(layout.galley.clone()), ..layout };
+        let anchored = super::text::anchored_at_start(layout.galley.clone());
+        let layout = layout.with_galley(anchored);
         let share = super::text::free_room_before(text.align, self.text_direction == Direction::Rtl);
         let x = rect.left() + (rect.width() - layout.size().x).max(0.0) * share;
         // The runs' colours are data.
@@ -329,8 +449,8 @@ impl<'a> Draw<'a> {
 
     /// Paints `run` in its document face with the start of its first baseline at `start`, and returns its layout, whose
     /// top lies at `start.y - layout.first_baseline` ([`FaceRun`] says how the face, its fallback and the size are
-    /// chosen). `load` gives the face's bytes and index the first time `run.key` is drawn, and again only after the
-    /// fonts were replaced; a `None` leaves the run in the interface face. The paragraph is left to right. A disabled
+    /// chosen). `load` gives the face's bytes and index, which the caller holds, the first time `run.key` is drawn while
+    /// the face is kept; a `None` leaves the run in the interface face. The paragraph is left to right. A disabled
     /// component's run paints at `Opacity::DISABLED`, as `doc` does.
     pub fn face_run(&self, start: Pos2, run: &FaceRun<'_>, load: impl FnOnce() -> Option<FaceBytes>) -> TextLayout {
         let ctx = self.painter.ctx();
@@ -365,8 +485,8 @@ impl<'a> Draw<'a> {
     pub fn galley(&self, pos: Pos2, layout: &TextLayout) {
         let mut record = self.record.borrow_mut();
         record.baseline.get_or_insert(pos.y + layout.first_baseline);
-        if layout.elided && record.elided.is_none() {
-            record.elided = Some(layout.full.clone());
+        if layout.elided && !self.part && record.elided.is_none() {
+            record.elided = Some(layout.full().to_owned());
         }
         drop(record);
         super::text::note_painted(self.painter.ctx(), layout);
@@ -375,12 +495,44 @@ impl<'a> Draw<'a> {
             return;
         }
         let ink = ink_color(self.env.tokens, self.env.ink);
-        if layout.rotation == 0.0 {
-            self.painter.galley(pos, layout.galley.clone(), ink);
-        } else {
-            let shape = egui::epaint::TextShape::new(pos, layout.galley.clone(), ink).with_angle_and_anchor(layout.rotation, egui::Align2::LEFT_TOP);
-            self.painter.add(shape);
+        // On a zoomed layer the text is laid out at the size it shows at and shrunk back, so it stays sharp.
+        let scale = crate::runtime::egui::areas::layer_to_screen(self.painter.ctx(), self.painter.layer_id()).scaling;
+        let scaled = (scale.is_finite() && scale > 0.0 && (scale - 1.0).abs() > SHARP_SCALE_TOLERANCE)
+            .then(|| super::text::galley_at_scale(self.painter.ctx(), &layout.galley, scale))
+            .flatten();
+        let (galley, at, scale) = match scaled {
+            Some(galley) => (galley, Pos2::new(pos.x * scale, pos.y * scale), scale),
+            None => (layout.galley.clone(), pos, 1.0),
+        };
+        let mut shape = egui::epaint::TextShape::new(at, galley, ink);
+        if layout.rotation != 0.0 {
+            shape = shape.with_angle_and_anchor(layout.rotation, egui::Align2::LEFT_TOP);
         }
+        let mut shape = Shape::Text(shape);
+        if scale != 1.0 {
+            shape.transform(egui::emath::TSTransform::from_scaling(1.0 / scale));
+        }
+        self.painter.add(shape);
+        if !layout.flags.is_empty() {
+            let flags: Vec<_> =
+                layout.flags.iter().map(|(range, tone)| (range.clone(), crate::style::rgba_color(tone.ink(self.env.tokens)))).collect();
+            super::paint_galley_flags(self.painter, pos, layout.rotation, &layout.galley, &flags, self.env.mark, self.env.tokens.stroke.thin);
+        }
+    }
+
+    /// Paints a flag mark with the document stroke's colour and width, inheriting clipping and data opacity.
+    pub fn flag_mark(&self, a: Pos2, b: Pos2, mark: FlagMark, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>) {
+        let stroke = self.line(width.into(), color.into());
+        super::paint_flag_mark(self.painter, a, b, mark, stroke.color, stroke.width);
+    }
+
+    /// Paints a shared handle in `state`, inheriting this draw's clipping and opacity.
+    pub fn handle(&self, look: &crate::style::HandleLook, shape: super::HandleShape, center: Pos2, state: &crate::style::StateSet) {
+        let mut shapes = super::Handle::shapes(look, shape, center, state);
+        for shape in &mut shapes {
+            self.data.shape(self.env.tokens, shape);
+        }
+        self.painter.extend(shapes);
     }
 
     /// Paints `icon` centred in `rect`, in the colour or ink the spec names, mirrored under right-to-left when it is
@@ -390,8 +542,11 @@ impl<'a> Draw<'a> {
         let side = rect.width().min(rect.height());
         let square = Rect::from_center_size(rect.center(), Vec2::splat(side));
         match icon.source {
-            super::IconSource::Swatch(swatch) => {
-                self.swatch_well(square, CornerRadius::ZERO, swatch);
+            super::IconSource::Swatch(_) | super::IconSource::NoColorSwatch => {
+                // The mixed or theme-decided colour keeps its dash.
+                let fill =
+                    if let super::IconSource::Swatch(color) = icon.source { color.map_or(WellFill::Mixed, WellFill::Color) } else { WellFill::None };
+                self.swatch_well(square, CornerRadius::ZERO, fill);
                 self.paint(&PaintShape::Rect(square, CornerRadius::ZERO), None, Some(Stroke::new(self.width(StrokeWidth::Thin), color)));
                 return;
             }
@@ -399,7 +554,16 @@ impl<'a> Draw<'a> {
                 self.initial(rect, letter, StyleColor(color));
                 return;
             }
-            _ => super::icon::paint(self.painter, self.env.tokens, self.env.direction, rect, icon, self.data != DataMode::Full),
+            super::IconSource::Glyph(glyph) => glyph.paint_draw(self, square, color, super::icon::glyph_mirrored(glyph, icon, self.env.direction)),
+            _ => super::icon::paint(
+                self.painter,
+                self.env.tokens,
+                self.env.direction,
+                rect,
+                icon,
+                self.data != DataMode::Full,
+                self.env.ink == Ink::OnDark,
+            ),
         }
         match icon.badge {
             Some(super::IconMark::Dot(badge)) => {
@@ -422,6 +586,12 @@ impl<'a> Draw<'a> {
         }
     }
 
+    /// Paints `icon` as `icon` does, in the data colour `color` in place of the icon's own colour or ink: an icon drawn in
+    /// document content. The colour paints as `data_fill` paints one (dimmed or inactive with the component).
+    pub fn data_icon(&self, rect: Rect, icon: &super::IconSpec<'_>, color: DataColor) {
+        self.icon(rect, &icon.clone().data_color(DataColor::new(self.data_color(color))));
+    }
+
     /// `letter` in caption text centred in an outlined box that fills the square of `rect`'s shorter side.
     fn initial(&self, rect: Rect, letter: char, color: StyleColor) {
         let side = rect.width().min(rect.height());
@@ -432,6 +602,11 @@ impl<'a> Draw<'a> {
         let run = TextRun::new(letter.to_string()).role(TypeRole::Caption).color(color);
         let layout = self.layout(&run, f32::INFINITY);
         self.galley(square.center() - layout.size() / 2.0, &layout);
+    }
+
+    /// Paints the auto-scroll mark of `look` at `anchor`.
+    pub fn auto_scroll_mark(&self, look: &crate::style::AutoScrollMarkLook, anchor: Pos2) {
+        self.painter.extend(super::AutoScrollMark::shapes(look, anchor));
     }
 
     /// Paints the reset mark of `look` centred on `center`: the dot while the value `differs`, else the ring.
@@ -486,10 +661,44 @@ impl<'a> Draw<'a> {
         self.painter.extend(super::rule::Rule::shapes(look, from, to, self.painter.pixels_per_point()));
     }
 
+    /// Paints the line `look` from `from` to `to` as dots `gap` points apart (`Rule::dotted`): a dotted line.
+    pub fn dotted_rule_with(&self, look: &crate::style::RuleLook, from: Pos2, to: Pos2, gap: f32) {
+        self.painter.extend(super::rule::Rule::dotted(look, from, to, gap, self.painter.pixels_per_point()));
+    }
+
+    /// Paints the line `look` from `from` to `to` as ticks `across` points long, `gap` points apart (`Rule::ticks`):
+    /// a grip's row of marks.
+    pub fn ticked_rule_with(&self, look: &crate::style::RuleLook, from: Pos2, to: Pos2, gap: f32, across: f32) {
+        self.painter.extend(super::rule::Rule::ticks(look, from, to, gap, across, self.painter.pixels_per_point()));
+    }
+
+    /// Paints `count` upright ticks of `look` centred on `centre`, side by side on a level line, `gap` points apart and
+    /// `across` points tall (`Rule::ticks`): a grip's row of marks, `count` of them at every display scale.
+    pub fn grip_ticks(&self, look: &crate::style::RuleLook, centre: Pos2, count: u16, gap: f32, across: f32) {
+        let ppp = self.painter.pixels_per_point().max(f32::EPSILON);
+        let (side, gap_px) = (look.width.pixels(ppp), (gap * ppp).round().max(1.0));
+        // The run `Rule::ticks` fits exactly `count` marks into: their sides, the gaps between them and the one free
+        // pixel it keeps.
+        let length = f32::from(count) * side + f32::from(count.saturating_sub(1)) * gap_px + 1.0;
+        let half = egui::vec2(length / ppp / 2.0, 0.0);
+        self.ticked_rule_with(look, centre - half, centre + half, gap, across);
+    }
+
     /// Paints a surface of `kind` (tracks, plot wells).
     pub fn surface(&self, rect: Rect, kind: SurfaceKind, corners: Corners) {
         let style = surface_style(self.env.tokens, kind);
-        self.painter.extend(Surface::shapes(&style, None, rect, corners, self.env.direction, self.painter.pixels_per_point()));
+        let mut shapes = Surface::shapes(&style, None, rect, corners, self.env.direction, self.painter.pixels_per_point());
+        super::fit_to_frame(self.painter.ctx(), self.painter.layer_id(), &mut shapes);
+        self.painter.extend(shapes);
+    }
+
+    /// Paints the edge alone of a surface of `kind` over `rect`, with no shadow or fill: a floating window draws its
+    /// edge again over its content, which covers it where it reaches the window's sides.
+    pub fn surface_edge(&self, rect: Rect, kind: SurfaceKind) {
+        let mut style = surface_style(self.env.tokens, kind);
+        style.shadow = None;
+        style.fill = egui::Color32::TRANSPARENT;
+        self.painter.extend(Surface::shapes(&style, None, rect, Corners::All, self.env.direction, self.painter.pixels_per_point()));
     }
 
     /// Paints a surface of an already resolved `style` (a kind's look with one field changed, as a knob's round radius).
@@ -509,9 +718,21 @@ impl<'a> Draw<'a> {
     }
 
     /// Strokes `shape` at a theme width or a width from the document, in a theme colour or a colour from data (a
-    /// chart series, a curve). A data colour paints as `data_fill` paints it.
+    /// chart series, a curve). A data colour paints as `data_fill` paints it. A rect strokes inside its edge, a circle
+    /// outside it and a polygon on it; [`stroke_placed`](Self::stroke_placed) picks the place.
     pub fn stroke(&self, shape: &PaintShape, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>) {
-        self.paint(shape, None, Some(self.line(width.into(), color.into())));
+        self.stroke_placed(shape, shape.stroke_place(), width, color);
+    }
+
+    /// Move an open path into the painter with the same theme and data stroke as an ordinary path.
+    pub fn stroke_path(&self, points: Vec<Pos2>, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>) {
+        self.painter.add(Shape::line(points, self.line(width.into(), color.into())));
+    }
+
+    /// Strokes `shape` as [`stroke`](Self::stroke) does, with the stroke `place`d against the shape's edge: an outline
+    /// around a selected item that must not cover it strokes `Outside`.
+    pub fn stroke_placed(&self, shape: &PaintShape, place: StrokePlace, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>) {
+        self.paint_placed(shape, None, Some(self.line(width.into(), color.into())), place);
     }
 
     /// Fills `shape` with a colour from data (a swatch well, a layer label dot, an avatar). A component that paints its
@@ -520,6 +741,21 @@ impl<'a> Draw<'a> {
     pub fn data_fill(&self, shape: &PaintShape, color: DataColor) {
         let fill = self.data_color(color);
         self.paint(shape, Some(fill), None);
+    }
+
+    /// Fills the polygons `pieces`, which tile one area edge to edge, as one mesh with no feathered edges, in a colour
+    /// from data as `data_fill` paints it. Feathered pieces would each fade out along the edges they share, so a
+    /// translucent fill would show a seam of what lies beneath along every shared edge; unfeathered triangles meet
+    /// with no gap and no overlap.
+    pub fn data_fill_tiled(&self, pieces: &[Vec<Pos2>], color: DataColor) {
+        let fill = self.data_color(color);
+        let mut mesh = egui::Mesh::default();
+        for piece in pieces {
+            mesh.append(super::kit::fill_polygon(piece, fill, 0.0));
+        }
+        if !mesh.is_empty() {
+            self.painter.add(Shape::mesh(mesh));
+        }
     }
 
     /// Paints the part `uv` of `texture` (from `TextureCache` or a `TextureStore`) into `rect`, untinted. The picture
@@ -536,6 +772,13 @@ impl<'a> Draw<'a> {
         data_quad(self.painter, self.env.tokens, self.data, texture, corners, uv);
     }
 
+    /// The texture for `key` from the `TextureCache` of the context this painter paints in, for [`texture`](Self::texture):
+    /// `image()` is built on the first request only (see `TextureCache::texture`). A painter with no `egui::Context`
+    /// of its own, such as a canvas tool's paint call, loads its pictures through here.
+    pub fn cached_texture<K: std::hash::Hash + 'static>(&self, key: K, image: impl FnOnce() -> egui::ColorImage) -> TextureId {
+        super::TextureCache::texture(self.painter.ctx(), key, image)
+    }
+
     /// Paints `checker` over `rect` with corners `radius`, a light cell at the rect's top left. It shows through data,
     /// so it paints as the data over it: at `Opacity::DISABLED` for a disabled component, and for an inactive part as
     /// the theme's disabled fill, as `data_fill` does.
@@ -544,37 +787,59 @@ impl<'a> Draw<'a> {
     }
 
     /// Paints the well of a colour swatch over `well` with corners `radius`: the colour, over a checkerboard where it is
-    /// translucent, or for `None` (no colour of its own, or a mixed one) the empty well, `surface.sunken` with a
-    /// `text.muted` dash. `Swatch` and swatch icons paint their wells with it and add their own edges.
-    pub fn swatch_well(&self, well: Rect, radius: CornerRadius, color: Option<Srgba>) {
-        self.well_of(&PaintShape::Rect(well, radius), well, color, |draw| draw.checker(&super::Checker::new(), well, radius));
+    /// translucent; else the empty well in `surface.sunken`, with a `text.muted` dash for `Mixed` or question mark for
+    /// `Question`, a `status.bad`
+    /// diagonal from the bottom start to the top end for `None`, and nothing for `Empty`. An `Option<Srgba>` is a
+    /// colour or, for `None` (no colour of its own, or a mixed one), the dash. `Swatch`, swatch icons and the paint
+    /// chip paint their wells with it and add their own edges.
+    pub fn swatch_well(&self, well: Rect, radius: CornerRadius, fill: impl Into<WellFill>) {
+        self.well_of(&PaintShape::Rect(well, radius), well, fill.into(), |draw| draw.checker(&super::Checker::new(), well, radius));
     }
 
     /// [`Self::swatch_well`] over the convex polygon `corners` (a honeycomb cell): the same parts, the checkerboard and
-    /// the dash cut to the polygon.
-    pub fn swatch_polygon_well(&self, corners: &[Pos2], color: Option<Srgba>) {
+    /// the marks cut to the polygon.
+    pub fn swatch_polygon_well(&self, corners: &[Pos2], fill: impl Into<WellFill>) {
         let bounds = Rect::from_points(corners);
-        self.well_of(&PaintShape::Polygon(corners.to_vec()), bounds, color, |draw| {
+        self.well_of(&PaintShape::Polygon(corners.to_vec()), bounds, fill.into(), |draw| {
             data_polygon_checker(draw.painter, draw.env.tokens, draw.data, &super::Checker::new(), corners, bounds.min);
         });
     }
 
     /// The parts of a swatch well in `shape` within `bounds`: the colour over the checkerboard `checker` paints where it
-    /// is translucent, or the empty well with its dash.
-    fn well_of(&self, shape: &PaintShape, bounds: Rect, color: Option<Srgba>, checker: impl FnOnce(&Self)) {
-        match color {
-            None => {
-                let colors = &self.env.tokens.color;
-                self.paint(shape, Some(crate::style::rgba_color(colors.surface.sunken)), None);
-                let dash = Stroke::new(self.width(StrokeWidth::Medium), crate::style::rgba_color(colors.text.muted));
-                self.paint(&super::glyph::dash(bounds), None, Some(dash));
-            }
-            Some(color) => {
+    /// is translucent, or the empty well with its mark.
+    fn well_of(&self, shape: &PaintShape, bounds: Rect, fill: WellFill, checker: impl FnOnce(&Self)) {
+        let colors = &self.env.tokens.color;
+        let sunken = Some(crate::style::rgba_color(colors.surface.sunken));
+        match fill {
+            WellFill::Color(color) => {
                 if color.a < 1.0 {
                     checker(self);
                 }
                 self.data_fill(shape, DataColor::new(Color32::from(color)));
             }
+            WellFill::Mixed => {
+                self.paint(shape, sunken, None);
+                let dash = Stroke::new(self.width(StrokeWidth::Medium), crate::style::rgba_color(colors.text.muted));
+                self.paint(&super::glyph::dash(bounds), None, Some(dash));
+            }
+            WellFill::Question => {
+                self.paint(shape, sunken, None);
+                let run = TextRun::new("?").role(TypeRole::Caption).color(StyleColor(crate::style::rgba_color(colors.text.muted)));
+                let layout = self.layout(&run, f32::INFINITY);
+                self.galley(bounds.center() - layout.size() / 2.0, &layout);
+            }
+            WellFill::None => {
+                self.paint(shape, sunken, None);
+                let inner = bounds.shrink(bounds.height() * NONE_DIAGONAL_INSET);
+                let (from, to) = if self.env.direction == Direction::Rtl {
+                    (inner.right_bottom(), inner.left_top())
+                } else {
+                    (inner.left_bottom(), inner.right_top())
+                };
+                let mark = Stroke::new(self.width(StrokeWidth::Medium), crate::style::rgba_color(colors.status.bad.solid));
+                self.paint(&PaintShape::Path(vec![from, to]), None, Some(mark));
+            }
+            WellFill::Empty => self.paint(shape, sunken, None),
         }
     }
 
@@ -609,11 +874,25 @@ impl<'a> Draw<'a> {
         Stroke::new(points, color)
     }
 
+    /// The rect painting is cut to: the part of the content in view. A mark placed at an edge of what shows (a name at
+    /// the end of a lane wider than its view) keeps inside it.
+    pub fn clip_rect(&self) -> Rect {
+        self.painter.clip_rect()
+    }
+
     /// Runs `paint` with a `Draw` whose painting is cut to `rect` (inside the clip already in force): scrolled content
     /// under a frozen band, a bracket cut at a lane's edge.
     pub fn clipped(&self, rect: Rect, paint: impl FnOnce(&Draw<'_>)) {
         let painter = self.painter.with_clip_rect(rect);
-        paint(&Draw { painter: &painter, record: self.record, env: self.env, data: self.data, text_direction: self.text_direction });
+        paint(&Draw {
+            painter: &painter,
+            record: self.record,
+            env: self.env,
+            data: self.data,
+            text_direction: self.text_direction,
+            part: self.part,
+            owner: self.owner,
+        });
     }
 
     /// Runs `paint` with a `Draw` whose fills, strokes, text runs, icons and pictures are all `share` as opaque as
@@ -622,34 +901,253 @@ impl<'a> Draw<'a> {
     /// clamped and a non-finite one leaves the opacity as it was.
     pub fn faded(&self, share: f32, paint: impl FnOnce(&Draw<'_>)) {
         let painter = faded_painter(self.painter, share);
-        paint(&Draw { painter: &painter, record: self.record, env: self.env, data: self.data, text_direction: self.text_direction });
+        paint(&Draw {
+            painter: &painter,
+            record: self.record,
+            env: self.env,
+            data: self.data,
+            text_direction: self.text_direction,
+            part: self.part,
+            owner: self.owner,
+        });
     }
 
+    /// Paints `shape` with its stroke where [`stroke`](Self::stroke) puts it.
     fn paint(&self, shape: &PaintShape, fill: Option<Color32>, stroke: Option<Stroke>) {
+        self.paint_placed(shape, fill, stroke, shape.stroke_place());
+    }
+
+    fn paint_placed(&self, shape: &PaintShape, fill: Option<Color32>, stroke: Option<Stroke>, place: StrokePlace) {
+        self.shapes_placed(shape, fill, stroke, place, |shape| {
+            self.painter.add(shape);
+        });
+    }
+
+    /// The egui shapes of `shape` with its stroke `place`d, in paint order, each passed to `out`: what `paint_placed`
+    /// adds to the painter and what [`MeshShapes`] collects.
+    fn shapes_placed(&self, shape: &PaintShape, fill: Option<Color32>, stroke: Option<Stroke>, place: StrokePlace, mut out: impl FnMut(Shape)) {
         let fill_color = fill.unwrap_or(Color32::TRANSPARENT);
         let stroke = stroke.unwrap_or(Stroke::NONE);
+        let kind = match place {
+            StrokePlace::Inside => StrokeKind::Inside,
+            StrokePlace::Centre => StrokeKind::Middle,
+            StrokePlace::Outside => StrokeKind::Outside,
+        };
         let shape = match shape {
-            PaintShape::Rect(rect, radius) => Shape::Rect(RectShape::new(*rect, *radius, fill_color, stroke, StrokeKind::Inside)),
-            PaintShape::Circle(center, radius) => Shape::Circle(CircleShape { center: *center, radius: *radius, fill: fill_color, stroke }),
+            PaintShape::Rect(rect, radius) => Shape::Rect(RectShape::new(*rect, *radius, fill_color, stroke, kind)),
+            PaintShape::Circle(center, radius) => {
+                // egui strokes a circle outside its radius, so the fill and the stroke paint as two circles when the
+                // stroke moves in.
+                let offset = match place {
+                    StrokePlace::Inside => -stroke.width,
+                    StrokePlace::Centre => -stroke.width / 2.0,
+                    StrokePlace::Outside => 0.0,
+                };
+                if offset != 0.0 && fill.is_some() {
+                    out(Shape::Circle(CircleShape { center: *center, radius: *radius, fill: fill_color, stroke: Stroke::NONE }));
+                }
+                let fill_color = if offset == 0.0 { fill_color } else { Color32::TRANSPARENT };
+                let radius = (*radius + offset).max(0.0);
+                Shape::Circle(CircleShape { center: *center, radius, fill: fill_color, stroke })
+            }
             PaintShape::Polygon(points) => {
                 if fill.is_some() {
-                    let feather = self.painter.ctx().tessellation_options(|options| {
-                        if options.feathering { options.feathering_size_in_pixels / self.painter.pixels_per_point() } else { 0.0 }
-                    });
+                    let pixels_per_point = self.painter.pixels_per_point() * self.layer_scale();
+                    let feather = self
+                        .painter
+                        .ctx()
+                        .tessellation_options(|options| if options.feathering { options.feathering_size_in_pixels / pixels_per_point } else { 0.0 });
                     let mesh = super::kit::fill_polygon(points, fill_color, feather);
                     if !mesh.is_empty() {
-                        self.painter.add(Shape::mesh(mesh));
+                        out(Shape::mesh(mesh));
                     }
                 }
                 if stroke.is_empty() {
                     return;
                 }
-                Shape::closed_line(points.clone(), stroke)
+                let mut line = egui::epaint::PathStroke::from(stroke);
+                line.kind = kind;
+                Shape::closed_line(points.clone(), line)
             }
             PaintShape::Path(points) => Shape::line(points.clone(), stroke),
         };
-        self.painter.add(shape);
+        out(shape);
     }
+
+    /// Paints the shapes `build` adds as one mesh, which the context keeps under `id` with `key`. A later call with the
+    /// same `id` and an equal `key` paints the kept mesh without calling `build` while the pixels per point, the
+    /// tessellation options, the theme's stroke widths and the way this `Draw` paints data colors stay the same. Use it
+    /// for many small marks that rarely change (the anchors and handles of thousands of paths): `key` must stand for
+    /// everything `build` reads. The context keeps one mesh for each `id` and type of `key`, and drops it with the
+    /// shown state of the component that painted it last. A `Draw` from a face or from outside a component's paint keeps it until `id` is painted no
+    /// more and its grace runs out, as a component's shown state goes.
+    ///
+    /// The shapes are tessellated with the context's options, except that a small filled circle is a polygon rather
+    /// than a disc from the font atlas, and they are not culled one by one against the clip. On a layer the context
+    /// scales, they are tessellated for the scaled size, so the edges stay as soft as the layer's other shapes. A fill of
+    /// a circle or a rectangle followed straight away by an opaque stroke of the same shape is tessellated as one shape
+    /// with both, which shares one ring of vertices between the fill's edge and the stroke, but only while the painter's
+    /// opacity is 1: under a fade below that they stay two shapes. They also stay two shapes when the stroke is no wider
+    /// than 0.9 of the feathering, or when a rectangle has a rounded corner that the stroke's width makes rounder. A
+    /// kept mesh is tessellated again, calling `build`,
+    /// whenever the painter's opacity moves between 1 and below 1.
+    pub fn kept_mesh<K>(&self, id: egui::Id, key: &K, build: impl FnOnce(&mut MeshShapes<'_, 'a>))
+    where
+        K: Clone + PartialEq + Send + Sync + 'static,
+    {
+        let ctx = self.painter.ctx();
+        // A face registers no id of its own, so its mesh lives by its own id as one painted outside a component does.
+        let owner = match self.owner {
+            Some(owner) if crate::runtime::memory::owner_pass(ctx, owner).is_some() => owner,
+            _ => {
+                crate::runtime::memory::register_owner(ctx, id);
+                id
+            }
+        };
+        // egui moves a transformed layer's shapes before it tessellates them, so a mesh made in the layer's points
+        // would have its feathering scaled with them.
+        let pixels_per_point = self.painter.pixels_per_point() * self.layer_scale();
+        let options = ctx.tessellation_options(|options| *options);
+        let widths =
+            [StrokeWidth::Hairline, StrokeWidth::Thin, StrokeWidth::Medium, StrokeWidth::Thick, StrokeWidth::Heavy].map(|width| self.width(width));
+        let inactive = crate::style::rgba_color(self.env.tokens.color.state.disabled_fill);
+        // The painter multiplies its opacity into the finished mesh, so under a fade an opaque stroke turns
+        // translucent and a fill joined into it would no longer show through.
+        let join_fills = self.painter.opacity() >= 1.0;
+        let made = KeptMeshFor { pixels_per_point, options, widths, data: self.data, inactive, join_fills };
+        let mesh = match memory::peek_with(ctx, id, |kept: Option<&KeptMesh<K>>| {
+            kept.filter(|kept| kept.made == made && kept.key == *key).map(|kept| Arc::clone(&kept.mesh))
+        }) {
+            Some(mesh) => {
+                // The mesh goes with the owner that paints it now, not the one that first built it.
+                crate::runtime::memory::adopt::<KeptMesh<K>>(ctx, owner, id);
+                mesh
+            }
+            None => {
+                // egui tessellates a stroke no wider than 0.9 of the feathering as a translucent ridge.
+                let thin_line = if options.feathering { 0.9 * (options.feathering_size_in_pixels * (1.0 / pixels_per_point)) } else { 0.0 };
+                let mut shapes = MeshShapes { draw: self, shapes: Vec::new(), last_fill: None, join_fills, thin_line };
+                build(&mut shapes);
+                // Without the font atlas's prepared discs a small filled circle is tessellated as a polygon, so the
+                // mesh holds no texture coordinates that a later change to the atlas would leave wrong.
+                let mut tessellator = egui::epaint::Tessellator::new(pixels_per_point, options, [1, 1], Vec::new());
+                let mut mesh = egui::Mesh::default();
+                for shape in shapes.shapes {
+                    tessellator.tessellate_shape(shape, &mut mesh);
+                }
+                let mesh = Arc::new(mesh);
+                #[cfg(feature = "testing")]
+                memory::with(ctx, |builds: &mut KeptMeshBuilds| builds.0 += 1);
+                memory::put(ctx, id, KeptMesh { key: key.clone(), made, mesh: Arc::clone(&mesh) });
+                crate::runtime::memory::adopt::<KeptMesh<K>>(ctx, owner, id);
+                mesh
+            }
+        };
+        if !mesh.is_empty() {
+            self.painter.add(Shape::Mesh(mesh));
+        }
+    }
+
+    /// How much the context scales this painter's layer, 1 for a layer it does not transform.
+    fn layer_scale(&self) -> f32 {
+        let transform = self.painter.ctx().layer_transform_to_global(self.painter.layer_id());
+        transform.map(|transform| transform.scaling).filter(|scale| scale.is_finite() && *scale > 0.0).unwrap_or(1.0)
+    }
+}
+
+/// The shapes [`Draw::kept_mesh`] tessellates into one mesh, added in paint order with the widths and colors the
+/// `Draw` methods of the same names give them.
+pub struct MeshShapes<'d, 'a> {
+    draw: &'d Draw<'a>,
+    shapes: Vec<Shape>,
+    /// The circle or rectangle the last call filled, its fill color and the index of its first shape, which an opaque
+    /// stroke of the same shape straight after joins.
+    last_fill: Option<(PaintShape, Color32, usize)>,
+    /// Whether a fill and an opaque stroke may join: only while the painter paints at full opacity.
+    join_fills: bool,
+    /// The widest stroke, in points, that egui tessellates as a translucent ridge, which never joins a fill.
+    thin_line: f32,
+}
+
+impl MeshShapes<'_, '_> {
+    /// Fills `shape`, as [`Draw::fill`] does.
+    pub fn fill(&mut self, shape: &PaintShape, color: StyleColor) {
+        self.add(shape, Some(color.egui()), None);
+    }
+
+    /// Fills `shape` with a color from data, as [`Draw::data_fill`] does.
+    pub fn data_fill(&mut self, shape: &PaintShape, color: DataColor) {
+        let fill = self.draw.data_color(color);
+        self.add(shape, Some(fill), None);
+    }
+
+    /// Strokes `shape`, as [`Draw::stroke`] does.
+    pub fn stroke(&mut self, shape: &PaintShape, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>) {
+        let line = self.draw.line(width.into(), color.into());
+        self.add(shape, None, Some(line));
+    }
+
+    fn add(&mut self, shape: &PaintShape, fill: Option<Color32>, stroke: Option<Stroke>) {
+        // An opaque stroke of the shape the last call filled replaces that fill's shapes with one shape holding both. A
+        // translucent stroke stays apart, so the fill still shows through it.
+        // A stroke thin enough to be a translucent ridge, or one that makes a rectangle's rounded corners rounder than
+        // its fill's, stays apart too: egui widens a rounded corner, which it first makes 0.4 points rounder, to the
+        // stroke's width and 0.1 points.
+        let joins = |stroke: Stroke| {
+            let corners = match shape {
+                PaintShape::Rect(_, radius) => {
+                    [radius.nw, radius.ne, radius.sw, radius.se].iter().all(|&corner| corner == 0 || f32::from(corner) + 0.4 >= stroke.width + 0.1)
+                }
+                _ => true,
+            };
+            stroke.color.is_opaque() && stroke.width > self.thin_line && corners
+        };
+        let opaque = self.join_fills && stroke.is_some_and(joins);
+        let (fill, start) = match self.last_fill.take() {
+            Some((filled, color, start)) if fill.is_none() && opaque && filled == *shape => (Some(color), start),
+            _ => (fill, self.shapes.len()),
+        };
+        self.shapes.truncate(start);
+        let shapes = &mut self.shapes;
+        self.draw.shapes_placed(shape, fill, stroke, shape.stroke_place(), |shape| shapes.push(shape));
+        if stroke.is_none() && matches!(shape, PaintShape::Circle(..) | PaintShape::Rect(..)) {
+            self.last_fill = fill.map(|color| (shape.clone(), color, start));
+        }
+    }
+}
+
+/// What a kept mesh was tessellated under besides its key.
+#[derive(Clone, Copy, PartialEq)]
+struct KeptMeshFor {
+    pixels_per_point: f32,
+    options: egui::epaint::TessellationOptions,
+    widths: [f32; 5],
+    data: DataMode,
+    /// The theme's disabled fill, which an inactive part paints its data colors in.
+    inactive: Color32,
+    /// Whether fills and opaque strokes of the same shape were joined, which only a painter at full opacity does.
+    join_fills: bool,
+}
+
+/// The mesh [`Draw::kept_mesh`] keeps in the context's memory from frame to frame, with its key and the conditions it
+/// was made for.
+#[derive(Clone)]
+struct KeptMesh<K> {
+    key: K,
+    made: KeptMeshFor,
+    mesh: Arc<egui::Mesh>,
+}
+
+/// How many meshes [`Draw::kept_mesh`] has tessellated in a context.
+#[cfg(feature = "testing")]
+#[derive(Default)]
+struct KeptMeshBuilds(usize);
+
+/// The meshes [`Draw::kept_mesh`] tessellated in `ctx` since the last call, for tests that check a kept mesh is reused.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn take_kept_mesh_builds(ctx: &egui::Context) -> usize {
+    memory::with(ctx, |builds: &mut KeptMeshBuilds| std::mem::take(&mut builds.0))
 }
 
 /// Paints the part `uv` of `texture` into `rect` with corners `radius` as data in `mode`: tinted as `mode` maps a

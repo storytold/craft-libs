@@ -2,6 +2,7 @@
 
 use crate::part::PartRef;
 use crate::sense::Sense;
+use craft_keymap::Mods;
 use emath::{Pos2, Rect, Vec2};
 use std::cmp::Ordering;
 
@@ -40,6 +41,14 @@ pub enum HitShape {
         /// How far from the chain a point still hits it, in points.
         reach: f32,
     },
+    /// A retained open path placed in the hit layer without copying its vertices.
+    #[non_exhaustive]
+    SharedPath {
+        /// Vertices in path-local coordinates.
+        points: std::sync::Arc<[Pos2]>,
+        /// Translation into the hit layer.
+        offset: Vec2,
+    },
     /// A filled polygon.
     Polygon(Vec<Pos2>),
     /// The part of a rectangle outside a polygon (even-odd): what a box's surroundings hit, so a press inside a turned
@@ -50,6 +59,15 @@ pub enum HitShape {
         within: Rect,
         /// The corners of the polygon cut out of `within`.
         polygon: Vec<Pos2>,
+    },
+    /// A shape with discs cut out of it: a widget part over a bounding-box handle leaves the handle's disc to the
+    /// handle.
+    #[non_exhaustive]
+    Excluding {
+        /// The shape the discs are cut out of.
+        shape: Box<HitShape>,
+        /// The discs cut out, each a centre and a radius.
+        holes: Vec<(Pos2, f32)>,
     },
 }
 
@@ -76,20 +94,96 @@ impl HitShape {
         HitShape::Polyline { points, closed, reach }
     }
 
+    /// Hit a translated, immutable open line within the usual line reach.
+    pub fn shared_path(points: std::sync::Arc<[Pos2]>, offset: Vec2) -> Self {
+        Self::SharedPath { points, offset }
+    }
+
     /// The part of `within` outside `polygon`.
     pub fn outside_polygon(within: Rect, polygon: Vec<Pos2>) -> Self {
         HitShape::OutsidePolygon { within, polygon }
+    }
+
+    /// `shape` without the discs `holes` (a centre and a radius each).
+    pub fn excluding(shape: HitShape, holes: Vec<(Pos2, f32)>) -> HitShape {
+        HitShape::Excluding { shape: Box::new(shape), holes }
     }
 
     /// The smallest rectangle around the shape.
     pub fn bounds(&self) -> Rect {
         match self {
             HitShape::Rect(rect) | HitShape::OutsidePolygon { within: rect, .. } => *rect,
+            HitShape::Excluding { shape, .. } => shape.bounds(),
             HitShape::Circle { center, radius } => Rect::from_center_size(*center, Vec2::splat(radius * 2.0)),
             HitShape::Segment { a, b } => Rect::from_two_pos(*a, *b),
+            HitShape::SharedPath { points, offset } => Rect::from_points(points).translate(*offset),
             HitShape::Polyline { points, .. } | HitShape::Polygon(points) => {
                 points.iter().fold(Rect::NOTHING, |bounds, point| bounds.union(Rect::from_min_max(*point, *point)))
             }
+        }
+    }
+
+    /// The shape moved by `by`.
+    #[must_use]
+    pub fn translated(&self, by: Vec2) -> Self {
+        let points = |points: &[Pos2]| points.iter().map(|point| *point + by).collect();
+        match self {
+            HitShape::Rect(rect) => HitShape::Rect(rect.translate(by)),
+            HitShape::Circle { center, radius } => HitShape::Circle { center: *center + by, radius: *radius },
+            HitShape::Segment { a, b } => HitShape::Segment { a: *a + by, b: *b + by },
+            HitShape::SharedPath { points, offset } => Self::shared_path(points.clone(), *offset + by),
+            HitShape::Polyline { points: line, closed, reach } => HitShape::Polyline { points: points(line), closed: *closed, reach: *reach },
+            HitShape::Polygon(polygon) => HitShape::Polygon(points(polygon)),
+            HitShape::OutsidePolygon { within, polygon } => HitShape::OutsidePolygon { within: within.translate(by), polygon: points(polygon) },
+            HitShape::Excluding { shape, holes } => HitShape::Excluding {
+                shape: Box::new(shape.translated(by)),
+                holes: holes.iter().map(|(center, radius)| (*center + by, *radius)).collect(),
+            },
+        }
+    }
+
+    /// The shape with each coordinate taken from `to`'s where the two lie within `within` points, when both are the
+    /// same kind of shape with as many points: two shapes `==` finds equal after it differ by no more than `within`.
+    #[must_use]
+    pub fn snapped(&self, to: &HitShape, within: f32) -> Self {
+        let near = |value: f32, to: f32| if (value - to).abs() <= within { to } else { value };
+        let pos = |value: Pos2, to: Pos2| Pos2::new(near(value.x, to.x), near(value.y, to.y));
+        let rect = |value: Rect, to: Rect| Rect::from_min_max(pos(value.min, to.min), pos(value.max, to.max));
+        let points = |values: &[Pos2], to: &[Pos2]| {
+            if values.len() == to.len() { values.iter().zip(to).map(|(value, to)| pos(*value, *to)).collect() } else { values.to_vec() }
+        };
+        match (self, to) {
+            (HitShape::Rect(value), HitShape::Rect(to)) => HitShape::Rect(rect(*value, *to)),
+            (HitShape::Circle { center, radius }, HitShape::Circle { center: to_center, radius: to_radius }) => {
+                HitShape::Circle { center: pos(*center, *to_center), radius: near(*radius, *to_radius) }
+            }
+            (HitShape::Segment { a, b }, HitShape::Segment { a: to_a, b: to_b }) => HitShape::Segment { a: pos(*a, *to_a), b: pos(*b, *to_b) },
+            (Self::SharedPath { points: a, offset }, Self::SharedPath { points: b, offset: dest }) if std::sync::Arc::ptr_eq(a, b) => {
+                Self::shared_path(a.clone(), Vec2::new(near(offset.x, dest.x), near(offset.y, dest.y)))
+            }
+            (Self::SharedPath { points: a, offset }, Self::SharedPath { points: b, offset: dest }) if a.len() == b.len() => {
+                Self::shared_path(a.iter().zip(b.iter()).map(|(x, y)| pos(*x + (*offset - *dest), *y)).collect(), *dest)
+            }
+            (HitShape::Polyline { points: line, closed, reach }, HitShape::Polyline { points: to_line, reach: to_reach, .. }) => {
+                HitShape::Polyline { points: points(line, to_line), closed: *closed, reach: near(*reach, *to_reach) }
+            }
+            (HitShape::Polygon(polygon), HitShape::Polygon(to_polygon)) => HitShape::Polygon(points(polygon, to_polygon)),
+            (HitShape::OutsidePolygon { within: area, polygon }, HitShape::OutsidePolygon { within: to_area, polygon: to_polygon }) => {
+                HitShape::OutsidePolygon { within: rect(*area, *to_area), polygon: points(polygon, to_polygon) }
+            }
+            (HitShape::Excluding { shape, holes }, HitShape::Excluding { shape: to_shape, holes: to_holes }) => {
+                let holes = if holes.len() == to_holes.len() {
+                    holes
+                        .iter()
+                        .zip(to_holes)
+                        .map(|((center, radius), (to_center, to_radius))| (pos(*center, *to_center), near(*radius, *to_radius)))
+                        .collect()
+                } else {
+                    holes.clone()
+                };
+                HitShape::Excluding { shape: Box::new(shape.snapped(to_shape, within)), holes }
+            }
+            _ => self.clone(),
         }
     }
 
@@ -104,6 +198,7 @@ impl HitShape {
             }
             HitShape::Circle { center, radius } => center.distance(point) <= radius.max(across / 2.0),
             HitShape::Segment { a, b } => segment_distance(point, *a, *b) <= reach,
+            HitShape::SharedPath { points, offset } => points.windows(2).any(|p| segment_distance(point - *offset, p[0], p[1]) <= reach),
             HitShape::Polyline { points, closed, reach: own } => {
                 let reach = own.max(across / 2.0);
                 let closing = closed.then(|| points.first().zip(points.last())).flatten();
@@ -111,6 +206,7 @@ impl HitShape {
                     || closing.is_some_and(|(first, last)| segment_distance(point, *last, *first) <= reach)
             }
             HitShape::OutsidePolygon { within, polygon } => within.contains(point) && !inside_polygon(point, polygon),
+            HitShape::Excluding { shape, holes } => shape.hit_across(point, across) && !in_hole(holes, point),
             HitShape::Polygon(points) => {
                 let bounds = self.bounds();
                 let small = bounds.width() < across || bounds.height() < across;
@@ -126,6 +222,7 @@ impl HitShape {
             HitShape::Rect(rect) => rect.contains(point),
             HitShape::Circle { center, radius } => center.distance(point) <= *radius,
             HitShape::Segment { a, b } => segment_distance(point, *a, *b) <= LINE_REACH,
+            HitShape::SharedPath { points, offset } => points.windows(2).any(|p| segment_distance(point - *offset, p[0], p[1]) <= LINE_REACH),
             HitShape::Polyline { points, closed, reach } => {
                 let closing = closed.then(|| points.first().zip(points.last())).flatten();
                 points.windows(2).any(|pair| segment_distance(point, pair[0], pair[1]) <= *reach)
@@ -133,8 +230,14 @@ impl HitShape {
             }
             HitShape::Polygon(points) => inside_polygon(point, points),
             HitShape::OutsidePolygon { within, polygon } => within.contains(point) && !inside_polygon(point, polygon),
+            HitShape::Excluding { shape, holes } => shape.hit(point) && !in_hole(holes, point),
         }
     }
+}
+
+/// Whether `point` lies inside one of the discs `holes`.
+fn in_hole(holes: &[(Pos2, f32)], point: Pos2) -> bool {
+    holes.iter().any(|(center, radius)| center.distance(point) <= *radius)
 }
 
 impl From<Rect> for HitShape {
@@ -230,17 +333,60 @@ pub struct Shape<O> {
     pub local: bool,
     /// The least size across the hit area has, in points.
     pub min_across: f32,
+    /// The named stacking order: stacked parts of one priority rank by it before the nearest centre, the higher order
+    /// winning.
+    pub stacking: u32,
+    /// Whether a passed drag targets the arena root instead of the next shape.
+    pub drag_to_root: bool,
+    /// An optional runtime hit qualification: only a primary press with exactly these button-down modifiers.
+    /// The pointer runtime filters the recorded shape before geometric resolution; hover uses held modifiers.
+    /// None preserves ordinary routing, and nonmatching presses pass through.
+    pub primary_modifiers: Option<Mods>,
+}
+
+impl<O: Clone> Shape<O> {
+    /// The shape moved by `by`.
+    #[must_use]
+    pub fn translated(&self, by: Vec2) -> Self {
+        Shape { shape: self.shape.translated(by), owner: self.owner.clone(), ..*self }
+    }
+
+    /// The shape with its geometry and least size across taken from `to`'s where they lie within `within` points
+    /// ([`HitShape::snapped`]).
+    #[must_use]
+    pub fn snapped(&self, to: &Shape<O>, within: f32) -> Self {
+        let min_across = if (self.min_across - to.min_across).abs() <= within { to.min_across } else { self.min_across };
+        Shape { shape: self.shape.snapped(&to.shape, within), owner: self.owner.clone(), min_across, ..*self }
+    }
 }
 
 impl<O> Shape<O> {
     /// A shape of `owner` at stack `position`.
     pub const fn new(shape: HitShape, sense: Sense, owner: O, part: Option<PartRef>, priority: HitPriority, position: u32) -> Self {
-        Shape { shape, sense, owner, part, priority, position, local: false, min_across: 0.0 }
+        Shape {
+            shape,
+            sense,
+            owner,
+            part,
+            priority,
+            position,
+            local: false,
+            min_across: 0.0,
+            stacking: 0,
+            drag_to_root: false,
+            primary_modifiers: None,
+        }
     }
 
     /// The hit area is at least `across` points wide and high.
     pub const fn min_across(mut self, across: f32) -> Self {
         self.min_across = across;
+        self
+    }
+
+    /// The shape's stacking order among shapes of its priority: the higher order wins before the nearest centre.
+    pub const fn stacking(mut self, order: u32) -> Self {
+        self.stacking = order;
         self
     }
 
@@ -281,10 +427,13 @@ pub struct Winner<O> {
     pub sense: Sense,
     /// Its shape lies in the body layer's space.
     pub local: bool,
+    /// A passed drag targets the arena root.
+    pub drag_to_root: bool,
 }
 
-/// The winner among `shapes` at `point`: stack position first, then level, sub-level, the nearest centre, the last
-/// registered. A press considers only shapes that sense a click or a drag.
+/// The winner among `shapes` at `point`: stack position first, then level, sub-level, stacking order, a part over its
+/// owner's own shape, the nearest centre, the last registered. A press considers only shapes that sense a click or a
+/// drag.
 pub fn resolve<O: Copy>(shapes: &[Shape<O>], point: Pos2, what: ResolveFor) -> Option<Winner<O>> {
     resolve_mapped(shapes, point, what, |_| point)
 }
@@ -299,12 +448,21 @@ pub fn resolve_mapped<O: Copy>(shapes: &[Shape<O>], point: Pos2, what: ResolveFo
         .filter(|(_, shape)| what == ResolveFor::Hover || shape.sense.takes_press())
         .filter(|(_, shape)| shape.hits(at(shape)))
         .max_by(|(ia, a), (ib, b)| {
-            (a.position, a.priority.level, a.priority.sub)
-                .cmp(&(b.position, b.priority.level, b.priority.sub))
+            // A part lies on its owner's own shape at the same rank (a member's rect): the part wins wherever both
+            // contain the point, whichever centre is nearer.
+            (a.position, a.priority.level, a.priority.sub, a.stacking, a.part.is_some())
+                .cmp(&(b.position, b.priority.level, b.priority.sub, b.stacking, b.part.is_some()))
                 .then_with(|| distance(b).partial_cmp(&distance(a)).unwrap_or(Ordering::Equal))
                 .then(ia.cmp(ib))
         })
-        .map(|(index, shape)| Winner { index, owner: shape.owner, part: shape.part, sense: shape.sense, local: shape.local })
+        .map(|(index, shape)| Winner {
+            index,
+            owner: shape.owner,
+            part: shape.part,
+            sense: shape.sense,
+            local: shape.local,
+            drag_to_root: shape.drag_to_root,
+        })
 }
 
 #[cfg(test)]
@@ -339,6 +497,28 @@ mod tests {
         assert_eq!(owner(&near), Some(2));
         let tie = [shape(big(), Sense::CLICK, 1, 0, HitLevel::Body, 0), shape(big(), Sense::CLICK, 2, 0, HitLevel::Body, 0)];
         assert_eq!(owner(&tie), Some(2));
+    }
+
+    #[test]
+    fn stacked_parts_of_one_priority_rank_by_their_order_before_the_nearest_centre() {
+        let at = pos2(50.0, 50.0);
+        let owner = |shapes: &[Shape<u8>]| resolve(shapes, at, ResolveFor::Press).map(|w| w.owner);
+        let near = || shape(rect(40.0, 40.0, 20.0, 20.0), Sense::CLICK, 1, 0, HitLevel::Body, 0);
+        let far = || shape(rect(0.0, 0.0, 200.0, 200.0), Sense::CLICK, 2, 0, HitLevel::Body, 0);
+        assert_eq!(owner(&[far(), near()]), Some(1), "unstacked, the nearer centre wins");
+        assert_eq!(owner(&[far().stacking(1), near()]), Some(2), "the higher stacking order wins though the press is nearer the other's centre");
+        assert_eq!(owner(&[near().stacking(1), far().stacking(1)]), Some(1), "one order: the nearest centre decides");
+    }
+
+    /// A part at its owner's own rank wins where both contain the press, though the owner's shape is centred nearer.
+    #[test]
+    fn a_part_wins_over_its_owners_own_shape_of_the_same_rank() {
+        let at = pos2(50.0, 50.0);
+        let part_won = |shapes: &[Shape<u8>]| resolve(shapes, at, ResolveFor::Press).map(|w| w.part.is_some());
+        let own = Shape::new(rect(40.0, 40.0, 20.0, 20.0), Sense::CLICK, 1, None, HitPriority::new(HitLevel::Body, 0), 0);
+        let part = shape(rect(0.0, 0.0, 200.0, 200.0), Sense::CLICK, 1, 0, HitLevel::Body, 0);
+        assert_eq!(part_won(&[own.clone(), part.clone()]), Some(true), "the part wins though the owner's centre is nearer");
+        assert_eq!(part_won(&[part, own]), Some(true), "whatever the registration order");
     }
 
     #[test]

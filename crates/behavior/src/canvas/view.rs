@@ -13,12 +13,14 @@ use kurbo::{Affine, Point, Rect, Vec2};
 /// [`aspect`](Self::aspect) stretches it along its x axis and before
 /// [`flip_x`](Self::flip_x) mirrors the result, PhotoCraft's `ViewXform`. DesignCraft's quarter
 /// turns are `rotation = 90 × q`; VectorCraft's radians are converted to degrees.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, craft_ui_macros::PlainData)]
 #[non_exhaustive]
 pub struct CanvasView {
     /// The canvas on screen, inside the rulers.
+    #[plain_data(assume = "screen geometry: plain numbers, no interior mutability")]
     pub rect: ScreenRect,
     /// The document point drawn at `rect.center()`.
+    #[plain_data(assume = "document geometry: plain numbers, no interior mutability")]
     pub center: Point,
     /// Screen points per document unit. In PhotoCraft's model this is the view zoom over the
     /// pixels per point, so 100 % shows one device pixel per document pixel.
@@ -173,6 +175,9 @@ impl CanvasView {
     /// The transform a canvas body is shown through when this view only scales and moves the document: unturned,
     /// unmirrored and square. `None` for any other view; its controls register parts in screen space through
     /// [`to_screen`](Self::to_screen) instead.
+    ///
+    /// The offset is measured from the body origin, `rect.min`, because a body transform applies from the body's
+    /// min: a document point `p` shown through it lands at [`to_screen(p)`](Self::to_screen).
     pub fn layer_transform(&self) -> Option<CanvasTransform> {
         let (cos, sin) = self.sincos();
         let upright = cos == 1.0 && sin == 0.0 && !self.flip_x && self.sx() == 1.0;
@@ -180,8 +185,9 @@ impl CanvasView {
             return None;
         }
         let zoom = self.zoom as f32;
-        let center = self.rect.center();
-        let offset = vec2(center.x - self.center.x as f32 * zoom, center.y - self.center.y as f32 * zoom);
+        let from_min = self.rect.center() - self.rect.min;
+        let offset =
+            vec2((f64::from(from_min.x) - self.center.x * f64::from(zoom)) as f32, (f64::from(from_min.y) - self.center.y * f64::from(zoom)) as f32);
         Some(CanvasTransform::new(zoom, offset))
     }
 

@@ -12,7 +12,6 @@ use egui::Ui;
 
 use craft_behavior::kurbo::Rect;
 use craft_ui::canvas::RasterSource;
-use craft_ui::contract::Bind;
 use craft_ui::dialog::stories::hosted;
 use craft_ui::dialog::{FullWindowView, HostedWorkspace};
 use craft_ui::runtime::pending::{Job, Pending};
@@ -103,12 +102,7 @@ impl FillSource for StorySource {
         match self.preview {
             Preview::Loading => Job::new(|progress, cancel| {
                 progress.report(LOADING_PROGRESS);
-                for _ in 0..LOADING_SECONDS {
-                    if cancel.is_cancelled() {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_secs(1));
-                }
+                cancel.wait_timeout(Duration::from_secs(LOADING_SECONDS));
                 Ok(PreviewDone::new(Duration::ZERO))
             }),
             Preview::Failed => Job::new(|_, _| Err("nothing to sample from: the sampling area has no pixels outside the fill area".to_owned())),
@@ -150,14 +144,14 @@ fn workspace_with_the_preview_failed(ui: &mut Ui, data: &mut StoryData) -> Story
 
 #[story(FillPanel<'static>, covers = [Default], drive = Drive::Never)]
 fn panel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let settings = data.value("settings", FillSettings::default());
-    FillPanel::new(Bind::bound(settings), SamplingMode::Auto).show(ui).into()
+    let (settings, settings_at) = data.value_at("settings", FillSettings::default());
+    FillPanel::new(settings_at.bind(settings), SamplingMode::Auto).show(ui).into()
 }
 
 #[story(FillPanel<'static>, covers = [], drive = Drive::Never)]
 fn panel_with_an_error(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let settings = data.value("settings", FillSettings::default());
-    FillPanel::new(Bind::bound(settings), SamplingMode::Custom)
+    let (settings, settings_at) = data.value_at("settings", FillSettings::default());
+    FillPanel::new(settings_at.bind(settings), SamplingMode::Custom)
         .error(Some("at most 1000 sampling strokes: undo some, or reset the sampling area"))
         .show(ui)
         .into()

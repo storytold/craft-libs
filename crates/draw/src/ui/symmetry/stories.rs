@@ -36,7 +36,7 @@ const PAGE: Size = Size::new(640.0, 400.0);
 
 /// The symmetry of the stories: Dual Axis at the page centre, turned a little.
 fn sample(mode: SymmetryMode) -> Symmetry {
-    Symmetry { mode, center: SHOWN.centre(), rotation: 20.0 }
+    Symmetry { mode, center: SHOWN.centre(), rotation: 20.0, count: mode.default_count() }
 }
 
 /// The count of axes the symmetry draws over the page.
@@ -61,6 +61,20 @@ fn symmetry_on(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let choice = SymmetryChoice::Mode(SymmetryMode::Dual);
     let paths = [SymmetryPathRow::new("work", "Work Path")];
     SymmetryMenu::new("Symmetry", &choice).paths(&paths).can_transform(true).show(ui);
+    StoryOutput::default()
+}
+
+#[story(SymmetryMenu<'static>, covers = [], drive = Drive::Never)]
+fn symmetry_selected_path_menu(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let choice = SymmetryChoice::Mode(SymmetryMode::Dual);
+    SymmetryMenu::new("Symmetry", &choice).selection_marks(false).selected_path(true).can_transform(true).show(ui);
+    StoryOutput::default()
+}
+
+#[story(SymmetryMenu<'static>, covers = [], drive = Drive::Never)]
+fn symmetry_last_used_and_hidden_menu(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let choice = SymmetryChoice::Mode(SymmetryMode::Vertical);
+    SymmetryMenu::new("Symmetry", &choice).selection_marks(false).last_used(false).selected_path(false).can_transform(true).hidden(true).show(ui);
     StoryOutput::default()
 }
 
@@ -98,25 +112,27 @@ fn editing_guides(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 
 #[story(SymmetryHandles<'static>, covers = [Default], drive = Drive::Drag(Grip::part(SYMMETRY.at(CENTRE))))]
 fn handles_on_a_canvas(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    let symmetry = data.value("symmetry", sample(SymmetryMode::Vertical));
+    let (symmetry, symmetry_at) = data.value_at("symmetry", sample(SymmetryMode::Vertical));
     let room = craft_ui::testing::stage(ui);
     let view = view(ui, room);
     let shown = Canvas::new("Document").view(view).show_at(ui, room, |ui, body| {
         craft_ui::testing::canvas_story::show_document(ui, body.rect, &SHOWN);
         let drawn = *symmetry;
         SymmetryOverlay::new("Symmetry", &drawn, PAGE).editing(true).show_at(ui, body.rect);
-        SymmetryHandles::new("Symmetry", Bind::bound(&mut *symmetry), PAGE).show_at(ui, body.rect)
+        SymmetryHandles::new("Symmetry", symmetry_at.bind(&mut *symmetry), PAGE).show_at(ui, body.rect)
     });
     let output = shown.inner.map(|output| StoryOutput::from(output.edit)).unwrap_or_default();
     output.readout(axes(symmetry))
 }
 
 /// The modes by their menu names.
-const MODES: [(&str, SymmetryMode); 4] = [
+const MODES: [(&str, SymmetryMode); 6] = [
     ("Vertical", SymmetryMode::Vertical),
     ("Horizontal", SymmetryMode::Horizontal),
     ("Dual Axis", SymmetryMode::Dual),
     ("Diagonal", SymmetryMode::Diagonal),
+    ("Radial", SymmetryMode::Radial),
+    ("Mandala", SymmetryMode::Mandala),
 ];
 
 /// The symmetry the story values describe: a mode, the centre moved from the page centre, and an angle.
@@ -125,7 +141,12 @@ fn described(data: &mut StoryData) -> Symmetry {
     let x = *data.ranged("centre x", 0.0_f64, -300.0..=300.0);
     let y = *data.ranged("centre y", 0.0_f64, -200.0..=200.0);
     let angle = *data.ranged("angle", 0.0_f64, 0.0..=360.0);
-    Symmetry::new(mode, SHOWN.centre() + Vec2::new(x, y), angle).unwrap_or(Symmetry { mode, center: SHOWN.centre(), rotation: 0.0 })
+    Symmetry::new(mode, SHOWN.centre() + Vec2::new(x, y), angle).unwrap_or(Symmetry {
+        mode,
+        center: SHOWN.centre(),
+        rotation: 0.0,
+        count: mode.default_count(),
+    })
 }
 
 /// The guides of each mode over the page, at the centre or off it and turned as the story values say; Handles shows the

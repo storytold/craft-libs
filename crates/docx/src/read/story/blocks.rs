@@ -380,26 +380,25 @@ impl Reader<'_> {
         let mut rows = Vec::new();
         collect(t, "w:tr", &mut rows, &mut Vec::new(), 0);
         for (tr, row_controls) in rows.into_iter().take(MAX_ROWS) {
-            let mut row = Row { props: tr.child("w:trPr").map(trpr).unwrap_or_default(), cells: Vec::new(), controls: row_controls };
-            row.props.exceptions = tr.child("w:tblPrEx").map(|e| Box::new(self.pc.tblpr(e)));
-            if let Some(ch) = tr.child("w:trPr").and_then(|p| p.child("w:trPrChange")) {
-                let old = ch.child("w:trPr").map(trpr).unwrap_or_default();
-                row.props.fmt_change = PropChange::boxed(self.revision(RevisionKind::Format, ch), old);
-            }
+            let mut row = Row { props: self.read_row_props(tr), cells: Vec::new(), controls: row_controls };
             let mut tcs = Vec::new();
             collect(tr, "w:tc", &mut tcs, &mut Vec::new(), 0);
             for (tc, cell_controls) in tcs.into_iter().take(MAX_COLS) {
-                let (mut props, hcont) = tc
-                    .child("w:tcPr")
+                let cell_pr = tc.child("w:tcPr");
+                let (mut props, hcont) = cell_pr
                     .map(|p| tcpr(&self.pc, p))
                     .unwrap_or_else(|| (craft_wordmodel::props::CellProps { span: 1, ..Default::default() }, false));
-                if let Some(ch) = tc.child("w:tcPr").and_then(|p| p.child("w:tcPrChange")) {
-                    let old = ch.child("w:tcPr").map(|o| tcpr(&self.pc, o).0).unwrap_or_default();
-                    props.fmt_change = PropChange::boxed(self.revision(RevisionKind::Format, ch), old);
-                }
                 if hcont && let Some(prev) = row.cells.last_mut() {
                     prev.props.span = (prev.props.span + props.span.max(1)).min(63);
                     continue;
+                }
+                if let Some(p) = cell_pr {
+                    props.ins = p.child("w:cellIns").map(|r| self.revision(RevisionKind::Insert, r));
+                    props.del = p.child("w:cellDel").map(|r| self.revision(RevisionKind::Delete, r));
+                    if let Some(ch) = p.child("w:tcPrChange") {
+                        let old = ch.child("w:tcPr").map(|o| tcpr(&self.pc, o).0).unwrap_or_default();
+                        props.fmt_change = PropChange::boxed(self.revision(RevisionKind::Format, ch), old);
+                    }
                 }
                 let mut blocks = Blocks::new();
                 let outer = std::mem::replace(&mut sc.in_cell, true);
@@ -416,8 +415,8 @@ impl Reader<'_> {
             return None;
         }
         if table.grid.is_empty() {
-            let cols = table.cols().clamp(1, MAX_COLS);
-            table.grid = vec![72.0; cols];
+            // A file with an empty `w:tblGrid` keeps the inch per column it always had.
+            table.grid = if t.child("w:tblGrid").is_none() { grid_from_cells(&table) } else { vec![72.0; table.cols().clamp(1, MAX_COLS)] };
         }
         // The cells' paragraphs, with the run formatting the table style gives each cell (a
         // table inside has marked its own).
@@ -435,4 +434,88 @@ impl Reader<'_> {
         }
         Some(table)
     }
+
+    fn read_row_props(&mut self, tr: &El) -> craft_wordmodel::props::RowProps {
+        let trpr_el = tr.child("w:trPr");
+        let mut props = trpr_el.map(trpr).unwrap_or_default();
+        props.exceptions = tr.child("w:tblPrEx").map(|e| {
+            let mut ex = self.pc.tblpr(e);
+            if let Some(ch) = e.child("w:tblPrExChange") {
+                let old = ch.child("w:tblPrEx").map(|o| self.pc.tblpr(o)).unwrap_or_default();
+                ex.fmt_change = PropChange::boxed(self.revision(RevisionKind::Format, ch), old);
+            }
+            Box::new(ex)
+        });
+        if let Some(p) = trpr_el {
+            props.ins = p.child("w:ins").map(|r| self.revision(RevisionKind::Insert, r));
+            props.del = p.child("w:del").map(|r| self.revision(RevisionKind::Delete, r));
+            if let Some(ch) = p.child("w:trPrChange") {
+                let old = ch.child("w:trPr").map(trpr).unwrap_or_default();
+                props.fmt_change = PropChange::boxed(self.revision(RevisionKind::Format, ch), old);
+            }
+        }
+        props
+    }
+}
+
+/// The narrowest column Word rebuilds for a table without `w:tblGrid`: 26 twips, for a cell of
+/// 10 twips and for 10 twips left over by a spanning cell alike (measured: Word re-saves both as
+/// `w:gridCol w:w="26"`). Content still widens a column when laid out.
+const MIN_GRID_COL: f32 = 1.3;
+
+/// The column grid of a table without `w:tblGrid` (a file written by a template library), the
+/// way Word rebuilds it on opening: each column as wide as the widest preferred width
+/// (`w:tcW` in twips) among the cells that occupy it alone, a spanning cell's width shared out
+/// among its columns that no cell sets, what it still lacks going to its last column, and an inch
+/// for a column no cell sizes at all; never narrower than [`MIN_GRID_COL`]. Spanning cells are
+/// taken from the left, whatever row they are in (measured: Word gives the same grid in any row
+/// order, and never narrows a column for a spanning cell).
+fn grid_from_cells(table: &Table) -> Vec<f32> {
+    let cols = table.cols().clamp(1, MAX_COLS);
+    let mut grid: Vec<Option<f32>> = vec![None; cols];
+    let mut spanning = Vec::new();
+    for row in &table.rows {
+        // After `w:gridBefore` the row's first cell is not in the first column.
+        let mut g = row.first_grid();
+        for cell in &row.cells {
+            let span = cell.span();
+            if let Some(w) = cell.props.width.filter(|w| w.is_finite() && *w > 0.0) {
+                // The narrowest column counts before a span shares out what it lacks.
+                let w = w.max(MIN_GRID_COL);
+                if span == 1 {
+                    if let Some(slot) = grid.get_mut(g) {
+                        *slot = Some(slot.map_or(w, |cur| cur.max(w)));
+                    }
+                } else {
+                    spanning.push((g, span, w));
+                }
+            }
+            g += span;
+        }
+    }
+    spanning.sort_by(|a: &(usize, usize, f32), b| (a.0 + a.1, a.0).cmp(&(b.0 + b.1, b.0)).then(a.2.total_cmp(&b.2)));
+    for (g, span, w) in spanning {
+        let end = (g + span).min(cols);
+        let Some(cs) = grid.get_mut(g..end) else { continue };
+        // A span cut off at the last column the reader keeps sizes only its kept columns, by
+        // their share of it, and has no last column to give the rest to.
+        let clipped = end < g + span;
+        let w = if clipped { w * cs.len() as f32 / span as f32 } else { w };
+        let known: f32 = cs.iter().flatten().sum();
+        let unknown = cs.iter().filter(|c| c.is_none()).count();
+        if unknown > 0 {
+            let each = ((w - known) / unknown as f32).max(MIN_GRID_COL);
+            for c in cs.iter_mut().filter(|c| c.is_none()) {
+                *c = Some(each);
+            }
+        }
+        let lacking = w - cs.iter().flatten().sum::<f32>();
+        if lacking > 0.0
+            && !clipped
+            && let Some(Some(last)) = cs.last_mut()
+        {
+            *last += lacking;
+        }
+    }
+    grid.into_iter().map(|w| w.unwrap_or(72.0).clamp(MIN_GRID_COL, crate::units::MAX_LEN_PT)).collect()
 }

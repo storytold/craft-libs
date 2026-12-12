@@ -96,8 +96,19 @@ pub struct FaceInfo {
     pub fs_type: u16,
     /// The OS/2 code page bits (`ulCodePageRange1`, `ulCodePageRange2`).
     pub code_pages: [u32; 2],
+    /// The OS/2 `usWeightClass` as the file states it; `None` without an OS/2 table. A named instance has its file's.
+    pub weight_class: Option<u16>,
+    /// The OS/2 `sFamilyClass` (high byte: the IBM class; 0 without an OS/2 table).
+    pub family_class: i16,
+    /// The OS/2 PANOSE digits (all 0 without an OS/2 table).
+    pub panose: [u8; 10],
+    /// The `post` table marks the face fixed-pitch.
+    pub fixed_pitch: bool,
     /// The file the face is in; `None` for a face added as bytes.
     pub path: Option<PathBuf>,
+    /// The size in bytes of the file when it was scanned; `None` for a face added as bytes. A caller that draws with the
+    /// face checks it before loading, so no file system read happens while it paints.
+    pub file_bytes: Option<u64>,
     /// The face's number in its file: its index in a collection (0 in a single font), or for a
     /// Mac suitcase font the number of its `sfnt` resource.
     pub index: u32,
@@ -105,6 +116,49 @@ pub struct FaceInfo {
     pub source: Source,
     /// For a face added as bytes: which of the catalog's added blobs holds it.
     pub(crate) blob: Option<u64>,
+    pub(crate) indexed_stamp: IndexedStamp,
+    /// The platform does not list the face as available ([`FaceInfo::is_hidden`]).
+    pub(crate) hidden: bool,
+}
+
+impl FaceInfo {
+    /// Whether the platform leaves the face out of its list of available fonts: a face the scan found in a
+    /// font folder that no complete lister named ([`crate::Catalog::with_complete_lister`]). Font lists leave
+    /// it out ([`crate::Catalog::listed_families`]), while lookups by name still find it.
+    pub fn is_hidden(&self) -> bool {
+        self.hidden
+    }
+}
+
+/// The file version recorded by the catalog. `FaceInfo` equality compares the face's metadata.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) enum IndexedStamp {
+    #[default]
+    Unknown,
+    Changed(u64),
+    Verified(u64),
+}
+
+impl IndexedStamp {
+    pub(crate) fn observed(self) -> Option<u64> {
+        match self {
+            Self::Unknown => None,
+            Self::Changed(stamp) | Self::Verified(stamp) => Some(stamp),
+        }
+    }
+
+    pub(crate) fn for_fallback(self) -> Option<u64> {
+        match self {
+            Self::Verified(stamp) => Some(stamp),
+            Self::Unknown | Self::Changed(_) => None,
+        }
+    }
+}
+
+impl PartialEq for IndexedStamp {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// A face record with the normalized names it answers to.
@@ -255,8 +309,10 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: 
     // `name` read past the record cap `localized` keeps, so it decides whether a typographic family exists.
     let has_typo_family = name(font, &[StringId::TYPOGRAPHIC_FAMILY_NAME]).is_some();
     let family_records = if has_typo_family { &typo_family } else { &legacy_family };
+    // A language the typographic records leave out keeps its legacy name (`宋体` beside an English-only typographic `SimSun`).
+    let legacy_only = legacy_family.iter().filter(|(language, _)| has_typo_family && !typo_family.iter().any(|(l, _)| l == language));
     let mut localized_families: Vec<LocalizedName> = Vec::new();
-    for (language, n) in family_records {
+    for (language, n) in family_records.iter().chain(legacy_only) {
         if *n != family && !localized_families.iter().any(|l| l.name == *n) {
             localized_families.push(LocalizedName { language: language.clone(), name: n.clone() });
         }
@@ -305,6 +361,15 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: 
     });
     let fs_type = os2.as_ref().map_or(0, |t| t.fs_type());
     let code_pages = os2.as_ref().map_or([0, 0], |t| [t.ul_code_page_range_1().unwrap_or(0), t.ul_code_page_range_2().unwrap_or(0)]);
+    let weight_class = os2.as_ref().map(|t| t.us_weight_class());
+    let family_class = os2.as_ref().map_or(0, |t| t.s_family_class());
+    let mut panose = [0u8; 10];
+    if let Some(digits) = os2.as_ref().map(|t| t.panose_10()) {
+        for (slot, digit) in panose.iter_mut().zip(digits.iter()) {
+            *slot = *digit;
+        }
+    }
+    let fixed_pitch = font.post().ok().is_some_and(|p| p.is_fixed_pitch() != 0);
     let axes = font.axes();
     let legacy_pair = has_typo_family
         .then(|| name(font, &[StringId::FAMILY_NAME]))
@@ -328,10 +393,17 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: 
         outlines,
         fs_type,
         code_pages,
+        weight_class,
+        family_class,
+        panose,
+        fixed_pitch,
         path: path.map(Path::to_path_buf),
+        file_bytes: None,
         index,
         source,
         blob: None,
+        indexed_stamp: IndexedStamp::default(),
+        hidden: false,
     };
     let mut keys = Keys { families, styles, legacy, full_names, postscript };
     let instances = named_instances(font, &info, &mut keys);
@@ -430,18 +502,65 @@ pub(crate) fn file_faces(path: &Path, max_read: u64, source: Source) -> Vec<Face
             return vec![];
         }
         let mut faces = Vec::new();
+        let file_bytes = Some(crate::suitcase::fork_len(path));
         for (resource, font) in (0u32..).zip(crate::suitcase::read_fonts(path)) {
             for mut face in data_faces(&font, 1, Some(path), source) {
                 face.info.index = resource;
+                face.info.file_bytes = file_bytes;
                 faces.push(face);
             }
         }
         return faces;
     }
-    match std::fs::File::open(path) {
-        Ok(file) => reader_faces(file, MAX_FACES, max_read, path, source),
-        Err(_) => vec![],
+    // A path that names something other than a regular file now (a FIFO swapped in after the caller's check) is read
+    // as no font.
+    match open_nonblocking(path) {
+        Ok(file) if file.metadata().is_ok_and(|m| m.is_file()) => reader_faces(file, MAX_FACES, max_read, path, source),
+        _ => vec![],
     }
+}
+
+/// Opens `path` for reading without blocking on a FIFO (`O_NONBLOCK`; it changes nothing for a regular file).
+/// `O_NONBLOCK` has no std constant (no libc dependency here): it is 0o4000 on most Linux targets, 0x80 on Linux MIPS
+/// and on Haiku, 0x4000 on Linux SPARC and 4 on the BSD family, and the open stays a plain one on any other target.
+pub(crate) fn open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        #[cfg(all(
+            any(target_os = "linux", target_os = "android"),
+            any(target_arch = "mips", target_arch = "mips32r6", target_arch = "mips64", target_arch = "mips64r6")
+        ))]
+        o.custom_flags(0x80);
+        #[cfg(target_os = "haiku")]
+        o.custom_flags(0x80);
+        #[cfg(all(any(target_os = "linux", target_os = "android"), any(target_arch = "sparc", target_arch = "sparc64")))]
+        o.custom_flags(0x4000);
+        #[cfg(all(
+            any(target_os = "linux", target_os = "android"),
+            not(any(
+                target_arch = "mips",
+                target_arch = "mips32r6",
+                target_arch = "mips64",
+                target_arch = "mips64r6",
+                target_arch = "sparc",
+                target_arch = "sparc64"
+            ))
+        ))]
+        o.custom_flags(0o4000);
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd",
+            target_os = "dragonfly"
+        ))]
+        o.custom_flags(0x4);
+    }
+    o.open(path)
 }
 
 fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_faces: u32, max_read: u64, path: &Path, source: Source) -> Vec<Face> {
@@ -493,6 +612,10 @@ fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_faces: u32, ma
             Some(font_faces(&skrifa::FontRef::new(&font).ok()?, outlines, index, Some(path), source))
         })
         .flatten()
+        .map(|mut face| {
+            face.info.file_bytes = Some(file_len);
+            face
+        })
         .collect()
 }
 

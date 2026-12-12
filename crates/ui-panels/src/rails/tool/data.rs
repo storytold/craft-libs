@@ -1,30 +1,56 @@
 //! The data of a tool rail: tools, slots and the tool each slot showed last.
 
+use crate::primitives::IconSpec;
 use crate::runtime::commands::CommandRef;
+use crate::runtime::env::Label;
+use egui::Ui;
 
 /// Names a slot of the rail. The host numbers its slots; [`LastUsed`] remembers a tool under it.
 pub type SlotId = u32;
 
 /// One tool of a slot. A tool is a command: the command gives the label, the icon, the chord and the enabled state,
-/// and picking the tool runs it.
-#[derive(Clone, Debug)]
+/// and picking the tool runs it. An [`icon`](RailTool::icon) of the tool's own replaces the command's.
+#[derive(Clone, Debug, PartialEq, crate::contract::MemoProps, crate::contract::PlainData)]
 #[non_exhaustive]
 pub struct RailTool<T> {
     /// The host's identifier for the tool, reported when the tool is selected.
     pub id: T,
     /// The command the tool runs.
+    #[plain_data(assume = "a command reference owns its id and JSON parameters and has no interior mutability")]
     pub command: CommandRef,
+    /// The tool's script name, the per-entry key of its slot button and flyout row under the rail's key.
+    pub key: Option<std::sync::Arc<str>>,
+    /// The icon the tool shows in place of its command's: the app's own artwork, a value glyph, where the icon sets
+    /// have none.
+    #[plain_data(assume = "an icon is a value: an SVG name, a colour or a 'static glyph compared by address, never written through")]
+    pub icon: Option<IconSpec<'static>>,
 }
 
 impl<T> RailTool<T> {
-    /// A tool reported as `id` that runs `command`.
+    /// A tool reported as `id` that runs `command`, showing its command's icon.
     pub fn new(id: T, command: impl Into<CommandRef>) -> Self {
-        RailTool { id, command: command.into() }
+        RailTool { id, command: command.into(), key: None, icon: None }
+    }
+
+    /// The tool's script name: the slot button that shows it is `<rail key>.<key>` and its flyout row
+    /// `<rail key>.select.<key>`.
+    #[must_use]
+    pub fn key(mut self, key: impl Into<std::sync::Arc<str>>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
+    /// Shows `icon` for the tool, on its rail button, its flyout row and its drawer row, in place of its command's
+    /// icon: an app's own tool artwork (`IconSpec::glyph`).
+    #[must_use]
+    pub fn icon(mut self, icon: impl Into<IconSpec<'static>>) -> Self {
+        self.icon = Some(icon.into());
+        self
     }
 }
 
 /// A group of tools that share one button; its flyout lists them.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, crate::contract::MemoProps, crate::contract::PlainData)]
 #[non_exhaustive]
 pub struct ToolSlot<T> {
     /// The slot's name, chosen by the host; keys the remembered last-used tool.
@@ -33,23 +59,53 @@ pub struct ToolSlot<T> {
     pub tools: Vec<RailTool<T>>,
     /// The slot ends a group of tools: the rail leaves a gap after it.
     pub group_end: bool,
+    /// The caption of the group the slot starts.
+    pub caption: Option<Label>,
 }
 
 impl<T> ToolSlot<T> {
     /// A slot that does not end a group.
     pub fn new(id: SlotId, tools: Vec<RailTool<T>>) -> Self {
-        ToolSlot { id, tools, group_end: false }
+        ToolSlot { id, tools, group_end: false, caption: None }
     }
 
     /// A slot that ends a group of tools: the rail leaves a gap after it, before the next slot. In two columns the
     /// gap follows the row that holds the slot.
     pub fn ending_group(id: SlotId, tools: Vec<RailTool<T>>) -> Self {
-        ToolSlot { id, tools, group_end: true }
+        ToolSlot { id, tools, group_end: true, caption: None }
+    }
+
+    /// The slot starts a group captioned `caption`.
+    #[must_use]
+    pub fn captioned(mut self, caption: impl Into<Label>) -> Self {
+        self.caption = Some(caption.into());
+        self
+    }
+}
+
+/// The tips of a rail's tools: where a tool `has` one, its button (and the flyout's row) shows it in place of the
+/// command tooltip.
+///
+/// The rail's grid replays its last run while the pointer is away from it and its inputs are unchanged. Its key holds
+/// which tools `has` a tip and the [`revision`](ToolTips::revision). A tip's body shows while the pointer rests on a
+/// button, when the grid runs in every pass, or while a button holds keyboard focus, when the grid may replay the tip
+/// it showed: change the revision when a body changes then.
+pub trait ToolTips<T> {
+    /// Whether `tool` has a tip.
+    fn has(&self, tool: &T) -> bool;
+
+    /// Shows the tip of `tool`.
+    fn show(&self, tool: &T, ui: &mut Ui);
+
+    /// A number the host changes when a tip's body changes while the tip may show without the pointer over the rail.
+    /// `0` unless the host sets one.
+    fn revision(&self) -> u64 {
+        0
     }
 }
 
 /// The tool each slot showed last. Plain data the host keeps with its workspace.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, crate::contract::MemoProps, crate::contract::PlainData)]
 pub struct LastUsed<T> {
     tools: Vec<(SlotId, T)>,
 }
@@ -122,9 +178,20 @@ pub fn shown_tool<'a, T: PartialEq>(
     last_used: &LastUsed<T>,
     enabled: impl Fn(&RailTool<T>) -> bool,
 ) -> Option<&'a RailTool<T>> {
+    shown_of(Some(current), last_used.get(slot), tools, enabled)
+}
+
+/// [`shown_tool`] from the current tool and the slot's remembered tool alone, either `None` when the caller knows the
+/// slot does not hold it: a slot's view keys on just these, not on the whole current tool and `LastUsed`.
+pub(crate) fn shown_of<'a, T: PartialEq>(
+    current: Option<&T>,
+    stored: Option<&T>,
+    tools: &[&'a RailTool<T>],
+    enabled: impl Fn(&RailTool<T>) -> bool,
+) -> Option<&'a RailTool<T>> {
     let find = |id: &T| tools.iter().copied().find(|tool| tool.id == *id);
-    let stored = last_used.get(slot).and_then(find).filter(|tool| enabled(tool));
-    find(current).or(stored).or_else(|| tools.iter().copied().find(|tool| enabled(tool))).or_else(|| tools.first().copied())
+    let stored = stored.and_then(find).filter(|tool| enabled(tool));
+    current.and_then(find).or(stored).or_else(|| tools.iter().copied().find(|tool| enabled(tool))).or_else(|| tools.first().copied())
 }
 
 /// `last_used` with the slot that holds `current` remembering it; `None` when nothing changes.
