@@ -261,6 +261,22 @@ pub(super) fn write_trak(b: &mut BoxBuf, t: &WTrack, movie_ts: u32, qt: bool, sh
     write_stbl(b, t, qt, shift, force_co64)?;
     b.end(minf);
     b.end(mdia);
+    if let Some(name) = &t.cfg.name {
+        // control characters (an embedded NUL above all) cannot round-trip through the
+        // NUL-terminated reading, so they are dropped here rather than silently truncating
+        let mut cleaned: String = name.chars().filter(|c| !c.is_control()).collect();
+        // Cap the title well under the ~8 KiB at which a plain payload's first two bytes,
+        // read as a big-endian length, would make a reader take the length-prefixed branch
+        // and hand back a truncated title instead of the one written.
+        cleaned.truncate(cleaned.floor_char_boundary(cleaned.len().min(255)));
+        if !cleaned.is_empty() {
+            let u = b.start(b"udta");
+            let n = b.start(b"name");
+            b.bytes(cleaned.as_bytes());
+            b.end(n);
+            b.end(u);
+        }
+    }
     b.end(trak);
     Ok(())
 }

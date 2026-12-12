@@ -212,3 +212,53 @@ fn writer_uses_co64_and_largesize_mdat_past_4_gib() {
     assert!(s[n].offset > u64::from(u32::MAX));
     assert_eq!(f.read_sample(&out, 0, n).unwrap(), b"abc");
 }
+
+/// A track title (`trak/udta/name`, as ffmpeg/OBS write stream titles) round-trips
+/// alongside — not instead of — the `hdlr` handler name, which stays the stock default.
+#[test]
+fn track_title_round_trips_beside_the_handler_name() {
+    let pcm = |name: Option<&str>| {
+        let mut cfg = TrackConfig::new(
+            SampleEntry::pcm(PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: 1, sample_rate: 48000.0 }),
+            48000,
+        );
+        cfg.name = name.map(str::to_string);
+        cfg
+    };
+    for brand in [Brand::Mp4, Brand::Mov] {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(brand)).unwrap();
+        let a = w.add_track(pcm(Some("Game"))).unwrap();
+        let b = w.add_track(pcm(None)).unwrap();
+        for t in [a, b] {
+            w.write_sample(t, WriteSample { data: &[0u8; 96], duration: 0, composition_offset: 0, is_sync: true }).unwrap();
+        }
+        let out = w.finish().unwrap().into_inner();
+        let f = open(out.as_slice()).unwrap();
+        assert_eq!(f.tracks[a].name.as_deref(), Some("Game"), "{brand:?}");
+        assert_eq!(f.tracks[a].handler_name, "SoundHandler", "{brand:?}");
+        assert_eq!(f.tracks[b].name, None, "{brand:?}");
+        assert_eq!(f.tracks[b].handler_name, "SoundHandler", "{brand:?}");
+    }
+}
+
+/// A title far past the length at which its first two bytes could be mistaken for a
+/// length prefix reads back as its (char-boundary) truncation, never as a slice of itself.
+#[test]
+fn a_long_track_title_round_trips_truncated_not_misread() {
+    let pcm = |name: &str| {
+        let mut cfg = TrackConfig::new(
+            SampleEntry::pcm(PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: 1, sample_rate: 48000.0 }),
+            48000,
+        );
+        cfg.name = Some(name.to_string());
+        cfg
+    };
+    for (name, expected) in [("AA".repeat(9000), "A".repeat(255)), ("é".repeat(200), "é".repeat(127))] {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+        let a = w.add_track(pcm(&name)).unwrap();
+        w.write_sample(a, WriteSample { data: &[0u8; 96], duration: 0, composition_offset: 0, is_sync: true }).unwrap();
+        let out = w.finish().unwrap().into_inner();
+        let f = open(out.as_slice()).unwrap();
+        assert_eq!(f.tracks[a].name.as_deref(), Some(expected.as_str()));
+    }
+}
