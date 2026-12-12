@@ -101,17 +101,31 @@ impl RasterSource for LayeredImage<'_> {
     fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
         out.pixels.fill(Color32::TRANSPARENT);
         let backdrop_fits = self.backdrop.size() == self.image.size();
-        let mut layer = ColorImage::filled(out.size, Color32::TRANSPARENT);
         let layers = [
             self.layering.behind.filter(|_| backdrop_fits).map(|opacity| (self.backdrop, opacity)),
             Some((self.image, self.layering.image)),
             self.layering.front.filter(|_| backdrop_fits).map(|opacity| (self.backdrop, opacity)),
         ];
-        for (source, opacity) in layers.into_iter().flatten() {
+        let mut layers = layers.into_iter().flatten().filter(|(_, opacity)| *opacity != 0);
+        let Some((bottom, opacity)) = layers.next() else { return };
+
+        // Over transparent black, a faded input is the result. Read it into the output and
+        // allocate a temporary layer only if there is another input to blend over it.
+        let source_size = out.source_size;
+        bottom.read(region, factor, out);
+        out.source_size = source_size;
+        if opacity != OPAQUE {
+            for texel in &mut out.pixels {
+                *texel = faded(*texel, opacity);
+            }
+        }
+        let mut layer = None;
+        for (source, opacity) in layers {
+            let layer = layer.get_or_insert_with(|| ColorImage::filled(out.size, Color32::TRANSPARENT));
             layer.pixels.fill(Color32::TRANSPARENT);
-            source.read(region, factor, &mut layer);
+            source.read(region, factor, layer);
             for (below, above) in out.pixels.iter_mut().zip(&layer.pixels) {
-                *below = over(*below, faded(*above, opacity));
+                *below = over(*below, if opacity == OPAQUE { *above } else { faded(*above, opacity) });
             }
         }
     }

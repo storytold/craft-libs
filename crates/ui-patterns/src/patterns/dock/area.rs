@@ -177,8 +177,9 @@ impl<P> Outcome for DockAreaOutput<P> {
 /// - Replacement: a tab or group drag records the workspace generation it started under; when another arrangement
 ///   replaces the workspace ([`Workspace::replace`]), the drag ends without a drop.
 /// - Specs: the panels' specs and permissions come from the host's [`PanelSpecs`] in a `Tracked`. The area reads them
-///   only when that revision, the workspace's revision or the lock changed ([`derived`]), and keeps what it read
-///   otherwise: an idle pass reads no spec.
+///   only when that revision, the workspace's revision, the lock or a least width it measured
+///   (`PanelSpec::least_width_from_content`) changed ([`derived`]), and keeps what it read otherwise: an idle pass reads
+///   no spec.
 #[derive(crate::contract::Pattern, crate::contract::Props)]
 #[pattern(probe(DockArea<'static, usize>))]
 pub struct DockArea<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> {
@@ -551,12 +552,62 @@ struct Mark {
     over: usize,
 }
 
-/// The inputs of the workspace's derived values: the workspace, the panels' specs and the lock.
+/// The inputs of the workspace's derived values: the workspace, the panels' specs, the lock and the least widths
+/// measured from the panels' content ([`LeastWidths::revision`]).
 #[derive(Clone, Copy, crate::contract::MemoProps)]
 pub(super) struct ModelKey {
     workspace: Revision,
     specs: Revision,
     locked: bool,
+    least_widths: u64,
+}
+
+/// The least widths the area measured of the groups showing panels with `PanelSpec::least_width_from_content`, by
+/// panel, kept in the session memory under the area's id. Each change bumps the revision, which the model's key reads.
+#[derive(Clone, Default)]
+struct LeastWidths {
+    revision: u64,
+    widths: HashMap<PanelKey, f32>,
+}
+
+impl LeastWidths {
+    fn id(dock: Id) -> Id {
+        crate::runtime::memory::sub(dock, "least widths")
+    }
+
+    /// What `f` reads of the widths kept for the area `dock`.
+    fn read<R>(ctx: &Context, dock: Id, f: impl FnOnce(&LeastWidths) -> R) -> R {
+        crate::runtime::memory::with_session::<LeastWidths, _>(ctx, Self::id(dock), |kept| f(kept))
+    }
+
+    /// Keeps `width` as `panel`'s least width where it is the first, is wider than the kept one, or is more than half a
+    /// point narrower, and returns whether it kept it. A width that is not finite, is negative or is above
+    /// [`SizeLimits::BOUND`] is not one the content can take: the width kept before stays.
+    fn note(ctx: &Context, dock: Id, panel: PanelKey, width: f32) -> bool {
+        if !(width.is_finite() && (0.0..=SizeLimits::BOUND).contains(&width)) {
+            return false;
+        }
+        crate::runtime::memory::with_session::<LeastWidths, _>(ctx, Self::id(dock), |kept| {
+            let keeps = kept.widths.get(&panel).is_none_or(|before| width > *before || *before - width > 0.5);
+            if keeps {
+                kept.widths.insert(panel, width);
+                kept.revision = kept.revision.wrapping_add(1);
+            }
+            keeps
+        })
+    }
+}
+
+/// `spec` with its least width raised to `width` where it is less, its maximum width with it where that is below (the
+/// least wins over a smaller most, as [`SizeLimits::clamp`] has it).
+fn at_least_wide(mut spec: PanelSpec, width: f32) -> PanelSpec {
+    if width > spec.limits.min.x {
+        spec.limits.min.x = width;
+        if let Some(max) = spec.limits.max.as_mut() {
+            max.x = max.x.max(width);
+        }
+    }
+    spec
 }
 
 /// What every part of one pass reads.
@@ -602,9 +653,9 @@ fn spec_in<'s, P: Eq + Hash>(specs: &'s HashMap<P, PanelSpec>, unnamed: &'s Pane
     specs.get(panel).unwrap_or(unnamed)
 }
 
-/// What an area derives from its workspace, its panels' specs and its lock, kept while none of them changes: whether
-/// the workspace is valid, and for each panel in its layout the spec, the permissions (narrowed when locked) and the
-/// key.
+/// What an area derives from its workspace, its panels' specs, its lock and the least widths it measured, kept while none
+/// of them changes: whether the workspace is valid, and for each panel in its layout the spec (with its measured least
+/// width), the permissions (narrowed when locked) and the key.
 struct DockModel<P> {
     error: Option<InvalidGeometry>,
     specs: HashMap<P, PanelSpec>,
@@ -615,7 +666,9 @@ struct DockModel<P> {
 }
 
 impl<P: Clone + Eq + Hash> DockModel<P> {
-    fn of(workspace: &Workspace<P>, specs: &dyn SpecSource<P>, locked: bool) -> Self {
+    /// The model of `workspace`, with each spec that asks for it (`PanelSpec::least_width_from_content`) at least as
+    /// wide as `least` holds for its panel.
+    fn of(workspace: &Workspace<P>, specs: &dyn SpecSource<P>, locked: bool, least: &LeastWidths) -> Self {
         let error = workspace.validate().err().map(|error| InvalidGeometry { error });
         let panels = if error.is_none() { workspace.layout().panels() } else { Vec::new() };
         let rights = panels
@@ -627,7 +680,19 @@ impl<P: Clone + Eq + Hash> DockModel<P> {
             .collect();
         DockModel {
             error,
-            specs: panels.iter().map(|panel| ((*panel).clone(), specs.spec(panel))).collect(),
+            specs: panels
+                .iter()
+                .map(|panel| {
+                    let spec = specs.spec(panel);
+                    let measured =
+                        (spec.least_width_from_content && !spec.host_body).then(|| least.widths.get(&PanelKey::of(*panel)).copied()).flatten();
+                    let spec = match measured {
+                        Some(width) => at_least_wide(spec, width),
+                        None => spec,
+                    };
+                    ((*panel).clone(), spec)
+                })
+                .collect(),
             unnamed: PanelSpec::new(Label::default()),
             rights,
             keys: panels.iter().map(|panel| (PanelKey::of(*panel), (*panel).clone())).collect(),
@@ -1019,8 +1084,9 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
             Some(Mixed::Same(held)) => held,
             _ => Arc::default(),
         };
-        let key = ModelKey { workspace: held.revision(), specs: specs.revision(), locked };
-        let model = derived(&ctx, id, &key, || DockModel::of(&held, specs, locked));
+        let least_widths = LeastWidths::read(&ctx, id, |least| least.revision);
+        let key = ModelKey { workspace: held.revision(), specs: specs.revision(), locked, least_widths };
+        let model = derived(&ctx, id, &key, || LeastWidths::read(&ctx, id, |least| DockModel::of(&held, specs, locked, least)));
         let error = model.error.clone();
         let current = if error.is_none() { held } else { Arc::default() };
         let rights = &model.rights;
@@ -2026,6 +2092,22 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             if let Some((rect, node)) = output.grip {
                 self.report.sources.push(DockSource::new(SourceKind::GroupBar(anchor.clone()), rect, node));
             }
+            // A panel whose least width follows its content: the group's least width with it shown, its padding
+            // included, which the model applies from the next pass. The group measures as wide as its content in a room
+            // with no bound, so neither the group's rect nor its fill sizing caps the width, and under the id it shows
+            // with, so its content reads the state it shows.
+            let spec = scene.spec(shown);
+            if spec.least_width_from_content && !spec.host_body && !look.minimized {
+                let open = Rect::from_min_size(rect.min, Vec2::splat(SizeLimits::BOUND));
+                let least = in_room(ui, open, |ui| {
+                    make(active, false).id(output.response.id).sizing(Sizing::Content).measure_in(ui, Proposal::Min, |ui, body| {
+                        panel_body(scene, panels, shown, ui, body);
+                    })
+                });
+                if LeastWidths::note(ui.ctx(), scene.dock, PanelKey::of(shown), least.x) {
+                    ui.ctx().request_repaint();
+                }
+            }
         }
         // The size `panel` floats at out of this group: the group's width, and the height the group measures at with
         // `panel` shown in a floating window's room, so content that fills the body takes that room.
@@ -2975,8 +3057,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// is the layout a running move or resize of a window began on. Returns the move or resize of a window in the app
     /// window this pass, with the edge the window keeps to after it, which the area reports as a workspace edit.
     ///
-    /// A window keeps to its edge of the float area (`Floating::edge`, else the one nearer it): its title row's
-    /// double arrow sits at that end, and its collapsed column shows against that edge of its rect. A move or resize
+    /// A window keeps to its edge of the float area (`Floating::edge`, else the one nearer it): its collapsed column
+    /// shows against that edge of its rect, while its title row's double arrow sits at the row's end. A move or resize
     /// keeps the edge the window had when it began, so nothing jumps while the window crosses the middle. A collapsed
     /// window's move ends at the edge nearer the strip where it was dropped, with the rect that shows the strip there
     /// ([`WindowColumn::dropped`]); an expanded window's move leaves its edge to its rect. A collapsed window's sides
@@ -3072,9 +3154,17 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     host.source_key(&SourceKind::WindowResize(anchor.clone(), edge))
                 })
             };
+            // Every panel shares the window's width, including inactive tabs and later groups. Keep the anchor's
+            // other limits, raising its width floor for content-sized panels just as the model raises each spec.
+            // A fitted stepped column still takes its steps' width instead of these limits.
+            let limits = specs
+                .iter()
+                .filter(|spec| spec.least_width_from_content && !spec.host_body)
+                .fold(scene.spec(&anchor).clone(), |limits, spec| at_least_wide(limits, spec.limits.min.x))
+                .limits;
             let mut group = FloatingGroup::new(spec.label.clone(), opening.rect)
                 .keys(window_keys)
-                .limits(scene.spec(&anchor).limits)
+                .limits(limits)
                 .sized(Sizing::Fill)
                 .column(shape)
                 .resizable(specs.iter().all(|spec| spec.allow_float_resize))
