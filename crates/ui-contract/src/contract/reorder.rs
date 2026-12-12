@@ -203,6 +203,22 @@ pub fn tree_gap_at(outline: &dyn NavOutline, over: usize, row: Rect, rtl: bool, 
     TreeGap { insert: over + 1, parent: holder_below(outline, over, landed), mark: line(row.max.y, landed) }
 }
 
+/// [`tree_gap_at`] for items that cannot lie at the top level. Where `tree_gap_at` would land the drop beside a root
+/// row, it lands first inside that row, marked on the whole row, if the row allows a center drop; otherwise it returns
+/// `None`. Below the last row of a root's subtree the drop stays in that root. Every other place is the one
+/// `tree_gap_at` gives, the line above the first child of an open root included.
+pub fn tree_gap_below_top(outline: &dyn NavOutline, over: usize, row: Rect, rtl: bool, step: f32, at: Pos2) -> Option<TreeGap> {
+    let gap = tree_gap_at(outline, over, row, rtl, step, at);
+    if gap.parent.is_some() {
+        return Some(gap);
+    }
+    match holder_below(outline, over, 1) {
+        Some(root) if root != over => Some(TreeGap { insert: gap.insert, parent: Some(root), mark: tree_line(row, rtl, step, 1, row.max.y) }),
+        _ if outline.allows_center_drop(over) => Some(TreeGap { insert: over + 1, parent: Some(over), mark: DropMark::Into(row) }),
+        _ => None,
+    }
+}
+
 /// Where a stacking-key move lands: the gap before position `insert` of the display order (`len` after the last), in
 /// the group row `parent` (`None` at the top level).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

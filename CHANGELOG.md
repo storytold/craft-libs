@@ -4,14 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-color-ui: a swatch pair can fill its width
+### craft-ui-patterns: pictures before a choice row's options
 
-- `SwatchPair::fill_width(true)` grows the two wells, in proportion, to take the width of a room wider than their full
-  size, such as under a two-column tool rail. The Default and Swap buttons and the widths of the outlines, the gap and
-  the frame stay. It is off by default.
-- Round wells drawn smaller or larger than their full size keep corners of half their drawn side.
-- A `ToolRail` with `footer_scrolls` measures a footer item whose height follows its width, as this pair's does, at the
-  width the rail gives it.
+- `Param::option_pictures(aspect, paint)` draws a picture before the label of every option of a choice row, in the open
+  list and on the closed field, through `Select::picture`. `paint` gets the option's id. The pictures take the place
+  of the row's option icons. The options keep their labels as their accessible names, and the row stores the same ids.
 
 ### craft-ui-contract, craft-ui-panels: a dialog on a short screen keeps its buttons in reach
 
@@ -31,6 +28,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   it to the splits, dock columns and floating windows that hold the panel from the next pass, on top of
   `PanelSpec::limits`. A minimized group, a group the host's `group_view` shows and a `host_body` panel are not
   measured, and a stepped column (one with steps and a valid `PanelSpec::grid`) keeps the widths of its steps.
+
+### craft-color-ui, craft-ui-panels: a swatch pair can fill its width
+
+- `SwatchPair::fill_width(true)` grows the two wells, in proportion, to take the width of a room wider than their full
+  size, such as under a two-column tool rail. The Default and Swap buttons and the widths of the outlines, the gap and
+  the frame stay. It is off by default.
+- Round wells drawn smaller or larger than their full size keep corners of half their drawn side.
+- A `ToolRail` with `footer_scrolls` measures a footer item whose height follows its width, as this pair's does, at the
+  width the rail gives it.
 
 ### X11 tool windows stay off the taskbar
 

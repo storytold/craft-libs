@@ -230,7 +230,8 @@ impl<'a> Rows<'a> {
                     // The app's content in place of the children: it is drawn while open, so the row opens while enabled.
                     let draw = self.custom.unwrap_or(&|_, _| {});
                     let key = key.as_deref().unwrap_or(content.as_str());
-                    Menu::submenu_row_keyed(ui, label.label, key, *enabled, label.hidden, |ui, _| {
+                    let head = self.submenu_head(ui, &label, Some(key), *enabled);
+                    Menu::show_submenu_for(ui, label.label, head, |ui, _| {
                         // An idle open menu replays the bar, which would keep the content of the last run. Asking for the next
                         // pass runs the bar again, so the drawer runs every frame the submenu is open, as documented.
                         frame::request_repaint(ui.ctx());
@@ -239,16 +240,9 @@ impl<'a> Rows<'a> {
                 }
                 Node::Submenu { children, enabled, key, open_with_disabled_children, .. } => {
                     let live = *enabled && !children.is_empty() && (*open_with_disabled_children || !is_dead(children, self.custom.is_some()));
-                    if let Some(key) = key {
-                        Menu::submenu_row_keyed(ui, label.label, key.as_str(), live, label.hidden, |ui, _| self.show(ui, children, &text.children));
-                    } else if !live {
-                        let mut row = MenuItem::submenu(label.label).enabled(false);
-                        if let Some(letter) = label.hidden {
-                            row = row.mnemonic(letter);
-                        }
-                        row.show(ui);
-                    } else {
-                        Menu::submenu_row_lettered(ui, label.label, true, label.hidden, |ui, _| self.show(ui, children, &text.children));
+                    let head = self.submenu_head(ui, &label, key.as_deref(), live);
+                    if live || key.is_some() {
+                        Menu::show_submenu_for(ui, label.label, head, |ui, _| self.show(ui, children, &text.children));
                     }
                 }
                 Node::Heading(text) => {
@@ -259,12 +253,25 @@ impl<'a> Rows<'a> {
         }
     }
 
+    fn submenu_head(&self, ui: &mut Ui, label: &Shown, key: Option<&str>, enabled: bool) -> craft_ui::menu::MenuItemOutput {
+        let mut row = MenuItem::submenu(label.label.clone()).enabled(enabled).no_icon(!self.icons).compact(self.compact);
+        if let Some(key) = key {
+            row = row.automation_key(key.to_owned());
+        }
+        if let Some(letter) = label.hidden {
+            row = row.mnemonic(letter);
+        }
+        row.show(ui)
+    }
+
     fn item(&self, ui: &mut Ui, item: &Item, label: Shown, shortcut: Option<String>) {
         let builtin = Builtin::of(&item.command);
         let row = match builtin {
             Some(Builtin::Quit | Builtin::Minimize) => local(ui, item, label, shortcut),
-            _ => command_row(ui, item, label, shortcut).no_icon(!self.icons).compact(self.compact),
-        };
+            _ => command_row(ui, item, label, shortcut),
+        }
+        .no_icon(!self.icons)
+        .compact(self.compact);
         let row = if let Some(icon) = self.item_icon.and_then(|icon| icon(item)) { row.icon(icon) } else { row };
         if row.show(ui).ran {
             let action = match builtin {
