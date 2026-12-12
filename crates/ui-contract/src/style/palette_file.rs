@@ -292,6 +292,9 @@ mod watch {
         interval: Duration,
         next_check: Option<Instant>,
         stamp: Option<(SystemTime, u64)>,
+        /// The last problem reported (unreadable file or failed stat); the same problem is not reported again, and a
+        /// file that failed to read is read again at the next check even when its stamp has not changed.
+        error: Option<String>,
     }
 
     impl PaletteWatcher {
@@ -300,7 +303,7 @@ mod watch {
 
         /// Watches `path`.
         pub fn new(path: impl Into<PathBuf>) -> Self {
-            Self { path: path.into(), interval: Self::INTERVAL, next_check: None, stamp: None }
+            Self { path: path.into(), interval: Self::INTERVAL, next_check: None, stamp: None, error: None }
         }
 
         /// Watches the palette file of `app` (see [`palette_path`]), or `None` when there is no home folder.
@@ -320,12 +323,39 @@ mod watch {
                 return None;
             }
             self.next_check = Some(now + self.interval);
-            let stamp = std::fs::metadata(&self.path).ok().filter(|m| m.is_file()).and_then(|m| Some((m.modified().ok()?, m.len())));
-            if stamp == self.stamp {
+            let stamp = match std::fs::metadata(&self.path) {
+                Ok(m) if m.is_file() => m.modified().ok().map(|modified| (modified, m.len())),
+                Ok(_) => None,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => {
+                    let message = error.to_string();
+                    if self.error.as_deref() == Some(message.as_str()) {
+                        return None;
+                    }
+                    self.stamp = None;
+                    self.error = Some(message.clone());
+                    return Some(Source::Unreadable(message));
+                }
+            };
+            let unchanged = stamp == self.stamp;
+            if unchanged && self.error.is_none() {
                 return None;
             }
             self.stamp = stamp;
-            Some(if stamp.is_none() { Source::Missing } else { read(&self.path) })
+            let Some((_, len)) = stamp else {
+                self.error = None;
+                return Some(Source::Missing);
+            };
+            let source = read(&self.path, len);
+            if let Source::Unreadable(message) = &source {
+                if unchanged && self.error.as_deref() == Some(message.as_str()) {
+                    return None;
+                }
+                self.error = Some(message.clone());
+            } else {
+                self.error = None;
+            }
+            Some(source)
         }
 
         /// [`poll_at`](Self::poll_at) and, on a change, the tokens `preset` builds with the file's overrides applied.
@@ -354,7 +384,10 @@ mod watch {
         }
     }
 
-    fn read(path: &Path) -> Source {
+    fn read(path: &Path, len: u64) -> Source {
+        if len > MAX_BYTES {
+            return Source::Unreadable(format!("larger than {MAX_BYTES} bytes"));
+        }
         let mut text = String::new();
         let read = std::fs::File::open(path).and_then(|file| file.take(MAX_BYTES + 1).read_to_string(&mut text));
         match read {

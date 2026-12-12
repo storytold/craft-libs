@@ -202,3 +202,83 @@ fn palette_file_too_large_is_unreadable() {
     assert!(report.file_error.is_some());
     std::fs::remove_dir_all(&dir).expect("cleanup");
 }
+
+/// Sets the mode of `path`; returns false when the file is still readable (running as root), so the caller skips.
+#[cfg(unix)]
+fn deny_read(path: &Path, mode: u32) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+    mode != 0 || std::fs::File::open(path).is_err()
+}
+
+#[cfg(unix)]
+fn restore(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+/// A file known to be over the limit is rejected from its metadata length, without opening it.
+#[cfg(unix)]
+#[trial]
+fn palette_file_too_large_is_not_opened() {
+    let dir = std::env::temp_dir().join(format!("craft-palette-file-big-noopen-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("theme.json");
+    write(&path, &" ".repeat(70_000), 0);
+    if deny_read(&path, 0) {
+        let mut watcher = PaletteWatcher::new(&path);
+        let source = watcher.poll_at(Instant::now()).expect("reported");
+        assert!(matches!(&source, Source::Unreadable(m) if m.contains("larger than")), "{source:?}");
+    }
+    restore(&path);
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+/// A file that cannot be read is read again at the next check once it can be, although its stamp is unchanged.
+#[cfg(unix)]
+#[trial]
+fn palette_file_read_failure_is_retried() {
+    let dir = std::env::temp_dir().join(format!("craft-palette-file-retry-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("theme.json");
+    write(&path, r##"{ "accent": "#112233" }"##, 0);
+    if deny_read(&path, 0) {
+        let mut watcher = PaletteWatcher::new(&path);
+        let mut now = Instant::now();
+        assert!(matches!(watcher.poll_at(now), Some(Source::Unreadable(_))));
+        now += Duration::from_millis(1100);
+        assert_eq!(watcher.poll_at(now), None, "the same failure is not reported again");
+        deny_read(&path, 0o644);
+        now += Duration::from_millis(1100);
+        assert!(matches!(watcher.poll_at(now), Some(Source::Text(t)) if t.contains("112233")));
+        now += Duration::from_millis(1100);
+        assert_eq!(watcher.poll_at(now), None, "a successful read is not repeated");
+    }
+    restore(&path);
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+/// A stat failure other than "not found" is reported, on the first check and after a load, and recovers.
+#[cfg(unix)]
+#[trial]
+fn palette_file_stat_failure_is_reported() {
+    let dir = std::env::temp_dir().join(format!("craft-palette-file-stat-{}", std::process::id()));
+    let inner = dir.join("app");
+    std::fs::create_dir_all(&inner).expect("dir");
+    let path = inner.join("theme.json");
+    write(&path, "{}", 0);
+    let mut watcher = PaletteWatcher::new(&path);
+    let mut now = Instant::now();
+    assert!(matches!(watcher.poll_at(now), Some(Source::Text(_))));
+    if deny_read(&inner, 0) {
+        now += Duration::from_millis(1100);
+        assert!(matches!(watcher.poll_at(now), Some(Source::Unreadable(_))), "after a load");
+        let mut first = PaletteWatcher::new(&path);
+        assert!(matches!(first.poll_at(now), Some(Source::Unreadable(_))), "on the first check");
+        deny_read(&inner, 0o755);
+        now += Duration::from_millis(1100);
+        assert!(matches!(watcher.poll_at(now), Some(Source::Text(_))), "recovers");
+    }
+    restore(&inner);
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}

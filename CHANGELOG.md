@@ -6,7 +6,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-ui-contract: a user palette file for release builds
 
-- `craft_ui::style::palette_file` reads `$XDG_CONFIG_HOME/<app>/theme.json` (`~/.config` when unset): token names
+- `craft_ui::style::palette_file` reads `$XDG_CONFIG_HOME/<app>/theme.json` (`$HOME/.config` when `XDG_CONFIG_HOME` is unset, empty or relative): token names
   to `"#rrggbb"`, `"#rrggbbaa"` or numbers, applied over an app's preset tokens through the app's own
   `PaletteTokens` impl. Unknown keys and invalid values are reported and ignored; `{}` or no file changes nothing.
   `ContrastPair`s (4.5:1 text, 3:1 glyphs) refuse overrides that would make a pair unreadable.

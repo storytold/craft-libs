@@ -143,7 +143,7 @@ per app, separate from the suite theme above, and changes nothing while the file
 `craft_ui::style::palette_file`; it is generic over each app's own tokens struct and knows no token names, so there
 is still no universal token struct, theme enum or global context key.
 
-The file is `$XDG_CONFIG_HOME/<app>/theme.json` (`~/.config/<app>/theme.json` when the variable is unset), beside
+The file is `$XDG_CONFIG_HOME/<app>/theme.json` (`$HOME/.config/<app>/theme.json` when the variable is unset, empty or a relative path, which is ignored), beside
 the app's preferences. It is read in release builds on native targets, not on wasm32. A JSON object of token name to
 value, where the names are the app's own token field names:
 
