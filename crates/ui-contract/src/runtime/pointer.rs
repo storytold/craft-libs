@@ -988,6 +988,20 @@ pub fn hover_point_in(ctx: &Context, rect: Rect) -> Option<Pos2> {
     Some(at)
 }
 
+/// [`hover_point_in`], or where the running pass's primary release went up when the pointer left in the same pass: a
+/// pen or finger that lifts is gone in the pass of its release (egui reports it gone so it leaves no hover behind), and
+/// a part declared at the hover point must still be there for the release to click it. Another button's release later
+/// in the pass goes up elsewhere and clicks nothing, so it does not move the point.
+pub(crate) fn hover_or_release_point_in(ctx: &Context, rect: Rect) -> Option<Pos2> {
+    hover_point_in(ctx, rect).or_else(|| {
+        with_frame(ctx, |frame, hover| {
+            let frame = frame.filter(|_| hover.is_none())?;
+            let release = frame.releases.iter().rev().find(|release| release.button == PointerButton::Primary)?;
+            rect.contains(release.pos).then_some(release.pos)
+        })
+    })
+}
+
 /// Marks the hit area of a part with the bounds `rect` on `layer` (layer space) as following the pointer: its owner
 /// read the hover position there (`Cx::hover_pos`). The area is the bounds grown to the least hit size across, as
 /// sensing grows them.

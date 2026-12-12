@@ -3,6 +3,7 @@
 //! reads a finished tree update, which automation keeps per viewport (`keep_trees`). What a node says is decided in
 //! `runtime::access`.
 
+mod layout;
 mod node;
 mod patch;
 mod roles;
@@ -11,7 +12,7 @@ mod tree;
 
 use crate::runtime::pass_state;
 use egui::{Context, FullOutput, Id, IdMap, IdSet, ViewportId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::{memory, pass};
 
@@ -85,6 +86,8 @@ struct Settled {
     trees: HashMap<ViewportId, std::sync::Arc<AccessTree>>,
     /// The clip each node of a viewport's last pass shows under ([`note_clip`]), taken when the pass settles.
     clips: HashMap<ViewportId, HashMap<accesskit::NodeId, egui::Rect>>,
+    /// Layout-only body Uis to check before delivering an accessibility update.
+    layout_bodies: HashMap<ViewportId, HashSet<accesskit::NodeId>>,
 }
 
 /// Records that the running viewport's pass is ending, for the output hook that follows it ([`settle_output`]).
@@ -102,6 +105,16 @@ pub(crate) fn note_clip(ctx: &Context, id: Id, clip: egui::Rect) {
     with_emitted(ctx, |emitted| emitted.clips.insert(id.accesskit_id(), clip.rect()));
 }
 
+/// The layout shell of a named container's body. It has an egui Ui for placement, but its
+/// accessibility children can attach to the container itself if this shell remains generic.
+pub(crate) fn note_layout_body(ctx: &Context, id: Id) {
+    if !ctx.has_accesskit_node(id) {
+        return;
+    }
+    crate::runtime::replay::journal(ctx, || id, |ctx, &id| note_layout_body(ctx, id));
+    with_emitted(ctx, |emitted| emitted.layout_bodies.insert(id.accesskit_id()));
+}
+
 /// The output step of a pass: settles the update's focus ([`settle_focus`]), records the settled update as the
 /// ending viewport's, or forgets that viewport's update while AccessKit is off, and then clamps the bounds of the
 /// update the platform gets into the clips its nodes show under ([`note_clip`]).
@@ -110,6 +123,15 @@ pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
     // A closed window never runs again to replace or drop its entry, so the begin hook prunes the store to the viewports
     // that are open as a frame begins.
     crate::runtime::frame::register_prune(ctx, std::any::TypeId::of::<Settled>(), prune_settled);
+    if let Some(update) = output.platform_output.accesskit_update.as_mut() {
+        let bodies = memory::with::<Settled, _>(ctx, |settled| {
+            let viewport = *settled.ending.last()?;
+            settled.layout_bodies.remove(&viewport)
+        });
+        if let Some(bodies) = bodies {
+            layout::fold_bodies(update, &bodies);
+        }
+    }
     let update = output.platform_output.accesskit_update.clone();
     let clips = memory::with::<Settled, _>(ctx, |settled| {
         let viewport = settled.ending.pop()?;
@@ -171,6 +193,7 @@ fn prune_settled(ctx: &Context, live: &[ViewportId]) {
     memory::with::<Settled, _>(ctx, |settled| {
         settled.trees.retain(|viewport, _| live.contains(viewport));
         settled.clips.retain(|viewport, _| live.contains(viewport));
+        settled.layout_bodies.retain(|viewport, _| live.contains(viewport));
     });
 }
 
@@ -286,6 +309,8 @@ struct Emitted {
     context: IdSet,
     /// The clip each node shows under this pass ([`note_clip`]).
     clips: HashMap<accesskit::NodeId, egui::Rect>,
+    /// Body Uis whose placement alone does not need a node in the settled tree.
+    layout_bodies: HashSet<accesskit::NodeId>,
     /// The sub-nodes of each component whose parts take context requests: they offer the component's context menu.
     context_parts: IdMap<Vec<Id>>,
 }
@@ -384,7 +409,14 @@ pub(crate) fn order_children(ctx: &Context) -> IdSet {
     })
     .unwrap_or_default();
     // The pass's clips replace an earlier pass's of the same run: the update the run settles holds this pass's nodes.
-    memory::with::<Settled, _>(ctx, |settled| settled.clips.insert(viewport, emitted.clips));
+    memory::with::<Settled, _>(ctx, |settled| {
+        settled.clips.insert(viewport, emitted.clips);
+        if emitted.layout_bodies.is_empty() {
+            settled.layout_bodies.remove(&viewport);
+        } else {
+            settled.layout_bodies.insert(viewport, emitted.layout_bodies);
+        }
+    });
     let widget = ctx.memory(|memory| memory.focused());
     let folded = widget.and_then(|widget| emitted.folded.get(&widget).copied());
     if emitted.focus.is_none()

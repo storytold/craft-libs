@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use super::tools::options;
 
+const PC: craft_host::target::Os = craft_host::target::Os::Windows;
 const ROOM: Vec2 = vec2(800.0, 600.0);
 const AT_ZERO: DocRect = DocRect::new(0.0, 0.0, 3000.0, 2000.0);
 /// Where the shifted document starts: above and left of zero, so a canvas that fits or clamps to a document at zero
@@ -48,7 +49,9 @@ impl Rig {
             });
             shown.set(replied.or(canvas.output.view).unwrap_or(given));
         });
-        fixture.pixels_per_point(1.0).room(ROOM).settle();
+        // The keys are Ctrl's (Ctrl + Home is the limit jump); Cmd + Home is not one on macOS, so the host's OS must
+        // not decide them.
+        fixture.os(PC).pixels_per_point(1.0).room(ROOM).settle();
         Rig { fixture, view }
     }
 }
