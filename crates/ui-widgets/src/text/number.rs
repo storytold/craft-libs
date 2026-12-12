@@ -13,14 +13,14 @@ use super::{FieldStyle, text_part};
 use crate::buttons::IconButton;
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, Entry, Focus as _, Input, MeasureCx, Numeric, OverlayUi, Overlays as _, PaintUi,
-    PartsCx, Pointer as _, Props as _, Role, Scrub, Sizing, Styled as _, WordSetCx as _,
+    PartsCx, Pointer as _, Props as _, Role, Scrub, Sizing, Styled as _, Validity, WordSetCx as _,
 };
 use crate::primitives::{TextOptions, TextRun};
 use crate::runtime::env::WheelScope;
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind, Units};
 use crate::runtime::frame;
 use crate::style::{ComponentStyle, Ink, Span, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
-use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, wheel_step_by};
+use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, WheelRule, wheel_notches, wheel_step_by};
 use craft_behavior::{
     Codec, ColumnKey, EditEvent, Granularity, HitLevel, HitPriority, HoldRepeat, Intent, Metrics, MoveMods, NavMove, NumberCodec, PartKey,
     PressPhase, Sense, ValueDrag, decimals_for_step,
@@ -35,6 +35,7 @@ mod rule;
 mod value;
 
 pub use rule::NumberStepper;
+pub(crate) use rule::{MOST_WHEEL_NOTCHES, walk_notches};
 use rule::{Rule, Ruled, in_f32_range, key_scale, round_to};
 pub use value::{NamedOr, NumberName, NumberOutput, NumberPick, NumberValue, RangeAlert};
 
@@ -162,6 +163,14 @@ const ON_GRID: f64 = 1e-9;
 /// Whether the value is a number that is not finite; the field shows the dash for it, as for a mixed value.
 fn non_finite<V: NumberValue>(value: Option<&V>) -> bool {
     value.is_some_and(|v| v.named().is_none() && v.number().is_some_and(|number| !number.is_finite()))
+}
+
+/// The number `event` replaced with a blank value, when it committed one over a number.
+fn emptied_from<V: NumberValue>(event: &EditEvent<V>) -> Option<f64> {
+    let (EditEvent::Commit { before, after, .. } | EditEvent::Set { before, after, .. }) = event else { return None };
+    let blank = after.named().is_none() && after.number().is_none();
+    let before = before.same().filter(|before| before.named().is_none()).and_then(NumberValue::number);
+    before.filter(|_| blank)
 }
 
 /// Whether the host sized the field to its content (`Sizing::Content`).
@@ -1380,19 +1389,49 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             // the run.
             // In an options bar, part notches step nothing and Alt and Ctrl/Cmd follow the bar's rule (`WheelRule::Bar`).
             let wheel_rule = if cx.env.wheel() == WheelScope::Bar { WheelRule::Bar } else { WheelRule::Scaled };
-            let next = match wheel_step_by(&steps, ValueAxes::Both, &wheel, cx.env.direction().is_rtl(), wheel_rule) {
-                StepResult::Set(next) if !refused => {
-                    let next = next + origin;
-                    let next = match &self.stepper {
-                        Some(stepper) if next != from => stepper.next(from, if next > from { 1 } else { -1 }, 1.0),
-                        _ if self.round_trip_f32 => next,
-                        _ => round_to(next, decimals_for_step(rule.step / LARGE_STEPS)),
-                    };
-                    let next = rule.settle(next);
-                    self.write_number(self.to_stored(next)).filter(|next| *next != self.to_stored(from)).map(V::of_number)
+            let rtl = cx.env.direction().is_rtl();
+            // A stepper runs once per notch, each notch by the modifiers' scale as an arrow key's step is (Alt's tenth
+            // only where the decimals show it), so a share of several notches or a Shift notch on a ladder goes as far
+            // as that many key steps.
+            // Keep the callback outside the field while borrowing its binding for intermediate checks.
+            let stepper = self.stepper.take();
+            let next = match &stepper {
+                _ if refused => None,
+                Some(stepper) => wheel_notches(&steps, ValueAxes::Both, &wheel, rtl, wheel_rule).and_then(|turn| {
+                    let scale = if turn.scale < 1.0 && !fine_shows { 1.0 } else { turn.scale };
+                    let stored_from = cx.value().cloned().unwrap_or_else(|| V::of_number(self.to_stored(from)));
+                    // Each intermediate notch reads the checked stored value, as a separate share does.
+                    // The final proposal goes through the normal edit check once.
+                    walk_notches(stored_from, turn.count, |at, last| {
+                        let shown = self.shown_number(Some(&at)).unwrap_or_else(|| rule.blank());
+                        let next = rule.settle(stepper.next(shown, turn.direction, scale));
+                        let stored = self.write_number(self.to_stored(next))?;
+                        let raw = V::of_number(stored);
+                        if raw == at {
+                            return None;
+                        }
+                        let checked = if last {
+                            raw.clone()
+                        } else {
+                            match self.value.reborrow().validity(&raw) {
+                                Validity::Fix(fixed) => fixed,
+                                _ => raw.clone(),
+                            }
+                        };
+                        Some((raw, checked))
+                    })
+                }),
+                None => match wheel_step_by(&steps, ValueAxes::Both, &wheel, rtl, wheel_rule) {
+                    StepResult::Set(next) if self.round_trip_f32 => Some(next + origin),
+                    StepResult::Set(next) => Some(round_to(next + origin, decimals_for_step(rule.step / LARGE_STEPS))),
+                    _ => None,
                 }
-                _ => None,
+                .and_then(|next| self.write_number(self.to_stored(rule.settle(next))))
+                .filter(|next| *next != self.to_stored(from))
+                .map(V::of_number),
             };
+            self.stepper = stepper;
+            // A checked walk can return to its origin before the final binding correction; keep that proposal.
             self.stepped |= next.is_some();
             cx.wheel_run(wheel.phase, next);
         }
@@ -1480,12 +1519,17 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let edit = cx.edit_response();
         let proposed = edit.events.iter().any(|event| matches!(event, EditEvent::Update { .. }));
         let live_out_of_range = (committed.is_none() && proposed && !self.stepped).then(|| self.live_alert(&cx)).flatten();
+        let emptied = (text.is_some() && self.picked.is_none())
+            .then(|| edit.events.iter().find_map(emptied_from))
+            .flatten()
+            .map(|before| self.range_alert(before, Some(before)));
         NumberOutput {
             edit,
             preset: self.picked,
             typed_unit: committed.and_then(|note| note.unit).and_then(UnitKind::from_tag),
             out_of_range,
             live_out_of_range,
+            emptied,
             cut: committed.is_some_and(|note| note.cut),
             rejected,
             link: cx.link_activated(),

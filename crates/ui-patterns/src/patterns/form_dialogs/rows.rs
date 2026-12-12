@@ -1446,6 +1446,9 @@ impl<'p> Pass<'p> {
             if every_option {
                 select = select.lists_every_option();
             }
+            if let Some(pictures) = row.option_pictures() {
+                select = select.picture(|id, cx, rect| (pictures.paint)(id.as_str(), cx, rect)).picture_aspect(pictures.aspect);
+            }
             let shown = select.show(ui);
             self.note(&shown.events, |v| Some(FieldValue::Text(v)));
             if let Some(v) = shown.value().cloned() {

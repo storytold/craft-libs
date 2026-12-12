@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: pictures before a choice row's options
+
+- `Param::option_pictures(aspect, paint)` draws a picture before the label of every option of a choice row, in the open
+  list and on the closed field, through `Select::picture`. `paint` gets the option's id. The pictures take the place
+  of the row's option icons. The options keep their labels as their accessible names, and the row stores the same ids.
+
 ### craft-ui-contract, craft-ui-panels: a dialog on a short screen keeps its buttons in reach
 
 - A ruled header with `HeaderRoom::Full`, as every dialog's title row has, keeps `HeaderRoom::Half`'s room when the
@@ -126,6 +132,33 @@ All crates share the workspace version. See [the versioning policy](docs/version
   end.
 - Hosts must pass the Out mark itself, not the span's end. A host that passes the span's end gets the lanes' wash and
   a waveform strip's shade one frame too long, as the ruler's band already was, and Out's snap one frame late.
+
+### craft-media: the sample description an MP4 track decodes
+
+- `isobmff::Track::decoded_entry` is the sample description `Track::codec_params` describes: the first sample's,
+  or the first entry for a track without samples or when that index names no entry. A track's samples can use
+  another description than its first, so a stream's size, colour or Dolby Vision configuration is described from
+  this entry; `Track::video` and `Track::codec` still read the first entry. A track whose samples use more than
+  one description (`Track::has_mixed_descriptions`) needs the entry per sample: `decoded_entry` describes only the
+  samples that name it, and another sample's is the entry its `Sample::description_index` names in
+  `Track::entries` (storytold/craft-libs#7216).
+
+### craft-media: Matroska block addition mappings
+
+- `matroska::MkvWriter` writes a track's block addition mappings: `TrackSpec::block_addition_mappings`, a list of
+  the new `matroska::BlockAdditionMapping` (RFC 9559 `BlockAdditionMapping`: `BlockAddIDType`, and the optional
+  `BlockAddIDValue`, `BlockAddIDName` and `BlockAddIDExtraData`), goes in the track's `TrackEntry` in order.
+  `TrackSpec::new` sets none, and a track without mappings is written byte for byte as before. `MkvWriter::new`
+  refuses a mapping value under 2, a value with type 0 (whose `BlockAddID` is 1, under the value's range) or a
+  name that isn't printable ASCII, which RFC 9559 doesn't allow, and a track with more than one Dolby Vision
+  mapping, which would read back as no configuration.
+- `BlockAdditionMapping::dolby_vision` (with the `isobmff` feature) is the mapping for an
+  `isobmff::DolbyVisionConfig`: its box type as a big-endian integer and its record. A Matroska file keeps a Dolby
+  Vision source's configuration when the writer adds this mapping to the track's `block_addition_mappings`, which
+  `TrackSpec::new` leaves empty, and `Track::dolby_vision` reads back its summary (storytold/craft-libs#7155).
+- **Breaking:** a `matroska::TrackSpec` written as a struct literal adds `block_addition_mappings: Vec::new()`. No
+  app builds one: the main branches of craft-launcher, designcraft, effectcraft, figcraft, filmcraft, lightcraft,
+  pdfcraft, photocraft and vectorcraft use `TrackSpec::new`.
 
 ### craft-media: Matroska integer elements over 8 bytes
 

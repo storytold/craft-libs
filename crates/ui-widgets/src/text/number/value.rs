@@ -161,6 +161,10 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
     /// wrote the range's end into its value either way, so a host that applies only in-range keystrokes as they are
     /// typed leaves its own value where the last in-range keystroke left it.
     pub live_out_of_range: Option<RangeAlert>,
+    /// Empty text replaced a number and committed (Enter, Tab, focus loss), in that pass: the alert words the field's
+    /// range, with `typed` and `kept` the number the field held before. The field's value is blank now; a host that
+    /// keeps the number instead may say so.
+    pub emptied: Option<RangeAlert>,
     /// The committed text held more than the codec reads, in the pass it committed.
     pub cut: bool,
     /// Enter committed text that is not a number, in that pass; the value and the draft stay and the host may say so.
