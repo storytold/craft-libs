@@ -73,7 +73,17 @@ impl TimeView {
     /// stops where content ending at `end` fills the view, and `start` never goes below zero.
     // filmcraft: crates/ui-egui/src/panels/timeline/layout.rs:108 `zoom_about`.
     pub fn zoom_about_within(&mut self, factor: f64, anchor: Tick, width: f32, end: Tick) {
-        self.zoom_clamped(factor, anchor, width, Self::least_zoom(end, width));
+        self.zoom_about_x_within(factor, anchor, self.zoom_anchor_x(anchor, width), width, end);
+    }
+
+    /// Zoom about a requested x that may differ from the one shown after a prior clamp.
+    pub(crate) fn zoom_about_x_within(&mut self, factor: f64, anchor: Tick, x: f32, width: f32, end: Tick) {
+        self.zoom_clamped(factor, anchor, x, Self::least_zoom(end, width));
+    }
+
+    pub(crate) fn zoom_anchor_x(&self, anchor: Tick, width: f32) -> f32 {
+        let x = self.x_of(anchor, 0.0);
+        if (0.0..=width).contains(&x) { x } else { width / 2.0 }
     }
 
     /// Zoom by `factor` keeping `anchor` under the same x, as [`zoom_about_within`](Self::zoom_about_within) but
@@ -81,18 +91,15 @@ impl TimeView {
     /// the content fills the view.
     #[deprecated(note = "use `TimeView::zoom_about_within`, which also stops zooming out where the content fills the view")]
     pub fn zoom_about(&mut self, factor: f64, anchor: Tick, width: f32) {
-        self.zoom_clamped(factor, anchor, width, Self::MIN_ZOOM);
+        self.zoom_clamped(factor, anchor, self.zoom_anchor_x(anchor, width), Self::MIN_ZOOM);
     }
 
     /// Zoom by `factor` about `anchor`, the zoom clamped to `least`…[`MAX_ZOOM`](Self::MAX_ZOOM).
-    fn zoom_clamped(&mut self, factor: f64, anchor: Tick, width: f32, least: f64) {
+    fn zoom_clamped(&mut self, factor: f64, anchor: Tick, x: f32, least: f64) {
         if !factor.is_finite() || !(self.points_per_second > 0.0 && self.points_per_second.is_finite()) {
             return;
         }
-        let old = self.points_per_second;
-        let new = (old * factor).clamp(least.min(Self::MAX_ZOOM), Self::MAX_ZOOM);
-        let x = ((anchor - self.start).seconds() * old) as f32;
-        let x = if (0.0..=width).contains(&x) { x } else { width / 2.0 };
+        let new = (self.points_per_second * factor).clamp(least.min(Self::MAX_ZOOM), Self::MAX_ZOOM);
         self.points_per_second = new;
         self.start = (anchor - Tick::from_seconds_f64(f64::from(x) / new)).max(Tick::ZERO);
     }
