@@ -17,7 +17,7 @@ use crate::runtime::env::EnvValue;
 pub use button::{Button, ButtonChord, ButtonOutput, ButtonStyle};
 pub use command_search::{CommandSearch, CommandSearchStyle};
 pub use face::Arrangement;
-pub use icon_button::{IconButton, IconButtonStyle, PopupMark, PressFocus};
+pub use icon_button::{IconButton, IconButtonShape, IconButtonStyle, PopupMark, PressFocus};
 pub use link::{Link, LinkStyle};
 pub use split_button::{SplitButton, SplitButtonStyle, SplitMenu, SplitMenuEnablement, SplitOutput};
 pub use toggle_button::{ToggleButton, ToggleButtonOutput, ToggleButtonStyle};

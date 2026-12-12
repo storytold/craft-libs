@@ -23,14 +23,19 @@ pub enum TextDirection {
     Down,
     /// Turned 90° counter-clockwise: lines read bottom to top and stack from left to right (`btLr`).
     Up,
+    /// Turned like `Down`, but lines stack from left to right, as traditional Mongolian and
+    /// Manchu do (`tbLrV`; DrawingML `mongolianVert`, ODF `tb-lr`).
+    DownLeftToRight,
 }
 
 impl TextDirection {
     /// The direction an OOXML `ST_TextDirection` value names (transitional and strict names).
-    /// The East Asian vertical layouts turn like `Down`; unknown values are horizontal.
+    /// The East Asian vertical layout turns like `Down`, `tbLrV` stacks its lines from left to
+    /// right; unknown values are horizontal.
     pub fn from_ooxml(v: &str) -> TextDirection {
         match v {
-            "tbRl" | "tbRlV" | "tbLrV" | "rl" | "rlV" | "lrV" => TextDirection::Down,
+            "tbRl" | "tbRlV" | "rl" | "rlV" => TextDirection::Down,
+            "tbLrV" | "lrV" => TextDirection::DownLeftToRight,
             "btLr" | "lr" => TextDirection::Up,
             _ => TextDirection::Horizontal,
         }
@@ -41,13 +46,15 @@ impl TextDirection {
             TextDirection::Horizontal => "lrTb",
             TextDirection::Down => "tbRl",
             TextDirection::Up => "btLr",
+            TextDirection::DownLeftToRight => "tbLrV",
         }
     }
-    /// Word's Text Direction button: horizontal → down → up → horizontal.
+    /// Word's Text Direction button: horizontal → down → up → horizontal. Left-to-right vertical
+    /// text, which the button never sets, steps on as `Down` does.
     pub fn next(self) -> TextDirection {
         match self {
             TextDirection::Horizontal => TextDirection::Down,
-            TextDirection::Down => TextDirection::Up,
+            TextDirection::Down | TextDirection::DownLeftToRight => TextDirection::Up,
             TextDirection::Up => TextDirection::Horizontal,
         }
     }
@@ -70,14 +77,17 @@ pub enum TextVert {
     Vert270,
     /// Upright letters stacked one above the other (`wordArtVert`).
     Stacked,
+    /// Turned 90° clockwise with lines stacking from left to right (`mongolianVert`).
+    VertLeftToRight,
 }
 
 impl TextVert {
-    /// The direction an `ST_TextVerticalType` value names; the East Asian and Mongolian vertical
-    /// layouts turn like `vert`, unknown values are horizontal.
+    /// The direction an `ST_TextVerticalType` value names; the East Asian vertical layout turns
+    /// like `vert`, unknown values are horizontal.
     pub fn from_ooxml(v: &str) -> TextVert {
         match v {
-            "vert" | "eaVert" | "mongolianVert" => TextVert::Vert,
+            "vert" | "eaVert" => TextVert::Vert,
+            "mongolianVert" => TextVert::VertLeftToRight,
             "vert270" => TextVert::Vert270,
             "wordArtVert" | "wordArtVertRtl" => TextVert::Stacked,
             _ => TextVert::Horz,
@@ -89,6 +99,7 @@ impl TextVert {
             TextVert::Vert => "vert",
             TextVert::Vert270 => "vert270",
             TextVert::Stacked => "wordArtVert",
+            TextVert::VertLeftToRight => "mongolianVert",
         }
     }
     /// How its lines turn on the page (stacked text stays upright).
@@ -96,6 +107,7 @@ impl TextVert {
         match self {
             TextVert::Vert => TextDirection::Down,
             TextVert::Vert270 => TextDirection::Up,
+            TextVert::VertLeftToRight => TextDirection::DownLeftToRight,
             TextVert::Horz | TextVert::Stacked => TextDirection::Horizontal,
         }
     }
@@ -230,7 +242,7 @@ pub struct RowProps {
     /// Don't let the row break across pages.
     pub cant_split: bool,
     /// Table properties this row overrides (`w:tblPrEx`, ECMA-376 §17.4.61): width, alignment,
-    /// indent, borders, shading, layout and cell margins. `Some` when the file has the element.
+    /// indent, borders, shading, layout and cell margins. Its `fmt_change` stores `w:tblPrExChange`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exceptions: Option<Box<TableProps>>,
     /// Grid columns skipped before the row's first cell (`w:gridBefore`), and the preferred
@@ -248,6 +260,24 @@ pub struct RowProps {
     /// Tracked formatting change (`w:trPrChange`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fmt_change: Option<Box<PropChange<RowProps>>>,
+    /// Tracked row insertion (`w:ins` in `w:trPr`), a document revision index.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ins: Option<u32>,
+    /// Tracked row deletion (`w:del` in `w:trPr`), a document revision index.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub del: Option<u32>,
+}
+
+impl RowProps {
+    pub(crate) fn without_revisions(mut self) -> Self {
+        self.ins = None;
+        self.del = None;
+        self.fmt_change = None;
+        if let Some(ex) = self.exceptions.as_deref_mut() {
+            ex.fmt_change = None;
+        }
+        self
+    }
 }
 
 fn is_zero(v: &u32) -> bool {
@@ -304,6 +334,12 @@ pub struct CellProps {
     /// none).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picture: Option<Box<CellPicture>>,
+    /// Tracked cell insertion (`w:cellIns`), a document revision index.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ins: Option<u32>,
+    /// Tracked cell deletion (`w:cellDel`), a document revision index.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub del: Option<u32>,
 }
 
 /// A cell's background picture: drawn at its own size where `align` puts it, tiled, or stretched
@@ -335,6 +371,13 @@ pub enum PictureRepeat {
 }
 
 impl CellProps {
+    pub(crate) fn without_revisions(mut self) -> Self {
+        self.ins = None;
+        self.del = None;
+        self.fmt_change = None;
+        self
+    }
+
     /// Resolve top, left, bottom and right margins against the current table defaults.
     /// A complete override takes precedence over per-side overrides.
     pub fn resolved_margins(&self, defaults: [f32; 4]) -> [f32; 4] {

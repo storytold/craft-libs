@@ -20,23 +20,64 @@ fn title_note_remains_accessible_when_the_row_is_narrow() {
 }
 
 #[trial]
-fn framed_actions_leave_command_parts_as_tall_as_the_row() {
+fn a_content_sized_title_row_reserves_its_actions_without_eliding() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::sections::{HeaderAction, HeaderStrength, QuietTitleRow, TitleRow};
+    let mut fixture = Fixture::new(|ui| {
+        TitleRow::new("Properties").strength(HeaderStrength::Quiet).fill(false).actions([HeaderAction::Close]).show(ui);
+    });
+    let mut definitions = craft_ui::fonts::deflated_default_definitions();
+    for face in definitions.font_data.values_mut() {
+        std::sync::Arc::make_mut(face).tweak.y_offset = 6.0;
+    }
+    craft_ui::fonts::load(fixture.ctx(), definitions);
+    fixture.root_value(QuietTitleRow::Text).text_size(craft_theme::TextSize::Large).settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "Properties" && !run.elided), "the title fits beside its action at its measured width");
+    let title = fixture.by_role(Role::HEADING).first().map(|node| node.rect).expect("the title is accessible");
+    let close = fixture.by_label("Close").expect("the close action").rect;
+    assert!(close.left() >= title.left(), "the action stays inside the title row");
+}
+
+/// In either action look an action part is a square, so its hover fill and edge read as one; a command part keeps the
+/// row's height.
+#[trial]
+fn action_parts_are_square_and_command_parts_as_tall_as_the_row() {
     use craft_ui::contract::Show as _;
     use craft_ui::runtime::commands::EditCommands;
-    use craft_ui::sections::{HeaderAction, HeaderCommand, HeaderStrength, TitleRow};
-    let mut fixture = Fixture::new(|ui| {
-        TitleRow::new("Plain")
-            .strength(HeaderStrength::Heading)
-            .framed_actions(true)
-            .actions([HeaderAction::Close])
-            .commands([HeaderCommand::new(craft_behavior::IconId::new("undo"), EditCommands::Undo)])
-            .show(ui);
-    });
-    fixture.settle();
-    let close = fixture.by_label("Close").expect("the close action").rect;
-    let command = fixture.by_role(Role::BUTTON).into_iter().map(|node| node.rect).find(|rect| *rect != close).expect("the command part");
-    assert!((close.width() - close.height()).abs() < 0.5, "the action part is square: {close:?}");
-    assert!(command.height() > command.width() + 0.5, "the command part keeps the row's height: {command:?}");
+    use craft_ui::sections::{HeaderAction, HeaderCommand, HeaderStrength, TitleActionLook, TitleRow};
+    for look in [TitleActionLook::Plain, TitleActionLook::Framed] {
+        let mut fixture = Fixture::new(move |ui| {
+            TitleRow::new("Plain")
+                .strength(HeaderStrength::Heading)
+                .action_look(look)
+                .actions([HeaderAction::Close])
+                .commands([HeaderCommand::new(craft_behavior::IconId::new("undo"), EditCommands::Undo)])
+                .show(ui);
+        });
+        fixture.settle();
+        let close = fixture.by_label("Close").expect("the close action").rect;
+        let command = fixture.by_role(Role::BUTTON).into_iter().map(|node| node.rect).find(|rect| *rect != close).expect("the command part");
+        assert!((close.width() - close.height()).abs() < 0.5, "{look:?}: the action part is square: {close:?}");
+        assert!(command.height() > command.width() + 0.5, "{look:?}: the command part keeps the row's height: {command:?}");
+    }
+}
+
+/// The deprecated `framed_actions` setter still picks the look: `true` outlines the action, `false` leaves it bare.
+#[trial]
+#[allow(deprecated, reason = "checks the deprecated setter still maps to the action looks")]
+fn the_deprecated_framed_actions_setter_picks_the_action_look() {
+    use craft_theme::Variant;
+    use craft_ui::contract::Show as _;
+    use craft_ui::sections::{HeaderAction, HeaderStrength, TitleRow};
+    for framed in [false, true] {
+        let mut fixture = Fixture::new(move |ui| {
+            TitleRow::new("Grid").strength(HeaderStrength::Heading).framed_actions(framed).actions([HeaderAction::Close]).show(ui);
+        });
+        fixture.settle();
+        let styles = fixture.styles_of(std::any::type_name::<craft_ui::buttons::IconButton<'static>>());
+        let outlined = styles.iter().any(|style| style.variant == Variant::SECONDARY);
+        assert_eq!(outlined, framed, "framed_actions({framed}) outlines the close action only when true");
+    }
 }
 
 fn panel(titled: bool) -> Fixture {
@@ -156,4 +197,51 @@ fn the_first_section_under_a_heading_quiet_title_draws_no_rule() {
     let one = rules(&["Transform"], QuietHeader::Heads);
     assert!(one < rules(&["Transform"], QuietHeader::Ruled), "no rule between the heading title and the first section");
     assert!(rules(&["Transform", "Appearance"], QuietHeader::Heads) > one, "a section after another still stands under its rule");
+}
+
+/// A titled panel's header row stands centered between the panel's top edge and the rule under it, and the header keeps
+/// the height one padding and its row give it: the padding splits evenly above and under the row.
+#[trial]
+fn a_ruled_panel_header_stands_centred_between_the_top_edge_and_its_rule() {
+    use craft_ui::contract::Show as _;
+    use craft_ui::display::Text;
+    use craft_ui::sections::HeaderAction;
+    let mut fixture = Fixture::new(|ui| {
+        Panel::new("Layers").titled().actions([HeaderAction::Close]).show(ui, |ui, _| {
+            Text::new("body").show(ui);
+        });
+    });
+    fixture.settle().record_paint();
+    fixture.frame(Vec::new());
+    let row = fixture.by_role(Role::HEADING).first().map(|node| node.rect).expect("the title row");
+    let panel = fixture
+        .by_role(Role::GROUP)
+        .into_iter()
+        .map(|node| node.rect)
+        .filter(|rect| rect.contains_rect(row))
+        .min_by(|a, b| a.area().total_cmp(&b.area()))
+        .expect("the panel");
+    let mut thin = Vec::new();
+    for clipped in fixture.take_paint().map(|paint| paint.shapes).unwrap_or_default() {
+        collect_thin(clipped.shape, row, &mut thin);
+    }
+    let rule = thin.into_iter().min_by(|a, b| a.top().total_cmp(&b.top())).expect("the rule under the header");
+    let (above, below) = (row.top() - panel.top(), rule.top() - row.bottom());
+    assert!((above - below).abs() <= 0.5, "the row stands centered between the top edge and the rule: {above} above, {below} below");
+    // The panel's padding, as its body text stands in from its start edge.
+    let pad = fixture.texts().iter().find(|run| run.text == "body").expect("the body text").rect.left() - panel.left();
+    let header = rule.top() - panel.top();
+    assert!((header - (pad + row.height())).abs() <= 0.5, "the header is one padding and its row high: {header} against {pad} + {row:?}");
+}
+
+/// The thin shapes as wide as half of `row` or more that lie under it: the rules.
+fn collect_thin(shape: egui::Shape, row: egui::Rect, out: &mut Vec<egui::Rect>) {
+    if let egui::Shape::Vec(shapes) = shape {
+        shapes.into_iter().for_each(|shape| collect_thin(shape, row, out));
+        return;
+    }
+    let bounds = shape.visual_bounding_rect();
+    if bounds.is_positive() && bounds.height() <= 2.5 && bounds.width() >= row.width() / 2.0 && bounds.top() >= row.bottom() - 0.5 {
+        out.push(bounds);
+    }
 }

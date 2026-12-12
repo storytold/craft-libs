@@ -671,9 +671,6 @@ pub struct ListRow<'a> {
     pub(super) label_rect: Rect,
     /// Where the label's text is painted this pass: inside `label_rect`, as wide as the text.
     pub(super) name_rect: Rect,
-    /// The lead fill resolved during paint, when the row's state is available.
-    pub(super) lead_fill: Option<craft_theme::Rgba>,
-    pub(super) lead_focus_bounds: Option<egui::Rect>,
     /// The placed rect of each cell node, by the node's part: the access step reads them as the cells' bounds.
     pub(super) cell_bounds: Vec<(PartRef, Rect)>,
 }
@@ -683,6 +680,12 @@ impl ListRow<'_> {
     /// (`ContextMenuRequest::part`) from one asked for on the row by it.
     pub fn disclosure_part() -> PartRef {
         show::DISCLOSURE.into()
+    }
+
+    /// The row part its leading icon is: a host tells a menu asked for on an icon that stands in for a thumbnail
+    /// (`ContextMenuRequest::part`) from one asked for on the row by it.
+    pub fn icon_part() -> PartRef {
+        show::ICON.into()
     }
 }
 
@@ -814,8 +817,6 @@ impl<'a> ListRow<'a> {
             menu: None,
             label_rect: Rect::NOTHING,
             name_rect: Rect::NOTHING,
-            lead_fill: None,
-            lead_focus_bounds: None,
             cell_bounds: Vec::new(),
         }
         .label(label)
