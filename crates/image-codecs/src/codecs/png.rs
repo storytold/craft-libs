@@ -1923,6 +1923,20 @@ pub fn encode_indexed(
     dpi: Option<(f32, f32)>,
     stereo: Option<PngStereo>,
 ) -> Result<Vec<u8>, CodecError> {
+    encode_indexed_with_icc((width, height), indices, palette, transparent, dpi, stereo, None)
+}
+
+/// Like [`crate::encode_png_indexed`], with `(width, height)` and an optional RGB ICC profile
+/// describing the palette colours (`iCCP`, PNG Third Edition §11.3.2.3). `None` omits the profile.
+pub fn encode_indexed_with_icc(
+    (width, height): (u32, u32),
+    indices: &[u8],
+    palette: &[[u8; 3]],
+    transparent: Option<u8>,
+    dpi: Option<(f32, f32)>,
+    stereo: Option<PngStereo>,
+    icc: Option<&[u8]>,
+) -> Result<Vec<u8>, CodecError> {
     if width == 0 || height == 0 || indices.len() != width as usize * height as usize {
         return Err(CodecError::InvalidImage("index data does not match the size".into()));
     }
@@ -1932,6 +1946,7 @@ pub fn encode_indexed(
     let mut info = png::Info::with_size(width, height);
     info.color_type = png::ColorType::Indexed;
     info.bit_depth = png::BitDepth::Eight;
+    info.icc_profile = icc.map(std::borrow::Cow::Borrowed);
     info.palette = Some(palette.iter().flatten().copied().collect::<Vec<u8>>().into());
     if let Some(t) = transparent.filter(|&t| usize::from(t) < palette.len()) {
         let mut trns = vec![255u8; usize::from(t) + 1];
@@ -2229,6 +2244,24 @@ mod indexed_tests {
         assert_eq!(px.data()[11], 0, "transparent entry");
         assert!(encode_indexed(3, 2, &[9; 6], &pal, None, None, None).is_err());
         assert!(encode_indexed(3, 3, &idx, &pal, None, None, None).is_err());
+    }
+
+    #[test]
+    fn png8_preserves_the_profile_and_palette_metadata() {
+        let pal = [[16, 32, 48], [64, 80, 96]];
+        let idx = [0, 1];
+        let dpi = Some((144.0, 72.0));
+        let profile = b"synthetic palette profile\0\x80";
+        let write = |icc| encode_indexed_with_icc((2, 1), &idx, &pal, Some(1), dpi, None, icc).unwrap();
+        assert_eq!(write(None), encode_indexed(2, 1, &idx, &pal, Some(1), dpi, None).unwrap());
+
+        let bytes = write(Some(profile.as_slice()));
+        let reader = png::Decoder::new(Cursor::new(&bytes)).read_info().unwrap();
+        assert_eq!(reader.info().icc_profile.as_deref(), Some(profile.as_slice()));
+        assert_eq!(palette(&bytes).unwrap(), Some(PngPalette { colors: pal.to_vec(), transparent: Some(1) }));
+        let dims = reader.info().pixel_dims.unwrap();
+        assert_eq!(dims.unit, png::Unit::Meter);
+        assert_eq!(Some((dpi_of_ppm(dims.xppu), dpi_of_ppm(dims.yppu))), dpi);
     }
 
     fn png(color: png::ColorType, trns: Option<&[u8]>) -> Vec<u8> {
