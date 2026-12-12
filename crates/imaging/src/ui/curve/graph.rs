@@ -408,6 +408,7 @@ pub struct CurveGraph<'a> {
     max_points: usize,
     /// How many input levels a moved point keeps between it and a neighbour that is already at
     /// least that far off; see [`CurveRules::min_gap`].
+    #[prop(quantity = "input levels")]
     min_gap: f32,
     /// The interpolation of the curve through its points.
     #[prop]
@@ -494,14 +495,6 @@ impl<'a> CurveGraph<'a> {
     #[must_use]
     pub fn levels(mut self, levels: u32) -> Self {
         self.levels = levels.max(1) as f32;
-        self
-    }
-
-    /// A moved point keeps `gap` input levels (at least 1.0) between it and a neighbour that is
-    /// already at least that far off.
-    #[must_use]
-    pub fn min_gap(mut self, gap: f32) -> Self {
-        self.min_gap = gap.max(1.0);
         self
     }
 

@@ -124,7 +124,8 @@ pub struct CurveEditor<'a> {
     max_points: usize,
     /// How many input levels a moved point keeps between it and a neighbour that is already at
     /// least that far off: the Curves dialog passes [`MIN_GAP`](CurveRules::MIN_GAP), and a plain
-    /// editor keeps the one-level default.
+    /// editor keeps the one-level default. [`CurveRules::min_gap`] holds it at one level or more.
+    #[prop(quantity = "input levels")]
     min_gap: f32,
     /// The interpolation of the curve through its points.
     #[prop(func = "Fn(&[[f32; 2]]) -> Vec<f32>")]
@@ -205,13 +206,6 @@ impl<'a> CurveEditor<'a> {
     /// The top level of input and output.
     pub fn levels(mut self, levels: u32) -> Self {
         self.levels = levels.max(1);
-        self
-    }
-
-    /// A moved point keeps `gap` input levels (at least 1.0) between it and a neighbour that is
-    /// already at least that far off; the fields show the same bounds.
-    pub fn min_gap(mut self, gap: f32) -> Self {
-        self.min_gap = gap.max(1.0);
         self
     }
 
