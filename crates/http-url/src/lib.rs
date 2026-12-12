@@ -107,7 +107,8 @@ impl Url {
                 None => (authority.to_string(), None),
             }
         };
-        let port = match port {
+        // An empty port (`host:`) is the scheme's default (RFC 3986 sections 3.2.3 and 6.2.3).
+        let port = match port.filter(|p| !p.is_empty()) {
             Some(p) if p.bytes().all(|b| b.is_ascii_digit()) => p.parse::<u16>().ok().filter(|p| *p != 0).ok_or_else(|| bad("bad port"))?,
             Some(_) => return Err(bad("bad port")),
             None if tls => 443,
@@ -274,6 +275,19 @@ mod tests {
         }
         assert!(Url::parse("http://a.test/").unwrap().join("http://example.com:+80/x").is_err());
         assert_eq!(Url::parse("http://example.com:80/x").unwrap().port, 80);
+    }
+
+    #[test]
+    fn empty_port_is_the_scheme_default() {
+        for (with_colon, without) in [
+            ("http://example.com:/a", "http://example.com/a"),
+            ("https://example.com:/", "https://example.com/"),
+            ("http://[::1]:/x", "http://[::1]/x"),
+        ] {
+            assert_eq!(Url::parse(with_colon).unwrap(), Url::parse(without).unwrap(), "{with_colon}");
+        }
+        let base = Url::parse("https://a.test/").unwrap();
+        assert_eq!(base.join("https://b.test:/x").unwrap(), base.join("https://b.test/x").unwrap());
     }
 
     #[test]
