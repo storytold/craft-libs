@@ -279,12 +279,16 @@ impl Import<'_> {
     }
 
     /// Text, with ODF's white-space rule: runs collapse to one space, none at a paragraph's start.
+    /// [`Options::keep_white_space`] keeps it as written instead.
     fn append(&mut self, text: &str) -> Result<(), Error> {
         if !self.captures_text() {
             return Ok(());
         }
         let max = self.options.max_cell_text;
         let Some(cell) = self.cell.as_mut() else { return Ok(()) };
+        if self.options.keep_white_space {
+            return push_text(&mut cell.cell.text, text, max);
+        }
         for ch in text.chars() {
             if matches!(ch, ' ' | '\t' | '\n' | '\r') {
                 cell.pending_space = cell.paragraph_started;
