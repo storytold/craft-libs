@@ -3957,6 +3957,7 @@ dependencies = [
  "wasm-bindgen-test",
  "web-sys",
  "web-time",
+ "winapi-util",
  "windows",
  "wl-clipboard-rs",
  "x11rb",
