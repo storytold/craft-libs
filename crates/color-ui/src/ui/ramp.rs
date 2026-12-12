@@ -196,6 +196,11 @@ struct Spot {
 #[derive(Clone, Copy, Default)]
 struct LastPick(Option<Spot>);
 
+/// The spot a drag on the bar last previewed. It becomes the [`LastPick`] once the drag ends with the host still holding
+/// its colour; a drag the host cancelled (Escape restores the colour from before it) leaves the last pick as it was.
+#[derive(Clone, Copy, Default)]
+struct PreviewPick(Option<Spot>);
+
 /// Whether `a` and `b` are the same colour in 8-bit RGB.
 fn same_color(a: Srgba, b: Srgba) -> bool {
     let step = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as i32;
@@ -523,8 +528,9 @@ impl Component for ColorRamp<'_> {
                 Some(at.pick)
             });
             cursor = picked.unwrap_or(cursor);
-            let last = cx.memory::<LastPick>().0;
-            cx.memory::<LastPick>().0 = spot.or(last);
+            if spot.is_some() {
+                cx.memory::<PreviewPick>().0 = spot;
+            }
         } else if let PressPhase::Release { pos, click: true, .. } = press.phase
             && primary(&press)
         {
@@ -558,8 +564,18 @@ impl Component for ColorRamp<'_> {
             cx.set(RampPick::new(color, other));
         }
         cx.memory::<Cursor>().0 = Some(cursor);
+        let preview = cx.memory::<PreviewPick>().0;
+        if !running && let Some(spot) = preview {
+            // The drag is over: its last preview is the pick when the host still holds that colour, and nothing when the
+            // host cancelled the drag and restored the colour from before it.
+            cx.memory::<PreviewPick>().0 = None;
+            if self.mark_of(spot, ends).is_some() {
+                cx.memory::<LastPick>().0 = Some(spot);
+            }
+        }
+        let preview = cx.memory::<PreviewPick>().0;
         let last = cx.memory::<LastPick>().0;
-        self.mark = last.and_then(|spot| self.mark_of(spot, ends));
+        self.mark = preview.or(last).and_then(|spot| self.mark_of(spot, ends));
         self.cursor = cursor;
         let mut cache = std::mem::take(cx.memory::<Cache>());
         self.colors = self.colors(&mut cache, ends);
