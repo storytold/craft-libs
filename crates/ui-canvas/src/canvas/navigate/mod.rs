@@ -225,8 +225,6 @@ pub(crate) struct TouchpadGlide {
 impl TouchpadGlide {
     /// Seconds of the gesture the lift speed is measured over.
     const WINDOW: f64 = 0.1;
-    /// A lift this long after the last motion is a finger that stopped first: no glide.
-    const STILL: f64 = 0.05;
     /// The glide slows by `e` every this many seconds.
     const TAU: f32 = 0.35;
     /// Below this speed (points per second) a lift does not glide.
@@ -258,21 +256,30 @@ impl TouchpadGlide {
             Some((at, sum)) if *at == now => *sum += delta,
             _ => self.samples.push((now, delta)),
         }
-        self.samples.retain(|(at, _)| now - at <= Self::WINDOW);
+        // A sample's delta covers the interval since its predecessor. Keep the start of the interval
+        // that crosses the window boundary, even if a single frame took longer than the window.
+        let expired = self.samples.partition_point(|(at, _)| now - at > Self::WINDOW);
+        self.samples.drain(..expired.saturating_sub(1));
     }
 
     /// The finger's speed as it lifted at `now`, or zero when it should not glide.
     fn lift_velocity(&self, now: f64) -> Vec2 {
-        let recent: Vec<&(f64, Vec2)> = self.samples.iter().filter(|(at, _)| now - at <= Self::WINDOW).collect();
-        let (Some(first), Some(last)) = (recent.first(), recent.last()) else { return Vec2::ZERO };
-        let span = (last.0 - first.0) as f32;
-        if recent.len() < 2 || span <= 0.0 || now - last.0 > Self::STILL {
+        let Some(&(first, _)) = self.samples.first() else { return Vec2::ZERO };
+        let start = first.max(now - Self::WINDOW);
+        if now <= start {
             return Vec2::ZERO;
         }
-        // Each sample is the motion since the pass before it, so the first one's motion happened before the span
-        // starts.
-        let moved = recent.iter().skip(1).fold(Vec2::ZERO, |sum, (_, d)| sum + *d);
-        let v = moved / span;
+        // Average over the time up to lift, including time spent still. Count only the part of
+        // each frame's motion inside the window, so a long frame is neither lost nor counted in full.
+        let mut moved = Vec2::ZERO;
+        for pair in self.samples.windows(2) {
+            let (from, _) = pair[0];
+            let (to, delta) = pair[1];
+            if to > start && to > from {
+                moved += delta * ((to - from.max(start)) / (to - from)) as f32;
+            }
+        }
+        let v = moved / (now - start) as f32;
         if !v.is_finite() || v.length() < Self::START_SPEED {
             return Vec2::ZERO;
         }
@@ -296,6 +303,10 @@ impl TouchpadGlide {
             WheelPhase::Move => self.push(now, wheel.scroll),
             WheelPhase::End => {
                 if glide {
+                    // This pass can contain the final moves and the zero-distance lift together.
+                    if wheel.scroll != Vec2::ZERO {
+                        self.push(now, wheel.scroll);
+                    }
                     self.velocity = self.lift_velocity(now);
                     self.at = now;
                 }

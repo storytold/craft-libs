@@ -107,25 +107,44 @@ fn glide_rig(touchpad_glide: bool) -> (Fixture, Rc<Cell<CanvasView>>) {
     (fixture, view)
 }
 
-/// A two-finger swipe that scrolls the view `per_frame` points a frame toward the document's right edge over five
-/// frames, and lifts `pause` seconds after the last motion. The content follows the delta, so a leftward delta moves
-/// the view right.
-fn swipe(fixture: &mut Fixture, per_frame: f32, pause: f64) {
-    let event = |phase: TouchPhase, dx: f32| egui::Event::MouseWheel {
+/// A touchpad step toward the document's right edge. The content follows the delta.
+fn swipe_step(phase: TouchPhase, dx: f32) -> egui::Event {
+    egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
         delta: Vec2::new(-dx, 0.0),
         phase,
         modifiers: Modifiers::NONE,
         source: egui::MouseWheelSource::Trackpad,
-    };
-    fixture.frame(vec![event(TouchPhase::Start, per_frame)]);
+    }
+}
+
+/// A two-finger swipe that scrolls `per_frame` points a frame for five frames and lifts `pause` seconds later.
+fn swipe(fixture: &mut Fixture, per_frame: f32, pause: f64) {
+    fixture.frame(vec![swipe_step(TouchPhase::Start, per_frame)]);
     for _ in 0..4 {
-        fixture.frame(vec![event(TouchPhase::Move, per_frame)]);
+        fixture.frame(vec![swipe_step(TouchPhase::Move, per_frame)]);
     }
     if pause > 0.0 {
         fixture.advance(pause);
     }
-    fixture.frame(vec![event(TouchPhase::End, 0.0)]);
+    fixture.frame(vec![swipe_step(TouchPhase::End, 0.0)]);
+}
+
+#[trial]
+fn a_touchpad_swipe_glides_when_the_last_moves_share_the_lift_frame_or_span_a_long_frame() {
+    use TouchPhase::{End, Move, Start};
+    for (case, delay, movement, release) in [
+        ("the last moves share the lift frame", 0.025, 1.0, vec![swipe_step(Move, 14.0), swipe_step(Move, 12.0), swipe_step(End, 0.0)]),
+        ("one long frame contains most of the swipe", 0.09, 60.0, vec![swipe_step(End, 0.0)]),
+    ] {
+        let (mut fixture, view) = glide_rig(true);
+        fixture.frame(vec![swipe_step(Start, 3.0)]);
+        fixture.advance(delay).frame(vec![swipe_step(Move, movement)]);
+        fixture.advance(0.03).frame(release);
+        let lifted = view.get().center.x;
+        fixture.idle(2);
+        assert!(view.get().center.x > lifted, "{case} should keep scrolling after lift");
+    }
 }
 
 #[trial]
