@@ -2421,6 +2421,7 @@ dependencies = [
 name = "craft-develop"
 version = "0.1.0"
 dependencies = [
+ "craft-cms",
  "craft-color",
  "craft-color-transform",
  "craft-crop-geom",

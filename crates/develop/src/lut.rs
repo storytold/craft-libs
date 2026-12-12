@@ -146,6 +146,33 @@ mod tests {
     }
 
     #[test]
+    fn profile_rows_and_domains_match_cms() {
+        // Distinct bounds on each channel expose both transposed rows and a lost domain.
+        let text = format!("DOMAIN_MIN -1 2 4\nDOMAIN_MAX 1 6 12\n{}", cube(|[r, g, b]| [b, r, g], 2));
+        let lut = Lut3d::parse_cube(&text).unwrap();
+        let shared = craft_cms::lutfile::parse_cube_3d(&text, 256).unwrap();
+        assert_eq!(lut.title, shared.title);
+        assert_eq!(lut.size, shared.size);
+        assert_eq!(lut.data, shared.data);
+        assert_eq!(lut.domain_min, shared.domain_min);
+        assert_eq!(lut.domain_max, shared.domain_max);
+        // Red is a quarter of the way through its domain, green halfway, blue above the maximum.
+        assert_eq!(lut.apply([-0.5, 4.0, 16.0]), [1.0, 0.25, 0.5]);
+    }
+
+    #[test]
+    fn profile_size_limit_matches_cms() {
+        // An empty table at the limit reaches the row-count check without allocating 256³ rows.
+        for (size, reason) in [(1, "out of range"), (256, "16777216"), (257, "out of range")] {
+            let header = format!("LUT_3D_SIZE {size}");
+            let local = Lut3d::parse_cube(&header).unwrap_err();
+            let shared = craft_cms::lutfile::parse_cube_3d(&header, 256).unwrap_err();
+            assert!(local.contains(reason), "{header}: {local}");
+            assert!(shared.to_string().contains(reason), "{header}: {shared}");
+        }
+    }
+
+    #[test]
     fn non_finite_entries_rejected() {
         let bad_line = |body: &str| {
             let e = Lut3d::parse_cube(body).expect_err(body);

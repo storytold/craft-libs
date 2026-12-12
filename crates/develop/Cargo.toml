@@ -23,6 +23,7 @@ serde_json = { workspace = true }
 rayon = { workspace = true }
 
 [dev-dependencies]
+craft-cms = { workspace = true }
 craft-render-parity = { workspace = true }
 craft-testkit = { workspace = true }
 proptest = { workspace = true }
