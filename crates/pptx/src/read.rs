@@ -58,6 +58,10 @@ pub struct Imp<'a> {
     /// Whether a part has relationships of its own, by normalized part name: looked up once
     /// however many embedded objects point at the part.
     pub has_rels: HashMap<String, bool>,
+    /// Shape ids the slides read so far use. PowerPoint keeps a shape id unique within its slide
+    /// only; the model keeps it unique in the presentation, so a later slide's shape that repeats
+    /// one is given a fresh id (the slide's own references follow it through its [`shapes::IdCtx`]).
+    pub slide_shape_ids: HashSet<u32>,
     /// Warnings for content cut to fit a limit during import.
     pub warnings: Vec<String>,
 }
@@ -87,6 +91,7 @@ impl<'a> Imp<'a> {
             tag_bytes: 0,
             tags_capped: false,
             has_rels: HashMap::new(),
+            slide_shape_ids: HashSet::new(),
             warnings: vec![],
         }
     }
@@ -1195,7 +1200,7 @@ fn read_slide(imp: &mut Imp, part: &Part, doc: &Doc, id: SlideId, layout: Layout
         color_map: color_map_override(root),
         ..Default::default()
     };
-    let mut ctx = shapes::IdCtx::default();
+    let mut ctx = shapes::IdCtx { used: std::mem::take(&mut imp.slide_shape_ids), ..Default::default() };
     if let Some(csld) = root.child(Local("cSld")) {
         s.name = csld.attr_local("name").unwrap_or("").to_string();
         s.tags = tags(imp, part, csld);
@@ -1218,6 +1223,7 @@ fn read_slide(imp: &mut Imp, part: &Part, doc: &Doc, id: SlideId, layout: Layout
     if let Some(ext) = root.child(Local("extLst")).filter(|e| !has_rel_refs(e)) {
         s.raw_ext = Some(ext.elements().map(|e| part.keep(e)).collect());
     }
+    imp.slide_shape_ids = ctx.used;
     s
 }
 
