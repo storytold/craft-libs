@@ -77,8 +77,25 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let overlay = if restores { Overlay::popover().dismiss(Dismiss::new().focus_left(true).enter(true)) } else { Overlay::popover() };
         // A restoring slider's pointer lands on the commit decimals the field rounds its value to, so the value the field
         // gives back is the one the drag proposed and the drag runs on; off that grid the slider would take the rounded
-        // value for the host changing it under the drag and end the drag after its first step.
-        let grid = places.filter(|_| restores).map(|places| self.to_stored(10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX))));
+        // value for the host changing it under the drag and end the drag after its first step. Step stops that lie on
+        // that grid already land there, so the slider keeps them: the slider's stops are multiples of a positive step
+        // from the lower bound, and the upper bound, whichever way round the range is written. A step's distance from the
+        // grid adds up over its stops, so the step has to lie on the grid closely enough that its farthest stop does too,
+        // and the slider computes each stop from the lower bound, which costs a few units in the last place of the
+        // range's largest bound.
+        let on_grid = |value: f64, grid: f64| ((value / grid).round() * grid - value).abs() <= grid * 1e-9;
+        let stops_on = |grid: f64| {
+            step.is_some_and(|step| {
+                let stops = ((range.end() - range.start()).abs() / step).ceil().max(1.0);
+                let rounding = 4.0 * f64::EPSILON * range.start().abs().max(range.end().abs());
+                let drift = ((step / grid).round() * grid - step).abs() * stops + rounding;
+                step.is_finite() && step > 0.0 && drift <= grid * 1e-9 && on_grid(*range.start(), grid) && on_grid(*range.end(), grid)
+            })
+        };
+        let grid = places
+            .filter(|_| restores)
+            .map(|places| self.to_stored(10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX))))
+            .filter(|grid| !stops_on(*grid));
         let edit = ui.show(popup, overlay, |ui, _| {
             let slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone());
             let slider = match grid {
