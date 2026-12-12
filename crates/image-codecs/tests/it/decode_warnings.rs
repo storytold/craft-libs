@@ -640,6 +640,33 @@ fn damaged_png_image_data_stays_an_error() {
         assert_eq!(got.as_ref().ok().map(|img| img.warnings.clone()), cut_ok.then(|| vec![PNG_TRUNCATED]), "filter {filter} in the cut row");
     }
 
+    // png holds back inflated output (here it stops at row 504 on some cuts), so it can stop rows
+    // short of what a cut file holds: a bad filter byte in a row past the last one png delivered is
+    // damage too.
+    let mut rows: Vec<Vec<u8>> = (0..600).map(|_| [&[0][..], &[1; 64]].concat()).collect();
+    rows[510][0] = 9;
+    let bad_at = 510 * 65;
+    for level in [1, 6, 9] {
+        use std::io::Write;
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(level));
+        z.write_all(&rows.concat()).unwrap();
+        let ihdr = [&64u32.to_be_bytes()[..], &600u32.to_be_bytes(), &[8, 0, 0, 0, 0]].concat();
+        let idat_chunk = png_chunk(b"IDAT", &z.finish().unwrap());
+        let bad = [&b"\x89PNG\r\n\x1a\n"[..], &png_chunk(b"IHDR", &ihdr), &idat_chunk, &png_chunk(b"IEND", &[])].concat();
+        let (at, len) = idat(&bad);
+        let mut errors = 0;
+        for n in 1..len {
+            let mut inflate = flate2::Decompress::new(true);
+            let _ = inflate.decompress(&bad[at..at + n], &mut vec![0; 1 << 20], flate2::FlushDecompress::None);
+            let holds_bad_row = inflate.total_out() > bad_at;
+            match decode(&bad[..at + n]) {
+                Ok(_) => assert!(!holds_bad_row, "level {level}, cut at {n}: the bad filter byte passed as truncation"),
+                Err(_) => errors += 1,
+            }
+        }
+        assert!(errors > 0 && errors < len - 1, "level {level}: {errors} of {} cuts fail", len - 1);
+    }
+
     // Ten rows in a stored block, then a block of the reserved type, cut off after it.
     let rows = png_rows(64, 0, 8, 5);
     let raw = rows[..10].concat();

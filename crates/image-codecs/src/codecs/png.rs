@@ -43,30 +43,47 @@ fn idat_bytes(b: &[u8]) -> u64 {
     idat_chunks(b).map(|c| c.len() as u64).sum()
 }
 
-/// The decompressed image data's byte at `at` (the filter byte of a row the file was cut off in),
-/// if the file holds it. png checks a row's filter byte only once the row is whole.
-fn inflated_byte(b: &[u8], at: u64) -> Result<Option<u8>, CodecError> {
-    let mut z = flate2::Decompress::new(true);
+/// Refuses a bad filter byte at `from` or any later row start (every `row_len` bytes of the
+/// inflated image data, up to `end`) that the file holds. png checks a row's filter byte only once
+/// it delivers the whole row, and it holds back inflated output, so a file cut off inside its
+/// image data may hold rows (or a row's start) past the last one png delivered.
+fn check_cut_filters(b: &[u8], from: u64, row_len: u64, end: u64) -> Result<(), CodecError> {
+    // Raw deflate past the 2-byte zlib header (png accepted it to deliver a row), so the Adler-32,
+    // which png ignores, is not checked either.
+    let (mut z, mut header) = (flate2::Decompress::new(false), 2usize);
     let mut scratch = vec![0; 32 * 1024];
-    for mut input in idat_chunks(b) {
-        while !input.is_empty() {
+    let mut next = from;
+    for chunk in idat_chunks(b) {
+        let skip = header.min(chunk.len());
+        header -= skip;
+        let mut input = chunk.get(skip..).unwrap_or_default();
+        // Until the inflater makes no progress: this also drains output it holds once the input is used up.
+        loop {
             let (before_in, before_out) = (z.total_in(), z.total_out());
-            // Never inflate past `at`, so the byte at `at` is the last one written.
-            let room = usize::try_from(at.saturating_add(1).saturating_sub(before_out)).unwrap_or(usize::MAX).min(scratch.len());
+            if before_out >= end {
+                return Ok(());
+            }
+            let room = usize::try_from(end - before_out).unwrap_or(usize::MAX).min(scratch.len());
             let out = scratch.get_mut(..room).unwrap_or_default();
             let status = z.decompress(input, out, flate2::FlushDecompress::None).map_err(err)?;
-            let wrote = usize::try_from(z.total_out().saturating_sub(before_out)).unwrap_or(0);
-            if z.total_out() > at {
-                return Ok(wrote.checked_sub(1).and_then(|i| scratch.get(i).copied()));
+            while next < z.total_out() {
+                let i = usize::try_from(next.saturating_sub(before_out)).unwrap_or(usize::MAX);
+                if let Some(&filter @ 5..) = scratch.get(i) {
+                    return Err(err(format!("unknown filter method {filter} in the image data the file is cut off in")));
+                }
+                next = next.saturating_add(row_len.max(1));
             }
-            let read = usize::try_from(z.total_in().saturating_sub(before_in)).unwrap_or(0);
-            if status == flate2::Status::StreamEnd || (read == 0 && wrote == 0) {
-                return Ok(None);
-            }
+            let read = usize::try_from(z.total_in().saturating_sub(before_in)).unwrap_or(usize::MAX);
             input = input.get(read..).unwrap_or_default();
+            if status == flate2::Status::StreamEnd {
+                return Ok(());
+            }
+            if read == 0 && z.total_out() == before_out {
+                break;
+            }
         }
     }
-    Ok(None)
+    Ok(())
 }
 
 /// The most bytes `idat` bytes of zlib data can inflate to, with the 1 MiB of slack
@@ -495,10 +512,8 @@ impl<B: AsRef<[u8]>> PngDecodeRows<B> {
                         // draws it; damaged data (deflate, filter, checksum) stays an error.
                         Err(png::DecodingError::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof && self.rows > 0 => {
                             let row_len = self.reader.info().raw_row_length_from_width(self.width) as u64;
-                            let filter_at = (self.rows as u64).saturating_mul(row_len);
-                            if let Some(filter @ 5..) = inflated_byte(self.bytes.as_ref(), filter_at)? {
-                                return Err(err(format!("unknown filter method {filter} in the row the file is cut off in")));
-                            }
+                            let (from, end) = ((self.rows as u64).saturating_mul(row_len), (self.height as u64).saturating_mul(row_len));
+                            check_cut_filters(self.bytes.as_ref(), from, row_len, end)?;
                             row.fill(0);
                             self.truncated = true;
                         }
