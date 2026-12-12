@@ -372,6 +372,12 @@ Breaking (migrate as shown):
 - `Drawing::left_out` (`LeftOut`) counts the objects left out by kind (text, bitmaps, linked groups, other) and the clipping containers
   that lost what they clip. A `Drawing` written as a struct literal adds `left_out: LeftOut::default()`.
 
+### craft-drawingml
+
+- `wordart`: WordArt styles as app-neutral data (`styles()`, `style(id)`): fill, line, shadow, glow and
+  reflection in theme-colour slots, with an optional preset text warp. The eight styles are WordCraft's
+  table, so WordCraft and DeckCraft can share one gallery (craft-libs#3114).
+
 ### craft-dwg
 
 - Updated the DWG bridge to `acadrust` 0.6.9 from the storytold/acadrust fork, pinned to the

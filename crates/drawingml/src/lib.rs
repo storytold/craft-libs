@@ -9,6 +9,7 @@
 //! - [`preset`]: outlines of the preset shapes (`a:prstGeom`), by their file names.
 //! - [`custgeom`]: custom geometry (`a:custGeom`), with the shape guide formulas.
 //! - [`warp`]: preset text warps (`a:prstTxWarp`).
+//! - [`wordart`]: named WordArt styles as theme-colour data.
 //! - The model: [`style`] (colour references, fills, lines, effects), [`text`] (text bodies,
 //!   paragraphs, runs), [`table`], [`chart`] with [`numfmt`] (number format codes), [`theme`]
 //!   (colour, font and format schemes) and [`diagram`] (SmartArt outlines). Media are named by
@@ -37,6 +38,7 @@ pub mod style;
 pub mod table;
 pub mod text;
 pub mod theme;
+pub mod wordart;
 pub mod write;
 pub mod xmlx;
 
