@@ -247,20 +247,27 @@ also reads a `dvcC`, `dvvC` or `dvwC` box into `VideoParams::dolby_vision`, a `D
   there is a base layer and its compatibility ID is HDR10 (1), SDR (2), HLG (4) or Ultra HD
   Blu-ray HDR (6). Profile 5 (ID 0) has no such base layer.
 - `DolbyVisionConfig::new` builds a version 1.0 record for a new stream: 24 bytes, zero after the
-  compatibility ID, in `dvcC` up to profile 7, `dvvC` for 8 to 10 and `dvwC` above. Entries built
-  with the `SampleEntry` constructors have no Dolby Vision configuration. An encode that copies a
-  demuxed entry's `VideoParams` must set `dolby_vision` to `None`, or it claims metadata the new
-  stream does not carry.
+  compatibility ID, in `dvcC` for profiles 0 to 7, `dvvC` for 8 to 10 and 20, and `dvwC` for 11
+  to 19, as the sources below assign them. Profiles no document assigns (21 and up) go in `dvwC`.
+  Entries built with the `SampleEntry` constructors have no Dolby Vision configuration. An encode
+  that copies a demuxed entry's `VideoParams` must set `dolby_vision` to `None`, or it claims
+  metadata the new stream does not carry.
 
 Sources: the profiles and compatibility IDs are from Dolby's public *Dolby Vision Profiles and
 Levels* (version 1.5, December 2024). The box and sample entry types, and the entry each Dolby
 Vision type is derived from, are from the MP4 registration authority (mp4ra.org). Dolby's
-specification of Dolby Vision in ISO BMFF was not publicly readable, so the fields read are the
-ones confirmed by real files: an iPhone recording's 24-byte `dvvC` (profile 8, level 4, RPU and
-base layer present, compatibility ID 4) and the records ffmpeg writes. ffmpeg puts profiles 4, 5
-and 7 in `dvcC`, 8, 9 and 10 in `dvvC` and 11 and 20 in `dvwC`, and `DolbyVisionConfig::new`
-follows that split. RPU parsing and enhancement layers are not supported. Matroska keeps the same
-record in a block addition mapping, which the Matroska reader reads (see [`matroska`](#matroska)).
+current specification of Dolby Vision in ISO BMFF was not publicly readable, so the fields read are
+the ones confirmed by real files: an iPhone recording's 24-byte `dvvC` (profile 8, level 4, RPU
+and base layer present, compatibility ID 4) and the records ffmpeg writes. Which box carries
+which profiles is from the Matroska codec registry, draft-ietf-cellar-codec-21 (October 2026)
+§6.2.7 to §6.2.9, citing Dolby's *Dolby Vision Streams Within the ISO Base Media File Format*
+(7 November 2023): `dvcC` for profiles 0 to 7, `dvvC` "for Dolby Vision profiles 8 to 10
+inclusive and 20" (§6.2.8), and `dvwC` for 11 to 19. Dolby's earlier version 2.0 (December
+2017), §3.1, puts every profile above 7 in `dvvC`. ffmpeg differs for profile 20: it puts
+profiles 4, 5 and 7 in `dvcC`, 8, 9 and 10 in `dvvC` and 11 and 20 in `dvwC`. The reader takes
+any of the three boxes for any profile, so ffmpeg's files read too. RPU parsing and enhancement layers are not supported.
+Matroska keeps the same record in a block addition mapping, which the Matroska reader reads
+(see [`matroska`](#matroska)).
 
 #### Robustness
 The parser does not panic on malformed input; every error comes back as an `Error`. Table counts are
