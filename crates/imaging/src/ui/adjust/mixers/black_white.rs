@@ -152,3 +152,44 @@ impl<'a> BlackWhiteEditor<'a> {
         BlackWhiteOutput { edit: lifted(edit, shown.output), pick_color, auto }
     }
 }
+
+craft_ui::words! {
+    struct PresetWords {
+        options: "adjust.blackWhitePresetOptions" = "Preset Options";
+        save: "adjust.blackWhiteSavePreset" = "Save Preset";
+        load: "adjust.blackWhiteLoadPreset" = "Load Preset";
+        delete: "adjust.blackWhiteDeleteCurrentPreset" = "Delete Current Preset";
+    }
+}
+
+impl BlackWhiteEditor<'_> {
+    /// Shows the gear button beside the host's Preset field and reports the chosen action.
+    /// The host enables Delete only when a user preset can be removed.
+    pub fn preset_options(ui: &mut Ui, can_delete: bool) -> Option<crate::ui::adjust::BlackWhitePresetAction> {
+        use craft_behavior::IconId;
+        use craft_ui::buttons::IconButton;
+        use craft_ui::contract::overlay::opened_from;
+        use craft_ui::contract::{Entry, PopupKind, Trigger};
+        use craft_ui::menu::Menu;
+        use craft_ui::runtime::env::Env;
+        use craft_ui::runtime::memory::sub;
+
+        use crate::ui::adjust::BlackWhitePresetAction::{Delete, Load, Save};
+
+        let words = Env::of(ui).words::<PresetWords>();
+        let gear_id = sub(ui.scope_id(), "black-white-preset-options");
+        let gear = IconButton::new(IconId::new("settings"))
+            .id(gear_id)
+            .label(words.options.clone())
+            .popup(PopupKind::Menu)
+            .expanded(opened_from(ui.ctx(), gear_id))
+            .show(ui);
+        let entries = [
+            Entry::new(Save, words.save.clone()),
+            Entry::new(Load, words.load.clone()),
+            Entry::separator(),
+            Entry::new(Delete, words.delete.clone()).enabled(can_delete),
+        ];
+        Menu::new(words.options.clone()).opened_by(&gear.response, Trigger::Press).pick(ui, &entries).picked
+    }
+}
