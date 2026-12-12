@@ -11,6 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_behavior::EditEvent;
+use craft_behavior::codec::{Codec, NumberCodec};
 use craft_text::ui::DocUnit;
 use craft_text::ui::character::{CharacterChange, CharacterControls, CharacterValues, ParagraphValues};
 use craft_text::ui::type_bar::{TypeBar, TypeBarChange};
@@ -72,6 +73,14 @@ fn panel_sizes(edits: &RefCell<Vec<EditEvent<CharacterChange>>>) -> Vec<f32> {
             _ => None,
         })
         .collect()
+}
+
+/// `n` written as the field writes a points number: the env's decimal mark with ASCII digits, at `decimals`, all of
+/// them when `fixed`, else without trailing zeros.
+fn written(ui: &egui::Ui, n: f64, decimals: usize, fixed: bool) -> String {
+    let codec = NumberCodec::new(Env::of(ui).units().reader(Some(UnitKind::Points)), decimals);
+    let codec = if fixed { codec.fixed() } else { codec };
+    codec.format(&Some(n))
 }
 
 /// Select all in the field and type `text`, committing with Enter.
@@ -158,7 +167,7 @@ fn the_size_field_paints_the_kept_minimum_and_not_zero() {
                 shown_size.set(*size);
             }
         }
-        *shown_expected.borrow_mut() = Env::of(ui).units().number_ungrouped(0.01, 2..=2);
+        *shown_expected.borrow_mut() = written(ui, 0.01, 2, true);
     });
     fixture.room(vec2(1200.0, 200.0));
     fixture.idle(10);
@@ -197,7 +206,9 @@ fn a_clamped_size_is_reported_in_the_unit_the_field_shows() {
     let places = *report.decimals.end();
     assert_eq!(report.decimals, places..=places, "both ends are named at one count of decimals");
     assert!(places >= 3, "at least the unit's own decimals: {places}");
-    assert!((start * 10f64.powi(places as i32)).round() != 0.0, "the minimum does not write as 0 at {places} decimals: {start}");
+    let shown_min = (start * 10f64.powi(places as i32)).round() / 10f64.powi(places as i32);
+    assert!(shown_min > 0.0, "the minimum does not write as 0 at {places} decimals: {start}");
+    assert!(shown_min >= start * (1.0 - 1e-9), "the written minimum ({shown_min}) is not below the range it names ({start})");
     assert!(!report.whole, "the ends are fractions, so a message built on this data does not say whole numbers");
 }
 
@@ -212,9 +223,8 @@ fn a_whole_size_paints_without_trailing_zeros() {
         let character = CharacterValues { size: Some(12.0), ..Default::default() };
         let paragraph = ParagraphValues::default();
         let _ = TypeBar::new(&character, &paragraph, &families, &styles).show(ui);
-        let units = Env::of(ui).units();
-        *shown_whole.borrow_mut() = units.number_ungrouped(12.0, 0..=2);
-        *shown_padded.borrow_mut() = units.number_ungrouped(12.0, 2..=2);
+        *shown_whole.borrow_mut() = written(ui, 12.0, 2, false);
+        *shown_padded.borrow_mut() = written(ui, 12.0, 2, true);
     });
     fixture.room(vec2(1200.0, 200.0));
     fixture.idle(10);
