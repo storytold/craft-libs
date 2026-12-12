@@ -19,48 +19,8 @@ pub struct Lut3d {
 impl Lut3d {
     /// Parse a `.cube` file.
     pub fn parse_cube(text: &str) -> Result<Lut3d, String> {
-        let (mut size, mut title) = (0usize, None);
-        let (mut min, mut max) = ([0.0f32; 3], [1.0f32; 3]);
-        let mut data = Vec::new();
-        let three = |rest: &str| -> Option<[f32; 3]> {
-            let v: Vec<f32> = rest.split_whitespace().filter_map(|x| x.parse().ok()).collect();
-            (v.len() == 3 && v.iter().all(|x| x.is_finite())).then(|| [v[0], v[1], v[2]])
-        };
-        for line in text.lines() {
-            let l = line.trim();
-            if l.is_empty() || l.starts_with('#') {
-                continue;
-            }
-            if let Some(r) = l.strip_prefix("TITLE") {
-                title = Some(r.trim().trim_matches('"').to_string());
-            } else if let Some(r) = l.strip_prefix("LUT_3D_SIZE") {
-                size = r.trim().parse().map_err(|_| format!("bad LUT_3D_SIZE `{}`", r.trim()))?;
-                if !(2..=256).contains(&size) {
-                    return Err(format!("LUT_3D_SIZE {size} out of range"));
-                }
-            } else if l.starts_with("LUT_1D_SIZE") {
-                return Err("1D LUTs are not supported (only 3D .cube files)".into());
-            } else if let Some(r) = l.strip_prefix("DOMAIN_MIN") {
-                min = three(r).ok_or("bad DOMAIN_MIN")?;
-            } else if let Some(r) = l.strip_prefix("DOMAIN_MAX") {
-                max = three(r).ok_or("bad DOMAIN_MAX")?;
-            } else if l.starts_with(|c: char| c.is_ascii_alphabetic()) {
-                // a data line of `nan` / `inf` starts with a letter too: it is bad data, not a keyword
-                if l.split_whitespace().next().is_some_and(|w| w.parse::<f32>().is_ok()) {
-                    return Err(format!("bad line `{l}`"));
-                }
-                // other keywords (LUT_IN_VIDEO_RANGE…) are ignored
-            } else {
-                data.push(three(l).ok_or_else(|| format!("bad line `{l}`"))?);
-            }
-        }
-        if size == 0 {
-            return Err("not a 3D .cube LUT (no LUT_3D_SIZE)".into());
-        }
-        if data.len() != size * size * size {
-            return Err(format!("expected {} entries, found {}", size * size * size, data.len()));
-        }
-        Ok(Lut3d { size, data, domain_min: min, domain_max: max, title })
+        let profile = craft_cms::lutfile::parse_cube_3d_legacy(text, 256).map_err(|e| e.0)?;
+        Ok(Self { size: profile.size, data: profile.data, domain_min: profile.domain_min, domain_max: profile.domain_max, title: profile.title })
     }
 
     /// Look up `c` (trilinear).
@@ -169,6 +129,19 @@ mod tests {
             let shared = craft_cms::lutfile::parse_cube_3d(&header, 256).unwrap_err();
             assert!(local.contains(reason), "{header}: {local}");
             assert!(shared.to_string().contains(reason), "{header}: {shared}");
+        }
+    }
+
+    #[test]
+    fn profile_skips_text_but_requires_exactly_three_finite_numbers() {
+        let profile = |row: &str| format!("DOMAIN_MIN -1 extra 0 0\nLUT_3D_SIZE 2\n{row}\n{}", "0 0 0\n".repeat(7));
+        let text = profile("0 extra 1 2");
+        let lut = Lut3d::parse_cube(&text).unwrap();
+        assert_eq!(lut.domain_min, [-1.0, 0.0, 0.0]);
+        assert_eq!(lut.data[0], [0.0, 1.0, 2.0]);
+        assert!(craft_cms::lutfile::parse_cube_3d(&text, 256).is_err());
+        for row in ["0 extra 1", "0 extra 1 2 3", "0 NaN 1 2", "0 1 inf"] {
+            assert!(Lut3d::parse_cube(&profile(row)).is_err(), "{row}");
         }
     }
 

@@ -201,7 +201,24 @@ pub struct Cube3d {
 /// consumer retains its existing policy for equal or reversed endpoints.
 /// Numeric fields must consist of exactly three finite numbers (never silently skip tokens).
 pub fn parse_cube_3d(text: &str, max_size: usize) -> Result<Cube3d, LutError> {
-    let p = read_cube(text, CubeMode::Profile(max_size))?;
+    parse_profile(text, max_size, Tokens::Strict)
+}
+
+/// Read a legacy develop profile. Only use for consumers that historically skipped
+/// nonnumeric words in rows and domains. All numeric fields still have to be finite,
+/// with exactly three per triplet. The same size and allocation limits apply.
+pub fn parse_cube_3d_legacy(text: &str, max_size: usize) -> Result<Cube3d, LutError> {
+    parse_profile(text, max_size, Tokens::SkipText)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tokens {
+    Strict,
+    SkipText,
+}
+
+fn parse_profile(text: &str, max_size: usize, tokens: Tokens) -> Result<Cube3d, LutError> {
+    let p = read_cube(text, CubeMode::Profile(max_size, tokens))?;
     if p.size3 == 0 {
         return err("not a 3D .cube LUT (no LUT_3D_SIZE)");
     }
@@ -257,7 +274,7 @@ pub fn parse_cube_tables(text: &str) -> Result<CubeTables, LutError> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CubeMode {
     Baked,
-    Profile(usize),
+    Profile(usize, Tokens),
     Tables,
 }
 
@@ -273,26 +290,32 @@ struct CubeRows {
     rows: Vec<[f32; 3]>,
 }
 
-fn cube_triplet(text: &str) -> Result<[f32; 3], LutError> {
-    let mut it = text.split_whitespace();
+fn cube_triplet(text: &str, tokens: Tokens) -> Result<[f32; 3], LutError> {
     let mut row = [0.0; 3];
-    for value in &mut row {
-        *value = it.next().and_then(|s| s.parse::<f32>().ok()).filter(|v| v.is_finite()).ok_or_else(|| LutError(format!("bad line `{text}`")))?;
+    let mut fields = row.iter_mut();
+    let bad = || LutError(format!("bad line `{text}`"));
+    for word in text.split_whitespace() {
+        match word.parse::<f32>() {
+            Ok(v) if v.is_finite() => *fields.next().ok_or_else(bad)? = v,
+            Err(_) if tokens == Tokens::SkipText => {}
+            _ => return Err(bad()),
+        }
     }
-    if it.next().is_some() {
-        return err(format!("bad line `{text}`"));
+    if fields.next().is_some() {
+        return Err(bad());
     }
     Ok(row)
 }
 
 fn read_cube(text: &str, mode: CubeMode) -> Result<CubeRows, LutError> {
     let (limit, mut row_limit) = match mode {
-        CubeMode::Profile(n) if (2..=256).contains(&n) => (n, n.pow(3)),
-        CubeMode::Profile(_) => return err("3D profile size limit must be in 2..=256"),
+        CubeMode::Profile(n, _) if (2..=256).contains(&n) => (n, n.pow(3)),
+        CubeMode::Profile(_, _) => return err("3D profile size limit must be in 2..=256"),
         CubeMode::Baked => (MAX_SIZE, 256usize.pow(3)),
         CubeMode::Tables => (256, 0),
     };
-    let profile = matches!(mode, CubeMode::Profile(_));
+    let tokens = if let CubeMode::Profile(_, tokens) = mode { tokens } else { Tokens::Strict };
+    let profile = matches!(mode, CubeMode::Profile(_, _));
     let mut p = CubeRows { max: [1.0; 3], ..Default::default() };
     for raw in text.lines() {
         let line = if profile { raw.trim() } else { raw.split('#').next().unwrap_or("").trim() };
@@ -341,8 +364,8 @@ fn read_cube(text: &str, mode: CubeMode) -> Result<CubeRows, LutError> {
                     return err("1D LUT exceeds row budget");
                 }
             }
-            "DOMAIN_MIN" => p.min = cube_triplet(rest).map_err(|_| LutError("bad DOMAIN_MIN".into()))?,
-            "DOMAIN_MAX" => p.max = cube_triplet(rest).map_err(|_| LutError("bad DOMAIN_MAX".into()))?,
+            "DOMAIN_MIN" => p.min = cube_triplet(rest, tokens).map_err(|_| LutError("bad DOMAIN_MIN".into()))?,
+            "DOMAIN_MAX" => p.max = cube_triplet(rest, tokens).map_err(|_| LutError("bad DOMAIN_MAX".into()))?,
             "LUT_3D_INPUT_RANGE" | "LUT_1D_INPUT_RANGE" if !profile => {
                 let mut it = rest.split_whitespace();
                 let min = it.next().and_then(|s| s.parse::<f32>().ok());
@@ -367,7 +390,7 @@ fn read_cube(text: &str, mode: CubeMode) -> Result<CubeRows, LutError> {
                 let numeric = key.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+' || c == '.');
                 let nonfinite = key.parse::<f32>().is_ok();
                 if numeric || nonfinite || (mode != CubeMode::Baked && !key.starts_with(|c: char| c.is_ascii_alphabetic())) {
-                    let row = cube_triplet(line)?;
+                    let row = cube_triplet(line, tokens)?;
                     if mode == CubeMode::Tables && p.rows.is_empty() {
                         row_limit = p.size1 + p.size3.pow(3);
                     }

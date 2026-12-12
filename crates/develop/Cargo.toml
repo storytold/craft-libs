@@ -11,6 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+craft-cms = { workspace = true }
 craft-color = { workspace = true }
 craft-color-transform = { workspace = true }
 craft-crop-geom = { workspace = true }
@@ -23,7 +24,6 @@ serde_json = { workspace = true }
 rayon = { workspace = true }
 
 [dev-dependencies]
-craft-cms = { workspace = true }
 craft-render-parity = { workspace = true }
 craft-testkit = { workspace = true }
 proptest = { workspace = true }
