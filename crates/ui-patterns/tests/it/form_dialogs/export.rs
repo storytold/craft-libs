@@ -62,7 +62,10 @@ fn actual_pixels_requires_full_output_for_the_current_request() {
     fixture.room(Vec2::new(1440.0, 1000.0));
     host.borrow_mut().open(HostedExportAs::new("Poster", document(), ExportOptions::default()));
     fixture.settle();
-    let revision = host.borrow_mut().get_mut::<HostedExportAs>().unwrap().wanted_preview().unwrap().revision;
+    let take_preview_request = || host.borrow_mut().get_mut::<HostedExportAs>().unwrap().wanted_preview();
+    let revision = take_preview_request().expect("the initial preview request").revision;
+    fixture.settle();
+    assert!(take_preview_request().is_none(), "an unchanged form has no new preview request");
     let set_preview = |state| host.borrow_mut().get_mut::<HostedExportAs>().unwrap().set_preview(state);
     let texture = |size| PreviewState::Ready(egui::load::SizedTexture::new(egui::TextureId::Managed(1), size));
     set_preview(ExportPreview::new(revision, texture(egui::vec2(300.0, 200.0))));
@@ -82,7 +85,10 @@ fn actual_pixels_requires_full_output_for_the_current_request() {
     fixture.click(&fit).settle();
 
     let width = fixture.by_label("Width").expect("export width");
-    fixture.click(&width).key(Key::A, Modifiers::COMMAND).type_text("600").key(Key::Tab, Modifiers::NONE).settle();
+    fixture.click(&width).settle().key(Key::A, Modifiers::COMMAND).type_text("600").key(Key::Tab, Modifiers::NONE).settle();
+    let edited = take_preview_request().expect("the edit requests a fresh preview");
+    assert!(edited.revision > revision);
+    assert_eq!(edited.options.output_size(document()).width, 600);
     assert!(fixture.by_label("Actual Pixels").is_none(), "the previous answer no longer describes the output");
 }
 

@@ -300,12 +300,17 @@ impl<'a> ExportAsDialog<'a> {
                 Stack::new().sizing(Sizing::FillHeight).scroll(Scroll::vertical()).id_salt("settings").show(ui, |ui, _| {
                     FieldGroup::new(words.title.clone()).show(ui, |ui, _| pass.settings(ui, values, &mut held));
                 });
-                *wanted.borrow_mut() = held.revisions.request(values);
                 Stack::new().fill().id_salt("preview").show(ui, |ui, _| pass.preview(ui, values, &mut held));
             });
             let exportable = folder_export || values.scale_all.len() <= 1;
             if !exportable {
                 Text::new(words.folder_needed.clone()).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
+            }
+            // The layout can measure the row again. Publish the revision from the live form pass.
+            if !crate::runtime::measure::active(ui.ctx())
+                && let Some(request) = held.revisions.request(values)
+            {
+                *wanted.borrow_mut() = Some(request);
             }
             *form.memory::<Held>() = held;
             *latest.borrow_mut() = Some(values.clone());
@@ -962,6 +967,7 @@ impl Pass<'_> {
                     let size = options.output_size(self.source);
                     shown.output_pixels
                         && shown.revision == held.revisions.revision
+                        && held.revisions.requested.as_ref() == Some(options)
                         && texture.size == egui::vec2(size.width as f32, size.height as f32)
                 } else {
                     false
