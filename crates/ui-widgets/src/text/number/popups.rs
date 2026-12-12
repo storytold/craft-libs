@@ -150,28 +150,23 @@ struct Presets<'a> {
     labels: &'a [Label],
 }
 
-/// Whether every value a slider stepping by `step` over `range` lands on lies on multiples of `grid`: the step is a
-/// usable one at least a grid wide, both ends lie on the grid, the step's error on it, summed over the stops of the
-/// range, stays far below a grid's width, and a value the step snapping keeps because it lies near a stop passes for
-/// that stop.
+/// Whether every value a slider stepping by `step` over `range` lands on passes for a multiple of `grid`: the step is
+/// a usable one at least a grid wide, and the farthest such a value can lie from the grid passes for no distance at
+/// all. That distance adds up the ends' distance from the grid, the step's, once for each stop of the range, and the
+/// window near a stop in which the step snapping keeps a value as it is.
 fn stops_on_grid(step: f64, range: &RangeInclusive<f64>, grid: f64) -> bool {
-    const TOLERANCE: f64 = 1e-9;
     // How near a stop, in steps, `craft_behavior::snap_to_step` keeps a value as it is.
     const NEAR_STOP: f64 = 1e-9;
+    if !(step.is_finite() && step > 0.0 && grid.is_finite() && grid > 0.0) || (step / grid).round() < 1.0 {
+        return false;
+    }
     let off = |value: f64| {
         let ticks = value / grid;
-        (ticks - ticks.round()).abs()
+        (ticks - ticks.round()).abs() * grid
     };
     let stops = ((range.end() - range.start()).abs() / step).max(1.0);
-    step.is_finite()
-        && step > 0.0
-        && grid.is_finite()
-        && grid > 0.0
-        && (step / grid).round() >= 1.0
-        && off(*range.start()) < TOLERANCE
-        && off(*range.end()) < TOLERANCE
-        && off(step) * stops < TOLERANCE
-        && craft_behavior::same_in_f32(0.0, NEAR_STOP * step)
+    let farthest = off(*range.start()).max(off(*range.end())) + off(step) * stops + NEAR_STOP * step;
+    craft_behavior::same_in_f32(0.0, farthest)
 }
 
 impl DisplayOrder<usize> for Presets<'_> {
