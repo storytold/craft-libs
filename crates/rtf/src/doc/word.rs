@@ -228,6 +228,7 @@ impl Reader {
             "clvertalc" => self.def_cur.valign = Some(VAlign::Center),
             "clvertalb" => self.def_cur.valign = Some(VAlign::Bottom),
             "clcbpat" => self.def_cur.shading = self.colors.get(pv.max(0) as usize).copied().flatten(),
+            "cbpat" => self.st.shading = self.cbpat_shading(pv),
             "sb" => self.st.sb = Some(pv),
             "sa" => self.st.sa = Some(pv),
             "sl" => self.st.sl = Some(pv),
@@ -436,6 +437,7 @@ impl Reader {
                         *def = StyleDef::default();
                     }
                     "sbasedon" => def.based_on = Some(value),
+                    "cbpat" => def.shading = Some(value),
                     "b" => def.bold = Some(on),
                     "i" => def.italic = Some(on),
                     "fs" => def.size = (value > 0).then(|| (value as f32 / 2.0).clamp(1.0, 1638.0)),
