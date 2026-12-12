@@ -40,7 +40,8 @@ pub struct KeyRole {
     /// plain Delete and Backspace; with a modifier held they are the app's.
     pub nudge: bool,
     /// A canvas with a view or a stop in its body: Page Up and Page Down with Cmd (Ctrl off macOS) scroll the view
-    /// sideways, as Photoshop's do, instead of switching pages.
+    /// sideways, as Photoshop's do, instead of switching pages, and Home and End with Cmd (Ctrl off macOS) are
+    /// moves with `lead`, outside a text role. Alt with Home and End is the app's there.
     pub document: bool,
     /// Typed letters reach the component as `Intent::Text` (type-ahead).
     pub type_ahead: bool,
@@ -144,7 +145,8 @@ impl KeyRole {
         self
     }
 
-    /// Cmd (Ctrl off macOS) turns the page moves sideways: a document canvas.
+    /// A document canvas: Cmd (Ctrl off macOS) is the `lead` of the page moves, which turns them sideways, and of Home
+    /// and End outside a text role, where Alt leaves them to the app.
     pub const fn document(mut self, on: bool) -> Self {
         self.document = on;
         self
@@ -390,6 +392,10 @@ fn movement(mac: bool, key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
     // The Control key on macOS belongs to the OS (Ctrl+arrow switches spaces).
     let mac_control = mac && mods.ctrl;
     let plain_alt_free = !mods.alt || (mac && by_word);
+    // Home and End on a document canvas: Cmd (Ctrl off macOS) is the `lead` that takes the view to the overscroll
+    // limits, and Alt is the app's, as with the page moves. In a text field, on the canvas or not, and everywhere else,
+    // Cmd+Home and Cmd+End are not moves on macOS.
+    let ends_move = if role.document && !role.text { !mods.alt } else { !(mac && mods.cmd) };
     match key {
         Key::Left | Key::Right if mac && mods.cmd && !mods.alt => {
             moved(if key == Key::Left { NavMove::Start } else { NavMove::End }, Granularity::Line)
@@ -401,7 +407,7 @@ fn movement(mac: bool, key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
         }
         Key::Up if !mods.alt => moved(NavMove::Up, Granularity::Unit),
         Key::Down if !mods.alt => moved(NavMove::Down, Granularity::Unit),
-        Key::Home | Key::End if !mac || !mods.cmd => {
+        Key::Home | Key::End if ends_move => {
             let by = if mods.cmd { Granularity::Document } else { Granularity::Line };
             moved(if key == Key::Home { NavMove::Start } else { NavMove::End }, by)
         }

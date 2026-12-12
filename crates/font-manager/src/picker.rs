@@ -72,6 +72,8 @@ craft_ui::words! {
         filtering_variable: "fontPicker.filteringVariable" = "Variable fonts";
         filtering_favorites: "fontPicker.filteringFavorites" = "Favorites";
         filtering_similar: "fontPicker.filteringSimilar" = "Similar fonts";
+        /// A chosen Appearance property in the active filters, as `{property}: {value}`.
+        filtering_property: template "fontPicker.filteringProperty" = "{property}: {value}";
         sample: "fontPicker.sample" = "Sample";
         /// The name of the preview banner, with `{family}` for the family it shows.
         preview_of: template "fontPicker.previewOf" = "Font preview: {family}";
@@ -102,6 +104,7 @@ craft_ui::words! {
         format_variable: "fontPicker.formatVariable" = "Variable";
         served: "fontPicker.served" = "Not installed";
         all_scripts: "fontPicker.allScripts" = "All Scripts";
+        no_indic_preset: "fontPicker.noIndicPreset" = "No Indic preset";
         script_filter: "fontPicker.scriptFilter" = "Script";
         script_latin: "fontPicker.scriptLatin" = "Latin";
         script_east_asian: "fontPicker.scriptEastAsian" = "East Asian";
@@ -116,6 +119,13 @@ craft_ui::words! {
         script_telugu: "fontPicker.scriptTelugu" = "Telugu";
         script_kannada: "fontPicker.scriptKannada" = "Kannada";
         script_malayalam: "fontPicker.scriptMalayalam" = "Malayalam";
+        indic_fonts: "fontPicker.indicFonts" = "Indic fonts";
+        indic_noto_sans_devanagari: "fontPicker.indicNotoSansDevanagari" = "Noto Sans - Devanagari";
+        indic_noto_serif_devanagari: "fontPicker.indicNotoSerifDevanagari" = "Noto Serif - Devanagari";
+        indic_noto_sans_gujarati: "fontPicker.indicNotoSansGujarati" = "Noto Sans - Gujarati";
+        indic_noto_serif_gujarati: "fontPicker.indicNotoSerifGujarati" = "Noto Serif - Gujarati";
+        indic_noto_sans_south_indian: "fontPicker.indicNotoSansSouthIndian" = "Noto Sans - South Indian";
+        indic_noto_serif_south_indian: "fontPicker.indicNotoSerifSouthIndian" = "Noto Serif - South Indian";
         any_kind: "fontPicker.anyKind" = "Any Kind";
         font_technology: "fontPicker.fontTechnology" = "Font Technology";
         preview_size: "fontPicker.previewSize" = "Font Preview Size";
@@ -311,6 +321,58 @@ impl FontScript {
     ];
 }
 
+/// A quick filter for Noto Sans or Noto Serif families covering an Indic script group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum IndicFontPreset {
+    /// Noto Sans families covering Devanagari.
+    NotoSansDevanagari,
+    /// Noto Serif families covering Devanagari.
+    NotoSerifDevanagari,
+    /// Noto Sans families covering Gujarati.
+    NotoSansGujarati,
+    /// Noto Serif families covering Gujarati.
+    NotoSerifGujarati,
+    /// Noto Sans families covering a South Indian script.
+    NotoSansSouthIndian,
+    /// Noto Serif families covering a South Indian script.
+    NotoSerifSouthIndian,
+}
+
+impl IndicFontPreset {
+    /// Every preset, in display order.
+    pub const ALL: [IndicFontPreset; 6] = [
+        IndicFontPreset::NotoSansDevanagari,
+        IndicFontPreset::NotoSerifDevanagari,
+        IndicFontPreset::NotoSansGujarati,
+        IndicFontPreset::NotoSerifGujarati,
+        IndicFontPreset::NotoSansSouthIndian,
+        IndicFontPreset::NotoSerifSouthIndian,
+    ];
+
+    fn family_prefix(self) -> &'static str {
+        match self {
+            IndicFontPreset::NotoSansDevanagari | IndicFontPreset::NotoSansGujarati | IndicFontPreset::NotoSansSouthIndian => "Noto Sans",
+            IndicFontPreset::NotoSerifDevanagari | IndicFontPreset::NotoSerifGujarati | IndicFontPreset::NotoSerifSouthIndian => "Noto Serif",
+        }
+    }
+
+    pub(super) fn scripts(self) -> &'static [FontScript] {
+        const DEVANAGARI: &[FontScript] = &[FontScript::Devanagari];
+        const GUJARATI: &[FontScript] = &[FontScript::Gujarati];
+        const SOUTH_INDIAN: &[FontScript] = &[FontScript::Tamil, FontScript::Telugu, FontScript::Kannada, FontScript::Malayalam];
+        match self {
+            IndicFontPreset::NotoSansDevanagari | IndicFontPreset::NotoSerifDevanagari => DEVANAGARI,
+            IndicFontPreset::NotoSansGujarati | IndicFontPreset::NotoSerifGujarati => GUJARATI,
+            IndicFontPreset::NotoSansSouthIndian | IndicFontPreset::NotoSerifSouthIndian => SOUTH_INDIAN,
+        }
+    }
+
+    pub(super) fn family_matches(self, family: &str) -> bool {
+        family.get(..self.family_prefix().len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(self.family_prefix()))
+    }
+}
+
 /// A grade of a font property, from least to most: for weight light, regular and heavy; for width narrow, normal and
 /// wide; for height and contrast low, medium and high.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -460,6 +522,8 @@ pub struct FontFilters {
     pub similar: Option<String>,
     /// Only families whose regular face covers the script.
     pub script: Option<FontScript>,
+    /// The chosen Noto Indic family and script preset.
+    pub indic_preset: Option<IndicFontPreset>,
     /// Keys of the host family sets that are on; each keeps only its families.
     pub sets: Vec<String>,
     /// The Appearance filter.
@@ -474,6 +538,7 @@ impl FontFilters {
             || self.variable
             || self.similar.is_some()
             || self.script.is_some()
+            || self.indic_preset.is_some()
             || !self.sets.is_empty()
             || self.properties.any()
     }
@@ -1053,6 +1118,10 @@ pub struct FontPicker<'a> {
     #[style_key]
     #[prop]
     compact: bool,
+    /// The width the field asks for, in characters ([`width_chars`](Self::width_chars)); `None` keeps the bar or form
+    /// width.
+    #[style_key]
+    width_chars: Option<u16>,
 }
 
 /// How many times a closed [`FontPicker`] built its stop list on `ctx`, for regression trials.
@@ -1104,10 +1173,22 @@ impl<'a> FontPicker<'a> {
             current_host: None,
             host_picked: None,
             compact: false,
+            width_chars: None,
         }
         .label(label)
         .tooltip(Word::keyed("fontPicker.search", "Search and select fonts"))
         .enabled(catalog.is_ready())
+    }
+
+    /// The width the closed field asks for, in characters: `chars` times the width of a `0` in the body face, plus the
+    /// field's padding (`FieldStyle::chars_width`), so it follows the text size and the face. Its adornments sit within
+    /// that width. It is the width the field asks for, not a fixed one: a row that lacks room still narrows it, never
+    /// below the theme's shortest field length (`size.length.short`), and a request below that length holds the field at
+    /// it. Without it, bars keep their compact width and forms keep their usual width. `0` clears the request.
+    #[must_use]
+    pub fn width_chars(mut self, chars: u16) -> Self {
+        self.width_chars = (chars > 0).then_some(chars);
+        self
     }
 
     /// The adornments at the end of the field: the missing mark when `missing`, then the chevron. The mark is a glyph
@@ -1360,8 +1441,18 @@ pub struct FontPickerStyle {
     /// The list's sample height and family row height at each preview size, none first: the thumbnail sides
     /// (`size.thumb.*`) and the height of a list row holding one.
     pub(crate) samples: [Sample; 4],
-    /// The least width of the list's name column: [`NAME_SAMPLE`] in a row's text, the names the field holds.
+    /// The width of the list's name column: [`NAME_SAMPLE`] in a row's text, the names the field holds, with the
+    /// disclosure, the check and the format badge around it.
     pub(crate) name_column: f32,
+    /// The least the name column narrows to in a small window: `size.length.short` in place of the name.
+    pub(crate) least_name_column: f32,
+    /// The width of the list's star column: a toggle cell, a control and the inline gap.
+    pub(crate) star_column: f32,
+    /// The line the filter area keeps for what only an active filter shows, the toolbar's summary or the chip of Show
+    /// Similar Fonts: a control's height, which holds a line of text in every face and size.
+    pub(crate) kept_line: f32,
+    /// The gap between the menu's stacked rows: `space.gap.row`.
+    pub(crate) row_gap: f32,
 }
 
 /// The sample of a family row at one preview size: how high its band is, and how high the row holding it is.
@@ -1397,7 +1488,13 @@ impl Component for FontPicker<'_> {
         let field = FieldStyle::at(cx);
         let in_bar = cx.env::<InBar>().0;
         let ribbon = cx.env::<ControlPlace>() == ControlPlace::Ribbon;
-        let field = if key.compact || ribbon || in_bar { field.held_at(cx.tokens.size.length.field.sm) } else { field };
+        let field = if let Some(chars) = key.width_chars {
+            field.held_at(FieldStyle::chars_width(cx, chars))
+        } else if key.compact || ribbon || in_bar {
+            field.held_at(cx.tokens.size.length.field.sm)
+        } else {
+            field
+        };
         // The solid warning ink, pushed to the non-text minimum on the field: light themes' solids are paler than 3:1.
         let well = craft_theme::Rgba::from(cx.surface(SurfaceKind::Well).fill);
         let warn = cx.color(craft_theme::ensure_contrast(cx.tokens.color.status.warn.solid, well, craft_theme::non_text_contrast_min(cx.contrast())));
@@ -1411,8 +1508,25 @@ impl Component for FontPicker<'_> {
             sample(ThumbSize::Large, thumb.lg),
         ];
         let warning = Stateful::new(warn).off(States::new(warn, warn, warn, off));
-        let name_column = cx.text_width(craft_theme::TypeRole::Body, NAME_SAMPLE);
-        FontPickerStyle { surface: cx.field(), metrics: field.metrics(), field, warning, samples, name_column }
+        let control = cx.control();
+        // Around the name: the row's padding, the disclosure and the check before it, and the format badge after it.
+        let badge = cx.text_width(craft_theme::TypeRole::Body, FontFormat::Variable.badge());
+        let around = 2.0 * (control.pad_x + control.icon + control.gap) + control.gap + badge;
+        let name_column = around + cx.text_width(craft_theme::TypeRole::Body, NAME_SAMPLE);
+        let least_name_column = around + cx.tokens.size.length.short;
+        let star_column = control.height + control.gap;
+        FontPickerStyle {
+            surface: cx.field(),
+            metrics: field.metrics(),
+            field,
+            warning,
+            samples,
+            name_column,
+            least_name_column,
+            star_column,
+            kept_line: control.height,
+            row_gap: cx.tokens.space.gap.row,
+        }
     }
 
     /// The wheel steps the family through the list.
@@ -1433,7 +1547,7 @@ impl Component for FontPicker<'_> {
         // box at theirs: only its adornments count, and it shows the start of the name in the room it is given, so a
         // row keeps its label beside it and a property row keeps it in its value column.
         let least = cx.proposal == craft_behavior::Proposal::Min;
-        let widest = if compact {
+        let widest = if compact || self.width_chars.is_some() {
             let height = cx.field_text(&TextRun::new(if current.is_empty() { " " } else { current })).y;
             Vec2::new(cx.tokens.size.length.short, height)
         } else {
@@ -1442,7 +1556,18 @@ impl Component for FontPicker<'_> {
         };
         let name = cx.words::<FontPickerWords>().list.clone();
         let has_note = self.missing_face(current).is_some();
-        Vec2::new(widest.x + reserve(&cx.style.field, &[], &Self::trailing(name, has_note, cx.env.get())), widest.y)
+        let reserved = reserve(&cx.style.field, &[], &Self::trailing(name, has_note, cx.env.get()));
+        let text_width = if self.width_chars.is_some() {
+            // The held width includes the adornments and padding that the layout adds.
+            // Keep at least one glyph of text, even if the request is very narrow.
+            let width = cx.style.field.metrics().ideal_width;
+            let padding = cx.style.field.metrics().padding;
+            let glyph = cx.field_text(&TextRun::new("0")).x;
+            widest.x.min((width - padding.start - padding.end - reserved).max(glyph))
+        } else {
+            widest.x
+        };
+        Vec2::new(text_width + reserved, widest.y)
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {

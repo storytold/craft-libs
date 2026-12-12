@@ -531,6 +531,14 @@ pub(crate) fn root_input(ctx: &Context) -> RootInput {
         .unwrap_or_else(|| RootInput::of(&RootEnv::default()))
 }
 
+/// The command repeat override for the viewport receiving this pass's shortcuts.
+pub(crate) fn shortcut_repeat_ids(ctx: &Context, viewport: ViewportId) -> Option<Arc<[String]>> {
+    pass_state::with::<FrameState, _>(ctx, |state| {
+        let (target, ids) = state.input.as_ref()?.commands.shortcut_repeats.as_ref()?;
+        (*target == viewport).then(|| Arc::clone(ids))
+    })
+}
+
 /// The window in which the app's own egui code shows a modal this frame (`FrameInput::app_modal`), and the root frame
 /// that modal first showed in.
 pub(crate) fn app_modal(ctx: &Context) -> Option<(ViewportId, u64)> {

@@ -4,6 +4,30 @@ use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, vec2};
 
 #[trial]
+fn character_leading_accepts_its_own_display_unit() {
+    use craft_text::ui::{DocUnit, character::CharacterChange};
+    use craft_ui::runtime::env::UnitKind;
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc};
+
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let sink = edits.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { size: Some(18.0), leading: Some(Leading::Fixed(36.0)), ..CharacterValues::default() };
+        let output = CharacterControls::new("Character", &values, &[], &[])
+            .unit(DocUnit::new(UnitKind::Inches, 72.0))
+            .leading_unit(DocUnit::new(UnitKind::Millimetres, 72.0))
+            .show(ui);
+        sink.borrow_mut().extend(output.edits.iter().filter_map(|edit| edit.value().cloned()));
+    });
+    fixture.room(vec2(402.0, 800.0)).settle();
+    let leading = fixture.by_label("Leading").expect("the leading field");
+    fixture.click(&leading).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("25.4").key(Key::Enter, Modifiers::NONE).settle();
+    assert!(edits.borrow().contains(&CharacterChange::Leading(Leading::Fixed(72.0))));
+}
+
+#[trial]
 fn character_fields_are_readable_when_the_panel_is_narrowed() {
     let mut fixture = Fixture::new(|ui| {
         let values =
@@ -319,5 +343,42 @@ fn character_scale_menus_apply_the_selected_percentage() {
         let row = fixture.texts().iter().find(|run| run.text == "125").expect("125 percent preset").rect;
         fixture.click_at(row.center()).settle();
         assert!(picked.borrow().contains(&expected), "{label} applies the selected percentage");
+    }
+}
+
+/// #12081: the Character panel's colour well of a host whose target has no colour to change (a Type Mask edit in
+/// PhotoCraft). With the glyph named, the well reports no colour and its click still files a request that carries no
+/// colour; with none named, it keeps the colour it always showed.
+#[trial]
+fn a_well_named_a_glyph_shows_no_colour_and_still_files_its_request() {
+    use craft_behavior::IconId;
+    use craft_theme::Rgba;
+    use craft_ui::runtime::requests::ColorRequest;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    for glyph in [None, Some(IconId::new("question_mark"))] {
+        let asked: Rc<RefCell<Vec<ColorRequest>>> = Rc::default();
+        let sink = asked.clone();
+        let placeholder = glyph.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let values = CharacterValues { color: Some(Rgba([51, 102, 153, 255])), ..CharacterValues::default() };
+            let controls = CharacterControls::new("Character", &values, &[], &[]);
+            let controls = match placeholder.clone() {
+                Some(icon) => controls.color_placeholder(icon),
+                None => controls,
+            };
+            if let Some(request) = controls.show(ui).requests.take_color() {
+                sink.borrow_mut().push(request);
+            }
+        });
+        fixture.room(vec2(402.0, 900.0)).settle();
+        let well = fixture.by_label("Text color").expect("the colour well is shown");
+        let value = fixture.tree().value_of(well.node).map(str::to_owned);
+        assert_eq!(value.is_some(), glyph.is_none(), "only a well with no glyph names a colour: {glyph:?} {value:?}");
+        fixture.click(&well).idle(4);
+        let asked = asked.borrow();
+        assert_eq!(asked.len(), 1, "the click files one request either way: {glyph:?}");
+        assert_eq!(asked[0].color.is_some(), glyph.is_none(), "a placeholder well's request carries no colour: {glyph:?}");
     }
 }

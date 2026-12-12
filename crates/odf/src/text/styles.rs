@@ -280,6 +280,9 @@ struct StyleInfo {
     table_rel_width: Option<f32>,
     /// A table style's own space above and below (`fo:margin-top`, `fo:margin-bottom`), points.
     table_space: [Option<f32>; 2],
+    /// A table style's direction (§20.404.7 `style:writing-mode` of `style:table-properties`):
+    /// its columns run right to left (`rl-tb`) or left to right (`lr-tb`).
+    table_rtl: Option<bool>,
     /// A table-row style's `style:table-row-properties`: its height (`style:row-height`, exact)
     /// or least height (`style:min-row-height`), points.
     row_height: Option<(f32, bool)>,
@@ -620,11 +623,23 @@ pub(super) fn parse_border(v: &str) -> Option<Border> {
     any.then_some(b)
 }
 
-/// The properties element a table column's or row's `style:default-style` (of `family`) holds.
+/// The properties element a table's, table column's or row's `style:default-style` (of
+/// `family`) holds.
 fn table_default_props(family: Option<&str>) -> Option<&'static str> {
     match family {
+        Some("table") => Some("table-properties"),
         Some("table-column") => Some("table-column-properties"),
         Some("table-row") => Some("table-row-properties"),
+        _ => None,
+    }
+}
+
+/// The direction `style:table-properties` gives a table (§20.404.7 `style:writing-mode`): right
+/// to left (`rl-tb`) or left to right (`lr-tb`).
+fn table_rtl_of(a: &Attrs) -> Option<bool> {
+    match get(a, "style:writing-mode").map(str::trim) {
+        Some("rl-tb" | "rl") => Some(true),
+        Some("lr-tb" | "lr") => Some(false),
         _ => None,
     }
 }
@@ -688,6 +703,7 @@ fn style_child(name: &str, q: &str, a: &Attrs, s: &mut StyleInfo) -> bool {
                     *slot = Some(v.clamp(0.0, MAX_LEN));
                 }
             }
+            s.table_rtl = table_rtl_of(a).or(s.table_rtl);
         }
         "table-row-properties" => {
             s.table_background = table_background_of(a).or(s.table_background);
@@ -737,12 +753,13 @@ fn style_child(name: &str, q: &str, a: &Attrs, s: &mut StyleInfo) -> bool {
     true
 }
 
-/// The text direction a `style:writing-mode` names: top to bottom turned down, bottom to top
-/// turned up, the rest across.
+/// The text direction a `style:writing-mode` names: top to bottom turned down (its lines
+/// stacking from left to right for `tb-lr`), bottom to top turned up, the rest across.
 pub(super) fn writing_direction(m: &str) -> craft_wordmodel::props::TextDirection {
     use craft_wordmodel::props::TextDirection;
     match m.trim() {
-        "tb-rl" | "tb-lr" | "tb" => TextDirection::Down,
+        "tb-rl" | "tb" => TextDirection::Down,
+        "tb-lr" => TextDirection::DownLeftToRight,
         "bt-lr" => TextDirection::Up,
         _ => TextDirection::Horizontal,
     }
@@ -1133,6 +1150,8 @@ pub(super) struct Styles {
     default_column_share: Option<f32>,
     /// `style:default-style` for table rows: `fo:keep-together`, for a row whose style doesn't say.
     default_row_keep: Option<bool>,
+    /// `style:default-style` for tables: their direction, for a table whose style doesn't say.
+    default_table_rtl: Option<bool>,
     /// The named dashes and gradients graphic styles use.
     pub(super) defs: super::strokes::Defs,
     /// Date and time styles (`number:date-style`, `number:time-style`) as Word pictures.
@@ -1140,10 +1159,12 @@ pub(super) struct Styles {
 }
 
 impl Styles {
-    /// A table column's or row's `style:default-style` properties (`props` names which): what a
-    /// column or row whose own style doesn't say falls back on.
+    /// A table's, table column's or row's `style:default-style` properties (`props` names
+    /// which): what a table, column or row whose own style doesn't say falls back on.
     fn read_table_default(&mut self, props: &str, a: &Attrs) {
-        if props == "table-row-properties" {
+        if props == "table-properties" {
+            self.default_table_rtl = table_rtl_of(a);
+        } else if props == "table-row-properties" {
             self.default_row_keep = get(a, "fo:keep-together").map(|k| k.trim() == "always");
         } else {
             self.default_column_share = column_share_of(a);
@@ -1509,6 +1530,12 @@ impl Styles {
     pub(super) fn table_space(&self, name: &str) -> [Option<f32>; 2] {
         let chain = self.chain(name);
         [0, 1].map(|i| chain.iter().find_map(|(_, s)| s.table_space.get(i).copied().flatten()))
+    }
+
+    /// Whether a table's columns run right to left, from the nearest style in its style's chain
+    /// stating a direction, else the tables' `style:default-style` (§16.4).
+    pub(super) fn table_rtl(&self, name: Option<&str>) -> bool {
+        name.and_then(|n| self.chain(n).iter().find_map(|(_, s)| s.table_rtl)).or(self.default_table_rtl).unwrap_or(false)
     }
 
     /// A table-row style's height (points) and whether it is exact, whole chain.

@@ -12,17 +12,18 @@ use craft_color_ui::ui::{
     SwatchesState, SwatchesWords, Well, swatch_rows,
 };
 use craft_host::target::Os;
-use craft_theme::{ColorModel as _, HsbModel, ModelValues, RgbModel, Srgba};
+use craft_theme::{ColorModel as _, FloatRgbModel, HsbModel, ModelValues, RgbModel, Srgba};
 use craft_ui::buttons::Button;
 use craft_ui::choice::SwatchTable;
 use craft_ui::contract::Role;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::layout_components::{Row, Stack};
-use craft_ui::runtime::env::{Label, Scale};
+use craft_ui::runtime::env::{Direction, Label, Scale};
 use craft_ui::runtime::requests::ColorRequest;
+use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::pointer::moved;
+use craft_ui::testing::pointer::{self, moved};
 use craft_ui::testing::{Fixture, Room, Target, trial};
 use egui::{Key, Modifiers, Vec2};
 
@@ -62,6 +63,11 @@ impl PanelRig {
     /// The panel from `start`, with the RGB units cells where `units` is set, and the foreground taking each value the
     /// panel reports where `apply` is set.
     fn with_state(start: ColorPanelState, room: Vec2, units: bool, apply: bool) -> Self {
+        Self::with_model(start, room, units, apply, None)
+    }
+
+    /// As [`PanelRig::with_state`], with `working` as the host's working-RGB model where it is set.
+    fn with_model(start: ColorPanelState, room: Vec2, units: bool, apply: bool, working: Option<FloatRgbModel>) -> Self {
         let state = Rc::new(RefCell::new(start));
         let colors = Rc::new(Cell::new([RED, BLUE]));
         type Shared = (Edits, Rc<RefCell<Vec<ColorRequest>>>, Rc<RefCell<Vec<PanelTarget>>>);
@@ -69,7 +75,11 @@ impl PanelRig {
         let (s, c, e, o, a) = (state.clone(), colors.clone(), edits.clone(), opened, added);
         let mut fixture = Fixture::new(move |ui| {
             let mut current = *s.borrow();
-            let shown = ColorPanel::new(Bind::bound(&mut current), c.get()).rgb_units_cell(units).show(ui);
+            let panel = ColorPanel::new(Bind::bound(&mut current), c.get()).rgb_units_cell(units);
+            let shown = match &working {
+                Some(model) => panel.working_rgb(model).show(ui),
+                None => panel.show(ui),
+            };
             *s.borrow_mut() = current;
             let taken = shown.edits.iter().rev().find_map(|(target, edit)| edit.value().filter(|_| *target == PanelTarget::Foreground));
             if let Some(picked) = taken.filter(|_| apply) {
@@ -324,6 +334,25 @@ fn a_web_color_drag_back_to_its_start_keeps_an_off_level_channel() {
     assert_eq!(after, before, "red is back where it began, and so is green ({before:?}, {after:?})");
 }
 
+/// The same with a Float32 working RGB model, whose channels the slider reads back at f32 precision: green, off the
+/// web levels, is back where it began.
+#[trial]
+fn a_web_color_drag_back_to_its_start_keeps_an_off_level_channel_of_a_float_model() {
+    let state = ColorPanelState { mode: ColorPanelMode::WebColorSliders, ..Default::default() };
+    let mut rig = PanelRig::with_model(state, COLOR_ROOM, true, true, Some(FloatRgbModel::bounded()));
+    let start = Srgba::rgb(0.6, 200.0 / 255.0, 0.0);
+    rig.set_colors([start, BLUE]);
+    let red = slider(&rig, 0);
+    let from = red.center();
+    rig.fixture.hold(Modifiers::COMMAND).drag_hold_at(from, Vec2::new(-400.0, 0.0));
+    rig.fixture.frame(vec![moved(from)]);
+    rig.fixture.release_at(from).settle();
+    let moved_to = rig.edits.borrow().iter().filter_map(|(_, e)| e.value().map(|v| v.color)).collect::<Vec<_>>();
+    assert!(moved_to.iter().any(|c| c.r < start.r), "the drag moved red away first ({moved_to:?})");
+    let end = rig.colors.get()[0];
+    assert_eq!(end, start, "red is back where it began, and so is green");
+}
+
 /// Dragged up with Shift held, an RGB slider lifts a channel at zero by as much as it moved, and scales the others.
 #[trial]
 fn a_shift_drag_lifts_a_channel_at_zero_by_the_same_amount() {
@@ -493,8 +522,10 @@ fn a_double_click_right_of_an_rgb_field_switches_the_rgb_units() {
 
     let fields = rig.fixture.by_role(Role::SPIN_BUTTON);
     let at = right_of(&fields[0]);
+    let _ = craft_ui::runtime::frame::take_output(rig.fixture.ctx());
     rig.fixture.click_at(at).click_at(at).settle();
     assert!(rig.state.borrow().rgb_percent, "a double click right of R switches to percent");
+    assert!(announced(&rig.fixture, "Red units: Percent"), "the switch announces the new units");
     let (percents, end) = field_values(&rig.fixture);
     assert_eq!(end, 100.0, "the fields count to 100 %");
     for (percent, byte) in percents.iter().zip(&bytes) {
@@ -506,7 +537,67 @@ fn a_double_click_right_of_an_rgb_field_switches_the_rgb_units() {
     let at = right_of(&fields[2]);
     rig.fixture.click_at(at).click_at(at).settle();
     assert!(!rig.state.borrow().rgb_percent, "a double click right of B switches back");
+    assert!(announced(&rig.fixture, "Blue units: 0 to 255"), "the switch back announces the range");
     assert_eq!(field_values(&rig.fixture).0, bytes, "the rows count 0 to 255 again");
+    assert!(rig.edits.borrow().is_empty(), "switching the units changes no colour: {:?}", rig.edits.borrow());
+}
+
+/// The name of the focused node.
+fn focused_name(fixture: &Fixture) -> Option<String> {
+    let tree = fixture.tree();
+    tree.name_of(craft_ui::testing::access::focused_key(tree)).map(str::to_owned)
+}
+
+/// Whether `text` was announced since the last call, which takes the announcements.
+fn announced(fixture: &Fixture, text: &str) -> bool {
+    let said = craft_ui::runtime::frame::take_output(fixture.ctx()).announcements;
+    said.iter().any(|said| said.trim_end_matches('\u{200b}') == text)
+}
+
+/// The accessible value of the units cell named `name`.
+fn units_value(fixture: &Fixture, name: &str) -> Option<String> {
+    let cell = fixture.by_label(name)?;
+    fixture.tree().value_of(cell.node).map(str::to_owned)
+}
+
+/// The units cell after an RGB field is the next stop after the field: a button named after its row whose value is
+/// the units the rows count in. Enter and Space switch the units as the double click does, and so does an
+/// assistive-technology click.
+#[trial]
+fn the_rgb_units_cell_switches_from_the_keyboard_and_assistive_technology() {
+    let mut rig = PanelRig::new(ColorPanelMode::RgbSliders);
+    let cell = rig.fixture.by_label("Red units").expect("the Red row's units cell has a node");
+    assert!(rig.fixture.by_role(Role::BUTTON).iter().any(|button| button.node == cell.node), "the units cell is a button");
+    assert_eq!(units_value(&rig.fixture, "Red units").as_deref(), Some("0 to 255"), "its value is the units the row counts in");
+
+    let field = rig.fixture.by_role(Role::SPIN_BUTTON).remove(0);
+    rig.fixture.click(&field).settle();
+    rig.fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(focused_name(&rig.fixture).as_deref(), Some("Red units"), "Tab from the Red field reaches its units cell");
+    let (cell_id, _) = rig.fixture.focused_stop().expect("the focused stop");
+    for action in [Declared::Focus, Declared::Click] {
+        assert!(rig.fixture.tree().declares(cell_id, action), "the units cell's node offers {action:?}");
+    }
+    rig.fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(rig.state.borrow().rgb_percent, "Enter on the units cell switches to percent");
+    for name in ["Red units", "Blue units"] {
+        assert_eq!(units_value(&rig.fixture, name).as_deref(), Some("Percent"), "{name} reads the new units");
+    }
+    assert_eq!(focused_name(&rig.fixture).as_deref(), Some("Red units"), "the cell keeps the focus");
+    rig.fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert!(!rig.state.borrow().rgb_percent, "Space switches back");
+    assert_eq!(units_value(&rig.fixture, "Green units").as_deref(), Some("0 to 255"), "every cell reads the range again");
+    let said = craft_ui::runtime::frame::take_output(rig.fixture.ctx()).announcements;
+    assert!(!said.iter().any(|text| text.contains("units:")), "the focused cell's own value is read, not announced: {said:?}");
+
+    let green = rig.fixture.by_label("Green units").expect("the Green row's units cell");
+    rig.fixture.access(AccessActionKind::Click, &green).settle();
+    assert!(rig.state.borrow().rgb_percent, "an assistive-technology click switches the units");
+    assert_eq!(focused_name(&rig.fixture).as_deref(), Some("Green units"), "the clicked cell takes the focus");
+    assert_eq!(units_value(&rig.fixture, "Green units").as_deref(), Some("Percent"), "and reads the new units");
+    let blue = rig.fixture.by_label("Blue units").expect("the Blue row's units cell");
+    rig.fixture.access(AccessActionKind::Focus, &blue).settle();
+    assert_eq!(focused_name(&rig.fixture).as_deref(), Some("Blue units"), "assistive technology can focus the cell");
     assert!(rig.edits.borrow().is_empty(), "switching the units changes no colour: {:?}", rig.edits.borrow());
 }
 
@@ -572,6 +663,9 @@ fn rows_other_than_rgb_keep_their_units() {
         let at = right_of(&fields[0]);
         rig.fixture.click_at(at).click_at(at).settle();
         assert!(!rig.state.borrow().rgb_percent, "{case}: a double click right of a field switches nothing");
+        let cells: Vec<_> =
+            rig.fixture.by_role(Role::BUTTON).into_iter().filter_map(|b| rig.fixture.tree().name_of(b.node).map(str::to_owned)).collect();
+        assert!(!cells.iter().any(|name| name.ends_with(" units")), "{case}: no units cell is a button: {cells:?}");
     }
     let start = ColorPanelState { mode: ColorPanelMode::WebColorSliders, rgb_percent: true, ..Default::default() };
     let rig = PanelRig::with_state(start, COLOR_ROOM, true, false);
@@ -605,6 +699,9 @@ fn a_disabled_fill_stroke_rgb_row_does_not_switch_its_units() {
     fixture.settle().advance(1.0);
     fixture.click_at(at).click_at(at).settle();
     assert!(state.borrow().rgb_percent, "with the rows disabled a double click switches nothing");
+    let cell = fixture.by_label("Red units").expect("the disabled row's units cell");
+    fixture.access(AccessActionKind::Click, &cell).settle();
+    assert!(state.borrow().rgb_percent, "with the rows disabled an assistive-technology click switches nothing");
 }
 
 /// The panel's number fields and hex fields as a host that gives `edited` with a well of `well` shows them.
@@ -969,6 +1066,95 @@ fn a_fill_stroke_panels_warnings_keep_their_room_so_the_spectrum_holds_still() {
     assert_eq!(clean, warned, "the spectrum with no warning and with both");
 }
 
+/// The out-of-gamut and web-color chips a panel shows, by their tips.
+fn shown_chips(fixture: &Fixture) -> (bool, bool) {
+    let gamut = fixture.by_label("Out of gamut for printing: click for the nearest printable color").is_some();
+    let web = fixture.by_label("Not a web color: click for the nearest web color").is_some();
+    (gamut, web)
+}
+
+/// The rect of the first row's slider in `mode` and `layout`, laid out in `direction`, for a foreground that the host
+/// sets to `start` and then to `end` in one fixture, with the chips each color shows.
+fn first_slider_rects(
+    layout: ColorPanelLayout,
+    mode: ColorPanelMode,
+    direction: Direction,
+    start: Srgba,
+    end: Srgba,
+) -> ([egui::Rect; 2], [(bool, bool); 2]) {
+    let color = Rc::new(Cell::new(start));
+    let shown = Rc::clone(&color);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = ColorPanelState { mode, ..Default::default() };
+        let _ = ColorPanel::new(Bind::bound(&mut state), [shown.get(), BLUE]).layout(layout).shown(ColorPanelShown::Mode(mode)).show(ui);
+    });
+    fixture.direction(direction).room(COLOR_ROOM).settle();
+    let slider = |fixture: &Fixture| fixture.by_role(Role::SLIDER).into_iter().next().expect("the first row's slider").rect;
+    let (before, before_chips) = (slider(&fixture), shown_chips(&fixture));
+    color.set(end);
+    fixture.settle();
+    ([before, slider(&fixture)], [before_chips, shown_chips(&fixture)])
+}
+
+/// The rows beside the wells hold still while a warning chip comes and goes. The host turns the color from one with no
+/// warning (black) to one with a warning in one panel, and from that color to black in another, and the first row's
+/// slider stays where it was: in both layouts and both directions, for the out-of-gamut chip in CMYK, and in Web
+/// Color for both chips (a teal) and for the web-color chip alone (a mid gray).
+#[trial]
+fn the_rows_beside_the_wells_hold_still_when_a_warning_chip_comes_and_goes() {
+    let black = Srgba::rgb(0.0, 0.0, 0.0);
+    let (teal, gray) = (Srgba::rgb(0.07, 0.85, 0.58), Srgba::rgb(0.5, 0.5, 0.5));
+    let cases = [
+        (ColorPanelMode::CmykSliders, teal, (true, false)),
+        (ColorPanelMode::WebColorSliders, teal, (true, true)),
+        (ColorPanelMode::WebColorSliders, gray, (false, true)),
+    ];
+    for layout in [ColorPanelLayout::FillStroke, ColorPanelLayout::ForegroundBackground] {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            for (mode, color, warned) in cases {
+                let case = format!("{layout:?} {direction:?} {mode:?} {color:?}");
+                for (start, end) in [(black, color), (color, black)] {
+                    let ([before, after], chips) = first_slider_rects(layout, mode, direction, start, end);
+                    let expected = if start == black { [(false, false), warned] } else { [warned, (false, false)] };
+                    assert_eq!(chips, expected, "{case}: the chips each color shows");
+                    assert_eq!(before, after, "{case}: the first row's slider before and after the chips change");
+                }
+            }
+        }
+    }
+}
+
+/// A chip's space is as large as the chip in each arrangement, has no node in the accessibility tree, and a click on
+/// it reports nothing.
+#[trial]
+fn a_warning_chips_space_matches_the_chip_and_takes_no_click() {
+    use craft_color_ui::ui::{ColorWarning, ColorWarningArrangement, ColorWarningChip};
+    for arrangement in [ColorWarningArrangement::Stacked, ColorWarningArrangement::Beside] {
+        let seen = Rc::new(RefCell::new((egui::Rect::NOTHING, egui::Rect::NOTHING, false)));
+        let held = Rc::clone(&seen);
+        let mut fixture = Fixture::new(move |ui| {
+            Row::new().show(ui, |ui, _| {
+                let warning = ColorWarning::new("Out of gamut for printing", Srgba::rgb(0.2, 0.4, 0.5));
+                let chip = ColorWarningChip::new(&warning).arrangement(arrangement).show(ui);
+                let space = ColorWarningChip::space().arrangement(arrangement).show(ui);
+                let mut seen = held.borrow_mut();
+                seen.0 = chip.response.rect;
+                seen.1 = space.response.rect;
+                seen.2 |= space.clicked;
+            });
+        });
+        fixture.room(COLOR_ROOM).settle();
+        let (chip, space, _) = *seen.borrow();
+        assert_eq!(chip.size(), space.size(), "{arrangement:?}: the space is the chip's size");
+        assert!(chip.right() <= space.left(), "{arrangement:?}: the space stands after the chip");
+        let groups: Vec<egui::Rect> = fixture.by_role(Role::GROUP).into_iter().map(|group| group.rect).collect();
+        assert!(groups.contains(&chip), "{arrangement:?}: the chip is a group: {groups:?}");
+        assert!(!groups.contains(&space), "{arrangement:?}: the space has no node: {groups:?}");
+        fixture.click_at(space.center()).settle();
+        assert!(!seen.borrow().2, "{arrangement:?}: a click on the space reports nothing");
+    }
+}
+
 /// A host's names for the FillStroke layout's swap and default buttons replace the panel's words, so a host can name
 /// its keys there; without them the buttons keep the words.
 #[trial]
@@ -1062,6 +1248,31 @@ fn a_fill_stroke_recent_pick_keeps_the_chips_model() {
     }
     let edits = pick(PickedColor::in_model(chip, cmyk));
     assert!(edits.is_empty(), "the chip's own values set nothing: {edits:?}");
+}
+
+/// A Recent Colors chip in the FillStroke layout has the host's name in its tooltip and in the accessibility tree; a
+/// chip the host gives no name, or past the end of the host's names, has the hex of its sRGB.
+#[trial]
+fn a_fill_stroke_recent_chip_is_named_as_the_host_asks() {
+    let recent = [RECENT[0], Srgba::rgb(0.1, 0.2, 0.3), Srgba::rgb(0.9, 0.8, 0.7)];
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = ColorPanelState::default();
+        let _ = ColorPanel::new(Bind::bound(&mut state), [RED, BLUE])
+            .layout(ColorPanelLayout::FillStroke)
+            .recent(&recent)
+            .recent_labels(&[Some("C=60 M=90 Y=0 K=0".into()), None])
+            .show(ui);
+    });
+    fixture.room(COLOR_ROOM).settle();
+    assert!(fixture.by_label(&recent[0].to_hex()).is_none(), "the host's name replaces the hex");
+    for color in &recent[1..] {
+        assert!(fixture.by_label(&color.to_hex()).is_some(), "{} keeps its hex", color.to_hex());
+    }
+    let named = fixture.by_label("C=60 M=90 Y=0 K=0").expect("the chip has the host's name");
+    fixture.frame(vec![moved(named.center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "C=60 M=90 Y=0 K=0"), "the tooltip is the host's name");
 }
 
 /// A Recent Colors pick drops the HSB values the rows kept for a grey: after a host that keeps only sRGB applies a grey
@@ -1237,6 +1448,31 @@ fn the_palette_arrows_walk_the_wrapped_grid() {
         assert_eq!(rig.focused().as_deref(), Some(expected), "{key:?}");
     }
     assert_eq!(rig.events.get(), 0);
+}
+
+/// A secondary-button click on an unselected palette swatch still picks that swatch.
+#[trial]
+fn a_secondary_click_on_an_unselected_palette_swatch_picks_it() {
+    let swatches = palette_swatches();
+    let green = swatch("Green");
+    let blue = swatch("Blue");
+    let bound = Rc::new(Cell::new(green));
+    let reports = Reports::default();
+    let (c, r) = (bound.clone(), reports.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = c.get();
+        let shown = SwatchPalette::new("Swatches", Bind::bound(&mut current), &swatches).show(ui);
+        c.set(current);
+        collect(&r, shown);
+    });
+    fixture.room(PALETTE_WIDE).settle();
+    let pos = fixture.by_label("Blue").expect("blue swatch").center();
+    fixture.frame(vec![moved(pos), pointer::secondary(pos, true)]);
+    fixture.frame(vec![pointer::secondary(pos, false)]).settle();
+    assert_eq!(bound.get().to_rgba(), blue.to_rgba(), "secondary click updates the bound colour");
+    let reported = reports.borrow();
+    assert_eq!(reported.picked.iter().copied().map(Srgba::to_rgba).collect::<Vec<_>>(), vec![blue.to_rgba()]);
+    assert_eq!(reported.swatches, vec![4]);
 }
 
 /// What a palette reported over the passes since the last `take`.
@@ -1650,6 +1886,41 @@ fn swatches_panel_reports_each_edit_and_leaves_the_library() {
 }
 
 #[trial]
+fn an_opted_in_panel_reports_one_edit_for_a_drag_of_two_swatches() {
+    use craft_ui::contract::SelectMode;
+
+    let entry = |name: &str, color| SwatchEntry::new(name.to_owned(), SwatchColor::Rgb(color));
+    let groups = vec![
+        SwatchGroup { name: "Basics".into(), entries: vec![entry("Red", [1.0, 0.0, 0.0]), entry("Blue", [0.0, 0.0, 1.0])] },
+        SwatchGroup { name: "Other".into(), entries: vec![entry("Green", [0.0, 1.0, 0.0])] },
+    ];
+    let shown = groups.clone();
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let seen = edits.clone();
+    let mut state = SwatchesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = SwatchesPanel::new(&shown, Bind::bound(&mut state), RED).select(SelectMode::Multi).bulk_reorders(2).show(ui);
+        seen.borrow_mut().extend(out.edits);
+    });
+    fixture.room(Vec2::new(320.0, 400.0)).settle();
+
+    let red = fixture.by_label("Red, #ff0000").expect("the Red swatch");
+    let blue = fixture.by_label("Blue, #0000ff").expect("the Blue swatch");
+    let target = fixture.by_label("Other").expect("the destination group").center();
+    fixture.click(&red).hold(Modifiers::COMMAND).click(&blue).hold(Modifiers::NONE).settle();
+    fixture.drag(&red, target - red.center()).settle();
+
+    let reported = edits.borrow();
+    assert!(matches!(&reported[..], [SwatchEdit::Reorder(_)]), "one bulk edit from the drag: {reported:?}");
+    let mut result = SwatchLibrary::new(groups);
+    assert!(result.apply(&reported[0]));
+    assert!(result.groups[0].entries.is_empty());
+    let names: Vec<_> = result.groups[1].entries.iter().map(|swatch| swatch.name.as_str()).collect();
+    let moved = names.windows(2).find(|pair| *pair == ["Red", "Blue"]);
+    assert!(moved.is_some(), "the swatches stay together in the destination group: {names:?}");
+}
+
+#[trial]
 fn a_mixed_swatches_selection_rejects_reorder_and_deletes_each_entry_once() {
     use craft_ui::contract::SelectMode;
 
@@ -1914,6 +2185,47 @@ fn a_swatches_popover_with_columns_is_as_tall_as_its_swatches() {
     assert!((heights[0] - heights[1]).abs() < 1.0, "a taller window leaves the popover's height alone: {heights:?}");
 }
 
+/// With the host's tools at the start, the panel shows them, the view buttons at the end of the same row, the host's
+/// band under that row and the swatches under the band, in either reading direction, and the band's controls work.
+#[trial]
+fn a_host_band_stands_between_the_toolbar_and_the_swatches() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let groups = vec![SwatchGroup { name: String::new(), entries: vec![SwatchEntry::new("Red", SwatchColor::Rgb([1.0, 0.0, 0.0]))] }];
+        let clicks = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&clicks);
+        let mut state = SwatchesState::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = SwatchesPanel::new(&groups, Bind::bound(&mut state), RED)
+                .search(false)
+                .tools(|ui| {
+                    Button::new("Host Tool").show(ui);
+                })
+                .tools_at_start(true)
+                .band(|ui| {
+                    if Button::new("Host Band").show(ui).clicked() {
+                        counted.set(counted.get() + 1);
+                    }
+                })
+                .show(ui);
+        });
+        fixture.direction(direction).room(Vec2::new(320.0, 300.0)).settle();
+        let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows")).rect;
+        let (tool, grid, list, band, red) = (rect("Host Tool"), rect("Grid View"), rect("List View"), rect("Host Band"), rect("Red, #ff0000"));
+        assert!(tool.y_range().contains(grid.center().y), "{direction:?}: the view buttons share the tool's row: {tool:?}, {grid:?}");
+        assert!(band.top() >= tool.bottom().max(grid.bottom()), "{direction:?}: the band {band:?} is under the toolbar");
+        assert!(red.top() >= band.bottom(), "{direction:?}: the swatches {red:?} are under the band {band:?}");
+        let follows = |next: egui::Rect, first: egui::Rect| match direction {
+            Direction::Rtl => next.right() <= first.left(),
+            _ => next.left() >= first.right(),
+        };
+        let after = follows(grid, tool) && follows(list, grid);
+        assert!(after, "{direction:?}: the tool leads and the view buttons follow: {tool:?}, {grid:?}, {list:?}");
+        let target = fixture.by_label("Host Band").expect("the band's button");
+        fixture.click(&target).settle();
+        assert_eq!(clicks.get(), 1, "{direction:?}: a click on the band reaches the host once");
+    }
+}
+
 #[trial]
 fn opt_in_reports_only_rejected_swatch_and_group_renames() {
     use craft_ui::patterns::presets::{PresetEvent, PresetView};
@@ -2114,6 +2426,38 @@ fn the_info_panel_shows_the_rulers_measure_while_it_has_one() {
     for value in ["45.0°", "200.00", "141.42"] {
         assert!(fixture.by_label(value).is_some(), "the protractor's {value} shows");
     }
+}
+
+/// While a transform box is open its scale, angle and skew take the CMYK half's place, beside the RGB names that keep
+/// no values; without it the colour values come back.
+#[trial]
+fn the_info_panel_shows_a_transforms_scale_angle_and_skew_in_place_of_cmyk() {
+    use craft_color_ui::ui::{InfoColor, InfoMeasure, InfoPanel, InfoReadings};
+
+    let painted = |measure: Option<InfoMeasure>| {
+        let mut fixture = Fixture::new(move |ui| {
+            let color = InfoColor::from_parts([10, 200, 30], [1, 22, 33, 44]);
+            let readings = InfoReadings::new().color(Some(color)).measure(measure.clone()).document(Some([640, 480]));
+            let _ = InfoPanel::new("Info", &readings).show(ui);
+        });
+        fixture.room(COLOR_ROOM).settle();
+        fixture.texts().iter().map(|run| (run.text.trim_end_matches(':').to_owned(), run.rect)).collect::<Vec<_>>()
+    };
+    let find = |runs: &[(String, egui::Rect)], text: &str| runs.iter().find(|(run, _)| run == text).map(|(_, rect)| *rect);
+
+    let runs = painted(Some(InfoMeasure::transform(["109.4%", "108.3%"], "10.9°", "-2.5°")));
+    let values: Vec<_> =
+        ["109.4%", "108.3%", "10.9°", "-2.5°"].iter().map(|text| find(&runs, text).unwrap_or_else(|| panic!("{text} shows"))).collect();
+    let r = find(&runs, "R").expect("the RGB names stay");
+    assert!(values.iter().all(|value| value.left() > r.right()), "the transform sits right of the RGB names: {values:?} {r:?}");
+    assert!(values[2].top() >= values[0].bottom(), "the angle sits below the scale: {values:?}");
+    assert!(runs.iter().filter(|(text, _)| text == "H").count() >= 2, "the scale's H and the skew's H both show");
+    for hidden in ["10", "200", "30", "1%", "22%", "33%", "44%"] {
+        assert!(find(&runs, hidden).is_none(), "{hidden} gives way to the transform");
+    }
+    let idle = painted(None);
+    assert!(find(&idle, "22%").is_some() && find(&idle, "200").is_some(), "without a transform the colour values come back");
+    assert!(find(&idle, "10.9°").is_none(), "without a transform no angle shows");
 }
 
 /// A click on a harmony wheel's marker reports that marker, as the disc under it does.
