@@ -1,0 +1,131 @@
+{"sha256": "38a9356eb6741ae8b9812740e1c879affd0fe794f4a28c661f6e036894efca06", "utc": "2026-12-12T10:20:50.970926+00:00"}
+{"run": 1, "argv": ["--version"], "status": 0, "stderr": true, "usage": true}
+{"run": 2, "argv": ["--help"], "status": 0, "stderr": true, "usage": true}
+{"run": 3, "argv": ["-X", "--", "color", "value=#458321", "crop", "width=4", "height=6", "gaussian-blur", "clip-extent=1"], "status": 0, "stderr": false, "operations": ["gegl:gaussian-blur", "gegl:crop", "gegl:color"], "value": "rgb(0.060, 0.227, 0.015)", "clip-extent": "true"}
+{"run": 4, "argv": ["-X", "--", "color", "value=rgb(0.2,0.3,0.4)", "crop", "width=7", "height=8", "noise-reduction", "iterations=2.8"], "status": 0, "stderr": false, "operations": ["gegl:noise-reduction", "gegl:crop", "gegl:color"], "value": "rgb(0.200, 0.300, 0.400)", "iterations": "2"}
+{"run": 5, "argv": ["-X", "--", "color", "value=rgb(0.2,0.3,0.4)", "crop", "width=7", "height=8", "gegl:gegl", "string=gaussian-blur clip-extent=on"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:crop", "gegl:color"], "graph_error": false}
+{"run": 6, "argv": ["--info", "gegl:noise-rgb"], "status": 0, "stderr": false, "types": {"correlated": "gboolean", "independent": "gboolean", "seed": "guint"}}
+{"run": 7, "argv": ["--info", "gegl:checkerboard"], "status": 0, "stderr": false, "types": {"x-offset": "gint", "color1": "GeglColor"}}
+{"run": 8, "argv": ["-X", "--", "checkerboard", "x-offset=-3.9", "color1=rgba(0.2,0.4,0.75,0.25)", "color2=#3476", "noise-rgb", "correlated=yes", "independent=YES", "linear=on", "seed=-1"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "x-offset": "-3", "color1": "rgba(0.200, 0.400, 0.750, 0.250)", "color2": "rgba(0.033, 0.058, 0.184, 0.400)", "correlated": "true", "independent": "true", "linear": "true", "seed": "4294967295"}
+{"run": 9, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=true", "independent=true"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "true", "independent": "true"}
+{"run": 10, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=TrUe", "independent=TrUe"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "false", "independent": "false"}
+{"run": 11, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=T", "independent=T"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "false", "independent": "false"}
+{"run": 12, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=yes", "independent=yes"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "true", "independent": "true"}
+{"run": 13, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=Yes", "independent=Yes"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "true", "independent": "true"}
+{"run": 14, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=y", "independent=y"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "true", "independent": "true"}
+{"run": 15, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=on", "independent=on"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "true", "independent": "true"}
+{"run": 16, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=1", "independent=1"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "true", "independent": "true"}
+{"run": 17, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=2", "independent=2"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "false", "independent": "false"}
+{"run": 18, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=-1", "independent=-1"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "false", "independent": "false"}
+{"run": 19, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=false", "independent=false"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "false", "independent": "false"}
+{"run": 20, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=FALSE", "independent=FALSE"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "false", "independent": "false"}
+{"run": 21, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=no", "independent=no"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "false", "independent": "false"}
+{"run": 22, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=off", "independent=off"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "false", "independent": "false"}
+{"run": 23, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=0", "independent=0"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "false", "independent": "false"}
+{"run": 24, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=nonsense", "independent=nonsense"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "false", "independent": "false"}
+{"run": 25, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=1.0", "independent=1.0"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "false", "independent": "false"}
+{"run": 26, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=enabled", "independent=enabled"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "false", "independent": "false"}
+{"run": 27, "argv": ["-X", "--", "checkerboard", "x-offset=3", "noise-rgb", "seed=3"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "x-offset": "3", "seed": "3"}
+{"run": 28, "argv": ["-X", "--", "checkerboard", "x-offset=-3", "noise-rgb", "seed=-3"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "x-offset": "-3", "seed": "4294967293"}
+{"run": 29, "argv": ["-X", "--", "checkerboard", "x-offset=+7", "noise-rgb", "seed=+7"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "x-offset": "7", "seed": "7"}
+{"run": 30, "argv": ["-X", "--", "checkerboard", "x-offset=3.99", "noise-rgb", "seed=3.99"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "x-offset": "3", "seed": "3"}
+{"run": 31, "argv": ["-X", "--", "checkerboard", "x-offset=-3.99", "noise-rgb", "seed=-3.99"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "x-offset": "-3", "seed": "4294967293"}
+{"run": 32, "argv": ["-X", "--", "checkerboard", "x-offset=3e1", "noise-rgb", "seed=3e1"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "x-offset": "30", "seed": "30"}
+{"run": 33, "argv": ["-X", "--", "checkerboard", "x-offset=7foo", "noise-rgb", "seed=7foo"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "x-offset": "7", "seed": "7"}
+{"run": 34, "argv": ["-X", "--", "checkerboard", "x-offset=junk", "noise-rgb", "seed=junk"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "x-offset": "0", "seed": "0"}
+{"run": 35, "argv": ["-X", "--", "checkerboard", "x-offset=0x20", "noise-rgb", "seed=0x20"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "x-offset": "32", "seed": "32"}
+{"run": 36, "argv": ["-X", "--", "checkerboard", "x-offset=6rel", "noise-rgb", "seed=6rel"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "x-offset": "0", "seed": "0"}
+{"run": 37, "argv": ["-X", "--", "checkerboard", "x-offset=16777217", "noise-rgb", "seed=16777217"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "x-offset": "16777217", "seed": "16777217"}
+{"run": 38, "argv": ["-X", "--", "checkerboard", "x-offset=2147483647", "noise-rgb", "seed=2147483647"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "x-offset": "2147483647", "seed": "2147483647"}
+{"run": 39, "argv": ["-X", "--", "checkerboard", "x-offset=2147483648", "noise-rgb", "seed=2147483648"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "x-offset": "-2147483648", "seed": "2147483648"}
+{"run": 40, "argv": ["-X", "--", "checkerboard", "x-offset=4294967294", "noise-rgb", "seed=4294967294"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "x-offset": "-2147483648", "seed": "4294967294"}
+{"run": 41, "argv": ["-X", "--", "checkerboard", "x-offset=4294967295", "noise-rgb", "seed=4294967295"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "x-offset": "-2147483648", "seed": "4294967295"}
+{"run": 42, "argv": ["-X", "--", "checkerboard", "x-offset=4294967296", "noise-rgb", "seed=4294967296"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "x-offset": "-2147483648", "seed": "0"}
+{"run": 43, "argv": ["-X", "--", "color", "value=#345"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(0.033, 0.058, 0.091)"}
+{"run": 44, "argv": ["-X", "--", "color", "value=#3456"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgba(0.033, 0.058, 0.091, 0.400)"}
+{"run": 45, "argv": ["-X", "--", "color", "value=#345678"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(0.034, 0.093, 0.188)"}
+{"run": 46, "argv": ["-X", "--", "color", "value=#3456789a"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgba(0.034, 0.093, 0.188, 0.604)"}
+{"run": 47, "argv": ["-X", "--", "color", "value=red"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(1.000, 0.000, 0.000)"}
+{"run": 48, "argv": ["-X", "--", "color", "value=ReD"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(1.000, 0.000, 0.000)"}
+{"run": 49, "argv": ["-X", "--", "color", "value=white"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(1.000, 1.000, 1.000)"}
+{"run": 50, "argv": ["-X", "--", "color", "value=black"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(0.000, 0.000, 0.000)"}
+{"run": 51, "argv": ["-X", "--", "color", "value=transparent"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgba(0.000, 0.000, 0.000, 0.000)"}
+{"run": 52, "argv": ["-X", "--", "color", "value=none"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgba(0.000, 0.000, 0.000, 0.000)"}
+{"run": 53, "argv": ["-X", "--", "color", "value=gray"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(0.216, 0.216, 0.216)"}
+{"run": 54, "argv": ["-X", "--", "color", "value=grey"], "status": 0, "stderr": true, "operations": ["gegl:color"], "value": "rgba(0.000, 1.000, 1.000, 0.670)"}
+{"run": 55, "argv": ["-X", "--", "color", "value=orange"], "status": 0, "stderr": true, "operations": ["gegl:color"], "value": "rgba(0.000, 1.000, 1.000, 0.670)"}
+{"run": 56, "argv": ["-X", "--", "color", "value=green"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(0.000, 0.216, 0.000)"}
+{"run": 57, "argv": ["-X", "--", "color", "value=blue"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(0.000, 0.000, 1.000)"}
+{"run": 58, "argv": ["-X", "--", "color", "value=pink"], "status": 0, "stderr": true, "operations": ["gegl:color"], "value": "rgba(0.000, 1.000, 1.000, 0.670)"}
+{"run": 59, "argv": ["-X", "--", "color", "value=lemonchiffon"], "status": 0, "stderr": true, "operations": ["gegl:color"], "value": "rgba(0.000, 1.000, 1.000, 0.670)"}
+{"run": 60, "argv": ["-X", "--", "color", "value=rgb(0.2,0.3,0.4)"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(0.200, 0.300, 0.400)"}
+{"run": 61, "argv": ["-X", "--", "color", "value=rgba(0.2,0.3,0.4,0.5)"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgba(0.200, 0.300, 0.400, 0.500)"}
+{"run": 62, "argv": ["-X", "--", "color", "value=rgb(0.2 0.3 0.4)"], "status": 0, "stderr": true, "operations": ["gegl:color"], "value": "rgba(0.000, 1.000, 1.000, 0.670)"}
+{"run": 63, "argv": ["-X", "--", "color", "value=rgb(20%,30%,40%)"], "status": 0, "stderr": true, "operations": ["gegl:color"], "value": "rgba(0.000, 1.000, 1.000, 0.670)"}
+{"run": 64, "argv": ["-X", "--", "color", "value=rgb(2,-1,0.5)"], "status": 0, "stderr": true, "operations": ["gegl:color"], "value": "rgba(0.000, 1.000, 1.000, 0.670)"}
+{"run": 65, "argv": ["-X", "--", "color", "value=srgb(0.2,0.3,0.4)"], "status": 0, "stderr": true, "operations": ["gegl:color"], "value": "rgba(0.000, 1.000, 1.000, 0.670)"}
+{"run": 66, "argv": ["-X", "--", "color", "value=srgba(0.2,0.3,0.4,0.5)"], "status": 0, "stderr": true, "operations": ["gegl:color"], "value": "rgba(0.000, 1.000, 1.000, 0.670)"}
+{"run": 67, "argv": ["-X", "--", "color", "value=cmyk(0,0.2,0.3,0.4)"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "cmyk(0.0, 0.2, 0.3, 0.4)"}
+{"run": 68, "argv": ["-X", "--", "color", "value=cmyka(0,0.2,0.3,0.4,0.5)"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "cmyka(0.0, 0.2, 0.3, 0.4, 0.0)"}
+{"run": 69, "argv": ["-X", "--", "color", "value=RGB(0.2,0.3,0.4)"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(0.200, 0.300, 0.400)"}
+{"run": 70, "argv": ["-X", "--", "color", "value=nonsense"], "status": 0, "stderr": true, "operations": ["gegl:color"], "value": "rgba(0.000, 1.000, 1.000, 0.670)"}
+{"run": 71, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=TRUE", "independent=TRUE"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "true", "independent": "true"}
+{"run": 72, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=True", "independent=True"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "true", "independent": "true"}
+{"run": 73, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=yes", "independent=yes"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "true", "independent": "true"}
+{"run": 74, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=YES", "independent=YES"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "true", "independent": "true"}
+{"run": 75, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=Y", "independent=Y"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "true", "independent": "true"}
+{"run": 76, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=t", "independent=t"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "false", "independent": "false"}
+{"run": 77, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=ON", "independent=ON"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "false", "independent": "false"}
+{"run": 78, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=On", "independent=On"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "false", "independent": "false"}
+{"run": 79, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=yEs", "independent=yEs"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "false", "independent": "false"}
+{"run": 80, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=oN", "independent=oN"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "false", "independent": "false"}
+{"run": 81, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=True ", "independent=True "], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "false", "independent": "false"}
+{"run": 82, "argv": ["-X", "--", "checkerboard", "noise-rgb", "correlated=1a", "independent=1a"], "status": 0, "stderr": false, "operations": ["gegl:noise-rgb", "gegl:checkerboard"], "correlated": "false", "independent": "false"}
+{"run": 83, "argv": ["-X", "--", "color", "value=aqua"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(0.000, 1.000, 1.000)"}
+{"run": 84, "argv": ["-X", "--", "color", "value=fuchsia"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(1.000, 0.000, 1.000)"}
+{"run": 85, "argv": ["-X", "--", "color", "value=lime"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(0.000, 1.000, 0.000)"}
+{"run": 86, "argv": ["-X", "--", "color", "value=navy"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(0.000, 0.000, 0.216)"}
+{"run": 87, "argv": ["-X", "--", "color", "value=olive"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(0.216, 0.216, 0.000)"}
+{"run": 88, "argv": ["-X", "--", "color", "value=purple"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(0.216, 0.000, 0.216)"}
+{"run": 89, "argv": ["-X", "--", "color", "value=silver"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(0.527, 0.527, 0.527)"}
+{"run": 90, "argv": ["-X", "--", "color", "value=teal"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(0.000, 0.216, 0.216)"}
+{"run": 91, "argv": ["-X", "--", "color", "value=yellow"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(1.000, 1.000, 0.000)"}
+{"run": 92, "argv": ["-X", "--", "color", "value=cyan"], "status": 0, "stderr": true, "operations": ["gegl:color"], "value": "rgba(0.000, 1.000, 1.000, 0.670)"}
+{"run": 93, "argv": ["-X", "--", "color", "value=magenta"], "status": 0, "stderr": true, "operations": ["gegl:color"], "value": "rgba(0.000, 1.000, 1.000, 0.670)"}
+{"run": 94, "argv": ["-X", "--", "color", "value=maroon"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(0.216, 0.000, 0.000)"}
+{"run": 95, "argv": ["-X", "--", "color", "value=rgba(2,0,0,0.5)"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgba(2.000, 0.000, 0.000, 0.500)"}
+{"run": 96, "argv": ["-X", "--", "color", "value=rgb(-1,0,0)"], "status": 0, "stderr": true, "operations": ["gegl:color"], "value": "rgba(0.000, 1.000, 1.000, 0.670)"}
+{"run": 97, "argv": ["-X", "--", "color", "value=rgb(255,0,0)"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(255.000, 0.000, 0.000)"}
+{"run": 98, "argv": ["-X", "--", "color", "value=rgb(0.3, 0.4, 0.5)"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgb(0.300, 0.400, 0.500)"}
+{"run": 99, "argv": ["-X", "--", "color", "value=rgba(0,0,0,2)"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "rgba(0.000, 0.000, 0.000, 2.000)"}
+{"run": 100, "argv": ["-X", "--", "color", "value=cmyka(0.1,0.2,0.3,0.4,0.7)"], "status": 0, "stderr": false, "operations": ["gegl:color"], "value": "cmyka(0.1, 0.2, 0.3, 0.4, 0.0)"}
+{"run": 101, "argv": ["-X", "--", "color", "value=rgb'(0.2,0.4,0.6)"], "status": 0, "stderr": true, "operations": ["gegl:color"], "value": "rgba(0.000, 1.000, 1.000, 0.670)"}
+{"run": 102, "argv": ["-X", "--", "color", "value=rgba'(0.2,0.4,0.6,0.8)"], "status": 0, "stderr": true, "operations": ["gegl:color"], "value": "rgba(0.000, 1.000, 1.000, 0.670)"}
+{"run": 103, "argv": ["-X", "--", "gegl:checkerboard", "x_offset=9"], "status": 0, "stderr": true, "operations": ["gegl:checkerboard"], "x-offset": "0"}
+{"run": 104, "argv": ["-X", "--", "checkerboard", "X-OFFSET=9"], "status": 0, "stderr": true, "operations": ["gegl:checkerboard"], "x-offset": "0"}
+{"run": 105, "argv": ["-X", "--", "Checkerboard", "x-offset=9"], "status": 0, "stderr": true, "operations": []}
+{"run": 106, "argv": ["-X", "--", "checkerboard", "x-offset=1", "x-offset=3"], "status": 0, "stderr": false, "operations": ["gegl:checkerboard"], "x-offset": "3"}
+{"run": 107, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=gaussian-blur clip_extent=on"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": true, "rejected_key": "clip_extent"}
+{"run": 108, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=gaussian-blur clip-extent=\"false\""], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": false}
+{"run": 109, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=gaussian-blur clip-extent=\"false"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": false}
+{"run": 110, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=gaussian-blur clip-extent='false'"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": false}
+{"run": 111, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=gaussian-blur clip-extent=no # hello"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": false}
+{"run": 112, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=crop 'one two'=1"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": true, "rejected_key": "one two"}
+{"run": 113, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=crop \"one two\"=1"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": true, "rejected_key": "one two"}
+{"run": 114, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=crop one\\ two=1"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": true, "rejected_key": "one two"}
+{"run": 115, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=crop \"one\\qtwo\"=1"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": true, "rejected_key": "one\\qtwo"}
+{"run": 116, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=crop 'one\\qtwo'=1"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": true, "rejected_key": "one\\qtwo"}
+{"run": 117, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=crop one' two'=1"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": true, "rejected_key": "one two"}
+{"run": 118, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=crop \"one\\\"two\"=1"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": true, "rejected_key": "one\"two"}
+{"run": 119, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=crop one#two=1"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": true, "rejected_key": "one#two"}
+{"run": 120, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=crop #one=1\nnext=1"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": true, "rejected_key": "next"}
+{"run": 121, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=crop one\\\ntwo=1"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": true, "rejected_key": "onetwo"}
+{"run": 122, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=crop \"one\\$two\"=1"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": true, "rejected_key": "one$two"}
+{"run": 123, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=crop \"one\\\ntwo\"=1"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": true, "rejected_key": "one\ntwo"}
+{"run": 124, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=crop \"one\\\\two\"=1"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": true, "rejected_key": "one\\two"}
+{"run": 125, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=crop \"one\\`two\"=1"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": true, "rejected_key": "one`two"}
+{"run": 126, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=crop \"one\\ntwo\"=1"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": true, "rejected_key": "one\\ntwo"}
+{"run": 127, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=crop \"one[ ]\"=1"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": true, "rejected_key": "one[ ]"}
+{"run": 128, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=crop \"one'two\"=1"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": true, "rejected_key": "one'two"}
+{"run": 129, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=crop \"one\\ttwo\"=1"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": true, "rejected_key": "one\\ttwo"}
+{"run": 130, "argv": ["-X", "--", "checkerboard", "gegl:gegl", "string=crop \"one;two\"=1"], "status": 0, "stderr": false, "operations": ["gegl:gegl", "gegl:checkerboard"], "graph_error": true, "rejected_key": "one;two"}

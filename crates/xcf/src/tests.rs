@@ -1036,12 +1036,27 @@ fn tile_tables_are_terminated_and_cannot_point_into_themselves() {
 }
 
 #[test]
-fn tile_offsets_can_alias_only_uncompressed_data_and_cannot_decrease() {
+fn nonincreasing_tile_offsets_are_rejected() {
+    let mut img = TestImage::rgb8(TILE + 1, 1);
+    img.compression = Compression::None;
+    img.layers.push(TestLayer::rgba("L", TILE + 1, 1, rgba(TILE + 1, 1, |_, _| [22, 44, 66, 255])));
+    let mut file = W { out: img.write(), wide: true };
+    let xcf = open(&file.out).unwrap();
+    let hierarchy = xcf.image.layers[0].hierarchy;
+    let level = xcf.c.at(hierarchy + 12).ptr().unwrap();
+    let first_tile = xcf.c.at(level + 8).ptr().unwrap();
+    assert!(read_all(&file.out).is_ok());
+    file.patch(level + 16, first_tile);
+    assert!(read_all(&file.out).is_err());
+}
+
+#[test]
+fn saved_channel_tile_offsets_must_increase_for_every_compression() {
     for compression in [Compression::None, Compression::Rle, Compression::Zlib] {
         let samples: Vec<u8> = (1..=65).collect();
         let mut image = TestImage::rgb8(TILE + 1, 1);
         image.compression = compression;
-        image.channels.push(("Saved", samples.clone(), false));
+        image.channels.push(("Saved", samples, false));
         let mut file = W { out: image.write(), wide: true };
         let reader = open(&file.out).unwrap();
         let mut channel = reader.c.at(reader.channels[0]);
@@ -1067,16 +1082,9 @@ fn tile_offsets_can_alias_only_uncompressed_data_and_cannot_decrease() {
                 raw.extend_from_slice(tile.data);
                 Ok(())
             });
-            if equal && compression == Compression::None {
-                let expected: Vec<_> = samples[..64].iter().copied().chain([samples[0]]).collect();
-                assert_eq!(decoded.unwrap().1.data, expected.iter().map(|&sample| f32::from(sample) / 255.).collect::<Vec<_>>());
-                visited.unwrap();
-                assert_eq!(raw, expected);
-            } else {
-                assert!(matches!(decoded, Err(Error::Invalid(ref message)) if message.contains("tile offsets")));
-                assert!(matches!(visited, Err(Error::Invalid(ref message)) if message.contains("tile offsets")));
-                assert!(raw.is_empty());
-            }
+            assert!(matches!(decoded, Err(Error::Invalid(ref message)) if message.contains("out of order or duplicated")));
+            assert!(matches!(visited, Err(Error::Invalid(ref message)) if message.contains("out of order or duplicated")));
+            assert!(raw.is_empty());
         }
     }
 }
@@ -1255,4 +1263,45 @@ fn tiles_before_the_level_table_cannot_consume_its_dimensions() {
             assert!(result.is_err(), "level width bytes cannot become the second pixel");
         }
     }
+}
+
+#[test]
+fn ignored_image_property_does_not_change_a_pixel_less_group_value() {
+    let mut image = TestImage::rgb8(4, 4);
+    let mut group = TestLayer::rgba("Group", 1, 1, Vec::new());
+    group.props.push((29, Vec::new()));
+    image.layers.push(group);
+    let original = image.write();
+    image.image_props.push((999, vec![0; 17]));
+    let shifted = image.write();
+    let a = Xcf::parse(&original).unwrap();
+    let b = Xcf::parse(&shifted).unwrap();
+    assert_ne!(a.image().layers[0].source_record, b.image().layers[0].source_record);
+    assert_eq!(a.image().layers[0], b.image().layers[0]);
+    assert_eq!(a.image(), b.image());
+}
+
+#[test]
+fn text_layer_parasite_remains_available_as_original_bytes_with_rendered_pixels() {
+    let mut image = TestImage::rgb8(1, 1);
+    let mut layer = TestLayer::rgba("Text layer", 1, 1, vec![7, 9, 11, 255]);
+    let payload = b"opaque text evidence\xff\0";
+    let mut source = Vec::new();
+    parasite_record(&mut source, "gimp-text-layer", payload);
+    layer.props.push((21, source.clone()));
+    image.layers.push(layer);
+    let bytes = image.write();
+    let reader = Xcf::parse(&bytes).unwrap();
+
+    let limits = records::Limits::default();
+    let mut budget = records::Budget::default();
+    let properties = reader.layer_properties(0, limits, &mut budget, &|| true).unwrap();
+    let property = properties.records.iter().find(|property| property.kind == 21).unwrap();
+    let scan = records::parasites(property.payload, property.offset + 8, limits, &mut budget, &|| true).unwrap();
+    assert_eq!(scan.stopped, None);
+    assert_eq!(scan.records[0].name, b"gimp-text-layer");
+    assert_eq!(scan.records[0].payload, payload);
+    assert_eq!(scan.records[0].raw, source);
+    assert!(reader.image().layers[0].text);
+    assert_eq!(pixels(&reader, 0).data, [7u8, 9, 11, 255].map(|value| f32::from(value) / 255.));
 }

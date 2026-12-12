@@ -19,8 +19,10 @@ pub mod records;
 pub mod samples;
 #[cfg(test)]
 mod tests;
+mod tile_framing;
 mod tiles;
 pub mod transport;
+mod zlib_tile;
 
 /// Inert, bounded source effect records (no native mapping or execution).
 pub mod effects;
@@ -103,8 +105,7 @@ pub struct Precision {
     pub bytes: usize,
     /// Floating point (16, 32 or 64 bit) rather than unsigned integer.
     pub float: bool,
-    /// The values are linear light rather than nonlinear. For the exact source
-    /// transfer (including perceptual encoding), use [`Xcf::source_precision`].
+    /// The values are linear light; otherwise gamma-encoded (the profile's own curve).
     pub linear: bool,
 }
 
@@ -140,17 +141,19 @@ impl Precision {
             },
             _ => match code {
                 100 => p(1, false, true),
-                150 | 175 => p(1, false, false),
+                150 => p(1, false, false),
                 200 => p(2, false, true),
-                250 | 275 => p(2, false, false),
+                250 => p(2, false, false),
                 300 => p(4, false, true),
-                350 | 375 => p(4, false, false),
+                350 => p(4, false, false),
                 500 => p(2, true, true),
-                550 | 575 => p(2, true, false),
+                550 => p(2, true, false),
                 600 => p(4, true, true),
-                650 | 675 => p(4, true, false),
+                650 => p(4, true, false),
+                // Only this version/code pair has a recorded perceptual float fixture (PROVENANCE.md).
+                675 if version == 12 => p(4, true, false),
                 700 => p(8, true, true),
-                750 | 775 => p(8, true, false),
+                750 => p(8, true, false),
                 c => Err(invalid(format!("unknown precision {c}"))),
             },
         }
@@ -272,22 +275,15 @@ struct Prop<'a> {
 /// Reads a property list, measuring known payloads whose length words GIMP writes incorrectly.
 /// Ends at PROP_END (type 0).
 fn props<'a>(c: &mut Cursor<'a>) -> Result<Vec<Prop<'a>>> {
-    props_version(c, None, false)
+    props_version(c, None)
 }
 
-fn channel_props<'a>(c: &mut Cursor<'a>) -> Result<Vec<Prop<'a>>> {
-    props_version(c, None, true)
-}
-
-fn props_version<'a>(c: &mut Cursor<'a>, version: Option<u32>, strict_end: bool) -> Result<Vec<Prop<'a>>> {
+fn props_version<'a>(c: &mut Cursor<'a>, version: Option<u32>) -> Result<Vec<Prop<'a>>> {
     let mut out = Vec::new();
     loop {
         let kind = c.u32()?;
         let len = c.u32()? as usize;
         if kind == 0 {
-            if strict_end && len != 0 {
-                return Err(invalid("channel property terminator must have zero length"));
-            }
             return Ok(out);
         }
         // PROP_COLORMAP's length word was wrong in some releases (n+4 for 3n+4 bytes); its real
@@ -402,7 +398,7 @@ pub struct Guide {
 }
 
 /// A layer structure, with its properties as GIMP wrote them.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Layer {
     /// The size its pixels are declared to have.
     pub width: u32,
@@ -464,8 +460,76 @@ pub struct Layer {
     pub effects: usize,
     hierarchy: usize,
     mask: usize,
-    // Original pointer-list position; optional effect inventory does not rescan properties.
+    // Keep the original pointer-list position for optional effect inventory.
     effect_source: usize,
+}
+
+impl PartialEq for Layer {
+    fn eq(&self, other: &Self) -> bool {
+        // Source framing protects reads and does not describe the layer value.
+        let Self {
+            width,
+            height,
+            layer_type,
+            name,
+            floating_selection,
+            floating_target,
+            opacity,
+            mode,
+            visible,
+            lock_alpha,
+            lock_content,
+            lock_position,
+            apply_mask,
+            x,
+            y,
+            text,
+            vector,
+            link,
+            group,
+            expanded,
+            item_path,
+            color_tag,
+            composite_mode,
+            composite_space,
+            blend_space,
+            clipped,
+            effects,
+            hierarchy,
+            mask,
+            source_record: _,
+            effect_source: _,
+        } = self;
+        *width == other.width
+            && *height == other.height
+            && *layer_type == other.layer_type
+            && *name == other.name
+            && *floating_selection == other.floating_selection
+            && *floating_target == other.floating_target
+            && *opacity == other.opacity
+            && *mode == other.mode
+            && *visible == other.visible
+            && *lock_alpha == other.lock_alpha
+            && *lock_content == other.lock_content
+            && *lock_position == other.lock_position
+            && *apply_mask == other.apply_mask
+            && *x == other.x
+            && *y == other.y
+            && *text == other.text
+            && *vector == other.vector
+            && *link == other.link
+            && *group == other.group
+            && *expanded == other.expanded
+            && *item_path == other.item_path
+            && *color_tag == other.color_tag
+            && *composite_mode == other.composite_mode
+            && *composite_space == other.composite_space
+            && *blend_space == other.blend_space
+            && *clipped == other.clipped
+            && *effects == other.effects
+            && *hierarchy == other.hierarchy
+            && *mask == other.mask
+    }
 }
 
 impl Layer {
@@ -605,6 +669,7 @@ impl Image {
 /// A parsed XCF file: its [`Image`] and the pixels behind it.
 pub struct Xcf<'a> {
     precision_code: u32,
+    /// Positioned after the image header and pointer lists.
     c: Cursor<'a>,
     image: Image,
     channels: Vec<usize>,
@@ -727,7 +792,6 @@ impl<'a> Xcf<'a> {
             image.path_count += n;
         }
         image.channel_count = channels.len();
-        let c = c.at(0);
         let mut meta_budget = MAX_METADATA_BYTES;
         for &ptr in &layer_ptrs {
             if !keep_going() {
@@ -780,7 +844,11 @@ impl<'a> Xcf<'a> {
         budget.cancel_safe(|budget| {
             let retained = budget.retained_remaining();
             let properties = self.image_properties(
-                records::Limits { records: limits.properties, string_bytes: limits.name_bytes, payload_bytes: limits.payload_bytes },
+                records::Limits {
+                    records: limits.properties,
+                    string_bytes: records::Limits::default().string_bytes,
+                    payload_bytes: limits.payload_bytes,
+                },
                 budget,
                 keep_going,
             )?;
@@ -812,6 +880,9 @@ impl<'a> Xcf<'a> {
         let layer = self.image.layers.get(index).ok_or_else(|| invalid("no such layer"))?;
         if layer.hierarchy == 0 {
             return Ok(None);
+        }
+        if !keep_going() {
+            return Err(Error::Cancelled);
         }
         let (source_channels, indexed) = layer.source_layout(self.image.base_type)?;
         let px =
@@ -858,38 +929,13 @@ impl<'a> Xcf<'a> {
     }
 
     fn channel_at(&self, ptr: usize, owner: Option<&Layer>, budget: &mut usize, keep_going: &dyn Fn() -> bool) -> Result<(Channel, Pixels)> {
-        let mut c = self.c.at(ptr);
-        let (_w, _h) = (c.u32()?, c.u32()?);
-        let name = c.string()?;
-        // As for layers: repeated channel pointers must not retain unbounded copies of one name.
-        self.meta_budget.set(self.meta_budget.get().checked_sub(name.len()).ok_or_else(|| invalid("channel metadata exceeds the budget"))?);
-        let name_bytes = name.len();
-        let result = (|| {
-            let properties = channel_props(&mut c)?;
-            let selection = owner.is_none() && properties.iter().any(|property| property.kind == 4);
-            let hptr = c.ptr()?;
-            self.channel_effects_tail(&mut c, hptr, keep_going, None)?;
-            // Channels are always one plain sample per pixel, even in indexed images.
-            let px = self.hierarchy_excluding(
-                hptr,
-                1,
-                false,
-                &[ptr..c.pos, owner.map(|owner| owner.source_record.clone()).unwrap_or(0..0)],
-                budget,
-                keep_going,
-            )?;
-            Ok((Channel { name, selection }, px))
-        })();
-        if result.is_err() {
-            // Only this failed name is released; admitted pixel work and any
-            // successful nested channel reservations must remain charged.
-            self.meta_budget.set(self.meta_budget.get().saturating_add(name_bytes));
+        if !keep_going() {
+            return Err(Error::Cancelled);
         }
-        result
+        let record = self.channel_record(ptr, owner, keep_going)?;
+        self.with_channel(record, owner, |hierarchy, spans| self.hierarchy_excluding(hierarchy, 1, false, spans, budget, keep_going))
     }
 
-    /// Reads a hierarchy: the first level's tiles into floats, `source_channels` as stored
-    /// (indexed pixels expand to RGB here).
     #[cfg(test)]
     fn hierarchy(&self, hptr: usize, source_channels: usize, indexed: bool, budget: &mut usize, keep_going: &dyn Fn() -> bool) -> Result<Pixels> {
         self.hierarchy_excluding(hptr, source_channels, indexed, &[], budget, keep_going)
@@ -904,18 +950,15 @@ impl<'a> Xcf<'a> {
         budget: &mut usize,
         keep_going: &dyn Fn() -> bool,
     ) -> Result<Pixels> {
-        if !keep_going() {
-            return Err(Error::Cancelled);
-        }
         let precision = self.image.precision;
-        let mut head = self.hierarchy_head(hptr, source_channels, None)?;
+        let head = self.hierarchy_head(hptr, source_channels)?;
         let (w, h, bpp) = (head.width, head.height, head.bpp);
         let channels = if indexed { source_channels + 2 } else { source_channels };
         let count = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(channels)).ok_or_else(|| invalid("drawable overflow"))?;
         let bytes = count.checked_mul(4).ok_or_else(|| invalid("drawable overflow"))?;
         *budget = budget.checked_sub(bytes).ok_or_else(|| invalid("the layers exceed the pixel limit"))?;
         let across = w.div_ceil(TILE) as usize;
-        let tiles = self.hierarchy_tiles(&mut head, false, excluded, keep_going)?;
+        let tiles = self.hierarchy_tiles(&head, false, excluded, keep_going)?.ok_or_else(|| invalid("missing first tile"))?;
         if !keep_going() {
             return Err(Error::Cancelled);
         }
@@ -924,15 +967,14 @@ impl<'a> Xcf<'a> {
         data.resize(count, 0.0f32);
         let stride = w as usize * channels;
         let side = TILE as usize;
-        let mut offset_group_end = 0;
-        for (i, &at) in tiles.iter().enumerate() {
+        for (i, range) in tiles.ranges().enumerate() {
             if i % 64 == 0 && !keep_going() {
                 return Err(Error::Cancelled);
             }
             let (tx, ty) = (i % across, i / across);
             let (tw, th) = ((w as usize - tx * side).min(side), (h as usize - ty * side).min(side));
-            let next = next_distinct_offset(&tiles, i, at, &mut offset_group_end);
-            let raw = self.decode_tile(&head, at, next, tw * th, excluded)?;
+            let input = self.c.b.get(range).ok_or_else(|| invalid("a tile range is outside the file"))?;
+            let raw = tiles::decode(input, self.image.compression, bpp, tw * th)?;
             for (py, row) in raw.chunks_exact(tw * bpp).enumerate() {
                 let start = (ty * side + py) * stride + tx * side * channels;
                 let Some(out) = data.get_mut(start..start + tw * channels) else { continue };
@@ -956,54 +998,8 @@ impl<'a> Xcf<'a> {
     }
 }
 
-/// The first level has one offset per tile, then a zero terminator.
-/// Raw tiles may share an offset. Compressed tile ranges require distinct starts.
-/// The tile table is ordered. Cache the first offset after each run of raw aliases so every
-/// tile sharing a source range sees the same following boundary.
-fn next_distinct_offset(offsets: &[usize], index: usize, start: usize, group_end: &mut usize) -> Option<usize> {
-    if index >= *group_end {
-        let search = index + 1;
-        *group_end = search + offsets.get(search..)?.partition_point(|&offset| offset == start);
-    }
-    offsets.get(*group_end).copied()
-}
-
-fn tile_offsets(
-    level: &mut Cursor<'_>,
-    level_start: usize,
-    count: usize,
-    compression: Compression,
-    keep_going: &dyn Fn() -> bool,
-) -> Result<Vec<usize>> {
-    let mut tiles = Vec::new();
-    tiles.try_reserve_exact(count).map_err(|_| invalid("not enough memory for tile offsets"))?;
-    for index in 0..count {
-        if index % 64 == 0 && !keep_going() {
-            return Err(Error::Cancelled);
-        }
-        let offset = level.ptr()?;
-        if offset == 0 {
-            return Err(invalid("the tile list ends before every tile"));
-        }
-        if offset >= level.b.len() {
-            return Err(invalid("a tile pointer is outside the file"));
-        }
-        if tiles.last().is_some_and(|&previous| offset < previous || (offset == previous && compression != Compression::None)) {
-            return Err(invalid("tile offsets are out of order or share a compressed range"));
-        }
-        tiles.push(offset);
-    }
-    if level.ptr()? != 0 {
-        return Err(invalid("the tile list is missing its zero terminator"));
-    }
-    if tiles.iter().any(|offset| (level_start..level.pos).contains(offset)) {
-        return Err(invalid("a tile points into its own level table"));
-    }
-    Ok(tiles)
-}
-
 fn image_props(c: &mut Cursor<'_>, image: &mut Image) -> Result<()> {
-    for p in &props_version(c, Some(image.version), false)? {
+    for p in &props_version(c, Some(image.version))? {
         match p.kind {
             1 => {
                 let n = be_u32(p.data).unwrap_or(0) as usize;

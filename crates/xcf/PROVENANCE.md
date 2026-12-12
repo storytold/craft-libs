@@ -39,9 +39,36 @@ The PhotoCraft review records also contain an excerpt from GIMP 3.2.0
 `app/xcf/xcf-load.c` from a lookup about tile-offset comparisons. That is
 implementation source and falls outside the project's clean-room standard.
 The lookup records source exposure. It does not establish that code was
-copied or which parts of the shared tile logic were influenced. The
-affected tile-framing lineage requires maintainer review against the public
-XCF specification and independently sourced fixtures.
+copied or which parts of the shared tile logic were influenced.
+
+The records stage now takes the independent first-level range reader from
+[#7169](https://github.com/storytold/craft-libs/pull/7169) via #3247. Both
+pixel APIs use those ranges. [The framing and precision record](clean-room/framing-and-precision.md)
+identifies the baseline, public specification sections, owner and unused-level
+checks, synthetic tests and remaining limits. This change preserves the
+exposure history above. Maintainer review is still required.
+
+### Tile reader review history
+
+The repository dates establish the order of the changes. They do not date
+the earlier source lookup or establish who saw the returned excerpt.
+
+| Date | Evidence |
+| --- | --- |
+| 2026-11-24 | [Tile-table and zlib validation](https://github.com/storytold/craft-libs/commit/ec10899f3b063b24d4c2813eba042df3e684ed0f) and the [separate pre-table limit](https://github.com/storytold/craft-libs/commit/ab58852f39afa7a2054f9b893dfe368bcef634e2) were committed separately. |
+| 2026-12-06 | [The individual merge of #3196](https://github.com/storytold/craft-libs/commit/ae5f0476f929560e3296caaa65b631e9125f9e31) carried the validation change. It did not add the pre-table limit. |
+| 2026-12-07 | [The source history was recorded](https://github.com/storytold/craft-libs/commit/9ff47662029730ac5fa6528f188308030190bdfb). This date describes the disclosure only. |
+| 2026-12-09 | [The wrapper branch withdrew the pre-table limit](https://github.com/storytold/craft-libs/commit/b47e7d18265e3dcc38da7d2cc7b4ffeeca4fe6c5). [The replacement framing proposal](https://github.com/storytold/craft-libs/commit/4128a394ff575aa9c68f7fa5b9038a391fcdecaa) is a separate review. |
+
+For [reader acceptance](https://github.com/storytold/craft-libs/issues/7416),
+record any available dates and authorship evidence for the lookup and later
+work on the same logic. If that evidence is unavailable, assess the
+replacement independently of the old implementation. A successful test
+does not establish independent authorship. No maintainer ruling is recorded
+here.
+
+See the [independent zlib implementation and framing review](clean-room/tile-decoding.md)
+for the replacement decoder, its bounds and the scope of the review.
 
 The existing transport test module records its small framing fixtures as original
 work from public format descriptions and identifies its minimal XCF compressed
@@ -97,14 +124,13 @@ At the pinned revision, the big-endian precision word at byte 26 gives:
 
 The corpus describes these as float samples and records native-byte checks
 before save and after reopen. This supports 675 for perceptual F32 in XCF 12.
-The other five codes (175, 275, 375, 575 and 775) and the earliest supported
-version remain unverified. The synthetic tests encode the broader mapping
-without independently establishing those facts.
+The reader accepts the exact pair (12, 675). It rejects the unverified codes
+175, 275, 375, 575 and 775 as well as 675 in other precision-bearing versions.
+No earliest version is inferred.
 
-At the precision-only stage (#3247), `SourceDrawable.precision` reports the image
-header's storage and transfer metadata for every drawable. The records stage
-(#3248) adds role-based transfer labels, discussed below. Neither visitor applies
-a transfer curve to the stored samples.
+The records stage follows #3247 and reports image-header storage and transfer
+for every drawable. It marks transfer as assumed on masks, channels and
+floating selections. The visitor never applies a transfer curve.
 
 The wrapper suffixes in `Wrapper::from_name` are optional reader hints, not
 recognition evidence or a claim that they are specified by the XCF layout:
@@ -124,6 +150,9 @@ above. It therefore does not repeat that claim as verified. The original-file
 provenance and original-author reading declaration remain outstanding.
 
 ## Text records and sample-transfer evidence still required
+
+The [text evidence review](clean-room/text-evidence.md) describes the permitted
+references and why the reader preserves the payload without interpreting it.
 
 The text parser follows the PhotoCraft part 2 work. Compare the
 [pre-migration text reader](https://github.com/storytold/photocraft/blob/4b9913bb0d653882c8f37bf31f55b6f40afc890e/crates/io/src/xcf/text.rs)
@@ -145,7 +174,12 @@ limits header and Pango's markup implementation. The retrieved excerpts are
 distinct from requests for which the response evidence is incomplete.
 The excerpts establish implementation-source exposure. They do not establish
 which lines of the shared parser were influenced or whether any code was copied.
-The inherited text-direction handling needs an independent clean-room review.
+The retained records do not establish who wrote the direction branches or
+what material the author had seen. This PR defers the modern and legacy typed
+text readers, including direction and markup interpretation. Callers can
+retrieve the unchanged payloads through the generic layer property and
+parasite scans. A future typed reader needs an independently reviewed source
+record and implementation before it is exposed.
 
 In the attributed corpus revision
 above, the GIMP 3.2.6 file `gimp/text-unicode-fixed-markup.xcf` contains a
@@ -166,25 +200,17 @@ direction form. The following parts are still unverified:
 - The role-based transfer labels for masks, saved/current-selection channels
   and floating gray layers, including the nonlinear-U8 distinctions.
 
-The current implementation and synthetic tests express those choices, but
-tests constructed from the same assumptions are not independent conformance
-evidence. Their framing/budget/cancellation checks do not establish the source
-of the underlying grammar or transfer facts. The earlier review's statement
-that GIMP 3.2.8 drawable formats were checked does not identify a permitted
-observation record or public reference and is not treated as proof here.
+Synthetic tests from the deferred text reader did not establish format
+conformance. The remaining sample-transfer tests cover reader behavior and
+limits, but do not establish the underlying transfer facts. The earlier
+statement that GIMP 3.2.8 drawable formats were checked does not identify a
+permitted observation record or public reference.
 
-A permitted public document or an attributed original-file observation is
-still needed for each group above. The generic record, path and metadata APIs
-can be reviewed separately. Maintainers need to decide the scope of an
-independent reimplementation or whether to defer the affected behavior until
-its source evidence is sufficient. The existing documentation and corpus
-records do not resolve that decision.
-
-The source visitor delivers stored bytes without applying transfer curves. Its
-`transfer_is_assumed` flag discloses assumptions for some drawable roles; it is
-not conformance evidence for the roles labelled as confirmed. Consumers must
-not treat the synthetic tests or this documentation as independent proof of
-the file-producing application's sample-transfer behaviour.
+The text and sample-transfer evidence gaps listed above remain part of the
+historical record. The generic record, path and metadata APIs are independent
+of the deferred text grammar. The reader no longer infers transfer from a
+drawable's role, a selection marker or a floating target. Consumers must
+distinguish the image transfer from the semantics of coverage samples.
 
 ## Effect envelope evidence and admission limits
 
@@ -229,13 +255,16 @@ derived any implementation from libbzip2. No such derivation audit was performed
 in this follow-up, and no absence-of-derivation claim is made. Maintainer
 admission of this pinned decoder remains a separate decision.
 
-## Graph syntax: documented subset and recorded corpus scope
+## Graph text
 
-The public [GEGL operation chain guide](https://www.gegl.org/gegl-chain.html)
-(last updated 2025-04-18) describes operation/property assignments, auxiliary
-chains in brackets, `id`/`ref` references and the `rel` numeric suffix. This
-reader retains relative coefficients as `Value::RelativeNumber`; consumers
-resolve a dimension later. It does not execute a chain or open resources.
+The [GEGL chain guide](https://gegl.org/gegl-chain.html) and
+[graph operation documentation](https://gegl.org/operations/gegl-gegl.html)
+describe the basic notation. The [independent graph reader record](clean-room/graph.md)
+maps each additional reader policy to its scope and evidence. The
+[standalone probe](clean-room/graph-probe.py) and
+[130 invocation records](clean-room/graph-probes.jsonl) use original
+command-line input. They do not depend on a corpus image or execute saved
+user operations. This is preliminary evidence for one local binary.
 
 A retained, publicly inspectable observation record exists for exactly two graph
 forms in Storytold's corpus, pinned at
@@ -253,25 +282,9 @@ records the original procedural inputs and helpers by PhotoCraft contributors
 under MIT OR Apache-2.0. The archived
 `graph_filters.py` SHA-256 was checked against its provenance record:
 `95a1cb1a586466980dd471798ba1d7d00bf332e8cd3063e7c9e0dde0274fb894`.
-No corpus assets were imported by this follow-up and no producer was rerun.
-This is verification of the retained record, not a new observation of GIMP.
+The graph reader change did not rerun that producer or import any corpus assets.
 
-That two-form record does not establish these finer compatibility rules:
-
-- The exact true-token set attributed to GEGL 0.4.62, including `on` versus `ON`.
-- Reading non-integral integer spellings through a double then truncating.
-- Case-insensitive colour function names and whitespace before parentheses.
-- Namespace aliases, whole quoted assignments, empty quote fragments and the
-  other exact shell-like lexical boundary rules.
-
-No permitted public source or retained isolated GEGL input/output receipt for
-those details was established. Source comments and test names now describe
-reader policy rather than asserting independent GEGL conformance. The historical
-no-GEGL/GIMP-source-reading declaration is still not established by the retained
-record; no implementation source was consulted in this follow-up. Graph
-provenance remains blocked on those facts and the inherited requirements above.
-
-The earlier 57-file sample-comparison claim is withdrawn: the record checked
-here does not identify that exact comparison's complete input/hash set and run
-receipt. The two recorded graph forms must not be expanded into a claim of
-unrestricted graph compatibility, sample-transfer proof or compositor equivalence.
+The earlier 57-file sample-comparison claim is withdrawn. The supporting
+record lacks a complete input and hash list and an execution receipt for
+that comparison. The two recorded graph forms establish neither wider
+graph compatibility nor sample-transfer or compositing equivalence.

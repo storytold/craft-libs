@@ -29,25 +29,30 @@ is not decided here. There is no writer, layer-effect evaluator or native text l
 - `transport::probe` and `probe_prefix` return bounded provisional evidence;
   `Source::read` finishes wrapper validation. Suffixes are optional hints.
 - `samples` visitors expose original tile-sized samples and byte-order choices
-  without applying a colour profile or transfer curve. Role-based transfer
-  evidence has the provenance limitations listed in `PROVENANCE.md`.
+  without applying a colour profile or transfer curve. The precision describes
+  the image header. Masks, channels and floating selections set `transfer_is_assumed`.
+  Perceptual precision is supported only for version 12 code 675.
+  See `PROVENANCE.md`.
 - `Xcf::image_properties`, `layer_properties` and `channel_properties` expose
   ordered property records; `records::parasites` preserves parasite names, flags
   and payload bytes. `records::metadata` provides typed metadata with source
   evidence and explicit partial-scan diagnostics.
 - `Xcf::paths` and `records::paths` expose bounded legacy/vector/standalone source
   path geometry, not native paint or shape policy.
-- `records::text` exposes inert modern text configurations and legacy GDyntext
-  records; `records::text::markup` tokenizes markup without shaping or executing
-  it. **The text grammar and sample-transfer provenance remain blocked on the
-  evidence described in [PROVENANCE.md](PROVENANCE.md).** These APIs and their
-  synthetic tests do not establish independent format conformance.
+- Text-related layer parasites remain available as original bytes through
+  `Xcf::layer_properties` and `records::parasites`. Typed interpretation
+  is deferred until a separately reviewed clean-room record establishes the
+  grammar. Rendered layer pixels continue through the regular pixel reader.
+  See [PROVENANCE.md](PROVENANCE.md) for the evidence and its limits.
 
 Optional scans return an ordered prefix with explicit stop diagnostics. Share
 their `records::Budget` across scans to enforce cumulative source-work and
 retained-storage limits. A partial result must not be treated as a complete list.
 
 ## Inert effect envelopes
+
+See the [effect mask evidence](clean-room/effect-mask-evidence.md) for the
+source bounds and limits on interpreting coverage.
 
 `effects::Reader` reads ordered owner-associated effect pointers and envelopes.
 Unknown properties/arguments retain source bytes; no operation is executed,
@@ -65,18 +70,27 @@ the generic representation. The existing synthetic tests are not independent
 conformance proof. See [PROVENANCE.md](PROVENANCE.md) before treating
 these interpretations as established format facts.
 
-## Inert graph text
+## Uncompressed tile-boundary ambiguity
 
-`effects::graph::parse` accepts a consumer-supplied operation/field schema and
-returns ordered literals, typed values, dependency-first nodes, labels and
-indexed diagnostics. It never executes operations, evaluates configuration or
-opens linked resources. Relative numeric coefficients retain their `rel` unit
-as `Value::RelativeNumber`, for later resolution by the consumer.
+For a nonfinal uncompressed tile, the reader prefers its computed sample extent
+when that extent ends exactly at the next primary tile pointer. An unused mip
+pointer into those samples does not override that extent, including when the
+header-shaped bytes reach the next primary pointer. Both pixel APIs apply this
+same acceptance policy.
 
-The public chain guide documents assignments, auxiliary blocks, references and
-relative units. Two corpus graph forms have pinned public-API authoring records.
-Finer scalar/quoting/colour rules still lack the provenance requested in review;
-see [PROVENANCE.md](PROVENANCE.md) for the exact evidence and remaining hold.
+A shortened tile followed by an unused level header can have the same bytes
+as a complete tile with a header-shaped suffix. The [published XCF format
+description](https://developer.gimp.org/core/standards/xcf/#pixel-data-levels-of-detail-hierarchy)
+defines contiguous primary tiles and gives unused mip levels no role in
+decoding pixel data. The reader therefore uses the primary extent in this
+ambiguous case. A gap before the next primary tile receives no exception.
+
+Each pixel read excludes its own hierarchy and level framing. Layer reads
+also exclude the current layer record. Channel and mask reads exclude their
+current channel record, and mask reads also exclude the owning layer record.
+This is a local boundary check: bytes in unrelated drawable records can
+still be returned if they fall within a declared tile extent. Successful
+decoding cannot establish how an ambiguous file was originally written.
 
 ## Limits
 
@@ -103,10 +117,9 @@ These are caller-configurable bounds, in addition to the structural limits above
 | `transport::Limits::probe_bytes` | XCF magic plus version and four header words; provisional evidence only |
 | `transport::Limits::max_xz_memory_kib` | Decoder allowance for a 64 MiB dictionary plus decoder overhead |
 | `records::Budget` | 128 MiB attempted source work, 32 MiB retained records |
-| `records::Limits` | 4096 records, 1 MiB strings, 64 MiB payloads per list |
+| `records::Limits` | 4096 records, 1 MiB per string and 64 MiB per payload |
 | `records::paths::Limits` | 1024 paths; 262144 points and strokes; 1 MiB names, 64 MiB payloads; 4096 parasites/properties |
 | `records::metadata::Limits` | 65536 guides/sample points, 4096 packets, 64 issues, default record limits |
-| `records::text::Limits` | 1 MiB input, 65536 nodes, nesting depth 32 (absolute ceiling 64) |
 
 See each limit type for accounting details. Cancellation, source-work and
 retained-storage accounting are separate from the caller's pixel budget.
@@ -122,6 +135,20 @@ retained-storage accounting are separate from the caller's pixel budget.
 
 The effect reader is inert source delivery. Successful checks of synthetic
 inputs do not settle the missing effect/colour/text provenance listed above.
+
+## Inert graph text
+
+`effects::graph::parse` projects chain text into a caller-supplied schema.
+It keeps the raw string, ordered property spellings, labels, dependency-first
+nodes and indexed diagnostics. It never runs an operation, opens a resource
+or interprets configuration. Relative coefficients stay unresolved.
+Unsupported absolute integers keep their spelling and a diagnostic. Invalid
+syntax, unsupported color forms and malformed relative coefficients return
+an error.
+
+The [graph evidence record](clean-room/graph.md) distinguishes the documented
+chain subset, preliminary command-line observations and reader policies.
+The two published XCF examples do not establish full graph compatibility.
 
 ### Graph fixed caps
 

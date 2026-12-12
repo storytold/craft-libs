@@ -218,7 +218,7 @@ pub(super) fn decode_with_work<'a>(
     }
     let mask = pointer(&mut cursor)?;
     effect.mask_offset = mask;
-    if mask != 0 && !usize::try_from(mask).ok().is_some_and(|offset| offset < base.b.len()) {
+    if mask != 0 && usize::try_from(mask).ok().is_none_or(|offset| offset >= base.b.len()) {
         push_error(&mut effect, "effect mask pointer is outside the file".into(), budget)?;
     }
     effect.raw = base.b.get(offset..cursor.pos).ok_or_else(|| invalid("stored effect record range"))?;

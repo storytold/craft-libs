@@ -1,5 +1,5 @@
 //! Source-bound auxiliary masks: framing and one-component source samples only.
-use super::{SampleHeaderError, SampleOptions, SourceDrawable, SourceTile, VisitTarget};
+use super::{ChannelTailError, SampleOptions, SourceDrawable, SourceTile, VisitTarget};
 use crate::effects::StoredEffect;
 use crate::records;
 use crate::{Channel, Error, Result, Xcf, invalid};
@@ -17,11 +17,11 @@ pub enum EffectMaskError {
     Metadata(records::StopReason),
 }
 
-impl From<SampleHeaderError> for EffectMaskError {
-    fn from(error: SampleHeaderError) -> Self {
+impl From<ChannelTailError> for EffectMaskError {
+    fn from(error: ChannelTailError) -> Self {
         match error {
-            SampleHeaderError::Source(error) => Self::Source(error),
-            SampleHeaderError::Metadata(reason) => Self::Metadata(reason),
+            ChannelTailError::Source(error) => Self::Source(error),
+            ChannelTailError::Metadata(reason) => Self::Metadata(reason),
         }
     }
 }
@@ -108,7 +108,7 @@ impl<'a> Xcf<'a> {
             if channel_header.start < effect_header.end && channel_header.end > effect_header.start {
                 return Err(invalid("effect mask channel overlaps its effect envelope").into());
             }
-            let head = self.hierarchy_head(hierarchy, 1, Some(metadata))?;
+            let head = self.hierarchy_head_with_budget(hierarchy, 1, Some(metadata))?;
             if dimensions != (head.width, head.height) {
                 return Err(invalid("effect mask dimensions do not match their hierarchy").into());
             }
@@ -164,7 +164,9 @@ impl<'a> Xcf<'a> {
     }
 
     /// Deliver exact one-component source samples with the same precision/order
-    /// and tile scratch rules as layer masks/channels. Logical decoded bytes are
+    /// and tile scratch rules as layer masks/channels. The image header supplies
+    /// the precision. Its transfer is an assumption for the effect mask, whose
+    /// channel record has no independent transfer field. Logical decoded bytes are
     /// charged once before the first callback and never refunded after failure.
     /// A callback may see a prefix: callers publishing atomically must stage it.
     pub fn visit_effect_mask_tiles(
@@ -188,7 +190,7 @@ impl<'a> Xcf<'a> {
                 indexed: false,
                 dimensions: Some(header.dimensions),
                 coverage: true,
-                transfer_is_assumed: false,
+                transfer_is_assumed: true,
                 excluded_source: &[header.channel_header.clone(), header.effect_header.clone()],
             },
             options,

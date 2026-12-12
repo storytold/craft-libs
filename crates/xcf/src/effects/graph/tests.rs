@@ -997,3 +997,32 @@ fn bare_declared_directive_names_are_operations_without_assignments() {
         assert!(graph.diagnostics.is_empty());
     }
 }
+
+#[test]
+fn decimal_truncation_keeps_the_last_in_range_digit_at_integer_boundaries() {
+    for (literal, expected) in [
+        ("9223372036854775807.9", Some(i64::MAX)),
+        ("-9223372036854775808.9", Some(i64::MIN)),
+        ("92233720368547758079e-1", Some(i64::MAX)),
+        ("-92233720368547758090e-1", None),
+    ] {
+        let source = format!("gain signed={literal}");
+        let graph = read(&source);
+        let field = &graph.nodes[0].properties[0];
+        assert_eq!(field.literal, literal);
+        assert_eq!(field.value, expected.map_or(Value::Unknown, Value::Integer));
+        assert_eq!(graph.diagnostics.is_empty(), expected.is_some());
+    }
+}
+
+#[test]
+fn transient_reference_words_do_not_consume_retained_capacity() {
+    let mut direct = Budget::default();
+    let mut repeated = Budget::default();
+    let graph = parse("gain id=base n=1", SCHEMA, &mut direct, &|| true).unwrap();
+    let selected = parse("gain id=base n=1 ref=base ref=base ref=base", SCHEMA, &mut repeated, &|| true).unwrap();
+    assert_eq!(graph.nodes, selected.nodes);
+    assert_eq!(graph.labels, selected.labels);
+    assert_eq!(direct.remaining_storage(), repeated.remaining_storage());
+    assert!(repeated.remaining_work() < direct.remaining_work());
+}
