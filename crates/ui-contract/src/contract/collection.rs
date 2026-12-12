@@ -9,7 +9,8 @@ mod response;
 pub use columns::{ColumnAlign, ColumnKind, ColumnLayout, ColumnRemove, ColumnSort, ColumnSpec, ToggleColumn};
 pub use drops::{DropAt, DropKind, DropPayload, DropPlace, EdgePress};
 pub use events::{
-    CollectionEvent, ColumnEvent, ColumnRequest, ContextMenuRequest, HeaderMenuRequest, ListDrag, OpenChange, Rename, ReorderMove, ToggleEdit,
+    BarZoom, CollectionEvent, ColumnEvent, ColumnRequest, ContextMenuRequest, HeaderMenuRequest, ListDrag, OpenChange, Rename, ReorderMove,
+    ToggleEdit,
 };
 pub use props::{
     ActivateOn, CollectionProps, DragPayload, DragScope, DragSelection, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource, ReorderRule,

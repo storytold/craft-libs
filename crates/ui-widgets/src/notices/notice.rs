@@ -819,20 +819,27 @@ impl Component for Notice<'_> {
         let labels = self.action_labels(cx);
         let texts = self.texts(&cx.env, &cx.words::<NoticeWords>(), cx.format(), cx.resolved.label);
         let natural = self.plan(cx, &texts, &labels, f32::INFINITY).needs;
+        // The column's room is the width the notice takes with its padding; the room inside the padding is what the
+        // text wraps at.
+        let padding = cx.style.metrics.padding;
+        let column = cx.column_room().map(|column| (column - padding.start - padding.end).max(0.0));
         let width = match (self.layout, cx.room) {
             // The card is as wide as its text, up to the card width (padding included) where the room allows. A card
             // that hosts content (a progress bar) has no text width of its own and takes the card width.
             (NoticeLayout::Card | NoticeLayout::Toast, room) => {
-                let padding = cx.style.metrics.padding;
                 let cap = CARD_WIDTH - padding.start - padding.end;
                 let width = if self.content_sizes.is_empty() { natural.min(cap) } else { cap };
                 room.map_or(width, |room| width.min(room))
             }
-            (NoticeLayout::Centred, None) => natural.min(cx.style.reading_width),
             (_, Some(room)) => room,
-            // A row notice offered no room (a unit of a row, a column sized by its content) takes its line, at most
-            // the column's room: in a container that sets a line length, its paragraphs' wrap width.
-            (_, None) => cx.column_room().map_or(natural, |column| natural.min(column)),
+            // A notice offered no room (a unit of a row, a column sized by its content) takes its line, at most the
+            // column's room: in a container that sets a line length, its paragraphs' wrap width. A centred notice also
+            // stops at the reading width, and in a column narrower than that it wraps onto the lines it shows there.
+            (NoticeLayout::Centred, None) => {
+                let width = natural.min(cx.style.reading_width);
+                column.map_or(width, |column| width.min(column))
+            }
+            (_, None) => column.map_or(natural, |column| natural.min(column)),
         };
         Vec2::new(width, self.plan(cx, &texts, &labels, self.wrap_width(cx, width)).height)
     }

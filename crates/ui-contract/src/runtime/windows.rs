@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 pub use crate::runtime::egui::injected::{InjectedPointer, Released};
 pub use crate::runtime::egui::screenshot::{ScreenshotError, ScreenshotFacts, ScreenshotSlot};
 
+mod band;
 mod hit;
 mod host;
 mod native;
@@ -31,6 +32,8 @@ mod shell;
 mod spec;
 mod viewport;
 
+pub use band::{OnMoveBand, band_keeps_arrow, band_stands, follow_band};
+pub(crate) use band::{answered_by_platform, band_stands_in};
 pub use hit::{CaptionRegions, HitSink, ResizeEdge, WindowHit};
 pub(crate) use hit::{hit_sink_installed, note_exclusive};
 use hit::{publish_regions, replay_caption_events};
