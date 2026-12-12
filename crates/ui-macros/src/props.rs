@@ -222,6 +222,11 @@ const COLLECTION: &[Forwarded] = &[
     ("min_rows", "u16", "The collection is at least this many rows tall; rows it does not have count the row height."),
     ("max_rows", "u16", "The collection shows at most this many rows and scrolls the rest, inside a scrolling body too."),
     (
+        "missing_row_height",
+        "f32",
+        "How tall a row the collection does not have stands when `min_rows` or `max_rows` counts it; unset, the row height.",
+    ),
+    (
         "row_height",
         "$ui::contract::RowHeight",
         "How tall the rows are: text rows for a read-only display table, control-high rows for a list the user picks from.",

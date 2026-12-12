@@ -1443,9 +1443,9 @@ fn rename_input(
 }
 
 /// The height of the first `rows` rows of `layout` over `len` items: the rows it lays out, and the row height `row` for
-/// each one it does not have. A grid's row is a visual row of items side by side, as tall as its tallest item (a
-/// tile and its measured caption), from the layout's top, so the rows above it are whole; a run of hidden items is
-/// no row.
+/// each one it does not have (`CollectionProps::missing_row_height` names it where the style's row is taller). A
+/// grid's row is a visual row of items side by side, as tall as its tallest item (a tile and its measured caption),
+/// from the layout's top, so the rows above it are whole; a run of hidden items is no row.
 pub(super) fn rows_height(layout: &impl ItemLayout, len: usize, rows: u16, row: f32) -> f32 {
     use craft_behavior::NavShape;
     let rows = usize::from(rows);
@@ -1578,7 +1578,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.measure_ahead(comp, measuring, id, &mut layout, (width, room));
         self.take_extent(&layout, comp.items().lead_room);
         let props = comp.items();
-        let row = props.row_height.of(scx);
+        let row = props.missing_row_height.unwrap_or_else(|| props.row_height.of(scx));
         let floor = rows_height(&layout, self.source.len(), props.min_rows, row);
         let cap = props.max_rows.map(|rows| rows_height(&layout, self.source.len(), rows, row).max(floor));
         self.columns = layout.column_count() as u32;
