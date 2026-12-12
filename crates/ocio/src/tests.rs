@@ -228,7 +228,9 @@ colorspaces:
     let lin = cfg.space("lin").unwrap();
     let flat = cfg.space("flat").unwrap();
     assert!(cfg.path(lin, flat).unsupported_list().is_empty());
-    assert!(!cfg.path(flat, lin).unsupported_list().is_empty());
+    let inverse = cfg.path(flat, lin);
+    assert!(!inverse.unsupported_list().is_empty());
+    assert_eq!(inverse.apply([1.0; 3], true), [0.0, 1.0, 1.0]);
     assert!(close(cfg.convert(cfg.space("tiny").unwrap(), lin, [1e-5; 3]), [1.0; 3], 1e-9));
 }
 
@@ -276,5 +278,82 @@ fn checked_spaces_and_unclipped_identity() {
     for s in space::SPACES {
         assert!(Xform::try_new(s, &ACES_CG).is_some());
     }
-    assert_eq!(Xform::new(&ACES_CCT, &ACES_CCT).apply([2.0; 3]), [2.0; 3]);
+    let identity = Xform::try_new(&ACES_CCT, &ACES_CCT).expect("valid ACEScct identity");
+    assert_eq!(identity.apply([2.0; 3]), [2.0; 3]);
+    let mut bad_white = ACES_CG;
+    bad_white.prims.as_mut().unwrap().1 = [0.3, -0.3];
+    assert!(bad_white.try_to_ref(false).is_none());
+    assert!(bad_white.try_to_ref(true).is_none());
+}
+
+#[test]
+fn cdl_skips_comments_and_decodes_ids_once() {
+    let rows = parse_cdl_xml(
+        r#"<ColorCorrectionCollection>
+      <!-- <ColorCorrection id="disabled" /> -->
+      <ColorCorrection id="&#100;&#x61;y&amp;&quot;&apos;&lt;&gt;&amp;lt;">
+        <!-- <Slope>3 3 3</Slope> --><Slope>2 2 2</Slope>
+      </ColorCorrection>
+    </ColorCorrectionCollection>"#,
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "day&\"'<>&lt;");
+    assert_eq!(rows[0].1.slope, [2.0; 3]);
+}
+
+#[test]
+fn flow_separators_and_document_boundaries() {
+    for text in [
+        r#"{colorspaces: [{"name" "lin"}]}"#,
+        "colorspaces: [{name: a} {name: b}]",
+        "colorspaces: [{name: a, aliases: ['x' 'y']}]",
+        "roles: {scene_linear: lin}\n---\ncolorspaces: [{name: lin}]",
+        "colorspaces: [{name: lin}]\n...\nroles: {scene_linear: lin}",
+    ] {
+        assert!(Config::<NoFiles>::parse(text, Path::new(".")).is_err(), "{text}");
+    }
+    let cfg = Config::<NoFiles>::parse("---\ncolorspaces: [{name: Camera's Log},] # ok\n...", Path::new(".")).unwrap();
+    assert!(cfg.space("Camera's Log").is_some());
+}
+
+#[test]
+fn malformed_matrix_and_offset_are_reported() {
+    for body in ["matrix: [2,0,0,0,oops,0,0,0,2]", "matrix: [2,0,0,0,1,0,0,0,2,oops]", "offset: [0,NaN,0]", "matrix: []"] {
+        let text = format!("colorspaces: [{{name: lin}}, {{name: bad, to_reference: !<MatrixTransform> {{{body}}}}}]");
+        let cfg = Config::<NoFiles>::parse(&text, Path::new(".")).unwrap();
+        let path = cfg.path(cfg.space("bad").unwrap(), cfg.space("lin").unwrap());
+        assert!(!path.unsupported_list().is_empty(), "{body}");
+    }
+}
+
+#[test]
+fn look_alternatives_spend_the_resolution_budget() {
+    let cfg = Config::<NoFiles>::parse(CONFIG, Path::new(".")).unwrap();
+    let mut build = Build::new(&cfg);
+    build.budget = 1;
+    build.looks(cfg.space("lin").unwrap(), "absent|missing", 0);
+    assert!(build.full);
+}
+
+#[test]
+fn display_transform_honors_data_destination_override() {
+    let cfg = Config::<NoFiles>::parse(
+        r#"
+colorspaces:
+  - {name: lin}
+  - {name: test, to_reference: !<DisplayViewTransform> {src: lin, display: d, view: v, data_bypass: false}}
+display_colorspaces:
+  - {name: raw, isdata: true, from_display_reference: !<ExponentTransform> {value: [2,2,2,1]}}
+view_transforms:
+  - !<ViewTransform> {name: vt, from_scene_reference: !<MatrixTransform> {}}
+displays:
+  d:
+    - !<View> {name: v, view_transform: vt, display_colorspace: raw}
+"#,
+        Path::new("."),
+    )
+    .unwrap();
+    let lin = cfg.space("lin").unwrap();
+    assert_eq!(cfg.convert(cfg.space("test").unwrap(), lin, [0.5; 3]), [0.25; 3]);
+    assert_eq!(cfg.display_path(lin, "d", "v").apply([0.5; 3], false), [0.5; 3]);
 }

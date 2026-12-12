@@ -145,6 +145,11 @@ impl Yaml {
     }
 }
 
+// An apostrophe within a plain scalar (Camera's Log) does not open a quoted value.
+fn quote_start(bytes: &[u8], i: usize) -> bool {
+    i == 0 || bytes[i - 1].is_ascii_whitespace() || matches!(bytes[i - 1], b'[' | b'{' | b',' | b':')
+}
+
 /// Strip a trailing comment (a `#` outside quotes, at the start or after whitespace).
 fn strip_comment(line: &str) -> &str {
     let mut escaped = false;
@@ -157,7 +162,7 @@ fn strip_comment(line: &str) -> &str {
         }
         match c {
             b'\\' if dq => escaped = true,
-            b'\'' if !dq => sq = !sq,
+            b'\'' if !dq && (sq || quote_start(b, i)) => sq = !sq,
             b'"' if !sq => dq = !dq,
             b'#' if !sq && !dq && (i == 0 || b[i - 1].is_ascii_whitespace()) => return &line[..i],
             _ => {}
@@ -203,7 +208,7 @@ fn split_key(s: &str) -> Option<(String, &str)> {
         }
         match c {
             b'\\' if dq => escaped = true,
-            b'\'' if !dq => sq = !sq,
+            b'\'' if !dq && (sq || quote_start(b, i)) => sq = !sq,
             b'"' if !sq => dq = !dq,
             b'{' | b'[' if !sq && !dq => depth += 1,
             b'}' | b']' if !sq && !dq => depth -= 1,
@@ -233,14 +238,14 @@ impl Balance {
     /// Takes in the next piece of the fragment and returns the balance so far.
     fn feed(&mut self, s: &str) -> i32 {
         let mut escaped = false;
-        for c in s.chars() {
+        for (i, c) in s.char_indices() {
             if escaped {
                 escaped = false;
                 continue;
             }
             match c {
                 '\\' if self.dq => escaped = true,
-                '\'' if !self.dq => self.sq = !self.sq,
+                '\'' if !self.dq && (self.sq || quote_start(s.as_bytes(), i)) => self.sq = !self.sq,
                 '"' if !self.sq => self.dq = !self.dq,
                 '{' | '[' if !self.sq && !self.dq => self.d = self.d.saturating_add(1),
                 '}' | ']' if !self.sq && !self.dq => self.d = self.d.saturating_sub(1),
@@ -279,87 +284,52 @@ impl Flow<'_> {
         self.depth -= 1;
         v
     }
+    // A trailing comma is allowed, but a separator between entries is mandatory.
+    fn next_entry(&mut self, close: u8, first: bool) -> bool {
+        self.ws();
+        if !first && self.peek() == Some(b',') {
+            self.i += 1;
+            self.ws();
+        } else if !first && self.peek() != Some(close) {
+            self.invalid = true;
+            return false;
+        }
+        match self.peek() {
+            Some(c) if c == close => {
+                self.i += 1;
+                false
+            }
+            None | Some(b',' | b']' | b'}') => {
+                self.invalid = true;
+                false
+            }
+            _ => true,
+        }
+    }
+
     fn value(&mut self) -> Yaml {
         self.ws();
         match self.peek() {
             Some(b'{') => {
                 self.i += 1;
                 let mut m = vec![];
-                loop {
-                    self.ws();
-                    match self.peek() {
-                        None => {
-                            self.invalid = true;
-                            break;
-                        }
-                        Some(b'}') => {
-                            self.i += 1;
-                            break;
-                        }
-                        // A `]` cannot close a mapping: the text is malformed, so the rest is
-                        // skipped (as past the depth limit) instead of read again and again.
-                        Some(b']') => {
-                            self.invalid = true;
-                            self.i = self.s.len();
-                            break;
-                        }
-                        Some(b',') => {
-                            self.i += 1;
-                            continue;
-                        }
-                        _ => {}
-                    }
-                    let start = self.i;
+                while self.next_entry(b'}', m.is_empty()) {
                     let k = self.scalar(true);
                     self.ws();
-                    if self.peek() == Some(b':') {
-                        self.i += 1;
-                    }
-                    let v = self.nested();
-                    m.push((unquote(&k), v));
-                    // Every entry consumes text; one that did not would repeat forever.
-                    if self.i == start {
+                    if k.is_empty() || self.peek() != Some(b':') {
                         self.invalid = true;
-                        self.i = self.s.len();
                         break;
                     }
+                    self.i += 1;
+                    m.push((unquote(&k), self.nested()));
                 }
                 Yaml::Map(m)
             }
             Some(b'[') => {
                 self.i += 1;
                 let mut v = vec![];
-                loop {
-                    self.ws();
-                    match self.peek() {
-                        None => {
-                            self.invalid = true;
-                            break;
-                        }
-                        Some(b']') => {
-                            self.i += 1;
-                            break;
-                        }
-                        // A `}` cannot close a sequence: skip the malformed rest (see above).
-                        Some(b'}') => {
-                            self.invalid = true;
-                            self.i = self.s.len();
-                            break;
-                        }
-                        Some(b',') => {
-                            self.i += 1;
-                            continue;
-                        }
-                        _ => {
-                            let start = self.i;
-                            v.push(self.nested());
-                            if self.i == start {
-                                self.invalid = true;
-                                self.i = self.s.len();
-                                break;
-                            }
-                        }
-                    }
+                while self.next_entry(b']', v.is_empty()) {
+                    v.push(self.nested());
                 }
                 Yaml::Seq(v)
             }
@@ -424,16 +394,24 @@ struct Lines {
 
 impl Lines {
     fn new(text: &str) -> Lines {
-        let v = text
-            .lines()
-            .filter(|l| !l.trim_start().starts_with('%') && l.trim() != "---" && l.trim() != "...")
-            .map(|l| {
-                let c = strip_comment(l).trim_end();
-                (c.len() - c.trim_start().len(), c.trim_start().to_string())
-            })
-            .filter(|(_, c)| !c.is_empty())
-            .collect();
-        Lines { v, invalid: std::cell::Cell::new(false) }
+        let mut v = Vec::new();
+        let (mut started, mut ended, mut invalid) = (false, false, false);
+        for line in text.lines() {
+            let line = strip_comment(line).trim_end();
+            if line.is_empty() || line.trim_start().starts_with('%') {
+                continue;
+            }
+            if ended || (line == "---" && (started || !v.is_empty())) {
+                invalid = true;
+                break;
+            }
+            match line {
+                "---" => started = true,
+                "..." => ended = true,
+                _ => v.push((line.len() - line.trim_start().len(), line.trim_start().to_string())),
+            }
+        }
+        Lines { v, invalid: std::cell::Cell::new(invalid) }
     }
 
     /// The value of a `key:` / `- ` remainder `rest` whose children are indented more than
@@ -780,7 +758,17 @@ impl<F: FileTransform> Xf<F> {
         let inverse = body.text("direction").eq_ignore_ascii_case("inverse");
         let xf = match tag {
             "MatrixTransform" => {
-                let v = body.get("matrix").map(Yaml::nums).unwrap_or_default();
+                let numbers = |key: &str, sizes: [usize; 2]| -> Option<Vec<f64>> {
+                    let Some(node) = body.get(key) else { return Some(Vec::new()) };
+                    let Yaml::Seq(entries) = node else { return None };
+                    if !sizes.contains(&entries.len()) {
+                        return None;
+                    }
+                    entries.iter().map(|x| x.f().filter(|v| v.is_finite())).collect()
+                };
+                let (Some(v), Some(o)) = (numbers("matrix", [9, 16]), numbers("offset", [3, 4])) else {
+                    return Xf::Unsupported("MatrixTransform (invalid matrix or offset)".into());
+                };
                 let mut m = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
                 if v.len() == 16 {
                     m.copy_from_slice(&v);
@@ -791,7 +779,6 @@ impl<F: FileTransform> Xf<F> {
                         }
                     }
                 }
-                let o = body.get("offset").map(Yaml::nums).unwrap_or_default();
                 let mut offset = [0.0; 4];
                 for (k, v) in o.iter().take(4).enumerate() {
                     offset[k] = *v;
@@ -946,11 +933,14 @@ impl<F: FileTransform> Xf<F> {
         }
     }
 
-    fn unsupported(&self, out: &mut Vec<String>) {
+    fn unsupported(&self, out: &mut Vec<String>, inverse: bool) {
         match self {
             Xf::Unsupported(t) => out.push(t.clone()),
-            Xf::Inverse(x) => x.unsupported(out),
-            Xf::Group(v) => v.iter().for_each(|x| x.unsupported(out)),
+            Xf::Inverse(x) => x.unsupported(out, !inverse),
+            Xf::Group(v) => v.iter().for_each(|x| x.unsupported(out, inverse)),
+            Xf::Matrix { m, .. } if inverse && mat3_inverse(m).is_none() => {
+                out.push("inverse of a singular RGB matrix".into());
+            }
             Xf::File { src, xf: None, .. } => out.push(format!("FileTransform (missing `{src}`)")),
             _ => {}
         }
@@ -960,7 +950,7 @@ impl<F: FileTransform> Xf<F> {
     /// without repeats: for warnings.
     pub fn unsupported_list(&self) -> Vec<String> {
         let mut out = vec![];
-        self.unsupported(&mut out);
+        self.unsupported(&mut out, false);
         out.sort();
         out.dedup();
         out
@@ -1200,7 +1190,7 @@ impl<F: FileTransform> Config<F> {
         let views = self.view_transforms.iter().flat_map(|v| [&v.from_scene, &v.to_scene, &v.from_display, &v.to_display]);
         let looks = self.looks.iter().flat_map(|l| [&l.transform, &l.inverse_transform]);
         for x in spaces.chain(views).chain(looks).flatten() {
-            x.unsupported(&mut out);
+            x.unsupported(&mut out, false);
         }
         out.sort();
         out.dedup();
@@ -1229,15 +1219,6 @@ impl<'c, F: FileTransform> Build<'c, F> {
     fn done(mut self) -> Xf<F> {
         if self.full {
             self.out.push(Xf::Unsupported("conversion expansion limit exceeded".into()));
-        }
-        // Check after reversing all groups. Two inversions can cancel.
-        for step in &mut self.out {
-            if let Xf::Inverse(inner) = step
-                && let Xf::Matrix { m, .. } = inner.as_ref()
-                && mat3_inverse(m).is_none()
-            {
-                *step = Xf::Unsupported("inverse of a singular RGB matrix".into());
-            }
         }
         Xf::Group(self.out)
     }
@@ -1391,7 +1372,19 @@ impl<'c, F: FileTransform> Build<'c, F> {
                 None => (false, item.trim_start_matches('+')),
             };
             // `A | B`: the first look the config has.
-            let Some(look) = names.split('|').find_map(|n| self.cfg.look(n)) else {
+            let mut found = None;
+            for name in names.split('|') {
+                let Some(left) = self.budget.checked_sub(1) else {
+                    self.full = true;
+                    return cur;
+                };
+                self.budget = left;
+                found = self.cfg.look(name);
+                if found.is_some() {
+                    break;
+                }
+            }
+            let Some(look) = found else {
                 self.push(Xf::Unsupported(format!("Look `{}` (not in the config)", names.trim())));
                 continue;
             };
@@ -1444,7 +1437,7 @@ impl<'c, F: FileTransform> Build<'c, F> {
             (None, Some(x)) => self.xf(x, true, depth),
             _ => {}
         }
-        if !dcs.is_data {
+        if !data_bypass || !dcs.is_data {
             self.bridge(true, dcs.display, depth);
             self.ref_to_space(dcs, depth);
         }

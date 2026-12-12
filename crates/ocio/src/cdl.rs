@@ -83,6 +83,36 @@ fn parse_cc(block: &str) -> Cdl {
     c
 }
 
+// Decode once: an escaped ampersand must not start a second reference.
+fn decode_id(value: &str) -> String {
+    let mut parts = value.split('&');
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let decoded = part.split_once(';').and_then(|(name, rest)| {
+            let ch = match name {
+                "amp" => '&',
+                "apos" => '\'',
+                "quot" => '"',
+                "gt" => '>',
+                "lt" => '<',
+                _ => {
+                    let num = name.strip_prefix('#')?;
+                    let code = match num.strip_prefix('x') {
+                        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                        None => num.parse().ok()?,
+                    };
+                    char::from_u32(code)?
+                }
+            };
+            Some((ch, rest))
+        });
+        let (ch, rest) = decoded.unwrap_or(('&', part));
+        out.push(ch);
+        out.push_str(rest);
+    }
+    out
+}
+
 fn correction_id(mut attrs: &str) -> Option<&str> {
     loop {
         attrs = attrs.trim_start();
@@ -101,14 +131,21 @@ fn correction_id(mut attrs: &str) -> Option<&str> {
 /// Parse ASC CDL XML (`.cc`, `.ccc`, `.cdl`): every `<ColorCorrection>` with its `id`.
 pub fn parse_cdl_xml(xml: &str) -> Vec<(String, Cdl)> {
     let mut out = vec![];
+    let mut cleaned = String::new();
     let mut rest = xml;
+    while let Some((before, tail)) = rest.split_once("<!--") {
+        cleaned.push_str(before);
+        rest = tail.split_once("-->").map_or("", |(_, after)| after);
+    }
+    cleaned.push_str(rest);
+    let mut rest = cleaned.as_str();
     while let Some((_, after)) = rest.split_once("<ColorCorrection") {
         rest = after;
         if !after.starts_with(['>', '/']) && !after.starts_with(char::is_whitespace) {
             continue;
         }
         let Some((head, body)) = after.split_once('>') else { break };
-        let id = correction_id(head).unwrap_or_default().to_string();
+        let id = decode_id(correction_id(head).unwrap_or_default());
         if head.trim_end().ends_with('/') {
             out.push((id, Cdl::default()));
             rest = body;

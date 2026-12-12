@@ -183,6 +183,9 @@ impl Space {
     /// Reject a singular RGB basis or invalid white instead of substituting XYZ.
     pub fn try_to_ref(self, adapt: bool) -> Option<M3> {
         let Some((p, w)) = self.prims else { return Some(IDENTITY) };
+        if !w[0].is_finite() || !w[1].is_finite() || w[0] <= 0.0 || w[1] <= 0.0 || w[0] + w[1] >= 1.0 {
+            return None;
+        }
         let white = xy_to_xyz(w);
         let m = rgb_to_xyz_matrix(p[0], p[1], p[2], white)?;
         let m = if adapt && w != D65 { mul(&craft_cms::math::bradford_checked(white, xy_to_xyz(D65))?, &m) } else { m };
