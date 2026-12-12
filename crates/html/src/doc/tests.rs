@@ -2264,6 +2264,25 @@ fn the_fragment_spaces_only_top_level_paragraphs_and_headings() {
     assert!(fragment.contains("<ul><li>Item</li></ul>"), "{fragment}");
 }
 
+/// storytold/wordcraft#7133: two adjacent decimal lists with distinct numbering identities are
+/// separate lists; the export must not merge them into one `<ol>` (which would continue numbering).
+#[test]
+fn adjacent_independent_ordered_lists_stay_separate() {
+    let chr = craft_wordmodel::CharProps::default();
+    let mut d = Document::new();
+    let first = std::sync::Arc::make_mut(&mut d.numbering).add_list(craft_wordmodel::ListKind::Numbered);
+    let second = std::sync::Arc::make_mut(&mut d.numbering).add_list(craft_wordmodel::ListKind::Numbered);
+    let item = |text: &str, num: u32| {
+        let mut p = craft_wordmodel::Paragraph::with_text(text, chr.clone()).styled("ListParagraph");
+        p.props.numbering = Some(craft_wordmodel::props::NumRef { num, level: 0 });
+        craft_wordmodel::para_block(p)
+    };
+    d.body = vec![item("one", first), item("two", first), item("three", second), item("four", second)];
+
+    let out = export(&d);
+    assert_eq!(out.matches("<ol>").count(), 2, "two independent ordered lists must export as two <ol>: {out}");
+}
+
 /// A list item's further paragraph keeps its alignment and page break in the fragment, without
 /// spacing or indents, as the item itself.
 #[test]
@@ -2296,4 +2315,97 @@ fn the_fragment_leaves_code_and_table_cells_unspaced() {
     let fragment = export_fragment(&d);
     assert!(fragment.contains("One") && fragment.contains("code"), "{fragment}");
     assert!(!fragment.contains("margin-"), "{fragment}");
+}
+
+/// A reopened ordered list (a distinct list identity, per the source) carries its own start
+/// number: its first item shows it instead of restarting at 1.
+#[test]
+fn a_reopened_ordered_list_carries_its_start() {
+    use craft_wordmodel::numbering::{AbstractNum, ListKind, Num, levels_for};
+    use craft_wordmodel::props::NumRef;
+    let numbered = |id: u32, start: u32| {
+        let mut levels = levels_for(ListKind::Numbered);
+        levels[0].start = start;
+        AbstractNum { id, name: None, levels, ..Default::default() }
+    };
+    let mut d = craft_wordmodel::Document::new();
+    let numbering = std::sync::Arc::make_mut(&mut d.numbering);
+    numbering.abstracts = vec![numbered(0, 1), numbered(1, 3)];
+    numbering.nums = vec![Num { id: 1, abstract_id: 0, ..Default::default() }, Num { id: 2, abstract_id: 1, ..Default::default() }];
+    let item = |num: u32, text: &str| {
+        let mut p = craft_wordmodel::Paragraph::with_text(text, Default::default());
+        p.props.numbering = Some(NumRef { num, level: 0 });
+        craft_wordmodel::para_block(p)
+    };
+    let mut mid = craft_wordmodel::Paragraph::with_text("mid", Default::default());
+    mid.props.style = Some("Normal".into());
+    d.body = vec![item(1, "first"), std::sync::Arc::new(craft_wordmodel::Block::Para(mid)), item(2, "reopened")];
+    let html = export(&d);
+    assert!(html.contains("<ol start=\"3\">"), "the reopened list keeps its start: {html}");
+}
+
+/// A heading numbered through its style keeps its number in the export: HTML has no heading
+/// numbering of its own, so the heading stays a list item and the list numbers it.
+#[test]
+fn a_style_numbered_heading_keeps_its_number() {
+    use craft_wordmodel::numbering::{AbstractNum, ListKind, Num, levels_for};
+    use craft_wordmodel::props::NumRef;
+    let mut d = craft_wordmodel::Document::new();
+    let numbering = std::sync::Arc::make_mut(&mut d.numbering);
+    numbering.abstracts = vec![AbstractNum {
+        id: 0,
+        name: None,
+        levels: levels_for(ListKind::Numbered),
+        explicit_levels: None,
+        nsid: None,
+        tmpl: None,
+        multi_level_type: None,
+        ..Default::default()
+    }];
+    numbering.nums = vec![Num { id: 1, abstract_id: 0, ..Default::default() }];
+    let styles = std::sync::Arc::make_mut(&mut d.styles);
+    let heading = styles.styles.iter_mut().find(|s| s.id == "Heading1").expect("builtin Heading1");
+    heading.para.numbering = Some(NumRef { num: 1, level: 0 });
+    let mut p = craft_wordmodel::Paragraph::with_text("Chapter", Default::default());
+    p.props.style = Some("Heading1".into());
+    p.props.outline_level = Some(0);
+    d.body = vec![craft_wordmodel::para_block(p)];
+    let html = export(&d);
+    assert!(html.contains("<ol>"), "the numbered heading renders as a list item: {html}");
+    assert!(html.contains("Chapter"), "{html}");
+}
+
+/// Items on different nums of one abstract list, with no start override, are one continuing
+/// sequence (the model counts per abstract list): one `<ol>`; a num that restarts the level
+/// opens another.
+#[test]
+fn nums_of_one_abstract_list_stay_one_list_unless_restarted() {
+    use craft_wordmodel::numbering::{AbstractNum, ListKind, Num, levels_for};
+    use craft_wordmodel::props::NumRef;
+    let mut d = craft_wordmodel::Document::new();
+    let numbering = std::sync::Arc::make_mut(&mut d.numbering);
+    numbering.abstracts = vec![AbstractNum {
+        id: 0,
+        name: None,
+        levels: levels_for(ListKind::Numbered),
+        explicit_levels: None,
+        nsid: None,
+        tmpl: None,
+        multi_level_type: None,
+        ..Default::default()
+    }];
+    numbering.nums = vec![
+        Num { id: 1, abstract_id: 0, ..Default::default() },
+        Num { id: 2, abstract_id: 0, ..Default::default() },
+        Num { id: 3, abstract_id: 0, start_overrides: vec![(0, 1)], ..Default::default() },
+    ];
+    let item = |num: u32, text: &str| {
+        let mut p = craft_wordmodel::Paragraph::with_text(text, Default::default());
+        p.props.numbering = Some(NumRef { num, level: 0 });
+        craft_wordmodel::para_block(p)
+    };
+    d.body = vec![item(1, "a"), item(1, "b"), item(2, "c"), item(2, "d")];
+    assert_eq!(export(&d).matches("<ol").count(), 1, "{}", export(&d));
+    d.body.push(item(3, "e"));
+    assert_eq!(export(&d).matches("<ol").count(), 2, "{}", export(&d));
 }

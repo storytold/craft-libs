@@ -1095,6 +1095,9 @@ pub fn export_template(doc: &Document) -> Result<Vec<u8>, String> {
 fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
     let flow = model::from_doc_with(
         doc,
+        // ODT numbers its headings through the outline levels they carry, so a heading numbered
+        // through its style stays a heading (`numbered_headings` is for formats without their own
+        // heading numbering, like HTML).
         model::FlowOpts {
             tracked: true,
             fields: true,
@@ -1105,6 +1108,7 @@ fn export_as(doc: &Document, mime: &str) -> Result<Vec<u8>, String> {
             paras: true,
             boxes: true,
             numbering: false,
+            numbered_headings: false,
         },
     );
     let accents = doc.settings.theme_colors.get(4..10).map(<[_]>::to_vec).unwrap_or_default();
