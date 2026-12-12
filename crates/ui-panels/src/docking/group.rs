@@ -318,8 +318,8 @@ impl<'a> HeaderHook<'a> {
 pub struct DockGroupOutput {
     /// The group's response.
     pub response: Response,
-    /// The panel whose tab was picked this pass (a click, or the overflow menu); the app makes it the group's active
-    /// panel.
+    /// The panel whose tab was picked this pass (a click, the overflow menu, or a context request that opens the tab
+    /// menu on it); the app makes it the group's active panel.
     pub picked: Option<PanelKey>,
     /// The panels whose close button or middle click closed their tab this pass.
     pub closed: Vec<PanelKey>,
@@ -451,6 +451,10 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// it.
     #[prop(func = "FnMut() -> Vec<PanelRow>")]
     menu: Option<MenuRows<'a>>,
+    /// The rows a context request on a tab opens instead of the group menu, when it has any: the tab menu, named by
+    /// `DockConfig::tab_context_menu` at the dock. The panel menu button still opens the group menu.
+    #[prop]
+    tab_menu: Vec<PanelRow>,
     /// Whether the panel menu button shows beside the tabs; a context request on a tab opens the menu either way.
     #[prop]
     panel_menu_shown: bool,
@@ -523,6 +527,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             current: false,
             host_body: false,
             menu: None,
+            tab_menu: Vec::new(),
             panel_menu_shown: true,
             panel_menu_icon: IconId::new("more"),
             panel_menu_glyphs: GlyphRole::Control,
@@ -737,9 +742,12 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
     }
 
     /// The group menu, opened by the panel menu button, under it, or by a context request on a tab, at the request's
-    /// point. Its rows are built only while it is open.
+    /// point. A context request opens the tab menu when the dock gave one, and the group menu otherwise; the button
+    /// always opens the group menu. Its rows are built only while it is open.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
-        let Some(menu) = self.menu.as_mut() else { return };
+        if self.menu.is_none() && self.tab_menu.is_empty() {
+            return;
+        }
         let popup = cx.popup("panel_menu");
         let at_id = sub(cx.core.id, MENU_AT);
         if !popup.is_open(cx) {
@@ -753,7 +761,10 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             None => Anchor::Pointer,
         };
         let name = cx.words::<DockWords>().panel_menu.clone();
-        let rows = menu.rows();
+        let rows = match at {
+            Some(_) if !self.tab_menu.is_empty() => self.tab_menu.clone(),
+            _ => self.menu.as_mut().map_or_else(Vec::new, |menu| menu.rows()),
+        };
         // The rows are keyed under the host's rows key, else the panel-menu button's (`<key>.<row part>`); the menu's own
         // node takes none.
         let rows_key = self.menu_rows_key.clone().or_else(|| self.menu_key.clone());
@@ -793,11 +804,11 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         self.size = cx.rect.size();
         self.rect = cx.rect;
         self.id = cx.core.id;
-        // A context request on a tab in the last pass, or a host's request, opens the group menu at its point. The slot
-        // moves out, so a later pass of the frame opens nothing again, and a host's request made while the header or
-        // body runs stays for the next pass.
+        // A context request on a tab in the last pass, or a host's request, opens the group or tab menu at its point.
+        // The slot moves out, so a later pass of the frame opens nothing again, and a host's request made while the
+        // header or body runs stays for the next pass.
         let asked = cx.take::<MenuAsked>().and_then(|asked| asked.0);
-        if self.menu.is_some() {
+        if self.menu.is_some() || !self.tab_menu.is_empty() {
             let popup = cx.popup("panel_menu");
             if let Some(at) = asked {
                 cx.core.memory.shown::<MenuAt>(sub(cx.core.id, MENU_AT)).0 = Some(at);
@@ -1060,18 +1071,28 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
             self.reported.overflow = *overflow;
         }
         let size = self.size;
+        // The tab menu is the shown panel's, as its rows reach the group's command scope: a context request on a tab
+        // the group does not show (the Menu key or Shift+F10 on a tab the arrows moved to) shows that tab first, as a
+        // right click on it does.
+        let shown = (!self.tab_menu.is_empty()).then(|| shown_tab(self.panels.as_slice(), self.active));
         let (titles, reported) = (&self.panels, &mut self.reported);
+        let pick = |reported: &mut Reported, key: PanelKey| match titles.document_of(key) {
+            Some(document) => reported.picked_document = Some(document),
+            None => reported.picked = Some(key),
+        };
         for event in sent {
             match event {
-                TabEvent::Picked(key) => match titles.document_of(key) {
-                    Some(document) => reported.picked_document = Some(document),
-                    None => reported.picked = Some(key),
-                },
+                TabEvent::Picked(key) => pick(reported, key),
                 TabEvent::Closed(key) => match titles.document_of(key) {
                     Some(document) => reported.closed_documents.push(document),
                     None => reported.closed.push(key),
                 },
-                TabEvent::Menu(request) => reported.menu = Some(request),
+                TabEvent::Menu(request) => {
+                    if shown.is_some_and(|shown| shown != request.key) {
+                        pick(reported, request.key);
+                    }
+                    reported.menu = Some(request);
+                }
                 TabEvent::TornOff(torn) => reported.torn_off = Some(torn),
                 // The strip's empty room is a handle the group is dragged by; a double click on it minimizes the group.
                 TabEvent::EmptyDrag => reported.empty_drag = true,
