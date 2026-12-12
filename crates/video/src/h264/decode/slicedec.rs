@@ -2120,6 +2120,8 @@ impl<'a, T: Pixel> SliceDecoder<'a, T> {
                 break;
             }
         }
+        // an MBAFF slice holds whole macroblock pairs (7.4.4)
+        ensure!(addr.is_multiple_of(2), "slice ends inside a macroblock pair");
         Ok(())
     }
 }

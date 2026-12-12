@@ -2052,24 +2052,34 @@ fn mbaff_edges_to_a_failed_macroblock_are_not_filtered() {
         stream.extend(mbaff_inter_slice_nal(&p, &[pair]));
         stream.extend(mbaff_inter_slice_nal(&Pic { first_mb: 1, ..p }, rest));
         let mut dec = Decoder::with_threads(threads);
-        // (the error of the failed slice comes instead of the pictures, which stay queued)
-        let mut out = dec.decode(&stream, 0).unwrap_or_default();
+        // the error of the failed slice comes instead of the pictures, which stay queued, or is
+        // kept for later
+        let (mut out, error) = match dec.decode(&stream, 0) {
+            Ok(out) => (out, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
         out.extend(dec.flush());
+        let error = error.or_else(|| dec.take_error()).map(|e| e.to_string()).unwrap_or_default();
         assert_eq!(out.len(), 2);
         let blank = |plane: &mut [u8], (w, pw, ph): (usize, usize, usize)| plane.chunks_mut(w).take(ph).for_each(|l| l[..pw].fill(0));
         let mut p = out.remove(1);
         blank(&mut p.y, (MB_W * 16, 16, 32));
         blank(&mut p.u, (MB_W * 8, 8, 16));
         blank(&mut p.v, (MB_W * 8, 8, 16));
-        (p.y, p.u, p.v)
+        ((p.y, p.u, p.v), error)
     };
     for field in [false, true] {
         for other in [false, true] {
             let rest = [(other, [Mb::Mvd(4, 2), Mb::Mvd(0, 6)]); PAIRS - 1];
             let with = |bottom: Mb, threads| picture((field, [Mb::Mvd(-4, 0), bottom]), &rest, threads);
-            let missing = with(Mb::Missing, 1);
+            let (missing, error) = with(Mb::Missing, 1);
+            assert!(error.contains("inside a macroblock pair"), "field {field}, others field {other}: {error:?}");
             for threads in [1, 3] {
-                assert!(with(Mb::Invalid, threads) == missing, "failed pair field {field}, others field {other}, threads {threads}");
+                let (failed, error) = with(Mb::Invalid, threads);
+                let at = format!("failed pair field {field}, others field {other}, threads {threads}");
+                // the bottom macroblock itself failed, not something before it
+                assert!(error.contains("mb_type"), "{at}: {error:?}");
+                assert!(failed == missing, "{at}");
             }
         }
     }
