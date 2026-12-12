@@ -24,6 +24,17 @@ pub(crate) fn take_text_item(items: &Cell<usize>) -> bool {
     n < MAX_TEXT_ITEMS
 }
 
+/// The characters `run` takes in a `.ppt` text: one for a line break and for a slide number or
+/// date field (whatever text it shows), its UTF-16 length for the rest.
+pub(crate) fn run_len(run: &craft_pptx::text::Run) -> usize {
+    use craft_pptx::text::RunKind;
+    match &run.kind {
+        RunKind::Break => 1,
+        RunKind::Field { field } if field == "slidenum" || field.starts_with("datetime") => 1,
+        _ => run.text.encode_utf16().count(),
+    }
+}
+
 /// A colour as text formatting stores it: an RGB value or an index into the colour scheme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextColor {
@@ -63,6 +74,8 @@ pub struct Pf {
     pub indent: Option<u16>,
     pub default_tab: Option<u16>,
     pub tabs: Option<Vec<(i16, u16)>>,
+    /// `textDirection`: right to left.
+    pub rtl: Option<bool>,
 }
 
 impl Pf {
@@ -87,7 +100,8 @@ impl Pf {
             left_margin,
             indent,
             default_tab,
-            tabs
+            tabs,
+            rtl
         );
     }
 }
@@ -180,7 +194,7 @@ pub fn read_pf(c: &mut Cursor) -> Option<Pf> {
         c.u16()?; // wrapFlags
     }
     if bit(m, 21) {
-        c.u16()?; // textDirection
+        pf.rtl = Some(c.u16()? == 1);
     }
     Some(pf)
 }
@@ -266,13 +280,12 @@ pub struct Pf9 {
 }
 
 /// The entries of a `StyleTextProp9Atom` ([MS-PPT] §2.9.33): each a `TextPFException9`, a
-/// `TextCFException9` and a `TextSIException`, indexed by the runs' `pp9rt`. Reading stops at an
-/// entry with a field this reader can't size, keeping the entries before it.
+/// `TextCFException9` and a `TextSIException`, one for each sequence of runs sharing a `pp9rt`.
+/// Reading stops at an entry with a field this reader can't size, keeping the entries before it.
 pub fn read_style9(b: &[u8]) -> Vec<Pf9> {
     let mut c = Cursor::new(b);
     let mut out = vec![];
-    // pp9rt has four bits, so sixteen entries are all a run can name.
-    while out.len() < 16 && c.remaining() > 0 {
+    while c.remaining() > 0 {
         let Some(pf9) = read_pf9(&mut c) else { break };
         out.push(pf9);
         // TextCFException9: the extension fields of a character mask.
@@ -506,6 +519,9 @@ pub struct TextBlock {
     pub outline_ref: Option<u32>,
     /// The slide list's outline block this text was read from.
     pub outline_index: Option<usize>,
+    /// The shape's own PowerPoint 2000 paragraph formatting (its `___PPT9` tag), for text that is
+    /// not outline text.
+    pub numbering: Option<Vec<Pf9>>,
 }
 
 /// Read a text block from a run of records starting at its `TextHeaderAtom` (inside a client text

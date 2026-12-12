@@ -3992,12 +3992,14 @@ dependencies = [
 name = "craft-ppt-binary"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "craft-cfb",
  "craft-codepage",
  "craft-drawingml",
  "craft-pptx",
  "image",
  "log",
+ "md4",
  "miniz_oxide 0.8.9",
  "thiserror 2.0.21",
 ]
