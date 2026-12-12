@@ -277,6 +277,8 @@ Breaking (migrate as shown):
   `DecodedPicture` says which. MBAFF frames are still `Error::Unsupported`.
 - The order count of an H.264 frame missing from a `frame_num` gap follows 8.2.5.2 with `pic_order_cnt_type` 1 and 2, so
   a B picture after the gap finds its references.
+- H.264 reference marking that fails part way (an invalid MMCO after valid ones) leaves the stored pictures marked as
+  they were, for frames and second fields alike, so the next picture finds the references it would have found.
 - Breaking: `h264::decode::Picture` and `dpb::DpbEntry` have new public fields (`DecodedPicture`'s new `structure` is
   not breaking: it is `#[non_exhaustive]`), and
   `Sps::check_supported` no longer refuses `frame_mbs_only_flag` 0. A hardware decoder driven by these headers must

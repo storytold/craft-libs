@@ -575,8 +575,7 @@ impl<F: Clone> Dpb<F> {
                 _ => {}
             }
         }
-        // (the first field of the current frame waits for output, so it stays)
-        self.prune();
+        // (mark_current prunes once the whole marking has succeeded)
         Ok(had5)
     }
 
@@ -592,8 +591,29 @@ impl<F: Clone> Dpb<F> {
 
     /// Reference marking of the current picture (8.2.5.1) apart from the case of a second field
     /// completing a reference field pair: runs the sliding window or the MMCOs and returns the
-    /// current picture's marking, its LongTermFrameIdx and whether MMCO 5 ran.
-    fn mark_current(
+    /// current picture's marking, its LongTermFrameIdx and whether MMCO 5 ran. When it fails, the
+    /// stored pictures keep the marking they had before (the operations ahead of the failing one
+    /// are undone), so the next picture finds the references it would without the failed one.
+    fn mark_current(&mut self, sh: &SliceHeader, limits: (u32, usize), own: Option<usize>) -> Result<(RefMark, u32, bool)> {
+        let saved: Vec<_> = self.entries.iter().map(|e| (e.field_mark, e.long_term_frame_idx)).collect();
+        let saved_max = self.max_long_term_frame_idx;
+        let marked = self.mark_current_unchecked(sh, limits, own);
+        if marked.is_err() {
+            // nothing is pruned before the marking succeeds, so the entries are the same
+            for (e, &(field_mark, idx)) in self.entries.iter_mut().zip(&saved) {
+                e.field_mark = field_mark;
+                e.long_term_frame_idx = idx;
+                e.sync_mark();
+            }
+            self.max_long_term_frame_idx = saved_max;
+        } else {
+            // (the first field of the current frame waits for output, so it stays)
+            self.prune();
+        }
+        marked
+    }
+
+    fn mark_current_unchecked(
         &mut self,
         sh: &SliceHeader,
         (max_frame_num, max_num_ref_frames): (u32, usize),
@@ -1015,6 +1035,51 @@ mod tests {
     const S: RefMark = RefMark::Short;
     const L: RefMark = RefMark::Long;
     const U: RefMark = RefMark::Unused;
+
+    /// MMCOs that fail part way (an MMCO 3 beyond the long-term limit after an MMCO 1) leave the
+    /// stored pictures marked as before, for a frame and for the second field of a pair; the
+    /// pictures the MMCO 1 unmarked stay too.
+    #[test]
+    fn a_failed_marking_keeps_the_earlier_marks() {
+        let mmco = |op, difference_of_pic_nums_minus1| Mmco {
+            op,
+            difference_of_pic_nums_minus1,
+            long_term_pic_num: 0,
+            long_term_frame_idx: 2,
+            max_long_term_frame_idx_plus1: 0,
+        };
+        let stored = || {
+            let mut dpb: Dpb<u32> = Dpb::new();
+            dpb.max_long_term_frame_idx = Some(1);
+            for (id, frame_num) in [(1, 2), (2, 3)] {
+                let mut e = entry(id, frame_num, [S, S], [2 * id as i32; 2]);
+                e.needed_for_output = false;
+                dpb.entries.push(e);
+            }
+            dpb
+        };
+        let marks = |dpb: &Dpb<u32>| dpb.entries.iter().map(|e| (e.frame, e.field_mark, e.mark)).collect::<Vec<_>>();
+        let before = marks(&stored());
+        // a frame of frame_num 4: MMCO 1 picNumX 3 unmarks frame 2
+        let mut dpb = stored();
+        let mut sh = reference_slice();
+        sh.frame_num = 4;
+        sh.adaptive_ref_pic_marking = true;
+        sh.mmcos = vec![mmco(1, 0), mmco(3, 0)];
+        let mut out = Vec::new();
+        assert!(dpb.store_picture(&sh, 9, 10, (16, 4), meta(), &mut out).is_err());
+        assert_eq!(marks(&dpb), before);
+        assert_eq!(dpb.max_long_term_frame_idx, Some(1));
+        // the bottom field of frame_num 4 (CurrPicNum 9): MMCO 1 picNumX 7 unmarks the bottom
+        // field of frame 2
+        let mut dpb = stored();
+        store_field(&mut dpb, &field_slice(4, false, true, SliceType::P), 9, 10, 4, &mut out).unwrap();
+        let mut sh = field_slice(4, true, true, SliceType::P);
+        sh.adaptive_ref_pic_marking = true;
+        sh.mmcos = vec![mmco(1, 1), mmco(3, 1)];
+        assert!(store_field(&mut dpb, &sh, 10, 11, 4, &mut out).is_err());
+        assert_eq!(marks(&dpb)[..2], before[..]);
+    }
 
     #[test]
     fn complementary_reference_fields_share_one_frame_buffer() {
