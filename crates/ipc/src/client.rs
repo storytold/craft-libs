@@ -213,13 +213,43 @@ impl Read for PipeTransport {
 }
 
 #[cfg(windows)]
-impl Write for PipeTransport {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        Self::poll(self.send_timeout.get(), || match self.stream.write(buf) {
+impl PipeTransport {
+    fn write_chunk(&mut self, buf: &[u8], timeout: Option<Duration>) -> std::io::Result<usize> {
+        // A nonblocking Windows pipe may accept zero bytes when a write exceeds
+        // its capacity. Retrying the whole frame then makes no progress, even
+        // with a reader waiting. Use the buffer hint of interprocess 2.4.4 and
+        // let write_all advance through the remaining bytes.
+        let buf = &buf[..buf.len().min(512)];
+        Self::poll(timeout, || match self.stream.write(buf) {
             Ok(0) if !buf.is_empty() => Err(std::io::ErrorKind::WouldBlock.into()),
             result => result,
         })
     }
+}
+
+#[cfg(windows)]
+impl Write for PipeTransport {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.write_chunk(buf, self.send_timeout.get())
+    }
+
+    fn write_all(&mut self, mut buf: &[u8]) -> std::io::Result<()> {
+        // A slow reader must not get a fresh timeout for every chunk.
+        let start = Instant::now();
+        while !buf.is_empty() {
+            let remaining = self.send_timeout.get().map(|limit| limit.saturating_sub(start.elapsed()));
+            if remaining == Some(Duration::ZERO) {
+                return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "named pipe write timed out"));
+            }
+            match self.write_chunk(buf, remaining) {
+                Ok(n) => buf = &buf[n..],
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(())
+    }
+
     fn flush(&mut self) -> std::io::Result<()> {
         self.stream.flush()
     }
@@ -279,6 +309,15 @@ impl Write for Transport {
             Self::Tcp(stream) => stream.write(buf),
             #[cfg(windows)]
             Self::Pipe(stream) => stream.write(buf),
+        }
+    }
+
+    #[cfg(windows)]
+    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        match self {
+            Self::Local(stream) => stream.write_all(buf),
+            Self::Tcp(stream) => stream.write_all(buf),
+            Self::Pipe(stream) => stream.write_all(buf),
         }
     }
 

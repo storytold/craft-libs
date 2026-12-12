@@ -175,7 +175,10 @@ struct Fake {
 }
 
 impl FrameSource for Fake {
-    fn open(&self, _spec: &FrameSpec) -> Result<FrameLayout, LinkError> {
+    fn open(&self, spec: &FrameSpec) -> Result<FrameLayout, LinkError> {
+        if spec.link_id == "large" {
+            return Ok(FrameLayout { w: 320, h: 180, stride: 1280, len: 230400 });
+        }
         Ok(FrameLayout { w: W, h: H, stride: STRIDE, len: u64::from(STRIDE * H) })
     }
 
@@ -191,17 +194,15 @@ impl FrameSource for Fake {
         if *self.fail_time.lock().unwrap() == Some(request.time_s) {
             return Err(LinkError::NotReady("comp is busy".into()));
         }
-        let mut pixels = vec![0u8; (STRIDE * H) as usize];
+        let FrameLayout { w, h, stride, len } = self.open(spec)?;
+        let mut pixels = vec![0u8; len as usize];
+        if spec.link_id == "large" {
+            for (i, byte) in pixels.iter_mut().enumerate() {
+                *byte = (i as u8).wrapping_add(request.time_s as u8);
+            }
+        }
         pixels[0] = request.time_s as u8;
-        Ok(RenderedFrame {
-            epoch: self.epoch.load(Ordering::SeqCst).max(request.epoch),
-            w: W,
-            h: H,
-            stride: STRIDE,
-            format: spec.format,
-            render_ms: 1.0,
-            pixels,
-        })
+        Ok(RenderedFrame { epoch: self.epoch.load(Ordering::SeqCst).max(request.epoch), w, h, stride, format: spec.format, render_ms: 1.0, pixels })
     }
 
     fn close(&self, _spec: &FrameSpec) {}
@@ -498,4 +499,19 @@ fn a_caller_waiting_on_a_dropped_ask_gets_failed_and_does_not_queue_it_again() {
     assert_eq!(fetcher.stats().skipped, u64::try_from(extra).unwrap());
     // A new ask for the dropped frame is a new ask, not a repeat of the failure.
     assert!(matches!(fetcher.fetch(key(1), 1.0, 1, Duration::ZERO), Fetched::TimedOut));
+}
+
+// A real preview exceeds the Windows named pipe buffer. Check two records so
+// a missing tail or bytes leaking into the next header cannot pass unnoticed.
+#[test]
+fn large_native_frames_arrive_intact_on_one_connection() {
+    let rig = boot();
+    let options = FetchOptions { connections: 1, io_timeout: HANG_GUARD, ..FetchOptions::default() };
+    let fetcher = FrameFetcher::connect(&rig.record, "large", FrameFormat::Rgba8Premul, 1.0, options).unwrap();
+    for frame in [7, 29] {
+        let reply = fetcher.fetch(key(frame), frame as f64, 1, HANG_GUARD);
+        let Fetched::Frame(picture) = reply else { panic!("large frame missing: {reply:?}") };
+        assert_eq!(picture.pixels.len() as u64, fetcher.layout().len);
+        assert!(picture.pixels.iter().enumerate().all(|(i, byte)| *byte == (i as u8).wrapping_add(frame as u8)));
+    }
 }
