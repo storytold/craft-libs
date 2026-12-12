@@ -79,6 +79,36 @@ fn a_flat_document_opens() {
 }
 
 #[test]
+fn a_flat_document_reads_an_alternate_office_prefix_with_styles_and_objects() {
+    let canonical = flat();
+    let alternate =
+        canonical.replace("xmlns:office=", "xmlns:odf=").replace("<office:", "<odf:").replace("</office:", "</odf:").replace(" office:", " odf:");
+    let doc = import_flat(alternate.as_bytes()).unwrap();
+    assert_eq!(summary(&doc), summary(&import_flat(canonical.as_bytes()).unwrap()));
+    let saved = export_flat(&doc).unwrap();
+    assert_eq!(summary(&import_flat(&saved).unwrap()), summary(&doc));
+}
+
+#[test]
+fn packaged_office_body_uses_its_namespace_binding() {
+    use crate::text::tests::{NS_T, package};
+
+    let canonical = format!(
+        "<office:document-content {NS_T}><office:body><office:text><text:p>First</text:p><text:p>Second</text:p></office:text></office:body></office:document-content>"
+    );
+    let alternate = canonical.replace("xmlns:office=", "xmlns:odf=").replace("<office:", "<odf:").replace("</office:", "</odf:");
+    let shadowed =
+        alternate.replace("<odf:body>", "<odf:body><office:text xmlns:office='urn:example:unrelated'><text:p>Foreign</text:p></office:text>");
+    for xml in [&canonical, &alternate, &shadowed] {
+        let doc = crate::text::import(&package(xml, None)).unwrap();
+        assert_eq!(summary(&doc).2, ["First", "Second"]);
+    }
+    let wrong = canonical.replace(crate::office::URI, "urn:example:unrelated");
+    let doc = crate::text::import(&package(&wrong, None)).unwrap();
+    assert!(summary(&doc).2.iter().all(String::is_empty));
+}
+
+#[test]
 fn a_flat_document_round_trips() {
     let d = import_flat(flat().as_bytes()).unwrap();
     let bytes = export_flat(&d).unwrap();

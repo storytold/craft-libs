@@ -5,13 +5,20 @@
 //! files; [`from_package`] puts a package's files together. Neither looks at what the document
 //! says.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use craft_xml::Event;
 
+use crate::office::{self, OfficeEvents};
 use crate::{Error, Limits, Package, PackageWriter};
 
 /// Deepest nesting of one element name followed (deeper is malformed).
 const MAX_XML_DEPTH: usize = 512;
+const READ_LIMITS: craft_xml::Limits =
+    craft_xml::Limits { max_input: usize::MAX, max_depth: MAX_XML_DEPTH, max_attrs: usize::MAX, ..craft_xml::Limits::DEFAULT };
 
 /// The top-level parts of a flat document, in the order a package's files take them.
 const META: &str = "office:meta";
@@ -101,136 +108,103 @@ fn picture_ext(data: &[u8]) -> &'static str {
     }
 }
 
-/// Where the first `draw:object` holding its object inline (no `xlink:href`, not self-closed)
-/// starts in `xml`.
-fn inline_object(xml: &str) -> Option<usize> {
-    let mut from = 0;
-    while let Some(i) = xml.get(from..).and_then(|r| r.find("<draw:object")).map(|i| from + i) {
-        let tag = xml.get(i..).and_then(|r| r.find('>').and_then(|e| r.get(..e))).unwrap_or("");
-        let next = tag.get("<draw:object".len()..).and_then(|r| r.chars().next());
-        if next.is_none_or(|c| c.is_whitespace()) && !tag.contains("xlink:href") && !tag.ends_with('/') {
-            return Some(i);
-        }
-        from = i + "<draw:object".len();
-    }
-    None
-}
-
-const PICTURE: &str = "<office:binary-data>";
-
 #[cfg(test)]
 thread_local! {
-    /// Bytes the searches for inline pictures and objects looked through on this thread (tests:
-    /// the work is linear in the document, #2219).
+    /// Source bytes visited by the inline-item scan (#2219).
     pub(crate) static SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Notes that a search looked through `xml[from..to]` (counted in tests only).
-fn scanned(from: usize, to: usize) {
-    #[cfg(test)]
-    SCANNED.with(|s| s.set(s.get().saturating_add(to.saturating_sub(from))));
-    #[cfg(not(test))]
-    let _ = (from, to);
+struct InlinePart {
+    depth: usize,
+    start: usize,
+    inner: usize,
+    picture: bool,
 }
 
-/// Where the next inline picture's data (`<office:binary-data>`) starts at or after `from`.
-fn next_picture(xml: &str, from: usize) -> Option<usize> {
-    let found = xml.get(from..).and_then(|r| r.find(PICTURE)).map(|i| from + i);
-    scanned(from, found.map_or(xml.len(), |i| i + PICTURE.len()));
-    found
-}
-
-/// Where the next inline object ([`inline_object`]) starts at or after `from`.
-fn next_object(xml: &str, from: usize) -> Option<usize> {
-    let found = xml.get(from..).and_then(inline_object).map(|i| from + i);
-    scanned(from, found.map_or(xml.len(), |i| i + "<draw:object".len()));
-    found
-}
-
-/// `xml` with its inline pictures and formulas moved into `files` (named as a package names
-/// them) and pointed at there, as a package's content holds them.
+/// Move inline pictures and formulas into package entries. A single event scan keeps
+/// the lexical ranges and ignores lookalikes in comments, text, and other namespaces.
 fn take_out(xml: &str, files: &mut Vec<(String, Vec<u8>)>, folders: &mut Vec<(String, String)>, max_entry: u64) -> String {
+    let mut reader = OfficeEvents::new(xml.as_bytes(), READ_LIMITS, None);
     let mut out = String::with_capacity(xml.len());
-    // How far `xml` has been copied or taken out.
     let mut pos = 0;
-    // The next picture and the next inline object, each searched for again only once `pos` has
-    // passed it: searching the whole rest for both on every pass made a document with many of
-    // one and none of the other quadratic (#2219).
-    let (mut pic, mut obj) = (next_picture(xml, 0), next_object(xml, 0));
-    loop {
-        if pic.is_some_and(|p| p < pos) {
-            pic = next_picture(xml, pos);
-        }
-        if obj.is_some_and(|o| o < pos) {
-            obj = next_object(xml, pos);
-        }
-        let (at, picture) = match (pic, obj) {
-            (Some(p), Some(o)) if o < p => (o, false),
-            (Some(p), _) => (p, true),
-            (None, Some(o)) => (o, false),
-            (None, None) => break,
-        };
-        let (Some(before), Some(from)) = (xml.get(pos..at), xml.get(at..)) else { break };
-        let close = if picture { "</office:binary-data>" } else { "</draw:object>" };
-        let Some(end) = from.find(close) else {
-            out.push_str(before);
-            pos = at;
-            break;
-        };
-        let open_len = if picture { PICTURE.len() } else { from.find('>').map_or(0, |e| e + 1) };
-        let body = from.get(open_len..end).unwrap_or("");
-        let after = (at + end + close.len()).min(xml.len());
-        let n = files.len() + 1;
-        if files.len() >= MAX_INLINE {
-            out.push_str(before);
-            pos = after;
-            continue;
-        }
-        if picture {
-            // The picture's `draw:image` start tag (just before) gets the package's reference.
-            let b64: String = body.chars().filter(|c| !c.is_whitespace()).collect();
-            let data = STANDARD.decode(b64.as_bytes()).ok().filter(|d| d.len() as u64 <= max_entry).unwrap_or_default();
-            // The element holding the data: the start tag just before it.
-            let holder = before.rfind('<').filter(|_| !data.is_empty()).and_then(|i| {
-                let tag = before.get(i..).unwrap_or("");
-                ["<draw:image", "<draw:object-ole"]
-                    .into_iter()
-                    .find(|el| tag.starts_with(el) && tag.get(el.len()..).is_some_and(|r| r.starts_with([' ', '>', '\n', '\t', '\r'])))
-                    .map(|el| (i, el))
-            });
-            match holder {
-                Some((at, el)) => {
-                    let name = if el == "<draw:image" { format!("Pictures/flat{n}.{}", picture_ext(&data)) } else { format!("Object flat{n}") };
-                    let (head, tag) = before.split_at(at);
-                    out.push_str(head);
-                    out.push_str(&format!("{el} xlink:href=\"{}\"", if el == "<draw:image" { name.clone() } else { format!("./{name}") }));
-                    out.push_str(tag.get(el.len()..).unwrap_or(""));
-                    files.push((name, data));
+    let mut open: Option<InlinePart> = None;
+    while let Ok(Some(event)) = reader.read() {
+        let span = reader.span();
+        match event {
+            Event::Start { name, attrs } if open.is_none() => {
+                let picture = reader.element(&name) == Some("binary-data");
+                let object = name == "draw:object" && !attrs.iter().any(|(k, _)| k == "xlink:href");
+                if (picture || object) && !xml.get(span.clone()).is_some_and(|s| s.ends_with("/>")) {
+                    open = Some(InlinePart { depth: reader.depth(), start: span.start, inner: span.end, picture });
                 }
-                None => out.push_str(before),
             }
-        } else {
-            let dir = format!("Object flat{n}");
-            out.push_str(before);
-            out.push_str(&format!("<draw:object xlink:href=\"./{dir}\"/>"));
-            // A sub-document (a chart, a spreadsheet) goes back into its files; a formula is
-            // its `content.xml`.
-            match package_parts(body.trim()) {
-                Some(parts) => {
-                    if let Some(mime) = mimetype_of(body.trim()) {
-                        folders.push((format!("{dir}/"), mime));
-                    }
-                    for (name, xml) in ["content.xml", "styles.xml", "meta.xml", "settings.xml"].into_iter().zip(parts) {
-                        files.push((format!("{dir}/{name}"), xml.into_bytes()));
-                    }
+            Event::End { .. } if open.as_ref().is_some_and(|p| p.depth == reader.depth()) => {
+                let Some(part) = open.take() else { continue };
+                let Some(before) = xml.get(pos..part.start) else { continue };
+                let Some(body) = xml.get(part.inner..span.start) else { continue };
+                if files.len() >= MAX_INLINE {
+                    out.push_str(before);
+                } else if part.picture {
+                    take_picture(before, body, &mut out, files, max_entry);
+                } else {
+                    out.push_str(before);
+                    take_object(body, reader.bindings(), &mut out, files, folders);
                 }
-                None => files.push((format!("{dir}/content.xml"), body.as_bytes().to_vec())),
+                pos = span.end;
             }
+            _ => {}
         }
-        pos = after;
     }
+    #[cfg(test)]
+    SCANNED.with(|s| s.set(s.get().saturating_add(reader.span().end)));
     out.push_str(xml.get(pos..).unwrap_or(""));
     out
+}
+
+fn take_picture(before: &str, body: &str, out: &mut String, files: &mut Vec<(String, Vec<u8>)>, max_entry: u64) {
+    let b64: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+    let data = STANDARD.decode(b64.as_bytes()).ok().filter(|d| !d.is_empty() && d.len() as u64 <= max_entry);
+    let holder = before.rfind('<').and_then(|i| {
+        let tag = before.get(i..)?;
+        ["<draw:image", "<draw:object-ole"]
+            .into_iter()
+            .find(|el| tag.starts_with(el) && tag.get(el.len()..).is_some_and(|r| r.starts_with([' ', '>', '\n', '\t', '\r'])))
+            .map(|el| (i, el))
+    });
+    let (Some(data), Some((at, el))) = (data, holder) else {
+        out.push_str(before);
+        return;
+    };
+    let n = files.len() + 1;
+    let (name, prefix) =
+        if el == "<draw:image" { (format!("Pictures/flat{n}.{}", picture_ext(&data)), "") } else { (format!("Object flat{n}"), "./") };
+    let (head, tag) = before.split_at(at);
+    out.push_str(head);
+    let _ = write!(out, "{el} xlink:href=\"{prefix}{name}\"");
+    out.push_str(tag.get(el.len()..).unwrap_or(""));
+    files.push((name, data));
+}
+
+fn take_object(
+    body: &str,
+    namespaces: &BTreeMap<String, String>,
+    out: &mut String,
+    files: &mut Vec<(String, Vec<u8>)>,
+    folders: &mut Vec<(String, String)>,
+) {
+    let dir = format!("Object flat{}", files.len() + 1);
+    let _ = write!(out, "<draw:object xlink:href=\"./{dir}\"/>");
+    // A sub-document goes back into its files, a formula into its content.xml.
+    if let Some((mime, parts)) = package_parts(body.trim(), Some(namespaces)) {
+        if let Some(mime) = mime {
+            folders.push((format!("{dir}/"), mime));
+        }
+        for (name, xml) in ["content.xml", "styles.xml", "meta.xml", "settings.xml"].into_iter().zip(parts) {
+            files.push((format!("{dir}/{name}"), xml.into_bytes()));
+        }
+    } else {
+        files.push((format!("{dir}/content.xml"), body.as_bytes().to_vec()));
+    }
 }
 
 /// A flat document taken apart.
@@ -257,12 +231,11 @@ pub struct FlatDocument {
 /// are dropped), and a picture larger than [`Limits::max_entry`] is left out.
 pub fn split(bytes: &[u8], limits: &Limits) -> Result<FlatDocument, Error> {
     let xml = std::str::from_utf8(bytes).map_err(|_| Error::Flat("not UTF-8 text"))?;
-    let root = element(xml, "office:document");
-    let [content, styles, meta, settings] = package_parts(root).ok_or(Error::Flat("no office:document"))?;
+    let (mimetype, [content, styles, meta, settings]) = package_parts(xml, None).ok_or(Error::Flat("no office:document"))?;
     let (mut files, mut folders) = (Vec::new(), Vec::new());
     let content = take_out(&content, &mut files, &mut folders, limits.max_entry);
     let styles = take_out(&styles, &mut files, &mut folders, limits.max_entry);
-    Ok(FlatDocument { mimetype: mimetype_of(root), content, styles, meta, settings, files, folders })
+    Ok(FlatDocument { mimetype, content, styles, meta, settings, files, folders })
 }
 
 /// A flat document as a package, of the media type its root declares, else `default_mime`.
@@ -412,41 +385,112 @@ fn flat_document(mime: &str, content: &str, styles: &str, meta: &str, settings: 
     )
 }
 
-/// An `office:document` element taken apart into a package's `content.xml`, `styles.xml`,
-/// `meta.xml` and `settings.xml` (each part's root with the document's attributes but its
-/// media type). `None` when `root` is no `office:document`.
-fn package_parts(root: &str) -> Option<[String; 4]> {
-    if !root.starts_with("<office:document") || root.starts_with("<office:document-") {
+/// Split only the Office root's own parts. Copy each part from its original byte span
+/// so that unrelated XML names, attribute values, and embedded markup stay as written.
+fn package_parts(xml: &str, inherited: Option<&BTreeMap<String, String>>) -> Option<(Option<String>, [String; 4])> {
+    let mut reader = OfficeEvents::new(xml.as_bytes(), READ_LIMITS, inherited);
+    let (name, attrs) = loop {
+        match reader.read() {
+            Ok(Some(Event::Start { name, attrs })) => break (name, attrs),
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => return None,
+        }
+    };
+    if reader.element(&name) != Some("document") {
         return None;
     }
-    let attrs = root.find('>').and_then(|e| root.get("<office:document".len()..e)).map(|a| a.trim_end_matches('/'))?;
-    // Without its media type, which only the flat root has.
-    let attrs = match attrs.find(" office:mimetype=\"") {
-        Some(i) => {
-            let from = i + " office:mimetype=\"".len();
-            let end = attrs.get(from..).and_then(|r| r.find('"')).map_or(attrs.len(), |e| from + e + 1);
-            format!("{}{}", attrs.get(..i).unwrap_or(""), attrs.get(end..).unwrap_or(""))
+    let prefix = name.split_once(':').map_or("", |(prefix, _)| prefix);
+    let mime = attrs.iter().find(|(k, _)| reader.attribute(k) == Some("mimetype"));
+    let mimetype = mime.map(|(_, v)| v.clone());
+    let mut root_attrs = part_attributes(xml.get(reader.span())?, &name, mime.map(|(k, _)| k.as_str()))?;
+    // A nested object's Office declarations can be inherited from the enclosing flat part.
+    // Give its generated roots the same Office bindings if they do not declare them already.
+    let declared = |prefix: &str| attrs.iter().any(|(key, _)| office::declaration(key) == Some(prefix));
+    if prefix == "office" && !declared(prefix) && inherited.is_none_or(|b| !b.contains_key(prefix)) {
+        let _ = write!(root_attrs, " xmlns:office=\"{}\"", office::URI);
+    }
+    let mut used = BTreeSet::new();
+    let mut remember = |name: &str| {
+        let prefix = name.split_once(':').map_or("", |(prefix, _)| prefix);
+        if inherited.and_then(|b| b.get(prefix)).is_some_and(|uri| uri == office::URI) && !declared(prefix) {
+            used.insert(prefix.to_string());
         }
-        None => attrs.to_string(),
     };
-    let doc = |name: &str, parts: &[&str]| -> String {
-        let body: String = parts.iter().map(|p| element(root, p)).collect();
-        format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<office:{name}{attrs}>{body}</office:{name}>")
+    remember(&name);
+    let prefix = if prefix.is_empty() { String::new() } else { format!("{prefix}:") };
+    let [meta, settings, fonts, styles, automatic, masters, body] = read_flat_parts(xml, &mut reader, inherited.map(|_| remember));
+    for prefix in used {
+        let ns = if prefix.is_empty() { "xmlns".to_string() } else { format!("xmlns:{prefix}") };
+        let _ = write!(root_attrs, " {ns}=\"{}\"", office::URI);
+    }
+    let part = |kind: &str, content: &[&str]| {
+        format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<{prefix}{kind}{root_attrs}>{}</{prefix}{kind}>", content.concat())
     };
-    Some([
-        doc("document-content", &[FONTS, AUTOMATIC, BODY]),
-        doc("document-styles", &[FONTS, STYLES, AUTOMATIC, MASTERS]),
-        doc("document-meta", &[META]),
-        doc("document-settings", &[SETTINGS]),
-    ])
+    Some((
+        mimetype,
+        [
+            part("document-content", &[fonts, automatic, body]),
+            part("document-styles", &[fonts, styles, automatic, masters]),
+            part("document-meta", &[meta]),
+            part("document-settings", &[settings]),
+        ],
+    ))
 }
 
-/// The `office:mimetype` of an `office:document` element.
-fn mimetype_of(root: &str) -> Option<String> {
-    let tag = root.find('>').and_then(|e| root.get(..e))?;
-    let from = tag.find(" office:mimetype=\"")? + " office:mimetype=\"".len();
-    let value = tag.get(from..)?;
-    Some(craft_xml::unescape(value.get(..value.find('"')?)?))
+/// The original root attributes minus the flat document's media type. Look at
+/// attribute boundaries so text inside another attribute is kept verbatim.
+fn part_attributes(tag: &str, name: &str, omit: Option<&str>) -> Option<String> {
+    let attrs = tag.strip_prefix('<')?.strip_prefix(name)?.strip_suffix('>')?;
+    let attrs = attrs.strip_suffix('/').unwrap_or(attrs);
+    let Some(omit) = omit else { return Some(attrs.to_string()) };
+    let mut rest = attrs.trim_start();
+    while let Some((key, value)) = rest.split_once('=') {
+        let value = value.trim_start();
+        let Some(quote) = value.chars().next().filter(|&c| matches!(c, '"' | '\'')) else { break };
+        let Some((_, after)) = value.get(1..).and_then(|s| s.split_once(quote)) else { break };
+        if key.trim_end() == omit {
+            let offset = attrs.len().checked_sub(rest.len())?;
+            return Some(format!("{}{after}", attrs.get(..offset)?));
+        }
+        rest = after.trim_start();
+    }
+    Some(attrs.to_string())
+}
+
+fn read_flat_parts<'i>(xml: &'i str, reader: &mut OfficeEvents<'_, 'i>, mut visit: Option<impl FnMut(&str)>) -> [&'i str; 7] {
+    const PARTS: [&str; 7] = ["meta", "settings", "font-face-decls", "styles", "automatic-styles", "master-styles", "body"];
+    let mut parts = [""; PARTS.len()];
+    let mut open = None;
+    while let Ok(Some(event)) = reader.read() {
+        match event {
+            Event::Start { name, attrs } => {
+                if let Some(visit) = &mut visit {
+                    visit(&name);
+                    for (key, _) in &attrs {
+                        visit(key);
+                    }
+                }
+                if reader.depth() == 2 {
+                    open = reader.element(&name).and_then(|local| PARTS.iter().position(|&p| p == local)).map(|i| (i, reader.span().start));
+                }
+            }
+            Event::End { .. } if reader.depth() == 2 => {
+                if let Some((i, start)) = open.take()
+                    && parts[i].is_empty()
+                {
+                    parts[i] = xml.get(start..reader.span().end).unwrap_or("");
+                }
+            }
+            Event::End { .. } if reader.depth() == 1 => break,
+            _ => {}
+        }
+    }
+    if let Some((i, start)) = open
+        && parts[i].is_empty()
+    {
+        parts[i] = xml.get(start..).unwrap_or("");
+    }
+    parts
 }
 
 /// The namespace declarations (`xmlns:p="…"`) on the root element of `xml`.
