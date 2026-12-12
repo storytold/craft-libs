@@ -1007,6 +1007,12 @@ fn paragraph_properties(a: &Attrs, s: &mut StyleInfo) {
         Some("bt-lr") => s.direction = Some(Dir::BtLr),
         _ => {}
     }
+    if matches!(mode, Some("tb-rl" | "tb" | "tb-lr" | "bt-lr"))
+        && get(a, "xmlns:wc") == Some("urn:storytold:wordcraft:odf:1.0")
+        && let Some(bidi) = get(a, "wc:bidi").and_then(|s| s.parse().ok())
+    {
+        s.rtl = Some(bidi);
+    }
     if let Some(bg) = get(a, "fo:background-color") {
         s.para_shading = Some(if bg.trim() == "transparent" { None } else { model::parse_color(bg) });
     }

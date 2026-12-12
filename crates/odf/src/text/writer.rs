@@ -436,12 +436,20 @@ impl Writer {
         }
         // A vertical writing mode determines line progression independently of bidi.
         use craft_wordmodel::props::TextDirection;
-        let rtl = p.extra.as_ref().and_then(|x| x.bidi) == Some(true);
-        props.push_str(match p.extra.as_ref().and_then(|x| x.text_direction).map(|d| d.turn()) {
+        let bidi = p.extra.as_ref().and_then(|x| x.bidi);
+        let mode = p.extra.as_ref().and_then(|x| x.text_direction).map(|d| d.turn());
+        // ODF has one writing mode for both axes. Preserve the independent
+        // bidi override in a foreign attribute when the mode is vertical.
+        if let Some(bidi) = bidi
+            && !matches!(mode, None | Some(TextDirection::Horizontal))
+        {
+            props.push_str(&format!(r#" xmlns:wc="urn:storytold:wordcraft:odf:1.0" wc:bidi="{bidi}""#));
+        }
+        props.push_str(match mode {
             Some(TextDirection::Down) => r#" style:writing-mode="tb-rl""#,
             Some(TextDirection::DownLeftToRight) => r#" style:writing-mode="tb-lr""#,
             Some(TextDirection::Up) => r#" loext:writing-mode="bt-lr""#,
-            _ if rtl => r#" style:writing-mode="rl-tb""#,
+            _ if bidi == Some(true) => r#" style:writing-mode="rl-tb""#,
             Some(TextDirection::Horizontal) => r#" style:writing-mode="lr-tb""#,
             None => "",
         });

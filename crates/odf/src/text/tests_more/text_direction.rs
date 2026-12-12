@@ -120,3 +120,26 @@ fn paragraph_direction_is_written_as_a_writing_mode() {
         assert!(xml.contains(attr), "{xml}");
     }
 }
+
+#[test]
+fn vertical_paragraph_keeps_bidi() {
+    use craft_wordmodel::{Path, StoryRef, props::ParagraphTextDirection::*};
+    let mut doc = Document::from_text("up\ndown\nleft\nrtl\nvertical");
+    for (i, dir) in [Some(BtLrV), Some(TbRl), Some(TbLrV), None, Some(BtLrV)].into_iter().enumerate() {
+        let props = &mut doc.para_mut(StoryRef::Body, &Path::top(i)).unwrap().props;
+        props.text_direction = dir;
+        props.bidi = Some(i != 4);
+    }
+    let back = import(&export_model(&doc).unwrap()).unwrap();
+    let result: Vec<_> = back
+        .body
+        .iter()
+        .filter_map(|b| b.as_para())
+        .map(|p| {
+            let r = back.styles.resolve_para(&p.props);
+            (r.bidi, r.text_direction.map(|d| d.turn()).unwrap_or_default())
+        })
+        .collect();
+    use TextDirection::*;
+    assert_eq!(result, [(true, Up), (true, Down), (true, DownLeftToRight), (true, Horizontal), (false, Up)]);
+}

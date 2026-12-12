@@ -359,7 +359,7 @@ fn para_html(p: &Para, spaced: bool) -> String {
 
 /// Render an HTML table element, emitting `<colgroup>` column widths and cell attributes.
 fn table_html(t: &FTable, out: &mut String, depth: usize) {
-    out.push_str("<table style=\"border-collapse:collapse\">\n");
+    out.push_str("<table style=\"border-collapse:collapse;writing-mode:horizontal-tb\">\n");
     if !t.widths.is_empty() {
         out.push_str("<colgroup>\n");
         for w in &t.widths {

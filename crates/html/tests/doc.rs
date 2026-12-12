@@ -97,3 +97,14 @@ fn single_paragraph_cell_keeps_its_direction_override() {
     assert!(html.contains("writing-mode:sideways-lr"), "{html}");
     assert!(html.contains(r#"<p style="writing-mode:horizontal-tb">"#), "{html}");
 }
+
+#[test]
+fn nested_table_resets_vertical_writing_mode() {
+    use craft_flow::{Cell, FTable, Flow};
+    use craft_wordmodel::props::TextDirection;
+    let table = |cell| FBlock::Table(FTable { rows: vec![vec![cell]], ..Default::default() });
+    let outer = Cell { direction: TextDirection::Up, blocks: vec![table(Cell::default())], ..Default::default() };
+    let html = craft_html::doc::export_flow(&Flow { blocks: vec![table(outer)], ..Default::default() }, "en");
+    let (_, nested) = html.split_once("writing-mode:sideways-lr").unwrap();
+    assert!(nested.split_once("<td").unwrap().0.contains("writing-mode:horizontal-tb"), "{html}");
+}
