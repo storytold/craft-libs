@@ -36,6 +36,11 @@ pub(super) struct Reader {
     /// The cell border side being described (`\clbrdrt`, `l`, `b`, `r`): its line style, width
     /// and colour follow.
     pub(super) cell_side: Option<char>,
+    /// The cell border sides that a `\pgbrdr` word took the place of, each with the depth of the group it
+    /// did so in: that group's end gives the side back. At most one a group, the first.
+    pub(super) cell_resume: Vec<(usize, char)>,
+    /// Page borders read inside a header, footer or note, which are dropped like the rest of its section words.
+    pgb_scratch: craft_wordmodel::props::Borders,
     /// Each table row's cell right edges (`\cellx`, twips), for the table's column grid.
     table_rights: Vec<Vec<i32>>,
     pub(super) colors: Vec<Option<Rgb>>,
@@ -153,11 +158,29 @@ impl Reader {
         o
     }
 
-    /// The border of the cell side being described, else of the paragraph side.
+    /// Whether a border side is being described: a cell's, the page's or the paragraph's.
+    pub(super) fn border_target(&self) -> bool {
+        self.cell_side.is_some() || self.st.page_side.is_some() || self.st.border_side.is_some()
+    }
+
+    /// A page border side is being described: the cell side gives way to it until the group ends.
+    pub(super) fn page_border_side(&mut self, side: Option<char>) {
+        self.st.page_side = side;
+        let depth = self.depth();
+        if let Some(cell) = self.cell_side.take()
+            && self.cell_resume.last().is_none_or(|(d, _)| *d < depth)
+        {
+            self.cell_resume.push((depth, cell));
+        }
+    }
+
+    /// The border of the cell side being described, else of the page side, else of the paragraph side.
     pub(super) fn cell_border_slot(&mut self) -> Option<&mut Option<craft_wordmodel::props::Border>> {
-        let (b, side) = match self.cell_side {
-            Some(c) => (&mut self.def_cur.borders, c),
-            None => (&mut self.st.borders, self.st.border_side?),
+        let (b, side) = match (self.cell_side, self.st.page_side) {
+            (Some(c), _) => (&mut self.def_cur.borders, c),
+            (None, Some(c)) if self.hf.is_some() || self.sub.is_some() => (&mut self.pgb_scratch, c),
+            (None, Some(c)) => (&mut self.sec.pgb, c),
+            (None, None) => (&mut self.st.borders, self.st.border_side?),
         };
         match side {
             't' => Some(&mut b.top),
@@ -421,6 +444,11 @@ impl Reader {
                 self.para.inlines.push(Inline::Anchor(name));
                 self.para_has = true;
             }
+        }
+        // A page border side in the group took the cell side's place: the cell's is back with the group's end.
+        let depth = self.depth();
+        if let Some((_, cell)) = self.cell_resume.pop_if(|(d, _)| *d > depth) {
+            self.cell_side = Some(cell);
         }
         self.st = prev;
         self.after_shape_group();

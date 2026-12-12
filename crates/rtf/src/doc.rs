@@ -70,4 +70,6 @@ mod tests;
 #[cfg(test)]
 mod tests_fields;
 #[cfg(test)]
+mod tests_page_borders;
+#[cfg(test)]
 mod tests_shapes;

@@ -208,6 +208,10 @@ impl Reader {
                     self.rule_pending = true;
                 }
                 self.st.border_side = w.chars().last();
+                self.st.page_side = None;
+            }
+            "pgbrdrt" | "pgbrdrl" | "pgbrdrb" | "pgbrdrr" => {
+                self.page_border_side(w.chars().last());
             }
             "trowd" => {
                 self.defs.clear();
@@ -242,7 +246,7 @@ impl Reader {
             "brdrs" | "brdrth" | "brdrsh" | "brdrdb" | "brdrdot" | "brdrdash" | "brdrdashsm" | "brdrdashd" | "brdrdashdd" | "brdrhair"
             | "brdrtriple" | "brdrthtnsg" | "brdrtnthsg" | "brdrtnthtnsg" | "brdrthtnmg" | "brdrtnthmg" | "brdrtnthtnmg" | "brdrthtnlg"
             | "brdrtnthlg" | "brdrtnthtnlg" | "brdrwavy" | "brdrwavydb" | "brdrnone" | "brdrnil" | "brdrtbl"
-                if self.cell_side.is_some() || self.st.border_side.is_some() =>
+                if self.border_target() =>
             {
                 use craft_wordmodel::props::{Border, BorderStyle};
                 let style = match w {
@@ -270,13 +274,13 @@ impl Reader {
                     *slot = b;
                 }
             }
-            "brdrw" if self.cell_side.is_some() || self.st.border_side.is_some() => {
+            "brdrw" if self.border_target() => {
                 let width = (pv as f32 / 20.0).clamp(0.25, 6.0);
                 if let Some(Some(b)) = self.cell_border_slot() {
                     b.width = width;
                 }
             }
-            "brdrcf" if self.cell_side.is_some() || self.st.border_side.is_some() => {
+            "brdrcf" if self.border_target() => {
                 let color = self.colors.get(pv.max(0) as usize).copied().flatten();
                 if let Some(Some(b)) = self.cell_border_slot() {
                     b.color = color;
@@ -292,6 +296,7 @@ impl Reader {
             _ if self.section_word(w, p) => {}
             "cellx" => {
                 self.cell_side = None;
+                self.cell_resume.clear();
                 let mut d = std::mem::take(&mut self.def_cur);
                 d.right = pv;
                 if self.defs.len() < 63 {

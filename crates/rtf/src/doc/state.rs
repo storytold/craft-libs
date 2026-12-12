@@ -242,6 +242,8 @@ pub(super) struct St {
     /// described.
     pub(super) borders: craft_wordmodel::props::Borders,
     pub(super) border_side: Option<char>,
+    /// The page border side (`\pgbrdrt`, `l`, `b`, `r`) being described, like `border_side` for the page: its line style, width and colour follow.
+    pub(super) page_side: Option<char>,
     pub(super) sb: Option<i32>,
     pub(super) sa: Option<i32>,
     pub(super) sl: Option<i32>,
@@ -276,6 +278,7 @@ impl Default for St {
             cp: None,
             borders: Default::default(),
             border_side: None,
+            page_side: None,
             sb: None,
             sa: None,
             sl: None,
@@ -366,6 +369,8 @@ pub(super) struct SecFmt {
     pub(super) pgn_start: Option<i32>,
     pub(super) pgn_fmt: craft_wordmodel::section::NumFormat,
     pub(super) title_page: bool,
+    /// The page borders (`\pgbrdrt`...).
+    pub(super) pgb: craft_wordmodel::props::Borders,
 }
 
 impl SecFmt {
@@ -399,6 +404,7 @@ impl SecFmt {
         }
         s.page_num_format = self.pgn_fmt;
         s.title_page = self.title_page;
+        s.page_borders = self.pgb.any_visible().then_some(self.pgb);
         s
     }
 }
