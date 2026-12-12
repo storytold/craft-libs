@@ -109,6 +109,70 @@ fn reopened_text(bytes: &[u8]) -> TextDevice {
     device
 }
 
+#[test]
+fn actual_text_keeps_a_combining_cluster_with_its_next_letter() {
+    use hayro_syntax::{
+        Pdf,
+        content::ops::TypedInstruction,
+        object::{Object, String as PdfString},
+    };
+
+    // Derived from fonts-build's synthetic Tiny-glyf font. Its existing synthetic glyphs
+    // for A, 、 and ！ represent a, U+0303 and o. The mark has zero advance and GDEF class 3.
+    let font_bytes = include_bytes!("fixtures/Tiny-combining.ttf");
+    let face = ttf_parser::Face::parse(font_bytes, 0).unwrap();
+    let text = "ão ã o";
+    let glyphs = [
+        ('a', 0..2, 0.8),
+        ('\u{0303}', 0..2, 0.2),
+        ('o', 2..3, 1.0),
+        (' ', 3..4, 1.0),
+        ('a', 4..6, 0.8),
+        ('\u{0303}', 4..6, 0.2),
+        (' ', 6..7, 1.0),
+        ('o', 7..8, 1.0),
+    ]
+    .map(|(character, range, advance)| {
+        let id = face.glyph_index(character).unwrap();
+        KrillaGlyph::new(GlyphId::new(u32::from(id.0)), advance, 0.0, 0.0, 0.0, range, None)
+    });
+    assert_eq!(face.glyph_hor_advance(face.glyph_index('\u{0303}').unwrap()), Some(0));
+    let font = write::font(font_bytes, 0, None).unwrap();
+    let mut writer = Writer::new(backend::SerializeSettings::default(), Metadata::default());
+    let mut page = writer.document_mut().start_page_with(PageSettings::from_wh(200.0, 100.0).unwrap());
+    let mut surface = page.surface();
+    surface.draw_glyphs(Point::from_xy(20.0, 50.0), &glyphs, font, text, 18.0, false);
+    surface.finish();
+    page.finish();
+
+    let output = Pdf::new(std::sync::Arc::new(writer.finish().unwrap())).unwrap();
+    let mut operations = output.pages()[0].typed_operations();
+    let mut replacements = Vec::new();
+    let mut inside_replacement = false;
+    let mut origins = Vec::new();
+    while let Some(operation) = operations.next() {
+        match operation {
+            TypedInstruction::BeginMarkedContentWithProperties(bdc) => {
+                if let Object::Dict(properties) = bdc.1
+                    && let Some(text) = properties.get::<PdfString<'_>>(b"ActualText")
+                {
+                    replacements.push(text.as_bytes().to_vec());
+                    inside_replacement = true;
+                }
+            }
+            TypedInstruction::SetTextMatrix(matrix) if inside_replacement && replacements.len() == 1 => {
+                origins.push(matrix.4.as_f32());
+            }
+            TypedInstruction::EndMarkedContent(_) => inside_replacement = false,
+            _ => {}
+        }
+    }
+    assert_eq!(replacements, [b"\xfe\xff\x00\xe3\x00o".as_slice(), b"\xfe\xff\x00\xe3"]);
+    assert_eq!(origins.len(), 2, "the following letter keeps its own drawing operation");
+    assert!((origins[0] - 20.0).abs() < 0.01);
+    assert!((origins[1] - 38.0).abs() < 0.01, "the original glyph advance positions the letter");
+}
+
 fn fixture_fonts() -> [&'static [u8]; 3] {
     #[cfg(craft_pdf_unicode_fixtures)]
     {

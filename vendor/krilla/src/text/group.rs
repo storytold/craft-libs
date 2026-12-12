@@ -1,3 +1,4 @@
+use skrifa::raw::TableProvider;
 use std::cell::{RefCell, RefMut};
 use std::ops::Range;
 use std::rc::Rc;
@@ -12,24 +13,29 @@ where
     T: Glyph,
 {
     Unspanned(&'a [T]),
-    Spanned(&'a [T], &'a str),
+    Spanned {
+        glyphs: &'a [T],
+        text: &'a str,
+        trailing_glyph: Option<&'a [T]>,
+    },
 }
 
-impl<T> GlyphSpan<'_, T>
+impl<'a, T> GlyphSpan<'a, T>
 where
     T: Glyph,
 {
-    pub(crate) fn glyphs(&self) -> &[T] {
-        match self {
-            GlyphSpan::Unspanned(glyphs) => glyphs,
-            GlyphSpan::Spanned(glyphs, _) => glyphs,
-        }
+    pub(crate) fn glyph_runs(&self) -> impl Iterator<Item = &'a [T]> {
+        let (glyphs, trailing_glyph) = match self {
+            GlyphSpan::Unspanned(glyphs) => (*glyphs, None),
+            GlyphSpan::Spanned { glyphs, trailing_glyph, .. } => (*glyphs, *trailing_glyph),
+        };
+        std::iter::once(glyphs).chain(trailing_glyph)
     }
 
     pub(crate) fn actual_text(&self) -> Option<&str> {
         match self {
             GlyphSpan::Unspanned(_) => None,
-            GlyphSpan::Spanned(_, text) => Some(text),
+            GlyphSpan::Spanned { text, .. } => Some(text),
         }
     }
 }
@@ -83,6 +89,33 @@ where
             text,
             font_container,
         }
+    }
+
+    fn continues_latin_word(&self, cluster: &Range<usize>, next_range: &Range<usize>, next: &T) -> bool {
+        let mut chars = self.text[cluster.clone()].chars();
+        let Some(letter) = chars.next() else { return false };
+        let [next_letter] = self.text[next_range.clone()].as_bytes() else { return false };
+        if !matches!(letter, '\u{00C0}'..='\u{024F}')
+            || !letter.is_alphabetic()
+            || chars.next().is_some()
+            || !next_letter.is_ascii_alphabetic()
+        {
+            return false;
+        }
+
+        // Check actual font properties: positioned advances include offsets from shaping.
+        let fonts = self.font_container.borrow();
+        let font = &fonts.font;
+        let Some(classes) = font.font_ref().gdef().ok().and_then(|gdef| gdef.glyph_class_def()?.ok()) else {
+            return false;
+        };
+        let mark = self.slice[1].glyph_id();
+        let base = next.glyph_id();
+        classes.get(self.slice[0].glyph_id().to_skrifa()) == 1
+            && classes.get(mark.to_skrifa()) == 3
+            && font.advance_width(mark) == Some(0.0)
+            && classes.get(base.to_skrifa()) == 1
+            && font.advance_width(base).is_some_and(|width| width > 0.0)
     }
 }
 
@@ -144,6 +177,7 @@ where
 
         let mut use_span = None;
         let mut count = 1;
+        let mut has_trailing_glyph = false;
 
         let mut iter = self.slice.iter();
 
@@ -196,9 +230,21 @@ where
                 // We are currently building a spanned range, and all glyphs
                 // are part of the same cluster.
                 Some(true) => {
-                    // If the next glyph is not part of the same cluster, terminate the current
-                    // span and don't include the next one.
                     if prev_range != next_range {
+                        // A narrow ActualText span around a base and its combining mark can
+                        // look like a word break to positional extractors. Include one adjacent
+                        // standalone letter while keeping its separate drawing operation.
+                        if count == 2
+                            && !self.reversed
+                            && !next_incompatible
+                            && prev_range.end == next_range.start
+                            && self.slice.get(count + 1).is_none_or(|glyph| glyph.text_range() != next_range)
+                            && self.continues_latin_word(&prev_range, &next_range, next)
+                        {
+                            prev_range = next_range;
+                            count += 1;
+                            has_trailing_glyph = true;
+                        }
                         break;
                     }
                 }
@@ -247,7 +293,14 @@ where
         self.slice = tail;
 
         let fragment = match use_span.unwrap_or(false) {
-            true => GlyphSpan::Spanned(head, &self.text[first_range]),
+            true => {
+                let (glyphs, tail) = head.split_at(count - usize::from(has_trailing_glyph));
+                GlyphSpan::Spanned {
+                    glyphs,
+                    text: &self.text[first_range.start..prev_range.end],
+                    trailing_glyph: has_trailing_glyph.then_some(tail),
+                }
+            }
             false => GlyphSpan::Unspanned(head),
         };
 
