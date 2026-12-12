@@ -39,4 +39,8 @@ which were themselves written from studying another importer. To keep this crate
   the pub-format notes). They're other people's documents; `sources.md` names each one.
 
 The paths in the scripts and logs are the observer's working folder (`observe/`), whose layout
-this folder keeps, apart from `files/` and `ref/`.
+this folder keeps, apart from `files/` and `ref/`, which `.gitignore` keeps out of a commit.
+
+The scripts and logs are kept as they were run, so the logs match the scripts that wrote them;
+they are a record, not maintained tools. Errors found in the specs later are corrected in place,
+struck through and marked "corrected after review", never silently rewritten.

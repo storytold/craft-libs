@@ -170,9 +170,13 @@ a SHOULD, not a MUST:
 
 - **Publisher 2016 writes 3-D properties in the FOPT on every shape:** 0x0285 c3DExtrudeBackward and
   0x02CB/0x02CC/0x02CE/0x02CF (c3DXViewpoint, c3DYViewpoint, c3DOriginX, c3DOriginY), all 0 by
-  default. [MS-ODRAW] 2.2.9 does not list them for the FOPT. 2007 writes 0x0285 only when 3-D is
+  default. ~~[MS-ODRAW] 2.2.9 does not list them for the FOPT.~~ *Corrected after review (2026-12-12):
+  2.2.9 does list them, with every 3DObject and 3DStyle property. `analyse_r2.py` misread those
+  entries of the list, so `r2_props.txt` marks them `not-listed`; the script and log are kept as
+  run. They are no departure.* 2007 writes 0x0285 only when 3-D is
   switched on. *(r2_undef_by_saver.txt; r2_props.txt:70-90)*
-- 0x02BF 3D-Object Booleans appears in the FOPT, again not listed for that table. *(r2_props.txt)*
+- 0x02BF 3D-Object Booleans appears in the FOPT, ~~again not listed for that table~~ *(corrected
+  after review: 2.2.9 lists it, as above)*. *(r2_props.txt)*
 - 0x008D (named "unused141" in [MS-ODRAW] 2.3.21.14) appears in the **Tertiary** table of text boxes
   with value 0x11DC0. The spec calls it unused. *(r2_props.txt:93; r2_props_by_label.txt:23)*
 - 0x023F Shadow Style Booleans appears in the Tertiary table (2016 shadowed shape, 0x00040000). It is
@@ -316,7 +320,7 @@ The figures are from r2_groups.txt.
 | Largest property table | 29 properties, 80 complex bytes (§9.3) | Confirmed | r2_sizes.txt:74 |
 | Largest BLIP | BlipJPEG with recLen 5,595,774 | Confirmed | r2_sizes.txt:69 |
 | Largest EscherDelayStm | 5,595,782 bytes | Confirmed | r2_sizes.txt:69 |
-| Most FBSEs | 30 (big: 30 distinct PNGs on pages 1-30, laid end to end in a 5,800-byte delay stream, 187 bytes each, each FBSE cRef 1) | Confirmed | r2_blips_table.txt:1; r2_sizes.txt:55 |
+| Most FBSEs | 30 (big: 30 distinct PNGs on pages 1-30, laid end to end in a 5,800-byte delay stream, ~~187 bytes each~~ 190 to 195 bytes each *(corrected after review: r2_blips.txt:1-200 gives FBSE sizes of 190-195, which add up to 5,800)*, each FBSE cRef 1) | Confirmed | r2_blips_table.txt:1; r2_sizes.txt:55 |
 | Deepest nesting | 7 levels counting DgContainer = 1 (DgContainer, then SpgrContainer and SpContainer for each group level, ending at an atom). That is 4 + the group nesting depth (3). Ungrouped files reach 4. | Confirmed (B8) | r2_sizes.txt:55,75 |
 | Drawings | still exactly 3 in the 50-page and 1100-shape files. All user shapes from every page go into drawing id 1. | Confirmed (B8) | r2_drawings.txt:1,21; r2_many.txt |
 
