@@ -21,6 +21,8 @@ pub(crate) mod gif_palette;
 pub(crate) mod heif;
 #[cfg(feature = "iff")]
 pub(crate) mod iff;
+#[cfg(feature = "iff")]
+pub(crate) mod iff_cycle;
 #[cfg(feature = "jp2")]
 pub(crate) mod jp2;
 pub(crate) mod jpeg;
