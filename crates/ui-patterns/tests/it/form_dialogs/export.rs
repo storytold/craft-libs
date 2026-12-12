@@ -56,6 +56,54 @@ fn export_as_edge_resize_grows_the_preview_well() {
 }
 
 #[trial]
+fn export_as_keeps_its_footer_reachable_with_larger_fonts_in_a_short_viewport() {
+    use std::cell::Cell;
+    use std::sync::Arc;
+
+    for scale in [14.0 / 12.0, 16.0 / 12.0] {
+        let open = Rc::new(Cell::new(false));
+        let shown = Rc::clone(&open);
+        let asked = Rc::new(RefCell::new(None::<PathRequest>));
+        let requests = Rc::clone(&asked);
+        let mut options = ExportOptions::default();
+        let mut fixture = Fixture::new(move |ui| {
+            if shown.get() {
+                let mut out = ExportAsDialog::new("Poster", document(), Bind::bound(&mut options)).show(ui);
+                if let Some(request) = out.requests.take_path() {
+                    *requests.borrow_mut() = Some(request);
+                }
+            }
+        });
+        fixture.room(Vec2::new(640.0, 480.0)).pixels_per_point(1.65).settle();
+        let mut fonts = fixture.ctx().fonts(|fonts| fonts.definitions().clone());
+        // PhotoCraft changes the loaded faces independently of display scaling.
+        for data in fonts.font_data.values_mut() {
+            Arc::make_mut(data).tweak.scale *= scale;
+        }
+        let (face, resized_scale) = fonts.font_data.iter().next().map(|(name, data)| (name.clone(), data.tweak.scale)).expect("the fixture fonts");
+        fixture.ctx().set_fonts(fonts);
+        open.set(true);
+        fixture.settle();
+        assert_eq!(fixture.ctx().fonts(|fonts| fonts.definitions().font_data[&face].tweak.scale), resized_scale);
+
+        let dialog = |fixture: &Fixture| fixture.by_role(Role::DIALOG).first().expect("Export As is open").rect;
+        let visible_export = |fixture: &Fixture| {
+            let export = fixture.by_label("Export…").expect("the export action");
+            assert!(fixture.ctx().viewport_rect().contains_rect(export.rect), "Export fits the short viewport at {scale}: {export:?}");
+            assert!(dialog(fixture).contains_rect(export.rect), "Export stays inside the dialog at {scale}: {export:?}");
+            export
+        };
+        let _ = visible_export(&fixture);
+        let initial = dialog(&fixture);
+        fixture.drag_at(egui::pos2(initial.center().x, initial.bottom() - 1.0), egui::vec2(0.0, -80.0)).idle(4);
+        assert!(dialog(&fixture).height() < initial.height() - 10.0, "the bottom edge resizes the dialog at {scale}");
+        let export = visible_export(&fixture);
+        fixture.click(&export).settle();
+        assert!(asked.borrow().is_some(), "Export opens the save request at {scale}");
+    }
+}
+
+#[trial]
 fn actual_pixels_requires_full_output_for_the_current_request() {
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let shown = Rc::clone(&host);
