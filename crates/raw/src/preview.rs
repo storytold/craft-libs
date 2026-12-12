@@ -307,7 +307,82 @@ fn candidates<'a>(data: &'a [u8], ifd: &Ifd, base: u64, out: &mut Vec<&'a [u8]>,
     }
 }
 
-/// The largest embedded preview, if any: a JPEG, or (DNG 1.7) a JPEG XL file, or for a Hasselblad 3FR / FFF, which
+/// Maximum preview size in RGB bytes (64 MP).
+#[cfg(any(feature = "hasselblad", feature = "iiq"))]
+const MAX_PREVIEW_BYTES: usize = (64 << 20) * 3;
+
+/// The file's largest uncompressed 8-bit RGB image (chunky, in strips), as a little-endian baseline TIFF holding
+/// just those pixels, which any TIFF reader decodes. No `Orientation` tag is written: the viewer
+/// applies the raw file's, which is the one that stands over this image in IFD0.
+#[cfg(any(feature = "hasselblad", feature = "iiq"))]
+pub(crate) fn rgb_preview(tiff: &Tiff, bytes: &[u8], turns: usize) -> Option<Vec<u8>> {
+    use craft_tiff::image::Layout;
+    use craft_tiff::{ByteOrder, IfdBuilder, ImageData, TiffWriter, Value};
+    let info = tiff
+        .all_ifds()
+        .into_iter()
+        .filter_map(|i| i.image().ok())
+        .filter(|i| {
+            i.photometric == t::photometric::RGB
+                && i.compression == t::compression::NONE
+                && i.samples_per_pixel == 3
+                && i.bits_per_sample.iter().all(|&b| b == 8)
+                && i.planar == 1
+                && i.sample_format == 1
+                && matches!(i.layout, Layout::Strips { .. })
+                && i.width > 0
+                && i.height > 0
+                // uncompressed: a preview larger than the whole file is not in it, and is passed over before any buffer
+                // is reserved (strips sharing one offset would otherwise copy a few bytes up to MAX_PREVIEW_BYTES); a
+                // smaller complete one elsewhere in the file is still taken
+                && (u64::from(i.width) * u64::from(i.height)).saturating_mul(3) <= MAX_PREVIEW_BYTES.min(bytes.len()) as u64
+        })
+        .max_by_key(|i| u64::from(i.width) * u64::from(i.height))?;
+    let size = info.width as usize * info.height as usize * 3;
+    let mut pixels = Vec::with_capacity(size);
+    for chunk in info.chunks(bytes.len() as u64) {
+        let strip = chunk_bytes(bytes, &chunk)?;
+        let expected = chunk.width as usize * chunk.height as usize * 3;
+        pixels.extend_from_slice(strip.get(..expected)?);
+        if pixels.len() >= size {
+            break;
+        }
+    }
+    // a short last strip is a truncated file: no preview rather than a picture with a black band
+    if pixels.len() < size {
+        return None;
+    }
+    pixels.truncate(size);
+    // RawC stores the RGB copy upright. Undo its rotation here since
+    // consumers apply the sensor orientation to the returned preview.
+    let (w, h) = (info.width as usize, info.height as usize);
+    let (width, height) = if matches!(turns, 1 | 3) { (info.height, info.width) } else { (info.width, info.height) };
+    if matches!(turns, 1..=3) {
+        let mut sensor = vec![0; size];
+        for (i, p) in pixels.as_chunks::<3>().0.iter().enumerate() {
+            let (x, y) = (i % w, i / w);
+            let dest = match turns {
+                1 => (w - 1 - x) * h + y,
+                2 => w * h - 1 - i,
+                _ => x * h + h - 1 - y,
+            };
+            sensor[3 * dest..3 * dest + 3].copy_from_slice(p);
+        }
+        pixels = sensor;
+    }
+    let mut ifd = IfdBuilder::new();
+    ifd.set(t::IMAGE_WIDTH, Value::Long(vec![width]));
+    ifd.set(t::IMAGE_LENGTH, Value::Long(vec![height]));
+    ifd.set(t::BITS_PER_SAMPLE, Value::Short(vec![8, 8, 8]));
+    ifd.set(t::SAMPLES_PER_PIXEL, Value::Short(vec![3]));
+    ifd.set(t::PHOTOMETRIC, Value::Short(vec![t::photometric::RGB]));
+    ifd.set(t::COMPRESSION, Value::Short(vec![t::compression::NONE]));
+    ifd.set(t::PLANAR_CONFIGURATION, Value::Short(vec![1]));
+    ifd.set_image(ImageData::Strips { rows_per_strip: height, strips: vec![pixels] });
+    TiffWriter::new(ByteOrder::Little, false).write(&[ifd]).ok()
+}
+
+/// The largest embedded preview, if any: a JPEG, or (DNG 1.7) a JPEG XL file, or for an IIQ or Hasselblad 3FR / FFF, which
 /// has no JPEG, its uncompressed RGB preview wrapped as a baseline TIFF.
 pub fn embedded_preview(bytes: &[u8]) -> Option<Vec<u8>> {
     preview_covering(bytes, None, false)
@@ -376,15 +451,76 @@ fn preview_covering(bytes: &[u8], min_edge: Option<u32>, jpeg_only: bool) -> Opt
     if matches!(format, Some(crate::RawFormat::Crw | crate::RawFormat::Mrw | crate::RawFormat::X3f)) {
         return scan_for_jpeg(bytes);
     }
-    let tiff = Tiff::parse(bytes).ok()?;
+    let is_iiq = format == Some(crate::RawFormat::Iiq);
+    #[cfg(feature = "iiq")]
+    if is_iiq
+        && min_edge.is_none()
+        && !jpeg_only
+        && let Some(preview) = crate::iiq::preview(bytes)
+    {
+        return Some(preview);
+    }
+    // Retain the tagged candidates without copying a sensor-sized MakerNote.
+    let tiff = if is_iiq {
+        let options = craft_tiff::ParseOptions { value_budget: Some(1 << 20), ..Default::default() };
+        let Ok(tiff) = Tiff::parse_with(bytes, &options) else {
+            #[cfg(feature = "iiq")]
+            if !jpeg_only && let Some(rgb) = crate::iiq::preview(bytes) {
+                return Some(rgb);
+            }
+            return scan_for_jpeg(bytes);
+        };
+        tiff
+    } else {
+        Tiff::parse(bytes).ok()?
+    };
     let mut found: Vec<&[u8]> = Vec::new();
     // the walks of pointers past the file's end share one budget (see file_span)
     let mut budget = scan_budget(bytes.len());
     for ifd in tiff.all_ifds() {
         candidates(bytes, ifd, 0, &mut found, &mut budget);
+        // IIQ bounds TIFF value copies because the MakerNote can wrap the
+        // entire sensor. Inspect undefined JPEG spans and the JPEG pointer
+        // pair even if omitted by that budget. bound_candidates
+        // deduplicates before walking JPEG headers.
+        if is_iiq
+            && let Ok(dir) =
+                craft_tiff::directory_entries(bytes, ifd.offset, tiff.order, tiff.bigtiff, craft_tiff::ParseOptions::default().max_entries)
+        {
+            let (mut jpeg_at, mut jpeg_len) = (None, None);
+            for pos in dir.positions() {
+                let Some(e) = craft_tiff::entry_span(bytes, pos, tiff.order, tiff.bigtiff, 0) else { continue };
+                if e.field_type == craft_tiff::FieldType::Undefined
+                    && e.len > 1024
+                    && let Some(span) = file_span(bytes, e.start, e.len, &mut budget)
+                    && span.starts_with(&[0xff, 0xd8])
+                {
+                    found.push(span);
+                }
+                // One integer each, at most eight bytes inside the entry.
+                if matches!(e.tag, t::JPEG_INTERCHANGE_FORMAT | t::JPEG_INTERCHANGE_FORMAT_LENGTH)
+                    && e.count == 1
+                    && e.len <= 8
+                    && let Some(raw) = usize::try_from(e.start).ok().and_then(|at| bytes.get(at..at.checked_add(e.len as usize)?))
+                {
+                    let value = craft_tiff::decode_value(tiff.order, e.field_type, raw).get_u64(0);
+                    if e.tag == t::JPEG_INTERCHANGE_FORMAT {
+                        jpeg_at = value;
+                    } else {
+                        jpeg_len = value;
+                    }
+                }
+            }
+            if let (Some(off), Some(len)) = (jpeg_at, jpeg_len)
+                && let Some(span) = file_span(bytes, off, len, &mut budget)
+            {
+                found.push(span);
+            }
+        }
     }
     // maker-note preview IFDs (e.g. Nikon PreviewIFD 0x0011 holds JPEGInterchangeFormat relative to the note base)
-    if let Some(exif) = tiff.exif()
+    if !is_iiq
+        && let Some(exif) = tiff.exif()
         && let Some(e) = exif.get(t::MAKER_NOTE)
     {
         let make = tiff.find(t::MAKE).and_then(|e| e.value.as_str()).unwrap_or_default();
@@ -404,23 +540,33 @@ fn preview_covering(bytes: &[u8], min_edge: Option<u32>, jpeg_only: bool) -> Opt
     }
     bound_candidates(&mut found, bytes.len());
     let largest = found.iter().copied().filter(|s| is_dct_jpeg(s) || (!jpeg_only && is_jxl(s))).max_by_key(|s| s.len());
-    let best = min_edge
-        .zip(largest)
-        .and_then(|(min, big)| smallest_covering(&found, big, min))
-        .or(largest)
-        .map(|s| if is_jxl(s) { s.to_vec() } else { trim_eoi(s).to_vec() });
+    let covering = min_edge.zip(largest).and_then(|(min, big)| smallest_covering(&found, big, min));
+    #[cfg(feature = "iiq")]
+    if is_iiq
+        && !jpeg_only
+        && min_edge.is_some()
+        && covering.is_none()
+        && let Some(rgb) = crate::iiq::preview(bytes)
+    {
+        return Some(rgb);
+    }
+    let best = covering.or(largest).map(|s| if is_jxl(s) { s.to_vec() } else { trim_eoi(s).to_vec() });
     // a TIFF raw whose preview no tag points to: one we can't decode (Leaf MOS), or Epson ERF (in its maker note)
     // Container capability must not remove the scan fallback for unsupported modes and damaged preview pointers.
     let best = best.or_else(|| {
         format
             .filter(|f| {
-                !f.is_supported() || matches!(f, crate::RawFormat::Erf | crate::RawFormat::Orf | crate::RawFormat::Cr2 | crate::RawFormat::Dng)
+                !f.is_supported()
+                    || matches!(
+                        f,
+                        crate::RawFormat::Iiq | crate::RawFormat::Erf | crate::RawFormat::Orf | crate::RawFormat::Cr2 | crate::RawFormat::Dng
+                    )
             })
             .and_then(|_| scan_for_jpeg(bytes))
     });
     // Hasselblad 3FR / FFF carry no JPEG, only uncompressed RGB images: one wrapped as a baseline TIFF
     #[cfg(feature = "hasselblad")]
-    let best = best.or_else(|| (format == Some(crate::RawFormat::CfaTiff)).then(|| crate::hasselblad::rgb_preview(&tiff, bytes)).flatten());
+    let best = best.or_else(|| (format == Some(crate::RawFormat::CfaTiff)).then(|| rgb_preview(&tiff, bytes, 0)).flatten());
     best
 }
 

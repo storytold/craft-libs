@@ -23,11 +23,14 @@
 //! - No JPEG preview. IFD0 is an uncompressed 8-bit RGB image (1217 x 913 in the H4D-40 FFF, IFD1 pointing at the
 //!   same strip; 218 x 218 in the CFV 3FR, under the file's own `Orientation`); the FFF also has a 16-bit RGB
 //!   copy in a `SubIFDs` child, with a `TransferFunction` whose meaning is not known, so it is not used.
-//!   [`rgb_preview`] hands the largest 8-bit one on as a small baseline TIFF.
+//!   [`crate::preview::rgb_preview`] hands the largest 8-bit one on as a small baseline TIFF.
 use crate::dng;
+#[cfg(test)]
+use crate::preview::rgb_preview;
 use crate::{ColorData, Limits, Mode, RawFormat, RawImage, Result};
-use craft_tiff::image::{Layout, chunk_bytes};
-use craft_tiff::{ByteOrder, IfdBuilder, ImageData, ParseOptions, Tiff, TiffWriter, Value, tags as t};
+#[cfg(test)]
+use craft_tiff::image::chunk_bytes;
+use craft_tiff::{ParseOptions, Tiff};
 
 /// Private IFD0 tag holding the original 3FR header (a complete TIFF) inside an FFF.
 pub(crate) const ORIGINAL_HEADER: u16 = 0xc51b;
@@ -64,58 +67,6 @@ fn original_header_color(bytes: &[u8]) -> Option<ColorData> {
 /// Whether the colour tags hold a camera matrix.
 fn has_matrix(color: &ColorData) -> bool {
     color.color_matrix.iter().any(Option::is_some)
-}
-
-/// Upper bound on a preview's pixel bytes (8-bit RGB): 64 MP, far above the 1.1 MP of the largest one seen.
-const MAX_PREVIEW_BYTES: usize = (64 << 20) * 3;
-
-/// The file's largest uncompressed 8-bit RGB image (chunky, in strips), as a little-endian baseline TIFF holding
-/// just those pixels, which any TIFF reader decodes. No `Orientation` tag is written: the viewer
-/// applies the raw file's, which is the one that stands over this image in IFD0.
-pub(crate) fn rgb_preview(tiff: &Tiff, bytes: &[u8]) -> Option<Vec<u8>> {
-    let info = tiff
-        .all_ifds()
-        .into_iter()
-        .filter_map(|i| i.image().ok())
-        .filter(|i| {
-            i.photometric == t::photometric::RGB
-                && i.compression == t::compression::NONE
-                && i.samples_per_pixel == 3
-                && i.bits_per_sample.iter().all(|&b| b == 8)
-                && i.planar == 1
-                && i.sample_format == 1
-                && matches!(i.layout, Layout::Strips { .. })
-                && i.width > 0
-                && i.height > 0
-                // uncompressed: a preview larger than the whole file is not in it, and is passed over before any buffer
-                // is reserved (strips sharing one offset would otherwise copy a few bytes up to MAX_PREVIEW_BYTES); a
-                // smaller complete one elsewhere in the file is still taken
-                && (u64::from(i.width) * u64::from(i.height)).saturating_mul(3) <= MAX_PREVIEW_BYTES.min(bytes.len()) as u64
-        })
-        .max_by_key(|i| u64::from(i.width) * u64::from(i.height))?;
-    let size = info.width as usize * info.height as usize * 3;
-    let mut pixels = Vec::with_capacity(size);
-    for chunk in info.chunks(bytes.len() as u64) {
-        pixels.extend_from_slice(chunk_bytes(bytes, &chunk)?);
-        if pixels.len() >= size {
-            break;
-        }
-    }
-    // a short last strip is a truncated file: no preview rather than a picture with a black band
-    if pixels.len() < size {
-        return None;
-    }
-    pixels.truncate(size);
-    let mut ifd = IfdBuilder::new();
-    ifd.set(t::IMAGE_WIDTH, Value::Long(vec![info.width]));
-    ifd.set(t::IMAGE_LENGTH, Value::Long(vec![info.height]));
-    ifd.set(t::BITS_PER_SAMPLE, Value::Short(vec![8, 8, 8]));
-    ifd.set(t::SAMPLES_PER_PIXEL, Value::Short(vec![3]));
-    ifd.set(t::PHOTOMETRIC, Value::Short(vec![t::photometric::RGB]));
-    ifd.set(t::COMPRESSION, Value::Short(vec![t::compression::NONE]));
-    ifd.set(t::PLANAR_CONFIGURATION, Value::Short(vec![1]));
-    ifd.set_image(ImageData::Strips { rows_per_strip: info.height, strips: vec![pixels] });
-    TiffWriter::new(ByteOrder::Little, false).write(&[ifd]).ok()
 }
 
 /// Take the camera matrices (and the illuminants they belong to) of `from`; the rest of `color` stays.
@@ -295,7 +246,7 @@ mod tests {
         let mut ifd0 = rgb_ifd();
         ifd0.set_image(ImageData::Strips { rows_per_strip: 3, strips: vec![vec![1; 30]] });
         let tiff = TiffWriter::new(ByteOrder::Little, false).write(&[ifd0]).unwrap();
-        assert_eq!(rgb_preview(&Tiff::parse(&tiff).unwrap(), &tiff), None);
+        assert_eq!(rgb_preview(&Tiff::parse(&tiff).unwrap(), &tiff, 0), None);
     }
 
     /// storytold/lightcraft#2561: a preview declaring more pixel bytes than the whole file gives none, refused before its buffer is
@@ -315,11 +266,11 @@ mod tests {
         };
         let small = aliased(4);
         assert!(small.len() > 8 * 4 * 3);
-        let preview = rgb_preview(&Tiff::parse(&small).unwrap(), &small).expect("a preview within the file's size");
+        let preview = rgb_preview(&Tiff::parse(&small).unwrap(), &small, 0).expect("a preview within the file's size");
         assert_eq!(wrapped(&preview).0, 8);
         let tall = aliased(2000);
         assert!(tall.len() < 8 * 2000 * 3);
-        assert_eq!(rgb_preview(&Tiff::parse(&tall).unwrap(), &tall), None);
+        assert_eq!(rgb_preview(&Tiff::parse(&tall).unwrap(), &tall, 0), None);
     }
 
     /// An oversized RGB IFD is passed over, not the end of the search: beside a 2000-row aliased one (more pixel bytes
@@ -337,7 +288,7 @@ mod tests {
         ifd0.add_sub_ifd(huge);
         let bytes = TiffWriter::new(ByteOrder::Little, false).write(&[ifd0]).unwrap();
         assert!(bytes.len() < 8 * 2000 * 3);
-        let preview = rgb_preview(&Tiff::parse(&bytes).unwrap(), &bytes).expect("the complete 4 x 3 preview");
+        let preview = rgb_preview(&Tiff::parse(&bytes).unwrap(), &bytes, 0).expect("the complete 4 x 3 preview");
         assert_eq!(wrapped(&preview), (4, 3, (0..36).collect(), false));
     }
 }
