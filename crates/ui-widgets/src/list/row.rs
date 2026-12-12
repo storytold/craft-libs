@@ -543,6 +543,10 @@ pub struct ListRow<'a> {
     /// What a screen reader reads as the row's name when it differs from the drawn text.
     #[prop(into)]
     pub(super) accessible_name: Option<String>,
+    /// The keyboard shortcut a screen reader reads for the row, as AccessKit's `keyboard_shortcut` (a chord's
+    /// spoken form, `Ctrl+Shift+K`), over the bound command's.
+    #[prop(into)]
+    pub(super) shortcut: Option<String>,
     pub(super) spacer: bool,
     /// A spacer that draws a rule across the row: the line between groups of options (`separator`).
     #[style_key]
@@ -767,6 +771,7 @@ impl<'a> ListRow<'a> {
             progress: None,
             progress_layout: ProgressLayout::Line,
             accessible_name: None,
+            shortcut: None,
             spacer: false,
             separator: false,
             cells: Vec::new(),

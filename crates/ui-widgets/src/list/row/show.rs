@@ -503,6 +503,9 @@ impl Component for ListRow<'_> {
             (None, None) => Name::FromLabel,
         };
         access.name(name);
+        if let Some(shortcut) = &self.shortcut {
+            access.shortcut(shortcut.clone());
+        }
         // A drag handle is no button: its name is part of the row's description, as a mark's is.
         let handle = |part: &TrailingPart| self.drag_at(RowDragSpot::Trailing(*part)).is_some();
         let icons = self.trailing.iter().filter_map(|trailing| match &trailing.item {
