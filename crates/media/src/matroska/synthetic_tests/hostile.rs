@@ -1,11 +1,12 @@
 //! Hostile-input hammer: truncation, bit flips and extreme field values must never panic or hang.
 
 use super::*;
-use crate::matroska::mux::{LacingMode, MkvWriter, MuxOptions, TrackSpec};
+pub(super) use crate::matroska::mux::LacingMode;
+use crate::matroska::mux::{MkvWriter, MuxOptions, TrackSpec};
 use crate::matroska::{MkvFile, TrackKind};
 use std::io::Cursor;
 
-fn muxed(lacing: LacingMode) -> Vec<u8> {
+pub(super) fn muxed(lacing: LacingMode) -> Vec<u8> {
     let mut v = TrackSpec::new(TrackKind::Video, "V_MJPEG");
     v.video_size = Some((16, 16));
     v.default_duration_ns = Some(40_000_000);
@@ -48,7 +49,17 @@ fn walk(f: &MkvFile, d: &[u8]) {
     let _ = f.duration_ns();
 }
 
+/// Whatever a scan gives is taken back from a store: what is checked of saved tables holds for it.
+fn a_scan_fits_its_file(d: &[u8]) {
+    let Ok(f) = open_with(d, &OpenOptions::default()) else { return };
+    let tracks: Vec<_> = f.tracks.iter().map(|t| (t.number, t.samples.as_slice(), t.keyframes())).collect();
+    let saved = crate::matroska::index_store::encode(&f.clusters, &tracks, &[], &f.warnings, d.len() as u64);
+    let saved = crate::matroska::index_store::decode(&saved, d.len() as u64).expect("tables of a scan");
+    assert!(crate::matroska::demux::saved_fits(d, &f, &saved));
+}
+
 fn exercise(d: &[u8]) {
+    a_scan_fits_its_file(d);
     for opts in
         [OpenOptions { index: true, verify_crc: true, ..Default::default() }, OpenOptions { index: false, verify_crc: false, ..Default::default() }]
     {

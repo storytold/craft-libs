@@ -14,7 +14,7 @@ const MAX_EBML_HEADER: u64 = 4096;
 /// (audio); a bigger one is skipped as damage rather than read whole.
 const MAX_LACED_BODY: u64 = 16 << 20;
 /// Warnings kept per file; the rest are counted in one last entry.
-const MAX_WARNINGS: usize = 256;
+pub(super) const MAX_WARNINGS: usize = 256;
 /// Upper bound for level-1 metadata elements read into memory (Info, Tracks, Cues, Tags…).
 const MAX_META: u64 = 256 << 20;
 /// Cap on the frames indexed from one file, all tracks together.
@@ -237,6 +237,12 @@ mod block;
 mod io;
 mod open;
 mod stream;
+
+/// Whether an open of `d` from the store would use `saved`, the tables of `file`.
+#[cfg(test)]
+pub(super) fn saved_fits(d: &[u8], file: &MkvFile, saved: &super::index_store::Saved) -> bool {
+    open::fits(&mut io::Io::new(d, &mut io::Cache::default()), file, saved).unwrap()
+}
 
 pub use open::{open, open_with};
 pub use stream::Demuxer;
