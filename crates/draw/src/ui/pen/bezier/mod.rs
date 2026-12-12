@@ -42,7 +42,7 @@ use mark::{Fill, Halo, Mark, MarkLooks, segment_path};
 use model::SelectedAnchors;
 #[cfg(all(test, feature = "screen-testing"))]
 pub(crate) use model::reads;
-pub use model::{AnchorDelete, EditPath, EditSubpath, HandleSide, Knot, KnotRef, PathEdit, PathSelection};
+pub use model::{AnchorDelete, EditPath, EditSubpath, HandleSide, Knot, KnotRef, PathEdit, PathSelection, SubpathAnchors};
 pub use style::BezierStyle;
 pub use words::BezierWords;
 
@@ -521,8 +521,9 @@ fn outlines(paths: &[EditPath], view: &ObjectView) -> Vec<Vec<PaintShape>> {
 /// [`BezierOutput::select`].
 ///
 /// - Look: outlines in the path's colour, flattened on the screen; a selected segment in the segment width; anchors
-///   hollow squares, selected ones filled; direction handles a line and a dot, for the anchors
-///   [`handles`](Self::handles) names, never retracted ones. Above [`MAX_ANCHORS`] anchors, outlines only.
+///   hollow squares, selected ones filled, on the subpaths the selection shows ([`PathSelection::shows`] and its
+///   [`SubpathAnchors`] rule); direction handles a line and a dot, for the anchors [`handles`](Self::handles) names,
+///   never retracted ones. Above [`MAX_ANCHORS`] anchors, outlines only.
 /// - Pointer: the nearest of the shown handle ends and anchors, an anchor when it is no farther than the handle end,
 ///   then segments; of equal distances within a kind the path drawn last. A press on a part stays with the overlay;
 ///   one elsewhere reaches the host's tool, except under Direct Selection, which takes it for a marquee.
@@ -905,7 +906,8 @@ impl<'a> BezierOverlay<'a> {
     }
 
     /// The selection of `anchors` and `segment` of `path`. On the selection's path it keeps the subpaths shown and
-    /// adds those of the selected anchors and segment, so a selected anchor always shows.
+    /// adds those of the selected anchors and segment, so a selected anchor always shows. It carries the selection's
+    /// [`SubpathAnchors`] rule, so the rule a host asked for outlives the press.
     fn selecting(&self, path: u64, anchors: Vec<KnotRef>, segment: Option<KnotRef>) -> PathSelection {
         let shown = self.selection.shown.as_ref().filter(|_| self.selection.path == Some(path)).map(|shown| {
             let mut shown = shown.clone();
@@ -916,7 +918,7 @@ impl<'a> BezierOverlay<'a> {
             }
             shown
         });
-        PathSelection::new(Some(path), anchors, segment).shown(shown)
+        PathSelection::new(Some(path), anchors, segment).shown(shown).subpath_anchors(self.selection.subpath_anchors)
     }
 
     /// The target a press drags: for the tools that act on the press ([`BezierTool::clicks`]) an insert into a
