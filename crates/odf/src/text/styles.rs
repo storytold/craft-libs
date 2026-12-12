@@ -311,6 +311,9 @@ struct StyleInfo {
     declared_auto: bool,
     /// `style:contextual-spacing` of a paragraph style.
     contextual: Option<bool>,
+    /// `text:number-lines` of a paragraph style: `Some(false)` leaves its lines out of line
+    /// numbering.
+    number_lines: Option<bool>,
     /// `style:writing-mode` of a paragraph style: right to left or not.
     rtl: Option<bool>,
     /// A drop cap (§17.9 `style:drop-cap`): lines it spans and its distance from the text.
@@ -451,6 +454,8 @@ pub(super) struct ParaLook {
     pub(super) tabs: Option<Vec<TabStop>>,
     /// No spacing between paragraphs of one style (`style:contextual-spacing`).
     pub(super) contextual: Option<bool>,
+    /// Whether its lines are numbered when the document numbers lines (`text:number-lines`).
+    pub(super) number_lines: Option<bool>,
     /// Right to left (`style:writing-mode`).
     pub(super) rtl: Option<bool>,
     /// A drop cap: lines it spans (2–10) and its distance from the text, points.
@@ -992,6 +997,9 @@ fn paragraph_properties(a: &Attrs, s: &mut StyleInfo) {
     if let Some(c) = get(a, "style:contextual-spacing") {
         s.contextual = Some(c.trim() == "true");
     }
+    if let Some(n) = number_lines(a) {
+        s.number_lines = Some(n);
+    }
     // `page` (the page's direction) is left to the section.
     match get(a, "style:writing-mode").map(str::trim) {
         Some("rl-tb" | "rl" | "tb-rl") => s.rtl = Some(true),
@@ -1103,6 +1111,16 @@ fn list_level(local: &str, a: &Attrs) -> ListLevel {
     }
 }
 
+/// `text:number-lines` (ODF 1.3 §20.316): the paragraph's lines count in line numbering unless
+/// this is false.
+fn number_lines(a: &Attrs) -> Option<bool> {
+    match get(a, "text:number-lines").map(str::trim) {
+        Some("false") => Some(false),
+        Some("true") => Some(true),
+        _ => None,
+    }
+}
+
 /// Widow and orphan control as `fo:widows`/`fo:orphans` state it (on with either above 0, off
 /// with both 0); `None` when neither is stated.
 fn widows(a: &Attrs) -> Option<bool> {
@@ -1142,6 +1160,8 @@ pub(super) struct Styles {
     pub(super) default_kern: bool,
     /// Widow and orphan control `style:default-style` for paragraphs states, if it does.
     default_widows: Option<bool>,
+    /// `text:number-lines` of `style:default-style` for paragraphs, if it states it.
+    default_number_lines: Option<bool>,
     /// The text colour of `style:default-style` for paragraphs (`fo:color`), if it gives one.
     default_color: Option<craft_wordmodel::props::Rgb>,
     /// `style:default-style` for graphics: what every drawing shape's style falls back on.
@@ -1224,6 +1244,7 @@ impl Styles {
                 "paragraph-properties" if in_default && cur.is_none() => {
                     paragraph_spacing(&a, &mut self.default_spacing);
                     self.default_widows = widows(&a);
+                    self.default_number_lines = number_lines(&a);
                     if let Some(d) = get(&a, "style:tab-stop-distance").and_then(length).filter(|d| d.is_finite() && *d > 0.0) {
                         self.default_tab = Some(d.clamp(1.0, MAX_LEN));
                     }
@@ -1637,7 +1658,8 @@ impl Styles {
                 let align = chain.iter().find_map(|(_, s)| s.align);
                 let keep_next = chain.iter().find_map(|(_, s)| s.keep_next).unwrap_or(false);
                 let contextual = chain.iter().find_map(|(_, s)| s.contextual);
-                (kind, ParaLook { kind, align, keep_next, fmt, spacing, contextual, ..Default::default() })
+                let number_lines = chain.iter().find_map(|(_, s)| s.number_lines);
+                (kind, ParaLook { kind, align, keep_next, fmt, spacing, contextual, number_lines, ..Default::default() })
             })
             .collect()
     }
@@ -1658,6 +1680,13 @@ impl Styles {
     /// else in Standard; `None` when neither says.
     pub(super) fn stated_widows(&self) -> Option<bool> {
         self.default_widows.or_else(|| self.map.get("Standard").filter(|s| !s.auto).and_then(|s| s.widow_control))
+    }
+
+    /// Whether the document numbers every paragraph's lines, as its default style, else
+    /// Standard, says (`text:number-lines`); `None` when neither says. Standard is left out of
+    /// each paragraph's own look, so its exclusion is the document's.
+    pub(super) fn stated_number_lines(&self) -> Option<bool> {
+        self.default_number_lines.or_else(|| self.map.get("Standard").filter(|s| !s.auto).and_then(|s| s.number_lines))
     }
 
     pub(super) fn named_style(&self, odt: &str) -> Option<NamedStyle> {
@@ -1723,6 +1752,7 @@ impl Styles {
             borders: s.para_borders.filter(|b| b.takes_room()),
             shading: s.para_shading.flatten(),
             contextual: s.contextual,
+            number_lines: s.number_lines,
             rtl: s.rtl,
             ..Default::default()
         };
@@ -1790,6 +1820,7 @@ impl Styles {
         let borders = own().find_map(|(_, s)| s.para_borders).filter(|b| b.takes_room());
         let shading = own().find_map(|(_, s)| s.para_shading).flatten();
         let contextual = own().find_map(|(_, s)| s.contextual);
+        let number_lines = own().find_map(|(_, s)| s.number_lines);
         let rtl = own().find_map(|(_, s)| s.rtl);
         let drop_cap = own().find_map(|(_, s)| s.drop_cap);
         let keep_lines = own().find_map(|(_, s)| s.keep_lines);
@@ -1814,6 +1845,7 @@ impl Styles {
             shading,
             named,
             contextual,
+            number_lines,
             rtl,
             tab_origin,
             drop_cap,
