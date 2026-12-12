@@ -101,6 +101,30 @@ fn write_pack(packs: &std::path::Path, locale: &str, files: &[(&str, &[u8])]) ->
     dir
 }
 
+fn assert_dutch_dictionary_actions_clear_spelling_range(nl: ProofLang) {
+    let mark = |word: &str| check_text(word, &[(0..word.len(), nl)]).into_iter().find(|issue| issue.kind == IssueKind::Spelling);
+    let custom = "’s-Zqstad";
+    let issue = mark(custom).unwrap();
+    let range = &custom[issue.start..issue.end];
+    assert_eq!(range, custom);
+    add_word(range);
+    let custom_clears = mark(custom).is_none();
+    assert!(remove_word(custom));
+    assert!(custom_clears, "adding the highlighted range clears its spelling mark");
+    assert!(mark(custom).is_some());
+
+    let bare = custom.trim_start_matches('’');
+    add_word(bare);
+    let bare_clears = mark(custom).is_none();
+    assert!(remove_word(bare));
+    assert!(bare_clears, "existing bare dictionary entries still clear the spelling mark");
+
+    let ignored = "’t-Zqdorp";
+    let issue = mark(ignored).unwrap();
+    ignore_word(&ignored[issue.start..issue.end]);
+    assert!(mark(ignored).is_none(), "ignoring the highlighted range clears its spelling mark");
+}
+
 /// CP4.2: a language with no tools of its own (Dutch) is spell-checked, given suggestions and
 /// hyphenated from its installed Language pack; removed, it is unchecked again; English is
 /// unaffected. No grammar rules for it.
@@ -137,6 +161,8 @@ fn a_pack_proofs_a_language_without_its_own_tools() {
     assert_eq!(issues.len(), 1, "{issues:?}");
     assert_eq!((issues[0].kind, &text[issues[0].start..issues[0].end], issues[0].lang), (IssueKind::Spelling, "fietz", nl));
     assert_eq!(issues[0].message, "Mogelijke spelfout", "the language's own message");
+
+    assert_dutch_dictionary_actions_clear_spelling_range(nl);
     assert_eq!((missing_dictionary(Some("nl-NL")), unreadable_dictionary(Some("nl-NL"))), (None, None));
     let missing_fr = missing_dictionary(Some("fr-FR"));
     assert!(missing_fr.is_none_or(|n| n == "fr_FR"), "{missing_fr:?}");
