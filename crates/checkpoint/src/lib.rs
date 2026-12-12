@@ -35,8 +35,8 @@ const MAX_STEPS: usize = 20_000_000;
 const MAX_STACK: usize = 1 << 20;
 const MAX_MEMO: usize = 1 << 22;
 const MAX_ITEMS: usize = 1 << 24;
-/// Most bytes set aside for dictionaries and lists: each is kept until the description is read, even once nothing refers
-/// to it, and one that holds a single item has room for several.
+/// Most bytes set aside for dictionaries and lists and what their items hold: each is kept until the description is read,
+/// even once nothing refers to it, and one that holds a single item has room for several.
 const MAX_RETAINED: usize = 256 << 20;
 /// Bytes charged for an empty dictionary or list, and for each item put in one: the most a container that doubles as it
 /// grows sets aside for it (a key index also keeps some of its slots free).
@@ -44,6 +44,8 @@ const DICT: usize = 2 * (size_of::<Vec<(Value, Value)>>() + size_of::<HashMap<St
 const DICT_ITEM: usize = 2 * size_of::<(Value, Value)>() + 3 * (size_of::<(String, usize)>() + 1);
 const LIST: usize = 2 * size_of::<Vec<Value>>();
 const LIST_ITEM: usize = 2 * size_of::<Value>();
+/// Bytes charged for remembering what a storage was declared as.
+const STORAGE: usize = 3 * (size_of::<(String, (String, String, usize))>() + 1);
 /// Items charged on top when a container gets its first: it makes room for four at once.
 const FIRST: usize = 2;
 /// Most dimensions a tensor may have.
@@ -122,6 +124,8 @@ struct Machine<'a> {
     /// Where each text key of each dictionary is, so that setting it again replaces its value.
     keys: Vec<HashMap<String, usize>>,
     lists: Vec<Vec<Value>>,
+    /// What each storage was first declared as: its class (module and name) and how many numbers it holds.
+    storages: HashMap<String, (String, String, usize)>,
     items: usize,
     /// Bytes copied by memo references and `DUP` so far.
     copied: usize,
@@ -149,6 +153,11 @@ fn cost(v: &Value) -> usize {
     }
 }
 
+/// The bytes `v` holds on the heap, beside the slot it is kept in.
+fn held(v: &Value) -> usize {
+    cost(v).saturating_sub(size_of::<Value>())
+}
+
 impl<'a> Machine<'a> {
     fn new(code: &'a [u8]) -> Self {
         Machine {
@@ -159,6 +168,7 @@ impl<'a> Machine<'a> {
             dicts: Vec::new(),
             keys: Vec::new(),
             lists: Vec::new(),
+            storages: HashMap::new(),
             items: 0,
             copied: 0,
             retained: 0,
@@ -276,6 +286,7 @@ impl<'a> Machine<'a> {
             let (Some(dict), Some(keys)) = (self.dicts.get_mut(d), self.keys.get_mut(d)) else { return format("a dictionary is missing") };
             let mut it = items.into_iter();
             while let (Some(k), Some(v)) = (it.next(), it.next()) {
+                retain(&mut self.retained, held(&v))?;
                 // a key set again replaces its value, as Python's SETITEM does
                 let name = if let Value::Str(name) = &k { Some(name) } else { None };
                 if let Some(slot) = name.and_then(|n| keys.get(n)).and_then(|&i| dict.get_mut(i)) {
@@ -283,7 +294,8 @@ impl<'a> Machine<'a> {
                     continue;
                 }
                 let slots = if dict.is_empty() { 1 + FIRST } else { 1 };
-                retain(&mut self.retained, slots * DICT_ITEM + name.map_or(0, String::len))?;
+                // a text key is kept twice: with its value, and in the index
+                retain(&mut self.retained, slots * DICT_ITEM + held(&k) + name.map_or(0, String::len))?;
                 if let Some(name) = name {
                     keys.insert(name.clone(), dict.len());
                 }
@@ -299,7 +311,8 @@ impl<'a> Machine<'a> {
         if let Value::List(l) = *self.top()? {
             let list = self.lists.get_mut(l).ok_or_else(|| Error::Format("a list is missing".into()))?;
             let slots = items.len().saturating_add(if list.is_empty() { FIRST } else { 0 });
-            retain(&mut self.retained, slots.saturating_mul(LIST_ITEM))?;
+            let holds = items.iter().map(held).fold(0, usize::saturating_add);
+            retain(&mut self.retained, slots.saturating_mul(LIST_ITEM).saturating_add(holds))?;
             list.extend(items);
         }
         Ok(())
@@ -392,17 +405,30 @@ impl<'a> Machine<'a> {
         Ok(Value::Dict(self.dicts.len() - 1))
     }
 
-    fn persistent(pid: Value) -> Value {
-        let Value::Tuple(t, _) = pid else { return Value::Opaque };
-        match t.as_slice() {
+    /// The storage a persistent id names. Python makes a storage once, as it is first declared, and gives that one for
+    /// every later id with its key, so a key declared as two things is refused: its tensors would be misread.
+    fn persistent(&mut self, pid: Value) -> Result<Value, Error> {
+        let Value::Tuple(t, _) = pid else { return Ok(Value::Opaque) };
+        Ok(match t.as_slice() {
             [Value::Str(kind), Value::Global(module, class), Value::Str(key), _location, Value::Int(numel)] if kind == "storage" => {
                 match usize::try_from(*numel) {
-                    Ok(numel) => Value::Storage { key: key.clone(), numel, float: module == "torch" && class == "FloatStorage" },
+                    Ok(numel) => {
+                        if let Some((m, c, n)) = self.storages.get(key) {
+                            if (m, c, *n) != (module, class, numel) {
+                                return format("a storage is declared twice, with two types or lengths");
+                            }
+                        } else {
+                            let slots = if self.storages.is_empty() { 1 + FIRST } else { 1 };
+                            retain(&mut self.retained, slots * STORAGE + key.len() + module.len() + class.len())?;
+                            self.storages.insert(key.clone(), (module.clone(), class.clone(), numel));
+                        }
+                        Value::Storage { key: key.clone(), numel, float: module == "torch" && class == "FloatStorage" }
+                    }
                     Err(_) => Value::Opaque,
                 }
             }
             _ => Value::Opaque,
-        }
+        })
     }
 
     /// Run to `STOP` and give the value it leaves.
@@ -537,7 +563,8 @@ impl<'a> Machine<'a> {
                 }
                 b'Q' => {
                     let pid = self.pop()?;
-                    self.push(Self::persistent(pid))?
+                    let storage = self.persistent(pid)?;
+                    self.push(storage)?
                 }
                 b's' => {
                     let v = self.pop()?;
@@ -889,7 +916,7 @@ mod tests {
     fn state_dicts_load_as_python_would_or_are_refused() {
         let names = |code: &[u8]| describe(code).map(|w| w.into_iter().map(|w| (w.name, w.shape)).collect::<Vec<_>>());
         // a key set twice keeps its last value
-        let twice = bare(&[(b"w", tensor("0", Some(0), &[4], &[1], None)), (b"w", tensor("0", Some(0), &[2], &[1], None))]);
+        let twice = bare(&[(b"w", tensor("0", Some(0), &[4], &[1], None)), (b"w", tensor("1", Some(0), &[2], &[1], None))]);
         assert_eq!(names(&twice).unwrap(), vec![("w".to_string(), vec![2])]);
         // a tensor of a bare state dict may be called `state_dict`
         let called = bare(&[(b"state_dict", tensor("0", Some(0), &[3], &[1], None))]);
@@ -937,6 +964,24 @@ mod tests {
         let surrogates =
             bare(&[(b"w\xed\xa0\x80", tensor("0", Some(0), &[2], &[1], None)), (b"w\xed\xa0\x81", tensor("1", Some(0), &[2], &[1], None))]);
         assert!(matches!(describe(&surrogates), Err(Error::Format(m)) if m.contains("UTF-8")), "two names are never made one");
+    }
+
+    #[test]
+    fn a_storage_is_declared_as_one_thing() {
+        let names = |code: &[u8]| describe(code).map(|w| w.into_iter().map(|w| (w.name, w.shape)).collect::<Vec<_>>());
+        // a storage declared twice: as one thing, two tensors share it; as two, Python keeps the first, so reading each
+        // tensor by its own would misread one of them, even when the first is outside the state dict
+        let w = || tensor("0", Some(0), &[2], &[1], None);
+        let nested = |outer: Vec<u8>| bare(&[(b"other", outer), (b"state_dict", [b"}(X\x01\x00\x00\x00w".to_vec(), w(), b"u".to_vec()].concat())]);
+        assert_eq!(names(&nested(w())).unwrap(), vec![("w".to_string(), vec![2])]);
+        let replaced = |from: &[u8], to: &[u8]| {
+            let t = w();
+            let at = t.windows(from.len()).position(|x| x == from).unwrap();
+            [&t[..at], to, &t[at + from.len()..]].concat()
+        };
+        for outer in [replaced(b"FloatStorage", b"DoubleStorage"), tensor("0", Some(0), &[3], &[1], None)] {
+            assert!(matches!(describe(&nested(outer)), Err(Error::Format(m)) if m.contains("declared twice")));
+        }
     }
 
     #[test]
@@ -988,6 +1033,20 @@ mod tests {
             assert!(matches!(describe(&made), Err(Error::Format(m)) if m.contains("too much memory")));
             let few = [&[0x80, 2], each.repeat(times / 100).as_slice(), b"}."].concat();
             assert_eq!(describe(&few).map(|w| w.len()), Ok(0), "fewer of them are read");
+        }
+        // what the items hold counts too: copies within their own budget, with a long literal, in a list, as values, and as
+        // the values of one key set again and again
+        let literal = |n: usize| [b"X".as_slice(), &(n as u32).to_le_bytes(), &vec![b'a'; n]].concat();
+        let (long, copy) = ([literal(1 << 20), b"q\x000".to_vec()].concat(), b"h\x00".as_slice());
+        let key = |i: u8| [b'K', i];
+        let listed = [b"](".to_vec(), copy.repeat(240), literal(32 << 20), b"e0".to_vec()].concat();
+        let valued =
+            [b"}(".to_vec(), (0..240).flat_map(|i| [&key(i), copy].concat()).collect(), key(240).to_vec(), literal(32 << 20), b"u0".to_vec()]
+                .concat();
+        let again = [b"}(".to_vec(), [literal(1), copy.to_vec()].concat().repeat(240), literal(1), literal(32 << 20), b"u0".to_vec()].concat();
+        for held in [listed, valued, again] {
+            let code = [&[0x80, 2], long.as_slice(), &held, b"}."].concat();
+            assert!(matches!(describe(&code), Err(Error::Format(m)) if m.contains("too much memory")));
         }
     }
 }

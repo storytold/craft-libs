@@ -25,7 +25,7 @@ storage, or that carry flags such as negation; a parameter whose saved state set
 (`torch.save` writes none, and Python reads one by position, where it can be new numbers); a
 tensor or parameter rebuild with arguments it cannot use, and tensors made any other way (such as a tensor with Python
 attributes, `torch._tensor._rebuild_from_type_v2`, or a quantized one); strings that are not UTF-8; checkpoints whose `byteorder` record is not `little`;
-archives with no `data.pkl`, more than one, or a file listed twice; archives whose files do not match their CRC-32
+archives with no `data.pkl`, more than one, or a file listed twice; a storage declared twice with two types or lengths; archives whose files do not match their CRC-32
 checksums. That includes checkpoints saved after `torch.serialization.set_crc32_options(False)`, which writes no
 checksums and which `torch.load` still reads: a caller that writes its own checkpoints leaves checksums on.
 
@@ -47,6 +47,6 @@ the application.
 | Files in the archive; bytes of its list of files | 65,535; 1 MiB |
 | Opcodes run | 20,000,000 |
 | Stack entries; memo entries; container items | 1,048,576; 4,194,304; 16,777,216 |
-| Memory set aside for dictionaries and lists | 256 MiB |
+| Memory set aside for dictionaries and lists, and what their items hold | 256 MiB |
 | Bytes copied by memo references and `DUP` | 256 MiB |
 | Tuple nesting; tensor dimensions | 32; 8 |
