@@ -1930,6 +1930,7 @@ dependencies = [
  "craft-timeline",
  "craft-trace",
  "craft-tracked",
+ "craft-udf",
  "craft-ui",
  "craft-update",
  "craft-usd",
@@ -4718,6 +4719,14 @@ version = "0.1.0"
 dependencies = [
  "craft-ui-macros",
  "serde",
+]
+
+[[package]]
+name = "craft-udf"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "craft-testkit",
 ]
 
 [[package]]

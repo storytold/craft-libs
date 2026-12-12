@@ -250,6 +250,7 @@ craft-pathops = { workspace = true, optional = true }
 craft-trace = { workspace = true, optional = true }
 craft-asr = { workspace = true, optional = true }
 craft-nest = { workspace = true, optional = true }
+craft-udf = { workspace = true, optional = true }
 craft-naming = { workspace = true, optional = true }
 
 [features]
@@ -1006,6 +1007,8 @@ trace = ["dep:craft-trace"]
 
 tracked = ["dep:craft-tracked"]
 tracked-serde = ["tracked", "craft-tracked/serde"]
+
+udf = ["dep:craft-udf"]
 
 ui-app = ["ui", "craft-ui/app"]
 ui-cloud = ["ui", "craft-ui/cloud"]
