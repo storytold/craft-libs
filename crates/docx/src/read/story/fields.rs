@@ -1,5 +1,6 @@
 use super::{CharProps, FieldState, InlineObject, Item, MAX_FIELD_DEPTH, PB, Phase, Reader, StoryCtx};
 use craft_wordmodel::link::hyperlink_target;
+use craft_wordmodel::{Pos, StoryRef};
 
 /// Enclosed characters (`eq \o\ac(○,字)`), with their style from the code's font sizes: Word
 /// enlarges the symbol (bigger than the text, which keeps the field's size) or shrinks the text
@@ -55,17 +56,48 @@ fn control_markers_like_their_neighbours(p: &mut craft_wordmodel::Paragraph) {
     }
 }
 
+struct FieldLink {
+    start: Pos,
+    end: Pos,
+    target: String,
+}
+
 impl Reader<'_> {
+    /// Pair in story order, as `end_field` does, before the model pairs each cell separately.
+    /// Otherwise an end outside its start's cell can close an enclosing field instead, or the
+    /// start can take that field's end. Discard both misplaced markers, not the result.
+    fn field_links(&self, story: StoryRef, discard: &mut Vec<Pos>) -> Vec<FieldLink> {
+        let mut open = Vec::new();
+        let mut links = Vec::new();
+        for path in self.doc.para_paths(story) {
+            let Some(p) = self.doc.para(story, &path) else { continue };
+            for (off, obj) in p.objects_with_offsets() {
+                match obj {
+                    InlineObject::FieldStart { instr, .. } => open.push((Pos::new(story, path.clone(), off), instr)),
+                    InlineObject::FieldEnd => {
+                        let Some((start, instr)) = open.pop() else { continue };
+                        let end = Pos::new(story, path.clone(), off);
+                        if start.path.parent() != path.parent() {
+                            discard.extend([start, end]);
+                        } else if let Some(target) = hyperlink_target(instr) {
+                            links.push(FieldLink { start, end, target });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        links
+    }
+
     /// Turn each `HYPERLINK` range field of a story (one whose result ran over a paragraph mark:
     /// [`Self::spill_fields`]) into its link on the text between its ends, as `end_field` does
     /// within one paragraph. Only a field with both ends becomes a link: a field left open at the
-    /// end of its story makes no field (ECMA-376 Part 1 §17.16.18), and the model pairs a range
-    /// field's ends only within one block list, so an end in another table cell closes nothing.
-    pub(in crate::read) fn finish_field_links(&mut self, story: craft_wordmodel::StoryRef) {
+    /// end of its story makes no field (ECMA-376 Part 1 §17.16.18).
+    pub(in crate::read) fn finish_field_links(&mut self, story: StoryRef) {
         let (mut markers, mut touched) = (Vec::new(), Vec::new());
-        // Later starts first: an inner hyperlink owns its text before an outer link fills gaps.
-        for field in self.doc.field_ranges(story).into_iter().rev() {
-            let Some(target) = hyperlink_target(&field.instr) else { continue };
+        // An inner hyperlink closes first and owns its text before an outer link fills gaps.
+        for field in self.field_links(story, &mut markers) {
             // Empty ranges must keep their code (including the empty-link case in #3287).
             let paths = self.doc.paths_between(&field.start, &field.end);
             let nonempty = paths.iter().any(|path| {
@@ -80,7 +112,7 @@ impl Reader<'_> {
                 continue;
             }
             let link = |props: &mut CharProps| {
-                props.link.get_or_insert_with(|| target.clone());
+                props.link.get_or_insert_with(|| field.target.clone());
             };
             for path in paths {
                 if let Ok(p) = self.doc.para_mut(story, &path) {
@@ -103,22 +135,22 @@ impl Reader<'_> {
                 }
                 touched.push(path);
             }
-            markers.push((field.start.path, field.start.off));
-            markers.push((field.end.path, field.end.off));
+            markers.extend([field.start, field.end]);
         }
-        // Remove only paired hyperlink boundaries, after all ranges have used their offsets.
+        // Remove converted links' boundaries and cross-cell pairs only after using all offsets.
         markers.sort();
-        for (path, off) in markers.into_iter().rev() {
+        for Pos { path, off, .. } in markers.into_iter().rev() {
             if let Ok(p) = self.doc.para_mut(story, &path) {
                 // Deleting a paragraph's last character gives its mark that character's
                 // formatting; a link's start or end leaving its paragraph empty must not.
                 let mark = p.mark.clone();
                 let _ = p.delete(off, off + craft_wordmodel::para::OBJ.len_utf8());
                 p.mark = mark;
+                touched.push(path);
             }
         }
         // Content control markers took their formatting from the characters beside them when
-        // they were read, before the links were made: a link's start or end among them.
+        // they were read, before the field boundaries were removed.
         touched.sort();
         touched.dedup();
         for path in touched {

@@ -1358,6 +1358,58 @@ mod field_paragraphs {
     }
 
     #[test]
+    fn a_field_from_a_cell_cannot_close_the_link_around_the_table() {
+        // The first end belongs to the cell's QUOTE. Only a second end can close the body link.
+        for (end, target) in [("", None), (END, Some("#outer"))] {
+            let body = format!(
+                r#"<w:p>{}<w:r><w:t>A</w:t></w:r></w:p>
+                <w:tbl><w:tr><w:tc><w:p>{}<w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+                <w:p><w:r><w:t>C</w:t></w:r>{END}<w:r><w:t>D</w:t></w:r>{end}<w:r><w:t>After</w:t></w:r></w:p>"#,
+                start(r#"HYPERLINK \l "outer""#),
+                start("QUOTE hidden")
+            );
+            let mut doc = read_body(&body);
+            for _ in 0..2 {
+                let first = doc.body[0].as_para().unwrap();
+                let cell = doc.body[1].as_table().unwrap().rows[0].cells[0].blocks[0].as_para().unwrap();
+                let last = doc.body[2].as_para().unwrap();
+                assert_eq!(first.plain_text(), "A");
+                assert_eq!(cell.plain_text(), "B");
+                assert_eq!(last.plain_text(), "CDAfter");
+                for (p, c) in [(first, 'A'), (cell, 'B'), (last, 'C'), (last, 'D')] {
+                    assert_eq!(p.props_of_char(p.text.find(c).unwrap()).link.as_deref(), target, "{c}");
+                }
+                assert!(last.props_of_char(last.text.find("After").unwrap()).link.is_none());
+                doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_link_ending_in_a_cell_cannot_take_the_enclosing_fields_end() {
+        let body = format!(
+            r#"<w:p>{}<w:r><w:t>A</w:t></w:r>{}<w:r><w:t>B</w:t></w:r></w:p>
+            <w:tbl><w:tr><w:tc><w:p><w:r><w:t>C</w:t></w:r>{END}</w:p></w:tc></w:tr></w:tbl>
+            <w:p><w:r><w:t>D</w:t></w:r>{END}<w:r><w:t>After</w:t></w:r></w:p>"#,
+            start("QUOTE outer"),
+            start(r#"HYPERLINK \l "inner""#)
+        );
+        let mut doc = read_body(&body);
+        for _ in 0..2 {
+            let ranges = doc.field_ranges(StoryRef::Body);
+            assert_eq!(ranges.len(), 1);
+            assert_eq!(ranges[0].instr, "QUOTE outer");
+            assert_eq!(ranges[0].end.path, Path::top(2));
+            assert_eq!(ranges[0].end.off, "D".len());
+            assert!(!doc.has_unbalanced_field_ranges());
+            for path in doc.para_paths(StoryRef::Body) {
+                assert!(doc.para(StoryRef::Body, &path).unwrap().runs.iter().all(|r| r.props.link.is_none()));
+            }
+            doc = craft_docx::read(&craft_docx::write(&doc).unwrap()).unwrap();
+        }
+    }
+
+    #[test]
     fn header_hyperlinks_are_applied_only_after_a_matching_end() {
         for closed in [true, false] {
             let header = format!(
