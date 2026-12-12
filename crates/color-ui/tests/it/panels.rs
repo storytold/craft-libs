@@ -2492,9 +2492,12 @@ fn the_info_panel_shows_memory_sizes_only_for_a_document_that_supplies_them() {
     }
 }
 
+/// The fixture of [`marking_panel`] with the panel state and the two wells it writes.
+type MarkingPanel = (Fixture, Rc<Cell<ColorPanelState>>, Rc<Cell<[Srgba; 2]>>);
+
 /// The Color panel on a state and two wells the test can change; each pick lands in the well it is for, as a host
 /// sets it.
-fn marking_panel(start: ColorPanelState) -> (Fixture, Rc<Cell<ColorPanelState>>, Rc<Cell<[Srgba; 2]>>) {
+fn marking_panel(start: ColorPanelState) -> MarkingPanel {
     let state = Rc::new(Cell::new(start));
     let wells = Rc::new(Cell::new([RED, BLUE]));
     let (s, w) = (state.clone(), wells.clone());
