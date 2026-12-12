@@ -150,6 +150,30 @@ pub enum NumberPrecision {
     Stepped,
 }
 
+/// How the number fields of a scope end an edit with Escape and Enter. A host sets it for a stretch of its interface
+/// (`Overrides::values`, as an options bar sets it around its fields), or a field sets its own ([`NumberField::keys`]);
+/// the default is the plain field.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum NumberKeys {
+    /// Escape drops what was typed and puts back the value from before the typing; Enter commits and the field keeps
+    /// the focus.
+    #[default]
+    Plain,
+    /// An options bar's field, whose values take effect as they change and have no undo: Escape puts back the value
+    /// the field had when it took the focus (past typed values that applied as they were typed, and past arrow, wheel
+    /// and Page key steps) and leaves the field; Enter commits and leaves the field, so the next keys are the app's
+    /// again (`TextOptions::enter_leaves`). Tab and a click elsewhere commit as usual. In a dialog that Escape closes the
+    /// field keeps a plain field's keys: Escape stays the dialog's and Enter keeps the focus.
+    Bar,
+}
+
+impl crate::runtime::env::EnvValue for NumberKeys {
+    fn root() -> Self {
+        NumberKeys::Plain
+    }
+}
+
 /// The placeholder of a mixed field.
 const BLANK: &str = "\u{2014}";
 
@@ -386,6 +410,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     look: NumberLook,
     /// The scope's precision, read from the env in measure and parts.
     precision: NumberPrecision,
+    /// How the field ends an edit with Escape and Enter, over the scope's [`NumberKeys`]: [`NumberKeys::Bar`] for an
+    /// options bar's field. Unset, the field follows the scope's.
+    #[prop]
+    keys: Option<NumberKeys>,
     options: TextOptions,
     positive_only: bool,
     /// A typed number outside the range stays a draft until it is committed (`zero_and_negative_clamp`).
@@ -492,6 +520,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             look: NumberLook::Centred,
             fit: NumberFit::Range,
             precision: NumberPrecision::Standard,
+            keys: None,
             options: TextOptions::default(),
             positive_only: false,
             outside_waits: false,
@@ -628,8 +657,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.options.inline = inline;
         self.options.arrows_from_end = inline;
         self.options.select_on_focus |= inline;
-        self.options.enter_leaves |= inline;
         self.precision = env.get();
+        let bar = self.keys.unwrap_or_else(|| env.get()) == NumberKeys::Bar;
+        self.options.enter_leaves |= inline || bar;
+        self.options.restore_on_escape = bar;
         if let Some(lengths) = self.lengths {
             self.scale = env.units().length_scale(lengths).unwrap_or(1.0);
         }

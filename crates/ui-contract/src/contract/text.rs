@@ -297,6 +297,11 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
         let (mut submitted, mut escaped, mut rejected, mut submit_rejected) = (false, false, false, false);
         let mut committed_note = None;
         let submit_mods = std::mem::take(&mut state.submit_mods);
+        // The adapter says whether this pass's Escape restores (not in a dialog that Escape closes); a part that took
+        // the focus while mixed has no value to put back and ends its typing as a plain part does.
+        let at_focus = std::mem::take(&mut state.escape_restores)
+            .then(|| state.at_focus.as_ref().and_then(|at| at.as_ref()).and_then(|at| at.downcast_ref::<K::Value>()).cloned())
+            .flatten();
         let end = match state.end.take() {
             None if commit_now && run.is_open() => Some(End::Blur),
             end => end,
@@ -315,6 +320,20 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
                     committed_note = Some(note);
                     state.normalised = Some(typing.codec().normalise(&draft_text, &committed));
                     events.push(TextEvent::Commit(committed));
+                }
+            }
+            // A part that restores on Escape goes back to the value it had when it took the focus, past any value
+            // typed or stepped since: an open run ends and commits that value, so a host that takes each reported
+            // value (and not the cancel's) has it back too.
+            Some(End::Escape) if let Some(at_focus) = at_focus => {
+                escaped = true;
+                let open = run.is_open();
+                if open {
+                    typing.cancel(&mut run);
+                }
+                if open || at_focus != *value {
+                    state.normalised = Some(typing.codec().format(&at_focus));
+                    events.push(TextEvent::Commit(at_focus));
                 }
             }
             Some(End::Escape) => {
@@ -1088,6 +1107,15 @@ pub(crate) fn run<C: Component>(
     if part.options.complete.is_some() {
         drive_completions(cx, &mut pass.state);
     }
+    // The value the part took the focus with, which Escape puts back (`restore_on_escape`): recorded once per visit,
+    // mixed or not, so a value typed since never takes its place.
+    if part.options.restore_on_escape && (pass.text.out.focused || pass.text.was_focused) {
+        if pass.state.at_focus.is_none() {
+            pass.state.at_focus = Some(shown_copy(cx));
+        }
+    } else {
+        pass.state.at_focus = None;
+    }
     let resolved = resolve(&mut pass.state, cx.value(), pass.text.commit_now, pass.keeps_escape);
     // Enter hands the typed value to the app, and the app's Undo takes it back. The typing that led to it leaves the
     // field's own history, so Undo and Redo pressed while the field keeps the focus go on to the app's commands
@@ -1244,6 +1272,11 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
     let (ctx, id) = (core.ctx.clone(), core.id);
     let TextPass { mut memory, mut state, text, keeps_escape } = pass;
     let PreparedText { widget, out, read_only, list_open, caret_visible, was_focused, menu_open, left_for_part, .. } = text;
+    // A visit that ended (Tab, a click elsewhere) is forgotten in its own pass, so a focus that comes back in the next
+    // records its own value; the edit menu holding the part's editing focus does not end it.
+    if was_focused && !menu_open && (!out.focused || left_for_part) {
+        state.at_focus = None;
+    }
     if end.escaped && keeps_escape && !state.invalid {
         // The same Escape goes on to the enclosing scope in this pass, which still finds this focused stop; the field
         // lets focus go once the scopes have run.
@@ -1251,8 +1284,13 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
         crate::runtime::focus::surrender_after_scopes(&ctx, widget);
     }
     // An Enter the run took (it committed, or found nothing to commit) ends the edit; a rejected one is not submitted.
-    if end.submitted && part.options.enter_leaves {
+    // The visit ends in this pass too, so a focus that comes back in the next records its own value. A part that
+    // restores on Escape (an options bar's field) keeps the focus on Enter where its Escape is off: read-only (no edit
+    // to end) and in a dialog that Escape closes (the dialog keeps today's keys), as a plain field does.
+    let bar_stays = part.options.restore_on_escape && (read_only || (out.focused && crate::runtime::focus::escape_reaches_dialog(&ctx)));
+    if end.submitted && part.options.enter_leaves && !bar_stays {
         crate::runtime::focus::apply(&ctx, vec![crate::runtime::focus::Act::Surrender(widget)]);
+        state.at_focus = None;
     }
     if end.refused {
         crate::runtime::frame::refuse(&ctx);
