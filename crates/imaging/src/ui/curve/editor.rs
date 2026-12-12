@@ -317,7 +317,6 @@ impl<'a> CurveEditor<'a> {
                         edit.events = lifted;
                     }
                 }
-                }
             }
             root.memory::<Memory>().selected = selected;
             if let Some(hint) = &hint {
