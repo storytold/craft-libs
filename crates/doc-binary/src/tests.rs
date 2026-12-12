@@ -1403,6 +1403,82 @@ fn table_borders_read_border_types_as_paragraphs_do() {
     assert_eq!(tail.props.borders.and_then(|b| b.top).map(|t| t.width), Some(12.0));
 }
 
+/// A `sprmTDefTable` Prl of two cells whose TC80s carry the given top, left, bottom, right Brc80s.
+fn t_def_table_with_borders(cells: [[[u8; 4]; 4]; 2]) -> Vec<u8> {
+    let mut body = vec![2u8];
+    for e in [0i16, 1440, 2880] {
+        body.extend_from_slice(&e.to_le_bytes());
+    }
+    for sides in cells {
+        body.extend_from_slice(&[0u8; 4]); // flags, width
+        for s in sides {
+            body.extend_from_slice(&s);
+        }
+    }
+    let mut v = (0xD608u16).to_le_bytes().to_vec();
+    v.extend_from_slice(&((body.len() + 1) as u16).to_le_bytes());
+    v.extend_from_slice(&body);
+    v
+}
+
+/// Cell borders come from the TC80s: all zeros leaves a side unset (the table's border shows),
+/// all ones is nil (no border), and anything else is a border.
+#[test]
+fn cell_borders_are_read_from_the_tc80s() {
+    let text = "a\x07b\x07\x07";
+    let solid = [16, 1, 2, 0]; // 2 pt single, colour 2, no space
+    let none = [0xFF; 4];
+    let unset = [0; 4];
+    let row = [grpprl(&[(0x2416, &[1]), (0x2417, &[1])]), t_def_table_with_borders([[solid, none, unset, solid], [unset; 4]])].concat();
+    let cell = grpprl(&[(0x2416, &[1])]);
+    let spec = StructSpec {
+        text,
+        header_stories: vec![],
+        sections: vec![(text.chars().count() as u32, Vec::new())],
+        chpx_runs: vec![(0, Vec::new())],
+        papx_entries: vec![(0, 0, cell.clone()), (2, 0, cell), (4, 0, row)],
+        plf_lst: Vec::new(),
+        plf_lfo: Vec::new(),
+        note_stories: vec![],
+        endnote_stories: vec![],
+        extra_pairs: Vec::new(),
+        data_stream: Vec::new(),
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let t = doc.body.iter().find_map(|b| b.as_table()).expect("a table");
+    let cells = &t.rows[0].cells;
+    let b = cells[0].props.borders.expect("first cell has borders");
+    assert!(b.top.is_some_and(|s| s.is_visible()));
+    assert!(b.right.is_some_and(|s| s.is_visible()));
+    assert!(b.left.is_some_and(|s| !s.is_visible()), "nil overrides the table's border");
+    assert_eq!(b.bottom, None, "unset leaves the table's border showing");
+    assert_eq!(cells[1].props.borders, None);
+}
+
+/// Paragraph shading is read from both `sprmPShd80` and `sprmPShd`; a paragraph without it has none.
+#[test]
+fn paragraph_shading_is_read() {
+    let text = "one\rtwo\rthree\r";
+    let shd80 = grpprl(&[(0x442D, &[0x06, 0x04])]); // solid, red
+    let shd = grpprl(&[(0xC64D, &[10, 0, 0, 0, 0, 0x10, 0x20, 0x30, 0, 0, 0])]); // clear over 10 20 30
+    let spec = StructSpec {
+        text,
+        header_stories: vec![],
+        sections: vec![(text.chars().count() as u32, Vec::new())],
+        chpx_runs: vec![(0, Vec::new())],
+        papx_entries: vec![(0, 0, shd80), (4, 0, shd), (8, 0, Vec::new())],
+        plf_lst: Vec::new(),
+        plf_lfo: Vec::new(),
+        note_stories: vec![],
+        endnote_stories: vec![],
+        extra_pairs: Vec::new(),
+        data_stream: Vec::new(),
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let fills: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).map(|p| p.props.shading).collect();
+    assert_eq!(fills, [Some(craft_wordmodel::Rgb(255, 0, 0)), Some(craft_wordmodel::Rgb(0x10, 0x20, 0x30)), None]);
+}
+
 // ---------------------------------------------------------------------------------------------
 // D3: lists (PlfLst + PlfLfo) and the combined document.
 
