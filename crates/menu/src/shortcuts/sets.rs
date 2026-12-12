@@ -31,7 +31,7 @@ pub(crate) enum SetCommand {
     /// Asks to delete the active set.
     #[command(label = "Delete", modal = "in_dialogs")]
     Delete,
-    /// Stores the edits in the active set.
+    /// Stores the edits in the active set; on a built-in, asks for the name of a new set to hold them.
     #[command(label = "Save", modal = "in_dialogs")]
     Save,
     /// Puts the active set's stored shortcuts back.
@@ -69,6 +69,9 @@ fn contents(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &mut Dia
 
     let words = env.text.words();
     let set_label = words.set.as_str().to_owned();
+    // The name New Set… and Save on a built-in's edits suggest: "<set> Copy", the set as the row shows it (#14329).
+    let shown = if modified { words.set_modified.fill(&[("set", active.as_str())]) } else { active.clone() };
+    let copy_name = words.set_copy.fill(&[("set", shown.as_str())]);
     let entries: Vec<Entry<String>> = names.iter().map(|n| Entry::new(n.clone(), n.clone())).collect();
     let mut picked = active.clone();
     let mut export_pick = None;
@@ -93,9 +96,12 @@ fn contents(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &mut Dia
             None => state.export_set(env),
         }
     }
+    let new_form = || SetForm { kind: SetFormKind::New { based_on: None }, name: copy_name.clone(), focus: true };
     while let Some((command, _)) = cx.take_command::<SetCommand>() {
         match command {
-            SetCommand::New => state.set_form = Some(SetForm { kind: SetFormKind::New { based_on: None }, name: String::new(), focus: true }),
+            SetCommand::New => state.set_form = Some(new_form()),
+            // Save on a built-in asks for the name of a new set to hold the edits, as New Set… does; the built-in stays.
+            SetCommand::Save if builtin => state.set_form = Some(new_form()),
             SetCommand::Rename => state.set_form = Some(SetForm { kind: SetFormKind::Rename, name: active.clone(), focus: true }),
             SetCommand::Delete => state.ask_delete_set(env),
             SetCommand::Save => state.save_set(env),

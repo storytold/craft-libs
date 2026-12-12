@@ -20,6 +20,8 @@ fn new_set(rig: &mut Rig, name: &str) {
     rig.action("New Set…");
     let field = rig.named("Name:", Role::TEXT_INPUT);
     rig.fixture.click(&field);
+    // The field starts as the suggested copy name: replace it.
+    rig.fixture.key(Key::A, Modifiers::COMMAND);
     rig.fixture.type_text(name);
     rig.fixture.idle(2);
     rig.click("Create");
@@ -169,4 +171,35 @@ fn switching_away_from_a_modified_set_asks_to_save_first() {
     assert_eq!(rig.active_set().as_deref(), Some("Other"));
     assert!(!stored(&rig).is_empty(), "Save stores the edits in Mine");
     assert_ne!(rig.bindings("file.save"), ["F2"], "Other has its own shortcuts");
+}
+
+/// #14329: New Set… suggests "<set> Copy". Save is on for a built-in's edits and asks for a new set's name the same way,
+/// suggesting "<set> (modified) Copy"; the built-in keeps its shortcuts. Save on a set of the user's stores the edits
+/// without asking.
+#[trial]
+fn new_set_and_save_on_a_built_in_suggest_a_copy_name() {
+    let mut rig = Rig::mac_with_sets(Profiles::default());
+    rig.action("New Set…");
+    rig.click("Create");
+    assert_eq!(rig.active_set().as_deref(), Some("Fixture Defaults Copy"), "the suggested name as it was");
+
+    let mut rig = Rig::mac_with_sets(Profiles::default());
+    rig.click("Save: ⌘S");
+    rig.press(Modifiers::NONE, Key::F2);
+    rig.action("Save");
+    assert!(rig.has("Create"), "Save on a built-in asks for a name");
+    rig.click("Create");
+    let copy = "Fixture Defaults (modified) Copy";
+    assert_eq!(rig.active_set().as_deref(), Some(copy));
+    assert_eq!(rig.bindings("file.save"), ["F2"], "the new set holds the edits");
+    let names = |rig: &Rig| rig.shared.borrow().sets.as_ref().map(|(p, _)| p.sets().keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+    assert_eq!(names(&rig), [copy], "no other set was made; the built-in is not stored");
+
+    rig.click("Save: F2");
+    rig.press(Modifiers::NONE, Key::F3);
+    assert!(rig.has("(modified)"));
+    rig.action("Save");
+    assert!(!rig.has("Create"), "Save on the user's set asks nothing");
+    assert!(!rig.has("(modified)"), "and stores the edits in it");
+    assert_eq!(names(&rig), [copy]);
 }

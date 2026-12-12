@@ -1519,12 +1519,13 @@ impl Body<'_> {
     }
 
     /// The ramp; Alt picks for the colour not edited, Shift-click cycles the kind, a secondary click opens the ramp
-    /// menu.
+    /// menu. The last pick stays marked while its colour is still the one it set (photocraft#10508).
     fn ramp(&mut self, ui: &mut Ui) {
         let (gamut, revision) = self.ramp_gamut();
         let ramp = ColorRamp::new(self.words.color_ramp.clone(), self.now.ramp.kind(), Bind::kept())
             .kind_name(self.now.ramp.label(self.words))
             .ends([self.colors[0], self.colors[1]])
+            .marked([self.colors[self.target.index()], self.colors[self.target.other().index()]])
             .gamut(gamut)
             .gamut_revision(revision)
             .web_safe(self.now.web_safe_ramp)
