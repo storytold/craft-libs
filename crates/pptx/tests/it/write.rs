@@ -91,6 +91,40 @@ fn shapes_survive_writing_and_reading() {
     assert_eq!(t.rows[1].cells[1].text.text(), "B2");
 }
 
+/// The size set for every node of a SmartArt graphic comes back from the file; a graphic with none
+/// set stays automatic.
+#[test]
+fn a_smartart_font_size_survives_writing_and_reading() {
+    let graphic = |p: &mut Presentation, font_size: Option<f64>| {
+        let frame = Xfrm::new(10.0, 20.0, 300.0, 100.0);
+        let mut node = Shape { name: "Node".into(), xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 100.0)), ..Default::default() };
+        node.id = ShapeId(p.alloc_id().unwrap());
+        add(
+            p,
+            Shape {
+                xfrm: Some(frame),
+                kind: ShapeKind::Group { children: vec![node], child: Xfrm::new(0.0, 0.0, 300.0, 100.0) },
+                diagram: Some(craft_pptx::Diagram {
+                    kind: "process".into(),
+                    nodes: vec![
+                        craft_pptx::DiagramNode { text: "A".into(), ..Default::default() },
+                        craft_pptx::DiagramNode { text: "B".into(), ..Default::default() },
+                    ],
+                    font_size,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+    };
+    let mut p = deck();
+    graphic(&mut p, Some(18.5));
+    graphic(&mut p, None);
+    let q = round_trip(&p);
+    let sizes: Vec<Option<f64>> = q.slides[0].shapes.iter().map(|s| s.diagram.as_ref().expect("a SmartArt graphic").font_size).collect();
+    assert_eq!(sizes, [Some(18.5), None]);
+}
+
 #[test]
 fn a_deck_without_masters_gets_the_callers() {
     let mut p = Presentation::default();
