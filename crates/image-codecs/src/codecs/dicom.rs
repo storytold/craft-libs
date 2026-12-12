@@ -1,17 +1,20 @@
-//! DICOM (medical imaging) reader, uncompressed transfer syntaxes only.
+//! DICOM (medical imaging) reader and Secondary Capture writer, uncompressed transfer syntaxes only.
 //!
 //! Supports what a viewer needs from a single-frame image: MONOCHROME1/2 (gray) and RGB or
 //! YBR_FULL, 8- and 16-bit samples, interleaved or planar, both byte orders and explicit or
 //! implicit VR. Undefined-length sequences outside the pixel data are skipped (clinical files
 //! contain them); compressed transfer syntaxes, encapsulated pixel data and other photometric
-//! interpretations are refused with a clear error. Read-only in this crate.
+//! interpretations are refused with a clear error. Writing produces a DICOM Part 10 Secondary
+//! Capture file (`1.2.840.10008.5.1.4.1.1.7`) in Explicit VR Little Endian (`1.2.840.10008.1.2.1`),
+//! `MONOCHROME2` or `RGB`, 8- or 16-bit unsigned samples.
 
 use std::collections::HashMap;
 
 use crate::error::CodecError;
+use crate::fidelity::Plan;
 use crate::format::{Format, is_dicom};
 use crate::image::{ChannelLayout, Image, SampleType};
-use crate::options::Limits;
+use crate::options::{EncodeOptions, Limits};
 
 const F: Format = Format::Dicom;
 const PREAMBLE: usize = 132; // 128 zero bytes + "DICM"
@@ -309,6 +312,215 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     Image::from_raw(cols, rows, layout, out_sample, out)
 }
 
+const SOP_CLASS_SECONDARY_CAPTURE: &str = "1.2.840.10008.5.1.4.1.1.7";
+const TRANSFER_SYNTAX_EXPLICIT_VR_LE: &str = "1.2.840.10008.1.2.1";
+/// Identifies this writer (Implementation Class UID, PS3.7 D.3.3.2).
+///
+/// `2.25.216276730845953688970816314865820719307` is the decimal form of UUID
+/// `a2b5621a-c62a-448b-988e-5e72d20558cb`, assigned by this crate to avoid using
+/// an organisation root the project does not control.
+const IMPLEMENTATION_CLASS_UID: &str = "2.25.216276730845953688970816314865820719307";
+const IMPLEMENTATION_VERSION_NAME: &str = concat!("CRAFT-IC ", env!("CARGO_PKG_VERSION"));
+
+fn write_ui(b: &mut Vec<u8>, group: u16, elem: u16, val: &str) {
+    let mut s = val.as_bytes().to_vec();
+    if s.len() % 2 == 1 {
+        s.push(0);
+    }
+    b.extend_from_slice(&group.to_le_bytes());
+    b.extend_from_slice(&elem.to_le_bytes());
+    b.extend_from_slice(b"UI");
+    b.extend_from_slice(&(s.len() as u16).to_le_bytes());
+    b.extend_from_slice(&s);
+}
+
+fn write_us(b: &mut Vec<u8>, group: u16, elem: u16, val: u16) {
+    b.extend_from_slice(&group.to_le_bytes());
+    b.extend_from_slice(&elem.to_le_bytes());
+    b.extend_from_slice(b"US");
+    b.extend_from_slice(&2u16.to_le_bytes());
+    b.extend_from_slice(&val.to_le_bytes());
+}
+
+fn write_cs(b: &mut Vec<u8>, group: u16, elem: u16, val: &str) {
+    let mut s = val.as_bytes().to_vec();
+    if s.len() % 2 == 1 {
+        s.push(b' '); // text VRs pad with SPACE; only UI pads with NUL
+    }
+    b.extend_from_slice(&group.to_le_bytes());
+    b.extend_from_slice(&elem.to_le_bytes());
+    b.extend_from_slice(b"CS");
+    b.extend_from_slice(&(s.len() as u16).to_le_bytes());
+    b.extend_from_slice(&s);
+}
+
+fn write_text(b: &mut Vec<u8>, group: u16, elem: u16, vr: &[u8; 2], val: &str) {
+    let mut s = val.as_bytes().to_vec();
+    if s.len() % 2 == 1 {
+        s.push(b' ');
+    }
+    b.extend_from_slice(&group.to_le_bytes());
+    b.extend_from_slice(&elem.to_le_bytes());
+    b.extend_from_slice(vr);
+    b.extend_from_slice(&(s.len() as u16).to_le_bytes());
+    b.extend_from_slice(&s);
+}
+
+/// Attribute with a zero-length value (unknown), for the short-length text VRs.
+fn write_empty(b: &mut Vec<u8>, group: u16, elem: u16, vr: &[u8; 2]) {
+    b.extend_from_slice(&group.to_le_bytes());
+    b.extend_from_slice(&elem.to_le_bytes());
+    b.extend_from_slice(vr);
+    b.extend_from_slice(&0u16.to_le_bytes());
+}
+
+fn mix64(mut value: u64) -> u64 {
+    value ^= value >> 30;
+    value = value.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    value ^= value >> 27;
+    value = value.wrapping_mul(0x94D0_49BB_1331_11EB);
+    value ^ (value >> 31)
+}
+
+/// Derive distinct 128-bit UID values under the `2.25.` root (PS3.5 B.2).
+///
+/// The image bytes are consumed once. A caller-managed seed can identify a new SOP instance
+/// without making every `craft-image-codecs` user depend on an OS entropy provider.
+fn uids(pixel_bytes: &[u8], seed: Option<u128>, dimensions: (u32, u32), bits: u16) -> [String; 3] {
+    let mut hash = 0xCBF2_9CE4_8422_2325u64;
+    for byte in dimensions.0.to_le_bytes().into_iter().chain(dimensions.1.to_le_bytes()).chain(bits.to_le_bytes()).chain(pixel_bytes.iter().copied())
+    {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    let image_seed = (u128::from(mix64(hash)) << 64) | u128::from(hash);
+    let base = seed.unwrap_or(0) ^ image_seed;
+    std::array::from_fn(|role| {
+        let role = role as u128 + 1;
+        format!("2.25.{}", base.wrapping_add(role.wrapping_mul(0x9E37_79B9_7F4A_7C15_4C8E_6AF0_85B2_4A8D)))
+    })
+}
+
+/// Writes an uncompressed DICOM Part 10 Secondary Capture file in Explicit VR Little Endian:
+/// 8- or 16-bit `MONOCHROME2` (gray) or `RGB`.
+pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError> {
+    let enc = |msg: String| CodecError::encode(F, msg);
+    let img = src.converted(plan.layout, plan.sample);
+    let bits: u16 = match img.sample_type() {
+        SampleType::U8 => 8,
+        SampleType::U16 => 16,
+        s => return Err(enc(format!("DICOM stores 8 or 16 bits per sample, not {s:?}"))),
+    };
+    let (samples, photometric) = match img.layout() {
+        ChannelLayout::Gray => (1u16, "MONOCHROME2"),
+        ChannelLayout::Rgb => (3u16, "RGB"),
+        l => return Err(enc(format!("no DICOM layout for {l:?}"))),
+    };
+    let (w, h) = img.dimensions();
+    let (Ok(cols), Ok(rows)) = (u16::try_from(w), u16::try_from(h)) else {
+        return Err(enc(format!("dimensions exceed 65535x65535: {w}x{h}")));
+    };
+    let data = img.data();
+    let pixel_bytes: Vec<u8> = if bits == 16 {
+        let mut le = Vec::with_capacity(data.len());
+        for chunk in data.as_chunks::<2>().0 {
+            let v = u16::from_ne_bytes(*chunk);
+            le.extend_from_slice(&v.to_le_bytes());
+        }
+        le
+    } else {
+        data.to_vec()
+    };
+    let padded_len = if pixel_bytes.len() % 2 == 1 {
+        pixel_bytes.len().checked_add(1).ok_or_else(|| enc("pixel data too large".into()))?
+    } else {
+        pixel_bytes.len()
+    };
+    let len32 = u32::try_from(padded_len).map_err(|_| enc("pixel data exceeds 4 GiB".into()))?;
+
+    let mut out = Vec::with_capacity(768 + padded_len);
+    out.resize(128, 0u8);
+    out.extend_from_slice(b"DICM");
+
+    // Each file is its own SOP instance, in its own study and series. A caller-managed seed
+    // changes all three values together; without one, repeated encoding is deterministic.
+    let [instance_uid, study_uid, series_uid] = uids(&pixel_bytes, opts.dicom_uid_seed, (w, h), bits);
+
+    // Group 0002 File Meta Information (PS3.10 7.1), after its group length element.
+    let mut meta = Vec::new();
+    meta.extend_from_slice(&[0x02, 0x00, 0x01, 0x00]); // (0002,0001) File Meta Information Version
+    meta.extend_from_slice(b"OB\0\0");
+    meta.extend_from_slice(&2u32.to_le_bytes());
+    meta.extend_from_slice(&[0, 1]);
+    write_ui(&mut meta, 0x0002, 0x0002, SOP_CLASS_SECONDARY_CAPTURE);
+    write_ui(&mut meta, 0x0002, 0x0003, &instance_uid);
+    write_ui(&mut meta, 0x0002, 0x0010, TRANSFER_SYNTAX_EXPLICIT_VR_LE);
+    write_ui(&mut meta, 0x0002, 0x0012, IMPLEMENTATION_CLASS_UID);
+    write_text(&mut meta, 0x0002, 0x0013, b"SH", IMPLEMENTATION_VERSION_NAME);
+    let meta_len = u32::try_from(meta.len()).map_err(|_| enc("file meta group too large".into()))?;
+    out.extend_from_slice(&[0x02, 0x00, 0x00, 0x00]); // (0002,0000) File Meta Information Group Length
+    out.extend_from_slice(b"UL");
+    out.extend_from_slice(&4u16.to_le_bytes());
+    out.extend_from_slice(&meta_len.to_le_bytes());
+    out.extend_from_slice(&meta);
+
+    // Secondary Capture dataset: identity, patient/study/series/equipment and image attributes,
+    // in ascending tag order. Attributes for which there is no source metadata are present empty.
+    write_empty(&mut out, 0x0008, 0x0008, b"CS"); // Image Type
+    write_ui(&mut out, 0x0008, 0x0016, SOP_CLASS_SECONDARY_CAPTURE);
+    write_ui(&mut out, 0x0008, 0x0018, &instance_uid);
+    write_empty(&mut out, 0x0008, 0x0020, b"DA"); // Study Date
+    write_empty(&mut out, 0x0008, 0x0030, b"TM"); // Study Time
+    write_empty(&mut out, 0x0008, 0x0050, b"SH"); // Accession Number
+    write_cs(&mut out, 0x0008, 0x0060, "OT"); // Modality
+    write_cs(&mut out, 0x0008, 0x0064, "WSD"); // Conversion Type: workstation
+    write_empty(&mut out, 0x0008, 0x0070, b"LO"); // Manufacturer
+    write_empty(&mut out, 0x0008, 0x0090, b"PN"); // Referring Physician's Name
+    write_empty(&mut out, 0x0008, 0x1090, b"LO"); // Manufacturer's Model Name
+    write_empty(&mut out, 0x0010, 0x0010, b"PN"); // Patient's Name
+    write_empty(&mut out, 0x0010, 0x0020, b"LO"); // Patient ID
+    write_empty(&mut out, 0x0010, 0x0030, b"DA"); // Patient's Birth Date
+    write_empty(&mut out, 0x0010, 0x0040, b"CS"); // Patient's Sex
+    write_empty(&mut out, 0x0018, 0x1000, b"LO"); // Device Serial Number
+    write_empty(&mut out, 0x0018, 0x1010, b"LO"); // Secondary Capture Device ID
+    write_empty(&mut out, 0x0018, 0x1012, b"DA"); // Date of Secondary Capture
+    write_empty(&mut out, 0x0018, 0x1014, b"TM"); // Time of Secondary Capture
+    write_empty(&mut out, 0x0018, 0x1020, b"LO"); // Software Versions
+    write_empty(&mut out, 0x0018, 0x1022, b"CS"); // Video Image Format Acquired
+    write_ui(&mut out, 0x0020, 0x000D, &study_uid);
+    write_ui(&mut out, 0x0020, 0x000E, &series_uid);
+    write_empty(&mut out, 0x0020, 0x0010, b"SH"); // Study ID
+    write_empty(&mut out, 0x0020, 0x0011, b"IS"); // Series Number
+    write_empty(&mut out, 0x0020, 0x0013, b"IS"); // Instance Number
+    write_empty(&mut out, 0x0020, 0x0020, b"CS"); // Patient Orientation
+
+    // Group 0028 Image Pixel Module
+    write_us(&mut out, 0x0028, 0x0002, samples);
+    write_cs(&mut out, 0x0028, 0x0004, photometric);
+    if samples > 1 {
+        write_us(&mut out, 0x0028, 0x0006, 0); // Planar Configuration = 0 (color-by-pixel)
+    }
+    write_us(&mut out, 0x0028, 0x0010, rows);
+    write_us(&mut out, 0x0028, 0x0011, cols);
+    write_us(&mut out, 0x0028, 0x0100, bits); // Bits Allocated
+    write_us(&mut out, 0x0028, 0x0101, bits); // Bits Stored
+    write_us(&mut out, 0x0028, 0x0102, bits - 1); // High Bit
+    write_us(&mut out, 0x0028, 0x0103, 0); // Pixel Representation = unsigned
+
+    // Pixel Data (7FE0, 0010)
+    out.extend_from_slice(&0x7FE0u16.to_le_bytes());
+    out.extend_from_slice(&0x0010u16.to_le_bytes());
+    out.extend_from_slice(if bits == 16 { b"OW" } else { b"OB" });
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&len32.to_le_bytes());
+    out.extend_from_slice(&pixel_bytes);
+    if pixel_bytes.len() % 2 == 1 {
+        out.push(0);
+    }
+
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -520,5 +732,103 @@ mod tests {
         let at = b.windows(uncompressed.len()).position(|w| w == uncompressed).expect("transfer syntax in the fixture");
         b[at..at + compressed.len()].copy_from_slice(compressed);
         assert!(matches!(decode(&b, &Limits::default()), Err(CodecError::Unsupported { .. })));
+    }
+
+    #[test]
+    fn encode_round_trips_8_and_16_bit_gray_and_rgb() {
+        for layout in [ChannelLayout::Gray, ChannelLayout::Rgb] {
+            let ch = layout.channels();
+            let u8_samples: Vec<u8> = (0..5 * 3 * ch).map(|i| ((i * 17) % 251) as u8).collect();
+            let img8 = Image::from_u8(5, 3, layout, u8_samples).unwrap();
+            let bytes8 = encode(&img8, Plan { layout, sample: SampleType::U8 }, &EncodeOptions::default()).unwrap();
+            assert!(is_dicom(&bytes8));
+            let back8 = decode(&bytes8, &Limits::default()).unwrap();
+            assert_eq!((back8.dimensions(), back8.layout(), back8.sample_type()), ((5, 3), layout, SampleType::U8));
+            assert_eq!(back8.data(), img8.data());
+
+            let u16_samples: Vec<u16> = (0..4 * 2 * ch).map(|i| (i * 4099) as u16).collect();
+            let img16 = Image::from_u16(4, 2, layout, &u16_samples).unwrap();
+            let bytes16 = encode(&img16, Plan { layout, sample: SampleType::U16 }, &EncodeOptions::default()).unwrap();
+            assert!(is_dicom(&bytes16));
+            let back16 = decode(&bytes16, &Limits::default()).unwrap();
+            assert_eq!((back16.dimensions(), back16.layout(), back16.sample_type()), ((4, 2), layout, SampleType::U16));
+            assert_eq!(back16.data(), img16.data());
+        }
+    }
+
+    /// Walk an Explicit VR Little Endian file written by `encode`, independent of the decoder.
+    fn written_elements(file: &[u8]) -> Vec<(u16, u16, [u8; 2], Vec<u8>)> {
+        let mut pos = PREAMBLE;
+        let mut out = Vec::new();
+        while pos < file.len() {
+            let g = u16::from_le_bytes([file[pos], file[pos + 1]]);
+            let e = u16::from_le_bytes([file[pos + 2], file[pos + 3]]);
+            let vr = [file[pos + 4], file[pos + 5]];
+            let (len, head) = if long_vr(&vr) {
+                (u32::from_le_bytes(file[pos + 8..pos + 12].try_into().unwrap()) as usize, 12)
+            } else {
+                (usize::from(u16::from_le_bytes([file[pos + 6], file[pos + 7]])), 8)
+            };
+            out.push((g, e, vr, file[pos + head..pos + head + len].to_vec()));
+            pos += head + len;
+        }
+        out
+    }
+
+    #[test]
+    fn written_file_is_a_complete_part_10_secondary_capture() {
+        let img = Image::from_u8(2, 2, ChannelLayout::Rgb, vec![7; 12]).unwrap();
+        let plan = Plan { layout: ChannelLayout::Rgb, sample: SampleType::U8 };
+        let file = encode(&img, plan, &EncodeOptions::default()).unwrap();
+        let els = written_elements(&file);
+        let find = |g: u16, e: u16| els.iter().find(|x| (x.0, x.1) == (g, e)).map(|x| x.3.clone());
+
+        // Group length counts exactly the rest of group 0002.
+        let declared = u32::from_le_bytes(find(0x0002, 0x0000).unwrap().try_into().unwrap()) as usize;
+        let group: usize = els.iter().skip(1).take_while(|x| x.0 == 0x0002).map(|x| 8 + x.3.len() + if long_vr(&x.2) { 4 } else { 0 }).sum();
+        assert_eq!(declared, group);
+        assert_eq!(find(0x0002, 0x0001).unwrap(), [0, 1]);
+        assert_eq!(String::from_utf8(find(0x0002, 0x0012).unwrap().into_iter().take_while(|b| *b != 0).collect()).unwrap(), IMPLEMENTATION_CLASS_UID);
+        assert_eq!(
+            els.iter().find(|x| (x.0, x.1) == (0x0002, 0x0013)),
+            Some(&(
+                0x0002,
+                0x0013,
+                *b"SH",
+                IMPLEMENTATION_VERSION_NAME.as_bytes().iter().copied().chain((IMPLEMENTATION_VERSION_NAME.len() % 2 == 1).then_some(b' ')).collect()
+            ))
+        );
+
+        let tags: Vec<(u16, u16)> = els.iter().map(|x| (x.0, x.1)).collect();
+        assert!(tags.windows(2).all(|w| w[0] < w[1]), "tags ascend: {tags:?}");
+        for required in [(0x0008, 0x0016), (0x0008, 0x0018), (0x0008, 0x0064), (0x0020, 0x000D), (0x0020, 0x000E)] {
+            assert!(find(required.0, required.1).is_some_and(|v| !v.is_empty()), "{required:?}");
+        }
+        assert_eq!(find(0x0020, 0x0020), Some(Vec::new()), "Patient Orientation (0020,0020) present");
+        for empty in [
+            (0x0008, 0x0008, *b"CS"),
+            (0x0008, 0x0070, *b"LO"),
+            (0x0008, 0x1090, *b"LO"),
+            (0x0018, 0x1000, *b"LO"),
+            (0x0018, 0x1010, *b"LO"),
+            (0x0018, 0x1012, *b"DA"),
+            (0x0018, 0x1014, *b"TM"),
+            (0x0018, 0x1020, *b"LO"),
+            (0x0018, 0x1022, *b"CS"),
+        ] {
+            let element = els.iter().find(|x| (x.0, x.1) == (empty.0, empty.1)).unwrap_or_else(|| panic!("{:?} present", (empty.0, empty.1)));
+            assert_eq!(element.2, empty.2);
+            assert!(element.3.is_empty());
+        }
+        assert_eq!(find(0x0002, 0x0003), find(0x0008, 0x0018), "meta and dataset name the same instance");
+        assert_eq!(find(0x0028, 0x0004).unwrap(), b"RGB ", "CS pads with SPACE");
+
+        let again = encode(&img, plan, &EncodeOptions::default()).unwrap();
+        let other = written_elements(&again).into_iter().find(|x| (x.0, x.1) == (0x0008, 0x0018)).unwrap().3;
+        assert_eq!(find(0x0008, 0x0018).unwrap(), other, "default UIDs are reproducible");
+
+        let seeded = encode(&img, plan, &EncodeOptions { dicom_uid_seed: Some(7), ..EncodeOptions::default() }).unwrap();
+        let seeded = written_elements(&seeded).into_iter().find(|x| (x.0, x.1) == (0x0008, 0x0018)).unwrap().3;
+        assert_ne!(find(0x0008, 0x0018).unwrap(), seeded, "caller seed controls the SOP identity");
     }
 }

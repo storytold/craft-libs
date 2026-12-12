@@ -69,6 +69,8 @@ fn feature_config_default_build_formats_all_symmetric() {
         Format::Dpx,
         #[cfg(feature = "dpx")]
         Format::Cineon,
+        #[cfg(feature = "dicom")]
+        Format::Dicom,
         #[cfg(feature = "iff")]
         Format::Iff,
         #[cfg(feature = "sunraster")]
@@ -571,8 +573,8 @@ fn detect_magic_dicom() {
     assert_eq!(from_extension("scan.DCM"), Some(Format::Dicom));
     assert_eq!(from_extension("scan.dc3"), Some(Format::Dicom));
     assert_eq!(caps(Format::Dicom).read, cfg!(feature = "dicom"));
-    assert!(!caps(Format::Dicom).write);
-    assert!(ASYMMETRIC_EXCEPTIONS.iter().any(|(f, _)| *f == Format::Dicom));
+    assert_eq!(caps(Format::Dicom).write, cfg!(feature = "dicom"));
+    assert!(!ASYMMETRIC_EXCEPTIONS.iter().any(|(f, _)| *f == Format::Dicom));
     // A bare magic is an error, never a panic.
     assert!(decode_as(Format::Dicom, &b).is_err());
 }
