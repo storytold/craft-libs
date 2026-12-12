@@ -319,6 +319,8 @@ pub use craft_platform as platform;
 pub use craft_plist as plist;
 #[cfg(feature = "plotter")]
 pub use craft_plotter as plotter;
+#[cfg(feature = "plugin")]
+pub use craft_plugin as plugin;
 #[cfg(feature = "png")]
 pub use craft_png as png;
 #[cfg(feature = "ppt-binary")]
