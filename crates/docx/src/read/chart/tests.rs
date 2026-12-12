@@ -397,6 +397,38 @@ fn horizontal_bar_value_axis_reversal_moves_the_ticks_grid_bars_and_labels_toget
 }
 
 #[test]
+fn reversed_horizontal_category_axis_honors_the_value_axis_crossing() {
+    let series = [ser(0, "Volume", Some("FF0000"), &["Cedar", "Willow"], &["3", "7"])];
+    let render = |orientation, crossing: &str| {
+        let plot = bar_value_axis_plot("bar", "clustered", orientation, (0, 10), &series);
+        bar_chart_items(&plot.replace("</c:valAx>", &format!("{crossing}</c:valAx>")))
+    };
+    let automatic = render(MAX_MIN, r#"<c:crosses val="autoZero"/>"#);
+    let [left, _, right, _] = plot_box(&automatic);
+    let baseline = painted(&automatic, RED);
+    assert_eq!(baseline.len(), 2);
+    assert!(has_vertical_chart_line(&automatic, AXIS, right));
+    assert_eq!(render(MAX_MIN, ""), automatic);
+
+    for (crossing, expected) in [
+        (r#"<c:crosses val="max"/>"#, left),
+        (r#"<c:crosses val="min"/>"#, right),
+        (r#"<c:crossesAt val="4.25"/>"#, right - 0.425 * (right - left)),
+        (r#"<c:crossesAt val="12"/>"#, left),
+        (r#"<c:crossesAt val="NaN"/>"#, right),
+    ] {
+        let items = render(MAX_MIN, crossing);
+        assert!(has_vertical_chart_line(&items, AXIS, expected), "{crossing} at {expected}");
+        assert_eq!(painted(&items, RED), baseline, "bars keep their own zero baseline");
+    }
+
+    let unrelated = bar_value_axis_plot("bar", "clustered", MAX_MIN, (0, 10), &series)
+        .replace(r#"<c:crosses val="autoZero"/></c:catAx>"#, r#"<c:crosses val="max"/></c:catAx>"#);
+    assert_eq!(bar_chart_items(&unrelated), automatic);
+    assert_eq!(render(MIN_MAX, r#"<c:crosses val="max"/>"#), render(MIN_MAX, ""));
+}
+
+#[test]
 fn reversed_stacked_bars_keep_signed_segments_connected_to_the_same_zero() {
     let categories = ["North", "South"];
     let series = [ser(0, "First", Some("FF0000"), &categories, &["2", "-3"]), ser(1, "Second", Some("0000FF"), &categories, &["3", "-2"])];

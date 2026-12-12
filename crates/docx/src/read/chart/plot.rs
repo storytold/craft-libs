@@ -1,6 +1,6 @@
 use super::canvas::{Rect, clip_text, fill, point_segments, rect_segs, runs, seg, stroke, text, text_angle, text_at, text_w, widest, wrap};
 use super::format::format_value;
-use super::model::{DataLabel, Grouping, Kind, LabelPos, Series, Symbol};
+use super::model::{Crossing, DataLabel, Grouping, Kind, LabelPos, Series, Symbol};
 use super::parse::category_text;
 use super::polar::{draw_data_labels, label_of};
 use super::{
@@ -417,8 +417,18 @@ fn draw_cat_grid(out: &mut Vec<GraphicItem>, g: &Frame, xticks: &[(f64, String)]
 fn draw_axes(out: &mut Vec<GraphicItem>, c: &Chart, g: &Frame) {
     let plot = g.plot;
     if !c.cat.deleted && c.cat.line {
-        // The reversed horizontal axis uses the same clamped zero as the bars.
-        let x = if g.reverse_values { g.val(0.0) } else { plot.x };
+        let x = if g.reverse_values {
+            // The value axis stores where the category line crosses it (ECMA-376 §21.2.2.33–34).
+            // The bars still start at zero or continue their signed stacks.
+            g.val(match c.val.crossing {
+                Crossing::Automatic => 0.0,
+                Crossing::Min => g.vs.lo,
+                Crossing::Max => g.vs.hi,
+                Crossing::At(value) => value,
+            })
+        } else {
+            plot.x
+        };
         let segs = if g.horiz { seg(x, plot.y, x, plot.bottom()) } else { seg(plot.x, plot.bottom(), plot.right(), plot.bottom()) };
         stroke(out, segs, AXIS, 0.75);
     }

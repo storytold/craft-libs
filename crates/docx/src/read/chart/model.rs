@@ -98,6 +98,16 @@ pub(super) enum Pos {
     Bottom,
 }
 
+/// Where a perpendicular axis crosses this one.
+#[derive(Clone, Copy, Default)]
+pub(super) enum Crossing {
+    #[default]
+    Automatic,
+    Min,
+    Max,
+    At(f64),
+}
+
 /// One value axis (or category axis) as the file states it.
 #[derive(Default)]
 pub(crate) struct Axis {
@@ -110,6 +120,7 @@ pub(crate) struct Axis {
     pub(crate) max: Option<f64>,
     /// A value axis with `c:orientation val="maxMin"` puts its high end first.
     pub(super) reversed: bool,
+    pub(super) crossing: Crossing,
     /// Number format of the tick labels, when not linked to the source data.
     pub(crate) fmt: Option<String>,
     /// The axis title, when the file gives it one.

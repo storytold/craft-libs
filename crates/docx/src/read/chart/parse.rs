@@ -1,5 +1,5 @@
 use super::format::{date_text, excel_stamp, format_value, is_date_code};
-use super::model::{Axis, BubbleOpts, Grouping, Kind, LabelPos, PointFmt, Pos, Series, Symbol};
+use super::model::{Axis, BubbleOpts, Crossing, Grouping, Kind, LabelPos, PointFmt, Pos, Series, Symbol};
 use super::plot::label;
 use super::{Chart, El, FONT, MAX_CELLS, MAX_POINTS, MAX_RADAR_SERIES, MAX_SERIES, MAX_SPOKES, Rgb, fill_colour, int, measure, slot};
 
@@ -515,8 +515,13 @@ fn pts(cache: &El, cap: usize) -> Vec<Option<String>> {
 pub(super) fn axis(a: Option<&El>) -> Axis {
     let Some(a) = a else { return Axis { deleted: true, labels: true, line: true, ..Default::default() } };
     let scaling = a.child("c:scaling");
-    let num =
-        |n: &str| scaling.and_then(|s| s.child(n)).and_then(|e| e.attr("val")).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
+    let number = |el: Option<&El>| el.and_then(|e| e.attr("val")).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
+    let num = |n: &str| number(scaling.and_then(|s| s.child(n)));
+    let crossing = match a.child("c:crosses").and_then(|c| c.attr("val")) {
+        Some("min") => Crossing::Min,
+        Some("max") => Crossing::Max,
+        _ => number(a.child("c:crossesAt")).map_or(Crossing::Automatic, Crossing::At),
+    };
     Axis {
         deleted: a.child("c:delete").and_then(|d| d.attr("val")).is_some_and(truthy),
         grid: a.child("c:majorGridlines").is_some(),
@@ -525,6 +530,7 @@ pub(super) fn axis(a: Option<&El>) -> Axis {
         min: num("c:min"),
         max: num("c:max"),
         reversed: scaling.and_then(|s| s.child("c:orientation")).and_then(|o| o.attr("val")) == Some("maxMin"),
+        crossing,
         fmt: a
             .child("c:numFmt")
             .filter(|f| f.attr("sourceLinked") != Some("1"))
