@@ -14,7 +14,7 @@ use craft_color_ui::ui::{
 use craft_host::target::Os;
 use craft_theme::{ColorModel as _, FloatRgbModel, HsbModel, ModelValues, RgbModel, Srgba};
 use craft_ui::buttons::Button;
-use craft_ui::choice::SwatchTable;
+use craft_ui::choice::{SwatchSpacing, SwatchTable};
 use craft_ui::contract::Role;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
@@ -1527,6 +1527,29 @@ fn swatch(name: &str) -> Srgba {
 }
 
 const RECENT: [Srgba; 1] = [Srgba::rgb(0.40, 0.10, 0.50)];
+
+/// What a host shows under a palette with room for a number of swatches stays in place from the empty palette to the
+/// full one, with wells and with small cells, touching or spaced.
+#[trial]
+fn a_palette_with_room_keeps_what_is_under_it_in_place_while_it_fills() {
+    const ROOM: usize = 20;
+    for (wells, spacing) in [(true, SwatchSpacing::Touching), (false, SwatchSpacing::Spaced)] {
+        let under = |count: usize| {
+            let swatches: Vec<(Label, Srgba)> = (0..count).map(|at| (Label::from(format!("Swatch {at}")), BLUE)).collect();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut current = RED;
+                let palette = SwatchPalette::new("Swatches", Bind::bound(&mut current), &swatches);
+                let _ = palette.wells(wells).spacing(spacing).follow_width(true).room_for(ROOM).show(ui);
+                let _ = Button::new("Under").show(ui);
+            });
+            fixture.room(Vec2::new(150.0, 400.0)).settle();
+            fixture.by_label("Under").expect("the button under the palette").rect.top()
+        };
+        let [empty, one, full, over] = [0, 1, ROOM, ROOM * 2].map(under);
+        assert!(empty > 0.0 && over > full, "{spacing:?}: more swatches than the room take more height: {empty} {full} {over}");
+        assert_eq!([empty, one], [full, full], "{spacing:?}: none, one and {ROOM} swatches take the same height");
+    }
+}
 
 /// Activating the Other… cell files a request keyed by the host's key at the bound colour and sets nothing; a pick in
 /// the recent row is one `Set` of its colour; a click on the swatch of the bound colour reports `picked` and no edit.

@@ -4,7 +4,7 @@
 
 use craft_behavior::{EditEvent, Mixed};
 use craft_theme::{ModelValues, Srgba};
-use craft_ui::choice::{Swatch, SwatchRoom, SwatchSpacing};
+use craft_ui::choice::{Swatch, SwatchSpacing};
 use craft_ui::contract::{Bind, Gap, LabelScheme, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::{Field, FieldGroup};
@@ -167,10 +167,7 @@ impl Body<'_> {
         };
         Text::new(self.words.recent_colors.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
         let room = self.inputs.recent_room;
-        if recent.is_empty() {
-            if room > 0 {
-                let _ = SwatchRoom::new(room).show(ui);
-            }
+        if recent.is_empty() && room == 0 {
             return;
         }
         let labels = self.inputs.recent_labels;

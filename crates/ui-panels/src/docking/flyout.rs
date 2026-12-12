@@ -183,10 +183,8 @@ impl Flyout {
             // A height the user gave takes a measure only for its limit.
             let measured = if sized && growth.is_none() { None } else { body(ui, cx, GroupAt::Measure(size.x)) };
             let most = measured.zip(growth).map(|(height, growth)| (height + growth).max(least).min(room));
-            let height = match measured {
-                Some(measured) if !sized => size.y.max(measured.min(room)),
-                _ => most.map_or(size.y, |most| size.y.min(most)),
-            };
+            let height = if sized { size.y } else { size.y.max(measured.map_or(size.y, |measured| measured.min(room))) };
+            let height = most.map_or(height, |most| height.min(most));
             let rect = crate::layout::place_in_flow(ui, Vec2::new(size.x, height));
             body(ui, cx, GroupAt::Show(rect));
             (rect, most)

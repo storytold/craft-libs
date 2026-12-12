@@ -63,7 +63,7 @@ impl DisplayOrder<usize> for SwatchRows<'_> {
 impl ItemSource<usize> for SwatchRows<'_> {}
 
 /// How the cells of a [`SwatchTable`] sit.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SwatchSpacing {
     /// The cells touch.
@@ -465,10 +465,9 @@ pub struct SwatchTable<'a> {
 }
 
 impl<'a> SwatchTable<'a> {
-    /// The side of a cell: a well at the control height, or a small touching cell.
+    /// The side of a cell.
     fn cell(&self, cx: &StyleCx<'_>) -> f32 {
-        let metrics = SwatchMetrics::of(cx);
-        if self.wells { metrics.side } else { metrics.cell }
+        cell_side(self.wells, cx)
     }
 
     /// A table named `label` of `swatches`, each a name and a colour.
@@ -523,10 +522,7 @@ impl<'a> SwatchTable<'a> {
 
     /// The gap between two cells.
     fn gap(&self, cx: &StyleCx<'_>) -> f32 {
-        match self.spacing {
-            SwatchSpacing::Spaced => cx.tokens.space.gap.item,
-            _ => 0.0,
-        }
+        cell_gap(self.spacing, cx)
     }
 
     /// The layout of the cells of `source` in `width`.
@@ -580,9 +576,23 @@ impl<'a> SwatchTable<'a> {
     }
 }
 
-/// The room a [`SwatchTable`] of small [`Spaced`](SwatchSpacing::Spaced) cells keeps with the same
-/// [`room_for`](SwatchTable::room_for), for a host whose list is still empty: it fills the width, is as tall as the rows
-/// of its cells at that width, draws nothing and has no node in the accessibility tree.
+/// The side of a table's cell: a well at the control height, or a small touching cell.
+fn cell_side(wells: bool, cx: &StyleCx<'_>) -> f32 {
+    let metrics = SwatchMetrics::of(cx);
+    if wells { metrics.side } else { metrics.cell }
+}
+
+/// The gap between two of a table's cells.
+fn cell_gap(spacing: SwatchSpacing, cx: &StyleCx<'_>) -> f32 {
+    match spacing {
+        SwatchSpacing::Spaced => cx.tokens.space.gap.item,
+        SwatchSpacing::Touching => 0.0,
+    }
+}
+
+/// The room a [`SwatchTable`] with the same cells keeps with the same [`room_for`](SwatchTable::room_for), for a host
+/// whose list is still empty: it fills the width, is as tall as the rows of its cells at that width, draws nothing and
+/// has no node in the accessibility tree.
 #[must_use = "show the room with `show`"]
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(unregistered)]
@@ -590,12 +600,20 @@ pub struct SwatchRoom {
     #[common]
     common: Common,
     cells: usize,
+    /// Whether the table's cells are wells at the control height, as [`SwatchTable::wells`].
+    #[style_key]
+    #[prop]
+    wells: bool,
+    /// How the table's cells sit, as [`SwatchTable::spacing`].
+    #[style_key]
+    #[prop]
+    spacing: SwatchSpacing,
 }
 
 impl SwatchRoom {
-    /// The room of `cells` cells.
+    /// The room of `cells` small touching cells.
     pub fn new(cells: usize) -> Self {
-        SwatchRoom { common: Common::new(), cells }
+        SwatchRoom { common: Common::new(), cells, wells: false, spacing: SwatchSpacing::Touching }
     }
 }
 
@@ -617,8 +635,8 @@ impl Component for SwatchRoom {
     type Style = SwatchRoomStyle;
     type Output = Response;
 
-    fn style(cx: &StyleCx<'_>, _: SwatchRoomStyleKey) -> SwatchRoomStyle {
-        SwatchRoomStyle { metrics: Metrics::new(), cell: SwatchMetrics::of(cx).cell, gap: cx.tokens.space.gap.item }
+    fn style(cx: &StyleCx<'_>, key: SwatchRoomStyleKey) -> SwatchRoomStyle {
+        SwatchRoomStyle { metrics: Metrics::new(), cell: cell_side(key.wells, cx), gap: cell_gap(key.spacing, cx) }
     }
 
     fn fills(&self) -> Option<Axis> {

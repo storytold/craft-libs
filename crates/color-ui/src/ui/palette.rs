@@ -3,7 +3,7 @@
 
 use craft_behavior::{EditEvent, IconId, Mixed, Selection};
 use craft_theme::Srgba;
-use craft_ui::choice::{SwatchSpacing, SwatchTable, SwatchTableOutput};
+use craft_ui::choice::{SwatchRoom, SwatchSpacing, SwatchTable, SwatchTableOutput};
 use craft_ui::contract::{ActivateOn, Bind, Held, LeadOnOpen, ListDrag, NoValue, Outcome, Pattern, Show as _, ShowContainer as _, SpaceAction};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Stack;
@@ -230,7 +230,8 @@ impl<'a> SwatchPalette<'a> {
     }
 
     /// The number of cells the grid keeps height for (none by default), passed on to its `SwatchTable` as `room_for`:
-    /// a list that fills up does not make the palette taller until it holds more.
+    /// a list that fills up, from an empty one, does not make the palette taller until it holds more. The recent row
+    /// keeps none.
     pub fn room_for(mut self, cells: usize) -> Self {
         self.room_for = cells;
         self
@@ -318,6 +319,8 @@ impl<'a> SwatchPalette<'a> {
                     Some((_, picked)) => Some(Pick::Color(*picked, PaletteCell::Swatch(at))),
                     None => (other.is_some() && table.open == Some(at) && at == swatches.len()).then_some(Pick::Other),
                 });
+            } else if room_for > 0 {
+                let _ = SwatchRoom::new(room_for).wells(wells).spacing(spacing).show(ui);
             }
             if let Some((caption, _)) = &recent {
                 Text::new(caption.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
