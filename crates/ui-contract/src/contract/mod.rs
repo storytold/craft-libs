@@ -66,7 +66,7 @@ pub use body::scroll::{scroll_extent, scroll_position};
 pub use body::{STRIP_BACK, STRIP_FORWARD};
 pub use body::{WindowKeys, pad_of};
 pub use collection::{
-    ActivateOn, CollectionEvent, CollectionProps, CollectionResponse, ColumnAlign, ColumnEvent, ColumnKind, ColumnLayout, ColumnRemove,
+    ActivateOn, BarZoom, CollectionEvent, CollectionProps, CollectionResponse, ColumnAlign, ColumnEvent, ColumnKind, ColumnLayout, ColumnRemove,
     ColumnRequest, ColumnSort, ColumnSpec, ContextMenuRequest, DragPayload, DragScope, DragSelection, DropAt, DropKind, DropPayload, DropPlace,
     EdgePress, HeaderMenuRequest, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource, ListDrag, OpenChange, PendingDrop, Rename, ReorderMove,
     ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, ShownRow, SpaceAction, ToggleColumn, ToggleEdit,
@@ -116,7 +116,7 @@ pub use memo::{MemoKey, MemoProps, Stateless};
 pub use memo_view::{MemoView, Outbox};
 pub use overlay::{Overlay, OverlayUi, Overlays, Popup, PopupHandle, SizeLimits, Trigger};
 pub use pages::Pages;
-pub use paint_ui::PaintUi;
+pub use paint_ui::{ColumnLead, PaintUi};
 pub use props::{Common, Live, Props, Resolved, Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
 
 impl Common {
@@ -847,6 +847,21 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// Whether the collection's own dragged items may land before `insert` (a position of the display order, `over` is
     /// the item the pointer is on, none over an empty collection). A refused spot shows no drop mark.
     fn accepts(&self, _drag: &ListDrag<Self::Key>, _over: Option<&Self::Key>, _insert: usize) -> bool {
+        true
+    }
+
+    /// Whether the collection takes the move a drop of its own dragged items, or a stacking key, would report: the items,
+    /// the position they land at, the group row that holds them and whether they copy. Asked after
+    /// [`accepts`](Self::accepts), which knows neither the group nor the copy. A refused move shows no drop mark.
+    fn accepts_move(&self, _mv: &ReorderMove<Self::Key>) -> bool {
+        true
+    }
+
+    /// Whether the dragged items may lie at the top level of a tree whose reorder rule lands `into_groups`. Where they may
+    /// not, a drop over a root row lands inside it only if it allows a center drop; otherwise there is no spot
+    /// ([`reorder::tree_gap_below_top`]). A `siblings_only` rule and the stacking keys do not ask;
+    /// [`accepts_move`](Self::accepts_move) refuses a stacking move to the top level.
+    fn top_level_takes(&self, _drag: &ListDrag<Self::Key>) -> bool {
         true
     }
 

@@ -642,25 +642,26 @@ pub(crate) fn submit_observing(
         let mut offers = None;
         // The capabilities are read when the ticket lacks a requested value: they tell a driver
         // that dropped it from one that never had the feature. Unreadable stays strict. A
-        // driver can accept a collation choice it cannot perform, so read the capabilities
-        // for either order whenever collation matters.
+        // driver can accept a copy count or a collation choice it cannot perform, so read the
+        // capabilities whenever the job has copies.
         let checked = ticket::verify_job_options(xml, job, count, ticket::Offered::default());
-        let ordered = ticket::ordered_copies(job, count);
-        if checked.is_err() || ordered {
+        if checked.is_err() || job.copies > 1 {
             let offered = driver_offers(&device);
             offers = Some(offered);
-            keep_one_job = ordered && offered.software_copies;
-            if keep_one_job || (ordered && offered.collate == Some(false)) {
+            keep_one_job = job.copies > 1 && offered.software_copies;
+            if ticket::arranges_copies(xml, job, count, offered) {
                 let single = Job { copies: 1, ..job.clone() };
                 (ticket, paper, neutral_content_only) = driver_ticket(&device, &single, form, first, landscape)?;
                 let xml = std::str::from_utf8(ticket.get_xml()).map_err(spool_error)?;
                 ticket::verify_job_options(xml, &single, count, offered)?;
                 ticket_job = Cow::Owned(single);
-                // Two-sided as the driver will print it, the queue's default included.
+                // Two-sided as the driver will print it, the queue's default included. A driver
+                // that only lacks collation and names no sides is taken as one-sided.
                 let copies = job.copies.clamp(1, 999);
-                match ticket::one_job_sides(xml, keep_one_job && offered.duplex != Some(false)) {
+                let collation_only = !keep_one_job && count > 1 && offered.collate == Some(false);
+                match ticket::one_job_sides(xml, !collation_only && offered.duplex != Some(false)) {
                     Some(two_sided) => repeat = Some(sheets::Repeat { copies, two_sided, collate: job.collate }),
-                    None if job.collate && !keep_one_job => jobs = copies,
+                    None if (job.collate || count == 1) && !keep_one_job => jobs = copies,
                     None => return Err(copy_order_refusal(keep_one_job)),
                 }
             } else if checked.is_err() {
@@ -682,7 +683,7 @@ pub(crate) fn submit_observing(
         if let Some(r) = repeat {
             updated = read.repeated(&edits, r)?;
             if updated.is_none() {
-                if !r.collate || keep_one_job {
+                if (!r.collate && count > 1) || keep_one_job {
                     return Err(copy_order_refusal(keep_one_job));
                 }
                 (repeat, jobs) = (None, r.copies);
@@ -815,7 +816,7 @@ fn copy_order_refusal(keep_one_job: bool) -> Failure {
             "the printer's driver does not reliably order copies and the copies could not be arranged in one job; nothing was sent",
         );
     }
-    Failure::not_submitted("the printer's driver has no collation control and the job could not be arranged in uncollated order; nothing was sent")
+    Failure::not_submitted("the printer's driver can't print these copies and the job could not be arranged in uncollated order; nothing was sent")
 }
 
 fn queue_receipt(status: JobStatus) -> Receipt {

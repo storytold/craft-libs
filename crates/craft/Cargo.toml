@@ -581,6 +581,8 @@ gpu-providers = ["dep:craft-gpu-providers"]
 
 gpu-wgpu = ["dep:craft-gpu-wgpu"]
 gpu-wgpu-adapter-probe = ["gpu-wgpu", "craft-gpu-wgpu/adapter-probe"]
+gpu-wgpu-display-device = ["gpu-wgpu", "craft-gpu-wgpu/display-device"]
+gpu-wgpu-gray-filters = ["gpu-wgpu", "craft-gpu-wgpu/gray-filters"]
 gpu-wgpu-native-dx12 = ["gpu-wgpu", "craft-gpu-wgpu/native-dx12"]
 gpu-wgpu-native-gles = ["gpu-wgpu", "craft-gpu-wgpu/native-gles"]
 gpu-wgpu-native-metal = ["gpu-wgpu", "craft-gpu-wgpu/native-metal"]

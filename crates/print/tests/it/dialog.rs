@@ -253,6 +253,28 @@ fn the_sections_layout_shows_the_picked_section() {
     assert!(fixture.by_label("Copies").is_none(), "in place of the first");
 }
 
+/// In the sections layout the preset row, the printer row and the app's header rows share one label column: their
+/// captions end at one edge, where the controls start.
+#[trial]
+fn the_rows_above_the_sections_share_one_label_column() {
+    let header = vec![Param::number("pagesPerSheet", "Pages per sheet of paper", 1.0, 1.0, 0)];
+    let mut dialog =
+        HostedPrint::new(State::default(), DialogFields::default(), vec![PrintSection::new("Marks", vec![Param::number("w", "W", 0.25, 0.25, 2)])])
+            .layout(PrintLayout::Sections)
+            .header(header);
+    dialog.set_presets(vec![PresetRow::item("proof".to_owned(), "Proof", 0)], None, Vec::new());
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    host.borrow_mut().open(dialog);
+    let mut fixture = Fixture::new(move |ui| host.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0)).settle();
+    let end = |name: &str| {
+        let run = fixture.texts().iter().find(|run| run.text.trim_end_matches(':') == name).map(|run| run.rect.max.x);
+        run.unwrap_or_else(|| panic!("the caption {name:?} is painted: {:?}", fixture.texts()))
+    };
+    let (preset, printer, header) = (end("Print Preset"), end("Printer"), end("Pages per sheet of paper"));
+    assert!((preset - header).abs() <= 1.0 && (printer - header).abs() <= 1.0, "preset {preset}, printer {printer}, header {header}");
+}
+
 /// In the sections layout the printer panel shows only the printer, so the app's own Copies row is the one automation
 /// sets and lists; the dialog's hidden copies setting keeps its value.
 #[trial]

@@ -235,6 +235,16 @@ pub struct PanelSpec {
     pub icon: Option<IconSpec<'static>>,
     /// Body size limits.
     pub limits: SizeLimits,
+    /// The panel's group is at least as wide as it measures at its least (`Proposal::Min`) with the panel shown, its
+    /// padding included, on top of [`limits`](Self::limits): a dock area keeps a split, a dock column and a floating
+    /// window holding the panel at least that wide, so the floor follows the body's content and the tokens it lays out
+    /// with. The area measures the group once more in each pass that runs it as a dock group with the panel in front (a
+    /// pass that replays a kept view keeps the width measured before), and applies the width from the next pass. It
+    /// does not measure a minimized group, a group the host's `group_view` shows, or a `host_body` panel, whose
+    /// measuring run takes the size it last took. A stepped column (one with steps and a valid panel
+    /// [`grid`](Self::grid)) takes the widths of its steps and not the limits, so the measured width does not change it
+    /// either.
+    pub least_width_from_content: bool,
     /// How the panel's group sizes itself in a dock column until the user resizes it, and under
     /// [`FlyoutHeight::Docked`] the least height of its flyout. `None` shares the column's free height with the
     /// column's last open group, which fills it, and with the other groups that have none.
@@ -276,6 +286,10 @@ pub struct PanelSpec {
     pub swatch: Option<Option<Srgba>>,
     /// The documents the panel shows, as tabs of its group after the panel tabs ([`PanelDocument`]).
     pub documents: Vec<PanelDocument>,
+    /// The panel shows no tab while it is alone in its group: the host's items in the group's header already name what
+    /// it shows (a timeline's sequence tabs). The group is still dragged by its header's empty room, and among other
+    /// panels the tab shows, as it is how the panel is reached.
+    pub hide_lone_tab: bool,
     /// The panel's body is the app's own egui code: the dock hands `DockPanels::body`, `footer`, `group_header`,
     /// `rail_footer` and the group's `group_view` (while the panel is the one its group shows) a `Ui` with the style
     /// of the `Ui` the dock was shown in, so the code lays out as it does outside the dock, and runs them once per pass,
@@ -295,6 +309,7 @@ impl PanelSpec {
             label: label.into(),
             icon: None,
             limits: SizeLimits::default(),
+            least_width_from_content: false,
             heights: None,
             flyout_height: FlyoutHeight::Docked,
             float_size: None,
@@ -309,6 +324,7 @@ impl PanelSpec {
             caption: None,
             swatch: None,
             documents: Vec::new(),
+            hide_lone_tab: false,
             host_body: false,
             command_scope: None,
         }
@@ -349,6 +365,13 @@ impl PanelSpec {
         self
     }
 
+    /// Whether the panel shows no tab while it is alone in its group.
+    #[must_use]
+    pub fn hide_lone_tab(mut self, hide: bool) -> Self {
+        self.hide_lone_tab = hide;
+        self
+    }
+
     /// The panel has a footer pinned under its body, which `DockPanels::footer` fills.
     #[must_use]
     pub fn footer(mut self) -> Self {
@@ -381,6 +404,13 @@ impl PanelSpec {
     #[must_use]
     pub fn limits(mut self, limits: SizeLimits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// Sets the field `least_width_from_content`: the panel's group is at least as wide as it measures at its least.
+    #[must_use]
+    pub fn least_width_from_content(mut self) -> Self {
+        self.least_width_from_content = true;
         self
     }
 

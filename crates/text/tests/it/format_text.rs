@@ -123,11 +123,31 @@ fn the_size_field_reads_its_value_in_a_272_point_pane() {
     fixture.room(egui::vec2(218.0, 600.0)).density(Size::Comfortable);
     fixture.idle(10);
     let size = fixture.by_label("Font size").expect("the size field is shown");
+    let family = fixture.by_label("Font family").expect("the family field is shown");
+    assert!(size.rect.width() * 2.5 < family.rect.width(), "a common font size should take less than two fifths of the family width");
     let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
     assert!(texts.iter().any(|text| text == "14") && texts.iter().any(|text| text == "pt"), "the size reads 14pt: {texts:?} in {:?}", size.rect);
     assert!(size.rect.width() >= 64.0, "the size field is {} wide: {:?}", size.rect.width(), size.rect);
     let align = fixture.by_label("Alignment").expect("the alignment menu is shown");
     assert!(align.rect.right() <= 218.5, "the alignment menu stays in the panel: {:?}", align.rect);
+}
+
+/// A narrow Edit a PDF tool panel still paints every digit before the unit and preset arrow.
+#[trial]
+fn a_fractional_size_fits_inside_the_narrow_edit_panel() {
+    let character = CharacterValues { size: Some(123.5), ..CharacterValues::default() };
+    let mut fixture = Fixture::new(move |ui| {
+        FormatText::new("Format text", &character, &ParagraphValues::default(), &[]).show(ui);
+    });
+    fixture.room(egui::vec2(187.0, 600.0)).density(craft_theme::Size::Comfortable).idle(10);
+    let field = fixture.by_label("Font size").expect("font size is shown").rect;
+    let value = fixture.texts().iter().find(|run| run.text == "123.5").expect("the full fractional size is painted");
+    let unit = fixture.texts().iter().find(|run| run.text == "pt" && field.contains(run.rect.center())).expect("the unit is in the field");
+    assert!(value.clip.expand(0.5).contains_rect(value.rect) && field.contains_rect(value.rect));
+    assert!(value.rect.right() <= unit.rect.left() && !value.elided);
+    fixture.room(egui::vec2(340.0, 600.0)).settle();
+    let wider = fixture.by_label("Font size").expect("font size is shown in the wider panel").rect;
+    assert!((wider.width() - field.width()).abs() < 1.0, "a wider panel should give its extra room to the family name");
 }
 
 /// The mixed size reads "Mixed" in the same width.

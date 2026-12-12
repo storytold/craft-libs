@@ -5,12 +5,12 @@ use craft_theme::Srgba;
 use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
-    Animation, ColorTableEdit, ColorTableEvent, HostedSaveForWeb, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog, SaveForWebOptions, TableMarks,
-    WebFormat, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
+    Animation, ColorTableEdit, ColorTableEvent, Dither, HostedSaveForWeb, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog, SaveForWebOptions,
+    TableMarks, WebFormat, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
 };
 use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::load::SizedTexture;
 use egui::{Key, Modifiers, Pos2, Rect, Vec2, pos2, vec2};
 use std::cell::RefCell;
@@ -301,6 +301,56 @@ fn a_host_that_reports_no_web_shift_state_keeps_both_web_actions() {
     assert_eq!(table_events(&host), [(ColorTableEdit::Unshift, vec![[255, 0, 0]])], "Unshift sends the whole selection");
 }
 
+/// With `table_files`, the table menu's Save Color Table… and Load Color Table… file their events, with or without a
+/// selection.
+#[trial]
+fn the_table_menu_files_save_and_load_color_table_for_a_host_that_offers_them() {
+    let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).table_files();
+    let (host, mut fixture) = open(web);
+    show_palette(&host, &mut fixture);
+    for selection in [serde_json::json!([]), serde_json::json!(["#ff0000", "#0000ff"])] {
+        select_table_colors(&host, &mut fixture, selection);
+        for (label, edit) in [("Save Color Table…", ColorTableEdit::Save), ("Load Color Table…", ColorTableEdit::Load)] {
+            let menu = fixture.by_label("Color Table Menu").expect("the table menu button");
+            fixture.click(&menu).settle();
+            let item = fixture.by_label(label).unwrap_or_else(|| panic!("the menu lists {label}"));
+            fixture.click(&item).settle();
+            assert_eq!(table_events(&host), [(edit, Vec::new())], "{label} files its event independently of the selection");
+        }
+    }
+}
+
+/// A host that does not offer `table_files` has no Save Color Table… or Load Color Table… in the table menu.
+#[trial]
+fn the_table_menu_has_no_table_files_unless_the_host_offers_them() {
+    let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8));
+    let (host, mut fixture) = open(web);
+    show_palette(&host, &mut fixture);
+    let menu = fixture.by_label("Color Table Menu").expect("the table menu button");
+    fixture.click(&menu).settle();
+    assert!(fixture.by_label("Order: Hue").is_some(), "the menu is open");
+    assert!(fixture.by_label("Save Color Table…").is_none());
+    assert!(fixture.by_label("Load Color Table…").is_none());
+}
+
+/// A missing or failed encode supplies no table to save or replace, even for a host that offers file actions.
+#[trial]
+fn table_file_actions_are_absent_without_a_usable_palette() {
+    let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).table_files();
+    let (host, mut fixture) = open(web);
+    select_optimized_pane(&mut fixture);
+    assert!(fixture.by_label("Color Table Menu").is_none(), "no menu before the encode answers");
+    let wanted = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").wanted_variants();
+    let revision = wanted.first().map_or(1, |want| want.request.revision);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_variant(WebVariant::failed(0, revision, "Encoding failed"));
+    fixture.settle();
+    assert!(fixture.by_label("Restore Generated Table").is_some(), "the failure offers recovery");
+    assert!(fixture.by_label("Color Table Menu").is_none(), "no menu for a failed encode");
+    assert!(fixture.by_label("Save Color Table…").is_none());
+    assert!(fixture.by_label("Load Color Table…").is_none());
+    assert!(table_events(&host).is_empty(), "no file action was requested");
+}
+
 #[trial]
 fn unshift_on_a_mixed_selection_leaves_the_colors_that_are_not_web_shifted() {
     let web = HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8));
@@ -411,6 +461,43 @@ fn slices_and_palette_edits_follow_the_settings() {
     fixture.settle();
     let result = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("the path finishes the dialog");
     assert_eq!(result.options.slices, WebSlices::Selected(vec![1, 2]), "Save answers the selected slices");
+}
+
+/// GIF and PNG-8 with Transparency show the Transparency Dither list, and its amount only for Diffusion; settings saved
+/// before the list existed read as no transparency dither at 100 %.
+#[trial]
+fn the_transparency_dither_rows_follow_the_format_and_the_method() {
+    let mut start = gif(8);
+    start.dither = Dither::None;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(start));
+    assert_eq!((current(&host).transparency_dither, current(&host).transparency_dither_amount), (Dither::None, 100), "no dither by default");
+    assert!(fixture.by_label("Transparency Dither").is_some(), "GIF with Transparency shows the list");
+    assert!(fixture.by_label("Transparency Amount").is_none(), "no amount without Diffusion");
+
+    let select = fixture.by_label("Transparency Dither").expect("the Transparency Dither list");
+    fixture.click(&select).settle();
+    let entry = fixture.by_label("Diffusion").expect("the Diffusion entry");
+    fixture.click(&entry).settle();
+    assert_eq!(current(&host).transparency_dither, Dither::Diffusion, "the pick is the setting");
+    assert!(fixture.by_label("Transparency Amount").is_some(), "Diffusion shows its amount");
+
+    let transparency = fixture.by_label("Transparency").expect("the Transparency check box");
+    fixture.click(&transparency).settle();
+    assert!(!current(&host).transparency, "Transparency is off");
+    assert!(fixture.by_label("Transparency Dither").is_none(), "without Transparency the list is hidden");
+    assert!(fixture.by_label("Transparency Amount").is_none(), "and so is the amount");
+
+    let mut png = SaveForWebOptions::default();
+    png.format = WebFormat::Png24;
+    png.transparency_dither = Dither::Diffusion;
+    let (_host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(png));
+    assert!(fixture.by_label("Transparency Dither").is_none(), "PNG-24 has no transparency dither");
+
+    let mut saved = serde_json::to_value(SaveForWebOptions::default()).expect("the options serialize");
+    let object = saved.as_object_mut().expect("an object");
+    assert_eq!((object.remove("transparencyDither"), object.remove("transparencyDitherAmount")), (Some("none".into()), Some(100.into())));
+    let read: SaveForWebOptions = serde_json::from_value(saved).expect("older settings read");
+    assert_eq!((read.transparency_dither, read.transparency_dither_amount), (Dither::None, 100), "older settings take the defaults");
 }
 
 #[trial]
@@ -625,8 +712,8 @@ fn pane_rects(fixture: &Fixture) -> Vec<Rect> {
     tree.keys().into_iter().filter(|key| tree.name_of(*key).is_some_and(is_pane)).filter_map(|key| fixture.target(key)).map(|t| t.rect).collect()
 }
 
-/// The panes take the height of the settings column beside them, so they reach down to its Image Size rows, and 4-Up
-/// splits that height between its two rows of panes.
+/// In a window that holds the settings, the panes take the height of the dialog below the zoom row, so they reach down
+/// beside the Image Size rows, and 4-Up splits that height between its two rows of panes.
 #[trial]
 fn the_preview_panes_take_the_height_beside_the_settings() {
     let (_, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
@@ -642,6 +729,89 @@ fn the_preview_panes_take_the_height_beside_the_settings() {
         let (upper, lower): (Vec<&Rect>, Vec<&Rect>) = panes.iter().partition(|pane| pane.top() <= top + 0.5);
         assert_eq!(upper.len(), 2, "{view}: two panes to a row");
         assert!(lower.iter().all(|pane| upper.iter().all(|up| pane.top() >= up.bottom())), "{view}: the second row is below the first");
+    }
+}
+
+/// The last caption line of the Original pane for `IMAGE`.
+const ORIGINAL_CAPTION: &str = "poster.psd  ·  200 × 100 px";
+
+/// Turns the wheel by `dy` in several frames with the pointer at `pos`.
+fn wheel_at(fixture: &mut Fixture, pos: Pos2, dy: f32) {
+    fixture.frame(vec![pointer::moved(pos)]);
+    for _ in 0..4 {
+        fixture.frame(vec![pointer::wheel(dy)]);
+    }
+    fixture.settle();
+}
+
+/// In a window shorter than the settings, the settings scroll alone: the view tabs, the panes and their captions stay
+/// whole in view.
+#[trial]
+fn the_previews_stay_in_view_while_the_settings_scroll() {
+    let (_, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+    fixture.window(vec2(1000.0, 520.0)).idle(4);
+    // The zoom field, the dialog's first field, takes the wheel while it has the focus.
+    fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    for (view, count) in [("Original", 1), ("2-Up", 2)] {
+        let tab = fixture.by_label(view).expect("the view tab");
+        fixture.click(&tab).idle(4);
+        let caption_in_view = |fixture: &Fixture| {
+            let seen = fixture.texts().iter().any(|run| run.text == ORIGINAL_CAPTION && run.clip.expand(0.5).contains_rect(run.rect));
+            assert!(seen, "{view}: the caption is in view");
+        };
+        caption_in_view(&fixture);
+        let footer = fixture.by_label("Save…").expect("the Save button").rect;
+        let panes = pane_rects(&fixture);
+        assert_eq!(panes.len(), count, "{view} shows {count} panes");
+        assert!(panes.iter().all(|pane| pane.bottom() < footer.top()), "{view}: the panes {panes:?} end above the buttons at {footer:?}");
+
+        let format = fixture.by_label("Format").expect("the Format row").rect;
+        // Over the column's empty side: a wheel over a row steps its control.
+        let left = fixture.texts().iter().find(|run| run.text == "Image Size").expect("the Image Size heading").rect.left();
+        let side = pos2(left + 4.0, format.center().y);
+        wheel_at(&mut fixture, side, -120.0);
+        let scrolled = fixture.by_label("Format").expect("the Format row").rect;
+        assert!(scrolled.top() < format.top(), "{view}: the settings scroll");
+        let after = pane_rects(&fixture);
+        assert_eq!(after, panes, "{view}: the panes stay where they are");
+        assert_eq!(fixture.by_label(view).expect("the view tab").rect, tab.rect, "{view}: the tabs stay where they are");
+        caption_in_view(&fixture);
+        wheel_at(&mut fixture, side, 120.0);
+    }
+
+    // Four panes too tall for the window scroll apart from the settings.
+    let tab = fixture.by_label("4-Up").expect("the 4-Up tab");
+    fixture.click(&tab).idle(4);
+    fixture.window(vec2(1000.0, 420.0)).idle(4);
+    let tab = fixture.by_label("4-Up").expect("the 4-Up tab").rect;
+    let format = fixture.by_label("Format").expect("the Format row").rect;
+    let first = pane_rects(&fixture).into_iter().min_by(|a, b| a.top().total_cmp(&b.top())).expect("the first pane");
+    wheel_at(&mut fixture, first.center(), -120.0);
+    let footer = fixture.by_label("Save…").expect("the Save button").rect;
+    let last = pane_rects(&fixture).iter().map(|pane| pane.bottom()).fold(f32::MIN, f32::max);
+    assert!(last < footer.top(), "the last pane at {last} scrolls above the buttons at {footer:?}");
+    assert_eq!(fixture.by_label("4-Up").expect("the 4-Up tab").rect, tab, "the tabs stay where they are");
+    assert_eq!(fixture.by_label("Format").expect("the Format row").rect, format, "the settings stay where they are");
+}
+
+/// A fitted view's zoom field reads the scale the panes show their picture at, also when a run of the pass only
+/// measures the dialog.
+#[trial]
+fn the_zoom_field_reads_the_fitted_scale() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut measured = super::hosted::measured_fixture(&host);
+    host.borrow_mut().open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    measured.idle(10);
+    let (_, shown_once) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+    for (kind, mut fixture) in [("measured", measured), ("shown once", shown_once)] {
+        let tab = fixture.by_label("2-Up").expect("the 2-Up tab");
+        fixture.click(&tab).idle(4);
+        let well = pane_rects(&fixture)[0].size();
+        let fitted = (well.x / IMAGE.width as f32).min(well.y / IMAGE.height as f32) * 100.0;
+        let field = fixture.by_label("Zoom").expect("the zoom field").rect;
+        let text = fixture.texts().iter().find(|run| field.contains(run.rect.center())).expect("the zoom shows").text.clone();
+        let read: f32 = text.trim_end_matches('%').trim().parse().expect("a percentage");
+        assert!((read - fitted).abs() < 1.0, "{kind}: the field reads {text} over a fit of {fitted}%");
     }
 }
 
