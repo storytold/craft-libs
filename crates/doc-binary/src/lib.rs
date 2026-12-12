@@ -164,8 +164,8 @@ const C_PIC_LOCATION: u16 = 0x6A03;
 /// text stream holds the placeholder U+0028 at its position.
 const C_SYMBOL: u16 = 0x6A09;
 /// `sprmPIlvl` / `sprmPIlfo`: the paragraph's list level and list.
-const P_ILVL: u16 = 0x260A;
-const P_ILFO: u16 = 0x460B;
+pub(crate) const P_ILVL: u16 = 0x260A;
+pub(crate) const P_ILFO: u16 = 0x460B;
 
 /// Errors from reading a Word 97-2003 binary file.
 #[derive(Debug, thiserror::Error, Clone, PartialEq)]
@@ -738,7 +738,7 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                 // Only table marks keep their table context; a plain paragraph would carry
                 // a `RowInfo` (about 300 bytes) it never uses.
                 let row = row.is_table().then(|| Box::new(row));
-                apply_para_sprms(&mut pb.props, papx, ctx.revs);
+                apply_para_sprms(&mut pb.props, papx, ctx.sheet, ctx.revs);
                 let fc = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
                 let chpx = ctx.chpx_bins.chpx(ctx.word, fc);
                 pb.mark = char_props_with_revs(chpx, ctx.pieces.piece_prm(cp), ctx.fonts, &CharProps::default(), ctx.work, ctx.revs);
@@ -975,7 +975,7 @@ fn symbol_operand(chpx: &[u8]) -> Option<(u16, u16)> {
 /// is the negation of one and keeps the paragraph's own indents, which we do by leaving the
 /// level's indents out of the paragraph (they never enter `ParaProps` anyway). 0 and 0xF801
 /// mean "not in a list".
-fn num_of(ilfo: i32) -> Option<u32> {
+pub(crate) fn num_of(ilfo: i32) -> Option<u32> {
     match ilfo {
         0x0001..=0x07FE | -0x07FE..=-1 => Some(ilfo.unsigned_abs()),
         _ => None,
@@ -1105,25 +1105,25 @@ fn prm_paragraph_sprms(prm: PrmRef<'_>, work: &Work) -> Vec<u8> {
 
 /// Apply paragraph sprms from `papx`, including numbering and tracked formatting revisions
 /// (`sprmPWall` + `sprmPPropRMark`).
-fn apply_para_sprms(props: &mut craft_wordmodel::props::ParaProps, papx: &[u8], revs: &rmark::Revisions) {
-    let mut ilvl = 0u8;
-    let mut ilfo = 0i32;
+fn apply_para_sprms(props: &mut craft_wordmodel::props::ParaProps, papx: &[u8], sheet: &StyleSheet, revs: &rmark::Revisions) {
+    let mut ilvl = None;
+    let mut ilfo = None;
     let mut old_para: Option<craft_wordmodel::props::ParaProps> = None;
     let mut para_rmark = rmark::PropRMark::default();
     for prl in sprm::iter(papx) {
         match prl.op {
-            P_ILVL => ilvl = prl.operand.first().copied().unwrap_or(0).min(8),
+            P_ILVL => ilvl = Some(prl.operand.first().copied().unwrap_or(0).min(8)),
             P_ILFO => {
-                ilfo = match prl.operand {
+                ilfo = Some(match prl.operand {
                     [b0, b1, ..] => i16::from_le_bytes([*b0, *b1]) as i32,
                     _ => 0,
-                };
+                });
             }
             rmark::P_WALL => {
                 old_para = if rmark::wall_on(prl.operand) {
                     let mut snap = props.clone();
-                    if let Some(num) = num_of(ilfo) {
-                        snap.numbering = Some(NumRef { num, level: ilvl });
+                    if let Some(num) = ilfo.and_then(num_of) {
+                        snap.numbering = Some(NumRef { num, level: ilvl.unwrap_or(0) });
                     }
                     Some(snap)
                 } else {
@@ -1135,8 +1135,18 @@ fn apply_para_sprms(props: &mut craft_wordmodel::props::ParaProps, papx: &[u8], 
             _ => {}
         }
     }
-    if let Some(num) = num_of(ilfo) {
-        props.numbering = Some(NumRef { num, level: ilvl });
+    if ilfo.is_some() || ilvl.is_some() {
+        // The list and the level each replace the style's on their own.
+        let style = craft_wordmodel::props::ParaProps { style: props.style.clone(), ..Default::default() };
+        let of_style = sheet.resolve_para(&style).numbering.filter(|n| n.num != 0);
+        let level = ilvl.or(of_style.map(|n| n.level)).unwrap_or(0);
+        props.numbering = match ilfo.map(num_of) {
+            Some(Some(num)) => Some(NumRef { num, level }),
+            // A sprm that names no list takes away the list its style supplies: `num: 0` says so,
+            // where `None` would inherit it. With no list from the style, `None` says the same.
+            Some(None) => of_style.map(|_| NumRef { num: 0, level: 0 }),
+            None => of_style.filter(|n| n.level != level).map(|n| NumRef { level, ..n }),
+        };
     }
     if let Some(mut prev) = old_para
         && let Some(rev) = para_rmark.revision(revs)
