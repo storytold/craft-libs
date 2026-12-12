@@ -632,7 +632,8 @@ struct RichSpec {
 }
 
 /// Optional extras of a [`rich_doc`]: Prcs and the piece's Prm, alternate font names
-/// (parallel to `RichSpec::fonts`) and next-paragraph styles (parallel to `RichSpec::styles`).
+/// (parallel to `RichSpec::fonts`), next-paragraph styles (parallel to `RichSpec::styles`),
+/// and an optional Data stream.
 #[derive(Default)]
 struct RichExtra {
     prcs: Vec<Vec<u8>>,
@@ -641,6 +642,7 @@ struct RichExtra {
     style_next: Vec<u16>,
     /// The stylesheet's standard fonts (ASCII, East Asian, other, complex script).
     standard_fonts: Option<[u16; 4]>,
+    data_stream: Vec<u8>,
 }
 
 fn rich_doc(spec: &RichSpec) -> Vec<u8> {
@@ -715,7 +717,11 @@ fn rich_doc_with(spec: &RichSpec, extra: &RichExtra) -> Vec<u8> {
     };
     let fib = fib_bytes(&spec_fib);
     word[..fib.len()].copy_from_slice(&fib);
-    cfb_file(&[("WordDocument", &word), ("0Table", &table)])
+    if extra.data_stream.is_empty() {
+        cfb_file(&[("WordDocument", &word), ("0Table", &table)])
+    } else {
+        cfb_file(&[("WordDocument", &word), ("0Table", &table), ("Data", &extra.data_stream)])
+    }
 }
 
 fn para0(doc: &craft_wordmodel::Document) -> craft_wordmodel::Paragraph {
@@ -3455,4 +3461,133 @@ fn invalid_prop_rmark_flag_is_ignored_and_cell_width_override_keeps_old_edge_wid
     let tbl = doc.body[0].as_table().expect("table");
     assert_eq!(tbl.rows[0].cells[0].props.width, Some(90.0));
     assert_eq!(tbl.rows[0].cells[0].props.fmt_change.as_deref().and_then(|c| c.old.width), Some(72.0));
+}
+
+fn prc_data(grpprl: &[u8]) -> Vec<u8> {
+    let mut out = (grpprl.len() as u16).to_le_bytes().to_vec();
+    out.extend_from_slice(grpprl);
+    out
+}
+
+/// wordcraft#10155 / #7078: rows whose PAPX exceeds 488 bytes (e.g., shaded rows or many cell
+/// overrides) store their grpprl in the Data stream via `sprmPHugePapx` (`0x6646` / `0x6645`).
+#[test]
+fn huge_papx_table_rows_keep_structure_widths_and_shading() {
+    let edges6: [i16; 7] = [0, 1440, 2880, 4320, 5760, 7200, 8640];
+    let in_tbl = grpprl(&[(0x2416, &[0x01]), (0x6649, &[1, 0, 0, 0])]);
+    let row_base = |shd_rgb: Option<[u8; 3]>| {
+        let mut v = [grpprl(&[(0x2416, &[0x01]), (0x2417, &[0x01]), (0x6649, &[1, 0, 0, 0])]), t_def_edges(&edges6)].concat();
+        if let Some(rgb) = shd_rgb {
+            let shd80: Vec<u8> = [0x00u8, 0x00].repeat(6);
+            v.extend(sprm_cb(0xD609, &shd80));
+            v.extend(sprm_cb(0xD612, &shd_clear(rgb, 6)));
+            v.extend(sprm_cb(0xD670, &shd_clear(rgb, 6)));
+        }
+        v
+    };
+    let grey = [0xD9, 0xD9, 0xD9];
+    let orange = [0xF8, 0xCB, 0xAD];
+    let mut data_stream = Vec::new();
+    let off0 = data_stream.len() as u32;
+    data_stream.extend_from_slice(&prc_data(&row_base(Some(grey))));
+    let off2 = data_stream.len() as u32;
+    data_stream.extend_from_slice(&prc_data(&row_base(Some(orange))));
+
+    let huge0 = grpprl(&[(0x6646, &off0.to_le_bytes())]);
+    let inline1 = row_base(None);
+    let huge2 = grpprl(&[(0x6645, &off2.to_le_bytes())]);
+
+    let text = concat!(
+        "a\u{7}b\u{7}c\u{7}d\u{7}e\u{7}f\u{7}\u{7}",
+        "g\u{7}h\u{7}i\u{7}j\u{7}k\u{7}l\u{7}\u{7}",
+        "m\u{7}n\u{7}o\u{7}p\u{7}q\u{7}r\u{7}\u{7}",
+        "tail\r",
+    );
+    let spec = StructSpec {
+        text,
+        header_stories: vec![],
+        sections: vec![(text.chars().count() as u32, Vec::new())],
+        chpx_runs: vec![(0, Vec::new())],
+        papx_entries: vec![
+            (0, 0, in_tbl.clone()),
+            (12, 0, huge0),
+            (13, 0, in_tbl.clone()),
+            (25, 0, inline1),
+            (26, 0, in_tbl),
+            (38, 0, huge2),
+            (39, 0, Vec::new()),
+        ],
+        plf_lst: Vec::new(),
+        plf_lfo: Vec::new(),
+        note_stories: vec![],
+        endnote_stories: vec![],
+        extra_pairs: Vec::new(),
+        data_stream,
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let tbl = doc.body.first().and_then(|b| b.as_table()).expect("table");
+    assert_eq!(tbl.grid, vec![72.0; 6]);
+    assert_eq!(tbl.rows.len(), 3);
+    assert_eq!(tbl.rows.iter().map(|r| r.cells.len()).collect::<Vec<_>>(), [6, 6, 6]);
+    assert_eq!(tbl.rows[0].cells.iter().map(|c| c.props.shading).collect::<Vec<_>>(), vec![Some(craft_wordmodel::Rgb(0xD9, 0xD9, 0xD9)); 6]);
+    assert_eq!(tbl.rows[1].cells.iter().map(|c| c.props.shading).collect::<Vec<_>>(), vec![None; 6]);
+    assert_eq!(tbl.rows[2].cells.iter().map(|c| c.props.shading).collect::<Vec<_>>(), vec![Some(craft_wordmodel::Rgb(0xF8, 0xCB, 0xAD)); 6]);
+    assert_eq!(doc.body.last().and_then(|b| b.as_para()).map(|p| p.text.as_str()), Some("tail"));
+}
+
+#[test]
+fn huge_papx_paragraph_keeps_style_and_formatting() {
+    let data_stream = prc_data(&grpprl(&[(0x2461, &[1]), (0xA413, &240u16.to_le_bytes())]));
+    let spec = RichSpec {
+        text: "Title\r",
+        styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new()), (1, 0, "Heading 1", Vec::new(), Vec::new())],
+        fonts: vec!["Times New Roman"],
+        chpx_runs: vec![(0, Vec::new())],
+        papx_entries: vec![(0, 1, grpprl(&[(0x6646, &0u32.to_le_bytes())]))],
+    };
+    let doc = read(&rich_doc_with(&spec, &RichExtra { data_stream, ..Default::default() })).expect("opens");
+    let p = para0(&doc);
+    assert_eq!(p.text, "Title");
+    assert_eq!(p.props.style.as_deref(), Some("Heading 1"));
+    assert_eq!(p.props.align, Some(craft_wordmodel::props::Align::Center));
+    assert_eq!(p.props.space_before, Some(12.0));
+}
+
+#[test]
+fn hostile_huge_papx_is_safe_and_bounded() {
+    let self_ref = prc_data(&grpprl(&[(0x6646, &0u32.to_le_bytes())]));
+    let cases = [(Vec::new(), 0u32), (vec![0u8; 1], 0u32), (vec![100u8, 0, 1, 2], 0u32), (self_ref.clone(), u32::MAX), (self_ref, 0u32)];
+    for (data_stream, fc) in cases {
+        let mut spec = one_section("keep\r", Vec::new(), vec![(0, 0, grpprl(&[(0x6646, &fc.to_le_bytes())]))]);
+        spec.data_stream = data_stream;
+        let doc = read(&struct_doc(&spec)).expect("opens");
+        assert_eq!(para0(&doc).text, "keep");
+    }
+
+    let huge_grpprl = grpprl(&[(0x2461, &[1]), (0xA413, &240u16.to_le_bytes())]);
+    let data = prc_data(&huge_grpprl);
+    let papx = grpprl(&[(0x6646, &0u32.to_le_bytes())]);
+    let work = super::Work::new(huge_grpprl.len() as u64 + 1);
+    assert_eq!(super::resolve_huge_papx(&papx, &data, &work), huge_grpprl.as_slice());
+    assert_eq!(super::resolve_huge_papx(&papx, &data, &work), &[] as &[u8]);
+    assert_eq!(work.left.get(), 1);
+    assert_eq!(work.dropped(), [super::Cost::Formatting]);
+}
+
+#[test]
+fn huge_papx_repeated_tab_changes_stay_bounded() {
+    let mut huge_grpprl = Vec::new();
+    for r in 0..100i16 {
+        let adds: Vec<(i16, u8)> = (0..64i16).map(|k| ((r * 64 + k) * 5, 0)).collect();
+        huge_grpprl.extend_from_slice(&grpprl(&[(0xC60D, &tabs_papx(&[], &adds))]));
+    }
+    let mut spec = one_section("tabbed\r", Vec::new(), vec![(0, 0, grpprl(&[(0x6646, &0u32.to_le_bytes())]))]);
+    spec.data_stream = prc_data(&huge_grpprl);
+
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let p = para0(&doc);
+    assert_eq!(p.text, "tabbed");
+    let tabs = p.props.tabs.as_ref().expect("tabs");
+    assert!(tabs.len() <= 128, "expected bounded tab stops, got {}", tabs.len());
+    assert!(tabs.windows(2).all(|w| w[0].pos <= w[1].pos), "tab stops must remain sorted");
 }

@@ -166,6 +166,10 @@ const C_SYMBOL: u16 = 0x6A09;
 /// `sprmPIlvl` / `sprmPIlfo`: the paragraph's list level and list.
 const P_ILVL: u16 = 0x260A;
 const P_ILFO: u16 = 0x460B;
+/// `sprmPHugePapx` ([MS-DOC] §2.6.2): 4-byte `Data` stream offset of a `PrcData`
+/// (`cbGrpprl: u16` followed by `grpprl`) when a `PapxInFkp` exceeds 488 bytes.
+const P_HUGE_PAPX: u16 = 0x6646;
+const P_HUGE_PAPX_OLD: u16 = 0x6645;
 
 /// Errors from reading a Word 97-2003 binary file.
 #[derive(Debug, thiserror::Error, Clone, PartialEq)]
@@ -716,6 +720,7 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                 // querying at the mark's own FC finds that paragraph's properties.
                 let fc_mark = ctx.pieces.fc_of_cp(cp).unwrap_or(0);
                 let (istd, papx) = ctx.papx_bins.papx(ctx.word, fc_mark);
+                let papx = resolve_huge_papx(papx, ctx.data, ctx.work);
                 // The Prm of the piece holding the mark adds its paragraph sprms after the PAPX's
                 // ([MS-DOC] §2.4.6.1, step 5), as Word 6/95's fast saves record a paragraph change.
                 let extra = prm_paragraph_sprms(ctx.pieces.piece_prm(cp), ctx.work);
@@ -1073,6 +1078,32 @@ struct FmtMemo<'a> {
     prm: u16,
     style: Option<String>,
     props: CharProps,
+}
+
+/// Follow `sprmPHugePapx` (`0x6646` / `0x6645`) once into the `Data` stream (`PrcData`:
+/// `cbGrpprl: u16` then `grpprl`). Out-of-bounds offsets fall back to `papx`; repeated reads past
+/// `work` return `&[]`.
+fn resolve_huge_papx<'a>(papx: &'a [u8], data: &'a [u8], work: &Work) -> &'a [u8] {
+    for prl in sprm::iter(papx) {
+        if matches!(prl.op, P_HUGE_PAPX | P_HUGE_PAPX_OLD)
+            && let [b0, b1, b2, b3, ..] = prl.operand
+        {
+            let fc = u32::from_le_bytes([*b0, *b1, *b2, *b3]) as usize;
+            let Some(len_bytes) = fc.checked_add(2).and_then(|end| data.get(fc..end)) else {
+                return papx;
+            };
+            let cb = usize::from(u16::from_le_bytes([len_bytes[0], len_bytes[1]]));
+            let start = fc + 2;
+            let Some(huge) = start.checked_add(cb).and_then(|end| data.get(start..end)) else {
+                return papx;
+            };
+            if !work.charge(huge.len() as u64, Cost::Formatting) {
+                return &[];
+            }
+            return huge;
+        }
+    }
+    papx
 }
 
 /// The paragraph and table sprms (sgc 1 and 5) of a piece's Prm, as Prls to append to a
