@@ -1602,15 +1602,15 @@ fn hostile_field_pictures_never_panic() {
         assert_eq!(intact.get(), if cabac { 6 } else { 5 });
         craft_media_testkit::hostile::hammer(if cabac { "h264 fields cabac" } else { "h264 fields cavlc" }, &stream, 2000, move |d| {
             decode_by_nal(d, threads, |_| {}, &std::cell::Cell::new(0));
-            no_job_panicked();
+            no_job_panicked("damaged fields");
         });
     }
 }
 
 /// No picture job of a flushed decoder panicked (a job catches its panic and counts it before its
 /// picture comes out).
-fn no_job_panicked() {
-    assert_eq!(JOB_PANICS.swap(0, Ordering::SeqCst), 0, "a picture job panicked");
+fn no_job_panicked(what: &str) {
+    assert_eq!(JOB_PANICS.swap(0, Ordering::SeqCst), 0, "{what}: a picture job panicked");
 }
 
 /// Decode `stream` NAL unit by NAL unit, passing every error to `check` and counting the pictures.
@@ -1917,23 +1917,10 @@ fn mbaff_slice_cut_between_the_macroblocks_of_a_pair() {
             stream.extend(&slice_a[..len]);
             stream.extend(&slice_b);
             for threads in [1, 3] {
-                // (a panic inside a picture job is caught and reported as an internal error, by
-                // `decode` itself or later by `take_error`)
-                let no_panic = |e: &dyn std::fmt::Display| {
-                    assert!(!e.to_string().contains("internal error"), "cabac={cabac} len={len} threads={threads}: {e}");
-                };
                 let mut dec = Decoder::with_threads(threads);
-                let mut out = match dec.decode(&stream, 0) {
-                    Ok(out) => out,
-                    Err(e) => {
-                        no_panic(&e);
-                        Vec::new()
-                    }
-                };
-                out.extend(dec.flush());
-                if let Some(e) = dec.take_error() {
-                    no_panic(&e);
-                }
+                let _ = dec.decode(&stream, 0);
+                dec.flush();
+                no_job_panicked(&format!("cabac={cabac} len={len} threads={threads}"));
             }
         }
     }
