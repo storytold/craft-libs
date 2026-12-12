@@ -351,6 +351,9 @@ fn framed_low_plane_checks_geometry_and_scan_start() {
         check(&p, 514, 15),
         check(&p, 514, 17),
         check(&p, 514, 64),
+        // A 64-byte offset puts a zero "header" at 128..192, inside the padding before the
+        // embedded 16x8 frame, so the frame was never compared with the 64x8 SensorInfo.
+        check(&p, 64, 64),
         check(&broken, 514, 16),
         check(&wrong_width, 514, 16),
         check(&p[..546], 514, 16),

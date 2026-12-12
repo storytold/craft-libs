@@ -363,6 +363,12 @@ fn parse(bytes: &[u8], limits: &Limits, full: bool) -> Result<Image> {
     }
     let selector = u32_at(bytes, dto, o).ok_or_else(|| corrupt("truncated DecoderTable"))?;
     let ent_off = u32_at(bytes, dto + 8, o).ok_or_else(|| corrupt("truncated DecoderTable"))? as usize;
+    // Every observed body writes 514 (clean-room/02-crw-format.md §1): the zero header or the
+    // embedded JPEG header between the low plane and the scan. Any other offset lets a zero run
+    // inside the plane or the frame header pose as that header and skip the frame check.
+    if ent_off != ENTROPY_OFFSET {
+        return Err(corrupt("unexpected entropy offset in DecoderTable"));
+    }
     let tables = tables::tables(selector).ok_or_else(|| Error::Unsupported(format!("decoder table {selector}")))?;
 
     // "Canon\0<model>\0"
@@ -399,7 +405,7 @@ fn parse(bytes: &[u8], limits: &Limits, full: bool) -> Result<Image> {
     // payload ends in the PowerShot `ff d9 00` trailer, and `ff d9` is a 0xff not followed by
     // 0x00: without this gate a flat no-plane G1 frame read as 12-bit and was then refused.
     let plane_fits = payload.len() > span;
-    let header_after_plane = plane_fits && ent_off >= 64 && payload.get(q..span).is_some_and(|z| z.iter().all(|&b| b == 0));
+    let header_after_plane = plane_fits && payload.get(q..span).is_some_and(|z| z.iter().all(|&b| b == 0));
     let has_low = header_after_plane || (plane_fits && head.windows(2).any(|p| p[0] == 0xff && p[1] != 0x00));
     // A wrong low-plane size or scan offset can still decode a full frame of garbage.
     // The observed low-plane headers are zero padding or a complete JPEG header.
@@ -545,6 +551,8 @@ fn wb_from_color_balance(bytes: &[u8], rec: &BTreeMap<u16, (usize, usize)>, o: O
 /// Fewest samples at the top of the data that count as the sensor's clip level (hot pixels are
 /// fewer).
 const CLIP_SAMPLES: usize = 64;
+/// The DecoderTable's entropy offset: the header between the low plane and the scan.
+const ENTROPY_OFFSET: usize = 514;
 
 /// White level: the saturation plateau when [`saturation_plateau`] finds one, else the top of
 /// the data when it sits just under the full range.
