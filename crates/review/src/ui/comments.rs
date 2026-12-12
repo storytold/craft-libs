@@ -193,7 +193,11 @@ pub enum CommentEdit {
         /// The new text.
         text: String,
     },
-    /// Message `index` deleted; 0 deletes the thread.
+    /// Message `index` deleted; 0 deletes the thread. For a delete from the [`CommentsPanel`], the panel has already
+    /// moved [`editing`](CommentsPanelState::editing): an edit of a later message of the thread is one index lower,
+    /// and an edit of the deleted message, or of any message of a deleted thread, has ended. A host should not move it
+    /// again for that delete. A delete from the thread popover does not touch the panel's `editing`, so a host that
+    /// shows the popover beside the panel moves it itself.
     #[non_exhaustive]
     Delete {
         #[allow(missing_docs)]
@@ -890,12 +894,19 @@ pub(super) fn apply(event: CardEvent, state: &mut CommentsPanelState, edits: &mu
     }
 }
 
-/// Asks the app to delete message `index` of `thread` (0: the whole thread). An edit of that message, or of one after
-/// it, ends: once the host drops the message its index would name another message (the next reply), whose text the
-/// stale draft would cover and a Save would replace.
+/// Asks the app to delete message `index` of `thread` (0: the whole thread). An edit of that message, or of any message
+/// of a deleted thread, ends. An edit of a later message keeps its draft, and its index drops by one so that it still
+/// names the same message: once the host drops the message, the old index would name the message after it, whose text
+/// the draft would cover and a Save would replace.
 fn delete(state: &mut CommentsPanelState, edits: &mut Vec<CommentEdit>, thread: ThreadId, index: usize) {
-    if state.editing.as_ref().is_some_and(|(editing, edited, _)| *editing == thread && *edited >= index) {
-        state.editing = None;
+    if let Some((editing, edited, _)) = state.editing.as_mut()
+        && *editing == thread
+    {
+        if index == 0 || *edited == index {
+            state.editing = None;
+        } else if *edited > index {
+            *edited -= 1;
+        }
     }
     edits.push(CommentEdit::Delete { thread, index });
 }
