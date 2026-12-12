@@ -132,8 +132,9 @@ pub(super) enum Kind {
     /// ⌥ on a shown handle ([`shown_handles`]): a drag moves the handle of `side` of the anchor at `knot` alone, by the
     /// pointer's travel: `grip` is the handle's end less the press point, so the handle does not jump to the pointer.
     Grab { knot: usize, side: HandleSide, grip: DocVec },
-    /// Curvature mode: a drag moves the anchor at this index.
-    Move(usize),
+    /// Curvature mode: a drag moves the anchor at `knot`; `grip` is the anchor less the press point, zero but for an
+    /// anchor a ⇧ press placed off the pointer, so that anchor follows the pointer's travel without jumping to it.
+    Move { knot: usize, grip: DocVec },
 }
 
 impl Kind {
@@ -142,7 +143,7 @@ impl Kind {
     fn knot(self, n: usize) -> usize {
         match self {
             Kind::Close => 0,
-            Kind::Grab { knot, .. } | Kind::Move(knot) => knot,
+            Kind::Grab { knot, .. } | Kind::Move { knot, .. } => knot,
             Kind::Pull | Kind::Retract => n.saturating_sub(1),
         }
     }
@@ -209,7 +210,8 @@ struct Run {
 ///   follows the pointer while the button is down (past the click slop); a press on the first anchor of 3 or more
 ///   closes at once; a press on another anchor grabs and drags it; the second click of a double click on an anchor
 ///   toggles it between smooth and corner. Every change reflows the handles ([`EditSubpath::reflow_kept`] with
-///   [`kept`](Self::kept)). ⇧ and ⌥ do nothing; the keys and the gesture are the Pen's, and a press on an open path's
+///   [`kept`](Self::kept)). ⇧ puts a new anchor where a Pen ⇧-click would, on a 45° ray from the last anchor; ⌥ does nothing; the keys
+///   and the gesture are the Pen's, and a press on an open path's
 ///   end point resumes it. Hover: with two or more anchors a dashed
 ///   preview of the curve the next click makes, with one a dashed line; always drawn, whatever the rubber band
 ///   setting.
@@ -242,6 +244,10 @@ pub struct PenTool {
     /// The leading anchors of the draft that belong to the path a press continued: they keep their handles when the
     /// Curvature mode reflows the draft, and Undo, Backspace and Delete never take them back.
     pub(super) kept: usize,
+    /// The index of the anchor the last Curvature press appended with ⇧, which ⇧ may have put off the pointer; the
+    /// second press of a ⇧ double click takes it when it misses every anchor. `None` after any other press and once the
+    /// draft is replaced or ends.
+    pub(super) shift_appended: Option<usize>,
     /// Whether the draft is open or closed by the host's rule.
     pub(super) shape: PenShape,
 }
@@ -294,6 +300,7 @@ impl PenTool {
             drag: None,
             events: Vec::new(),
             kept: 0,
+            shift_appended: None,
             shape: PenShape::default(),
         }
     }
@@ -373,6 +380,7 @@ impl PenTool {
         if self.drag.is_some() {
             return false;
         }
+        self.shift_appended = None;
         self.change(draft.clone());
         true
     }
@@ -519,6 +527,7 @@ impl PenTool {
         self.drag = None;
         self.resume = false;
         self.kept = 0;
+        self.shift_appended = None;
         self.foreign = false;
     }
 
@@ -621,7 +630,7 @@ impl PenTool {
                 k.smooth = false;
                 k.in_ctrl
             }
-            Kind::Close | Kind::Grab { .. } | Kind::Move(_) => draft.knots[knot].in_ctrl,
+            Kind::Close | Kind::Grab { .. } | Kind::Move { .. } => draft.knots[knot].in_ctrl,
         };
         self.change(draft);
         self.drag = Some(Drag { origin: pos, kind, last: pos, moved: false, in_ctrl, first });
@@ -688,7 +697,7 @@ impl PenTool {
         if drag.moved {
             let mut draft = self.shown.clone();
             match drag.kind {
-                Kind::Move(index) => {
+                Kind::Move { knot: index, .. } => {
                     if let Some(k) = draft.knots.get_mut(index) {
                         let by = to - k.anchor;
                         k.anchor += by;
@@ -735,7 +744,7 @@ impl PenTool {
     fn target(&self, pos: Pos2, view: &CanvasView, cx: &ToolContext<'_>) -> Point {
         let at = view.to_doc(pos);
         match self.drag {
-            Some(Drag { kind: Kind::Grab { grip, .. }, .. }) => cx.snap(at + grip),
+            Some(Drag { kind: Kind::Grab { grip, .. } | Kind::Move { grip, .. }, .. }) => cx.snap(at + grip),
             _ => cx.snap(at),
         }
     }
@@ -787,7 +796,7 @@ fn grabbed_handle(draft: &EditSubpath, pos: Pos2, mods: Mods, view: &CanvasView,
 
 /// The anchor a Pen click at the snapped document point `at` adds after `draft`'s last anchor: `at`, or with ⇧ and a
 /// last anchor where [`shift_clicked_anchor`] puts it.
-fn added_anchor(draft: &EditSubpath, at: Point, mods: Mods) -> Point {
+pub(super) fn added_anchor(draft: &EditSubpath, at: Point, mods: Mods) -> Point {
     match draft.knots.last() {
         Some(last) if mods.shift => shift_clicked_anchor(last.anchor, at),
         _ => at,
@@ -834,7 +843,7 @@ fn pull(knot: &mut Knot, kind: Kind, to: Point, mods: Mods, in_ctrl: &mut Point)
             knot.in_ctrl = knot.anchor + v;
             knot.smooth = false;
         }
-        Kind::Close | Kind::Move(_) => {}
+        Kind::Close | Kind::Move { .. } => {}
     }
 }
 
