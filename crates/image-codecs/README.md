@@ -42,7 +42,7 @@ craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "<
 | PNG | yes | yes | U8, U16 | Gray, GrayA, RGB, RGBA | yes | yes (iCCP) | yes (eXIf) | yes (iTXt `XML:com.adobe.xmp`) | yes (pHYs) | yes (tEXt/zTXt/iTXt) | no | `png` |
 | JPEG | yes | yes | U8 | Gray, RGB, CMYK | no | yes (multi-segment APP2) | yes (APP1) | yes (APP1) | yes (JFIF) | no | yes | `zune-jpeg` / `jpeg-encoder` |
 | TIFF | yes | yes | U8, U16, F32 | all six (CMYK, CMYK+A included) | yes | yes (tag 34675) | no | yes (tag 700) | yes | yes (Description, Make, Model, Software, DateTime, Artist, Copyright) | no | `tiff` |
-| WebP | yes | yes | U8 | RGB, RGBA | yes | yes | yes | yes | no | no | yes (VP8, when `webp_lossless` is off) | `image-webp` / built-in VP8 |
+| WebP | yes | yes | U8 | RGB, RGBA | yes | yes | yes | yes | no | no | yes (VP8, when `webp_lossless` is off) | `image-webp` (read) / built-in VP8L and VP8 (write) |
 | GIF | yes | yes | U8 | RGBA | 1-bit | no | no | no | no | no | yes (256-colour palette) | `image` |
 | BMP | yes | yes | U8 | RGB, RGBA | yes | no | no | no | yes (header pixels per metre) | no | no | `image` |
 | TGA | yes | yes | U8 | Gray, GrayA, RGB, RGBA | yes | no | no | no | no | no | no | `image` (read) / built in (RLE write, one scanline per packet) |
@@ -90,7 +90,7 @@ retains the default codec set for existing facade consumers.
 | `pnm` | Netpbm |
 | `tga` | TGA (the `image` crate's TGA decoder) |
 | `tiff` | TIFF and BigTIFF pixel decoding and encoding |
-| `webp` | WebP, with the VP8 encoder (the `image-webp` dependency) |
+| `webp` | WebP, with the VP8L and VP8 encoders (reading through the `image-webp` dependency) |
 | `xpm` | XPM |
 
 PNG, JPEG, GIF, BMP, ICO, QOI, Radiance HDR and PCX are always built. A format left
@@ -254,12 +254,15 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   `CodecError::Malformed`. wasm32 builds leave AVIF unreadable, since a panic there aborts. In a
   default build AVIF is neither readable nor writable, so the symmetric guarantee holds; a build
   with only one of the two features is listed in `ASYMMETRIC_EXCEPTIONS`.
-* **Lossy WebP.** Lossless (VP8L, via `image-webp`) is the default. `webp_lossless: false`
+* **Lossy WebP.** Lossless is the default, written by our own clean-room VP8L encoder
+  (`codecs::vp8l`, from RFC 9649: subtract-green, a predictor per 32 × 32 tile, LZ77 backward
+  references, a color cache and Huffman codes, at one fixed effort). `webp_lossless: false`
   writes a lossy file with our own clean-room VP8 key-frame encoder (`codecs::vp8`, from
   RFC 6386; `webp_quality` 0–100 on libwebp's scale sets the quantizer). Alpha travels losslessly
-  in an `ALPH` chunk and ICC/EXIF/XMP in their own chunks of the extended (`VP8X`) container. The
-  encoder makes no rate-distortion decisions yet, and a side longer than 16383 px (the VP8 frame
-  header's limit) is refused with `CodecError::Encode`. We read both lossy and lossless files.
+  in an `ALPH` chunk (compressed with the VP8L encoder, raw when that is not smaller) and
+  ICC/EXIF/XMP in their own chunks of the extended (`VP8X`) container. The lossy encoder makes no
+  rate-distortion decisions yet, and a side longer than 16383 px (the VP8 frame header's limit)
+  is refused with `CodecError::Encode`. We read both lossy and lossless files.
 * **Animation and multi-page files** (APNG, animated GIF/WebP, multi-page TIFF): only the first
   frame or page is decoded, and a single frame is written. `FormatCaps::animation` marks
   containers that can hold more frames. The decoded image then carries a

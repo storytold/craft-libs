@@ -288,7 +288,7 @@ pub struct EncodeOptions {
     /// Write an `sTER` chunk marking the image as a stereo pair (PNG Extensions 1.4.0, §3.6),
     /// so a stereo PNG keeps its mark when saved again (#6063).
     pub png_stereo: Option<PngStereo>,
-    /// WebP: lossless (VP8L, via `image-webp`) or lossy (our VP8 encoder, see
+    /// WebP: lossless (our VP8L encoder, see `codecs::vp8l`) or lossy (our VP8 encoder, see
     /// `codecs::vp8`) with [`Self::webp_quality`].
     pub webp_lossless: bool,
     /// Lossy WebP quality 0..=100 (the source application's scale; 75–85 is typical for photos).

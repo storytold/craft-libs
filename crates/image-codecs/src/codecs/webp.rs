@@ -1,7 +1,7 @@
-//! WebP: decode lossy/lossless (first frame) via `image-webp`; encode lossless via
-//! `image-webp`'s VP8L encoder, or lossy with our own VP8 encoder (`super::vp8`) wrapped in the
-//! RIFF container written here (a bare `VP8 ` chunk, or `VP8X` with `ALPH` alpha and `ICCP` /
-//! `EXIF` / `XMP ` chunks). ICC/EXIF/XMP both ways.
+//! WebP: decode lossy/lossless (first frame) via `image-webp`; encode lossless with our own VP8L
+//! encoder (`super::vp8l`) or lossy with our own VP8 encoder (`super::vp8`), wrapped in the RIFF
+//! container written here (a bare `VP8L` or `VP8 ` chunk, or `VP8X` with `ICCP` / `EXIF` /
+//! `XMP ` chunks and, for lossy, the alpha plane in an `ALPH` chunk). ICC/EXIF/XMP both ways.
 
 use std::io::Cursor;
 
@@ -169,34 +169,17 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
     if !opts.webp_lossless {
         return encode_lossy(&img, opts);
     }
-    let ct = match img.layout() {
-        ChannelLayout::Gray => image_webp::ColorType::L8,
-        ChannelLayout::GrayA => image_webp::ColorType::La8,
-        ChannelLayout::Rgb => image_webp::ColorType::Rgb8,
-        ChannelLayout::Rgba => image_webp::ColorType::Rgba8,
+    let channels = match img.layout() {
+        ChannelLayout::Gray | ChannelLayout::GrayA | ChannelLayout::Rgb | ChannelLayout::Rgba => img.layout().channels(),
         l => return Err(CodecError::encode(F, format!("unsupported layout {l:?}"))),
     };
-    let mut out = Vec::new();
-    let mut enc = image_webp::WebPEncoder::new(&mut out);
-    if opts.embed_icc
-        && let Some(icc) = &img.icc
-    {
-        enc.set_icc_profile(icc.clone());
-    }
-    if opts.embed_metadata {
-        if let Some(exif) = export_exif(&img) {
-            enc.set_exif_metadata(exif);
-        }
-        if let Some(xmp) = &img.meta.xmp {
-            enc.set_xmp_metadata(crate::resolution::export_xmp(xmp, img.meta.dpi).as_bytes().to_vec());
-        }
-    }
-    enc.encode(img.data(), img.width(), img.height(), ct).map_err(|e| CodecError::encode(F, e))?;
-    Ok(out)
+    let (w, h) = img.dimensions();
+    let frame = super::vp8l::encode(img.data(), channels, w, h)?;
+    riff(w, h, Picture::Lossless { frame: &frame, alpha: img.layout().has_alpha() }, &Extras::of(&img, opts))
 }
 
-/// Lossy: the picture as a VP8 key frame, alpha (when any pixel is translucent) as an
-/// uncompressed `ALPH` chunk, metadata as chunks.
+/// Lossy: the picture as a VP8 key frame, alpha (when any pixel is translucent) as an `ALPH`
+/// chunk, metadata as chunks.
 fn encode_lossy(img: &Image, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError> {
     use super::vp8;
     let (w, h) = img.dimensions();
@@ -211,15 +194,51 @@ fn encode_lossy(img: &Image, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError
     let yuv = vp8::Yuv::from_rgb(rgb.data(), w, h, stride);
     let frame = vp8::encode_frame(&yuv, vp8::Params { quality: opts.webp_quality.min(100) }).map_err(|e| CodecError::encode(F, e))?;
     let alpha: Option<Vec<u8>> = if has_alpha {
-        let a: Vec<u8> = rgb.data().iter().skip(3).step_by(4).copied().collect();
+        let mut a = reserved(w as usize * h as usize)?;
+        a.extend(rgb.data().iter().skip(3).step_by(4).copied());
         if a.iter().all(|&v| v == 255) { None } else { Some(a) }
     } else {
         None
     };
-    let icc = if opts.embed_icc { img.icc.as_deref() } else { None };
-    let exif = if opts.embed_metadata { export_exif(img) } else { None };
-    let xmp = if opts.embed_metadata { img.meta.xmp.as_deref().map(|x| crate::resolution::export_xmp(x, img.meta.dpi)) } else { None };
-    Ok(riff(w, h, &frame, alpha.as_deref(), icc, exif.as_deref(), xmp.as_deref().map(str::as_bytes)))
+    let alph = alpha.map(|a| alph_payload(a, |plane| super::vp8l::encode_alpha(plane, w, h))).transpose()?;
+    riff(w, h, Picture::Lossy { frame: &frame, alph: alph.as_deref() }, &Extras::of(img, opts))
+}
+
+/// An `ALPH` chunk's payload: the header byte (no pre-processing, no filtering) and the plane
+/// compressed losslessly (method 1, a VP8L image stream with the values in green), or stored
+/// raw (method 0) when compression would not make it smaller, or when the memory to compress it
+/// cannot be had.
+fn alph_payload(alpha: Vec<u8>, compress: impl FnOnce(&[u8]) -> Result<Vec<u8>, CodecError>) -> Result<Vec<u8>, CodecError> {
+    let packed = match compress(&alpha) {
+        Ok(packed) => Some(packed),
+        Err(CodecError::LimitExceeded(_)) => None,
+        Err(e) => return Err(e),
+    };
+    let (method, body) = match packed {
+        Some(p) if p.len() < alpha.len() => (1, p),
+        _ => (0, alpha),
+    };
+    let mut out = reserved(body.len() + 1)?;
+    out.push(method);
+    out.extend_from_slice(&body);
+    Ok(out)
+}
+
+/// The metadata chunks to write; an empty block writes no chunk.
+struct Extras<'a> {
+    icc: Option<&'a [u8]>,
+    exif: Option<Vec<u8>>,
+    xmp: Option<String>,
+}
+
+impl<'a> Extras<'a> {
+    fn of(img: &'a Image, opts: &EncodeOptions) -> Self {
+        let icc = if opts.embed_icc { img.icc.as_deref().filter(|b| !b.is_empty()) } else { None };
+        let exif = if opts.embed_metadata { export_exif(img) } else { None };
+        let xmp =
+            if opts.embed_metadata { img.meta.xmp.as_deref().map(|x| crate::resolution::export_xmp(x, img.meta.dpi).into_owned()) } else { None };
+        Self { icc, exif, xmp: xmp.filter(|x| !x.is_empty()) }
+    }
 }
 
 /// The EXIF to write: the image's, upright (the pixels are written as they are shown, so a viewer
@@ -262,50 +281,91 @@ fn chunk(out: &mut Vec<u8>, fourcc: &[u8; 4], payload: &[u8]) {
     }
 }
 
-/// The WebP container around a VP8 frame: the simple form when there is nothing else, else the
+/// The coded picture a WebP file holds.
+enum Picture<'a> {
+    /// A VP8 key frame, with its `ALPH` chunk payload (header byte first) when it has alpha.
+    Lossy { frame: &'a [u8], alph: Option<&'a [u8]> },
+    /// A VP8L bitstream, which carries its own alpha; `alpha` says whether the layout has one.
+    Lossless { frame: &'a [u8], alpha: bool },
+}
+
+/// An empty buffer with room for `len` bytes; an allocator refusal is
+/// [`CodecError::LimitExceeded`].
+fn reserved(len: usize) -> Result<Vec<u8>, CodecError> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(len).map_err(|_| CodecError::LimitExceeded(format!("cannot allocate {len} bytes for the WebP file")))?;
+    Ok(v)
+}
+
+/// The size following the eight-byte RIFF header. WebP limits the complete file
+/// to 4 GiB minus two bytes, including chunk padding.
+fn riff_body_len(payloads: impl IntoIterator<Item = usize>) -> Result<u32, CodecError> {
+    const MAX_BODY: usize = u32::MAX as usize - 9;
+    let size = payloads
+        .into_iter()
+        .try_fold(4usize, |total, len| total.checked_add(8)?.checked_add(len)?.checked_add(len % 2).filter(|size| *size <= MAX_BODY));
+    size.map(|size| size as u32).ok_or_else(|| CodecError::LimitExceeded("WebP output exceeds the RIFF size limit".into()))
+}
+
+/// The WebP container around a picture: the simple form when there is nothing else, else the
 /// extended form (`VP8X`) with the alpha plane and the metadata chunks in the specified order.
-fn riff(w: u32, h: u32, frame: &[u8], alpha: Option<&[u8]>, icc: Option<&[u8]>, exif: Option<&[u8]>, xmp: Option<&[u8]>) -> Vec<u8> {
-    let mut body = b"WEBP".to_vec();
-    let extended = alpha.is_some() || icc.is_some() || exif.is_some() || xmp.is_some();
+fn riff(w: u32, h: u32, picture: Picture<'_>, extras: &Extras<'_>) -> Result<Vec<u8>, CodecError> {
+    let (fourcc, frame, alph, alpha) = match picture {
+        Picture::Lossy { frame, alph } => (b"VP8 ", frame, alph, alph.is_some()),
+        Picture::Lossless { frame, alpha } => (b"VP8L", frame, None, alpha),
+    };
+    let (icc, exif, xmp) = (extras.icc, extras.exif.as_deref(), extras.xmp.as_deref().map(str::as_bytes));
+    let extended = alph.is_some() || icc.is_some() || exif.is_some() || xmp.is_some();
+    let body_len = riff_body_len(
+        [icc, alph, exif, xmp].into_iter().flatten().map(<[u8]>::len).chain(extended.then_some(10)).chain(std::iter::once(frame.len())),
+    )?;
+    let mut out = reserved(8 + body_len as usize)?;
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&body_len.to_le_bytes());
+    out.extend_from_slice(b"WEBP");
     if extended {
-        let mut flags = 0u8;
-        if icc.is_some() {
-            flags |= 0x20;
-        }
-        if alpha.is_some() {
-            flags |= 0x10;
-        }
-        if exif.is_some() {
-            flags |= 0x08;
-        }
-        if xmp.is_some() {
-            flags |= 0x04;
-        }
+        let flags = [(icc.is_some(), 0x20), (alpha, 0x10), (exif.is_some(), 0x08), (xmp.is_some(), 0x04)]
+            .iter()
+            .filter(|(on, _)| *on)
+            .fold(0u8, |f, (_, bit)| f | bit);
         let mut vp8x = vec![flags, 0, 0, 0];
         vp8x.extend_from_slice(&(w - 1).to_le_bytes()[..3]);
         vp8x.extend_from_slice(&(h - 1).to_le_bytes()[..3]);
-        chunk(&mut body, b"VP8X", &vp8x);
+        chunk(&mut out, b"VP8X", &vp8x);
         if let Some(icc) = icc {
-            chunk(&mut body, b"ICCP", icc);
+            chunk(&mut out, b"ICCP", icc);
         }
-        if let Some(a) = alpha {
-            // Header byte: reserved, no pre-processing, no filtering, no compression.
-            let mut alph = Vec::with_capacity(a.len() + 1);
-            alph.push(0);
-            alph.extend_from_slice(a);
-            chunk(&mut body, b"ALPH", &alph);
+        if let Some(a) = alph {
+            chunk(&mut out, b"ALPH", a);
         }
     }
-    chunk(&mut body, b"VP8 ", frame);
+    chunk(&mut out, fourcc, frame);
     if let Some(exif) = exif {
-        chunk(&mut body, b"EXIF", exif);
+        chunk(&mut out, b"EXIF", exif);
     }
     if let Some(xmp) = xmp {
-        chunk(&mut body, b"XMP ", xmp);
+        chunk(&mut out, b"XMP ", xmp);
     }
-    let mut out = Vec::with_capacity(body.len() + 8);
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    out.extend_from_slice(&body);
-    out
+    Ok(out)
+}
+
+#[cfg(test)]
+mod riff_sizing_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_a_container_whose_padded_chunks_exceed_the_webp_limit() {
+        let max_body = u32::MAX as usize - 9;
+        let payload = max_body - 20;
+        assert_eq!(riff_body_len([payload, 0]).unwrap() as usize, max_body);
+        assert!(matches!(riff_body_len([payload, 1]), Err(CodecError::LimitExceeded(_))));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn lossy_alpha_uses_raw_plane_when_compression_runs_out_of_memory() {
+    let alpha = vec![0, 64, 128, 255];
+    let payload = alph_payload(alpha, |_| Err(CodecError::LimitExceeded("compression buffer".into()))).unwrap();
+    assert_eq!(payload, [0, 0, 64, 128, 255]);
 }

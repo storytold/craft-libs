@@ -66,6 +66,8 @@ mod tiff_ycbcr;
 #[cfg(feature = "webp")]
 mod webp_frames;
 #[cfg(feature = "webp")]
+mod webp_lossless;
+#[cfg(feature = "webp")]
 mod webp_lossy;
 #[cfg(feature = "xpm")]
 mod xpm;
