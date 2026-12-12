@@ -12,6 +12,7 @@ use craft_ui::layout_components::Row;
 use craft_ui::pickers::Select;
 use craft_ui::primitives::{Glyph, IconSpec};
 use craft_ui::runtime::env::{Label, UnitKind, Units};
+use craft_ui::runtime::memory;
 use craft_ui::style::UiTokens;
 use craft_ui::text::{NamedOr, NumberField, NumberPick, NumberValue};
 use egui::{Color32, Id, IdSalt, Painter, Rect, Shape, Stroke, Ui, vec2};
@@ -217,6 +218,29 @@ pub(crate) fn number_change<C>(events: EditEvents<Option<f64>>, change: impl Fn(
         .collect()
 }
 
+/// The befores of the leading gestures under way, oldest first: one session slot for every leading row, as gesture
+/// ids are unique. A gesture that never ends drops out once [`LEADING_BEFORES_KEPT`] newer ones began.
+#[derive(Clone, Default)]
+struct LeadingBefores(Vec<(GestureId, Mixed<Leading>)>);
+
+/// How many unfinished leading gestures keep their before.
+const LEADING_BEFORES_KEPT: usize = 8;
+
+impl LeadingBefores {
+    fn keep(&mut self, id: GestureId, before: Mixed<Leading>) {
+        self.0.retain(|(gesture, _)| *gesture != id);
+        if self.0.len() >= LEADING_BEFORES_KEPT {
+            self.0.remove(0);
+        }
+        self.0.push((id, before));
+    }
+}
+
+/// The session slot of [`LeadingBefores`].
+fn leading_befores() -> Id {
+    memory::global("craft_text.leading_before", ())
+}
+
 /// A leading field's events as changes; `leading` reads a value of the field, `None` for a field left blank. An edit's
 /// before is the leading the row `holds` when the edit begins: over Auto that is Auto, not the size × 120 % the field
 /// shows for it, so a cancelled edit restores Auto. The gesture keeps that before to its end, as a live update changes
@@ -228,12 +252,10 @@ pub(crate) fn leading_events<T>(
     holds: Option<Leading>,
     leading: impl Fn(T) -> Option<Leading>,
 ) -> Vec<EditEvent<CharacterChange>> {
-    let kept = |id: GestureId| Id::NULL.with(("craft-text leading before", id));
     let take = |id: GestureId| {
-        ui.data_mut(|data| {
-            let before = data.get_temp::<Mixed<Leading>>(kept(id));
-            data.remove::<Mixed<Leading>>(kept(id));
-            before
+        memory::with_session(ui.ctx(), leading_befores(), |kept: &mut LeadingBefores| {
+            let at = kept.0.iter().position(|(gesture, _)| *gesture == id)?;
+            Some(kept.0.remove(at).1)
         })
     };
     let at_rest = |shown: Mixed<T>| match (holds, shown) {
@@ -252,7 +274,7 @@ pub(crate) fn leading_events<T>(
         .filter_map(|event| match event {
             EditEvent::Begin { id, before, label, doc_key, .. } => {
                 let before = at_rest(before);
-                ui.data_mut(|data| data.insert_temp(kept(id), before));
+                memory::with_session(ui.ctx(), leading_befores(), |kept: &mut LeadingBefores| kept.keep(id, before));
                 Some(EditEvent::begin(id, change(before), label, doc_key))
             }
             EditEvent::Commit { id, before, after, .. } => {
