@@ -2387,6 +2387,41 @@ fn a_window_work_area_uses_its_own_monitor_and_interface_zoom() {
     assert_eq!(host.monitor_work_area(id), None, "known display bounds do not stand in for its unknown work area");
 }
 
+#[trial]
+fn a_window_without_native_scale_uses_the_overlapping_or_nearest_work_area() {
+    use craft_behavior::{Monitor, MonitorKey};
+    use craft_ui::runtime::env::{RootEnv, Scale};
+    let system = Arc::new(FakeSystem::new());
+    let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+    let second = Monitor::new(MonitorKey::new("second", [2560, 1600]), [1920, -400], [2560, 1600], 2.0).with_work_px([1984, -360], [2496, 1512]);
+    system.set_monitors(vec![first, second]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows)), system));
+    windows.root_env(RootEnv::new().scale(Scale::new(1.25)));
+    let frame = || {
+        windows.frame(vec![], vec![], |ui| {
+            Palette::full_window("tool").show(ui, |_, _| {});
+        })
+    };
+    let (id, _) = builder_titled(&frame(), "tool");
+    let host = WindowHost::of(&windows.ctx);
+    let work_area = |min, max| {
+        let outer = Rect::from_min_max(min, max);
+        windows.child_info(ViewportInfo { inner_rect: Some(outer), outer_rect: Some(outer), ..ViewportInfo::default() });
+        frame();
+        frame();
+        let facts = host.facts(id).expect("the child window reported its geometry");
+        assert_eq!(facts.outer, Some(outer), "the viewport keeps the reported outer rect");
+        assert!(facts.scale.is_none(), "the offscreen corner gives no display scale");
+        host.monitor_work_area(id)
+    };
+    let expected = Rect::from_min_max(Pos2::new(1984.0, -360.0) / 2.5, Pos2::new(4480.0, 1152.0) / 2.5);
+    // The corner misses both displays, and most of the window overlaps the second at its scale.
+    assert_eq!(work_area(Pos2::new(720.0, -184.0), Pos2::new(1800.0, 480.0)), Some(expected));
+    // A window fully above both displays still finds the nearer one in its reported points.
+    assert_eq!(work_area(Pos2::new(1780.0, -560.0), Pos2::new(1820.0, -500.0)), Some(expected));
+    assert_eq!(work_area(Pos2::new(-8.0, -8.0), Pos2::new(600.0, 400.0)), None, "the first monitor has no work area");
+}
+
 /// The monitor a window with a reported scale lies on, on a desktop of two monitors at different scales. On Windows a
 /// window's points are its physical pixels over its own scale: a window at pixel 2200 on a scale-2 monitor right of a
 /// scale-1 one reports its corner at 1100 points, and is on the second monitor, though 1100 at the first monitor's

@@ -443,8 +443,13 @@ impl WindowHost {
         let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
         let outer = facts.outer?;
         let zoom = facts.zoom.unwrap_or_else(|| self.ctx.zoom_factor());
-        let scale = scale_of(&self.ctx, &facts)? * zoom;
-        if !outer.is_finite() || !outer.is_positive() || !scale.is_finite() || scale <= 0.0 {
+        if !outer.is_finite() || !outer.is_positive() || !zoom.is_finite() || zoom <= 0.0 {
+            return None;
+        }
+        let scale = scale_of(&self.ctx, &facts)
+            .or_else(|| craft_behavior::placement::monitor_of_points(&monitors(&self.ctx), outer, zoom).map(|monitor| monitor.scale))?
+            * zoom;
+        if !scale.is_finite() || scale <= 0.0 {
             return None;
         }
         let outer_px = Rect::from_min_max(outer.min * scale, outer.max * scale);

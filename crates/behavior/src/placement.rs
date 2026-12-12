@@ -382,20 +382,33 @@ fn room_across(monitors: &[Monitor], pos: [i32; 2], size: [f32; 2], scale: f32, 
 /// the nearest. By area, not by a corner or the centre: on Windows a maximized window overhangs its monitor on every
 /// side. Monitors of no size are skipped. `None` only when there is no such monitor.
 pub fn monitor_of(monitors: &[Monitor], window_px: Rect) -> Option<&Monitor> {
-    let shown = |monitor: &Monitor| {
-        let overlap = window_px.intersect(monitor.rect_px());
-        overlap.width().max(0.0) * overlap.height().max(0.0)
-    };
-    let gap = |monitor: &Monitor| {
-        let m = monitor.rect_px();
-        let across = (m.min.x - window_px.max.x).max(window_px.min.x - m.max.x).max(0.0);
-        let down = (m.min.y - window_px.max.y).max(window_px.min.y - m.max.y).max(0.0);
-        across * across + down * down
+    monitor_of_in(monitors, window_px, |monitor| Some(monitor.rect_px()))
+}
+
+/// Infers the window's monitor when its native scale is missing. Compares overlaps and distances in the window's
+/// reported points, testing each monitor at the scale the window would have on that monitor.
+#[doc(hidden)]
+pub fn monitor_of_points(monitors: &[Monitor], window: Rect, zoom: f32) -> Option<&Monitor> {
+    monitor_of_in(monitors, window, |monitor| {
+        let scale = monitor.scale * zoom;
+        (scale.is_finite() && scale > 0.0).then(|| monitor.points_at(scale))
+    })
+}
+
+fn monitor_of_in(monitors: &[Monitor], window: Rect, bounds: impl Fn(&Monitor) -> Option<Rect>) -> Option<&Monitor> {
+    let score = |area: Rect| {
+        let overlap = window.intersect(area);
+        let shown = overlap.width().max(0.0) * overlap.height().max(0.0);
+        let across = (area.min.x - window.max.x).max(window.min.x - area.max.x).max(0.0);
+        let down = (area.min.y - window.max.y).max(window.min.y - area.max.y).max(0.0);
+        (shown, across * across + down * down)
     };
     monitors
         .iter()
         .filter(|monitor| monitor.size_px.iter().all(|v| *v > 0))
-        .max_by(|a, b| shown(a).total_cmp(&shown(b)).then_with(|| gap(b).total_cmp(&gap(a))))
+        .filter_map(|monitor| bounds(monitor).map(|area| (monitor, score(area))))
+        .max_by(|(_, (shown_a, gap_a)), (_, (shown_b, gap_b))| shown_a.total_cmp(shown_b).then_with(|| gap_b.total_cmp(gap_a)))
+        .map(|(monitor, _)| monitor)
 }
 
 /// Where a window of `size` opens after the one at `previous`: one `step` right and down. An axis on which that
