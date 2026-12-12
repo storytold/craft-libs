@@ -750,8 +750,9 @@ mod alpha_decode_tests {
         assert!(decode_alpha(&compact, AlphaType::Bits16, &mut out, width * 16).is_err());
     }
 
-    /// Whole frame: a 4444 frame whose height is not a multiple of 16, with the bottom row's
-    /// alpha recoded for its visible lines only, decodes to the same alpha as the 16-line coding.
+    /// Whole frame: a 4444 frame whose height is not a multiple of 16 decodes identically whether
+    /// the bottom row's alpha is coded for its visible lines only (RDD 36 §5.3, as produced by
+    /// `Encoder`) or padded out to all 16 macroblock lines.
     #[test]
     fn bottom_row_alpha_coded_for_visible_lines_only_decodes() {
         use crate::prores::header::row_slice_widths;
@@ -768,9 +769,10 @@ mod alpha_decode_tests {
         let cfg = EncoderConfig { threads: false, ..EncoderConfig::new(Profile::P4444, w as u32, h as u32) };
         let frame = Encoder::with_config(cfg).encode(&src).unwrap();
         let opts = DecodeOptions { bit_depth: Some(16), threads: false };
-        let full = decode_frame_with(&frame, &opts).unwrap();
+        let compact = decode_frame_with(&frame, &opts).unwrap();
+        assert_eq!(compact.alpha, src.alpha);
 
-        // Rebuild the frame with the bottom row's alpha coded for its 8 visible lines.
+        // Rebuild the frame with the bottom row's alpha padded out to all 16 macroblock lines.
         let (hdr, off, _) = FrameHeader::parse(&frame).unwrap();
         assert_eq!((hdr.width as usize, hdr.height as usize), (w, h));
         let ph = PictureHeader::parse(&frame[off..]).unwrap();
@@ -785,16 +787,16 @@ mod alpha_decode_tests {
             slices.push(frame[pos..pos + size].to_vec());
             pos += size;
         }
-        let visible = h - 16 * (rows - 1);
-        let alpha = full.alpha.as_ref().unwrap();
+        let alpha = compact.alpha.as_ref().unwrap();
         let mut mb_x = 0;
         for (k, &mbs) in widths.iter().enumerate() {
             let s = &mut slices[(rows - 1) * widths.len() + k];
             let keep = (s[0] >> 3) as usize + be16(s, 2) + be16(s, 4) + be16(s, 6);
             let mut vals = Vec::new();
-            for y in 0..visible {
+            for y in 0..16 {
+                let sy = ((rows - 1) * 16 + y).min(h - 1);
                 for x in mb_x * 16..(mb_x + mbs) * 16 {
-                    vals.push(u32::from(alpha[((rows - 1) * 16 + y) * w + x.min(w - 1)]));
+                    vals.push(u32::from(alpha[sy * w + x.min(w - 1)]));
                 }
             }
             s.truncate(keep);
@@ -803,22 +805,22 @@ mod alpha_decode_tests {
             s.extend(coded.finish());
             mb_x += mbs;
         }
-        let mut compact = frame[..off + ph.header_size].to_vec();
+        let mut padded = frame[..off + ph.header_size].to_vec();
         let picture_size = ph.header_size + 2 * n + slices.iter().map(Vec::len).sum::<usize>();
-        compact[off + 1..off + 5].copy_from_slice(&(picture_size as u32).to_be_bytes());
+        padded[off + 1..off + 5].copy_from_slice(&(picture_size as u32).to_be_bytes());
         for s in &slices {
-            compact.extend_from_slice(&(s.len() as u16).to_be_bytes());
+            padded.extend_from_slice(&(s.len() as u16).to_be_bytes());
         }
         for s in &slices {
-            compact.extend_from_slice(s);
+            padded.extend_from_slice(s);
         }
-        let total = compact.len() as u32;
-        compact[..4].copy_from_slice(&total.to_be_bytes());
-        assert_ne!(compact, frame, "the bottom row is coded differently");
+        let total = padded.len() as u32;
+        padded[..4].copy_from_slice(&total.to_be_bytes());
+        assert_ne!(padded, frame, "the bottom row is coded differently");
 
-        let decoded = decode_frame_with(&compact, &opts).unwrap();
-        assert_eq!(decoded.alpha, full.alpha);
-        assert_eq!(decoded.y, full.y);
+        let full = decode_frame_with(&padded, &opts).unwrap();
+        assert_eq!(compact.alpha, full.alpha);
+        assert_eq!(compact.y, full.y);
     }
 
     #[test]
