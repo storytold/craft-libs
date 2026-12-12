@@ -90,6 +90,7 @@ craft-scopes = { path = "crates/scopes" }
 craft-color-ui = { path = "crates/color-ui" }
 craft-color-transform = { path = "crates/color-transform" }
 craft-frame = { path = "crates/frame" }
+craft-preview-policy = { path = "crates/preview-policy" }
 craft-crs = { path = "crates/crs" }
 craft-crw = { path = "crates/crw" }
 craft-csv = { path = "crates/csv" }

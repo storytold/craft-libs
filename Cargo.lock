@@ -1880,6 +1880,7 @@ dependencies = [
  "craft-prc",
  "craft-prepress",
  "craft-press-print",
+ "craft-preview-policy",
  "craft-print",
  "craft-proof",
  "craft-proto",
@@ -4047,6 +4048,13 @@ dependencies = [
  "craft-prepress",
  "craft-print",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-preview-policy"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
