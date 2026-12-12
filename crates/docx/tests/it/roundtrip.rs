@@ -2786,8 +2786,13 @@ fn assert_bibliography_parts(bytes: &[u8]) {
 
     let mut ct_xml = String::new();
     std::io::Read::read_to_string(&mut zip.by_name("[Content_Types].xml").unwrap(), &mut ct_xml).unwrap();
-    assert!(ct_xml.contains("PartName=\"/customXml/item1.xml\""), "{ct_xml}");
-    assert!(ct_xml.contains("PartName=\"/customXml/itemProps1.xml\""), "{ct_xml}");
+    assert!(ct_xml.contains(r#"<Default Extension="xml" ContentType="application/xml"/>"#), "{ct_xml}");
+    assert!(!ct_xml.contains(r#"PartName="/customXml/item1.xml""#), "{ct_xml}");
+    assert!(
+        ct_xml
+            .contains(r#"PartName="/customXml/itemProps1.xml" ContentType="application/vnd.openxmlformats-officedocument.customXmlProperties+xml""#),
+        "{ct_xml}"
+    );
 
     let mut item_xml = String::new();
     std::io::Read::read_to_string(&mut zip.by_name("customXml/item1.xml").unwrap(), &mut item_xml).unwrap();
