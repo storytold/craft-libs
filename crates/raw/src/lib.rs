@@ -20,6 +20,8 @@
 //!
 //! # Formats
 //!
+//! The `iiq` feature reads Phase One and Leaf RawC files (uncompressed, L, S, Sv2 and 16-bit encoding 8).
+//!
 //! One module and one Cargo feature per maker or container family:
 //!
 //! | Feature | Formats |
@@ -104,6 +106,8 @@ pub mod dng_lines;
 pub mod dng_metadata;
 #[allow(dead_code)]
 mod huffman;
+#[cfg(feature = "iiq")]
+mod iiq;
 #[cfg(feature = "jxl")]
 mod jxl;
 pub mod kelvin;
@@ -385,8 +389,10 @@ pub enum RawFormat {
     Erf,
     /// Mamiya MEF: an uncompressed 12-bit packed CFA sub-IFD (`vendor::mef`).
     Mef,
-    /// Another TIFF-based raw (3FR, IIQ, ERF, KDC, DCR, MOS, …).
+    /// Another TIFF-based raw (3FR, ERF, KDC, DCR, MOS, …).
     OtherTiff,
+    /// Phase One or Leaf IIQ (RawC directory).
+    Iiq,
 }
 
 impl RawFormat {
@@ -400,6 +406,7 @@ impl RawFormat {
             || (self == RawFormat::Mrw && cfg!(feature = "mrw"))
             || (self == RawFormat::Erf && cfg!(feature = "erf"))
             || (self == RawFormat::Mef && cfg!(feature = "mef"))
+            || (self == RawFormat::Iiq && cfg!(feature = "iiq"))
             || (self == RawFormat::Cr2 && cfg!(feature = "cr2"))
             || (matches!(self, RawFormat::Nef | RawFormat::Nrw) && cfg!(feature = "nef"))
             || (self == RawFormat::Rw2 && cfg!(feature = "rw2"))
@@ -414,6 +421,9 @@ impl RawFormat {
 
 /// Recognise a raw file from its first bytes / TIFF structure.
 pub fn probe(bytes: &[u8]) -> Option<RawFormat> {
+    if bytes.starts_with(b"II*\0") && bytes.get(8..16) == Some(b"IIIICwaR") {
+        return Some(RawFormat::Iiq);
+    }
     if bytes.len() >= 12 && &bytes[4..12] == b"ftypcrx " {
         return Some(RawFormat::Cr3);
     }
@@ -717,6 +727,8 @@ fn decode_format(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawImage> 
         RawFormat::Erf => erf::decode(bytes, mode, limits),
         #[cfg(feature = "mef")]
         RawFormat::Mef => mef::decode(bytes, mode, limits),
+        #[cfg(feature = "iiq")]
+        RawFormat::Iiq => iiq::decode(bytes, mode, limits),
         #[cfg(feature = "cr2")]
         RawFormat::Cr2 => cr2::decode(bytes, mode, limits),
         #[cfg(feature = "nef")]

@@ -414,7 +414,11 @@ fn preview_covering(bytes: &[u8], min_edge: Option<u32>, jpeg_only: bool) -> Opt
     let best = best.or_else(|| {
         format
             .filter(|f| {
-                !f.is_supported() || matches!(f, crate::RawFormat::Erf | crate::RawFormat::Orf | crate::RawFormat::Cr2 | crate::RawFormat::Dng)
+                !f.is_supported()
+                    || matches!(
+                        f,
+                        crate::RawFormat::Iiq | crate::RawFormat::Erf | crate::RawFormat::Orf | crate::RawFormat::Cr2 | crate::RawFormat::Dng
+                    )
             })
             .and_then(|_| scan_for_jpeg(bytes))
     });
