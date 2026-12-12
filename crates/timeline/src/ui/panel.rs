@@ -14,7 +14,7 @@ use super::stack::{
     HeaderColumns, LANE, LOCK, MUTE, MovePointer, MoveTarget, NAME, OUTPUT, RowGeom, SOLO, SOURCE_PATCH, SYNC_LOCK, Side, TARGET, TrackEvent,
     TrackRow, TrackSizes, TrackStack, Tracks, resolve_move, set_event,
 };
-use super::transition::{TransitionEdit, TransitionInfo};
+use super::transition::{TransitionContent, TransitionEdit, TransitionInfo};
 use super::value_line::ValueLineEdit;
 use super::view::{MOVE_CAPTURE, Overlay, TimeAxis, TimelineLook, TimelineView, TimelineWords, WheelScroll, time_axis};
 use super::{DragEvent, LabelPalette, TimecodeField, label_palette, marked_edges, marked_range};
@@ -280,7 +280,8 @@ pub struct TimelineToolbar {
 /// [`HeaderColumns`] of every [`TrackStack`]: the colour strip, the name column and the switches some track has. The name
 /// column is as wide as the widest track name until the user drags it (the headers' whole width,
 /// [`TimelineEdit::HeaderWidth`], kept as `header_width`), and the headers are never narrower than the timecode and the toolbar over them. The lanes paint
-/// their clips' content through [`content`](Self::content).
+/// their clips' content through [`content`](Self::content), and an app may paint the transitions itself through
+/// [`transition_content`](Self::transition_content).
 ///
 /// Input: the wheel, the pinch and the keys of [`TimelineView`]; the colour strip of a header opens the label menu; the
 /// Menu key and Shift+F10 report [`TimelineEdit::ContextMenu`] for the selection's last clip, else the first targeted
@@ -317,6 +318,9 @@ pub struct Timeline<'a, M: TimelineModel> {
     /// Paints each clip's content into its body rect (waveforms, thumbnails).
     #[prop(func = "Fn(&craft_ui::primitives::ContentPainterCx<'_>, &super::clips::ClipFace, egui::Rect, &ClipInfo<'_>)")]
     content: Option<ClipContent<'a>>,
+    /// Paints each transition in place of the panel's own box.
+    #[prop(func = "Fn(&craft_ui::primitives::ContentPainterCx<'_>, &super::transition::TransitionPlace, &TransitionInfo)")]
+    transition_content: Option<TransitionContent<'a>>,
     /// What a plain wheel over the time area scrolls.
     #[prop]
     wheel_scroll: WheelScroll,
@@ -399,6 +403,7 @@ impl<'a, M: TimelineModel> Timeline<'a, M> {
             header_width: None,
             divider: None,
             content: None,
+            transition_content: None,
             wheel_scroll: WheelScroll::Tracks,
             toolbar_lead: None,
             render_bar: &[],
@@ -771,6 +776,7 @@ struct Panes<'p, 'a> {
     tool: TimelineTool,
     no_modifier_trims: bool,
     content: Option<&'p ClipContent<'a>>,
+    transition_content: Option<&'p TransitionContent<'a>>,
     /// The clips of each of the model's tracks, by its place in the model's tracks.
     clips: &'p [Vec<ClipInfo<'p>>],
     /// The transitions of each track, by its place.
@@ -853,6 +859,10 @@ impl Panes<'_, '_> {
                 .lines(&clip_line, self.track_lines[index].clone());
             let lane = match self.content {
                 Some(content) => lane.content(content.clone()),
+                None => lane,
+            };
+            let lane = match self.transition_content {
+                Some(content) => lane.transition_content(content.clone()),
                 None => lane,
             };
             let lane = if track.kind == TrackKind::Caption { lane.fill(ClipFill::Caption).output_off(track.enabled == Some(false)) } else { lane };
@@ -1164,6 +1174,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             header_width,
             divider,
             content,
+            transition_content,
             wheel_scroll,
             toolbar_lead,
             render_bar,
@@ -1246,6 +1257,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 tool,
                 no_modifier_trims,
                 content: content.as_ref(),
+                transition_content: transition_content.as_ref(),
                 clips: &clips,
                 transitions: &transitions,
                 through_edits: &through_edits,

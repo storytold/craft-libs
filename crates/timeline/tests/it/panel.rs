@@ -56,6 +56,9 @@ struct Item(&'static str);
 /// The clip faces a `ClipContent` was handed, by clip.
 type Faces = Rc<RefCell<Vec<(ClipId, ClipFace)>>>;
 
+/// The transitions a `TransitionContent` was handed, with where each stands.
+type Places = Rc<RefCell<Vec<(craft_timeline::ui::TransitionPlace, craft_timeline::ui::TransitionInfo)>>>;
+
 struct Sequence {
     tracks: Vec<(TrackId, TrackKind, String)>,
     master: Option<f32>,
@@ -95,6 +98,8 @@ struct Sequence {
     span_drops: bool,
     /// Where the panel's content painter records the faces it is handed.
     faces: Option<Faces>,
+    /// Where the panel's transition painter records what it is handed; `None` leaves the panel's own boxes.
+    places: Option<Places>,
     /// The host's own automation parts for switch columns (`Timeline::switch_parts`).
     switch_parts: Vec<(ColumnKey, &'static str)>,
     /// The rows and the axis of the latest pass that ran the panel's body.
@@ -227,7 +232,7 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
             .show(ui);
     }
     let (tool, no_modifier_trims, drops, faces) = (sequence.tool, sequence.no_modifier_trims, sequence.drops, sequence.faces.clone());
-    let switch_parts = sequence.switch_parts.clone();
+    let (switch_parts, places) = (sequence.switch_parts.clone(), sequence.places.clone());
     let (lead, span_drops, snap) = (sequence.lead, sequence.span_drops, sequence.snap);
     // Keyed as a host keys it, so each track row carries its track key.
     let mut timeline = Timeline::new("Timeline", &mut *sequence)
@@ -238,6 +243,9 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
         .switch_parts(switch_parts);
     if let Some(faces) = faces {
         timeline = timeline.content(move |_, face, _, clip| faces.borrow_mut().push((clip.id, face.clone())));
+    }
+    if let Some(places) = places {
+        timeline = timeline.transition_content(move |_, place, info| places.borrow_mut().push((*place, info.clone())));
     }
     if lead {
         timeline = timeline.toolbar_lead(|ui: &mut Ui| vec![Button::new("Nest").automation_key("timeline.nest").show(ui).response]);
@@ -326,6 +334,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         drops: false,
         span_drops: false,
         faces: None,
+        places: None,
         switch_parts: Vec::new(),
         rows: Vec::new(),
         axis: None,
@@ -1583,6 +1592,44 @@ fn a_transition_ends_resize_cursor_holds_through_its_drag_and_goes_on_release() 
     panel.fixture.release_at(to);
     panel.fixture.frame(Vec::new());
     assert_ne!(panel.fixture.cursor_icon(), resize, "the cursor goes with the button");
+}
+
+/// An app's transition painter draws each transition in place of the panel's own box, where a drag shows it, and is told
+/// the whole span of one that runs out of view.
+#[trial]
+fn an_apps_transition_painter_replaces_the_panels_box() {
+    let mut panel = panel();
+    let transition = craft_timeline::ui::TransitionInfo::new(1, span(4.0, 8.0), secs(6.0)).name("Dissolve").selected(true);
+    panel.set(|sequence| sequence.transitions = vec![transition]);
+    let named = |panel: &Panel| panel.fixture.texts().iter().any(|text| text.text.contains("Dissolve"));
+    assert!(named(&panel), "premise: the panel's own box shows the name");
+
+    let places = Places::default();
+    panel.set(|sequence| sequence.places = Some(places.clone()));
+    let last = || places.borrow().last().cloned().expect("the painter runs");
+    let node = keyed_target(&panel.fixture, "timeline.transition.1");
+    let (place, info) = last();
+    assert!(!named(&panel), "nothing of the panel's own box is left");
+    assert!(info.selected, "the painter is handed the transition as it is");
+    assert!((place.span.left() - node.rect.left()).abs() < 0.5 && (place.span.right() - node.rect.right()).abs() < 0.5, "{place:?}");
+    assert_eq!(place.visible, place.span, "all of it is in view");
+    assert!((place.cut - place.span.center().x).abs() < 0.5, "the cut is in the middle: {place:?}");
+
+    let end = keyed_target(&panel.fixture, "timeline.transition.1.out").rect.center();
+    let by = Vec2::new(-place.span.width() / 4.0, 0.0);
+    panel.fixture.drag_hold_at(end, by);
+    let dragged = last().0;
+    assert!((dragged.span.left() - place.span.left()).abs() < 0.5, "the other end stays");
+    assert!(dragged.span.right() < place.span.right() - 1.0, "the end follows the drag: {dragged:?}");
+    panel.escape();
+    panel.fixture.release_at(end + by);
+
+    let zoom = panel.sequence.borrow().view.points_per_second;
+    panel.set(|sequence| sequence.view = TimeView::new(secs(5.5), zoom));
+    panel.fixture.settle();
+    let cut_off = last().0;
+    assert!(cut_off.span.left() < cut_off.visible.left(), "it runs out of view: {cut_off:?}");
+    assert!((cut_off.span.width() - place.span.width()).abs() < 0.5, "and keeps its whole span");
 }
 
 /// A held move reports an update when it changes, not in every frame it rests: a host that redraws on each update

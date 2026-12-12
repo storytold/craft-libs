@@ -27,7 +27,7 @@ use craft_ui::runtime::env::{Label, WordSet as _};
 use craft_ui::style::{ComponentStyle, DataColor, Stateful, States, StyleColor, StyleCx, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2};
 
-use super::transition::{TransitionInfo, TransitionSpanEvents, TransitionSpans};
+use super::transition::{TransitionContent, TransitionInfo, TransitionSpanEvents, TransitionSpans};
 use super::value_line::{ValueLine, ValueLineEdit, ValueLineLook};
 use super::view::{TimelineLook, TimelineWords, time_axis};
 use super::{TimeAxis, label_palette};
@@ -791,6 +791,9 @@ pub struct ClipLane<'a> {
     /// The transitions over the lane's cuts, run by [`TransitionSpans`] with the lane's snap targets.
     #[prop]
     transitions: &'a [TransitionInfo],
+    /// Paints a transition in place of the lane's own box.
+    #[prop]
+    transition_content: Option<TransitionContent<'a>>,
     /// The clips whose start is a through edit: each is marked at its start, and with a panel key is a node keyed
     /// `<key>.throughEdit.<id>`.
     #[prop]
@@ -837,6 +840,7 @@ impl<'a> ClipLane<'a> {
             track_label: None,
             fill: ClipFill::Label,
             content: None,
+            transition_content: None,
             edit_points: &[],
             gap: None,
             in_out: None,
@@ -908,7 +912,7 @@ impl<'a> ClipLane<'a> {
 
     /// The transition spans, with the lane's snap targets.
     fn spans(&self) -> TransitionSpans<'a> {
-        TransitionSpans::new(self.transitions).snap(self.snap)
+        TransitionSpans::new(self.transitions).snap(self.snap).content(self.transition_content.clone())
     }
 
     /// The transition occupies the lower part of a clip row, leaving the name and edge-grab band above it.

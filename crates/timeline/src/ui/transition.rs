@@ -4,6 +4,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use craft_behavior::{
@@ -12,7 +13,7 @@ use craft_behavior::{
 use craft_ui::contract::{
     Access, Component, ContentPainter, Cx, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Remember as _, Role,
 };
-use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
+use craft_ui::primitives::{ContentPainterCx, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
@@ -151,6 +152,33 @@ impl TransitionInfo {
     }
 }
 
+/// Where a transition the app paints itself stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct TransitionPlace {
+    /// The transition's whole span, also where it runs out of view.
+    pub span: Rect,
+    /// The part of it in the lane (clip the painter to it).
+    pub visible: Rect,
+    /// Where the cut is.
+    pub cut: f32,
+}
+
+type TransitionContentFn<'a> = Rc<dyn Fn(&ContentPainterCx<'_>, &TransitionPlace, &TransitionInfo) + 'a>;
+
+/// Paints a transition in place of the lane's own box: called with the painter, the [`TransitionPlace`] and the
+/// transition, where a drag shows it. All of it is the painter's: the fill, the outline of a selected one
+/// ([`TransitionInfo::selected`]) and of a copy's ghost ([`TransitionInfo::copy`]), and the name.
+#[derive(Clone)]
+pub struct TransitionContent<'a>(TransitionContentFn<'a>);
+
+impl<'a> TransitionContent<'a> {
+    /// The content that `paint` draws.
+    pub fn new(paint: impl Fn(&ContentPainterCx<'_>, &TransitionPlace, &TransitionInfo) + 'a) -> Self {
+        TransitionContent(Rc::new(paint))
+    }
+}
+
 /// What a drag of a transition reports.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -196,6 +224,7 @@ pub struct TransitionSpans<'a> {
     lane: bool,
     roll_enabled: bool,
     face: TransitionFace,
+    content: Option<TransitionContent<'a>>,
 }
 
 const A: PartKey = PartKey::new("a");
@@ -274,7 +303,7 @@ fn dragged(info: &TransitionInfo, drag: &Drag, x: f32, axis: &TimeAxis, snap: Op
 impl<'a> TransitionSpans<'a> {
     /// The spans of `transitions`.
     pub fn new(transitions: &'a [TransitionInfo]) -> Self {
-        Self { transitions, snap: None, lane: false, roll_enabled: true, face: TransitionFace::Crossed }
+        Self { transitions, snap: None, lane: false, roll_enabled: true, face: TransitionFace::Crossed, content: None }
     }
 
     fn face(mut self, face: TransitionFace) -> Self {
@@ -285,6 +314,12 @@ impl<'a> TransitionSpans<'a> {
     /// The snap targets of the drags; `None` turns snapping off.
     pub fn snap(mut self, targets: Option<&'a SnapTargets>) -> Self {
         self.snap = targets;
+        self
+    }
+
+    /// What paints each transition; `None` draws the lane's own box.
+    pub fn content(mut self, content: Option<TransitionContent<'a>>) -> Self {
+        self.content = content;
         self
     }
 
@@ -497,12 +532,21 @@ impl<'a> TransitionSpans<'a> {
             if let Some(drag) = preview.as_ref().filter(|drag| drag.transition == info.id && !info.copy) {
                 match &drag.now {
                     Some(TransitionEdit::Span { span, .. }) => shown.span = *span,
-                    Some(TransitionEdit::Roll { delta, .. }) => shown.span = TimeRange::new(info.span.start + *delta, info.span.duration),
+                    Some(TransitionEdit::Roll { delta, .. }) => {
+                        shown.span = TimeRange::new(info.span.start + *delta, info.span.duration);
+                        shown.cut = info.cut + *delta;
+                    }
                     _ => {}
                 }
             }
-            let rect = span_rect(&shown, row, axis).intersect(row);
+            let span = span_rect(&shown, row, axis);
+            let rect = span.intersect(row);
             if !rect.is_positive() {
+                continue;
+            }
+            if let Some(content) = &self.content {
+                let place = TransitionPlace { span, visible: rect, cut: axis.x_of(shown.cut, row.left()) };
+                (content.0)(&ui.content_painter(cx), &place, &shown);
                 continue;
             }
             if self.face == TransitionFace::Outlined {
