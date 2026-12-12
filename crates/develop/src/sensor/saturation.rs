@@ -87,8 +87,19 @@ fn terminal_spike(hist: &[[u32; 4]], phase: usize, lo: usize, hi: usize, minimum
                 occupied += u64::from(bin[phase] != 0);
             }
             let peak = u64::from(count);
-            if peak * window as u64 >= 16 * below && peak * occupied >= 4 * below && hist[..code - window].iter().any(|bin| bin[phase] != 0) {
-                return Some(code as u16);
+            let lower = &hist[..code - window];
+            if peak * window as u64 >= 16 * below && peak * occupied >= 4 * below && lower.iter().any(|bin| bin[phase] != 0) {
+                // A sparse staircase can leave the entire window empty.
+                // Extend the occupied-bin comparison downwards until it
+                // includes at least four populated levels.
+                let needed = 4usize.saturating_sub(occupied as usize);
+                for n in lower.iter().rev().map(|bin| bin[phase]).filter(|&n| n != 0).take(needed) {
+                    below += u64::from(n);
+                    occupied += 1;
+                }
+                if occupied >= 4 && peak * occupied >= 4 * below {
+                    return Some(code as u16);
+                }
             }
         }
         above += count;

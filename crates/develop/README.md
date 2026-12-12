@@ -62,6 +62,8 @@ samples are not remapped.
 For integer Bayer DNGs with a fallback white level, full and binned development look for
 a sharp peak near the top of each site's observed range. When all four sites agree on a
 ceiling well below the default, samples at or above their site's peak enter highlight
-handling at normalized white. Lower samples keep their original exposure. This estimate
+handling at normalized white after second-stage corrections. A peak must stand out
+against at least four populated lower levels, even for coarsely quantized data.
+Lower samples keep their original exposure. This estimate
 uses the active area and leaves the source buffer and levels intact. Explicit white levels,
 linearization tables and nonempty first-stage opcode lists bypass the estimate.

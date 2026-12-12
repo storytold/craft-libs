@@ -271,6 +271,10 @@ mod tests {
             let (x, y) = (i % 128, i / 128);
             *v = if (32..96).contains(&x) && (32..96).contains(&y) { [2959, 2972, 2989, 2980][(y % 2) * 2 + x % 2] } else { 200 + (i % 2101) as u16 };
         }
+        // One code below each site's ceiling, including values above
+        // the lowest site's peak. All four must retain their exposure.
+        data[2..4].copy_from_slice(&[2958, 2971]);
+        data[130..132].copy_from_slice(&[2988, 2979]);
         data[0] = 4095; // one hot pixel is not the sensor saturation point
         raw.data = RawData::U16(data);
         let options = craft_raw::DngWriteOptions { compression: craft_raw::DngCompression::Lj92 { tile: 64 }, ..Default::default() };
@@ -300,10 +304,48 @@ mod tests {
         assert!(original.data[64 * 128 + 64] < 0.75);
         assert_eq!(adjusted.data[64 * 128 + 64], 1.);
         for i in 0..128 * 128 {
-            if original.data[i] < 0.7 {
+            if !(32..96).contains(&(i % 128)) || !(32..96).contains(&(i / 128)) {
                 assert_eq!(adjusted.data[i], original.data[i]);
             }
         }
+    }
+
+    #[test]
+    fn sparse_staircase_has_no_terminal_spike() {
+        let mut bytes = plateau_dng();
+        omit_white_level(&mut bytes);
+        let mut raw = craft_raw::decode(&bytes).unwrap();
+        // Eight equally populated steps. Adjacent levels are farther apart
+        // than the local histogram window, even at the brightest step.
+        raw.data = RawData::U16((0..128 * 128).map(|i| 200 + ((i % 128) / 16) as u16 * 400).collect());
+        let mut tagged = raw.clone();
+        tagged.level_sources.white = craft_raw::LevelSource::Metadata;
+        assert_eq!(raw.normalized().unwrap().data[127], tagged.normalized().unwrap().data[127]);
+        assert!(raw.normalized().unwrap() == tagged.normalized().unwrap());
+        assert_eq!(raw.develop_binned_masked(2, 0.99).unwrap().unwrap().1, vec![0; 64 * 64]);
+    }
+
+    #[test]
+    fn list_two_scaling_preserves_sensor_clipping_and_unclipped_exposure() {
+        use craft_raw::opcodes::Area;
+
+        let mut bytes = plateau_dng();
+        omit_white_level(&mut bytes);
+        let mut raw = craft_raw::decode(&bytes).unwrap();
+        let area = Area { top: 0, left: 0, bottom: 128, right: 128, plane: 0, planes: 1, row_pitch: 1, col_pitch: 1 };
+        raw.opcodes.list2.push(Opcode::MapPolynomial { area, coefficients: vec![0., 0.5] });
+        let mut tagged = raw.clone();
+        tagged.level_sources.white = craft_raw::LevelSource::Metadata;
+        let original = tagged.normalized().unwrap();
+        let adjusted = raw.normalized().unwrap();
+        assert_eq!(adjusted.data[64 * 128 + 64], 1.);
+        for i in 0..128 * 128 {
+            if raw.data.get(i) < 2959. {
+                assert_eq!(adjusted.data[i], original.data[i]);
+            }
+        }
+        let (_, mask) = raw.develop_binned_masked(2, 0.99).unwrap().unwrap();
+        assert_eq!(mask[32 * 64 + 32], 7);
     }
 
     #[test]
@@ -352,6 +394,15 @@ mod tests {
         raw.format = RawFormat::Nef;
         unchanged(&raw);
         raw.format = RawFormat::Dng;
+        raw.opcodes.list1.push(Opcode::MapPolynomial {
+            area: craft_raw::opcodes::Area { top: 0, left: 0, bottom: 128, right: 128, plane: 0, planes: 1, row_pitch: 1, col_pitch: 1 },
+            coefficients: vec![0., 1.],
+        });
+        unchanged(&raw);
+        raw.opcodes.list1.clear();
+        raw.linearization_table = Some((0..4096).collect());
+        unchanged(&raw);
+        raw.linearization_table = None;
         raw.data = RawData::F32((0..128 * 128).map(|i| raw.data.get(i)).collect());
         unchanged(&raw);
     }
