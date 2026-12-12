@@ -2256,6 +2256,47 @@ fn a_flat_header_keeps_dialog_content_in_place_and_its_close_keyboard_operable()
     assert!(!is_open.get(), "the footer OK button still closes the dialog");
 }
 
+#[trial]
+fn measuring_a_flat_dialog_frame_does_not_hide_its_ruled_divider() {
+    use craft_behavior::Proposal;
+    use craft_ui::dialog::{DialogFrame, DialogHeaderLook};
+    use craft_ui::runtime::env::{Env, with_env};
+
+    let has_rule = |look, measure_flat| {
+        let mut fixture = Fixture::new(move |ui| {
+            let mut frame = DialogFrame::new("Grid");
+            let body = |ui: &mut Ui, _: &mut craft_ui::contract::BodyCx<'_>| {
+                Text::new("Snap to grid").show(ui);
+            };
+            if measure_flat {
+                let flat = with_env(
+                    ui,
+                    |scope| {
+                        scope.values.set(DialogHeaderLook::Flat);
+                    },
+                    |ui| Env::of(ui),
+                );
+                let _ = frame.measure_with_env(ui.ctx(), &flat, Proposal::Ideal, body);
+            }
+            frame.show(ui, body);
+        });
+        fixture.root_value(look).settle();
+        let title = fixture.by_role(Role::HEADING)[0].rect;
+        let body = fixture.by_label("Snap to grid").expect("the body text").rect;
+        fixture.frame_shapes().iter().any(|shape| {
+            let bounds = shape.visual_bounding_rect();
+            bounds.is_positive()
+                && bounds.height() <= 2.5
+                && bounds.width() >= title.width() / 2.0
+                && bounds.top() >= title.bottom() - 0.5
+                && bounds.bottom() < body.top()
+        })
+    };
+    assert!(!has_rule(DialogHeaderLook::Flat, false), "the flat frame hides its divider");
+    assert!(has_rule(DialogHeaderLook::Ruled, false), "a fresh ruled frame paints its divider");
+    assert!(has_rule(DialogHeaderLook::Ruled, true), "the ruled frame still paints its divider after flat measurement");
+}
+
 /// The rects of a Save / Don't Save / Cancel dialog's buttons on Linux and the dialog's, with the app's
 /// `DialogFooterLook` when `look` names one, and the variants its buttons show.
 fn start_footer(look: Option<craft_ui::sections::DialogFooterLook>) -> (Rect, [Rect; 3], Vec<craft_theme::Variant>) {

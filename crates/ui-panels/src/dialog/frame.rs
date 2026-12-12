@@ -186,10 +186,10 @@ pub(crate) fn adapt_header(props: &mut ContainerProps, env: &crate::runtime::env
         && !header.inline
         && header.fill.is_none()
     {
-        match env.get::<DialogHeaderLook>() {
-            DialogHeaderLook::Ruled => {}
-            DialogHeaderLook::Band => header.gap = Some(Gap::Row),
-            DialogHeaderLook::Flat => header.hide_rule = true,
+        let look = env.get::<DialogHeaderLook>();
+        header.hide_rule = look == DialogHeaderLook::Flat;
+        if look == DialogHeaderLook::Band {
+            header.gap = Some(Gap::Row);
         }
     }
 }
