@@ -88,7 +88,9 @@ fn decode_ccitt(data: &[u8], p: &CcittParams, max_rows: u32) -> Result<Vec<u8>, 
         columns,
         rows,
         end_of_block: p.end_of_block,
-        end_of_line: p.end_of_line,
+        // The codes in the data decide: `read_eol_if_available` finds them when the data starts
+        // with one, and `/EndOfLine` alone doesn't make rows delimited by codes they don't hold.
+        end_of_line: false,
         // Group 3 rows on bytes may have end-of-line codes whatever `end_of_line` says (the filter
         // always accepts them), with the fill starting each code on a byte or ending it on one (T.4's
         // fill, as TIFF writes it). Read unaligned, the codes mark the rows either way; without
@@ -98,9 +100,9 @@ fn decode_ccitt(data: &[u8], p: &CcittParams, max_rows: u32) -> Result<Vec<u8>, 
         encoding: match p.k {
             ..0 => hayro_ccitt::EncodingMode::Group4,
             0 => hayro_ccitt::EncodingMode::Group3_1D,
-            k => hayro_ccitt::EncodingMode::Group3_2D { k: u32::try_from(k).unwrap_or(u32::MAX) },
+            _ => hayro_ccitt::EncodingMode::Group3_2D,
         },
-        invert_black: false,
+        strict: false,
     };
     // u32 to usize: wasm32 and up have at least 32-bit usize.
     let mut out = Rows::new(columns as usize, rows as usize, p.black_is_1);
@@ -202,9 +204,9 @@ pub fn decode_ccitt_raw(data: &[u8], p: &CcittParams, max_rows: u32) -> Result<C
         encoding: match p.k {
             ..0 => hayro_ccitt::EncodingMode::Group4,
             0 => hayro_ccitt::EncodingMode::Group3_1D,
-            k => hayro_ccitt::EncodingMode::Group3_2D { k: u32::try_from(k).unwrap_or(u32::MAX) },
+            _ => hayro_ccitt::EncodingMode::Group3_2D,
         },
-        invert_black: false,
+        strict: false,
     };
     let mut out = Rows::new(columns as usize, rows as usize, p.black_is_1);
     let (bytes_consumed, error) = match hayro_ccitt::decode(data, &mut out, &mut hayro_ccitt::DecoderContext::new(settings)) {
@@ -268,13 +270,21 @@ impl Rows {
 }
 
 impl hayro_ccitt::Decoder for Rows {
-    fn push_pixel(&mut self, white: bool) {
-        self.push(white, 1);
-    }
-    fn push_pixel_chunk(&mut self, white: bool, chunks: u32) {
-        self.push(white, (chunks as usize).saturating_mul(8));
-    }
-    fn next_line(&mut self) {
+    fn push_row(&mut self, changes: &[u32]) {
+        // A row starts white; each change (strictly ascending, below `columns`) swaps the colour.
+        let mut x = 0usize;
+        let mut white = true;
+        for &change in changes {
+            let change = (change as usize).clamp(x, self.columns);
+            if change > x {
+                self.push(white, change - x);
+                x = change;
+            }
+            white = !white;
+        }
+        if x < self.columns {
+            self.push(white, self.columns - x);
+        }
         self.end_row();
     }
 }
@@ -321,17 +331,19 @@ mod tests {
 
     /// The rows decoded by an independent decoder (`hayro-ccitt`), as 1 for white and 0 for black.
     pub(crate) fn decode(data: &[u8], columns: u32, rows: u32) -> Vec<Vec<bool>> {
-        struct Rows(Vec<Vec<bool>>, Vec<bool>, usize);
+        struct Rows(Vec<Vec<bool>>, usize);
         impl hayro_ccitt::Decoder for Rows {
-            fn push_pixel(&mut self, white: bool) {
-                self.1.push(white);
-            }
-            fn push_pixel_chunk(&mut self, white: bool, chunks: u32) {
-                self.1.extend(std::iter::repeat_n(white, chunks as usize * 8));
-            }
-            fn next_line(&mut self) {
-                let mut row = std::mem::take(&mut self.1);
-                row.truncate(self.2);
+            fn push_row(&mut self, changes: &[u32]) {
+                let mut row = vec![true; self.1];
+                let mut x = 0usize;
+                let mut white = true;
+                for &change in changes {
+                    let change = (change as usize).clamp(x, self.1);
+                    row[x..change].fill(white);
+                    x = change;
+                    white = !white;
+                }
+                row[x..].fill(white);
                 self.0.push(row);
             }
         }
@@ -342,9 +354,9 @@ mod tests {
             end_of_line: false,
             rows_are_byte_aligned: false,
             encoding: hayro_ccitt::EncodingMode::Group4,
-            invert_black: false,
+            strict: false,
         };
-        let mut out = Rows(Vec::new(), Vec::new(), columns as usize);
+        let mut out = Rows(Vec::new(), columns as usize);
         hayro_ccitt::decode(data, &mut out, &mut hayro_ccitt::DecoderContext::new(settings)).unwrap();
         out.0
     }
@@ -552,8 +564,8 @@ mod tests {
     /// Group 3 rows on bytes in each layout, over many pictures, as how a misreading comes out
     /// depends on the picture: no codes (as TIFF's Modified Huffman has it), and `end_of_line`
     /// without them; codes, each starting on a byte or ending on one, `end_of_line` or not. Each
-    /// decodes to its picture, and a byte short to fewer rows, not to other rows read another way.
-    /// Group 4 rows on bytes keep their aligned read, `end_of_line` or not.
+    /// decodes to its picture, and a byte short leaves the rows before the cut as they were. Group
+    /// 4 rows on bytes keep their aligned read, `end_of_line` or not.
     #[test]
     fn group_3_rows_on_bytes_read_by_the_codes_in_the_data() {
         for seed in 0..32u64 {
@@ -574,7 +586,13 @@ mod tests {
                     let case = format!("seed {seed}, {columns} × {rows}, k {k}, codes {codes}, fill {fill:?}, end_of_line {end_of_line}");
                     assert_eq!(decode_ccitt(&data, &p, rows).unwrap(), picture, "{case}");
                     data.pop();
-                    assert!(decode_ccitt(&data, &p, rows).unwrap().len() < picture.len(), "{case}, a byte short");
+                    let short = decode_ccitt(&data, &p, rows).unwrap();
+                    assert!(short.len() <= picture.len(), "{case}, a byte short");
+                    // The cut reaches the last row; the rows before it are untouched, and the cut
+                    // row is completed white as viewers show it, not read as another row.
+                    let stride = (columns as usize).div_ceil(8);
+                    let before_cut = short.len().saturating_sub(stride);
+                    assert_eq!(short[..before_cut], picture[..before_cut], "{case}, a byte short");
                 }
             }
         }
@@ -623,8 +641,8 @@ mod tests {
                             end_of_block,
                             end_of_line,
                             rows_are_byte_aligned: aligned,
-                            encoding: if k > 0 { hayro_ccitt::EncodingMode::Group3_2D { k: k as u32 } } else { hayro_ccitt::EncodingMode::Group3_1D },
-                            invert_black: false,
+                            encoding: if k > 0 { hayro_ccitt::EncodingMode::Group3_2D } else { hayro_ccitt::EncodingMode::Group3_1D },
+                            strict: false,
                         };
                         let mut filter = Rows::new(columns as usize, max_rows as usize, false);
                         let used = hayro_ccitt::decode(&data, &mut filter, &mut hayro_ccitt::DecoderContext::new(settings));
@@ -649,6 +667,25 @@ mod tests {
         let p = CcittParams { k: 0, columns: 74, end_of_line: true, encoded_byte_align: true, ..CcittParams::default() };
         let raw = decode_ccitt_raw(&data, &p, 9).unwrap();
         assert_eq!((raw.data, raw.rows_decoded), (pack(&runs, 74), 4));
+    }
+
+    /// Rows whose end-of-line codes come after more than 24 fill zeros still decode, as a fax writes
+    /// them (PdfCraft #8911); `hayro-ccitt` 0.3 lost every row after the first.
+    #[test]
+    fn rows_after_long_fill_decode() {
+        let data = [0x00, 0x1b, 0x60, 0x00, 0x00, 0x00, 0x1b, 0x60, 0x00, 0x00];
+        let p = CcittParams { k: 0, columns: 8, ..CcittParams::default() };
+        assert_eq!(decode_ccitt(&data, &p, 2).unwrap(), [0xf0, 0xf0]);
+    }
+
+    /// `hayro-ccitt` 0.5 takes `/EndOfLine` as "the data holds these codes" and then skips byte
+    /// alignment while looking for them: rows that are byte aligned and hold none lose everything
+    /// after the first. The codes in the data decide, so both rows decode.
+    #[test]
+    fn end_of_line_does_not_hide_aligned_rows_without_codes() {
+        let data = [0xB6, 0xB6, 0x00, 0x10, 0x01, 0x00, 0x10, 0x01, 0x00, 0x10, 0x01];
+        let p = CcittParams { k: 0, columns: 8, end_of_line: true, encoded_byte_align: true, ..CcittParams::default() };
+        assert_eq!(decode_ccitt(&data, &p, 2).unwrap(), [0xf0, 0xf0]);
     }
 
     proptest::proptest! {
