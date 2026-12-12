@@ -44,7 +44,9 @@ pub use tool_host::{
 };
 
 mod raster_source;
+mod resized_raster;
 pub use raster_source::{PixelRect, RasterSource};
+pub use resized_raster::ResizedRaster;
 
 pub(crate) mod pasteboard;
 pub(crate) mod split;
@@ -122,7 +124,7 @@ use crate::runtime::motion::Animate as _;
 use crate::runtime::overlay::{self, OpenFilter};
 use crate::style::{ComponentStyle, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::geometry::crop::normalized_angle;
-use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
+use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{
     Buttons, CanvasTransform, CanvasView, CursorIcon, CursorPriority, EditEvent, EditorInput, HitLevel, HitPriority, HitShape, Input, Intent,
     Metrics, Mixed, MultiTap, PartKey, PointerButton, PressPhase, PressState, Sense, Wheel, WheelNotch, WheelSource, WheelUnit, ZoomScheme,
@@ -189,8 +191,9 @@ pub struct Canvas<'a> {
     view: Option<Bind<'a, CanvasView>>,
     /// The view the binding held when the pass began.
     given: Option<CanvasView>,
-    /// The document the view shows: its size in document units (a `Size` is enough), and the artboard and resolution
-    /// some view commands need ([`ViewTarget`]). With a view and a document, the canvas fits a view
+    /// The document the view shows: its size in document units (a `Size` is enough; [`ViewTarget::over`] gives a
+    /// document that does not start at zero), and the artboard and resolution some view commands need
+    /// ([`ViewTarget`]). With a view and a document, the canvas fits a view
     /// never shown or while `fitted` is set, keeps the wheel's zoom inside the document's zoom range, keeps the document in view with Overscroll
     /// off, and applies the view commands routed to it ([`ViewCommands`]); without either, the view commands are
     /// disabled for it, and so is each command whose fact the target lacks.
@@ -540,13 +543,13 @@ impl<'a> Canvas<'a> {
         })
     }
 
-    /// The document's size, from the target the app gave; `None` for a document with no edges
+    /// The document's bounds, from the target the app gave; `None` for a document with no edges
     /// ([`ViewTarget::unbounded`]), so nothing clamps the view to edges and no page key pages it.
-    fn document_size(&self) -> Option<Size> {
-        self.document.filter(|target| !target.is_unbounded()).map(|target| target.document)
+    fn document_bounds(&self) -> Option<DocRect> {
+        self.document.filter(|target| !target.is_unbounded()).map(|target| target.bounds())
     }
 
-    /// What bounds the view with Overscroll off: the document's size and how far past its edges it may scroll.
+    /// What bounds the view with Overscroll off: the document's bounds and how far past its edges it may scroll.
     fn scroll_bounds(&self, cx: &Cx<'_, Self>) -> Option<ViewTarget> {
         self.target(cx)
     }
@@ -559,14 +562,14 @@ impl<'a> Canvas<'a> {
             && let Some(target) = self.document.filter(|target| !target.is_unbounded())
         {
             tools::in_uncovered(view, target.covered, |view| {
-                CanvasScrollbars::clamp_overscroll(view, DocRect::from_origin_size(Point::ZERO, target.document));
+                CanvasScrollbars::clamp_overscroll(view, target.bounds());
             });
         }
     }
 
-    fn apply_page_key(&self, view: &mut CanvasView, key: PageKey, document: Size, bounds: Option<ViewTarget>) -> bool {
+    fn apply_page_key(&self, view: &mut CanvasView, key: PageKey, document: DocRect, bounds: Option<ViewTarget>) -> bool {
         let before = *view;
-        let moved = key.apply(view, document);
+        let moved = key.apply_in(view, document);
         // End deliberately leaves an already-visible bottom-right corner where it is.
         if key == PageKey::End && !moved {
             return false;
@@ -593,7 +596,7 @@ impl<'a> Canvas<'a> {
         let id = cx.core.id;
         let mut motion = ViewMotion::take(&ctx, id);
         let pixels_per_point = cx.env.scale().0;
-        let size = self.document_size().unwrap_or(Size::ZERO);
+        let document = self.document_bounds().unwrap_or(DocRect::ZERO);
         let scheme = cx.env.get::<ZoomScheme>();
         let mut view = given;
         let area = cx.content_rect;
@@ -642,7 +645,7 @@ impl<'a> Canvas<'a> {
             halt |= read.zoomed;
             zoomed |= read.zoomed;
         }
-        let paid = pay_wheel_zoom(&mut motion, &mut view, size, pixels_per_point, &scheme, &self.navigation, now);
+        let paid = pay_wheel_zoom(&mut motion, &mut view, document, pixels_per_point, &scheme, &self.navigation, now);
         repaint_while_owed(&ctx, &motion);
         jumped |= paid.jumped;
         zoom_anchor = paid.zoom_anchor.or(zoom_anchor);
@@ -687,7 +690,7 @@ impl<'a> Canvas<'a> {
             // An autoscroll whose canvas missed a frame (another tab showed) ends, so it never comes back with the canvas.
             let frame_nr = frame::running(&ctx).map_or(0, |pass| pass.frame_nr);
             let away = motion.scrolled_in.is_some_and(|last| frame_nr > last.saturating_add(1));
-            let (moved, swallowed) = self.autoscroll(cx, &mut motion.autoscroll, &mut motion.pan_rest, &mut view, size, wheeled || away);
+            let (moved, swallowed) = self.autoscroll(cx, &mut motion.autoscroll, &mut motion.pan_rest, &mut view, document, wheeled || away);
             jumped |= moved;
             swallowing = swallowed;
             motion.scrolled_in = motion.autoscroll.mark().map(|_| frame_nr);
@@ -725,7 +728,7 @@ impl<'a> Canvas<'a> {
         for (step, mods) in moves {
             if to_body {
                 keys.page = Some((step, mods));
-            } else if let (Some(document), Some(key)) = (self.document_size(), PageKey::of(step, mods, area.size())) {
+            } else if let (Some(document), Some(key)) = (self.document_bounds(), PageKey::of(step, mods, area.size())) {
                 let paged = self.apply_page_key(&mut view, key, document, self.scroll_bounds(cx));
                 jumped |= paged;
                 navigated |= paged;
@@ -830,7 +833,7 @@ impl<'a> Canvas<'a> {
     /// touchpad glide's reading of it.
     fn read_wheel(&self, cx: &mut Cx<'_, Self>, motion: &mut ViewMotion, view: &mut CanvasView, wheel: &Wheel, now: f64) -> WheelRead {
         let pixels_per_point = cx.env.scale().0;
-        let size = self.document_size().unwrap_or(Size::ZERO);
+        let document = self.document_bounds().unwrap_or(DocRect::ZERO);
         let (line, os) = (self.navigation.wheel_line, cx.env.shell().os);
         let mut read = WheelRead::default();
         motion.wheel.note_pass(wheel, now);
@@ -856,9 +859,9 @@ impl<'a> Canvas<'a> {
                     // The pointer the wheel came at: the canvas's own widget is not hovered where an app widget in
                     // its body covers it.
                     let at = wheel.at.unwrap_or_else(|| view.rect.center());
-                    let (anchor, zoom) = (WheelNavigation::zoom_anchor(view, action, at, size, &self.navigation), view.zoom);
+                    let (anchor, zoom) = (WheelNavigation::zoom_anchor_in(view, action, at, document, &self.navigation), view.zoom);
                     let scheme = cx.env.get::<ZoomScheme>();
-                    read.jumped |= WheelNavigation::apply(view, action, at, size, pixels_per_point, &scheme, &self.navigation);
+                    read.jumped |= WheelNavigation::apply_in(view, action, at, document, pixels_per_point, &scheme, &self.navigation);
                     if view.zoom != zoom {
                         read.zoom_anchor = anchor.map(|at| ZoomAnchor { at, pinch_pan: Vec2::ZERO });
                     }
@@ -909,7 +912,7 @@ impl<'a> Canvas<'a> {
         run: &mut MiddleAutoscroll,
         rest: &mut PanRest,
         view: &mut CanvasView,
-        size: Size,
+        document: DocRect,
         ended: bool,
     ) -> (bool, bool) {
         let ctx = cx.core.ctx.clone();
@@ -970,7 +973,7 @@ impl<'a> Canvas<'a> {
             // The scroll moves the view the other way from a pan by the same step; the rest is kept as a pan's.
             let pixels_per_point = cx.env.scale().0;
             let step = -rest.take(view, -step, pixels_per_point);
-            let moved = Autoscroll::scroll(view, step, size).is_some();
+            let moved = Autoscroll::scroll_in(view, step, document).is_some();
             rest.left(view, pixels_per_point);
             moved
         };
@@ -1016,7 +1019,7 @@ impl<'a> Canvas<'a> {
         let space = space
             .with_keys(keys)
             .with_rotation_reset(self.settled.is_some_and(|settled| settled.rotation_reset))
-            .with_document(self.document_size())
+            .with_document_bounds(self.document_bounds())
             .with_rulers(self.rulers.map(|rulers| CanvasRulers::new(rulers.x, rulers.y, self.ruler_zero)))
             .with_pasteboard(self.pasteboard)
             .with_background(background)
@@ -1528,11 +1531,15 @@ impl Component for Canvas<'_> {
             if points.len() < 3 {
                 continue;
             }
-            cx.part(TOOL_REGION.at(i as u64), HitShape::Polygon(points))
+            let part = cx
+                .part(TOOL_REGION.at(i as u64), HitShape::Polygon(points))
                 .priority(HitPriority::new(HitLevel::Background, 0))
                 .sense(sense)
                 .pointer_only(TOOL_PATH)
                 .over();
+            if let Some(mods) = region.primary_modifiers {
+                part.primary_modifiers(mods);
+            }
         }
     }
 
@@ -1621,7 +1628,7 @@ impl Container for Canvas<'_> {}
 fn clamped(view: CanvasView, bounds: Option<ViewTarget>, navigation: &NavigationOptions) -> CanvasView {
     let next = clamped_scroll_bounds(view, bounds, navigation);
     // The normal clamp must not undo a deliberate corner jump in its release or next idle pass.
-    if next != view && bounds.is_some_and(|target| PageKey::at_limit(&view, target.document)) { view } else { next }
+    if next != view && bounds.is_some_and(|target| PageKey::at_limit(&view, target.bounds())) { view } else { next }
 }
 
 /// The ordinary scroll clamp, including main's uncovered-chrome bounds and image/standard policy.
@@ -1633,7 +1640,7 @@ fn clamped_scroll_bounds(mut view: CanvasView, bounds: Option<ViewTarget>, navig
         && view.rect.height() > 0.0
     {
         tools::in_uncovered(&mut view, target.covered, |view| {
-            let document = DocRect::from_origin_size(Point::ZERO, target.document);
+            let document = target.bounds();
             if target.scroll == ScrollBounds::Image {
                 CanvasScrollbars::clamp_image(view, document);
             } else {
@@ -1651,7 +1658,7 @@ fn clamped_scroll_bounds(mut view: CanvasView, bounds: Option<ViewTarget>, navig
 fn pay_wheel_zoom(
     motion: &mut ViewMotion,
     view: &mut CanvasView,
-    size: Size,
+    document: DocRect,
     pixels_per_point: f32,
     scheme: &ZoomScheme,
     navigation: &NavigationOptions,
@@ -1659,8 +1666,8 @@ fn pay_wheel_zoom(
 ) -> WheelRead {
     let paid = motion.wheel_zoom.step(now).map(|(factor, at)| {
         let action = WheelAction::Zoom(factor);
-        let (anchor, zoom) = (WheelNavigation::zoom_anchor(view, action, at, size, navigation), view.zoom);
-        let jumped = WheelNavigation::apply(view, action, at, size, pixels_per_point, scheme, navigation);
+        let (anchor, zoom) = (WheelNavigation::zoom_anchor_in(view, action, at, document, navigation), view.zoom);
+        let jumped = WheelNavigation::apply_in(view, action, at, document, pixels_per_point, scheme, navigation);
         let zoom_anchor = anchor.filter(|_| view.zoom != zoom).map(|at| ZoomAnchor { at, pinch_pan: Vec2::ZERO });
         WheelRead { jumped, zoom_anchor, zoomed: true, ..WheelRead::default() }
     });

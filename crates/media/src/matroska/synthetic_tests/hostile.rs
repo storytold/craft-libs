@@ -68,7 +68,14 @@ fn exercise(d: &[u8]) {
 
 #[test]
 fn hostile_input_never_panics() {
-    let seeds = [synthetic(), muxed(LacingMode::None), muxed(LacingMode::Xiph), muxed(LacingMode::Ebml), muxed(LacingMode::FixedOrEbml)];
+    let seeds = [
+        synthetic(),
+        muxed(LacingMode::None),
+        muxed(LacingMode::Xiph),
+        muxed(LacingMode::Ebml),
+        muxed(LacingMode::FixedOrEbml),
+        dolby_vision_mapping::hostile_mappings_file(),
+    ];
     for (i, s) in seeds.iter().enumerate() {
         craft_media_testkit::hostile::hammer(&format!("matroska seed {i}"), s, 20_000, exercise);
     }
