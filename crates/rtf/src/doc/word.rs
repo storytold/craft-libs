@@ -213,8 +213,13 @@ impl Reader {
                 self.defs.clear();
                 self.def_cur = CellDef::default();
                 self.row_header = false;
+                self.row_rtl = false;
             }
             "trhdr" => self.row_header = true,
+            // RTF 1.9.1: `\taprtl`, the table's direction, and `\rtlrow`, the cells' right-to-left
+            // precedence. `\ltrrow` is the default, which `\trowd` already set: it doesn't
+            // undo a `\taprtl` in the same row.
+            "taprtl" | "rtlrow" => self.row_rtl = true,
             "clvmgf" => self.def_cur.vmerge = 1,
             "clvmrg" => self.def_cur.vmerge = 2,
             "clmgf" => self.def_cur.hmerge = 1,

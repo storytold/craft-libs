@@ -344,6 +344,23 @@ fn the_help_search_takes_its_editing_keys() {
     assert!(field_reads(&fixture, "txo"), "Left moves the caret before the last letter");
 }
 
+/// A letter typed as a keyboard sends it, a key press with its text, lands in the focused Help search, also a letter a
+/// Help row or a bar title marks: the field keeps About's A and Help's H, and Help stays open.
+#[trial]
+fn a_typed_letter_a_help_row_marks_lands_in_the_help_search() {
+    let (mut fixture, count, _) = scoped_rig();
+    let help = fixture.by_label("Help").expect("the Help title");
+    fixture.click(&help);
+    fixture.settle();
+    for (key, text) in [(egui::Key::A, "a"), (egui::Key::H, "h"), (egui::Key::B, "b")] {
+        fixture.type_key(key, text);
+        fixture.settle();
+    }
+    assert!(fixture.by_label("About").is_some(), "Help stays open");
+    assert!(fixture.texts().iter().any(|run| run.text == "ahb"), "every letter lands in the search field");
+    assert_eq!(count.get(), 0, "and run nothing");
+}
+
 /// A command chord pressed after the focus moved between the rows of an open menu still runs in the scope focus came
 /// from and gives the focus back there, for a menu a title click opened and one F10 and Down opened.
 #[trial]

@@ -5,7 +5,8 @@ pub(crate) mod stories;
 
 use super::measure::{End, Ends, Strip};
 use super::style::TitleBarStyle;
-use super::title::{Title, centre_line};
+use super::title::{Title, TitleCentre};
+use crate::contract::overlay::PopupRegion;
 use crate::contract::{
     Access, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, DragBand, EndRegion, Gap, HeaderRegion, NoValue, Outcome, Pad,
     PartsCx, Role, ShowContainer as _, Sizing, WordSetCx as _,
@@ -14,9 +15,9 @@ use crate::layout::{Placed, arrange};
 use crate::layout_components::Row;
 use crate::runtime::access::Name;
 use crate::runtime::egui::pass;
-use crate::runtime::env::Env;
+use crate::runtime::env::{AppValues, Env, ShellEntry};
 use crate::runtime::memory;
-use crate::runtime::windows::{self, WindowAction, WindowHost};
+use crate::runtime::windows::{self, OnMoveBand, WindowAction, WindowHost};
 use crate::shell::app_shell::RegionBody;
 use crate::shell::{Caption, CaptionButton, CaptionIcons, Frame, ShellWords, SlotSize};
 use crate::style::{StyleCx, SurfaceKind};
@@ -61,12 +62,15 @@ impl Outcome for TitleBarOutput {
 ///   [`title_when_native`](TitleBar::title_when_native), the title.
 /// - **Inset (macOS).** The content starts after the traffic lights. A double click follows the system setting.
 /// - **Integrated.** The caption buttons of the window's layout sit at the two ends, flush with the window's edges.
-///   A double click maximizes or restores.
+///   A double click follows the desktop's setting (GNOME's `action-double-click-titlebar`), and elsewhere
+///   maximizes or restores.
 ///
-/// An end with no caption buttons or lights keeps the content `space.pad.regular` off the window's edge.
+/// An end with no caption buttons or lights keeps the content `space.pad.regular` off the window's edge. The leading
+/// controls, and the trailing controls of a fitted bar, stand `space.gap.item` apart.
 ///
 /// In full screen the bar shows no captions and reserves no room. The free area is the container's move band:
-/// pressing and dragging it moves the window, and a double click acts as above.
+/// pressing and dragging it moves the window, and a double click acts as above. When the window's move band is active
+/// ([`windows::band_stands`]), a tab strip in the bar's content leaves the room past its tabs to the band (`OnMoveBand`).
 ///
 /// In an embedded shell (an app preview, a story) the bar is a picture of a window: it acts on no window and reads
 /// none. The captions show hover and report their clicks, but send no window command, and the bar has no move band. The body is the leading content; the
@@ -94,6 +98,14 @@ pub struct TitleBar<'a> {
     #[prop(func = "FnMut(&mut Ui, &mut crate::contract::BodyCx<'_>)")]
     trailing: Option<RegionBody<'a>>,
     title: Option<Title>,
+    /// Where [`show_titled`](Self::show_titled)'s title stands: [`TitleCentre::Window`] by default.
+    #[prop]
+    title_centre: TitleCentre,
+    /// The popups the bar's content opens (a select's list, a button's popover) open under the bar, never over it: a
+    /// header whose workspace list hangs from the bar's bottom edge, as FilmCraft's did. By default they hang from the
+    /// control that opened them. A menu bar's menus hang from their titles either way.
+    #[prop(flag)]
+    popups_below: bool,
     clicked: Option<Caption>,
     close: bool,
 }
@@ -207,7 +219,7 @@ impl<'a> TitleBar<'a> {
             .surface(SurfaceKind::Chrome)
             .pad(Pad::None)
             .sizing(Sizing::FillWidth)
-            .body_gap(Gap::Row)
+            .body_gap(Gap::Item)
             .layout(BodyLayout::row())
             .header(HeaderRegion::new().band(DragBand::Move).inline(true))
             .end(EndRegion::new());
@@ -219,6 +231,8 @@ impl<'a> TitleBar<'a> {
             title_when_native: false,
             trailing: None,
             title: None,
+            title_centre: TitleCentre::Window,
+            popups_below: false,
             clicked: None,
             close: false,
         }
@@ -236,15 +250,16 @@ impl<'a> TitleBar<'a> {
         let native_hidden =
             !self.title_when_native && matches!(self.frame.clone().unwrap_or_else(|| WindowHost::of(ui.ctx()).frame()), Frame::Native);
         self.title = Some(title.clone());
+        let centre = self.title_centre;
+        let below = self.popups_below;
         let mut activated = false;
         let mut out = self
             .trailing(trailing)
             .show(ui, |ui, cx| {
-                leading(ui, cx);
+                under_bar(ui, below.then_some(cx.rect.bottom()), |ui| leading(ui, cx));
                 if !native_hidden {
-                    let rtl = cx.env.direction().is_rtl();
                     let margin = cx.gap().unwrap_or_default();
-                    activated = title.show_in_gap(ui, cx, cx.rect.width(), centre_line(cx, rtl), margin);
+                    activated = title.show_in_gap(ui, cx, cx.rect.width(), centre, margin);
                 }
             })
             .output;
@@ -263,11 +278,13 @@ impl<'a> TitleBar<'a> {
         mut trailing: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a,
     ) -> TitleBarOutput {
         self.props = self.props.end(EndRegion::new().fit(true));
-        // The ranked members fit as units of the first row in the end region.
+        let below = self.popups_below;
+        let mut leading = leading;
+        // The ranked members fit as units of the first row in the end region, `space.gap.item` apart.
         self.trailing(move |ui: &mut Ui, cx: &mut BodyCx<'_>| {
-            let _ = Row::new().show(ui, |ui, _| trailing(ui, cx));
+            let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| trailing(ui, cx));
         })
-        .show(ui, leading)
+        .show(ui, |ui, cx| under_bar(ui, below.then_some(cx.rect.bottom()), |ui| leading(ui, cx)))
         .output
     }
 
@@ -309,6 +326,13 @@ impl Component for TitleBar<'_> {
         cx.part(PartKey::new("title_bar"), rect).sense(Sense::empty()).holds_drafts();
     }
 
+    /// The bar's content stands on the band that moves the window (`OnMoveBand`), unless the bar is in an embedded shell
+    /// and acts on no window.
+    fn content_env(&self, cx: &Cx<'_, Self>, values: &mut AppValues) {
+        let embedded = cx.core.env.get::<ShellEntry>().0.is_some_and(|shell| shell.region().is_some());
+        values.set(OnMoveBand::new(!embedded));
+    }
+
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let words = cx.words::<ShellWords>();
         if cx.resolved.label.is_empty() {
@@ -336,12 +360,35 @@ impl Container for TitleBar<'_> {
 
     /// The end end: the trailing content, then the room for the lights or the captions at the end edge.
     fn end(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+        let below = self.popups_below.then_some(cx.rect.bottom());
         if let Some(RegionBody(trailing)) = self.trailing.as_mut() {
-            trailing(ui, cx);
+            under_bar(ui, below, |ui| trailing(ui, cx));
         }
         let window = window(cx, self.frame.clone(), self.maximized);
         self.end_of(ui, cx, &window.ends.end, &window);
     }
+}
+
+/// Runs `body` with the popups it opens kept under `bottom`, the bar's bottom edge in `ui`'s layer, when given: their
+/// room starts there, inside the region the bar's own popups have.
+fn under_bar<R>(ui: &mut Ui, bottom: Option<f32>, body: impl FnOnce(&mut Ui) -> R) -> R {
+    let Some(bottom) = bottom.filter(|bottom| bottom.is_finite()) else { return body(ui) };
+    let to_global = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+    let below = Rect::everything_below((to_global * egui::pos2(0.0, bottom)).y);
+    let region = match Env::of(ui).get::<PopupRegion>().0 {
+        Some(inherited) => inherited.intersect(below),
+        None => below,
+    };
+    if !region.is_positive() {
+        return body(ui);
+    }
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(PopupRegion::new(Some(region)));
+        },
+        body,
+    )
 }
 
 /// The caption glyphs of the icon theme of the desktop the runtime reports (`WindowHost::desktop`), built with

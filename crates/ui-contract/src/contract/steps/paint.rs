@@ -73,7 +73,7 @@ pub(crate) fn unfade(ui: &Ui, core: &mut CxCore<'_>, fade: Option<Fade>) {
 }
 
 /// The index the next shape `ui` paints gets in its layer's paint list.
-pub(crate) fn next_shape(ui: &Ui) -> usize {
+fn next_shape(ui: &Ui) -> usize {
     ui.ctx().graphics(|layers| layers.get(ui.layer_id()).map_or(0, |list| list.next_idx().0))
 }
 
@@ -114,7 +114,8 @@ pub(crate) fn paint_part_layers(ui: &Ui, env: &Env, core: &CxCore<'_>) {
 /// Step 13, paint, after `C::paint`: the focus ring of the focused component or its active part, when focus is
 /// keyboard-visible. An active part's ring takes the shape the part declared (`focus_shape`), else its rect; the
 /// component's own ring takes the shape it declared (`Cx::focus_shape`), else its rect with its surface's corners. Never
-/// on `Well` surfaces.
+/// on `Well` surfaces. A collection with no active part rings itself, empty or not, around the shape it declared
+/// (`Collection::rings_lead`), else its rect.
 pub(crate) fn paint_focus(ui: &Ui, core: &CxCore<'_>, style: &dyn StyleView) {
     let Some(look) = style.focus() else { return };
     let ppp = ui.ctx().pixels_per_point();

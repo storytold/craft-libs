@@ -19,6 +19,8 @@ mod background;
 pub(crate) mod bar;
 pub(crate) mod overlay;
 pub(crate) mod properties;
+#[cfg(test)]
+pub(crate) mod smart_guides_tests;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 mod tool;
@@ -57,12 +59,17 @@ pub struct ArtboardItem {
     pub locked: bool,
     /// The board's fill.
     pub background: ArtboardBackground,
+    /// Where the board has content, in document pixels (the app's layer bounds, or finer). Under
+    /// [`ArtboardRules::move_by_label`] the overlay takes a press only on these rects (inside the board); a press
+    /// inside the board off them reaches the [`ArtboardTool`], which hands the drag to the app's move tool
+    /// ([`ArtboardEvent::HandOff`]).
+    pub content: Vec<Rect>,
 }
 
 impl ArtboardItem {
     /// An unlocked white board named `name` at `rect`.
     pub fn new(name: impl Into<String>, rect: Rect) -> Self {
-        ArtboardItem { name: name.into(), rect, locked: false, background: ArtboardBackground::White }
+        ArtboardItem { name: name.into(), rect, locked: false, background: ArtboardBackground::White, content: Vec::new() }
     }
 }
 
@@ -90,7 +97,8 @@ pub struct ArtboardRules {
     /// The "+" buttons beside the selected board.
     pub plus_buttons: bool,
     /// Shift-click toggles a board in the selection; Shift-drag on the pasteboard is a marquee over boards; Shift-drag
-    /// inside a board draws a new one.
+    /// inside a board draws a new one, except under [`move_by_label`](Self::move_by_label), where a press inside a
+    /// board off its content hands over, Shift or not.
     pub multi_select: bool,
     /// A double click inside a board reports `OpenOptions` (Illustrator's Artboard Options).
     pub open_on_double_click: bool,
@@ -102,10 +110,15 @@ pub struct ArtboardRules {
     pub escape_leaves: bool,
     /// The arrow step in document pixels (the app's keyboard increment); Shift ten times.
     pub arrow_step: f64,
+    /// A drag on a board's name label moves the board; a press inside a board off its
+    /// [`content`](ArtboardItem::content) goes to the [`ArtboardTool`], which reports [`ArtboardEvent::HandOff`]
+    /// instead of moving the board, with any modifier: the hand-over wins over [`multi_select`](Self::multi_select)'s
+    /// Shift-drag inside a board.
+    pub move_by_label: bool,
 }
 
 impl ArtboardRules {
-    /// Photoshop's: "+" buttons, one board selected.
+    /// Photoshop's: "+" buttons, one board selected, a board moves by its name label.
     pub const PHOTOSHOP: ArtboardRules = ArtboardRules {
         plus_buttons: true,
         multi_select: false,
@@ -114,6 +127,7 @@ impl ArtboardRules {
         alt_copies: false,
         escape_leaves: false,
         arrow_step: 1.0,
+        move_by_label: true,
     };
     /// Illustrator's: no "+" buttons, multi-select and marquee, a double click opens Options, fit to an object, Alt
     /// copies, Esc leaves.
@@ -125,6 +139,7 @@ impl ArtboardRules {
         alt_copies: true,
         escape_leaves: true,
         arrow_step: 1.0,
+        move_by_label: false,
     };
 
     /// These rules with the app's keyboard increment.
@@ -211,6 +226,19 @@ pub enum ArtboardEvent {
     },
     /// Illustrator: Esc with no drag: the app returns to its selection tool.
     Leave,
+    /// Under [`ArtboardRules::move_by_label`]: a press of the [`ArtboardTool`] inside board `index` off its content.
+    /// The tool keeps the press open and does nothing more with it: the app makes its move tool current, and that
+    /// tool takes the drag from `at` as a press with `mods`. Neither the tool nor the overlay selects or moves the
+    /// board.
+    #[non_exhaustive]
+    HandOff {
+        /// Index of the pressed board.
+        index: usize,
+        /// The pressed point, in document space.
+        at: Point,
+        /// The modifiers held at the press.
+        mods: Mods,
+    },
 }
 
 /// The board state the control and the tool act on for a key.
