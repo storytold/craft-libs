@@ -133,6 +133,34 @@ fn projected_counts(manifest: &EmbeddedManifest, table_key: &str, dropped: &BTre
     (rels, parts)
 }
 
+/// The embedded-font bytes that will remain after dropping these font-table relationships.
+fn projected_font_bytes(
+    manifest: &EmbeddedManifest,
+    passthrough: &BTreeMap<String, Arc<Vec<u8>>>,
+    table_key: &str,
+    dropped: &BTreeSet<String>,
+) -> u64 {
+    let mut live_targets: BTreeSet<&str> = BTreeSet::new();
+    let mut dropped_targets: BTreeSet<&str> = BTreeSet::new();
+    for (part, info) in &manifest.parts {
+        for rel in &info.rels {
+            if part == table_key && dropped.contains(&rel.id) {
+                dropped_targets.insert(rel.target.as_str());
+            } else {
+                live_targets.insert(rel.target.as_str());
+            }
+        }
+    }
+    manifest
+        .parts
+        .iter()
+        .filter(|(part, info)| {
+            info.content_type == OBFUSCATED_FONT && !(dropped_targets.contains(part.as_str()) && !live_targets.contains(part.as_str()))
+        })
+        .filter_map(|(part, _)| passthrough.get(part))
+        .fold(0u64, |total, bytes| total.saturating_add(bytes.len() as u64))
+}
+
 /// The face an entry has for this kind of face, if it has one.
 fn old_face(old: &[OldFace], face: FontFace) -> Option<&OldFace> {
     old.iter().find(|old| old.face == face)
@@ -175,7 +203,6 @@ pub fn embed_fonts(doc: &mut Document, files: &[FontToEmbed]) -> usize {
     let mut removed_refs: BTreeMap<String, usize> = BTreeMap::new();
     let mut dropped_ids: BTreeSet<String> = BTreeSet::new();
     let mut committed_old_ids: BTreeMap<String, usize> = BTreeMap::new();
-    let mut budget = MAX_EMBEDDED_BYTES;
     let mut written = 0usize;
     for (name, requested) in grouped {
         if requested.is_empty() {
@@ -217,10 +244,10 @@ pub fn embed_fonts(doc: &mut Document, files: &[FontToEmbed]) -> usize {
             if rels + 1 > crate::package::MAX_EMBEDDED_RELS || parts + 1 > crate::package::MAX_EMBEDDED_PARTS {
                 continue;
             }
-            // The byte budget is charged for what is written, and the key comes first: a face
-            // that cannot be written frees nothing.
+            // Count retained font parts too. A replacement gets credit only for the old payload
+            // this committed edit will actually free.
             let len = bytes.len() as u64;
-            if budget < len {
+            if projected_font_bytes(&manifest, &doc.passthrough, &table_key, &dropped).saturating_add(len) > MAX_EMBEDDED_BYTES {
                 log::warn!("docx: the embedded fonts are past the {MAX_EMBEDDED_BYTES} byte budget; the rest are not written");
                 break;
             }
@@ -239,7 +266,6 @@ pub fn embed_fonts(doc: &mut Document, files: &[FontToEmbed]) -> usize {
                 .rels
                 .push(Rel { id: id.clone(), kind: rt::FONT.to_string(), target: part, external: false });
             new_faces.push((face, table.prefixes.embed(face, &id, &key)));
-            budget -= len;
             if addition {
                 additions += 1;
             }

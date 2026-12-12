@@ -158,6 +158,25 @@ fn faces_rejected_by_the_slot_limit_do_not_consume_the_byte_budget() {
     assert!(!written.contains("w:name=\"0 New\""), "{written}");
 }
 
+#[test]
+fn retained_font_bytes_count_toward_the_document_budget_but_replacements_get_credit() {
+    let mut d = doc("A");
+    let table = format!(
+        r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:font w:name="A"><w:embedRegular r:id="rId1" w:fontKey="{KEY}"/></w:font></w:fonts>"#
+    );
+    let manifest = format!(
+        "P\tword/fontTable.xml\t{FONT_TABLE_CT}\nP\tword/fonts/font1.odttf\t{OBFUSCATED_FONT_CT}\nR\tword/fontTable.xml\trId1\t{FONT_REL}\tword/fonts/font1.odttf\tI\n"
+    );
+    keep(&mut d, &table, &manifest, &[("word/fonts/font1.odttf", vec![1; 64 * 1024 * 1024])]);
+
+    let addition = FontToEmbed { name: "B".into(), faces: vec![(FontFace::Regular, vec![2; 64])] };
+    assert_eq!(craft_docx::embed_fonts(&mut d, &[addition]), 0, "retained bytes consume the document budget");
+
+    let replacement = FontToEmbed { name: "A".into(), faces: vec![(FontFace::Regular, vec![3; 64])] };
+    assert_eq!(craft_docx::embed_fonts(&mut d, &[replacement]), 1, "the committed replacement frees its old payload bytes");
+    assert!(!d.passthrough.contains_key("word/fonts/font1.odttf"));
+}
+
 /// A font table of `count` fonts, each with one regular face and its own relationship, and the
 /// manifest that names them.
 fn font_table_with(count: usize) -> (String, String, Vec<(String, Vec<u8>)>) {
