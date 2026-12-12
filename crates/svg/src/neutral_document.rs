@@ -89,17 +89,19 @@ fn length(s: &str) -> Option<f64> {
     if !v.is_finite() {
         return None;
     }
-    Some(
-        v * match unit.trim() {
-            "" | "px" => 1.0,
-            "mm" => 96.0 / 25.4,
-            "cm" => 96.0 / 2.54,
-            "in" => 96.0,
-            "pt" => 96.0 / 72.0,
-            "pc" => 96.0 / 6.0,
-            _ => 1.0,
-        },
-    )
+    let out = v * match unit.trim() {
+        "" | "px" => 1.0,
+        "mm" => 96.0 / 25.4,
+        "cm" => 96.0 / 2.54,
+        "in" => 96.0,
+        "pt" => 96.0 / 72.0,
+        "pc" => 96.0 / 6.0,
+        _ => 1.0,
+    };
+    if !out.is_finite() {
+        return None;
+    }
+    Some(out)
 }
 fn num(e: &BytesStart<'_>, name: &[u8], default: f64) -> f64 {
     attr(e, name).as_deref().and_then(length).unwrap_or(default)
@@ -169,7 +171,7 @@ fn viewport(e: &BytesStart<'_>) -> [f64; 6] {
         if unit == "%" {
             return None;
         }
-        Some(length(&raw)? * 25.4 / 96.)
+        Some((length(&raw)? / 96.0) * 25.4)
     };
     let unit = match (vb, root(b"width"), root(b"height")) {
         (Some((_, _, w, _)), Some(x), _) if x > 0. => x / w,
@@ -453,5 +455,28 @@ mod tests {
             assert!((actual - expected).abs() < 1e-9, "mm transform {:?} px transform {:?}", mm.shapes[0].transform, px.shapes[0].transform);
         }
         assert!((mm.shapes[0].transform[0] - 0.5).abs() < 1e-9, "100mm over a 200-wide viewBox: {:?}", mm.shapes[0].transform);
+    }
+    #[test]
+    fn a_length_that_overflows_when_converted_is_ignored() {
+        assert!((length("1in").unwrap() - 96.0).abs() < 1e-9);
+        assert!((length("10mm").unwrap() - 96.0 * 10.0 / 25.4).abs() < 1e-9);
+        assert_eq!(length("2e306in"), None);
+        let d = import(r#"<svg viewBox="0 0 200 100"><rect width="2e306in" height="10"/></svg>"#).unwrap();
+        assert!(d.shapes.is_empty(), "overflowing width reads as absent, got {:?}", d.shapes);
+        let d = import(r#"<svg viewBox="0 0 200 100"><rect width="1in" height="10mm"/></svg>"#).unwrap();
+        let (rect_w, rect_h) = match &d.shapes[0].primitive {
+            Primitive::Rect { width, height, .. } => (*width, *height),
+            other => panic!("rect: {other:?}"),
+        };
+        assert!(rect_w.is_finite() && rect_h.is_finite());
+        assert!((rect_w - 96.0).abs() < 1e-9, "1in rect width {rect_w}");
+        assert!((rect_h - 96.0 * 10.0 / 25.4).abs() < 1e-9, "10mm rect height {rect_h}");
+    }
+    #[test]
+    fn a_huge_root_size_over_a_huge_view_box_gives_a_finite_scale() {
+        let d = import(r#"<svg width="1e307mm" viewBox="0 0 1e307 1"><rect width="10" height="10"/></svg>"#).unwrap();
+        assert_eq!(d.shapes.len(), 1);
+        assert!(d.shapes[0].transform.iter().all(|v| v.is_finite()), "transform {:?}", d.shapes[0].transform);
+        assert!((d.shapes[0].transform[0] - 1.0).abs() < 1e-9, "scale {:?}", d.shapes[0].transform);
     }
 }
