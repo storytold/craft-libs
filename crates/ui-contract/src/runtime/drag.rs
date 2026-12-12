@@ -294,6 +294,9 @@ struct Session {
     /// The last pointer position the source viewport saw up to the release, where the release is placed (outside
     /// that window, its last position there).
     last_pointer: Option<Pos2>,
+    /// Where the source window lay on the desktop when it saw `last_pointer`, so another window places the release
+    /// even when the source window moves before the session ends.
+    last_origin: Option<Pos2>,
     /// What the topmost target under the release refused, which a release no target took reports.
     refused: Option<Arc<dyn Any + Send + Sync>>,
 }
@@ -450,6 +453,7 @@ pub fn start(
                 hovering_next: Vec::new(),
                 began,
                 last_pointer: None,
+                last_origin: None,
                 refused: None,
             });
             // The end of the last drag stays readable until the frame after it, which may be this drag's first.
@@ -739,6 +743,7 @@ fn os_session(files: Vec<OsFile>, viewport: ViewportId, frame: u64) -> Session {
         hovering_next: Vec::new(),
         began: frame,
         last_pointer: None,
+        last_origin: None,
         refused: None,
     }
 }
@@ -991,6 +996,7 @@ pub(crate) fn take_drop(ctx: &Context, owner: Id, ordinal: u32, op: DropOperatio
     }
     let source = source_viewport(ctx);
     let origin = source.and_then(|source| WindowHost::of(ctx).to_desktop(source, Pos2::ZERO));
+    let local = board(ctx, |board| board.session.as_ref().is_some_and(|session| session.local_release.is_some() && session.viewport == viewport));
     // A drop taken in another window lies in that window's space; the source reads it in its own.
     let pointer = session_pointer(ctx).map(|pos| match source {
         Some(source) if source != viewport => WindowHost::of(ctx).offset_between(viewport, source).map_or(pos, |by| pos + by),
@@ -1004,6 +1010,9 @@ pub(crate) fn take_drop(ctx: &Context, owner: Id, ordinal: u32, op: DropOperatio
         session.taken = true;
         let values = std::iter::once(&session.payload).chain(&session.also).filter(|value| (***value).type_id() == payload).cloned().collect();
         let at = session.dropped_at.or(pointer).unwrap_or_default();
+        // A same-window release lies where the source window lay at the release; a drop from another window was placed
+        // in the source's space where it lies now.
+        let origin = if local { session.last_origin } else { origin };
         board.ended = Some(Ended { source: session.source, values, op: Some(op), at, viewport: session.viewport, origin, refused: None, frame });
         true
     })
@@ -1288,8 +1297,9 @@ pub(crate) fn end_pass(ctx: &Context) {
     let running = board(ctx, |board| {
         if let Some(session) = &mut board.session {
             // Kept from the release on: a session a target in another window holds reports where it was let go.
-            if is_source && session.released.is_none() {
-                session.last_pointer = release.or(session.last_pointer);
+            if is_source && session.released.is_none() && release.is_some() {
+                session.last_pointer = release;
+                session.last_origin = origin;
             }
             if let Some((_, refused)) = refused {
                 session.refused = refused;
@@ -1311,7 +1321,7 @@ pub(crate) fn end_pass(ctx: &Context) {
                         op: None,
                         at,
                         viewport: session.viewport,
-                        origin,
+                        origin: session.last_origin,
                         refused: session.refused.clone(),
                         frame,
                     });
