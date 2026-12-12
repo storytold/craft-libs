@@ -1045,6 +1045,32 @@ fn a_restoring_stepped_popup_slider_keeps_its_steps_on_a_large_range() {
     assert!(held > 10_000.0 && held.fract() == 0.0, "the drag landed on a whole-number stop of the step: {held}");
 }
 
+/// The tolerance for a stop's rounding grows with the stop's size, so a range of a billion keeps its stops too.
+#[trial]
+fn a_restoring_stepped_popup_slider_keeps_its_steps_on_a_range_of_a_billion() {
+    use craft_ui::contract::Role;
+    fn stepped(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+        NumberField::new("Size", data.bind("value", Some(500_000_000.0)))
+            .range(0.0..=1e9)
+            .step(1000.0)
+            .commit_decimals(0)
+            .popup_slider(0.0..=1e9)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui)
+            .into()
+    }
+    let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new("number_slider_billion_range_drag", stepped));
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+    fixture.click(&chevron).settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+    let from = egui::pos2(track.center().x, track.center().y);
+    fixture.drag_hold_at(from, Vec2::new(track.width() * 0.2137, 0.0));
+    fixture.settle();
+    let held: f64 = fixture.data().value("value", Some(500_000_000.0)).expect("a value");
+    assert!(held > 500_000_000.0 && held % 1000.0 == 0.0, "the drag landed on a stop of the step of 1000: {held}");
+}
+
 /// A glyph label inside the field is a scrub handle at the field's start: it lies before the text without
 /// overlapping it, and a drag on it scrubs the value, in edit too.
 #[trial]

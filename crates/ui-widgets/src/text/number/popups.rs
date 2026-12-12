@@ -93,15 +93,22 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         // the decimals too. The slider takes the field's rounded value for its own while the two agree as `same_in_f32`
         // says, in the stored unit the slider runs in; a stop may lie near zero, where that tolerance is smallest, so
         // every stop has to keep within it, and within half a decimal grid step (which the field would round to another
-        // number).
+        // number). That tolerance grows with the stop's own size, and so does the stop's rounding error (the range's
+        // start plus the stop's size), so a stop is checked against the tolerance of its own size: the range's start,
+        // its end, and the point nearest zero, where the tolerance is smallest.
         let drift_kept = |step: f64| {
             places.is_none_or(|places| {
                 let grid = 10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX)) / scale.abs();
-                let stops = ((range.end() - range.start()).abs() / step).ceil().max(1.0);
-                let rounding = 4.0 * f64::EPSILON * range.start().abs().max(range.end().abs());
+                let (start, end) = (*range.start(), *range.end());
                 let drift = (round_to(step * scale, places) - step * scale).abs() / scale.abs();
-                let tolerance = (4.0 * f64::from(f32::EPSILON)).min(grid / 2.0);
-                drift * stops + rounding <= tolerance
+                let kept = |at: f64| {
+                    let stops = ((at - start).abs() / step).ceil();
+                    let rounding = 4.0 * f64::EPSILON * start.abs().max(at.abs());
+                    let tolerance = (4.0 * f64::from(f32::EPSILON) * at.abs().max(1.0)).min(grid / 2.0);
+                    drift * stops + rounding <= tolerance
+                };
+                let nearest_zero = 0.0f64.clamp(start.min(end), start.max(end));
+                kept(start) && kept(end) && kept(nearest_zero)
             })
         };
         let stops_kept =
