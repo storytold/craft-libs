@@ -5225,6 +5225,8 @@ dependencies = [
  "craft-testkit",
  "craft-xlsx",
  "craft-xml",
+ "memchr",
+ "quick-xml 0.41.0",
  "thiserror 2.0.21",
 ]
 
