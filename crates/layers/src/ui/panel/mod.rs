@@ -211,6 +211,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     rename: Option<T::Id>,
     document: Option<u64>,
     look: LayerRowLook,
+    hover_tint: Option<craft_ui::style::DataColor>,
     drops: Option<Box<dyn HostDrops<T::Id> + 'a>>,
     footer: Option<FooterFn<'a>>,
     deletable: bool,
@@ -297,6 +298,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             rename: None,
             document: None,
             look: LayerRowLook::default(),
+            hover_tint: None,
             drops: None,
             footer: None,
             deletable: false,
@@ -424,6 +426,13 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// Tints the panel's hovered layer row and the row its tree reports as hovered (the canvas hover) with `color`,
+    /// in place of the theme's hover fill (photocraft#18994's Panel Color). Without it the rows keep the theme's fill.
+    pub fn hover_tint(mut self, color: craft_ui::style::DataColor) -> Self {
+        self.hover_tint = Some(color);
+        self
+    }
+
     /// The rows take a `P` dragged from outside the list, before, after or into a layer, wherever `accepts` passes.
     pub fn takes_drop<P: Send + Sync + 'static>(mut self, accepts: impl Fn(&P, &T::Id, LayerPosition) -> bool + 'a) -> Self {
         self.drops = Some(Box::new(HostDrop { accepts, payload: PhantomData::<fn() -> P> }));
@@ -507,6 +516,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             rename,
             document,
             look,
+            hover_tint,
             drops,
             footer: mut host_footer,
             deletable,
@@ -536,6 +546,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             trailing: trailing.as_deref(),
             held: craft_ui::runtime::pointer::mods(ui.ctx()),
             look,
+            hover_tint,
             deletable,
             focus_rows_on_press,
             drops: drops.as_deref(),
