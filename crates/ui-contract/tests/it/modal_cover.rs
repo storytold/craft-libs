@@ -100,7 +100,12 @@ impl Scene {
         self.front.borrow().1
     }
 
-    pub(crate) fn probe_activations(&self) -> u32 {        self.probe.borrow().activations    }    pub(crate) fn probe_rect(&self) -> Rect {        self.probe.borrow().rect    }
+    pub(crate) fn probe_activations(&self) -> u32 {
+        self.probe.borrow().activations
+    }
+    pub(crate) fn probe_rect(&self) -> Rect {
+        self.probe.borrow().rect
+    }
 
     pub(crate) fn show(&mut self, ui: &mut Ui) {
         let back = ui.button("Behind");

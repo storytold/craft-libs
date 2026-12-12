@@ -1305,9 +1305,7 @@ pub(crate) fn end_pass(ctx: &Context) {
                 });
                 // When no clicking widget stands under the tap, nothing can take the click: the press and the
                 // re-tap die together instead of queueing a re-tap that names the cover again every frame.
-                if live.is_none() {
-                    return None;
-                }
+                live?;
                 (live != decided).then_some(press.origin)
             });
         (order, lifted, floats, asked, retap)
