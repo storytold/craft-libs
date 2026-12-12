@@ -92,6 +92,12 @@ by depth (16) and by a per-file record budget (4,096), and `width × height` is 
 buffers at its peak. `Limits` is `#[non_exhaustive]`: start from `Limits::default()` and set the
 fields you change.
 
+The observed headers after a packed low plane contain either zero padding or a JPEG marker
+sequence. For the latter, both header and full decode check the single-component frame size
+against SensorInfo, the end of the scan header against DecoderTable, and the presence of the
+end marker. A one-byte error in the scan offset can otherwise produce a complete but incorrect
+image. These checks do not detect arbitrary changes to entropy bits.
+
 When the entropy stream ends before the frame does, the remaining samples keep their predictor
 values (the frozen stream-end rule) and `Image::stream_end_fill` says how many. Up to
 `Limits::max_stream_end_fill` (default 64, one block) that is accepted; more is `Corrupt`, a stream

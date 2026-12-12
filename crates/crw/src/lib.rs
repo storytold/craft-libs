@@ -301,6 +301,36 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Image> {
     parse(bytes, limits, true)
 }
 
+/// Some low planes precede a JPEG-framed difference stream (clean-room/05-g5.md).
+/// Check the CIFF geometry and entropy offset against the frame and scan markers.
+/// Segment lengths include their own two bytes and exclude the marker.
+fn matches_frame(header: &[u8], w: usize, h: usize) -> bool {
+    let Some(mut rest) = header.strip_prefix(&[0xff, 0xd8]) else { return false };
+    let mut frame = false;
+    while let [0xff, marker, hi, lo, tail @ ..] = rest {
+        let Some(len) = usize::from(u16::from_be_bytes([*hi, *lo])).checked_sub(2) else { return false };
+        let Some((body, next)) = tail.split_at_checked(len) else { return false };
+        match marker {
+            0xc0 => {
+                if frame
+                    || body.len() != 9
+                    || body[5] != 1
+                    || u16_at(body, 1, Order::Be).map(usize::from) != Some(h)
+                    || u16_at(body, 3, Order::Be).map(usize::from) != Some(w)
+                {
+                    return false;
+                }
+                frame = true;
+            }
+            0xda => return frame && body.len() == 6 && body[0] == 1 && next.is_empty(),
+            0xd8 | 0xd9 => return false,
+            _ => {}
+        }
+        rest = next;
+    }
+    false
+}
+
 fn parse(bytes: &[u8], limits: &Limits, full: bool) -> Result<Image> {
     let o = match bytes.get(0..2) {
         Some(b"II") => Order::Le,
@@ -334,9 +364,6 @@ fn parse(bytes: &[u8], limits: &Limits, full: bool) -> Result<Image> {
     let selector = u32_at(bytes, dto, o).ok_or_else(|| corrupt("truncated DecoderTable"))?;
     let ent_off = u32_at(bytes, dto + 8, o).ok_or_else(|| corrupt("truncated DecoderTable"))? as usize;
     let tables = tables::tables(selector).ok_or_else(|| Error::Unsupported(format!("decoder table {selector}")))?;
-    if ent_off > bytes.len() {
-        return Err(corrupt("entropy offset beyond the file"));
-    }
 
     // "Canon\0<model>\0"
     let (make, model) = rec
@@ -374,11 +401,25 @@ fn parse(bytes: &[u8], limits: &Limits, full: bool) -> Result<Image> {
     let plane_fits = payload.len() > span;
     let header_after_plane = plane_fits && ent_off >= 64 && payload.get(q..span).is_some_and(|z| z.iter().all(|&b| b == 0));
     let has_low = header_after_plane || (plane_fits && head.windows(2).any(|p| p[0] == 0xff && p[1] != 0x00));
+    // A wrong low-plane size or scan offset can still decode a full frame of garbage.
+    // The observed low-plane headers are zero padding or a complete JPEG header.
+    let framed = payload.get(q..).is_some_and(|p| p.starts_with(&[0xff, 0xd8]));
+    let payload = if framed {
+        if !has_low || !payload.get(q..span).is_some_and(|hdr| matches_frame(hdr, w, h)) {
+            return Err(corrupt("inconsistent raw frame or scan header"));
+        }
+        payload.strip_suffix(&[0xff, 0xd9]).or_else(|| payload.strip_suffix(&[0xff, 0xd9, 0])).ok_or_else(|| corrupt("missing raw end marker"))?
+    } else {
+        if has_low && !payload[q..span].iter().all(|&b| b == 0) {
+            return Err(corrupt("invalid low-plane header"));
+        }
+        payload
+    };
     let bits = if has_low { 12 } else { 10 };
     let low_len = if has_low { q } else { 0 };
+    let entropy = payload.get(low_len.saturating_add(ent_off)..).filter(|s| !s.is_empty()).ok_or_else(|| corrupt("missing entropy data"))?;
     let mut stream_end_fill = 0;
     let samples = if full {
-        let entropy = payload.get(low_len.saturating_add(ent_off)..).ok_or_else(|| corrupt("payload shorter than its header"))?;
         let low = has_low.then(|| payload.get(..q)).flatten();
         if has_low && low.is_none() {
             return Err(corrupt("payload shorter than its low-bits plane"));

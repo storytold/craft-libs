@@ -322,3 +322,40 @@ fn a_short_powershot_payload_closing_with_the_trailer_has_no_plane() {
     let f = file_with_payload(w, h, "Canon PowerShot G1", &payload(None, &entropy), &[], o);
     assert_eq!(header(&f, &Limits::default()).expect("header").bits, 10);
 }
+
+#[test]
+fn framed_low_plane_checks_geometry_and_scan_start() {
+    // A single-component SOF0 and SOS. Pad the header with a comment segment.
+    let mut p = vec![0xe4; 32];
+    p.extend_from_slice(&[0xff, 0xd8, 0xff, 0xfe, 1, 231]);
+    p.resize(32 + 491, 0);
+    let sof = p.len();
+    p.extend_from_slice(&[0xff, 0xc0, 0, 11, 8, 0, 8, 0, 16, 1, 1, 17, 0, 0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0]);
+    let hi = test_hi(128);
+    p.extend(encode_hi(&hi, 16, &tables::tables(0).unwrap()));
+    p.extend_from_slice(&[0xff, 0xd9]);
+    let check = |payload: &[u8], offset: u32, width: u16| {
+        let mut table = decoder_table(0, Order::Le);
+        table[8..12].copy_from_slice(&offset.to_le_bytes());
+        ciff(&[(RAW_DATA, payload.to_vec()), (SENSOR_INFO, sensor_info(width, 8, None, Order::Le)), (DECODER_TABLE, table)], Order::Le)
+    };
+    let good = check(&p, 514, 16);
+    assert_eq!(full(&good).unwrap().samples[0], hi[0] << 2);
+    let mut broken = p.clone();
+    broken[36..38].fill(0);
+    let mut wrong_width = p.clone();
+    wrong_width[sof + 8] = 15;
+    for bad in [
+        check(&p, 513, 16),
+        check(&p, 515, 16),
+        check(&p, 514, 15),
+        check(&p, 514, 17),
+        check(&broken, 514, 16),
+        check(&wrong_width, 514, 16),
+        check(&p[..546], 514, 16),
+        check(&p[..p.len() - 1], 514, 16),
+    ] {
+        assert!(matches!(header(&bad, &Limits::default()), Err(Error::Corrupt(_))));
+        assert!(matches!(full(&bad), Err(Error::Corrupt(_))));
+    }
+}
