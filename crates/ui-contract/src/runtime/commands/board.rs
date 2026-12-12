@@ -1947,10 +1947,7 @@ fn queue(ctx: &Context, fired: Fired) {
         && fired.source != FireSource::Key
         && with(ctx, |board| board.paste_reads_clipboard && board.registry.edit_of(&fired.command.id) == Some(EditCommand::Paste));
     if reads_clipboard {
-        with(ctx, |board| {
-            board.pending_pastes.insert(pass::current_viewport(ctx), fired);
-        });
-        crate::runtime::egui::clipboard::request_paste(ctx);
+        request_paste_for(ctx, fired);
         return;
     }
     // An app catalog's command goes to the app (`FrameOutput.fired`), with the instance it was routed to as its target.
@@ -2026,6 +2023,20 @@ pub(crate) fn request_paste_at(ctx: &Context, at: egui::Pos2) {
     }
     let target = if app { resolved.instance } else { instance };
     let fired = Fired { target, paste_at: Some(at), ..Fired::new(command, FireSource::Pointer, FirePhase::Press, pass::now(ctx)) };
+    request_paste_for(ctx, fired);
+}
+
+/// Fulfills a paste request from the installed host clipboard directly when available, or falls
+/// back to `ViewportCommand::RequestPaste` so `egui_winit` delivers the paste event.
+fn request_paste_for(ctx: &Context, mut fired: Fired) {
+    if let Some(content) = crate::runtime::egui::clipboard::read_host_paste(ctx, true) {
+        fired.pasted = Some(content);
+        let viewport = pass::current_viewport(ctx);
+        let pass_nr = pass::pass_nr(ctx, viewport);
+        with(ctx, |board| push_routed(board, viewport, pass_nr, fired));
+        repaint::request_of(ctx, ViewportId::ROOT);
+        return;
+    }
     with(ctx, |board| {
         board.pending_pastes.insert(pass::current_viewport(ctx), fired);
     });

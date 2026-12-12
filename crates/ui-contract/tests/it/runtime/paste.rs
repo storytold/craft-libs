@@ -4,7 +4,7 @@
 use craft_ui::contract::Tracked;
 use craft_ui::runtime::commands::{CommandInput, CommandRef, CommandSet as _, CommandState, CommandStates, EditCommands};
 use craft_ui::runtime::frame::take_output;
-use craft_ui::testing::{Frames, trial};
+use craft_ui::testing::{Frames, install_spec, trial};
 use egui::{Event, Ui};
 
 #[trial]
@@ -65,4 +65,84 @@ fn a_declined_app_paste_carries_the_content_of_its_clipboard_event() {
     }
     assert!(fired.is_empty(), "the disabled Paste does not run: {fired:?}");
     assert_eq!(declined.iter().map(|text| &**text).collect::<Vec<_>>(), ["pasted words"], "the declined Paste carries the event's text");
+}
+
+#[trial]
+fn host_clipboard_request_paste_at_delivers_large_image_without_egui_request_paste() {
+    use craft_platform::clipboard::{Clipboard, ClipboardBackend as _, ClipboardImage, Flavor, MemoryClipboard};
+
+    let mut memory = MemoryClipboard::default();
+    let (width, height) = (3840u32, 2160u32);
+    let image = ClipboardImage { width, height, rgba: vec![128u8; (width as usize) * (height as usize) * 4] };
+    memory.write(&[Flavor::rgba8(&image)]).expect("write image");
+
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, install_spec().clipboard(Clipboard::new(memory))).expect("the runtime installs once");
+    let mut show = |_: &mut Ui| {};
+    frames.idle(2, &mut show);
+    take_output(&frames.ctx);
+
+    let point = egui::pos2(64.0, 96.0);
+    let mut output = frames.ctx.run_ui(Default::default(), |ui| {
+        craft_ui::runtime::commands::request_paste_at(ui.ctx(), point);
+    });
+    output.textures_delta.clear();
+    let requested_egui = output.viewport_output.values().any(|vp| vp.commands.contains(&egui::ViewportCommand::RequestPaste));
+    assert!(!requested_egui, "host clipboard paste should not emit ViewportCommand::RequestPaste");
+
+    frames.idle(1, &mut show);
+    let delivered: Vec<_> = take_output(&frames.ctx).fired.into_iter().filter(|fired| fired.pasted.is_some()).collect();
+    assert_eq!(delivered.len(), 1, "expected one delivered paste: {delivered:?}");
+    assert_eq!(delivered[0].paste_at, Some(point));
+    let pasted_size = delivered[0].pasted.as_ref().and_then(|content| content.image.as_ref()).map(|img| img.size);
+    assert_eq!(pasted_size, Some([3840, 2160]));
+}
+
+#[trial]
+fn host_clipboard_unavailable_falls_back_to_request_paste() {
+    use craft_platform::clipboard::{Clipboard, ClipboardBackend, ClipboardError, ClipboardImage, Flavor};
+    use std::path::PathBuf;
+
+    struct UnavailableClipboard;
+    impl ClipboardBackend for UnavailableClipboard {
+        fn write(&mut self, _flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+            Err(ClipboardError::Unavailable)
+        }
+        fn read(&mut self, _mimes: &[&str], _limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+            Err(ClipboardError::Unavailable)
+        }
+        fn read_image(&mut self, _limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+            Err(ClipboardError::Unavailable)
+        }
+        fn read_files(&mut self, _limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+            Err(ClipboardError::Unavailable)
+        }
+        fn has(&mut self, _mimes: &[&str]) -> bool {
+            false
+        }
+    }
+
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, install_spec().clipboard(Clipboard::new(UnavailableClipboard))).expect("the runtime installs once");
+    let mut show = |_: &mut Ui| {};
+    frames.idle(2, &mut show);
+    take_output(&frames.ctx);
+
+    let point = egui::pos2(32.0, 48.0);
+    let mut output = frames.ctx.run_ui(Default::default(), |ui| {
+        craft_ui::runtime::commands::request_paste_at(ui.ctx(), point);
+    });
+    output.textures_delta.clear();
+    let requested_egui = output.viewport_output.values().any(|vp| vp.commands.contains(&egui::ViewportCommand::RequestPaste));
+    assert!(requested_egui, "unavailable host clipboard should fall back to ViewportCommand::RequestPaste");
+
+    frames.frame(vec![Event::Paste("fallback".into())], &mut show);
+    let mut delivered = Vec::new();
+    for _ in 0..3 {
+        delivered.extend(take_output(&frames.ctx).fired.into_iter().filter(|fired| fired.pasted.is_some()));
+        frames.idle(1, &mut show);
+    }
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].paste_at, Some(point));
+    assert_eq!(delivered[0].pasted.as_ref().and_then(|content| content.text.as_deref()), Some("fallback"));
 }
