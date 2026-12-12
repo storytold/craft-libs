@@ -248,6 +248,12 @@ impl<'a> List<'a> {
         self
     }
 
+    /// The arrows select as they move the lead.
+    pub fn arrows_select(mut self, on: bool) -> Self {
+        self.items = self.items.arrows_select(on);
+        self
+    }
+
     /// The arrows wrap at the ends.
     pub fn wrap(mut self) -> Self {
         self.items = self.items.arrows_wrap(true);

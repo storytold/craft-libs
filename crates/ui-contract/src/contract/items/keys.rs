@@ -172,13 +172,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// Activates the lead after a keyboard press, with the same disabled check as pointer activation.
-    fn activate_lead(&mut self, comp: &C, props: &CollectionProps, row: usize) {
+    fn activate_lead(&mut self, comp: &C, _props: &CollectionProps, row: usize) {
         let key = self.source.key(row);
         if !self.source.enabled(row) {
             self.events.push(CollectionEvent::Refused(key));
             return;
         }
-        if !props.arrows_select && !self.holds(row) {
+        if !self.holds(row) {
             self.pick_by(comp, row, false, false, PickBy::Keys);
         }
         self.keyed_activation = Some(key.clone());
