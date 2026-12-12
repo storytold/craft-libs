@@ -558,6 +558,8 @@ pub(crate) struct ImageXObject<'a> {
     /// PdfCraft patch (#3018): the cache key of the default color space drawn in place of the
     /// image's device space, if one is.
     default_space: Option<u128>,
+    /// Craft patch: whether the dictionary's `/ColorSpace` is `DeviceGray` or `DeviceRGB` itself (see `wants_native_samples`).
+    names_device_space: bool,
 }
 
 impl<'a> ImageXObject<'a> {
@@ -596,6 +598,13 @@ impl<'a> ImageXObject<'a> {
         let masks_picture = is_mask;
         is_mask |= is_stencil_mask;
 
+        let names_device_space = !is_mask
+            && dict
+                .get::<Object<'_>>(CS)
+                .or_else(|| dict.get::<Object<'_>>(COLORSPACE))
+                .as_ref()
+                .and_then(DeviceFamily::of_object)
+                .is_some_and(|family| matches!(family, DeviceFamily::Gray | DeviceFamily::Rgb));
         let mut default_space = None;
         let mut malformed_indexed = false;
         let image_cs = if is_mask {
@@ -685,6 +694,7 @@ impl<'a> ImageXObject<'a> {
             plate: None,
             masks_picture,
             default_space,
+            names_device_space,
         })
     }
 
@@ -1031,9 +1041,10 @@ struct DecodeContext<'a> {
 
 /// Craft patch: whether a codec that would convert its samples to sRGB (JPEG XL) must hand them out as written. They
 /// are meant as written when the dictionary names a colour space of its own, and when they are a mask's: a soft mask's
-/// samples are opacities, which no colour conversion applies to.
-fn wants_native_samples(color_space: Option<&ColorSpace>, is_mask: bool) -> bool {
-    is_mask || color_space.is_some_and(|cs| !cs.is_device_gray_or_rgb())
+/// samples are opacities, which no colour conversion applies to. A space the dictionary does not name as `DeviceGray`
+/// or `DeviceRGB` counts as its own even when it was built as one (an sRGB profile is read as `DeviceRGB`).
+fn wants_native_samples(color_space: Option<&ColorSpace>, is_mask: bool, names_device_space: bool) -> bool {
+    is_mask || color_space.is_some_and(|cs| !cs.is_device_gray_or_rgb() || !names_device_space)
 }
 
 fn image_decode_params(obj: &ImageXObject<'_>, target_dimension: Option<(u32, u32)>) -> ImageDecodeParams {
@@ -1081,7 +1092,7 @@ fn decode_context<'a>(
     hayro_syntax::clear_jbig2_limited();
     // Craft patch: a colour space the dictionary names (other than the device grey and RGB ones) defines what
     // the samples mean, so a codec must not convert them.
-    let native_samples = wants_native_samples(obj.color_space.as_ref(), obj.is_mask);
+    let native_samples = wants_native_samples(obj.color_space.as_ref(), obj.is_mask, obj.names_device_space);
     let decoded = obj
         .stream
         .decoded_image_native(&decode_params, native_samples)
@@ -1617,11 +1628,13 @@ fn resolve_alpha(
         // given the sRGB curve), but the colour key is written in the samples the file holds, so they are
         // decoded again as written for the match.
         let key_samples;
+        let mut key_bpc = bits_per_component;
         let raw_data: &[u8] = if uses_filter(&obj.stream, JXL_DECODE) {
-            key_samples = obj
-                .stream
-                .decoded_image_native(&image_decode_params(obj, target_dimension), true)
-                .ok()?;
+            // The integers the file wrote, at its own bit depth (the filter packs them so, for an index too), which is
+            // the range the key's numbers are in: a 4-bit sample 1 is 1, not the 17 an 8-bit scaling would make of it.
+            let raw = ImageDecodeParams { is_indexed: true, ..image_decode_params(obj, target_dimension) };
+            key_samples = obj.stream.decoded_image_native(&raw, true).ok()?;
+            key_bpc = key_samples.image_data.as_ref().map_or(key_bpc, |i| i.bits_per_component);
             key_samples.data.as_ref()
         } else {
             match image_data {
@@ -1631,7 +1644,7 @@ fn resolve_alpha(
             }
         };
 
-        let components = get_components(raw_data, width, *height, color_space, bits_per_component)?;
+        let components = get_components(raw_data, width, *height, color_space, key_bpc)?;
 
         for pixel in components.chunks_exact(color_space.num_components() as usize) {
             let mut mask_val = 0;
@@ -1973,11 +1986,15 @@ mod tests {
     fn a_mask_takes_its_samples_as_written_and_so_does_an_image_with_a_space_of_its_own() {
         let (gray, cmyk) = (ColorSpace::device_gray(), ColorSpace::device_cmyk());
         // An ordinary picture in a device space is converted to sRGB; a mask never is, whatever space it has.
-        assert!(!wants_native_samples(Some(&gray), false));
-        assert!(wants_native_samples(Some(&gray), true));
-        assert!(wants_native_samples(None, true));
-        assert!(wants_native_samples(Some(&cmyk), false));
-        assert!(!wants_native_samples(None, false));
+        assert!(!wants_native_samples(Some(&gray), false, true));
+        assert!(wants_native_samples(Some(&gray), true, true));
+        assert!(wants_native_samples(None, true, false));
+        assert!(wants_native_samples(Some(&cmyk), false, false));
+        assert!(!wants_native_samples(None, false, false));
+        // An sRGB ICC profile is built as `DeviceRGB`, but the dictionary names a space of its own: its samples are kept.
+        let rgb = ColorSpace::device_rgb();
+        assert!(!wants_native_samples(Some(&rgb), false, true));
+        assert!(wants_native_samples(Some(&rgb), false, false));
     }
 
     #[test]

@@ -22,6 +22,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use jxl_bitstream::{Bitstream, ContainerParser, ParseEvent};
 use jxl_oxide::color::TransferFunction;
+use jxl_oxide::image::BitDepth;
 use jxl_oxide::{AllocTracker, EnumColourEncoding, ExtraChannelType, ImageHeader, JxlImage, Moxcms, PixelFormat, RenderingIntent};
 use jxl_oxide_common::Bundle;
 
@@ -95,6 +96,11 @@ fn decode_with_icc_cap(
         PixelFormat::Rgba => (ImageColorSpace::Rgb, true, 4),
         _ => return None,
     };
+    // The dictionary's space says how many colour components a sample has; a codestream with another count would be
+    // read as the wrong number of bytes a pixel (a grey file as RGB comes out garbled, an RGB one as grey truncated).
+    if image_params.num_components.is_some_and(|n| usize::from(n) != channels - usize::from(has_alpha)) {
+        return None;
+    }
     let extra: Vec<ExtraChannelType> = image.image_header().metadata.ec_info.iter().map(|info| info.ty).collect();
     if !extra_channels_supported(&extra, has_alpha) {
         return None;
@@ -135,16 +141,44 @@ fn decode_with_icc_cap(
     if stream.channels() as usize != channels {
         return None;
     }
-    let mut buf = vec![0_u8; bytes];
-    let indexed = image_params.is_indexed;
-    // jxl-oxide scales every sample to the full range of its type (a 4-bit sample 1 reads as 17 in
-    // 8 bits), which would turn a palette index into another one. An indexed image therefore reads
-    // the samples as floats and gives each colour sample back as the integer it was written as.
-    let depth = image.image_header().metadata.bit_depth.bits_per_sample();
-    if indexed && depth > 8 {
-        return None;
+    // An indexed image's samples are indices, and a colour key is written in the samples as the file holds them, so
+    // both want the integers the file wrote. jxl-oxide scales every sample to the full range of its type (a 4-bit
+    // sample 1 reads as 17 in 8 bits), so the samples are read as floats and given back as those integers, packed at
+    // the depth the file declares, which is what the result then says its bits per component are: a `/Decode`
+    // array, whose numbers are in that range, is applied to the right scale.
+    if image_params.is_indexed {
+        let bit_depth = image.image_header().metadata.bit_depth;
+        let depth = bit_depth.bits_per_sample();
+        if !matches!(bit_depth, BitDepth::IntegerSample { .. }) || !(1..=16).contains(&depth) {
+            return None;
+        }
+        let colors = channels - usize::from(has_alpha);
+        let per_row = (width as usize).checked_mul(colors)?;
+        if per_row.checked_mul(depth as usize)?.div_ceil(8).checked_mul(height as usize)? > limit {
+            return None;
+        }
+        let mut floats = vec![0_f32; bytes];
+        if stream.write_to_buffer::<f32>(&mut floats) != floats.len() {
+            return None;
+        }
+        let max = ((1_u32 << depth) - 1) as f32;
+        let mut samples: Vec<u16> = Vec::with_capacity(pixels.checked_mul(colors)?);
+        let mut alpha: Option<Vec<u8>> = has_alpha.then(|| Vec::with_capacity(pixels));
+        for px in floats.chunks_exact(channels) {
+            let colour = if let Some(alpha) = alpha.as_mut() {
+                let (a, colour) = px.split_last()?;
+                alpha.push(quantise(*a));
+                colour
+            } else {
+                px
+            };
+            samples.extend(colour.iter().map(|v| sample_to_integer(*v, max)));
+        }
+        let image_data = ImageData { alpha, color_space: Some(color_space), bits_per_component: depth as u8, width, height };
+        return Some(FilterResult { data: Cow::Owned(pack_samples(&samples, per_row, depth)), image_data: Some(image_data) });
     }
-    if associated || indexed {
+    let mut buf = vec![0_u8; bytes];
+    if associated {
         // Premultiplied colour is divided by alpha while it is still a float, then quantised: the
         // interpreter composites straight colour with the alpha it is given, so leaving it
         // premultiplied would attenuate it twice.
@@ -153,16 +187,12 @@ fn decode_with_icc_cap(
             return None;
         }
         for (px, out) in floats.chunks_exact_mut(channels).zip(buf.chunks_exact_mut(channels)) {
-            // An indexed image's colour samples are indices: nothing to divide or encode.
-            if associated && !indexed {
-                unpremultiply(px);
-                if convert {
-                    srgb_encode_colours(px);
-                }
+            unpremultiply(px);
+            if convert {
+                srgb_encode_colours(px);
             }
-            for (i, (v, o)) in px.iter().zip(out.iter_mut()).enumerate() {
-                let is_alpha = has_alpha && i + 1 == channels;
-                *o = if indexed && !is_alpha { sample_to_index(*v, depth) } else { quantise(*v) };
+            for (v, o) in px.iter().zip(out.iter_mut()) {
+                *o = quantise(*v);
             }
         }
     } else if stream.write_to_buffer::<u8>(&mut buf) != buf.len() {
@@ -202,10 +232,31 @@ fn quantise(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
-/// The integer a `depth`-bit sample (at most 8) was written as, from the float jxl-oxide scales it to.
-fn sample_to_index(v: f32, depth: u32) -> u8 {
-    let max = ((1_u32 << depth) - 1) as f32;
-    (v.clamp(0.0, 1.0) * max + 0.5) as u8
+/// The integer a sample was written as, from the float jxl-oxide scales it to, for a depth whose largest value is `max`.
+fn sample_to_integer(v: f32, max: f32) -> u16 {
+    (v.clamp(0.0, 1.0) * max + 0.5) as u16
+}
+
+/// `samples` (`per_row` of them to a row) packed `depth` bits to a sample, most significant bit first, each row
+/// padded to a whole byte: the layout a PDF image of that many bits per component has.
+fn pack_samples(samples: &[u16], per_row: usize, depth: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(samples.len().saturating_mul(depth as usize).div_ceil(8));
+    for row in samples.chunks(per_row.max(1)) {
+        let (mut acc, mut held) = (0_u32, 0_u32);
+        for &sample in row {
+            acc = (acc << depth) | u32::from(sample);
+            held += depth;
+            while held >= 8 {
+                out.push((acc >> (held - 8)) as u8);
+                held -= 8;
+            }
+            acc &= (1 << held) - 1;
+        }
+        if held > 0 {
+            out.push((acc << (8 - held)) as u8);
+        }
+    }
+    out
 }
 
 /// The sRGB transfer curve (linear light to encoded), clamped to 0..=1 first.
@@ -567,12 +618,58 @@ mod tests {
 
     #[test]
     fn a_scaled_sample_gives_back_the_integer_it_was_written_as() {
-        for depth in 1..=8_u32 {
+        for depth in 1..=16_u32 {
             let max = (1_u32 << depth) - 1;
-            for index in 0..=max {
-                assert_eq!(u32::from(sample_to_index(index as f32 / max as f32, depth)), index, "{depth}-bit index {index}");
+            for index in (0..=max).step_by(if depth > 12 { 7 } else { 1 }) {
+                assert_eq!(u32::from(sample_to_integer(index as f32 / max as f32, max as f32)), index, "{depth}-bit index {index}");
             }
         }
+    }
+
+    #[test]
+    fn samples_are_packed_at_their_depth_a_row_to_whole_bytes() {
+        // 4 bits: two to a byte, a row of three leaves half a byte of padding.
+        assert_eq!(pack_samples(&[1, 2, 3, 4, 5, 6], 3, 4), [0x12, 0x30, 0x45, 0x60]);
+        // 3 bits: 111 000 111 and seven bits of padding.
+        assert_eq!(pack_samples(&[7, 0, 7], 3, 3), [0xE3, 0x80]);
+        // 8 and 16 bits keep whole bytes, the 16-bit ones big-endian.
+        assert_eq!(pack_samples(&[1, 255], 2, 8), [1, 255]);
+        assert_eq!(pack_samples(&[0x0102, 0xABCD], 2, 16), [1, 2, 0xAB, 0xCD]);
+        // 1 bit: a row of ten takes two bytes.
+        assert_eq!(pack_samples(&[1, 0, 1, 1, 0, 0, 0, 1, 1, 1], 10, 1), [0b1011_0001, 0b1100_0000]);
+    }
+
+    /// libjxl's lossless 8 x 8 grey image of the samples `(5 i) mod 16` (0..=15), its header's bit depth rewritten from
+    /// 8 to 4. Original work, like the other grey files: written by libjxl through Pillow, then one header field edited.
+    const GREY4: &[u8] = include_bytes!("jxl_grey4.jxl");
+
+    #[test]
+    fn a_4_bit_file_gives_its_integers_at_4_bits_for_an_index_or_a_colour_key_and_scaled_to_8_bits_otherwise() {
+        let samples: Vec<u16> = (0..64_u16).map(|i| (i * 5) % 16).collect();
+        // A picture: scaled to 8 bits (a sample of 1 reads as 17), as every other codec's output is.
+        let shown = decode_with(GREY4, &params(8, 8), usize::MAX, 1 << 28, true).unwrap();
+        assert_eq!(shown.data.as_ref(), samples.iter().map(|s| (s * 17) as u8).collect::<Vec<u8>>().as_slice());
+        assert_eq!(shown.image_data.unwrap().bits_per_component, 8);
+        // An index (or a colour key's match): the integers the file wrote, packed 4 bits to a sample, and said to be 4 bits.
+        let indexed = ImageDecodeParams { is_indexed: true, ..params(8, 8) };
+        let raw = decode_with(GREY4, &indexed, usize::MAX, 1 << 28, true).unwrap();
+        assert_eq!(raw.data.as_ref(), pack_samples(&samples, 8, 4).as_slice());
+        assert_eq!(raw.image_data.unwrap().bits_per_component, 4);
+        // The byte limit holds first for a sample a byte (64 here), and then for the packed form.
+        assert!(decode_with(GREY4, &indexed, 63, 1 << 28, true).is_none());
+        assert!(decode_with(GREY4, &indexed, 64, 1 << 28, true).is_some());
+    }
+
+    #[test]
+    fn a_file_whose_colour_channels_are_not_the_dictionarys_components_is_refused() {
+        let with = |n: u8| ImageDecodeParams { num_components: Some(n), ..params(0, 0) };
+        // A grey file read as RGB, an RGB file read as grey, and the matching pairs.
+        assert!(decode(GREY, &with(3), usize::MAX, 1 << 28).is_none());
+        assert!(decode(LOSSLESS, &with(1), usize::MAX, 1 << 28).is_none());
+        assert!(decode(GREY, &with(1), usize::MAX, 1 << 28).is_some());
+        assert!(decode(LOSSLESS, &with(3), usize::MAX, 1 << 28).is_some());
+        // A dictionary with no space of its own (`None`) takes whatever the file holds.
+        assert!(decode(GREY, &params(0, 0), usize::MAX, 1 << 28).is_some());
     }
 
     #[test]

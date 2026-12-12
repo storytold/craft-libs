@@ -188,7 +188,7 @@
       "path": "src/filter/jxl.rs",
       "source_sha256": null,
       "source_git_blob": null,
-      "sha256": "f75fa00deb61490f3b5af18320a861c2f3f82b8e84c8d4bfc17744c6024e0680"
+      "sha256": "e49083136afbcd436209a8fde003734c6f3b67e2a94de444cc1ea378af2e2061"
     },
     {
       "path": "src/filter/jxl_big_frame.jxl",
@@ -399,6 +399,12 @@
       "source_sha256": null,
       "source_git_blob": null,
       "sha256": "8bc2e8b8ed60a2e4bc2d0504e89c2c3837ae42bc897d039c6738a2ff69f62084"
+    },
+    {
+      "path": "src/filter/jxl_grey4.jxl",
+      "source_sha256": null,
+      "source_git_blob": null,
+      "sha256": "20bc5b20af9abc2076f8d07d277b455f036c61c8c2945f1b1f9b2f16edd3821b"
     }
   ],
   "compatibility_reference": {
