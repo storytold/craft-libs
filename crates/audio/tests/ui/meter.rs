@@ -447,35 +447,96 @@ fn a_short_video_bridge_keeps_a_denser_scale_than_the_standard_one() {
 /// Every painted zone, including the shaded floor, must stand out from the empty track.
 #[trial]
 fn meter_zones_contrast_with_the_well() {
-    use craft_theme::{Contrast, Mode, Rgba, contrast_ratio, non_text_contrast_min};
+    use craft_theme::variant::{Emphasis, Tone};
+    use craft_theme::{Contrast, Mode, Rgba, Variant, contrast_ratio, ensure_contrast, non_text_contrast_min};
 
     let room = Rect::from_min_size(pos2(20.0, 20.0), vec2(20.0, 400.0));
     let mut failures = Vec::new();
+    // Change environments on the same context to exercise style cache invalidation.
+    let mut fixture = Fixture::new(move |ui| {
+        LevelMeter::new("Level", 0.0).show_at(ui, room);
+    });
     for theme in craft_theme::builtins() {
         for mode in [Mode::Light, Mode::Dark] {
             for contrast in [Contrast::Standard, Contrast::High] {
+                let tokens = craft_ui::testing::style::tokens_named(theme.id.as_str().trim_start_matches("craft."), mode, contrast);
+                let expected = [Tone::Good, Tone::Warn, Tone::Bad].map(|tone| {
+                    let solid = Variant::look(Emphasis::Solid, tone).resolve(tokens.tokens()).fill.rest;
+                    ensure_contrast(solid, tokens.tokens().color.surface.sunken, non_text_contrast_min(contrast))
+                });
                 for look in [MeterLook::Standard, MeterLook::Video] {
-                    let mut fixture = Fixture::new(move |ui| {
-                        LevelMeter::new("Level", 0.0).show_at(ui, room);
-                    });
                     fixture.root_value(look);
                     fixture.room(vec2(120.0, 450.0)).theme_id(theme.id.clone()).theme(mode, contrast).settle();
                     let mut painted = Vec::new();
                     fills(&fixture.frame_shapes(), &mut painted);
                     let well = painted.iter().find(|(rect, _)| *rect == room).expect("empty track").1;
-                    let zones = painted.iter().filter(|(rect, _)| room.contains_rect(*rect) && *rect != room);
-                    let mut count = 0;
-                    for (_, fill) in zones {
-                        count += 1;
-                        let ratio = contrast_ratio(Rgba::from(*fill), Rgba::from(well));
+                    let zones: Vec<_> = painted
+                        .iter()
+                        .filter(|(r, _)| room.contains_rect(*r) && *r != room && r.width() == room.width())
+                        .map(|(_, fill)| Rgba::from(*fill))
+                        .collect();
+                    assert_eq!(zones.len(), if look == MeterLook::Video { 34 } else { 3 });
+                    // The video gradient ends at the same good tone. Already passing tones stay exact.
+                    assert_eq!(&zones[zones.len() - 3..], &expected, "{} {mode:?} {contrast:?} {look:?}", theme.id.as_str());
+                    for fill in zones {
+                        let ratio = contrast_ratio(fill, Rgba::from(well));
                         if ratio < non_text_contrast_min(contrast) {
                             failures.push(format!("{} {mode:?} {contrast:?} {look:?} {fill:?} on {well:?} {ratio:.2}", theme.id.as_str()));
                         }
                     }
-                    assert_eq!(count, if look == MeterLook::Video { 34 } else { 3 });
                 }
             }
         }
     }
     assert!(failures.is_empty(), "{} failing fills: {:?}", failures.len(), &failures[..failures.len().min(5)]);
+}
+
+/// Zone boundaries stay readable without hue, even if the good and warning
+/// colours look the same. The longer notch starts the danger zone.
+#[trial]
+fn meter_marks_zone_changes_without_relying_on_colour() {
+    use craft_behavior::Axis;
+    for axis in [Axis::X, Axis::Y] {
+        let size = if axis == Axis::X { vec2(300., 24.) } else { vec2(24., 300.) };
+        let room = Rect::from_min_size(pos2(20., 20.), size);
+        let mut fixture = Fixture::new(move |ui| {
+            LevelMeter::new("Level", 0.).axis(axis).show_at(ui, room);
+        });
+        fixture.room(vec2(360., 360.)).settle();
+        let mut painted = Vec::new();
+        fills(&fixture.frame_shapes(), &mut painted);
+        let well = painted.iter().find(|(rect, _)| *rect == room).unwrap().1;
+        let ticks: Vec<_> =
+            painted.iter().filter(|(rect, ink)| *ink == well && *rect != room && room.contains_rect(*rect)).map(|(r, _)| *r).collect();
+        assert_eq!(ticks.len(), 2);
+        let cross = |r: Rect| if axis == Axis::X { r.height() } else { r.width() };
+        assert!(cross(ticks[0]) < cross(ticks[1]) && cross(ticks[1]) < cross(room));
+        for (tick, fraction) in ticks.iter().zip([0.8, 0.95]) {
+            let at = if axis == Axis::X { tick.left() - room.left() } else { room.bottom() - tick.bottom() };
+            assert!((at - 300. * fraction).abs() < 0.01);
+        }
+    }
+}
+
+#[trial]
+fn disabled_video_keeps_the_original_shading() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::runtime::env::Env;
+    let room = Rect::from_min_size(pos2(20., 20.), vec2(20., 400.));
+    let shadow = Rc::new(Cell::new(Color32::TRANSPARENT));
+    let capture = shadow.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let [r, g, b, _] = Env::of(ui).tokens.tokens().color.surface.shadow.0;
+        capture.set(Color32::from_rgb(r, g, b));
+        LevelMeter::new("Level", 0.).enabled(false).show_at(ui, room);
+    });
+    fixture.room(vec2(120., 450.)).theme(Mode::Dark, Contrast::High);
+    fixture.root_value(MeterLook::Video);
+    fixture.settle();
+    let mut painted = Vec::new();
+    fills(&fixture.frame_shapes(), &mut painted);
+    let bars: Vec<_> = painted.iter().filter(|(r, _)| room.contains_rect(*r) && *r != room).map(|(_, c)| *c).collect();
+    assert_eq!(bars.len(), 34);
+    let top = bars[31];
+    assert_eq!(bars[0], top.lerp_to_gamma(shadow.get(), 0.28).lerp_to_gamma(top, 1. / 32.));
 }

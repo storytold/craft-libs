@@ -22,7 +22,7 @@ pub use icon::{Icon, IconStyle};
 pub use inspect_overlay::{InspectLayers, InspectOverlay, InspectOverlayStyle};
 pub use kbd::{ChordWrite, Kbd, KbdStyle};
 pub use picture::{Picture, PictureSize, PictureStyle};
-pub use progress::{Progress, ProgressStyle, bar_track};
+pub use progress::{Progress, ProgressStyle, bar_fill, bar_track};
 pub use spinner::{Spinner, SpinnerSize, SpinnerStyle};
 pub use status_card::{StatusCard, StatusCardStyle, StatusCardTitleSize};
 pub use target_mark::{TargetMark, TargetMarkStyle};

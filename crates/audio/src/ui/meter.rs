@@ -4,7 +4,7 @@ use std::ops::RangeInclusive;
 
 use craft_behavior::{Axis, Metrics, PartKey, Proposal, Sense};
 use craft_theme::{
-    Mix as _, Rgba, Stateful, Variant, contrast_ratio, ensure_contrast, non_text_contrast_min,
+    Mix as _, Rgba, Stateful, Variant, contrast_ratio, non_text_contrast_min,
     variant::{Emphasis, Tone},
 };
 use craft_ui::contract::{Access, Common, Component, Cx, MeasureCx, Name, Numeric, PaintUi, Props, Role, Styled as _};
@@ -88,26 +88,19 @@ impl Component for LevelMeter {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: LevelMeterStyleKey) -> LevelMeterStyle {
-        // Solid variants are backgrounds elsewhere. Here they carry the reading against the sunken bar track.
-        let well = cx.tokens.color.surface.sunken;
-        let minimum = non_text_contrast_min(cx.contrast());
-        let fill = |tone| {
-            let mut fill = cx.with_variant(Variant::look(Emphasis::Solid, tone)).variant_look().fill;
-            let states = &mut fill.off;
-            for ink in [&mut states.rest, &mut states.hover, &mut states.pressed] {
-                *ink = cx.color(ensure_contrast(Rgba::from(ink.egui()), well, minimum));
-            }
-            fill
-        };
+        let fill = |tone| craft_ui::display::bar_fill(&cx.with_variant(Variant::look(Emphasis::Solid, tone)));
         let good = fill(Tone::Good);
         let look = cx.env::<MeterLook>();
         let mut floor = good.clone();
         if look == MeterLook::Video {
             // On a dark well the usual shadow can hide the bottom of the bar. Back off in the same
             // increments as the gradient, keeping the corrected green if no shade passes.
+            let well = cx.tokens.color.surface.sunken;
+            let minimum = non_text_contrast_min(cx.contrast());
             let shadow = cx.color(cx.tokens.color.surface.shadow.with_alpha(u8::MAX));
             let states = &mut floor.off;
-            for ink in [&mut states.rest, &mut states.hover, &mut states.pressed, &mut states.disabled] {
+            states.disabled = states.disabled.mix(shadow, SHADE_AT_FLOOR);
+            for ink in [&mut states.rest, &mut states.hover, &mut states.pressed] {
                 for step in (1..=SHADE_STEPS).rev() {
                     let shaded = ink.mix(shadow, SHADE_AT_FLOOR * step as f32 / SHADE_STEPS as f32);
                     if contrast_ratio(Rgba::from(shaded.egui()), well) >= minimum {
@@ -223,6 +216,22 @@ impl Component for LevelMeter {
                 continue;
             }
             draw.fill(&PaintShape::Rect(span(a, b), CornerRadius::ZERO), cx.resolve(color));
+            // Adjacent hues can look alike. Notch the leading edge of each
+            // reached threshold, deeper for danger. Leave the level and the
+            // full-width peak line readable even in a narrow channel.
+            if zone > 0 && a > 0.0 && cx.resolved.enabled {
+                let length = if horizontal { bar.width() } else { bar.height() };
+                if length > 0.0 {
+                    let mut notch = span(a, (a + cx.style.thin / length).min(b));
+                    let depth = zone as f32 / 3.0;
+                    if horizontal {
+                        notch.set_height(bar.height() * depth);
+                    } else {
+                        notch.set_width(bar.width() * depth);
+                    }
+                    draw.fill(&PaintShape::Rect(notch, CornerRadius::ZERO), cx.resolve(&cx.style.track.unfilled));
+                }
+            }
         }
         if let Some(peak) = self.peak.filter(|peak| peak.is_finite()) {
             let length = if horizontal { bar.width() } else { bar.height() };
