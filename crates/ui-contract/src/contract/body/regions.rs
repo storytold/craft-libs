@@ -694,6 +694,9 @@ pub(super) fn shared_labels<R>(
 }
 
 /// The body's rows in a label group of their own, offered `room` and opened at the `seed` widths.
+// Each kind of group keeps its own frame: opt-level 2 inlines them into `shared_labels`, under whose frame the rows
+// run. The same holds for `through_labels`.
+#[inline(never)]
 fn own_labels<R>(ui: &mut Ui, id: Id, (room, seed): (f32, Option<Columns>), found: &mut LabelsFound, body: impl FnOnce(&mut Ui) -> R) -> R {
     let (result, scoped) = ColumnGroup::scope_measured(ui, sub(id, "labels"), seed, |ui, group| {
         group.offer(room);
@@ -708,6 +711,7 @@ fn own_labels<R>(ui: &mut Ui, id: Id, (room, seed): (f32, Option<Columns>), foun
 }
 
 /// The body's rows in the label group around the container.
+#[inline(never)]
 fn through_labels<R>(ui: &mut Ui, id: Id, (room, sized): (f32, bool), found: &mut LabelsFound, body: impl FnOnce(&mut Ui) -> R) -> R {
     let (result, reached) = ColumnGroup::through(ui, sub(id, "through"), room, sized, body);
     found.reached = reached;

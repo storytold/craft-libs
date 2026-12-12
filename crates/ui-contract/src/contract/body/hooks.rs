@@ -1086,52 +1086,66 @@ impl BodyHooks<'_> {
         // vertical bar's lane by less than a view (`lane_overflows`) runs once more at the full width, and keeps that
         // run when it fits there: wrapped text that the lane pushed onto another line shows no bar.
         if let Some(scroll) = scroll_of(&self.props) {
-            let no_room_taken = scroll.has_overlay() && !scroll.has_strips();
-            let assume = if no_room_taken || !scroll.vertical_on() { 0.0 } else { crate::contract::MAX_EXTENT };
-            (self.last_extent, self.view_moves, self.lane_overflows) = ((assume, assume), None, None);
-            if no_room_taken {
-                self.sweeps(pass, at, (layer, rect), &values);
-                (self.view_moves, self.lane_overflows) = (None, None);
-            } else {
-                let ctx = at.ui.ctx().clone();
-                let (outcome, _) = crate::contract::draft(
-                    &ctx,
-                    || {
-                        self.sweeps(pass, at, (layer, rect), &values);
-                        (self.view_moves.take(), self.lane_overflows.take())
-                    },
-                    |(moves, lane)| moves.is_none() && lane.is_none(),
-                );
-                let overflow = match outcome {
-                    (Some(extent), _) => Some(extent),
-                    (None, Some((x, _))) => {
-                        // Laid out as fitting along y, the content takes the full width; when it overflows there too, it
-                        // leaves the view with the lane and runs again beside it.
-                        self.last_extent = (x, 0.0);
-                        crate::contract::draft(
-                            &ctx,
-                            || {
-                                self.sweeps(pass, at, (layer, rect), &values);
-                                self.lane_overflows = None;
-                                self.view_moves.take()
-                            },
-                            Option::is_none,
-                        )
-                        .0
-                    }
-                    (None, None) => None,
-                };
-                if let Some(extent) = overflow {
-                    self.last_extent = extent;
-                    self.sweeps(pass, at, (layer, rect), &values);
-                    (self.view_moves, self.lane_overflows) = (None, None);
-                }
-            }
+            self.scrolling_sweeps(pass, at, (layer, rect), &values, scroll);
         } else {
             (self.last_extent, self.view_moves, self.lane_overflows) = ((0.0, 0.0), None, None);
             self.sweeps(pass, at, (layer, rect), &values);
         }
         self.end_measure_run(at, pass.core().id, key, content)
+    }
+
+    /// The sweeps of a scrolling body's measuring run, at the views its content's overflow leaves (`measure_run`).
+    // The drafts' locals, which opt-level 2 would merge into `measure_run`, on the stack of every measuring run below.
+    #[inline(never)]
+    fn scrolling_sweeps(
+        &mut self,
+        pass: &mut dyn ContainerPass<'_>,
+        at: &Measuring<'_, '_>,
+        (layer, rect): (areas::LayerKey, Rect),
+        values: &AppValues,
+        scroll: Scroll,
+    ) {
+        let no_room_taken = scroll.has_overlay() && !scroll.has_strips();
+        let assume = if no_room_taken || !scroll.vertical_on() { 0.0 } else { crate::contract::MAX_EXTENT };
+        (self.last_extent, self.view_moves, self.lane_overflows) = ((assume, assume), None, None);
+        if no_room_taken {
+            self.sweeps(pass, at, (layer, rect), values);
+            (self.view_moves, self.lane_overflows) = (None, None);
+            return;
+        }
+        let ctx = at.ui.ctx().clone();
+        let (outcome, _) = crate::contract::draft(
+            &ctx,
+            || {
+                self.sweeps(pass, at, (layer, rect), values);
+                (self.view_moves.take(), self.lane_overflows.take())
+            },
+            |(moves, lane)| moves.is_none() && lane.is_none(),
+        );
+        let overflow = match outcome {
+            (Some(extent), _) => Some(extent),
+            (None, Some((x, _))) => {
+                // Laid out as fitting along y, the content takes the full width; when it overflows there too, it
+                // leaves the view with the lane and runs again beside it.
+                self.last_extent = (x, 0.0);
+                crate::contract::draft(
+                    &ctx,
+                    || {
+                        self.sweeps(pass, at, (layer, rect), values);
+                        self.lane_overflows = None;
+                        self.view_moves.take()
+                    },
+                    Option::is_none,
+                )
+                .0
+            }
+            (None, None) => None,
+        };
+        if let Some(extent) = overflow {
+            self.last_extent = extent;
+            self.sweeps(pass, at, (layer, rect), values);
+            (self.view_moves, self.lane_overflows) = (None, None);
+        }
     }
 
     /// The measuring run's sweeps of the regions at the view it lays the content out for.
@@ -1203,6 +1217,8 @@ impl BodyHooks<'_> {
 
     /// Opens the measuring run of `cx`'s container: its rect at the room's start edge, which `cx` takes, and the layer
     /// the run lays the regions out on.
+    // Kept out of `measure_run`: opt-level 2 inlines it there, and every child of the body runs under that frame.
+    #[inline(never)]
     fn begin_measure_run(&mut self, at: &Measuring<'_, '_>, core: &mut CxCore<'_>, padding: craft_behavior::Insets) -> (areas::LayerKey, Rect) {
         let (id, ctx) = (core.id, at.ui.ctx());
         #[cfg(feature = "testing")]
@@ -1243,6 +1259,8 @@ impl BodyHooks<'_> {
 
     /// Closes the measuring run: the records of what the regions took, the reach of a content-sized body's rows, and
     /// the regions' size with the padding.
+    // Kept out of `measure_run`: opt-level 2 inlines it there, and every child of the body runs under that frame.
+    #[inline(never)]
     fn end_measure_run(&mut self, at: &Measuring<'_, '_>, id: Id, key: MeasureKey, content: Option<Vec2>) -> Vec2 {
         let props = Arc::clone(&self.props);
         let ctx = at.ui.ctx();
@@ -1392,12 +1410,17 @@ struct ScrollRegion {
 }
 
 /// The `Ui` a measuring run lays a transformed body out in: on the body layer the real run shows it on.
+// Not inlined, as `body_ui`.
+#[inline(never)]
 fn measure_layer_ui(ui: &mut Ui, id: Id, body_rect: Rect) -> Box<Ui> {
     Box::new(alloc::child(ui, UiBuilder::new().layer_id(areas::body_layer(ui.layer_id(), id)).max_rect(body_rect)))
 }
 
 /// The body region's `Ui` at `at` in `parent`, with the gap between its children and the clip of an opening body. It
 /// lives on the heap: the body's children run in it.
+// Not inlined: opt-level 2 would build the `Ui` in the caller's frame before boxing it, and keep that room there while
+// the children run.
+#[inline(never)]
 fn body_ui(run: &BodyRun<'_>, parent: &mut Ui, at: Rect) -> Box<Ui> {
     let builder = UiBuilder::new().max_rect(at).layout(child::column_layout(run.rtl)).scope_id(run.body_id);
     let mut body_ui = Box::new(alloc::child(parent, if run.node { access::with_parent(builder, run.id) } else { builder }));
@@ -1553,6 +1576,8 @@ impl BodyHooks<'_> {
     }
 
     /// B1: the header region, with the container's own header parts beside it.
+    // Kept out of `content_in`: opt-level 2 inlines it there, and every child of the body runs under that frame.
+    #[inline(never)]
     fn header_step(&mut self, pass: &mut dyn ContainerPass<'_>, ui: &mut Ui, env: &Env, plan: &mut BodyPlan<'_>) {
         let props = plan.props;
         let header_parts = pass.header_parts(ui, env);
@@ -1592,6 +1617,8 @@ impl BodyHooks<'_> {
     }
 
     /// The env the body and the end region share, the footer's, and whether the body shows.
+    // Kept out of `content_in`: opt-level 2 inlines it there, and every child of the body runs under that frame.
+    #[inline(never)]
     fn line_step(&mut self, plan: &mut BodyPlan<'_>) {
         let props = plan.props;
         plan.animated = props.collapse.is_some_and(|collapse| collapse.animated);
@@ -1626,6 +1653,8 @@ impl BodyHooks<'_> {
 
     /// The end region: in the measuring run before the body, at the region's place; in the real run after it, on the
     /// body's line.
+    // Kept out of `content_in`: opt-level 2 inlines it there, and every child of the body runs under that frame.
+    #[inline(never)]
     fn end_step(&mut self, pass: &mut dyn ContainerPass<'_>, ui: &mut Ui, plan: &mut BodyPlan<'_>) {
         let props = plan.props;
         let share = plan.share(false);
@@ -1673,6 +1702,8 @@ impl BodyHooks<'_> {
     }
 
     /// The body's place beside the regions the measuring run measured so far; the real run placed it with the regions.
+    // Kept out of `content_in`: opt-level 2 inlines it there, and every child of the body runs under that frame.
+    #[inline(never)]
     fn body_region(&mut self, plan: &mut BodyPlan<'_>) {
         if plan.real {
             return;
@@ -1688,6 +1719,8 @@ impl BodyHooks<'_> {
     /// keep one column; a group with no lead reserves nothing. The lead's control shows at its glyph's size
     /// (`GlyphRole::Lead`). It runs before the label step, outside the label's scope, so the label names the body's
     /// control.
+    // Kept out of `content_in`: opt-level 2 inlines it there, and every child of the body runs under that frame.
+    #[inline(never)]
     fn lead_step(&mut self, pass: &mut dyn ContainerPass<'_>, ui: &mut Ui, env: &Env, plan: &mut BodyPlan<'_>) {
         let props = plan.props;
         plan.lead_reach = 0.0;
@@ -1799,6 +1832,9 @@ impl BodyHooks<'_> {
 
     /// B3: the body region, on the body layer when the container transforms its body.
     #[expect(clippy::expect_used, reason = "the label step sets the body env before the body step")]
+    // Kept out of `content_in`: opt-level 2 inlines it there, so the header's and footer's locals would stay on the stack
+    // while the body's children run.
+    #[inline(never)]
     fn body_step(&mut self, comp: &mut dyn ContainerView, ui: &mut Ui, env: &Env, core: &mut CxCore<'_>, plan: &mut BodyPlan<'_>) {
         let props = plan.props;
         let body_env = plan.body_env.as_ref().expect("the label step ran");
@@ -1843,6 +1879,8 @@ impl BodyHooks<'_> {
 
     /// The body region on its own layer, under the container's transform. The measuring run lays the body out on the
     /// layer the real run shows it on.
+    // Kept out of `body_step`: opt-level 2 inlines it there, so its layer's locals would stay on every body's stack.
+    #[inline(never)]
     fn run_transformed(
         &mut self,
         run: &BodyRun<'_>,
@@ -2055,6 +2093,8 @@ impl BodyHooks<'_> {
 
     /// After the body: a measuring run decides the label again from the control's reported minimum, and the body's
     /// size counts the label column.
+    // Kept out of `content_in`: opt-level 2 inlines it there, and every child of the body runs under that frame.
+    #[inline(never)]
     fn after_body(&mut self, ui: &mut Ui, env: &Env, plan: &mut BodyPlan<'_>) {
         let (props, ctx, real) = (plan.props, &plan.ctx, plan.real);
         if let Some(bracket) = props.bracket {
@@ -2118,6 +2158,8 @@ impl BodyHooks<'_> {
 
     /// The label scope covers the body only: footer controls are not the field's controls. A measuring run registers
     /// no control, so it leaves the facts the real run records alone; it finds the container's first line.
+    // Kept out of `content_in`: opt-level 2 inlines it there, and every child of the body runs under that frame.
+    #[inline(never)]
     fn close_label(&mut self, plan: &mut BodyPlan<'_>) {
         let (ctx, id) = (&plan.ctx, plan.id);
         if plan.props.label.is_some() {
@@ -2135,6 +2177,8 @@ impl BodyHooks<'_> {
     /// A footer the body places: a measuring run of an open body measures it before the body, in a content column of
     /// unbounded room, so it takes its content's size and the slot takes that; the real run takes the size from the
     /// measuring run's record and draws the footer in the slot after the body, in the footer step.
+    // Kept out of `content_in`: opt-level 2 inlines it there, and every child of the body runs under that frame.
+    #[inline(never)]
     fn footer_slot_step(&mut self, pass: &mut dyn ContainerPass<'_>, ui: &mut Ui, plan: &mut BodyPlan<'_>) {
         if plan.real {
             crate::contract::footer_slot::clear(&plan.ctx, plan.id);
@@ -2158,6 +2202,8 @@ impl BodyHooks<'_> {
 
     /// B4: the footer region. A footer the body places is drawn at the slot the body showed, keeping the size it
     /// measured before the body: it stretched to its cell, not to the footer.
+    // Kept out of `content_in`: opt-level 2 inlines it there, and every child of the body runs under that frame.
+    #[inline(never)]
     fn footer_step(&mut self, pass: &mut dyn ContainerPass<'_>, ui: &mut Ui, env: &Env, plan: &mut BodyPlan<'_>) {
         let props = plan.props;
         let in_body = footer_in_body(props);
@@ -2256,6 +2302,8 @@ impl BodyHooks<'_> {
 }
 
 /// The invisible sizing-pass `Ui` a measuring sweep of container `id` lays its regions out in.
+// Not inlined, as `body_ui`.
+#[inline(never)]
 fn measure_ui(ctx: &Context, id: Id, layer: areas::LayerKey, rect: Rect) -> Box<Ui> {
     Box::new(Ui::new(ctx.clone(), sub(id, "measure"), UiBuilder::new().layer_id(layer).max_rect(rect).sizing_pass().invisible()))
 }
@@ -2281,6 +2329,9 @@ struct MeasurePlan {
 impl BodyHooks<'_> {
     /// The room of a measuring run, and whether the body shares a scrolling view; `Err` with the extent when no run is
     /// needed.
+    // Kept out of `measured_extent_in`: opt-level 2 inlines it there, and every child of the body runs under that frame.
+    // The same holds for `measure_plan` and the measuring runs below.
+    #[inline(never)]
     fn measure_room(&mut self, pass: &mut dyn ContainerPass<'_>, at: &Measuring<'_, '_>) -> Result<bool, Vec2> {
         let props = &self.props;
         // A mount outside the flow takes no room in a parent's sizing pass, so its regions run only when it is
@@ -2391,6 +2442,7 @@ impl BodyHooks<'_> {
     }
 
     /// Whether a record serves the measuring run of container `id` in the room `measure_room` set.
+    #[inline(never)]
     fn measure_plan(&mut self, at: &Measuring<'_, '_>, id: Id, scrolled_share: bool) -> Box<MeasurePlan> {
         let props = Arc::clone(&self.props);
         let ctx = at.ui.ctx().clone();
@@ -2423,6 +2475,7 @@ impl BodyHooks<'_> {
     }
 
     /// The measuring run of a share of a scrolling view: as given while the content fits it, else at its content.
+    #[inline(never)]
     fn measure_share(&mut self, pass: &mut dyn ContainerPass<'_>, at: &Measuring<'_, '_>, plan: &MeasurePlan) -> Vec2 {
         let fits = self.room.y + plan.tolerance;
         self.given.1 = false;
@@ -2434,6 +2487,7 @@ impl BodyHooks<'_> {
     /// The measuring run of a capped body: its content height while that fits the room, else laid out as given the room.
     /// A body already given its room (`given_room`: on its row's settled line, which holds the content the row measured)
     /// fits it as laid out.
+    #[inline(never)]
     fn measure_capped(&mut self, pass: &mut dyn ContainerPass<'_>, at: &Measuring<'_, '_>, plan: &MeasurePlan) -> Vec2 {
         let fits = self.room.y + plan.tolerance;
         let (content, kept) = crate::contract::draft(&plan.ctx, || self.measure_run(pass, at, plan.key.clone(), None), |took| took.y <= fits);
@@ -2462,6 +2516,7 @@ impl BodyHooks<'_> {
     /// the room the footer needs), the run is taken back and the body is laid out again beside the footer this run
     /// measured, so the container keeps to its room with the footer as its last row. An end-region footer in a row also
     /// reserves its width before the body is measured again.
+    #[inline(never)]
     fn measure_footed(&mut self, pass: &mut dyn ContainerPass<'_>, at: &Measuring<'_, '_>, plan: &MeasurePlan) -> Vec2 {
         let fits = self.room.y + plan.tolerance;
         let reserve = self.squeezed && footer_in_end(&self.props);

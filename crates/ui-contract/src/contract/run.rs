@@ -975,6 +975,8 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
 }
 
 /// Opens the component's focus scope, outside a sizing pass. Returns the context to close it with.
+// Kept out of the recursive frame above it: opt-level 2 inlines it there, so its locals stay on the stack while children run.
+#[inline(never)]
 fn enter_scope(p: &Pass<'_, '_, '_>, ui: &Ui) -> Option<Context> {
     let policy = if p.sizing || ui.is_sizing_pass() { None } else { p.p.focus() };
     policy.map(|policy| {
@@ -1395,6 +1397,9 @@ fn update_steps(p: &mut Pass<'_, '_, '_>, env: &Env, h: &HostStep) {
 }
 
 /// Step 10, overlay: the component's popups show their content here.
+// Each step that shows children keeps its own frame: opt-level 2 inlines them all into `run_in_host`, so the overlay's
+// locals would stay on the stack while the content's children run. The same holds for the paint and content steps.
+#[inline(never)]
 fn overlay_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) {
     p.trace.mark(Step::Overlay);
     if p.facts.overlays {
@@ -1439,6 +1444,7 @@ fn state_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) {
 
 /// Step 13, paint: a composite's `paint` shows its children here. Leaves the clip inside the component's rect for
 /// the content, and the values `content_env` gives it.
+#[inline(never)]
 fn paint_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &mut HostStep) {
     p.trace.mark(Step::Paint);
     let e = &mut *p.p;
@@ -1484,6 +1490,7 @@ fn paint_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &mut HostStep
 }
 
 /// Step 14, content: a body's regions or a collection's rows.
+#[inline(never)]
 fn content_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) {
     if !p.trace.mark(Step::Content) {
         return;
@@ -1513,6 +1520,7 @@ fn content_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) 
 
 /// `paint_over`, after the `over` parts are placed, so the children it shows stack above them (8.3). An edge pane's
 /// `over` parts wait for the container that shows it (`sensing::close_host`).
+#[inline(never)]
 fn paint_over_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) {
     ui.set_clip_rect(h.outer_clip);
     let decls = h.parts.decls.parts();
@@ -1898,6 +1906,8 @@ fn room_step(t: &mut dyn Erased, ui: &Ui, at: ShowAt, begun: &Begun) -> Room {
 
 /// Step 5's extent: a sizing pass measures the shape from its content; in a real pass a body or item shape takes
 /// what its measuring run found. A body's children run here, in its measuring run.
+// Kept out of the recursive frame above it: opt-level 2 inlines it there, so its locals stay on the stack while children run.
+#[inline(never)]
 fn extent_step(
     t: &mut dyn Erased,
     ui: &Ui,
@@ -2153,6 +2163,8 @@ fn passes<'a>(
 }
 
 /// The dismissal and step 17 after the host's passes. Returns whether a pass ran past the sizing check.
+// Kept out of the recursive frame above it: opt-level 2 inlines it there, so its locals stay on the stack while children run.
+#[inline(never)]
 fn finish_passes(run: &mut Pass<'_, '_, '_>, host: &dyn Host, begun: &Begun) -> bool {
     let (real, activated, injected) = (run.real, run.activated, run.injected);
     let e = &mut *run.p;

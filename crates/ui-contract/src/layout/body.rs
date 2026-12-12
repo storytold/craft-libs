@@ -1518,13 +1518,6 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
     let layout = *ui.layout();
     let mut env = place.clone();
     let inherited = (env.unbounded.0, env.least);
-    let rank_short = env.rank_short;
-    // The outer row this row is a unit of, while that row counts its units: directly, or as the body of a container
-    // that row counts (`Scoped::shrink_unit_of`).
-    let nested_in = match place.shrink {
-        Some(Shrink::Count(outer)) => Some(outer),
-        _ => place.shrink_unit_of,
-    };
     let mut sweep = |ui: &mut Ui, shrink: Shrink, body: &mut dyn FnMut(&mut Ui) -> R| {
         let scoped = env.local_mut();
         scoped.rank_short = None;
@@ -1541,6 +1534,29 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
     if !measure::active(&ctx) {
         return child::block(ui, None, layout, |ui| sweep(ui, Shrink::Apply(id), &mut body)).0;
     }
+    measure_shrinking(ui, place, id, &mut sweep, &mut body)
+}
+
+/// `run_shrinking`'s measuring run: its counting sweep, the probe for the bodies' leasts and the sweep at the widths
+/// given, each run through `sweep` with the shrink step it takes.
+// The measuring run's locals, which opt-level 2 would merge into `run_shrinking`, on the stack of the real run's children.
+#[inline(never)]
+fn measure_shrinking<R>(
+    ui: &mut Ui,
+    place: &Env,
+    id: Id,
+    sweep: &mut dyn FnMut(&mut Ui, Shrink, &mut dyn FnMut(&mut Ui) -> R) -> R,
+    body: &mut dyn FnMut(&mut Ui) -> R,
+) -> R {
+    let ctx = ui.ctx().clone();
+    let layout = *ui.layout();
+    let rank_short = place.rank_short;
+    // The outer row this row is a unit of, while that row counts its units: directly, or as the body of a container
+    // that row counts (`Scoped::shrink_unit_of`).
+    let nested_in = match place.shrink {
+        Some(Shrink::Count(outer)) => Some(outer),
+        _ => place.shrink_unit_of,
+    };
     let room = shrink_room(ui, place);
     let order = if place.values.get::<InBar>().0 { ShrinkOrder::FromEnd } else { ShrinkOrder::Even };
     let (drops, gap) = (view_room(ui, place, Axis::X).is_none(), ui.spacing().item_spacing.x);
@@ -1553,7 +1569,7 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
         if labelled.is_some() {
             pass_state::with::<FillLeasts, _>(&ctx, |reports| reports.0.insert(id, 0.0));
         }
-        let (inner, no_room) = counting_row(&ctx, id, || sweep(&mut first, Shrink::Count(id), &mut body));
+        let (inner, no_room) = counting_row(&ctx, id, || sweep(&mut first, Shrink::Count(id), &mut *body));
         let leaves = pass_state::with::<ShrinkReports, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
         let fills = pass_state::with::<FillLeasts, _>(&ctx, |reports| reports.0.remove(&id)).unwrap_or_default();
         let rect = first.min_rect();
@@ -1578,7 +1594,7 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
         crate::contract::keeping_ids(&ctx, || {
             layout_memory::probing(&ctx, || {
                 let mut least = laid_out_child(ui, layout);
-                sweep(&mut least, Shrink::Least(id), &mut body);
+                sweep(&mut least, Shrink::Least(id), &mut *body);
             });
             ((), true)
         });
@@ -1615,7 +1631,7 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
             pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.get(&id).copied()),
             pass_state::with::<ContentFills, _>(&ctx, |counts| counts.0.get(&id).copied()),
         );
-        let inner = layout_memory::measuring_afresh(&ctx, || child::block(ui, None, layout, |ui| sweep(ui, Shrink::Apply(id), &mut body)).0);
+        let inner = layout_memory::measuring_afresh(&ctx, || child::block(ui, None, layout, |ui| sweep(ui, Shrink::Apply(id), &mut *body)).0);
         if let Some(fills) = counts.0 {
             pass_state::with::<FillCounts, _>(&ctx, |counts| counts.0.insert(id, fills));
         }
@@ -1624,7 +1640,7 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
         }
         inner
     } else if again {
-        child::block(ui, None, layout, |ui| sweep(ui, Shrink::Apply(id), &mut body)).0
+        child::block(ui, None, layout, |ui| sweep(ui, Shrink::Apply(id), &mut *body)).0
     } else {
         ui.advance_cursor_after_rect(rect);
         inner
@@ -1756,6 +1772,9 @@ fn run_sharing<R>(ui: &mut Ui, env: &Env, id: Id, axis: Axis, layout: egui::Layo
 
 /// A child of `ui` with `layout`, built outside the generic sweeps that run a body in it, on the heap: the body's
 /// children run in it.
+// Not inlined: opt-level 2 would build the `Ui` in the caller's frame before boxing it, and keep that room there while
+// the children run.
+#[inline(never)]
 fn laid_out_child(ui: &mut Ui, layout: egui::Layout) -> Box<Ui> {
     Box::new(ui.new_child(egui::UiBuilder::new().layout(layout)))
 }
@@ -2529,6 +2548,7 @@ const STACKED: &[ColumnWidth] = &[ColumnWidth::fill(1.0)];
 /// instead, so no column is cut. A `GridFit::Fixed` grid sweeps its cells once at their own sizes in unbounded room,
 /// whatever the room and the probe, and overflows the room. The real run places the cells from the widths, leasts and
 /// layout the measuring run recorded.
+#[inline(never)]
 fn run_grid<R>(
     ui: &mut Ui,
     env: &Env,
@@ -2889,6 +2909,9 @@ struct RowIn {
 }
 
 /// A `Stack` body: each leaf shows at most the stack's room, never below its least.
+// Each layout keeps its own frame: opt-level 2 inlines them all into `run_body_measured`, whose frame every child of the
+// body runs under. The same holds for the layouts below.
+#[inline(never)]
 fn run_stack<R>(ui: &mut Ui, env: &Env, at: &RowIn, body: impl FnMut(&mut Ui) -> R) -> R {
     let ctx = ui.ctx().clone();
     let env = env.derive_local(|scoped| {
@@ -2936,6 +2959,7 @@ fn one_line_spread(ui: &Ui, env: &Env, sizing: bool, id: Id) -> Option<Vec2> {
 
 /// An unwrapped `Row` that spreads its children over its room, or a wrapping one whose children `fits` one line
 /// (`one_line_spread`), spread over the rect it wraps in (`wrap_rect`).
+#[inline(never)]
 fn run_spread_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, fits: Option<Vec2>, mut body: impl FnMut(&mut Ui) -> R) -> (R, Option<f32>) {
     let ctx = ui.ctx().clone();
     let RowIn { id, gap, shared, sizing, rtl } = *at;
@@ -2959,6 +2983,7 @@ fn run_spread_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, fits: Option<Vec2>, mut
 }
 
 /// An unwrapped `Row` placed from its start, whose children share and shrink to its room.
+#[inline(never)]
 fn run_start_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, mut body: impl FnMut(&mut Ui) -> R) -> R {
     let ctx = ui.ctx().clone();
     let RowIn { id, shared, sizing, rtl, .. } = *at;
@@ -2981,6 +3006,7 @@ fn run_start_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, mut body: impl FnMut(&mu
 
 /// A wrapped `Row`, or one that places its block at its center or end: the width its children take at the gap alone
 /// is what the body asks for.
+#[inline(never)]
 fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign), mut body: impl FnMut(&mut Ui) -> R) -> (R, Option<f32>) {
     let ctx = ui.ctx().clone();
     let RowIn { id, shared, sizing, rtl, .. } = *at;

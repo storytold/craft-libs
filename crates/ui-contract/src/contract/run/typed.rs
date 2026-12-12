@@ -647,6 +647,9 @@ pub(crate) fn next_id<C: Component>(comp: &C, ui: &Ui) -> Id {
 /// registering it, and returns its output's unshown form. Its shown life ends at once: the first pass it shows
 /// nothing forgets its layer and drops its shown and press entries, so a reopen is a first pass. `None` when it
 /// shows, or when its output has no unshown form.
+// Kept out of `show_container`: opt-level 2 inlines it there, so its copy of the props would stay on the stack while
+// the body's children run.
+#[inline(never)]
 fn unshown<C: Container>(comp: &mut C, ui: &Ui) -> Option<C::Output> {
     let props = comp.props(Internal::new());
     if matches!(props.mount, crate::contract::Mount::Inline | crate::contract::Mount::Pane(_) | crate::contract::Mount::Window { .. }) {
