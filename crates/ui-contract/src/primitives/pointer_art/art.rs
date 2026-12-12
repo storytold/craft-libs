@@ -4,7 +4,7 @@
 use crate::primitives::SvgIcon;
 use crate::runtime::cursor::{CursorArt, CursorBitmap};
 use craft_svg::tree::draw::tiny_skia;
-use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 use std::sync::Arc;
 
 /// How far past a mark's geometry its antialiasing reaches, in device pixels.
@@ -30,6 +30,9 @@ pub(crate) enum Mark {
     Block(Rect, f32, Color32),
     /// A filled convex polygon with its outline.
     Polygon(Vec<Vec2>, Color32, Stroke),
+    /// A filled polygon that need not be convex, with the triangles that cover it as indices into its points. It is filled
+    /// in one piece, so no seam shows where the triangles meet; a line drawn over its edge smooths it.
+    Fill(Vec<Vec2>, &'static [[usize; 3]], Color32),
     /// A line through the points, closed when the flag is set.
     Path(Vec<Vec2>, bool, Stroke),
     /// A catalog icon in a colour, centred in a square.
@@ -50,8 +53,26 @@ impl Mark {
             Mark::Disc(centre, radius, color) => Mark::Disc(centre * factor, radius * factor, color),
             Mark::Block(r, round, color) => Mark::Block(rect(r), round * factor, color),
             Mark::Polygon(p, fill, stroke) => Mark::Polygon(points(p), fill, line(stroke)),
+            Mark::Fill(p, triangles, color) => Mark::Fill(points(p), triangles, color),
             Mark::Path(p, closed, stroke) => Mark::Path(points(p), closed, line(stroke)),
-            Mark::Icon(r, icon, color) => Mark::Icon(rect(r), icon, color),
+            Mark::Icon(r, icon, color) => Mark::Icon(rect(r), icon.scaled(factor), color),
+        }
+    }
+
+    /// The mark moved by `by`.
+    fn moved(self, by: Vec2) -> Self {
+        let points = |points: Vec<Vec2>| points.into_iter().map(|p| p + by).collect();
+        match self {
+            Mark::Line(a, b, stroke) => Mark::Line(a + by, b + by, stroke),
+            Mark::Rule(a, b, stroke) => Mark::Rule(a + by, b + by, stroke),
+            Mark::Ring(centre, radius, stroke) => Mark::Ring(centre + by, radius, stroke),
+            Mark::Frame(r, stroke) => Mark::Frame(r.translate(by), stroke),
+            Mark::Disc(centre, radius, color) => Mark::Disc(centre + by, radius, color),
+            Mark::Block(r, round, color) => Mark::Block(r.translate(by), round, color),
+            Mark::Polygon(p, fill, stroke) => Mark::Polygon(points(p), fill, stroke),
+            Mark::Fill(p, triangles, color) => Mark::Fill(points(p), triangles, color),
+            Mark::Path(p, closed, stroke) => Mark::Path(points(p), closed, stroke),
+            Mark::Icon(r, icon, color) => Mark::Icon(r.translate(by), icon, color),
         }
     }
 
@@ -67,6 +88,7 @@ impl Mark {
             Mark::Frame(rect, stroke) => rect.expand(stroke.width / 2.0),
             Mark::Disc(centre, radius, _) => Rect::from_center_size(centre.to_pos2(), Vec2::splat(2.0 * radius)),
             Mark::Block(rect, ..) | Mark::Icon(rect, ..) => *rect,
+            Mark::Fill(points, ..) => around(points, &Stroke::NONE),
             Mark::Polygon(points, _, stroke) | Mark::Path(points, _, stroke) => around(points, stroke),
         }
     }
@@ -90,6 +112,11 @@ impl Art {
             return self;
         }
         Art { marks: self.marks.into_iter().map(|mark| mark.scaled(factor)).collect() }
+    }
+
+    /// The art moved by `by`.
+    pub(crate) fn moved(self, by: Vec2) -> Self {
+        Art { marks: self.marks.into_iter().map(|mark| mark.moved(by)).collect() }
     }
 
     /// The rect the marks cover, around the hotspot at the origin; `None` for art with no marks.
@@ -130,6 +157,14 @@ impl Art {
                 }
                 Mark::Polygon(points, fill, stroke) => {
                     painter.add(Shape::convex_polygon(path(points), *fill, *stroke));
+                }
+                Mark::Fill(points, triangles, color) => {
+                    let mut mesh = Mesh::default();
+                    for at in path(points) {
+                        mesh.colored_vertex(at, *color);
+                    }
+                    mesh.indices = triangles.iter().flatten().map(|&i| i as u32).collect();
+                    painter.add(mesh);
                 }
                 Mark::Path(points, closed, stroke) => {
                     painter.add(if *closed { Shape::closed_line(path(points), *stroke) } else { Shape::line(path(points), *stroke) });
@@ -277,6 +312,7 @@ fn draw(pixmap: &mut tiny_skia::Pixmap, mark: &Mark, transform: tiny_skia::Trans
             fill_path(pixmap, polyline(points, true), *fill, transform);
             stroke_path(pixmap, polyline(points, true), *stroke, transform);
         }
+        Mark::Fill(points, _, color) => fill_path(pixmap, polyline(points, true), *color, transform),
         Mark::Path(points, closed, stroke) => stroke_path(pixmap, polyline(points, *closed), *stroke, transform),
         Mark::Icon(rect, icon, color) => {
             let side = rect.width().min(rect.height());
