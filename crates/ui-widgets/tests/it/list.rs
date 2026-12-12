@@ -738,6 +738,87 @@ fn a_thumbnails_only_row_is_as_wide_as_its_thumbnails_and_named_by_its_label() {
     assert!(texts.iter().any(|text| text.text == NAMES[1]), "the plain row paints its label");
 }
 
+/// A thumbnails-only row keeps room round its thumbnails for the frame of its targeted thumbnail, which lies outside
+/// the thumbnail: the four corner brackets, or the ring, are drawn whole inside the row's clip, for the first
+/// thumbnail and for an extra one, including fractional slot sizes in both directions. A row with no visible target
+/// keeps no room.
+#[trial]
+fn a_thumbnails_only_row_draws_its_target_frame_whole_inside_its_clip() {
+    use craft_ui::list::{ThumbSize, ThumbTarget, ThumbTargetLook};
+    use egui::Rect;
+    use std::cell::Cell;
+    let framed = |target: Option<ThumbTarget>, look: ThumbTargetLook, scale: f32, rtl: bool| {
+        let thumbs = Rc::new(Cell::new([Rect::NOTHING; 2]));
+        let held = thumbs.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize];
+            let source = keyed(&keys, |key: &usize| *key);
+            let _ = List::new("Masks").show_items(ui, &source, &mut |_, _| {
+                let (first, extra) = (held.clone(), held.clone());
+                let row = ListRow::new(NAMES[0])
+                    .thumbnails_only()
+                    .thumb(ThumbSize::Large, move |_, rect| first.set([rect, first.get()[1]]))
+                    .extra_thumb(move |_, rect| extra.set([extra.get()[0], rect]))
+                    .thumb_target_look(look)
+                    .thumb_scale(scale);
+                match target {
+                    Some(target) => row.thumb_target(target),
+                    None => row,
+                }
+            });
+        });
+        if rtl {
+            fixture.direction(craft_i18n::Direction::Rtl);
+        }
+        fixture.room(Vec2::new(300.0, 200.0));
+        fixture.settle();
+        let row = fixture.by_label(NAMES[0]).expect("the row").rect;
+        let [first, extra] = thumbs.get();
+        // A thumbnail's frame lies just outside its picture; a target's frame lies outside that.
+        let targeted = match target {
+            Some(ThumbTarget::Extra(_)) => extra,
+            _ => first,
+        }
+        .expand(2.0);
+        let near = targeted.expand(8.0);
+        let marks: Vec<(Rect, Rect)> = fixture
+            .frame_clipped_shapes()
+            .into_iter()
+            .filter(|(_, shape)| {
+                let bounds = shape.visual_bounding_rect();
+                let bracket = matches!(shape, egui::Shape::Path(path) if !path.closed && path.points.len() == 3);
+                let ring = matches!(shape, egui::Shape::Rect(_)) && bounds.contains_rect(targeted) && bounds.width() > targeted.width() + 1.0;
+                near.contains_rect(bounds) && (bracket || ring)
+            })
+            .map(|(clip, shape)| (clip, shape.visual_bounding_rect()))
+            .collect();
+        (row, first.union(extra), marks)
+    };
+    for target in [ThumbTarget::First, ThumbTarget::Extra(0)] {
+        for (look, count) in [(ThumbTargetLook::Brackets, 4), (ThumbTargetLook::Ring, 1)] {
+            for (scale, rtl) in [(1.0, false), (0.703125, false), (0.72, false), (0.51, false), (0.703125, true), (0.72, true)] {
+                let (row, _, marks) = framed(Some(target), look, scale, rtl);
+                let case = format!("{target:?} {look:?}, scale {scale}, right to left {rtl}");
+                assert_eq!(marks.len(), count, "{case}: the target's frame is drawn: {marks:?}");
+                for (clip, bounds) in &marks {
+                    assert!(clip.contains_rect(*bounds), "{case}: the frame {bounds:?} is drawn whole inside the clip {clip:?}");
+                    assert!(row.contains_rect(*bounds), "{case}: the frame {bounds:?} lies inside the row {row:?}");
+                }
+            }
+        }
+    }
+    for target in [None, Some(ThumbTarget::Extra(8))] {
+        let (row, pictures, marks) = framed(target, ThumbTargetLook::Brackets, 1.0, false);
+        assert!(marks.is_empty(), "a row with no visible target draws no frame: {marks:?}");
+        // The pictures lie inside their slots' frames, a thin line on each side.
+        let slots = pictures.expand(1.0);
+        assert!(
+            (row.width() - slots.width()).abs() < 0.5 && (row.height() - slots.height()).abs() < 0.5,
+            "a row with no visible target is as large as its thumbnails: {row:?} {slots:?}"
+        );
+    }
+}
+
 /// A thumbnails-only row keeps its width in the frames that place it without measuring it, and a press past its
 /// thumbnails is a press on no row: only a press on the row picks it.
 #[trial]
