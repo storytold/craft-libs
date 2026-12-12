@@ -113,6 +113,9 @@ pub struct TextOptions {
     /// value (`steps_value`) applies it before a key step anyway; without this its wheel steps the applied value and
     /// leaves the draft open.
     pub commit_before_step: bool,
+    /// Apply a pending draft before an Up or Down key step only, as `commit_before_step` does before every step: Page
+    /// keys, the wheel, AccessKit Increment and Decrement and presses on `step_parts` leave the draft open.
+    pub commit_before_arrow_step: bool,
     /// The parts of the component whose press steps the value (a number field's step halves): with
     /// `commit_before_step`, a press that goes down on one applies a pending draft first, as a step key does.
     pub step_parts: &'static [PartKey],
@@ -278,6 +281,7 @@ impl Default for TextOptions {
             replace_selection: None,
             commit_on: &[],
             commit_before_step: false,
+            commit_before_arrow_step: false,
             step_parts: &[],
             refuse_keys: false,
             enabled: true,
