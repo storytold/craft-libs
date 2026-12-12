@@ -4,18 +4,35 @@ use super::section::comment_reference_style;
 use super::{Anchor, CharProps, Fill, Float, InlineObject, MAX_DEPTH, NoteKind, PartRels, ShapeKind, TextColor, W, Wrap, Writer, emu, n, rpr, rt};
 
 impl Writer<'_> {
-    /// Write an inline object (`Bookmark`, `Comment`, `Equation`, `Field`, `Shape`, etc.).
+    /// Write one bookmark boundary, retaining original inline bounds and bounds at a matched structural position.
+    pub(super) fn bookmark(&mut self, w: &mut W, name: &str, end: bool, structural: bool) {
+        let id = self.bookmark_id(name);
+        if end {
+            w.empty("w:bookmarkEnd", &[("w:id", &id)]);
+            return;
+        }
+        let mut attrs = vec![("w:id", id.as_str()), ("w:name", name)];
+        if let Some(source) = self.doc.bookmark_attrs.get(name)
+            && (structural || (source.start.is_none() && self.in_table_cell))
+        {
+            if let Some(first) = source.col_first.as_deref() {
+                attrs.push(("w:colFirst", first));
+            }
+            if let Some(last) = source.col_last.as_deref() {
+                attrs.push(("w:colLast", last));
+            }
+        }
+        w.empty("w:bookmarkStart", &attrs);
+    }
+
+    /// Write an inline object, leaving lifted bookmarks to the structural block writer.
     pub(super) fn object(&mut self, w: &mut W, o: &InlineObject, props: &CharProps, rels: &mut PartRels, depth: usize) {
         match o {
             // Written by `para_content` (inline) or `blocks` (around paragraphs).
             InlineObject::ControlStart { .. } | InlineObject::ControlEnd => {}
-            InlineObject::BookmarkStart { name } => {
-                let id = self.bookmark_id(name);
-                w.empty("w:bookmarkStart", &[("w:id", &id), ("w:name", name)]);
-            }
-            InlineObject::BookmarkEnd { name } => {
-                let id = self.bookmark_id(name);
-                w.empty("w:bookmarkEnd", &[("w:id", &id)]);
+            InlineObject::BookmarkStart { name } | InlineObject::BookmarkEnd { name } => {
+                let end = matches!(o, InlineObject::BookmarkEnd { .. });
+                self.bookmark(w, name, end, false);
             }
             InlineObject::PermStart { id, group, editor } => {
                 let id = id.to_string();

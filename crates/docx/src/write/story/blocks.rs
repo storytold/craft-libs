@@ -1,8 +1,62 @@
+use craft_wordmodel::bookmark::{BookmarkContainer, BookmarkPlace};
+use craft_wordmodel::para::OBJ;
+
 use super::toc::written_toc_span;
-use super::{Block, Blocks, CharProps, MAX_DEPTH, PartRels, Table, W, Writer, empty_change, tblpr, tcpr, trpr, twips};
+use super::{Block, Blocks, CharProps, InlineObject, MAX_DEPTH, Paragraph, PartRels, Table, W, Writer, empty_change, tblpr, tcpr, trpr, twips};
 use crate::write::props::TableChanges;
 
+/// The path is relative to the block list whose boundary is being inspected.
+struct Edge<'a> {
+    paragraph: &'a Paragraph,
+    tables: u8,
+    path: Vec<usize>,
+}
+
+fn edge_para(mut blocks: &[std::sync::Arc<Block>], after: bool, depth: usize) -> Option<Edge<'_>> {
+    let edge_index = |len: usize| if after { len.checked_sub(1) } else { (len > 0).then_some(0) };
+    let mut path = Vec::new();
+    let mut tables = 0;
+    loop {
+        let i = edge_index(blocks.len())?;
+        path.push(i);
+        match &*blocks[i] {
+            Block::Para(paragraph) => return Some(Edge { paragraph, tables, path }),
+            Block::Table(t) if depth + usize::from(tables) < MAX_DEPTH => {
+                let row = if after { t.rows.iter().rposition(|r| !r.cells.is_empty()) } else { t.rows.iter().position(|r| !r.cells.is_empty()) }?;
+                let cell = edge_index(t.rows[row].cells.len())?;
+                path.extend([row, cell]);
+                blocks = &t.rows[row].cells[cell].blocks;
+                tables += 1;
+            }
+            Block::Table(_) => return None,
+        }
+    }
+}
+
+struct LiftedBookmark {
+    name: String,
+    end: bool,
+    control_depth: u8,
+}
+
+/// Return only contiguous marker objects at the requested paragraph edge.
+fn edge_markers(p: &Paragraph, after: bool) -> &[InlineObject] {
+    let count = if after { p.text.chars().rev().take_while(|c| *c == OBJ).count() } else { p.text.chars().take_while(|c| *c == OBJ).count() };
+    let count = count.min(p.objects.len());
+    // A visible object is content too: a marker moved behind a picture stays inline.
+    if after {
+        let suffix = p.objects.get(p.objects.len() - count..).unwrap_or(&[]);
+        let n = suffix.iter().rev().take_while(|o| o.is_marker()).count();
+        suffix.get(suffix.len() - n..).unwrap_or(&[])
+    } else {
+        let prefix = p.objects.get(..count).unwrap_or(&[]);
+        let n = prefix.iter().take_while(|o| o.is_marker()).count();
+        prefix.get(..n).unwrap_or(&[])
+    }
+}
+
 impl Writer<'_> {
+    /// Write the required trailing paragraph, including a pending watermark when applicable.
     fn write_trailing_para(&mut self, w: &mut W, depth: usize) {
         // A header with no paragraph of its own before: the watermark goes in this one.
         if depth == 0
@@ -26,22 +80,26 @@ impl Writer<'_> {
         let toc = if top { written_toc_span(bl) } else { None };
         // Whether the heading's TOC field was written and still needs its end.
         let mut toc_field_open = false;
+        let mut open_blocks = 0;
         for (i, b) in bl.iter().enumerate() {
-            for c in plan.opens.get(i).into_iter().flatten() {
-                crate::write::sdt::open(w, c);
-            }
+            self.block_path.push(i);
+            let one = std::slice::from_ref(b);
+            let before = self.lift_bookmarks(one, BookmarkContainer::Block, false, depth);
+            let after = self.lift_bookmarks(one, BookmarkContainer::Block, true, depth);
+            let controls = plan.opens.get(i).into_iter().flatten().copied();
+            self.open_controls(w, controls, &mut open_blocks, &before);
             self.update_toc_before_block(i, toc, toc_field_open, w);
             match &**b {
                 Block::Para(p) => {
                     self.inline_controls = plan.inline_in(i);
                     self.para(w, p, rels, top, depth);
+                    self.lifted_bookmarks.remove(self.block_path.as_slice());
                 }
                 Block::Table(t) => self.table(w, t, rels, depth),
             }
+            self.block_path.pop();
             self.update_toc_after_block(i, toc, &mut toc_field_open, w);
-            for _ in 0..plan.closes.get(i).copied().unwrap_or(0) {
-                crate::write::sdt::close(w);
-            }
+            self.close_controls(w, plan.closes.get(i).copied().unwrap_or(0), &mut open_blocks, &after);
         }
         if depth == 0 {
             self.move_ranges(w, &[]);
@@ -49,6 +107,82 @@ impl Writer<'_> {
         if bl.last().is_none_or(|b| matches!(**b, Block::Table(_))) {
             self.write_trailing_para(w, depth);
         }
+    }
+
+    /// Select markers still at their source boundary and suppress their later inline copy.
+    fn lift_bookmarks(&mut self, blocks: &[std::sync::Arc<Block>], container: BookmarkContainer, after: bool, depth: usize) -> Vec<LiftedBookmark> {
+        if self.doc.bookmark_attrs.is_empty() {
+            return Vec::new();
+        }
+        let Some(edge) = edge_para(blocks, after, depth) else { return Vec::new() };
+        let place = Some(BookmarkPlace { container, after, tables: edge.tables });
+        let markers = edge_markers(edge.paragraph, after);
+        let offset = if after { edge.paragraph.objects.len() - markers.len() } else { 0 };
+        let mut out = Vec::new();
+        for (i, o) in markers.iter().enumerate() {
+            let (name, end) = match o {
+                InlineObject::BookmarkStart { name } => (name, false),
+                InlineObject::BookmarkEnd { name } => (name, true),
+                _ => continue,
+            };
+            let Some(attrs) = self.doc.bookmark_attrs.get(name) else { continue };
+            if (if end { attrs.end } else { attrs.start }) == place {
+                let mut path = self.block_path.clone();
+                // For a block, the first index refers to a one-element slice of the current block.
+                let skip = usize::from(container == BookmarkContainer::Block);
+                path.extend_from_slice(&edge.path[skip..]);
+                self.lifted_bookmarks.entry(path).or_default().insert(offset + i);
+                let control_depth = if end { attrs.end_control_depth } else { attrs.start_control_depth };
+                out.push(LiftedBookmark { name: name.clone(), end, control_depth });
+            }
+        }
+        out
+    }
+
+    /// Interleave marks with opening block, row or cell controls in source order.
+    fn open_controls<'a>(
+        &mut self,
+        w: &mut W,
+        mut controls: impl Iterator<Item = &'a craft_wordmodel::control::ContentControl>,
+        open: &mut u32,
+        marks: &[LiftedBookmark],
+    ) {
+        for mark in marks {
+            for c in controls.by_ref().take(u32::from(mark.control_depth).saturating_sub(*open) as usize) {
+                crate::write::sdt::open(w, c);
+                *open += 1;
+            }
+            self.bookmark(w, &mark.name, mark.end, true);
+        }
+        for c in controls {
+            crate::write::sdt::open(w, c);
+            *open += 1;
+        }
+    }
+
+    /// Close only controls belonging to this boundary, emitting inner marks first.
+    fn close_controls(&mut self, w: &mut W, close: u32, open: &mut u32, marks: &[LiftedBookmark]) {
+        let remaining = open.saturating_sub(close);
+        for mark in marks {
+            while *open > remaining.max(u32::from(mark.control_depth)) {
+                crate::write::sdt::close(w);
+                *open -= 1;
+            }
+            self.bookmark(w, &mark.name, mark.end, true);
+        }
+        for _ in remaining..*open {
+            crate::write::sdt::close(w);
+        }
+        *open = remaining;
+    }
+
+    fn row_bookmarks(&mut self, row: &craft_wordmodel::Row, after: bool, depth: usize) -> Vec<LiftedBookmark> {
+        let i = if after { row.cells.len().saturating_sub(1) } else { 0 };
+        let Some(cell) = row.cells.get(i) else { return Vec::new() };
+        self.block_path.push(i);
+        let marks = self.lift_bookmarks(&cell.blocks, BookmarkContainer::Row, after, depth);
+        self.block_path.pop();
+        marks
     }
 
     /// The moves (revision, destination?) in `props`.
@@ -87,9 +221,9 @@ impl Writer<'_> {
         }
     }
 
+    /// Write a table and its row/cell bookmark boundaries in source order.
     fn table(&mut self, w: &mut W, t: &Table, rels: &mut PartRels, depth: usize) {
-        let rows: Vec<_> = t.rows.iter().filter(|r| !r.cells.is_empty()).collect();
-        if rows.is_empty() {
+        if t.rows.iter().all(|r| r.cells.is_empty()) {
             return;
         }
         w.open("w:tbl", &[]);
@@ -105,11 +239,11 @@ impl Writer<'_> {
         // Controls around rows and cells (repeating sections): opens and closes balanced
         // whatever editing left, the ones still open closed at the end.
         let mut open_rows = 0u32;
-        for r in rows {
-            for c in &r.controls.open {
-                crate::write::sdt::open(w, c);
-                open_rows += 1;
-            }
+        for (ri, r) in t.rows.iter().enumerate().filter(|(_, row)| !row.cells.is_empty()) {
+            self.block_path.push(ri);
+            let before = self.row_bookmarks(r, false, depth);
+            let after = self.row_bookmarks(r, true, depth);
+            self.open_controls(w, r.controls.open.iter(), &mut open_rows, &before);
             w.open("w:tr", &[]);
             let row_changes = self.table_changes(
                 r.props.ins,
@@ -119,31 +253,27 @@ impl Writer<'_> {
             );
             trpr(w, &r.props, &row_changes);
             let mut open_cells = 0u32;
-            for c in &r.cells {
-                for ctl in &c.controls.open {
-                    crate::write::sdt::open(w, ctl);
-                    open_cells += 1;
-                }
+            for (ci, c) in r.cells.iter().enumerate() {
+                self.block_path.push(ci);
+                let before = self.lift_bookmarks(&c.blocks, BookmarkContainer::Cell, false, depth);
+                let after = self.lift_bookmarks(&c.blocks, BookmarkContainer::Cell, true, depth);
+                self.open_controls(w, c.controls.open.iter(), &mut open_cells, &before);
                 w.open("w:tc", &[]);
                 let cell_changes = self.table_changes(c.props.ins, c.props.del, c.props.fmt_change.as_ref().map(|ch| ch.rev), None);
                 tcpr(w, &c.props, &cell_changes);
+                let outer = std::mem::replace(&mut self.in_table_cell, true);
                 self.blocks(w, &c.blocks, rels, false, depth + 1);
+                self.in_table_cell = outer;
                 w.close("w:tc");
-                let n = c.controls.close.min(open_cells);
-                for _ in 0..n {
-                    crate::write::sdt::close(w);
-                }
-                open_cells -= n;
+                self.close_controls(w, c.controls.close, &mut open_cells, &after);
+                self.block_path.pop();
             }
             for _ in 0..open_cells {
                 crate::write::sdt::close(w);
             }
             w.close("w:tr");
-            let n = r.controls.close.min(open_rows);
-            for _ in 0..n {
-                crate::write::sdt::close(w);
-            }
-            open_rows -= n;
+            self.close_controls(w, r.controls.close, &mut open_rows, &after);
+            self.block_path.pop();
         }
         for _ in 0..open_rows {
             crate::write::sdt::close(w);

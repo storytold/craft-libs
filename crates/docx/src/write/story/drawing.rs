@@ -222,7 +222,9 @@ impl Writer<'_> {
             w.open("w:txbxContent", &[]);
             if self.written_boxes.insert(id) {
                 let blocks = part.blocks.clone();
+                let outer = std::mem::replace(&mut self.in_table_cell, false);
                 self.blocks(w, &blocks, rels, false, depth + 1);
+                self.in_table_cell = outer;
             } else {
                 w.empty("w:p", &[]);
             }

@@ -34,6 +34,11 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         doc,
         media_files: BTreeMap::new(),
         bookmarks: HashMap::new(),
+        bookmark_ids: doc.bookmark_attrs.values().filter_map(|attrs| super::decimal_id(&attrs.id).map(|id| (id, false))).collect(),
+        in_table_cell: false,
+        next_bookmark_id: 0,
+        block_path: Vec::new(),
+        lifted_bookmarks: HashMap::new(),
         next_rev_id: 0,
         open_moves: Vec::new(),
         // Fresh drawing ids start past the shapes' own (connectors refer to those).
