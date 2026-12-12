@@ -389,6 +389,7 @@ impl<'a> CommandPalette<'a> {
                 // The text inside the field takes focus on press and handles its own click. The surrounding
                 // field (including its search icon) reports a click on the component instead.
                 let text_pressed = !ui.is_sizing_pass()
+                    && field.response.enabled()
                     && focus::is_focused(&ctx, field_id)
                     && crate::runtime::pointer::hovers(&ctx, field_id)
                     && crate::runtime::pointer::press_state(&ctx).press.is_some_and(|p| p.button == craft_behavior::PointerButton::Primary);
