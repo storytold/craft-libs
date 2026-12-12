@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 
 use craft_cms::{Builtin, Intent, Profile, Transform};
 use craft_host::Wake;
-use craft_host::target::Caps;
+use craft_host::target::{Caps, Os};
 use craft_platform::screen::{self, Capture, CaptureHandle, ScreenError, ScreenImage};
 use craft_theme::Srgba;
 use craft_theme::variant::Tone;
@@ -173,6 +173,16 @@ impl Snapshot {
     }
 }
 
+/// Where a drag from the picker's button released outside the app's windows.
+#[derive(Clone, Copy, Debug)]
+struct Release {
+    /// The pointer in desktop pixels as the window the drag began in reports them: its position in points times the
+    /// window's own scale.
+    at: Pos2,
+    /// That window's physical pixels per point.
+    scale: f32,
+}
+
 /// The app's own frame, grabbed through the screenshot slot while the button is held.
 struct Hold {
     owner: u64,
@@ -201,9 +211,8 @@ pub struct ScreenPick {
     target: Option<u64>,
     hold: Option<Hold>,
     monitor: Option<(u64, Option<Arc<Transform>>)>,
-    /// Where a drag released outside the app's windows, in physical pixels of the virtual desktop: the captured
-    /// monitor under it gives the colour.
-    release: Option<Pos2>,
+    /// Where a drag released outside the app's windows: the captured monitor under it gives the colour.
+    release: Option<Release>,
     /// The loupe's zoom in the capture windows, in screen pixels per captured pixel.
     zoom: usize,
     /// Counts the picks, so each pick's capture windows are new windows.
@@ -257,15 +266,17 @@ impl<'a> ScreenColorPicker<'a> {
             });
             cancelled |= shown.output.closed.is_some();
             if let Some((at, right_click, wheel)) = shown.settle(|_, view| (view.picked, view.cancelled, view.notches)) {
-                picked = picked.or(at);
+                // The pixel of the capture that was clicked: with monitors at different scales the pixel rects of their
+                // origins can overlap, so the desktop position alone would not tell which capture holds it.
+                picked = picked.or(at.map(|at| (n, at)));
                 cancelled |= right_click;
                 notches += wheel;
             }
         }
         let step = notches.unsigned_abs() as usize * ZOOM_STEP;
         pick.zoom = if notches > 0 { pick.zoom + step } else { pick.zoom.saturating_sub(step) }.clamp(LOUPE_ZOOM.0, LOUPE_ZOOM.2);
-        if let Some(at) = picked {
-            pick.answer = Some(sample_desktop(&pick.images, at).map_err(Failure::Failed));
+        if let Some((n, (x, y))) = picked {
+            pick.answer = Some(pick.images.get(n).map_or(Ok(None), |snapshot| snapshot.sample(x, y).map(Some)).map_err(Failure::Failed));
         } else if cancelled {
             pick.answer = Some(Ok(None));
         }
@@ -326,7 +337,7 @@ impl ScreenPick {
                 Ok(Capture::Color([r, g, b])) => Ok(Some(Srgba::rgb(r, g, b))),
                 Ok(Capture::Images(images)) => match images.into_iter().map(Snapshot::new).collect::<Result<Vec<_>, _>>() {
                     Ok(images) if !images.is_empty() => match self.release.take() {
-                        Some(at) => sample_desktop(&images, at).map_err(Failure::Failed),
+                        Some(release) => sample_release(&images, release, Os::current()).map_err(Failure::Failed),
                         None => {
                             self.images = images;
                             return;
@@ -470,28 +481,37 @@ impl ScreenPick {
             let window = ctx.input(|input| input.viewport().inner_rect).map_or(Pos2::ZERO, |inner| inner.min);
             self.start(owner);
             if self.request.is_some() {
-                let native = size.pixels_per_point / size.zoom;
-                self.release = Some(Pos2::new(
-                    (window.x * native + at.x * size.pixels_per_point).round(),
-                    (window.y * native + at.y * size.pixels_per_point).round(),
-                ));
+                // The window's rect and the pointer are both in the viewport's points, the window's pixels over its
+                // native scale times the interface zoom.
+                let at = ((window.to_vec2() + at.to_vec2()) * size.pixels_per_point).to_pos2();
+                self.release = Some(Release { at, scale: size.pixels_per_point / size.zoom });
             }
         }
         sampled
     }
 }
 
-/// The colour under the desktop pixel `at` (physical pixels): the pixel of the monitor that holds it, converted from
-/// the monitor's profile to sRGB. `Ok(None)` when no captured monitor holds it.
-fn sample_desktop(images: &[Snapshot], at: Pos2) -> Result<Option<Srgba>, String> {
-    for snapshot in images {
-        let [w, h] = snapshot.image.size.map(|n| n as f32);
-        let (dx, dy) = (at.x - snapshot.image.origin[0] as f32, at.y - snapshot.image.origin[1] as f32);
-        if dx >= 0.0 && dy >= 0.0 && dx < w && dy < h {
-            return snapshot.sample(dx as usize, dy as usize).map(Some);
-        }
-    }
-    Ok(None)
+/// The colour under `release` on `os`: the pixel of the captured monitor that holds it, converted from the monitor's
+/// profile to sRGB. `Ok(None)` when no captured monitor holds it.
+///
+/// The monitor is found in the space its window system lays the monitors out in, where they do not overlap. macOS lays
+/// them out in points, and a capture's origin there is its position in points times its own scale, so with monitors at
+/// different scales the pixel rects overlap: the release, taken to points and then to each monitor's own scale, falls
+/// inside a monitor's rect only where it falls inside that monitor's points rect. Elsewhere the monitors tile the
+/// desktop in physical pixels, which a release is in already.
+fn sample_release(images: &[Snapshot], release: Release, os: Os) -> Result<Option<Srgba>, String> {
+    let scale = if release.scale.is_finite() && release.scale > 0.0 { release.scale } else { 1.0 };
+    let pixel = |snapshot: &Snapshot| {
+        let image = &snapshot.image;
+        let at = match os {
+            Os::Mac => release.at * (image.scale / scale),
+            _ => release.at,
+        };
+        let (x, y) = (at.x - image.origin[0] as f32, at.y - image.origin[1] as f32);
+        let [w, h] = image.size.map(|n| n as f32);
+        ((0.0..w).contains(&x) && (0.0..h).contains(&y)).then_some((x as usize, y as usize))
+    };
+    images.iter().find_map(|snapshot| pixel(snapshot).map(|(x, y)| snapshot.sample(x, y))).transpose()
 }
 
 /// The colour of `image` under `at` (points of the viewport), converted with `back` when the monitor is not sRGB.
@@ -507,4 +527,67 @@ fn sample_frame(image: &egui::ColorImage, pixels_per_point: f32, at: Pos2, back:
         back.apply(&mut rgb, 3).ok()?;
     }
     Some(Srgba::from_rgb_array(rgb.map(|v| v.clamp(0.0, 1.0))))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::sync::Arc;
+
+    use craft_host::target::Os;
+    use craft_platform::screen::ScreenImage;
+    use craft_ui::testing::trial;
+    use egui::pos2;
+
+    use super::{Release, Snapshot, sample_release};
+
+    /// A capture of `size` pixels at `origin`, `scale` pixels per point, whose pixel (x, y) is (x, y, `tag`) in the
+    /// low bits, so a sample tells the monitor and the pixel apart.
+    fn monitor(origin: [i32; 2], size: [u32; 2], scale: f32, tag: u8) -> Snapshot {
+        let rgba = (0..size[1]).flat_map(|y| (0..size[0]).flat_map(move |x| [(x % 251) as u8, (y % 251) as u8, tag, 255])).collect();
+        let image = ScreenImage { origin, size, scale, rgba: Arc::new(rgba), icc_profile: None, name: format!("monitor {tag}") };
+        Snapshot::new(image).unwrap_or_else(|_| panic!("a valid capture"))
+    }
+
+    fn color(snapshot: &Snapshot, x: usize, y: usize) -> Option<craft_theme::Srgba> {
+        snapshot.sample(x, y).ok()
+    }
+
+    /// A 4K display at scale 2 at the desktop's origin, and a portrait display at scale 1 to its right and 548 points
+    /// above its top, as macOS reports them: origins in points times each one's own scale. The portrait display's
+    /// pixel rect overlaps the 4K one's below its top 548 rows. A release on either display, from a window on either,
+    /// picks the pixel under it on that display. Guards a lookup in desktop pixels, which read the 4K display there.
+    #[trial]
+    fn on_macos_a_release_picks_its_own_display_where_pixel_rects_of_mixed_scales_overlap() {
+        let images = [monitor([0, 0], [3840, 2160], 2.0, 1), monitor([1920, -548], [1200, 1920], 1.0, 2)];
+        let (side, main) = (&images[1], &images[0]);
+        // The point (2400, 100) is on the portrait display, 480 across and 648 down from its corner.
+        for scale in [2.0, 1.0] {
+            let release = Release { at: pos2(2400.0, 100.0) * scale, scale };
+            let picked = sample_release(&images, release, Os::Mac);
+            assert_eq!(picked, Ok(color(side, 480, 648)), "from a window at scale {scale}");
+            assert_ne!(picked, Ok(color(main, 2400, 100)), "not the 4K display's pixel at those coordinates");
+        }
+        // The point (1000, 500) is on the 4K display, pixel (2000, 1000).
+        for scale in [2.0, 1.0] {
+            let release = Release { at: pos2(1000.0, 500.0) * scale, scale };
+            assert_eq!(sample_release(&images, release, Os::Mac), Ok(color(main, 2000, 1000)), "from a window at scale {scale}");
+        }
+        // Above the 4K display and left of the portrait one: on no display.
+        let release = Release { at: pos2(1000.0, -100.0), scale: 1.0 };
+        assert_eq!(sample_release(&images, release, Os::Mac), Ok(None));
+    }
+
+    /// A display at scale 1 and one at scale 2 to its right, tiling the desktop in pixels as Windows and X11 report
+    /// them; in their own points they would overlap. A release, from a window on either, picks the pixel under it.
+    /// Guards a lookup in points on every system, which reads the scale 1 display under part of the scale 2 one.
+    #[trial]
+    fn elsewhere_a_release_picks_the_display_whose_pixels_hold_it() {
+        let images = [monitor([0, 0], [1920, 1080], 1.0, 1), monitor([1920, 0], [3840, 2160], 2.0, 2)];
+        for os in [Os::Windows, Os::Linux] {
+            for scale in [1.0, 2.0] {
+                let release = Release { at: pos2(2000.0, 100.0), scale };
+                assert_eq!(sample_release(&images, release, os), Ok(color(&images[1], 80, 100)), "{os:?}, from a window at scale {scale}");
+            }
+        }
+    }
 }

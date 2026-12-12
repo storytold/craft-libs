@@ -425,13 +425,18 @@ fn an_invalid_capture_ends_the_pick_with_a_status() {
 
 /// A fixture showing the capture windows of a pick that started over one 200 x 150 monitor.
 fn capture_fixture() -> (Fixture, Rc<RefCell<ScreenPick>>) {
+    capture_fixture_over(vec![monitor([0, 0], [200, 150], 1)])
+}
+
+/// A fixture showing the capture windows of a pick that started over `monitors`.
+fn capture_fixture_over(monitors: Vec<craft_platform::screen::ScreenImage>) -> (Fixture, Rc<RefCell<ScreenPick>>) {
     let pick = Rc::new(RefCell::new(ScreenPick::new()));
     pick.borrow_mut().start("a");
     let shared = pick.clone();
     let mut fixture = Fixture::new(move |ui| {
         let mut pick = shared.borrow_mut();
-        let image = monitor([0, 0], [200, 150], 1);
-        pick.tick_with(ui.ctx(), 1, &move || Box::new(StillCapture::new(Ok(craft_platform::screen::Capture::Images(vec![image.clone()])))));
+        let images = monitors.clone();
+        pick.tick_with(ui.ctx(), 1, &move || Box::new(StillCapture::new(Ok(craft_platform::screen::Capture::Images(images.clone())))));
         ScreenColorPicker::new(&mut pick, "Test").show(ui);
     });
     fixture.room(vec2(300.0, 200.0));
@@ -463,6 +468,30 @@ fn every_way_out_of_the_capture_windows_ends_the_pick() {
     fixture.click_at(at);
     assert!(!pick.borrow().busy(), "a click ends the pick");
     assert!(pick.borrow_mut().take("a").is_some(), "with the colour under it");
+}
+
+/// A click in the capture window over a scale 1 monitor beside a scale 2 one picks that monitor's pixel, also where its
+/// pixel rect overlaps the scale 2 one's (macOS gives each origin in points times its own scale). Here the scale 2
+/// monitor is 200 x 100 points at the origin and the scale 1 one is 100 x 150 points to its right, 50 above its top.
+/// Guards a click that reads the other monitor's pixel at the same desktop coordinates.
+#[trial]
+fn a_click_on_a_monitor_beside_one_of_another_scale_picks_from_the_monitor_clicked() {
+    let mut main = monitor([0, 0], [400, 200], 1);
+    main.scale = 2.0;
+    let side = monitor([200, -50], [100, 150], 2);
+    let (mut fixture, pick) = capture_fixture_over(vec![main.clone(), side.clone()]);
+    // 50 points across and 130 down on the scale 1 monitor: desktop pixel (250, 80), inside the scale 2 one's rect.
+    fixture.click_at(Pos2::new(250.0, 80.0));
+    assert!(!pick.borrow().busy(), "the click ends the pick");
+    let color = pick.borrow_mut().take("a").expect("the colour under the click");
+    assert_eq!(color, pixel_of(&side, 50, 130), "the pixel under the click on the monitor clicked");
+    assert_ne!(color, pixel_of(&main, 250, 80), "not the other monitor's pixel at the same desktop coordinates");
+}
+
+/// The colour of pixel (`x`, `y`) of `m`.
+fn pixel_of(m: &craft_platform::screen::ScreenImage, x: usize, y: usize) -> Srgba {
+    let at = (y * m.size[0] as usize + x) * 4;
+    Srgba::rgb(f32::from(m.rgba[at]) / 255.0, f32::from(m.rgba[at + 1]) / 255.0, f32::from(m.rgba[at + 2]) / 255.0)
 }
 
 #[trial]
