@@ -563,7 +563,9 @@ fn grid<T: Value + MemoProps + PlainData>(props: &mut GridProps<'_, T>, ui: &mut
                                             }
                                             // While the toolbar is edited the cell stays the plain Edit Toolbar button.
                                             None if editing => {
-                                                let more = IconButton::new(icon).id_salt("edit-toolbar").label(label).show(ui);
+                                                let env = Env::of(ui);
+                                                let side = env.get::<RailDensity>().button(&env.tokens);
+                                                let more = IconButton::new(icon).minimum_side(side).id_salt("edit-toolbar").label(label).show(ui);
                                                 edit_toolbar = Some(more.response.id);
                                                 if !crate::runtime::measure::active(ui.ctx()) {
                                                     sent.send(RailEvent::EditToolbar(more.response));

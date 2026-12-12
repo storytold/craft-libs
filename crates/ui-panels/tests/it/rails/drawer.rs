@@ -287,6 +287,36 @@ fn the_edit_toolbar_button_takes_the_apps_icon() {
     assert!(fixture.by_label("Customize").is_some(), "the button keeps its name with another icon");
 }
 
+/// In edit mode the settings button occupies the same square cell as each tool in a single-column rail.
+#[trial]
+fn the_edit_toolbar_button_aligns_with_the_tool_column_while_editing() {
+    use craft_ui::rails::{LastUsed, ToolRail};
+    use craft_ui::runtime::env::RootEnv;
+    use std::sync::Arc;
+
+    let mut sizes = craft_theme::AppSizes::default();
+    sizes.all.insert("size.rail.button".into(), craft_theme::SizeValue::Number(42.0));
+    let mut root = RootEnv::default();
+    root.sizes = Arc::new(sizes);
+    let slots = Tracked::new(vec![slot(0, &[UNDO])]);
+    let last = Tracked::new(LastUsed::default());
+    let mut fixture = Fixture::new(move |ui| {
+        ToolRail::new("Tools", &slots, &UNDO, &last)
+            .edit_toolbar("Customize")
+            .edit_icon(craft_behavior::IconId::new("settings"))
+            .editing()
+            .show_column(ui, |_, _| {});
+    });
+    fixture.root(root).idle(12);
+    let tool = fixture.by_label("Undo").expect("the tool is visible").rect;
+    let settings = fixture.by_label("Customize").expect("the settings button is visible");
+    assert_eq!(fixture.tree().role_of(settings.node), Some(craft_ui::contract::Role::BUTTON));
+    let settings = settings.rect;
+    assert!(settings.top() >= tool.bottom(), "settings is in the next row: {tool:?}, {settings:?}");
+    assert!((tool.center().x - settings.center().x).abs() < 0.5, "centres differ: {tool:?}, {settings:?}");
+    assert!((tool.size() - settings.size()).length() < 0.5, "cell sizes differ: {tool:?}, {settings:?}");
+}
+
 struct SearchableDrawer {
     fixture: Fixture,
     open: std::rc::Rc<std::cell::Cell<bool>>,

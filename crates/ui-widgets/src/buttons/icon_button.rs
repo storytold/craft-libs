@@ -159,6 +159,9 @@ pub struct IconButton<'a> {
     #[common]
     common: Common,
     icon: IconSpec<'a>,
+    /// Sets the minimum side of the square button in points. To cover a rectangular cell, pass its larger dimension.
+    #[prop(quantity = "side of the parent layout cell in points")]
+    minimum_side: f32,
     /// Whether the button is a Tab stop; off for a button that repeats a key of the control it sits in, as a search
     /// field's clear button repeats Escape.
     #[prop]
@@ -196,6 +199,7 @@ impl<'a> IconButton<'a> {
         IconButton {
             common: Common::new(),
             icon: icon.into(),
+            minimum_side: 0.0,
             focusable: true,
             press_focus: PressFocus::Standard,
             shape: IconButtonShape::Square,
@@ -283,7 +287,7 @@ impl Component for IconButton<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let mut size = Vec2::splat(cx.style.glyph.side);
+        let mut size = Vec2::splat(cx.style.glyph.side.max(self.minimum_side));
         if self.popup.is_some() && self.popup_mark == PopupMark::Beside {
             size.x += cx.style.mark_inset + cx.style.arrow;
         }
