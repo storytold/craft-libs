@@ -726,7 +726,8 @@ pub fn read_state_dict_from<R: Read + Seek>(reader: R) -> Result<StateDict, Erro
     if decoded.is_none_or(|n| n as u64 > MAX_STORAGE) {
         return format("the checkpoint's tensors are larger than allowed");
     }
-    let mut keys: Vec<String> = wanted.iter().map(|w| w.key.clone()).collect();
+    // a tensor with no elements reads nothing: its storage may be larger than allowed, and is not needed
+    let mut keys: Vec<String> = wanted.iter().filter(|w| w.numel > 0).map(|w| w.key.clone()).collect();
     keys.sort_unstable();
     keys.dedup();
     let mut files: HashMap<String, Vec<u8>> = HashMap::new();
@@ -738,11 +739,12 @@ pub fn read_state_dict_from<R: Read + Seek>(reader: R) -> Result<StateDict, Erro
     }
     let mut out = StateDict::new();
     for w in wanted {
+        if w.numel == 0 {
+            out.insert(w.name, Tensor { shape: w.shape, data: Vec::new() });
+            continue;
+        }
         let bytes = files.get(&w.key).ok_or_else(|| Error::Format("a storage is missing".into()))?;
-        let span = match w.numel {
-            0 => Some(&[][..]),
-            n => w.offset.checked_mul(4).zip(n.checked_mul(4)).and_then(|(a, n)| bytes.get(a..a.checked_add(n)?)),
-        };
+        let span = w.offset.checked_mul(4).zip(w.numel.checked_mul(4)).and_then(|(a, n)| bytes.get(a..a.checked_add(n)?));
         let Some(span) = span else { return format(format!("`{}`'s storage is shorter than it says", w.name)) };
         let data: Vec<f32> = span.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
         out.insert(w.name, Tensor { shape: w.shape, data });
@@ -919,6 +921,14 @@ mod tests {
         let sd = read_state_dict_from(std::io::Cursor::new(archive)).unwrap();
         assert_eq!(sd["e"], Tensor { shape: vec![0], data: vec![] });
         assert_eq!(sd["w"].data, vec![3., 4.]);
+        // ... so its storage is not looked for, unless a tensor with elements shares it
+        let archive = zip(&[("ck/data.pkl", &pkl), ("ck/data/1", &floats(&[3., 4.]))]);
+        assert_eq!(read_state_dict_from(std::io::Cursor::new(archive)).unwrap(), sd);
+        let shared = bare(&[(b"e", tensor("0", Some(2), &[0], &[1], None)), (b"w", tensor("0", Some(0), &[2], &[1], None))]);
+        let archive = zip(&[("ck/data.pkl", &shared), ("ck/data/0", &floats(&[3., 4.]))]);
+        assert_eq!(read_state_dict_from(std::io::Cursor::new(archive)).unwrap(), sd);
+        let archive = zip(&[("ck/data.pkl", &shared)]);
+        assert!(matches!(read_state_dict_from(std::io::Cursor::new(archive)), Err(Error::Format(m)) if m.contains("no storage `0`")));
     }
 
     /// What `torch.save` and Python allow that a careless reader gets wrong: each loads as Python would load it, or is
