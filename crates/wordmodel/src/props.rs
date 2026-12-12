@@ -130,6 +130,14 @@ mod tests {
         assert_eq!(r.italic, Some(true));
     }
 
+    /// Diagonals are not grid lines: a cell holding only a diagonal shows no edge or inner border.
+    #[test]
+    fn diagonals_alone_are_not_visible_borders() {
+        let thin = Border::single(0.5);
+        assert!(!Borders { tl2br: Some(thin), tr2bl: Some(thin), ..Default::default() }.any_visible());
+        assert!(Borders { top: Some(thin), tl2br: Some(thin), ..Default::default() }.any_visible());
+    }
+
     #[test]
     fn borders_overlay_per_side() {
         let thin = Border::single(0.5);
