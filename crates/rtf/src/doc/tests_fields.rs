@@ -233,3 +233,31 @@ fn empty_page_fields_keep_insertion_and_deletion_marks() {
         assert!(if insertion { props.ins.is_some() } else { props.del.is_some() }, "{mark}: {props:?}");
     }
 }
+
+/// A field opened in hidden text stays out even when a `\plain` inside its group clears
+/// the hidden state before the close.
+#[test]
+fn a_field_opened_hidden_stays_out_when_plain_clears_hidden_early() {
+    let rtf = br"{\rtf1\ansi\pard{\v{\field\plain{\*\fldinst PAGE}{\fldrslt 2}}}end\par}";
+    let d = import(rtf).unwrap();
+    assert_eq!(fields_of(&d.body)[0].1, Vec::new(), "the field stays out: {:?}", fields_of(&d.body));
+}
+
+/// `parse()` — which makes no field objects — drops hidden text inside a field's result
+/// too: field membership is syntactic, not a side of the field objects.
+#[test]
+fn parse_drops_hidden_text_inside_a_field_result() {
+    let f = parse(br"{\rtf1\ansi\pard x{\field{\*\fldinst PAGE}{\fldrslt {\v hid}}2}y\par}").unwrap();
+    let FBlock::Para(p) = &f.blocks[0] else { panic!("{:?}", f.blocks) };
+    assert_eq!(p.text(), "x2y", "the hidden part of the result drops: {:?}", p.text());
+}
+
+/// Retained hidden text passes the marker replacement: a marker character in it would
+/// pair with a real note marker's other half and delete the span between.
+#[test]
+fn retained_hidden_text_cannot_smuggle_a_note_marker() {
+    let d = import(br"{\rtf1\ansi{\v\u-1808?}VISIBLE{\footnote note}\par}").unwrap();
+    let p = d.body[0].as_para().unwrap();
+    assert!(p.text.contains("VISIBLE"), "the visible text after the hidden marker survives: {:?}", p.text);
+    assert_eq!(p.objects.len(), 1, "the note keeps its reference");
+}

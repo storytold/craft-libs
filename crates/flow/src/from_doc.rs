@@ -53,10 +53,10 @@ fn is_code_style(doc: &Document, id: &str) -> bool {
 
 /// Character formatting from a run's character style chain plus direct formatting (the
 /// paragraph style is left out: it is expressed by the paragraph kind).
-fn effective(doc: &Document, cp: &CharProps) -> CharProps {
+fn effective(styles: &craft_wordmodel::styles::StyleSheet, cp: &CharProps) -> CharProps {
     let mut out = CharProps::default();
     if let Some(cs) = cp.style.as_deref() {
-        for s in doc.styles.chain(cs) {
+        for s in styles.chain(cs) {
             if s.kind == StyleKind::Character {
                 out.overlay(&s.chr);
             }
@@ -68,8 +68,15 @@ fn effective(doc: &Document, cp: &CharProps) -> CharProps {
     out
 }
 
-fn fmt_of(doc: &Document, cp: &CharProps, in_code: bool) -> Fmt {
-    let e = effective(doc, cp);
+/// Whether a run with `props` is hidden: its own statement, or its character style chain's (the
+/// paragraph style is left out, as when the run's own effective formatting is resolved). A run
+/// hidden by its style is hidden text just as one hidden directly is.
+pub fn is_hidden(styles: &craft_wordmodel::styles::StyleSheet, props: &CharProps) -> bool {
+    effective(styles, props).hidden == Some(true)
+}
+
+fn fmt_of(styles: &craft_wordmodel::styles::StyleSheet, cp: &CharProps, in_code: bool) -> Fmt {
+    let e = effective(styles, cp);
     let code = !in_code && e.font.as_deref().is_some_and(is_mono);
     Fmt {
         bold: e.bold.unwrap_or(false),
@@ -98,7 +105,7 @@ fn fmt_of(doc: &Document, cp: &CharProps, in_code: bool) -> Fmt {
 /// its custom character style by name (only its direct formatting then its own) and a
 /// monospaced font by its name.
 fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code: bool, opts: FlowOpts) -> Fmt {
-    let mut f = fmt_of(doc, props, in_code);
+    let mut f = fmt_of(&doc.styles, props, in_code);
     if !opts.chars {
         return f;
     }
@@ -107,12 +114,12 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
     let props_now = match custom {
         Some(_) => {
             direct = CharProps { style: None, ..props.clone() };
-            f = fmt_of(doc, &direct, in_code);
+            f = fmt_of(&doc.styles, &direct, in_code);
             &direct
         }
         None => props,
     };
-    let e = effective(doc, props_now);
+    let e = effective(&doc.styles, props_now);
     f.extra = extra_of(&e);
     // Kerning on or off where it differs from the document's default.
     let kerns = |k: Option<f32>| k.is_some_and(|k| k.is_finite() && k > 0.0);
@@ -121,7 +128,20 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
         f.extra.get_or_insert_with(Default::default).kern = Some(if kern { 1.0 } else { 0.0 });
     }
     if let Some(id) = custom {
-        f.extra.get_or_insert_with(Default::default).style = Some(id.to_string());
+        let x = f.extra.get_or_insert_with(Default::default);
+        x.style = Some(id.to_string());
+        // A direct automatic colour is no colour in the flow, so it is noted: it stands over the
+        // style's colour, which a format with no character stylesheet folds in.
+        if e.color == Some(TextColor::Auto) {
+            x.color = Some(TextColor::Auto);
+        }
+        // Hidden is not one of `Fmt`'s fields: it lives in the run's extra, so the style's
+        // hidden is resolved here, the run's own statement standing over it. A format with no
+        // character stylesheet then writes the run as hidden, and its objects stay out too.
+        let hidden = effective(&doc.styles, props).hidden;
+        if hidden != x.hidden {
+            x.hidden = hidden;
+        }
     }
     // A size stated without a complex-script size leaves the complex size to what is above it
     // (a style's, or this size where none says one): said where it isn't this size, since a
@@ -138,6 +158,57 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
         f.font = e.shown_font().map(Arc::from);
     }
     f
+}
+
+/// A run's formatting with the character style the flow leaves in [`Fmt::extra`] folded back
+/// into it: what a format with no character stylesheet writes, as the run's own formatting. The
+/// style is the base and the run's direct formatting stands over it, turning a property off where
+/// it says so. `None` when the run carries no character style of the document. The rest of the
+/// run's extra formatting, hidden included (which [`Fmt`] has no field for), is left as the
+/// run's formatting resolved it.
+pub fn with_char_style(styles: &craft_wordmodel::styles::StyleSheet, f: &Fmt) -> Option<Fmt> {
+    let id = f.extra.as_ref()?.style.as_deref()?;
+    let base = fmt_of(styles, &CharProps { style: Some(id.to_string()), ..Default::default() }, false);
+    let extra = f.extra.as_deref();
+    let off = |v: Option<bool>| v == Some(false);
+    let flag = |on: bool, off: bool, from_style: bool| {
+        if on {
+            true
+        } else if off {
+            false
+        } else {
+            from_style
+        }
+    };
+    let underline = extra.and_then(|x| x.underline);
+    let mut out = f.clone();
+    out.bold = flag(f.bold, off(extra.and_then(|x| x.bold)), base.bold);
+    out.italic = flag(f.italic, off(extra.and_then(|x| x.italic)), base.italic);
+    out.strike = flag(f.strike, off(extra.and_then(|x| x.strike)), base.strike);
+    out.underline = if underline == Some(Underline::None) { false } else { f.underline || base.underline };
+    // A direct superscript or subscript stands over the style's.
+    if !f.sup && !f.sub {
+        (out.sup, out.sub) = (base.sup, base.sub);
+    }
+    // The style's monospaced font is code, unless the run has a font of its own.
+    out.code |= base.code && out.font.is_none();
+    if out.link.is_none() {
+        out.link = base.link;
+    }
+    // A direct automatic colour stands over the style's colour too.
+    if out.color.is_none() && extra.is_none_or(|x| x.color != Some(TextColor::Auto)) {
+        out.color = base.color;
+    }
+    if out.size.is_none() {
+        out.size = base.size;
+    }
+    if out.font.is_none() {
+        out.font = base.font;
+    }
+    if out.background.is_none() {
+        out.background = base.background;
+    }
+    Some(out)
 }
 
 /// The formatting in `e` (effective character properties) that only [`Fmt::extra`] holds;
@@ -586,7 +657,8 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
         let mut f = run_fmt(doc, p.props.style.as_deref(), props, in_code, opts);
         if tracked {
             (f.ins, f.del) = rev_marks(doc, props);
-            f.fmt_change = props.fmt_change.as_deref().map(|c| Box::new(FmtChange { mark: rev_mark(doc, c.rev), old: fmt_of(doc, &c.old, in_code) }));
+            f.fmt_change =
+                props.fmt_change.as_deref().map(|c| Box::new(FmtChange { mark: rev_mark(doc, c.rev), old: fmt_of(&doc.styles, &c.old, in_code) }));
         }
         let mut buf = String::new();
         for c in text.chars() {

@@ -57,6 +57,8 @@ pub(super) struct Annotation {
 pub(super) struct Writer {
     pub(super) marks: Vec<Mark>,
     pub(super) t: Tables,
+    /// The document's styles: a run's own character style is written as the run's formatting.
+    pub(super) styles: std::sync::Arc<craft_wordmodel::styles::StyleSheet>,
     /// List definitions: per list, the ordered flag per level.
     pub(super) lists: Vec<[bool; 9]>,
     /// Authors of tracked changes (`\revtbl` entries after "Unknown"), when the text has any.
@@ -90,6 +92,53 @@ fn mark_doc(doc: &Document) -> Option<(Document, Vec<Mark>)> {
     let mut d = doc.clone();
     d.body = body;
     Some((d, m.marks))
+}
+
+/// `doc`'s `bl` without the objects (pictures, drawings…) that sit in hidden runs; none when it
+/// has no such object. The flow keeps the objects of hidden text it keeps, and the writer gives
+/// an object no hidden state of its own, so a hidden picture would be written as a visible one.
+/// A run hidden by its character style counts, as it is written hidden.
+fn without_hidden_objects(doc: &Document, bl: &Blocks, depth: usize) -> Option<Blocks> {
+    let changed: Vec<Option<Arc<Block>>> = bl
+        .iter()
+        .map(|b| match &**b {
+            Block::Para(p) => {
+                let offs: Vec<usize> = p
+                    .run_ranges()
+                    .filter(|(_, props)| model::is_hidden(&doc.styles, props))
+                    .flat_map(|(r, _)| {
+                        let text = p.text.get(r.clone()).unwrap_or_default();
+                        text.char_indices().filter(|(_, c)| *c == craft_wordmodel::para::OBJ).map(|(i, _)| r.start + i).collect::<Vec<_>>()
+                    })
+                    .collect();
+                if offs.is_empty() {
+                    return None;
+                }
+                let mut q = p.clone();
+                for off in offs.into_iter().rev() {
+                    // A failed delete leaves the object in: it is written as it was.
+                    let _ = q.delete(off, off + craft_wordmodel::para::OBJ.len_utf8());
+                }
+                Some(Arc::new(Block::Para(q)))
+            }
+            Block::Table(t) if depth < 8 => {
+                let mut t = t.clone();
+                let mut any = false;
+                for c in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
+                    if let Some(blocks) = without_hidden_objects(doc, &c.blocks, depth + 1) {
+                        c.blocks = blocks;
+                        any = true;
+                    }
+                }
+                any.then(|| Arc::new(Block::Table(t)))
+            }
+            Block::Table(_) => None,
+        })
+        .collect();
+    if changed.iter().all(Option::is_none) {
+        return None;
+    }
+    Some(changed.into_iter().zip(bl.iter()).map(|(n, b)| n.unwrap_or_else(|| b.clone())).collect())
 }
 
 /// The story id standing for "inside a note or comment": no nested notes, no comment ranges.
@@ -235,6 +284,11 @@ fn sect_words(s: &craft_wordmodel::SectionProps) -> String {
 
 pub(super) const HEAD_SIZES: [f32; 6] = [20.0, 16.0, 14.0, 12.0, 12.0, 11.0];
 
+/// Whether `f` is hidden text (`\v`).
+fn hidden(f: &Fmt) -> bool {
+    f.extra.as_ref().and_then(|x| x.hidden).unwrap_or(false)
+}
+
 fn style_num(k: Kind) -> Option<u32> {
     match k {
         Kind::Heading(n) => Some(u32::from(n.clamp(1, 6))),
@@ -340,6 +394,9 @@ impl Writer {
 
     /// A run of text; place markers in it become notes and comment ranges.
     fn run(&mut self, t: &str, f: &Fmt, out: &mut String) {
+        // A character style of the document has no stylesheet here: its formatting is the run's.
+        let styled = model::with_char_style(&self.styles, f);
+        let f = styled.as_ref().unwrap_or(f);
         if !t.contains(MARK_OPEN) {
             return self.run_plain(t, f, out);
         }
@@ -439,6 +496,7 @@ impl Writer {
             (old.italic, cur.italic, "\\i", "\\i0"),
             (underline(old), underline(cur), "\\ul", "\\ulnone"),
             (old.strike, cur.strike, "\\strike", "\\strike0"),
+            (hidden(old), hidden(cur), "\\v", "\\v0"),
         ];
         for (o, c, on, off) in flags {
             if o != c {
@@ -496,6 +554,9 @@ impl Writer {
         }
         if f.strike {
             ctl.push_str("\\strike");
+        }
+        if hidden(f) {
+            ctl.push_str("\\v");
         }
         if f.sup {
             ctl.push_str("\\super");
@@ -905,9 +966,27 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
         None => (None, Vec::new()),
     };
     let doc = marked.as_ref().unwrap_or(doc);
-    let flow = model::from_doc_tracked(doc);
+    // Hidden text is written with `\v`, but an object has no hidden state in the writer: the
+    // objects of hidden runs stay out, as they did before the flow kept hidden text.
+    let shown = without_hidden_objects(doc, &doc.body, 0).map(|body| {
+        let mut d = doc.clone();
+        d.body = body;
+        d
+    });
+    let doc = shown.as_ref().unwrap_or(doc);
+    // `chars` keeps hidden text (`\v`) in the run's extra properties for the writer.
+    let flow = model::from_doc_with(doc, model::FlowOpts { tracked: true, chars: true, ..Default::default() });
     let base_font = doc.styles.default_chr.font.clone().unwrap_or_else(|| craft_wordmodel::styles::BODY_FONT.to_string());
-    let mut w = Writer { marks, t: Tables::new(base_font), lists: Vec::new(), authors: None, base: Fmt::default(), sections: Vec::new(), sect_i: 0 };
+    let mut w = Writer {
+        styles: doc.styles.clone(),
+        marks,
+        t: Tables::new(base_font),
+        lists: Vec::new(),
+        authors: None,
+        base: Fmt::default(),
+        sections: Vec::new(),
+        sect_i: 0,
+    };
     let mut body = String::new();
     // Every section starts with its own `\sectd`; `\sect` breaks only where there are several.
     let secs: Vec<craft_wordmodel::SectionProps> = doc.sections().into_iter().map(|(_, s)| s.clone()).collect();

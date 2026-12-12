@@ -31,8 +31,8 @@ pub use types::continues_list;
 
 pub use color::parse_color;
 pub use from_doc::{
-    ListCounter, flow_paras, from_doc, from_doc_tracked, from_doc_with, is_custom_char_style, is_custom_style, is_mono, para_kind, part_flow,
-    tabs_from_indent,
+    ListCounter, flow_paras, from_doc, from_doc_tracked, from_doc_with, is_custom_char_style, is_custom_style, is_hidden, is_mono, para_kind,
+    part_flow, tabs_from_indent, with_char_style,
 };
 pub use labels::ListLabels;
 pub use media::{base64_decode, base64_encode, data_uri, image_px, make_img, mime_of, percent_decode, sized_img, sniff_image};
