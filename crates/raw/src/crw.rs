@@ -6,8 +6,7 @@
 //! as-shot white balance and the make, model and capture-time records (a CRW carries no Exif block, so this
 //! is where a caller learns the camera). There is one CRW decoder; this is not a second one.
 //!
-//! Known gaps (documented in the freeze): the PowerShot G5's entropy coding diverges from the model and is
-//! refused; PowerShot bodies without CC0 samples (G2/G3/Pro1/S-series) decode through the same model
+//! Known gaps: PowerShot bodies without CC0 samples (G2/G3/Pro1/S-series) decode through the same model
 //! unverified. The file carries no colour matrices.
 
 use crate::{BlackLevel, Camera, Cfa, ColorData, Limits, Mode, OpcodeLists, Orientation, RawData, RawError, RawFormat, RawImage, Rect, Result};
@@ -170,13 +169,26 @@ mod tests {
     }
 
     #[test]
+    fn a_supported_stream_is_not_vetoed_by_the_model_string() {
+        // A packed low plane followed by the zero header and complete entropy stream
+        // from a_stream_a_few_samples_short_is_corrupt below.
+        let mut payload = vec![0; 514 + 842];
+        payload[..W * H / 4].fill(0xe4);
+        let file = synthetic_crw_with_payload("Canon PowerShot G5", W, H, payload.clone());
+        let img = decode(&file, Mode::Header, &Limits::default()).expect("valid CIFF records");
+        assert_eq!(img.camera.model.as_deref(), Some("Canon PowerShot G5"));
+        assert_eq!((img.width, img.height, img.bits), (W, H, 12));
+        let full = decode(&file, Mode::Full, &Limits::default()).expect("complete stream");
+        assert_eq!(full.data.len(), W * H);
+        assert_eq!(full.camera.model, img.camera.model);
+        let other = synthetic_crw_with_payload("Canon PowerShot G6", W, H, payload);
+        assert_eq!(full.data, decode(&other, Mode::Full, &Limits::default()).unwrap().data);
+    }
+
+    #[test]
     fn errors_map_onto_raw_error() {
         assert!(matches!(decode(b"II*\0\x08\0\0\0", Mode::Full, &Limits::default()), Err(RawError::NotRaw)));
         assert!(matches!(decode(b"II    HEAPCCDR  ", Mode::Full, &Limits::default()), Err(RawError::Corrupt(w)) if w.starts_with("CRW: ")));
-        let Err(RawError::Unsupported(why)) = decode(&synthetic_crw("Canon PowerShot G5"), Mode::Header, &Limits::default()) else {
-            panic!("expected Unsupported")
-        };
-        assert!(why.contains("PowerShot G5"), "{why}");
         assert_eq!(map_err(craft_crw::Error::LimitExceeded("image too large")), RawError::Limit("image too large"));
     }
 

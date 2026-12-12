@@ -1,7 +1,7 @@
 # craft-crw
 
 A clean-room Canon CRW (CIFF) raw decoder for the Craft apps: the raw format of Canon's bodies
-before the CR2 era (EOS D30, D60, 10D, 300D / Digital Rebel; PowerShot G1 and G6). No `unsafe`,
+before the CR2 era (EOS D30, D60, 10D, 300D / Digital Rebel; PowerShot G1, G5 and G6). No `unsafe`,
 no panics on malformed input, and it builds for `wasm32-unknown-unknown`. The only dependency is
 `thiserror`.
 
@@ -26,7 +26,7 @@ The whole record is in [`clean-room/`](clean-room/README.md); the frozen format 
 | EOS 300D / Digital Rebel | 0, 2 | exact (3 CC0 files) | portrait files carry the rotation (`exif_orientation` 8) |
 | PowerShot G1 | 1 | exact (1 CC0 file) | 10-bit (no low-bits plane), `Cfa::Gbrg`, no white balance |
 | PowerShot G6 | 0 | exact (1 CC0 file) | no white balance |
-| PowerShot G5 | 1 | **refused** | its entropy stream diverges from the model from sample 2056 on (`Error::Unsupported`); apps show the embedded JPEG |
+| PowerShot G5 | 1 | [file-derived check](clean-room/05-g5.md) (1 CC0 file) | no white balance |
 | PowerShot G2, G3, Pro1, Pro70, S30–S70 | | unverified | no CC0 samples exist; they decode through the same model if their records match, with no guarantee |
 
 "Exact" means every sensor sample equals the reference decode (`clean-room/03-verification.md`).
@@ -84,7 +84,7 @@ if craft_crw::probe(&bytes) {
 ### Errors and limits
 
 `Error` is `NotCrw` (not a CIFF raw), `Corrupt(String)` (damaged structure or an undecodable
-code), `Unsupported(String)` (an unknown decoder table, or the PowerShot G5) or
+code), `Unsupported(String)` (an unknown decoder table) or
 `LimitExceeded(&str)`. Every offset read from the file is bounds-checked, the heap walk is bounded
 by depth (16) and by a per-file record budget (4,096), and `width × height` is checked against
 `Limits::max_samples` (default 2²³, about 8.4 million, on every target; real frames hold at most
@@ -111,9 +111,8 @@ About 60 ms for a 6.5 MP EOS file and 70 ms for the 7.4 MP G6 in release mode on
   truncation and byte mutation of a valid file in `tests/robust.rs`, self-referencing heaps).
   None needs sample files.
 - `tests/samples.rs` pins the eleven CC0 sample files of [`tests/samples.json`](tests/samples.json)
-  (raw.pixls.us): each decodes to exactly the samples the derivation verified against the
-  reference, recorded as the SHA-256 of the sample buffer, with its levels, white balance and
-  metadata. The files (5–11 MB each) are not in the repository:
+  (raw.pixls.us): each decode is checked against the verified SHA-256 of the sample buffer,
+  along with its levels, white balance and metadata. To fetch the files (5–11 MB each), run
 
   ```sh
   python scripts/fetch-crw-samples.py ~/crw-samples        # downloads and verifies by SHA-256

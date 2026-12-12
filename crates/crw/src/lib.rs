@@ -18,12 +18,10 @@
 //!
 //! The decoder never panics on input: every offset read from the file is bounds-checked, the heap
 //! walk is bounded by depth and by a per-file record budget, and the sample count is capped by
-//! [`Limits`]. Malformed files return [`Error::Corrupt`]; unknown decoder tables and the
-//! PowerShot G5 (whose entropy coding diverges from the derived model) return
+//! [`Limits`]. Malformed files return [`Error::Corrupt`]; unknown decoder tables return
 //! [`Error::Unsupported`].
 //!
-//! Known gaps (documented in the freeze): the PowerShot G5 is refused (its embedded JPEG is the
-//! app's fallback); PowerShot bodies without CC0 samples (G2, G3, Pro1, S-series) decode through
+//! Known gaps: PowerShot bodies without CC0 samples (G2, G3, Pro1, S-series) decode through
 //! the same model unverified; the D30 and the PowerShots carry no white-balance record the
 //! derivation deciphered, so `wb_multipliers` is `None` for them.
 //!
@@ -46,7 +44,7 @@ pub enum Error {
     /// The file is a CRW but its structure or data is damaged.
     #[error("CRW: {0}")]
     Corrupt(String),
-    /// A CRW the derived model does not cover (an unknown decoder table, the PowerShot G5).
+    /// A CRW the derived model does not cover (an unknown decoder table).
     #[error("unsupported CRW: {0}")]
     Unsupported(String),
     /// The file declares more than [`Limits`] allow.
@@ -349,13 +347,6 @@ fn parse(bytes: &[u8], limits: &Limits, full: bool) -> Result<Image> {
             (parts.next().unwrap_or_default(), parts.next().unwrap_or_default())
         })
         .unwrap_or_default();
-    if model.contains("PowerShot G5") {
-        return Err(Error::Unsupported(
-            "Canon PowerShot G5 entropy coding (a documented anomaly of the derivation, clean-room/02-crw-format.md §4); use the embedded JPEG"
-                .into(),
-        ));
-    }
-
     // active area from the SensorInfo crop (inclusive left, top, right, bottom)
     let active = match (sensor.get(5), sensor.get(6), sensor.get(7), sensor.get(8)) {
         (Some(&l), Some(&t), Some(&r), Some(&b))
