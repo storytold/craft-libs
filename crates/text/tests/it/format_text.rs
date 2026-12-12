@@ -143,6 +143,9 @@ fn a_fractional_size_fits_inside_the_narrow_edit_panel() {
     let unit = fixture.texts().iter().find(|run| run.text == "pt" && field.contains(run.rect.center())).expect("the unit is in the field");
     assert!(value.clip.expand(0.5).contains_rect(value.rect) && field.contains_rect(value.rect));
     assert!(value.rect.right() <= unit.rect.left() && !value.elided);
+    fixture.room(egui::vec2(340.0, 600.0)).settle();
+    let wider = fixture.by_label("Font size").expect("font size is shown in the wider panel").rect;
+    assert!((wider.width() - field.width()).abs() < 1.0, "a wider panel should give its extra room to the family name");
 }
 
 /// The mixed size reads "Mixed" in the same width.

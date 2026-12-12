@@ -346,8 +346,9 @@ impl<'a> FormatText<'a> {
                 edits.push(picked_event(FormatTextChange::HostFont(key), cw.family.as_str()));
             }
 
-            // Give the size and its unit the width left by the colour well.
-            Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+            // A short number, its point unit and the preset arrow. Keep the swatch beside it as the panel grows.
+            let columns = vec![craft_behavior::ColumnWidth::Fixed(env.tokens.size.length.number.md), craft_behavior::ColumnWidth::Content];
+            Grid::of_columns(columns).show(ui, |ui, _| {
                 let size = LengthRow {
                     label: cw.size.clone(),
                     // Production's size field carries no glyph: the room goes to its value ("Mixed", "14 pt").
