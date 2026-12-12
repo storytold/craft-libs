@@ -94,6 +94,9 @@ pub(super) struct Reader {
     pub(super) defs: Vec<CellDef>,
     pub(super) def_cur: CellDef,
     pub(super) row_header: bool,
+    /// The row being read's own properties, and those of the finished rows of the table.
+    pub(super) row_props: super::state::RowProps,
+    pub(super) table_rows: Vec<super::state::RowProps>,
     /// `\taprtl` (or `\rtlrow`) in the row definition: its cells run right to left.
     pub(super) row_rtl: bool,
     /// The table being read runs right to left (its first row does).
@@ -150,6 +153,8 @@ impl Reader {
         std::mem::swap(&mut o.table_rtl, &mut self.table_rtl);
         std::mem::swap(&mut o.rule_pending, &mut self.rule_pending);
         std::mem::swap(&mut o.table_rights, &mut self.table_rights);
+        std::mem::swap(&mut o.row_props, &mut self.row_props);
+        std::mem::swap(&mut o.table_rows, &mut self.table_rows);
         o
     }
 
@@ -537,6 +542,8 @@ impl Reader {
             }
             self.table.push(out);
             self.table_rights.push(rights);
+            // Copied, not taken: a row without its own `\trowd` shares the definition before it.
+            self.table_rows.push(self.row_props);
         }
     }
 
@@ -552,8 +559,20 @@ impl Reader {
             let mut rows = std::mem::take(&mut self.table);
             let rights = std::mem::take(&mut self.table_rights);
             let widths = column_grid(&mut rows, &rights);
+            // Each row's height (negative: exactly) and whether it keeps from breaking across pages.
+            let props = std::mem::take(&mut self.table_rows);
+            // And whether it runs right to left (its first row does).
+            let rtl = std::mem::take(&mut self.table_rtl);
+            let sized = props.iter().any(|r| r.height != 0 || r.keep);
+            let extra = (sized || rtl).then(|| {
+                let mut x = model::TableExtra { rtl, ..Default::default() };
+                if sized {
+                    x.heights = props.iter().map(|r| (r.height != 0).then(|| (r.height.unsigned_abs() as f32 / 20.0, r.height < 0))).collect();
+                    x.keep_rows = props.iter().map(|r| r.keep).collect();
+                }
+                Box::new(x)
+            });
             // Word draws only the borders the cells name: no grid style, each cell its own.
-            let extra = std::mem::take(&mut self.table_rtl).then(|| Box::new(model::TableExtra { rtl: true, ..Default::default() }));
             self.body.push(FBlock::Table(FTable { rows, widths, borderless: true, extra, kept: None, wrap: None }));
         }
     }
