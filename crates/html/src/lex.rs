@@ -5,6 +5,8 @@
 //! comment that never ends runs to the end of the input. Comments, doctypes and processing
 //! instructions never leave it.
 
+use std::collections::HashMap;
+
 use crate::entity::unescape_attr;
 
 /// What a [`Lexer`] caps.
@@ -90,7 +92,157 @@ pub struct Lexer<'a, 'o> {
     pos: usize,
     opts: Options<'o>,
     /// Set after the start tag of a raw-text element: its content comes next.
-    raw: Option<String>,
+    raw: Option<RawText>,
+    svg_scopes: Option<SvgContext>,
+}
+
+enum RawText {
+    Configured(String),
+    Rcdata(&'static str),
+    RcdataEnd { name: &'static str, after: usize },
+}
+
+// These scopes are only used to distinguish HTML text elements from SVG elements.
+// They do not build an element tree or assign namespaces to the returned tokens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SvgScope {
+    Svg,
+    ForeignObject,
+    Desc,
+    Title,
+}
+
+impl SvgScope {
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "svg" => Some(Self::Svg),
+            "foreignobject" => Some(Self::ForeignObject),
+            "desc" => Some(Self::Desc),
+            "title" => Some(Self::Title),
+            _ => None,
+        }
+    }
+}
+
+/// HTML tags that leave SVG foreign content and are processed as HTML.
+fn breaks_out_of_svg(name: &str, font_breakout: bool) -> bool {
+    match name {
+        "font" => font_breakout,
+        "b" | "big" | "blockquote" | "body" | "br" | "center" | "code" | "dd" | "div" | "dl" | "dt" | "em" | "embed" | "h1" | "h2" | "h3" | "h4"
+        | "h5" | "h6" | "head" | "hr" | "i" | "img" | "li" | "listing" | "menu" | "meta" | "nobr" | "ol" | "p" | "pre" | "ruby" | "s" | "small"
+        | "span" | "strong" | "strike" | "sub" | "sup" | "table" | "tt" | "u" | "ul" | "var" => true,
+        _ => false,
+    }
+}
+
+/// HTML elements that have no end tag.
+fn is_void(name: &str) -> bool {
+    matches!(
+        name,
+        "area"
+            | "base"
+            | "basefont"
+            | "bgsound"
+            | "br"
+            | "col"
+            | "embed"
+            | "frame"
+            | "hr"
+            | "img"
+            | "input"
+            | "keygen"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+
+#[derive(Default)]
+struct SvgContext {
+    stack: Vec<SvgScope>,
+    // Counts make an unmatched close constant time. A matching close visits
+    // only scopes it removes, so a long sequence of closes stays linear.
+    counts: [usize; 4],
+    // HTML elements opened outside SVG, each with the SVG stack height when it opened.
+    // An end tag for one of them also closes the SVG scopes opened inside it.
+    html: Vec<(String, usize)>,
+    html_counts: HashMap<String, usize>,
+}
+
+impl SvgContext {
+    fn in_svg(&self) -> bool {
+        self.stack.last() == Some(&SvgScope::Svg)
+    }
+
+    fn push(&mut self, scope: SvgScope) {
+        self.stack.push(scope);
+        self.counts[scope as usize] += 1;
+    }
+
+    fn pop(&mut self) -> Option<SvgScope> {
+        let scope = self.stack.pop()?;
+        self.counts[scope as usize] -= 1;
+        // HTML elements opened inside a scope that is gone are gone with it.
+        while self.html.last().is_some_and(|(_, height)| *height > self.stack.len()) {
+            self.pop_html();
+        }
+        Some(scope)
+    }
+
+    fn pop_html(&mut self) -> Option<usize> {
+        let (name, height) = self.html.pop()?;
+        if let Some(count) = self.html_counts.get_mut(&name) {
+            *count -= 1;
+            if *count == 0 {
+                self.html_counts.remove(&name);
+            }
+        }
+        Some(height)
+    }
+
+    fn open_html(&mut self, name: &str) {
+        if name.is_empty() || matches!(name, "title" | "textarea") || is_void(name) {
+            return;
+        }
+        self.html.push((name.to_owned(), self.stack.len()));
+        *self.html_counts.entry(name.to_owned()).or_insert(0) += 1;
+    }
+
+    /// An HTML end tag closes the nearest open element of its name, and the SVG scopes inside it.
+    fn close_html(&mut self, name: &str) {
+        if !self.html_counts.contains_key(name) {
+            return;
+        }
+        while let Some((open, _)) = self.html.last() {
+            let found = open == name;
+            let Some(height) = self.pop_html() else { break };
+            if found {
+                while self.stack.len() > height {
+                    let _ = self.pop();
+                }
+                break;
+            }
+        }
+    }
+
+    fn leave_svg(&mut self) {
+        while self.in_svg() {
+            let _ = self.pop();
+        }
+    }
+
+    fn close(&mut self, scope: SvgScope) {
+        if self.counts[scope as usize] != 0 {
+            while let Some(open) = self.pop() {
+                if open == scope {
+                    break;
+                }
+            }
+        }
+    }
 }
 
 impl<'a> Lexer<'a, 'static> {
@@ -102,7 +254,16 @@ impl<'a> Lexer<'a, 'static> {
 
 impl<'a, 'o> Lexer<'a, 'o> {
     pub fn with(src: &'a str, opts: Options<'o>) -> Lexer<'a, 'o> {
-        Lexer { src, pos: 0, opts, raw: None }
+        Lexer { src, pos: 0, opts, raw: None, svg_scopes: None }
+    }
+
+    /// A sequential token stream that treats HTML `title` and `textarea` contents as text.
+    ///
+    /// Character references remain in the returned text. SVG `title` keeps its markup;
+    /// children of SVG integration points are processed as HTML. Options for dropping
+    /// elements and keeping raw text still apply. This is a token stream, not a tree builder.
+    pub fn with_html_text(src: &'a str, opts: Options<'o>) -> impl Iterator<Item = Token<'a>> + use<'a, 'o> {
+        Lexer { svg_scopes: Some(SvgContext::default()), ..Lexer::with(src, opts) }
     }
 
     /// How far into the input the tokens given so far go, in bytes.
@@ -207,7 +368,7 @@ impl<'a, 'o> Lexer<'a, 'o> {
     }
 
     /// Read the start tag at `self.pos` (`<name attr=value ...>`).
-    fn open_tag(&mut self) -> Tag<'a> {
+    fn open_tag(&mut self) -> (Tag<'a>, bool) {
         let b = self.bytes();
         let start = self.pos + 1;
         let mut i = start;
@@ -219,22 +380,37 @@ impl<'a, 'o> Lexer<'a, 'o> {
         }
         let name = self.tag_name(self.slice(start, i));
         let mut attrs = Vec::new();
+        let foreign_font = name == "font" && self.svg_scopes.as_ref().is_some_and(SvgContext::in_svg);
+        let mut font_breakout = false;
+        let (end, self_close) = self
+            .scan_attributes(i, |attr, value| {
+                if foreign_font && ["color", "face", "size"].iter().any(|name| attr.eq_ignore_ascii_case(name)) {
+                    font_breakout = true;
+                }
+                if attrs.len() < self.opts.limits.max_attrs {
+                    attrs.push((attr, value));
+                }
+            })
+            .unwrap_or((b.len(), false));
+        self.pos = end;
+        (Tag { name, attrs, self_close }, font_breakout)
+    }
+
+    /// Read to the end of the tag after its name, reporting attributes as written.
+    /// Returns no end for a tag that runs to EOF.
+    fn scan_attributes(&self, mut i: usize, mut attr: impl FnMut(&'a str, &'a str)) -> Option<(usize, bool)> {
+        let b = self.bytes();
         let mut self_close = false;
         loop {
             while matches!(b.get(i), Some(c) if c.is_ascii_whitespace() || *c == b'/') {
                 self_close = b.get(i) == Some(&b'/') && b.get(i + 1) == Some(&b'>');
                 i += 1;
             }
-            match b.get(i) {
-                None => break,
-                Some(b'>') => {
-                    i += 1;
-                    break;
-                }
-                Some(_) => {}
+            if *b.get(i)? == b'>' {
+                return Some((i + 1, self_close));
             }
             // An attribute name runs to white space, `/`, `>` or `=`; a leading `=` is part of it.
-            let name_start = i;
+            let name = i;
             i += 1;
             while let Some(c) = b.get(i) {
                 if c.is_ascii_whitespace() || matches!(*c, b'/' | b'>' | b'=') {
@@ -242,15 +418,79 @@ impl<'a, 'o> Lexer<'a, 'o> {
                 }
                 i += 1;
             }
-            let attr = self.slice(name_start, i);
             let (value, next) = self.attr_value(i);
+            attr(self.slice(name, i), value);
             i = next;
-            if attrs.len() < self.opts.limits.max_attrs {
-                attrs.push((attr, value));
+        }
+    }
+
+    fn start_context(&mut self, tag: &Tag<'_>, font_breakout: bool, dropped: bool) -> Option<&'static str> {
+        let scopes = self.svg_scopes.as_mut()?;
+        let foreign = scopes.in_svg();
+        if foreign && breaks_out_of_svg(&tag.name, font_breakout) {
+            scopes.leave_svg();
+        } else if !dropped
+            && !tag.self_close
+            && let Some(scope) = SvgScope::named(&tag.name)
+            && (foreign || scope == SvgScope::Svg)
+        {
+            scopes.push(scope);
+        }
+        if !scopes.in_svg() && !dropped && SvgScope::named(&tag.name).is_none() {
+            scopes.open_html(&tag.name);
+        }
+        if !foreign {
+            match tag.name.as_str() {
+                "title" => return Some("title"),
+                "textarea" => return Some("textarea"),
+                _ => {}
             }
         }
-        self.pos = i.min(b.len());
-        Tag { name, attrs, self_close }
+        None
+    }
+
+    fn end_context(&mut self, name: &str) {
+        let Some(scopes) = self.svg_scopes.as_mut() else { return };
+        if scopes.in_svg() && matches!(name, "br" | "p") {
+            scopes.leave_svg();
+        } else if let Some(scope) = SvgScope::named(name) {
+            scopes.close(scope);
+        } else {
+            scopes.close_html(name);
+        }
+    }
+
+    /// Start and end offsets of a complete, appropriately delimited HTML RCDATA closer.
+    fn rcdata_end(&self, from: usize, name: &str) -> Option<(usize, usize)> {
+        let start = find_end_tag(self.bytes(), from, name)?;
+        let (after, _) = self.scan_attributes(start + 2 + name.len(), |_, _| {})?;
+        Some((start, after))
+    }
+
+    fn read_raw(&mut self, raw: RawText) -> Option<Token<'a>> {
+        let start = self.pos;
+        match raw {
+            RawText::Configured(name) => {
+                self.pos = find_end_tag(self.bytes(), start, &name).unwrap_or(self.src.len());
+            }
+            RawText::Rcdata(name) => {
+                if let Some((end, after)) = self.rcdata_end(start, name) {
+                    if end == start {
+                        self.pos = after;
+                        return Some(Token::End(name.into()));
+                    }
+                    self.pos = end;
+                    self.raw = Some(RawText::RcdataEnd { name, after });
+                } else {
+                    self.pos = self.src.len();
+                }
+            }
+            RawText::RcdataEnd { name, after } => {
+                self.pos = after;
+                return Some(Token::End(name.into()));
+            }
+        }
+        (self.pos > start).then(|| Token::Text(self.slice(start, self.pos)))
     }
 
     /// The value after an attribute name that ends at `i` (empty when it has none), and where
@@ -296,12 +536,9 @@ impl<'a> Iterator for Lexer<'a, '_> {
             if self.pos >= b.len() {
                 return None;
             }
-            if let Some(name) = self.raw.take() {
-                let end = find_end_tag(b, self.pos, &name).unwrap_or(b.len());
-                let text = self.slice(self.pos, end);
-                self.pos = end;
-                if !text.is_empty() {
-                    return Some(Token::Text(text));
+            if let Some(raw) = self.raw.take() {
+                if let Some(token) = self.read_raw(raw) {
+                    return Some(token);
                 }
                 continue;
             }
@@ -313,18 +550,27 @@ impl<'a> Iterator for Lexer<'a, '_> {
             match b.get(self.pos + 1) {
                 Some(b'!' | b'?') => self.skip_declaration(),
                 Some(b'/') => {
-                    if let Some(token) = self.close_tag() {
-                        return Some(token);
+                    if let Some(Token::End(name)) = self.close_tag() {
+                        self.end_context(&name);
+                        return Some(Token::End(name));
                     }
                 }
                 _ => {
-                    let tag = self.open_tag();
-                    if self.opts.drop.contains(&tag.name.as_str()) {
-                        self.raw_content(&tag.name);
+                    let (tag, font_breakout) = self.open_tag();
+                    let dropped = self.opts.drop.contains(&tag.name.as_str());
+                    let rcdata = self.start_context(&tag, font_breakout, dropped);
+                    if dropped {
+                        if let Some(name) = rcdata {
+                            self.pos = self.rcdata_end(self.pos, name).map_or(self.src.len(), |(_, after)| after);
+                        } else {
+                            self.raw_content(&tag.name);
+                        }
                         continue;
                     }
-                    if self.opts.raw_text.contains(&tag.name.as_str()) {
-                        self.raw = Some(tag.name.clone());
+                    if let Some(name) = rcdata {
+                        self.raw = Some(RawText::Rcdata(name));
+                    } else if self.opts.raw_text.contains(&tag.name.as_str()) {
+                        self.raw = Some(RawText::Configured(tag.name.clone()));
                     }
                     return Some(Token::Start(tag));
                 }

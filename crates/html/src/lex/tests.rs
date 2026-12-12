@@ -190,3 +190,152 @@ fn a_token_can_be_read_again() {
     l.set_pos(1000);
     assert_eq!(l.next(), None);
 }
+
+#[test]
+fn html_rcdata_returns_literal_markup_and_preserves_references() {
+    let src = r#"<title/>sample <table>text</table> &amp;lt;</titlecase></TITLE data="a>b"><p>real</p>"#;
+    assert_eq!(
+        show(Lexer::with_html_text(src, Options::default())),
+        ["<title>", "T:sample <table>text</table> &amp;lt;</titlecase>", "</title>", "<p>", "T:real", "</p>"],
+    );
+    assert_eq!(
+        show(Lexer::with_html_text("<textarea>example <b>at EOF</b></textarea", Options::default())),
+        ["<textarea>", "T:example <b>at EOF</b></textarea"],
+    );
+    assert_eq!(show(Lexer::with_html_text("<textarea></textarea>", Options::default())), ["<textarea>", "</textarea>"]);
+    assert_eq!(show(Lexer::new("<title><b>markup</b></title>")), ["<title>", "<b>", "T:markup", "</b>", "</title>"]);
+}
+
+#[test]
+fn svg_title_and_html_integration_points_use_their_own_text_context() {
+    let src = "<svg><title><span>diagram</span></title><foreignObject><textarea><b>example</b></textarea></foreignObject></svg>";
+    assert_eq!(
+        show(Lexer::with_html_text(src, Options::default())),
+        [
+            "<svg>",
+            "<title>",
+            "<span>",
+            "T:diagram",
+            "</span>",
+            "</title>",
+            "<foreignobject>",
+            "<textarea>",
+            "T:<b>example</b>",
+            "</textarea>",
+            "</foreignobject>",
+            "</svg>"
+        ],
+    );
+}
+
+#[test]
+fn svg_breakout_and_unquoted_slash_select_the_correct_text_context() {
+    let src = "<svg data=diagram/><title><b>SVG title</b></title><table><textarea><table>example</table></textarea></table>";
+    assert_eq!(
+        show(Lexer::with_html_text(src, Options::default())),
+        [
+            "<svg data=diagram/>",
+            "<title>",
+            "<b>",
+            "T:SVG title",
+            "</b>",
+            "</title>",
+            "<table>",
+            "<textarea>",
+            "T:<table>example</table>",
+            "</textarea>",
+            "</table>"
+        ],
+    );
+    let src = r#"<svg data="diagram"/><title><b>HTML title</b></title>"#;
+    assert_eq!(show(Lexer::with_html_text(src, Options::default())), ["<svg data=diagram>", "<title>", "T:<b>HTML title</b>", "</title>"]);
+}
+
+#[test]
+fn html_text_mode_honors_drops_and_keeps_attribute_limits() {
+    let opts = Options { limits: Limits { max_attrs: 0, ..Limits::DEFAULT }, drop: &["style", "title"], ..Options::default() };
+    let src =
+        "<svg><font face=sans><textarea><b>example</b></textarea><style>sample <i>text</i></style><title>sample <b>heading</b></title><p>real</p>";
+    assert_eq!(show(Lexer::with_html_text(src, opts)), ["<svg>", "<font>", "<textarea>", "T:<b>example</b>", "</textarea>", "<p>", "T:real", "</p>"],);
+}
+
+#[test]
+fn svg_ancestor_close_unwinds_integration_points_and_keeps_outer_svg() {
+    let src = "<svg><title>chart</svg></title><title><b>example</b></title><p>tail</p>";
+    assert_eq!(
+        show(Lexer::with_html_text(src, Options::default())),
+        ["<svg>", "<title>", "T:chart", "</svg>", "</title>", "<title>", "T:<b>example</b>", "</title>", "<p>", "T:tail", "</p>"],
+    );
+    let src = concat!(
+        "<svg><foreignObject><svg><title>inner</svg><textarea><b>example</b></textarea></foreignObject>",
+        "<title><b>outer diagram</b></title></svg><title><b>outside</b></title>",
+    );
+    assert_eq!(
+        show(Lexer::with_html_text(src, Options::default())),
+        [
+            "<svg>",
+            "<foreignobject>",
+            "<svg>",
+            "<title>",
+            "T:inner",
+            "</svg>",
+            "<textarea>",
+            "T:<b>example</b>",
+            "</textarea>",
+            "</foreignobject>",
+            "<title>",
+            "<b>",
+            "T:outer diagram",
+            "</b>",
+            "</title>",
+            "</svg>",
+            "<title>",
+            "T:<b>outside</b>",
+            "</title>",
+        ],
+    );
+}
+
+#[test]
+fn an_html_end_tag_closes_an_open_svg_inside_it() {
+    let src = "<div><svg><title>x</title></div><title><b>t</b></title>";
+    assert_eq!(
+        show(Lexer::with_html_text(src, Options::default())),
+        ["<div>", "<svg>", "<title>", "T:x", "</title>", "</div>", "<title>", "T:<b>t</b>", "</title>"],
+    );
+    // A close with no open element of that name leaves the svg alone, and so does one outside it.
+    let src = "<svg></div><title><b>t</b></title></svg><div><svg></svg></div><title><b>u</b></title>";
+    assert_eq!(
+        show(Lexer::with_html_text(src, Options::default())),
+        [
+            "<svg>",
+            "</div>",
+            "<title>",
+            "<b>",
+            "T:t",
+            "</b>",
+            "</title>",
+            "</svg>",
+            "<div>",
+            "<svg>",
+            "</svg>",
+            "</div>",
+            "<title>",
+            "T:<b>u</b>",
+            "</title>"
+        ],
+    );
+}
+
+#[test]
+fn rcdata_closer_uses_normal_attribute_value_boundaries() {
+    let drop = Options { drop: &["textarea"], ..Options::default() };
+    for attr in ["data=can't", r#"data="a>b""#, "data='a>b'"] {
+        let src = format!("<textarea>example</textarea {attr}><p>ordinary text</p>");
+        assert_eq!(
+            show(Lexer::with_html_text(&src, Options::default())),
+            ["<textarea>", "T:example", "</textarea>", "<p>", "T:ordinary text", "</p>"],
+        );
+        assert_eq!(show(Lexer::with_html_text(&src, drop)), ["<p>", "T:ordinary text", "</p>"]);
+    }
+}
