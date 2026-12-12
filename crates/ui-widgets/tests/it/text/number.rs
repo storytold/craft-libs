@@ -921,6 +921,45 @@ fn a_drag_along_a_restoring_whole_number_popup_slider_follows_the_pointer() {
     assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the slider stays open after the drag");
 }
 
+/// A restoring popup slider with a step keeps landing on the step's stops: the commit decimals' grid does not
+/// replace them.
+#[trial]
+fn a_restoring_stepped_popup_slider_lands_on_its_steps() {
+    use craft_ui::contract::Role;
+    fn stepped(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+        NumberField::new("Spacing", data.bind("value", Some(50.0)))
+            .range(0.0..=100.0)
+            .step(5.0)
+            .commit_decimals(0)
+            .popup_slider(0.0..=100.0)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui)
+            .into()
+    }
+    let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new("number_slider_stepped_drag", stepped));
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+    fixture.click(&chevron).settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+    let from = egui::pos2(track.center().x, track.center().y);
+    // Drags of several lengths, so some end between two steps.
+    let held: Vec<f64> = [0.07, 0.13, 0.19, 0.27, 0.33]
+        .iter()
+        .map(|share| {
+            let by = Vec2::new(-track.width() * share, 0.0);
+            fixture.drag_hold_at(from, by);
+            fixture.settle();
+            let held: f64 = fixture.data().value("value", Some(50.0)).expect("a value");
+            fixture.release_at(from + by);
+            fixture.settle();
+            held
+        })
+        .collect();
+    assert!(held.iter().all(|value| value % 5.0 == 0.0), "every drag lands on a step of 5: {held:?}");
+    assert!(held.windows(2).all(|pair| pair[1] < pair[0]), "longer drags land further down: {held:?}");
+    assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the slider stays open after the drag");
+}
+
 /// A glyph label inside the field is a scrub handle at the field's start: it lies before the text without
 /// overlapping it, and a drag on it scrubs the value, in edit too.
 #[trial]

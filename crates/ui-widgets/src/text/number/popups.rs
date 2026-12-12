@@ -77,8 +77,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let overlay = if restores { Overlay::popover().dismiss(Dismiss::new().focus_left(true).enter(true)) } else { Overlay::popover() };
         // A restoring slider's pointer lands on the commit decimals the field rounds its value to, so the value the field
         // gives back is the one the drag proposed and the drag runs on; off that grid the slider would take the rounded
-        // value for the host changing it under the drag and end the drag after its first step.
-        let grid = places.filter(|_| restores).map(|places| self.to_stored(10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX))));
+        // value for the host changing it under the drag and end the drag after its first step. Step stops that lie on
+        // that grid already land there, so the slider keeps them.
+        let on_grid = |value: f64, grid: f64| ((value / grid).round() * grid - value).abs() <= grid * 1e-9;
+        let grid = places
+            .filter(|_| restores)
+            .map(|places| self.to_stored(10f64.powi(-i32::try_from(places).unwrap_or(i32::MAX))))
+            .filter(|grid| !step.is_some_and(|step| on_grid(step, *grid) && on_grid(*range.start(), *grid)));
         let edit = ui.show(popup, overlay, |ui, _| {
             let slider = Slider::new(Bind::bound(&mut shown), range.clone()).label(name.clone());
             let slider = match grid {
