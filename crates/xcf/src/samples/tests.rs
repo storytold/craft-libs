@@ -2390,64 +2390,91 @@ fn a_dummy_overlapping_the_image_header_does_not_bound_a_stored_zero_tile() {
 
 #[test]
 fn a_missing_path_table_terminator_does_not_claim_the_next_tile() {
-    use crate::records::{Budget, Limits, StopReason};
-    let expected = [17, 34, 51, 68, 85, 102, 119, 136];
-    for terminated in [false, true] {
-        let mut file = W::new(18);
-        for word in [2, 1, 0, 150] {
-            file.u32(word);
-        }
-        file.prop(17, &[0]);
-        file.end();
-        file.ptr(0); // Layers.
-        file.ptr(0); // Channels.
-        let path_slot = file.slot();
-        if terminated {
-            file.ptr(0);
-        }
-        let tile = file.out.len();
-        file.out.extend_from_slice(&expected);
-        let path = file.out.len();
-        file.patch(path_slot, path);
-        file.string("Path");
-        file.u32(16);
-        file.end();
-        file.u32(1); // Path format version.
-        file.u32(0); // Strokes.
-        let pointer = hierarchy(&mut file, 2, 1, 4, &[0; 8], Compression::None);
-        let reader = Xcf::parse(&file.out).unwrap();
-        let level = reader.c.at(pointer + 12).ptr().unwrap();
-        file.patch(level + 8, tile);
-        let reader = Xcf::parse(&file.out).unwrap();
+    for pointer_shaped_tile in [false, true] {
+        check_path_table_pixel_boundary(false, false, pointer_shaped_tile);
+    }
+}
 
-        let paths = reader.path_offsets(Limits::default(), &mut Budget::default(), GO).unwrap();
-        assert_eq!(paths.records, [path]);
-        assert_eq!(paths.stopped.map(|d| d.reason), (!terminated).then_some(StopReason::Malformed));
-        let target = || VisitTarget {
-            pointer,
-            channels: 4,
-            indexed: false,
-            dimensions: Some((2, 1)),
-            coverage: false,
-            transfer_is_assumed: false,
-            excluded_source: &[],
-        };
-        let mut actual = Vec::new();
-        reader
-            .visit_hierarchy(target(), SampleOptions::default(), &mut 8, GO, |tile| {
-                actual.extend_from_slice(tile.data);
-                Ok(())
-            })
-            .unwrap();
-        assert_eq!(actual, expected);
-        assert_eq!(reader.hierarchy(pointer, 4, false, &mut 32, GO).unwrap().data, expected.map(|v| f32::from(v) / 255.0));
-        if terminated {
-            // The valid table's terminating slot is still protected from both readers.
-            file.patch(level + 8, tile - 8);
-            let reader = Xcf::parse(&file.out).unwrap();
-            assert!(reader.hierarchy(pointer, 4, false, &mut 32, GO).is_err());
-            assert!(reader.visit_hierarchy(target(), SampleOptions::default(), &mut 8, GO, |_| panic!("table bytes delivered")).is_err());
+#[test]
+fn a_terminated_path_table_protects_its_boundary_after_a_backward_pointer() {
+    for backward in [false, true] {
+        check_path_table_pixel_boundary(true, backward, false);
+    }
+}
+
+fn check_path_table_pixel_boundary(terminated: bool, backward: bool, pointer_shaped_tile: bool) {
+    use crate::records::{Budget, Limits, StopReason};
+    let mut expected = [17, 34, 51, 68, 85, 102, 119, 136];
+    let mut file = W::new(18);
+    for word in [2, 1, 0, 150] {
+        file.u32(word);
+    }
+    file.prop(17, &[0]);
+    file.end();
+    file.ptr(0); // Layers.
+    file.ptr(0); // Channels.
+    if backward {
+        file.ptr(1);
+    }
+    let path_slot = file.slot();
+    if terminated {
+        file.ptr(0);
+    }
+    let tile = file.out.len();
+    file.out.extend_from_slice(&expected);
+    let path = file.out.len();
+    file.patch(path_slot, path);
+    if pointer_shaped_tile {
+        expected = (path as u64).to_be_bytes();
+        file.out[tile..path].copy_from_slice(&expected);
+    }
+    file.string("Path");
+    file.u32(16);
+    file.end();
+    file.u32(1); // Path format version.
+    file.u32(0); // Strokes.
+    let pointer = hierarchy(&mut file, 2, 1, 4, &[0; 8], Compression::None);
+    let reader = Xcf::parse(&file.out).unwrap();
+    let level = reader.c.at(pointer + 12).ptr().unwrap();
+    file.patch(level + 8, tile);
+    let reader = Xcf::parse(&file.out).unwrap();
+
+    let paths = reader.path_offsets(Limits::default(), &mut Budget::default(), GO).unwrap();
+    assert_eq!(
+        paths.records,
+        if backward {
+            vec![]
+        } else if pointer_shaped_tile {
+            vec![path, path]
+        } else {
+            vec![path]
         }
+    );
+    assert_eq!(paths.stopped.map(|d| d.reason), (!terminated || backward).then_some(StopReason::Malformed));
+    let target = || VisitTarget {
+        pointer,
+        channels: 4,
+        indexed: false,
+        dimensions: Some((2, 1)),
+        coverage: false,
+        transfer_is_assumed: false,
+        excluded_source: &[],
+    };
+    let mut actual = Vec::new();
+    reader
+        .visit_hierarchy(target(), SampleOptions::default(), &mut 8, GO, |tile| {
+            actual.extend_from_slice(tile.data);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(actual, expected);
+    assert_eq!(reader.hierarchy(pointer, 4, false, &mut 32, GO).unwrap().data, expected.map(|v| f32::from(v) / 255.0));
+    if terminated {
+        // The recognized table's terminal slot is protected from both readers.
+        file.patch(level + 8, tile - 8);
+        let reader = Xcf::parse(&file.out).unwrap();
+        assert!(reader.hierarchy(pointer, 4, false, &mut 32, GO).is_err());
+        assert!(reader.visit_hierarchy(target(), SampleOptions::default(), &mut 8, GO, |_| panic!("table bytes delivered")).is_err());
     }
 }
 

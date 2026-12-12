@@ -753,8 +753,8 @@ impl<'a> Xcf<'a> {
             let mut n = 0;
             let mut first_target = usize::MAX;
             let width = if c.wide { 8 } else { 4 };
-            // The tolerant optional scan can look past the last validated slot.
-            // Keep c.pos at the end of confirmed framing for hierarchy and pixel reads.
+            // The optional metadata scan can encounter sample bytes that resemble pointers.
+            // Only a bounded terminator confirms the table extent for hierarchy and pixel reads.
             let mut scan = c.at(c.pos);
             loop {
                 if !keep_going() {
@@ -771,9 +771,7 @@ impl<'a> Xcf<'a> {
                     source.minimum_end = scan.pos;
                 }
                 if pointer == 0 {
-                    if c.pos == slot {
-                        c.pos = scan.pos;
-                    }
+                    c.pos = scan.pos;
                     if let Some(source) = &mut path_sources {
                         source.end = Some(scan.pos);
                     }
@@ -782,9 +780,6 @@ impl<'a> Xcf<'a> {
                 // A malformed backward offset cannot revoke earlier forward
                 // entries or pretend its target starts before the table itself.
                 if pointer >= scan.pos {
-                    if c.pos == slot && pointer < scan.b.len() && n < MAX_CHANNELS {
-                        c.pos = scan.pos;
-                    }
                     first_target = first_target.min(pointer);
                     if let Some(source) = &mut path_sources {
                         source.target_start = Some(first_target);
