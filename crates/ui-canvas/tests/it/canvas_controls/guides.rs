@@ -367,22 +367,27 @@ fn a_double_press_on_a_ruler_places_a_guide_at_once() {
     assert_eq!(guides.borrow().len(), 1, "a press and drag out of a strip adds exactly one guide: {:?}", guides.borrow());
 }
 
-/// The long level lines `shapes` paints: each one's screen row, width and colour.
-fn level_lines(shapes: &[egui::Shape]) -> Vec<(f32, f32, egui::Color32)> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LevelLine {
+    row: f32,
+    span: [f32; 2],
+    stroke: egui::Stroke,
+}
+
+fn level_lines(shapes: &[egui::Shape]) -> Vec<LevelLine> {
     shapes
         .iter()
         .filter_map(|shape| match shape {
             egui::Shape::LineSegment { points: [a, b], stroke } if (a.y - b.y).abs() < 0.5 && (a.x - b.x).abs() > 100.0 => {
-                Some((a.y, (a.x - b.x).abs(), stroke.color))
+                Some(LevelLine { row: a.y, span: [a.x, b.x], stroke: *stroke })
             }
             _ => None,
         })
         .collect()
 }
 
-/// The lines among `lines` within a pixel of the screen row `y`.
-fn lines_at(lines: &[(f32, f32, egui::Color32)], y: f32) -> Vec<(f32, egui::Color32)> {
-    lines.iter().filter(|(row, ..)| (row - y).abs() <= 1.0).map(|&(_, width, color)| (width, color)).collect()
+fn lines_at(lines: &[LevelLine], y: f32) -> Vec<LevelLine> {
+    lines.iter().copied().filter(|line| (line.row - y).abs() <= 1.0).collect()
 }
 
 fn brightness(color: egui::Color32) -> u32 {
@@ -393,6 +398,12 @@ fn brightness(color: egui::Color32) -> u32 {
 // Releasing a ruler drag places an unselected guide. When moving that guide, the starting position remains a reference until release.
 #[trial]
 fn a_dragged_guide_is_visible_at_the_pointer_and_a_new_guide_is_not_selected() {
+    for ppp in [1.0, 1.25] {
+        check_dragged_guide(ppp);
+    }
+}
+
+fn check_dragged_guide(ppp: f32) {
     let guides: Shared<Vec<Guide>> = Rc::new(RefCell::new(Vec::new()));
     let selected: Shared<Vec<GuideKey>> = Rc::default();
     let (shown, picked) = (Rc::clone(&guides), Rc::clone(&selected));
@@ -406,6 +417,7 @@ fn a_dragged_guide_is_visible_at_the_pointer_and_a_new_guide_is_not_selected() {
             *picked.borrow_mut() = select.into_iter().collect();
         }
     });
+    fixture.fixture().pixels_per_point(ppp);
     fixture.fixture().room(Vec2::new(700.0, 500.0)).settle();
     let rect = fixture.canvas().rect;
     let (x, from, to) = (rect.center().x, rect.min.y + 4.0, rect.center().y);
@@ -419,16 +431,21 @@ fn a_dragged_guide_is_visible_at_the_pointer_and_a_new_guide_is_not_selected() {
     assert_eq!(guides.borrow().len(), 1, "the release adds the guide: {:?}", guides.borrow());
     assert!(selected.borrow().is_empty(), "the new guide is not selected: {:?}", selected.borrow());
     let placed = level_lines(&fixture.fixture().frame_shapes());
-    let Some(&(guide_width, guide_color)) = lines_at(&placed, to).first() else { panic!("the guide is drawn where it was released: {placed:?}") };
+    let guide = lines_at(&placed, to)[0];
     let live = lines_at(&dragging, to);
+    let [outline, core] = live.as_slice() else { panic!("expected an outlined preview: {live:?}") };
+    assert_eq!(outline.span, core.span);
+    assert!((outline.row - core.row).abs() * ppp < 0.5);
+    assert!((core.span[1] - core.span[0]).abs() >= (guide.span[1] - guide.span[0]).abs() - 1.0);
+    assert!((core.stroke.width * ppp - 1.0).abs() < 0.01);
+    assert!(((outline.stroke.width - core.stroke.width) * ppp - 2.0).abs() < 0.01, "a visible pixel on either side at {ppp}: {live:?}");
     for background in [craft_theme::Rgba::rgb(40, 40, 40), craft_theme::Rgba::WHITE] {
         assert!(
-            live.iter().any(|&(width, color)| width >= guide_width - 1.0 && craft_theme::contrast_ratio(color.into(), background) >= 3.0),
+            live.iter().any(|line| craft_theme::contrast_ratio(line.stroke.color.into(), background) >= 3.0),
             "the preview across the canvas and pasteboard must contrast with {background:?}: {live:?}"
         );
     }
-    let (_, core) = *live.last().expect("the live line is drawn");
-    assert!(brightness(core) < brightness(guide_color), "the live line keeps its darker centre stroke");
+    assert!(brightness(core.stroke.color) < brightness(guide.stroke.color), "the live line keeps its darker centre stroke");
 
     fixture.fixture().frame(vec![pointer::moved(pos2(x, to))]);
     fixture.fixture().frame(vec![pointer::press(pos2(x, to))]);
@@ -436,10 +453,13 @@ fn a_dragged_guide_is_visible_at_the_pointer_and_a_new_guide_is_not_selected() {
     let moving = level_lines(&fixture.fixture().frame_shapes_with(vec![pointer::moved(pos2(x, to + 40.0))]));
     let (old, new) = (lines_at(&moving, to), lines_at(&moving, to + 40.0));
     assert!(
-        matches!(old.as_slice(), [(_, color)] if brightness(*color) > brightness(core)),
+        matches!(old.as_slice(), [line] if brightness(line.stroke.color) > brightness(core.stroke.color)),
         "while moving, the guide stays drawn at its old place: {old:?}"
     );
-    assert_eq!(new, live, "moving an existing guide shows the same live preview at the pointer");
+    assert_eq!(new.len(), live.len());
+    for (moved, original) in new.iter().zip(&live) {
+        assert_eq!((moved.span, moved.stroke), (original.span, original.stroke), "moving a guide shows the same preview");
+    }
     fixture.fixture().frame(vec![pointer::release(pos2(x, to + 40.0))]);
     fixture.fixture().frame(Vec::new());
     let moved = level_lines(&fixture.fixture().frame_shapes());
@@ -461,8 +481,9 @@ fn a_guide_dragged_past_its_bounds_has_the_dark_line_at_the_pointer_beyond_the_e
     let dragging = level_lines(&fixture.fixture().frame_shapes_with(vec![pointer::moved(pos2(x, past))]));
     let kept = guides.borrow()[0].position;
     assert!(kept <= f64::from(edge), "the edit keeps the guide inside the bounds: {kept}");
-    let Some(&(_, guide_color)) = lines_at(&dragging, 200.0).first() else { panic!("the guide stays at its old place: {dragging:?}") };
-    let dark: Vec<f32> = dragging.iter().filter(|(_, _, color)| brightness(*color) < brightness(guide_color)).map(|&(row, ..)| row).collect();
+    let Some(guide_line) = lines_at(&dragging, 200.0).first().copied() else { panic!("the guide stays at its old place: {dragging:?}") };
+    let dark: Vec<f32> =
+        dragging.iter().filter(|line| brightness(line.stroke.color) < brightness(guide_line.stroke.color)).map(|line| line.row).collect();
     assert!(
         matches!(dark.as_slice(), [row] if (row - past).abs() <= 1.0 && *row > edge),
         "the dark line is at the pointer, past the edge at {edge}: {dragging:?}"
