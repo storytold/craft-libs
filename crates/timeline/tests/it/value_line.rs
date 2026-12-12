@@ -505,3 +505,43 @@ fn a_key_at_a_covered_clips_end_shows_over_the_next_clip() {
     assert!(key.is_some() && face.is_some(), "premise: the key and the next clip are painted: {key:?} {face:?}");
     assert!(key > face, "the key is painted after the clip it reaches over: {key:?} {face:?}");
 }
+
+/// The line position of the last level update or commit.
+fn level(seen: &Seen) -> Option<f32> {
+    line_events(seen).into_iter().rev().find_map(|(_, event)| match event {
+        EditEvent::Update { value: ValueLineEdit::Level { position, .. }, .. }
+        | EditEvent::Commit { after: ValueLineEdit::Level { position, .. }, .. } => Some(position),
+        _ => None,
+    })
+}
+
+#[trial]
+fn a_level_drag_follows_the_pointer_from_its_first_points() {
+    let (mut fixture, _, seen) = panel();
+    let from = Place::of(&fixture).at(4.0);
+    // Three points up: inside the distance that still counts as a click.
+    let by = vec2(0.0, -3.0);
+    fixture.drag_hold_at(from, by);
+    let early = level(&seen.borrow()).expect("the level moves before the pointer leaves the click distance");
+    assert!(early > LEVEL, "and upwards: {early}");
+    fixture.frame(vec![pointer::moved(from + by * 4.0)]);
+    let later = level(&seen.borrow()).expect("the drag goes on");
+    assert!(((later - LEVEL) - (early - LEVEL) * 4.0).abs() < 0.001, "the level stays under the pointer, no jump: {early} then {later}");
+    fixture.release_at(from + by * 4.0);
+    assert!(committed(&seen.borrow()).is_some(), "the release commits");
+}
+
+#[trial]
+fn a_short_level_drag_commits_and_a_still_or_sideways_press_changes_nothing() {
+    let (mut fixture, _, seen) = panel();
+    let from = Place::of(&fixture).at(4.0);
+    fixture.drag_hold_at(from, vec2(0.0, -3.0));
+    fixture.release_at(from + vec2(0.0, -3.0));
+    assert!(committed(&seen.borrow()).is_some(), "three points up is a change that stays");
+    for by in [vec2(0.0, 0.0), vec2(3.0, 0.0)] {
+        seen.borrow_mut().edits.clear();
+        fixture.drag_hold_at(from, by);
+        fixture.release_at(from + by);
+        assert!(line_events(&seen.borrow()).is_empty(), "moved by {by:?}: the level is not touched");
+    }
+}
