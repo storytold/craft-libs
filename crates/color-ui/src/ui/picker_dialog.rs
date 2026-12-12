@@ -518,21 +518,32 @@ impl ColorPickerDialog {
 
     /// A pass with the system Colors panel standing in for the dialog: it opens on the first pass, blocks the window
     /// behind it, as the modal dialog does, and answers as OK or Cancel would. `None` when the panel can't show (off the
-    /// main thread, as in headless tests), so the dialog shows in the window.
-    fn show_system(&mut self, ui: &Ui) -> Option<Option<DialogResult<ColorPickerResult>>> {
+    /// main thread, as in headless tests, or no single colour to show), so the dialog shows in the window. Below a
+    /// child dialog (`top` false) the panel's answer waits: taking it would close the child with this dialog.
+    fn show_system(&mut self, ui: &Ui, top: bool) -> Option<Option<DialogResult<ColorPickerResult>>> {
         if self.in_window {
             return None;
         }
         if self.system.is_none() {
+            // Mixed colours: the panel always shows one, so OK there would answer it unpicked; the in-window dialog
+            // keeps OK off until a colour is picked.
+            let Some(picked) = self.current.or(self.opening) else {
+                self.in_window = true;
+                return None;
+            };
             let common = Env::of(ui).words::<CommonWords>();
-            let color = self.current.or(self.opening).map_or(Srgba::rgb(0.0, 0.0, 0.0), |picked| picked.color);
-            self.system = Shown::open(color, common.ok.as_str(), common.cancel.as_str());
+            self.system = Shown::open(picked.color, common.ok.as_str(), common.cancel.as_str());
             self.in_window = self.system.is_none();
         }
         // A panel that failed to open leaves the in-window dialog, with nothing drawn over it.
         let system = self.system.as_ref()?;
-        system_panel::block_behind(ui.ctx());
-        let Some(answer) = system.poll() else {
+        let answer = if top {
+            system_panel::block_behind(ui.ctx());
+            system.poll()
+        } else {
+            None
+        };
+        let Some(answer) = answer else {
             // The panel is another window: its clicks don't wake this one.
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             return Some(None);
@@ -629,8 +640,10 @@ impl StackDialog for ColorPickerDialog {
         if !self.started {
             self.start(env.view().host());
         }
-        if system_panel::wanted()
-            && let Some(answer) = self.show_system(ui)
+        // A panel already up stays in charge until it answers, even if the setting is turned off meanwhile: the
+        // in-window dialog and the panel would otherwise hold two colours.
+        if (system_panel::wanted() || self.system.is_some())
+            && let Some(answer) = self.show_system(ui, stack.is_top(self.id))
         {
             return answer;
         }
