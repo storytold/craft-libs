@@ -1498,14 +1498,14 @@ fn hostile_field_pictures_never_panic() {
         decode_by_nal(&stream, threads, |e| assert!(e.is_none(), "{e:?}"), &intact);
         assert_eq!(intact.get(), if cabac { 6 } else { 5 });
         craft_media_testkit::hostile::hammer(if cabac { "h264 fields cabac" } else { "h264 fields cavlc" }, &stream, 2000, move |d| {
-            // a job reports a panic as an error, and an error hides the ones after it until it is taken
-            let check = |e: Option<String>| assert!(!e.is_some_and(|e| e.contains("internal error")));
-            decode_by_nal(d, threads, check, &std::cell::Cell::new(0));
+            // errors are expected; a panic fails decode_by_nal
+            decode_by_nal(d, threads, |_| {}, &std::cell::Cell::new(0));
         });
     }
 }
 
 /// Decode `stream` NAL unit by NAL unit, passing every error to `check` and counting the pictures.
+/// No decoding job may panic (counted apart from the errors, which keep only the first one).
 fn decode_by_nal(stream: &[u8], threads: usize, check: impl Fn(Option<String>), pictures: &std::cell::Cell<usize>) {
     let mut dec = Decoder::with_threads(threads);
     dec.set_max_picture_luma_samples(1 << 18);
@@ -1519,6 +1519,8 @@ fn decode_by_nal(stream: &[u8], threads: usize, check: impl Fn(Option<String>), 
     }
     pictures.set(pictures.get() + dec.flush().len());
     check(dec.take_error().map(|e| e.to_string()));
+    // flush waited for every job
+    assert_eq!(dec.caught_panics(), 0, "a decoding job panicked");
 }
 
 /// Draft mode switched on between the two fields of a non-reference pair: the output pair says

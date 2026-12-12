@@ -8,17 +8,17 @@ use crate::h264::decode::tables::{ALPHA, BETA, TC0};
 /// Reference picture identity + mvs of one 4x4 block, for bS = 1 decisions.
 #[derive(Clone, Copy)]
 struct Motion {
-    ids: [u32; 2],
+    ids: [u64; 2],
     mv: [[i16; 2]; 2],
     count: u8,
 }
 
-/// Referenced picture ids per 8x8 block and list (u32::MAX = list unused).
-fn ref_ids8(st: &MbState, sl: &SliceInfo) -> [[u32; 2]; 4] {
+/// Referenced picture ids per 8x8 block and list (u64::MAX = list unused).
+fn ref_ids8(st: &MbState, sl: &SliceInfo) -> [[u64; 2]; 4] {
     std::array::from_fn(|b8| {
         std::array::from_fn(|l| {
             let r = st.ref_idx[l][b8];
-            if r >= 0 { sl.ref_id(st, l, r).unwrap_or(u32::MAX - 1) } else { u32::MAX }
+            if r >= 0 { sl.ref_id(st, l, r).unwrap_or(u64::MAX - 1) } else { u64::MAX }
         })
     })
 }
@@ -32,7 +32,7 @@ fn b8_of(raster: usize) -> usize {
 struct MbMotion<'a> {
     st: &'a MbState,
     sl: &'a SliceInfo,
-    ids8: Option<[[u32; 2]; 4]>,
+    ids8: Option<[[u64; 2]; 4]>,
 }
 
 impl<'a> MbMotion<'a> {
@@ -43,7 +43,7 @@ impl<'a> MbMotion<'a> {
     #[inline(always)]
     fn block(&mut self, raster: usize) -> Motion {
         let ids = self.ids8.get_or_insert_with(|| ref_ids8(self.st, self.sl))[b8_of(raster)];
-        let count = (ids[0] != u32::MAX) as u8 + (ids[1] != u32::MAX) as u8;
+        let count = (ids[0] != u64::MAX) as u8 + (ids[1] != u64::MAX) as u8;
         Motion { ids, mv: [self.st.mv[0][raster], self.st.mv[1][raster]], count }
     }
 }
@@ -73,8 +73,8 @@ fn motion_bs(p: &Motion, q: &Motion, ylim: i32) -> u8 {
         return 1;
     }
     if p.count == 1 {
-        let (pi, pm) = if p.ids[0] != u32::MAX { (p.ids[0], p.mv[0]) } else { (p.ids[1], p.mv[1]) };
-        let (qi, qm) = if q.ids[0] != u32::MAX { (q.ids[0], q.mv[0]) } else { (q.ids[1], q.mv[1]) };
+        let (pi, pm) = if p.ids[0] != u64::MAX { (p.ids[0], p.mv[0]) } else { (p.ids[1], p.mv[1]) };
+        let (qi, qm) = if q.ids[0] != u64::MAX { (q.ids[0], q.mv[0]) } else { (q.ids[1], q.mv[1]) };
         if pi != qi {
             return 1;
         }
