@@ -328,6 +328,18 @@ impl<'a> Slider<'a> {
         Scale::new(&self.range, self.step, self.scale)
     }
 
+    fn track_page_value(&self, current: Option<f64>, scale: &Scale, position: f64) -> Option<f64> {
+        let TrackPress::PageOnRelease(steps) = self.track_press else { return None };
+        let current = current?;
+        let page = f64::from(steps.get()) * scale.small();
+        let offset = match scale.at_position(position).total_cmp(&current) {
+            std::cmp::Ordering::Less => -page,
+            std::cmp::Ordering::Equal => 0.0,
+            std::cmp::Ordering::Greater => page,
+        };
+        Some(scale.snap(current + offset))
+    }
+
     fn key_value(&self, from: Option<f64>, scale: &Scale, movement: NavMove, mods: MoveMods) -> Option<f64> {
         let Some(stepper) = self.stepper.as_ref() else {
             return scale.stepped(from.unwrap_or_else(|| scale.middle()), (scale.min, scale.max), movement, mods);
@@ -585,19 +597,7 @@ impl Component for Slider<'_> {
                         && let Some(next) = travel.value(jump, 0.0, &press, false)
                     {
                         // The track click is either a page or a jump. A second click remains the pipeline's reset.
-                        let target = match (self.track_press, cx.value().copied()) {
-                            (TrackPress::PageOnRelease(steps), Some(value)) => {
-                                let direction = scale.at_position(next).total_cmp(&value);
-                                let page = f64::from(steps.get()) * scale.small();
-                                let offset = match direction {
-                                    std::cmp::Ordering::Less => -page,
-                                    std::cmp::Ordering::Equal => 0.0,
-                                    std::cmp::Ordering::Greater => page,
-                                };
-                                scale.snap(value + offset)
-                            }
-                            _ => at(next),
-                        };
+                        let target = self.track_page_value(cx.value().copied(), &scale, next).unwrap_or_else(|| at(next));
                         cx.set(target);
                     }
                 }
