@@ -251,6 +251,7 @@ craft-trace = { workspace = true, optional = true }
 craft-asr = { workspace = true, optional = true }
 craft-nest = { workspace = true, optional = true }
 craft-naming = { workspace = true, optional = true }
+craft-preview-policy = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -838,6 +839,8 @@ prepress = ["dep:craft-prepress"]
 prepress-flatten = ["prepress", "craft-prepress/flatten"]
 
 press-print = ["dep:craft-press-print"]
+
+preview-policy = ["dep:craft-preview-policy"]
 
 print = ["dep:craft-print"]
 
