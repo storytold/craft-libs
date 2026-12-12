@@ -252,8 +252,8 @@ pub struct TitleRowStyle {
 /// How a corner row ([`TitleActionLook::Corner`]) sets its title in and paints its action squares.
 #[derive(Clone, Debug, PartialEq)]
 struct CornerLook {
-    /// The title's distance from the start edge when the row is given none (`TitleRow::corner_indent`): the
-    /// dialog's padding, so it lines up with the body.
+    /// The title's distance from the start edge when the row is given no padding tier (`TitleRow::corner_pad`):
+    /// the dialog's padding, so it lines up with the body.
     indent: f32,
     /// The side of an action's glyph.
     glyph: f32,
@@ -341,10 +341,10 @@ pub struct TitleRow<'a> {
     /// How the action parts are drawn.
     #[prop]
     action_look: TitleActionLook,
-    /// The title's distance from the start edge under [`TitleActionLook::Corner`]: the padding of the shell the row
-    /// heads, so the title lines up with its body. Unset, the dialog padding (`space.pad.dialog`).
+    /// The padding tier the title stands in from the start edge under [`TitleActionLook::Corner`]: the padding of
+    /// the shell the row heads, so the title lines up with its body. Unset, the dialog padding (`space.pad.dialog`).
     #[prop(into)]
-    corner_indent: Option<f32>,
+    corner_pad: Option<crate::contract::Pad>,
     actions: Vec<HeaderAction>,
     commands: Vec<HeaderCommand>,
     taken: Option<HeaderAction>,
@@ -394,7 +394,7 @@ impl<'a> TitleRow<'a> {
             section: false,
             bar: false,
             action_look: TitleActionLook::Plain,
-            corner_indent: None,
+            corner_pad: None,
             actions: Vec::new(),
             commands: Vec::new(),
             taken: None,
@@ -498,6 +498,11 @@ impl<'a> TitleRow<'a> {
             return Placed { icon, handle, title, note: Some(rest.rect()), subtitle, drop: 0.0 };
         }
         Placed { icon, handle, title: band.rect(), note: None, subtitle, drop: 0.0 }
+    }
+
+    /// The title's distance from the start edge in a corner row: its padding tier's, else the dialog padding.
+    fn corner_indent(&self, cx: &MeasureCx<'_, Self>) -> f32 {
+        self.corner_pad.map_or(cx.style.corner.indent, |pad| crate::contract::pad_of(cx.tokens, pad))
     }
 
     /// Paints the action square `at` of a corner row: its glyph on the row's surface and, for the close action under
@@ -618,7 +623,7 @@ impl Component for TitleRow<'_> {
         let side = if corner { height } else { cx.style.action.min(height) };
         let text = title.x + note + subtitle;
         let lead = if self.has_lead() { self.lead_side(height, cx.style.icon.side) - side } else { 0.0 };
-        let indent = if corner { self.corner_indent.unwrap_or(cx.style.corner.indent) } else { 0.0 };
+        let indent = if corner { self.corner_indent(cx) } else { 0.0 };
         let natural = text + (side + cx.gap()) * parts as f32 + (cx.style.icon.side + cx.gap()) * glyphs as f32 + lead + indent;
         // A row takes the room it is offered, a filling row all of it, and never more: the title elides to what is left.
         let width = cx.room.map_or(natural, |room| if self.fill { room } else { natural.min(room) });
@@ -635,7 +640,7 @@ impl Component for TitleRow<'_> {
         let mut flow = Flow::new(rect, cx.flow.is_rtl());
         let corner = self.action_look == TitleActionLook::Corner;
         if corner {
-            flow = flow.take_start(self.corner_indent.unwrap_or(cx.style.corner.indent)).1;
+            flow = flow.take_start(self.corner_indent(cx)).1;
         }
         if self.has_lead() {
             let (lead, rest) = flow.take_start(self.lead_side(side, cx.style.icon.side));

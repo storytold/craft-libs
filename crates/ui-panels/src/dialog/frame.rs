@@ -273,7 +273,7 @@ pub(crate) fn header_in(
     let mut row = TitleRow::new(cx.label()).strength(HeaderStrength::Heading).level(TITLE_LEVEL).align(align).action_look(look).bar(!flat);
     // The flat title stands the shell's own padding in (a roomy dialog's too), so it lines up with the body.
     if let Some(pad) = band.filter(|_| flat) {
-        row = row.corner_indent(crate::contract::pad_of(&env.tokens, pad));
+        row = row.corner_pad(pad);
     }
     if let Some(icon) = icon {
         row = row.icon(IconSpec::svg(icon.clone())).icon_ink(Ink::Accent);
