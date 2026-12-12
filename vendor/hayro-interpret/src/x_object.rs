@@ -1038,6 +1038,26 @@ struct DecodeContext<'a> {
     decode_arr: SmallVec<[(f32, f32); 4]>,
 }
 
+/// Craft patch: whether a codec that would convert its samples to sRGB (JPEG XL) must hand them out as written. They
+/// are meant as written when the dictionary names a colour space of its own, and when they are a mask's: a soft mask's
+/// samples are opacities, which no colour conversion applies to.
+fn wants_native_samples(color_space: Option<&ColorSpace>, is_mask: bool) -> bool {
+    is_mask || color_space.is_some_and(|cs| !cs.is_device_gray_or_rgb())
+}
+
+fn image_decode_params(obj: &ImageXObject<'_>, target_dimension: Option<(u32, u32)>) -> ImageDecodeParams {
+    let dict = obj.stream.dict();
+    let dict_bpc = dict.get::<u8>(BPC).or_else(|| dict.get::<u8>(BITS_PER_COMPONENT));
+    ImageDecodeParams {
+        is_indexed: obj.color_space.as_ref().is_some_and(|cs| cs.is_indexed()),
+        bpc: dict_bpc,
+        num_components: obj.color_space.as_ref().map(|c| c.num_components()),
+        target_dimension,
+        width: obj.width,
+        height: obj.height,
+    }
+}
+
 fn decode_context<'a>(
     obj: &ImageXObject<'a>,
     target_dimension: Option<(u32, u32)>,
@@ -1063,23 +1083,17 @@ fn decode_context<'a>(
         .get::<u8>(BPC)
         .or_else(|| dict.get::<u8>(BITS_PER_COMPONENT));
     let color_space = obj.color_space.clone();
-    let is_indexed = obj.color_space.as_ref().is_some_and(|cs| cs.is_indexed());
-
-    let decode_params = ImageDecodeParams {
-        is_indexed,
-        bpc: dict_bpc,
-        num_components: color_space.as_ref().map(|c| c.num_components()),
-        target_dimension,
-        width: obj.width,
-        height: obj.height,
-    };
+    let decode_params = image_decode_params(obj, target_dimension);
 
     // PdfCraft patch (73): what refused an image decoded before this one says nothing about it,
     // whether or not its filters reach JBIG2.
     hayro_syntax::clear_jbig2_limited();
+    // Craft patch: a colour space the dictionary names (other than the device grey and RGB ones) defines what
+    // the samples mean, so a codec must not convert them.
+    let native_samples = wants_native_samples(obj.color_space.as_ref(), obj.is_mask);
     let decoded = obj
         .stream
-        .decoded_image(&decode_params)
+        .decoded_image_native(&decode_params, native_samples)
         .map_err(|_| {
             // PdfCraft patch (73): left out for the page's allowance, it is content the page's
             // budget skipped, which is reported, and no failure of this image. So is a picture's
@@ -1623,10 +1637,22 @@ fn resolve_alpha(
         let mut mask_data = vec![];
 
         // TODO: Make this less ugly.
-        let raw_data = match image_data {
-            Some(ImageData::Luma(d)) => &d.data,
-            Some(ImageData::Rgb(d)) if rgb_moved => &d.data,
-            _ => decoded.data.as_ref(),
+        // Craft patch: a JPEG XL image is converted to sRGB for display (linear or wide-gamut samples are
+        // given the sRGB curve), but the colour key is written in the samples the file holds, so they are
+        // decoded again as written for the match.
+        let key_samples;
+        let raw_data: &[u8] = if uses_filter(&obj.stream, JXL_DECODE) {
+            key_samples = obj
+                .stream
+                .decoded_image_native(&image_decode_params(obj, target_dimension), true)
+                .ok()?;
+            key_samples.data.as_ref()
+        } else {
+            match image_data {
+                Some(ImageData::Luma(d)) => &d.data,
+                Some(ImageData::Rgb(d)) if rgb_moved => &d.data,
+                _ => decoded.data.as_ref(),
+            }
         };
 
         let components = get_components(raw_data, width, *height, color_space, bits_per_component)?;
@@ -1983,6 +2009,17 @@ fn image_size_within(width: u32, height: u32, max_pixels: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mask_takes_its_samples_as_written_and_so_does_an_image_with_a_space_of_its_own() {
+        let (gray, cmyk) = (ColorSpace::device_gray(), ColorSpace::device_cmyk());
+        // An ordinary picture in a device space is converted to sRGB; a mask never is, whatever space it has.
+        assert!(!wants_native_samples(Some(&gray), false));
+        assert!(wants_native_samples(Some(&gray), true));
+        assert!(wants_native_samples(None, true));
+        assert!(wants_native_samples(Some(&cmyk), false));
+        assert!(!wants_native_samples(None, false));
+    }
 
     #[test]
     fn sixteen_bit_components_with_odd_length_data_pad_the_missing_byte() {

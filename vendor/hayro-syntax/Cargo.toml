@@ -31,12 +31,21 @@ resolver = "2"
 default = [
     "std",
     "images",
+    "jxl",
 ]
 images = [
     "dep:zune-jpeg",
     "dep:hayro-ccitt",
     "dep:hayro-jbig2",
     "dep:hayro-jpeg2000",
+]
+jxl = [
+    "std",
+    "images",
+    "dep:jxl-oxide",
+    "dep:jxl-bitstream",
+    "dep:jxl-color",
+    "dep:jxl-oxide-common",
 ]
 logging = [
     "dep:log",
@@ -70,6 +79,24 @@ path = "examples/iterate.rs"
 [dependencies.flate2]
 version = "1"
 optional = true
+
+[dependencies.jxl-bitstream]
+version = "1.1.0"
+optional = true
+
+[dependencies.jxl-color]
+version = "0.11.0"
+optional = true
+
+[dependencies.jxl-oxide-common]
+version = "1.0.0"
+optional = true
+
+[dependencies.jxl-oxide]
+version = "0.12.6"
+features = ["moxcms"]
+optional = true
+default-features = false
 
 [dependencies.hayro-ccitt]
 version = "0.3.0"
