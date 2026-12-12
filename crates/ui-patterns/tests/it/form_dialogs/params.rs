@@ -2461,6 +2461,54 @@ fn fixed_alert_decimals_do_not_change_field_values_or_ordinary_alerts() {
     }
 }
 
+#[trial]
+fn fixed_alert_decimals_apply_in_the_shown_unit() {
+    for shared in [false, true] {
+        for fixed in [false, true] {
+            let values = Rc::new(RefCell::new(DialogFields::new()));
+            let alert = Rc::new(RefCell::new(None));
+            let shown = Rc::clone(&values);
+            let noted = Rc::clone(&alert);
+            let mm = vec![NumberUnit::new("mm", UnitKind::Millimetres, "Millimeters", 1.0 / 25.4)];
+            let mut width = if shared {
+                Param::number_in_units("width", "Width", 0.0, 0.01, 4, "unit", mm)
+            } else {
+                Param::number_with_units("width", "Width", 0.0, 0.01, 4, mm)
+            }
+            .bounds(Some(0.0), Some(3.0));
+            if fixed {
+                width = width.alert_decimals(2);
+            }
+            let choice = ParamKind::choice(vec![("mm".into(), "Millimeters".into())], Some("mm".into()));
+            let mut params = vec![width, Param::new("next", "Next", ParamKind::bool(false))];
+            if shared {
+                params.insert(0, Param::new("unit", "Shared unit", choice));
+            }
+            let mut fixture = Fixture::new(move |ui| {
+                let out = ParamRows::new("Form", &params, Bind::bound(&mut *shown.borrow_mut())).show(ui);
+                if let Some(out) = out.out_of_range {
+                    *noted.borrow_mut() = Some(out);
+                }
+            });
+            fixture.settle();
+            let field = fixture.by_label("Width").expect("number field");
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("100").key(Key::Tab, Modifiers::NONE).settle();
+
+            let kept = values.borrow().number("width").expect("stored width in inches");
+            assert!((kept - 3.0).abs() < 1e-8);
+            let captured = alert.borrow();
+            let alert = captured.as_ref().expect("range alert");
+            assert_eq!(*alert.range.start(), 0.0);
+            assert!((*alert.range.end() - 76.2).abs() < 1e-8, "alert uses millimeters");
+            if fixed {
+                assert_eq!(alert.decimals, 2..=2, "fixed decimals with shared={shared}");
+            } else {
+                assert_ne!(alert.decimals, 2..=2, "normal formatting with shared={shared}");
+            }
+        }
+    }
+}
+
 /// Display-only clamping must keep the real model value in every lifted gesture and the dialog's undo history.
 #[trial]
 fn a_clamped_number_captures_restores_and_undoes_the_stored_value() {

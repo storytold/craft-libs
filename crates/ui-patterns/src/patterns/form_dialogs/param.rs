@@ -1372,7 +1372,8 @@ impl Param {
         self
     }
 
-    /// Writes a plain number row's range-alert bounds with exactly these decimal places (at most twelve).
+    /// Writes a number row's range-alert bounds with exactly these decimal places (at most twelve) in the shown
+    /// units. This also applies when the row has its own unit menu or shares a unit choice.
     #[must_use]
     pub fn alert_decimals(mut self, places: usize) -> Self {
         self.options.get_or_insert_default().alert_decimals = Some(places.min(12));
