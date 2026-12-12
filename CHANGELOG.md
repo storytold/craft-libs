@@ -279,8 +279,9 @@ Breaking (migrate as shown):
   a B picture after the gap finds its references.
 - H.264 reference marking that fails part way (an invalid MMCO after valid ones) leaves the stored pictures marked as
   they were, for frames and second fields alike, so the next picture finds the references it would have found. An
-  MMCO 3 whose picture is missing no longer takes the long-term index away from the picture that has it, and an MMCO
-  that would unmark the current picture after its MMCO 6 is an error.
+  MMCO 3 whose picture is missing no longer takes the long-term index away from the picture that has it. An MMCO that
+  would unmark the current picture after its MMCO 6 is an error, and so are different long-term indices for the two
+  fields of a frame.
 - An H.264 P frame decodes when the PPS default for list 1, which P slices do not use, is above 16 (a PPS made for
   field pictures may go up to 32).
 - `h264::decode::Decoder::take_error` has the error of a damaged picture before the picture comes out, so asking after
