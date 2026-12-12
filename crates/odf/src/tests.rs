@@ -346,6 +346,32 @@ fn a_flat_document_of_another_kind_keeps_its_media_type() {
 }
 
 #[test]
+fn flat_split_resolves_office_names_and_keeps_foreign_markup_as_written() {
+    let xml = flat_doc(mime::TEXT);
+    let canonical = flat::split(xml.as_bytes(), &Limits::DEFAULT).unwrap();
+    let alternate =
+        xml.replace("xmlns:office=", "xmlns:odf=").replace("<office:", "<odf:").replace("</office:", "</odf:").replace(" office:", " odf:");
+    let opaque = "<office:binary-data xmlns:office='urn:example:unrelated' id='a&amp;b'>ignored</office:binary-data>";
+    let declared = format!("xmlns:odf='{}' xmlns:custom='urn:example:fixture' custom:hint='odf:mimetype=ignored'", crate::office::URI);
+    let alternate = alternate
+        .replace(&format!("xmlns:odf=\"{}\"", crate::office::URI), &declared)
+        .replace(&format!("odf:mimetype=\"{}\"", mime::TEXT), &format!("odf:mimetype = '{}'", mime::TEXT))
+        .replace("<odf:body><odf:text>", &format!("<odf:body><odf:text>{opaque}"));
+    let doc = flat::split(alternate.as_bytes(), &Limits::DEFAULT).unwrap();
+    assert_eq!(doc.mimetype, canonical.mimetype);
+    assert_eq!(doc.folders, canonical.folders);
+    assert_eq!(doc.files.iter().map(|(name, _)| name).collect::<Vec<_>>(), canonical.files.iter().map(|(name, _)| name).collect::<Vec<_>>());
+    assert_eq!(doc.files[0].1, canonical.files[0].1);
+    assert!(doc.content.contains(opaque));
+    assert!(doc.content.contains(&declared));
+    assert!(!doc.content.contains("odf:mimetype ="));
+    assert_eq!(
+        flat::split(xml.replace(crate::office::URI, "urn:example:unrelated").as_bytes(), &Limits::DEFAULT),
+        Err(Error::Flat("no office:document")),
+    );
+}
+
+#[test]
 fn hostile_flat_documents_do_not_panic() {
     assert_eq!(flat::split(b"\xff\xfe", &Limits::DEFAULT), Err(Error::Flat("not UTF-8 text")));
     assert_eq!(flat::split(b"<html/>", &Limits::DEFAULT), Err(Error::Flat("no office:document")));

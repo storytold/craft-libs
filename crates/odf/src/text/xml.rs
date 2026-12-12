@@ -53,19 +53,21 @@ pub(super) fn events(xml: &[u8], mut f: impl FnMut(Ev)) {
 /// [`events`], each with the byte range of `xml` its markup takes (an empty element's start
 /// and end both take the whole element).
 pub(super) fn events_at(xml: &[u8], mut f: impl FnMut(Ev, (usize, usize))) {
-    // Names and attributes as written, and at most 128 attributes kept per element.
-    let opts = craft_xml::Options::default().with_limits(LIMITS);
-    let mut events = opts.events(xml);
+    // Resolve Office names while retaining the source span and namespace declarations.
+    let mut events = crate::office::OfficeEvents::new(xml, LIMITS, None);
     // Malformed XML ends the stream.
-    while let Ok(Some(ev)) = events.next() {
+    while let Ok(Some(ev)) = events.read() {
         let span = events.span();
         let at = (span.start, span.end);
         match ev {
             craft_xml::Event::Start { name, mut attrs } => {
                 attrs.truncate(128);
-                f(Ev::Start(name, attrs), at)
+                for (key, _) in &mut attrs {
+                    *key = events.interpreted(std::mem::take(key), true);
+                }
+                f(Ev::Start(events.interpreted(name, false), attrs), at)
             }
-            craft_xml::Event::End { name } => f(Ev::End(name), at),
+            craft_xml::Event::End { name } => f(Ev::End(events.interpreted(name, false)), at),
             craft_xml::Event::Text(t) | craft_xml::Event::CData(t) => f(Ev::Text(t), at),
             _ => {}
         }
