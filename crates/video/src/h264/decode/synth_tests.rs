@@ -378,7 +378,7 @@ fn slice_nal(p: &Pic, cabac: bool) -> Vec<u8> {
         while !w.is_byte_aligned() {
             w.write_bit(true); // cabac_alignment_one_bit
         }
-        let mut e = Enc::new(26, if p.inter() { 0 } else { 3 });
+        let mut e = Enc::new(26 + p.qp_delta, if p.inter() { 0 } else { 3 });
         let skip = |i: usize| p.mbs[i].is_none();
         for (i, mb) in p.mbs.iter().enumerate() {
             let (x, y) = (i % MB_W, i / MB_W);
@@ -1749,7 +1749,7 @@ fn mbaff_slice_nal(p: &Pic, pairs: &[Pair], cabac: bool) -> Vec<u8> {
         while !w.is_byte_aligned() {
             w.write_bit(true); // cabac_alignment_one_bit
         }
-        let mut e = Enc::new(26, if intra { 3 } else { 0 });
+        let mut e = Enc::new(26 + p.qp_delta, if intra { 3 } else { 0 });
         // a macroblock (pair i, bottom k) is coded
         let coded_mb = |i: usize, k: usize| pairs[i].mbs.is_some() && !(k == 0 && pairs[i].top_skip);
         for (i, q) in pairs.iter().enumerate() {
@@ -2132,6 +2132,27 @@ fn mbaff_deblocking_idc2_stops_at_slices() {
     }
 }
 
+/// Decode the two pictures of `stream`: the planes of the second one with the first macroblock pair
+/// blanked, and its error or nothing.
+fn second_picture_without_pair_0(stream: &[u8], threads: usize) -> (Planes3, String) {
+    let mut dec = Decoder::with_threads(threads);
+    // the error of the failed slice comes instead of the pictures, which stay queued, or is
+    // kept for later
+    let (mut out, error) = match dec.decode(stream, 0) {
+        Ok(out) => (out, None),
+        Err(e) => (Vec::new(), Some(e)),
+    };
+    out.extend(dec.flush());
+    let error = error.or_else(|| dec.take_error()).map(|e| e.to_string()).unwrap_or_default();
+    assert_eq!(out.len(), 2);
+    let blank = |plane: &mut [u8], (w, pw, ph): (usize, usize, usize)| plane.chunks_mut(w).take(ph).for_each(|l| l[..pw].fill(0));
+    let mut p = out.remove(1);
+    blank(&mut p.y, (MB_W * 16, 16, 32));
+    blank(&mut p.u, (MB_W * 8, 8, 16));
+    blank(&mut p.v, (MB_W * 8, 8, 16));
+    ((p.y, p.u, p.v), error)
+}
+
 /// A macroblock whose syntax turns out to be damaged is left out of the deblocking filter like one
 /// that its slice never reached: the bottom macroblock of pair 0 fails or is missing, pair 1 beside
 /// it and pair 4 under it come in another slice, and both pictures are the same outside pair 0
@@ -2146,22 +2167,7 @@ fn mbaff_edges_to_a_failed_macroblock_are_not_filtered() {
         let p = Pic { frame_num: 1, ref_idc: 2, poc_lsb: Some(4), qp_delta: 12, ..Default::default() };
         stream.extend(mbaff_inter_slice_nal(&p, &[pair]));
         stream.extend(mbaff_inter_slice_nal(&Pic { first_mb: 1, ..p }, rest));
-        let mut dec = Decoder::with_threads(threads);
-        // the error of the failed slice comes instead of the pictures, which stay queued, or is
-        // kept for later
-        let (mut out, error) = match dec.decode(&stream, 0) {
-            Ok(out) => (out, None),
-            Err(e) => (Vec::new(), Some(e)),
-        };
-        out.extend(dec.flush());
-        let error = error.or_else(|| dec.take_error()).map(|e| e.to_string()).unwrap_or_default();
-        assert_eq!(out.len(), 2);
-        let blank = |plane: &mut [u8], (w, pw, ph): (usize, usize, usize)| plane.chunks_mut(w).take(ph).for_each(|l| l[..pw].fill(0));
-        let mut p = out.remove(1);
-        blank(&mut p.y, (MB_W * 16, 16, 32));
-        blank(&mut p.u, (MB_W * 8, 8, 16));
-        blank(&mut p.v, (MB_W * 8, 8, 16));
-        ((p.y, p.u, p.v), error)
+        second_picture_without_pair_0(&stream, threads)
     };
     for field in [false, true] {
         for other in [false, true] {
@@ -2176,6 +2182,43 @@ fn mbaff_edges_to_a_failed_macroblock_are_not_filtered() {
                 assert!(error.contains("mb_type"), "{at}: {error:?}");
                 assert!(failed == missing, "{at}");
             }
+        }
+    }
+}
+
+/// The same for a macroblock whose CABAC data runs past the end of its slice, in an MBAFF frame and
+/// in a field picture: macroblock 0 of an I slice with next to no data, the other ones or the other
+/// pairs skipped in another slice.
+#[test]
+fn edges_to_a_macroblock_past_the_end_of_the_cabac_data_are_not_filtered() {
+    let (i_frame, _) = smooth_mbaff_i_frame();
+    for (field, qp_delta, data) in [(None, -1, &[0xf5][..]), (Some(false), -16, &[][..])] {
+        let base = Pic { frame_num: 1, ref_idc: 2, poc_lsb: Some(4), interlaced: true, field, ..Default::default() };
+        let mut w = BitWriter::new();
+        slice_header(&mut w, &Pic { qp_delta, ..base.clone() }, true);
+        while !w.is_byte_aligned() {
+            w.write_bit(true); // cabac_alignment_one_bit
+        }
+        w.write_bytes(data);
+        let short = nal(2, 1, &w.finish());
+        let rest = Pic { first_mb: 1, qp_delta: 25, mbs: vec![None; FIELD_NMB - 1], ..base };
+        let rest = match field {
+            Some(_) => slice_nal(&rest, true),
+            None => mbaff_slice_nal(&rest, &vec![Pair { field: false, mbs: None, top_skip: false }; PAIRS - 1], true),
+        };
+        let picture = |slices: &[u8], threads| {
+            let mut stream = interlaced_sps_with(77, true);
+            stream.extend(pps(false, false));
+            stream.extend(&i_frame);
+            stream.extend(pps(true, false));
+            stream.extend(slices);
+            second_picture_without_pair_0(&stream, threads)
+        };
+        let (missing, _) = picture(&rest, 1);
+        for threads in [1, 3] {
+            let (got, error) = picture(&[&short[..], &rest].concat(), threads);
+            assert!(error.contains("past end"), "field {field:?}, threads {threads}: {error:?}");
+            assert!(got == missing, "field {field:?}, threads {threads}");
         }
     }
 }
