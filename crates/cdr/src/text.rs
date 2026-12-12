@@ -359,11 +359,14 @@ pub(crate) fn multibyte(charset: u16) -> bool {
     craft_codepage::charset_code_page(i32::from(charset)).is_some_and(craft_codepage::is_multibyte_code_page)
 }
 
+/// The part of the R85 style word that a text run preserves.
+pub(crate) const WEIGHT_AND_ITALIC: u32 = (1 << 18) - 1;
+
 /// The weight (100 to 900) and italic of style flags (R85): the highest of the low 18 bits set
 /// names thin, extra light, light, normal, medium, semibold, bold, extra bold or heavy, the even
 /// bits upright and the odd bits italic. No bit set is normal.
 pub(crate) fn weight(style: u32) -> (u16, bool) {
-    let bits = style & 0x3_FFFF;
+    let bits = style & WEIGHT_AND_ITALIC;
     if bits == 0 {
         return (400, false);
     }

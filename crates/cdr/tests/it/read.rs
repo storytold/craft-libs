@@ -2667,36 +2667,42 @@ fn multibyte_character_sets_are_reported_as_not_read() {
     assert_eq!(named("Gothic").warnings, Vec::<Warning>::new());
 }
 
-/// Underline in a character style and script position in a paragraph font entry are reported
-/// as not read (R82, R84, R85); the case bits alone are not. Explicit character flags replace
-/// paragraph flags.
+/// A run warns for discarded line, script or case formatting (R82, R84, R85).
+/// Explicit character flags replace the paragraph flags, including the case field.
 #[test]
 fn discarded_text_formatting_is_reported_from_the_flags_the_run_takes() {
     use synth::{CharStyle, FontRow, TextStyle, TxPara, TxText};
-    let v = V(1100);
-    for (own, base, warns) in [
-        (Some(0x4_0040), 0x40, true),
-        (None, 0x1000_0040, true),
-        (Some(0x40), 0x4_0040, false),
-        (Some(0x2000_0040), 0x40, false),
-        (None, 0x8000_0040, false),
-    ] {
-        let mut para = TxPara::plain(0x30, "text");
-        para.styles[0] = CharStyle { style: own, ..CharStyle::default() };
-        let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![para] };
-        let table = synth::stlt_text(
-            v,
-            &[],
-            &[FontRow { id: 0x10, font: 2, charset: 0, size: 18.0, style: base }],
-            &[],
-            &[TextStyle { id: 0x30, parent: 0, fill: 0, font: 0x10, align: 0 }],
-        );
-        let object = synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t);
-        let d = read(&text_drawing_with(1100, vec![table], vec![object]), Limits::default()).unwrap();
-        let run = &texts(&d)[0].paragraphs[0].runs[0];
-        assert_eq!((run.text.as_str(), run.weight), ("text", 400));
-        let expected = if warns { vec![Warning::UnsupportedObjects] } else { vec![] };
-        assert_eq!(d.warnings, expected, "own: {own:?}, base: {base:#x}");
+    for version in [700, 800, 801, 900, 1000, 1100, 1200, 1300, 1400, 1500] {
+        let v = V(version);
+        for (own, base, warns) in [
+            (Some(0x4_0040), 0x40, true),
+            (None, 0x1000_0040, true),
+            (Some(0x40), 0x4_0040, false),
+            (Some(0x2000_0040), 0x40, true),
+            (Some(0x4000_0040), 0x40, true),
+            (None, 0x8000_0040, true),
+            (None, 0x6000_0040, true),
+            (Some(0x40), 0xe000_0040, false),
+            (None, 0x40, false),
+        ] {
+            let mut para = TxPara::plain(0x30, "text");
+            para.styles[0] = CharStyle { style: own, ..CharStyle::default() };
+            let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![para] };
+            let table = synth::stlt_text(
+                v,
+                &[],
+                &[FontRow { id: 0x10, font: 2, charset: 0, size: 18.0, style: base }],
+                &[],
+                &[TextStyle { id: 0x30, parent: 0, fill: 0, font: 0x10, align: 0 }],
+            );
+            let object = synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t);
+            let d = read(&text_drawing_with(version, vec![table], vec![object]), Limits::default()).unwrap();
+            let run = &texts(&d)[0].paragraphs[0].runs[0];
+            assert_eq!((run.text.as_str(), run.weight), ("text", 400));
+            assert_eq!(d.left_out.objects(), 0);
+            let expected = if warns { vec![Warning::UnsupportedObjects] } else { vec![] };
+            assert_eq!(d.warnings, expected, "version {version}, own: {own:?}, base: {base:#x}");
+        }
     }
 }
 

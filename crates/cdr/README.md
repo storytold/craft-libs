@@ -36,7 +36,8 @@ a line break. The symbol set (2) reads its bytes from 0x80 as the private-use ch
 U+F0FF. The multibyte sets (Japanese, Korean and Chinese) are not decoded: their bytes from 0x80
 read as Windows-1252, with the unsupported-objects warning, also in a font name before version 12.
 A size that is not above 0, in a character style or a paragraph style, is damage. Paragraph spacing
-and the case (all capitals, small capitals) are not read and not reported. Tabs, bullets,
+is not read or reported. Text keeps its stored case. A nonzero case field (which can request all
+capitals or small capitals) gives the unsupported-objects warning. Tabs, bullets,
 hyphenation, drop caps, indents, underlines, overlines, strikethrough, superscript and subscript
 are not read and are reported with the unsupported-objects warning. Text set along a path is read
 as straight text, and characters that their style turns or shifts are read in place, with the
