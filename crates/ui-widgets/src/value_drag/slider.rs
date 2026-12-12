@@ -191,7 +191,8 @@ pub enum TrackPress {
     /// The value lands where the primary button goes down, in the same pass, and a drag goes on from there: an
     /// editor whose preview should answer the first touch. A double click still restores the reset value.
     OnPress,
-    /// A track click advances by this many small steps toward the pointer. A drag still follows the pointer.
+    /// A track click advances by this many small steps toward the pointer, counting the pointer grid's steps
+    /// when one is configured. A drag still follows the pointer.
     /// A mixed value still jumps to the clicked position because there is no current thumb to page from.
     PageOnRelease(NonZeroU8),
 }
@@ -266,6 +267,10 @@ impl<'a> Slider<'a> {
 
     /// Adds in model units, then uses the explicitly selected model grid or the unchanged original track grid.
     pub(crate) fn scalar_nudged(&self, policy: ScalarKeyPolicy, value: Option<f64>, movement: NavMove, modifiers: MoveMods) -> Option<f64> {
+        // The scalar router uses Up/Down for physical arrows and Forward/Back for accessibility actions.
+        if !self.arrow_keys && matches!(movement, NavMove::Up | NavMove::Down) {
+            return None;
+        }
         let scale = self.track_scale();
         let offset = policy.offset(movement, modifiers)?;
         if let Some(step) = policy.model_quantum() {
@@ -331,13 +336,15 @@ impl<'a> Slider<'a> {
     fn track_page_value(&self, current: Option<f64>, scale: &Scale, position: f64) -> Option<f64> {
         let TrackPress::PageOnRelease(steps) = self.track_press else { return None };
         let current = current?;
-        let page = f64::from(steps.get()) * scale.small();
+        let pointer_step = self.pointer_model_step.filter(|step| step.is_finite() && *step > 0.0);
+        let page = f64::from(steps.get()) * pointer_step.unwrap_or_else(|| scale.small());
         let offset = match scale.at_position(position).total_cmp(&current) {
             std::cmp::Ordering::Less => -page,
             std::cmp::Ordering::Equal => 0.0,
             std::cmp::Ordering::Greater => page,
         };
-        Some(scale.snap(current + offset))
+        let next = current + offset;
+        Some(pointer_step.and_then(|step| model_grid_landing(next, step, (scale.min, scale.max))).unwrap_or_else(|| scale.snap(next)))
     }
 
     fn update_key_moves(&self, cx: &mut Cx<'_, Self>, scale: &Scale, pressing: bool) {
