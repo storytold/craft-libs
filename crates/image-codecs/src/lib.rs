@@ -420,7 +420,13 @@ pub fn bmp_palette(bytes: &[u8]) -> Result<Option<Vec<[u8; 3]>>, CodecError> {
 /// CRNG records and temporary planar storage, excluding the caller's input.
 #[cfg(feature = "iff")]
 pub fn decode_iff_indexed(bytes: &[u8], opts: &DecodeOptions) -> Result<IffIndexedImage, CodecError> {
-    crate::codecs::iff::decode_indexed(bytes, &opts.limits)
+    crate::codecs::iff::decode_indexed(bytes, &opts.limits, false)
+}
+
+/// Recovers indexed pixels with ordered CRNG and DRNG instructions.
+#[cfg(feature = "iff")]
+pub fn decode_iff_cycling(bytes: &[u8], opts: &DecodeOptions) -> Result<IffIndexedImage, CodecError> {
+    crate::codecs::iff::decode_indexed(bytes, &opts.limits, true)
 }
 
 /// Reports whether a pre-BODY CRNG, DRNG or CCRT chunk is present.

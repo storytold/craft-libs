@@ -236,3 +236,21 @@ fn iff_crng_presence_query_reports_unsupported_records_without_decoding_pixels()
     finish(&mut bytes);
     assert!(matches!(iff_has_color_cycling(&bytes), Err(CodecError::Malformed { .. })));
 }
+#[test]
+fn drng_mixed_order_budget_and_truncation() {
+    use craft_image_codecs::decode_iff_cycling;
+    let h = header(2, 1, 1, 0, 0);
+    let raw = [2, 3, 0, 36, 0, 8, 0, 1, 2, 0, 0xaa, 0xbb];
+    let file = form(&[(b"BMHD", &h), (b"DRNG", &raw), (b"CRNG", &[0; 8]), (b"DRNG", &raw), (b"BODY", &[0x40, 0]), (b"DRNG", &[])]);
+    let image = decode_iff_cycling(&file, &Default::default()).unwrap();
+    let expected = [0u32.to_be_bytes().as_slice(), &12u32.to_be_bytes(), &raw, &1u32.to_be_bytes(), &12u32.to_be_bytes(), &raw].concat();
+    assert_eq!(image.enhanced_ranges(), expected);
+    assert_eq!(image.indices(), [0, 1]);
+    let mut options = DecodeOptions::default();
+    options.limits.max_alloc = expected.len() as u64;
+    assert!(matches!(decode_iff_cycling(&file, &options), Err(CodecError::LimitExceeded(_))));
+    for len in 0..10 {
+        let bad = form(&[(b"BMHD", &h), (b"DRNG", &raw[..len]), (b"BODY", &[0, 0])]);
+        assert!(matches!(decode_iff_cycling(&bad, &Default::default()), Err(CodecError::Malformed { .. })));
+    }
+}

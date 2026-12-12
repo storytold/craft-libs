@@ -105,3 +105,49 @@ fn iff_cycle_refuses_ambiguous_moving_records_without_changing_inputs() {
     assert!(matches!(IffPaletteCycle::new(&[], &[]), Err(CodecError::InvalidImage(_))));
     assert!(matches!(IffPaletteCycle::new(&[[0; 3]; 257], &[]), Err(CodecError::InvalidImage(_))));
 }
+fn drng_stream(raw: &[u8]) -> Vec<u8> {
+    [&[0; 4][..], &(raw.len() as u32).to_be_bytes(), raw].concat()
+}
+
+#[test]
+fn drng_sparse_mixed_cells_match_each_phase_and_keep_other_registers() {
+    let p = [[7, 8, 9], [255, 0, 0], [255, 0, 255]];
+    let raw = [5, 10, 0x40, 0, 0, 1, 1, 2, 9, 0, 0, 255, 5, 1, 10, 2];
+    let cycle = IffPaletteCycle::with_enhanced(&p, &[], &drng_stream(&raw)).unwrap();
+    let colors = [[255, 0, 0], [191, 0, 63], [127, 0, 127], [63, 0, 191], [0, 0, 255], [255, 0, 255]];
+    for step in [6usize, 0, 5, 2, 1, 3, 4] {
+        let elapsed = Duration::from_nanos((step as u64 * 1_000_000_000).div_ceil(60));
+        assert_eq!(cycle.palette_at(elapsed).unwrap(), [p[0], colors[(6 - step) % 6], colors[(11 - step) % 6]]);
+    }
+}
+
+#[test]
+fn drng_unsupported_motion_and_corrupt_framing_cannot_produce_a_partial_plan() {
+    let p = palette();
+    let raw = [0, 1, 0x40, 0, 0, 1, 0, 2, 0, 1, 1, 3];
+    assert!(IffPaletteCycle::with_enhanced(&p, &[range(16384, 1, 0, 1)], &drng_stream(&raw)).is_err());
+    for (byte, value) in [(0, 2), (5, 9), (7, 3), (8, 2), (10, 0), (11, 9)] {
+        let mut bad = raw;
+        bad[byte] = value;
+        assert!(IffPaletteCycle::with_enhanced(&p, &[], &drng_stream(&bad)).is_err());
+    }
+    let good = drng_stream(&raw);
+    for len in 1..good.len() {
+        assert!(IffPaletteCycle::with_enhanced(&p, &[], &good[..len]).is_err());
+    }
+    let inactive = [0, 2, 0, 36, 0, 8, 0, 1, 0, 0, 0xaa, 0xbb];
+    let plan = IffPaletteCycle::with_enhanced(&p, &[], &drng_stream(&inactive)).unwrap();
+    assert!(!plan.has_cycles());
+    assert_eq!(plan.palette_at(Duration::MAX).unwrap(), p);
+}
+
+#[test]
+fn drng_wraps_interpolation_and_repeated_register_uses_highest_cell() {
+    let p = [[9, 8, 7], [255, 0, 0], [255, 0, 255]];
+    let outside = [0, 5, 0x40, 0, 0, 1, 1, 2, 4, 0, 0, 255, 1, 1, 3, 2];
+    let cycle = IffPaletteCycle::with_enhanced(&p, &[], &drng_stream(&outside)).unwrap();
+    assert_eq!(cycle.palette_at(Duration::from_millis(17)).unwrap(), [p[0], [170, 0, 85], [255, 0, 127]]);
+    let repeated = [0, 5, 0x40, 0, 0, 1, 3, 3, 1, 255, 128, 0, 2, 0, 0, 255, 4, 0, 255, 0, 5, 1, 3, 2, 0, 1];
+    let cycle = IffPaletteCycle::with_enhanced(&p, &[], &drng_stream(&repeated)).unwrap();
+    assert_eq!(cycle.palette_at(Duration::from_millis(17)).unwrap(), [p[0], [0, 255, 0], [0, 0, 255]]);
+}

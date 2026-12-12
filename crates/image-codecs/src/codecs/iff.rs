@@ -85,6 +85,8 @@ struct IndexedData {
     source_palette: Option<Vec<u8>>,
     ranges: Vec<IffColorRange>,
     range_count: usize,
+    enhanced_size: usize,
+    enhanced: Vec<u8>,
     masking: u8,
     transparent: u16,
 }
@@ -130,6 +132,12 @@ impl IffIndexedImage {
     /// Range bounds and reserved bits are preserved without playback validation.
     pub fn color_ranges(&self) -> &[IffColorRange] {
         &self.indexed.ranges
+    }
+
+    /// Original DRNG payloads prefixed by two big-endian u32 words:
+    /// count of preceding CRNGs and payload length, in file order.
+    pub fn enhanced_ranges(&self) -> &[u8] {
+        &self.indexed.enhanced
     }
 
     /// Original BMHD masking mode: 0 opaque, 1 mask plane, 2 transparent index.
@@ -304,7 +312,7 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     decode_chunks(b, limits, chunks, None)
 }
 
-pub(crate) fn decode_indexed(b: &[u8], limits: &Limits) -> Result<IffIndexedImage, CodecError> {
+pub(crate) fn decode_indexed(b: &[u8], limits: &Limits, enhanced: bool) -> Result<IffIndexedImage, CodecError> {
     if !looks_like_iff(b) {
         return Err(bad("not an IFF/ILBM file (no FORM ... ILBM)"));
     }
@@ -315,6 +323,10 @@ pub(crate) fn decode_indexed(b: &[u8], limits: &Limits) -> Result<IffIndexedImag
                 return Err(bad("CRNG must contain exactly eight bytes"));
             }
             indexed.range_count = indexed.range_count.checked_add(1).ok_or_else(|| bad("too many CRNG chunks"))?;
+        } else if id == b"DRNG" && enhanced {
+            super::iff_cycle::drng_size(data)?;
+            indexed.enhanced_size =
+                indexed.enhanced_size.checked_add(8).and_then(|n| n.checked_add(data.len())).ok_or_else(|| bad("DRNG storage overflow"))?;
         } else if matches!(id, b"DRNG" | b"CCRT") {
             return Err(unsupported("indexed CRNG recovery does not interpret DRNG or CCRT"));
         } else if matches!(id, b"DEST" | b"CLUT" | b"DCOL" | b"XBMI") {
@@ -423,6 +435,7 @@ fn decode_chunks(b: &[u8], limits: &Limits, chunks: Chunks<'_>, mut indexed: Opt
         let range_bytes = (retained.range_count as u64).checked_mul(std::mem::size_of::<IffColorRange>() as u64);
         let required = range_bytes
             .and_then(|n| n.checked_add(total_bytes as u64))
+            .and_then(|n| n.checked_add(retained.enhanced_size as u64))
             .and_then(|n| n.checked_add(pixels * (layout.channels() as u64 + 1)))
             .and_then(|n| n.checked_add((colors * 3) as u64))
             .and_then(|n| n.checked_add(chunks.cmap.map_or(0, |p| p.len() as u64)))
@@ -439,12 +452,17 @@ fn decode_chunks(b: &[u8], limits: &Limits, chunks: Chunks<'_>, mut indexed: Opt
             retained.source_palette = Some(copy);
         }
         retained.ranges.try_reserve_exact(retained.range_count).map_err(|_| CodecError::LimitExceeded("cannot allocate CRNG records".into()))?;
+        retained.enhanced.try_reserve_exact(retained.enhanced_size).map_err(|_| CodecError::LimitExceeded("cannot allocate DRNG records".into()))?;
         // A second walk reuses the same container validation, after the aggregate
         // allocation preflight. No borrowed-chunk vector is needed during counting.
         walk_chunks(b, |id, data| {
             if id == b"CRNG" {
                 let bytes = data.try_into().map_err(|_| bad("CRNG must contain exactly eight bytes"))?;
                 retained.ranges.push(IffColorRange { bytes });
+            } else if id == b"DRNG" {
+                retained.enhanced.extend_from_slice(&(retained.ranges.len() as u32).to_be_bytes());
+                retained.enhanced.extend_from_slice(&(data.len() as u32).to_be_bytes());
+                retained.enhanced.extend_from_slice(data);
             }
             Ok(())
         })?;

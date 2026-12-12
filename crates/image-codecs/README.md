@@ -258,6 +258,8 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   malformed CRNG lengths return `Malformed`. It does not play cycles or write
   indexed/cycling ILBM.
   Generic `decode` still returns only the initial image and discards CRNG.
+- `decode_iff_cycling` also recovers DRNG payloads before BODY, including extension bytes and their positions among CRNG records. Use `IffPaletteCycle::with_enhanced` for disjoint CRNG and DRNG playback with explicit RGB cells, palette-register cells and interpolated cells across the circular range. Active extensions and registers shared between moving ranges return an explicit playback limitation.
+
 
   `IffPaletteCycle::new(palette, raw_records)` separately validates a playback
   plan from 1–256 RGB entries and persisted eight-byte CRNG records.

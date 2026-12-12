@@ -305,3 +305,5 @@ Exact boundary examples use rational arithmetic. Disjoint-only validation,
 elapsed-time phase, no-op handling and explicit ambiguity refusals are documented
 API policy, not copied historical application behavior. No external code,
 historical art or reference-renderer output is included.
+
+The DRNG cases in the same test module and in `iff_crng.rs` use original in-memory cell lists and generated ILBM data under MIT OR Apache-2.0. The wire layout and register/RGB roles follow EA's [DPaint IV DRNG description](https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap#ILBM.DRNG).
