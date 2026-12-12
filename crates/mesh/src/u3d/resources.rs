@@ -402,9 +402,17 @@ impl Resources {
         let Some(group) = self.groups.get(palette as usize).and_then(|g| g.get(name)) else { return Ok(None) };
         let mut out = Vec::new();
         for i in 0..count {
-            let id = group.shaders.get(i).and_then(Option::as_ref).and_then(|s| self.shader_ids.get(s)).copied();
-            let vertex_colours = id.and_then(|i| self.shaders.get(i)).is_none_or(|s| s.flags & 4 != 0);
-            push(&mut out, Appearance { material: id, vertex_colours }, budget)?;
+            // A missing list or an empty shader name selects the default shader (§§9.7.5.4, 8.2),
+            // which ignores vertex colours (§8.4.3). An empty list or unknown name stays unbound.
+            let appearance = match group.shaders.get(i).map(Option::as_deref) {
+                None | Some(Some("")) => Appearance { material: None, vertex_colours: false },
+                Some(name) => {
+                    let material = name.and_then(|s| self.shader_ids.get(s)).copied();
+                    let vertex_colours = material.and_then(|id| self.shaders.get(id)).is_none_or(|s| s.flags & 4 != 0);
+                    Appearance { material, vertex_colours }
+                }
+            };
+            push(&mut out, appearance, budget)?;
         }
         Ok(Some(out))
     }

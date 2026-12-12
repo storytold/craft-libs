@@ -192,8 +192,14 @@ impl State {
                 .transpose()?;
             if let Some(index) = mesh.filter(|_| raw.visibility != 0) {
                 let source = self.meshes.get(index).ok_or_else(|| malformed("node mesh index"))?;
+                // Compare what conversion uses. An unbound resource keeps authored colours, but
+                // the shader's colour switch has no effect on a part without diffuse indices.
                 if let Some(palette) = self.resources.palette(&raw.name, 0, source.shading.len(), budget)?
-                    && palettes.get(index) != Some(&palette)
+                    && palette.iter().zip(&source.shading).enumerate().any(|(i, (node, part))| {
+                        let base = palettes.get(index).and_then(|p| p.get(i));
+                        node.material != base.and_then(|a| a.material)
+                            || (part.has_diffuse_corners && node.vertex_colours != base.is_none_or(|a| a.vertex_colours))
+                    })
                 {
                     if scene.meshes.len() >= limits.max_meshes {
                         return Err(large("instance material variants"));

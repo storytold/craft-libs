@@ -14,6 +14,8 @@ pub(super) struct Appearance {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Shading {
     pub colours: u32,
+    /// An unused shading can declare diffuse colours without contributing any corners.
+    pub has_diffuse_corners: bool,
     pub layers: usize,
     /// Bit `k` is set when texture layer `k` has 1D coordinates, which use U only (§9.6.1.2.4.5).
     pub one_dimensional: u8,
@@ -96,7 +98,7 @@ impl AuthorMesh {
                 }
             }
             let _original_shading = r.u32()?;
-            push(&mut shading, Shading { colours, layers, one_dimensional }, r.budget)?;
+            push(&mut shading, Shading { colours, has_diffuse_corners: false, layers, one_dimensional }, r.budget)?;
         }
         let minimum = r.u32()? as usize;
         let maximum_resolution = r.u32()? as usize;
@@ -145,6 +147,9 @@ impl AuthorMesh {
         if self.faces.len() >= self.maximum[0] {
             return Err(malformed("face count exceeds declaration"));
         }
+        // Base and progressive faces enter here. A resolution update never changes a face's shading ID (§8.8.2).
+        let part = self.shading.get_mut(face.shading).ok_or_else(|| malformed("face shading index"))?;
+        part.has_diffuse_corners = part.colours & 1 != 0;
         let index = self.faces.len();
         for (i, corner) in face.corners.iter().enumerate() {
             if face.corners[..i].iter().any(|c| c.position == corner.position) {
@@ -226,7 +231,7 @@ impl AuthorMesh {
         reserve(&mut mesh.normals, self.normals.len(), budget)?;
         mesh.normals.extend(self.normals.iter().map(|p| p.map(f64::from)));
         let uses_colour = |shading: usize| materials.get(shading).is_none_or(|a| a.vertex_colours);
-        let has_colour = self.shading.iter().enumerate().any(|(i, s)| s.colours & 1 != 0 && uses_colour(i));
+        let has_colour = self.shading.iter().enumerate().any(|(i, s)| s.has_diffuse_corners && uses_colour(i));
         let mut colour_map = HashMap::<(u32, u32), u32>::new();
         let mut coloured = Vec::new();
         if has_colour {

@@ -67,6 +67,94 @@ fn coloured_and_uncoloured_faces_keep_separate_colours_in_either_order() {
     }
 }
 
+fn shading_group(name: &str, lists: &[&[&str]]) -> Vec<u8> {
+    let mut group = Vec::new();
+    string(&mut group, name);
+    u32s(&mut group, &[1, 1, lists.len() as u32]);
+    for list in lists {
+        u32s(&mut group, &[list.len() as u32]);
+        for shader in *list {
+            string(&mut group, shader);
+        }
+    }
+    block(0xffff_ff45, &group)
+}
+
+#[test]
+fn a_default_shader_does_not_duplicate_a_mesh_without_diffuse_colours() {
+    let plain = declaration("shape", 1, 3, 3);
+    let unbound = resources::chain("shape", 1, &[plain.clone(), shading_group("shape", &[&[]])]);
+    for resource in [unbound, plain] {
+        let inherited = node("first", "", Some("shape"), 0.0);
+        let shaded = resources::chain("second", 0, &[node("second", "", Some("shape"), 1.0), shading_group("second", &[])]);
+        let bytes = file(&[resource, inherited, shaded], &[base("shape")]);
+        let limits = Limits { max_meshes: 1, max_triangles: 1, max_vertices: 3, max_parts: 1, ..Limits::default() };
+        let scene = crate::u3d::read(&bytes, &limits).unwrap();
+        let instances = scene.instances(&limits).unwrap();
+        assert_eq!(instances[0].0, instances[1].0);
+    }
+}
+
+#[test]
+fn defaulting_a_diffuse_part_only_changes_the_mesh_if_it_has_faces() {
+    // Both parts declare diffuse indices. The node defaults only part 1; move the sole
+    // triangle between the parts to distinguish an unused switch from a real override.
+    let declaration = declared_shadings("shape", [1, 3, 0, 1, 0, 0], &[(1, &[]), (1, &[])]);
+    let resource = resources::chain("shape", 1, &[declaration, shading_group("shape", &[&[], &[]])]);
+    let inherited = node("first", "", Some("shape"), 0.0);
+    let short = resources::chain("second", 0, &[node("second", "", Some("shape"), 1.0), shading_group("second", &[&[]])]);
+    let declarations = [resource, inherited, short];
+    for part in [0, 1] {
+        let mut data = base_data("shape", 1, &[[1.0, 0.0, 0.0, 0.5]], &[]);
+        u32s(&mut data, &[part, 0, 0, 1, 0, 2, 0]);
+        let bytes = file(&declarations, &[block(0xffff_ff3b, &data)]);
+        let limits = Limits { max_meshes: 1, max_triangles: 1, max_vertices: 3, max_parts: 2, ..Limits::default() };
+        let scene = crate::u3d::read(&bytes, &Limits::default()).unwrap();
+        let instances = scene.instances(&Limits::default()).unwrap();
+        assert!(!scene.meshes[instances[0].0].colors.is_empty());
+        if part == 0 {
+            assert_eq!(instances[0].0, instances[1].0);
+            crate::u3d::read(&bytes, &limits).unwrap();
+        } else {
+            assert!(scene.meshes[instances[1].0].colors.is_empty());
+            assert!(matches!(crate::u3d::read(&bytes, &limits), Err(Error::TooLarge(_))));
+        }
+    }
+}
+
+#[test]
+fn a_short_shading_group_leaves_the_default_part_untinted() {
+    // Two parts share both positions and red diffuse indices. Only the shader differs.
+    let declaration = declared_shadings("shape", [2, 3, 0, 1, 0, 0], &[(1, &[]), (1, &[])]);
+    let mut data = base_data("shape", 2, &[[1.0, 0.0, 0.0, 0.5]], &[]);
+    for part in [0, 1] {
+        u32s(&mut data, &[part, 0, 0, 1, 0, 2, 0]);
+    }
+    let mut paint = Vec::new();
+    string(&mut paint, "paint");
+    u32s(&mut paint, &[5]); // lighting and vertex colour (§9.8.3.2)
+    floats(&mut paint, &[0.0]);
+    u32s(&mut paint, &[0x617, 0x606, 1, 0, 0]);
+    string(&mut paint, ""); // default material, not the default shader
+    let read = |lists: &[&[&str]]| {
+        let mesh = resources::chain("shape", 1, &[declaration.clone(), shading_group("shape", lists)]);
+        let bytes = file(&[mesh, block(0xffff_ff53, &paint)], &[block(0xffff_ff3b, &data)]);
+        crate::u3d::read(&bytes, &Limits::default()).unwrap()
+    };
+    let colours = |scene: &Scene| {
+        let mesh = &scene.meshes[0];
+        [0, 1].map(|part| mesh.colors[mesh.parts[part].corners[0].position as usize])
+    };
+    let [red, neutral] = colours(&read(&[&["paint"]]));
+    assert!(red[0] > red[1] && red[3] < 1.0);
+    assert_eq!(neutral, [1.0; 4], "a missing list uses the default shader (§9.7.5.4)");
+    assert_eq!(colours(&read(&[&["paint"], &[""]])), [red, neutral]);
+    assert!(read(&[]).meshes[0].colors.is_empty());
+    // An existing empty list or an unresolved nonempty name is an unbound fallback, not an omitted list.
+    assert_eq!(colours(&read(&[&["paint"], &[]])), [red, red]);
+    assert_eq!(colours(&read(&[&["paint"], &["missing"]])), [red, red]);
+}
+
 fn two_layer_mesh(name: &str, tuples: &[[u32; 2]]) -> (Vec<u8>, Vec<u8>) {
     let faces = (tuples.len() / 3) as u32;
     let mut data = base_data(name, faces, &[], &[[0.0; 4], [1.0, 1.0, 0.0, 1.0]]);
