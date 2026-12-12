@@ -163,11 +163,12 @@ pub fn retract_tiny_handles(sp: &mut SubPath, length: f64) -> usize {
     count
 }
 
-/// Close an open subpath of three or more anchors whose ends lie within `distance` of each other:
-/// the last anchor merges into the first, which takes its in handle → whether it closed.
+/// Close an open subpath of four or more anchors whose ends lie within `distance` of each other:
+/// the last anchor merges into the first, which takes its in handle, and three anchors are left
+/// at least → whether it closed.
 pub fn close_nearly_closed(sp: &mut SubPath, distance: f64) -> bool {
     let ends_meet = sp.anchors.first().zip(sp.anchors.last()).is_some_and(|(f, l)| f.p.distance(l.p) <= distance);
-    if sp.closed || sp.anchors.len() < 3 || !ends_meet {
+    if sp.closed || sp.anchors.len() < 4 || !ends_meet {
         return false;
     }
     let Some(last) = sp.anchors.pop() else { return false };
@@ -659,8 +660,9 @@ impl<'a> Weld<'a> {
         if p.distance(class.at) > self.gap {
             return None;
         }
-        // A piece's own two ends meet only when closing it leaves a shape (three anchors).
-        let short = self.pieces.get(piece).is_none_or(|sp| sp.anchors.len() < 3);
+        // A piece's own two ends meet only when closing it leaves a shape: four anchors
+        // merge into three.
+        let short = self.pieces.get(piece).is_none_or(|sp| sp.anchors.len() < 4);
         let u = *class.free.iter().find(|&&u| u != v && !(short && self.ends.get(u).is_some_and(|e| e.0.0 == piece)))?;
         let (a, b) = (v.min(u), v.max(u));
         let (&(_, pa, oa), &(_, pb, ob)) = (self.ends.get(a)?, self.ends.get(b)?);
@@ -746,8 +748,9 @@ fn assemble(pieces: &[SubPath], members: &[(usize, bool)], closed: bool) -> Opti
         anchors.extend(rest);
     }
     let mut sp = SubPath::new(anchors, false);
-    if closed && !close_nearly_closed(&mut sp, f64::INFINITY) {
-        sp.closed = sp.anchors.len() >= 2;
+    // A loop that would close into fewer than three anchors has no area: it stays an open chain.
+    if closed {
+        close_nearly_closed(&mut sp, f64::INFINITY);
     }
     Some(sp)
 }
