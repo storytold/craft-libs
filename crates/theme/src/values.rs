@@ -449,6 +449,8 @@ const TEXT_BGS: &[Bg] = &[
     Token(T::SurfaceChrome),
     Token(T::SurfaceRaised),
     Token(T::SurfaceSunken),
+    // A flat dialog's title strip: the title in `text.normal` stands on it.
+    Token(T::SurfaceTitle),
     Token(T::SurfaceControl),
     Token(T::StateHover),
     Token(T::StatePressed),
