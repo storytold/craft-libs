@@ -210,6 +210,19 @@ fn backslash_zip_entry_names_are_found() {
     assert_eq!(lazy.canonical("nothing"), None);
     assert_eq!(lazy.read("PPT/slides/slide1.xml").unwrap().as_deref(), Some(&b"<a/>"[..]));
     assert_eq!(lazy.read("docProps/core.xml").unwrap().as_deref(), Some(&b"<b/>"[..]));
+
+    let buffered_size = lazy.spent();
+    for (alias, expected) in [("/PPT\\SLIDES/SLIDE1.XML", b'a'), ("\\DOCPROPS\\CORE.XML", b'b')] {
+        let first_element = lazy
+            .with_part_reader(alias, 4, |reader| {
+                let mut prefix = [0; 2];
+                std::io::Read::read_exact(reader, &mut prefix).unwrap();
+                prefix
+            })
+            .unwrap();
+        assert_eq!(first_element, Some([b'<', expected]));
+    }
+    assert_eq!(lazy.spent(), 2 * buffered_size);
 }
 
 #[test]
@@ -223,6 +236,10 @@ fn traversal_zip_entry_names_are_not_parts() {
     assert_eq!(lazy.names(), ["a.xml"]);
     assert_eq!(lazy.read("../evil.xml").unwrap(), None);
     assert_eq!(lazy.read("evil.xml").unwrap(), None);
+    let mut visited = false;
+    assert_eq!(lazy.with_part_reader("../evil.xml", 4, |_| visited = true), Ok(None));
+    assert!(!visited);
+    assert_eq!(lazy.spent(), 0);
 }
 
 /// Indexing part names reads only the central directory: one part whose local header is
@@ -406,4 +423,95 @@ fn an_entry_name_repeated_exactly_still_opens() {
     }
     assert_eq!(Package::open(&z, &LIMITS).unwrap().names().collect::<Vec<_>>(), ["word/a.xml"]);
     assert!(LazyPackage::open(&z, &LIMITS).unwrap().read("word/a.xml").unwrap().is_some());
+}
+
+/// A worksheet-like XML part can cross the buffered ceiling without losing scoped metadata.
+#[test]
+fn projected_parts_share_the_lazy_package_budget() {
+    use craft_xml::{Canonical, Options, Scope};
+
+    fn requires(element: &str, attr: &str, value: &str, scope: &Scope<'_>) -> Option<String> {
+        (element == "mc:Choice" && attr == "Requires").then(|| match scope.uri(value) {
+            Some("urn:known-extension") => "ext".to_owned(),
+            _ => "?".to_owned(),
+        })
+    }
+
+    let ns = Canonical {
+        namespaces: &[("", "urn:test-sheet"), ("mc", "urn:test-compatibility"), ("ext", "urn:known-extension")],
+        unknown: "?",
+        element: None,
+        attr_value: Some(&requires),
+    };
+    let opts = Options::canonical(&ns);
+    let rows = "<row><c>ordinary cell</c></row>".repeat(24);
+    let sheet = |id| {
+        format!(
+            r#"<worksheet xmlns="urn:test-sheet" xmlns:q="urn:test-compatibility"><sheetData>{rows}</sheetData><q:AlternateContent><q:Choice xmlns:alias="urn:known-extension" Requires="alias">{id}</q:Choice><q:Fallback/></q:AlternateContent><drawing name="sheet"/></worksheet>"#,
+        )
+    };
+    let present = sheet(r#"<controls><control id="checked" label="café 雪"/></controls>"#);
+    let removed = sheet("<controls/>");
+    for encoding in [None, Some((true, true)), Some((true, false)), Some((false, false))] {
+        let encode = |xml: &str| {
+            let Some((little_endian, bom)) = encoding else { return xml.as_bytes().to_vec() };
+            let mut bytes = if bom { vec![0xFF, 0xFE] } else { Vec::new() };
+            bytes.extend(xml.encode_utf16().flat_map(|unit| if little_endian { unit.to_le_bytes() } else { unit.to_be_bytes() }));
+            bytes
+        };
+        for (xml, linked) in [(&present, true), (&removed, false)] {
+            let input = encode(xml);
+            let size = input.len() as u64;
+            let original = opts.parse(&input).unwrap();
+            let zip = zip_of(&[("XL/SHEET.XML", input), ("other.xml", b"ok".to_vec())]);
+            let mut pkg = LazyPackage::open(&zip, &limits(64, size + 2)).unwrap();
+            assert!(matches!(pkg.read("xl/sheet.xml"), Err(Error::PartTooLarge { limit: 64, .. })));
+            assert_eq!(pkg.spent(), 0);
+            let projected = pkg
+                .with_part_reader("/xl/sheet.xml", size, |reader| opts.parse_projected(reader, &["AlternateContent", "drawing"], 256, 512))
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(projected.child_attr("drawing", "name"), Some("sheet"));
+            assert!(projected.child("sheetData").is_none());
+            assert_eq!(projected.child("mc:AlternateContent"), original.child("mc:AlternateContent"));
+            let choice = projected.path(&["mc:AlternateContent", "mc:Choice"]).unwrap();
+            assert_eq!(choice.attr("Requires"), Some("ext"));
+            let control = choice.path(&["controls", "control"]);
+            assert_eq!(control.and_then(|c| c.attr("id")), linked.then_some("checked"));
+            assert_eq!(control.and_then(|c| c.attr("label")), linked.then_some("café 雪"));
+            assert_eq!(pkg.spent(), size);
+            assert_eq!(pkg.read("other.xml").unwrap().as_deref(), Some(&b"ok"[..]));
+            assert_eq!(pkg.spent(), size + 2);
+            assert_eq!(pkg.with_part_reader("other.xml", 2, |_| ()), Err(Error::PackageTooLarge { limit: size + 2 }));
+
+            let limited = Limits { max_work: size - 1, ..limits(64, size + 2) };
+            let mut pkg = LazyPackage::open(&zip, &limited).unwrap();
+            assert_eq!(pkg.with_part_reader("xl/sheet.xml", size, |_| ()), Err(Error::PackageTooLarge { limit: size - 1 }));
+            assert_eq!(pkg.read("other.xml"), Err(Error::PackageTooLarge { limit: size + 2 }));
+        }
+    }
+}
+
+#[test]
+fn early_stream_end_still_verifies_and_charges_the_entry() {
+    let mut zip = zip_of(&[("sheet.xml", b"sheet content".to_vec()), ("other.xml", b"ok".to_vec())]);
+    let mut pkg = LazyPackage::open(&zip, &limits(5, 15)).unwrap();
+    // The visitor stops at a one-byte peek with an application error. The package still checks
+    // the ZIP checksum and charges the full entry before returning the application result.
+    assert_eq!(
+        pkg.with_part_reader("sheet.xml", 13, |reader| {
+            assert_eq!(reader.fill_buf().unwrap().first(), Some(&b's'));
+            Err::<(), _>("application rejected the part")
+        }),
+        Ok(Some(Err("application rejected the part")))
+    );
+    assert_eq!(pkg.spent(), 13);
+    assert_eq!(pkg.read("other.xml").unwrap().as_deref(), Some(&b"ok"[..]));
+
+    assert!(break_checksums(&mut zip) > 0);
+    let mut pkg = LazyPackage::open(&zip, &limits(5, 15)).unwrap();
+    assert!(matches!(pkg.with_part_reader("sheet.xml", 13, |_| ()), Err(Error::Zip(_))));
+    assert_eq!(pkg.spent(), 15);
+    assert_eq!(pkg.read("other.xml"), Err(Error::PackageTooLarge { limit: 15 }));
 }

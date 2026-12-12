@@ -327,6 +327,44 @@ impl<'a> Archive<'a> {
         }
     }
 
+    /// Visit the entry at an already selected virtual index, with the same name validation as
+    /// [`Self::read_virtual_index`]. The remainder is drained before returning the callback's
+    /// value, so stopping early cannot bypass size or checksum validation.
+    pub fn with_virtual_index_reader<T>(
+        &mut self,
+        index: usize,
+        max: u64,
+        read: impl FnOnce(&mut dyn std::io::BufRead) -> T,
+    ) -> Result<Option<T>, Error> {
+        let Some(name) = self.virtual_entry_name(index)? else { return Ok(None) };
+        let entry = |msg: String| Error::Entry { name: name.to_string(), msg };
+        let file = self.zip.by_index(index).map_err(|e| entry(e.to_string()))?;
+        let declared = file.size();
+        if declared > max {
+            return Err(Error::EntryTooLarge { name: name.to_string(), limit: max });
+        }
+        let remaining = self.budget.remaining();
+        if declared > remaining {
+            return Err(Error::BudgetSpent { name: name.to_string(), limit: self.budget.limit() });
+        }
+        // One byte past the declared size distinguishes an exact boundary from an overrun.
+        let allowance = declared.saturating_add(1);
+        let mut source = std::io::BufReader::new(file.take(allowance));
+        let mut visitor = EntryReader { inner: &mut source, failed: false };
+        let result = read(&mut visitor);
+        let end = std::io::copy(&mut visitor, &mut std::io::sink());
+        let actual = allowance - source.get_ref().limit();
+        self.budget.charge(actual.min(remaining)).map_err(|e| Error::BudgetSpent { name: name.to_string(), limit: e.limit })?;
+        if actual > declared {
+            return Err(Error::EntryTooLarge { name: name.to_string(), limit: declared });
+        }
+        end.map_err(|error| entry(error.to_string()))?;
+        if actual != declared {
+            return Err(entry(format!("expected {declared} bytes, read {actual}")));
+        }
+        Ok(Some(result))
+    }
+
     /// The total budget: what the entries read so far have used, and what is left.
     pub fn budget(&self) -> &Budget {
         &self.budget
@@ -342,6 +380,39 @@ impl Archive<'static> {
     /// Indexes owned bytes without copying them. Clones share the backing storage.
     pub fn open_owned(bytes: Vec<u8>, limits: Limits) -> Result<Self, Error> {
         Self::open_input(Input::Owned(Arc::new(bytes)), limits)
+    }
+}
+
+// A callback may keep a parser result of its own, but cannot discard a ZIP read failure.
+struct EntryReader<R> {
+    inner: R,
+    failed: bool,
+}
+
+impl<R: std::io::BufRead> std::io::BufRead for EntryReader<R> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        if self.failed {
+            return Err(std::io::Error::other("the ZIP entry reader already failed"));
+        }
+        self.inner.fill_buf().inspect_err(|error| {
+            self.failed = error.kind() != std::io::ErrorKind::Interrupted;
+        })
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.inner.consume(amount);
+    }
+}
+
+impl<R: std::io::BufRead> Read for EntryReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::BufRead as _;
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        let count = self.fill_buf()?.read(buffer)?;
+        self.consume(count);
+        Ok(count)
     }
 }
 

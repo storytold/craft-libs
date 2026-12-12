@@ -970,12 +970,21 @@ pub fn to_utf8(bytes: &[u8]) -> Cow<'_, [u8]> {
         [0xEF, 0xBB, 0xBF, rest @ ..] => return Cow::Borrowed(rest),
         [0xFF, 0xFE, rest @ ..] => (true, rest),
         [0xFE, 0xFF, rest @ ..] => (false, rest),
-        [a, 0, b, 0, ..] if *a != 0 && *b != 0 => (true, bytes),
-        [0, a, 0, b, ..] if *a != 0 && *b != 0 => (false, bytes),
-        _ => return Cow::Borrowed(bytes),
+        _ => match bomless_utf16_is_le(bytes) {
+            Some(little_endian) => (little_endian, bytes),
+            None => return Cow::Borrowed(bytes),
+        },
     };
     let units = body.as_chunks::<2>().0.iter().map(|pair| if little_endian { u16::from_le_bytes(*pair) } else { u16::from_be_bytes(*pair) });
     Cow::Owned(char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect::<String>().into_bytes())
+}
+
+pub(super) fn bomless_utf16_is_le(bytes: &[u8]) -> Option<bool> {
+    match bytes {
+        [a, 0, b, 0, ..] if *a != 0 && *b != 0 => Some(true),
+        [0, a, 0, b, ..] if *a != 0 && *b != 0 => Some(false),
+        _ => None,
+    }
 }
 
 /// The character a reference names, without its `&` and `;`: one of the five predefined

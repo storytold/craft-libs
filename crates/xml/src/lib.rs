@@ -26,6 +26,8 @@
 struct ReadmeExamples;
 
 pub mod dtd;
+#[cfg(feature = "projected-reader")]
+mod projection;
 mod read;
 mod tree;
 pub mod value;

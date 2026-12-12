@@ -1104,6 +1104,7 @@ xlsx = ["dep:craft-xlsx"]
 xlsx-test-support = ["xlsx", "craft-xlsx/test-support"]
 
 xml = ["dep:craft-xml"]
+xml-projected-reader = ["xml", "craft-xml/projected-reader"]
 
 y4m = ["dep:craft-y4m"]
 
