@@ -149,6 +149,19 @@ fn a_profile_whose_input_curves_start_flat_round_trips_as_a_destination() {
 }
 
 #[test]
+fn a_flat_input_toe_does_not_hide_colours_between_inverse_nodes() {
+    let p = with_input_curves(Curve::Table(vec![0.0, 0.0, 0.75, 0.875, 1.0]));
+    let (to_device, _) = p.pcs_to_device(INTENT).unwrap();
+    let (to_pcs, _) = p.device_to_pcs(INTENT).unwrap();
+    let target = decode_lab([0.0, 0.0, 1.0 / 64.0]);
+    let (mut device, mut result) = ([0.0; 3], [0.0; 3]);
+    Pipeline::new(3, to_device).unwrap().eval(&target.map(|v| v as f32), &mut device).unwrap();
+    Pipeline::new(3, to_pcs).unwrap().eval(&device, &mut result).unwrap();
+    let error = delta_e76(target, result.map(f64::from));
+    assert!(error < ROUND_TRIP_DELTA_E, "target {target:?}, got {result:?} through {device:?} (ΔE*ab {error})");
+}
+
+#[test]
 fn a_profile_whose_input_curves_start_nearly_flat_round_trips_as_a_destination() {
     // Each input curve maps 0..0.25 to 0..1/65536. The Jacobian at device black is invertible,
     // but its Newton step overshoots to the far face of the cube at every damping, so the solve

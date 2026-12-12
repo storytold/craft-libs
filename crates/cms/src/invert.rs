@@ -6,11 +6,11 @@
 //! a colour the device cannot reproduce ends on the clamped solution of that step, not on a
 //! least-squares minimum on the cube face.
 
-use crate::CmsError;
 use crate::clut::Clut;
 use crate::math::{self, Mat3};
 use crate::pipeline::{Pipeline, Stage};
 use crate::profile::Pcs;
+use crate::{CmsError, Curve};
 
 /// Nodes per axis of the inverse table.
 const GRID: usize = 33;
@@ -126,6 +126,16 @@ impl Forward {
     }
 }
 
+/// Inner endpoints of the exact flat runs at either end of a sampled input curve.
+fn table_plateau_edges(curve: &Curve) -> Option<(f32, f32)> {
+    let Curve::Table(values) = curve else { return None };
+    let (first, last) = (*values.first()?, *values.last()?);
+    let lo = values.iter().position(|v| *v != first)?.checked_sub(1)?;
+    let hi = values.iter().rposition(|v| *v != last)? + 1;
+    let end = values.len() - 1;
+    (lo < hi && (lo > 0 || hi < end)).then(|| (lo as f32 / end as f32, hi as f32 / end as f32))
+}
+
 /// Stages that map the float PCS of `pcs` to device RGB, by inverting the stages `forward`
 /// (device RGB → float PCS) of a three-channel `AToB` table.
 pub(crate) fn invert_a2b(forward: Vec<Stage>, pcs: Pcs) -> Result<Vec<Stage>, CmsError> {
@@ -134,6 +144,11 @@ pub(crate) fn invert_a2b(forward: Vec<Stage>, pcs: Pcs) -> Result<Vec<Stage>, Cm
         return Err(CmsError::Unsupported(format!("RGB AToB table with {} PCS channels", pipe.outputs())));
     }
     let f = Forward { pipe, xyz: pcs == Pcs::Xyz };
+    let input_curves = match f.pipe.stages().first() {
+        Some(Stage::Curves(curves)) => curves.as_slice(),
+        _ => &[],
+    };
+    let plateau_edges: [Option<(f32, f32)>; 3] = std::array::from_fn(|i| input_curves.get(i).and_then(table_plateau_edges));
     // Nodes arrive with the last axis fastest, so each solve starts from the solution of the
     // node before it, or of the first node of the row or plane it begins. A solution stuck on a
     // flat region is not passed on as a seed.
@@ -159,8 +174,18 @@ pub(crate) fn invert_a2b(forward: Vec<Stage>, pcs: Pcs) -> Result<Vec<Stage>, Cm
                 }
             }
         }
-        for (o, v) in out.iter_mut().zip(x) {
-            *o = v as f32;
+        for (i, (o, v)) in out.iter_mut().zip(x).enumerate() {
+            let v = v as f32;
+            *o = v;
+            // Equivalent roots inside a flat run have the same forward colour, but storing an
+            // interior one makes interpolation spend part of its next cell inside that run.
+            if let Some((lo, hi)) = plateau_edges[i] {
+                let edge = v.clamp(lo, hi);
+                let curve = &input_curves[i];
+                if edge != v && curve.eval(edge).to_bits() == curve.eval(v).to_bits() {
+                    *o = edge;
+                }
+            }
         }
     })?;
     // The table is indexed by Lab, so it interpolates trilinearly like the other Lab-input
