@@ -4,6 +4,7 @@
 //! its style's name and the sample in that style's face.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -197,6 +198,18 @@ impl ItemSource<SlotKey> for Slots<'_> {
     }
 }
 
+/// The faces of the style rows of `family` opened in the list: the first face of each style name, without the hidden
+/// styles of a family with listed ones.
+fn style_faces(catalog: &Catalog, family: &str) -> Vec<FaceInfo> {
+    let mut styles = catalog.styles(family);
+    if styles.iter().any(|face| !face.is_hidden()) {
+        styles.retain(|face| !face.is_hidden());
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    styles.retain(|face| seen.insert(face.style.clone()));
+    styles
+}
+
 /// The `shown` host rows (as `host_rows` lists them) by group, each under its group's heading, with a gap after each
 /// group that has rows; then the family rows with a gap after the recents (headings over the recents and the
 /// families under `layout.sections`), the styles of each expanded family under its row, and the action rows at the
@@ -247,17 +260,12 @@ fn slots(
         let (family, shown) = (row.family.clone(), row.shown.clone());
         slots.push(Slot::Family { row, open });
         if open {
-            let mut seen: Vec<String> = Vec::new();
-            let styles = catalog.styles(&family);
-            // Hidden styles of a family with listed ones are left out.
-            let listed = styles.iter().any(|f| !f.is_hidden());
-            for face in styles.into_iter().filter(|f| !listed || !f.is_hidden()) {
-                if !seen.contains(&face.style) {
-                    seen.push(face.style.clone());
-                    let style = face.style.clone();
-                    slots.push(Slot::Style { family: family.clone(), shown: shown.clone(), style, face: Box::new(face) });
-                }
-            }
+            slots.extend(style_faces(catalog, &family).into_iter().map(|face| Slot::Style {
+                family: family.clone(),
+                shown: shown.clone(),
+                style: face.style.clone(),
+                face: Box::new(face),
+            }));
         }
     }
     if layout.sections {
@@ -710,18 +718,27 @@ impl ListSize {
     }
 }
 
-/// How many rows the list holds with nothing typed and no filter on, each heading and gap counted as a row: the host
-/// groups with rows, the recents, the listed families, the served families the catalog lacks, the `Plain` list's action
-/// rows, and the style rows of the families opened in it, shown or not.
+/// How many rows the list holds with nothing typed and no filter on, each heading and gap counted as a row: the length
+/// [`slots`] has for the unfiltered list. These are the host groups with rows, the recents among the families below, the
+/// listed families, each served family the catalog lacks, the `Plain` list's action rows, and the style rows of the
+/// families opened in it, shown or not.
 fn unfiltered_rows(picker: &FontPicker<'_>, infos: &FamilyInfos, settings: Option<&FontPickerSettings>, expanded: &[String]) -> usize {
-    let host: usize =
-        picker.host.iter().filter(|group| !group.rows.is_empty()).map(|group| group.rows.len() + usize::from(group.heading.is_some()) + 1).sum();
-    let served = picker.served.iter().filter(|family| !infos.families.contains_key(*family)).count();
-    let known = |family: &&String| infos.families.contains_key(*family) || picker.served.contains(*family);
-    let recents = settings.map_or(0, |s| s.recent.iter().take(s.recent_limit).filter(known).count());
-    let styles: usize = expanded.iter().filter_map(|family| infos.families.get(family)).map(|info| info.styles).sum();
-    let (headings, actions) = if picker.kind == FontPickerKind::Plain { (1, picker.actions.len()) } else { (0, 0) };
-    host + recents + usize::from(recents > 0) + headings + picker.catalog.listed_families().len() + served + actions + styles
+    let listed = picker.catalog.listed_families();
+    let served: HashSet<&String> = picker.served.iter().filter(|family| !infos.families.contains_key(*family)).collect();
+    let families = listed.len() + served.len();
+    // A family the catalog holds but lists nowhere has no row, recent or opened.
+    let recents =
+        settings.map_or(0, |s| s.recent.iter().take(s.recent_limit).filter(|family| listed.contains(*family) || served.contains(*family)).count());
+    let opens = |family: &&String| infos.families.get(*family).is_some_and(|info| info.styles > 1) && listed.contains(*family);
+    let styles: usize = expanded.iter().filter(opens).map(|family| style_faces(picker.catalog, family).len()).sum();
+    let groups = picker.host.iter().filter(|group| !group.rows.is_empty());
+    let host: usize = groups.map(|group| group.rows.len() + usize::from(group.heading.is_some()) + 1).sum();
+    // With no families, no gap follows the last host group and no heading stands over them.
+    let host = host.saturating_sub(usize::from(families == 0));
+    let plain = picker.kind == FontPickerKind::Plain;
+    let headings = usize::from(recents > 0) + usize::from(plain && families > 0);
+    let actions = if plain { picker.actions.len() } else { 0 };
+    host + recents + headings + families + actions + styles
 }
 
 /// The menu's layer in a window `window` points high: a dropdown whose share of the window is `kept_room` points more

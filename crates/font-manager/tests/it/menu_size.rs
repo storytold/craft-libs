@@ -18,7 +18,7 @@ use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Order, Rect, Vec2};
 
-use super::picker::{catalog_of, classified_face, open};
+use super::picker::{catalog_of, classified_face, named_face, open};
 
 /// A family name longer than any name column.
 const LONG_NAME: &str = "Baskerville Old Style Semibold Condensed Display Extra Wide Alternate Numerals";
@@ -309,4 +309,63 @@ fn rows_the_list_never_shows_take_no_room() {
     assert!(same(plain, with), "{with:?} is as tall as {plain:?}");
     let more = of(&["Gotham"], &[]);
     assert!(more.height() > plain.height(), "{more:?} has room for the served family past {plain:?}");
+    let twice = of(&["Gotham", "Gotham"], &[]);
+    assert!(same(twice, more), "{twice:?} is as tall as {more:?}: a family served twice is one row");
+}
+
+/// A recent family the list leaves out, private or unknown, takes no room among the recents, and a listed or a served
+/// one does.
+#[trial]
+fn only_a_recent_family_with_a_row_takes_room() {
+    const PRIVATE: &str = ".Private Sans";
+    let faces = ["Plain 00", "Plain 01", "Plain 02", "Plain 03", PRIVATE].map(|family| classified_face(family, "Regular", 400, SANS));
+    let catalog = catalog_of(&faces.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    assert!(catalog.families().iter().any(|family| family == PRIVATE), "the catalog holds the private family");
+    let of = |recent, served| menu(&Menu { filtered: false, recent, served, ..Menu::new(Arc::clone(&catalog)) }.open().0);
+    let none = of(&[], &[]);
+    for (recent, served) in [(&[PRIVATE][..], &[][..]), (&[PRIVATE], &[PRIVATE]), (&["Gotham"], &[])] {
+        let now = of(recent, served);
+        assert!(same(now, none), "recent {recent:?}, served {served:?}: {now:?} is as tall as {none:?}");
+    }
+    let listed = of(&["Plain 02"], &[]);
+    assert!(listed.height() > none.height(), "{listed:?} has room for the recent family past {none:?}");
+    let (served, recent) = (of(&[], &["Gotham"]), of(&["Gotham"], &["Gotham"]));
+    assert!(recent.height() > served.height(), "{recent:?} has room for the recent served family past {served:?}");
+}
+
+/// Two faces of one style are one style row in an opened family, and take the room of one. Another style takes its own.
+#[trial]
+fn an_opened_family_takes_room_for_each_style_name_once() {
+    let opened = |extra: Option<(&str, &str, u16)>| {
+        let mut faces: Vec<Vec<u8>> = (0..3).map(|at| classified_face(&format!("Plain {at:02}"), "Regular", 400, SANS)).collect();
+        faces.push(classified_face("Quill", "Regular", 400, HANDWRITTEN));
+        faces.push(classified_face("Quill", "Bold", 700, HANDWRITTEN));
+        faces.extend(extra.map(|(style, postscript, weight)| named_face("Quill", style, postscript, weight, HANDWRITTEN)));
+        let catalog = catalog_of(&faces.iter().map(Vec::as_slice).collect::<Vec<_>>());
+        assert_eq!(catalog.styles("Quill").len(), 2 + usize::from(extra.is_some()), "the catalog keeps each face");
+        let (mut fx, _) = Menu { filtered: false, recent: &[], ..Menu::new(catalog) }.open();
+        let quill = fx.by_label("Quill").expect("the Quill row");
+        fx.access(AccessActionKind::Expand, &quill);
+        fx.settle();
+        menu(&fx)
+    };
+    let two = opened(None);
+    let repeated = opened(Some(("Bold", "QuillAlternate-Bold", 700)));
+    assert!(same(repeated, two), "{repeated:?} is as tall as {two:?}");
+    let three = opened(Some(("Black", "Quill-Black", 900)));
+    assert!(three.height() > two.height(), "{three:?} has room for the third style past {two:?}");
+}
+
+/// With no families, the menu has no room for a gap after the host's rows or for the heading over the families.
+#[trial]
+fn host_rows_without_families_take_only_their_own_room() {
+    const HOST: &[&str] = &["Document Sans", "Document Serif", "Document Mono", "Document Slab"];
+    let of = |kind| Menu { kind, filtered: false, recent: &[], host: HOST, ..Menu::new(catalog_of(&[])) }.open().0;
+    for kind in [FontPickerKind::Library, FontPickerKind::Plain] {
+        let fx = of(kind);
+        let row = |name| fx.by_label(name).expect("the host's row").rect;
+        let (above, last, menu) = (row(HOST[2]), row(HOST[3]), menu(&fx));
+        let pitch = last.top() - above.top();
+        assert!(menu.bottom() - last.bottom() < pitch, "{kind:?}: {menu:?} ends within a row of {last:?}");
+    }
 }
