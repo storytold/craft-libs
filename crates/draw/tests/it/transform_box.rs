@@ -68,6 +68,7 @@ struct Config {
     line: Option<LineLook>,
     /// Snap targets beside the guides at [`SNAP_XS`].
     targets: Vec<SnapTarget>,
+    past_spans: bool,
     /// The key that suspends the canvas's snapping.
     suspend: SnapSuspend,
     /// egui runs each frame twice and gives the frame's input to its first pass only.
@@ -99,6 +100,7 @@ struct Host {
     guide_events: usize,
     /// The snap lines the last pass reported.
     snapped: usize,
+    snap_span: Option<(f64, f64)>,
     /// Every free line end drag the passes reported.
     line_ends: Vec<LineEndDrag>,
     turns: Vec<Option<f64>>,
@@ -136,6 +138,7 @@ fn defaults() -> Config {
         handle_side: None,
         line: None,
         targets: Vec::new(),
+        past_spans: false,
         suspend: SnapSuspend::Control,
         twice: false,
         reference_pointer: false,
@@ -172,6 +175,7 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
         view: CanvasView::new(egui::Rect::NOTHING, Point::ZERO, 1.0),
         guide_events: 0,
         snapped: 0,
+        snap_span: None,
         line_ends: Vec::new(),
         turns: Vec::new(),
         snapshots: Vec::new(),
@@ -184,6 +188,9 @@ fn harness(state: BoxState, setup: impl FnOnce(&mut Config)) -> Harness {
     }
     for target in &shown_config.borrow().targets {
         targets.add(*target);
+    }
+    if shown_config.borrow().past_spans {
+        targets = targets.reach_past_spans();
     }
     let targets = Arc::new(targets);
     let mut fixture = Fixture::new(move |ui| {
@@ -281,6 +288,7 @@ fn absorb(host: &mut Host, output: &TransformBoxOutput, f32_host: bool) {
     }
     host.turns.push(output.turn);
     host.snapped = output.snapped.len();
+    host.snap_span = output.snapped.first().and_then(|line| line.span);
     if let Some(drag) = output.line_end {
         host.line_ends.push(drag);
     }
@@ -1413,6 +1421,75 @@ fn a_box_moved_from_inside_snaps_its_edges() {
     assert!((moved - 10.0).abs() < 1e-6, "the box moved {moved}, its right edge onto 310");
 }
 
+/// With linked proportions, snapping one coordinate must put the corner itself on the target.
+#[trial]
+fn a_linked_corner_snaps_back_to_the_canvas_after_scaling_down() {
+    let canvas = Rect::new(30.0, 30.0, 222.0, 158.0);
+    let start = BoxState::from_rect(canvas);
+    let small_corner = Point::new(174.0, 126.0);
+    let targets = [
+        SnapTarget::new(craft_behavior::Axis::Y, canvas.x1, SnapKind::Bounds),
+        SnapTarget::new(craft_behavior::Axis::X, canvas.y1, SnapKind::Bounds),
+    ];
+    for (endpoint, lines) in [(Point::new(221.0, 150.0), 1), (Point::new(214.5, 157.5), 1), (Point::new(216.0, 152.0), 2)] {
+        let mut h = harness(start, |config| {
+            config.snap = true;
+            config.targets = targets.to_vec();
+        });
+        let full_corner = start.quad[2];
+        drag(&mut h, full_corner, small_corner);
+        assert!(h.state().quad[2].distance(small_corner) < 1e-6);
+
+        let from = h.screen(small_corner);
+        let to = h.screen(endpoint);
+        frame(&mut h, vec![pointer::moved(from)]);
+        frame(&mut h, vec![pointer::press(from)]);
+        frame(&mut h, vec![pointer::moved(from + (to - from) * 0.5)]);
+        frame(&mut h, vec![pointer::moved(to)]);
+        assert!(h.state().quad[2].distance(full_corner) < 1e-6, "{endpoint:?}: {:?}", h.state().quad);
+        assert_eq!(h.host.borrow().snapped, lines);
+        frame(&mut h, vec![pointer::release(to)]);
+        assert!(h.state().quad[2].distance(full_corner) < 1e-6);
+    }
+}
+
+fn linked_corner_at_edge(end: f64, past_spans: bool) -> Harness {
+    let start = BoxState::from_rect(Rect::new(30.0, 30.0, 174.0, 126.0));
+    let mut target = SnapTarget::new(craft_behavior::Axis::Y, 222.0, SnapKind::LayerEdge);
+    target.span = Some((140.0, end));
+    let mut h = harness(start, |config| {
+        config.snap = true;
+        config.past_spans = past_spans;
+        config.targets.push(target);
+    });
+    let from = h.screen(start.quad[2]);
+    let to = h.screen(Point::new(221.0, 150.0));
+    frame(&mut h, vec![pointer::moved(from)]);
+    frame(&mut h, vec![pointer::press(from)]);
+    frame(&mut h, vec![pointer::moved(from + (to - from) * 0.5)]);
+    frame(&mut h, vec![pointer::moved(to)]);
+    h
+}
+
+#[trial]
+fn a_linked_corner_respects_the_edge_span_after_scaling() {
+    let short = linked_corner_at_edge(155.0, false);
+    assert!(short.state().quad[2].x < 222.0);
+    assert_eq!(short.host.borrow().snapped, 0);
+    let long = linked_corner_at_edge(160.0, false);
+    assert!(long.state().quad[2].distance(Point::new(222.0, 158.0)) < 1e-6);
+    assert_eq!(long.host.borrow().snapped, 1);
+}
+
+#[trial]
+fn a_linked_corner_extends_the_smart_guide_to_the_snap() {
+    let h = linked_corner_at_edge(155.0, true);
+    let corner = h.state().quad[2];
+    assert!(corner.distance(Point::new(222.0, 158.0)) < 1e-6);
+    let (lo, hi) = h.host.borrow().snap_span.unwrap();
+    assert!(lo <= 140.0 && hi >= corner.y);
+}
+
 /// Free Transform's corner snaps to a layer edge and a guide alike; an explicit Distort corner snaps to guides only,
 /// and a corner the folding rule stops short of a guide crossing claims no line.
 #[trial]
@@ -1951,6 +2028,7 @@ fn pad() -> (Fixture, Rc<RefCell<Pad>>) {
         view: CanvasView::new(egui::Rect::NOTHING, Point::ZERO, 1.0),
         guide_events: 0,
         snapped: 0,
+        snap_span: None,
         line_ends: Vec::new(),
         turns: Vec::new(),
         snapshots: Vec::new(),

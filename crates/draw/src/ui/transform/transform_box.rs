@@ -971,7 +971,7 @@ impl<'a> TransformBox<'a> {
     ///   ([`reads_suspend_key`](Self::reads_suspend_key)). The snap reads the keys as held; the drag acts on them as
     ///   [`drag_mods`] leaves them, so with Alt as the suspend key Alt only suspends.
     fn proposal(&self, space: &CanvasSpace, snap: Option<&Snap>, grip: &Grip, pos: Pos2, mods: Mods) -> (BoxState, Vec<SnapLine>) {
-        let to = space.view.to_doc(pos);
+        let pointer = space.view.to_doc(pos);
         let suspend = suspend_key(snap);
         let acting = drag_mods(mods, suspend);
         let kind = self.rules.drag_kind(grip.part, acting);
@@ -979,35 +979,61 @@ impl<'a> TransformBox<'a> {
         let kinds = if distort_mode { SnapKinds::only(SnapKind::Guide) } else { SnapKinds::ALL };
         let gesture = GestureSnap::default().reads_suspend_key(self.reads_suspend_key(grip.part, acting, suspend)).kinds(kinds);
         let grabbed = handle_point(&grip.start, grip.part);
+        let drag = |to| quad::drag(&grip.start, &grip.last, grip.part, grip.from, to, acting, &self.rules);
         let (to, mut lines) = match (grip.part, snap, grabbed) {
             (BoxPart::Pivot, _, Some(grabbed)) if !distort_mode => {
                 let off = grip.from - grabbed;
-                (box_point_pull(&grip.start, to - off, space.view.doc_len(SNAP_PX as f32)) + off, Vec::new())
+                (box_point_pull(&grip.start, pointer - off, space.view.doc_len(SNAP_PX as f32)) + off, Vec::new())
             }
             (BoxPart::Corner(_), Some(snap), Some(grabbed)) | (BoxPart::Edge(_), Some(snap), Some(grabbed))
                 if !distort_mode || matches!(grip.part, BoxPart::Corner(_)) =>
             {
                 let off = grip.from - grabbed;
-                let (at, lines) = snap.point(to - off, mods, gesture);
+                let (at, lines) = snap.point(pointer - off, mods, gesture);
                 (at + off, lines)
             }
             (BoxPart::Inside, Some(snap), _) if !distort_mode => {
-                let moved = bounds_of(&grip.start.quad) + (to - grip.from);
+                let moved = bounds_of(&grip.start.quad) + (pointer - grip.from);
                 let (by, lines) = snap.rect_of(moved, mods, kinds);
-                (to + by, lines)
+                (pointer + by, lines)
             }
-            _ => (to, Vec::new()),
+            _ => (pointer, Vec::new()),
         };
-        let dragged = quad::drag(&grip.start, &grip.last, grip.part, grip.from, to, acting, &self.rules);
+        let mut dragged = drag(to);
+        // A pointer can be inside a layer edge's span while the constrained corner is outside it.
+        let reached = |at: Point, line: &SnapLine| {
+            if !on_snap_line(at, line) {
+                return None;
+            }
+            if line.span.is_none() {
+                return Some(*line);
+            }
+            snap?
+                .aligned_point(at, mods, gesture)
+                .into_iter()
+                .find(|hit| hit.along == line.along && hit.kind == line.kind && hit.position == line.position)
+        };
+        let mut linked = false;
+        if !lines.is_empty()
+            && let Some(anchor) = self.rules.proportional_corner_anchor(&grip.start, grip.part, acting)
+            && let Some(grabbed) = grabbed
+            && let Some(corner) = handle_point(&dragged, grip.part)
+            && let Some(reach) = snap.and_then(|snap| snap.reach(mods, gesture.reads_suspend_key))
+        {
+            linked = true;
+            if !lines.iter().any(|line| reached(corner, line).is_some()) {
+                let offset = grip.from - grabbed;
+                dragged = snap_linked_corner(grip.part, (grabbed, anchor), pointer - offset, reach, &lines, |at| drag(at + offset), reached);
+            }
+        }
         // The canvas's pixel grid rounds an upright box and its corners to whole document units; keys are not rounded.
         let dragged = if snap.is_some_and(Snap::rounds_to_pixels) { on_pixel_grid(dragged) } else { dragged };
-        if kind == Some(BoxDrag::Distort)
+        if linked && let Some(at) = handle_point(&dragged, grip.part) {
+            lines = lines.iter().filter_map(|line| reached(at, line)).collect();
+        } else if kind == Some(BoxDrag::Distort)
             && let Some(at) = handle_point(&dragged, grip.part)
         {
-            lines.retain(|line| {
-                let across = if matches!(line.along, Axis::Y) { at.x } else { at.y };
-                (across - line.position).abs() < 1e-6
-            });
+            lines.retain(|line| on_snap_line(at, line));
         }
         (dragged, lines)
     }
@@ -2428,6 +2454,49 @@ fn handle_point(state: &BoxState, part: BoxPart) -> Option<Point> {
         BoxPart::Pivot => Some(state.pivot),
         _ => None,
     }
+}
+
+/// A proportional corner travels on the line from its fixed point through the grabbed corner.
+/// Intersect that line with each snap target so applying the proportions cannot undo the snap.
+/// If the intersections disagree, take the nearest reachable one to the unsnapped corner.
+fn snap_linked_corner(
+    part: BoxPart,
+    (grabbed, anchor): (Point, Point),
+    proposed_corner: Point,
+    reach: f64,
+    lines: &[SnapLine],
+    drag: impl Fn(Point) -> BoxState,
+    reached: impl Fn(Point, &SnapLine) -> Option<SnapLine>,
+) -> BoxState {
+    let free = drag(proposed_corner);
+    let Some(free_corner) = handle_point(&free, part) else { return free };
+    let direction = grabbed - anchor;
+    let mut best = free;
+    let mut distance = reach;
+    for line in lines {
+        let component = across(direction.to_point(), line.along);
+        if component.abs() < 1e-9 {
+            continue;
+        }
+        let at = grabbed + direction * ((line.position - across(grabbed, line.along)) / component);
+        let candidate = drag(at);
+        let Some(corner) = handle_point(&candidate, part) else { continue };
+        let gap = corner.distance(free_corner);
+        if gap <= distance && reached(corner, line).is_some() {
+            best = candidate;
+            distance = gap;
+        }
+    }
+    best
+}
+
+fn on_snap_line(point: Point, line: &SnapLine) -> bool {
+    (across(point, line.along) - line.position).abs() < 1e-6
+}
+
+/// The coordinate perpendicular to a snap line.
+fn across(point: Point, along: Axis) -> f64 {
+    if along == Axis::Y { point.x } else { point.y }
 }
 
 /// The bounds of `quad`.

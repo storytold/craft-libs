@@ -368,6 +368,20 @@ impl BoxRules {
         }
     }
 
+    /// The fixed point of a linked corner scale, if this gesture scales both axes together.
+    pub fn proportional_corner_anchor(&self, state: &BoxState, part: BoxPart, mods: Mods) -> Option<Point> {
+        let BoxPart::Corner(i) = part else { return None };
+        let mods = self.drag_modifiers(part, mods);
+        if !self.allows(part) || mods.shift || resolve_kind(self.effective_mode(), part, mods) != BoxDrag::Scale {
+            return None;
+        }
+        Some(if self.scales_about_pivot(mods) { state.pivot } else { state.quad[(usize::from(i) + 2) % 4] })
+    }
+
+    fn scales_about_pivot(&self, mods: Mods) -> bool {
+        (self.scale_origin == ScaleOrigin::Reference) != mods.alt
+    }
+
     /// What a drag of `part` with `mods` held (as the host has them, before
     /// `drag_modifiers`) does to the box, or `None` where the rules
     /// refuse the part ([`allows`](Self::allows)). [`drag`] acts on this kind.
@@ -576,7 +590,7 @@ fn apply_drag(g: &Gesture, p: Point, mods: Mods, rules: &BoxRules) -> BoxState {
             BoxState { quad, pivot: carry_pivot(q0, quad, c) }
         }
         BoxPart::Corner(_) | BoxPart::Edge(_) => {
-            let about_pivot = (rules.scale_origin == ScaleOrigin::Reference) != mods.alt;
+            let about_pivot = rules.scales_about_pivot(mods);
             scale_drag(g, p, mods, about_pivot, rules.min_side, rules.scale == ScaleRule::LargerAxis).unwrap_or(BoxState { quad: q0, pivot: c })
         }
     }
