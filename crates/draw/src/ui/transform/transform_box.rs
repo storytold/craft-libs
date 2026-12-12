@@ -947,22 +947,39 @@ impl<'a> TransformBox<'a> {
             _ => (pointer, Vec::new()),
         };
         let mut dragged = drag(to);
-        let mut check_alignment = kind == Some(BoxDrag::Distort);
+        // A pointer can be inside a layer edge's span while the constrained corner is outside it.
+        let reached = |at: Point, line: &SnapLine| {
+            if !on_snap_line(at, line) {
+                return None;
+            }
+            if line.span.is_none() {
+                return Some(*line);
+            }
+            snap?
+                .aligned_point(at, mods, gesture)
+                .into_iter()
+                .find(|hit| hit.along == line.along && hit.kind == line.kind && hit.position == line.position)
+        };
+        let mut linked = false;
         if !lines.is_empty()
             && let Some(anchor) = self.rules.proportional_corner_anchor(&grip.start, grip.part, acting)
             && let Some(grabbed) = grabbed
             && let Some(corner) = handle_point(&dragged, grip.part)
             && let Some(reach) = snap.and_then(|snap| snap.reach(mods, gesture.reads_suspend_key))
         {
-            check_alignment = true;
-            if !lines.iter().any(|line| on_snap_line(corner, line)) {
+            linked = true;
+            if !lines.iter().any(|line| reached(corner, line).is_some()) {
                 let offset = grip.from - grabbed;
-                dragged = snap_linked_corner(grip.part, grabbed, anchor, pointer - offset, reach, &lines, |at| drag(at + offset));
+                dragged = snap_linked_corner(grip.part, (grabbed, anchor), pointer - offset, reach, &lines, |at| drag(at + offset), reached);
             }
         }
         // The canvas's pixel grid rounds an upright box and its corners to whole document units; keys are not rounded.
         let dragged = if snap.is_some_and(Snap::rounds_to_pixels) { on_pixel_grid(dragged) } else { dragged };
-        if check_alignment && let Some(at) = handle_point(&dragged, grip.part) {
+        if linked && let Some(at) = handle_point(&dragged, grip.part) {
+            lines = lines.iter().filter_map(|line| reached(at, line)).collect();
+        } else if kind == Some(BoxDrag::Distort)
+            && let Some(at) = handle_point(&dragged, grip.part)
+        {
             lines.retain(|line| on_snap_line(at, line));
         }
         (dragged, lines)
@@ -2383,12 +2400,12 @@ fn handle_point(state: &BoxState, part: BoxPart) -> Option<Point> {
 /// If the intersections disagree, take the nearest reachable one to the unsnapped corner.
 fn snap_linked_corner(
     part: BoxPart,
-    grabbed: Point,
-    anchor: Point,
+    (grabbed, anchor): (Point, Point),
     proposed_corner: Point,
     reach: f64,
     lines: &[SnapLine],
     drag: impl Fn(Point) -> BoxState,
+    reached: impl Fn(Point, &SnapLine) -> Option<SnapLine>,
 ) -> BoxState {
     let free = drag(proposed_corner);
     let Some(free_corner) = handle_point(&free, part) else { return free };
@@ -2404,7 +2421,7 @@ fn snap_linked_corner(
         let candidate = drag(at);
         let Some(corner) = handle_point(&candidate, part) else { continue };
         let gap = corner.distance(free_corner);
-        if gap <= distance && on_snap_line(corner, line) {
+        if gap <= distance && reached(corner, line).is_some() {
             best = candidate;
             distance = gap;
         }
