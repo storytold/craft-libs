@@ -1787,25 +1787,42 @@ fn streams_without_length_share_one_endstream_search() {
 
 #[test]
 fn editor_cache_counts_deeply_nested_strings() {
-    let mut nested = Object::String(crate::cos::PdfString::literal(vec![b'x'; 1 << 20]));
-    for _ in 0..8 {
-        nested = Object::Array(vec![nested]);
-    }
-    let mut source = Document::new_empty();
-    let objects: Vec<_> = (0..48).map(|_| Object::Ref(source.add(nested.clone()))).collect();
-    source.update_dict(source.root().unwrap(), |d| d.set(b"Extension".to_vec(), Object::Array(objects))).unwrap();
-    let bytes = Arc::new(crate::cos::write_full(&source, &crate::cos::SaveOptions::default()).unwrap());
-    let doc = Document::open(bytes).unwrap();
-    let held = held_bytes(&nested, &doc.data, 0);
-    assert!((1 << 20..(1 << 20) + 4096).contains(&held), "the string and a little tree: {held}");
+    const STRING_BYTES: usize = 1 << 20;
+    const DEPTH: usize = 8;
+    const STRINGS: usize = 48;
+
+    // The parser sees distinct indirect objects. Reuse their identical PDF body in the xref fixture
+    // instead of cloning and escaping a MiB of already-safe ASCII for every object during setup.
+    let nested = format!("{}({}){}", "[".repeat(DEPTH), "x".repeat(STRING_BYTES), "]".repeat(DEPTH));
+    let refs: String = (3..STRINGS + 3).map(|num| format!("{num} 0 R ")).collect();
+    let root = format!("<< /Type /Catalog /Pages 2 0 R /Extension [{refs}] >>");
+    let mut bodies = vec![nested.as_str(); STRINGS + 2];
+    bodies[0] = &root;
+    bodies[1] = "<< /Type /Pages /Count 0 /Kids [] >>";
+    let doc = Document::open(Arc::new(build(&bodies, "/Root 1 0 R"))).unwrap();
     let root = doc.get(doc.root().unwrap());
-    for reference in root.as_dict().unwrap().get(b"Extension").unwrap().as_array().unwrap() {
+    let references = root.as_dict().unwrap().get(b"Extension").unwrap().as_array().unwrap();
+    assert_eq!(references.len(), STRINGS);
+    for (index, reference) in references.iter().enumerate() {
         let Object::Ref(reference) = reference else { panic!("indirect object") };
-        drop(doc.get(*reference));
+        assert_eq!(reference.num as usize, index + 3);
+        let parsed = doc.get(*reference);
+        let mut leaf = &*parsed;
+        for _ in 0..DEPTH {
+            let Some([child]) = leaf.as_array().map(Vec::as_slice) else { panic!("one nested array item") };
+            leaf = child;
+        }
+        let Object::String(string) = leaf else { panic!("literal string") };
+        assert_eq!(string.bytes.len(), STRING_BYTES);
+        if index == 0 {
+            let held = held_bytes(&parsed, &doc.data, 0);
+            assert!((STRING_BYTES..STRING_BYTES + 4096).contains(&held), "the string and a little tree: {held}");
+        }
+        drop(parsed);
         let cache = doc.cache.lock().unwrap();
         let owned = cache.values().fold(0usize, |n, o| n.saturating_add(held_bytes(o, &doc.data, 0)));
         let strings = cache.values().filter(|o| o.as_array().is_some()).count();
-        assert!(strings << 20 <= Document::EDITOR_CACHE_BYTES + (1 << 20), "{strings} MiB strings cached, {owned} bytes counted");
+        assert!(strings * STRING_BYTES <= Document::EDITOR_CACHE_BYTES + STRING_BYTES, "{strings} MiB strings cached, {owned} bytes counted");
     }
 }
 
