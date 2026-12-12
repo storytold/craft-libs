@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use craft_behavior::{EditEvent, EditEvents, Mixed, NumberCodec, Value, decimals_for_step};
 use craft_ui::contract::{Bind, BodyCx, EditResponse, Inner, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _};
-use craft_ui::form::{FieldGroup, SliderField};
+use craft_ui::form::{AfterSlider, FieldGroup, SliderField};
 use craft_ui::runtime::env::{Env, Label, UnitKind, WheelScope, with_env};
 use craft_ui::style::DataColor;
 use craft_ui::value_drag::TrackFace;
@@ -117,6 +117,9 @@ impl AdjustField {
         let mut slider = SliderField::new(self.label.clone(), Bind::given(value).reset(self.default), self.range.clone())
             .step(self.stride())
             .wheel_step(self.stride().max(0.01));
+        if context.is_dialog() {
+            slider = slider.after_slider(AfterSlider::FocusNumber);
+        }
         if let Some(kind) = self.unit_kind {
             slider = slider.unit_kind(kind);
         }

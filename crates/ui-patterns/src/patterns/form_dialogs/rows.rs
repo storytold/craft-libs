@@ -3,6 +3,7 @@
 use super::dialog::FormLook;
 use super::fields::{DialogFields, FieldValue};
 use super::file_list::{FileList, FileListMode, FileListPicker};
+use super::form::HistoryRevision;
 use crate::patterns::blend_keys::{BlendKeyEntry, BlendKeys, BlendShortcut, BlendStep, blend_entries};
 use crate::patterns::presets::{PresetFns, PresetKind, PresetPicker, PresetSource};
 use crate::runtime::commands::{CommandState, Commands as _};
@@ -18,7 +19,7 @@ use crate::contract::{
     Remember as _, Sampler as _, Scroll, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, Validity, WrapWidth, clicked,
 };
 use crate::display::{Divider, Shade, Text};
-use crate::form::{Field, FieldGroup, Help, SliderField, SliderFieldLayout};
+use crate::form::{AfterSlider, Field, FieldGroup, Help, SliderField, SliderFieldLayout};
 
 use crate::layout_components::{Row, Stack};
 
@@ -182,6 +183,7 @@ pub struct ParamRows<'a> {
     preview_colors: &'a [(String, Srgba)],
     field_refusals: &'a [(String, Label)],
     sliders: SliderFieldLayout,
+    after_slider: AfterSlider,
     labels: Option<LabelScheme>,
     joined: bool,
     gap: Option<Gap>,
@@ -217,6 +219,7 @@ impl<'a> ParamRows<'a> {
             preview_colors: &[],
             field_refusals: &[],
             sliders: SliderFieldLayout::Inline,
+            after_slider: AfterSlider::Stay,
             labels: None,
             joined: false,
             gap: None,
@@ -251,6 +254,13 @@ impl<'a> ParamRows<'a> {
     /// under them.
     pub fn sliders(mut self, layout: SliderFieldLayout) -> Self {
         self.sliders = layout;
+        self
+    }
+
+    /// What takes focus when a click or drag on a range row's slider ends: [`AfterSlider::Stay`] (the default) leaves it on
+    /// the slider, [`AfterSlider::FocusNumber`] hands it to the row's number field, as a dialog does.
+    pub fn after_slider(mut self, after: AfterSlider) -> Self {
+        self.after_slider = after;
         self
     }
 
@@ -327,6 +337,7 @@ impl<'a> ParamRows<'a> {
             preview_colors,
             field_refusals,
             sliders,
+            after_slider,
             labels,
             joined,
             gap,
@@ -343,6 +354,7 @@ impl<'a> ParamRows<'a> {
         pass.previews = preview_colors;
         pass.refusals = field_refusals;
         pass.sliders = sliders;
+        pass.after_slider = after_slider;
         pass.radios = radios;
         pass.shaded = labels == Some(LabelScheme::Inline);
         pass.heading = heading.map(|heading| plain(&heading).as_str().to_owned());
@@ -485,6 +497,8 @@ struct Pass<'p> {
     refusals: &'p [(String, Label)],
     /// How range rows arrange their slider and number field (`ParamRows::sliders`).
     sliders: SliderFieldLayout,
+    /// What takes focus when a range row's slider is released (`ParamRows::after_slider`).
+    after_slider: AfterSlider,
     /// How a document dialog's radio rows arrange their options (`ParamRows::radios`).
     radios: RadioLayout,
     /// The pass's edits of the whole values, lifted from the rows' controls.
@@ -692,6 +706,7 @@ impl<'p> Pass<'p> {
             previews: &[],
             refusals: &[],
             sliders: SliderFieldLayout::Inline,
+            after_slider: AfterSlider::Stay,
             radios: RadioLayout::Line,
             events: EditEvents::new(),
             unparsed: false,
@@ -1078,12 +1093,17 @@ impl<'p> Pass<'p> {
             return;
         }
         let layout = self.sliders;
+        let after = self.after_slider;
         let default = line.param.default_value().and_then(number_of);
         let short = option.short_slider();
         let mut show = |ui: &mut Ui| {
-            let mut slider = SliderField::new(line.name.clone(), line.bind(value, default), range.clone()).scale(scale).layout(layout);
+            let mut slider =
+                SliderField::new(line.name.clone(), line.bind(value, default), range.clone()).scale(scale).layout(layout).after_slider(after);
             if let Some(key) = &line.automation_key {
                 slider = slider.automation_key(key.clone());
+            }
+            if let Some(revision) = history_target(ui) {
+                slider = slider.edit_target(revision);
             }
             if short {
                 slider = slider.short(true).field_sizing(Sizing::Content);
@@ -1188,7 +1208,7 @@ impl<'p> Pass<'p> {
                 if symbol.is_some() {
                     field = field.unit_placement(UnitPlacement::After);
                 }
-                let shown = field.show(ui);
+                let shown = number_after_undo(ui, field).show(ui);
                 if let Some(symbol) = &symbol {
                     Text::new(symbol.clone()).show(ui);
                 }
@@ -1235,7 +1255,7 @@ impl<'p> Pass<'p> {
             if option.refuses_typed_decimal() {
                 field = field.refuse_typed_decimal(true);
             }
-            let shown = field.show(ui);
+            let shown = number_after_undo(ui, field).show(ui);
             let alert = shown.out_of_range.map(|mut alert| {
                 if let Some(places) = option.alert_decimals() {
                     alert.decimals = places..=places;
@@ -1290,7 +1310,7 @@ impl<'p> Pass<'p> {
                 if option.refuses_typed_decimal() {
                     field = field.refuse_typed_decimal(true);
                 }
-                let shown = field.show(ui);
+                let shown = number_after_undo(ui, field).show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
                 self.note(&shown.edit.events, |v| v.map(|v| FieldValue::Number(v * factor)));
@@ -1304,6 +1324,9 @@ impl<'p> Pass<'p> {
             let mut field = UnitSelect::new(line.name.clone(), line.bind(Some(base / factor), None), Bind::given(chosen.kind), &entries)
                 .unit_label(unit_name.clone())
                 .id_salt("field");
+            if let Some(revision) = history_target(ui) {
+                field = field.edit_target(revision);
+            }
             if let Some(key) = &line.automation_key {
                 field = field.automation_key(key.clone());
             }
@@ -1341,7 +1364,7 @@ impl<'p> Pass<'p> {
                 if let Some(range) = range.clone() {
                     field = field.range(range);
                 }
-                let shown = field.show(ui);
+                let shown = number_after_undo(ui, field).show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
                 self.note(&shown.edit.events, |v| v.map(|v| FieldValue::Int(v.round() as i64)));
@@ -1730,7 +1753,7 @@ impl<'p> Pass<'p> {
                 .range(range.clone())
                 .commit_decimals(decimals as usize)
                 .id_salt("field");
-                let shown = field.show(ui);
+                let shown = number_after_undo(ui, field).show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
                 self.note(&dial.events, |v| Some(FieldValue::Number(v)));
@@ -1788,7 +1811,7 @@ impl<'p> Pass<'p> {
                         .range(PERCENT)
                         .enabled(color.is_some())
                         .id_salt("opacity");
-                    let shown = field.show(ui);
+                    let shown = number_after_undo(ui, field).show(ui);
                     self.alert(shown.out_of_range);
                     if let (Some([r, g, b, _]), Some(percent)) = (color, shown.edit.value().cloned().flatten()) {
                         self.work.set(line.key, FieldValue::Rgba([r, g, b, (percent / 100.0) as f32]));
@@ -1833,7 +1856,7 @@ impl<'p> Pass<'p> {
                                 ("column", (column + 1).to_string().as_str()),
                             ]);
                             let cell = number_field(self.units, Label::from(name), Some(cells[at] as f64), WHOLE, None).id_salt(at);
-                            let shown = cell.show(ui);
+                            let shown = number_after_undo(ui, cell).show(ui);
                             self.unparsed |= shown.edit.unparsed;
                             if let Some(v) = shown.edit.value().cloned().flatten() {
                                 next[at] = v.round() as i64;
@@ -1864,7 +1887,7 @@ impl<'p> Pass<'p> {
                 };
                 for (axis, name) in names.iter().enumerate() {
                     let field = number_field(self.units, name.clone(), Some(point[axis]), 1, Some(UnitKind::Percent)).range(PERCENT).id_salt(axis);
-                    let shown = field.show(ui);
+                    let shown = number_after_undo(ui, field).show(ui);
                     self.alert(shown.out_of_range);
                     self.unparsed |= shown.edit.unparsed;
                     if let Some(v) = shown.edit.value().cloned().flatten() {
@@ -1902,6 +1925,9 @@ impl<'p> Pass<'p> {
             let typed = match &browse {
                 Some(kind) => {
                     let mut row = PathRow::new(line.name.clone(), Bind::given(value.clone()));
+                    if let Some(revision) = history_target(ui) {
+                        row = row.edit_target(revision);
+                    }
                     if let Some(key) = &line.automation_key {
                         row = row.automation_key(key.clone());
                     }
@@ -1948,7 +1974,7 @@ impl<'p> Pass<'p> {
                     if across {
                         field = field.sizing(Sizing::FillWidth);
                     }
-                    field.show(ui).value().cloned()
+                    text_after_undo(ui, field).show(ui).value().cloned()
                 }
             };
             if let Some(v) = typed {
@@ -1976,7 +2002,7 @@ impl<'p> Pass<'p> {
                 let field =
                     line.scalar_field(self.units, Bind::given(Some(last)), decimals, None, written(ui, self.shaded, None, line)).range(range.clone());
                 let field = field.id_salt("field").enabled(self.work.number(line.key).is_some());
-                let shown = field.show(ui);
+                let shown = number_after_undo(ui, field).show(ui);
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
                 if let Some(v) = shown.edit.value().cloned().flatten() {
@@ -2142,6 +2168,29 @@ enum Unit<'a> {
     One(&'a Param),
     WithNested(&'a Param, &'a [Param]),
     Pair(&'a Param, &'a Param),
+}
+
+/// The dialog's latest Undo or Redo, as an edit target for a text-backed row: after one, the row starts a fresh text
+/// session, so editor Undo cannot step through text typed before the dialog's own step. Before any, the row keeps its
+/// ordinary target (and so its history across a host refresh).
+fn history_target(ui: &Ui) -> Option<u64> {
+    Some(Env::of(ui).view().get::<HistoryRevision>().0).filter(|revision| *revision != 0)
+}
+
+/// `field` with the dialog's history revision as its edit target ([`history_target`]).
+fn number_after_undo(ui: &Ui, field: NumberField<'static>) -> NumberField<'static> {
+    match history_target(ui) {
+        Some(revision) => field.edit_target(revision),
+        None => field,
+    }
+}
+
+/// `field` with the dialog's history revision as its edit target ([`history_target`]).
+fn text_after_undo<'a>(ui: &Ui, field: TextField<'a>) -> TextField<'a> {
+    match history_target(ui) {
+        Some(revision) => field.edit_target(revision),
+        None => field,
+    }
 }
 
 /// A number field named `name` that reads and writes `decimals` digits and the spellings of `unit`.

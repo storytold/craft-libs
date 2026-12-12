@@ -9,6 +9,7 @@ use crate::buttons::Button;
 use crate::contract::{Bind, CollectionEvent, NoValue, Outcome, Props as _, Remember as _, Sampler as _, Show as _, ShowCollection as _, clicked};
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id};
 use crate::display::Text;
+use crate::form::AfterSlider;
 use crate::list::ListRow;
 use crate::notices::{Notice, NoticeLayout};
 use crate::runtime::env::{Env, Label};
@@ -413,7 +414,8 @@ impl<'a> PropertiesDialog<'a> {
             }
             let mut show_rows = |ui: &mut Ui, current: usize| {
                 if let Some(params) = per_tab.get(current) {
-                    let mut tab_rows = ParamRows::new(title.clone(), params, Bind::bound(&mut *fields)).read_only(read_only);
+                    let mut tab_rows =
+                        ParamRows::new(title.clone(), params, Bind::bound(&mut *fields)).read_only(read_only).after_slider(AfterSlider::FocusNumber);
                     if let Some(canvas) = canvas {
                         tab_rows = tab_rows.canvas(canvas);
                     }

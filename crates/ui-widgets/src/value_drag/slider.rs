@@ -151,6 +151,9 @@ pub struct Slider<'a> {
     /// equal.
     #[prop(vis = "pub(crate)")]
     edit_target: Option<egui::IdSalt>,
+    /// Reports a completed primary pointer interaction to the composite that owns this slider.
+    #[prop(vis = "pub(crate)")]
+    pointer_release: Option<&'a mut bool>,
     /// Continuous pointer fine/coarse bindings. Keyboard, wheel and accessibility steps are independent.
     #[prop]
     pointer_modifiers: craft_behavior::DragModifiers,
@@ -235,6 +238,7 @@ impl<'a> Slider<'a> {
             key_policy: None,
             scalar_delegate: false,
             edit_target: None,
+            pointer_release: None,
             pointer_modifiers: craft_behavior::DragModifiers::default(),
             pointer_model_step: None,
             value_text: None,
@@ -360,6 +364,21 @@ impl<'a> Slider<'a> {
         }
     }
 
+    /// Tells the host's release flag whether a primary press completed this pass.
+    fn report_release(&mut self, released: bool) {
+        if let Some(report) = &mut self.pointer_release {
+            **report = released;
+        }
+    }
+
+    /// Whether a part's primary press completed: read from the phase this pass starts with, before a retarget cancels it.
+    fn primary_released(cx: &Cx<'_, Self>) -> bool {
+        [Self::THUMB, TRACK]
+            .map(|key| cx.part(key).press.phase)
+            .iter()
+            .any(|phase| matches!(phase, PressPhase::Release { start, .. } if start.button == craft_behavior::PointerButton::Primary))
+    }
+
     /// Follows the edit target into this pass: a change ends the running gesture with `CancelReason::HostChanged`.
     /// Returns whether this pass's press is dead: open when the target changed, or ending in that pass, it neither moves
     /// nor sets the value of the new target until it ends.
@@ -482,7 +501,9 @@ impl Component for Slider<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let released = Self::primary_released(cx);
         let dead = self.follow_target(cx);
+        self.report_release(!dead && released);
         let scale = self.track_scale();
         let bounds = (scale.min, scale.max);
         let along = self.along(cx.rect, cx.style, cx.flow);

@@ -396,6 +396,8 @@ fn undo_steps_the_dialog_values_and_a_drag_is_one_step() {
     fixture.drag(&slider, vec2(60.0, 0.0)).settle();
     let dragged = radius();
     assert_ne!(dragged, opened, "the drag moved the radius");
+    let tree = fixture.tree();
+    assert_eq!(tree.role_of(tree.focused_key()), Some(Role::SPIN_BUTTON), "the slider handed focus to its number field");
     let check = fixture.by_label("Smooth").expect("the smooth row has a check box");
     fixture.click(&check).settle();
     assert!(smooth());
@@ -406,6 +408,108 @@ fn undo_steps_the_dialog_values_and_a_drag_is_one_step() {
     assert_eq!(radius(), opened, "the second Undo takes back the whole drag");
     fixture.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT).settle();
     assert_eq!(radius(), dragged, "Redo brings the drag back");
+}
+
+#[trial]
+fn dialog_history_keeps_stepping_with_the_slider_number_field_focused() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        ParamDialog::new("blur", "Blur", Param::parse_list(SPEC)).values(Bind::bound(&mut *shown.borrow_mut())).history(true).show(ui);
+    });
+    fixture.settle();
+    let radius = || values.borrow().number("radius");
+    let opened = radius();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the radius row has a slider");
+    fixture.drag(&slider, vec2(45.0, 0.0)).settle();
+    let first = radius();
+    fixture.drag(&slider, vec2(110.0, 0.0)).settle();
+    let second = radius();
+    assert_ne!(first, opened);
+    assert_ne!(second, first);
+
+    let undo = Modifiers::COMMAND;
+    let redo = Modifiers::COMMAND | Modifiers::SHIFT;
+    for (modifiers, expected) in [(undo, first), (undo, opened), (redo, first), (redo, second)] {
+        fixture.key(Key::Z, modifiers).settle();
+        assert_eq!(radius(), expected);
+        let tree = fixture.tree();
+        assert_eq!(tree.role_of(tree.focused_key()), Some(Role::SPIN_BUTTON));
+    }
+}
+
+/// After the dialog's own Undo, a plain number row starts a fresh text session: its editor Undo cannot step through
+/// text typed before that step, so the next Cmd+Z in it is the dialog's.
+#[trial]
+fn a_dialog_undo_starts_a_fresh_text_session_in_a_plain_number_row() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let shown = values.clone();
+    let mut params = Param::parse_list(SPEC);
+    params.push(Param::new("count", "Count", ParamKind::number(Some(0.0), Some(100.0), 5.0, 1.0, 0)));
+    let mut fixture = Fixture::new(move |ui| {
+        ParamDialog::new("blur", "Blur", params.clone()).values(Bind::bound(&mut *shown.borrow_mut())).history(true).show(ui);
+    });
+    fixture.settle();
+    let count = || values.borrow().number("count");
+    let radius = || values.borrow().number("radius");
+    let field = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some("Count") && tree.role_of(*key) == Some(Role::SPIN_BUTTON));
+        key.and_then(|key| fixture.target(key)).expect("the count row has a number field")
+    };
+    let opened = count();
+    // Type into the number field, sealing two groups in its editor history, and commit with Tab.
+    fixture.click(&field(&fixture)).key(Key::A, Modifiers::COMMAND).type_text("3+3").settle();
+    fixture.advance(2.0).settle();
+    fixture.type_text("+1").advance(2.0).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let typed = count();
+    assert_ne!(typed, opened, "the typed value was committed");
+    // A slider drag is the dialog's next step; its Undo then takes the drag back.
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the radius row has a slider");
+    let before = radius();
+    fixture.drag(&slider, vec2(60.0, 0.0)).settle();
+    assert_ne!(radius(), before, "the drag moved the radius");
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(radius(), before, "the dialog's Undo took the drag back");
+    // The count row's editor session is fresh: Cmd+Z in it is the dialog's Undo of the commit, not an editor step
+    // through the text typed before.
+    fixture.click(&field(&fixture)).key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(count(), opened, "Undo in the number row undoes the dialog's commit");
+}
+
+/// The same fresh text session after the dialog's Undo holds in a grid row's cells.
+#[trial]
+fn a_dialog_undo_starts_a_fresh_text_session_in_a_grid_cell() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let shown = values.clone();
+    let mut params = Param::parse_list(SPEC);
+    params.push(Param::new("kernel", "Kernel", ParamKind::grid(4, 0)));
+    let mut fixture = Fixture::new(move |ui| {
+        ParamDialog::new("blur", "Blur", params.clone()).values(Bind::bound(&mut *shown.borrow_mut())).history(true).show(ui);
+    });
+    fixture.settle();
+    let first = || values.borrow().grid("kernel").and_then(|cells| cells.first().copied());
+    let radius = || values.borrow().number("radius");
+    let cell = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some("Kernel 1, 1") && tree.role_of(*key) == Some(Role::SPIN_BUTTON));
+        key.and_then(|key| fixture.target(key)).expect("the kernel row has a first cell")
+    };
+    let opened = first();
+    fixture.click(&cell(&fixture)).key(Key::A, Modifiers::COMMAND).type_text("3+3").settle();
+    fixture.advance(2.0).settle();
+    fixture.type_text("+1").advance(2.0).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_ne!(first(), opened, "the typed cell value was committed");
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the radius row has a slider");
+    let before = radius();
+    fixture.drag(&slider, vec2(60.0, 0.0)).settle();
+    assert_ne!(radius(), before, "the drag moved the radius");
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(radius(), before, "the dialog's Undo took the drag back");
+    fixture.click(&cell(&fixture)).key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(first(), opened, "Undo in the grid cell undoes the dialog's commit");
 }
 
 // Holding the Preview box compares and leaves the preview on; the release turns it off.

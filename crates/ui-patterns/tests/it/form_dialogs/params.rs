@@ -4,6 +4,7 @@
 use craft_behavior::{EditEvent, GesturePhase, IconId};
 use craft_ui::contract::{Bind, LabelScheme, Role};
 use craft_ui::dialog::DialogHost;
+use craft_ui::form::AfterSlider;
 use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::blend_keys::{BlendKeyEntry, BlendShortcut};
 use craft_ui::patterns::form_dialogs::{
@@ -536,6 +537,30 @@ fn a_range_row_moves_and_snaps_by_its_step() {
     assert_eq!(gain().step(0.0), gain(), "a zero step is ignored");
     assert_eq!(gain().step(f64::NAN), gain(), "a step that is no number is ignored");
     assert_eq!(Param::new("on", "On", ParamKind::bool(false)).step(0.5), Param::new("on", "On", ParamKind::bool(false)), "other kinds are unchanged");
+}
+
+/// A range row's slider keeps focus after a click unless the rows opt in with `after_slider`, which hands it to the row's
+/// number field.
+#[trial]
+fn a_range_row_hands_focus_to_its_number_field_only_when_the_rows_opt_in() {
+    for opt_in in [false, true] {
+        let params = vec![Param::new("gain", "Gain", ParamKind::range(-30.0, 30.0, 0.0, SliderScale::Linear))];
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let shown = values.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut fields = shown.borrow_mut();
+            let rows = ParamRows::new("Form", &params, Bind::bound(&mut *fields));
+            let rows = if opt_in { rows.after_slider(AfterSlider::FocusNumber) } else { rows };
+            let _ = rows.show(ui);
+        });
+        fixture.settle();
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
+        fixture.click_at(slider.center()).settle();
+        let tree = fixture.tree();
+        let focused = tree.role_of(tree.focused_key());
+        let expected = if opt_in { Role::SPIN_BUTTON } else { Role::SLIDER };
+        assert_eq!(focused, Some(expected), "focus after a click on the track (opted in: {opt_in})");
+    }
 }
 
 /// A whole-percent popup-slider row that steps from typed text (`step_from_typed`, photocraft#19641): Up over a typed,

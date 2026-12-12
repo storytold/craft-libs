@@ -24,7 +24,7 @@ use crate::dialog::{
 };
 
 use crate::display::{Shade, Text};
-use crate::form::SliderFieldLayout;
+use crate::form::{AfterSlider, SliderFieldLayout};
 use crate::layout::RowAlign;
 use crate::layout_components::{Row, Stack};
 use crate::notices::{Notice, NoticeLayout};
@@ -1435,6 +1435,7 @@ impl DialogRows<'_> {
             .preview_colors(self.preview_colors)
             .field_refusals(self.field_refusals)
             .sliders(self.sliders)
+            .after_slider(AfterSlider::FocusNumber)
             .radios(self.radios)
             .read_only(self.read_only || read_only);
         if let Some(source) = self.patterns {
