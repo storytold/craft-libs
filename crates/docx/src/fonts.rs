@@ -4,11 +4,18 @@
 //! back. [`embedded_fonts`] hands their font files to whoever lays the document out, undoing the
 //! obfuscation Word applies to them (ECMA-376 Part 1, 17.8.1).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
-use craft_wordmodel::Document;
+use craft_wordmodel::props::CharProps;
+use craft_wordmodel::walk::each_para;
+use craft_wordmodel::{Document, Paragraph};
 
 use crate::package::{EMBEDDED_PARTS, EmbeddedManifest};
+
+/// Most fonts a document names (hostile input: a font per run).
+const MAX_NAMED_FONTS: usize = 1000;
+/// Longest font name kept, bytes (as the reader, `MAX_FONT_NAME`).
+const MAX_FONT_NAME: usize = 256;
 
 /// Most font files taken from one document.
 const MAX_FONTS: usize = 64;
@@ -20,6 +27,50 @@ const MAX_FONT_BYTES: u64 = crate::package::MAX_PART;
 
 /// The font table's references to embedded font files, one per style.
 const EMBEDS: [&str; 4] = ["w:embedRegular", "w:embedBold", "w:embedItalic", "w:embedBoldItalic"];
+
+/// The fonts `doc` names: the document defaults', its styles' and list levels', and every run's
+/// and paragraph mark's in every story. The names the text asks for, which is how the font
+/// table names a font.
+pub fn used_fonts(doc: &Document) -> Vec<String> {
+    let mut out: BTreeSet<&str> = BTreeSet::new();
+    take(&doc.styles.default_chr, &mut out);
+    for s in &doc.styles.styles {
+        take(&s.chr, &mut out);
+    }
+    for a in &doc.numbering.abstracts {
+        for l in &a.levels {
+            take(&l.chr, &mut out);
+        }
+    }
+    for n in &doc.numbering.nums {
+        for (_, l) in &n.level_overrides {
+            take(&l.chr, &mut out);
+        }
+    }
+    let stories = std::iter::once(&doc.body).chain(doc.parts.values().map(|p| &p.blocks));
+    for b in stories.flat_map(|blocks| blocks.iter()) {
+        if out.len() >= MAX_NAMED_FONTS {
+            break;
+        }
+        each_para(b, 0, &mut |p: &Paragraph| {
+            take(&p.mark, &mut out);
+            for r in &p.runs {
+                take(&r.props, &mut out);
+            }
+        });
+    }
+    out.into_iter().map(str::to_string).collect()
+}
+
+/// The fonts one set of character properties names, into `out`.
+fn take<'a>(c: &'a CharProps, out: &mut BTreeSet<&'a str>) {
+    for f in [&c.font, &c.font_ea, &c.font_cs, &c.sym_font].into_iter().flatten() {
+        let f = f.trim();
+        if out.len() < MAX_NAMED_FONTS && !f.is_empty() && f.len() <= MAX_FONT_NAME {
+            out.insert(f);
+        }
+    }
+}
 
 /// A font file a document embeds, and the name its font table gives the font: the name the text
 /// asks for, which a subset Word embeds doesn't carry inside (#2240).
@@ -104,7 +155,7 @@ fn fonts_within(doc: &Document, mut budget: u64) -> Vec<EmbeddedFont> {
 }
 
 /// The obfuscation key of a `w:fontKey` GUID (`{XXXXXXXX-XXXX-…}`): its 16 bytes, reversed.
-fn font_key(guid: &str) -> Option<[u8; 16]> {
+pub(crate) fn font_key(guid: &str) -> Option<[u8; 16]> {
     let digits: Vec<u8> = guid.bytes().filter(|c| !matches!(c, b'{' | b'}' | b'-')).collect();
     if digits.len() != 32 {
         return None;

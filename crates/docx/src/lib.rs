@@ -17,6 +17,7 @@ mod bibliography;
 mod chart_spec;
 mod crypt;
 mod custom;
+mod embed_fonts;
 mod flat;
 mod fonts;
 mod package;
@@ -49,8 +50,9 @@ pub use crypt::{
     DEFAULT_SPIN_COUNT, MAX_PASSWORD_CHARS, PasswordCheck, check_password, check_protection_password, decrypt, encrypt, encrypt_standard_for_tests,
     encrypt_with_spin_count, is_encrypted, protection_hash,
 };
+pub use embed_fonts::{FontFace, FontToEmbed, embed_fonts};
 pub use flat::{XmlKind, sniff_xml, write as write_flat, write_with_options as write_flat_with_options};
-pub use fonts::{EmbeddedFont, embedded_fonts};
+pub use fonts::{EmbeddedFont, embedded_fonts, used_fonts};
 pub use read::{AltChunk, ChunkImporter, ReadOptions, lang_script, read};
 pub use smart_art::smart_art_items;
 pub use wordml2003_write::write as write_wordml2003;
