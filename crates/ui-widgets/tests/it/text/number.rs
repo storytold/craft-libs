@@ -892,6 +892,35 @@ fn a_restoring_popup_slider_rounds_to_the_commit_decimals() {
     assert!(stored > 50.0 && stored.fract() == 0.0, "the track click stores a whole number: {stored}");
 }
 
+/// A drag along a restoring popup slider of whole numbers runs to where it is released: each step lands on a whole
+/// number the field stores, and the field's rounding does not end the drag after its first step.
+#[trial]
+fn a_drag_along_a_restoring_whole_number_popup_slider_follows_the_pointer() {
+    use craft_ui::contract::Role;
+    fn whole_percent(ui: &mut Ui, data: &mut craft_ui::testing::StoryData) -> craft_ui::testing::StoryOutput {
+        NumberField::new("Opacity", data.bind("value", Some(10.0)))
+            .range(1.0..=100.0)
+            .commit_decimals(0)
+            .popup_slider(1.0..=100.0)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui)
+            .into()
+    }
+    let mut fixture = craft_ui::testing::Fixture::story(&craft_ui::testing::Story::new("number_slider_whole_drag", whole_percent));
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+    fixture.click(&chevron).settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+    let from = egui::pos2(track.left() + track.width() * 0.23, track.center().y);
+    fixture.drag_hold_at(from, Vec2::new(track.width() * 0.5, 0.0));
+    fixture.settle();
+    let held: f64 = fixture.data().value("value", Some(10.0)).expect("a value");
+    assert!(held > 60.0 && held.fract() == 0.0, "the drag carried the value past the track's middle, in whole numbers: {held}");
+    fixture.release_at(from + Vec2::new(track.width() * 0.5, 0.0));
+    fixture.settle();
+    assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the slider stays open after the drag");
+}
+
 /// A glyph label inside the field is a scrub handle at the field's start: it lies before the text without
 /// overlapping it, and a drag on it scrubs the value, in edit too.
 #[trial]

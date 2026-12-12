@@ -850,6 +850,21 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
         true
     }
 
+    /// Whether the collection takes the move a drop of its own dragged items, or a stacking key, would report: the items,
+    /// the position they land at, the group row that holds them and whether they copy. Asked after
+    /// [`accepts`](Self::accepts), which knows neither the group nor the copy. A refused move shows no drop mark.
+    fn accepts_move(&self, _mv: &ReorderMove<Self::Key>) -> bool {
+        true
+    }
+
+    /// Whether the dragged items may lie at the top level of a tree whose reorder rule lands `into_groups`. Where they may
+    /// not, a drop over a root row lands inside it only if it allows a center drop; otherwise there is no spot
+    /// ([`reorder::tree_gap_below_top`]). A `siblings_only` rule and the stacking keys do not ask;
+    /// [`accepts_move`](Self::accepts_move) refuses a stacking move to the top level.
+    fn top_level_takes(&self, _drag: &ListDrag<Self::Key>) -> bool {
+        true
+    }
+
     /// What the collection takes from drags that did not start in it, in order: the first kind that takes the drag's
     /// payload at the place under the pointer gets the drop, reported as `CollectionEvent::Dropped`. None by default.
     fn drops(&self) -> &[DropKind<'_, Self::Key>] {
