@@ -27,7 +27,6 @@
 use crate::{
     BlackLevel, Camera, Cfa, ColorData, Limits, Mode, OpcodeLists, Orientation, RawData, RawError, RawFormat, RawImage, Rect, Result, ljpeg,
 };
-use craft_tiff::image::chunk_bytes;
 use craft_tiff::{Ifd, Tiff, tags as t};
 
 mod colour;
@@ -58,13 +57,10 @@ pub(crate) fn raw_ifd<'a>(tiff: &'a Tiff, bytes: &[u8]) -> Option<&'a Ifd> {
         if i.u16(t::PHOTOMETRIC) != Some(t::photometric::CFA) || i.u16(t::COMPRESSION) != Some(t::compression::JPEG) {
             return false;
         }
-        let Ok(info) = i.image() else { return false };
-        let chunks = info.chunks(bytes.len() as u64);
-        let [chunk] = chunks.as_slice() else { return false };
-        let Some(src) = chunk_bytes(bytes, chunk) else { return false };
+        let Ok(src) = strip(bytes, i) else { return false };
         matches!(
             ljpeg::frame_info(src),
-            Ok((w, h, 2, 12)) if w.checked_mul(2) == Some(info.width as usize) && h == info.height as usize
+            Ok((w, h, 2, 12)) if w.checked_mul(2) == i.u32(t::IMAGE_WIDTH).map(|v|v as usize) && Some(h) == i.u32(t::IMAGE_LENGTH).map(|v|v as usize)
         ) && i.value(RESPONSE_CURVE).is_some_and(|c| c.count() == CURVE_LEN)
     })
 }
@@ -147,9 +143,21 @@ fn curve(ifd: &Ifd, tag: u16, sizes: &[usize]) -> Result<Vec<u16>> {
 }
 
 fn strip<'a>(bytes: &'a [u8], raw: &Ifd) -> Result<&'a [u8]> {
-    let chunks = raw.image()?.chunks(bytes.len() as u64);
-    let [chunk] = chunks.as_slice() else { return Err(bad()) };
-    chunk_bytes(bytes, chunk).filter(|s| s.len() as u64 == chunk.len).ok_or_else(bad)
+    // All three layouts are single-strip. The general TIFF image reader
+    // infers missing counts and clips its chunk grid to available offsets.
+    // Check the declaration before expanding any hostile offset arrays.
+    let scalar = |tag| raw.value(tag).filter(|v| v.count() == 1).and_then(|v| v.get_u64(0)).and_then(|v| usize::try_from(v).ok()).ok_or_else(bad);
+    let height = scalar(t::IMAGE_LENGTH)?;
+    if height == 0
+        || raw.contains(t::TILE_OFFSETS)
+        || (raw.contains(t::ROWS_PER_STRIP) && scalar(t::ROWS_PER_STRIP)? < height)
+        || (raw.contains(t::SAMPLES_PER_PIXEL) && scalar(t::SAMPLES_PER_PIXEL)? != 1)
+    {
+        return Err(bad());
+    }
+    let start = scalar(t::STRIP_OFFSETS)?;
+    let len = scalar(t::STRIP_BYTE_COUNTS)?;
+    bytes.get(start..start.checked_add(len).ok_or_else(bad)?).filter(|slice| !slice.is_empty()).ok_or_else(bad)
 }
 
 fn image(ifd0: &Ifd, w: usize, h: usize, cfa: Cfa, bits: u32) -> RawImage {
@@ -228,6 +236,22 @@ mod tests {
     use super::*;
     use crate::{decode, probe, probe_info};
     use craft_tiff::{ByteOrder, IfdBuilder, ImageData, TiffWriter, Value};
+
+    #[test]
+    fn a_single_offset_does_not_make_a_multistrip_image_complete() {
+        let mut raw = Ifd::default();
+        for (tag, value) in [(t::IMAGE_WIDTH, 4), (t::IMAGE_LENGTH, 4), (t::STRIP_OFFSETS, 8), (t::ROWS_PER_STRIP, 1), (t::STRIP_BYTE_COUNTS, 16)] {
+            raw.entries.push(craft_tiff::Entry { tag, offset: 0, value: Value::Long(vec![value]) });
+        }
+        let bytes = [0; 24];
+        assert!(strip(&bytes, &raw).is_err());
+        raw.entries[3].value = Value::Long(vec![4]);
+        assert_eq!(strip(&bytes, &raw).unwrap().len(), 16);
+        raw.entries[2].value = Value::Long(vec![8; 1024]);
+        assert!(strip(&bytes, &raw).is_err());
+        raw.entries[2].value = Value::Long8(vec![u64::MAX]);
+        assert!(strip(&bytes, &raw).is_err());
+    }
 
     const W: usize = 16;
     const H: usize = 8;

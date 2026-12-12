@@ -12,3 +12,34 @@ For DCR and KDC, black defaults to zero. DCR white comes from the response curve
 To repeat the optional test, put the unmodified CC0 files in a directory with just the raw.pixls.us ID as each filename and run
 
     CRAFT_RAW_KODAK_DIR=/path/to/files cargo test -p craft-raw kodak_cc0 -- --ignored
+
+## Packed KDC cross-checks
+
+The 64-unit difference is a private field encoding. It cannot be explained
+by a different offset origin. In all four files, adding 64 to 0xfd02
+modulo 2^16 gives 12 bits. Adding 64 to 0xfd00/01 gives the independent
+0xfa31/32 output dimensions, and 0xfd0e/0f similarly reproduce 0xfa16/17.
+Only apply this to the measured biased fields. The inline CFA pattern
+is already usable. The repeat size contains one side or both sides.
+
+The offset and byte-count arrays (0xfd04 and 0xfd06) encode both their
+pointers and their elements with that bias. On 2339 the first offset is
+77088 + 64. The first byte count is 78656 + 64, exactly 16 rows of
+3280 × 12 bits. The last count gives six rows and the raster ends at the
+JPEG. On 2969 a complete final strip is followed by a directory entry
+with count 0xffffffc0, representing zero. Only counts wrap, never addresses.
+
+Use 0xfd11/12 plus 64 for the stored raster. On 2969 and 3482 the
+0xfa14 height stops one row earlier. The strip counts give 3008 and
+3222 rows respectively. The last rows correlate with the same CFA
+rows two lines above at 0.997 and 0.984. Padding starts after those
+rows. The JPEG registration check supports an approximate centre crop,
+with residual offsets up to about four columns. The raw keeps every site.
+
+For an independent preview check on 2319, 2635, 2970 and 5138, IFD0
+contains 375 restart blocks. Each pair of rows has 64, 64 and 60 groups
+of four luma differences and two chroma differences. Accumulate the two
+luma rows separately from left to right, and each chroma component once
+per group. Drop the spare last column to get 375 × 250. On 1347 IFD0
+instead contains uncompressed big-endian RGB. The red/blue differences
+agree in sign with the decoded GRBG images on all five DCR files.
