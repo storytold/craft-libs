@@ -17,6 +17,8 @@ pub(crate) mod marquee;
 
 pub(crate) mod outline;
 
+pub(crate) mod pixel_grid;
+
 pub(crate) mod precise_painting_crosshair;
 
 pub(crate) mod smart_guide_label;

@@ -4,93 +4,50 @@
 //! so mid-tone images get an even grid.
 //!
 //! The grid follows the composite of the part in view: it reads it through the same `RasterSource` as the raster
-//! display and keeps the merged line segments per revision and padded region in the control's memory, so panning
-//! within the padding costs nothing and the work is bounded by the viewport.
+//! display and keeps the line colours of a padded region at one revision in a texture, one texel per document pixel
+//! holding the colour of the lines along that pixel's left and top edges, so panning within the padding costs nothing
+//! and the work is bounded by the viewport. Each line in view is one quad a device pixel wide that samples its column
+//! or row of that texture, so every cell edge in view is drawn however many colours the lines change through, at one
+//! quad per line.
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
 use crate::canvas::{PixelRect, RasterSource, canvas_space};
 use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role};
-use crate::primitives::{ContentPainterCx, Revision, Rule};
+use crate::primitives::textures::UNTINTED;
+use crate::primitives::{CachedTexture, Revision, TextureStore, TextureStoreOptions};
 use crate::runtime::env::Label;
 use crate::runtime::memory::Remember as _;
-use crate::style::{ComponentStyle, RuleLook, RuleWidth, StyleCx};
+use crate::style::{ComponentStyle, StyleCx};
 use craft_behavior::kurbo::Point;
 use craft_behavior::{CanvasView, Input, Metrics};
-use egui::{Color32, ColorImage, Response, Shape};
-use std::sync::Arc;
-
-/// One grid line piece in document pixels, axis-aligned, with its colour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct GridSegment {
-    /// First end of the piece, in document pixels.
-    pub from: [i32; 2],
-    /// Last end of the piece, in document pixels.
-    pub to: [i32; 2],
-    /// The line's colour.
-    pub color: Color32,
-}
+use egui::epaint::{Mesh, Vertex};
+use egui::{Color32, ColorImage, Context, Id, Pos2, Response, Shape, TextureOptions};
 
 /// The line is fully white at or below the first luma and fully black (at `LIGHT_SCALE` strength) at or above the
 /// second; between them the two blend.
 const FADE_LUMA: [f32; 2] = [0.35, 0.75];
 
-/// The share of black in the line is kept to this many steps, so noisy mid-tone pixels fall into a few colours and
-/// equal-colour runs still merge into long segments.
+/// The share of black in the line is kept to this many steps, so noisy mid-tone pixels fall into a few colours and the
+/// grid over them reads even.
 const FADE_STEPS: f32 = 8.0;
 
 /// Luminance of the checker under a see-through pixel when deciding light or dark; between the default checker's two
 /// greys.
 const CHECKER_LUMA: f32 = 0.9;
 
-/// The grid of a region at one revision, kept in the control's memory.
+/// The region whose line colours the control's texture holds, and the source revision they show, kept in the
+/// control's memory.
 #[derive(Clone, Default)]
 struct GridCache {
     revision: Option<Revision>,
     region: PixelRect,
-    segments: Arc<Vec<GridSegment>>,
 }
 
-/// Merges consecutive cells of equal colour along one line into `emit(start, end, colour)` runs.
-fn runs(len: i32, color_at: impl Fn(i32) -> Option<Color32>, mut emit: impl FnMut(i32, i32, Color32)) {
-    let mut open: Option<(i32, Color32)> = None;
-    for i in 0..len {
-        let color = color_at(i);
-        match (open, color) {
-            (Some((_, open_color)), Some(color)) if open_color == color => {}
-            _ => {
-                if let Some((start, open_color)) = open {
-                    emit(start, i, open_color);
-                }
-                open = color.map(|color| (i, color));
-            }
-        }
-    }
-    if let Some((start, color)) = open {
-        emit(start, len, color);
-    }
-}
-
-/// The parts of `segment` that are not edges of the cells in `dirty`: a vertical run at x in `dirty` loses its rows in
-/// `dirty`, a horizontal run at y in `dirty` loses its columns in it.
-fn outside(segment: &GridSegment, dirty: PixelRect) -> impl Iterator<Item = GridSegment> {
-    let segment = *segment;
-    let vertical = segment.from[0] == segment.to[0];
-    let (across, along) = if vertical { (0, 1) } else { (1, 0) };
-    let (owned, span) = if vertical { ((dirty.x0, dirty.x1), (dirty.y0, dirty.y1)) } else { ((dirty.y0, dirty.y1), (dirty.x0, dirty.x1)) };
-    let piece = move |from: i32, to: i32| {
-        let (mut a, mut b) = (segment.from, segment.to);
-        (a[along], b[along]) = (from, to);
-        GridSegment { from: a, to: b, color: segment.color }
-    };
-    let (start, end) = (segment.from[along], segment.to[along]);
-    let cut = (owned.0..owned.1).contains(&segment.from[across]);
-    let before = (!cut).then_some((start, end)).or((start < span.0).then_some((start, end.min(span.0))));
-    let after = cut.then_some((start.max(span.1), end)).filter(|(from, to)| from < to);
-    before.into_iter().chain(after).map(move |(from, to)| piece(from, to))
-}
+/// The one picture of a control's texture store: the line colours of its cached region.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct LineColors;
 
 /// The style of the pixel grid: the control's lines are data-derived, so only the metrics.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -123,8 +80,6 @@ impl<'a> PixelGrid<'a> {
     pub const LIGHT_SCALE: f32 = 0.64;
     /// The cached region snaps outward to multiples of this many pixels.
     pub const REGION_SNAP: i32 = 64;
-    /// Segments drawn at most; past this the rest of the grid is left off.
-    pub const MAX_SEGMENTS: usize = 60_000;
 
     /// Whether the grid shows at `device_zoom` (device pixels per document pixel): strictly above
     /// [`MIN_ZOOM`](Self::MIN_ZOOM).
@@ -165,52 +120,14 @@ impl<'a> PixelGrid<'a> {
         Some(Color32::from_rgba_unmultiplied(grey, grey, grey, coverage))
     }
 
-    /// The merged segments of `rect`, whose pixels `px` are row by row: runs of one colour along each cell edge become
-    /// one segment.
-    pub fn segments(px: &[[f32; 4]], rect: PixelRect) -> Vec<GridSegment> {
-        let (width, height) = (rect.width(), rect.height());
-        let mut out = Vec::new();
-        if width == 0 || height == 0 || px.len() < width as usize * height as usize {
-            return out;
-        }
-        let at = |x: i32, y: i32| px.get(y as usize * width as usize + x as usize).and_then(|p| Self::cell_color(*p));
-        // Each pixel owns its left and top edge, so the region's right and bottom edges carry no line.
-        for x in 0..width {
-            if out.len() >= Self::MAX_SEGMENTS {
-                return out;
-            }
-            runs(
-                height,
-                |y| at(x, y),
-                |start, end, color| {
-                    out.push(GridSegment { from: [rect.x0 + x, rect.y0 + start], to: [rect.x0 + x, rect.y0 + end], color });
-                },
-            );
-        }
-        for y in 0..height {
-            if out.len() >= Self::MAX_SEGMENTS {
-                return out;
-            }
-            runs(
-                width,
-                |x| at(x, y),
-                |start, end, color| {
-                    out.push(GridSegment { from: [rect.x0 + start, rect.y0 + y], to: [rect.x0 + end, rect.y0 + y], color });
-                },
-            );
-        }
-        out.truncate(Self::MAX_SEGMENTS);
-        out
-    }
-
-    /// `segments` with the edges of the cells in `dirty` redrawn from `px`, whose pixels are `dirty` row by row: the
-    /// parts of old runs inside the cells' edges go, and the new runs of `dirty` join the rest. A run that crossed
-    /// `dirty` stays two pieces of one colour, which draw as the one run.
-    pub fn patched(segments: &[GridSegment], px: &[[f32; 4]], dirty: PixelRect) -> Vec<GridSegment> {
-        let mut out: Vec<GridSegment> = segments.iter().flat_map(|segment| outside(segment, dirty)).collect();
-        out.extend(Self::segments(px, dirty));
-        out.truncate(Self::MAX_SEGMENTS);
-        out
+    /// The line colours of `rect`, whose pixels `px` are straight-alpha floats row by row: one texel per pixel, the
+    /// [`cell_color`](Self::cell_color) of the lines along its left and top edges, transparent where it has none. Each
+    /// pixel owns its left and top edge, so the region's right and bottom edges carry no line.
+    pub fn line_colors(px: &[[f32; 4]], rect: PixelRect) -> ColorImage {
+        let size = [rect.width().unsigned_abs() as usize, rect.height().unsigned_abs() as usize];
+        let texels = size[0] * size[1];
+        let pixels = (0..texels).map(|at| px.get(at).and_then(|p| Self::cell_color(*p)).unwrap_or(Color32::TRANSPARENT)).collect();
+        ColorImage::new(size, pixels)
     }
 
     /// The region to cache for a view showing `visible`: inside `bounds`, grown outward to
@@ -225,11 +142,17 @@ impl<'a> PixelGrid<'a> {
         PixelRect::new(down(seen.x0), down(seen.y0), up(seen.x1), up(seen.y1)).intersect(&bounds)
     }
 
-    /// The composite of `region`, as straight-alpha floats row by row.
-    fn read_pixels(&self, region: PixelRect) -> Vec<[f32; 4]> {
+    /// The line colours of `region` of the composite.
+    fn read_line_colors(&self, region: PixelRect) -> ColorImage {
         let mut image = ColorImage::filled([region.width() as usize, region.height() as usize], Color32::TRANSPARENT);
         self.source.read(region, 1, &mut image);
-        image.pixels.iter().map(|c| c.to_srgba_unmultiplied().map(|v| f32::from(v) / 255.0)).collect()
+        let px: Vec<[f32; 4]> = image.pixels.iter().map(|c| c.to_srgba_unmultiplied().map(|v| f32::from(v) / 255.0)).collect();
+        Self::line_colors(&px, region)
+    }
+
+    /// The store of the control `id`'s line colours, sampled nearest so each line takes its cells' colours exactly.
+    fn store(ctx: &Context, id: Id) -> TextureStore<LineColors> {
+        TextureStore::in_context(ctx, (id, "craft-ui-pixel-grid"), TextureStoreOptions::pages().filter(TextureOptions::NEAREST))
     }
 
     /// The document pixels `view` shows.
@@ -240,10 +163,52 @@ impl<'a> PixelGrid<'a> {
     }
 }
 
-fn paint_segment(painter: &ContentPainterCx<'_>, view: &CanvasView, segment: &GridSegment) -> Vec<Shape> {
-    let point = |p: [i32; 2]| view.to_screen(Point::new(f64::from(p[0]), f64::from(p[1])));
-    let ppp = painter.pixels_per_point();
-    Rule::shapes(&RuleLook { color: segment.color, width: RuleWidth::Hairline }, point(segment.from), point(segment.to), ppp)
+/// `v` (points) on the centre of the device pixel that holds it, as a one-device-pixel rule sits.
+fn snap(v: f32, pixels_per_point: f32) -> f32 {
+    ((v * pixels_per_point).floor() + 0.5) / pixels_per_point
+}
+
+/// One line from `from` to `to` on screen, a device pixel wide, snapped across its run onto device pixel centres, with
+/// the texture coordinates `uv_from` and `uv_to` at its ends.
+fn add_line(mesh: &mut Mesh, (from, to): (Pos2, Pos2), (uv_from, uv_to): (Pos2, Pos2), pixels_per_point: f32) {
+    let half = 0.5 / pixels_per_point;
+    let level = (to.y - from.y).abs() <= (to.x - from.x).abs();
+    let corners = if level {
+        let (from, to) = (Pos2::new(from.x, snap(from.y, pixels_per_point)), Pos2::new(to.x, snap(to.y, pixels_per_point)));
+        [Pos2::new(from.x, from.y - half), Pos2::new(to.x, to.y - half), Pos2::new(to.x, to.y + half), Pos2::new(from.x, from.y + half)]
+    } else {
+        let (from, to) = (Pos2::new(snap(from.x, pixels_per_point), from.y), Pos2::new(snap(to.x, pixels_per_point), to.y));
+        [Pos2::new(from.x - half, from.y), Pos2::new(to.x - half, to.y), Pos2::new(to.x + half, to.y), Pos2::new(from.x + half, from.y)]
+    };
+    let first = u32::try_from(mesh.vertices.len()).unwrap_or(u32::MAX);
+    let uvs = [uv_from, uv_to, uv_to, uv_from];
+    mesh.vertices.extend(corners.into_iter().zip(uvs).map(|(pos, uv)| Vertex { pos, uv, color: UNTINTED }));
+    mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|at| first.saturating_add(at)));
+}
+
+/// The lines `view` shows of the grid of `region`, whose line colours `texture` holds: one quad per vertical line and
+/// one per horizontal line in view, each sampling the texels of the cells it borders along its length.
+fn lines_mesh(view: &CanvasView, region: PixelRect, texture: CachedTexture, pixels_per_point: f32) -> Option<Mesh> {
+    let shown = PixelGrid::visible(view).intersect(&region);
+    if shown.is_empty() {
+        return None;
+    }
+    let uv = texture.uv();
+    let (width, height) = (region.width() as f32, region.height() as f32);
+    let texel = |x: f32, y: f32| Pos2::new(uv.min.x + x / width * uv.width(), uv.min.y + y / height * uv.height());
+    let screen = |x: i32, y: i32| view.to_screen(Point::new(f64::from(x), f64::from(y)));
+    let (top, bottom) = ((shown.y0 - region.y0) as f32, (shown.y1 - region.y0) as f32);
+    let (left, right) = ((shown.x0 - region.x0) as f32, (shown.x1 - region.x0) as f32);
+    let mut mesh = Mesh::with_texture(texture.id);
+    for x in shown.x0..shown.x1 {
+        let column = (x - region.x0) as f32 + 0.5;
+        add_line(&mut mesh, (screen(x, shown.y0), screen(x, shown.y1)), (texel(column, top), texel(column, bottom)), pixels_per_point);
+    }
+    for y in shown.y0..shown.y1 {
+        let row = (y - region.y0) as f32 + 0.5;
+        add_line(&mut mesh, (screen(shown.x0, y), screen(shown.x1, y)), (texel(left, row), texel(right, row)), pixels_per_point);
+    }
+    Some(mesh)
 }
 
 impl Component for PixelGrid<'_> {
@@ -265,7 +230,8 @@ impl Component for PixelGrid<'_> {
     }
 
     /// Reads the composite when the view left the cached region (all of the new region), or the revision changed (the
-    /// part the source reports damaged since the cached one, or all of the region where it cannot tell).
+    /// part the source reports damaged since the cached one, or all of the region where it cannot tell), into the line
+    /// colours of the control's texture.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let Some(space) = canvas_space(&cx.env).filter(|space| Self::shows_at(space.zoom_device())) else { return };
         let bounds = PixelRect::of_size(self.source.size());
@@ -274,37 +240,43 @@ impl Component for PixelGrid<'_> {
         if need.is_empty() {
             return;
         }
+        let (ctx, store) = (cx.ctx.clone(), Self::store(&cx.ctx, cx.id));
         let revision = self.source.revision();
         let cache = cx.memory::<GridCache>().clone();
         let covers = cache.region.intersect(&need) == need;
-        if cache.revision == Some(revision) && covers {
+        let held = cache.revision.filter(|since| covers && store.state(&ctx, &LineColors, *since).shown().is_some());
+        if held == Some(revision) {
             return;
         }
-        // The cached region still shows the view: only what the source reports changed since its revision is read.
-        let damage = cache.revision.filter(|_| covers).and_then(|since| self.source.damage(since));
-        let (region, segments) = match damage {
-            Some(damage) => {
-                let dirty = damage.intersect(&cache.region);
-                if dirty.is_empty() {
-                    (cache.region, cache.segments)
-                } else {
-                    (cache.region, Arc::new(Self::patched(&cache.segments, &self.read_pixels(dirty), dirty)))
-                }
+        // The texture still shows the view: only what the source reports changed since its revision is read.
+        if let Some(damage) = held.and_then(|since| self.source.damage(since)) {
+            let dirty = damage.intersect(&cache.region);
+            let (origin, image) = if dirty.is_empty() {
+                ([0, 0], ColorImage::new([0, 0], Vec::new()))
+            } else {
+                ([(dirty.x0 - cache.region.x0).unsigned_abs(), (dirty.y0 - cache.region.y0).unsigned_abs()], self.read_line_colors(dirty))
+            };
+            if store.put_region(&ctx, &LineColors, revision, origin, image).is_some() {
+                cx.memory::<GridCache>().revision = Some(revision);
+                return;
             }
-            None => {
-                let region = Self::cache_region(visible, bounds);
-                (region, Arc::new(Self::segments(&self.read_pixels(region), region)))
-            }
-        };
-        *cx.memory::<GridCache>() = GridCache { revision: Some(revision), region, segments };
+        }
+        let region = Self::cache_region(visible, bounds);
+        store.put(&ctx, LineColors, revision, self.read_line_colors(region));
+        *cx.memory::<GridCache>() = GridCache { revision: Some(revision), region };
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(space) = canvas_space(&cx.env).filter(|space| Self::shows_at(space.zoom_device())) else { return };
         let cache = cx.recall::<GridCache>();
+        let Some(revision) = cache.revision else { return };
+        let texture = Self::store(&cx.ctx, cx.id).state(&cx.ctx, &LineColors, revision).shown();
+        // A texture reduced past the device's limit no longer has a texel per pixel.
+        let whole = [cache.region.width().unsigned_abs(), cache.region.height().unsigned_abs()];
+        let Some(texture) = texture.filter(|texture| [texture.size.width, texture.size.height] == whole) else { return };
         let painter = ui.content_painter(cx);
-        for segment in cache.segments.iter() {
-            painter.painter.extend(paint_segment(&painter, &space.view, segment));
+        if let Some(mesh) = lines_mesh(&space.view, cache.region, texture, painter.pixels_per_point()) {
+            painter.painter.add(Shape::mesh(mesh));
         }
     }
 

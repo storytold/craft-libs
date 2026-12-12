@@ -325,6 +325,15 @@ Breaking (migrate as shown):
   `profile_error`. It runs in the process, so apps no longer need a script host to read the monitor profile
   (storytold/photocraft#20947).
 
+### craft-ui-canvas: the pixel grid draws every line in view
+
+- `PixelGrid` keeps the line colours of the region in view in a texture, one texel per document pixel, and draws
+  each line as one quad a device pixel wide that samples its column or row. Every cell edge in view is drawn
+  however noisy the picture; the 60,000-segment cap, which left the lower rows (or the right columns) of a large
+  window without lines over a photo, is gone, and a redrawn part no longer loses its lines to it.
+- Breaking: `GridSegment`, `PixelGrid::segments`, `PixelGrid::patched` and `PixelGrid::MAX_SEGMENTS` are removed;
+  no app uses them. `PixelGrid::line_colors` gives the colours the grid draws.
+
 ### craft-ui-contract: inert components
 
 - New `Component::inert` method, `false` by default, so existing components are unchanged. A component that returns
