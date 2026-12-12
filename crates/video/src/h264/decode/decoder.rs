@@ -852,13 +852,14 @@ fn frame_ref(stored: &Stored, long_term: bool, poc: i32, field_poc: [i32; 2]) ->
 
 /// Field `parity` of a stored picture as a reference of a field of parity `cur`: a field of a
 /// frame, or a decoded field. A missing field (only reachable through the fallback for missing
-/// list entries of non-conforming streams) is replaced by the other one.
+/// list entries of non-conforming streams) is replaced by the other one, whose parity then sets
+/// the view key and the chroma offset.
 fn field_ref(stored: &Stored, parity: usize, cur: usize, long_term: bool, poc: i32) -> RefPic {
-    let src = match stored {
-        Stored::Frame(f) => RefSrc::FieldOf(f.clone(), parity),
-        Stored::Fields(fields) => match fields[parity].as_ref().or(fields[parity ^ 1].as_ref()) {
-            Some(f) => RefSrc::Whole(f.clone()),
-            None => RefSrc::Whole(Arc::new(Frame::from_planes(0, poc, &Planes::<u8>::gray(16, 16, PicFormat::default())))),
+    let (src, parity) = match stored {
+        Stored::Frame(f) => (RefSrc::FieldOf(f.clone(), parity), parity),
+        Stored::Fields(fields) => match [parity, parity ^ 1].into_iter().find_map(|p| fields[p].as_ref().map(|f| (f, p))) {
+            Some((f, p)) => (RefSrc::Whole(f.clone()), p),
+            None => (RefSrc::Whole(Arc::new(Frame::from_planes(0, poc, &Planes::<u8>::gray(16, 16, PicFormat::default())))), parity),
         },
     };
     let mut r = RefPic::new(src, long_term, poc, [poc; 2], stored.view_key(Some(parity)));
