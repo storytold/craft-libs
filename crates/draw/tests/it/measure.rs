@@ -651,7 +651,7 @@ fn bar_rulers(kind: craft_ui::runtime::env::UnitKind, per_inch: Option<f64>) -> 
 }
 
 /// The readouts of `line` as English text, whatever the scope's decimal mark.
-fn shown(line: Option<RulerLine>, scale: Option<f64>, rulers: &craft_ui::canvas::CanvasRulers) -> Vec<String> {
+fn shown_readouts(line: Option<RulerLine>, scale: Option<f64>, rulers: &craft_ui::canvas::CanvasRulers) -> Vec<String> {
     let (units, mark) = bar_units();
     craft_draw::ui::measure::ruler_readouts(line, scale, rulers, &units).iter().map(|text| text.replace(mark, ".")).collect()
 }
@@ -678,7 +678,7 @@ fn the_bar_writes_each_ruler_unit_with_its_own_digits_and_no_unit_name() {
         // Percent of the width for X and W, of the height for Y and H; a line's length has no percent.
         (UnitKind::Percent, None, ["12.5%", "16.7%", "25.0%", "25.0%", "-36.9°", "", ""]),
     ] {
-        assert_eq!(shown(Some(bar_line()), None, &bar_rulers(kind, per_inch)), texts(expected), "{kind:?}");
+        assert_eq!(shown_readouts(Some(bar_line()), None, &bar_rulers(kind, per_inch)), texts(expected), "{kind:?}");
     }
 }
 
@@ -686,14 +686,14 @@ fn the_bar_writes_each_ruler_unit_with_its_own_digits_and_no_unit_name() {
 fn the_bar_reads_zeros_without_a_line_and_two_digits_with_the_scale() {
     use craft_ui::runtime::env::UnitKind;
     let inches = bar_rulers(UnitKind::Inches, Some(1.0));
-    assert_eq!(shown(None, None, &inches), texts(["0.00", "0.00", "0.00", "0.00", "0.0°", "0.00", ""]));
+    assert_eq!(shown_readouts(None, None, &inches), texts(["0.00", "0.00", "0.00", "0.00", "0.0°", "0.00", ""]));
     assert_eq!(
-        shown(Some(bar_line()), Some(1.0), &inches),
+        shown_readouts(Some(bar_line()), Some(1.0), &inches),
         texts(["100.00", "100.00", "200.00", "150.00", "-36.9°", "250.00", ""]),
         "the scale's values keep two digits whatever the ruler unit, and the angle is not scaled"
     );
     let protractor = RulerLine::new(Point::new(100.0, 100.0), Point::new(300.0, 100.0)).with_protractor(Point::new(100.0, 300.0));
-    let pixels = shown(Some(protractor), None, &bar_rulers(UnitKind::Pixels, Some(72.0)));
+    let pixels = shown_readouts(Some(protractor), None, &bar_rulers(UnitKind::Pixels, Some(72.0)));
     assert_eq!(pixels[4..], ["90.0°", "200.00", "200.00"], "a protractor shows its angle and both arms");
 }
 
@@ -701,7 +701,7 @@ fn the_bar_reads_zeros_without_a_line_and_two_digits_with_the_scale() {
 fn an_angle_that_rounds_to_zero_reads_zero_never_minus_zero() {
     use craft_ui::runtime::env::UnitKind;
     let pixels = bar_rulers(UnitKind::Pixels, Some(72.0));
-    let angle = |end: Point| shown(Some(RulerLine::new(Point::new(100.0, 100.0), end)), None, &pixels)[4].clone();
+    let angle = |end: Point| shown_readouts(Some(RulerLine::new(Point::new(100.0, 100.0), end)), None, &pixels)[4].clone();
     assert_eq!(angle(Point::new(300.0, 100.0)), "0.0°", "a horizontal line: atan2(-0.0, dx)");
     assert_eq!(angle(Point::new(700.0, 100.4)), "0.0°", "an angle that rounds to zero");
     assert_eq!(angle(Point::new(300.0, 150.0)), "-14.0°", "a real angle keeps its sign");

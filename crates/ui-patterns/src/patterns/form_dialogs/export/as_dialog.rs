@@ -79,8 +79,9 @@ fn min_side(source: u32) -> f64 {
 fn side_range(source: u32, other: u32, lock: bool) -> (f64, f64) {
     let (min, mut max) = (min_side(source), max_side(source));
     if lock {
-        let ratio = f64::from(source.max(1)) / f64::from(other.max(1));
-        max = max.min((max_side(other) * ratio).floor());
+        // Whole-number arithmetic: 225 * (101 / 3) is 7574.999999999999 in binary64, one pixel short of the exact 7575.
+        let linked = u128::from(max_side(other) as u64) * u128::from(source.max(1)) / u128::from(other.max(1));
+        max = max.min(linked as f64);
     }
     (min, max.max(min))
 }
@@ -125,6 +126,9 @@ struct Held {
     /// The last size edit was rounded to whole pixels or held to the limits: the warning shows until the next exact
     /// edit.
     inexact: bool,
+    /// The size the last pass ended with: a different one at the next pass came from Reset or a preset, which are
+    /// exact sizes, so the warning of the earlier edit no longer applies.
+    size_seen: Option<ExportSize>,
     /// The view of the preset picker.
     picker: PresetState<String>,
 }
@@ -137,6 +141,7 @@ impl Default for Held {
             view: PreviewView::fitting(),
             error: None,
             inexact: false,
+            size_seen: None,
             picker: PresetState::default(),
         }
     }
@@ -921,6 +926,9 @@ impl Pass<'_> {
     fn size(&self, ui: &mut Ui, options: &mut ExportOptions, held: &mut Held, format: &ExportFormat) {
         let words = self.words;
         let source = self.source;
+        if held.size_seen.is_some_and(|seen| seen != options.size) {
+            held.inexact = false;
+        }
         let size = options.output_size(source);
         let scale = match options.size {
             ExportSize::Scale(scale) => scale,
@@ -939,6 +947,7 @@ impl Pass<'_> {
             let shown = ((scale * 1000.0).round() / 1000.0).clamp(1.0, top_scale);
             let field = NumberField::new(words.scale.clone(), Bind::given(Some(shown)))
                 .unit_kind(UnitKind::Percent)
+                .max_decimals(3)
                 .step(UnitKind::Percent.step())
                 .range(1.0..=top_scale)
                 .presets(presets.as_slice())
@@ -976,7 +985,7 @@ impl Pass<'_> {
                     }
                     let held_back = field.out_of_range.is_some() || typed.round() > max;
                     let ratio = f64::from(other.max(1)) / f64::from(own.max(1));
-                    resized = Some(held_back || (lock && rounded(held_to * ratio)));
+                    resized = Some(held_back || rounded(typed) || (lock && rounded(held_to * ratio)));
                 }
             });
         }
@@ -1010,6 +1019,7 @@ impl Pass<'_> {
             }
         }
 
+        held.size_seen = Some(options.size);
         row(ui, &self.sizing.resample, "resample", |ui| {
             let entries = Resample::entries(&self.sizing, self.methods);
             if let Some(method) = Select::new(self.sizing.resample.clone(), Bind::given(options.resample), &entries).show(ui).value().copied() {
